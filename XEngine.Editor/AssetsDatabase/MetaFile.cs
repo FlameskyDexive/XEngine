@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 using XEngine.Echo;
@@ -14,6 +15,7 @@ public class MetaFileData
     public string ImporterType = "";
     public int ImporterVersion;
     public EchoObject? Settings;
+    public string[] Labels = Array.Empty<string>();
 }
 
 /// <summary>
@@ -31,6 +33,12 @@ public static class MetaFile
         string text = File.ReadAllText(metaFilePath);
         var echo = EchoObject.ReadFromString(text);
 
+        return ReadDocument(echo);
+    }
+
+    internal static MetaFileData ReadDocument(EchoObject echo)
+    {
+
         var data = new MetaFileData();
 
         if (echo.TryGet("guid", out var guidTag))
@@ -45,6 +53,16 @@ public static class MetaFile
         if (echo.TryGet("settings", out var settingsTag))
             data.Settings = settingsTag;
 
+        if (echo.TryGet("labels", out var labelsTag) && labelsTag.TagType == EchoType.List)
+        {
+            var labels = new List<string>(labelsTag.List.Count);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var label in labelsTag.List)
+                if (label.TagType == EchoType.String && !string.IsNullOrWhiteSpace(label.StringValue)
+                    && seen.Add(label.StringValue)) labels.Add(label.StringValue);
+            data.Labels = labels.ToArray();
+        }
+
         return data;
     }
 
@@ -57,6 +75,16 @@ public static class MetaFile
 
         if (data.Settings != null)
             echo["settings"] = data.Settings.Clone();
+
+        if (data.Labels is { Length: > 0 })
+        {
+            var labels = EchoObject.NewList();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string label in data.Labels)
+                if (!string.IsNullOrWhiteSpace(label) && seen.Add(label))
+                    labels.ListAdd(new EchoObject(label));
+            if (labels.List.Count > 0) echo["labels"] = labels;
+        }
 
         // Write to a temp file and rename into place so a crash/power-loss mid-write can't
         // leave a truncated .meta file EnsureMeta would otherwise mint a new GUID for it,

@@ -1,0 +1,13 @@
+{
+  "name": "com.xengine.geometrybuilder",
+  "version": "0.1.1",
+  "displayName": "Geometry Builder",
+  "description": "Procedural geometry for XEngine: parametric shapes (grid plane / cube / stairs / ramp) generated as engine meshes with automatic MeshRenderer + static MeshCollider wiring. Scenes saved with earlier releases keep loading.",
+  "keywords": ["xengine"],
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "supportedPlatforms": [ "Windows", "Linux", "macOS", "Android", "iOS", "Web", "HarmonyOS" ],
+  "dependencies": {}
+}

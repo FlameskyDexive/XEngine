@@ -27,8 +27,9 @@ public class BoolPropertyEditor : PropertyEditor
     public override void OnGUI(Paper paper, string id, string label, object? value, Action<object?> onChange, int depth)
     {
         EditorGUI.Row(paper, id, label, () =>
-            Origami.Switch(paper, UiId.Underscore(id, "v"), (bool)(value ?? false), v => onChange(v))
+            Origami.Checkbox(paper, UiId.Underscore(id, "v"), (bool)(value ?? false), v => onChange(v))
                 .Primary()
+                .Indeterminate(PropertyGridRenderer.IsMixedField)
                 .Show());
     }
 }
@@ -314,8 +315,12 @@ public class ColorPropertyEditor : PropertyEditor
         };
 
         EditorGUI.Row(paper, id, label, () =>
-            Origami.ColorField(paper, UiId.Underscore(id, "cf"), color, v => onChange(v))
-                .Palette(palette).Show());
+        {
+            var cf = Origami.ColorField(paper, UiId.Underscore(id, "cf"), color, v => onChange(v))
+                .Palette(palette);
+            if (EditorGUI.UsesCompactInspectorStyle) cf.UnityStyle();
+            cf.Show();
+        });
     }
 }
 

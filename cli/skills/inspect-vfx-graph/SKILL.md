@@ -1,26 +1,28 @@
 ---
 name: inspect-vfx-graph
-description: Read a Visual Effect Graph (.vfx) offline via vfxgraph_inspect. Echo text, journal-safe.
+description: Read an Effect Graph (.vfx) offline via vfxgraph_inspect. Echo text, journal-safe.
 ---
 
 # inspect-vfx-graph
 
-Use when an AI needs to inspect a Visual Effect Graph before compiling or patching it. Files are Echo text under `Assets/`. Do **not** read `Library/cache/`.
+Use when an AI needs to inspect an Effect Graph before compiling or patching it. Files are Echo text under `Assets/`. Do **not** read `Library/cache/`.
 
 ## Inspect
 ```bash
-xengine-cli vfxgraph-inspect --project <root> --graph Assets/VFX/Loop.vfx
+xengine-cli effectgraph-inspect --project <root> --graph Assets/VFX/Loop.vfx
 ```
 
-Returns `{ $type, fields[], contentHash }`. Pass `contentHash` to `vfxgraph_patch`. `--asset` is accepted as an alias for `--graph`. The path must end in `.vfx`.
+(Legacy alias: `vfxgraph-inspect`.) Returns `{ $type, fields[], contentHash }`. Pass `contentHash` to `vfxgraph_patch`. `--asset` is accepted as an alias for `--graph`. The path must end in `.vfx`.
 
 List node types:
 
 ```bash
-xengine-cli vfxgraph-nodes --project <root>
+xengine-cli effectgraph-nodes --project <root>
 ```
 
-### VFX Graph paths
+(Legacy alias: `vfxgraph-nodes`.)
+
+### Effect Graph paths
 - `GraphName` — compiled Shader DSL name (e.g. `VFX/Loop`)
 - `Template` — `0` Empty / `1` Loop / `2` Burst / `3` Trail / `4` Mesh / `5` Subgraph / `6` Decal
 - `Capacity` — particle budget

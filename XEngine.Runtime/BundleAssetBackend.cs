@@ -134,7 +134,7 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
             // Blocking resolve: this runs on the AssetLoader background thread. LoadAssetAsync returns
             // a handle whose underlying provider completes synchronously when the bundle is resident
             // (the common case post-warmup), so the sync wait is short.
-            var handle = package.LoadAssetSync<EngineObject>(assetId);
+            var handle = LoadLiveAsset<EngineObject>(package, assetId);
             ReplaceHandle(assetId, handle);
 
             var obj = handle.GetAssetObject<EngineObject>();
@@ -162,7 +162,7 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
 
         try
         {
-            AssetHandle handle = package.LoadAssetSync<Scene>(sceneGuid);
+            AssetHandle handle = LoadLiveAsset<Scene>(package, sceneGuid);
             ReplaceHandle(sceneGuid, handle);
             Scene? scene = handle.GetAssetObject<Scene>();
             if (scene != null)
@@ -174,6 +174,30 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
             Debug.LogError($"[BundleAssetBackend] Failed to load scene {sceneGuid} ({address}): {exception.Message}");
             return null;
         }
+    }
+
+    /// <summary>
+    /// Loads an asset through its package and makes sure the instance is alive. A provider keeps the
+    /// object it deserialized; once that object has been disposed (a scene replaced by
+    /// <see cref="Scene.Load(Scene)"/>, for example) the provider is stale and asking it again hands
+    /// out the dead instance, so the second visit to a packaged scene came back already disposed.
+    /// Release the stale provider and deserialize the payload once more.
+    /// </summary>
+    private AssetHandle LoadLiveAsset<T>(AssetPackage package, Guid assetId) where T : EngineObject
+    {
+        AssetHandle handle = package.LoadAssetSync<T>(assetId);
+        EngineObject? obj = handle.GetAssetObject<T>();
+        if (obj == null || !obj.IsDisposed)
+            return handle;
+
+        try { handle.Release(); } catch { }
+        if (_handles.Remove(assetId, out AssetHandle? stale))
+        {
+            try { stale.Release(); } catch { }
+        }
+        _loadedAssets.TryRemove(assetId, out _);
+        package.UnloadUnusedAssets();
+        return package.LoadAssetSync<T>(assetId);
     }
 
     private void ReplaceHandle(Guid assetId, AssetHandle handle)

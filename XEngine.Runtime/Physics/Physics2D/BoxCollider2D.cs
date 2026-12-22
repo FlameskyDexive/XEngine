@@ -22,6 +22,7 @@ public sealed class BoxCollider2D : Collider2D
         {
             size = value;
             OnValidate();
+            GetComponentInParent<CompositeCollider2D>()?.OnValidate();
         }
     }
 
@@ -42,11 +43,14 @@ public sealed class BoxCollider2D : Collider2D
         float hx = 0.5f * Maths.Max(size.X * Maths.Abs(scale.X), 0.01f);
         float hy = 0.5f * Maths.Max(size.Y * Maths.Abs(scale.Y), 0.01f);
 
+        Float2 center = LocalPointToBodyLocal(Offset);
+        float relAngle = GetBodyLocalAngleRad();
+
         B2Polygon polygon;
-        if (Offset.X != 0f || Offset.Y != 0f)
+        if (center.X != 0f || center.Y != 0f || relAngle != 0f)
         {
-            B2Rot rot = B2MathFunction.b2MakeRot(0f);
-            polygon = B2Geometries.b2MakeOffsetBox(hx, hy, new B2Vec2(Offset.X, Offset.Y), rot);
+            B2Rot rot = B2MathFunction.b2MakeRot(relAngle);
+            polygon = B2Geometries.b2MakeOffsetBox(hx, hy, new B2Vec2(center.X, center.Y), rot);
         }
         else
         {

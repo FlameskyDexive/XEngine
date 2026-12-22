@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -49,6 +50,16 @@ public sealed class ToolchainSource
     [JsonPropertyName("sha256")] public string? Sha256 { get; set; }
 }
 
+/// <summary>Per-host override for a toolchain component so one manifest serves Windows, macOS,
+/// and Linux hosts without duplicating package lists or layouts.</summary>
+public sealed class ToolchainHostOverride
+{
+    [JsonPropertyName("sources")] public List<ToolchainSource>? Sources { get; set; }
+    [JsonPropertyName("stripRootSegments")] public int? StripRootSegments { get; set; }
+    [JsonPropertyName("unpackZipsUnder")] public string? UnpackZipsUnder { get; set; }
+    [JsonPropertyName("verify")] public string? Verify { get; set; }
+}
+
 public sealed class ToolchainComponent
 {
     [JsonPropertyName("id")] public string Id { get; set; } = "";
@@ -75,6 +86,44 @@ public sealed class ToolchainComponent
     [JsonPropertyName("verify")] public string? Verify { get; set; }
     /// <summary>Environment exports for build processes; "{componentRoot}" expands to the installed path.</summary>
     [JsonPropertyName("env")] public Dictionary<string, string> Env { get; set; } = new();
+    /// <summary>Optional per-host overrides keyed by RID (e.g. "windows-x64", "osx-arm64", "osx-x64").</summary>
+    [JsonPropertyName("hosts")] public Dictionary<string, ToolchainHostOverride>? Hosts { get; set; }
+
+    /// <summary>Return the effective component definition for <paramref name="hostRid"/>
+    /// (defaults to the current OS/architecture RID).</summary>
+    public ToolchainComponent ResolveForHost(string? hostRid = null)
+    {
+        if (Hosts == null || Hosts.Count == 0)
+            return this;
+
+        string rid = string.IsNullOrWhiteSpace(hostRid) ? ToolchainManifest.CurrentHostRid() : hostRid!;
+        ToolchainHostOverride? host = null;
+        foreach (KeyValuePair<string, ToolchainHostOverride> entry in Hosts)
+        {
+            if (string.Equals(entry.Key, rid, StringComparison.OrdinalIgnoreCase))
+            {
+                host = entry.Value;
+                break;
+            }
+        }
+        if (host == null)
+            return this;
+
+        return new ToolchainComponent
+        {
+            Id = Id,
+            Kind = Kind,
+            Version = Version,
+            Optional = Optional,
+            Sources = host.Sources != null ? new List<ToolchainSource>(host.Sources) : new List<ToolchainSource>(Sources),
+            Packages = new List<string>(Packages),
+            Layout = Layout,
+            StripRootSegments = host.StripRootSegments ?? StripRootSegments,
+            UnpackZipsUnder = host.UnpackZipsUnder ?? UnpackZipsUnder,
+            Verify = host.Verify ?? Verify,
+            Env = new Dictionary<string, string>(Env),
+        };
+    }
 }
 
 /// <summary>Locator for toolchains that cannot be downloaded (Xcode). The chain is declarative so
@@ -245,6 +294,39 @@ public sealed class ToolchainManifest
                 problems.Add($"Component '{scope}' unpackZipsUnder '{component.UnpackZipsUnder}' must be a relative, traversal-free path.");
             if (component.Verify != null && !IsSafeRelativePath(component.Verify))
                 problems.Add($"Component '{scope}' verify '{component.Verify}' must be a relative, traversal-free path.");
+
+            if (component.Hosts != null)
+            {
+                foreach (KeyValuePair<string, ToolchainHostOverride> hostEntry in component.Hosts)
+                {
+                    string hostScope = $"{scope}[{hostEntry.Key}]";
+                    ToolchainHostOverride host = hostEntry.Value;
+                    if (string.IsNullOrWhiteSpace(hostEntry.Key))
+                        problems.Add($"Component '{scope}' contains an empty host override key.");
+                    if (host.Sources != null)
+                    {
+                        if (host.Sources.Count == 0 && component.Kind is ToolchainComponentKind.Archive or ToolchainComponentKind.File)
+                            problems.Add($"Component '{hostScope}' ({component.Kind}) has no sources.");
+                        foreach (ToolchainSource source in host.Sources)
+                        {
+                            if (!Uri.TryCreate(source.Url, UriKind.Absolute, out Uri? uri)
+                                || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                                problems.Add($"Component '{hostScope}' source url '{source.Url}' is not an absolute http(s) url.");
+                            bool pinned = !string.IsNullOrWhiteSpace(source.Sha256);
+                            if (pinned && !IsHex64(source.Sha256!))
+                                problems.Add($"Component '{hostScope}' source '{source.Url}' has a malformed sha256.");
+                            if (source.Kind == ToolchainSourceKind.Mirror && !pinned)
+                                problems.Add($"Mirror source '{source.Url}' must pin a sha256 (fallbacks may never be silently swappable).");
+                        }
+                    }
+                    if (host.StripRootSegments is < 0 or > 3)
+                        problems.Add($"Component '{hostScope}' stripRootSegments must be 0–3, got {host.StripRootSegments}.");
+                    if (host.UnpackZipsUnder != null && !IsSafeRelativePath(host.UnpackZipsUnder))
+                        problems.Add($"Component '{hostScope}' unpackZipsUnder '{host.UnpackZipsUnder}' must be a relative, traversal-free path.");
+                    if (host.Verify != null && !IsSafeRelativePath(host.Verify))
+                        problems.Add($"Component '{hostScope}' verify '{host.Verify}' must be a relative, traversal-free path.");
+                }
+            }
         }
 
         if (manifest.Locators.Count > 0 && manifest.Components.Count > 0)
@@ -256,6 +338,23 @@ public sealed class ToolchainManifest
         }
 
         return problems;
+    }
+
+    public static string CurrentHostRid()
+    {
+        string os = OperatingSystem.IsWindows() ? "windows"
+            : OperatingSystem.IsMacOS() ? "osx"
+            : OperatingSystem.IsLinux() ? "linux"
+            : "unknown";
+        string arch = RuntimeInformation.OSArchitecture switch
+        {
+            Architecture.Arm64 => "arm64",
+            Architecture.X64 => "x64",
+            Architecture.Arm => "arm",
+            Architecture.X86 => "x86",
+            _ => RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant(),
+        };
+        return $"{os}-{arch}";
     }
 
     public static bool TryMapPlatform(string platform, out PlatformToolchainKind kind)

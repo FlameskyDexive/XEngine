@@ -13,11 +13,9 @@ using XEngine.Vector;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Unity TrailRenderer port (zonezero M9): a camera-facing ribbon dragged behind the
-/// GameObject, built on the same per-frame billboarded-ribbon mesh approach as
-/// <see cref="LineRenderer"/>. Points are recorded when the transform moves more than
-/// <see cref="MinVertexDistance"/>; the ribbon fades tail→head over
-/// <see cref="Time"/> seconds with the material's vertex-color alpha.
+/// Unity TrailRenderer port: a camera-facing ribbon dragged behind the GameObject.
+/// Supports <see cref="Emitting"/> toggle, <see cref="StartColor"/> to <see cref="EndColor"/>
+/// gradient, smooth per-frame age fading, and camera-facing re-alignment on camera orbit.
 /// </summary>
 [AddComponentMenu("Effects/Trail Renderer")]
 public sealed class TrailRenderer : MonoBehaviour
@@ -29,10 +27,14 @@ public sealed class TrailRenderer : MonoBehaviour
     [SerializeField] private float _minVertexDistance = 0.1f;
     [SerializeField] private int _maxPoints = 128;
     [SerializeField] private Color _startColor = Color.White;
+    [SerializeField] private Color _endColor = new(1f, 1f, 1f, 0f);
+    [SerializeField] private bool _emitting = true;
 
     private readonly List<TrailPoint> _points = new();
     private Mesh? _mesh;
     private bool _meshDirty = true;
+    private Float3 _lastCameraPos;
+    private bool _hasLastCameraPos;
 
     private struct TrailPoint
     {
@@ -65,6 +67,25 @@ public sealed class TrailRenderer : MonoBehaviour
         set => _endWidth = value;
     }
 
+    public Color StartColor
+    {
+        get => _startColor;
+        set { _startColor = value; _meshDirty = true; }
+    }
+
+    public Color EndColor
+    {
+        get => _endColor;
+        set { _endColor = value; _meshDirty = true; }
+    }
+
+    /// <summary>When false, existing points continue aging and fading out without emitting new points.</summary>
+    public bool Emitting
+    {
+        get => _emitting;
+        set => _emitting = value;
+    }
+
     /// <summary>Minimum transform movement before a new point is recorded.</summary>
     public float MinVertexDistance
     {
@@ -78,6 +99,7 @@ public sealed class TrailRenderer : MonoBehaviour
     {
         _points.Clear();
         _meshDirty = true;
+        _hasLastCameraPos = false;
     }
 
     public override void OnRemovedFromScene()
@@ -95,23 +117,32 @@ public sealed class TrailRenderer : MonoBehaviour
 
     public override void Update()
     {
-        float dt = XEngine.Runtime.Time.DeltaTime;
+        Step(XEngine.Runtime.Time.DeltaTime);
+    }
+
+    /// <summary>Advances point ages and records new vertices when <see cref="Emitting"/> is true.</summary>
+    public void Step(float dt)
+    {
         Float3 position = Transform.Position;
 
-        // Age out old points.
-        for (int i = _points.Count - 1; i >= 0; i--)
+        // Age out old points; mark dirty so vertex alpha fades smoothly every frame.
+        if (dt > 0f && _points.Count > 0)
         {
-            TrailPoint point = _points[i];
-            point.Age += dt;
-            _points[i] = point;
-            if (point.Age > _time)
+            for (int i = _points.Count - 1; i >= 0; i--)
             {
-                _points.RemoveAt(i);
-                _meshDirty = true;
+                TrailPoint point = _points[i];
+                point.Age += dt;
+                if (point.Age > _time)
+                    _points.RemoveAt(i);
+                else
+                    _points[i] = point;
             }
+            _meshDirty = true;
         }
 
-        // Record new points on movement.
+        if (!_emitting)
+            return;
+
         bool headMoved = _points.Count == 0
             || Float3.Length(position - _points[0].Position) >= _minVertexDistance;
         if (headMoved)
@@ -123,10 +154,52 @@ public sealed class TrailRenderer : MonoBehaviour
         }
     }
 
+    public int SortingLayer;
+    public int SortingOrder;
+
+    public string SortingLayerName
+    {
+        get => Rendering.SortingLayer.IDToName(SortingLayer);
+        set => SortingLayer = Rendering.SortingLayer.NameToID(value);
+    }
+
+    public SpriteMaskInteraction MaskInteraction = SpriteMaskInteraction.None;
+
+    [System.NonSerialized] private PropertyState? _propertyBlock;
+
+    public void SetPropertyBlock(MaterialPropertyBlock? properties)
+    {
+        _propertyBlock = properties == null || properties.IsEmpty
+            ? null
+            : MaterialPropertyBlock.CloneDeep(properties.State);
+    }
+
+    public void GetPropertyBlock(MaterialPropertyBlock properties)
+    {
+        ArgumentNullException.ThrowIfNull(properties);
+        properties.CopyFrom(_propertyBlock);
+    }
+
+    public bool HasPropertyBlock() => _propertyBlock != null && !_propertyBlock.IsEmpty;
+
+    public void Clear()
+    {
+        _points.Clear();
+        _meshDirty = true;
+    }
+
     public override void OnRenderCollect(Camera camera, List<IRenderable> renderables, List<IRenderableLight>? lights = null)
     {
         Material? material = _material?.Res;
         if (_points.Count < 2 || material == null) return;
+
+        Float3 camPos = camera.Transform.Position;
+        if (!_hasLastCameraPos || Float3.LengthSquared(camPos - _lastCameraPos) > 1e-6f)
+        {
+            _lastCameraPos = camPos;
+            _hasLastCameraPos = true;
+            _meshDirty = true;
+        }
 
         _mesh ??= CreateStripMesh();
         if (_meshDirty)
@@ -136,12 +209,14 @@ public sealed class TrailRenderer : MonoBehaviour
         }
         if (_mesh.Vertices.Length == 0) return;
 
-        renderables.Add(new MeshRenderable(_mesh, material, Float4x4.Identity,
-            GameObject?.LayerIndex ?? 0));
+        RenderableSortKey sortKey = SpriteSorting.ResolveSortKey(this, SortingLayer, SortingOrder);
+        var trailRenderable = new MeshRenderable(_mesh, material, Float4x4.Identity,
+            GameObject?.LayerIndex ?? 0, _propertyBlock,
+            sortKey: sortKey, maskInteraction: MaskInteraction);
+        trailRenderable.SetOwner(GameObject);
+        renderables.Add(trailRenderable);
     }
 
-    /// <summary>Rebuilds the camera-facing ribbon: per point, right = normalize(cross(toCamera,
-    /// tangent)); width lerps start→end across the trail; alpha fades with point age.</summary>
     private void RebuildMesh(Camera camera)
     {
         int segments = _points.Count - 1;
@@ -151,6 +226,7 @@ public sealed class TrailRenderer : MonoBehaviour
         var indices = new uint[segments * 6];
 
         Float3 cameraPosition = camera.Transform.Position;
+        Float3 cameraForward = camera.Transform.Forward;
         for (int i = 0; i <= segments; i++)
         {
             Float3 position = _points[i].Position;
@@ -160,19 +236,27 @@ public sealed class TrailRenderer : MonoBehaviour
                     ? _points[segments].Position - _points[segments - 1].Position
                     : _points[i + 1].Position - _points[i - 1].Position;
             Float3 toCamera = cameraPosition - position;
-            Float3 right = Float3.Normalize(Float3.Cross(toCamera, tangent));
-            if (Float3.Length(right) < 0.001f)
-                right = Float3.Normalize(Float3.Cross(Float3.Cross(tangent, toCamera), tangent));
+            Float3 crossVec = Float3.Cross(toCamera, tangent);
+            Float3 right = Float3.LengthSquared(crossVec) > 1e-6f
+                ? Float3.Normalize(crossVec)
+                : Float3.LengthSquared(Float3.Cross(cameraForward, tangent)) > 1e-6f
+                    ? Float3.Normalize(Float3.Cross(cameraForward, tangent))
+                    : Float3.UnitX;
 
             float t = segments > 0 ? (float)i / segments : 0f;
             float width = Maths.Lerp(_startWidth, _endWidth, t) * 0.5f;
             float age01 = Maths.Clamp(_points[i].Age / _time, 0f, 1f);
-            float alpha = 1f - age01;
+            float alphaFade = 1f - age01;
+            Color grad = new(
+                Maths.Lerp(_startColor.R, _endColor.R, t),
+                Maths.Lerp(_startColor.G, _endColor.G, t),
+                Maths.Lerp(_startColor.B, _endColor.B, t),
+                Maths.Lerp(_startColor.A, _endColor.A, t) * alphaFade);
 
             vertices[i * 2] = position - right * width;
             vertices[i * 2 + 1] = position + right * width;
-            colors[i * 2] = new Color(_startColor.R, _startColor.G, _startColor.B, _startColor.A * alpha);
-            colors[i * 2 + 1] = colors[i * 2];
+            colors[i * 2] = grad;
+            colors[i * 2 + 1] = grad;
             uvs[i * 2] = new Float2(t, 0f);
             uvs[i * 2 + 1] = new Float2(t, 1f);
         }

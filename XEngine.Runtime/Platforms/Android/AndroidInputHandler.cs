@@ -25,6 +25,7 @@ public sealed class AndroidInputHandler : IInputHandler, ITouchHistoryInputHandl
     private readonly bool[] _keyDown = new bool[MaxKeyCode + 1];
     private readonly bool[] _keyUp = new bool[MaxKeyCode + 1];
     private readonly TouchPoint[] _touches = new TouchPoint[MaxTouches];
+    private readonly bool[] _touchBegan = new bool[MaxTouches];
     private readonly bool[] _touchEnded = new bool[MaxTouches];
     private readonly TouchHistorySample[] _touchHistory = new TouchHistorySample[MaxTouches * MaxTouchHistorySamples];
     private readonly int[] _touchHistoryCounts = new int[MaxTouches];
@@ -112,7 +113,11 @@ public sealed class AndroidInputHandler : IInputHandler, ITouchHistoryInputHandl
     {
         if ((uint)index >= (uint)_touchCount)
             throw new ArgumentOutOfRangeException(nameof(index));
-        return _touches[index];
+        TouchPoint touch = _touches[index];
+        // Android delivers DOWN and the first MOVEs between two frames. The UI event system starts a
+        // pointer only on a Began phase it observes, so a move that overwrote the press before the
+        // frame read it dropped the whole tap. The press stays Began for the frame it arrived in.
+        return _touchBegan[index] ? touch with { Phase = TouchPhase.Began } : touch;
     }
 
     public int GetTouchHistoryCount(int touchIndex)
@@ -302,6 +307,7 @@ public sealed class AndroidInputHandler : IInputHandler, ITouchHistoryInputHandl
             index = _touchCount++;
         }
         _touchEnded[index] = false;
+        _touchBegan[index] = true;
         _touchHistoryCounts[index] = 0;
         _touches[index] = new TouchPoint(pointerId, new Float2(x, y), Math.Max(0f, pressure), TouchPhase.Began);
         if (_primaryPointerId < 0)
@@ -317,7 +323,9 @@ public sealed class AndroidInputHandler : IInputHandler, ITouchHistoryInputHandl
         int index = FindTouch(pointerId);
         if (index < 0)
             return;
-        _touches[index] = new TouchPoint(pointerId, new Float2(x, y), Math.Max(0f, pressure), TouchPhase.Moved);
+        // A sample that lands after the release of the same frame must not turn the release into a move.
+        TouchPhase phase = _touchEnded[index] ? _touches[index].Phase : TouchPhase.Moved;
+        _touches[index] = new TouchPoint(pointerId, new Float2(x, y), Math.Max(0f, pressure), phase);
         if (pointerId == _primaryPointerId)
             SetMouse(x, y, _mouseHeld, false, false);
     }
@@ -406,6 +414,26 @@ public sealed class AndroidInputHandler : IInputHandler, ITouchHistoryInputHandl
         _textInputState = _textInputState with { Composition = string.Empty };
     }
 
+    /// <summary>
+    /// Types a hardware key press into the focused text field. Android hands key events to the IME,
+    /// and only an IME turns them into text: a soft keyboard commits characters, while a physical
+    /// keyboard (emulators, Chromebooks, USB keyboards) reaches the player as key codes alone. While
+    /// a text field is active, printable keys take the soft keyboard's commit path instead.
+    /// </summary>
+    /// <returns>True when the event belongs to the text field and the game must not see it.</returns>
+    public bool TypeHardwareKey(int unicodeChar, bool pressed)
+    {
+        if (!_textInputState.IsActive || !IsTypeableText(unicodeChar))
+            return false;
+        if (pressed)
+            CommitText(((char)unicodeChar).ToString());
+        return true;
+    }
+
+    /// <summary>A character an IME would commit for a key; edits (Enter, Backspace, arrows) stay key events.</summary>
+    internal static bool IsTypeableText(int unicodeChar) =>
+        unicodeChar > 0 && unicodeChar <= char.MaxValue && !char.IsControl((char)unicodeChar);
+
     /// <summary>Commits text from IME without synthesizing a physical key event.</summary>
     public void CommitText(string text)
     {
@@ -492,10 +520,21 @@ public sealed class AndroidInputHandler : IInputHandler, ITouchHistoryInputHandl
         for (int read = 0; read < _touchCount; read++)
         {
             if (_touchEnded[read])
+            {
+                // A press that also ended inside the frame that first reported it still owes the UI
+                // its release: report it once as Ended, then drop it.
+                if (!_touchBegan[read])
+                    continue;
+                _touches[write] = _touches[read] with { Phase = TouchPhase.Ended };
+                _touchBegan[write] = false;
+                _touchEnded[write] = true;
+                write++;
                 continue;
+            }
             TouchPoint touch = _touches[read];
             primaryStillActive |= touch.PointerId == _primaryPointerId;
             _touches[write] = touch with { Phase = touch.Phase == TouchPhase.Began || touch.Phase == TouchPhase.Moved ? TouchPhase.Stationary : touch.Phase };
+            _touchBegan[write] = false;
             _touchEnded[write] = false;
             write++;
         }

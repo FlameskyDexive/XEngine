@@ -101,7 +101,6 @@ public static class ProjectBuilder
         {
             try
             {
-                Console.WriteLine($"[BEGIN]{args.Data}[END]");
                 var serializedData = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(args.Data));
                 var echoData = EchoObject.ReadFromString(serializedData);
                 var logData = Serializer.Deserialize<BuildSettingsPanel.BuildStatusReport>(echoData);
@@ -148,9 +147,6 @@ public static class ProjectBuilder
         // Ask for output folder
         EditorApplication.OpenFileDialog(FileDialogMode.SelectFolder, outputPath => {
             {
-                Runtime.Debug.Log($"{Project.Current.RootPath}");
-                Runtime.Debug.Log($"{outputPath}");
-
                 ProcessStartInfo psi = new ProcessStartInfo()
                 {
                     FileName = Environment.ProcessPath!,
@@ -159,14 +155,31 @@ public static class ProjectBuilder
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
                 };
-                progress = new BuildProgress();
                 var process = new System.Diagnostics.Process()
                 {
-                    StartInfo = psi
+                    StartInfo = psi,
+                    EnableRaisingEvents = true,
                 };
-                process.OutputDataReceived += ProcessBuildLog;
-                process.Start();
-                process.BeginOutputReadLine();
+                progress = new BuildProgress();
+                IDisposable buildScope = PlayerBuildLifecycle.Begin();
+                bool processStarted = false;
+                try
+                {
+                    ConsolePanel.OnPlayerBuildStarted();
+                    Runtime.Debug.Log($"{Project.Current.RootPath}");
+                    Runtime.Debug.Log($"{outputPath}");
+                    process.Exited += (_, _) => buildScope.Dispose();
+                    process.OutputDataReceived += ProcessBuildLog;
+                    processStarted = process.Start();
+                    if (!processStarted)
+                        throw new InvalidOperationException("The player build process did not start.");
+                    process.BeginOutputReadLine();
+                }
+                catch
+                {
+                    if (!processStarted) buildScope.Dispose();
+                    throw;
+                }
             }
         }, outputPath);
 
@@ -187,37 +200,96 @@ public static class ProjectBuilder
             return null;
         }
 
-        // Invocation output (CLI -o) wins; otherwise the active profile / shared default. Never
-        // persist that destination back into BuildSettings — a headless build of three profiles
-        // in a row must leave the project's authored output directory alone.
-        string destination = ResolvedBuildOptions.From(settings, outputPath).OutputDirectory;
+        Project? project = Project.Current;
+        if (project == null) return null;
+
+        BuildInvocationContext context = BuildInvocationContext.FromActive(project, settings, outputPath);
+        return StartBuildAsync(context, andRun);
+    }
+
+    /// <summary>
+    /// Start a player build targeting <paramref name="targetProfile"/> without switching
+    /// <see cref="BuildSettings.ActiveProfileGuid"/> or triggering editor script recompilation.
+    /// </summary>
+    public static BuildProgress StartBuildAsync(BuildProfileHandle targetProfile, bool andRun, string? outputPath = null)
+    {
+        BuildSettings? settings;
+        try
+        {
+            settings = EditorRegistries.GetSettings<BuildSettings>();
+        }
+        catch
+        {
+            Runtime.Debug.LogError("BuildSettings not found.");
+            return null;
+        }
+
+        Project? project = Project.Current;
+        if (project == null) return null;
+
+        BuildInvocationContext context = BuildInvocationContext.FromProfile(project, settings, targetProfile, outputPath);
+        return StartBuildAsync(context, andRun);
+    }
+
+    /// <summary>
+    /// Start a player build targeting <paramref name="pipelineId"/> without switching the active
+    /// profile in <see cref="BuildSettings"/>.
+    /// </summary>
+    public static BuildProgress StartBuildForPipelineAsync(string pipelineId, bool andRun, string? outputPath = null)
+    {
+        BuildSettings? settings;
+        try
+        {
+            settings = EditorRegistries.GetSettings<BuildSettings>();
+        }
+        catch
+        {
+            Runtime.Debug.LogError("BuildSettings not found.");
+            return null;
+        }
+
+        Project? project = Project.Current;
+        if (project == null) return null;
+
+        BuildInvocationContext context = BuildInvocationContext.FromPipeline(project, settings, pipelineId, outputPath);
+        return StartBuildAsync(context, andRun);
+    }
+
+    public static BuildProgress StartBuildAsync(BuildInvocationContext context, bool andRun)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        string destination = context.Options.OutputDirectory;
         if (string.IsNullOrWhiteSpace(destination)) return null;
 
-        var pipeline = ResolvePipeline(settings);
-
-        Runtime.Debug.Log($"[Build] Starting {pipeline.DisplayName} build to {destination}...", LogSeverity.Normal);
-
+        var pipeline = ResolvePipelineById(context.PipelineId);
         var progress = new BuildProgress();
-        var projectPath = Project.Current?.RootPath ?? "";
 
         var assetSettings = EditorRegistries.GetSettings<AssetSettings>();
-        if (assetSettings != null && assetSettings.AsyncAssetLoading)
+        IDisposable buildScope = PlayerBuildLifecycle.Begin();
+        try
         {
-            // Now that rendering is handled by a separate thread, we should be able to run
-            // the build in a separate thread as well without having any issues
-            System.Threading.Tasks.Task task = System.Threading.Tasks.Task.Run(() =>
+            if (assetSettings != null && assetSettings.AsyncAssetLoading)
             {
-                ProcessBuild(projectPath, pipeline, settings, destination, progress, andRun);
-            });
+                System.Threading.Tasks.Task task = System.Threading.Tasks.Task.Run(() =>
+                {
+                    ProcessBuild(context, pipeline, destination, progress, andRun, buildScope);
+                });
 
-            if (Program.BuildMode)
+                if (Program.BuildMode)
+                {
+                    task.Wait();
+                }
+            }
+            else
             {
-                task.Wait();
+                ProcessBuild(context, pipeline, destination, progress, andRun, buildScope);
             }
         }
-        else
+        catch
         {
-            ProcessBuild(projectPath, pipeline, settings, destination, progress, andRun);
+            buildScope.Dispose();
+            throw;
         }
 
         return progress;
@@ -225,44 +297,70 @@ public static class ProjectBuilder
 
     public static void ProcessBuild(string projectPath, BuildPipeline pipeline, BuildSettings settings, string outputPath, BuildProgress progress, bool andRun)
     {
-        try
-        {
-            Console.WriteLine($"[BEGIN]{projectPath}[END]");
-            var result = pipeline.BuildAsync(
-                projectPath, settings, outputPath, progress).GetAwaiter().GetResult();
-            if (result.Success)
-            {
-                var postErrors = BuildPostProcessor.RunAll(new BuildPostContext
-                {
-                    ProjectPath = projectPath,
-                    OutputDirectory = result.OutputPath,
-                    Platform = pipeline.Id,
-                });
-                if (postErrors.Count > 0)
-                {
-                    result.Success = false;
-                    result.Errors = string.Join(Environment.NewLine, postErrors);
-                    progress.Complete(result);
-                    HandleBuildResult(result);
-                    if (Program.BuildMode)
-                        Environment.ExitCode = 1;
-                    return;
-                }
-            }
-            if (andRun && result.Success)
-                result = LaunchBuildResult(projectPath, pipeline, result, settings, progress);
-            progress.Complete(result);
+        Project? project = Project.Current;
+        BuildInvocationContext? context = project != null
+            ? BuildInvocationContext.FromPipeline(project, settings, pipeline.Id, outputPath)
+            : null;
+        ProcessBuildCore(context, projectPath, settings, pipeline, outputPath, progress, andRun, PlayerBuildLifecycle.Begin());
+    }
 
-            HandleBuildResult(result);
-            if (Program.BuildMode)
-                Environment.ExitCode = result.Success ? 0 : 1;
-        }
-        catch (Exception ex)
+    private static void ProcessBuild(BuildInvocationContext context, BuildPipeline pipeline,
+        string outputPath, BuildProgress progress, bool andRun, IDisposable buildScope)
+        => ProcessBuildCore(context, context.Project.RootPath, context.Settings, pipeline, outputPath, progress, andRun, buildScope);
+
+    private static void ProcessBuildCore(BuildInvocationContext? context, string projectPath, BuildSettings settings,
+        BuildPipeline pipeline, string outputPath, BuildProgress progress, bool andRun, IDisposable buildScope)
+    {
+        using (buildScope)
         {
-            progress.Log($"FATAL: {ex.Message}", Runtime.LogSeverity.Error);
-            progress.Complete(new BuildResult { Success = false, Errors = ex.ToString(), });
-            if (Program.BuildMode)
-                Environment.ExitCode = 1;
+            try
+            {
+                ConsolePanel.OnPlayerBuildStarted();
+                if (context?.CacheSpec != null && XEngine.Editor.Build.PlatformCache.PlatformCacheManager.Current is { } cacheManager)
+                {
+                    progress.Log($"[Build] Waiting for platform cache '{context.CacheSpec.DisplayName}'...", 0.02f);
+                    cacheManager.FlushTargetAsync(context.CacheSpec.TargetKey).GetAwaiter().GetResult();
+                }
+
+                string targetLabel = context?.CacheSpec?.DisplayName ?? pipeline.Id;
+                Runtime.Debug.Log($"[Build] Starting {pipeline.DisplayName} build ({targetLabel}) to {outputPath}...", LogSeverity.Normal);
+                var result = context != null
+                    ? pipeline.BuildAsync(context, progress).GetAwaiter().GetResult()
+                    : pipeline.BuildAsync(projectPath, settings, outputPath, progress).GetAwaiter().GetResult();
+                if (result.Success)
+                {
+                    var postErrors = BuildPostProcessor.RunAll(new BuildPostContext
+                    {
+                        ProjectPath = projectPath,
+                        OutputDirectory = result.OutputPath,
+                        Platform = pipeline.Id,
+                    });
+                    if (postErrors.Count > 0)
+                    {
+                        result.Success = false;
+                        result.Errors = string.Join(Environment.NewLine, postErrors);
+                        progress.Complete(result);
+                        HandleBuildResult(result);
+                        if (Program.BuildMode)
+                            Environment.ExitCode = 1;
+                        return;
+                    }
+                }
+                if (andRun && result.Success)
+                    result = LaunchBuildResult(projectPath, pipeline, result, settings, progress);
+                progress.Complete(result);
+
+                HandleBuildResult(result);
+                if (Program.BuildMode)
+                    Environment.ExitCode = result.Success ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                progress.Log($"FATAL: {ex.Message}", Runtime.LogSeverity.Error);
+                progress.Complete(new BuildResult { Success = false, Errors = ex.ToString(), });
+                if (Program.BuildMode)
+                    Environment.ExitCode = 1;
+            }
         }
     }
 
@@ -331,8 +429,11 @@ public static class ProjectBuilder
     /// is a hard error rather than a silent desktop build.
     /// </summary>
     internal static BuildPipeline ResolvePipeline(BuildSettings settings)
+        => ResolvePipelineById(settings.ActivePipelineId ?? "");
+
+    internal static BuildPipeline ResolvePipelineById(string wanted)
     {
-        string wanted = settings.ActivePipelineId ?? "";
+        wanted ??= "";
 
         // First registered non-abstract BuildPipeline subclass whose Id matches.
         foreach (var type in ScriptAssemblyManager.GetAllTypes())

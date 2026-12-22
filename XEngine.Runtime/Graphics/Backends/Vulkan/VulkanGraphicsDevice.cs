@@ -63,6 +63,9 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
     private Extent2D _swapchainExtent;
     private Image[] _swapchainImages = Array.Empty<Image>();
     private bool[] _swapchainImageInitialized = Array.Empty<bool>();
+    private Fence[] _imagesInFlight = Array.Empty<Fence>();
+    private bool _swapchainVSync;
+    private PresentModeKHR _swapchainPresentMode;
     private ImageView[] _swapchainImageViews = Array.Empty<ImageView>();
     private Framebuffer[] _swapchainFramebuffers = Array.Empty<Framebuffer>();
     private RenderPass _swapchainRenderPass;
@@ -76,16 +79,19 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
     private CommandPool _commandPool;
     // One-shot uploads / off-frame Execute() used to vkAllocate+vkFree a command buffer per
     // Texture2D.FromFile. Intel ICDs return VK_ERROR_OUT_OF_HOST_MEMORY from
-    // vkBeginCommandBuffer after a few hundred of those in one editor tick (Icey G3).
+    // vkBeginCommandBuffer after a few hundred of those in one editor tick.
     private CommandPool _transientCommandPool;
     private readonly Stack<VkCommandBuffer> _transientCommandFree = new();
     private int _transientCommandLive;
     private const int MaxCachedTransientCommandBuffers = 16;
     private const int MaxPendingRetireBeforeDrain = 8;
     private const uint DescriptorPoolCapacity = 4096;
-    // A pathological UI frame can contain tens of thousands of state changes. Keep growth bounded
-    // while leaving enough headroom for the editor's largest detached-surface frame.
-    private const int MaxDescriptorPoolsPerFrame = 64;
+    // A pathological UI frame can contain tens of thousands of state changes, and a full 桃园
+    // play frame (~14k draws, each state change re-dirtying the descriptor set) exhausted the old
+    // 64-pool cap (262144 sets) in one frame. Overflow pools are created lazily and REUSED by the
+    // frame slot after every BeginFrame reset, so peak memory stays at the busiest frame ever
+    // seen; 256 pools ≈ 1M sets per frame covers it with headroom.
+    private const int MaxDescriptorPoolsPerFrame = 256;
     // Per-frame descriptor pools: one primary pool per frame-in-flight slot, with lazily-created
     // overflow pools for frames whose draw count exceeds the normal capacity. BeginFrame resets
     // every pool in the slot after its fence completes, so descriptor sets remain frame-owned.
@@ -117,6 +123,10 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
     private int _requestedResizeHeight = -1;
     private ulong _fenceValue;
     private int _suboptimalCount;
+    // SUBOPTIMAL acquire/present results in a row, without an optimal frame between them. Each one
+    // schedules a swapchain recreation until MaxSuboptimalStreak, then the chain is kept.
+    private int _suboptimalStreak;
+    private bool _frameSawSuboptimal;
     private uint _nextHandle = 1;
 
     // Frame timestamps use two fixed query slots per in-flight frame. Query results are read only
@@ -247,6 +257,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         _swapchainImages.Length > 0 ? _swapchainImages[_currentImageIndex] : default;
     internal Image CurrentColorImage => HasSwapchain ? CurrentSwapchainImage : _headlessImage;
     internal bool HasSwapchain => _swapchain.Handle != 0;
+    public bool IsSwapchainSrgb => HasSwapchain && (_swapchainFormat is Format.B8G8R8A8Srgb or Format.R8G8B8A8Srgb);
     internal Format CurrentColorFormat => HasSwapchain ? _swapchainFormat : Format.R8G8B8A8Unorm;
     internal RenderPass CurrentRenderPass => HasSwapchain ? _swapchainLoadRenderPass : _headlessRenderPass;
     internal Framebuffer CurrentFramebuffer => HasSwapchain ? CurrentSwapchainFramebuffer : _headlessFramebuffer;
@@ -256,7 +267,9 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
     internal ulong UniformBufferOffsetAlignment { get; private set; } = 1;
     // Anisotropy is opt-in at logical-device creation time. Keep this at one until the
     // physical-device feature has been both reported and enabled.
-    internal float MaxSamplerAnisotropy { get; private set; } = 1f;
+    internal float MaxSamplerAnisotropy => Math.Min(MaxSupportedSamplerAnisotropy, 8f);
+    internal float MaxSupportedSamplerAnisotropy { get; private set; } = 1f;
+    internal float MaxSamplerLodBias { get; private set; }
     // Whether the logical device was created with fillModeNonSolid (wireframe debug view).
     private bool _fillModeNonSolid;
     internal Dictionary<uint, VkImageResource> Images => _images;
@@ -410,6 +423,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         DestroyAllPresentationSurfaces();
         DestroyHeadlessRenderTarget();
         DestroySyncAndPool();
+        DestroyFrameUniformArenas();
         DestroyDescriptorPool();
         if (_timestampQueryPool.Handle != 0)
         {
@@ -497,6 +511,9 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         state.SwapchainExtent = _swapchainExtent;
         state.SwapchainImages = _swapchainImages;
         state.SwapchainImageInitialized = _swapchainImageInitialized;
+        state.ImagesInFlight = _imagesInFlight;
+        state.SwapchainVSync = _swapchainVSync;
+        state.SwapchainPresentMode = _swapchainPresentMode;
         state.RenderFinished = _renderFinished;
         state.SwapchainImageViews = _swapchainImageViews;
         state.SwapchainFramebuffers = _swapchainFramebuffers;
@@ -507,6 +524,8 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         state.RequestedResizeWidth = _requestedResizeWidth;
         state.RequestedResizeHeight = _requestedResizeHeight;
         state.SuboptimalCount = _suboptimalCount;
+        state.SuboptimalStreak = _suboptimalStreak;
+        state.FrameSawSuboptimal = _frameSawSuboptimal;
     }
 
     private void StoreActivePresentationSurface()
@@ -538,6 +557,9 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         _swapchainExtent = default;
         _swapchainImages = Array.Empty<Image>();
         _swapchainImageInitialized = Array.Empty<bool>();
+        _imagesInFlight = Array.Empty<Fence>();
+        _swapchainVSync = false;
+        _swapchainPresentMode = default;
         _renderFinished = Array.Empty<Semaphore>();
         _swapchainImageViews = Array.Empty<ImageView>();
         _swapchainFramebuffers = Array.Empty<Framebuffer>();
@@ -548,6 +570,8 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         _requestedResizeWidth = -1;
         _requestedResizeHeight = -1;
         _suboptimalCount = 0;
+        _suboptimalStreak = 0;
+        _frameSawSuboptimal = false;
     }
 
     private void LoadPresentationSurfaceState(VulkanPresentationSurfaceState state)
@@ -559,6 +583,9 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         _swapchainExtent = state.SwapchainExtent;
         _swapchainImages = state.SwapchainImages;
         _swapchainImageInitialized = state.SwapchainImageInitialized;
+        _imagesInFlight = state.ImagesInFlight;
+        _swapchainVSync = state.SwapchainVSync;
+        _swapchainPresentMode = state.SwapchainPresentMode;
         _renderFinished = state.RenderFinished;
         _swapchainImageViews = state.SwapchainImageViews;
         _swapchainFramebuffers = state.SwapchainFramebuffers;
@@ -569,6 +596,8 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         _requestedResizeWidth = state.RequestedResizeWidth;
         _requestedResizeHeight = state.RequestedResizeHeight;
         _suboptimalCount = state.SuboptimalCount;
+        _suboptimalStreak = state.SuboptimalStreak;
+        _frameSawSuboptimal = state.FrameSawSuboptimal;
     }
 
     private void DestroyAllPresentationSurfaces()
@@ -609,6 +638,9 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         public Extent2D SwapchainExtent;
         public Image[] SwapchainImages = Array.Empty<Image>();
         public bool[] SwapchainImageInitialized = Array.Empty<bool>();
+        public Fence[] ImagesInFlight = Array.Empty<Fence>();
+        public bool SwapchainVSync;
+        public PresentModeKHR SwapchainPresentMode;
         public Semaphore[] RenderFinished = Array.Empty<Semaphore>();
         public ImageView[] SwapchainImageViews = Array.Empty<ImageView>();
         public Framebuffer[] SwapchainFramebuffers = Array.Empty<Framebuffer>();
@@ -619,6 +651,8 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         public int RequestedResizeWidth = -1;
         public int RequestedResizeHeight = -1;
         public int SuboptimalCount;
+        public int SuboptimalStreak;
+        public bool FrameSawSuboptimal;
     }
 
     public void BeginFrame()
@@ -820,6 +854,8 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
     private void BeginFrameLocked()
     {
         EnsureInitialized();
+        if (HasSwapchain && _windowSurface != null && _windowSurface.VSync != _swapchainVSync)
+            _swapchainResizePending = true;
         ApplyPendingResize();
         RetireCompletedSubmissions();
         if (!HasSwapchain)
@@ -832,6 +868,11 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         long waitStart = System.Diagnostics.Stopwatch.GetTimestamp();
         WaitForFence(fence, "vkWaitForFences(frame)");
         LastFrameFenceWaitMs = System.Diagnostics.Stopwatch.GetElapsedTime(waitStart).TotalMilliseconds;
+        for (int i = 0; i < _imagesInFlight.Length; i++)
+        {
+            if (_imagesInFlight[i].Handle == fence.Handle)
+                _imagesInFlight[i] = default;
+        }
         PublishTimestampFrame(_currentFrame);
         PublishOcclusionResults(_currentFrame);
 
@@ -860,11 +901,23 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             throw new InvalidOperationException($"vkAcquireNextImageKHR failed: {acquire}");
         }
 
-        // A suboptimal image is usable for this frame, but the surface no longer exactly matches
-        // the swapchain. Recreate before the following frame instead of repeatedly presenting a
-        // stale image, which manifests as an intermittent flash on resize/DPI transitions.
+        // A suboptimal image is usable for this frame, but the surface no longer exactly matches the
+        // swapchain. Recreate before the following frame instead of repeatedly presenting a stale
+        // image, which manifests as an intermittent flash on resize/DPI transitions. Only until it
+        // becomes clear that recreating changes nothing: see ShouldRecreateForSuboptimal.
         if (acquire == Result.SuboptimalKhr)
-            _swapchainResizePending = true;
+            NoteSuboptimalResult();
+
+        // Per-swapchain-image in-flight fence tracking: under triple-buffered Immediate/Mailbox,
+        // wait if a different frame slot still has GPU work referencing this swapchain image
+        // before resetting our current slot's fence and recording into the image.
+        if (_currentImageIndex < (uint)_imagesInFlight.Length)
+        {
+            Fence imageFence = _imagesInFlight[_currentImageIndex];
+            if (imageFence.Handle != 0 && imageFence.Handle != fence.Handle)
+                WaitForFence(imageFence, "vkWaitForFences(imageInFlight)");
+            _imagesInFlight[_currentImageIndex] = fence;
+        }
 
         _vk.ResetFences(_device, 1, &fence);
 
@@ -946,15 +999,49 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         else if (present == Result.SuboptimalKhr)
         {
             _suboptimalCount++;
-            _swapchainResizePending = true;
-            if (_suboptimalCount % 60 == 1)
-                Debug.LogWarning($"Vulkan present returned SuboptimalKhr ({_suboptimalCount} times); scheduling swapchain recreation.");
+            NoteSuboptimalResult();
         }
         else if (present != Result.Success)
             Debug.LogWarning($"vkQueuePresentKHR failed: {present}");
 
+        if (!_frameSawSuboptimal)
+            _suboptimalStreak = 0;
+        _frameSawSuboptimal = false;
+
         _currentFrame = (_currentFrame + 1) % MaxFramesInFlight;
         _fenceValue++;
+    }
+
+    // SUBOPTIMAL results (acquire or present) in a row that may each schedule a swapchain
+    // recreation before the chain is kept as is.
+    internal const int MaxSuboptimalStreak = 8;
+
+    /// <summary>
+    /// Whether a SUBOPTIMAL acquire/present still schedules a swapchain recreation, given how many
+    /// such results have arrived in a row. Desktop resize and DPI transitions are transient: a few
+    /// recreations until a frame presents optimally again. A landscape app on a portrait panel is
+    /// not: the surface reports a Rotate90 current transform while the identity pre-transform keeps
+    /// app pixels upright, and Android drivers return SUBOPTIMAL for every frame of such a chain, so
+    /// an unbounded rule destroys and recreates the swapchain every frame for the whole run.
+    /// </summary>
+    internal static bool ShouldRecreateForSuboptimal(int suboptimalStreak) =>
+        suboptimalStreak <= MaxSuboptimalStreak;
+
+    private void NoteSuboptimalResult()
+    {
+        _frameSawSuboptimal = true;
+        _suboptimalStreak++;
+        if (ShouldRecreateForSuboptimal(_suboptimalStreak))
+        {
+            _swapchainResizePending = true;
+            if (_suboptimalStreak == 1)
+                Debug.LogWarning("Vulkan surface is suboptimal; scheduling swapchain recreation.");
+        }
+        else if (_suboptimalStreak == MaxSuboptimalStreak + 1)
+        {
+            Debug.LogWarning(
+                "Vulkan surface is still suboptimal after repeated swapchain recreations; keeping this chain until the surface changes.");
+        }
     }
 
     public void Resize(int width, int height)
@@ -964,9 +1051,22 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             if (width < 0 || height < 0 || _surface.Handle == 0)
                 return;
 
+            // Ignore redundant same-size notifications (e.g. spurious WM_SIZE / show / DPI
+            // callbacks at identical framebuffer dimensions) so we do not destroy and recreate
+            // the live swapchain and flash the window black.
+            if (HasSwapchain && !_swapchainResizePending
+                && width > 0 && height > 0
+                && (uint)width == _swapchainExtent.Width
+                && (uint)height == _swapchainExtent.Height)
+            {
+                return;
+            }
+
             _requestedResizeWidth = width;
             _requestedResizeHeight = height;
             _swapchainResizePending = true;
+            // A real surface change is the other way out of a permanently suboptimal chain.
+            _suboptimalStreak = 0;
             if (_initialized && !_frameBegun)
                 ApplyPendingResize();
         }
@@ -1104,6 +1204,53 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
     private List<VkFramebufferResource> _frameCmdFramebuffers = null!;
     private readonly (VkCommandBuffer Cmd, List<Sampler> Samplers, List<VkBufferResource> Buffers, List<VkImageResource> Images, List<VkFramebufferResource> Framebuffers)?[] _frameRecordingRetire
         = new (VkCommandBuffer, List<Sampler>, List<VkBufferResource>, List<VkImageResource>, List<VkFramebufferResource>)?[MaxFramesInFlight];
+
+    internal const ulong PersistentFrameUniformArenaSize = 2 * 1024 * 1024;
+    private readonly VkBufferResource?[] _frameUniformArenas = new VkBufferResource?[MaxFramesInFlight];
+
+    internal bool IsFrameRecordingActive => _frameCmdActive;
+
+    internal VkBufferResource? GetOrCreateFrameUniformArena()
+    {
+        if (!_frameCmdActive)
+            return null;
+        int slot = _currentFrame;
+        VkBufferResource? arena = _frameUniformArenas[slot];
+        if (arena == null)
+        {
+            CreateBuffer(
+                PersistentFrameUniformArenaSize,
+                BufferUsageFlags.UniformBufferBit,
+                MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
+                out Silk.NET.Vulkan.Buffer buffer,
+                out DeviceMemory memory);
+            void* mapped;
+            Check(_vk.MapMemory(_device, memory, 0, PersistentFrameUniformArenaSize, 0, &mapped), "vkMapMemory(frame uniform arena)");
+            arena = new VkBufferResource
+            {
+                Buffer = buffer,
+                Memory = memory,
+                Size = PersistentFrameUniformArenaSize,
+                Type = BufferType.UniformBuffer,
+                Dynamic = true,
+                Mapped = (IntPtr)mapped,
+            };
+            _frameUniformArenas[slot] = arena;
+        }
+        return arena;
+    }
+
+    private void DestroyFrameUniformArenas()
+    {
+        for (int i = 0; i < _frameUniformArenas.Length; i++)
+        {
+            if (_frameUniformArenas[i] is { } arena)
+            {
+                DestroyBuffer(arena);
+                _frameUniformArenas[i] = null;
+            }
+        }
+    }
 
     private void StartFrameRecording()
     {
@@ -1812,11 +1959,49 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             throw;
         }
 
+        int[] samplerToTextureIndex = new int[plan.Bindings.Length];
+        string[] samplerTextureNames = new string[plan.Bindings.Length];
+        for (int i = 0; i < plan.Bindings.Length; i++)
+        {
+            samplerToTextureIndex[i] = -1;
+            samplerTextureNames[i] = string.Empty;
+            if (plan.Bindings[i].Slot.Kind != ShaderBindingKind.Sampler)
+                continue;
+            int samplerSlot = plan.Bindings[i].Slot.Slot;
+            int texBindingIdx = -1;
+            string texName = string.Empty;
+            for (int t = 0; t < plan.Bindings.Length; t++)
+            {
+                if (plan.Bindings[t].Slot.Kind == ShaderBindingKind.Texture && plan.Bindings[t].Slot.Slot == samplerSlot)
+                {
+                    texBindingIdx = t;
+                    texName = plan.Bindings[t].Slot.Name;
+                    break;
+                }
+            }
+            if (texBindingIdx < 0)
+            {
+                for (int t = 0; t < plan.Bindings.Length; t++)
+                {
+                    if (plan.Bindings[t].Slot.Kind == ShaderBindingKind.Texture)
+                    {
+                        texBindingIdx = t;
+                        texName = plan.Bindings[t].Slot.Name;
+                        break;
+                    }
+                }
+            }
+            samplerToTextureIndex[i] = texBindingIdx;
+            samplerTextureNames[i] = texName;
+        }
+
         var resource = new VkShaderLayoutResource
         {
             DescriptorSetLayout = descriptorSetLayout,
             PipelineLayout = pipelineLayout,
             Plan = plan,
+            SamplerToTextureBindingIndex = samplerToTextureIndex,
+            SamplerTextureNames = samplerTextureNames,
         };
         _shaderLayouts.Add(variant.Id, resource);
         return resource;
@@ -2063,9 +2248,10 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
                         SrcColorBlendFactor = VulkanFormats.ToBlendFactor(raster.BlendSrc),
                         DstColorBlendFactor = VulkanFormats.ToBlendFactor(raster.BlendDst),
                         ColorBlendOp = VulkanFormats.ToBlendOp(raster.Blend),
-                        SrcAlphaBlendFactor = VulkanFormats.ToBlendFactor(raster.BlendSrc),
-                        DstAlphaBlendFactor = VulkanFormats.ToBlendFactor(raster.BlendDst),
-                        AlphaBlendOp = VulkanFormats.ToBlendOp(raster.Blend),
+                        // Separate alpha blend factors (falls back to AlphaBlendFactor(BlendSrc/Dst) when unset).
+                        SrcAlphaBlendFactor = VulkanFormats.ToBlendFactor(raster.BlendSrcAlpha),
+                        DstAlphaBlendFactor = VulkanFormats.ToBlendFactor(raster.BlendDstAlpha),
+                        AlphaBlendOp = VulkanFormats.ToBlendOp(raster.BlendAlpha),
                         ColorWriteMask = (ColorComponentFlags)raster.ColorMask,
                     };
                 }
@@ -2204,37 +2390,37 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         }
         if (!_vertexArrays.TryGetValue(vertexArrayHandle, out VkVertexArrayResource? vertexArray))
             throw new InvalidOperationException($"Vulkan PSO references unknown vertex array {vertexArrayHandle}.");
+        VertexFormat format = vertexArray.Format;
         VertexFormat? instanceFormat = vertexArray.InstanceFormat;
-        bindings = instanceFormat == null
-            ?
-            [
-                new VertexInputBindingDescription
-                {
-                    Binding = 0,
-                    Stride = (uint)vertexArray.Format.Size,
-                    InputRate = VertexInputRate.Vertex,
-                },
-            ]
-            :
-            [
-                new VertexInputBindingDescription
-                {
-                    Binding = 0,
-                    Stride = (uint)vertexArray.Format.Size,
-                    InputRate = VertexInputRate.Vertex,
-                },
-                new VertexInputBindingDescription
-                {
-                    Binding = 1,
-                    Stride = (uint)instanceFormat.Size,
-                    InputRate = VertexInputRate.Instance,
-                },
-            ];
+        VertexFormat.VertexStream[] streams = format.Streams;
+        bindings = new VertexInputBindingDescription[streams.Length + (instanceFormat == null ? 0 : 1)];
+        for (int i = 0; i < streams.Length; i++)
+        {
+            VertexFormat.VertexStream stream = streams[i];
+            bindings[i] = new VertexInputBindingDescription
+            {
+                Binding = (uint)stream.BindingIndex,
+                Stride = (uint)stream.Stride,
+                InputRate = VertexInputRate.Vertex,
+            };
+        }
+        uint instanceBinding = (uint)streams.Length;
+        if (instanceFormat != null)
+        {
+            if (instanceFormat.Streams.Length != 1)
+                throw new NotSupportedException("Vulkan instance input currently supports one vertex-buffer stream.");
+            bindings[^1] = new VertexInputBindingDescription
+            {
+                Binding = instanceBinding,
+                Stride = (uint)instanceFormat.GetStreamStride(instanceFormat.Streams[0].SourceStream),
+                InputRate = VertexInputRate.Instance,
+            };
+        }
         VertexFormat.Element[] vertexElements = vertexArray.Format.Elements;
         VertexFormat.Element[] instanceElements = instanceFormat?.Elements ?? [];
         attributes = new VertexInputAttributeDescription[vertexElements.Length + instanceElements.Length];
-        int count = AddVertexInputAttributes(attributes, 0, vertexElements, 0, perInstance: false, shaderInputLayout);
-        count = AddVertexInputAttributes(attributes, count, instanceElements, 1, perInstance: true, shaderInputLayout);
+        int count = AddVertexInputAttributes(attributes, 0, vertexElements, 0, perInstance: false, shaderInputLayout, format);
+        count = AddVertexInputAttributes(attributes, count, instanceElements, instanceBinding, perInstance: true, shaderInputLayout, instanceFormat);
         Array.Resize(ref attributes, count);
     }
 
@@ -2244,7 +2430,8 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         VertexFormat.Element[] elements,
         uint binding,
         bool perInstance,
-        ShaderVertexInputLayout? shaderInputLayout)
+        ShaderVertexInputLayout? shaderInputLayout,
+        VertexFormat? streamFormat = null)
     {
         for (int i = 0; i < elements.Length; i++)
         {
@@ -2263,7 +2450,9 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             attributes[destinationOffset++] = new VertexInputAttributeDescription
             {
                 Location = location,
-                Binding = binding,
+                Binding = !perInstance && streamFormat != null
+                    ? (uint)streamFormat.GetBindingIndex(element.Stream)
+                    : binding,
                 Format = VulkanFormats.ToVertexFormat(element.Type, element.Count, element.Normalized),
                 Offset = (uint)element.Offset,
             };
@@ -2338,27 +2527,43 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         {
             SrcSubpass = Vk.SubpassExternal,
             DstSubpass = 0,
-            SrcStageMask = PipelineStageFlags.VertexShaderBit | PipelineStageFlags.FragmentShaderBit,
+            SrcStageMask = PipelineStageFlags.VertexShaderBit |
+                           PipelineStageFlags.FragmentShaderBit |
+                           PipelineStageFlags.ColorAttachmentOutputBit |
+                           PipelineStageFlags.EarlyFragmentTestsBit |
+                           PipelineStageFlags.LateFragmentTestsBit,
             DstStageMask = PipelineStageFlags.ColorAttachmentOutputBit |
                            PipelineStageFlags.EarlyFragmentTestsBit |
                            PipelineStageFlags.LateFragmentTestsBit,
-            SrcAccessMask = AccessFlags.ShaderReadBit,
-            DstAccessMask = AccessFlags.ColorAttachmentReadBit |
+            SrcAccessMask = AccessFlags.ShaderReadBit |
                             AccessFlags.ColorAttachmentWriteBit |
                             AccessFlags.DepthStencilAttachmentWriteBit,
-            DependencyFlags = DependencyFlags.ByRegionBit,
+            DstAccessMask = AccessFlags.ColorAttachmentReadBit |
+                            AccessFlags.ColorAttachmentWriteBit |
+                            AccessFlags.DepthStencilAttachmentReadBit |
+                            AccessFlags.DepthStencilAttachmentWriteBit,
+            DependencyFlags = 0,
         };
         dependencies[1] = new SubpassDependency
         {
             SrcSubpass = 0,
             DstSubpass = Vk.SubpassExternal,
             SrcStageMask = PipelineStageFlags.ColorAttachmentOutputBit |
+                           PipelineStageFlags.EarlyFragmentTestsBit |
                            PipelineStageFlags.LateFragmentTestsBit,
-            DstStageMask = PipelineStageFlags.VertexShaderBit | PipelineStageFlags.FragmentShaderBit,
+            DstStageMask = PipelineStageFlags.VertexShaderBit |
+                           PipelineStageFlags.FragmentShaderBit |
+                           PipelineStageFlags.ColorAttachmentOutputBit |
+                           PipelineStageFlags.EarlyFragmentTestsBit |
+                           PipelineStageFlags.LateFragmentTestsBit,
             SrcAccessMask = AccessFlags.ColorAttachmentWriteBit |
                             AccessFlags.DepthStencilAttachmentWriteBit,
-            DstAccessMask = AccessFlags.ShaderReadBit,
-            DependencyFlags = DependencyFlags.ByRegionBit,
+            DstAccessMask = AccessFlags.ShaderReadBit |
+                            AccessFlags.ColorAttachmentReadBit |
+                            AccessFlags.ColorAttachmentWriteBit |
+                            AccessFlags.DepthStencilAttachmentReadBit |
+                            AccessFlags.DepthStencilAttachmentWriteBit,
+            DependencyFlags = 0,
         };
         var createInfo = new RenderPassCreateInfo
         {
@@ -2529,7 +2734,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         };
 
         List<string> extensions = GetRequiredInstanceExtensions(
-            OperatingSystem.IsAndroid(),
+            RuntimeUtils.IsAndroid(),
             RuntimeUtils.IsHarmonyOS(),
             RuntimeInformation.IsOSPlatform(OSPlatform.Windows),
             RuntimeInformation.IsOSPlatform(OSPlatform.OSX));
@@ -2804,12 +3009,9 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             FillModeNonSolid = supportedFeatures.FillModeNonSolid,
         };
         _fillModeNonSolid = supportedFeatures.FillModeNonSolid;
+        MaxSamplerLodBias = properties.Limits.MaxSamplerLodBias;
         if (supportedFeatures.SamplerAnisotropy)
-        {
-            // Eight samples is sufficient for the built-in ground plane at grazing angles,
-            // while avoiding an unbounded per-sample cost on mobile hardware.
-            MaxSamplerAnisotropy = Math.Clamp(properties.Limits.MaxSamplerAnisotropy, 1f, 8f);
-        }
+            MaxSupportedSamplerAnisotropy = properties.Limits.MaxSamplerAnisotropy;
         fixed (DeviceQueueCreateInfo* qPtr = queueInfos)
         {
             var ci = new DeviceCreateInfo
@@ -3246,9 +3448,11 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
 
         _swapchainExtent = new Extent2D(width, height);
         SurfaceTransformFlagsKHR preTransform = SelectSwapchainPreTransform(caps);
-        Debug.Log($"Vulkan swapchain: surface={fbW}x{fbH}, extent={width}x{height}, currentTransform={caps.CurrentTransform}, supportedTransforms={caps.SupportedTransforms}, preTransform={preTransform}, extentWaitMs={extentWaitMilliseconds}.");
 
-        uint imageCount = caps.MinImageCount + 1;
+        // Request triple buffering (>= 3 images when the surface allows it) so Windows DWM can
+        // keep compositing the front image while the engine alternates cleanly between the other
+        // two buffers, making ImmediateKhr safe and flash-free on GPUs without MailboxKhr (Intel Arc).
+        uint imageCount = Math.Max(caps.MinImageCount + 1, 3u);
         if (caps.MaxImageCount > 0 && imageCount > caps.MaxImageCount)
             imageCount = caps.MaxImageCount;
 
@@ -3257,6 +3461,15 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         var presentModes = new PresentModeKHR[presentModeCount];
         fixed (PresentModeKHR* modes = presentModes)
             _khrSurface.GetPhysicalDeviceSurfacePresentModes(_physicalDevice, _surface, ref presentModeCount, modes);
+
+        bool desiredVSync = _windowSurface?.VSync ?? _options.VSync;
+        PresentModeKHR presentMode = SelectPresentMode(
+            desiredVSync,
+            presentModes,
+            allowImmediate: ShouldAllowImmediatePresent(OperatingSystem.IsWindows(), imageCount));
+        _swapchainVSync = desiredVSync;
+        _swapchainPresentMode = presentMode;
+        Debug.Log($"Vulkan swapchain: surface={fbW}x{fbH}, extent={width}x{height}, images={imageCount}, format={_swapchainFormat}, presentMode={presentMode}, currentTransform={caps.CurrentTransform}, supportedTransforms={caps.SupportedTransforms}, preTransform={preTransform}, extentWaitMs={extentWaitMilliseconds}.");
 
         var sci = new SwapchainCreateInfoKHR
         {
@@ -3273,7 +3486,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             // into CurrentTransform in that case rotates an already-oriented frame a second time.
             PreTransform = preTransform,
             CompositeAlpha = CompositeAlphaFlagsKHR.OpaqueBitKhr,
-            PresentMode = SelectPresentMode(_windowSurface?.VSync ?? _options.VSync, presentModes),
+            PresentMode = presentMode,
             Clipped = true,
             OldSwapchain = oldSwapchain,
         };
@@ -3323,6 +3536,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         CreateSwapchainRenderPass();
         _swapchainFramebuffers = new Framebuffer[actualCount];
         _swapchainImageInitialized = new bool[actualCount];
+        _imagesInFlight = new Fence[actualCount];
         _renderFinished = new Semaphore[actualCount];
         for (int i = 0; i < actualCount; i++)
         {
@@ -3342,7 +3556,39 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         }
     }
 
-    internal static PresentModeKHR SelectPresentMode(bool vsync, ReadOnlySpan<PresentModeKHR> available)
+    private static bool IsFifoPresentOverrideActive()
+    {
+        string? env = Environment.GetEnvironmentVariable("XENGINE_VK_PRESENT");
+        if (string.Equals(env, "fifo", StringComparison.OrdinalIgnoreCase))
+            return true;
+        string[] args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--vk-present=fifo", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// On Windows DWM, GPUs that omit <c>VK_PRESENT_MODE_MAILBOX_KHR</c> (notably Intel Arc/Iris/UHD)
+    /// expose only <c>IMMEDIATE_KHR</c> and <c>FIFO_KHR</c>. With triple buffering
+    /// (<paramref name="swapchainImageCount"/> &gt;= 3) and per-image in-flight fence tracking,
+    /// <c>IMMEDIATE_KHR</c> safely avoids overwriting the DWM-composited front image while unlocking
+    /// uncapped frame rates when VSync is off. Double-buffered surfaces (count &lt; 3) or diagnostic
+    /// <c>--vk-present=fifo</c> / <c>XENGINE_VK_PRESENT=fifo</c> fall back to <c>FIFO_KHR</c>.
+    /// </summary>
+    internal static bool ShouldAllowImmediatePresent(bool isWindows, uint swapchainImageCount = 3)
+    {
+        if (IsFifoPresentOverrideActive())
+            return false;
+        return !isWindows || swapchainImageCount >= 3;
+    }
+
+    internal static PresentModeKHR SelectPresentMode(
+        bool vsync,
+        ReadOnlySpan<PresentModeKHR> available,
+        bool allowImmediate = true)
     {
         if (vsync) return PresentModeKHR.FifoKhr;
         bool immediate = false;
@@ -3351,7 +3597,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             if (available[i] == PresentModeKHR.MailboxKhr) return PresentModeKHR.MailboxKhr;
             immediate |= available[i] == PresentModeKHR.ImmediateKhr;
         }
-        if (immediate) return PresentModeKHR.ImmediateKhr;
+        if (allowImmediate && immediate) return PresentModeKHR.ImmediateKhr;
         return PresentModeKHR.FifoKhr; // Vulkan guarantees FIFO, but not Mailbox/Immediate.
     }
 
@@ -3483,37 +3729,46 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         {
             SrcSubpass = Vk.SubpassExternal,
             DstSubpass = 0,
-            SrcStageMask = PipelineStageFlags.VertexShaderBit | PipelineStageFlags.FragmentShaderBit,
+            SrcStageMask = PipelineStageFlags.VertexShaderBit |
+                           PipelineStageFlags.FragmentShaderBit |
+                           PipelineStageFlags.ColorAttachmentOutputBit |
+                           PipelineStageFlags.EarlyFragmentTestsBit |
+                           PipelineStageFlags.LateFragmentTestsBit,
             DstStageMask = PipelineStageFlags.ColorAttachmentOutputBit |
                            PipelineStageFlags.EarlyFragmentTestsBit |
                            PipelineStageFlags.LateFragmentTestsBit,
-            // The load render pass is used for the overlay command buffer after the final blit.
-            // Alpha-blended UI reads the existing swapchain color while writing the glyph pixels;
-            // declaring only the write access leaves that load/read undefined on tile-based Vulkan
-            // implementations and makes text intermittently disappear between presents.
-            SrcAccessMask = AccessFlags.ShaderReadBit,
-            DstAccessMask = AccessFlags.ColorAttachmentReadBit |
+            // Synchronizes acquire + prior ClearRenderTarget / split UI render passes against
+            // subsequent LOAD+blend draws on the same swapchain image so tiles cannot overlap
+            // and flicker blank/dark on out-of-order Vulkan GPUs.
+            SrcAccessMask = AccessFlags.ShaderReadBit |
                             AccessFlags.ColorAttachmentWriteBit |
                             AccessFlags.DepthStencilAttachmentWriteBit,
-            DependencyFlags = DependencyFlags.ByRegionBit,
+            DstAccessMask = AccessFlags.ColorAttachmentReadBit |
+                            AccessFlags.ColorAttachmentWriteBit |
+                            AccessFlags.DepthStencilAttachmentReadBit |
+                            AccessFlags.DepthStencilAttachmentWriteBit,
+            DependencyFlags = 0,
         };
-        // Second dependency (subpass -> external) keeps this pass COMPATIBLE with the 2-dependency
-        // pipeline render passes (RenderPass compatibility includes dependencyCount AND each
-        // dependency's stage/access content). The overlay UI / FinalBlit draws run in THIS pass
-        // with pipelines created for the 2-dependency pass; any 1-vs-2 or content mismatch made
-        // every such draw a validation error and driver-undefined. Bit-identical to the pipeline
-        // pass and the translator's framebuffer pass.
         var dependencyOut = new SubpassDependency
         {
             SrcSubpass = 0,
             DstSubpass = Vk.SubpassExternal,
             SrcStageMask = PipelineStageFlags.ColorAttachmentOutputBit |
+                           PipelineStageFlags.EarlyFragmentTestsBit |
                            PipelineStageFlags.LateFragmentTestsBit,
-            DstStageMask = PipelineStageFlags.VertexShaderBit | PipelineStageFlags.FragmentShaderBit,
+            DstStageMask = PipelineStageFlags.VertexShaderBit |
+                           PipelineStageFlags.FragmentShaderBit |
+                           PipelineStageFlags.ColorAttachmentOutputBit |
+                           PipelineStageFlags.EarlyFragmentTestsBit |
+                           PipelineStageFlags.LateFragmentTestsBit,
             SrcAccessMask = AccessFlags.ColorAttachmentWriteBit |
                             AccessFlags.DepthStencilAttachmentWriteBit,
-            DstAccessMask = AccessFlags.ShaderReadBit,
-            DependencyFlags = DependencyFlags.ByRegionBit,
+            DstAccessMask = AccessFlags.ShaderReadBit |
+                            AccessFlags.ColorAttachmentReadBit |
+                            AccessFlags.ColorAttachmentWriteBit |
+                            AccessFlags.DepthStencilAttachmentReadBit |
+                            AccessFlags.DepthStencilAttachmentWriteBit,
+            DependencyFlags = 0,
         };
         var dependencies = stackalloc SubpassDependency[2];
         dependencies[0] = dependency;
@@ -3575,6 +3830,8 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         }
         _swapchainImageViews = Array.Empty<ImageView>();
         _swapchainImages = Array.Empty<Image>();
+        _swapchainImageInitialized = Array.Empty<bool>();
+        _imagesInFlight = Array.Empty<Fence>();
     }
 
     private void QueryCapabilities()
@@ -3630,6 +3887,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             SupportedDepthSampleCounts = (int)props.Limits.FramebufferDepthSampleCounts,
             SupportsCompute = true,
             SupportsGeometryShader = props.Limits.MaxGeometryOutputVertices > 0,
+            SupportsWireframeRasterization = _fillModeNonSolid,
             SupportsTimestampQueries = _timestampQueryPool.Handle != 0,
             HardwareSupportsTimestampQueries = timestampQueries,
             BackendName = $"Vulkan ({name})",
@@ -4520,6 +4778,8 @@ internal sealed class VkImageResource
     public TextureWrap WrapR = TextureWrap.Repeat;
     public TextureMin MinFilter = TextureMin.Linear;
     public TextureMag MagFilter = TextureMag.Linear;
+    public float MipBias;
+    public int AnisoLevel; // Zero retains the legacy backend default.
 
     public VkImageResource CloneForRetirement() => new()
     {
@@ -4544,6 +4804,8 @@ internal sealed class VkImageResource
         WrapR = WrapR,
         MinFilter = MinFilter,
         MagFilter = MagFilter,
+        MipBias = MipBias,
+        AnisoLevel = AnisoLevel,
     };
 }
 
@@ -4571,6 +4833,7 @@ internal sealed class VkFramebufferResource
 internal sealed class VkVertexArrayResource
 {
     public uint VertexBuffer;
+    public uint[] VertexBuffers = [];
     public uint IndexBuffer;
     public uint InstanceBuffer;
     public VertexFormat Format = null!;
@@ -4591,6 +4854,8 @@ internal sealed class VkShaderLayoutResource
     public DescriptorSetLayout DescriptorSetLayout;
     public PipelineLayout PipelineLayout;
     public ShaderDescriptorLayoutPlan Plan = null!;
+    public int[] SamplerToTextureBindingIndex = [];
+    public string[] SamplerTextureNames = [];
 }
 
 internal sealed class VkShaderModuleResource

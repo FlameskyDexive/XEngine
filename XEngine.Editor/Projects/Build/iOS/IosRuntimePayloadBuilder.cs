@@ -94,10 +94,25 @@ internal static class IosRuntimePayloadBuilder
         return output;
     }
 
-    internal static string FindRuntimeProject(string searchRoot)
+    internal static string FindRuntimeProject(string searchRoot) =>
+        FindRuntimeProject(searchRoot, Path.GetDirectoryName(typeof(IosRuntimePayloadBuilder).Assembly.Location));
+
+    internal static string FindRuntimeProject(string searchRoot, string? editorDirectory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(searchRoot);
-        string? directory = Path.GetFullPath(searchRoot);
+        string? project = FindAbove(searchRoot) ?? FindAbove(editorDirectory);
+        if (project != null)
+            return project;
+
+        throw new FileNotFoundException(
+            "XEngine.Runtime.csproj was not found above the project or the Editor. The Editor distribution must provide a prebuilt iOS Runtime payload.");
+    }
+
+    private static string? FindAbove(string? start)
+    {
+        if (string.IsNullOrWhiteSpace(start))
+            return null;
+        string? directory = Path.GetFullPath(start);
         if (File.Exists(directory))
             directory = Path.GetDirectoryName(directory);
         while (directory != null)
@@ -107,9 +122,7 @@ internal static class IosRuntimePayloadBuilder
                 return candidate;
             directory = Path.GetDirectoryName(directory);
         }
-
-        throw new FileNotFoundException(
-            "XEngine.Runtime.csproj was not found. The Editor distribution must provide a prebuilt iOS Runtime payload.");
+        return null;
     }
 
     private static bool HasEntries(string path)

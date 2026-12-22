@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { inputMethod } from '@kit.IMEKit';
 import { display, window } from '@kit.ArkUI';
 import xengine from 'libxengine_host.so';
 
@@ -24,7 +25,13 @@ const TAG: string = 'XEngine.Index';
 //      native module and applied through window.setPreferredOrientation, and
 //      display rotation changes are reported back so the engine resolves the
 //      current physical orientation.
-//   5. On aboutToDisappear, destroys the player.
+//   5. Bridges the soft keyboard (ABI v9): the engine draws its own text field
+//      on the XComponent; a 1px transparent TextInput here only gives the
+//      system IME an editor. Keyboard show/hide requests are polled like the
+//      orientation request, the IME's text is pushed back through
+//      xengine.setTextInput, and a user-dismissed keyboard is reported with
+//      xengine.endTextInput.
+//   6. On aboutToDisappear, destroys the player.
 
 // Engine orientation request codes (xengine_player_abi.h).
 const ORIENTATION_PORTRAIT: number = 1;
@@ -54,6 +61,13 @@ struct Index {
   private lastAppliedWindowOrientation: window.Orientation = window.Orientation.UNSPECIFIED;
   private lastReportedRotation: number = -1;
   private orientationForcedFixed: boolean = false;
+  // Soft keyboard proxy editor (see the page comment). @State because the TextInput in build()
+  // reads the text and keyboard type from it.
+  @State private imeText: string = '';
+  @State private imeType: InputType = InputType.Normal;
+  private imeId: string = 'xengine_ime';
+  // True while the engine wants text input and the proxy editor should own the keyboard.
+  private imeWanted: boolean = false;
 
   aboutToAppear(): void {
     this.contentRoot = this.resolveContentRoot();
@@ -69,6 +83,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.pageVisible = false;
+    this.releaseIme();
     this.applyKeepScreenOn();
     this.stopOrientationBridge();
     try {
@@ -87,6 +102,9 @@ struct Index {
     try {
       xengine.setResumed(true);
       hilog.info(DOMAIN, TAG, '%{public}s', 'setResumed(true)');
+      // The keyboard does not survive the page being hidden; raise it again if the engine
+      // is still editing.
+      if (this.imeWanted) this.focusIme();
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'setResumed(true) threw: %{public}s', (e as Error)?.message ?? String(e));
     }
@@ -94,6 +112,7 @@ struct Index {
 
   onPageHide(): void {
     this.pageVisible = false;
+    this.blurIme();
     this.applyKeepScreenOn();
     if (!this.configured) return;
     try {
@@ -147,6 +166,8 @@ struct Index {
       let awake: number = xengine.takeKeepScreenOn();
       if (awake >= 0) this.keepScreenOnRequested = awake !== 0;
       this.applyKeepScreenOn();
+      let keyboard: number = xengine.takeSoftKeyboardRequest();
+      if (keyboard >= 0) this.applySoftKeyboard(keyboard !== 0);
     }
     if (this.orientationBridgeBroken || !this.configured) return;
     let packed: number = -1;
@@ -191,6 +212,96 @@ struct Index {
     let orientation = this.resolvePreferredOrientation(this.lastRequestedOrientation, this.lastAllowedMask);
     if (orientation === window.Orientation.UNSPECIFIED) return;
     this.setWindowOrientation(orientation);
+  }
+
+  // --- Soft keyboard bridge ------------------------------------------------------------
+  //
+  // Engine -> OS: show/hide requests arrive through takeSoftKeyboardRequest; showing seeds the
+  // proxy editor with the engine field's text and focuses it, which raises the system keyboard.
+  // OS -> engine: every change of the proxy editor's content is pushed back as a whole with the
+  // caret at its end.
+
+  private applySoftKeyboard(show: boolean): void {
+    this.imeWanted = show;
+    if (!this.pageVisible) return;
+    try {
+      if (show) {
+        this.imeType = this.imeInputType(xengine.textInputType());
+        this.imeText = xengine.textInputText();
+        this.focusIme();
+        hilog.info(DOMAIN, TAG, 'soft keyboard show type=%{public}d', this.imeType);
+      } else {
+        this.releaseIme();
+        hilog.info(DOMAIN, TAG, '%{public}s', 'soft keyboard hide');
+      }
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'soft keyboard request failed: %{public}s', (e as Error)?.message ?? String(e));
+    }
+  }
+
+  private focusIme(): void {
+    this.getUIContext().getFocusController().requestFocus(this.imeId);
+  }
+
+  // Closes the keyboard because the engine ended text input (it will ask again when needed).
+  private releaseIme(): void {
+    this.imeWanted = false;
+    this.blurIme();
+  }
+
+  // Drops the proxy editor's focus without changing what the engine expects.
+  private blurIme(): void {
+    try {
+      inputMethod.getController().hideTextInput().catch(() => {
+        // No IME session is open.
+      });
+    } catch (e) {
+      // No IME session is open.
+    }
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (e) {
+      // The editor is gone with the page.
+    }
+  }
+
+  private pushImeText(value: string): void {
+    this.imeText = value;
+    // Seeding and clearing the proxy editor echo back through onChange; only user edits count.
+    if (!this.imeWanted) return;
+    try {
+      xengine.setTextInput(value, value.length, 0);
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'setTextInput failed: %{public}s', (e as Error)?.message ?? String(e));
+    }
+  }
+
+  // The user closed the keyboard with the system back gesture while the engine was still editing:
+  // tell the engine so its field stops expecting text, and the next tap raises the keyboard again.
+  private onImeBlur(): void {
+    if (!this.imeWanted) return;
+    this.imeWanted = false;
+    try {
+      xengine.endTextInput();
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'endTextInput failed: %{public}s', (e as Error)?.message ?? String(e));
+    }
+  }
+
+  // Engine keyboard type (InputFieldContent.HarmonyOSInputType) -> ArkUI InputType.
+  private imeInputType(engineType: number): InputType {
+    switch (engineType) {
+      case 2: return InputType.Number;
+      case 3: return InputType.PhoneNumber;
+      case 5: return InputType.Email;
+      case 6: return InputType.URL;
+      case 7: return InputType.Password;
+      case 8: return InputType.NUMBER_PASSWORD;
+      case 10: return InputType.USER_NAME;
+      case 11: return InputType.NEW_PASSWORD;
+      case 12: return InputType.NUMBER_DECIMAL;
+      default: return InputType.Normal;
+    }
   }
 
   private resolvePreferredOrientation(requested: number, allowedMask: number): window.Orientation {
@@ -329,6 +440,25 @@ struct Index {
         })
         .width('100%')
         .height('100%')
+      // Soft keyboard proxy editor: 1px, transparent, positioned over the surface's corner so it
+      // stays in the visible area (ArkUI only focuses laid-out, visible nodes) and never takes a
+      // touch. It only exists so the system IME has an editor to type into.
+      TextInput({ text: this.imeText })
+        .id(this.imeId)
+        .type(this.imeType)
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .opacity(0)
+        .focusable(true)
+        .hitTestBehavior(HitTestMode.None)
+        .caretColor(Color.Transparent)
+        .backgroundColor(Color.Transparent)
+        .borderWidth(0)
+        .padding(0)
+        .margin(0)
+        .onChange((value: string) => this.pushImeText(value))
+        .onBlur(() => this.onImeBlur())
     }
     .width('100%')
     .height('100%')

@@ -4,7 +4,7 @@ namespace XEngine.VFX;
 public static class VfxRuntime
 {
     public const string PackageName = "com.xengine.vfx";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.1";
     public const int ThreadGroupSize = 64;
 
     /// <summary>True when the active graphics device can run VFX compute (Vulkan / D3D12 / Metal).</summary>

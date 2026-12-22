@@ -1,4 +1,4 @@
-# 2D PSD Importer
+# PSD Importer
 
 Imports Adobe Photoshop documents (`.psd`, `.psb`) with their layers intact:
 

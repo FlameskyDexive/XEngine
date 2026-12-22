@@ -48,7 +48,7 @@ public sealed class HeaderBuilder
     private readonly OrigamiTheme _theme;
 
     private string _label;
-    private HeaderStyle _style = HeaderStyle.Text;
+    private HeaderStyle _style;
     private OrigamiVariant _variant = OrigamiVariant.Default;
     private string? _icon;
     private string? _badge;
@@ -73,6 +73,7 @@ public sealed class HeaderBuilder
         _id = id;
         _label = label;
         _theme = theme;
+        _style = Origami.CurrentHeaderStyle;
     }
 
     // ── Style ────────────────────────────────────────────────────

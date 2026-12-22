@@ -85,7 +85,7 @@ public class RotationSubGizmo : ISubGizmo
         if (!rotationAngle.HasValue)
             return null;
 
-        if (_gizmo.Snapping)
+        if (_gizmo.IsAngleSnapping)
         {
             rotationAngle = GizmoUtils.RoundToInterval(rotationAngle.Value - _state.StartRotationAngle, _gizmo.SnapAngle * GizmoUtils.Deg2Rad)
                             + _state.StartRotationAngle;
@@ -172,7 +172,7 @@ public class RotationSubGizmo : ISubGizmo
 
                 _gizmo.Draw3D.Circle(radius, stroke);
 
-                if (_gizmo.Snapping)
+                if (_gizmo.IsAngleSnapping)
                 {
                     var strokeWidth = stroke.Thickness / 2;
                     for (int i = 0; i <= MathF.Tau / (_gizmo.SnapAngle * GizmoUtils.Deg2Rad); i++)
@@ -411,13 +411,22 @@ public class ScaleSubGizmo : ISubGizmo
         if (!delta.HasValue)
             return null;
 
+        if (!float.IsFinite(delta.Value) || !float.IsFinite(_state.StartDelta) || _state.StartDelta <= 1e-4f)
+            return null;
+
         delta /= _state.StartDelta;
+        if (!float.IsFinite(delta.Value)) return null;
 
         delta = MathF.Max(delta.Value, 1e-4f) - 1.0f;
 
         // Snap the cumulative scale multiplier to 1 + k*SnapScale steps (delta is the offset from 1).
-        if (_gizmo.Snapping)
+        if (_gizmo.IsScaleSnapping)
+        {
+            if (!float.IsFinite(_gizmo.SnapScale) || _gizmo.SnapScale <= 0f)
+                return null;
             delta = GizmoUtils.RoundToInterval(delta.Value, _gizmo.SnapScale);
+        }
+        if (!float.IsFinite(delta.Value)) return null;
 
         Float3 direction;
         switch (_params.TransformKind)
@@ -426,7 +435,7 @@ public class ScaleSubGizmo : ISubGizmo
                 direction = GizmoUtils.GizmoLocalNormal(_gizmo, _params.Direction);
                 break;
             case TransformKind.Plane when _params.Direction == GizmoDirection.View:
-                direction = Float3.One * 0.01f;
+                direction = Float3.One;
                 break;
             case TransformKind.Plane:
                 direction = Float3.Normalize(GizmoUtils.PlaneBitangent(_params.Direction) + GizmoUtils.PlaneTangent(_params.Direction));
@@ -568,10 +577,10 @@ public class TranslationSubGizmo : ISubGizmo
 
         var newDelta = newPoint - _state.StartPoint;
 
-        if (_gizmo.Snapping)
+        if (_gizmo.IsMoveSnapping)
         {
             newDelta = _params.TransformKind == TransformKind.Axis
-                ? GizmoUtils.SnapTranslationVector(newDelta, _gizmo)
+                ? GizmoUtils.SnapTranslationVector(newDelta, _params.Direction, _gizmo)
                 : GizmoUtils.SnapTranslationPlane(newDelta, _params.Direction, _gizmo);
             newPoint = _state.StartPoint + newDelta;
         }

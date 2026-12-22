@@ -21,6 +21,6 @@ public sealed class StandaloneInputModule : PointerInputModule
         EventSystemInputMode mode = EventSystemInputMode.None;
         if (_processPointer) mode |= EventSystemInputMode.Pointer;
         if (_processKeyboard) mode |= EventSystemInputMode.Keyboard;
-        eventSystem.ProcessInput(mode, Time.TimeSinceStartup);
+        eventSystem.ProcessInput(mode, Time.UnscaledTotalTime);
     }
 }

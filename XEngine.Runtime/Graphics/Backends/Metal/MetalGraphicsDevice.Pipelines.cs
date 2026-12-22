@@ -76,6 +76,27 @@ public sealed partial class MetalGraphicsDevice
         }
     }
 
+    internal nint GetOrCreateComputePipeline_NoLock(ShaderVariant? variant)
+    {
+        if (variant?.Bytecode is not { } bytecode || !bytecode.HasCompute)
+            return 0;
+        if (_computePipelines.TryGetValue(variant.Id, out nint cached))
+            return cached;
+        if (bytecode.Format != ShaderBytecodeFormat.MetalLib)
+            throw new InvalidOperationException($"Metal compute requires MetalLib bytecode, got {bytecode.Format}.");
+
+        if (!_computeFunctions.TryGetValue(variant.Id, out nint function))
+        {
+            nint library = MetalNative.NewLibraryWithData(_device, bytecode.ComputeBytecode);
+            try { function = ResolveEntryPoint(library); }
+            finally { MetalNative.Release(library); }
+            _computeFunctions[variant.Id] = function;
+        }
+        nint pipeline = MetalNative.NewComputePipelineState(_device, function);
+        _computePipelines[variant.Id] = pipeline;
+        return pipeline;
+    }
+
     private static nint ResolveEntryPoint(nint library)
     {
         string[] names = MetalNative.GetLibraryFunctionNames(library);
@@ -186,6 +207,10 @@ public sealed partial class MetalGraphicsDevice
         int shaderVariantId)
     {
         ArgumentNullException.ThrowIfNull(format);
+        if (format.Streams.Length > MetalCommandTranslator.MetalMaximumVertexStreams)
+            throw new NotSupportedException($"Metal supports at most {MetalCommandTranslator.MetalMaximumVertexStreams} per-vertex streams.");
+        if (instanceFormat != null && instanceFormat.Streams.Length != 1)
+            throw new NotSupportedException("Metal instance input currently supports one vertex-buffer stream.");
         var key = (format.LayoutId, instanceFormat?.LayoutId ?? 0, shaderVariantId);
         if (_vertexDescriptors.TryGetValue(key, out nint cached))
             return cached;
@@ -223,12 +248,21 @@ public sealed partial class MetalGraphicsDevice
             bufferIndices[i] = attributeEntries[i].BufferIndex;
         }
 
+        var vertexBufferIndices = new uint[format.Streams.Length];
+        var vertexStrides = new nuint[format.Streams.Length];
+        for (int i = 0; i < format.Streams.Length; i++)
+        {
+            VertexFormat.VertexStream stream = format.Streams[i];
+            vertexBufferIndices[i] = MetalCommandTranslator.MetalVertexDataBufferIndex - (uint)stream.BindingIndex;
+            vertexStrides[i] = (nuint)stream.Stride;
+        }
         nint descriptor = MetalNative.NewVertexDescriptor(
             formats,
             offsets,
             locations,
             bufferIndices,
-            (nuint)format.Size,
+            vertexBufferIndices,
+            vertexStrides,
             (nuint)(instanceFormat?.Size ?? 0));
         _vertexDescriptors[key] = descriptor;
         return descriptor;
@@ -259,7 +293,9 @@ public sealed partial class MetalGraphicsDevice
                     MetalFormats.ToVertexFormat(element.Type, element.Count, element.Normalized),
                     (ushort)element.Offset,
                     location,
-                    bufferIndex));
+                    expectedDivisor == 0
+                        ? MetalCommandTranslator.MetalVertexDataBufferIndex - (uint)streamFormat.GetBindingIndex(element.Stream)
+                        : bufferIndex));
             }
         }
     }

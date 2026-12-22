@@ -19,7 +19,7 @@ internal sealed class UIRenderTree
     // -------- Active items, in DFS order --------
     private readonly List<UIRenderItem> _items = new(32);
 
-    // Runtime-neutral views used by CanvasRegistry/UniversalRenderPipeline. The UI item remains
+    // Runtime-neutral views used by CanvasRegistry/StandardRenderPipeline. The UI item remains
     // pooled and owns compatibility behavior; nodes are pooled adapters around those items.
     private readonly List<CanvasRenderNode> _nodes = new(32);
     private readonly Stack<CanvasRenderNode> _freeNodes = new(32);
@@ -138,7 +138,8 @@ internal sealed class UIRenderTree
     /// </summary>
     internal static UISurface ToSurface(RenderMode m) => m switch
     {
-        RenderMode.WorldSpace => UISurface.World,
-        _                     => UISurface.Overlay,
+        RenderMode.WorldSpace        => UISurface.World,
+        RenderMode.ScreenSpaceCamera => UISurface.Camera,
+        _                            => UISurface.Overlay,
     };
 }

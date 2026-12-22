@@ -268,6 +268,7 @@ public sealed class IosPlatformHost : IDisposable
         _lastFrameTimeNanos = 0;
         _audio.Pause();
         _input.FocusLost();
+        PlayerPrefs.SaveSilently();
         NotifyFocus(false);
     }
 

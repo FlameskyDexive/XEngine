@@ -5,6 +5,7 @@ using System;
 
 using XEngine.Animation;
 using XEngine.Editor.AnimationEditor;
+using XEngine.Editor.Core;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
 using XEngine.Quill;
@@ -17,7 +18,7 @@ public partial class AnimationClipWindow
 {
     private int _selectedEventIndex = -1;
     private bool _draggingEvent;
-    private bool _eventDragUndoArmed;
+    private EventDragSession? _eventDragSession;
 
     public int SelectedEventIndex => _selectedEventIndex;
     public int ClipEventCount => _model.Clip?.Events.Count ?? 0;
@@ -25,25 +26,30 @@ public partial class AnimationClipWindow
     /// <summary>Moves the selected event to <paramref name="time"/> (frame-snapped). Unity: drag a marker to retime it.</summary>
     public bool MoveSelectedEvent(float time, bool snapshot = true)
     {
+        if (snapshot) CompleteEventDrag();
         var clip = _model.Clip;
-        if (clip == null || _model.ClipIsReadOnly) return false;
+        if (!CanEditEvents(clip) || !float.IsFinite(time)) return false;
         if (_selectedEventIndex < 0 || _selectedEventIndex >= clip.Events.Count) return false;
         if (time < 0f) time = 0f;
-        if (snapshot) SnapshotClip();
+        time = _model.SnapToFrame(time);
         AnimationClipEvent e = clip.Events[_selectedEventIndex];
-        e.Time = _model.SnapToFrame(time);
+        if (e.Time.Equals(time)) return false;
+        var before = snapshot ? CaptureEventState(clip) : null;
+        e.Time = time;
         clip.Events[_selectedEventIndex] = e;
         _model.BumpContent();
         _model.BumpVisual();
+        if (before != null) RegisterEventChange(clip, before, CaptureEventState(clip), "Move Animation Event");
         return true;
     }
 
     public bool AddClipEvent(float time, string functionName)
     {
+        CompleteEventDrag();
         var clip = _model.Clip;
-        if (clip == null || _model.ClipIsReadOnly) return false;
+        if (!CanEditEvents(clip) || !float.IsFinite(time)) return false;
         if (time < 0f) time = 0f;
-        SnapshotClip();
+        var before = CaptureEventState(clip);
         clip.Events.Add(new AnimationClipEvent
         {
             Time = _model.SnapToFrame(time),
@@ -54,24 +60,28 @@ public partial class AnimationClipWindow
         _lastAddEventTime = time;
         _model.BumpContent();
         _model.BumpVisual();
+        RegisterEventChange(clip, before, CaptureEventState(clip), "Add Animation Event");
         return true;
     }
 
     public bool RemoveSelectedEvent()
     {
+        CompleteEventDrag();
         var clip = _model.Clip;
-        if (clip == null || _model.ClipIsReadOnly) return false;
+        if (!CanEditEvents(clip)) return false;
         if (_selectedEventIndex < 0 || _selectedEventIndex >= clip.Events.Count) return false;
-        SnapshotClip();
+        var before = CaptureEventState(clip);
         clip.Events.RemoveAt(_selectedEventIndex);
         _selectedEventIndex = -1;
         _model.BumpContent();
         _model.BumpVisual();
+        RegisterEventChange(clip, before, CaptureEventState(clip), "Remove Animation Event");
         return true;
     }
 
     public bool SelectEvent(int index)
     {
+        CompleteEventDrag();
         int n = ClipEventCount;
         if (index < 0 || index >= n) return false;
         _selectedEventIndex = index;
@@ -79,23 +89,68 @@ public partial class AnimationClipWindow
         return true;
     }
 
-    public bool SetSelectedEventFunction(string name)
+    public bool SetSelectedEventFunction(string name) => UpdateSelectedEvent(functionName: name ?? "");
+
+    private readonly record struct EventValues(string FunctionName, float FloatParam, int IntParam, string StringParam);
+
+    private bool UpdateSelectedEvent(string? functionName = null, float? floatParam = null,
+        int? intParam = null, string? stringParam = null)
     {
+        CompleteEventDrag();
         var clip = _model.Clip;
-        if (clip == null || _selectedEventIndex < 0 || _selectedEventIndex >= clip.Events.Count)
+        if (!CanEditEvents(clip) || _selectedEventIndex < 0 || _selectedEventIndex >= clip.Events.Count)
             return false;
         AnimationClipEvent e = clip.Events[_selectedEventIndex];
-        e.FunctionName = name ?? "";
+        string nextFunction = functionName ?? e.FunctionName;
+        float nextFloat = floatParam ?? e.FloatParam;
+        int nextInt = intParam ?? e.IntParam;
+        string nextString = stringParam ?? e.StringParam;
+        if (e.FunctionName == nextFunction && e.FloatParam.Equals(nextFloat)
+            && e.IntParam == nextInt && e.StringParam == nextString) return false;
+        var before = new EventValues(e.FunctionName, e.FloatParam, e.IntParam, e.StringParam);
+        e.FunctionName = nextFunction;
+        e.FloatParam = nextFloat;
+        e.IntParam = nextInt;
+        e.StringParam = nextString;
+        var after = new EventValues(e.FunctionName, e.FloatParam, e.IntParam, e.StringParam);
+        // AnimationClip serializes its private event list itself; generic field snapshots
+        // cannot restore it. Keep this asset-only record limited to the edited values.
+        var clipRef = new WeakReference<AnimationClip>(clip);
+        var modelRef = new WeakReference<AnimationClipEditorModel>(_model);
+        int index = _selectedEventIndex;
+        Undo.RegisterAssetAction("Edit Animation Event",
+            () => RestoreEventValues(clipRef, modelRef, index, after, before),
+            () => RestoreEventValues(clipRef, modelRef, index, before, after));
         clip.Events[_selectedEventIndex] = e;
         _model.BumpContent();
+        _model.BumpVisual();
         return true;
+    }
+
+    private static void RestoreEventValues(WeakReference<AnimationClip> clipRef,
+        WeakReference<AnimationClipEditorModel> modelRef, int index, EventValues from, EventValues to)
+    {
+        if (!clipRef.TryGetTarget(out var clip) || clip.IsDisposed
+            || AnimationWindowBinding.IsReadOnlyClip(clip) || (uint)index >= (uint)clip.Events.Count) return;
+        AnimationClipEvent value = clip.Events[index];
+        if (from.FunctionName != to.FunctionName) value.FunctionName = to.FunctionName;
+        if (!from.FloatParam.Equals(to.FloatParam)) value.FloatParam = to.FloatParam;
+        if (from.IntParam != to.IntParam) value.IntParam = to.IntParam;
+        if (from.StringParam != to.StringParam) value.StringParam = to.StringParam;
+        clip.Events[index] = value;
+        if (modelRef.TryGetTarget(out var model) && ReferenceEquals(model.Clip, clip))
+        {
+            model.BumpContent();
+            model.BumpVisual();
+        }
     }
 
     private void DrawEventTrack(Paper paper, float width)
     {
-        float h = AnimationEditorChrome.EventTrackHeight;
+        float h = EventHeaderHeight;
         paper.Box("animclip_events")
             .Width(width).Height(h)
+            .DragEditSession(() => _eventDragSession = new EventDragSession(this))
             .BackgroundColor(AnimationEditorChrome.Raised)
             .OnClick(0, (_, e) =>
             {
@@ -115,24 +170,17 @@ public partial class AnimationClipWindow
                 float t = _model.ScreenXToTime((float)e.StartPosition.X, width);
                 int hit = HitEvent(t, width);
                 _draggingEvent = hit >= 0 && !_model.ClipIsReadOnly;
-                _eventDragUndoArmed = false;
                 if (hit >= 0) _selectedEventIndex = hit;
             })
             .OnDragging(e =>
             {
                 if (!_draggingEvent || _model.ClipIsReadOnly) return;
-                if (!_eventDragUndoArmed)
-                {
-                    SnapshotClip();
-                    _eventDragUndoArmed = true;
-                }
                 float t = _model.ScreenXToTime((float)e.RelativePosition.X, width);
                 MoveSelectedEvent(t, snapshot: false);
             })
             .OnDragEnd(_ =>
             {
                 _draggingEvent = false;
-                _eventDragUndoArmed = false;
             })
             .OnPostLayout((handle, _) =>
             {
@@ -154,25 +202,19 @@ public partial class AnimationClipWindow
             Origami.TextField(paper, "animclip_evfn", ev.FunctionName ?? "", v =>
             {
                 SetSelectedEventFunction(v);
-            }).Height(20).Show();
+            }).Height(20).ReadOnly(_model.ClipIsReadOnly).Delayed().Show();
             Origami.NumericField(paper, "animclip_evf", ev.FloatParam, v =>
             {
-                AnimationClipEvent e = clip.Events[_selectedEventIndex];
-                e.FloatParam = v;
-                clip.Events[_selectedEventIndex] = e;
-            }).Height(20).Show();
+                UpdateSelectedEvent(floatParam: v);
+            }).Height(20).ReadOnly(_model.ClipIsReadOnly).Delayed().Show();
             Origami.NumericField(paper, "animclip_evi", ev.IntParam, v =>
             {
-                AnimationClipEvent e = clip.Events[_selectedEventIndex];
-                e.IntParam = v;
-                clip.Events[_selectedEventIndex] = e;
-            }).Height(20).Show();
+                UpdateSelectedEvent(intParam: v);
+            }).Height(20).ReadOnly(_model.ClipIsReadOnly).Delayed().Show();
             Origami.TextField(paper, "animclip_evs", ev.StringParam ?? "", v =>
             {
-                AnimationClipEvent e = clip.Events[_selectedEventIndex];
-                e.StringParam = v ?? "";
-                clip.Events[_selectedEventIndex] = e;
-            }).Height(20).Show();
+                UpdateSelectedEvent(stringParam: v ?? "");
+            }).Height(20).ReadOnly(_model.ClipIsReadOnly).Delayed().Show();
         }
     }
 
@@ -188,6 +230,8 @@ public partial class AnimationClipWindow
             bool sel = i == _selectedEventIndex;
             canvas.SetFillColor(sel ? AnimationEditorChrome.Selection32 : AnimationEditorChrome.Playhead32);
             float y = origin.Y + rect.Size.Y * 0.5f;
+            // Canvas.Fill preserves its current path; each marker must fill only its own shape.
+            canvas.BeginPath();
             canvas.MoveTo(x, y - 4);
             canvas.LineTo(x + 4, y);
             canvas.LineTo(x, y + 4);

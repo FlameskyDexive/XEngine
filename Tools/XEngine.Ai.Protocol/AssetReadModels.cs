@@ -117,7 +117,7 @@ public sealed record ShaderGraphCompileResult(
     string? OutputPath,
     bool Written);
 
-/// <summary>M5 — Visual Effect Graph compile result. <see cref="Source"/> is the generated Shader DSL.</summary>
+/// <summary>M5 — Effect Graph compile result. <see cref="Source"/> is the generated Shader DSL.</summary>
 public sealed record VfxGraphCompileResult(
     string TargetAsset,
     string GraphName,
@@ -129,7 +129,7 @@ public sealed record VfxGraphCompileResult(
     string? OutputPath,
     bool Written);
 
-/// <summary>M5 — Visual Effect Graph node catalog (contexts, blocks, operators).</summary>
+/// <summary>M5 — Effect Graph node catalog (contexts, blocks, operators).</summary>
 public sealed record VfxNodeCatalog(
     IReadOnlyList<string> Contexts,
     IReadOnlyList<string> Blocks,

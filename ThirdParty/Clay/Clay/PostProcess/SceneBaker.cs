@@ -126,6 +126,13 @@ internal static class SceneBaker
 
         var metadata = new ModelMetadata
         {
+            // This is presentation metadata only: leave the actual source conversion untouched
+            // even if malformed data was accepted by an earlier importer version.
+            SourceUnitToMeters = float.IsFinite(scene.SourceUnitToMeters) && scene.SourceUnitToMeters > 0f
+                && scene.SourceUnitOrigin != SourceUnitOrigin.Unknown ? scene.SourceUnitToMeters : null,
+            SourceUnitOrigin = scene.SourceUnitOrigin == SourceUnitOrigin.Unknown ? SourceUnitOrigin.Unknown
+                : float.IsFinite(scene.SourceUnitToMeters) && scene.SourceUnitToMeters > 0f
+                    ? scene.SourceUnitOrigin : SourceUnitOrigin.Invalid,
             Format = scene.Format,
             FormatVersion = scene.FormatVersion,
             Generator = scene.Generator,
@@ -392,6 +399,7 @@ internal static class SceneBaker
             result[i] = new BlendShape
             {
                 Name = sib.Name,
+                DefaultWeight = sib.DefaultWeight,
                 Frames = frames,
             };
         }
@@ -441,6 +449,7 @@ internal static class SceneBaker
             Name = src.Name,
             StartTime = start,
             EndTime = end,
+            FrameRate = src.FrameRate,
             Bindings = bindings.ToArray(),
         };
     }

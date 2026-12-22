@@ -46,7 +46,7 @@ SamplerState _BRDFLutSampler : register(XENGINE_STANDARD_BRDF_LUT_SAMPLER_REGIST
 // All-float4 so C# StandardReflectionProbesUniformsData marshals 1:1 (112 bytes).
 cbuffer StandardReflectionProbes : register(b5)
 {
-    float4 _ProbeCountWeights;       // x = count, y = weight0, z = weight1
+    float4 _ProbeCountWeights;       // x = count, y = weight0, z = weight1, w = probe0 Y-rotation (rad)
     float4 _Probe0PositionIntensity; // xyz position, w intensity
     float4 _Probe0BoxMinProjection;  // xyz boxMin, w boxProjection
     float4 _Probe0BoxMaxMips;        // xyz boxMax, w mipCount
@@ -54,6 +54,15 @@ cbuffer StandardReflectionProbes : register(b5)
     float4 _Probe1BoxMinProjection;
     float4 _Probe1BoxMaxMips;
 };
+
+float3 RotateCubemapDirY(float3 dir, float radians)
+{
+    if (abs(radians) < 1e-5)
+        return dir;
+    float s = sin(radians);
+    float c = cos(radians);
+    return float3(dir.x * c - dir.z * s, dir.y, dir.x * s + dir.z * c);
+}
 
 float3 BoxProjectedCubemapDirection(float3 dir, float3 worldPos, float3 probePos, float3 boxMin, float3 boxMax)
 {
@@ -85,6 +94,7 @@ float3 MixIndirectSpecular(float3 approx, float3 worldPos, float3 worldNormal, f
     float3 dir0 = R;
     if (_Probe0BoxMinProjection.w > 0.5)
         dir0 = BoxProjectedCubemapDirection(R, worldPos, _Probe0PositionIntensity.xyz, _Probe0BoxMinProjection.xyz, _Probe0BoxMaxMips.xyz);
+    dir0 = RotateCubemapDirY(dir0, _ProbeCountWeights.w);
     float3 env = SampleIBLCube(_SpecCube0, _SpecCube0Sampler, dir0, roughness, _Probe0BoxMaxMips.w)
         * _Probe0PositionIntensity.w * _ProbeCountWeights.y;
 
@@ -93,6 +103,7 @@ float3 MixIndirectSpecular(float3 approx, float3 worldPos, float3 worldNormal, f
         float3 dir1 = R;
         if (_Probe1BoxMinProjection.w > 0.5)
             dir1 = BoxProjectedCubemapDirection(R, worldPos, _Probe1PositionIntensity.xyz, _Probe1BoxMinProjection.xyz, _Probe1BoxMaxMips.xyz);
+        dir1 = RotateCubemapDirY(dir1, _ProbeCountWeights.w);
         env += SampleIBLCube(_SpecCube1, _SpecCube1Sampler, dir1, roughness, _Probe1BoxMaxMips.w)
             * _Probe1PositionIntensity.w * _ProbeCountWeights.z;
     }

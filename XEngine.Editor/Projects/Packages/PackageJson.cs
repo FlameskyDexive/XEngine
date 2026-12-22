@@ -23,7 +23,7 @@ public sealed class PackageJson
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    /// <summary>Reverse-domain package id, e.g. <c>com.xengine.cinemachine</c>.</summary>
+    /// <summary>Reverse-domain package id, e.g. <c>com.xengine.camerarig</c>.</summary>
     [JsonPropertyName("name")] public string Name { get; set; } = "";
 
     /// <summary>SemVer version string, e.g. <c>1.2.3</c>.</summary>
@@ -51,6 +51,10 @@ public sealed class PackageJson
 
     /// <summary>Package role, for example <c>package</c> or <c>feature</c>.</summary>
     [JsonPropertyName("type")] public string? PackageType { get; set; }
+
+    /// <summary>Hide package assets unless Project reveals hidden packages. Omitted means true,
+    /// matching Unity's package metadata default; this does not affect package loading.</summary>
+    [JsonPropertyName("hideInEditor")] public bool HideInEditor { get; set; } = true;
 
     [JsonPropertyName("category")] public string? Category { get; set; }
     [JsonPropertyName("documentationUrl")] public string? DocumentationUrl { get; set; }

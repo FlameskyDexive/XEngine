@@ -1,6 +1,7 @@
 using XEngine.Ai.Protocol;
 using XEngine.Data.Provenance;
 using XEngine.Echo;
+using XEngine.Runtime.AssetImporting;
 // The Protocol layer also has a ChangeProvenance twin; alias to the data-layer one which
 // ProvenancedDelta/ChangeJournal actually consume.
 using ChangeProvenance = XEngine.Data.Provenance.ChangeProvenance;
@@ -66,27 +67,43 @@ public sealed class AssetWriter
 
         Directory.CreateDirectory(Path.GetDirectoryName(destinationAbsolutePath)!);
 
-        // Preserve the GUID when overwriting (so scene/prefab references don't break); mint a fresh
-        // one on first import.
-        string guid;
         string metaPath = destinationAbsolutePath + ".meta";
-        if (exists && overwrite && File.Exists(metaPath))
+        string importer = InferImporter(destinationAbsolutePath);
+        int importerVersion = InferImporterVersion(importer);
+        string guid;
+        EchoObject? retainedModelMeta = null;
+        if (exists && overwrite && File.Exists(metaPath) && importer == "EditorModelImporter")
         {
-            guid = ReadExistingGuid(metaPath) ?? Guid.NewGuid().ToString("N");
+            // Parse before overwriting the source. Keep policy, flags, remaps, labels and all
+            // unknown data from the original companion instead of silently changing an old model.
+            retainedModelMeta = ReadModelMeta(metaPath, out guid, out importerVersion);
+            if (animationType.HasValue)
+            {
+                if (!retainedModelMeta.TryGet("settings", out var settings))
+                {
+                    settings = EchoObject.NewCompound();
+                    retainedModelMeta["settings"] = settings;
+                }
+                if (settings.TagType != EchoType.Compound)
+                    throw new InvalidDataException("Existing model settings are not a compound document.");
+                settings["animationType"] = new EchoObject(animationType.Value);
+            }
+        }
+        else
+            guid = exists && overwrite && File.Exists(metaPath)
+                ? ReadExistingGuid(metaPath) ?? Guid.NewGuid().ToString("N")
+                : Guid.NewGuid().ToString("N");
+
+        File.Copy(sourceAbsolutePath, destinationAbsolutePath, overwrite: overwrite);
+        if (retainedModelMeta != null)
+        {
+            if (animationType.HasValue) WriteMetaDocument(metaPath, retainedModelMeta);
         }
         else
         {
-            guid = Guid.NewGuid().ToString("N");
+            // An existing source without a companion may be legacy; do not opt it in implicitly.
+            WriteMeta(metaPath, guid, importer, importerVersion, animationType, enableModelPolicy: !exists);
         }
-
-        string importer = InferImporter(destinationAbsolutePath);
-        int importerVersion = InferImporterVersion(importer);
-
-        // Copy the source file (overwrite if requested).
-        File.Copy(sourceAbsolutePath, destinationAbsolutePath, overwrite: overwrite);
-
-        // Write the .meta (atomic temp+rename, matching MetaFile.Write).
-        WriteMeta(metaPath, guid, importer, importerVersion, animationType);
 
         var result = new AssetImportResult(targetAsset, guid, importer, importerVersion, exists && overwrite);
         await RecordAsync(targetAsset, exists && overwrite ? "asset_overwrite" : "asset_import",
@@ -173,8 +190,14 @@ public sealed class AssetWriter
     /// the idempotent-replay short-circuit so a retry returns a truthful result without re-copying.</summary>
     private static AssetImportResult ReReadImportResult(string destinationAbsolutePath, string targetAsset)
     {
-        string guid = ReadExistingGuid(destinationAbsolutePath + ".meta") ?? "";
+        string metaPath = destinationAbsolutePath + ".meta";
         string importer = InferImporter(destinationAbsolutePath);
+        if (importer == "EditorModelImporter" && File.Exists(metaPath))
+        {
+            ReadModelMeta(metaPath, out string modelGuid, out int modelVersion);
+            return new AssetImportResult(targetAsset, modelGuid, importer, modelVersion, Overwritten: true);
+        }
+        string guid = ReadExistingGuid(metaPath) ?? "";
         int importerVersion = InferImporterVersion(importer);
         return new AssetImportResult(targetAsset, guid, importer, importerVersion, Overwritten: true);
     }
@@ -223,8 +246,31 @@ public sealed class AssetWriter
         catch { return null; }
     }
 
+    private static EchoObject ReadModelMeta(string metaPath, out string guid, out int importerVersion)
+    {
+        EchoObject meta;
+        try { meta = EchoObject.ReadFromString(File.ReadAllText(metaPath)); }
+        catch (Exception ex) { throw new InvalidDataException("Existing model meta cannot be read.", ex); }
+        if (meta.TagType != EchoType.Compound
+            || !meta.TryGet("guid", out var guidValue) || guidValue.TagType != EchoType.String
+            || !Guid.TryParse(guidValue.StringValue, out _)
+            || !meta.TryGet("importer", out var importerValue) || importerValue.TagType != EchoType.String
+            || importerValue.StringValue != "EditorModelImporter")
+            throw new InvalidDataException("Existing model meta has an invalid GUID or importer.");
+        if (meta.TryGet("settings", out var settings))
+        {
+            if (settings.TagType != EchoType.Compound)
+                throw new InvalidDataException("Existing model settings are not a compound document.");
+            _ = ModelMeshOptimizationPolicy.Read(settings);
+        }
+        guid = guidValue.StringValue;
+        importerVersion = meta.TryGet("importerVersion", out var version) && version.TagType == EchoType.Int
+            ? version.IntValue : 1;
+        return meta;
+    }
+
     private static void WriteMeta(string metaPath, string guid, string importer, int importerVersion,
-        int? animationType = null)
+        int? animationType = null, bool enableModelPolicy = false)
     {
         EchoObject meta = EchoObject.NewCompound();
         meta["guid"] = new EchoObject(guid);
@@ -236,10 +282,15 @@ public sealed class AssetWriter
             settings["animationType"] = new EchoObject(animationType ?? 0);
             settings["avatarDefinition"] = new EchoObject(2); // No Avatar
             settings["importAnimation"] = new EchoObject(true);
+            if (enableModelPolicy) ModelMeshOptimizationPolicy.Write(settings, -1);
             meta["settings"] = settings;
         }
-        // Atomic temp+rename (matches MetaFile.Write) so a crash can't leave a truncated .meta that
-        // would otherwise get a regenerated GUID on next EnsureMeta — breaking all references.
+        WriteMetaDocument(metaPath, meta);
+    }
+
+    private static void WriteMetaDocument(string metaPath, EchoObject meta)
+    {
+        // Atomic temp+rename (matches MetaFile.Write) so a crash cannot truncate the companion.
         string tempPath = metaPath + ".tmp";
         File.WriteAllText(tempPath, meta.WriteToString());
         File.Move(tempPath, metaPath, overwrite: true);
@@ -309,8 +360,8 @@ public sealed class AssetWriter
         ["SceneImporter"] = 3,
         ["ShaderImporter"] = 4,
         ["TextureImporter"] = 3,
-        // EditorModelImporter base = 6 (M29 rig animationType), MeshImporter base = 1 (both + MeshFeatureRegistry.AggregateVersion at runtime)
-        ["EditorModelImporter"] = 6,
+        // EditorModelImporter base = 36, MeshImporter base = 1 (both + MeshFeatureRegistry.AggregateVersion at runtime)
+        ["EditorModelImporter"] = 36,
         ["MeshImporter"] = 1,
     };
 }

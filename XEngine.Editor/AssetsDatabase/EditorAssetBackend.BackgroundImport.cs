@@ -33,12 +33,20 @@ public partial class EditorAssetBackend
     {
         public AssetEntry Entry = null!;
         public string AbsolutePath = null!;
+        public string RelativePath = null!;
+        public long Revision;
     }
 
     /// <summary>Everything a completed import needs for main-thread application.</summary>
     private sealed class ImportCoreResult
     {
         public AssetEntry Entry = null!;
+        public string RelativePath = "";
+        public long Revision;
+        public AssetImportDiagnostic[] Diagnostics = Array.Empty<AssetImportDiagnostic>();
+        public string? CacheDirectory;
+        public bool Discarded;
+        public List<EngineObject>? ProducedAssets;
         public bool Success;
         public bool SourceOnly;
         public string? Error;          // exception message (logged on apply, like RunImport did)
@@ -59,8 +67,11 @@ public partial class EditorAssetBackend
 
     private readonly BlockingCollection<ImportJob> _importJobs = new(boundedCapacity: 4096);
     private readonly ConcurrentQueue<ImportCoreResult> _completedImports = new();
+    private readonly object _importCompletionGate = new();
+    private volatile bool _importShutdown;
     /// <summary>GUIDs with an import in flight (enqueued → applied). Main-thread only.</summary>
     private readonly HashSet<Guid> _importsInFlight = new();
+    private readonly HashSet<Guid> _applyingImportResults = new();
     private Thread? _importWorker;
     private long _applyLastReclaimAllocated = GC.GetTotalAllocatedBytes(precise: false);
 
@@ -74,6 +85,18 @@ public partial class EditorAssetBackend
     /// </summary>
     private void EnqueueBackgroundImport(AssetEntry entry)
     {
+        if (_importShutdown) return;
+        if (entry.IsFolder) { entry.NeedsReimport = false; return; }
+        if (_applyingImportResults.Contains(entry.Guid)) return;
+        if (_initDeferredScenes is { } scenes && entry.ImporterType == nameof(SceneImporter))
+        {
+            // A scene tracks most of the assets on screen. Import it once after the startup
+            // batch drains, instead of reparsing it immediately for each completed dependency.
+            scenes.Add(entry);
+            return;
+        }
+
+        long revision = Interlocked.Increment(ref entry.ImportRevision);
         string absolutePath = ResolveAssetAbsolutePath(entry.Path);
         if (!File.Exists(absolutePath))
         {
@@ -97,7 +120,8 @@ public partial class EditorAssetBackend
         EnsureImportWorker();
         try
         {
-            _importJobs.Add(new ImportJob { Entry = entry, AbsolutePath = absolutePath });
+            _importJobs.Add(new ImportJob { Entry = entry, AbsolutePath = absolutePath, RelativePath = entry.Path,
+                Revision = revision });
         }
         catch (InvalidOperationException)
         {
@@ -126,8 +150,13 @@ public partial class EditorAssetBackend
         {
             foreach (var job in _importJobs.GetConsumingEnumerable())
             {
-                var result = ImportCore(job.Entry, job.AbsolutePath);
-                _completedImports.Enqueue(result);
+                if (_importShutdown) continue;
+                var result = ImportCoreAtPath(job.Entry, job.AbsolutePath, job.RelativePath, job.Revision);
+                lock (_importCompletionGate)
+                {
+                    if (_importShutdown) CleanupImportResult(result, releaseObjects: true);
+                    else _completedImports.Enqueue(result);
+                }
             }
         }
         catch (ObjectDisposedException)
@@ -162,10 +191,15 @@ public partial class EditorAssetBackend
             // UNCONDITIONAL (old ImportDirty/InitImportOne semantics): tracker-only importers
             // (DefaultImporter, e.g. bare .hlsl includes) "fail" with no MainAsset by design,
             // yet their dependents (the shader) must still recompile.
-            ReenqueueDirectDependents(result.Entry.Guid);
+            if (!result.Discarded) ReenqueueDirectDependents(result.Entry.Guid);
             _importsInFlight.Remove(result.Entry.Guid);
             if (ok && result.Entry.NeedsReimport)
                 EnqueueBackgroundImport(result.Entry);
+            else if (result.Discarded && _guidToEntry.TryGetValue(result.Entry.Guid, out var current)
+                && current.NeedsReimport && File.Exists(ResolveAssetAbsolutePath(current.Path)))
+            {
+                EnqueueBackgroundImport(current);
+            }
 
             const long ReclaimAllocationThreshold = 256L * 1024 * 1024;
             long allocatedNow = GC.GetTotalAllocatedBytes(precise: false);
@@ -187,6 +221,7 @@ public partial class EditorAssetBackend
             // collections, stopping the import worker between writes. The allocation-budget
             // gate above still bounds reclamation during large model/texture batches.
         }
+        if (!HasPendingBackgroundImports) SaveImportDiagnosticsIfDirty();
         return appliedCount;
     }
 
@@ -231,8 +266,11 @@ public partial class EditorAssetBackend
 
     private void ShutdownBackgroundImport()
     {
+        lock (_importCompletionGate) _importShutdown = true;
         try { _importJobs.CompleteAdding(); } catch { }
         _importWorker?.Join(2000);
+        while (_completedImports.TryDequeue(out var result)) CleanupImportResult(result, releaseObjects: true);
+        _importsInFlight.Clear();
     }
 
     // ── ImportCore / ApplyImportResult: the split of RunImport ─────────────────────────
@@ -243,8 +281,13 @@ public partial class EditorAssetBackend
     /// <see cref="ApplyImportResult"/> on the main thread, preserving RunImport's contract).
     /// </summary>
     private ImportCoreResult ImportCore(AssetEntry entry, string absolutePath)
+        => ImportCoreAtPath(entry, absolutePath, entry.Path, Interlocked.Increment(ref entry.ImportRevision));
+
+    private ImportCoreResult ImportCoreAtPath(AssetEntry entry, string absolutePath, string relativePath, long revision)
     {
-        var result = new ImportCoreResult { Entry = entry };
+        var result = new ImportCoreResult { Entry = entry, RelativePath = relativePath, Revision = revision };
+        using var diagnostics = new ImportDiagnosticScope();
+        ImportContext? context = null;
         try
         {
             // Stale ImporterType recovery (importer registered after the entry was created).
@@ -270,11 +313,20 @@ public partial class EditorAssetBackend
                 try
                 {
                     MetaFileData readMeta = MetaFile.Read(metaPath);
+                    if (importer is EditorModelImporter && (readMeta.Guid != entry.Guid
+                        || (readMeta.Settings != null && readMeta.Settings.TagType != EchoType.Compound)))
+                        throw new InvalidDataException("Model meta has a mismatched GUID or invalid settings.");
                     settings = readMeta.Settings;
                     result.MetaFingerprint = ComputeMetaFingerprint(readMeta);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    if (importer is EditorModelImporter)
+                        throw new InvalidDataException("Model meta cannot be read safely; previous import is retained.", ex);
+                }
             }
+            else if (importer is EditorModelImporter)
+                throw new InvalidDataException("Model meta is missing; previous import is retained.");
 
             var defaults = importer.DefaultSettings();
             if (defaults != null)
@@ -291,7 +343,7 @@ public partial class EditorAssetBackend
                 }
             }
 
-            var ctx = new ImportContext(entry.Guid, absolutePath, settings);
+            var ctx = context = new ImportContext(entry.Guid, absolutePath, settings);
             bool success = importer.Import(ctx);
 
             if (!success || ctx.Error != null || ctx.MainAsset == null)
@@ -317,6 +369,9 @@ public partial class EditorAssetBackend
 
             result.PreviousSubGuids = entry.SubAssets?.Select(s => s.Guid).ToArray() ?? Array.Empty<Guid>();
             result.NewSubGuids = new HashSet<Guid>();
+            // A deleted/replaced entry may finish after its successor imported the same GUID.
+            // Keep worker output private until main-thread ownership validation succeeds.
+            result.CacheDirectory = Path.Combine(_project.TempPath, "import-result-" + Guid.NewGuid().ToString("N"));
 
             if (ctx.SubAssets.Count > 0)
             {
@@ -329,27 +384,33 @@ public partial class EditorAssetBackend
                     var sub = ctx.SubAssets[i];
                     if (sub == null) continue;
 
+                    string stableSourceId = ctx.GetStableSourceId(sub);
+                    if (!result.NewSubGuids.Add(sub.AssetID))
+                        throw new InvalidOperationException("Duplicate sub-asset identity in import output.");
+
                     sub.AssetPath = $"{entry.Path}#{sub.Name}";
 
                     var subCtx = new DependencySerializationContext();
-                    SerializeToCache(sub.AssetID, sub, subCtx);
+                    if (!SerializeToCache(sub.AssetID, sub, subCtx, result.CacheDirectory))
+                        throw new IOException("Could not stage subasset cache.");
                     result.SubEdges.Add((sub.AssetID,
                         Enumerable.Select(subCtx.Dependencies,
                             d => new DependencyEdge(d.Guid, d.Role)).ToArray()));
 
-                    result.NewSubGuids.Add(sub.AssetID);
                     result.SubAssets.Add(sub);
                     result.SubAssetEntries.Add(new SubAssetEntry
                     {
                         Guid = sub.AssetID,
                         Name = sub.Name,
+                        StableSourceId = stableSourceId,
                         Type = sub.GetType(),
                         Dependencies = subCtx.GuidsOnly.ToArray()
                     });
                 }
             }
 
-            SerializeToCache(entry.Guid, ctx.MainAsset);
+            if (!SerializeToCache(entry.Guid, ctx.MainAsset, directory: result.CacheDirectory))
+                throw new IOException("Could not stage main asset cache.");
             result.Success = true;
             return result;
         }
@@ -360,16 +421,52 @@ public partial class EditorAssetBackend
             result.ErrorStack = ex.StackTrace;
             return result;
         }
+        finally
+        {
+            result.Diagnostics = diagnostics.Snapshot();
+            // Even rejected/throwing importers may have created native resources before failing.
+            if (context != null)
+            {
+                result.ProducedAssets = new List<EngineObject>(context.SubAssets.Count + 1);
+                if (context.MainAsset != null) result.ProducedAssets.Add(context.MainAsset);
+                foreach (var asset in context.SubAssets)
+                    if (asset != null) result.ProducedAssets.Add(asset);
+            }
+        }
+    }
+
+    private bool RefreshSourceMetadata(AssetEntry entry, string importedFingerprint)
+    {
+        // Labels belong to the source .meta, independent of importer success/runtime output.
+        // Read the current main-thread value; a completed worker must not restore stale labels.
+        try
+        {
+            string absolutePath = ResolveAssetAbsolutePath(entry.Path);
+            if (TryReadMetaFingerprint(absolutePath, out string currentMetaFingerprint, out var sourceMeta))
+            {
+                if (sourceMeta?.Guid != entry.Guid
+                    || !string.Equals(sourceMeta.ImporterType, entry.SourceMetaImporterType ?? entry.ImporterType, StringComparison.Ordinal))
+                    return false;
+                SetEntryLabels(entry, sourceMeta.Labels);
+                return string.Equals(currentMetaFingerprint, importedFingerprint, StringComparison.Ordinal);
+            }
+        }
+        catch
+        {
+            // An unavailable/malformed source keeps the last known labels.
+        }
+        return false;
     }
 
     /// <summary>Main-thread half: registration, user callbacks, graphs, thumbnails, entry flags.
     /// Exact behavioral mirror of the old synchronous RunImport tail.</summary>
-    private bool ApplyImportResult(ImportCoreResult result)
+    private bool ApplyCurrentImportResult(ImportCoreResult result)
     {
         AssetEntry entry = result.Entry;
 
         if (result.Error != null)
         {
+            RefreshSourceMetadata(entry, result.MetaFingerprint);
             Runtime.Debug.LogError($"Import failed for '{entry.Path}': {result.Error}\n{result.ErrorStack}");
             entry.LastModifiedTicks = 0; // keep NeedsReimport so changes retry
             return false;
@@ -377,6 +474,7 @@ public partial class EditorAssetBackend
 
         if (!result.Success || result.MainAsset == null)
         {
+            RefreshSourceMetadata(entry, result.MetaFingerprint);
             // Source-only inputs have no new runtime output to replace the previous family.
             entry.NeedsReimport = false;
             return false;
@@ -384,6 +482,7 @@ public partial class EditorAssetBackend
 
         // Importer rejection never reaches this publication boundary. Retire the whole
         // previous family here so every entry point (including bulk background apply) agrees.
+        InvalidateDependentThumbnails(entry.Guid, result.PreviousSubGuids!);
         RetireImportedFamily(entry, result);
         SetLoaded(entry.Guid, result.MainAsset);
 
@@ -434,22 +533,7 @@ public partial class EditorAssetBackend
         // The worker may spend seconds decoding a model/texture while an editor or package
         // process changes its .meta. Do not label the old cache clean with the newer settings;
         // retain the imported fingerprint and request a follow-up import instead.
-        bool metaStillMatches = false;
-        try
-        {
-            string absolutePath = ResolveAssetAbsolutePath(entry.Path);
-            if (TryReadMetaFingerprint(absolutePath, out string currentMetaFingerprint))
-                metaStillMatches = string.Equals(
-                    currentMetaFingerprint,
-                    result.MetaFingerprint,
-                    StringComparison.Ordinal);
-        }
-        catch
-        {
-            // An unavailable package mount is conservatively dirty.
-        }
-
-        entry.NeedsReimport = !metaStillMatches;
+        entry.NeedsReimport = !RefreshSourceMetadata(entry, result.MetaFingerprint);
 
         _dependencies.SetDependencies(entry.Guid, result.MainEdges!, typed: true);
 

@@ -86,7 +86,8 @@ internal sealed class FbxFormat : IModelFormat
         // GlobalScaleStep, not here, so we don't double-bake it. Common cases:
         //   - UpAxis=1 (Y), default FBX  -> already RH-Y-up
         //   - UpAxis=2 (Z), Max-style    -> RH-Z-up (Y and Z axes swap to reach RH-Y-up basis)
-        double unitScale = doc.GlobalSettings.GetDoubleOr("UnitScaleFactor", 1d);
+        bool hasUnitScale = doc.GlobalSettings.TryGetDouble("UnitScaleFactor", out double unitScale);
+        if (!hasUnitScale) unitScale = 1d;
         double unitToMeters = unitScale * 0.01; // cm -> m
         int upAxis = doc.GlobalSettings.GetIntOr("UpAxis", 1);
         int upAxisSign = doc.GlobalSettings.GetIntOr("UpAxisSign", 1);
@@ -104,7 +105,7 @@ internal sealed class FbxFormat : IModelFormat
         {
             // Uncommon sign-flipped basis combinations are treated as Y-up with a warning; we
             // only handle the two configurations that actually appear in real-world files.
-            context.Log.Warning(
+            if (!context.Settings.BakeAxisConversion.HasValue) context.Log.Warning(
                 $"FBX axes (Up={upAxis}/{upAxisSign}, Front={frontAxis}/{frontAxisSign}, Coord={coordAxis}/{coordAxisSign}) are non-standard; treating as RH Y-up.",
                 "FbxFormat");
             sourceCoord = CoordinateSystem.RightHandedYUp;
@@ -116,7 +117,11 @@ internal sealed class FbxFormat : IModelFormat
             FormatVersion = fbxVersion.ToString(System.Globalization.CultureInfo.InvariantCulture),
             Generator = creator,
             SourceCoordinateSystem = sourceCoord,
+            FbxAxes = context.Settings.BakeAxisConversion.HasValue
+                && (context.Settings.PostProcess & PostProcessFlags.ConvertCoordinateSystem) != 0
+                ? new FbxAxisBasis(upAxis, upAxisSign, frontAxis, frontAxisSign, coordAxis, coordAxisSign) : null,
             SourceUnitToMeters = (float)unitToMeters,
+            SourceUnitOrigin = hasUnitScale ? SourceUnitOrigin.Declared : SourceUnitOrigin.Defaulted,
         };
 
         // 1. Textures - first so material wiring can resolve them.
@@ -127,6 +132,8 @@ internal sealed class FbxFormat : IModelFormat
         var meshMapping = FbxMeshMapper.MapAll(doc, scene, context);
         // 4. Model nodes + parenting + mesh attachment + transform composition.
         var modelMapping = FbxModelMapper.Map(doc, meshMapping, materialMapping, scene, context);
+        FbxCameraMapper.MapAll(doc, modelMapping, scene, context);
+        FbxLightMapper.MapAll(doc, modelMapping, scene, context);
         scene.Root = modelMapping.Root;
 
         // 5. Deformers (skinning + blend shapes) + animations. These all rely on the FBX-vertex

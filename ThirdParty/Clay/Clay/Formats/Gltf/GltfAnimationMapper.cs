@@ -35,6 +35,9 @@ internal static class GltfAnimationMapper
 
             foreach (var channel in src.Channels)
             {
+                // Skip before reading either accessor. No target payload or weight
+                // curve is needed when morph import is disabled; TRS is independent.
+                if (!ctx.Settings.ImportBlendShapes && channel.Target.Path == "weights") continue;
                 if (channel.Target.Node is not { } nodeIdx ||
                     (uint)nodeIdx >= (uint)nodes.Length)
                 {

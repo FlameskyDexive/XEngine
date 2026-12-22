@@ -2,6 +2,7 @@ Shader "Default/Gizmos"
 
 Variants
 {
+    Variant("HAS_COLORS")
 }
 
 Properties

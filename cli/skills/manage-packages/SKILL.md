@@ -6,7 +6,7 @@ the tools map between the two automatically, so always use the `com.xengine.*` f
 
 ## When to use
 
-- "Install spine into this project" / "add the cinemachine package"
+- "Install spine into this project" / "add the camera rig package"
 - "What packages are available / what does com.xengine.spine's latest version look like?"
 - "Update all packages" / "roll spine back to 0.1.1"
 - "Publish this package directory to the registry" (engine-dev / package authors)

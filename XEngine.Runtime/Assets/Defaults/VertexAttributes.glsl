@@ -19,6 +19,18 @@
 		vec2 vertexTexCoord1 = vec2(0.0, 0.0);
 #endif
 
+#ifdef HAS_UV3
+		layout (location = 14) in vec2 vertexTexCoord2;
+#else
+		vec2 vertexTexCoord2 = vec2(0.0, 0.0);
+#endif
+
+#ifdef HAS_UV4
+		layout (location = 15) in vec2 vertexTexCoord3;
+#else
+		vec2 vertexTexCoord3 = vec2(0.0, 0.0);
+#endif
+
 #ifdef HAS_NORMALS
 		layout (location = 3) in vec3 vertexNormal;
 #else
@@ -58,9 +70,9 @@
 
 #ifdef SKINNED
 	#ifdef HAS_BONEINDICES
-		layout (location = 6) in vec4 vertexBoneIndices;
+		layout (location = 6) in uvec4 vertexBoneIndices;
 	#else
-		vec4 vertexBoneIndices = vec4(0, 0, 0, 0);
+		uvec4 vertexBoneIndices = uvec4(0u, 0u, 0u, 0u);
 	#endif
 
 	#ifdef HAS_BONEWEIGHTS

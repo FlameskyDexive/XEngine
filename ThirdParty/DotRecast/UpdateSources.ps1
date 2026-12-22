@@ -1,5 +1,5 @@
 # Sync the six core DotRecast libraries from an upstream checkout into this folder.
-# Usage: powershell -File ThirdParty/DotRecast/UpdateSources.ps1 D:\Engine\DotRecast
+# Usage: powershell -File ThirdParty/DotRecast/UpdateSources.ps1 <path-to-DotRecast-checkout>
 param(
     [Parameter(Mandatory = $true, Position = 0)]
     [string]$DotRecastSrc

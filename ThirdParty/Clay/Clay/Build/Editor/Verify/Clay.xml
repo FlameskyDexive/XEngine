@@ -1,0 +1,2263 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>Clay</name>
+    </assembly>
+    <members>
+        <member name="T:XEngine.Clay.AnimationBinding">
+            <summary>
+            One curve binding inside an <see cref="T:XEngine.Clay.AnimationClip"/>: which node, which property, what curve.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.AnimationBinding.NodeIndex">
+            <summary>Index into <see cref="P:XEngine.Clay.Model.Nodes"/> of the node whose property this curve drives.</summary>
+        </member>
+        <member name="P:XEngine.Clay.AnimationBinding.Property">
+            <summary>Which property is being animated.</summary>
+        </member>
+        <member name="P:XEngine.Clay.AnimationBinding.SubIndex">
+            <summary>
+            Sub-property index. Currently used only when <see cref="P:XEngine.Clay.AnimationBinding.Property"/> is
+            <see cref="F:XEngine.Clay.AnimatedProperty.BlendShapeWeight"/>, where it selects which blend shape on the
+            referenced mesh is animated.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.AnimationBinding.Curve">
+            <summary>The keyframed curve.</summary>
+        </member>
+        <member name="T:XEngine.Clay.AnimatedProperty">
+            <summary>Property animated by an <see cref="T:XEngine.Clay.AnimationBinding"/>.</summary>
+        </member>
+        <member name="F:XEngine.Clay.AnimatedProperty.Position">
+            <summary><see cref="P:XEngine.Clay.ModelNode.LocalPosition"/>.</summary>
+        </member>
+        <member name="F:XEngine.Clay.AnimatedProperty.Rotation">
+            <summary><see cref="P:XEngine.Clay.ModelNode.LocalRotation"/>.</summary>
+        </member>
+        <member name="F:XEngine.Clay.AnimatedProperty.Scale">
+            <summary><see cref="P:XEngine.Clay.ModelNode.LocalScale"/>.</summary>
+        </member>
+        <member name="F:XEngine.Clay.AnimatedProperty.BlendShapeWeight">
+            <summary>Per-blend-shape weight (<see cref="P:XEngine.Clay.AnimationBinding.SubIndex"/> selects the shape).</summary>
+        </member>
+        <member name="F:XEngine.Clay.AnimatedProperty.Visibility">
+            <summary>Node visibility / enabled state, when the source carries it.</summary>
+        </member>
+        <member name="T:XEngine.Clay.AnimationInterpolation">
+            <summary>Interpolation between keyframes on an <see cref="T:XEngine.Clay.AnimationCurve"/>.</summary>
+        </member>
+        <member name="F:XEngine.Clay.AnimationInterpolation.Step">
+            <summary>Step: the value at time t is the value of the latest key whose time is &lt;= t.</summary>
+        </member>
+        <member name="F:XEngine.Clay.AnimationInterpolation.Linear">
+            <summary>Linear: linear interpolation between adjacent keys (slerp for quaternions).</summary>
+        </member>
+        <member name="F:XEngine.Clay.AnimationInterpolation.CubicSpline">
+            <summary>Cubic Hermite spline; <see cref="P:XEngine.Clay.AnimationCurve.Values"/> is laid out as
+            (in-tangent, value, out-tangent) per key.</summary>
+        </member>
+        <member name="T:XEngine.Clay.AnimationClip">
+            <summary>
+            A named animation clip: a duration and a list of curve bindings.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.AnimationClip.Name">
+            <summary>Clip name.</summary>
+        </member>
+        <member name="P:XEngine.Clay.AnimationClip.Duration">
+            <summary>Total duration in seconds, equal to the largest end-time across all bindings.</summary>
+        </member>
+        <member name="P:XEngine.Clay.AnimationClip.Bindings">
+            <summary>Curves driving node transforms or blend-shape weights.</summary>
+        </member>
+        <member name="T:XEngine.Clay.AnimationCurve">
+            <summary>
+            A keyframed curve. Data is stored in flat float arrays for cache-friendly access; one
+            curve handles scalar, vec3 or quat properties depending on <see cref="P:XEngine.Clay.AnimationCurve.Dimension"/>.
+            </summary>
+            <remarks>
+            For <see cref="F:XEngine.Clay.AnimationInterpolation.Linear"/> and <see cref="F:XEngine.Clay.AnimationInterpolation.Step"/>:
+            <see cref="P:XEngine.Clay.AnimationCurve.Values"/> contains <c>Dimension * Times.Length</c> floats laid out as
+            <c>[key0_components, key1_components, ...]</c>.
+            For <see cref="F:XEngine.Clay.AnimationInterpolation.CubicSpline"/>: <see cref="P:XEngine.Clay.AnimationCurve.Values"/> contains
+            <c>3 * Dimension * Times.Length</c> floats, laid out as
+            <c>[key0_inTan, key0_value, key0_outTan, key1_inTan, ...]</c>, matching glTF.
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.AnimationCurve.Interpolation">
+            <summary>Interpolation kind used between keyframes.</summary>
+        </member>
+        <member name="P:XEngine.Clay.AnimationCurve.Dimension">
+            <summary>Component count per key: 1 (scalar), 3 (vec3), or 4 (quaternion XYZW).</summary>
+        </member>
+        <member name="P:XEngine.Clay.AnimationCurve.Times">
+            <summary>Strictly increasing key times in seconds.</summary>
+        </member>
+        <member name="P:XEngine.Clay.AnimationCurve.Values">
+            <summary>Packed values; see remarks on <see cref="T:XEngine.Clay.AnimationCurve"/> for the layout.</summary>
+        </member>
+        <member name="M:XEngine.Clay.AnimationCurve.EvaluateFloat(System.Single)">
+            <summary>Evaluates the curve at time <paramref name="time"/> as a scalar.</summary>
+        </member>
+        <member name="M:XEngine.Clay.AnimationCurve.EvaluateVector3(System.Single)">
+            <summary>Evaluates the curve at time <paramref name="time"/> as a 3-component vector.</summary>
+        </member>
+        <member name="M:XEngine.Clay.AnimationCurve.EvaluateQuaternion(System.Single)">
+            <summary>
+            Evaluates the curve at time <paramref name="time"/> as a quaternion. Linear interpolation
+            uses spherical-linear (slerp) which matches glTF's normative behavior.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.BlendShape">
+            <summary>
+            A named morph target attached to a <see cref="T:XEngine.Clay.Mesh"/>. Each frame represents one fully-deformed
+            shape; intermediate weights between two frames are interpolated linearly.
+            </summary>
+            <remarks>
+            glTF morph targets always have a single frame; FBX and some legacy formats can carry multiple.
+            Names come from <c>mesh.extras.targetNames</c> in glTF or the <c>Shape</c> name in FBX.
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.BlendShape.Name">
+            <summary>Blend-shape name.</summary>
+        </member>
+        <member name="P:XEngine.Clay.BlendShape.Frames">
+            <summary>One or more deformed frames; weights interpolate between them.</summary>
+        </member>
+        <member name="T:XEngine.Clay.BlendShapeFrame">
+            <summary>
+            A single fully-deformed sample of a <see cref="T:XEngine.Clay.BlendShape"/>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.BlendShapeFrame.Weight">
+            <summary>
+            Weight at which this frame is reached, on a 0..100 scale (100 = full activation).
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.BlendShapeFrame.DeltaVertices">
+            <summary>Per-vertex position delta to add to the base mesh. Length matches <see cref="P:XEngine.Clay.Mesh.VertexCount"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.BlendShapeFrame.DeltaNormals">
+            <summary>Per-vertex normal delta, or <c>null</c> if the source did not provide one.</summary>
+        </member>
+        <member name="P:XEngine.Clay.BlendShapeFrame.DeltaTangents">
+            <summary>Per-vertex tangent delta, or <c>null</c> if the source did not provide one.</summary>
+        </member>
+        <member name="T:XEngine.Clay.BoneWeight">
+            <summary>
+            Up to four bone influences on a single vertex (the standard hardware-skinning layout).
+            </summary>
+            <remarks>
+            Weights are expected to sum to 1.0 after the LimitBoneWeights post-process step runs.
+            Bone indices reference the parent <see cref="P:XEngine.Clay.Skin.BoneNodeIndices"/> array, not <see cref="P:XEngine.Clay.Model.Nodes"/>
+            directly.
+            </remarks>
+        </member>
+        <member name="F:XEngine.Clay.BoneWeight.Index0">
+            <summary>Bone index for the strongest influence.</summary>
+        </member>
+        <member name="F:XEngine.Clay.BoneWeight.Index1">
+            <summary>Bone index for the second-strongest influence.</summary>
+        </member>
+        <member name="F:XEngine.Clay.BoneWeight.Index2">
+            <summary>Bone index for the third-strongest influence.</summary>
+        </member>
+        <member name="F:XEngine.Clay.BoneWeight.Index3">
+            <summary>Bone index for the weakest tracked influence.</summary>
+        </member>
+        <member name="F:XEngine.Clay.BoneWeight.Weight0">
+            <summary>Weight of <see cref="F:XEngine.Clay.BoneWeight.Index0"/>.</summary>
+        </member>
+        <member name="F:XEngine.Clay.BoneWeight.Weight1">
+            <summary>Weight of <see cref="F:XEngine.Clay.BoneWeight.Index1"/>.</summary>
+        </member>
+        <member name="F:XEngine.Clay.BoneWeight.Weight2">
+            <summary>Weight of <see cref="F:XEngine.Clay.BoneWeight.Index2"/>.</summary>
+        </member>
+        <member name="F:XEngine.Clay.BoneWeight.Weight3">
+            <summary>Weight of <see cref="F:XEngine.Clay.BoneWeight.Index3"/>.</summary>
+        </member>
+        <member name="M:XEngine.Clay.BoneWeight.Equals(XEngine.Clay.BoneWeight)">
+            <inheritdoc />
+        </member>
+        <member name="M:XEngine.Clay.BoneWeight.Equals(System.Object)">
+            <inheritdoc />
+        </member>
+        <member name="M:XEngine.Clay.BoneWeight.GetHashCode">
+            <inheritdoc />
+        </member>
+        <member name="T:XEngine.Clay.Bounds">
+            <summary>
+            Axis-aligned bounding box in local space, expressed as a min/max pair of single-precision points.
+            </summary>
+            <remarks>
+            Defined locally inside XEngine.Clay rather than reusing <c>XEngine.Vector.AABB</c> to keep the public
+            surface independent of the math library's geometry types.
+            </remarks>
+        </member>
+        <member name="F:XEngine.Clay.Bounds.Min">
+            <summary>Minimum corner.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Bounds.Max">
+            <summary>Maximum corner.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Bounds.Empty">
+            <summary>
+            Returns a <see cref="T:XEngine.Clay.Bounds"/> that represents the empty set, suitable for accumulation via
+            <see cref="M:XEngine.Clay.Bounds.Encapsulate(XEngine.Vector.Float3)"/>.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Bounds.#ctor(XEngine.Vector.Float3,XEngine.Vector.Float3)">
+            <summary>Initializes a new bounds from explicit min and max corners.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Bounds.Center">
+            <summary>Center of the bounds.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Bounds.Extents">
+            <summary>Half-size (extents) of the bounds.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Bounds.Size">
+            <summary>Full size of the bounds.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Bounds.IsEmpty">
+            <summary>True when min is greater than max on any axis (no points have been encapsulated).</summary>
+        </member>
+        <member name="M:XEngine.Clay.Bounds.Encapsulate(XEngine.Vector.Float3)">
+            <summary>Expands the bounds to include the supplied point.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Bounds.Encapsulate(XEngine.Clay.Bounds)">
+            <summary>Expands the bounds to include another bounds.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Bounds.Equals(XEngine.Clay.Bounds)">
+            <inheritdoc />
+        </member>
+        <member name="M:XEngine.Clay.Bounds.Equals(System.Object)">
+            <inheritdoc />
+        </member>
+        <member name="M:XEngine.Clay.Bounds.GetHashCode">
+            <inheritdoc />
+        </member>
+        <member name="M:XEngine.Clay.Bounds.ToString">
+            <inheritdoc />
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxAnimationMapper">
+            <summary>
+            Maps FBX <c>AnimationStack</c> / <c>AnimationLayer</c> / <c>AnimationCurveNode</c> /
+            <c>AnimationCurve</c> objects to <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateAnimation"/>s.
+            </summary>
+            <remarks>
+            FBX animation graph:
+            <code>
+              AnimationStack (= "clip")
+                -&gt; AnimationLayer (one or more, usually one)
+                  -&gt; AnimationCurveNode (one per target-property: Lcl Translation, Lcl Rotation,
+                                           Lcl Scaling, DeformPercent for blend-shape weights)
+                    -&gt; AnimationCurve (one per scalar channel: X, Y, Z)
+            </code>
+            Curve nodes connect to their target <c>Model</c> via OP with the property name being the FBX
+            channel name (e.g. "Lcl Translation"). Curves carry <c>KeyTime</c> (int64 in KTime ticks,
+            1/46186158000 of a second) and <c>KeyValueFloat</c> (parallel float values).
+            </remarks>
+        </member>
+        <member name="F:XEngine.Clay.Formats.Fbx.FbxAnimationMapper.KTimePerSecond">
+            <summary>FBX time unit: 1 second = 46186158000 KTime ticks.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxAnimationMapper.ResolveScalarCurve(XEngine.Clay.Formats.Fbx.FbxObject,XEngine.Clay.Formats.Fbx.FbxDocument,System.String)">
+            <summary>Resolves the AnimationCurve attached to a CurveNode under a given property name.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxAnimationMapper.ResolveFirstScalarCurve(XEngine.Clay.Formats.Fbx.FbxObject,XEngine.Clay.Formats.Fbx.FbxDocument)">
+            <summary>Resolves the first AnimationCurve attached to a CurveNode, regardless of property name.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxAnimationMapper.EmitBlendShapeWeightBinding(XEngine.Clay.Formats.Fbx.FbxObject,XEngine.Clay.Formats.Fbx.FbxObject,XEngine.Clay.Formats.Fbx.FbxDocument,XEngine.Clay.Formats.Fbx.FbxModelMapper.ModelMapping,System.Collections.Generic.Dictionary{System.Int64,XEngine.Clay.Formats.Fbx.FbxBlendShapeMapper.ChannelTarget},XEngine.Clay.Internal.Intermediate.IntermediateAnimation)">
+            <summary>
+            Emits a <see cref="F:XEngine.Clay.AnimatedProperty.BlendShapeWeight"/> binding from a DeformPercent curve on a
+            BlendShapeChannel. FBX DeformPercent is already 0-100, matching the blend-shape frame weights.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxAnimationMapper.ResolveNodeForGeometry(System.Int64,XEngine.Clay.Formats.Fbx.FbxDocument,XEngine.Clay.Formats.Fbx.FbxModelMapper.ModelMapping)">
+            <summary>Finds the model node that references a geometry (Geometry --OO--&gt; Model).</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxAnimationMapper.ScalarCurve.Sample(System.Single)">
+            <summary>Linear sample with clamp-to-edge outside [Times[0], Times[^1]].</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxAsciiReader">
+            <summary>
+            Reads ASCII FBX into the same <see cref="T:XEngine.Clay.Formats.Fbx.FbxNode"/> tree that <see cref="T:XEngine.Clay.Formats.Fbx.FbxBinaryReader"/>
+            produces, so the rest of the importer is agnostic to which on-disk form the file used. Two
+            passes: scan tokens into a flat list, then walk the list into Scope/Element pairs.
+            </summary>
+            <remarks>
+            Two normalizations are applied during construction so downstream code can treat ASCII the
+            same way as binary:
+            <list type="bullet">
+            <item>Array nodes (<c>Key: *N { a: v0,v1,... }</c>) collapse the inner <c>a</c> child into a
+            single typed-array <see cref="T:XEngine.Clay.Formats.Fbx.FbxProperty"/> on the outer node, matching how binary stores
+            big arrays as a single property.</item>
+            <item>Numeric data tokens are parsed eagerly as ints or doubles (whichever fits), so
+            <see cref="M:XEngine.Clay.Formats.Fbx.FbxProperty.AsDouble"/> / <c>AsInt</c> / <c>AsDoubleArray</c> work identically.</item>
+            </list>
+            </remarks>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxAsciiReader.TryParseWindowsSpecialFloat(System.String,System.Double@)">
+            <summary>
+            Parses every NaN / Inf textual form FBX exporters emit that double.TryParse rejects
+            under NumberStyles.Float / CultureInfo.InvariantCulture:
+            the MSVCRT forms (<c>1.#INF</c>, <c>-1.#NAN</c>, <c>1.#IND</c>, <c>1.#QNAN</c>,
+            <c>1.#SNAN</c>) plus all-cased / abbreviated literals (<c>inf</c>, <c>INF</c>,
+            <c>+INFINITY</c>, <c>-Infinity</c>, <c>nan</c>, <c>NaN</c>, ...). Returns <c>true</c> and
+            the corresponding double when the input matches, <c>false</c> otherwise.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxBinaryReader">
+            <summary>
+            Reads a binary FBX file into an <see cref="T:XEngine.Clay.Formats.Fbx.FbxNode"/> tree. Follows the layout described in
+            the public FBX SDK documentation:
+            <code>
+              header  : 21 bytes "Kaydara FBX Binary  \x00", 2 unused, u32 version
+              node    : end_offset, prop_count, prop_list_len, u8 name_len, name, properties..., children..., sentinel
+            </code>
+            All numeric fields are little-endian. Version &gt;= 7500 uses 64-bit offsets/counts; older
+            versions use 32-bit. Property arrays may be deflate-compressed (encoding == 1).
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxBinaryReader.TryCreate(System.Byte[],XEngine.Clay.Formats.Fbx.FbxBinaryReader@,System.String@)">
+            <summary>Returns true and creates a reader if <paramref name="data"/> looks like binary FBX.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxBinaryReader.ReadRoot">
+            <summary>Reads every top-level node from the file into a synthetic root.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxBinaryReader.DecompressDeflate(System.Byte[],System.Int32)">
+            <summary>
+            FBX array properties use raw zlib stream (RFC 1950) - 2-byte header then deflate, then
+            adler32. <see cref="T:System.IO.Compression.ZLibStream"/> handles this directly.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxBlendShapeMapper">
+            <summary>
+            Maps FBX <c>Deformer::BlendShape</c> / <c>Deformer::BlendShapeChannel</c> /
+            <c>Geometry::Shape</c> chains to <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateBlendShape"/>s on the affected meshes.
+            </summary>
+            <remarks>
+            Object graph:
+            <code>
+              BlendShape (OO src to a Geometry::Mesh)
+                -&gt; BlendShapeChannel (OO src to BlendShape) - one per named morph
+                  -&gt; ShapeGeometry (Geometry::Shape, OO src to channel) - the actual deltas
+            </code>
+            Each Shape carries sparse <c>Indexes</c> + <c>Vertices</c>: only vertices that move are listed.
+            We scatter the deltas through the FBX -&gt; intermediate vertex expansion the same way the skin
+            mapper does, so morph deltas survive the per-polygon-vertex unpack.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxBlendShapeMapper.ChannelTarget">
+            <summary>
+            Resolves a <c>BlendShapeChannel</c> deformer to the geometry it animates and the channel's
+            position within that geometry's blend-shape list. Used by the animation mapper to turn a
+            <c>DeformPercent</c> curve into a <see cref="F:XEngine.Clay.AnimatedProperty.BlendShapeWeight"/> binding.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxBlendShapeMapper.ChannelTarget.#ctor(System.Int64,System.Int32)">
+            <summary>
+            Resolves a <c>BlendShapeChannel</c> deformer to the geometry it animates and the channel's
+            position within that geometry's blend-shape list. Used by the animation mapper to turn a
+            <c>DeformPercent</c> curve into a <see cref="F:XEngine.Clay.AnimatedProperty.BlendShapeWeight"/> binding.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxDocument">
+            <summary>
+            Object/connection graph extracted from a parsed FBX node tree.
+            </summary>
+            <remarks>
+            FBX layout: every persisted object lives under <c>Objects/</c> with a unique 64-bit ID, a
+            "class" tag (Mesh, Material, Texture, etc.) and a name. Relationships go through
+            <c>Connections/</c> records: each is either OO (object-to-object) or OP (object-to-property),
+            pairing a source ID with a destination ID (plus an optional property name for OP).
+            We index those connections both by source and destination for fast lookups during mapping.
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxDocument.ConnectionsBySource">
+            <summary>Connections keyed by their <see cref="P:XEngine.Clay.Formats.Fbx.FbxConnection.Source"/> id.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxDocument.ConnectionsByDestination">
+            <summary>Connections keyed by their <see cref="P:XEngine.Clay.Formats.Fbx.FbxConnection.Destination"/> id.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxDocument.Templates">
+            <summary>Property templates declared under <c>Definitions/</c>, keyed by class tag.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxDocument.SplitBinaryName(System.String)">
+            <summary>
+            Binary FBX encodes namespaced object names as "ClassName\0\1Namespace". The ASCII
+            equivalent is "Namespace::ClassName". Returns the parsed namespace and the clean name.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxDocument.GetSourceObjects(System.Int64,System.String)">
+            <summary>Returns every object connected as a source to <paramref name="destinationId"/>.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxDocument.GetDestinationObjects(System.Int64,System.String)">
+            <summary>Returns every object connected as a destination from <paramref name="sourceId"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxObject.ObjectType">
+            <summary>Outer container name, e.g. "Model", "Geometry", "Material", "Texture", "Video".</summary>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxObject.Subtype">
+            <summary>Subtype string at property index 2, e.g. "Mesh", "LimbNode", "Light".</summary>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxObject.Name">
+            <summary>Cleaned object name (binary 0/1 separator removed).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxObject.Node">
+            <summary>The raw node, so mappers can pull custom children.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxObject.Properties">
+            <summary>Parsed property70/60 table; empty when the object has none.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxFormat">
+            <summary>
+            Autodesk FBX importer (binary, FBX 2014+). Walks the file tree, builds the object/connection
+            graph, then maps geometry/materials/textures/nodes onto our intermediate scene.
+            </summary>
+            <remarks>
+            Phase 6 covers static meshes, materials, textures, and the full FBX node-transform pipeline
+            (translation/rotation pivots, pre/post rotation, geometric transform, axis + unit conversion
+            from GlobalSettings). Skinning, blend shapes, and animation curves arrive in Phase 7.
+            ASCII FBX is detected and rejected with a clear error; the binary form covers 99%+ of files
+            in the wild.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxMaterialMapper">
+            <summary>
+            Maps FBX <c>Material</c> objects (Phong / Lambert) onto our PBR intermediate. Conversion is
+            heuristic: DiffuseColor -&gt; BaseColor, Shininess/SpecularColor -&gt; Roughness, Emissive -&gt;
+            EmissiveFactor. Textures are wired up via OP connections from <c>Texture</c> objects to the
+            material's named property ("DiffuseColor", "NormalMap", etc.).
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxMaterialMapper.MaterialMapping.MaterialIndex">
+            <summary>FBX material id -&gt; index in scene.Materials.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxMeshMapper">
+            <summary>
+            Maps an FBX <c>Geometry::Mesh</c> object into one or more <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateMesh"/>es,
+            one per material slot.
+            </summary>
+            <remarks>
+            FBX stores per-polygon-vertex layered data (positions are per-vertex; normals/UVs/colors may
+            be per-vertex, per-polygon-vertex, per-polygon, or all-same; either Direct or IndexToDirect).
+            We unpack everything to per-polygon-vertex and let <see cref="T:XEngine.Clay.PostProcess.JoinIdenticalVerticesStep"/>
+            re-dedup it.
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxMeshMapper.MeshMapping.GeometryToMeshes">
+            <summary>Geometry id -&gt; range of emitted IntermediateMeshes plus the
+            FBX-vertex -&gt; (mesh, vertex) expansion map.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxMeshMapper.MeshMapping.MaterialSlotPerMesh">
+            <summary>For each emitted IntermediateMesh, the FBX material slot index (0-based) it represents.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxMeshMapper.GeometryMapping">
+            <summary>
+            Records the per-FBX-vertex expansion produced by <see cref="M:XEngine.Clay.Formats.Fbx.FbxMeshMapper.MapOne(XEngine.Clay.Formats.Fbx.FbxObject,XEngine.Clay.Internal.Intermediate.IntermediateScene,XEngine.Clay.Importer.ImportContext,XEngine.Clay.Formats.Fbx.FbxMeshMapper.MeshMapping,System.Int32)"/>. Each FBX vertex
+            (a control point) expands to N pairs of (intermediateMeshIndex, intermediateVertexIndex)
+            because per-polygon-vertex unpack duplicates the position once per face usage. Skinning
+            later needs this to scatter cluster weights from per-FBX-vertex form onto the produced
+            intermediate vertices.
+            </summary>
+        </member>
+        <member name="F:XEngine.Clay.Formats.Fbx.FbxMeshMapper.GeometryMapping.Starts">
+            <summary>Prefix-sum array of length <c>fbxVertexCount + 1</c>. The expansions for FBX
+            vertex <c>v</c> live in <c>[Starts[v] .. Starts[v+1])</c> of the two flat arrays.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxMeshMapper.ReadLayerVec3(XEngine.Clay.Formats.Fbx.FbxNode,System.String,System.String,System.String,System.Int32,System.Int32,System.Collections.Generic.List{System.Int32},System.Int32[],XEngine.Clay.Importer.ImportContext)">
+            <summary>
+            Resolves a single layer element with double-precision triplets (normals, tangents). Returns
+            a per-polygon-vertex array, or null if absent.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxMeshMapper.ReadLayerVec2InScope(XEngine.Clay.Formats.Fbx.FbxNode,System.String,System.String,System.Int32,System.Int32,System.Collections.Generic.List{System.Int32},System.Int32[],XEngine.Clay.Importer.ImportContext,System.String)">
+            <summary>
+            Variant of <see cref="M:XEngine.Clay.Formats.Fbx.FbxMeshMapper.ReadLayerVec3(XEngine.Clay.Formats.Fbx.FbxNode,System.String,System.String,System.String,System.Int32,System.Int32,System.Collections.Generic.List{System.Int32},System.Int32[],XEngine.Clay.Importer.ImportContext)"/> that takes the layer node directly. Used by the
+            multi-channel UV path which enumerates every LayerElementUV under the Geometry rather
+            than just finding the first by name.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxMeshMapper.ResolveLayer``1(XEngine.Clay.Formats.Fbx.FbxNode,System.String,System.Int32,System.Int32,System.Collections.Generic.List{System.Int32},System.Int32[],``0[],``0,XEngine.Clay.Importer.ImportContext,System.String)">
+            <summary>Generic Direct/IndexToDirect + ByVertex/ByPolygonVertex/ByPolygon/AllSame resolver.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxMeshMapper.ReadMaterialIndices(XEngine.Clay.Formats.Fbx.FbxNode,System.Int32,XEngine.Clay.Importer.ImportContext)">
+            <summary>
+            Reads per-face material slot indices for the geometry. Returns an array of size
+            <c>faceCount</c>. AllSame -&gt; slot 0, ByPolygon -&gt; per-face, otherwise unsupported.
+            Includes the "all entries -1 means drop the layer" check (dummy material layers sometimes
+            ship attached).
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxModelMapper">
+            <summary>
+            Builds the <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateNode"/> hierarchy from FBX <c>Model</c> objects, including
+            the full FBX transform pipeline (translation + rotation pivots, offsets, pre-/post-rotation,
+            rotation order, geometric transform).
+            </summary>
+            <remarks>
+            FBX's "Transform" on a Model is the product of nine 4x4 matrices applied in this order:
+            <code>
+              World = Parent * T * Roff * Rp * Rpre * R * Rpost^-1 * Rp^-1 * Soff * Sp * S * Sp^-1
+            </code>
+            We collapse that into a single local TRS by composing the whole chain and decomposing the
+            resulting matrix. Geometric translation/rotation/scale (a per-node "object-space" offset that
+            FBX applies between the node transform and the geometry, NOT inherited by children) is baked
+            directly into the geometry vertices because our node has a single TRS, not a separate slot
+            for it.
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxModelMapper.ModelMapping.RotationOffsets">
+            <summary>
+            FBX nodes carry separate PreRotation / PostRotation chains that are baked into the
+            node's <see cref="P:XEngine.Clay.Internal.Intermediate.IntermediateNode.LocalRotation"/> at bind time. Lcl Rotation
+            animation curves only animate the middle "R" slot of the chain, so any animation
+            sample that overwrites LocalRotation must compose <c>Pre * R * inverse(Post)</c> to
+            stay consistent with the baked bind pose. This map carries those (pre, post) Quats so
+            <see cref="T:XEngine.Clay.Formats.Fbx.FbxAnimationMapper"/> can apply them.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxModelMapper.ComposeTRSFromProperties(XEngine.Clay.Formats.Fbx.FbxPropertyTable,XEngine.Clay.Internal.Intermediate.IntermediateNode)">
+            <summary>
+            Composes the nine-component FBX transform from the property table, decomposes it into TRS,
+            and assigns to <paramref name="node"/>. Returns the pre- and post-rotation quaternions so
+            downstream animation can re-apply them at every sample point (Lcl Rotation curves only
+            drive the middle "R" of the chain, not the surrounding Pre/Post).
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxModelMapper.BakeGeometricTransformIfNeeded(XEngine.Clay.Formats.Fbx.FbxObject,XEngine.Clay.Formats.Fbx.FbxMeshMapper.GeometryMapping,XEngine.Clay.Internal.Intermediate.IntermediateScene)">
+            <summary>
+            Bakes the model's geometric transform (which doesn't inherit to children) directly into
+            the geometry's vertex positions. Only applied once per geometry by sentinel check.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxProperty">
+            <summary>
+            Tagged value carried by an <see cref="T:XEngine.Clay.Formats.Fbx.FbxNode"/> as one of its properties. Mirrors the binary
+            FBX property-type byte:
+            <code>
+              Y = i16, C = bool, I = i32, F = f32, D = f64, L = i64,
+              R = byte[], S = string,
+              f/d/l/i/c = arrays (possibly deflate-encoded - decoded at read time),
+              b = bool array.
+            </code>
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxProperty.AsFloatArray">
+            <summary>
+            Returns the property as a flat float array. Handles every numeric scalar/array type.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxProperty.AsDoubleArray">
+            <summary>
+            Returns the property as a flat double array. Handles every numeric scalar/array type.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxProperty.AsIntArray">
+            <summary>
+            Returns the property as a flat int array. Handles every numeric scalar/array type.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxProperty.AsLongArray">
+            <summary>
+            Returns the property as a flat long array. Handles every numeric scalar/array type.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxNode">
+            <summary>
+            One node in the FBX file's recursive structure: a name, an ordered list of properties, and
+            optional children. Both the binary and ASCII readers produce this same shape.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxNode.FindChild(System.String)">
+            <summary>Finds the first child with the given name, or <c>null</c>.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxNode.FindChildren(System.String)">
+            <summary>Enumerates every child whose name matches (used for repeated-key sections like Object).</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxNode.IntAt(System.Int32,System.Int32)">
+            <summary>Returns the i-th property cast to int, or <paramref name="fallback"/> if out of range.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxNode.LongAt(System.Int32,System.Int64)">
+            <summary>Returns the i-th property cast to long, or <paramref name="fallback"/> if out of range.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxNode.StringAt(System.Int32,System.String)">
+            <summary>Returns the i-th property as a string, or <paramref name="fallback"/> if out of range.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxNode.DoubleAt(System.Int32,System.Double)">
+            <summary>Returns the i-th property as a double, or <paramref name="fallback"/> if out of range.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxPropertyTable">
+            <summary>
+            Parsed FBX <c>Properties70</c> / <c>Properties60</c> block. Each <c>P</c> entry maps a property
+            name to a typed value (and an FBX type tag we mostly ignore). Used for both global settings,
+            object-level properties, and the per-object-type property templates declared under
+            <c>Definitions/</c>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxPropertyTable.Count">
+            <summary>Number of properties in the table.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxPropertyTable.GetRaw(System.String)">
+            <summary>Returns the property values for the named entry (one entry can carry several values).</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxPropertyTable.TryGetVec3(System.String,System.Double@,System.Double@,System.Double@,System.Int32)">
+            <summary>Reads x/y/z triplet starting at <paramref name="firstIndex"/>.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxPropertyTable.From(XEngine.Clay.Formats.Fbx.FbxNode)">
+            <summary>
+            Builds a property table from a <c>Properties70</c> / <c>Properties60</c> node.
+            </summary>
+            <remarks>
+            FBX 7.x: each child is <c>P</c> with properties layout
+              <c>name (S), type (S), subtype (S), flags (S), value (varies, may span multiple props)</c>.
+            FBX 6.x: each child is <c>Property</c> with a similar but slightly different layout.
+            We only need the name -> values mapping, so we strip the type tags.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxSkinMapper">
+            <summary>
+            Reads FBX <c>Deformer::Skin</c> + <c>Deformer::Cluster</c> objects and produces
+            <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateSkin"/>s plus per-vertex influence arrays on the affected
+            <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateMesh"/>es.
+            </summary>
+            <remarks>
+            FBX stores skinning "by cluster": each cluster references one bone node and a sparse list of
+            (FBX-vertex-index, weight) pairs. We invert this into the per-vertex form the intermediate
+            scene wants, scattering through the FBX -&gt; intermediate vertex expansion table that
+            <see cref="T:XEngine.Clay.Formats.Fbx.FbxMeshMapper"/> built during geometry unpack.
+            <para>
+            Bind matrices: each cluster stores <c>Transform</c> (mesh-space at bind time, identity for the
+            vast majority of files) and <c>TransformLink</c> (the bone's world matrix at bind time). The
+            inverse-bind matrix is <c>inverse(TransformLink) * Transform</c>, mapping a vertex from mesh
+            space into the bone's local space at bind.
+            </para>
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxSkinMapper.SkinMapping.ModelToSkinIndex">
+            <summary>Maps an FBX Model id (the mesh-bearing Model) to the IntermediateSkin index.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxSkinMapper.IngestBindPoseFromPoseObjects(XEngine.Clay.Formats.Fbx.FbxDocument,XEngine.Clay.Formats.Fbx.FbxModelMapper.ModelMapping,System.Collections.Generic.Dictionary{XEngine.Clay.Internal.Intermediate.IntermediateNode,XEngine.Vector.Float4x4})">
+            <summary>
+            Pre-populates <paramref name="boneBindWorld"/> from any <c>Pose::BindPose</c> objects in
+            the document. A Pose::BindPose lists a world matrix for every node that participated in
+            the bind (the mesh + every bone, including intermediate / leaf bones that no cluster
+            references but that still need to sit at the correct bind pose so the skeleton looks
+            right). Cluster.TransformLink takes precedence for clustered bones and overwrites these
+            entries later in <see cref="M:XEngine.Clay.Formats.Fbx.FbxSkinMapper.MapAll(XEngine.Clay.Formats.Fbx.FbxDocument,XEngine.Clay.Formats.Fbx.FbxMeshMapper.MeshMapping,XEngine.Clay.Formats.Fbx.FbxModelMapper.ModelMapping,XEngine.Clay.Internal.Intermediate.IntermediateScene,XEngine.Clay.Importer.ImportContext)"/>.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxSkinMapper.OverrideBindPoseFromCluster(XEngine.Clay.Internal.Intermediate.IntermediateScene,System.Collections.Generic.Dictionary{XEngine.Clay.Internal.Intermediate.IntermediateNode,XEngine.Vector.Float4x4})">
+            <summary>
+            For every node with a recorded bind world matrix, derive its LocalPosition/Rotation/Scale
+            from that bind world matrix, composing inv(parent's bind world) * bind world to recover
+            the local TRS. Falls back to the parent's currently-baked world transform when the parent
+            isn't recorded (typical for the synthetic scene root).
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Fbx.FbxTextureMapper">
+            <summary>
+            Maps FBX <c>Texture</c> + <c>Video</c> objects to <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateTexture"/>s.
+            </summary>
+            <remarks>
+            FBX texture flow: <c>Material -&gt; (OP, "DiffuseColor") -&gt; Texture -&gt; (OO) -&gt; Video</c>.
+            The Video carries the actual filename and optionally embedded bytes (newer FBX versions can
+            inline images as <c>Content: R "..."</c> blobs).
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Fbx.FbxTextureMapper.TextureMapping.UVTransform">
+            <summary>Per-Texture-object UV transform, keyed by the FBX Texture object's own id -
+            kept separate from the (possibly shared/deduplicated) <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateTexture"/>
+            image data in <see cref="P:XEngine.Clay.Formats.Fbx.FbxTextureMapper.TextureMapping.TextureIndex"/>, since two materials can legitimately tile/offset
+            the same image differently (e.g. a shared brick texture repeated 2x2 on one wall and 4x4
+            on another).</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxTextureMapper.FindConnectedVideo(XEngine.Clay.Formats.Fbx.FbxDocument,System.Int64)">
+            <summary>Walks the Texture object's connections to find the Video object carrying its bytes/filename, if any.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxTextureMapper.ReadUVTransform(XEngine.Clay.Formats.Fbx.FbxObject)">
+            <summary>
+            Reads a Texture object's UV transform. Pulls the old-style <c>ModelUVTranslation</c> /
+            <c>ModelUVScaling</c> from the node's direct children, then overrides with the
+            <c>Texture.FbxFileTexture</c> property table's <c>Translation</c> / <c>Scaling</c> /
+            <c>Rotation</c> (3ds Max + FBX SDK style; <c>Rotation.Z</c> is the 2D angle in degrees).
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Fbx.FbxTextureMapper.IsMayaInternalPreviewTexture(System.String)">
+            <summary>
+            Matches Maya-internal preview asset paths that Maya bakes into every FBX export but never
+            ships with the model (ShaderFX/PBS environment cubemaps, IBL BRDF lookup table, etc.).
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfAccessorReader">
+            <summary>
+            Reads typed values from a glTF accessor, applying byte stride and sparse overlay.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Gltf.GltfAccessorReader.ReadFloats1D(System.Int32)">
+            <summary>Reads a SCALAR float accessor as a packed float array.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Gltf.GltfAccessorReader.ReadFloats1DComponents(System.Int32,System.Int32)">
+            <summary>Reads any-typed numeric accessor as a flat float array; the caller specifies the
+            component count per element. Useful for animation outputs where the dimension is known
+            from the channel path.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfAnimationMapper">
+            <summary>
+            Maps glTF <c>animations</c> into <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateAnimation"/>s.
+            </summary>
+            <remarks>
+            Each glTF channel becomes one <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateAnimationBinding"/>. The sampler's
+            interpolation type drives the binding's interpolation; for CUBICSPLINE the output accessor
+            contains 3x the per-key values (in-tangent, value, out-tangent) and we preserve that layout.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfBufferStore">
+            <summary>
+            Resolves and caches the raw bytes for every <see cref="T:XEngine.Clay.Formats.Gltf.GltfBuffer"/> declared in a glTF document.
+            </summary>
+            <remarks>
+            Buffer URIs come in three flavors:
+            <list type="bullet">
+            <item>Missing (only legal for the implicit GLB buffer): bytes are the BIN chunk.</item>
+            <item><c>data:</c> URI: bytes are inline base64.</item>
+            <item>Relative or absolute path: bytes are read via <see cref="T:XEngine.Clay.Importer.IFileResolver"/>.</item>
+            </list>
+            </remarks>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Gltf.GltfBufferStore.GetBufferView(XEngine.Clay.Formats.Gltf.GltfBufferView)">
+            <summary>
+            Returns a span over the bytes of a <see cref="T:XEngine.Clay.Formats.Gltf.GltfBufferView"/>.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfDom">
+            <summary>
+            glTF 2.0 root document. Mirrors <see href="https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html"/>.
+            </summary>
+            <remarks>
+            Optional arrays are typed as nullable so the deserializer can leave them as <c>null</c> rather
+            than empty; consumers should check with <c>?? Array.Empty&lt;...&gt;()</c>. Extensions and extras
+            are kept as raw <see cref="T:System.Text.Json.JsonElement"/> so unknown extensions passthrough to the public
+            <see cref="P:XEngine.Clay.Material.RawExtensions"/> / <see cref="P:XEngine.Clay.ModelMetadata.RawExtensions"/>.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfComponentType">
+            <summary>glTF accessor component types (OpenGL constants).</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfSamplerFilter">
+            <summary>glTF sampler filter constants (OpenGL).</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfSamplerWrap">
+            <summary>glTF sampler wrap constants (OpenGL).</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfPrimitiveMode">
+            <summary>glTF mesh primitive modes.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfFormat">
+            <summary>
+            glTF 2.0 importer. Handles <c>.gltf</c> (JSON + external resources), <c>.glb</c> (chunked
+            binary), and <c>.vrm</c> (a <c>.glb</c> with VRM extensions exposed via raw JSON).
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfMaterialMapper">
+            <summary>
+            Maps glTF materials into <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateMaterial"/> entries.
+            </summary>
+            <remarks>
+            Handles every Khronos PBR extension mapped to a typed surface on Material:
+            <list type="bullet">
+              <item><c>KHR_materials_unlit</c></item>
+              <item><c>KHR_texture_transform</c> (per slot)</item>
+              <item><c>KHR_materials_emissive_strength</c></item>
+              <item><c>KHR_materials_clearcoat</c></item>
+              <item><c>KHR_materials_sheen</c></item>
+              <item><c>KHR_materials_transmission</c></item>
+              <item><c>KHR_materials_volume</c></item>
+              <item><c>KHR_materials_ior</c></item>
+              <item><c>KHR_materials_specular</c></item>
+              <item><c>KHR_materials_pbrSpecularGlossiness</c></item>
+            </list>
+            Anything else (incl. VRMC_*, KHR_materials_iridescence, KHR_materials_anisotropy) lands in
+            <see cref="P:XEngine.Clay.Internal.Intermediate.IntermediateMaterial.RawExtensions"/> as a cloned <see cref="T:System.Text.Json.JsonElement"/>.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfMeshMapper">
+            <summary>
+            Maps glTF mesh primitives into <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateMesh"/>es. Each primitive becomes a
+            standalone <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateMesh"/> so the importer keeps a one-material-per-mesh
+            contract (the post-process pipeline can re-merge later if requested).
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Gltf.GltfMeshMapper.Result.MeshIndexRanges">
+            <summary>For each glTF mesh, the contiguous IntermediateScene mesh range and the
+            per-primitive skin index (-1 when the primitive is unskinned).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Gltf.GltfMeshMapper.Result.MorphTargetNames">
+            <summary>Morph target names, populated from <c>mesh.extras.targetNames</c> when present.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfNodeMapper">
+            <summary>
+            Builds the <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateNode"/> hierarchy from glTF <c>nodes</c> + <c>scenes</c>.
+            </summary>
+            <remarks>
+            Because one glTF mesh expands to N <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateMesh"/>es (one per primitive), a glTF
+            node with a <c>mesh</c> reference expands into the node itself plus N-1 sibling sub-nodes
+            (one per extra primitive). Both the primary node and every sub-node inherit the source node's
+            <c>skin</c> reference so they all render with the same skeleton.
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Gltf.GltfNodeMapper.Result.SourceNodeToIntermediate">
+            <summary>Length = dom.Nodes.Length. Element i is the IntermediateNode produced from
+            glTF node i (the primary node for mesh-bearing nodes).</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfSkinMapper">
+            <summary>
+            Maps glTF skins into <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateSkin"/>s.
+            </summary>
+            <remarks>
+            Bone-node references are kept as <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateNode"/> pointers until bake; the
+            inverseBindMatrices accessor is materialized eagerly. When the source omitted the matrices,
+            glTF says they default to identity per joint.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Gltf.GltfTextureMapper">
+            <summary>
+            Maps glTF <c>textures</c>/<c>images</c>/<c>samplers</c> into <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateTexture"/> entries.
+            External image files are referenced by resolved path; data-URI and bufferView-backed images
+            are inlined as encoded bytes.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Wavefront.MtlReader">
+            <summary>
+            Parses a Wavefront <c>.mtl</c> file into <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateMaterial"/> entries plus
+            <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateTexture"/> references. Handles the classic Phong-style keys (Ka/Kd/Ks/Ke/
+            Ns/Ni/d/Tr/illum/map_Kd/map_Ks/...) and the de-facto PBR extensions (Pr/Pm/Ps/Pc/Pcr, map_Pr,
+            map_Pm, map_Ke, norm).
+            </summary>
+        </member>
+        <member name="F:XEngine.Clay.Formats.Wavefront.MtlReader._textureCache">
+            <summary>Texture path -&gt; index in <see cref="P:XEngine.Clay.Internal.Intermediate.IntermediateScene.Textures"/> de-dup cache.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Wavefront.ObjFormat">
+            <summary>
+            Wavefront OBJ importer (with companion MTL parsing). Produces one
+            <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateMesh"/> per (object, material) pair so the
+            "node -&gt; mesh -&gt; material" mapping holds.
+            </summary>
+            <remarks>
+            Supports:
+            <list type="bullet">
+              <item>positions (<c>v</c>), texture coordinates (<c>vt</c>), normals (<c>vn</c>)</item>
+              <item>faces (<c>f</c>) with <c>v</c>, <c>v/vt</c>, <c>v//vn</c>, and <c>v/vt/vn</c> tokens; positive and negative 1-based indices</item>
+              <item>lines (<c>l</c>) and points (<c>p</c>)</item>
+              <item>objects (<c>o</c>) and groups (<c>g</c>) - both start a new mesh group</item>
+              <item>material binding (<c>usemtl</c>) and MTL library refs (<c>mtllib</c>)</item>
+            </list>
+            Free-form geometry, vertex parameters, smoothing groups, and other rarely-used directives are
+            parsed-then-ignored so the file as a whole still loads.
+            </remarks>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Wavefront.ObjFormat.EnumerateLogicalLines(System.String)">
+            <summary>
+            Iterates physical lines, joining lines terminated with a trailing backslash into one
+            logical line.
+            </summary>
+        </member>
+        <member name="F:XEngine.Clay.Formats.Wavefront.ObjFormat.ParserState._vertexColors">
+            <summary>Per-position vertex color (when the OBJ used the v r g b extension).
+            <c>null</c> until the first colored vertex shows up.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Formats.Wavefront.ObjTokenizer">
+            <summary>
+            Line-oriented tokenizer for Wavefront OBJ and MTL files. Operates on a
+            <see cref="T:System.ReadOnlySpan`1"/> so the caller can stream lines from disk or a memory buffer
+            without per-line allocations.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Formats.Wavefront.ObjTokenizer.AtEnd">
+            <summary>True when there are no more non-whitespace characters to read.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Wavefront.ObjTokenizer.NextToken">
+            <summary>Returns the next whitespace-delimited token, or an empty span when the line is exhausted.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Wavefront.ObjTokenizer.Rest">
+            <summary>Returns the remainder of the line trimmed of leading/trailing whitespace.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Wavefront.ObjTokenizer.NextFloat">
+            <summary>Parses the next token as an invariant-culture single-precision float.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Wavefront.ObjTokenizer.NextInt">
+            <summary>Parses the next token as an integer.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Formats.Wavefront.ObjTokenizer.NextFloatOr(System.Single)">
+            <summary>Parses the next token as a float if available, otherwise returns <paramref name="fallback"/>.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Importer.DefaultFileResolver">
+            <summary>
+            Default <see cref="T:XEngine.Clay.Importer.IFileResolver"/>: resolves relative paths against the directory of the
+            source model, optionally searching additional fallback directories.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.DefaultFileResolver.#ctor">
+            <summary>Initializes a resolver with no extra search directories.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.DefaultFileResolver.#ctor(System.Collections.Generic.IEnumerable{System.String})">
+            <summary>Initializes a resolver with additional fallback directories.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.DefaultFileResolver.Resolve(System.String,System.String)">
+            <inheritdoc />
+        </member>
+        <member name="M:XEngine.Clay.Importer.DefaultFileResolver.OpenRead(System.String)">
+            <inheritdoc />
+        </member>
+        <member name="M:XEngine.Clay.Importer.DefaultFileResolver.ReadAllBytes(System.String)">
+            <inheritdoc />
+        </member>
+        <member name="M:XEngine.Clay.Importer.DefaultFileResolver.Exists(System.String)">
+            <inheritdoc />
+        </member>
+        <member name="T:XEngine.Clay.Importer.FormatDetector">
+            <summary>
+            Identifies the format of a model from a path or a peek at its first bytes.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.FormatDetector.FromPath(System.String)">
+            <summary>Returns the canonical token (<c>"gltf"</c>, <c>"glb"</c>, <c>"obj"</c>, <c>"fbx"</c>, <c>"vrm"</c>)
+            for a path, or <c>null</c> when the extension is unrecognized.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.FormatDetector.TryDetectFromStream(System.IO.Stream,System.String@)">
+            <summary>
+            Peeks the first few bytes of a seekable stream to identify the format. Restores the
+            stream's position before returning.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Importer.IFileResolver">
+            <summary>
+            Resolves and opens sidecar files referenced by a model (glTF <c>.bin</c> buffers,
+            external textures, MTL files for OBJ, etc.).
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.IFileResolver.Resolve(System.String,System.String)">
+            <summary>
+            Returns a resolved absolute path for a relative URI <paramref name="relativePath"/>
+            found inside <paramref name="modelPath"/>, or <c>null</c> if the file cannot be found.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.IFileResolver.OpenRead(System.String)">
+            <summary>Opens the file at the given absolute path for reading.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.IFileResolver.ReadAllBytes(System.String)">
+            <summary>Returns the raw bytes of the file at the given absolute path.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.IFileResolver.Exists(System.String)">
+            <summary>True when the file at the given absolute path exists.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Importer.IModelFormat">
+            <summary>
+            Per-format importer: produces an <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateScene"/> from a byte source, which the
+            post-process pipeline then transforms into the public <see cref="T:XEngine.Clay.Model"/>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.IModelFormat.Token">
+            <summary>Format token this importer handles (e.g. <c>"gltf"</c>).</summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.IModelFormat.CanRead(System.String)">
+            <summary>True when this importer can handle the supplied format token.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.IModelFormat.Read(System.IO.Stream,XEngine.Clay.Importer.ImportContext)">
+            <summary>
+            Reads the source into an <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateScene"/>. The source may be either
+            <see cref="P:XEngine.Clay.Importer.ImportContext.SourcePath"/> (when not null) or <paramref name="stream"/>.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Importer.ImportContext">
+            <summary>
+            Shared state passed through one import call: settings, file resolver, log sink, cancellation
+            token, and the source path or format hint.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ImportContext.Settings">
+            <summary>Settings provided by the caller.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ImportContext.Resolver">
+            <summary>Resolves sidecar files referenced by the model.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ImportContext.Log">
+            <summary>Log to attach to the final <see cref="T:XEngine.Clay.Model"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ImportContext.CancellationToken">
+            <summary>Cancellation token honored at chunk boundaries.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ImportContext.SourcePath">
+            <summary>Source path, or <c>null</c> for stream-based imports.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ImportContext.Format">
+            <summary>Format token (gltf/glb/obj/fbx/vrm).</summary>
+        </member>
+        <member name="T:XEngine.Clay.Importer.ModelImporter">
+            <summary>
+            Main entry point. Loads a model from a path or stream into a fully-baked <see cref="T:XEngine.Clay.Model"/>.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.ModelImporter.Load(System.String,XEngine.Clay.Importer.ModelImporterSettings,XEngine.Clay.Importer.IFileResolver,System.Threading.CancellationToken)">
+            <summary>
+            Loads a model from a file on disk. The format is detected from the file extension and,
+            if that fails, from the first few bytes of the file.
+            </summary>
+            <exception cref="T:XEngine.Clay.ImportException">If the file cannot be read or its format is unsupported.</exception>
+        </member>
+        <member name="M:XEngine.Clay.Importer.ModelImporter.Load(System.IO.Stream,System.String,XEngine.Clay.Importer.ModelImporterSettings,XEngine.Clay.Importer.IFileResolver,System.Threading.CancellationToken)">
+            <summary>
+            Loads a model from a stream. The caller must supply a <paramref name="formatHint"/>
+            (<c>"gltf"</c>, <c>"glb"</c>, <c>"obj"</c>, <c>"fbx"</c>, or <c>"vrm"</c>) and, if external
+            resources are referenced, an <paramref name="resolver"/>.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.ModelImporter.LoadAsync(System.String,XEngine.Clay.Importer.ModelImporterSettings,XEngine.Clay.Importer.IFileResolver,System.Threading.CancellationToken)">
+            <summary>Convenience async wrapper. The import is performed on a thread-pool worker.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Importer.ModelImporter.TryDetectFormat(System.IO.Stream,System.String@)">
+            <summary>Peeks the stream's first bytes to identify the model format.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Importer.ModelImporterSettings">
+            <summary>
+            Per-import configuration. Construct directly with object-initializer syntax, or start from
+            <see cref="P:XEngine.Clay.Importer.ModelImporterSettings.GameQuality"/>/<see cref="P:XEngine.Clay.Importer.ModelImporterSettings.GameFast"/>/<see cref="P:XEngine.Clay.Importer.ModelImporterSettings.EditorMaxQuality"/>/<see cref="P:XEngine.Clay.Importer.ModelImporterSettings.Raw"/>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ModelImporterSettings.PostProcess">
+            <summary>Bit mask of post-process steps to run.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ModelImporterSettings.SmoothNormalsAngleDeg">
+            <summary>Maximum smoothing angle (in degrees) used by <c>GenerateSmoothNormals</c>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ModelImporterSettings.BoneWeightLimit">
+            <summary>Maximum number of bone weights kept per vertex by <c>LimitBoneWeights</c>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ModelImporterSettings.GlobalScale">
+            <summary>Uniform scale applied by <c>GlobalScale</c> (defaults to 1.0 = no scaling).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ModelImporterSettings.MaxVerticesPerMesh">
+            <summary>Maximum vertices per mesh enforced by <c>SplitLargeMeshes</c>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ModelImporterSettings.StrictValidation">
+            <summary>
+            When true (and the <c>ValidateDataStructure</c> step is enabled), validator warnings are
+            promoted to <see cref="T:XEngine.Clay.ImportException"/>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ModelImporterSettings.OptimizeGraphPreserveNodeNames">
+            <summary>Names of nodes the <c>OptimizeGraph</c> step must never collapse.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ModelImporterSettings.OnLog">
+            <summary>Sink invoked for every <see cref="T:XEngine.Clay.ImportLogEntry"/> as it is emitted.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ModelImporterSettings.Raw">
+            <summary>Raw, no-post-processing preset.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ModelImporterSettings.GameFast">
+            <summary>Fast game-engine preset (minimal post-processing).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ModelImporterSettings.GameQuality">
+            <summary>Default game-engine preset (recommended for runtime imports).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Importer.ModelImporterSettings.EditorMaxQuality">
+            <summary>Maximum-quality editor preset (slower, runs validators + optimizers).</summary>
+        </member>
+        <member name="T:XEngine.Clay.Importer.PostProcessFlags">
+            <summary>
+            Bit flags selecting which post-process steps to run. Steps execute in a fixed canonical order
+            regardless of how the flags are combined.
+            </summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.None">
+            <summary>No steps.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.Triangulate">
+            <summary>Convert polygons and strip/fan topologies into a pure triangle list.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.JoinIdenticalVertices">
+            <summary>Identify and collapse identical vertex attribute tuples into shared vertices.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.GenerateNormals">
+            <summary>Generate flat per-face normals when the source did not supply them.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.GenerateSmoothNormals">
+            <summary>Generate angle-weighted smooth normals.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.CalcTangentSpace">
+            <summary>Compute tangents and bitangent signs using MikkTSpace.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.LimitBoneWeights">
+            <summary>Limit bone influences per vertex (default 4) and renormalize weights.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.RemoveDegenerates">
+            <summary>Remove zero-area triangles, coincident-index faces, etc.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.FindInvalidData">
+            <summary>Detect NaN/Inf values, redundant animation keys, and similar issues.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.FlipUVs">
+            <summary>Flip the V axis on every UV channel (top-left vs bottom-left origin).</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.FlipWindingOrder">
+            <summary>Reverse triangle index winding order.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.ConvertCoordinateSystem">
+            <summary>Convert the imported scene from its native coordinate system to the target
+            (left-handed, Y-up, +Z forward).</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.GlobalScale">
+            <summary>Apply <see cref="P:XEngine.Clay.Importer.ModelImporterSettings.GlobalScale"/> to translations and positions.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.GenerateBounds">
+            <summary>Compute per-mesh and per-submesh AABBs.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.EmbedTextures">
+            <summary>Read externally referenced textures into <see cref="P:XEngine.Clay.Texture.EncodedBytes"/>.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.PopulateSkeletons">
+            <summary>Build <see cref="T:XEngine.Clay.Skin"/> objects with bone-node links and bind poses.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.OptimizeMeshes">
+            <summary>Merge sibling meshes that share material and aren't skinned.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.OptimizeGraph">
+            <summary>Collapse purely identity nodes that have no animation/skin/named role.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.ImproveCacheLocality">
+            <summary>Reorder triangle indices for better vertex-cache locality.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.SplitByBoneCount">
+            <summary>Split meshes with too many bones into sub-meshes.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.SplitLargeMeshes">
+            <summary>Split meshes that exceed the configured vertex limit.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.Debone">
+            <summary>Strip dummy bone weights that have no animation effect.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.SortByPrimitiveType">
+            <summary>Split meshes that mix triangle/line/point primitives.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessFlags.ValidateDataStructure">
+            <summary>Run the cross-reference validator.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Importer.PostProcessPresets">
+            <summary>Canonical bundles of <see cref="T:XEngine.Clay.Importer.PostProcessFlags"/> for common scenarios.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessPresets.Raw">
+            <summary>No post-processing - the raw importer output.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessPresets.GameFast">
+            <summary>Fast game-engine preset, prioritizing import speed.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessPresets.GameQuality">
+            <summary>Default preset for typical game loading: tangents, smooth normals, bone limit, bounds.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Importer.PostProcessPresets.EditorMaxQuality">
+            <summary>Editor preset, enabling validators, optimizers, and cache locality.</summary>
+        </member>
+        <member name="T:XEngine.Clay.ImportException">
+            <summary>
+            Thrown when import cannot produce a valid <see cref="T:XEngine.Clay.Model"/>. The only exception type raised
+            by this library; consumers can catch this once and treat all import failures uniformly.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.ImportException.SourcePath">
+            <summary>Source path or stream-hint identifying the file being imported.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ImportException.Format">
+            <summary>Format token (gltf/glb/obj/fbx/vrm) when known, otherwise <c>null</c>.</summary>
+        </member>
+        <member name="M:XEngine.Clay.ImportException.#ctor(System.String,System.String,System.String,System.Exception)">
+            <summary>Initializes a new exception.</summary>
+        </member>
+        <member name="T:XEngine.Clay.ImportLogSeverity">
+            <summary>Severity of an <see cref="T:XEngine.Clay.ImportLogEntry"/>.</summary>
+        </member>
+        <member name="F:XEngine.Clay.ImportLogSeverity.Info">
+            <summary>Informational note. Always safe to ignore.</summary>
+        </member>
+        <member name="F:XEngine.Clay.ImportLogSeverity.Warning">
+            <summary>Recoverable issue. Import continued, but the asset may not be 100% faithful.</summary>
+        </member>
+        <member name="F:XEngine.Clay.ImportLogSeverity.Error">
+            <summary>Hard error. Surfaced as a thrown <see cref="T:XEngine.Clay.ImportException"/> in most cases.</summary>
+        </member>
+        <member name="T:XEngine.Clay.ImportLogEntry">
+            <summary>
+            One entry in the import log: severity, a short message, optional source/format identifiers.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.ImportLogEntry.Severity">
+            <summary>Severity bucket.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ImportLogEntry.Message">
+            <summary>Human-readable message.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ImportLogEntry.Source">
+            <summary>Step or component that produced the entry, e.g. <c>"GltfFormat"</c>, <c>"Triangulate"</c>.</summary>
+        </member>
+        <member name="M:XEngine.Clay.ImportLogEntry.ToString">
+            <inheritdoc />
+        </member>
+        <member name="T:XEngine.Clay.ImportLog">
+            <summary>
+            Collected log entries from one import call.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.ImportLog.Entries">
+            <summary>Logged entries, in the order they were emitted.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ImportLog.Sink">
+            <summary>Optional sink that receives every log entry as it is added.</summary>
+        </member>
+        <member name="M:XEngine.Clay.ImportLog.Info(System.String,System.String)">
+            <summary>Adds an informational entry.</summary>
+        </member>
+        <member name="M:XEngine.Clay.ImportLog.Warning(System.String,System.String)">
+            <summary>Adds a warning entry.</summary>
+        </member>
+        <member name="M:XEngine.Clay.ImportLog.Error(System.String,System.String)">
+            <summary>Adds an error entry (does not throw; throwing is the caller's job).</summary>
+        </member>
+        <member name="P:XEngine.Clay.ImportLog.HasAnyWarnings">
+            <summary>True when any <see cref="F:XEngine.Clay.ImportLogSeverity.Warning"/> or <see cref="F:XEngine.Clay.ImportLogSeverity.Error"/> was logged.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Internal.Intermediate.IntermediateAnimation">
+            <summary>
+            Mutable counterpart of <see cref="T:XEngine.Clay.AnimationClip"/>.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Internal.Intermediate.IntermediateMaterial">
+            <summary>
+            Writable material form. Mirrors the public <see cref="T:XEngine.Clay.Material"/> shape but with mutable
+            fields so format readers and post-process steps can fill it in piecewise.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Internal.Intermediate.IntermediateMesh">
+            <summary>
+            Writable mesh form used through the pipeline. Stores positions/normals/tangents/UVs as
+            independent buffers so individual streams can be added, removed, or replaced cheaply.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Internal.Intermediate.IntermediateMesh.VertexJoints">
+            <summary>
+            Per-vertex joint indices when skinned. Packed as <c>vertexCount * MaxInfluencesPerVertex</c>
+            integers; the bone indices are local to the owning skin's joint list. <c>null</c> when not
+            skinned. The <see cref="T:XEngine.Clay.PostProcess.LimitBoneWeightsStep"/> truncates to 4 influences.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Internal.Intermediate.IntermediateMesh.VertexWeights">
+            <summary>
+            Per-vertex bone weights, parallel to <see cref="P:XEngine.Clay.Internal.Intermediate.IntermediateMesh.VertexJoints"/>. <c>null</c> when not skinned.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Internal.Intermediate.IntermediateMesh.MaxInfluencesPerVertex">
+            <summary>Number of bone influences stored per vertex (4 unless JOINTS_1/WEIGHTS_1 were present).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Internal.Intermediate.IntermediateMesh.BlendShapes">
+            <summary>Morph targets. Empty when none were authored.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Internal.Intermediate.IntermediateMesh.MaterialIndex">
+            <summary>Index into the parent scene's material list. -1 for no material.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Internal.Intermediate.IntermediateMesh.PrimitiveKinds">
+            <summary>True when the mesh contains primitives that aren't triangles.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Internal.Intermediate.IntermediateFace">
+            <summary>A single face with N indices (3 for triangles, 2 for lines, 1 for points, N for polygons).</summary>
+        </member>
+        <member name="T:XEngine.Clay.Internal.Intermediate.IntermediateNode">
+            <summary>
+            Mutable counterpart of <see cref="T:XEngine.Clay.ModelNode"/>. Owns its own children list; parent references
+            are upward-only pointers maintained by the format readers and post-process steps.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Internal.Intermediate.IntermediateNode.BakeIndex">
+            <summary>Cached index assigned during bake-out; -1 before then.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Internal.Intermediate.IntermediateScene">
+            <summary>
+            Mutable, writable intermediate form of a scene used between the format reader and the
+            post-process pipeline. Flat lists of nodes, meshes, materials, textures, skins, and
+            animations let post-process steps mutate the scene in place before bake.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Internal.Intermediate.CoordinateSystem">
+            <summary>Coordinate convention of an intermediate scene.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Internal.Intermediate.CoordinateSystem.RightHandedYUp">
+            <summary>Right-handed, Y-up, -Z forward (glTF native).</summary>
+        </member>
+        <member name="F:XEngine.Clay.Internal.Intermediate.CoordinateSystem.RightHandedZUp">
+            <summary>Right-handed, Z-up, -Y forward (Blender, some FBX).</summary>
+        </member>
+        <member name="F:XEngine.Clay.Internal.Intermediate.CoordinateSystem.LeftHandedYUp">
+            <summary>Left-handed, Y-up, +Z forward (DirectX convention).</summary>
+        </member>
+        <member name="F:XEngine.Clay.Internal.Intermediate.CoordinateSystem.LeftHandedZUp">
+            <summary>Left-handed, Z-up, +Y forward.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Internal.Intermediate.IntermediateSkin">
+            <summary>
+            Mutable counterpart of <see cref="T:XEngine.Clay.Skin"/>. Bone references live as node pointers until the
+            scene is baked, at which point they become node indices.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Internal.IO.DataUri">
+            <summary>
+            Parses RFC 2397 <c>data:</c> URIs, the form used by glTF for embedded buffers and images.
+            </summary>
+            <remarks>
+            Examples:
+            <code>
+              data:application/octet-stream;base64,AAAA...
+              data:image/png;base64,iVBORw0KG...
+              data:,Hello%2C%20World
+            </code>
+            Only base64-encoded payloads are commonly produced by glTF tooling. Plain (URL-encoded)
+            payloads are also supported for completeness.
+            </remarks>
+        </member>
+        <member name="M:XEngine.Clay.Internal.IO.DataUri.TryDecode(System.String,System.String@,System.Byte[]@)">
+            <summary>
+            Returns true and fills <paramref name="mimeType"/>/<paramref name="data"/> if <paramref name="uri"/>
+            is a <c>data:</c> URI; otherwise returns false and leaves outputs at default.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Internal.IO.DataUri.PercentDecode(System.String)">
+            <summary>
+            Decodes a percent-encoded payload into raw bytes. Each <c>%XX</c> becomes a single byte and
+            every other character is taken as its literal byte value, so binary payloads survive intact.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Internal.IO.Glb">
+            <summary>
+            Parser for the binary glTF (GLB) container.
+            </summary>
+            <remarks>
+            GLB layout (little-endian, all u32):
+            <code>
+              header   : magic(0x46546C67 "glTF") | version(2) | totalLength
+              chunk N  : length | type | data[length]
+            </code>
+            A valid GLB always starts with a JSON chunk (type 0x4E4F534A "JSON") and may be followed
+            by exactly one binary chunk (type 0x004E4942 "BIN\0"). Implementations are required to
+            ignore unknown chunk types.
+            </remarks>
+        </member>
+        <member name="M:XEngine.Clay.Internal.IO.Glb.Read(System.IO.Stream)">
+            <summary>
+            Reads a GLB file from the given seekable stream and returns the JSON chunk text plus the
+            optional binary chunk bytes. The stream is fully read.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Internal.IO.Glb.EnsureFits(System.IO.Stream,System.UInt32)">
+            <summary>Rejects an attacker-controlled chunk length that can't fit in the remaining stream.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Internal.IO.GlbContent">
+            <summary>Result of <see cref="M:XEngine.Clay.Internal.IO.Glb.Read(System.IO.Stream)"/>: raw JSON bytes and optional binary chunk bytes.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Internal.IO.GlbContent.Json">
+            <summary>Raw UTF-8 JSON document bytes from the JSON chunk.</summary>
+        </member>
+        <member name="F:XEngine.Clay.Internal.IO.GlbContent.Bin">
+            <summary>Binary chunk bytes, or <c>null</c> if the GLB had no BIN chunk.</summary>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.SceneBakerHelpers">
+            <summary>
+            Decomposes a 4x4 transform into translation/rotation/scale. XEngine.Vector composes a TRS
+            (<see cref="M:XEngine.Vector.Float4x4.CreateTRS(XEngine.Vector.Float3,XEngine.Vector.Quaternion,XEngine.Vector.Float3)"/>) but has no decompose, so this is the one piece that stays in Clay.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.CalcTangentSpaceStep">
+            <summary>
+            Generates per-vertex tangents from positions, normals and UV0 using the algorithm from
+            Eric Lengyel's "Computing Tangent Space Basis Vectors for an Arbitrary Mesh".
+            </summary>
+            <remarks>
+            Tangent stream layout matches MikkTSpace: <c>(tangent.xyz, bitangent_sign)</c>. The bitangent
+            is reconstructed in the shader as <c>cross(normal, tangent.xyz) * tangent.w</c>.
+            <para>
+            The full MikkTSpace algorithm gives bit-exact results for mirrored UV islands and is preferred
+            for authoring pipelines that pre-bake their tangents the same way. The Lengyel method used here
+            produces visually correct results for typical game content and avoids the ~1500 lines of C
+            from the reference. A future phase may swap in the MikkT port behind the same flag.
+            </para>
+            Skips meshes that have no UVs or no normals (tangents have no meaning without both) and meshes
+            that already supply tangents.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.ConvertCoordinateSystemStep">
+            <summary>
+            Converts the scene from its native coordinate system into the target convention
+            (left-handed, Y-up, +Z forward).
+            </summary>
+            <remarks>
+            The transform mirrors the Z axis. To preserve correct rendering:
+            <list type="bullet">
+            <item>Positions, normals, tangents and morph deltas have Z negated.</item>
+            <item>Quaternions go from (x,y,z,w) to (-x,-y,z,w) - axis negation plus rotation reversal.</item>
+            <item>Triangle winding is flipped because mirroring one axis flips face orientation.</item>
+            <item>Bind/inverse-bind matrices are rebuilt from the converted TRS components.</item>
+            </list>
+            Steps that operate on rotations and animation curves (phase 2) will also be coord-converted
+            when they land.
+            </remarks>
+        </member>
+        <member name="M:XEngine.Clay.PostProcess.ConvertCoordinateSystemStep.ConvertRightZUpToLeftYUp(XEngine.Clay.Internal.Intermediate.IntermediateScene)">
+            <summary>
+            Converts an entire scene from RH Z-up (3ds Max default, some FBX exports) to LH Y-up.
+            The basis transform is (x, y, z) -> (x, z, y), which swaps Y and Z. The determinant is -1
+            so handedness flips, which means triangle winding reverses. Quaternions transform under
+            the same axis swap with an extra sign flip on the imaginary part to account for the
+            chirality change (see ConvertCoordinateSystemStep.SwapYZRotation).
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.DeboneStep">
+            <summary>
+            Strips per-vertex bone weights that fall below a threshold. Renormalises remaining weights.
+            </summary>
+            <remarks>
+            Useful for content that exports rigid-but-skinned meshes: a static mesh attached to a single
+            joint may carry dummy weights that contribute negligibly to deformation but still consume
+            bone slots. This step compacts those away.
+            </remarks>
+        </member>
+        <member name="F:XEngine.Clay.PostProcess.DeboneStep.Threshold">
+            <summary>Weights below this contribute less than 0.1% and are pruned.</summary>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.EmbedTexturesStep">
+            <summary>
+            Reads any externally referenced texture file into <see cref="P:XEngine.Clay.Internal.Intermediate.IntermediateTexture.EncodedBytes"/>,
+            so the caller can ship a single self-contained <see cref="T:XEngine.Clay.Model"/> without sidecar files.
+            </summary>
+            <remarks>
+            Leaves <see cref="P:XEngine.Clay.Internal.Intermediate.IntermediateTexture.SourcePath"/> populated as well so consumers that prefer
+            streaming-from-disk can still see where the bytes came from. Files that can't be read produce
+            a warning in the import log; the texture's <c>EncodedBytes</c> stays <c>null</c> in that case.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.FindInvalidDataStep">
+            <summary>
+            Scans every per-vertex stream and animation curve for NaN or infinity, plus collapses
+            consecutive identical keyframes on animation curves.
+            </summary>
+            <remarks>
+            Invalid floats are replaced with safe defaults (zero for position deltas, identity for
+            normals/tangents, etc.) and a warning is logged.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.FlipUVsStep">
+            <summary>
+            Flips the V coordinate on every UV channel: <c>V := 1 - V</c>. Bitangent signs in
+            <see cref="P:XEngine.Clay.Internal.Intermediate.IntermediateMesh.Tangents"/> are negated to keep the tangent frame consistent.
+            </summary>
+            <remarks>
+            Use when the source's UV origin convention doesn't match the engine's. glTF authors V starting
+            at the top, OBJ and FBX usually at the bottom - the realtime preset enables this for glTF.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.FlipWindingOrderStep">
+            <summary>
+            Reverses triangle winding order. Lines and points are untouched.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.GenerateBoundsStep">
+            <summary>
+            Computes a local-space AABB for every <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateMesh"/>. Per-submesh bounds are
+            computed during the final bake into the public <see cref="T:XEngine.Clay.Mesh"/>.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.GlobalScaleStep">
+            <summary>
+            Bakes a uniform scale factor into vertex positions, node translations, bone bind matrices,
+            and position animation curves. Use this for "Scale Factor" style import settings.
+            </summary>
+            <remarks>
+            Affects only translation data; rotations, normals/tangents (unit length), UV coords, and
+            non-position curves are untouched. Combines naturally with FBX-style cm-to-m conversion
+            (set <see cref="P:XEngine.Clay.Importer.ModelImporterSettings.GlobalScale"/> to 0.01).
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.ImproveCacheLocalityStep">
+            <summary>
+            Reorders triangle indices for better post-transform vertex-cache reuse, using a port of
+            "Tipsify" (Sander, Nehab, Barczak 2007).
+            </summary>
+            <remarks>
+            Operates only on triangle faces; lines and points are left alone. Vertex order is not changed,
+            so this step is safe to run after <see cref="T:XEngine.Clay.PostProcess.JoinIdenticalVerticesStep"/> without invalidating
+            references in other steps.
+            </remarks>
+        </member>
+        <member name="F:XEngine.Clay.PostProcess.ImproveCacheLocalityStep.CacheSize">
+            <summary>FIFO cache size used to score vertex reuse (typical GPU post-T&amp;L cache size).</summary>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.IPostProcess">
+            <summary>
+            Interface implemented by every post-process step. The pipeline calls <see cref="M:XEngine.Clay.PostProcess.IPostProcess.Execute(XEngine.Clay.Internal.Intermediate.IntermediateScene,XEngine.Clay.Importer.ImportContext)"/>
+            in canonical order for each step whose <see cref="P:XEngine.Clay.PostProcess.IPostProcess.Flag"/> is set on the context.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.PostProcess.IPostProcess.Flag">
+            <summary>The single flag that gates this step.</summary>
+        </member>
+        <member name="P:XEngine.Clay.PostProcess.IPostProcess.Name">
+            <summary>Short name used in log entries.</summary>
+        </member>
+        <member name="M:XEngine.Clay.PostProcess.IPostProcess.Execute(XEngine.Clay.Internal.Intermediate.IntermediateScene,XEngine.Clay.Importer.ImportContext)">
+            <summary>Mutates <paramref name="scene"/> in place.</summary>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.JoinIdenticalVerticesStep">
+            <summary>
+            Collapses identical attribute tuples into shared vertex indices.
+            </summary>
+            <remarks>
+            Compares positions, normals, tangents, color channel 0, and UV channels 0-7. The order of
+            vertices in the output is determined by the order in which each unique attribute combination
+            is first encountered while walking the face list, which keeps things cache-friendly.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.LimitBoneWeightsStep">
+            <summary>
+            Truncates each vertex's bone-influence list to the top-N entries by weight, then renormalises
+            the kept weights so they sum to 1.
+            </summary>
+            <remarks>
+            glTF allows up to 8 influences (JOINTS_0 + JOINTS_1); FBX is unbounded. Game engines typically
+            upload 4 influences per vertex for skinning. After this step every mesh has exactly
+            <see cref="P:XEngine.Clay.Importer.ModelImporterSettings.BoneWeightLimit"/> influences.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.OptimizeGraphStep">
+            <summary>
+            Collapses pass-through nodes (no mesh, no skin, not a joint, not animated, not on the
+            preserve list). Each collapsed node's local transform is folded into its parent's children's
+            transforms.
+            </summary>
+            <remarks>
+            Significantly reduces hierarchy depth for content authored in DCC tools that use lots of
+            grouping nodes (Blender empties, Maya transform groups, etc.).
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.OptimizeMeshesStep">
+            <summary>
+            Merges sibling meshes that share a material and have compatible vertex layouts. Source nodes
+            for the merged-away meshes lose their <see cref="P:XEngine.Clay.Internal.Intermediate.IntermediateNode.MeshIndex"/> reference; the
+            surviving node keeps the merged mesh.
+            </summary>
+            <remarks>
+            Per-node local transforms are baked into the merged-in vertices, so the result lives in the
+            surviving node's local space. Skinned meshes, meshes with morph targets, and meshes with
+            different primitive kinds are never merged.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.Pipeline">
+            <summary>
+            Runs all registered post-process steps in canonical order, executing each whose
+            <see cref="P:XEngine.Clay.PostProcess.IPostProcess.Flag"/> appears in <see cref="P:XEngine.Clay.Importer.ImportContext.Settings"/>.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.PostProcess.Pipeline.BuildCanonicalOrder">
+            <summary>
+            Canonical execution order. Earlier steps massage raw topology, then geometry transforms run,
+            then dedup, then skin/weight work, then graph + mesh optimizers, then validation.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.PopulateSkeletonsStep">
+            <summary>
+            Finalises <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateSkin"/>s: when the source did not declare an explicit skeleton
+            root, this step infers the closest common ancestor of all bone nodes and assigns it.
+            </summary>
+            <remarks>
+            glTF skins may omit <c>skeleton</c>, in which case the engine usually wants a single node
+            whose subtree contains every joint, so transforms above it can move the rig as a unit.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.RemoveDegeneratesStep">
+            <summary>
+            Drops zero-area triangles, zero-length lines, and faces with coincident indices.
+            </summary>
+            <remarks>
+            Removes the face from the face list rather than demoting it to a point or line. Runs as a
+            pre-pass before vertex-cache optimization so the optimizer doesn't waste budget on garbage
+            triangles.
+            </remarks>
+        </member>
+        <member name="F:XEngine.Clay.PostProcess.RemoveDegeneratesStep.SinSqEpsilon">
+            <summary>
+            Squared sine of the smallest angle a triangle may have before it counts as collinear. The
+            test is scale-invariant, so small-but-valid triangles are kept while true slivers are dropped.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.SceneBaker">
+            <summary>
+            Converts a post-processed <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateScene"/> into the immutable public
+            <see cref="T:XEngine.Clay.Model"/>.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.PostProcess.SceneBaker.BuildMeshToSkinMap(XEngine.Clay.Internal.Intermediate.IntermediateScene,System.Collections.Generic.List{XEngine.Clay.PostProcess.SceneBaker.BakedSkin})">
+            <summary>
+            For each IntermediateMesh, decide which Skin (if any) supplies its BindPoses array.
+            We use the first node that references the mesh with a non-negative SkinIndex.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.PostProcess.SceneBaker.BackfillMissingTRSBindings(System.Collections.Generic.List{XEngine.Clay.AnimationBinding},XEngine.Clay.ModelNode[])">
+            <summary>
+            For every node that has at least one Position/Rotation/Scale binding in this clip, ensure
+            all three of P/R/S exist by synthesizing constant single-key bindings at the node's bind
+            pose Lcl T/R/S for any channel the source didn't author. Mixamo-style FBX rigs are the
+            canonical case: they animate only rotation for non-root bones, leaving consumers that
+            unconditionally drive bone.LocalPosition every frame (e.g. XEngine's AnimationComponent)
+            to snap those bones to origin. Backfilling at bake time means every Clay consumer gets
+            a complete 9-channel-per-bone clip without having to special-case missing channels.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.SortByPrimitiveTypeStep">
+            <summary>
+            Splits any mesh that contains a mix of point/line/triangle faces into one mesh per topology.
+            </summary>
+            <remarks>
+            After this step every <see cref="T:XEngine.Clay.Internal.Intermediate.IntermediateMesh"/> has exactly one
+            <see cref="T:XEngine.Clay.Internal.Intermediate.PrimitiveKind"/> set in <see cref="P:XEngine.Clay.Internal.Intermediate.IntermediateMesh.PrimitiveKinds"/>. Source data
+            is duplicated where necessary (positions, normals, tangents, etc.) because most renderers
+            expect a single topology per draw call.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.SplitByBoneCountStep">
+            <summary>
+            Currently a no-op: modern renderers skin with a single bone matrix buffer that holds every
+            bone, so meshes don't need per-draw bone-count partitioning. Kept in the pipeline as a marker
+            so configurations targeting older fixed-uniform-array shader models can opt in via
+            <see cref="F:XEngine.Clay.Importer.PostProcessFlags.SplitByBoneCount"/>.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.SplitLargeMeshesStep">
+            <summary>
+            Splits any mesh whose unique-vertex count exceeds
+            <see cref="P:XEngine.Clay.Importer.ModelImporterSettings.MaxVerticesPerMesh"/> into multiple meshes.
+            </summary>
+            <remarks>
+            Modern engines accept 32-bit index buffers and rarely need this step, but it is provided
+            for engines whose index buffer addressing is restricted to 16 bits.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.TriangulateStep">
+            <summary>
+            Splits faces with 4 or more indices into triangles. Faces of size 1 (points) and 2 (lines)
+            pass through unchanged. Strips/fans were already unrolled by the format reader.
+            </summary>
+            <remarks>
+            Convex quads use the fan triangulation (v0,v1,v2)+(v0,v2,v3). For polygons of higher arity,
+            or for concave quads, an ear-clipping pass on a 2D projection of the polygon is applied.
+            Most game-art content arrives pre-triangulated, so the slow path is rarely exercised.
+            </remarks>
+        </member>
+        <member name="T:XEngine.Clay.PostProcess.ValidateDataStructureStep">
+            <summary>
+            Cross-checks index references and per-vertex array sizes throughout the scene. Issues are
+            logged as warnings; if <see cref="P:XEngine.Clay.Importer.ModelImporterSettings.StrictValidation"/> is enabled, any
+            warning is promoted to an <see cref="T:XEngine.Clay.ImportException"/>.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.MaterialAlphaMode">
+            <summary>Alpha blending mode for a <see cref="T:XEngine.Clay.Material"/>, matching glTF semantics.</summary>
+        </member>
+        <member name="F:XEngine.Clay.MaterialAlphaMode.Opaque">
+            <summary>The rendered output is fully opaque; any alpha channel is ignored.</summary>
+        </member>
+        <member name="F:XEngine.Clay.MaterialAlphaMode.Mask">
+            <summary>The rendered output is either fully opaque or fully transparent, depending on
+            whether the alpha sample crosses <see cref="P:XEngine.Clay.Material.AlphaCutoff"/>.</summary>
+        </member>
+        <member name="F:XEngine.Clay.MaterialAlphaMode.Blend">
+            <summary>The alpha value is used to composite the source and destination colors.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Material">
+            <summary>
+            Physically-based material description with a metallic-roughness core plus optional extension surfaces.
+            </summary>
+            <remarks>
+            All textures are referenced by index into <see cref="P:XEngine.Clay.Model.Textures"/>. Per-slot UV transforms
+            (<see cref="P:XEngine.Clay.MaterialTextureSlot.Offset"/>/<c>Scale</c>/<c>Rotation</c>) carry the result of
+            <c>KHR_texture_transform</c>.
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.Material.Name">
+            <summary>Material name.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.AlphaMode">
+            <summary>Alpha treatment for this material.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.AlphaCutoff">
+            <summary>Cutoff used when <see cref="P:XEngine.Clay.Material.AlphaMode"/> is <see cref="F:XEngine.Clay.MaterialAlphaMode.Mask"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.DoubleSided">
+            <summary>True when the material should be rendered without back-face culling.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.Unlit">
+            <summary>True when the material should ignore lighting (KHR_materials_unlit).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.BaseColor">
+            <summary>Base color factor (linear). Multiplied with <see cref="P:XEngine.Clay.Material.BaseColorTexture"/> when present.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.BaseColorTexture">
+            <summary>Albedo texture slot.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.Metallic">
+            <summary>Metallic factor (0 = dielectric, 1 = metal). Multiplied with the blue channel of <see cref="P:XEngine.Clay.Material.MetallicRoughnessTexture"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.Roughness">
+            <summary>Roughness factor (0 = smooth, 1 = fully rough). Multiplied with the green channel of <see cref="P:XEngine.Clay.Material.MetallicRoughnessTexture"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.MetallicRoughnessTexture">
+            <summary>Packed metallic-roughness texture (glTF convention: G=roughness, B=metallic).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.NormalTexture">
+            <summary>Tangent-space normal map.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.NormalScale">
+            <summary>Scale applied to the tangent-space normal.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.OcclusionTexture">
+            <summary>Ambient-occlusion map (R channel).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.OcclusionStrength">
+            <summary>Strength of the occlusion contribution.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.EmissiveFactor">
+            <summary>Emissive color factor (linear).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.EmissiveTexture">
+            <summary>Emissive texture.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.EmissiveStrength">
+            <summary>Emissive strength multiplier (KHR_materials_emissive_strength).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.Clearcoat">
+            <summary>Clearcoat layer parameters, or <c>null</c> if KHR_materials_clearcoat was not present.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.Sheen">
+            <summary>Sheen layer parameters (KHR_materials_sheen).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.Transmission">
+            <summary>Optical transmission parameters (KHR_materials_transmission).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.Volume">
+            <summary>Volume parameters (KHR_materials_volume); only meaningful with transmission.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.Ior">
+            <summary>Index-of-refraction override (KHR_materials_ior).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.Specular">
+            <summary>Specular reflectance tint and intensity (KHR_materials_specular).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.SpecularGlossiness">
+            <summary>Legacy specular-glossiness workflow (KHR_materials_pbrSpecularGlossiness).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Material.RawExtensions">
+            <summary>
+            Extension data we do not model with typed surfaces (including VRMC_*).
+            Keys are extension names; values are the raw JSON elements as parsed.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.MaterialTextureSlot">
+            <summary>
+            A reference to a <see cref="T:XEngine.Clay.Texture"/> along with the UV channel and per-slot UV transform.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.MaterialTextureSlot.TextureIndex">
+            <summary>Index into <see cref="P:XEngine.Clay.Model.Textures"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.MaterialTextureSlot.UVChannel">
+            <summary>UV channel (0..7) used to sample the texture.</summary>
+        </member>
+        <member name="P:XEngine.Clay.MaterialTextureSlot.Offset">
+            <summary>UV translation applied before sampling (KHR_texture_transform offset).</summary>
+        </member>
+        <member name="P:XEngine.Clay.MaterialTextureSlot.Scale">
+            <summary>UV scale applied before sampling.</summary>
+        </member>
+        <member name="P:XEngine.Clay.MaterialTextureSlot.Rotation">
+            <summary>UV rotation, in radians, applied around the origin.</summary>
+        </member>
+        <member name="T:XEngine.Clay.ClearcoatExtension">
+            <summary>
+            Optional clearcoat layer on a <see cref="T:XEngine.Clay.Material"/>, mapping
+            <see href="https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_clearcoat/README.md">KHR_materials_clearcoat</see>.
+            </summary>
+            <remarks>
+            Maps onto HDRP Lit's clearcoat layer and URP Lit's "Clear Coat" feature.
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.ClearcoatExtension.Factor">
+            <summary>Clearcoat layer intensity (0..1). Default 0.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ClearcoatExtension.Roughness">
+            <summary>Clearcoat roughness (0..1). Default 0.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ClearcoatExtension.FactorTexture">
+            <summary>Texture whose R channel scales <see cref="P:XEngine.Clay.ClearcoatExtension.Factor"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ClearcoatExtension.RoughnessTexture">
+            <summary>Texture whose G channel scales <see cref="P:XEngine.Clay.ClearcoatExtension.Roughness"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ClearcoatExtension.NormalTexture">
+            <summary>Tangent-space normal map applied to the clearcoat layer.</summary>
+        </member>
+        <member name="T:XEngine.Clay.SheenExtension">
+            <summary>
+            Velvet-like microfiber surface, mapping
+            <see href="https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_sheen/README.md">KHR_materials_sheen</see>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.SheenExtension.ColorFactor">
+            <summary>Sheen color (linear RGB).</summary>
+        </member>
+        <member name="P:XEngine.Clay.SheenExtension.RoughnessFactor">
+            <summary>Sheen roughness (0..1).</summary>
+        </member>
+        <member name="P:XEngine.Clay.SheenExtension.ColorTexture">
+            <summary>Sheen color texture (RGB).</summary>
+        </member>
+        <member name="P:XEngine.Clay.SheenExtension.RoughnessTexture">
+            <summary>Sheen roughness texture (A channel).</summary>
+        </member>
+        <member name="T:XEngine.Clay.TransmissionExtension">
+            <summary>
+            Optical transmission (thin-walled), mapping
+            <see href="https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_transmission/README.md">KHR_materials_transmission</see>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.TransmissionExtension.Factor">
+            <summary>Transmission factor (0..1). Default 0.</summary>
+        </member>
+        <member name="P:XEngine.Clay.TransmissionExtension.FactorTexture">
+            <summary>Texture whose R channel scales <see cref="P:XEngine.Clay.TransmissionExtension.Factor"/>.</summary>
+        </member>
+        <member name="T:XEngine.Clay.VolumeExtension">
+            <summary>
+            Volumetric (thick) surface properties, mapping
+            <see href="https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_volume/README.md">KHR_materials_volume</see>.
+            Only meaningful when paired with <see cref="T:XEngine.Clay.TransmissionExtension"/>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.VolumeExtension.ThicknessFactor">
+            <summary>Geometric thickness factor in meters. Default 0.</summary>
+        </member>
+        <member name="P:XEngine.Clay.VolumeExtension.ThicknessTexture">
+            <summary>Texture whose G channel scales <see cref="P:XEngine.Clay.VolumeExtension.ThicknessFactor"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.VolumeExtension.AttenuationDistance">
+            <summary>
+            Distance at which light passing through the volume is attenuated to 1/e of its original
+            strength. <c>+Infinity</c> means no attenuation.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.VolumeExtension.AttenuationColor">
+            <summary>Color of the attenuation tint (linear RGB).</summary>
+        </member>
+        <member name="T:XEngine.Clay.IorExtension">
+            <summary>
+            Index-of-refraction override, mapping
+            <see href="https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_ior/README.md">KHR_materials_ior</see>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.IorExtension.Ior">
+            <summary>The IOR value. Default 1.5 (window glass).</summary>
+        </member>
+        <member name="T:XEngine.Clay.SpecularExtension">
+            <summary>
+            Per-channel specular reflectance override, mapping
+            <see href="https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_specular/README.md">KHR_materials_specular</see>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.SpecularExtension.Factor">
+            <summary>Specular reflectance intensity (0..1).</summary>
+        </member>
+        <member name="P:XEngine.Clay.SpecularExtension.ColorFactor">
+            <summary>Tint applied to the specular reflectance (linear RGB).</summary>
+        </member>
+        <member name="P:XEngine.Clay.SpecularExtension.FactorTexture">
+            <summary>Texture whose A channel scales <see cref="P:XEngine.Clay.SpecularExtension.Factor"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.SpecularExtension.ColorTexture">
+            <summary>Texture whose RGB channels tint the specular reflectance.</summary>
+        </member>
+        <member name="T:XEngine.Clay.SpecularGlossinessExtension">
+            <summary>
+            Legacy specular-glossiness workflow, mapping
+            <see href="https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Archived/KHR_materials_pbrSpecularGlossiness/README.md">KHR_materials_pbrSpecularGlossiness</see>.
+            </summary>
+            <remarks>
+            Archived by Khronos but still produced by many tools (Substance Painter pre-2020, Maya, etc.).
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.SpecularGlossinessExtension.DiffuseFactor">
+            <summary>Diffuse color factor (linear RGBA).</summary>
+        </member>
+        <member name="P:XEngine.Clay.SpecularGlossinessExtension.SpecularFactor">
+            <summary>Specular color factor (linear RGB).</summary>
+        </member>
+        <member name="P:XEngine.Clay.SpecularGlossinessExtension.GlossinessFactor">
+            <summary>Glossiness (0..1).</summary>
+        </member>
+        <member name="P:XEngine.Clay.SpecularGlossinessExtension.DiffuseTexture">
+            <summary>Diffuse texture (RGB).</summary>
+        </member>
+        <member name="P:XEngine.Clay.SpecularGlossinessExtension.SpecularGlossinessTexture">
+            <summary>Packed specular (RGB) + glossiness (A) texture.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Mesh">
+            <summary>
+            Immutable mesh data: a single shared vertex buffer with parallel attribute streams plus one
+            or more <see cref="T:XEngine.Clay.SubMesh"/>es, each with its own index range and material.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.Name">
+            <summary>Mesh name, taken from the source file when available.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.VertexCount">
+            <summary>Number of vertices in <see cref="P:XEngine.Clay.Mesh.Vertices"/> and every parallel attribute stream.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.Vertices">
+            <summary>Vertex positions in local mesh space.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.Normals">
+            <summary>Vertex normals, or <c>null</c> if the source did not provide them and none were generated.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.Tangents">
+            <summary>
+            Vertex tangents in the MikkTSpace convention: xyz is the tangent direction and w is the
+            bitangent sign (+1 or -1). Bitangent is reconstructed in the shader as <c>cross(N, T) * T.w</c>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.Colors">
+            <summary>Vertex colors for color channel 0, or <c>null</c> when absent.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.UVs">
+            <summary>
+            Texture coordinate channels (UV0..UV7). Unused slots are <c>null</c>. Slot 0 is the
+            primary UV; subsequent slots typically hold lightmap, decal, or detail UVs.
+            </summary>
+        </member>
+        <member name="F:XEngine.Clay.Mesh.MaxUVChannels">
+            <summary>Maximum number of UV channels supported per mesh.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.BoneWeights">
+            <summary>Per-vertex bone weights, or <c>null</c> if this mesh is not skinned.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.BindPoses">
+            <summary>
+            Inverse-bind matrices, one per joint in the associated <see cref="T:XEngine.Clay.Skin"/>.
+            Maps a vertex from mesh-local space to the joint's local space at bind time.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.SubMeshes">
+            <summary>Sub-meshes (index ranges + material assignments).</summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.BlendShapes">
+            <summary>Morph targets (blend shapes); empty when none were authored.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.Bounds">
+            <summary>Local-space axis-aligned bounding box of all vertex positions.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.Has32BitIndices">
+            <summary>
+            True when at least one <see cref="T:XEngine.Clay.SubMesh"/> requires 32-bit indices to address its vertex range.
+            Engines can use this to pick the index format when uploading.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Mesh.Indices">
+            <summary>
+            Backing index buffer shared across all sub-meshes. Each <see cref="T:XEngine.Clay.SubMesh"/> reads
+            <c>IndexCount</c> entries starting at <c>IndexStart</c>.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Mesh.GetIndices32(System.Int32)">
+            <summary>
+            Returns a copy of the indices for a specific sub-mesh as 32-bit unsigned integers.
+            </summary>
+        </member>
+        <member name="M:XEngine.Clay.Mesh.GetIndices16(System.Int32)">
+            <summary>
+            Returns a copy of the indices for a specific sub-mesh as 16-bit unsigned integers.
+            Throws when any referenced index does not fit in 16 bits.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.Model">
+            <summary>
+            The fully imported model: a hierarchy of <see cref="T:XEngine.Clay.ModelNode"/>s plus flat asset tables.
+            </summary>
+            <remarks>
+            Returned by <c>ModelImporter.Load(...)</c>.
+            All public members are immutable after import; the engine consumes this snapshot directly or
+            converts it into runtime GameObjects/Meshes/Materials.
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.Model.SourcePath">
+            <summary>Source file path, when loaded from disk. <c>null</c> for stream-based imports.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Model.Metadata">
+            <summary>File-level metadata.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Model.Root">
+            <summary>Root node of the hierarchy.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Model.Nodes">
+            <summary>Flat list of all nodes in depth-first order. Indices match <see cref="P:XEngine.Clay.ModelNode.Index"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Model.Meshes">
+            <summary>All meshes in the scene.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Model.Materials">
+            <summary>All materials in the scene.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Model.Textures">
+            <summary>All textures referenced by materials.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Model.Skins">
+            <summary>All skins in the scene.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Model.AnimationClips">
+            <summary>All animation clips in the scene.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Model.Log">
+            <summary>Non-fatal warnings and informational entries collected during import.</summary>
+        </member>
+        <member name="M:XEngine.Clay.Model.FindNode(System.String)">
+            <summary>Returns the first node whose <see cref="P:XEngine.Clay.ModelNode.Name"/> matches, or <c>null</c>.</summary>
+        </member>
+        <member name="T:XEngine.Clay.ModelMetadata">
+            <summary>
+            File-level metadata captured from the source: format identification, generator strings,
+            copyright, and any unmodeled root extensions (e.g. VRM JSON).
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelMetadata.Format">
+            <summary>Short format token, e.g. <c>"gltf"</c>, <c>"glb"</c>, <c>"obj"</c>, <c>"fbx"</c>, <c>"vrm"</c>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelMetadata.FormatVersion">
+            <summary>Format version string when available, e.g. <c>"2.0"</c> for glTF, <c>"7400"</c> for FBX.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelMetadata.Generator">
+            <summary>Tool that produced the file (glTF <c>asset.generator</c>, FBX <c>FBXHeaderExtension.Creator</c>, etc.).</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelMetadata.Copyright">
+            <summary>Copyright string declared by the source, if any.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelMetadata.RawExtensions">
+            <summary>
+            Unmodeled root-level extension data. For glTF this is the contents of <c>extensions</c> on the
+            top-level asset (e.g. <c>VRMC_vrm</c>, <c>VRMC_springBone</c>).
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelMetadata.Extras">
+            <summary>Other free-form metadata (FBX user properties at scene level, glTF <c>asset.extras</c>, ...).</summary>
+        </member>
+        <member name="T:XEngine.Clay.ModelNode">
+            <summary>
+            A node in the imported scene hierarchy. A named transform plus optional mesh / skin
+            references, with no components or scripts attached.
+            </summary>
+            <remarks>
+            Local transform is stored in TRS form. The 4x4 matrices are computed once during import.
+            Sibling order is preserved from the source file.
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.ModelNode.Index">
+            <summary>Index of this node in <see cref="P:XEngine.Clay.Model.Nodes"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelNode.Name">
+            <summary>Node name. Empty when the source did not name the node.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelNode.Parent">
+            <summary>Parent node, or <c>null</c> when this is the model root.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelNode.Children">
+            <summary>Child nodes in source-file order.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelNode.LocalPosition">
+            <summary>Local position relative to <see cref="P:XEngine.Clay.ModelNode.Parent"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelNode.LocalRotation">
+            <summary>Local rotation relative to <see cref="P:XEngine.Clay.ModelNode.Parent"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelNode.LocalScale">
+            <summary>Local scale relative to <see cref="P:XEngine.Clay.ModelNode.Parent"/>.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelNode.LocalMatrix">
+            <summary>4x4 TRS matrix representing this node's transform relative to its parent.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelNode.WorldMatrix">
+            <summary>4x4 matrix from this node's local space to the model's root space, baked at import time.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelNode.MeshIndex">
+            <summary>Index into <see cref="P:XEngine.Clay.Model.Meshes"/> for the mesh attached to this node, or -1 for none.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelNode.SkinIndex">
+            <summary>Index into <see cref="P:XEngine.Clay.Model.Skins"/> when this node is a <c>SkinnedMeshRenderer</c> host, otherwise -1.</summary>
+        </member>
+        <member name="P:XEngine.Clay.ModelNode.Metadata">
+            <summary>
+            Format-specific scalar metadata (FBX user properties, glTF <c>extras</c> object, etc.).
+            Empty when the source did not attach any.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.PrimitiveTopology">
+            <summary>
+            Topology of a <see cref="T:XEngine.Clay.SubMesh"/>'s index buffer.
+            </summary>
+        </member>
+        <member name="F:XEngine.Clay.PrimitiveTopology.Points">
+            <summary>Each index defines a single point primitive.</summary>
+        </member>
+        <member name="F:XEngine.Clay.PrimitiveTopology.Lines">
+            <summary>Indices are consumed two at a time as line endpoints.</summary>
+        </member>
+        <member name="F:XEngine.Clay.PrimitiveTopology.Triangles">
+            <summary>Indices are consumed three at a time as triangles.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Skin">
+            <summary>
+            Binds a skinned <see cref="T:XEngine.Clay.Mesh"/> to a set of bones (which are <see cref="T:XEngine.Clay.ModelNode"/>s).
+            </summary>
+            <remarks>
+            A <see cref="T:XEngine.Clay.ModelNode"/> with <c>SkinIndex &gt;= 0</c> is the host of a <c>SkinnedMeshRenderer</c>;
+            the mesh's <see cref="P:XEngine.Clay.Mesh.BoneWeights"/> reference bone indices within this <see cref="P:XEngine.Clay.Skin.BoneNodeIndices"/>
+            array, not absolute node indices.
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.Skin.Name">
+            <summary>Optional name of the skin.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Skin.RootNodeIndex">
+            <summary>
+            Node index of the skeleton root, the closest common ancestor of all joint nodes.
+            When the source declared an explicit skeleton root (glTF <c>skin.skeleton</c>), that index is used directly.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Skin.BoneNodeIndices">
+            <summary>
+            Indices into <see cref="P:XEngine.Clay.Model.Nodes"/> of the joint nodes, in the order referenced by
+            vertex <see cref="T:XEngine.Clay.BoneWeight"/>s and <see cref="P:XEngine.Clay.Mesh.BindPoses"/>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Skin.InverseBindPoses">
+            <summary>
+            Inverse bind-pose matrices, parallel to <see cref="P:XEngine.Clay.Skin.BoneNodeIndices"/>. Transforms a vertex
+            from mesh-local space into the joint's local space at bind time.
+            </summary>
+        </member>
+        <member name="T:XEngine.Clay.SubMesh">
+            <summary>
+            A contiguous range of indices in the parent <see cref="T:XEngine.Clay.Mesh"/>'s shared index buffer that all
+            use the same material. One mesh contains one or more sub-meshes, one draw call each.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.SubMesh.Topology">
+            <summary>Index topology (triangles, lines, or points).</summary>
+        </member>
+        <member name="P:XEngine.Clay.SubMesh.IndexStart">
+            <summary>Offset into <see cref="P:XEngine.Clay.Mesh.Indices"/> where this sub-mesh's indices begin.</summary>
+        </member>
+        <member name="P:XEngine.Clay.SubMesh.IndexCount">
+            <summary>Number of entries in <see cref="P:XEngine.Clay.Mesh.Indices"/> belonging to this sub-mesh.</summary>
+        </member>
+        <member name="P:XEngine.Clay.SubMesh.BaseVertex">
+            <summary>
+            Constant added to every index before vertex-buffer lookup. Useful when packing multiple
+            sub-meshes into a single vertex buffer without renumbering indices.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.SubMesh.MaterialIndex">
+            <summary>Index into <see cref="P:XEngine.Clay.Model.Materials"/>, or -1 when no material is assigned.</summary>
+        </member>
+        <member name="P:XEngine.Clay.SubMesh.Bounds">
+            <summary>Local-space bounds covering only the vertices referenced by this sub-mesh.</summary>
+        </member>
+        <member name="T:XEngine.Clay.Texture">
+            <summary>
+            CPU-side description of a texture referenced by a <see cref="T:XEngine.Clay.Material"/>.
+            </summary>
+            <remarks>
+            Image bytes are NOT decoded. External references expose <see cref="P:XEngine.Clay.Texture.SourcePath"/>; embedded
+            images expose <see cref="P:XEngine.Clay.Texture.EncodedBytes"/> holding the original encoded file (PNG/JPG/KTX2/etc.).
+            The engine performs decoding and GPU upload.
+            </remarks>
+        </member>
+        <member name="P:XEngine.Clay.Texture.Name">
+            <summary>Texture name, or <c>null</c> when the source did not name it.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Texture.SourcePath">
+            <summary>
+            Resolved absolute path to the source image file when the texture references an external file,
+            or <c>null</c> when the texture is only available via <see cref="P:XEngine.Clay.Texture.EncodedBytes"/>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Texture.EncodedBytes">
+            <summary>
+            Encoded image bytes (PNG/JPG/KTX2/etc.) when the texture is embedded in the source file
+            (GLB chunk, data URI) or when the <c>EmbedTextures</c> post-process step was run, otherwise <c>null</c>.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.Texture.MimeType">
+            <summary>MIME type of the image data (e.g. <c>image/png</c>), when known.</summary>
+        </member>
+        <member name="P:XEngine.Clay.Texture.Sampler">
+            <summary>Sampler state: wrap modes, filter modes, mipmap generation hint.</summary>
+        </member>
+        <member name="T:XEngine.Clay.TextureWrapMode">
+            <summary>Texture wrap mode for U and V axes.</summary>
+        </member>
+        <member name="F:XEngine.Clay.TextureWrapMode.Repeat">
+            <summary>Tile the texture (default).</summary>
+        </member>
+        <member name="F:XEngine.Clay.TextureWrapMode.Clamp">
+            <summary>Clamp UV to [0,1].</summary>
+        </member>
+        <member name="F:XEngine.Clay.TextureWrapMode.Mirror">
+            <summary>Mirror the texture on every integer crossing.</summary>
+        </member>
+        <member name="T:XEngine.Clay.TextureFilterMode">
+            <summary>Texture sampling filter mode.</summary>
+        </member>
+        <member name="F:XEngine.Clay.TextureFilterMode.Point">
+            <summary>Nearest-neighbor sampling.</summary>
+        </member>
+        <member name="F:XEngine.Clay.TextureFilterMode.Bilinear">
+            <summary>Bilinear sampling (linear within a single mip level).</summary>
+        </member>
+        <member name="F:XEngine.Clay.TextureFilterMode.Trilinear">
+            <summary>Trilinear sampling (linear across mip levels too).</summary>
+        </member>
+        <member name="T:XEngine.Clay.TextureSampler">
+            <summary>
+            Sampler state for a <see cref="T:XEngine.Clay.Texture"/>: wrap modes, filter modes, and a mipmap hint.
+            </summary>
+        </member>
+        <member name="P:XEngine.Clay.TextureSampler.WrapU">
+            <summary>Wrap mode along the U axis.</summary>
+        </member>
+        <member name="P:XEngine.Clay.TextureSampler.WrapV">
+            <summary>Wrap mode along the V axis.</summary>
+        </member>
+        <member name="P:XEngine.Clay.TextureSampler.MinFilter">
+            <summary>Filter used when the texture is minified.</summary>
+        </member>
+        <member name="P:XEngine.Clay.TextureSampler.MagFilter">
+            <summary>Filter used when the texture is magnified.</summary>
+        </member>
+        <member name="P:XEngine.Clay.TextureSampler.GenerateMipmaps">
+            <summary>True when the source declared a mipmapped sampler (engine should build a mip chain).</summary>
+        </member>
+        <member name="P:XEngine.Clay.TextureSampler.Default">
+            <summary>Default sampler (repeat, trilinear, mipmaps).</summary>
+        </member>
+    </members>
+</doc>

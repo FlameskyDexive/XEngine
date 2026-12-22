@@ -69,7 +69,7 @@ public sealed class EventSystem : MonoBehaviour
     /// transition the global slot may briefly point at the old system, so callers that already know
     /// their scene must use this resolver.
     /// </summary>
-    internal static EventSystem? ForScene(Scene? scene)
+    public static EventSystem? ForScene(Scene? scene)
     {
         EventSystem? current = s_current;
         if (scene == null)
@@ -126,6 +126,14 @@ public sealed class EventSystem : MonoBehaviour
         set => _gamepadNavigationThreshold = Maths.Clamp(value, 0.01f, 1f);
     }
 
+    [SerializeField] private GameObject? _firstSelectedGameObject;
+    /// <summary>Initial element automatically focused when this EventSystem begins processing.</summary>
+    public GameObject? FirstSelectedGameObject
+    {
+        get => _firstSelectedGameObject;
+        set => _firstSelectedGameObject = value;
+    }
+
     // ============================================================
     // Host viewport override
     // ============================================================
@@ -156,6 +164,24 @@ public sealed class EventSystem : MonoBehaviour
     /// <summary>The focused element - receives keyboard navigation, submit and cancel. See <see cref="SetSelected"/>.</summary>
     public GameObject? Selected => _selected;
 
+    /// <summary>Unity-compatible alias for <see cref="Selected"/>.</summary>
+    public GameObject? CurrentSelectedGameObject => _selected;
+
+    /// <summary>Unity-compatible alias for <see cref="SetSelected"/>.</summary>
+    public void SetSelectedGameObject(GameObject? selected) => SetSelected(selected);
+
+    /// <summary>
+    /// True if the specified pointer is currently hovering a UI raycast target.
+    /// Pass <c>-1</c> (default) for the mouse pointer, or a non-negative touch pointer id.
+    /// </summary>
+    public bool IsPointerOverGameObject(int pointerId = -1)
+    {
+        if (pointerId < 0)
+            return _hovered is { IsDisposed: false };
+        return _touchPointers.TryGetValue(pointerId, out PointerEventData? tp)
+            && tp.Hovered is { IsDisposed: false };
+    }
+
     [SerializeIgnore] private Float2 _pointerPosition;
     /// <summary>Pointer position in window pixels (top-left origin, +Y down).</summary>
     public Float2 PointerPosition => _pointerPosition;
@@ -174,6 +200,7 @@ public sealed class EventSystem : MonoBehaviour
     [SerializeIgnore] private readonly Dictionary<int, GameObject?> _lastTouchHovered = new();
     [SerializeIgnore] private MoveDirection _heldGamepadMoveDirection;
     [SerializeIgnore] private bool _hasHeldGamepadMoveDirection;
+    [SerializeIgnore] private bool _appliedFirstSelected;
     [SerializeIgnore] private IEventSystemInputModule? _currentInputModule;
 
     /// <summary>The package or project input module currently driving this event system, if any.</summary>
@@ -190,6 +217,7 @@ public sealed class EventSystem : MonoBehaviour
         if (s_current is null || s_current.IsDisposed || !s_current.EnabledInHierarchy)
             s_current = this;
         _currentInputModule = null;
+        _appliedFirstSelected = false;
     }
 
     public override void OnDisable()
@@ -224,6 +252,13 @@ public sealed class EventSystem : MonoBehaviour
         if (s_current is null || s_current.IsDisposed) s_current = this;
         if (!ReferenceEquals(s_current, this)) return;
 
+        if (!_appliedFirstSelected)
+        {
+            _appliedFirstSelected = true;
+            if (_selected == null && _firstSelectedGameObject is { IsDisposed: false, EnabledInHierarchy: true })
+                SetSelected(_firstSelectedGameObject);
+        }
+
         IEventSystemInputModule? module = _currentInputModule;
         if (module == null || !module.IsModuleSupported || !module.ShouldActivateModule)
         {
@@ -240,7 +275,8 @@ public sealed class EventSystem : MonoBehaviour
         else
         {
             // Preserve the pre-module behavior for projects that do not install an input package.
-            ProcessInput(EventSystemInputMode.All, Time.TimeSinceStartup);
+            // Use unscaled time so multi-click windows keep working when Time.TimeScale == 0.
+            ProcessInput(EventSystemInputMode.All, Time.UnscaledTotalTime);
         }
     }
 
@@ -351,6 +387,7 @@ public sealed class EventSystem : MonoBehaviour
         _touchPointers.Clear();
         _lastTouchHovered.Clear();
         _hasHeldGamepadMoveDirection = false;
+        _appliedFirstSelected = false;
     }
 
     // ============================================================
@@ -469,6 +506,30 @@ public sealed class EventSystem : MonoBehaviour
         return null;
     }
 
+    /// <summary>
+    /// Walks up from <paramref name="from"/> and returns the first GameObject owning an enabled
+    /// component that implements <typeparamref name="TInterface"/>, or null.
+    /// Mirrors UGUI <c>ExecuteEvents.GetEventHandler&lt;T&gt;</c>.
+    /// </summary>
+    public static GameObject? FindAncestorHandler<TInterface>(GameObject? from) where TInterface : class
+    {
+        GameObject? node = from;
+        while (node != null && !node.IsDisposed)
+        {
+            foreach (MonoBehaviour comp in node.GetComponents<MonoBehaviour>())
+            {
+                if (comp is TInterface && comp.EnabledInHierarchy)
+                    return node;
+            }
+            node = node.Parent;
+        }
+        return null;
+    }
+
+    private static bool HasDragHandler(GameObject? from)
+        => FindAncestorHandler<IBeginDragHandler>(from) != null
+        || FindAncestorHandler<IDragHandler>(from) != null;
+
     private static void FillCommon(PointerEventData e, GameObject? hovered, GameCanvas? canvas, Float2 pos, Float2 delta, Float2 designPos)
     {
         e.PreviousPosition = e.Position;
@@ -517,9 +578,14 @@ public sealed class EventSystem : MonoBehaviour
         }
         else
         {
-            winSize = new(Window.InternalWindow.Size.X, Window.InternalWindow.Size.Y);
-            Int2 mp = Input.MousePosition;
-            pos = new(mp.X, mp.Y);
+            var rawSize = Window.InternalWindow.Size;
+            var rawFb = Window.InternalWindow.FramebufferSize;
+            ResolveStandalonePointer(
+                new Int2(rawSize.X, rawSize.Y),
+                new Int2(rawFb.X, rawFb.Y),
+                Input.MousePosition,
+                out pos,
+                out winSize);
             gated = false;
         }
 
@@ -552,6 +618,26 @@ public sealed class EventSystem : MonoBehaviour
         }
 
         ProcessKeyboardInput(processKeyboard);
+    }
+
+    /// <summary>
+    /// Converts a standalone window pointer from logical window coordinates into physical
+    /// framebuffer pixels so UI hit-testing agrees with <see cref="GameCanvas"/>'s framebuffer-based
+    /// <c>ScaleFactor</c> on HiDPI displays.
+    /// </summary>
+    internal static void ResolveStandalonePointer(
+        Int2 windowSize,
+        Int2 framebufferSize,
+        Int2 mousePosition,
+        out Float2 pointerPosition,
+        out Float2 targetSize)
+    {
+        float targetW = framebufferSize.X > 0 ? framebufferSize.X : windowSize.X;
+        float targetH = framebufferSize.Y > 0 ? framebufferSize.Y : windowSize.Y;
+        float scaleX = windowSize.X > 0 && targetW > 0f ? targetW / windowSize.X : 1f;
+        float scaleY = windowSize.Y > 0 && targetH > 0f ? targetH / windowSize.Y : 1f;
+        targetSize = new Float2(targetW, targetH);
+        pointerPosition = new Float2(mousePosition.X * scaleX, mousePosition.Y * scaleY);
     }
 
     private void ProcessMouseInput(Scene? scene, Float2 pos, Float2 winSize, bool gated, float currentTime)
@@ -832,9 +918,10 @@ public sealed class EventSystem : MonoBehaviour
             e.IsDragging = false;
             e.Dragging = null;
 
-            if (hovered != null &&
+            GameObject? clickTarget = hovered != null ? (FindAncestorHandler<IPointerClickHandler>(hovered) ?? hovered) : null;
+            if (clickTarget != null &&
                 currentTime - e.LastClickTime <= _multiClickWindow &&
-                ReferenceEquals(hovered, e.LastClickTarget))
+                ReferenceEquals(clickTarget, e.LastClickTarget))
                 e.ClickCount++;
             else
                 e.ClickCount = 1;
@@ -843,10 +930,15 @@ public sealed class EventSystem : MonoBehaviour
             {
                 Bubble<IPointerDownHandler>(hovered, e, static (h, ev) => h.OnPointerDown(ev));
 
-                // Auto-focus a Selectable on press so subsequent keyboard input goes to that widget.
-                // Non-Selectable presses don't change focus.
+                // Auto-focus a Selectable / ISelectHandler on press; clicking a non-selectable
+                // surface clears existing focus (e.g. blurring an InputField when clicking background).
                 if (selectOnPress)
-                    SetSelected(FindAncestor<Selectable>(hovered));
+                    SetSelected(FindAncestorHandler<ISelectHandler>(hovered));
+            }
+            else if (selectOnPress)
+            {
+                // Clicking empty space clears focus.
+                SetSelected(null);
             }
         }
 
@@ -857,7 +949,9 @@ public sealed class EventSystem : MonoBehaviour
             {
                 Float2 fromPress = pos - e.PressPosition;
                 float distSqr = fromPress.X * fromPress.X + fromPress.Y * fromPress.Y;
-                if (distSqr >= _dragThreshold * _dragThreshold)
+                // Only transition into drag mode if a drag handler actually exists in the press
+                // hierarchy; otherwise slight pointer jitter on a Button would swallow its click.
+                if (distSqr >= _dragThreshold * _dragThreshold && HasDragHandler(e.PressedOn))
                 {
                     e.IsDragging = true;
                     e.Dragging = e.PressedOn;
@@ -886,12 +980,18 @@ public sealed class EventSystem : MonoBehaviour
                 if (!canceled && hovered != null && !ReferenceEquals(hovered, e.Dragging))
                     Bubble<IDropHandler>(hovered, e, static (h, ev) => h.OnDrop(ev));
             }
-            else if (!canceled && e.PressedOn != null && ReferenceEquals(e.PressedOn, hovered))
+            else if (!canceled && e.PressedOn != null && hovered != null)
             {
-                // Click: down + up on the same target without a drag.
-                e.LastClickTime = currentTime;
-                e.LastClickTarget = hovered;
-                Bubble<IPointerClickHandler>(hovered, e, static (h, ev) => h.OnPointerClick(ev));
+                // Click: press and release share the same IPointerClickHandler ancestor (so pressing
+                // a Button's icon child and releasing on its label child still clicks the Button).
+                GameObject? pressClick = FindAncestorHandler<IPointerClickHandler>(e.PressedOn);
+                GameObject? releaseClick = FindAncestorHandler<IPointerClickHandler>(hovered);
+                if (pressClick != null && ReferenceEquals(pressClick, releaseClick))
+                {
+                    e.LastClickTime = currentTime;
+                    e.LastClickTarget = pressClick;
+                    Bubble<IPointerClickHandler>(pressClick, e, static (h, ev) => h.OnPointerClick(ev));
+                }
             }
 
             e.PressedOn = null;

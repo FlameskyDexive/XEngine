@@ -21,6 +21,8 @@ public enum ModalDismissReason
     Escape,
     /// <summary>A click on the backdrop behind the modal.</summary>
     Backdrop,
+    /// <summary>The native surface that owned the modal was released.</summary>
+    OwnerReleased,
 }
 
 /// <summary>
@@ -96,18 +98,20 @@ public sealed class DialogModal : IModal
         float screenW = (float)paper.ScreenRect.Size.X;
         float screenH = (float)paper.ScreenRect.Size.Y;
         float offsetY = stackIndex * 20f;
-        float dialogX = (screenW - Width) / 2;
-        float dialogY = screenH * 0.24f + offsetY;
+        float dialogW = MathF.Min(Width, MathF.Max(220f, screenW - 32f));
+        float dialogX = MathF.Max(16f, (screenW - dialogW) / 2f);
+        float dialogY = MathF.Max(20f, MathF.Min(screenH * 0.16f + offsetY, MathF.Max(20f, screenH - 120f)));
 
         var container = paper.Column($"omd_dlg_{stackIndex}")
             .PositionType(PositionType.SelfDirected)
             .Position(dialogX, dialogY)
-            .Width(Width).Height(Height > 0 ? UnitValue.Pixels(Height) : UnitValue.Auto)
+            .Width(dialogW).Height(Height > 0 ? UnitValue.Pixels(Height) : UnitValue.Auto)
             .BackgroundColor(theme.Popover)
             .BorderColor(theme.BorderStrong).BorderWidth(1)
             .Rounded(13f).Clip()
             .DropShadow(0, 24, 64, 0, Color.FromArgb(166, 0, 0, 0))
             .Layer(layer)
+            .ClampToScreen()
             .StopEventPropagation();
 
         using (container.Enter())
@@ -285,6 +289,23 @@ public static class Modal
     public static int Count => _stack.Count;
     public static bool IsOpen => _stack.Count > 0;
 
+    /// <summary>Whether this exact modal is still owned by the stack.</summary>
+    public static bool Contains(IModal modal)
+    {
+        for (int i = 0; i < _stack.Count; i++)
+            if (ReferenceEquals(_stack[i].Modal, modal)) return true;
+        return false;
+    }
+
+    /// <summary>The topmost modal visible on a specific surface.</summary>
+    public static bool IsTopmost(IModal modal, Paper paper)
+    {
+        for (int i = _stack.Count - 1; i >= 0; i--)
+            if (_stack[i].Owner == null || ReferenceEquals(_stack[i].Owner, paper))
+                return ReferenceEquals(_stack[i].Modal, modal);
+        return false;
+    }
+
     /// <summary>
     /// Push any modal onto the stack. Pass <paramref name="owner"/> to pin it to one surface; a modal
     /// with no owner draws on every surface the host renders, which is what a single-window app wants.
@@ -317,6 +338,13 @@ public static class Modal
         if (modal is CustomDrawModal custom)
             custom.Closed?.Invoke();
         modal.OnDismissed?.Invoke(reason);
+    }
+
+    internal static void ReleaseSurface(Paper paper)
+    {
+        for (int i = _stack.Count - 1; i >= 0; i--)
+            if (i < _stack.Count && ReferenceEquals(_stack[i].Owner, paper))
+                DismissAt(i, ModalDismissReason.OwnerReleased);
     }
 
     /// <summary>Pop all modals.</summary>
@@ -377,6 +405,16 @@ public static class Modal
 
     private const int BaseLayer = Layer.Overlay + 1000;
 
+    [ThreadStatic] private static Paper? s_drawingPaper;
+    [ThreadStatic] private static bool s_escapeConsumed;
+
+    // A child popup may dismiss itself without dismissing its owning modal.
+    // The scope exists only during Draw and cannot consume another surface's input.
+    internal static void ConsumeEscape(Paper paper)
+    {
+        if (ReferenceEquals(s_drawingPaper, paper)) s_escapeConsumed = true;
+    }
+
     public static void Draw(Paper paper)
     {
         if (_stack.Count == 0) return;
@@ -409,10 +447,24 @@ public static class Modal
             if (modal is CustomDrawModal { BackdropFocusable: false }) backdrop.IsNotFocusable();
 
             // Let the modal draw itself on layer + 1
-            modal.Draw(paper, layer + 1, i);
+            var previousPaper = s_drawingPaper;
+            bool previousConsumed = s_escapeConsumed;
+            bool escapeConsumed;
+            try
+            {
+                s_drawingPaper = paper;
+                s_escapeConsumed = false;
+                modal.Draw(paper, layer + 1, i);
+                escapeConsumed = s_escapeConsumed;
+            }
+            finally
+            {
+                s_drawingPaper = previousPaper;
+                s_escapeConsumed = previousConsumed;
+            }
 
             // Escape handling for the topmost modal only
-            if (i == _stack.Count - 1 && modal.CloseOnEscape && paper.IsKeyPressed(PaperKey.Escape))
+            if (i == _stack.Count - 1 && modal.CloseOnEscape && !escapeConsumed && paper.IsKeyPressed(PaperKey.Escape))
             {
                 DismissAt(i, ModalDismissReason.Escape);
                 break;

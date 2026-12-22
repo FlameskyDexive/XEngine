@@ -8,6 +8,7 @@ using System.Reflection;
 using XEngine.PaperUI;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
+using XEngine.Vector;
 
 namespace XEngine.Runtime;
 
@@ -164,6 +165,7 @@ internal sealed class SceneComponentRegistry
     private readonly Channel _lateUpdate = new();
     private readonly Channel _fixedUpdate = new();
     private readonly Channel _renderCollect = new();
+    private readonly Channel _staticRenderCollect = new();
     private readonly Channel _drawGizmos = new();
     private readonly Channel _onGui = new();
 
@@ -171,6 +173,7 @@ internal sealed class SceneComponentRegistry
     // every frame by walking every GameObject with GetComponent<Camera>(); at 100k objects that is
     // ~4 ms per caller per frame, so they read this list instead.
     private readonly List<Camera> _cameras = new();
+    private readonly Plane[] _frustumPlanesScratch = new Plane[6];
 
     public void Register(MonoBehaviour c)
     {
@@ -183,7 +186,13 @@ internal sealed class SceneComponentRegistry
         if ((ticks & Ticks.Update) != 0) _update.Add(c);
         if ((ticks & Ticks.LateUpdate) != 0) _lateUpdate.Add(c);
         if ((ticks & Ticks.FixedUpdate) != 0) _fixedUpdate.Add(c);
-        if ((ticks & Ticks.RenderCollect) != 0) _renderCollect.Add(c);
+        if ((ticks & Ticks.RenderCollect) != 0)
+        {
+            if (c is MeshRenderer && c.GameObject?.IsStatic == true)
+                _staticRenderCollect.Add(c);
+            else
+                _renderCollect.Add(c);
+        }
         if ((ticks & Ticks.DrawGizmos) != 0) _drawGizmos.Add(c);
         if ((ticks & Ticks.OnGui) != 0) _onGui.Add(c);
     }
@@ -199,6 +208,7 @@ internal sealed class SceneComponentRegistry
         _lateUpdate.Remove(c);
         _fixedUpdate.Remove(c);
         _renderCollect.Remove(c);
+        _staticRenderCollect.Remove(c);
         _drawGizmos.Remove(c);
         _onGui.Remove(c);
     }
@@ -213,6 +223,7 @@ internal sealed class SceneComponentRegistry
         _lateUpdate.Clear();
         _fixedUpdate.Clear();
         _renderCollect.Clear();
+        _staticRenderCollect.Clear();
         _drawGizmos.Clear();
         _onGui.Clear();
     }
@@ -265,20 +276,114 @@ internal sealed class SceneComponentRegistry
 
     // ---- Rendering / gizmo / GUI callbacks (always run, even in edit mode; not gameplay-gated) ----
 
-    public void RunRenderCollect(Camera camera, List<IRenderable> renderables, List<IRenderableLight> lights)
+    public void RunRenderCollect(Camera camera, List<IRenderable> renderables, List<IRenderableLight> lights,
+        bool includeOffscreen = false)
     {
         var filter = Scene.RenderCollectFilter;
+        Frustum.FillFromMatrix(camera.ProjectionMatrix * camera.ViewMatrix, _frustumPlanesScratch);
+        Frustum cameraFrustum = new Frustum { Planes = _frustumPlanesScratch };
+        // A complete static registry already emitted one proxy per valid static MeshRenderer.
+        // Avoid walking thousands of immutable components just to query their cache and hash-set
+        // membership every frame. Streaming or filtered scenes retain the old callback fallback.
+        if (camera.RenderScene?.IsStaticBatchingComplete != true)
+        {
+            foreach (MonoBehaviour c in _staticRenderCollect.Snapshot())
+            {
+                if (c.IsDisposed || c._lodHidden || !c.EnabledInHierarchy) continue;
+                if (filter != null)
+                {
+                    GameObject go = c.GameObject;
+                    if (go != null && !filter(go, camera)) continue;
+                }
+                if (c is MeshRenderer meshRenderer)
+                {
+                    if (meshRenderer.GameObject.Scene?.IsStaticBatchingActive == true
+                        && meshRenderer.GameObject.Scene.IsStaticRendererBatched(meshRenderer))
+                    {
+                        continue;
+                    }
+                    meshRenderer.TryCollectStatic(renderables);
+                }
+            }
+        }
+
+        bool keepOffscreenShadowCasters = !includeOffscreen
+            && QualitySettings.ShadowsEnabled
+            && QualitySettings.ShadowDistance > 0f;
+        Float3 camPos = keepOffscreenShadowCasters ? camera.Transform.Position : Float3.Zero;
+        float shadowKeepRadius = keepOffscreenShadowCasters ? QualitySettings.ShadowDistance * 1.15f : 0f;
+        float shadowKeepDistSq = shadowKeepRadius * shadowKeepRadius;
+
         foreach (MonoBehaviour c in _renderCollect.Snapshot())
         {
-            if (c.IsDisposed || !c.EnabledInHierarchy) continue;
+            // A renderer its LOD group is not showing is skipped here, so it is neither drawn nor
+            // counted as culled; its own Enabled state is not touched.
+            if (c.IsDisposed || c._lodHidden || !c.EnabledInHierarchy) continue;
             if (filter != null)
             {
                 GameObject go = c.GameObject;
                 if (go != null && !filter(go, camera)) continue;
             }
+            if (!includeOffscreen && c.TryGetRenderBounds(out AABB cachedBounds)
+                && !RenderPipeline.FrustumIntersectsAabb(cameraFrustum, cachedBounds))
+            {
+                if (!keepOffscreenShadowCasters || !c.CanCastShadows
+                    || DistanceSqPointToAabb(camPos, cachedBounds) > shadowKeepDistSq)
+                    continue;
+            }
+            long detailStart = RenderStats.DetailedCollectTimings
+                ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            bool detailMeshRenderer = c is MeshRenderer;
+            bool detailSkinnedRenderer = c is SkinnedMeshRenderer;
+            bool detailParticle = c is ParticleSystem.ParticleSystemComponent;
+            long collectStart = 0;
+            bool isSkinned = c is SkinnedMeshRenderer;
+            bool isParticle = c is ParticleSystem.ParticleSystemComponent;
+            if (isSkinned || isParticle)
+                collectStart = System.Diagnostics.Stopwatch.GetTimestamp();
             try { c.OnRenderCollect(camera, renderables, lights); }
             catch (Exception ex) { Debug.LogError($"[{c.GameObject?.Name}/{c.GetType().Name}] OnRenderCollect threw: {ex.Message}\n{ex.StackTrace}"); }
+            finally
+            {
+                if (detailStart != 0)
+                {
+                    float detailMs = (float)((System.Diagnostics.Stopwatch.GetTimestamp() - detailStart)
+                        * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+                    if (detailMeshRenderer) RenderStats.RecordMeshRendererCollect(detailMs);
+                    else if (detailSkinnedRenderer) RenderStats.RecordSkinnedRendererCollectDetailed(detailMs);
+                    else if (detailParticle) RenderStats.RecordParticleCollectDetailed(detailMs);
+                    else RenderStats.RecordOtherComponentCollect(detailMs);
+                }
+                if (collectStart != 0)
+                {
+                    float milliseconds = (float)((System.Diagnostics.Stopwatch.GetTimestamp() - collectStart)
+                        * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+                    if (isSkinned) RenderStats.RecordSkinnedCollect(milliseconds);
+                    else if (isParticle) RenderStats.RecordParticleCollect(milliseconds);
+                }
+            }
         }
+    }
+
+    /// <summary>Moves a renderer between the static cache channel and the normal callback
+    /// channel when GameObject.IsStatic changes in an active scene.</summary>
+    internal void RefreshStaticRenderCollect(MonoBehaviour c)
+    {
+        if (c is not MeshRenderer || !c._updateRegistered) return;
+        _renderCollect.Remove(c);
+        _staticRenderCollect.Remove(c);
+        if (!c.IsDisposed && c.EnabledInHierarchy && c.GameObject?.IsStatic == true)
+            _staticRenderCollect.Add(c);
+        else
+            _renderCollect.Add(c);
+    }
+
+    private static float DistanceSqPointToAabb(Float3 p, in AABB bounds)
+    {
+        float dx = p.X < bounds.Min.X ? bounds.Min.X - p.X : (p.X > bounds.Max.X ? p.X - bounds.Max.X : 0f);
+        float dy = p.Y < bounds.Min.Y ? bounds.Min.Y - p.Y : (p.Y > bounds.Max.Y ? p.Y - bounds.Max.Y : 0f);
+        float dz = p.Z < bounds.Min.Z ? bounds.Min.Z - p.Z : (p.Z > bounds.Max.Z ? p.Z - bounds.Max.Z : 0f);
+        return dx * dx + dy * dy + dz * dz;
     }
 
     public void RunDrawGizmos()

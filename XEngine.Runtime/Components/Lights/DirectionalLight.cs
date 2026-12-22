@@ -1,6 +1,7 @@
 ﻿// This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
 using System.Collections.Generic;
 
 using XEngine.Echo;
@@ -28,10 +29,36 @@ public partial class DirectionalLight : Light
         Four = 4,
     }
 
+    public enum CascadeSplitMode : int
+    {
+        /// <summary>Uniform linear splits (1/N, 2/N, ..., 1). Preserves existing scene tuning.</summary>
+        Linear = 0,
+        /// <summary>Custom split ratios (Cascade2Split / Cascade4Splits, e.g. 0.06 / 0.20 / 0.46).</summary>
+        Custom = 1,
+    }
+
     public Resolution ShadowResolution = Resolution._2048;
     public CascadeCount Cascades = CascadeCount.Two;
 
     public float ShadowDistance = 70f;
+
+    /// <summary>Selects uniform linear vs custom cascade split ratios.</summary>
+    [SerializeField] public CascadeSplitMode SplitMode = CascadeSplitMode.Linear;
+
+    /// <summary>First cascade split ratio in (0, 1) when <see cref="Cascades"/> is <see cref="CascadeCount.Two"/> and <see cref="SplitMode"/> is <see cref="CascadeSplitMode.Custom"/>.</summary>
+    [SerializeField] public float Cascade2Split = 0.25f;
+
+    /// <summary>First three cascade split ratios in (0, 1) when <see cref="Cascades"/> is <see cref="CascadeCount.Four"/> and <see cref="SplitMode"/> is <see cref="CascadeSplitMode.Custom"/> (default matches Desktop High / jws2: 0.06 / 0.20 / 0.46).</summary>
+    [SerializeField] public Float3 Cascade4Splits = new(0.06f, 0.20f, 0.46f);
+
+    /// <summary>Smooth cascade transition width as a fraction [0..0.5] of each cascade span. 0 disables blending.</summary>
+    [SerializeField] public float CascadeBlendWidth = 0.10f;
+
+    /// <summary>Fraction [0..0.5] at the far edge of ShadowDistance over which directional shadows smoothly fade out (or crossfade to ShadowMask). 0 disables distance fade.</summary>
+    [SerializeField] public float ShadowFadeFraction = 0.15f;
+
+    /// <summary>Minimum light-space depth span (meters) for directional shadow frustums so tall upstream casters never get near-plane clipped.</summary>
+    [SerializeField] public float ShadowPancakeDepth = 150f;
 
     // Cascade data (max 4 cascades)
     private static readonly string[] s_cascadeCommandBufferNames =
@@ -45,6 +72,7 @@ public partial class DirectionalLight : Light
     private readonly Float4x4[] _cascadeProjs = new Float4x4[4];
     private Float4[] _cascadeAtlasParams = new Float4[4]; // xy = atlas pos, z = atlas size, w = split distance
     private int _activeCascades = 0;
+    private float _effectiveShadowDistance = 0f;
 
     public override void OnRenderCollect(Camera camera, List<IRenderable> renderables, List<IRenderableLight> lights)
     {
@@ -92,7 +120,11 @@ public partial class DirectionalLight : Light
     private void GetShadowMatrix(Float3 cameraPosition, int shadowResolution, float cascadeDistance, out Float4x4 view, out Float4x4 projection)
     {
         Float3 forward = -Transform.Forward;
-        projection = Float4x4.CreateOrtho(cascadeDistance, cascadeDistance, -cascadeDistance * 0.5f, cascadeDistance * 0.5f);
+        // Extend light-space depth span to ShadowPancakeDepth so tall upstream casters (mountains,
+        // roofs, canopies) stay inside the frustum even for tight near cascades; anything still
+        // upstream is clamped onto the near plane by ApplyShadowPancakeClamp in ShadowCaster VS.
+        float halfDepth = Maths.Max(cascadeDistance * 0.5f, Maths.Max(0f, ShadowPancakeDepth) * 0.5f);
+        projection = Float4x4.CreateOrtho(cascadeDistance, cascadeDistance, -halfDepth, halfDepth);
 
         // Calculate texel size in world units
         float texelSize = (cascadeDistance * 2.0f) / shadowResolution;
@@ -130,6 +162,7 @@ public partial class DirectionalLight : Light
         }
 
         float effectiveShadowDistance = Maths.Min(Maths.Max(0f, ShadowDistance), QualitySettings.ShadowDistance);
+        _effectiveShadowDistance = effectiveShadowDistance;
         if (effectiveShadowDistance <= 0f)
         {
             _activeCascades = 0;
@@ -140,8 +173,9 @@ public partial class DirectionalLight : Light
         int numCascades = Maths.Min(QualitySettings.SnapShadowCascades((int)Cascades), QualitySettings.MaxShadowCascades);
         _activeCascades = numCascades;
 
-        // Calculate linear split distances
-        float cascadeInterval = effectiveShadowDistance / numCascades;
+        // Resolve per-cascade split distances (linear or custom monotonic ratios).
+        Span<float> splitDistances = stackalloc float[4];
+        ResolveCascadeDistances(effectiveShadowDistance, numCascades, splitDistances);
 
         // Leave room for every cascade even in the smaller editor-preview atlas. Letting the
         // first cascade consume the whole atlas leaves farther Game-camera receivers unshadowed.
@@ -159,8 +193,7 @@ public partial class DirectionalLight : Light
         // Render each cascade
         for (int cascadeIndex = 0; cascadeIndex < numCascades; cascadeIndex++)
         {
-            // Calculate this cascade's distance (linear split)
-            float cascadeDistance = cascadeInterval * (cascadeIndex + 1);
+            float cascadeDistance = splitDistances[cascadeIndex];
 
             // Get shadow resolution per cascade
             int res = baseResolution;
@@ -238,7 +271,7 @@ public partial class DirectionalLight : Light
             Position = Transform.Position,
             Direction = Transform.Forward,
             Color = new Float3(this.Color.R, this.Color.G, this.Color.B),
-            Intensity = Intensity,
+            Intensity = ResolvePhysicalIntensity(),
             Range = 0,
             SpotAngle = 0,
             InnerSpotAngle = 0,
@@ -252,6 +285,55 @@ public partial class DirectionalLight : Light
             CascadeCount = _activeCascades,
             CascadeShadowMatrices = _cascadeShadowMatrices,
             CascadeAtlasParams = _cascadeAtlasParams,
+            CascadeBlendWidth = Maths.Clamp(CascadeBlendWidth, 0f, 0.5f),
+            ShadowFadeParams = ComputeShadowFadeParams(_effectiveShadowDistance, ShadowFadeFraction),
         };
+    }
+
+    internal void ResolveCascadeDistances(float effectiveShadowDistance, int numCascades, Span<float> dst)
+    {
+        if (numCascades <= 1)
+        {
+            dst[0] = effectiveShadowDistance;
+            return;
+        }
+
+        if (SplitMode == CascadeSplitMode.Custom)
+        {
+            if (numCascades == 2)
+            {
+                float s0 = Maths.Clamp(Cascade2Split, 0.01f, 0.95f);
+                dst[0] = effectiveShadowDistance * s0;
+                dst[1] = effectiveShadowDistance;
+                return;
+            }
+            if (numCascades >= 4)
+            {
+                float s0 = Maths.Clamp(Cascade4Splits.X, 0.01f, 0.90f);
+                float s1 = Maths.Clamp(Cascade4Splits.Y, s0 + 0.01f, 0.94f);
+                float s2 = Maths.Clamp(Cascade4Splits.Z, s1 + 0.01f, 0.98f);
+                dst[0] = effectiveShadowDistance * s0;
+                dst[1] = effectiveShadowDistance * s1;
+                dst[2] = effectiveShadowDistance * s2;
+                dst[3] = effectiveShadowDistance;
+                return;
+            }
+        }
+
+        float cascadeInterval = effectiveShadowDistance / numCascades;
+        for (int i = 0; i < numCascades; i++)
+            dst[i] = cascadeInterval * (i + 1);
+    }
+
+    internal static Float4 ComputeShadowFadeParams(float effectiveShadowDistance, float fadeFraction)
+    {
+        if (effectiveShadowDistance <= 0f)
+            return Float4.Zero;
+        float clampedFade = Maths.Clamp(fadeFraction, 0f, 0.5f);
+        if (clampedFade <= 0.0001f)
+            return new Float4(effectiveShadowDistance, effectiveShadowDistance, 1e4f, 0f);
+        float fadeStart = effectiveShadowDistance * (1f - clampedFade);
+        float invRange = 1f / Maths.Max(effectiveShadowDistance - fadeStart, 1e-4f);
+        return new Float4(effectiveShadowDistance, fadeStart, invRange, 0f);
     }
 }

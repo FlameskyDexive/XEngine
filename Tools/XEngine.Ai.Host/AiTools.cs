@@ -170,7 +170,7 @@ public static class AiTools
     public static Task<GenSubmitToolResult> GenSubmit(
         IServiceProvider services,
         [Description("Provider name: mock (offline) | meshy (kind=model3d: text/image-to-3d/remesh; kind=motion: rig/animate — extra keys mode/previewTaskId/inputTaskId/rigTaskId/actionId) | pixellab (kind=sprite|texture: pixel art — extra width/height/noBackground) | blockade (kind=skybox — extra styleId/fetchDepthMap) | elevenlabs (kind=sfx — extra durationSeconds/promptInfluence) | comfyui (local ComfyUI HTTP: kind=model3d|texture|sprite|skybox — extra preset=trellis2|hunyuan3d or workflow/workflowJson, promptNode, inputImageNode+inputImagePath, baseUrl) | openai (kind=texture|sprite: GPT Image 2 — extra size/quality/inputImagePath; OPENAI_API_KEY).")] string provider,
-        [Description("Asset kind: model3d | motion | texture | sprite | skybox | sfx.")] string kind,
+        [Description("Asset kind: model3d | motion | texture | sprite | skybox | sfx | voice | music.")] string kind,
         [Description("The generation prompt.")] string prompt,
         [Description("Provider model/version id (e.g. 'meshy-5').")] string? model = null,
         [Description("Deterministic seed, when supported.")] int? seed = null,
@@ -620,10 +620,10 @@ public static class AiTools
         }
     }
 
-    // ---- M5 Visual Effect Graph inspect/patch/compile/nodes/create (Echo .vfx) ----
+    // ---- M5 Effect Graph inspect/patch/compile/nodes/create (Echo .vfx) ----
 
     [McpServerTool(Name = "vfxgraph_inspect", UseStructuredContent = true)]
-    [Description("Read a Visual Effect Graph (.vfx) offline: $type, a flat path/value list of GraphName/Template/Capacity/Contexts/Blocks/Operators/Edges, and a content hash. Pass the hash to vfxgraph_patch.")]
+    [Description("Read an Effect Graph (.vfx) offline: $type, a flat path/value list of GraphName/Template/Capacity/Contexts/Blocks/Operators/Edges, and a content hash. Pass the hash to vfxgraph_patch.")]
     public static AssetDataDetail InspectVfxGraph(
         IServiceProvider services,
         [Description("Project-relative .vfx path (e.g. Assets/VFX/Loop.vfx) or absolute.")] string graphPath)
@@ -635,7 +635,7 @@ public static class AiTools
     }
 
     [McpServerTool(Name = "vfxgraph_patch", UseStructuredContent = true)]
-    [Description("Patch a Visual Effect Graph (.vfx). Paths are slash-separated into the Echo root (e.g. GraphName, Blocks/$values/0/Fields/$values/0/Value). Same drift-protected + journaled mechanism as asset_data_patch.")]
+    [Description("Patch an Effect Graph (.vfx). Paths are slash-separated into the Echo root (e.g. GraphName, Blocks/$values/0/Fields/$values/0/Value). Same drift-protected + journaled mechanism as asset_data_patch.")]
     public static Task<SceneWriteResult> PatchVfxGraph(
         IServiceProvider services,
         [Description("Project-relative .vfx path or absolute.")] string graphPath,
@@ -656,7 +656,7 @@ public static class AiTools
     }
 
     [McpServerTool(Name = "vfxgraph_compile", UseStructuredContent = true)]
-    [Description("Compile a Visual Effect Graph (.vfx) to compute Init/Update/WriteArgs plus Output Shader DSL. Optionally write a .shader file with outputPath.")]
+    [Description("Compile an Effect Graph (.vfx) to compute Init/Update/WriteArgs plus Output Shader DSL. Optionally write a .shader file with outputPath.")]
     public static VfxGraphCompileResult CompileVfxGraph(
         IServiceProvider services,
         [Description("Project-relative .vfx path or absolute.")] string graphPath,
@@ -666,7 +666,7 @@ public static class AiTools
         var project = services.GetRequiredService<ProjectDescriptor>();
         string absolute = project.ResolveAssetPath(graphPath);
         if (!File.Exists(absolute))
-            throw new FileNotFoundException("VFX graph not found: " + graphPath, absolute);
+            throw new FileNotFoundException("Effect graph not found: " + graphPath, absolute);
 
         string text = File.ReadAllText(absolute);
         VfxGraphEcho.Load(text, out string graphName, out VfxTemplateKind template, out _,
@@ -700,7 +700,7 @@ public static class AiTools
     }
 
     [McpServerTool(Name = "vfxgraph_nodes", UseStructuredContent = true)]
-    [Description("List Visual Effect Graph context, block, and operator type names from VfxNodeLibrary.")]
+    [Description("List Effect Graph context, block, and operator type names from VfxNodeLibrary.")]
     public static VfxNodeCatalog ListVfxGraphNodes()
         => new(VfxNodeLibrary.ContextTypes, VfxNodeLibrary.BlockTypes, VfxNodeLibrary.OperatorTypes);
 
@@ -854,6 +854,69 @@ public static class AiTools
 
     // ---- B2 build / run-headless tools ----
 
+    [McpServerTool(Name = "game_init", UseStructuredContent = true)]
+    [Description("Create or update the project's .xengine/game.json brief manifest. The manifest is the shared contract for AI-authored scenes, scripts, assets, builds and acceptance gates.")]
+    public static GameManifestResult GameInit(
+        IServiceProvider services,
+        [Description("One-sentence game brief.")] string brief,
+        [Description("2d or 3d. Defaults to 2d.")] string? dimension = null,
+        [Description("Display name. Defaults to the project name.")] string? name = null,
+        [Description("Project-relative entry scene. Defaults to Scenes/SampleScene.scene.")] string? entryScene = null,
+        [Description("JSON array of control bindings.")] string? controls = null,
+        [Description("JSON array of asset requests.")] string? assets = null,
+        [Description("Idempotency key for the manifest write.")] string? idempotencyKey = null,
+        [Description("Optional project-relative input replay script path.")] string? inputScriptPath = null)
+        => services.GetRequiredService<GamePipelineService>().Init(
+            brief, dimension, name, entryScene, controls, assets, idempotencyKey, inputScriptPath);
+
+    [McpServerTool(Name = "game_inspect", UseStructuredContent = true)]
+    [Description("Read the project's .xengine/game.json brief manifest.")]
+    public static GameBriefManifest GameInspect(IServiceProvider services)
+        => services.GetRequiredService<GamePipelineService>().Inspect();
+
+    [McpServerTool(Name = "game_assemble", UseStructuredContent = true)]
+    [Description("Validate the game brief's required assets and return the deterministic assembly plan.")]
+    public static GameAssemblyResult GameAssemble(IServiceProvider services)
+        => services.GetRequiredService<GamePipelineService>().Assemble();
+
+    [McpServerTool(Name = "game_verify", UseStructuredContent = true)]
+    [Description("Create a machine-readable game acceptance report from the brief, asset state and journal state.")]
+    public static Task<GameAcceptanceReport> GameVerify(
+        IServiceProvider services,
+        [Description("Optional stable run id for the evidence directory.")] string? runId = null,
+        [Description("Optional evidence output directory.")] string? evidenceDirectory = null,
+        [Description("Optional absolute path to a published XEngine.Editor executable.")] string? editorExe = null,
+        [Description("Optional absolute path to a built player executable.")] string? playerExe = null,
+        [Description("Optional build output directory.")] string? buildOutputDirectory = null,
+        [Description("Run deterministic frame capture after headless smoke.")] bool runCapture = false,
+        CancellationToken cancellationToken = default)
+        => services.GetRequiredService<GamePipelineService>().VerifyAsync(
+            runId, evidenceDirectory, editorExe, playerExe, buildOutputDirectory, runCapture, cancellationToken);
+
+    [McpServerTool(Name = "game_package", UseStructuredContent = true)]
+    [Description("Package the brief and available acceptance evidence into a deterministic zip archive.")]
+    public static GamePackageResult GamePackage(
+        IServiceProvider services,
+        [Description("Absolute output zip path.")] string outputPath,
+        [Description("Optional evidence directory to include.")] string? evidenceDirectory = null)
+        => services.GetRequiredService<GamePipelineService>().Package(outputPath, evidenceDirectory);
+
+    [McpServerTool(Name = "game_capture", UseStructuredContent = true)]
+    [Description("Run a built player with fixed-step capture arguments and collect PNG frames. MP4 encoding is optional when ffmpeg is available.")]
+    public static Task<CaptureResult> GameCapture(
+        [Description("Absolute path to the built player executable.")] string playerExe,
+        [Description("Absolute output directory for capture frames.")] string outputDirectory,
+        [Description("Number of frames.")] int frames = 90,
+        [Description("Capture fps.")] int fps = 30,
+        [Description("Capture width.")] int width = 1280,
+        [Description("Capture height.")] int height = 720,
+        [Description("Optional JSON input replay script.")] string? inputScript = null,
+        [Description("Attempt MP4 encoding with ffmpeg.")] bool encodeVideo = false,
+        [Description("Fail if MP4 encoding cannot be completed.")] bool requireVideo = false,
+        CancellationToken cancellationToken = default)
+        => BuildRunner.CaptureAsync(playerExe, outputDirectory, frames, fps, width, height,
+            inputScript, encodeVideo, requireVideo, cancellationToken: cancellationToken);
+
     [McpServerTool(Name = "build_project", UseStructuredContent = true)]
     [Description("Build an XEngine project headlessly via XEngine.Editor --buildmode. Returns a structured result (exit code, duration, output tail).")]
     public static Task<ProcessRunResult> BuildProject(
@@ -875,8 +938,13 @@ public static class AiTools
         [Description("Optional scene to load.")] string? scene = null,
         [Description("Stop after this many frames (0 = no frame limit).")] int maxFrames = 60,
         [Description("Stop after this many seconds (0 = no time limit).")] int maxSeconds = 0,
+        [Description("Fixed simulation delta in seconds. 0 = wall-clock time.")] double? fixedDeltaSeconds = null,
+        [Description("Optional JSON input replay script.")] string? inputScript = null,
+        [Description("Optional deterministic seed.")] int? seed = null,
+        [Description("Stop after the first Error or Exception log.")] bool stopOnError = false,
         CancellationToken cancellationToken = default)
-        => BuildRunner.RunHeadlessAsync(playerExe, scene, maxFrames, maxSeconds, cancellationToken);
+        => BuildRunner.RunHeadlessAsync(playerExe, scene, maxFrames, maxSeconds, fixedDeltaSeconds, inputScript, seed, stopOnError,
+            cancellationToken: cancellationToken);
 
     // ---- run_tests moved: engine test suite is engine-repo-only → EngineDevTools.cs ----
 

@@ -87,6 +87,46 @@ public class IosBuildPipeline : BuildPipeline
         BuildProgress? progress = null,
         CancellationToken cancellation = default)
     {
+        Project? project = Project.Current;
+        if (project != null)
+        {
+            return await BuildAsync(
+                    BuildInvocationContext.FromActive(project, settings, outputDirectory),
+                    progress,
+                    cancellation)
+                .ConfigureAwait(false);
+        }
+
+        return await BuildAsyncCore(
+                projectPath,
+                settings,
+                context: null,
+                outputDirectory,
+                progress,
+                cancellation)
+            .ConfigureAwait(false);
+    }
+
+    public override Task<BuildResult> BuildAsync(
+        BuildInvocationContext context,
+        BuildProgress? progress = null,
+        CancellationToken cancellation = default)
+        => BuildAsyncCore(
+            context.Project.RootPath,
+            context.Settings,
+            context,
+            context.OutputDirectoryOverride,
+            progress,
+            cancellation);
+
+    private async Task<BuildResult> BuildAsyncCore(
+        string projectPath,
+        BuildSettings settings,
+        BuildInvocationContext? context,
+        string? outputDirectory,
+        BuildProgress? progress,
+        CancellationToken cancellation)
+    {
             var stopwatch = Stopwatch.StartNew();
             try
             {
@@ -95,15 +135,17 @@ public class IosBuildPipeline : BuildPipeline
                 string exportRoot = PrepareExportRoot(projectPath, outputDirectory);
                 progress?.Log("[iOS] Generating net10.0-ios player project...", 0.2f);
 
-                IosBuildProfile profile = settings.GetProfile<IosBuildProfile>(GetType());
+                IosBuildProfile profile = context != null
+                    ? context.GetPlatformProfile<IosBuildProfile>(GetType())
+                    : settings.GetProfile<IosBuildProfile>(GetType());
                 // Build-flag escape hatch: XENGINE_IOS_SIMULATOR=1 forces the simulator target
                 // regardless of the persisted profile (CI/headless builds, profile-asset probing).
                 bool useSimulator = ResolveUseSimulator(profile);
                 string runtimeIdentifier = useSimulator ? "iossimulator-arm64" : "ios-arm64";
-                Project? project = Project.Current;
-                ResolvedBuildOptions buildOptions = ResolvedBuildOptions.From(settings);
+                Project? project = context?.Project ?? Project.Current;
+                ResolvedBuildOptions buildOptions = context?.Options ?? ResolvedBuildOptions.From(settings, outputDirectory);
                 AssetCollector.CollectionResult playerAssets = CollectPlayerAssets(settings, buildOptions, progress);
-                Console.WriteLine($"[iOS-build] UseSimulator={useSimulator} (profile={profile.UseSimulator}) appId={profile.ApplicationId} activeGuid={settings.ActiveProfileGuid} pipeline={settings.ActivePipelineId}");
+                Console.WriteLine($"[iOS-build] UseSimulator={useSimulator} (profile={profile.UseSimulator}) appId={profile.ApplicationId} targetProfile={context?.Profile?.DisplayName ?? "(active)"} pipeline={context?.PipelineId ?? settings.ActivePipelineId}");
                 IosManagedTrimRoots.ValidateRequestedMode(profile.ManagedStripping);
             IosSigningPlan signing = CreateSigningPlan(profile, useSimulator, buildOptions);
             string? runtimePayloadDirectory = null;
@@ -158,6 +200,7 @@ public class IosBuildPipeline : BuildPipeline
                 assetCount = PackagePlayerContent(
                     project,
                     settings,
+                    context,
                     buildOptions,
                     playerAssets,
                     layout,
@@ -316,6 +359,7 @@ public class IosBuildPipeline : BuildPipeline
     private int PackagePlayerContent(
         Project project,
         BuildSettings settings,
+        BuildInvocationContext? context,
         ResolvedBuildOptions options,
         AssetCollector.CollectionResult assets,
         IosPlayerProjectLayout layout,
@@ -335,7 +379,12 @@ public class IosBuildPipeline : BuildPipeline
         IReadOnlyDictionary<Guid, byte[]> textureOverrides = BuildTexturePayloadDowngrader.CreateOverrides(
             project,
             assets.AllAssets,
-            BuildTexturePayloadDowngrader.ResolveSettings(settings, BuildTarget.iOS));
+            context != null
+                ? BuildTexturePayloadDowngrader.ResolveSettings(context.Profile, BuildTarget.iOS)
+                : BuildTexturePayloadDowngrader.ResolveSettings(settings, BuildTarget.iOS),
+            context?.CacheStore,
+            context?.CacheSpec);
+        bool compressMeshes = context?.CompressMeshVertexData ?? BuildMeshVertexCompression.Enabled;
         int assetCount;
         if (options.PackagingMode == AssetPackagingMode.AssetBundle)
         {
@@ -345,7 +394,8 @@ public class IosBuildPipeline : BuildPipeline
                 layout.ContentDirectory,
                 progress,
                 textureOverrides,
-                packedAssetGuids);
+                packedAssetGuids,
+                compressMeshes);
             if (packedAssetGuids.Count != assets.AllAssets.Count)
             {
                 throw new InvalidOperationException(
@@ -360,7 +410,8 @@ public class IosBuildPipeline : BuildPipeline
                 layout.ContentDirectory,
                 options.MaxPakSizeMB,
                 progress,
-                textureOverrides);
+                textureOverrides,
+                compressMeshes);
             GenerateManifest(
                 Path.Combine(layout.ContentDirectory, "asset_manifest.bin"),
                 assets.AllAssets,
@@ -369,14 +420,17 @@ public class IosBuildPipeline : BuildPipeline
         }
         else
         {
-            assetCount = CopyLooseAssets(assets.AllAssets, layout.ContentDirectory, progress, textureOverrides);
+            assetCount = CopyLooseAssets(assets.AllAssets, layout.ContentDirectory, progress, textureOverrides, compressMeshes);
             GenerateManifest(
                 Path.Combine(layout.ContentDirectory, "asset_manifest.bin"),
                 assets.AllAssets,
                 assets.ResourcesMap,
                 defaultSceneGuid);
         }
-        ExportSettings(Path.Combine(layout.ContentDirectory, "Settings"), progress);
+        if (context != null)
+            ExportSettings(context, Path.Combine(layout.ContentDirectory, "Settings"), progress);
+        else
+            ExportSettings(Path.Combine(layout.ContentDirectory, "Settings"), progress);
 
         if (!ShaderImporter.CompileBuiltInOfflineArtifacts(project))
             throw new InvalidOperationException("Failed to compile iOS built-in offline shader artifacts.");

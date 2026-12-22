@@ -163,8 +163,8 @@ public static class SDFGenerator
 
     private static Tri[] ExtractTriangles(Mesh mesh)
     {
-        var verts = mesh.Vertices;
-        var indices = mesh.Indices;
+        var verts = mesh.VerticesForEngine;
+        var indices = mesh.IndicesForEngine;
         if (verts == null || indices == null || verts.Length == 0 || indices.Length < 3)
             return Array.Empty<Tri>();
 

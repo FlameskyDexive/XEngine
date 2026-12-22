@@ -119,6 +119,9 @@ internal readonly struct GraphicsPipelineKey : IEquatable<GraphicsPipelineKey>
         left.BlendSrc == right.BlendSrc &&
         left.BlendDst == right.BlendDst &&
         left.Blend == right.Blend &&
+        left.BlendSrcAlpha == right.BlendSrcAlpha &&
+        left.BlendDstAlpha == right.BlendDstAlpha &&
+        left.BlendAlpha == right.BlendAlpha &&
         left.ColorMask == right.ColorMask &&
         left.CullFace == right.CullFace &&
         left.Winding == right.Winding &&
@@ -141,6 +144,9 @@ internal readonly struct GraphicsPipelineKey : IEquatable<GraphicsPipelineKey>
         hash.Add(state.BlendSrc);
         hash.Add(state.BlendDst);
         hash.Add(state.Blend);
+        hash.Add(state.BlendSrcAlpha);
+        hash.Add(state.BlendDstAlpha);
+        hash.Add(state.BlendAlpha);
         hash.Add(state.ColorMask);
         hash.Add(state.CullFace);
         hash.Add(state.Winding);

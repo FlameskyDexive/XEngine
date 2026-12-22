@@ -48,7 +48,7 @@ public static class BugReportBuilder
         sb.AppendLine($"Git:     {GitSummary()}");
         sb.AppendLine($"OS:      {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})");
         sb.AppendLine($".NET:    {Environment.Version}");
-        sb.AppendLine($"GPU:     {Graphics.Device.Capabilities.Baseline?.ToStableLogString() ?? "unknown"}");
+        sb.AppendLine($"GPU:     {Graphics.Device?.Capabilities?.Baseline?.ToStableLogString() ?? "unknown"}");
         sb.AppendLine($"Project: {(Project.Current != null ? $"{Project.Current.Name} ({Project.Current.RootPath})" : "(none)")}");
         sb.AppendLine($"Scene:   {EditorSceneManager.CurrentScenePath ?? "(untitled)"}");
         sb.AppendLine($"Playmode:{(Application.IsPlaying ? (Application.IsPaused ? " paused" : " playing") : " stopped")}");

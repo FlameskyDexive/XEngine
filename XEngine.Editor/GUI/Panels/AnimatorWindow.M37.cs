@@ -20,6 +20,11 @@ public partial class AnimatorWindow
 {
     private bool _autoLiveLink = true;
     private string? _pendingMakeTransitionFrom;
+    private Animator? _liveAnimator;
+    private GraphNode? _liveHexNode;
+    private GraphNodeFace? _liveHexOriginalFace;
+    internal AnimatorGraphPlaybackSnapshot LiveGraphSnapshot { get; private set; }
+    public bool FollowTransitions { get; set; } = true;
 
     public bool AutoLiveLink
     {
@@ -30,6 +35,7 @@ public partial class AnimatorWindow
     public void NavigateToStateMachinePath(IReadOnlyList<string> path)
     {
         if (PathsEqual(_smPath, path)) return;
+        RetireNavigation(); ClearGraphNavigationSelection();
         _smPath.Clear();
         for (int i = 0; i < path.Count; i++)
             _smPath.Add(path[i]);
@@ -76,91 +82,167 @@ public partial class AnimatorWindow
     {
         var refs = new List<string>();
         if (_controller == null || string.IsNullOrEmpty(parameterName)) return refs;
-        CollectParameterRefs(AnimatorControllerEditGraph.EffectiveRoot(_controller, _selectedLayerIndex),
-            parameterName, "", refs);
+        var references = AnimatorParameterEditing.References(_controller, parameterName);
+        for (int i = 0; i < references.Count; i++) refs.Add(references[i].Label);
         return refs;
     }
 
     internal void ApplyLiveLink()
     {
         _activeStateName = null;
+        ClearLiveLinkVisuals();
         if (!Application.IsPlaying || _controller == null)
-        {
-            ClearLiveLinkVisuals();
             return;
-        }
 
         Animator? animator = ResolveLiveAnimator();
         AnimatorControllerRuntime? runtime = animator?.GetLayerRuntime(_selectedLayerIndex);
-        if (runtime == null)
+        if (runtime == null) return;
+        var snapshot = runtime.GetGraphPlaybackSnapshot();
+        if (!AnimatorGraphLiveLink.TryBind(_controller, _selectedLayerIndex, runtime.Constant, snapshot.Current, out var current)) return;
+        bool hasNext = AnimatorGraphLiveLink.TryBind(_controller, _selectedLayerIndex, runtime.Constant, snapshot.Next, out var next);
+        LiveGraphSnapshot = snapshot;
+        _activeStateName = current.State.Name;
+        bool any = (snapshot.TransitionKind & AnimatorGraphTransitionKind.AnyState) != 0;
+        if (_autoLiveLink)
         {
-            ClearLiveLinkVisuals();
-            return;
+            var focus = hasNext && (snapshot.TransitionNormalizedTime > .5f || any) ? next : current;
+            NavigateToLivePath(focus.Source.MachinePath.Span);
+            // Navigation changes both node identities and wires. Paint only the new graph.
+            RebuildGraphIfNeeded();
         }
-
-        var info = runtime.GetStateInfo();
-        var path = new List<string>();
-        if (AnimatorControllerEditGraph.TryFindStatePathByHash(
-                _controller, _selectedLayerIndex, info.nameHash, path, out string liveName))
+        GraphNode? src = VisibleLiveNode(current), dst = hasNext ? VisibleLiveNode(next) : null;
+        if (_autoLiveLink && FollowTransitions && _editingBlendTreeState == null && src != null)
         {
-            _activeStateName = liveName;
-            if (_autoLiveLink)
-                NavigateToStateMachinePath(path);
+            float t = snapshot.HasTransitionClock ? Math.Clamp(snapshot.TransitionNormalizedTime, 0, 1) : 0f;
+            Float2 position = dst == null ? src.Position : src.Position + (dst.Position - src.Position) * t;
+            _ctrl.EnsureVisibleRect(position, new Float2(src.Width, src.Face?.Height ?? 39));
         }
+        PaintLiveState(current);
+        if (hasNext && !ReferenceEquals(current.State, next.State)) PaintLiveState(next);
+        if (src?.Face is AnimatorGraphNodeFace { Hex: true })
+        {
+            // A child containing current is blue. Up is blue only for current in its parent
+            // subtree, outside the active subtree; next never paints a blue hex.
+            var path = current.Source.MachinePath.Span;
+            bool blue = src.Id != UpNodeId || _smPath.Count > 0 && path.Length >= _smPath.Count - 1;
+            for (int i = 0; blue && src.Id == UpNodeId && i < _smPath.Count - 1; i++)
+                blue = path[i] == _smPath[i];
+            if (blue)
+            {
+                _liveHexNode = src; _liveHexOriginalFace = src.Face;
+                src.Face = AnimatorGraphNodeFace.Machine(false, active: true);
+            }
+        }
+        if (!hasNext || !snapshot.HasTransitionClock || snapshot.TransitionIndex < 0) return;
+        var edgeSource = current;
+        // An interruption can be selected from the old outgoing state's transition list
+        // while its physical blend is fading from the former incoming state.
+        if ((uint)snapshot.TransitionOwnerStateIndex < (uint)runtime.Constant.States.Length)
+        {
+            int owner = snapshot.TransitionOwnerStateIndex;
+            var sample = new AnimatorGraphStateSnapshot(true, owner, runtime.Constant.States[owner].NameHash,
+                false, 0f, AnimatorGraphClockStatus.MissingMotion);
+            if (AnimatorGraphLiveLink.TryBind(_controller, _selectedLayerIndex, runtime.Constant, sample, out var authored))
+            { src = VisibleLiveNode(authored); edgeSource = authored; }
+            else return;
+        }
+        bool exact = false;
+        for (int i = 0; i < _wires.Count; i++)
+            if (_wires[i].FromNode == src?.Id && _wires[i].ToNode == dst?.Id) { exact = true; break; }
+        bool sameOwner = AnimatorGraphLiveLink.SamePath(edgeSource.Source.MachinePath.Span, next.Source.MachinePath.Span);
+        float progress = AnimatorGraphLiveLink.EdgeFraction(snapshot.TransitionNormalizedTime, _autoLiveLink, sameOwner, any);
+        bool activeIsNext = next.Source.MachinePath.Length == _smPath.Count
+            && AnimatorGraphLiveLink.IsPrefix(_smPath, next.Source.MachinePath.Span);
+        for (int i = 0; i < _wires.Count; i++)
+        {
+            var w = _wires[i];
+            if (w.Face is AnimatorGraphEdgeFace face && AnimatorGraphLiveLink.HighlightEdge(
+                w.FromNode == src?.Id, w.ToNode == dst?.Id, exact,
+                w.FromNode == EntryNodeId, w.ToNode == EntryNodeId, w.FromNode == AnyStateNodeId,
+                w.ToNode == ExitNodeId, activeIsNext, snapshot.TransitionKind)) face.LiveProgress = progress;
+        }
+    }
 
-        string defaultName = AnimatorControllerEditGraph.GetDefaultStateName(_controller, _selectedLayerIndex, _smPath);
-        float progress = Wrap01(info.normalizedTime);
+    private void NavigateToLivePath(ReadOnlySpan<string> path)
+    {
+        bool same = path.Length == _smPath.Count && AnimatorGraphLiveLink.IsPrefix(_smPath, path);
+        if (same) return;
+        RetireNavigation(); ClearGraphNavigationSelection(); _smPath.Clear();
+        for (int i = 0; i < path.Length; i++) _smPath.Add(path[i]);
+        _graphDirty = true;
+    }
+
+    private GraphNode? VisibleLiveNode(AnimatorGraphLiveLink.BoundState bound)
+    {
+        var path = bound.Source.MachinePath.Span;
+        bool inside = AnimatorGraphLiveLink.IsPrefix(_smPath, path);
         for (int i = 0; i < _nodes.Count; i++)
         {
             var node = _nodes[i];
-            if (IsSpecialNode(node.Id)) continue;
-            var state = FindStateByName(node.Id);
-            if (state == null) continue;
-            bool isActive = node.Id == _activeStateName;
-            bool isDefault = state.Name == defaultName;
-            node.Accent = isActive ? ActiveAccent
-                         : isDefault ? DefaultAccent
-                         : StateAccent;
-            node.Progress = isActive && _autoLiveLink ? progress : -1f;
+            if (!inside) { if (node.Id == UpNodeId) return node; }
+            else if (path.Length == _smPath.Count) { if (node.Id == bound.State.Name) return node; }
+            else if (node.Id.StartsWith(StateMachinePrefix, StringComparison.Ordinal)
+                && node.UserData is string name && name == path[_smPath.Count]) return node;
         }
+        return null;
+    }
+
+    private void PaintLiveState(AnimatorGraphLiveLink.BoundState bound)
+    {
+        if (bound.Source.MachinePath.Length != _smPath.Count
+            || !AnimatorGraphLiveLink.IsPrefix(_smPath, bound.Source.MachinePath.Span)) return;
+        var node = VisibleLiveNode(bound);
+        if (node != null && bound.Snapshot.HasClock)
+            node.Progress = AnimatorGraphLiveLink.Fraction(bound.Snapshot.NormalizedTime, bound.Snapshot.Loop);
     }
 
     internal void ClearLiveLinkVisuals()
     {
-        if (_controller == null) return;
-        string defaultName = AnimatorControllerEditGraph.GetDefaultStateName(_controller, _selectedLayerIndex, _smPath);
+        LiveGraphSnapshot = default;
+        _ctrl.CancelEnsureVisibleRect();
+        if (_liveHexNode != null) _liveHexNode.Face = _liveHexOriginalFace;
+        _liveHexNode = null; _liveHexOriginalFace = null;
+        for (int i = 0; i < _wires.Count; i++)
+            if (_wires[i].Face is AnimatorGraphEdgeFace face) face.LiveProgress = -1f;
         for (int i = 0; i < _nodes.Count; i++)
         {
             var node = _nodes[i];
+            node.Progress = -1f;
             if (IsSpecialNode(node.Id)) continue;
             var state = FindStateByName(node.Id);
             if (state == null) continue;
-            node.Accent = state.Name == defaultName ? DefaultAccent : StateAccent;
-            node.Progress = -1f;
+            node.Accent = ReferenceEquals(state, _graphDefaultState) ? DefaultAccent : StateAccent;
+            node.Face = AnimatorGraphNodeFace.State(ReferenceEquals(state, _graphDefaultState));
         }
     }
 
     internal Animator? ResolveLiveAnimator()
     {
-        if (!Application.IsPlaying || _controller == null) return null;
+        if (!Application.IsPlaying || _controller == null) { _liveAnimator = null; return null; }
         if (Selection.ActiveObject is GameObject go)
         {
             Animator? selected = go.GetComponent<Animator>();
-            if (selected != null && SameController(selected))
-                return selected;
+            if (ValidLiveAnimator(selected))
+                return _liveAnimator = selected;
         }
-        if (!_autoLiveLink) return null;
+        if (ValidLiveAnimator(_liveAnimator)) return _liveAnimator;
+        _liveAnimator = null;
         Scene? scene = Scene.Current;
         if (scene == null) return null;
         Animator?[] found = scene.FindObjectsOfType<Animator>();
         for (int i = 0; i < found.Length; i++)
         {
             Animator? candidate = found[i];
-            if (candidate != null && SameController(candidate))
-                return candidate;
+            if (ValidLiveAnimator(candidate))
+                return _liveAnimator = candidate;
         }
         return null;
     }
+
+    private bool ValidLiveAnimator(Animator? candidate)
+        => Scene.Current != null && candidate is { IsDisposed: false, Enabled: true }
+            && candidate.GameObject is { IsDisposed: false, EnabledInHierarchy: true } owner && owner.Scene == Scene.Current
+            && _controller is { IsDisposed: false } && SameController(candidate);
 
     internal void HandleExternalDrop(Float2 graphPos)
     {
@@ -191,25 +273,8 @@ public partial class AnimatorWindow
 
     internal void ConfirmDeleteParameter()
     {
-        if (_controller == null || _selectedParamIndex < 0 || _selectedParamIndex >= _controller.Parameters.Count)
-            return;
-        string pname = _controller.Parameters[_selectedParamIndex].Name;
-        var refs = CollectParameterRefs(pname);
-        string body = refs.Count == 0
-            ? $"Delete parameter '{pname}'?"
-            : $"Delete parameter '{pname}'?\nReferenced by:\n- " + string.Join("\n- ", refs);
-        Origami.Confirm("Delete Parameter", body, () =>
-        {
-            if (_controller == null) return;
-            Undo.Snapshot(_controller);
-            int idx = -1;
-            for (int i = 0; i < _controller.Parameters.Count; i++)
-            {
-                if (_controller.Parameters[i].Name == pname) { idx = i; break; }
-            }
-            if (idx >= 0) _controller.Parameters.RemoveAt(idx);
-            _selectedParamIndex = -1;
-        });
+        if (_controller == null || _parameterPaper == null || _selectedParamIndex < 0 || _selectedParamIndex >= _controller.Parameters.Count) return;
+        ConfirmDeleteParameter(new ParameterTarget(this, _parameterPaper, _selectedParamIndex));
     }
 
     internal void CreateStateFromSelectedClip(Float2 graphPos)
@@ -260,58 +325,6 @@ public partial class AnimatorWindow
         }
     }
 
-    private static void CollectParameterRefs(
-        AnimatorController.StateMachine sm, string parameterName, string path, List<string> refs)
-    {
-        var states = sm.States;
-        for (int i = 0; i < states.Count; i++)
-        {
-            var s = states[i];
-            string loc = string.IsNullOrEmpty(path) ? s.Name : path + "/" + s.Name;
-            AddParamRef(s.SpeedMultiplierParameter, parameterName, $"State '{loc}' Speed", refs);
-            AddParamRef(s.MirrorParameter, parameterName, $"State '{loc}' Mirror", refs);
-            AddParamRef(s.CycleOffsetParameter, parameterName, $"State '{loc}' Cycle Offset", refs);
-            AddParamRef(s.TimeParameter, parameterName, $"State '{loc}' Time", refs);
-            BlendTree? tree = BlendTreeEditorModel.GetTree(s);
-            if (tree != null)
-                AddParamRef(tree.ParameterName, parameterName, $"State '{loc}' BlendTree", refs);
-        }
-
-        CollectTransitionParamRefs(sm.Transitions, parameterName, path, refs);
-        CollectTransitionParamRefs(sm.AnyStateTransitions, parameterName, path, refs);
-        CollectTransitionParamRefs(sm.EntryTransitions, parameterName, path, refs);
-        CollectTransitionParamRefs(sm.StateMachineTransitions, parameterName, path, refs);
-
-        var children = sm.StateMachines;
-        for (int i = 0; i < children.Count; i++)
-        {
-            string childPath = string.IsNullOrEmpty(path) ? children[i].Name : path + "/" + children[i].Name;
-            CollectParameterRefs(children[i], parameterName, childPath, refs);
-        }
-    }
-
-    private static void CollectTransitionParamRefs(
-        List<AnimatorController.Transition> list, string parameterName, string path, List<string> refs)
-    {
-        for (int i = 0; i < list.Count; i++)
-        {
-            var t = list[i];
-            var conds = t.Conditions;
-            for (int c = 0; c < conds.Count; c++)
-            {
-                if (conds[c].ParamName != parameterName) continue;
-                string loc = string.IsNullOrEmpty(path) ? t.Name : path + "/" + t.Name;
-                refs.Add($"Transition '{loc}' condition");
-            }
-        }
-    }
-
-    private static void AddParamRef(string field, string parameterName, string label, List<string> refs)
-    {
-        if (field == parameterName)
-            refs.Add(label);
-    }
-
     private static bool PathsEqual(List<string> a, IReadOnlyList<string> b)
     {
         if (a.Count != b.Count) return false;
@@ -322,9 +335,4 @@ public partial class AnimatorWindow
         return true;
     }
 
-    private static float Wrap01(float t)
-    {
-        if (t < 0f) return 0f;
-        return t - MathF.Floor(t);
-    }
 }

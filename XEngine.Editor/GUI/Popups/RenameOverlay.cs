@@ -31,8 +31,12 @@ public static class RenameOverlay
 
     public static bool IsActive => _active;
 
+    /// <summary>Finish a rename owned by a view before that view changes layout.</summary>
+    internal static void EndEditing(bool accept) { if (accept) Confirm(); else Cancel(); }
+
     public static void Begin(string itemId, string initialText, Action<string> onConfirm, Action? onCancel = null)
     {
+        Cancel();
         _active = true;
         _activeId = itemId;
         _requestInitialFocus = true;
@@ -44,26 +48,30 @@ public static class RenameOverlay
     public static void Cancel()
     {
         if (!_active) return;
+        var cancel = _onCancel;
         _active = false;
-        _onCancel?.Invoke();
         _onConfirm = null;
         _onCancel = null;
         _activeId = null;
+        cancel?.Invoke();
     }
 
     private static void Confirm()
     {
         if (!_active) return;
+        var confirm = _onConfirm;
+        var cancel = _onCancel;
+        string text = _text;
         _active = false;
-        // Blank/whitespace input isn't a valid name - treat it as a cancel (not a silent no-op) so
-        // callers whose onCancel resets their own "is renaming" state actually get that signal.
-        if (!string.IsNullOrWhiteSpace(_text))
-            _onConfirm?.Invoke(_text);
-        else
-            _onCancel?.Invoke();
         _onConfirm = null;
         _onCancel = null;
         _activeId = null;
+        // Blank/whitespace input isn't a valid name - treat it as a cancel (not a silent no-op) so
+        // callers whose onCancel resets their own "is renaming" state actually get that signal.
+        if (!string.IsNullOrWhiteSpace(text))
+            confirm?.Invoke(text);
+        else
+            cancel?.Invoke();
     }
 
     public static bool IsRenaming(string itemId) => _active && _activeId == itemId;

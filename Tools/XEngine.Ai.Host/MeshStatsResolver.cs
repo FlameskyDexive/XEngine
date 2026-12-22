@@ -36,6 +36,7 @@ internal static class MeshStatsResolver
         Guid parentGuid = Guid.Empty;
         float unitScale = 1.0f;
         bool flipUVs = true;
+        EchoObject? settings = null;
         var warnings = new List<string>();
 
         string metaPath = absolutePath + ".meta";
@@ -48,7 +49,7 @@ internal static class MeshStatsResolver
                 Guid.TryParse(parentGuidText, out parentGuid);
             }
 
-            EchoObject? settings = meta.TryGet("settings", out EchoObject? s) && s!.TagType == EchoType.Compound ? s : null;
+            settings = meta.TryGet("settings", out EchoObject? s) && s!.TagType == EchoType.Compound ? s : null;
             if (settings != null)
             {
                 if (settings.TryGet("unitScale", out EchoObject? us))
@@ -67,7 +68,7 @@ internal static class MeshStatsResolver
             warnings.Add("No .meta sidecar — mesh GUIDs are omitted (import first to mint a parent GUID).");
         }
 
-        Model model = ModelImportReplay.Load(absolutePath, extension, unitScale, flipUVs);
+        Model model = ModelImportReplay.Load(absolutePath, extension, unitScale, flipUVs, settings);
         var meshes = new List<MeshStatEntry>(model.Meshes.Count);
         var combined = Bounds.Empty;
         int totalVerts = 0;

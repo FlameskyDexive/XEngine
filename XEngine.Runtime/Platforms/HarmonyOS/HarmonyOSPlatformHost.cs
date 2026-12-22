@@ -215,6 +215,7 @@ public sealed class HarmonyOSPlatformHost : IDisposable
         _lastFrameTimeNanos = 0;
         _audio.Pause();
         _input.FocusLost();
+        PlayerPrefs.SaveSilently();
         NotifyFocus(false);
     }
 

@@ -2,9 +2,6 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using XEngine.Editor.AnimationEditor;
-using XEngine.Editor.Theming;
-using XEngine.OrigamiUI;
-using XEngine.PaperUI;
 
 namespace XEngine.Editor.GUI.Panels;
 
@@ -16,7 +13,7 @@ public partial class AnimationClipWindow
         if (_recording)
             AnimationRecording.Instance.Tick((float)_playbackTime);
         else
-            AnimationPreviewSession.Instance.Sync(_model.Clip, (float)_playbackTime, _model.Root);
+            SyncScenePreview();
     }
 
     /// <summary>★ M42 — Explicit key at the playhead (AI / tests). Channel is PosX..ScaleZ or a generic property name.</summary>
@@ -33,16 +30,5 @@ public partial class AnimationClipWindow
             return;
         _recording = false;
         AnimationRecording.Instance.End();
-    }
-
-    void DrawRecordingBanner(Paper paper, float width)
-    {
-        using (paper.Row("animclip_rec_banner").Width(width).Height(22)
-            .BackgroundColor(EditorTheme.Red500)
-            .Padding(6, 2, 2, 0).Enter())
-        {
-            Origami.Label(paper, "animclip_rec_msg", "Recording — scene edits write keys at the playhead.")
-                .Show();
-        }
     }
 }

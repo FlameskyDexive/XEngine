@@ -12,6 +12,30 @@ Retrieve any baseline file with `git show v2.8.6:Origami/<path>`.
 
 ## Local patches (preserved — the editor chrome is built on them)
 
+- `OrigamiCheckboxStyle.cs` and `Widgets/Toggle.cs` (2026-11-01): optional
+  DPI-aware checkbox providers receive the Paper framebuffer scale. Existing
+  providers keep their original interface and rendering behavior.
+
+- `Widgets/MultiDropdown.cs` and `Widgets/DropdownTypes.cs` (2026-11-01): an
+  optional per-instance open-list style allows the editor's flags popup to use
+  its own palette and row geometry without mutating the shared theme or changing
+  ordinary dropdown and standalone multi-select defaults.
+
+- `Widgets/Dropdown.cs` and `Widgets/MultiDropdown.cs` (2026-11-01): an
+  optional closed-trigger caption override leaves item labels and selection
+  semantics unchanged.
+
+- `Widgets/NumericField.cs` (2026-10-30): opt-in `Delayed` typed-input commits
+  through the existing TextField draft/Enter/blur/Escape path. Animation event
+  values use this for a single asset Undo step per committed field edit; default
+  numeric fields keep their existing live behavior.
+
+- `Widgets/Slider.cs` (2026-10-30): optional focused `KeyboardInput` override for
+  specialized controls. Inspector animation scrubbing uses Unity7's fixed-second
+  Left/Right nudge without changing generic slider step/modifier/Home/End behavior.
+  Pointer/drag and disabled/read-only gates are preserved. Internal Paper tests
+  cover opt-in/default focus, read-only handling and pointer input.
+
 - `Docking/DockSpace.cs` (+~130 local lines) and `Docking/DockWindowChrome.cs` (XEngine-only):
   XEngine's dock window chrome.
 - `Widgets/PropertyGrid.cs` (+~370), `Widgets/Tree.cs` (+~246, pooled `RowBindings` subscription

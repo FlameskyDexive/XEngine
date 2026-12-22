@@ -12,6 +12,7 @@ using ImageMagick;
 
 using XEngine.Echo;
 using XEngine.Editor.AssetBundles.PlatformVariants;
+using XEngine.Editor.Build.PlatformCache;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Settings;
 using XEngine.Runtime;
@@ -59,6 +60,29 @@ internal sealed class AndroidTextureVariantBuildPlan
     internal AndroidTextureEncoderDescriptor? Etc2Encoder { get; init; }
     internal List<AndroidTextureVariantBuildEntry> Entries { get; } = new();
     internal Dictionary<Guid, byte[]> PayloadOverrides { get; } = new();
+
+    /// <summary>
+    /// Syncs entries whose packaged bytes were replaced after planning (downgrader resize of an
+    /// RGBA32 fallback) so the manifest hash and size match the shipped payload.
+    /// </summary>
+    internal void ReconcileResizedFallbackEntries()
+    {
+        for (int i = 0; i < Entries.Count; i++)
+        {
+            AndroidTextureVariantBuildEntry entry = Entries[i];
+            if (entry.EncodedPayload || !PayloadOverrides.TryGetValue(entry.Guid, out byte[]? replacement))
+                continue;
+            string hash = Convert.ToHexString(SHA256.HashData(replacement));
+            if (string.Equals(hash, entry.PackagedPayloadSha256, StringComparison.OrdinalIgnoreCase))
+                continue;
+            Entries[i] = entry with
+            {
+                PackagedPayload = replacement,
+                PackagedPayloadSha256 = hash,
+                SelectionReason = entry.SelectionReason + ":downgrader-resized",
+            };
+        }
+    }
 }
 
 /// <summary>
@@ -68,9 +92,7 @@ internal sealed class AndroidTextureVariantBuildPlan
 /// </summary>
 internal static class AndroidTexturePayloadEncoder
 {
-    private const string AstcEncoderRoot = @"F:\AndroidPlayer\Tools\texture-encoders\astcenc-5.7.0\bin";
     private const string AstcEncoderVersion = "5.7.0";
-    private const string Etc2EncoderPath = @"F:\AndroidPlayer\Tools\texture-encoders\etc2comp-2022\bin\EtcTool.exe";
     private const string Etc2EncoderVersion = "2022-06-01-39422c1";
 
     internal static AndroidTextureVariantBuildPlan CreatePlan(
@@ -78,6 +100,15 @@ internal static class AndroidTexturePayloadEncoder
         IReadOnlyCollection<Guid> assets,
         TexturePlatformSettings settings,
         AndroidTextureCapabilities capabilities)
+        => CreatePlan(project, assets, settings, capabilities, cacheStore: null, cacheSpec: null);
+
+    internal static AndroidTextureVariantBuildPlan CreatePlan(
+        Project project,
+        IReadOnlyCollection<Guid> assets,
+        TexturePlatformSettings settings,
+        AndroidTextureCapabilities capabilities,
+        PlatformArtifactStore? cacheStore,
+        PlatformCacheTargetSpec? cacheSpec)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(assets);
@@ -94,6 +125,7 @@ internal static class AndroidTexturePayloadEncoder
 
         var sorted = new List<Guid>(assets);
         sorted.Sort(CompareGuid);
+        bool wroteCache = false;
         for (int i = 0; i < sorted.Count; i++)
         {
             Guid guid = sorted[i];
@@ -115,7 +147,38 @@ internal static class AndroidTexturePayloadEncoder
             int mipCount = 1;
             string reason = selected.Reason;
 
-            if (selected.EffectiveFormat == TextureVariantFormat.ASTC && plan.AstcEncoder != null)
+            string encoderIdentity = selected.EffectiveFormat switch
+            {
+                TextureVariantFormat.ASTC when plan.AstcEncoder != null => $"{plan.AstcEncoder.Id}:{plan.AstcEncoder.Version}:{plan.AstcEncoder.Sha256}",
+                TextureVariantFormat.ETC2_RGB or TextureVariantFormat.ETC2_RGBA when plan.Etc2Encoder != null => $"{plan.Etc2Encoder.Id}:{plan.Etc2Encoder.Version}:{plan.Etc2Encoder.Sha256}",
+                _ => "android-passthrough:v1",
+            };
+            PlatformVariantKey variantKey = default;
+            bool cacheHit = false;
+            if (cacheStore != null && cacheSpec != null)
+            {
+                string sourceSha = PlatformVariantKey.ComputeBytesSha256(source);
+                variantKey = PlatformVariantKey.Create(
+                    guid,
+                    PlatformAssetKind.Texture,
+                    sourceSha,
+                    asset.MetaFingerprint ?? string.Empty,
+                    cacheSpec.TargetPlatform,
+                    cacheSpec.EffectiveSettingsHash,
+                    encoderIdentity);
+                if (cacheStore.TryGetPayload(cacheSpec.TargetKey, guid, variantKey, out byte[]? cached, out bool passThrough))
+                {
+                    cacheHit = true;
+                    if (!passThrough && cached != null)
+                    {
+                        packaged = cached;
+                        encoded = true;
+                        reason += ":cache-hit";
+                    }
+                }
+            }
+
+            if (!cacheHit && selected.EffectiveFormat == TextureVariantFormat.ASTC && plan.AstcEncoder != null)
             {
                 try
                 {
@@ -145,7 +208,7 @@ internal static class AndroidTexturePayloadEncoder
                     reason = selected.Reason;
                 }
             }
-            else if (selected.EffectiveFormat is TextureVariantFormat.ETC2_RGB or TextureVariantFormat.ETC2_RGBA &&
+            else if (!cacheHit && selected.EffectiveFormat is TextureVariantFormat.ETC2_RGB or TextureVariantFormat.ETC2_RGBA &&
                 plan.Etc2Encoder != null)
             {
                 try
@@ -178,6 +241,15 @@ internal static class AndroidTexturePayloadEncoder
                 }
             }
 
+            if (!cacheHit && cacheStore != null && cacheSpec != null && variantKey.IsValid)
+            {
+                if (encoded)
+                    cacheStore.PutBlob(cacheSpec.TargetKey, guid, PlatformAssetKind.Texture, variantKey, packaged);
+                else
+                    cacheStore.PutPassThrough(cacheSpec.TargetKey, guid, PlatformAssetKind.Texture, variantKey);
+                wroteCache = true;
+            }
+
             plan.Entries.Add(new AndroidTextureVariantBuildEntry(
                 guid,
                 asset.Path.Replace('\\', '/'),
@@ -206,8 +278,51 @@ internal static class AndroidTexturePayloadEncoder
                 plan.PayloadOverrides[guid] = packaged;
         }
 
+        if (wroteCache && cacheStore != null && cacheSpec != null)
+            cacheStore.FlushIndex(cacheSpec.TargetKey);
+
         plan.Entries.Sort(static (left, right) => CompareGuid(left.Guid, right.Guid));
         return plan;
+    }
+
+    internal static bool TryEncodeSingleForCache(
+        Project project,
+        AssetEntry asset,
+        byte[] source,
+        TexturePlatformSettings settings,
+        AndroidTextureEncoderDescriptor? astcEncoder,
+        AndroidTextureEncoderDescriptor? etc2Encoder,
+        out byte[] encodedPayload,
+        out string? error)
+    {
+        encodedPayload = source;
+        error = null;
+        try
+        {
+            ImportMetadata import = ReadImportMetadata(project, asset);
+            AndroidTextureVariantSelection selected = ResolveSelection(
+                settings, AndroidTextureCapabilities.Baseline, astcEncoder, etc2Encoder);
+            if (selected.EffectiveFormat == TextureVariantFormat.ASTC && astcEncoder != null)
+            {
+                EncodedTexture result = EncodeAstc(
+                    source, asset.Guid, import, selected.MaxTextureSize, selected.CompressionQuality, astcEncoder);
+                encodedPayload = result.Payload;
+                return true;
+            }
+            if (selected.EffectiveFormat is TextureVariantFormat.ETC2_RGB or TextureVariantFormat.ETC2_RGBA && etc2Encoder != null)
+            {
+                EncodedTexture result = EncodeEtc2(
+                    source, asset.Guid, import, selected.EffectiveFormat, selected.MaxTextureSize, selected.CompressionQuality, etc2Encoder);
+                encodedPayload = result.Payload;
+                return true;
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
     }
 
     internal static AndroidTextureVariantSelection ResolveSelection(
@@ -285,47 +400,34 @@ internal static class AndroidTexturePayloadEncoder
     internal static AndroidTextureEncoderDescriptor? DiscoverEncoder()
     {
         string? configured = Environment.GetEnvironmentVariable("XENGINE_ANDROID_ASTCENC");
-        string[] candidates =
-        [
-            configured ?? string.Empty,
-            Path.Combine(AstcEncoderRoot, "astcenc-avx2.exe"),
-            Path.Combine(AstcEncoderRoot, "astcenc-sse4.1.exe"),
-            Path.Combine(AstcEncoderRoot, "astcenc-sse2.exe"),
-        ];
-        for (int i = 0; i < candidates.Length; i++)
-        {
-            string candidate = candidates[i];
-            if (string.IsNullOrWhiteSpace(candidate) || !File.Exists(candidate))
-                continue;
-            string version = ProbeVersion(candidate);
-            if (!version.Contains(AstcEncoderVersion, StringComparison.Ordinal))
-                continue;
-            return new AndroidTextureEncoderDescriptor(
-                "arm.astcenc",
-                AstcEncoderVersion,
-                Path.GetFullPath(candidate),
-                Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(candidate))),
-                SupportsAstc: true,
-                SupportsEtc2: false);
-        }
-        return null;
+        if (string.IsNullOrWhiteSpace(configured) || !File.Exists(configured))
+            return null;
+        string version = ProbeVersion(configured);
+        if (!version.Contains(AstcEncoderVersion, StringComparison.Ordinal))
+            return null;
+        return new AndroidTextureEncoderDescriptor(
+            "arm.astcenc",
+            AstcEncoderVersion,
+            Path.GetFullPath(configured),
+            Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(configured))),
+            SupportsAstc: true,
+            SupportsEtc2: false);
     }
 
     internal static AndroidTextureEncoderDescriptor? DiscoverEtc2Encoder()
     {
         string? configured = Environment.GetEnvironmentVariable("XENGINE_ANDROID_ETC2COMP");
-        string candidate = string.IsNullOrWhiteSpace(configured) ? Etc2EncoderPath : configured;
-        if (!File.Exists(candidate))
+        if (string.IsNullOrWhiteSpace(configured) || !File.Exists(configured))
             return null;
 
-        string help = ProbeHelp(candidate);
+        string help = ProbeHelp(configured);
         if (!help.Contains("RGBA8", StringComparison.Ordinal) || !help.Contains("RGB8", StringComparison.Ordinal))
             return null;
         return new AndroidTextureEncoderDescriptor(
             "google.etc2comp",
             Etc2EncoderVersion,
-            Path.GetFullPath(candidate),
-            Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(candidate))),
+            Path.GetFullPath(configured),
+            Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(configured))),
             SupportsAstc: false,
             SupportsEtc2: true);
     }

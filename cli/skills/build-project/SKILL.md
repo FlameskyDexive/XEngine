@@ -44,13 +44,16 @@ Use `asset_search` for `.buildprofile` to discover the available profile names.
 ```bash
 xengine-cli run-headless --project <root> \
   --player <built-player.exe> [--scene <path>] \
-  [--max-frames 60] [--max-seconds 0]
+  [--max-frames 60] [--max-seconds 0] \
+  [--fixed-delta 0.0166667] [--input-script <path>] [--seed <int>] [--stop-on-error]
 ```
 Or MCP: `run_headless` (`playerExe`, `scene`, `maxFrames`, `maxSeconds`).
 
 ## Result shape
 Both return `ProcessRunResult`: `succeeded`, `exitCode`, `durationMs`, `outputPath`, and a
 truncated `outputTail` (last ~4 KiB of stdout+stderr) for diagnostics.
+
+Use `game-capture` for deterministic PNG frame evidence and optional MP4 encoding with ffmpeg.
 
 ## Notes
 - Build/run are synchronous in B2 (the tool blocks until the process exits). Long builds block
@@ -59,6 +62,6 @@ truncated `outputTail` (last ~4 KiB of stdout+stderr) for diagnostics.
   returns an `io_error` with `retryable: true`.
 - Player shader collect strips ScreenSpace Decal / screen-space shadow variants unless those
   `RendererFeature`s are enabled (M19). Forward / ForwardPlus also strip `Default/DeferredLighting`
-  unless `RendererData.RenderingPath` is Deferred or DeferredPlus (M21 / U17-M1). Universal (default) strips
+  unless `RendererData.RenderingPath` is Deferred or DeferredPlus (M21 / U17-M1). The Common renderer (default) strips
   `Default/SpriteLit` / `Default/Light2D` / `Default/Shadow2D` unless `RendererData.Kind` is
   Renderer2D (M22). Editor import still compiles the full declared set.

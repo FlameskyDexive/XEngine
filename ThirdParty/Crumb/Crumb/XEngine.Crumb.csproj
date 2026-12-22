@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFrameworks>$(XEngineTargetFrameworks)</TargetFrameworks>
+        <PackageId>XEngine.Crumb</PackageId>
+        <Title>XEngine.Crumb</Title>
+        
+        <Description>A lightweight tokenizer for C#.</Description>
+
+        <PackageTags>tokenizer token parser lexer</PackageTags>
+
+        <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    </PropertyGroup>
+</Project>

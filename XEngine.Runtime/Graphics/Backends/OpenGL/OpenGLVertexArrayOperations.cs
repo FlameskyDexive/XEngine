@@ -12,44 +12,48 @@ namespace XEngine.Runtime.Backends.OpenGL;
 /// <summary>OpenGL vertex-array creation and attribute binding kept behind the backend boundary.</summary>
 internal static unsafe class OpenGLVertexArrayOperations
 {
-    public static void Create(GL gl, GraphicsVertexArray vertexArray)
+    public static uint Create(GL gl, GraphicsVertexArray vertexArray)
     {
-        vertexArray.Handle = gl.GenVertexArray();
-        if (vertexArray.Handle == 0)
-            throw new Exception("Failed to create VAO - glGenVertexArray returned 0");
-
-        gl.BindVertexArray(vertexArray.Handle);
-
-        gl.BindBuffer(BufferTargetARB.ArrayBuffer, vertexArray.Vertices.Handle);
-        BindFormat(gl, vertexArray.Format);
-
-        if (vertexArray.InstanceFormat != null && vertexArray.InstanceBuffer != null)
+        uint handle = 0;
+        bool complete = false;
+        try
         {
-            gl.BindBuffer(BufferTargetARB.ArrayBuffer, vertexArray.InstanceBuffer.Handle);
-            BindFormat(gl, vertexArray.InstanceFormat);
+            handle = gl.GenVertexArray();
+            if (handle == 0) throw new InvalidOperationException("OpenGL failed to generate a vertex array.");
+            gl.BindVertexArray(handle);
+            VertexFormat format = vertexArray.Format;
+            for (int i = 0; i < format.Streams.Length; i++)
+            {
+                VertexFormat.VertexStream stream = format.Streams[i];
+                gl.BindBuffer(BufferTargetARB.ArrayBuffer, vertexArray.VertexBuffers[i].Handle);
+                BindFormat(gl, format, stream.SourceStream);
+            }
+            if (vertexArray.InstanceFormat != null && vertexArray.InstanceBuffer != null)
+            {
+                gl.BindBuffer(BufferTargetARB.ArrayBuffer, vertexArray.InstanceBuffer.Handle);
+                if (vertexArray.InstanceFormat.Streams.Length != 1)
+                    throw new NotSupportedException("OpenGL instance input currently supports one vertex-buffer stream.");
+                BindFormat(gl, vertexArray.InstanceFormat, vertexArray.InstanceFormat.Streams[0].SourceStream);
+            }
+            if (vertexArray.Indices != null)
+                gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, vertexArray.Indices.Handle);
+            complete = true;
+            return handle;
         }
-
-        // Element-array binding is VAO state, so record it while this VAO is bound.
-        if (vertexArray.Indices != null)
-            gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, vertexArray.Indices.Handle);
-
-        gl.BindVertexArray(0);
+        finally
+        {
+            gl.BindVertexArray(0);
+            if (!complete && handle != 0) gl.DeleteVertexArray(handle);
+        }
     }
 
-    public static void Delete(GL gl, GraphicsVertexArray vertexArray)
+    private static void BindFormat(GL gl, VertexFormat format, byte sourceStream)
     {
-        if (vertexArray.Handle == 0)
-            return;
-
-        gl.DeleteVertexArray(vertexArray.Handle);
-        vertexArray.Handle = 0;
-    }
-
-    private static void BindFormat(GL gl, VertexFormat format)
-    {
+        uint stride = checked((uint)format.GetStreamStride(sourceStream));
         for (int i = 0; i < format.Elements.Length; i++)
         {
             Element element = format.Elements[i];
+            if (element.Stream != sourceStream) continue;
             uint index = element.Semantic;
             gl.EnableVertexAttribArray(index);
             void* offset = (void*)element.Offset;
@@ -60,7 +64,7 @@ internal static unsafe class OpenGLVertexArrayOperations
                     element.Count,
                     (GLEnum)element.Type,
                     element.Normalized,
-                    (uint)format.Size,
+                    stride,
                     offset);
             }
             else
@@ -69,7 +73,7 @@ internal static unsafe class OpenGLVertexArrayOperations
                     index,
                     element.Count,
                     (GLEnum)element.Type,
-                    (uint)format.Size,
+                    stride,
                     offset);
             }
 

@@ -1,0 +1,13 @@
+{
+  "name": "com.xengine.camerarig",
+  "version": "0.1.1",
+  "displayName": "Camera Rig",
+  "description": "Camera rig system for XEngine: CameraRigBrain (priority selection + eased blends), CameraRig virtual camera with Transposer/Composer pipeline, CameraRigFreeLook 3-rig orbit camera, CameraRigCollider obstacle pull-in. zonezero M6.",
+  "keywords": ["xengine", "camera", "camera rig", "virtual camera"],
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "supportedPlatforms": [ "Windows", "Linux", "macOS", "Android", "iOS", "Web", "HarmonyOS" ],
+  "dependencies": {}
+}

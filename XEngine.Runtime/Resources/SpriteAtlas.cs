@@ -3,9 +3,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
+using XEngine.Runtime.RHI;
 using XEngine.Vector;
 
 namespace XEngine.Runtime.Resources;
@@ -61,9 +63,17 @@ public sealed class SpriteAtlas : EngineObject
     private SpriteAtlasPackResult _packed;
     private Color32[] _pixels = Array.Empty<Color32>();
     private Color32[] _secondaryPixels = Array.Empty<Color32>();
+    private Texture2D? _atlasTexture;
+    private Texture2D? _secondaryAtlasTexture;
 
     public int PackedWidth { get; private set; }
     public int PackedHeight { get; private set; }
+
+    /// <summary>Packed main GPU texture created during <see cref="Bake"/> (null when no GPU device is active or atlas is empty).</summary>
+    public Texture2D? AtlasTexture => _atlasTexture;
+
+    /// <summary>Packed secondary GPU texture (e.g., normal/mask map) created during <see cref="Bake"/> when sources supply secondary pixels.</summary>
+    public Texture2D? SecondaryAtlasTexture => _secondaryAtlasTexture;
 
     public SpriteAtlas() : base("SpriteAtlas") { }
 
@@ -101,19 +111,25 @@ public sealed class SpriteAtlas : EngineObject
             AssetID = Guid.NewGuid();
 
         var requests = new SpriteAtlasPackRequest[sources.Length];
+        var trimBounds = new SpriteRect[sources.Length];
         bool wantsSecondary = false;
         for (int i = 0; i < sources.Length; i++)
         {
             SpriteAtlasBakeSource src = sources[i];
-            requests[i] = new SpriteAtlasPackRequest(src.SourceId, src.Width, src.Height);
+            SpriteRect trim = Trim
+                ? ComputeTrimRect(src.Pixels, src.Width, src.Height)
+                : new SpriteRect(0, 0, src.Width, src.Height);
+            trimBounds[i] = trim;
+            requests[i] = new SpriteAtlasPackRequest(src.SourceId, trim.Width, trim.Height);
             if (src.SecondaryPixels != null && src.SecondaryPixels.Length > 0)
                 wantsSecondary = true;
         }
 
+        int extrude = Math.Max(0, Extrude);
         _packed = SpriteAtlasPacker.Pack(requests, new SpriteAtlasPackSettings
         {
             Padding = Padding,
-            Extrude = Extrude,
+            Extrude = extrude,
             MaxSize = MaxSize,
             Trim = Trim,
         });
@@ -127,10 +143,26 @@ public sealed class SpriteAtlas : EngineObject
         for (int i = 0; i < sources.Length; i++)
         {
             SpriteAtlasBakeSource src = sources[i];
+            SpriteRect trim = trimBounds[i];
             SpriteAtlasPackedRect rect = _packed.Find(src.SourceId);
-            Blit(src.Pixels, src.Width, src.Height, _pixels, PackedWidth, PackedHeight, rect.X, rect.Y);
+            BlitSubRect(src.Pixels, src.Width, src.Height, trim.X, trim.Y, trim.Width, trim.Height, _pixels, PackedWidth, PackedHeight, rect.X, rect.Y);
+            if (extrude > 0)
+                ExtrudeBorder(_pixels, PackedWidth, PackedHeight, rect.X, rect.Y, trim.Width, trim.Height, extrude);
             if (wantsSecondary && src.SecondaryPixels != null)
-                Blit(src.SecondaryPixels, src.Width, src.Height, _secondaryPixels, PackedWidth, PackedHeight, rect.X, rect.Y);
+            {
+                BlitSubRect(src.SecondaryPixels, src.Width, src.Height, trim.X, trim.Y, trim.Width, trim.Height, _secondaryPixels, PackedWidth, PackedHeight, rect.X, rect.Y);
+                if (extrude > 0)
+                    ExtrudeBorder(_secondaryPixels, PackedWidth, PackedHeight, rect.X, rect.Y, trim.Width, trim.Height, extrude);
+            }
+        }
+
+        UploadAtlasTextures(wantsSecondary);
+
+        for (int i = 0; i < sources.Length; i++)
+        {
+            SpriteAtlasBakeSource src = sources[i];
+            SpriteRect trim = trimBounds[i];
+            SpriteAtlasPackedRect rect = _packed.Find(src.SourceId);
 
             if (!_sprites.TryGetValue(src.SourceId, out Sprite? sprite))
             {
@@ -139,39 +171,125 @@ public sealed class SpriteAtlas : EngineObject
                 _sprites[src.SourceId] = sprite;
             }
 
-            sprite.Rect = new SpriteRect(rect.X, rect.Y, src.Width, src.Height);
-            sprite.Pivot = src.Pivot;
+            sprite.Texture = _atlasTexture != null ? new AssetRef<Texture2D>(_atlasTexture) : default;
+            sprite.Rect = new SpriteRect(rect.X, rect.Y, trim.Width, trim.Height);
+            // Adjust pivot when transparent margins were trimmed so world placement stays identical.
+            Float2 pivot = src.Pivot;
+            if (Trim && (trim.Width != src.Width || trim.Height != src.Height))
+            {
+                float origPivotPxX = src.Pivot.X * src.Width;
+                float origPivotPxY = src.Pivot.Y * src.Height;
+                pivot = new Float2(
+                    (origPivotPxX - trim.X) / Math.Max(1, trim.Width),
+                    (origPivotPxY - trim.Y) / Math.Max(1, trim.Height));
+            }
+            sprite.Pivot = pivot;
             sprite.PixelsPerUnit = src.PixelsPerUnit > 0f ? src.PixelsPerUnit : 100f;
             sprite.Border = src.Border;
             sprite.BuildQuadGeometry(Math.Max(1, PackedWidth), Math.Max(1, PackedHeight));
 
             if (!string.IsNullOrEmpty(src.SecondaryName))
-                sprite.SecondaryTextures[src.SecondaryName] = default;
+                sprite.SecondaryTextures[src.SecondaryName] = _secondaryAtlasTexture != null
+                    ? new AssetRef<Texture2D>(_secondaryAtlasTexture)
+                    : default;
         }
     }
 
-    private static void Blit(Color32[] source, int srcW, int srcH, Color32[] dest, int destW, int destH, int destX, int destY)
+    private void UploadAtlasTextures(bool wantsSecondary)
     {
-        if (source == null || dest == null || srcW <= 0 || srcH <= 0 || destW <= 0 || destH <= 0)
+        _atlasTexture?.Dispose();
+        _atlasTexture = null;
+        _secondaryAtlasTexture?.Dispose();
+        _secondaryAtlasTexture = null;
+
+        if (PackedWidth <= 0 || PackedHeight <= 0 || Graphics.Device == null)
             return;
-        int copyW = srcW;
-        int copyH = srcH;
+
+        _atlasTexture = CreateUploadedPage(Name + "_Page0", _pixels, PackedWidth, PackedHeight, srgb: true);
+        if (wantsSecondary && _secondaryPixels.Length == PackedWidth * PackedHeight)
+            _secondaryAtlasTexture = CreateUploadedPage(Name + "_Secondary0", _secondaryPixels, PackedWidth, PackedHeight, srgb: false);
+    }
+
+    private static Texture2D CreateUploadedPage(string name, Color32[] pixels, int width, int height, bool srgb)
+    {
+        var tex = new Texture2D((uint)width, (uint)height, generateMipmaps: false, TextureImageFormat.Color4b)
+        {
+            Name = name,
+            Srgb = srgb,
+        };
+        tex.SetTextureFilters(TextureMin.Linear, TextureMag.Linear);
+        tex.SetWrapModes(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+        byte[] bytes = MemoryMarshal.AsBytes(pixels.AsSpan()).ToArray();
+        tex.SetData<byte>(bytes);
+        return tex;
+    }
+
+    private static SpriteRect ComputeTrimRect(Color32[] pixels, int width, int height)
+    {
+        if (pixels == null || width <= 0 || height <= 0 || pixels.Length < width * height)
+            return new SpriteRect(0, 0, Math.Max(1, width), Math.Max(1, height));
+
+        int minX = width, minY = height, maxX = -1, maxY = -1;
+        for (int y = 0; y < height; y++)
+        {
+            int row = y * width;
+            for (int x = 0; x < width; x++)
+            {
+                if (pixels[row + x].A != 0)
+                {
+                    if (x < minX) minX = x;
+                    if (y < minY) minY = y;
+                    if (x > maxX) maxX = x;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY)
+            return new SpriteRect(0, 0, 1, 1);
+        return new SpriteRect(minX, minY, maxX - minX + 1, maxY - minY + 1);
+    }
+
+    private static void BlitSubRect(Color32[] source, int srcW, int srcH, int srcX, int srcY, int copyW, int copyH,
+        Color32[] dest, int destW, int destH, int destX, int destY)
+    {
+        if (source == null || dest == null || srcW <= 0 || srcH <= 0 || copyW <= 0 || copyH <= 0 || destW <= 0 || destH <= 0)
+            return;
         for (int y = 0; y < copyH; y++)
         {
+            int sy = srcY + y;
             int dy = destY + y;
-            if ((uint)dy >= (uint)destH)
+            if ((uint)sy >= (uint)srcH || (uint)dy >= (uint)destH)
                 continue;
-            int srcRow = y * srcW;
-            int destRow = dy * destW + destX;
+            int srcRow = sy * srcW;
+            int destRow = dy * destW;
             for (int x = 0; x < copyW; x++)
             {
+                int sx = srcX + x;
                 int dx = destX + x;
-                if ((uint)dx >= (uint)destW)
+                if ((uint)sx >= (uint)srcW || (uint)dx >= (uint)destW)
                     continue;
-                int srcIndex = srcRow + x;
+                int srcIndex = srcRow + sx;
                 if ((uint)srcIndex >= (uint)source.Length)
                     continue;
-                dest[destRow + x] = source[srcIndex];
+                dest[destRow + dx] = source[srcIndex];
+            }
+        }
+    }
+
+    private static void ExtrudeBorder(Color32[] dest, int destW, int destH, int rx, int ry, int rw, int rh, int extrude)
+    {
+        if (rw <= 0 || rh <= 0 || extrude <= 0)
+            return;
+        for (int dy = ry - extrude; dy < ry + rh + extrude; dy++)
+        {
+            if ((uint)dy >= (uint)destH) continue;
+            int cy = Math.Clamp(dy, ry, ry + rh - 1);
+            for (int dx = rx - extrude; dx < rx + rw + extrude; dx++)
+            {
+                if ((uint)dx >= (uint)destW) continue;
+                if (dx >= rx && dx < rx + rw && dy >= ry && dy < ry + rh) continue;
+                int cx = Math.Clamp(dx, rx, rx + rw - 1);
+                dest[dy * destW + dx] = dest[cy * destW + cx];
             }
         }
     }
@@ -185,6 +303,10 @@ public sealed class SpriteAtlas : EngineObject
 
     public override void OnDispose()
     {
+        _atlasTexture?.Dispose();
+        _atlasTexture = null;
+        _secondaryAtlasTexture?.Dispose();
+        _secondaryAtlasTexture = null;
         foreach (KeyValuePair<string, Sprite> pair in _sprites)
             pair.Value.Dispose();
         _sprites.Clear();

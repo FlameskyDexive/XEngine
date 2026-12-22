@@ -71,8 +71,9 @@ public class CanvasGroup : UIBehaviour
         get => _ignoreParentGroups;
         set
         {
-            // This changes the inherited material context, not local geometry.
-            SetField(ref _ignoreParentGroups, value, UIDirtyFlags.Material);
+            // Changes inherited alpha, interactable, and blocksRaycasts across the subtree.
+            if (SetField(ref _ignoreParentGroups, value, UIDirtyFlags.Material | UIDirtyFlags.Hierarchy))
+                RefreshDescendantSelectables();
         }
     }
 

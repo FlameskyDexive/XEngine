@@ -3,6 +3,7 @@
 
 using System;
 using System.Linq;
+using System.Text.Json.Nodes;
 
 using XEngine.Editor.Core;
 using XEngine.Editor.GUI;
@@ -11,6 +12,8 @@ using XEngine.Editor.GUI.SceneView;
 using XEngine.Editor.Inspector;
 using XEngine.Editor.Lightmapping;
 using XEngine.Editor.Theming;
+using XEngine.Editor.UI;
+using XEngine.Editor.UI.Rendering;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
@@ -23,13 +26,71 @@ using Color = System.Drawing.Color;
 using VColor = XEngine.Vector.Color;
 namespace XEngine.Editor.GUI.Panels;
 
-public class EnvironmentPanel : DockPanel
+public class EnvironmentPanel : DockPanel, IScriptReloadCleanup
 {
-    [MenuItem("Window/General/Environment", priority: 6)]
+    private UiPaperSubtreeRegion? _contentPaintRegion;
+    private Paper? _paintRegionPaper;
+    private readonly UiMemoryBudget _paintGeometryBudget = new(4 * 1024 * 1024);
+    private readonly UiMemoryBudget _paintAtlasBudget = new(8 * 1024 * 1024);
+    private string? _cachedLocale;
+    private readonly (string id, string label, string icon)[] _localizedCats = new (string, string, string)[5];
+    private readonly string[] _localizedLabels = new string[5];
+
+    public void OnScriptReloadCleanup()
+    {
+        _contentPaintRegion?.Dispose();
+        _contentPaintRegion = null;
+        _paintRegionPaper = null;
+    }
+
+    public override void OnClosed() => OnScriptReloadCleanup();
+
+    private void AttachPaintRegion(Paper paper)
+    {
+        if (!Program.SettingsPaintIncremental || !paper.Renderer.SupportsRenderLayers) return;
+        if (!ReferenceEquals(_paintRegionPaper, paper))
+        {
+            _contentPaintRegion?.Dispose();
+            _contentPaintRegion = null;
+            _paintRegionPaper = paper;
+        }
+        if (_contentPaintRegion == null)
+        {
+            paper.StabilizeFontAtlasBeforeRender = true;
+            paper.Canvas.EnableFontAtlasRetirement();
+            _contentPaintRegion = new UiPaperSubtreeRegion(paper, _paintGeometryBudget, _paintAtlasBudget, 512,
+                shareHostFonts: true, compareVisualState: true);
+        }
+        _contentPaintRegion.Attach(paper.CurrentParent);
+    }
+
+    private void EnsureLocalizedCategories()
+    {
+        string locale = Loc.CurrentLocale;
+        if (string.Equals(_cachedLocale, locale, StringComparison.Ordinal)) return;
+        _cachedLocale = locale;
+        for (int i = 0; i < Cats.Length; i++)
+        {
+            string label = Loc.Get(Cats[i].label);
+            _localizedCats[i] = (Cats[i].id, label, Cats[i].icon);
+            _localizedLabels[i] = label;
+        }
+    }
+    private const float ToolbarHeight = 34f;
+    private const float CompactBreakpoint = 700f;
+    private const float CompactCategoryWidth = 190f;
+
+    [MenuItem("Window/Rendering/Lighting", priority: 1)]
     static void Open() => EditorApplication.Instance?.OpenPanel(typeof(EnvironmentPanel));
 
-    public override string Title => Loc.Get("panel.environment");
+    public override string Title => "Lighting";
     public override string Icon => EditorIcons.Sun;
+    public override Float2 MinimumSize => new(390f, 390f);
+
+    internal string SelectedCategory => _cat;
+    internal static bool IsCompactWidth(float width) => width < CompactBreakpoint;
+    internal static bool IsCategory(string value)
+        => value is "sky" or "fog" or "ambient" or "gi" or "lightmap";
 
     private readonly LightmapBakeService _bake = new();
     private string _cat = "sky";
@@ -54,36 +115,139 @@ public class EnvironmentPanel : DockPanel
 
         _bake.Poll();
 
+        var chrome = EditorTheme.SettingsChrome;
+        bool compact = IsCompactWidth(width);
+        float bodyHeight = MathF.Max(1f, height - ToolbarHeight - 1f);
         var scene = Scene.Current;
         if (scene == null)
         {
-            paper.Box("env_noscene").Height(30)
-                .Text(Loc.Get("selector.no_scene"), font).TextColor(EditorTheme.Ink300)
-                .FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleCenter);
+            using (paper.Column("env_root_empty").Width(width).Height(height).Clip().Enter())
+            {
+                DrawToolbar(paper, font, width, compact, chrome);
+                paper.Box("env_toolbar_divider_empty").Height(1).BackgroundColor(chrome.Divider).IsNotInteractable();
+                EditorGUI.EmptyState(paper, "env_noscene", Loc.Get("selector.no_scene"), font);
+            }
             return;
         }
 
-        using (paper.Row("env_root").Width(width).Height(height).Clip().Enter())
-        {
-            var cats = Cats.Select(c => (c.id, Loc.Get(c.label), c.icon)).ToArray();
-            float side = EditorGUI.Sidebar(paper, "env_side", cats, _cat, c => _cat = c);
-            paper.Box("env_vdiv").Width(1).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
+        // Snapshot the scene only while the settings surface is receiving an edit. This keeps
+        // environment controls undoable without serializing the full scene on every idle frame.
+        Undo.SnapshotIfInteracting(scene, paper);
 
-            Origami.ScrollView(paper, "env_scroll", width - side - 1, height).Body(() =>
+        using (paper.Column("env_root").Width(width).Height(height).Clip().Enter())
+        {
+            DrawToolbar(paper, font, width, compact, chrome);
+            paper.Box("env_toolbar_divider").Height(1).BackgroundColor(chrome.Divider).IsNotInteractable();
+
+            EnsureLocalizedCategories();
+            if (compact)
             {
-                using (paper.Column("env_content").Height(UnitValue.Auto).Padding(0, 0, 8, 12).Enter())
+                using (paper.Column("env_compact_body").Width(width).Height(bodyHeight).Clip().Enter())
                 {
-                    switch (_cat)
-                    {
-                        case "fog":      DrawFogSection(paper, "env_fog", font, scene); break;
-                        case "ambient":  DrawAmbientSection(paper, "env_amb", font, scene); break;
-                        case "gi":       DrawGiSection(paper, "env_gi", font, scene); break;
-                        case "lightmap": DrawLightmappingSection(paper, "env_lm", font, scene); break;
-                        default:         DrawSkyboxSection(paper, "env_sky", font, scene); break;
-                    }
+                    DrawCompactCategoryPicker(paper, _localizedCats, chrome);
+                    DrawEnvironmentContent(paper, width, bodyHeight, font, scene);
                 }
-            });
+            }
+            else
+            {
+                using (paper.Row("env_body").Width(width).Height(bodyHeight).Clip().Enter())
+                {
+                    float side = EditorGUI.Sidebar(paper, "env_side", _localizedCats, _cat, c => _cat = c,
+                        width: chrome.RailWidth, rowHeight: chrome.RailRowHeight);
+                    paper.Box("env_vdiv").Width(1).BackgroundColor(chrome.Divider).IsNotInteractable();
+                    DrawEnvironmentContent(paper, width - side - 1f, bodyHeight, font, scene);
+                }
+            }
         }
+    }
+
+    public override bool SerializeState(JsonObject state)
+    {
+        state["category"] = _cat;
+        state["compactBreakpoint"] = CompactBreakpoint;
+        return true;
+    }
+
+    public override void RestoreState(JsonObject state)
+    {
+        if (state["category"] is JsonValue value
+            && value.TryGetValue<string>(out string? category)
+            && category != null && IsCategory(category))
+            _cat = category;
+    }
+
+    private void DrawToolbar(Paper paper, Scribe.FontFile font, float width, bool compact,
+        OrigamiSettingsChromeStyle chrome)
+    {
+        using (paper.Row("env_toolbar").Width(width).Height(ToolbarHeight)
+            .Padding(chrome.RailPadding, chrome.RailPadding, 5, 5).RowBetween(6)
+            .BackgroundColor(chrome.ToolbarBackground).Enter())
+        {
+            paper.Box("env_toolbar_title").Height(ToolbarHeight - 10).Margin(2, 0, 0, 0)
+                .Text($"{EditorIcons.Sun}  Lighting", font).TextColor(chrome.Text)
+                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft)
+                .IsNotInteractable();
+            if (compact)
+            {
+                Origami.Dropdown(paper, "env_compact_category", CategoryIndex(),
+                    SelectCategoryIndex, CategoryLabels()).Width(CompactCategoryWidth)
+                    .Height(ToolbarHeight - 10).Show();
+            }
+            paper.Box("env_toolbar_spacer").Width(UnitValue.StretchOne).IsNotInteractable();
+            Origami.Button(paper, "env_undo", EditorIcons.ArrowRotateLeft, Undo.PerformUndo)
+                .Width(28).Height(ToolbarHeight - 10).Disabled(!Undo.CanUndo)
+                .Tooltip("Undo lighting change").Show();
+            Origami.Button(paper, "env_redo", EditorIcons.ArrowRotateRight, Undo.PerformRedo)
+                .Width(28).Height(ToolbarHeight - 10).Disabled(!Undo.CanRedo)
+                .Tooltip("Redo lighting change").Show();
+        }
+    }
+
+    private void DrawCompactCategoryPicker(Paper paper, (string id, string label, string icon)[] cats,
+        OrigamiSettingsChromeStyle chrome)
+    {
+        // The picker lives in the toolbar; this spacer preserves the Unity settings-window
+        // rhythm while keeping the narrow layout to a single content column.
+        paper.Box("env_compact_hint").Height(1).BackgroundColor(chrome.Divider).IsNotInteractable();
+    }
+
+    private void DrawEnvironmentContent(Paper paper, float width, float height, Scribe.FontFile font, Scene scene)
+    {
+        Origami.ScrollView(paper, "env_scroll", MathF.Max(1f, width), height).Body(() =>
+        {
+            using (paper.Column("env_content").Height(UnitValue.Auto).Padding(0, 0, 8, 12).Enter())
+            {
+                AttachPaintRegion(paper);
+                switch (_cat)
+                {
+                    case "fog":      DrawFogSection(paper, "env_fog", font, scene); break;
+                    case "ambient":  DrawAmbientSection(paper, "env_amb", font, scene); break;
+                    case "gi":       DrawGiSection(paper, "env_gi", font, scene); break;
+                    case "lightmap": DrawLightmappingSection(paper, "env_lm", font, scene); break;
+                    default:         DrawSkyboxSection(paper, "env_sky", font, scene); break;
+                }
+            }
+        });
+    }
+
+    private int CategoryIndex() => _cat switch
+    {
+        "fog" => 1,
+        "ambient" => 2,
+        "gi" => 3,
+        "lightmap" => 4,
+        _ => 0,
+    };
+
+    private void SelectCategoryIndex(int index)
+    {
+        if ((uint)index < (uint)Cats.Length) _cat = Cats[index].id;
+    }
+
+    private string[] CategoryLabels()
+    {
+        EnsureLocalizedCategories();
+        return _localizedLabels;
     }
 
     private void DrawSkyboxSection(Paper paper, string id, Scribe.FontFile font, Scene scene)

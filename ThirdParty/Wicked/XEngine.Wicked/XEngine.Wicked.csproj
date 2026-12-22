@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(XEngineTargetFrameworks)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>XEngine.Wicked</RootNamespace>
+
+    <!-- NuGet package metadata -->
+    <PackageId>XEngine.Wicked</PackageId>
+    <Title>XEngine.Wicked</Title>
+    <Description>Lightweight C# networking library with IL-weaved RPCs, SyncVars, and client-server architecture.</Description>
+    <PackageTags>networking;multiplayer;rpc;syncvar;gamedev</PackageTags>
+
+    <!-- Ensure the weaver project is built before packing -->
+    <BuildDependsOn>BuildWeaver;$(BuildDependsOn)</BuildDependsOn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="XEngine.Wicked.Tests" />
+  </ItemGroup>
+
+  <!-- The weaver is built by the BuildWeaver target below (a plain ProjectReference can't be
+       used here: the net8 weaver can't be referenced from the netstandard2.1 target). -->
+
+  <!-- Pack the .targets files so consuming projects auto-weave -->
+  <ItemGroup>
+    <None Include="build\XEngine.Wicked.targets" Pack="true" PackagePath="build\" />
+    <None Include="buildTransitive\XEngine.Wicked.targets" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+
+  <!-- Pack the weaver tool (published output) into tools/ -->
+  <Target Name="BuildWeaver" BeforeTargets="Build">
+    <MSBuild Projects="..\XEngine.Wicked.Weaver\XEngine.Wicked.Weaver.csproj"
+             Targets="Publish"
+             RemoveProperties="TargetFramework"
+             Properties="Configuration=$(Configuration);PublishDir=$(MSBuildThisFileDirectory)..\XEngine.Wicked.Weaver\bin\publish\" />
+  </Target>
+
+  <ItemGroup>
+    <None Include="..\XEngine.Wicked.Weaver\bin\publish\**\*"
+          Pack="true"
+          PackagePath="tools\net8.0\any\"
+          CopyToOutputDirectory="Never"
+          Visible="false" />
+  </ItemGroup>
+
+</Project>

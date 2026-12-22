@@ -776,20 +776,35 @@ namespace XEngine.Scribe
                         // Recover pen origin / baseline, then place the padded distance-field quad.
                         // The region is in font units; scale it to this glyph's pixel size.
                         var gm = fontSystem.GetGlyphMetricsByIndex(g.Font, g.GlyphIndex, ginst.PixelSize) ?? default;
-                        float sc = g.Font.ScaleForPixelHeight(ginst.PixelSize);
+                        float sc = g.Font.ScaleForSize(ginst.PixelSize);
                         float penX = t.Pos.X + position.X + line.Position.X + ginst.Position.X - gm.OffsetX;
                         float baselineY = t.Pos.Y + position.Y + line.Position.Y + ginst.Position.Y - gm.OffsetY;
-                        float x0 = penX + (float)(g.RegionX0 * sc);
-                        float y0 = baselineY + (float)(-g.RegionY1 * sc);
-                        float x1 = penX + (float)(g.RegionX1 * sc);
-                        float y1 = baselineY + (float)(-g.RegionY0 * sc);
+                        float x0, y0, x1, y1;
+                        float u0 = g.U0, v0 = g.V0, u1 = g.U1, v1 = g.V1;
+                        if (g.IsPixelCoverage)
+                        {
+                            float snappedPenX = MathF.Round(penX);
+                            float snappedBaseY = MathF.Round(baselineY);
+                            x0 = snappedPenX + g.BitmapOffsetX;
+                            y0 = snappedBaseY + g.BitmapOffsetY;
+                            x1 = x0 + g.AtlasWidth;
+                            y1 = y0 + g.AtlasHeight;
+                            u0 += 2.0f; v0 += 2.0f; u1 += 2.0f; v1 += 2.0f;
+                        }
+                        else
+                        {
+                            x0 = penX + (float)(g.RegionX0 * sc);
+                            y0 = baselineY + (float)(-g.RegionY1 * sc);
+                            x1 = penX + (float)(g.RegionX1 * sc);
+                            y1 = baselineY + (float)(-g.RegionY0 * sc);
+                        }
 
                         var c = settings.ColorLink;
                         // 4 vertices (pos, uv, color)
-                        verts.Add(new IFontRenderer.Vertex(new Float3(x0, y0, 0), c, new Float2(g.U0, g.V0)));
-                        verts.Add(new IFontRenderer.Vertex(new Float3(x1, y0, 0), c, new Float2(g.U1, g.V0)));
-                        verts.Add(new IFontRenderer.Vertex(new Float3(x0, y1, 0), c, new Float2(g.U0, g.V1)));
-                        verts.Add(new IFontRenderer.Vertex(new Float3(x1, y1, 0), c, new Float2(g.U1, g.V1)));
+                        verts.Add(new IFontRenderer.Vertex(new Float3(x0, y0, 0), c, new Float2(u0, v0)));
+                        verts.Add(new IFontRenderer.Vertex(new Float3(x1, y0, 0), c, new Float2(u1, v0)));
+                        verts.Add(new IFontRenderer.Vertex(new Float3(x0, y1, 0), c, new Float2(u0, v1)));
+                        verts.Add(new IFontRenderer.Vertex(new Float3(x1, y1, 0), c, new Float2(u1, v1)));
                         idx.Add(vbase + 0); idx.Add(vbase + 2); idx.Add(vbase + 1);
                         idx.Add(vbase + 1); idx.Add(vbase + 2); idx.Add(vbase + 3);
                         vbase += 4;

@@ -89,9 +89,10 @@ public static class AndroidToolchainChannel
             return new AndroidChannelResult { Core = core, Error = "component download failed" };
 
         ToolchainManifest? manifest = ToolchainManifest.ReadForPlatform(options.Project, PlatformToolchainKind.Android);
-        ToolchainComponent? sdkComponent = manifest?.Components.FirstOrDefault(c => c.Kind == ToolchainComponentKind.SdkManager);
-        if (manifest == null || sdkComponent == null)
+        ToolchainComponent? rawSdkComponent = manifest?.Components.FirstOrDefault(c => c.Kind == ToolchainComponentKind.SdkManager);
+        if (manifest == null || rawSdkComponent == null)
             return new AndroidChannelResult { Core = core };
+        ToolchainComponent sdkComponent = rawSdkComponent.ResolveForHost();
 
         string sdkRoot = Path.Combine(core.InstallRoot, sdkComponent.Layout.Replace('/', Path.DirectorySeparatorChar));
         string licenseRoot = Path.Combine(sdkRoot, "licenses");
@@ -118,7 +119,8 @@ public static class AndroidToolchainChannel
         }
 
         // 3. sdkmanager packages, driven by the freshly installed cmdline-tools under the JDK it needs.
-        string sdkmanager = Path.Combine(sdkRoot, "cmdline-tools", "latest", "bin", "sdkmanager.bat");
+        string sdkManagerName = OperatingSystem.IsWindows() ? "sdkmanager.bat" : "sdkmanager";
+        string sdkmanager = Path.Combine(sdkRoot, "cmdline-tools", "latest", "bin", sdkManagerName);
         if (!File.Exists(sdkmanager))
             return new AndroidChannelResult
             {
@@ -126,7 +128,7 @@ public static class AndroidToolchainChannel
                 Error = $"cmdline-tools are missing their sdkmanager at '{sdkmanager}'.",
             };
         PlatformToolchainComponentResult? jdk = core.Components.FirstOrDefault(c => c.Id == "jdk");
-        string javaHome = jdk?.Root ?? "";
+        string javaHome = NormalizeJavaHome(jdk?.Root ?? "");
 
         var runner = options.Runner ?? new AndroidToolchainProcessRunner();
         var environment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -192,7 +194,7 @@ public static class AndroidToolchainChannel
         if (options.WriteEditorSettings)
         {
             EditorSettings settings = EditorSettings.Instance;
-            string jdkRoot = jdk?.Root ?? "";
+            string jdkRoot = javaHome;
             string bundletool = core.Components.FirstOrDefault(c => c.Id == "bundletool")?.Root ?? "";
             settings.AndroidJavaSdkRoot = ManageSetting(settings.AndroidJavaSdkRoot, jdkRoot, core.InstallRoot);
             settings.AndroidSdkRoot = ManageSetting(settings.AndroidSdkRoot, sdkRoot, core.InstallRoot);
@@ -252,6 +254,14 @@ public static class AndroidToolchainChannel
 
     /// <summary>Keep user-configured values; take ownership only of empty slots or paths that
     /// already live inside our managed install root.</summary>
+    internal static string NormalizeJavaHome(string root)
+    {
+        if (string.IsNullOrWhiteSpace(root))
+            return string.Empty;
+        string macContentsHome = Path.Combine(root, "Contents", "Home");
+        return Directory.Exists(macContentsHome) ? macContentsHome : root;
+    }
+
     private static string ManageSetting(string current, string managed, string installRoot)
     {
         if (string.IsNullOrWhiteSpace(managed)) return current;

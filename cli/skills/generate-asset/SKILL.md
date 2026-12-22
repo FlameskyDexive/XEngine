@@ -1,6 +1,6 @@
 ---
 name: generate-asset
-description: Generate art assets (3D models, motion, pixel sprites, skyboxes, sound effects) from prompts via gen_submit → gen_status → gen_fetch, then wire them into scenes. Providers — meshy, pixellab, blockade, elevenlabs, comfyui (local), openai (GPT Image 2), mock (offline).
+description: Generate art assets (3D models, motion, pixel sprites, skyboxes, sound effects, optional voice and music) from prompts via gen_submit → gen_status → gen_fetch, then wire them into scenes. Providers — meshy, pixellab, blockade, elevenlabs, comfyui (local), openai (GPT Image 2), mock (offline).
 ---
 
 # generate-asset

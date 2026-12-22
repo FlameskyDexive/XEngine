@@ -17,7 +17,10 @@ The following libraries from the Anthology monorepo are included as source under
 | Package | Path |
 |---|---|
 | XEngine.Clay | `ThirdParty/Clay/` |
+| XEngine.Crumb | `ThirdParty/Crumb/` |
+| XEngine.Drift | `ThirdParty/Drift/` |
 | XEngine.Echo | `ThirdParty/Echo/` |
+| XEngine.Graphite | `ThirdParty/Graphite/` |
 | XEngine.Origami | `ThirdParty/Origami/` |
 | XEngine.Paper | `ThirdParty/Paper/` |
 | XEngine.Photonic | `ThirdParty/Photonic/` |
@@ -27,6 +30,7 @@ The following libraries from the Anthology monorepo are included as source under
 | XEngine.Slang | `ThirdParty/Slang/` |
 | XEngine.Unwrapper | `ThirdParty/Unwrapper/` |
 | XEngine.Vector | `ThirdParty/Vector/` |
+| XEngine.Wicked | `ThirdParty/Wicked/` |
 
 ### Anthology MIT License
 
@@ -80,9 +84,10 @@ binaries are obtained from the upstream Slang GitHub release.
 - **License**: MIT
 - **Used for**: LZ4 block compression of the AssetBundle container data region
 
-The AssetBundle system uses `K4os.Compression.LZ4.LZ4Codec` to compress bundle payloads in fixed
-blocks; decompression is on demand via the per-block offset table so individual assets can be read
-without decompressing the whole bundle.
+The AssetBundle system (see `docs/superpowers/specs/2026-07-29-assetbundle-system.md`) uses
+`K4os.Compression.LZ4.LZ4Codec` to compress bundle payloads in fixed blocks; decompression is on
+demand via the per-block offset table so individual assets can be read without decompressing the
+whole bundle.
 
 ### K4os.Compression.LZ4 MIT License
 
@@ -150,7 +155,7 @@ Copyright (c) 2020 Thomas Mizrahi
 ## Magick.NET
 
 - **Source**: https://github.com/dlemstra/Magick.NET
-- **Consumed as**: NuGet package (`Magick.NET-Q8-AnyCPU` 14.13.0, referenced by `XEngine.Runtime.csproj`)
+- **Consumed as**: NuGet package (`Magick.NET-Q16-HDRI-AnyCPU` 14.17.2, referenced by `XEngine.Runtime.csproj`)
 - **License**: Apache License 2.0 (https://github.com/dlemstra/Magick.NET/blob/main/License.txt)
 - **Used for**: Texture decode and PSD layer names in `PsdImporter`. Layer sprites are not generated in headless imports.
 
@@ -193,7 +198,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ## DotRecast
 
 - **Source**: https://github.com/ikpil/DotRecast (C# port of Recast Navigation / recast4j)
-- **Vendored version**: local snapshot from `D:\Engine\DotRecast` (2026-08-15)
+- **Vendored version**: local snapshot of upstream (2026-08-15)
 - **License**: zlib
 - **Location in this repo**: `ThirdParty/DotRecast/`
 - **Used for**: NavMesh baking and runtime pathfinding (`Packages/com.xengine.ai.navigation/`)
@@ -259,6 +264,174 @@ The C# backend P/Invokes the unified `webgpu.h` ABI. emdawnwebgpu (browser) is e
 
 - **Source**: https://github.com/google/dawn (Emdawnwebgpu package)
 - **Vendored version**: v20260814.182433 (`56f332d7`)
-- **Location in this repo**: `ThirdParty/emdawnwebgpu_pkg/`
+- **Location in this repo**: `ThirdParty/emdawnwebgpu_pkg/` (and `ThirdParty/emdawnwebgpu/` WebGPU port headers/glue)
 - **Used for**: WASM WebGPU (`webgpu.h` + JS bindings) linked into the browser / WeChat player. .NET 10 `wasm-tools` ships Emscripten 3.1.56, which has no named `emdawnwebgpu` port, so the local package is copied into the generated Player and passed as `--use-port=native/emdawnwebgpu_pkg/emdawnwebgpu.port.py`.
 - **License**: BSD 3-Clause (Dawn); some files under Emscripten's MIT / UIUC license (see `webgpu/src/LICENSE`)
+
+---
+
+## Microsoft WebView2
+
+- **Source**: https://www.nuget.org/packages/Microsoft.Web.WebView2
+- **Vendored version**: 1.0.4191.47
+- **Location in this repo**: `Packages/com.xengine.websurface/Plugins/` (`Microsoft.Web.WebView2.Core.dll`, `WebView2Loader.dll`)
+- **Used for**: the WebSurface Windows backend (B2) — in-process WebView2 hosting and the CoreWebView2SharedBuffer CPU frame transport between hosted pages and the engine.
+- **License**: MIT (Microsoft.Web.WebView2 SDK). The WebView2 Runtime itself is a separate system component and is not redistributed by this repository.
+
+---
+
+## FFmpeg
+
+- **Source**: https://ffmpeg.org — native builds from https://github.com/BtbN/FFmpeg-Builds
+- **Pinned version**: n8.1 (ABI majors: avutil 60, swresample 6, swscale 9, avcodec 62, avformat 62, avfilter 11); C# bindings: FFmpeg.AutoGen 8.1.0 (NuGet)
+- **Location in this repo**: `Libraries/{win-x64,linux-x64,openharmony-arm64,osx-arm64,osx-x64}/native/` (per-RID shared libraries), per-RID license text in `Libraries/{rid}/native/FFmpeg-LICENSE.txt`, provenance and ABI notes in `Libraries/FFmpeg-README.md`
+- **Used for**: the video playback module (`XEngine.Runtime/Video/`) — demuxing, software decoding, and RGBA conversion for VideoPlayer/VideoClip.
+- **License**: LGPL (dynamic linking; GPL and `--enable-nonfree` components are disabled). `win-x64`, `linux-x64`, and `openharmony-arm64` ship the LGPLv3 text in `FFmpeg-LICENSE.txt`; `osx-arm64` and `osx-x64` ship LGPLv2.1 (`COPYING.LGPLv2.1`). FFmpeg source is available from https://ffmpeg.org/download.html; the build configuration (`ffmpeg -version` banner and BtbN build scripts) is documented by the upstream build repository and `Libraries/FFmpeg-README.md`. FFmpeg is a trademark of Fabrice Bellard.
+
+---
+
+## DirectX Shader Compiler (DXC)
+
+- **Source**: https://github.com/microsoft/DirectXShaderCompiler
+- **Vendored version**: `v1.9.2602.24` (official Windows x64 release with SPIR-V CodeGen enabled)
+- **Location in this repo**: `ThirdParty/DXC/windows-x64/` (`dxc.exe`, `dxcompiler.dll`, `dxil.dll`, `dxv.exe`)
+- **License**: University of Illinois / NCSA Open Source License (LLVM), MIT, and Microsoft license texts shipped verbatim at `ThirdParty/DXC/windows-x64/LICENSE-LLVM.txt`, `LICENSE-MIT.txt`, and `LICENSE-MS.txt`.
+- **Used for**: HLSL/DXIL compilation and legacy SPIR-V shader compilation fallback on Windows.
+
+---
+
+## miniaudio (`libminiaudioex`)
+
+- **Source**: https://github.com/mackron/miniaudio (native wrapper binaries)
+- **Location in this repo**: `Libraries/{android-arm,android-arm64,ios-arm64,iossimulator-arm64,linux-arm,linux-arm64,linux-x64,openharmony-arm64,osx-arm64,osx-x64,win-x64,win-x86}/native/`
+- **License**: Dual-licensed — Public Domain (Unlicense) OR MIT No Attribution (`MIT-0`). Verbatim text shipped at `Libraries/MINI_AUDIO_LICENSE`.
+- **Used for**: Audio playback and mixing backend.
+
+---
+
+## Additional core NuGet dependencies
+
+| Package | Version | License | Role |
+|---|---|---|---|
+| `Silk.NET` / `Silk.NET.{Core,Maths,OpenGL,Vulkan,Vulkan.Extensions.*}` | 2.23.0 | MIT | Windowing, input, OpenGL and Vulkan bindings (`XEngine.Runtime.csproj`) |
+| `Silk.NET.OpenAL.Soft.Native` | 1.23.1 | LGPL-2.0-or-later (dynamic linking) | OpenAL Soft native runtime (`XEngine.Runtime.csproj`) |
+| `Vortice.Direct3D12` / `Vortice.DXGI` | 3.6.2 | MIT | Direct3D 12 and DXGI bindings (`XEngine.Runtime.csproj`) |
+| `StbImageSharp` | 2.30.15 | Unlicense / MIT-0 | Pure-C# image decoding (`XEngine.Runtime.csproj`) |
+| `FFmpeg.AutoGen` | 8.1.0 | LGPL-3.0-or-later | P/Invoke bindings for FFmpeg (`XEngine.Runtime.csproj`) |
+| `Avalonia` / `Avalonia.Desktop` / `Avalonia.Themes.Fluent` | 11.3.22 | MIT | Cross-platform desktop UI framework for `XHub` |
+| `CommunityToolkit.Mvvm` | 8.4.2 | MIT | MVVM helpers for `XHub` |
+| `ModelContextProtocol` | 2.0.0 | MIT | MCP stdio server transport (`Tools/XEngine.Ai.Host`, `Tools/XEngine.Ai.Server`) |
+| `Microsoft.CodeAnalysis.*` / `Microsoft.Build.*` / `System.Reflection.MetadataLoadContext` | 4.8.0–17.14.28 | MIT | Roslyn scripting, analyzers, MSBuild workspace, metadata inspection |
+| `ImGui.NET` | 1.91.6.1 | MIT | UI prototype runner (`Tools/XEngine.UiPrototype.Runner`) |
+| `Microsoft.Diagnostics.Tracing.TraceEvent` | 3.1.21 | MIT | ETW trace reader (`Tools/XEngine.UiTrace`) |
+
+---
+
+## Embedded third-party source & shader files in `XEngine.Runtime`
+
+| File | Upstream / Author | License |
+|---|---|---|
+| `XEngine.Runtime/AnimationCurve.cs` | MonoGame / The Mono.Xna Team (`Curve.cs` adaptation) | MIT |
+| `XEngine.Runtime/Assets/Defaults/FastNoiseLite.glsl` | Jordan Peck and Contributors (2023) | MIT |
+| `XEngine.Runtime/Assets/Defaults/SMAA.glsl`, `SMAA.hlsl` | Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez (`iryoku/smaa`, 2013) | MIT |
+| `XEngine.Runtime/Assets/Defaults/SimplexNoise4D.glsl` | Ian McEwan, Ashima Arts / Stefan Gustavson (`webgl-noise`, 2011) | MIT |
+
+---
+
+## Fonts and icon fonts shipped with the editor
+
+The editor embeds its UI fonts into `XEngine.Editor.dll` (`<EmbeddedResource Include="Resources\**" />`
+in `XEngine.Editor.csproj`); the built editor is packaged recursively by the installer, so every file
+below ships inside the editor binary/payload. Versions and copyright lines are read from each font's
+`name` table (Tools: `Build/dump_font_names.py` is regenerable; identification recorded in the
+2026-12-18 IP-E1 evidence). The SIL Open Font License 1.1 texts for each family sit next to the
+shipped fonts in `XEngine.Editor/Resources/`.
+
+### Font Awesome 6 Free (icon font and glyph names)
+
+- **Source**: https://github.com/FortAwesome/Font-Awesome (tag `6.4.0`)
+- **Version**: 6.4.0 (font name table: "Font Awesome version: 6.4.0")
+- **Copyright**: "Copyright (c) Font Awesome" (font name table); licence header: "Copyright (c) 2023 Fonticons, Inc. (https://fontawesome.com) with Reserved Font Name: 'Font Awesome'."
+- **License**: font files — SIL Open Font License 1.1 (SPDX: `OFL-1.1`); icons and glyph names — Creative Commons Attribution 4.0 International (SPDX: `CC-BY-4.0`)
+- **Location in this repo**: `XEngine.Editor/Resources/fa-regular-400.ttf`, `XEngine.Editor/Resources/fa-solid-900.ttf` (embedded fallback icon fonts, `XEngine.Editor/Core/EditorApplication.cs`); glyph names and code points in `XEngine.Editor/Theming/EditorIcons.cs` are taken from upstream `metadata/icons.yml` (6.x). The editor draws its chrome from its own vector art plus these Font Awesome glyphs.
+- **Licence text**: `XEngine.Editor/Resources/LICENSE-FontAwesome.txt` (verbatim upstream `LICENSE.txt` at tag 6.4.0)
+- **Attribution (required by CC BY 4.0 / OFL 1.1)**: "Font Awesome Free" icon fonts and glyph names are Copyright (c) Fonticons, Inc. (https://fontawesome.com), used here unmodified; icons/glyph names under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), fonts under SIL OFL 1.1 (https://openfontlicense.org). Licence text shipped at `XEngine.Editor/Resources/LICENSE-FontAwesome.txt`. Brand icons are trademarks of their respective owners and are not used by XEngine.
+
+### Geist
+
+- **Source**: https://github.com/vercel/geist-font
+- **Version**: 1.800 (font name table `fontRevision` 1.800)
+- **Copyright**: "Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font)" (font name table); upstream licence header: "Copyright (c) 2023 Vercel, in collaboration with basement.studio"
+- **License**: SIL Open Font License 1.1 (SPDX: `OFL-1.1`)
+- **Location in this repo**: `XEngine.Editor/Resources/Geist-Regular.ttf`, `Geist-Medium.ttf`, `Geist-SemiBold.ttf`, `Geist-Bold.ttf` (editor UI face); byte-identical copies ship as `XEngine.Runtime/Assets/Defaults/Geist-Regular.ttf` (runtime default font) and `Packages/com.xengine.xgui/Runtime/Resources/DefaultFont.ttf` (xgui package default font)
+- **Licence text**: `XEngine.Editor/Resources/LICENSE-Geist.txt` (verbatim upstream `LICENSE.txt`)
+
+### JetBrains Mono
+
+- **Source**: https://github.com/JetBrains/JetBrainsMono
+- **Version**: 2.211 (font name table)
+- **Copyright**: "Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)" (font name table and upstream `OFL.txt` header)
+- **License**: SIL Open Font License 1.1 (SPDX: `OFL-1.1`)
+- **Location in this repo**: `XEngine.Editor/Resources/JetBrainsMono-Regular.ttf`, `JetBrainsMono-Medium.ttf` (editor monospace/IDE text)
+- **Licence text**: `XEngine.Editor/Resources/LICENSE-JetBrainsMono.txt` (verbatim upstream `OFL.txt`)
+
+### Space Grotesk
+
+- **Source**: https://github.com/floriankarsten/space-grotesk (tag `2.0.0`)
+- **Version**: 2.000 (font name table)
+- **Copyright**: "Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)" (font name table and upstream `OFL.txt` header)
+- **License**: SIL Open Font License 1.1 (SPDX: `OFL-1.1`)
+- **Location in this repo**: `XEngine.Editor/Resources/SpaceGrotesk-Bold.ttf` (editor display face)
+- **Licence text**: `XEngine.Editor/Resources/LICENSE-SpaceGrotesk.txt` (verbatim upstream `OFL.txt` at tag 2.0.0)
+
+### Audiowide
+
+- **Source**: https://github.com/google/fonts (`ofl/audiowide`)
+- **Version**: 1.003 (font name table)
+- **Copyright**: "Copyright (c) 2012 by Brian J. Bonislawsky DBA Astigmatic (AOETI) (astigma@astigmatic.com), with Reserved Font Name 'Audiowide'" (font name table and upstream `OFL.txt` header)
+- **License**: SIL Open Font License 1.1 (SPDX: `OFL-1.1`)
+- **Location in this repo**: `XEngine.Editor/Resources/Audiowide-Regular.ttf` (XENGINE wordmark/logo face, `XEngine.Editor/Core/EditorApplication.cs`)
+- **Licence text**: `XEngine.Editor/Resources/LICENSE-Audiowide.txt` (verbatim upstream `OFL.txt`)
+
+### Inter
+
+- **Source**: https://github.com/rsms/inter
+- **Version**: 3.009, `git-2c0637eac` (font name table)
+- **Copyright**: "Copyright 2019 The Inter project authors" (font name table); upstream licence header: "Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)"
+- **License**: SIL Open Font License 1.1 (SPDX: `OFL-1.1`)
+- **Location in this repo**: `XEngine.Editor/Resources/Inter-Regular.ttf`, `Inter-SemiBold.ttf` (editor UI face)
+- **Licence text**: `XEngine.Editor/Resources/Inter-LICENSE.txt` (pre-existing in-repo copy; content-identical to upstream `LICENSE.txt`)
+
+### Roboto Mono
+
+- **Source**: https://github.com/googlefonts/robotomono
+- **Version**: 3.000 (font name table)
+- **Copyright**: "Copyright 2015 The Roboto Mono Project Authors (https://github.com/googlefonts/robotomono)" (font name table)
+- **License**: Apache License 2.0 (SPDX: `Apache-2.0`). The shipped file's own `name` table declares "Licensed under the Apache License, Version 2.0" — v3.000 predates the upstream project's move to OFL-1.1, so Apache-2.0 is the licence of record for this copy.
+- **Location in this repo**: `XEngine.Editor/Resources/ConsoleRobotoMono-Regular.ttf` (console face)
+- **Licence text**: `XEngine.Editor/Resources/ConsoleRobotoMono-LICENSE.txt` (pre-existing in-repo copy; content-identical to https://www.apache.org/licenses/LICENSE-2.0.txt)
+
+### Fonts vendored inside Anthology sample trees (not built, not shipped)
+
+Vendored Anthology libraries (see above) carry sample projects with additional fonts that are not
+referenced by any engine/editor build and do not ship in installers. The Microsoft-supplied Arial
+7.00 / Consolas 7.00 files bundled by the upstream Paper and Scribe samples and the licence-less
+"Alamak!" Quill demo font were **removed** in IP-E1b (2026-12-18); the affected samples were
+repointed to permissively licensed fonts already present in the repository:
+
+- `ThirdParty/Paper/Samples/Shared/EmbeddedResources/` — Geist Regular (`OFL-1.1`, byte-identical
+  copy of `XEngine.Editor/Resources/Geist-Regular.ttf`) embedded by the Paper demo, with its
+  licence text (`LICENSE-Geist.txt`) next to the font; Font Awesome 6 Free regular/solid copies
+  (see above) remain embedded as fallback icon fonts.
+- `ThirdParty/Scribe/Samples/RaylibTest/Fonts/` — Geist Regular/Bold and JetBrains Mono Regular
+  (`OFL-1.1`, byte-identical copies of the files under `XEngine.Editor/Resources/` and
+  `ThirdParty/Origami/Samples/OpenTK/Fonts/`), each with its `LICENSE-*.txt` in the same folder.
+  The sample has no italic face; italic demo styles fall back to the Geist regular/bold faces.
+- `ThirdParty/Quill/Samples/Common/Fonts/` — Roboto 3.009 (`OFL-1.1` per its `name` table) and
+  Space Grotesk Medium (`OFL-1.1`, byte-identical copy of
+  `ThirdParty/Origami/Samples/OpenTK/Fonts/SpaceGrotesk-Medium.ttf`, with `LICENSE-SpaceGrotesk.txt`
+  next to it); the Quill samples use Roboto for body text and Space Grotesk as the second demo face.
+- Duplicate Geist / JetBrains Mono / Space Grotesk / Font Awesome copies also sit in the Origami
+  and Paper sample folders (all `OFL-1.1` / OFL+CC-BY families registered above).
+
+These copies are recorded here for completeness of the source-synced surface audit.

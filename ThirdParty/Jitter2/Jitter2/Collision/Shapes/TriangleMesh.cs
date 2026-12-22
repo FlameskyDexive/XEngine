@@ -135,6 +135,45 @@ public class TriangleMesh
     }
 
     /// <summary>
+    /// Restores triangle-mesh data that was cooked and serialized by an importer. The caller must
+    /// preserve the vertex array and every triangle's adjacency and normal fields exactly.
+    /// </summary>
+    public static TriangleMesh FromCooked(ReadOnlySpan<JVector> vertices, ReadOnlySpan<Triangle> triangles)
+    {
+        JVector[] vertexCopy = vertices.ToArray();
+        Triangle[] triangleCopy = triangles.ToArray();
+        for (int i = 0; i < vertexCopy.Length; i++)
+        {
+            JVector v = vertexCopy[i];
+            if (!Real.IsFinite(v.X) || !Real.IsFinite(v.Y) || !Real.IsFinite(v.Z))
+                throw new ArgumentException("Cooked triangle mesh contains a non-finite vertex.", nameof(vertices));
+        }
+        for (int i = 0; i < triangleCopy.Length; i++)
+        {
+            Triangle triangle = triangleCopy[i];
+            if ((uint)triangle.IndexA >= vertexCopy.Length || (uint)triangle.IndexB >= vertexCopy.Length
+                || (uint)triangle.IndexC >= vertexCopy.Length)
+                throw new ArgumentException("Cooked triangle mesh contains an out-of-range vertex index.", nameof(triangles));
+            if (!ValidNeighbor(triangle.NeighborA, triangleCopy.Length)
+                || !ValidNeighbor(triangle.NeighborB, triangleCopy.Length)
+                || !ValidNeighbor(triangle.NeighborC, triangleCopy.Length))
+                throw new ArgumentException("Cooked triangle mesh contains an out-of-range neighbor index.", nameof(triangles));
+            if (!Real.IsFinite(triangle.Normal.X) || !Real.IsFinite(triangle.Normal.Y) || !Real.IsFinite(triangle.Normal.Z)
+                || MathHelper.CloseToZero(triangle.Normal, (Real)1e-12))
+                throw new ArgumentException("Cooked triangle mesh contains an invalid normal.", nameof(triangles));
+        }
+        return new TriangleMesh(vertexCopy, triangleCopy);
+    }
+
+    private TriangleMesh(JVector[] cookedVertices, Triangle[] cookedTriangles)
+    {
+        vertices = cookedVertices;
+        indices = cookedTriangles;
+    }
+
+    private static bool ValidNeighbor(int index, int triangleCount) => index == -1 || (uint)index < triangleCount;
+
+    /// <summary>
     /// Creates a mesh from custom vertices (e.g. System.Numerics.Vector3) and indices.
     /// </summary>
     /// <typeparam name="TVertex">The unmanaged vertex type. It must have the same size as <see cref="JVector"/>.</typeparam>

@@ -11,7 +11,7 @@ namespace XEngine.Ai.Gateway;
 public sealed record GenRecipe(
     /// <summary>Provider name as registered in <see cref="GenProviderRegistry"/> (e.g. "meshy", "mock").</summary>
     string Provider,
-    /// <summary>Asset kind: model3d | motion | texture | sprite | skybox | sfx.</summary>
+    /// <summary>Asset kind: model3d | motion | texture | sprite | skybox | sfx | voice | music.</summary>
     string Kind,
     /// <summary>The natural-language prompt (or equivalent primary input).</summary>
     string Prompt,
@@ -34,8 +34,10 @@ public sealed record GenRecipe(
         public const string Sprite = "sprite";
         public const string Skybox = "skybox";
         public const string Sfx = "sfx";
+        public const string Voice = "voice";
+        public const string Music = "music";
 
-        public static readonly IReadOnlyList<string> All = new[] { Model3d, Motion, Texture, Sprite, Skybox, Sfx };
+        public static readonly IReadOnlyList<string> All = new[] { Model3d, Motion, Texture, Sprite, Skybox, Sfx, Voice, Music };
     }
 
     /// <summary>

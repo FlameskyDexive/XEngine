@@ -36,19 +36,7 @@ public class LayerMaskPropertyEditor : PropertyEditor
         foreach (int i in validIndices)
             if (mask.HasLayer(i)) selected.Add(i);
 
-        // Height(Auto) so the multi-select trigger's chip wrapping reflows the column instead of
-        // overflowing and overlapping the next field.
-        using (paper.Row(id).Height(UnitValue.Auto).MinHeight(rh).Padding(m.PaddingLarge, m.PaddingLarge, 0, 0).RowBetween(m.Padding).Enter())
-        {
-            if (!string.IsNullOrEmpty(label))
-            {
-                paper.Box($"{id}_lbl")
-                    .Width(m.LabelWidth).Height(rh).Margin(0, 0, UnitValue.Stretch(), UnitValue.Stretch())
-                    .IsNotInteractable()
-                    .Text(label, font).TextColor(Origami.Current.Ink.C300)
-                    .FontSize(m.FontSize).Alignment(TextAlignment.MiddleLeft).TextTruncate();
-            }
-
+        EditorGUI.Row(paper, id, label, () =>
             Origami.MultiDropdown<int>(paper, $"{id}_md", selected, picked =>
                 {
                     var updated = LayerMask.Nothing;
@@ -59,7 +47,52 @@ public class LayerMaskPropertyEditor : PropertyEditor
                 .Height(rh)
                 .SummaryFormat("{0} layers")
                 .Searchable()
-                .Show();
-        }
+                .Show());
+    }
+}
+
+[CustomPropertyEditor(typeof(RenderingLayerMask))]
+public class RenderingLayerMaskPropertyEditor : PropertyEditor
+{
+    private static readonly int[] s_allIndices = BuildIndices();
+
+    private static int[] BuildIndices()
+    {
+        var arr = new int[RenderingLayerMask.Count];
+        for (int i = 0; i < arr.Length; i++) arr[i] = i;
+        return arr;
+    }
+
+    public override void OnGUI(Paper paper, string id, string label, object? value, Action<object?> onChange, int depth)
+        => Draw(paper, id, label, value is RenderingLayerMask rlm ? rlm : RenderingLayerMask.Everything, onChange);
+
+    internal static void Draw(Paper paper, string id, string label, RenderingLayerMask mask,
+        Action<object?> onChange, bool mixed = false)
+    {
+        var m = Origami.Current.Metrics;
+        float rh = m.RowHeight;
+        var names = RenderingLayerMask.Names;
+        var selected = new List<int>(RenderingLayerMask.Count);
+        for (int i = 0; i < RenderingLayerMask.Count; i++)
+            if (mask.HasLayer(i)) selected.Add(i);
+
+        string summary = mixed ? "—"
+            : selected.Count == 0 ? "Nothing"
+            : selected.Count == RenderingLayerMask.Count ? "Everything"
+            : selected.Count == 1 && selected[0] < names.Length ? names[selected[0]]
+            : "Mixed...";
+
+        EditorGUI.Row(paper, id, label, () =>
+            Origami.MultiDropdown<int>(paper, $"{id}_md", selected, picked =>
+                {
+                    var updated = RenderingLayerMask.Nothing;
+                    foreach (int i in picked) updated.SetLayer(i);
+                    onChange(updated);
+                }, s_allIndices)
+                .Display(i => i < names.Length ? names[i] : $"Layer{i}")
+                .Height(rh)
+                .Placeholder(mixed ? "—" : "Nothing")
+                .TriggerText(summary)
+                .Show());
     }
 }

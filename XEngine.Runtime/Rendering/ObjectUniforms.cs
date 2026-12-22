@@ -43,6 +43,12 @@ internal struct ObjectUniformsData
     // Skinned-draw bone count (SkinnedMeshRenderer props "boneCount"), mirrors the tail
     // int boneCount member of the HLSL ObjectUniforms cbuffer. 0 = unskinned draws.
     [FieldOffset(336)] public int BoneCount;
+    // Per-renderer shadow reception toggle (1 = receive shadows, 0 = ignore real-time shadows).
+    [FieldOffset(340)] public float _ReceiveShadows;
+    // Per-renderer baked lighting flags: bit0=HasDirLightmap, bit1=HasShadowMask, bits2..3=MixedLightingMode.
+    [FieldOffset(344)] public int _BakedLightingFlags;
+    // Signed LOD dither cross-fade (0 = off). See XEngineLodDitherClip in XEngineCG.
+    [FieldOffset(348)] public float _LodFade;
 #pragma warning restore IDE1006
 
     public static ObjectUniformsData Identity => new()
@@ -54,5 +60,6 @@ internal struct ObjectUniformsData
         // defaults to 0 (primary UV), which matches LightmapBinding's meshHasUV2-false fallback.
         // Everything (255) so draws that omit _RenderingLayerMask keep full lighting.
         _RenderingLayerMask = unchecked((int)RenderingLayerMask.Everything.Mask),
+        _ReceiveShadows = 1.0f,
     };
 }

@@ -25,9 +25,12 @@ public class CharacterController : MonoBehaviour
     }
 
     public ColliderShape Shape = ColliderShape.Cylinder;
+    public Float3 Center = Float3.Zero;
     public float Radius = 0.5f;
     public float Height = 1.8f;
     public float SkinWidth = 0.02f;
+    /// <summary>Collision layer mask used by movement sweeps, height/radius checks, and trigger queries.</summary>
+    public LayerMask CollisionLayerMask = LayerMask.Everything;
 
     /// <summary>
     /// Maximum angle in degrees for a surface to be considered walkable (default: 45 degrees).
@@ -245,36 +248,34 @@ public class CharacterController : MonoBehaviour
     private bool CheckShapeOverlap(Float3 position, float height, float radius)
     {
         float effectiveRadius = radius - SkinWidth;
+        Float3 origin = position + Center;
 
         if (Shape == ColliderShape.Capsule)
         {
-            Float3 bottom = position + new Float3(0, radius, 0);
-            Float3 top = position + new Float3(0, height - radius, 0);
-            return GameObject.Scene.Physics.CheckCapsule(bottom, top, effectiveRadius);
+            Float3 bottom = origin + new Float3(0, radius, 0);
+            Float3 top = origin + new Float3(0, height - radius, 0);
+            return GameObject.Scene.Physics.CheckCapsule(bottom, top, effectiveRadius, CollisionLayerMask);
         }
         else // Cylinder
         {
-            Float3 center = position + new Float3(0, height * 0.5f, 0);
-            return GameObject.Scene.Physics.CheckCylinder(center, effectiveRadius, height, Quaternion.Identity);
+            Float3 center = origin + new Float3(0, height * 0.5f, 0);
+            return GameObject.Scene.Physics.CheckCylinder(center, effectiveRadius, height, Quaternion.Identity, CollisionLayerMask);
         }
     }
 
     private Float3 GetShapeCenter(Float3 position)
     {
-        if (Shape == ColliderShape.Capsule)
-            return position + new Float3(0, Height * 0.5f, 0);
-        else // Cylinder
-            return position + new Float3(0, Height * 0.5f, 0);
+        return position + Center + new Float3(0, Height * 0.5f, 0);
     }
 
     private Float3 GetCapsuleBottom(Float3 position)
     {
-        return position + new Float3(0, Radius, 0);
+        return position + Center + new Float3(0, Radius, 0);
     }
 
     private Float3 GetCapsuleTop(Float3 position)
     {
-        return position + new Float3(0, Height - Radius, 0);
+        return position + Center + new Float3(0, Height - Radius, 0);
     }
 
     private float GetEffectiveRadius()
@@ -299,15 +300,14 @@ public class CharacterController : MonoBehaviour
             return false;
         }
 
-        Float3 top = position + new Float3(0, Height - Radius, 0);
         return GameObject.Scene.Physics.CapsuleCast(
             GetCapsuleBottom(position),
-            top,
+            GetCapsuleTop(position),
             GetEffectiveRadius(),
             direction,
             distance,
             out hitInfo,
-            LayerMask.Everything,
+            CollisionLayerMask,
             QueryTriggerInteraction.Ignore
         );
     }
@@ -549,12 +549,12 @@ public class CharacterController : MonoBehaviour
         if (Shape == ColliderShape.Capsule)
         {
             physics.OverlapCapsule(GetCapsuleBottom(position), GetCapsuleTop(position), GetEffectiveRadius(),
-                _overlapHits, LayerMask.Everything, QueryTriggerInteraction.Collide);
+                _overlapHits, CollisionLayerMask, QueryTriggerInteraction.Collide);
         }
         else
         {
             physics.OverlapCylinder(GetShapeCenter(position), GetEffectiveRadius(), Height, Quaternion.Identity,
-                _overlapHits, LayerMask.Everything, QueryTriggerInteraction.Collide);
+                _overlapHits, CollisionLayerMask, QueryTriggerInteraction.Collide);
         }
 
         _triggerScratch.Clear();

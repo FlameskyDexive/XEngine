@@ -14,6 +14,15 @@ namespace XEngine.Scribe
         // entry per quality serves every display size.
         public FontQuality Quality { get; }
 
+        // When > 0, this glyph is stored as a pixel-grid-aligned analytical coverage bitmap
+        // rasterized at RasterHalfPixels * 0.5f physical pixels (instead of a signed distance field).
+        public int RasterHalfPixels { get; }
+        public bool IsPixelCoverage => RasterHalfPixels > 0;
+
+        // Integer pixel offsets from snapped pen origin / baseline (Y-down) for pixel-coverage glyphs.
+        public int BitmapOffsetX { get; set; }
+        public int BitmapOffsetY { get; set; }
+
         // Atlas position (-1 if not in atlas)
         public int AtlasX { get; set; } = -1;
         public int AtlasY { get; set; } = -1;
@@ -29,7 +38,7 @@ namespace XEngine.Scribe
         public float V1 { get; set; }
 
         // The rasterized (padded) glyph region in FONT UNITS, Y up. Multiply by a per-size pixel
-        // scale (font.ScaleForPixelHeight) at draw time to obtain the on-screen quad relative to
+        // scale (font.ScaleForSize) at draw time to obtain the on-screen quad relative to
         // the pen origin. Includes the distance-field margin, so it is wider/taller than ink bounds.
         public double RegionX0 { get; set; }
         public double RegionY0 { get; set; }
@@ -38,25 +47,27 @@ namespace XEngine.Scribe
 
         public bool IsInAtlas => AtlasX >= 0 && AtlasY >= 0;
 
-        public AtlasGlyph(int codepoint, FontFile font, FontQuality quality)
+        public AtlasGlyph(int codepoint, FontFile font, FontQuality quality, int rasterHalfPixels = 0)
         {
             Codepoint = codepoint;
             GlyphIndex = font.FindGlyphIndex(codepoint);
             Font = font;
             Quality = quality;
+            RasterHalfPixels = rasterHalfPixels;
         }
 
-        private AtlasGlyph(FontFile font, int glyphIndex, FontQuality quality)
+        private AtlasGlyph(FontFile font, int glyphIndex, FontQuality quality, int rasterHalfPixels = 0)
         {
             Codepoint = 0; // shaped/substituted glyph - no single source codepoint (e.g. a ligature)
             GlyphIndex = glyphIndex;
             Font = font;
             Quality = quality;
+            RasterHalfPixels = rasterHalfPixels;
         }
 
         /// <summary>Creates a glyph directly from a glyph index (for shaped/substituted glyphs).</summary>
-        internal static AtlasGlyph FromGlyphIndex(FontFile font, int glyphIndex, FontQuality quality)
-            => new AtlasGlyph(font, glyphIndex, quality);
+        internal static AtlasGlyph FromGlyphIndex(FontFile font, int glyphIndex, FontQuality quality, int rasterHalfPixels = 0)
+            => new AtlasGlyph(font, glyphIndex, quality, rasterHalfPixels);
 
         // Cached by glyph INDEX (not codepoint): the distance field is identical regardless of which
         // codepoint mapped to the glyph, and substituted glyphs (ligatures) have no codepoint at all.
@@ -64,12 +75,14 @@ namespace XEngine.Scribe
         {
             public readonly int GlyphIndex;
             public readonly FontQuality Quality;
+            public readonly int RasterHalfPixels;
             private readonly FontFile fontFace;
 
-            public CacheKey(int glyphIndex, FontQuality quality, FontFile fontFace)
+            public CacheKey(int glyphIndex, FontQuality quality, FontFile fontFace, int rasterHalfPixels = 0)
             {
                 GlyphIndex = glyphIndex;
                 Quality = quality;
+                RasterHalfPixels = rasterHalfPixels;
                 this.fontFace = fontFace;
             }
 
@@ -77,6 +90,7 @@ namespace XEngine.Scribe
             {
                 return GlyphIndex == other.GlyphIndex &&
                        Quality == other.Quality &&
+                       RasterHalfPixels == other.RasterHalfPixels &&
                        ReferenceEquals(fontFace, other.fontFace);
             }
 
@@ -89,6 +103,7 @@ namespace XEngine.Scribe
                     int hash = 17;
                     hash = hash * 23 + GlyphIndex;
                     hash = hash * 23 + (int)Quality;
+                    hash = hash * 23 + RasterHalfPixels;
                     hash = hash * 23 + (fontFace?.GetHashCode() ?? 0);
                     return hash;
                 }

@@ -29,11 +29,14 @@
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <TextBlock Text="{Binding VersionText}" FontWeight="Medium"
                              Foreground="{DynamicResource HubTextPrimaryBrush}" />
-                  <Border Classes="chip chipChannelPreview" IsVisible="{Binding IsPreview}" CornerRadius="4" Padding="6,2">
-                    <TextBlock Text="{ReflectionBinding [installations.channel.preview], Source={x:Static loc:Loc.Instance}}" FontSize="10" />
+                  <Border Classes="chip chipChannelAlpha" IsVisible="{Binding IsAlpha}" CornerRadius="4" Padding="6,2">
+                    <TextBlock Text="{Binding StageText}" FontSize="10" />
                   </Border>
-                  <Border Classes="chip chipChannelStable" IsVisible="{Binding IsStable}" CornerRadius="4" Padding="6,2">
-                    <TextBlock Text="{ReflectionBinding [installations.channel.stable], Source={x:Static loc:Loc.Instance}}" FontSize="10" />
+                  <Border Classes="chip chipChannelBeta" IsVisible="{Binding IsBeta}" CornerRadius="4" Padding="6,2">
+                    <TextBlock Text="{Binding StageText}" FontSize="10" />
+                  </Border>
+                  <Border Classes="chip chipChannelRelease" IsVisible="{Binding IsRelease}" CornerRadius="4" Padding="6,2">
+                    <TextBlock Text="{Binding StageText}" FontSize="10" />
                   </Border>
                 </StackPanel>
                 <TextBlock Grid.Column="1" Classes="settingHint" VerticalAlignment="Center"
@@ -87,13 +90,17 @@
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <TextBlock Text="{Binding VersionText}" FontWeight="Medium"
                              Foreground="{DynamicResource HubTextPrimaryBrush}" />
-                  <Border Classes="chip chipChannelPreview" IsVisible="{Binding IsPreview}"
+                  <Border Classes="chip chipChannelAlpha" IsVisible="{Binding IsAlpha}"
                           CornerRadius="4" Padding="6,2">
-                    <TextBlock Text="{Binding ChannelText}" FontSize="10" />
+                    <TextBlock Text="{Binding StageText}" FontSize="10" />
                   </Border>
-                  <Border Classes="chip chipChannelStable" IsVisible="{Binding IsStable}"
+                  <Border Classes="chip chipChannelBeta" IsVisible="{Binding IsBeta}"
                           CornerRadius="4" Padding="6,2">
-                    <TextBlock Text="{Binding ChannelText}" FontSize="10" />
+                    <TextBlock Text="{Binding StageText}" FontSize="10" />
+                  </Border>
+                  <Border Classes="chip chipChannelRelease" IsVisible="{Binding IsRelease}"
+                          CornerRadius="4" Padding="6,2">
+                    <TextBlock Text="{Binding StageText}" FontSize="10" />
                   </Border>
                 </StackPanel>
                 <TextBlock Text="{ReflectionBinding [installations.defaultBadge], Source={x:Static loc:Loc.Instance}}"

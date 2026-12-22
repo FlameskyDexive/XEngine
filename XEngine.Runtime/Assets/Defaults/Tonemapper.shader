@@ -17,6 +17,7 @@ Variants
 Properties
 {
 	_FlipY ("Flip Render Target Y", Float) = 0
+	_ForceOpaqueAlpha ("Force Opaque Alpha", Float) = 0
 }
 
 Pass "Tonemapper"
@@ -24,7 +25,8 @@ Pass "Tonemapper"
     Tags { "RenderOrder" = "Opaque" }
 
     // Rasterizer culling mode
-    Blend Alpha
+    // Fullscreen LDR write must never alpha-blend against the destination target.
+    Blend Off
     Cull None
     ZTest Off
     ZWrite Off
@@ -52,6 +54,7 @@ Pass "Tonemapper"
 		uniform float Contrast;
 		uniform float Saturation;
 		uniform float _FlipY;
+		uniform float _ForceOpaqueAlpha;
 
 		uniform sampler2D _MainTex;
 
@@ -317,15 +320,8 @@ Pass "Tonemapper"
 
 			color = Tonemap(color);
 
-			// Exact display encoding preserves low-intensity linear particles.
-            #if defined(TONEMAP_NONE)
-            color = mix(1.055 * pow(color, vec3(1.0 / 2.4)) - vec3(0.055),
-                        12.92 * color, lessThanEqual(color, vec3(0.0031308)));
-            #else
-            color = linearToGammaSpace(color);
-            #endif
-
-			OutputColor = contrastMatrix() * saturationMatrix() * vec4(color, base.a);
+			vec4 adjusted = contrastMatrix() * saturationMatrix() * vec4(color, 1.0);
+			OutputColor = vec4(adjusted.rgb, mix(base.a, 1.0, _ForceOpaqueAlpha));
 		}
 	}
 
@@ -364,7 +360,7 @@ Pass "Tonemapper"
 			float Contrast;
 			float Saturation;
 			float _FlipY;
-			float Padding;
+			float _ForceOpaqueAlpha;
 		};
 
 		Texture2D _MainTex : register(t0);
@@ -400,14 +396,14 @@ Pass "Tonemapper"
 		}
 
 		static const float3x3 ACESInputMat = float3x3(
-			0.59719, 0.07600, 0.02840,
-			0.35458, 0.90834, 0.13383,
-			0.04823, 0.01566, 0.83777);
+			0.59719, 0.35458, 0.04823,
+			0.07600, 0.90834, 0.01566,
+			0.02840, 0.13383, 0.83777);
 
 		static const float3x3 ACESOutputMat = float3x3(
-			1.60475, -0.10208, -0.00327,
-			-0.53108, 1.10813, -0.07276,
-			-0.07367, -0.00605, 1.07602);
+			1.60475, -0.53108, -0.07367,
+			-0.10208, 1.10813, -0.00605,
+			-0.00327, -0.07276, 1.07602);
 
 		float3 RRTAndODTFit(float3 value)
 		{
@@ -517,10 +513,10 @@ Pass "Tonemapper"
 		{
 			float t = (1.0 - Contrast) * 0.5;
 			return float4x4(
-				Contrast, 0, 0, 0,
-				0, Contrast, 0, 0,
-				0, 0, Contrast, 0,
-				t, t, t, 1);
+				Contrast, 0, 0, t,
+				0, Contrast, 0, t,
+				0, 0, Contrast, t,
+				0, 0, 0, 1);
 		}
 
 		float4x4 saturationMatrix()
@@ -545,15 +541,8 @@ Pass "Tonemapper"
 			float2 sampleCoords = float2(pixelUV.x, lerp(pixelUV.y, 1.0 - pixelUV.y, _FlipY));
 			float4 base = _MainTex.Sample(_MainTexSampler, sampleCoords);
 			float3 color = Tonemap(base.rgb);
-			#if defined(TONEMAP_NONE)
-			float3 high = 1.055 * pow(color, float3(1.0 / 2.4, 1.0 / 2.4, 1.0 / 2.4)) - 0.055;
-			color = float3(color.r <= 0.0031308 ? 12.92 * color.r : high.r,
-			               color.g <= 0.0031308 ? 12.92 * color.g : high.g,
-			               color.b <= 0.0031308 ? 12.92 * color.b : high.b);
-			#else
-			color = linearToGammaSpace(color);
-			#endif
-			return mul(contrastMatrix(), mul(saturationMatrix(), float4(color, base.a)));
+			float4 adjusted = mul(contrastMatrix(), mul(saturationMatrix(), float4(color, 1.0)));
+			return float4(adjusted.rgb, lerp(base.a, 1.0, _ForceOpaqueAlpha));
 		}
 	}
 	ENDSLANG

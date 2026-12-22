@@ -20,6 +20,12 @@ public sealed class ParticleCustomDataModule : ParticleSystemModule
     public MinMaxCurve Custom1W = new(0f);
     public bool Custom1ToUV0ZW;
 
+    public int Custom2ComponentCount = 4;
+    public MinMaxCurve Custom2X = new(0f);
+    public MinMaxCurve Custom2Y = new(0f);
+    public MinMaxCurve Custom2Z = new(0f);
+    public MinMaxCurve Custom2W = new(0f);
+
     public override void OnParticleSpawn(ref Particle particle, Random random) =>
         OnParticleUpdate(ref particle, 0f);
 
@@ -28,6 +34,7 @@ public sealed class ParticleCustomDataModule : ParticleSystemModule
         if (!Enabled)
         {
             particle.Custom1 = Float4.Zero;
+            particle.Custom2 = Float4.Zero;
             return;
         }
 
@@ -37,6 +44,11 @@ public sealed class ParticleCustomDataModule : ParticleSystemModule
             Custom1ComponentCount > 1 ? Evaluate(Custom1Y, time, particle.RandomSeed, 1u) : 0f,
             Custom1ComponentCount > 2 ? Evaluate(Custom1Z, time, particle.RandomSeed, 2u) : 0f,
             Custom1ComponentCount > 3 ? Evaluate(Custom1W, time, particle.RandomSeed, 3u) : 0f);
+        particle.Custom2 = new Float4(
+            Custom2ComponentCount > 0 ? Evaluate(Custom2X, time, particle.RandomSeed, 4u) : 0f,
+            Custom2ComponentCount > 1 ? Evaluate(Custom2Y, time, particle.RandomSeed, 5u) : 0f,
+            Custom2ComponentCount > 2 ? Evaluate(Custom2Z, time, particle.RandomSeed, 6u) : 0f,
+            Custom2ComponentCount > 3 ? Evaluate(Custom2W, time, particle.RandomSeed, 7u) : 0f);
     }
 
     private static float Evaluate(MinMaxCurve curve, float time, uint seed, uint component)

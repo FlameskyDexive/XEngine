@@ -6,9 +6,7 @@
 // and runs the default task list. Callers that want custom build steps can pass their own task list
 // to the Build overload.
 //
-// Independent rewrite informed by YooAsset's BundleBuilder and Unity's SBP ContentPipeline
-// (Apache-2.0 / Unity Companion License respectively); XEngine's pipeline framework, task contracts,
-// and context-object model are independent under MIT.
+// XEngine's pipeline framework, task contracts, and context-object model are independent under MIT.
 
 using System;
 using System.Collections.Generic;

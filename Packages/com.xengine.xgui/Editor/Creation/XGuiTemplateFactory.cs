@@ -256,6 +256,8 @@ internal static class XGuiTemplateFactory
             "CanvasRenderer" => typeof(CanvasRenderer),
             "EventSystem" => typeof(EventSystem),
             "StandaloneInputModule" => typeof(StandaloneInputModule),
+            "InputSystemUIInputModule" => typeof(InputSystemUIInputModule),
+            "GraphicRaycaster" => typeof(GraphicRaycaster),
             "Image" => typeof(Image),
             "RawImage" => typeof(RawImage),
             "Text" => typeof(Text),

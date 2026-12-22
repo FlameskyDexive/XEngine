@@ -57,6 +57,10 @@ public static class ScriptAssemblyManager
     private static DllImportResolver? s_nativeResolver;
     private static string s_pluginLoadDir = "";
 
+    // The user assemblies' output folder. NuGet packages declared in Directory.Build.props are
+    // copied here, so it is probed for dependencies the script context cannot resolve.
+    private static string s_dependencyProbeDir = "";
+
     /// <summary>Signal that scripts have changed and need recompilation.</summary>
     public static void RequestRecompile()
     {
@@ -422,6 +426,7 @@ public static class ScriptAssemblyManager
         s_managedPlugins.Clear();
         s_nativePlugins.Clear();
         s_pluginLoadDir = Path.Combine(project.ScriptAssemblyPath, ".loaded");
+        s_dependencyProbeDir = project.ScriptAssemblyPath;
 
         foreach (var plugin in PluginScanner.ScanAll(project))
         {
@@ -436,24 +441,52 @@ public static class ScriptAssemblyManager
 
     private static Assembly? ResolveManagedPlugin(AssemblyLoadContext context, AssemblyName name)
     {
-        if (name.Name == null || !s_managedPlugins.TryGetValue(name.Name, out var path) || !File.Exists(path))
-            return null;
+        if (name.Name == null) return null;
 
+        // Managed plugins shipped with the project (Assets/ or a package) win.
+        if (s_managedPlugins.TryGetValue(name.Name, out var path) && File.Exists(path))
+        {
+            Assembly? plugin = LoadUnlockedCopy(context, path, name.Name, "plugin");
+            if (plugin != null) return plugin;
+        }
+
+        // Then the dependencies MSBuild put next to the user assemblies: NuGet packages declared in
+        // Directory.Build.props. Only the user assembly itself is copied into this context, so
+        // without this probe a script that references such a package loads with an unresolvable
+        // dependency - game code calling into the package fails at run time, and a Tests assembly
+        // that uses a test framework takes the whole project open down with it during type scanning.
+        if (!string.IsNullOrEmpty(s_dependencyProbeDir))
+        {
+            string candidate = Path.Combine(s_dependencyProbeDir, name.Name + ".dll");
+            if (File.Exists(candidate))
+                return LoadUnlockedCopy(context, candidate, name.Name, "dependency");
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Copies <paramref name="sourcePath"/> into the unlocked load directory under a unique name
+    /// and loads that copy into <paramref name="context"/>, so the source stays writable for
+    /// rebuilds. <paramref name="kind"/> only labels the copy.
+    /// </summary>
+    private static Assembly? LoadUnlockedCopy(AssemblyLoadContext context, string sourcePath, string assemblyName, string kind)
+    {
         try
         {
             // Copy to the unlocked .loaded directory (under ScriptAssemblies, NOT under Assets, so it
-            // is never rescanned as a plugin) so the source plugin stays writable.
+            // is never rescanned as a plugin) so the source file stays writable.
             string tempDir = string.IsNullOrEmpty(s_pluginLoadDir)
-                ? Path.Combine(Path.GetDirectoryName(path)!, ".loaded")
+                ? Path.Combine(Path.GetDirectoryName(sourcePath)!, ".loaded")
                 : s_pluginLoadDir;
             Directory.CreateDirectory(tempDir);
-            string tempPath = Path.Combine(tempDir, $"{name.Name}_{Guid.NewGuid():N}.dll");
-            File.Copy(path, tempPath, true);
+            string tempPath = Path.Combine(tempDir, $"{assemblyName}_{kind}_{Guid.NewGuid():N}.dll");
+            File.Copy(sourcePath, tempPath, true);
             return context.LoadFromAssemblyPath(tempPath);
         }
         catch (Exception ex)
         {
-            Runtime.Debug.LogError($"[ScriptAssemblyManager] Failed to resolve managed plugin '{name.Name}': {ex.Message}");
+            Runtime.Debug.LogError($"[ScriptAssemblyManager] Failed to resolve {kind} '{assemblyName}': {ex.Message}");
             return null;
         }
     }

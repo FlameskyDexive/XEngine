@@ -13,6 +13,7 @@ namespace XEngine.Runtime;
 /// Axis-aligned XY occluder for <see cref="Light2D"/> (M22). Full size is <see cref="Size"/> scaled
 /// by lossy XY scale. Used by both CPU <see cref="Light2D.EvaluateAt"/> and the GPU shadow mask.
 /// </summary>
+[ExecuteAlways]
 [AddComponentMenu("Rendering/Shadow Caster 2D")]
 [ComponentIcon("\uf1ad")]
 public sealed class ShadowCaster2D : MonoBehaviour

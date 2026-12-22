@@ -9,20 +9,24 @@
 //     +0 : Position.xyz, Range
 //     +1 : Color.rgb,    Intensity
 //     +2 : Direction.xyz, TypeAndFlags   (low 2 bits: type, bit 2: ShadowEnabled, bit 3: CookieEnabled,
-//                                          bits 8-15: RenderingLayerMask)
+//                                          bits 8-15: RenderingLayerMask; LBVH_DecodeInt)
 //     +3 : SpotCos, InnerSpotCos, ShadowBias, ShadowNormalBias
 //          (fetched when type==Spot OR ShadowEnabled OR CookieEnabled)
-//     +4 : ShadowStrength, ShadowQuality, ShadowSlotAsFloat, CookieIntensity
+//     +4 : ShadowStrength, ShadowQuality, ShadowSlot (LBVH_DecodeInt), CookieIntensity
 //          (fetched when ShadowEnabled OR CookieEnabled)
 //     +5 : CookieRect (atlas uv min.xy, size.zw) when CookieEnabled
 //
 // NODE TEXTURE (RGBA32F, square, power-of-2 width):
 //   node n, linear texel base = n * 2:
-//     +0 : Min.xyz, Hit  (floatBitsToInt to recover signed int)
-//     +1 : Max.xyz, Miss
+//     +0 : Min.xyz, Hit  (LBVH_DecodeInt)
+//     +1 : Max.xyz, Miss (LBVH_DecodeInt)
 //
 //   Internal: Hit = first child index. Miss = "escape" index (-1 = traversal complete).
 //   Leaf:     Hit = -(slot + 1).         Miss = escape.
+//
+// Every integer in these textures is packed by LightDataEncoding.Encode (CPU) and read back with
+// LBVH_DecodeInt: the raw bit pattern of a small integer is a denormal, which GPUs that flush
+// denormals to zero on load read as 0.
 
 #ifndef XENGINE_LIGHT_BVH
 #define XENGINE_LIGHT_BVH
@@ -84,6 +88,13 @@ ivec2 LBVH_Coord(int linearIdx, int dim, int shift)
     return ivec2(linearIdx & mask, linearIdx >> shift);
 }
 
+// Reads back an integer packed by LightDataEncoding.Encode: (value + 2^22) in the mantissa of a
+// normal float, so GPUs that flush denormals to zero on load never see a small integer become 0.
+int LBVH_DecodeInt(float stored)
+{
+    return (floatBitsToInt(stored) & 0x007FFFFF) - 4194304;
+}
+
 // Lazy load: only fetch the texels each light type / shadow state actually needs. An unshadowed
 // point light reads 3 texels; a shadowed spot light reads 5. Particle systems with hundreds of
 // unshadowed point lights save ~40 % of light-data bandwidth here.
@@ -94,7 +105,7 @@ LightSample LBVH_FetchLight(sampler2D tex, int dim, int shift, int slot)
     vec4 t1 = texelFetch(tex, LBVH_Coord(base + 1, dim, shift), 0);
     vec4 t2 = texelFetch(tex, LBVH_Coord(base + 2, dim, shift), 0);
 
-    int typeAndFlags = floatBitsToInt(t2.w);
+    int typeAndFlags = LBVH_DecodeInt(t2.w);
     int type = typeAndFlags & 3;
     int shadowEnabled = (typeAndFlags >> 2) & 1;
     int cookieEnabled = (typeAndFlags >> 3) & 1;
@@ -136,7 +147,7 @@ LightSample LBVH_FetchLight(sampler2D tex, int dim, int shift, int slot)
         vec4 t4 = texelFetch(tex, LBVH_Coord(base + 4, dim, shift), 0);
         L.ShadowStrength = t4.x;
         L.ShadowQuality  = t4.y;
-        L.ShadowSlot     = floatBitsToInt(t4.z);
+        L.ShadowSlot     = LBVH_DecodeInt(t4.z);
         L.CookieIntensity = t4.w;
     }
     else
@@ -181,8 +192,8 @@ int LBVH_Next(inout LBVH_Iter it, sampler2D nodeTex, int dim, int shift, vec3 wo
         vec4 lo = texelFetch(nodeTex, LBVH_Coord(base + 0, dim, shift), 0);
         vec4 hi = texelFetch(nodeTex, LBVH_Coord(base + 1, dim, shift), 0);
 
-        int hitNext  = floatBitsToInt(lo.w);
-        int missNext = floatBitsToInt(hi.w);
+        int hitNext  = LBVH_DecodeInt(lo.w);
+        int missNext = LBVH_DecodeInt(hi.w);
 
         if (hitNext < 0)
         {

@@ -3,8 +3,7 @@ using System;
 using XEngine.Editor.Core;
 using XEngine.Editor.GUI;
 using XEngine.Editor.GUI.Registries;
-using static XEngine.Editor.GUI.EditorGUI;
-using XEngine.Editor.Projects;
+using XEngine.Rosetta;
 using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
@@ -14,49 +13,61 @@ using XEngine.Runtime.Resources;
 
 namespace XEngine.Editor.Inspector;
 
-/// <summary>
-/// Inspector for a Scene asset: shows what the scene references as a searchable, virtualized
-/// dependency table (icon + name + type, click a row to ping it in the project)
-/// </summary>
+/// <summary>Scene assets need only their path in Normal mode. Debug resolves the indexed
+/// dependencies without instantiating any of the scene's objects.</summary>
 [CustomAssetEditor(typeof(Scene))]
 public class SceneAssetEditor : AssetImporterEditor
 {
     // Resolved, de-duplicated list of true top-level asset references (cached per scene).
-    private Guid _cachedSceneGuid;
+    private AssetEntry? _cachedEntry;
+    private long _cachedRevision;
+    private Guid[]? _cachedDependencies;
+    internal override bool InspectFromMetadata => true;
     private readonly System.Collections.Generic.List<Guid> _refs = new();
+
+    public override AssetInspectorCapabilities Capabilities => new(
+        CanEdit: false,
+        HasImporterSettings: false,
+        SupportsSubAssets: false,
+        SupportsMultiEdit: false,
+        SupportsPreview: false,
+        PreviewKind: AssetPreviewKind.None,
+        ThumbnailKind: AssetPreviewKind.Scene);
 
     public override void OnGUI(Paper paper, string id, AssetEntry entry, EngineObject? asset)
     {
         var font = EditorTheme.DefaultFont;
         if (font == null) return;
-        var mono = EditorTheme.FontMono ?? font;
-        var m = Origami.Current.Metrics;
-        var db = EditorAssetBackend.Instance;
-        if (db == null) return;
+        EditorGUI.Row(paper, $"{id}_path", Loc.Get("inspector.path"), () =>
+            paper.Box($"{id}_path_value").Height(EditorTheme.RowHeight).Text(entry.Path, font)
+                .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
+                .Alignment(TextAlignment.MiddleLeft).TextTruncate());
+    }
 
-        if (entry.Guid != _cachedSceneGuid)
+    public override void OnInspectorGUI(Paper paper, string id, AssetEntry entry, EngineObject? asset,
+        in AssetInspectorContext context)
+    {
+        OnGUI(paper, id, entry, asset);
+        if (!context.Debug || EditorTheme.DefaultFont is not { } font
+            || EditorAssetBackend.Instance is not { } db) return;
+
+        if (!ReferenceEquals(entry, _cachedEntry) || entry.ImportRevision != _cachedRevision
+            || !ReferenceEquals(entry.Dependencies, _cachedDependencies))
             RebuildRefs(entry, db);
 
         var deps = _refs;
-        string sceneName = System.IO.Path.GetFileNameWithoutExtension(entry.Path);
-
-        EditorGUI.SectionHeader(paper, $"{id}_hdr", "Scene", first: true);
-
-        // Quick-facts chips.
-        using (paper.Row($"{id}_stats").Height(UnitValue.Auto)
-            .Margin(m.PaddingLarge, m.PaddingLarge, 0, m.SpacingLarge).RowBetween(m.SpacingMedium).Enter())
-        {
-            EditorGUI.StatChip(paper, $"{id}_st_name", $"{EditorIcons.Shapes}  {sceneName}", font);
-            EditorGUI.StatChip(paper, $"{id}_st_deps", $"{deps.Count} reference{(deps.Count == 1 ? "" : "s")}", font);
-            paper.Box($"{id}_st_pad").Height(1).IsNotInteractable();
-        }
-
-        EditorGUI.SectionHeader(paper, $"{id}_deps_hdr", "References");
+        var mono = EditorTheme.FontMono ?? font;
+        var m = Origami.Current.Metrics;
+        EditorGUI.Row(paper, $"{id}_guid", Loc.Get("inspector.guid"), () =>
+            paper.Box($"{id}_guid_value").Height(EditorTheme.RowHeight).Text(entry.Guid.ToString(), mono)
+                .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
+                .Alignment(TextAlignment.MiddleLeft).TextTruncate());
+        EditorGUI.SectionHeader(paper, $"{id}_deps_hdr", $"{Loc.Get("inspector.scene_references")} ({deps.Count})");
 
         if (deps.Count == 0)
         {
             paper.Box($"{id}_deps_empty").Height(40).Margin(m.PaddingLarge, m.PaddingLarge, 0, 0)
-                .IsNotInteractable().Text("This scene references no assets.", font)
+                .IsNotInteractable().Text(Loc.Get("inspector.scene_no_references"), font)
                 .TextColor(EditorTheme.Ink300).FontSize(EditorTheme.FontSizeSmall)
                 .Alignment(TextAlignment.MiddleLeft);
             return;
@@ -64,16 +75,17 @@ public class SceneAssetEditor : AssetImporterEditor
 
         float rowH = EditorTheme.RowHeight + 4f;
         float tableH = 26f + Math.Clamp(deps.Count, 1, 14) * rowH;
+        float tableW = context.Width > 0 ? context.Width - 2 * m.PaddingLarge - 16f : 400f;
 
         using (paper.Box($"{id}_deps_wrap").Height(UnitValue.Auto)
             .Margin(m.PaddingLarge, m.PaddingLarge, 0, m.SpacingLarge).Enter())
         {
             Origami.Table(paper, $"{id}_deps_tbl", -1, _ => { })
                 .Bordered(true)
-                .Scroll(400f, tableH).RowHeight(rowH)
+                .Scroll(tableW, tableH).RowHeight(rowH)
                 .Virtualize()
-                .Column("Asset", 2.2f)
-                .Column("Type", 1f)
+                .Column(Loc.Get("inspector.scene_asset"), 2.2f)
+                .Column(Loc.Get("inspector.type"), 1f)
                 .OnRowActivate(i => Selection.Ping(deps[i]))
                 .RowCount(deps.Count)
                 .CellContent((row, col) => DrawDepCell(paper, font, mono, rowH, deps[row], col, db))
@@ -85,12 +97,14 @@ public class SceneAssetEditor : AssetImporterEditor
     // so the list shows real asset references instead of sub-asset GUIDs that read as "Missing".
     private void RebuildRefs(AssetEntry entry, EditorAssetBackend db)
     {
-        _cachedSceneGuid = entry.Guid;
+        _cachedEntry = entry;
+        _cachedRevision = entry.ImportRevision;
+        _cachedDependencies = entry.Dependencies;
         _refs.Clear();
         var seen = new System.Collections.Generic.HashSet<Guid>();
         foreach (var dep in entry.Dependencies)
         {
-            if (dep == entry.Guid) continue; // don't list the scene itself
+            if (dep == Guid.Empty || dep == entry.Guid) continue; // don't list the scene itself
 
             Guid top;
             if (BuiltInAssets.IsBuiltIn(dep))
@@ -101,7 +115,7 @@ public class SceneAssetEditor : AssetImporterEditor
                 top = path != null ? (db.GetEntry(path)?.Guid ?? dep) : dep;
             }
 
-            if (seen.Add(top))
+            if (top != entry.Guid && seen.Add(top))
                 _refs.Add(top);
         }
     }

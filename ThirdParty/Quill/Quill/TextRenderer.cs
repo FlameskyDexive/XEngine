@@ -46,6 +46,19 @@ namespace XEngine.Quill
         /// The padding between glyphs in the atlas. Default is 1.
         /// </summary>
         public int AtlasPadding = 1;
+
+        /// <summary>
+        /// Rasterize small UI glyphs (&lt;= <see cref="MaxPixelGridFontSize"/> physical px) directly
+        /// into pixel-grid-aligned analytical coverage bitmaps in the shared atlas (UV + 4.0) for
+        /// crisp native-grade UI text without SDF bilinear downsampling blur.
+        /// </summary>
+        public bool EnablePixelGridRasterization = true;
+
+        /// <summary>
+        /// Maximum physical pixel size (inclusive) that uses direct pixel-grid coverage bitmaps.
+        /// Larger sizes seamlessly use signed distance fields.
+        /// </summary>
+        public float MaxPixelGridFontSize = 28f;
     }
 
     /// <summary>
@@ -118,6 +131,8 @@ namespace XEngine.Quill
             _fontSystem.CacheLayouts = settings.UseLayoutCache;
             _fontSystem.MaxLayoutCacheSize = settings.MaxLayoutCacheSize;
             _fontSystem.Padding = settings.AtlasPadding;
+            _fontSystem.EnablePixelGridRasterization = settings.EnablePixelGridRasterization;
+            _fontSystem.MaxPixelGridFontSize = settings.MaxPixelGridFontSize;
         }
 
         /// <summary>
@@ -172,11 +187,19 @@ namespace XEngine.Quill
                 // so we skip the full affine evaluation entirely.
                 float ox = transform.E * fbScale;
                 float oy = transform.F * fbScale;
+                float snappedOx = MathF.Round(ox);
+                float snappedOy = MathF.Round(oy);
 
                 for (int i = 0; i < vertices.Length; i++)
                 {
                     var v = vertices[i];
-                    _runVertices.Add(new Vertex(new Float2(v.Position.X + ox, v.Position.Y + oy), v.TextureCoordinate + uvOffset, ToColor(v.Color)));
+                    // Scribe marks pixel-grid coverage vertices with UV >= 2.0 (so adding uvOffset
+                    // produces UV >= 4.0 for the shader). Snap translation to exact physical pixels
+                    // so every bitmap texel lands 1:1 on a framebuffer pixel center.
+                    bool isPixelCoverage = v.TextureCoordinate.X >= 2.0f;
+                    float tx = isPixelCoverage ? snappedOx : ox;
+                    float ty = isPixelCoverage ? snappedOy : oy;
+                    _runVertices.Add(new Vertex(new Float2(v.Position.X + tx, v.Position.Y + ty), v.TextureCoordinate + uvOffset, ToColor(v.Color)));
                 }
             }
             else

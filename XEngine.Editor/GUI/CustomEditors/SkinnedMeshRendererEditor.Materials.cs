@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using XEngine.Editor.Core;
+using XEngine.Editor.GUI;
 using XEngine.Editor.GUI.SceneView;
 using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
@@ -22,7 +23,12 @@ public partial class SkinnedMeshRendererEditor
     private static void DrawMaterials(Paper paper, string id, SkinnedMeshRenderer first, IReadOnlyList<object>? targets)
     {
         var font = EditorTheme.DefaultFont!;
-        float height = Origami.Current.Metrics.RowHeight;
+        var m = Origami.Current.Metrics;
+        float height = m.RowHeight;
+        bool unityInspector = EditorGUI.UsesCompactInspectorStyle;
+        float leftPadding = m.PaddingLarge + (unityInspector ? EditorGUI.CompactInspectorLeftGutterExtra : 0f);
+        float rightPadding = m.PaddingLarge + (unityInspector ? EditorGUI.CompactInspectorRightGutterExtra : 0f);
+        float rowGap = m.Fields?.RowSpacing ?? m.SpacingLarge;
         int common = first.Materials.Count, largest = common;
         if (targets != null)
             for (int i = 1; i < targets.Count; i++)
@@ -31,31 +37,47 @@ public partial class SkinnedMeshRendererEditor
                 common = Math.Min(common, count); largest = Math.Max(largest, count);
             }
         bool expanded;
-        using (paper.Row($"{id}_header").Height(height).Padding(8, 8, 0, 0).RowBetween(4).Enter())
+        // Align the Materials header chevron in the left gutter so "Materials" text lines up
+        // vertically with Mesh, Root Bone, and Element 0, and the size field aligns with right gutter.
+        float headerLeftPad = unityInspector ? MathF.Max(4f, leftPadding - 15f) : 8f;
+        using (paper.Row($"{id}_header").Height(height)
+            .Padding(headerLeftPad, unityInspector ? rightPadding : 8f, 0, 0)
+            .Margin(0, 0, 0, rowGap).RowBetween(4).Enter())
         {
-            var fold = paper.Row($"{id}_fold").Width(UnitValue.Stretch()).Height(height).RowBetween(4);
+            var fold = paper.Row($"{id}_fold").Width(UnitValue.Stretch()).Height(height).RowBetween(unityInspector ? 2 : 4);
             var handle = fold._handle;
             expanded = paper.GetElementStorage(handle, "expanded", true);
             fold.OnClick(expanded, (wasExpanded, _) => paper.SetElementStorage(handle, "expanded", !wasExpanded));
             using (fold.Enter())
             {
-                paper.Box($"{id}_caret").Width(10).Height(height).IsNotInteractable()
-                    .Text(expanded ? EditorIcons.CaretDown : EditorIcons.CaretRight, font)
-                    .TextColor(EditorTheme.Ink300).FontSize(10).Alignment(TextAlignment.MiddleCenter);
+                var caret = paper.Box($"{id}_caret").Width(unityInspector ? 13 : 10).Height(height).IsNotInteractable();
+                if (unityInspector)
+                {
+                    int foldId = handle.Data.ID;
+                    caret.Icon(paper, EditorFoldoutIcons.Instance.GetIcon(expanded,
+                        paper.IsElementHovered(foldId) && paper.IsPointerDown(PaperMouseBtn.Left),
+                        paper.IsElementFocused(foldId), paper.DisplayFramebufferScale.X),
+                        System.Drawing.Color.White, size: 13);
+                }
+                else
+                {
+                    caret.Text(expanded ? EditorIcons.CaretDown : EditorIcons.CaretRight, font)
+                        .TextColor(EditorTheme.Ink300).FontSize(10).Alignment(TextAlignment.MiddleCenter);
+                }
                 paper.Box($"{id}_label").Width(UnitValue.Stretch()).Height(height).IsNotInteractable()
-                    .Text("Materials", font).TextColor(EditorTheme.Ink400)
-                    .FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleLeft);
+                    .Text("Materials", font).TextColor(unityInspector ? Origami.Current.Ink.C300 : EditorTheme.Ink400)
+                    .FontSize(m.Fields?.FontSize ?? EditorTheme.FontSize).Alignment(TextAlignment.MiddleLeft);
             }
             Origami.TextField(paper, $"{id}_size", common == largest ? common.ToString(CultureInfo.InvariantCulture) : "", text =>
             {
                 if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int count))
                     TryResizeMaterials(MaterialTargets(first, targets), count);
-            }).Width(44).Height(height).Placeholder(common != largest ? "—" : "")
+            }).Width(unityInspector ? 40 : 44).Height(height).Placeholder(common != largest ? "—" : "")
                 .Delayed().SelectAllOnFocus().IntFilter().MaxLength(4).Show();
         }
         if (!expanded) return;
         if (common != largest)
-            paper.Box($"{id}_shared").Height(height).Padding(8, 8, 0, 0).Clip().IsNotInteractable()
+            paper.Box($"{id}_shared").Height(height).Padding(leftPadding, rightPadding, 0, 0).Clip().IsNotInteractable()
                 .Text($"Shared slots: {common}", font).TextColor(EditorTheme.Ink300)
                 .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
         for (int index = 0; index < common; index++)
@@ -74,10 +96,12 @@ public partial class SkinnedMeshRendererEditor
             {
                 var payload = MaterialSlotDragPayload.Capture(MaterialTargets(first, targets), slot);
                 if (payload != null) DragDrop.StartDrag(payload);
-            });
+            }, unity7MaterialSlot: true);
             if (row != null) DrawMaterialReorderTarget(paper, row, first, targets, slot);
         }
-        using (paper.Row($"{id}_footer").Height(height).Padding(8, 8, 0, 0).RowBetween(2).Enter())
+        using (paper.Row($"{id}_footer").Height(height)
+            .Padding(leftPadding, unityInspector ? rightPadding : 8f, 0, 0)
+            .Margin(0, 0, 0, rowGap).RowBetween(2).Enter())
         {
             paper.Box($"{id}_spacer").Width(UnitValue.Stretch()).Height(height).IsNotInteractable();
             MaterialListButton(paper, $"{id}_add", "+", height, largest < MaxMaterialSlots,

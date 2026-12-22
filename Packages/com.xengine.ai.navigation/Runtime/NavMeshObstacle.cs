@@ -33,6 +33,10 @@ public sealed class NavMeshObstacle : MonoBehaviour
     public Float3 Size = new(1f, 2f, 1f);
     public float Radius = 0.5f;
     public float Height = 2f;
+    /// <summary>Minimum world-space translation (meters) before re-carving the tile cache.</summary>
+    public float CarvingMoveThreshold = 0.1f;
+    /// <summary>Minimum angular change (degrees) before re-carving the tile cache.</summary>
+    public float CarvingAngleThreshold = 2f;
 
     private long _carveRef;
     private Float3 _lastPosition;
@@ -66,7 +70,19 @@ public sealed class NavMeshObstacle : MonoBehaviour
     public override void Update()
     {
         if (!_carved) return;
-        if (Transform.Position.Equals(_lastPosition) && Transform.Rotation.Equals(_lastRotation))
+        float moveThresh = MathF.Max(0f, CarvingMoveThreshold);
+        float movedSq = Float3.LengthSquared(Transform.Position - _lastPosition);
+        bool movedEnough = moveThresh <= 0f
+            ? !Transform.Position.Equals(_lastPosition)
+            : movedSq >= moveThresh * moveThresh;
+
+        float dot = MathF.Abs(Quaternion.Dot(Transform.Rotation, _lastRotation));
+        float angleDeg = MathF.Acos(Math.Clamp(dot, 0f, 1f)) * 2f * (180f / MathF.PI);
+        bool rotatedEnough = CarvingAngleThreshold <= 0f
+            ? !Transform.Rotation.Equals(_lastRotation)
+            : angleDeg >= CarvingAngleThreshold;
+
+        if (!movedEnough && !rotatedEnough)
             return;
         ApplyCarve();
     }

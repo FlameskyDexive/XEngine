@@ -55,6 +55,14 @@ public sealed class Texture2D : Texture, ISerializable
     /// </summary>
     public bool Srgb { get; set; } = true;
 
+    /// <summary>
+    /// Runtime-only hint for UI compositors (<c>UI.shader</c>): when true (e.g. an offscreen
+    /// preview RenderTexture already cleared to an opaque backdrop), composite the texture's RGB
+    /// as opaque (<c>alpha = 1</c>) instead of premultiplying by framebuffer alpha lowered by
+    /// transparent scene draws.
+    /// </summary>
+    public bool IgnoreAlphaInUi { get; set; }
+
     public Texture2D() : base(TextureType.Texture2D, TextureImageFormat.Color4b) { }
 
     /// <summary>
@@ -162,6 +170,28 @@ public sealed class Texture2D : Texture, ISerializable
 
         fixed (void* ptr = data.Span)
             Graphics.GetTexImage(Handle, 0, ptr);
+    }
+
+    /// <summary>
+    /// Gets the data of one mipmap level: the full image at level 0, each higher level half the size of
+    /// the one before, down to a single texel. The level's size is the texture's with its sides shifted
+    /// right by the level.
+    /// </summary>
+    /// <typeparam name="T">A struct with the same format as this <see cref="Texture2D"/>'s pixels.</typeparam>
+    /// <param name="data">A <see cref="Memory{T}"/> in which to write the level's pixel data.</param>
+    /// <param name="mipLevel">The mipmap level to read, 0 for the full image.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="mipLevel"/> is negative or beyond
+    /// the texture's last level.</exception>
+    public unsafe void GetData<T>(Memory<T> data, int mipLevel) where T : unmanaged
+    {
+        EnsureNotDisposed();
+        ArgumentOutOfRangeException.ThrowIfNegative(mipLevel);
+        uint size = Math.Max(Width, Height);
+        if (mipLevel >= System.Numerics.BitOperations.Log2(size) + 1)
+            throw new ArgumentOutOfRangeException(nameof(mipLevel), mipLevel, "The mipmap level is beyond the texture's last level.");
+
+        fixed (void* ptr = data.Span)
+            Graphics.GetTexImage(Handle, mipLevel, ptr);
     }
 
     public int GetSize()
@@ -284,6 +314,7 @@ public sealed class Texture2D : Texture, ISerializable
         compoundTag.Add("MinFilter", new((int)MinFilter));
         compoundTag.Add("MagFilter", new((int)MagFilter));
         compoundTag.Add("Wrap", new((int)WrapMode));
+        WriteSamplerParameters(compoundTag);
         compoundTag.Add("Srgb", new(Srgb));
         if (Texture.IsCompressedFormat(ImageFormat))
             throw new InvalidOperationException("Compressed textures must be serialized from their source payload.");
@@ -366,6 +397,7 @@ public sealed class Texture2D : Texture, ISerializable
 
         SetTextureFilters(MinFilter, MagFilter);
         SetWrapModes(Wrap, Wrap);
+        ReadSamplerParameters(value);
     }
 
     #region ImageMagick integration
@@ -400,6 +432,69 @@ public sealed class Texture2D : Texture, ISerializable
         }
     }
 
+    /// <summary>
+    /// Unity's "Alpha Is Transparency": spreads the colour of texels that are not fully transparent
+    /// into the fully transparent ones around them, <paramref name="passes"/> texel steps wide. In each
+    /// step a fully transparent texel takes the average colour of the four-neighbourhood texels that
+    /// carried a colour at the step's start; alpha is not touched. The colour under invisible texels is
+    /// usually black or white, and filtering and mipmaps would otherwise drag it to the edge of the
+    /// visible shape.
+    /// </summary>
+    /// <param name="rgbaPixels">Packed RGBA8 pixels, changed in place.</param>
+    /// <param name="width">The image width in texels.</param>
+    /// <param name="height">The image height in texels.</param>
+    /// <param name="passes">How many texel steps the colour may spread.</param>
+    /// <exception cref="ArgumentException">The buffer does not hold exactly <paramref name="width"/> ×
+    /// <paramref name="height"/> pixels.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="passes"/> is negative.</exception>
+    public static unsafe void DilateColorIntoTransparentTexels(Span<byte> rgbaPixels, uint width, uint height, int passes = 8)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(passes);
+        long count = (long)width * height;
+        if (rgbaPixels.Length != count * 4)
+            throw new ArgumentException("RGBA pixel data must hold exactly width x height pixels.", nameof(rgbaPixels));
+
+        // A texel carries a colour when it is not fully transparent or has taken one in an earlier step;
+        // "reached" adds the ones this step gave one to, so a step reads the step before it.
+        ulong[] carries = new ulong[(count + 63) >> 6];
+        ulong[] reached = new ulong[carries.Length];
+        for (long i = 0; i < count; i++)
+            if (rgbaPixels[(int)(i * 4) + 3] != 0) carries[i >> 6] |= 1UL << (int)(i & 63);
+        Array.Copy(carries, reached, carries.Length);
+
+        fixed (byte* pixels = rgbaPixels)
+        {
+            for (int pass = 0; pass < passes; pass++)
+            {
+                bool changed = false;
+                for (uint y = 0; y < height; y++)
+                    for (uint x = 0; x < width; x++)
+                    {
+                        long i = (long)y * width + x;
+                        if (Carries(reached, i)) continue;
+
+                        int red = 0, green = 0, blue = 0, neighbours = 0;
+                        if (x > 0 && Carries(carries, i - 1)) { byte* n = pixels + (i - 1) * 4; red += n[0]; green += n[1]; blue += n[2]; neighbours++; }
+                        if (x + 1 < width && Carries(carries, i + 1)) { byte* n = pixels + (i + 1) * 4; red += n[0]; green += n[1]; blue += n[2]; neighbours++; }
+                        if (y > 0 && Carries(carries, i - width)) { byte* n = pixels + (i - width) * 4; red += n[0]; green += n[1]; blue += n[2]; neighbours++; }
+                        if (y + 1 < height && Carries(carries, i + width)) { byte* n = pixels + (i + width) * 4; red += n[0]; green += n[1]; blue += n[2]; neighbours++; }
+                        if (neighbours == 0) continue;
+
+                        byte* texel = pixels + i * 4;
+                        texel[0] = (byte)((red + neighbours / 2) / neighbours);
+                        texel[1] = (byte)((green + neighbours / 2) / neighbours);
+                        texel[2] = (byte)((blue + neighbours / 2) / neighbours);
+                        reached[i >> 6] |= 1UL << (int)(i & 63);
+                        changed = true;
+                    }
+                if (!changed) return;
+                Array.Copy(reached, carries, carries.Length);
+            }
+        }
+
+        static bool Carries(ulong[] texels, long index) => (texels[index >> 6] & (1UL << (int)(index & 63))) != 0;
+    }
+
     private static void ValidateAlphaSource(TextureAlphaSource source)
     {
         if (source != TextureAlphaSource.None
@@ -411,62 +506,59 @@ public sealed class Texture2D : Texture, ISerializable
     }
 
 #if !XENGINE_MOBILE
+    private const float MagickQuantumRange = 65535f;
+
     /// <summary>
     /// Creates a <see cref="Texture2D"/> from a <see cref="MagickImage"/>.
     /// </summary>
     /// <param name="image">The image to create the <see cref="Texture2D"/> with.</param>
     /// <param name="generateMipmaps">Whether to generate mipmaps for the <see cref="Texture2D"/>.</param>
     public static Texture2D FromImage(MagickImage image, bool generateMipmaps = false, bool srgbSampling = false,
-        TextureAlphaSource alphaSource = TextureAlphaSource.FromInput)
+        TextureAlphaSource alphaSource = TextureAlphaSource.FromInput, bool preserveHighDynamicRange = false)
     {
         ArgumentNullException.ThrowIfNull(image);
         ValidateAlphaSource(alphaSource);
 
         image.Flip();
 
-        image.ColorSpace = ColorSpace.sRGB;
+        image.ColorSpace = preserveHighDynamicRange ? ColorSpace.RGB : ColorSpace.sRGB;
         image.ColorType = ColorType.TrueColorAlpha;
 
-        // Magick.NET-Q8's native quantum is 8-bit, so this is always the actual decoded precision
-        // regardless of source depth - a 16-bit PNG/.hdr/.exr source is quantized to 8-bit here (a
-        // library limitation, not a choice this code makes).
-        //
-        // Read straight from Magick's own pixel cache instead of ToByteArray(PixelMapping.RGBA),
-        // which would allocate a whole extra managed byte[] just to re-pack data that's already in
-        // the right layout. ColorType.TrueColorAlpha above forces the cache to tightly-packed R,G,B,A
-        // - exactly the byte layout Color4b/TexSubImage2D expects for Q8's byte-quantum pixels - so
-        // the raw pointer can go straight to the GPU with no extra copy.
-        Texture2D texture = new(image.Width, image.Height, false,
-            srgbSampling ? TextureImageFormat.Color4bSrgb : TextureImageFormat.Color4b);
+        // Q16-HDRI exposes the ImageMagick pixel cache as normalized float quanta. Keep EXR/HDR
+        // values in Float4 so linear lightmaps retain values above one. Ordinary color images are
+        // quantized to Color4b after the same normalized read, preserving the previous asset format.
+        int pixelCount = checked((int)(image.Width * image.Height));
+        int channelCount = checked(pixelCount * 4);
+        // Read through Magick's stable short-quantum conversion. The concrete quantum type
+        // differs between the Q8 and Q16-HDRI packages, while ToShortArray keeps the importer
+        // source-compatible with both and avoids reinterpreting the unsafe pixel pointer.
+        ushort[] quantumPixels = image.GetPixels().ToShortArray(PixelMapping.RGBA);
+
+        TextureImageFormat imageFormat = preserveHighDynamicRange
+            ? TextureImageFormat.Float4
+            : srgbSampling ? TextureImageFormat.Color4bSrgb : TextureImageFormat.Color4b;
+        Texture2D texture = new(image.Width, image.Height, false, imageFormat);
         try
         {
-            nint pixels = image.GetPixelsUnsafe().GetAreaPointer(0, 0, image.Width, image.Height);
-            int byteCount = checked((int)(image.Width * image.Height * 4));
-            unsafe
+            if (preserveHighDynamicRange)
             {
-                // Keep the CPU-side copy for serialization: the GPU readback in Serialize() can
-                // silently return zeros on the async render-thread path (the root cause of
-                // all-black cached textures — see Texture2D.Serialize below), so the importer's
-                // known-good pixels are preferred for the first cache write.
-                byte[] importedPixels = new byte[byteCount];
-                texture._importedPixels = importedPixels;
-                fixed (byte* dst = importedPixels)
-                    System.Buffer.MemoryCopy((void*)pixels, dst, byteCount, byteCount);
+                float[] normalizedPixels = new float[quantumPixels.Length];
+                for (int i = 0; i < quantumPixels.Length; i++)
+                    normalizedPixels[i] = quantumPixels[i] / MagickQuantumRange;
 
-                if (alphaSource == TextureAlphaSource.FromInput)
-                {
-                    // Preserve the existing zero-copy upload for the common path. The CPU copy
-                    // above remains the source of truth for the first cache serialization.
-                    Graphics.TexSubImage2D(texture.Handle, 0, 0, 0, image.Width, image.Height, (void*)pixels);
-                }
-                else
-                {
-                    // Apply the policy before the first GPU upload. In particular, do not upload
-                    // source pixels and then read them back just to patch alpha: async readback
-                    // can be unavailable and would also add a needless synchronization point.
-                    ApplyAlphaSourceToPixels(importedPixels.AsSpan(), alphaSource);
-                    texture.SetData<byte>(importedPixels.AsMemory());
-                }
+                byte[] importedPixels = new byte[checked(normalizedPixels.Length * sizeof(float))];
+                Buffer.BlockCopy(normalizedPixels, 0, importedPixels, 0, importedPixels.Length);
+                texture._importedPixels = importedPixels;
+                texture.SetData<float>(normalizedPixels.AsMemory());
+            }
+            else
+            {
+                byte[] importedPixels = new byte[channelCount];
+                for (int i = 0; i < channelCount; i++)
+                    importedPixels[i] = (byte)Math.Clamp(MathF.Round(quantumPixels[i] / MagickQuantumRange * 255f), 0f, 255f);
+                ApplyAlphaSourceToPixels(importedPixels.AsSpan(), alphaSource);
+                texture._importedPixels = importedPixels;
+                texture.SetData<byte>(importedPixels.AsMemory());
             }
 
             if (generateMipmaps)
@@ -528,7 +620,9 @@ public sealed class Texture2D : Texture, ISerializable
         return FromStream(stream, generateMipmaps, srgbSampling, alphaSource);
 #else
         using var image = new MagickImage(file);
-        return FromImage(image, generateMipmaps, srgbSampling, alphaSource);
+        bool preserveHighDynamicRange = Path.GetExtension(file).Equals(".exr", StringComparison.OrdinalIgnoreCase)
+            || Path.GetExtension(file).Equals(".hdr", StringComparison.OrdinalIgnoreCase);
+        return FromImage(image, generateMipmaps, srgbSampling, alphaSource, preserveHighDynamicRange);
 #endif
     }
 
@@ -591,7 +685,13 @@ public sealed class Texture2D : Texture, ISerializable
 
         string resourcePath = $"Assets/Defaults/{fileName}";
         using Stream stream = EmbeddedResources.GetStream(resourcePath);
-        return FromStream(stream, true);
+        // 9-slice UI textures must not generate mipmaps (stretched middle bands cause extreme
+        // anisotropic UV derivatives that blur borders on isotropic mip selectors) and must clamp.
+        bool isUiSprite = texture is DefaultTexture.UIPanel or DefaultTexture.Handle;
+        Texture2D tex = FromStream(stream, !isUiSprite);
+        if (isUiSprite)
+            tex.WrapMode = TextureWrap.ClampToEdge;
+        return tex;
         // AssetID/AssetPath/Name are set by BuiltInAssets.Get after this returns.
     }
 

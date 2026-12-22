@@ -101,11 +101,28 @@ public sealed class Scrollbar : Selectable, IDragHandler, IBeginDragHandler
         RectTransform? rt = GameObject.RectTransform;
         if (rt == null) return 0f;
         Rect rect = rt.ComputedRect;
+        if (rect.Size.X <= 0f || rect.Size.Y <= 0f) return 0f;
         bool horizontal = _direction is ScrollbarDirection.LeftToRight or ScrollbarDirection.RightToLeft;
-        Float2 point = e.DesignPosition;
-        float raw = horizontal
-            ? (rect.Size.X > 0f ? (point.X - rect.Min.X) / rect.Size.X : 0f)
-            : (rect.Size.Y > 0f ? (point.Y - rect.Min.Y) / rect.Size.Y : 0f);
+
+        float raw;
+        GameCanvas? canvas = e.HitCanvas ?? GetCanvas();
+        if (canvas != null)
+        {
+            Float4x4 inv = canvas.BuildRectModel(rt).Invert();
+            Float3 local = Float4x4.TransformPoint(new Float3(e.DesignPosition.X, e.DesignPosition.Y, 0f), inv);
+            Rect localRect = rt.LocalRect;
+            raw = horizontal
+                ? (local.X - localRect.Min.X) / localRect.Size.X
+                : (local.Y - localRect.Min.Y) / localRect.Size.Y;
+        }
+        else
+        {
+            Float2 point = e.DesignPosition;
+            raw = horizontal
+                ? (point.X - rect.Min.X) / rect.Size.X
+                : (point.Y - rect.Min.Y) / rect.Size.Y;
+        }
+
         raw = Maths.Clamp(raw, 0f, 1f);
         float directionValue = _direction switch
         {

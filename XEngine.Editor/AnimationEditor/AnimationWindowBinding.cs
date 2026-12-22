@@ -92,7 +92,8 @@ public static class AnimationWindowBinding
         {
             Name = string.IsNullOrWhiteSpace(name) ? "New Animation" : name,
             Duration = 1f,
-            TicksPerSecond = 30f,
+            TicksPerSecond = 1f,
+            FrameRate = AnimationFrameTime.PreviewFallbackRate,
             Wrap = AnimationWrapMode.Loop,
         };
 

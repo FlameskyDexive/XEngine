@@ -204,9 +204,13 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     {
         uint handle = _device.AllocateHandle();
         vao.Handle = handle;
+        uint[] vertexBuffers = new uint[vao.VertexBuffers.Length];
+        for (int i = 0; i < vertexBuffers.Length; i++)
+            vertexBuffers[i] = vao.VertexBuffers[i].Handle;
         _device.VertexArrays[handle] = new WebGPUVertexArrayResource
         {
-            VertexBuffer = vao.Vertices.Handle,
+            VertexBuffer = vertexBuffers[0],
+            VertexBuffers = vertexBuffers,
             IndexBuffer = vao.Indices?.Handle ?? 0,
             InstanceBuffer = vao.InstanceBuffer?.Handle ?? 0,
             Format = vao.Format,
@@ -325,7 +329,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         uint instanceCount,
         uint firstIndex,
         int baseVertex,
-        int firstVertex)
+        int firstVertex,
+        uint firstInstance = 0,
+        bool isInstanced = false)
     {
         ShaderVariant? shader = _currentShader;
         if (shader?.Bytecode?.Format != ShaderBytecodeFormat.Wgsl)
@@ -340,9 +346,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         {
             if (vertexArray == null || vertexArray.IndexBuffer == 0)
                 return;
-            if (instanceCount > 1 && vertexArray.InstanceFormat == null)
+            if (isInstanced && vertexArray.InstanceFormat == null)
                 return;
-            if (instanceCount == 1 && vertexArray.InstanceFormat != null)
+            if (!isInstanced && vertexArray.InstanceFormat != null)
                 throw new NotSupportedException("WebGPU DrawIndexed does not consume an instance stream; use DrawIndexedInstanced.");
         }
         else if (vertexArray is { InstanceFormat: not null })
@@ -358,16 +364,34 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         WebGPUNative.wgpuRenderPassEncoderSetPipeline(_pass, pipeline);
         BindGroups(layout);
 
-        if (vertexArray != null &&
-            _device.Buffers.TryGetValue(vertexArray.VertexBuffer, out WebGPUBufferResource? vertexBuffer) &&
-            vertexBuffer.Buffer != 0)
+        if (vertexArray != null)
         {
-            WebGPUNative.wgpuRenderPassEncoderSetVertexBuffer(_pass, 0, vertexBuffer.Buffer, 0, WebGPUNative.WholeSize);
-            if (vertexArray.InstanceFormat != null &&
+            int bindingCount = vertexArray.VertexBuffers.Length + (vertexArray.InstanceFormat == null ? 0 : 1);
+            if (vertexArray.VertexBuffers.Length == 0 || bindingCount > 8)
+            {
+                LogMissingVertexStreamOnce("unsupported vertex stream count");
+                return;
+            }
+            for (int i = 0; i < vertexArray.VertexBuffers.Length; i++)
+            {
+                if (!_device.Buffers.TryGetValue(vertexArray.VertexBuffers[i], out WebGPUBufferResource? vertexBuffer) ||
+                    vertexBuffer.Buffer == 0)
+                {
+                    LogMissingVertexStreamOnce("missing per-vertex stream buffer");
+                    return;
+                }
+                WebGPUNative.wgpuRenderPassEncoderSetVertexBuffer(_pass, (uint)i, vertexBuffer.Buffer, 0, WebGPUNative.WholeSize);
+            }
+            if (vertexArray.InstanceFormat is { Streams.Length: 1 } instanceFormat &&
                 _device.Buffers.TryGetValue(vertexArray.InstanceBuffer, out WebGPUBufferResource? instanceBuffer) &&
                 instanceBuffer.Buffer != 0)
             {
-                WebGPUNative.wgpuRenderPassEncoderSetVertexBuffer(_pass, 1, instanceBuffer.Buffer, 0, WebGPUNative.WholeSize);
+                WebGPUNative.wgpuRenderPassEncoderSetVertexBuffer(_pass, (uint)vertexArray.VertexBuffers.Length, instanceBuffer.Buffer, 0, WebGPUNative.WholeSize);
+            }
+            else if (vertexArray.InstanceFormat != null)
+            {
+                LogMissingVertexStreamOnce("missing or invalid instance stream buffer");
+                return;
             }
         }
 
@@ -387,11 +411,19 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                 Math.Max(1u, instanceCount),
                 firstIndex,
                 baseVertex,
-                0);
+                firstInstance);
             return;
         }
 
         WebGPUNative.wgpuRenderPassEncoderDraw(_pass, count, Math.Max(1u, instanceCount), checked((uint)Math.Max(0, firstVertex)), 0);
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> s_missingVertexStreams = new();
+
+    private static void LogMissingVertexStreamOnce(string reason)
+    {
+        if (s_missingVertexStreams.TryAdd(reason, 0))
+            Debug.LogError($"[WebGPU] Draw skipped: {reason}.");
     }
 
     private void BindGroups(WebGPUShaderLayoutResource layout)

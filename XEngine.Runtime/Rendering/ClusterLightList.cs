@@ -27,12 +27,13 @@ namespace XEngine.Runtime.Rendering;
 /// GPU layout (single RGBA32F square power-of-two texture, texelFetch only):
 /// <code>
 ///   texel c in [0, ClusterCount)      : header for cluster c
-///       .x = floatBits(firstEntrySlot)   absolute entry slot (texel*4+channel)
-///       .y = floatBits(entryCount)
+///       .x = packed firstEntrySlot   absolute entry slot (texel*4+channel)
+///       .y = packed entryCount
 ///   entry slot s (s >= ClusterCount*4): texel s>>2, channel s&amp;3
-///       floatBits(encoded)  encoded = slot+1 for the static BVH, -(slot+1) for the dynamic BVH
+///       packed(encoded)  encoded = slot+1 for the static BVH, -(slot+1) for the dynamic BVH
 /// </code>
 /// Cluster linear index = (slice * TilesY + tileY) * TilesX + tileX, matching the shader.
+/// Every integer goes through <see cref="LightDataEncoding"/> (never a denormal float).
 /// </para>
 ///
 /// <para>
@@ -212,8 +213,8 @@ public sealed class ClusterLightList : IDisposable
         for (int c = 0; c < ClusterCount; c++)
         {
             int o = c * 4;
-            _staging[o + 0] = IntAsFloat(_offsets[c]);
-            _staging[o + 1] = IntAsFloat(_counts[c]);
+            _staging[o + 0] = LightDataEncoding.Encode(_offsets[c]);
+            _staging[o + 1] = LightDataEncoding.Encode(_counts[c]);
         }
 
         // Pass 2: fill entries. Reuse _counts as per-cluster write cursors.
@@ -221,7 +222,7 @@ public sealed class ClusterLightList : IDisposable
         for (int i = 0; i < _coverageCount; i++)
         {
             ref Coverage cov = ref _coverage[i];
-            float encoded = IntAsFloat(cov.Encoded);
+            float encoded = LightDataEncoding.Encode(cov.Encoded);
             for (int sz = cov.SzMin; sz <= cov.SzMax; sz++)
             {
                 int sliceBase = sz * TilesY;
@@ -267,11 +268,11 @@ public sealed class ClusterLightList : IDisposable
     internal (int Offset, int Count) HeaderForTest(int cluster)
     {
         int o = cluster * 4;
-        return (FloatAsInt(_staging[o + 0]), FloatAsInt(_staging[o + 1]));
+        return (LightDataEncoding.Decode(_staging[o + 0]), LightDataEncoding.Decode(_staging[o + 1]));
     }
 
     /// <summary>Test hook: decoded entry at an absolute entry slot (+slot+1 static, -(slot+1) dynamic).</summary>
-    internal int EntryForTest(int entrySlot) => FloatAsInt(_staging[entrySlot]);
+    internal int EntryForTest(int entrySlot) => LightDataEncoding.Decode(_staging[entrySlot]);
 
     /// <summary>Mark the list unusable for the next bind (uploads enabled=0, keeps the texture).</summary>
     public void Disable()
@@ -482,10 +483,4 @@ public sealed class ClusterLightList : IDisposable
         while ((1 << n) < size) n++;
         return n;
     }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe float IntAsFloat(int i) => *(float*)&i;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe int FloatAsInt(float f) => *(int*)&f;
 }

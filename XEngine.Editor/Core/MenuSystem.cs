@@ -8,6 +8,7 @@ public sealed class AppMenuItem
 {
     public string Label;
     public string Icon = "";
+    public string Shortcut = "";
     public Action? OnClick;
     public bool IsEnabled = true;
     public Func<bool>? IsCheckedFunc;
@@ -34,7 +35,7 @@ public static class MenuRegistry
     public static IReadOnlyList<AppMenuItem> RootMenus => _rootMenus;
 
     public static void Register(string path, Action onClick, bool enabled = true, Func<bool>? isChecked = null,
-        Func<bool>? isEnabled = null, Func<string>? dynamicLabel = null, string icon = "")
+        Func<bool>? isEnabled = null, Func<string>? dynamicLabel = null, string icon = "", string shortcut = "")
     {
         var segments = path.Split('/');
         var current = _rootMenus;
@@ -56,6 +57,7 @@ public static class MenuRegistry
                     existing.IsEnabledFunc = isEnabled;
                     existing.DynamicLabelFunc = dynamicLabel;
                     existing.Icon = icon;
+                    if (!string.IsNullOrEmpty(shortcut)) existing.Shortcut = shortcut;
                 }
                 else
                 {
@@ -66,6 +68,7 @@ public static class MenuRegistry
                         IsEnabledFunc = isEnabled,
                         DynamicLabelFunc = dynamicLabel,
                         Icon = icon,
+                        Shortcut = shortcut,
                     });
                 }
             }
@@ -111,6 +114,56 @@ public static class MenuRegistry
 
         var target = current.FirstOrDefault(m => m.Label == segments[segments.Length - 1] && !m.IsSeparator);
         if (target != null) target.Icon = icon;
+    }
+
+    /// <summary>Assigns a display shortcut hint to an existing menu entry by path.</summary>
+    public static void SetShortcut(string path, string shortcut)
+    {
+        if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(shortcut)) return;
+        var segments = path.Split('/');
+        var current = _rootMenus;
+        AppMenuItem? node = null;
+        for (int i = 0; i < segments.Length; i++)
+        {
+            node = null;
+            for (int j = 0; j < current.Count; j++)
+            {
+                if (!current[j].IsSeparator && current[j].Label == segments[i])
+                {
+                    node = current[j];
+                    break;
+                }
+            }
+            if (node == null) return;
+            current = node.SubItems;
+        }
+        if (node != null) node.Shortcut = shortcut;
+    }
+
+    /// <summary>Orders top-level menus to match Unity 7's canonical bar sequence while keeping
+    /// any extra custom/package roots at the end in registration order.</summary>
+    public static void EnsureRootOrder(params string[] orderedRoots)
+    {
+        if (_rootMenus.Count <= 1 || orderedRoots.Length == 0) return;
+        var reordered = new List<AppMenuItem>(_rootMenus.Count);
+        for (int i = 0; i < orderedRoots.Length; i++)
+        {
+            string name = orderedRoots[i];
+            for (int j = 0; j < _rootMenus.Count; j++)
+            {
+                if (!_rootMenus[j].IsSeparator && string.Equals(_rootMenus[j].Label, name, StringComparison.OrdinalIgnoreCase)
+                    && !reordered.Contains(_rootMenus[j]))
+                {
+                    reordered.Add(_rootMenus[j]);
+                    break;
+                }
+            }
+        }
+        for (int j = 0; j < _rootMenus.Count; j++)
+            if (!reordered.Contains(_rootMenus[j]))
+                reordered.Add(_rootMenus[j]);
+        _rootMenus.Clear();
+        _rootMenus.AddRange(reordered);
     }
 
     public static void Clear() => _rootMenus.Clear();

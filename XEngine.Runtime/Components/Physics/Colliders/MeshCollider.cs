@@ -46,9 +46,9 @@ public sealed class MeshCollider : Collider
         }
     }
 
-    // Cached convex hull shape and its tessellation for gizmo drawing rebuilt when mesh or convex flag changes.
-    [SerializeIgnore] private ConvexHullShape? _cachedConvexShape;
+    // Cached convex tessellation for gizmo drawing rebuilt when mesh or convex flag changes.
     [SerializeIgnore] private List<JTriangle>? _cachedHullTris;
+    [SerializeIgnore] private JVector _cachedHullShift;
 
     public override RigidBodyShape[] CreateShapes()
     {
@@ -74,6 +74,9 @@ public sealed class MeshCollider : Collider
             return null;
         }
 
+        if (convex && m.PreBakeConvexCollisionMesh && m.PreBakedCollisionConvexVertices is { Length: > 0 } points)
+            return [new PointCloudShape(ToJVectors(points))];
+
         // Shared, cached bake (built once per mesh, reused across all colliders and rebuilt on edit).
         var baked = PhysicsWorld.BakeMesh(m);
         if (baked.Triangles.Count == 0)
@@ -98,8 +101,8 @@ public sealed class MeshCollider : Collider
 
     public override void OnValidate()
     {
-        _cachedConvexShape = null;
         _cachedHullTris = null;
+        _cachedHullShift = JVector.Zero;
         base.OnValidate();
     }
 
@@ -163,15 +166,25 @@ public sealed class MeshCollider : Collider
 
     private void DrawConvexHullGizmo(Mesh m, Color color)
     {
-        if (_cachedConvexShape == null)
+        if (_cachedHullTris == null)
         {
-            var baked = PhysicsWorld.BakeMesh(m);
-            if (baked.Triangles.Count == 0) return;
-            _cachedConvexShape = new ConvexHullShape(baked.Triangles);
+            if (m.PreBakeConvexCollisionMesh && m.PreBakedCollisionConvexVertices is { Length: > 0 } points)
+            {
+                var shape = new PointCloudShape(ToJVectors(points));
+                _cachedHullTris = ShapeHelper.Tessellate(shape, 2);
+                _cachedHullShift = shape.Shift;
+            }
+            else
+            {
+                var baked = PhysicsWorld.BakeMesh(m);
+                if (baked.Triangles.Count == 0) return;
+                var shape = new ConvexHullShape(baked.Triangles);
+                _cachedHullTris = ShapeHelper.Tessellate(shape, 2);
+                _cachedHullShift = shape.Shift;
+            }
         }
 
-        _cachedHullTris ??= ShapeHelper.Tessellate(_cachedConvexShape, 2);
-        JVector shift = _cachedConvexShape.Shift;
+        JVector shift = _cachedHullShift;
 
         foreach (JTriangle tri in _cachedHullTris)
         {
@@ -184,6 +197,14 @@ public sealed class MeshCollider : Collider
             Debug.DrawLine(b, c, color);
             Debug.DrawLine(c, a, color);
         }
+    }
+
+    private static JVector[] ToJVectors(Float3[] points)
+    {
+        var result = new JVector[points.Length];
+        for (int i = 0; i < points.Length; i++)
+            result[i] = new JVector(points[i].X, points[i].Y, points[i].Z);
+        return result;
     }
 
 }

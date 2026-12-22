@@ -12,6 +12,19 @@ using XEngine.Runtime.Resources;
 
 namespace XEngine.Runtime.UI;
 
+/// <summary>Host-level mesh modifier contract bridged by XGUI's <c>IMeshModifier</c> so core UI components
+/// such as <see cref="TextComponent"/> execute Shadow/Outline/Gradient modifiers without referencing the XGUI package.</summary>
+public interface IUIMeshModifierHost
+{
+    void ModifyUIMesh(UIMeshBuilder builder);
+}
+
+/// <summary>Host-level material modifier contract bridged by XGUI's <c>IMaterialModifier</c>.</summary>
+public interface IUIMaterialModifierHost
+{
+    Material? GetModifiedUIMaterial(Material baseMaterial);
+}
+
 /// <summary>
 /// Abstract base class for every retained-mode UI component.
 /// </summary>
@@ -83,6 +96,7 @@ public abstract class UIBehaviour : MonoBehaviour
     {
         UIRaycastRegistry.Unregister(this);
         GetCanvas()?.MarkDirty(UIDirtyFlags.Hierarchy);
+        CanvasRegistry.BumpHierarchyVersion();
 
         MarkDirty(UIDirtyFlags.Hierarchy);
 
@@ -128,8 +142,21 @@ public abstract class UIBehaviour : MonoBehaviour
     /// <summary>Subclasses bind per-item shader properties (textures, scalars). Called every frame the item is visible.</summary>
     public virtual void PopulateProperties(PropertyState props, in UIContext context) { }
 
-    /// <summary>The material this element draws with. Default returns the shared `DefaultUI` material.</summary>
-    public virtual Material GetMaterial() => GameCanvas.SharedUIMaterial;
+    /// <summary>The material this element draws with. Uses depth-tested <c>DefaultUIWorld</c> on WorldSpace canvases.</summary>
+    public virtual Material GetMaterial()
+        => GetCanvas()?.UseWorldSpace == true
+            ? GameCanvas.SharedUIWorldMaterial
+            : GameCanvas.SharedUIMaterial;
+
+    /// <summary>When false, this element opts out of parent RectMask and Stencil Mask clipping.</summary>
+    public virtual bool IsMaskable => true;
+
+    /// <summary>Optional fine-grained raycast filter in element-local design pixels (e.g. Image alpha hit-testing).</summary>
+    public virtual bool IsRaycastLocationValid(Float2 localDesignPoint) => true;
+
+    /// <summary>Called when a sibling mesh/material modifier is added, removed, enabled, disabled, or edited.</summary>
+    public virtual void NotifyModifiersChanged()
+        => MarkDirty(UIDirtyFlags.Vertices | UIDirtyFlags.Material);
 
     /// <summary>Whether this UI element participates in pointer hit testing.</summary>
     public virtual bool IsRaycastTarget => true;

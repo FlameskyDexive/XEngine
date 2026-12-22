@@ -8,7 +8,7 @@ namespace XEngine.VFX;
 public delegate VfxGraphLists? VfxSubgraphResolver(string path);
 
 /// <summary>
-/// Engine-agnostic Visual Effect Graph lists. The Host and the source compiler share this
+/// Engine-agnostic Effect Graph lists. The Host and the source compiler share this
 /// shape so nested <c>.vfx</c> includes can expand without ScriptableObject / Echo.
 /// </summary>
 public sealed class VfxGraphLists

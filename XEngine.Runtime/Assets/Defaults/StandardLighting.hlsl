@@ -5,6 +5,8 @@
 #include "ShaderLibrary/ShaderConfig"
 #include "StandardShadowSampling"
 #include "ShaderLibrary/RenderingLayers"
+#include "ShaderLibrary/BakedGI"
+#include "ShaderLibrary/HeightFog"
 
 // Realtime GI probe volume: shaders that sample it include ShaderLibrary/GiProbes BEFORE this
 // file; the stubs below keep StandardCalculateGI's mode-3 branch compiling for everyone else
@@ -12,6 +14,7 @@
 #ifndef GI_PROBES_HLSL
 bool GiProbesActive() { return false; }
 float3 SampleGiProbes(float3 worldPos, float3 worldNormal) { return 0.0; }
+float3 SampleScreenSpaceIrradiance(float2 screenPosition) { return 0.0; }
 #endif
 
 cbuffer StandardLighting : register(b3)
@@ -33,6 +36,15 @@ cbuffer StandardLighting : register(b3)
     float4 _ClusterGridParams;    // x=tilesX, y=tilesY, z=zSlices, w=enabled
     float4 _ClusterZParams;       // x=sliceNear, y=slicesPerLog2Z, z=texSize, w=texShift
     float4 _ClusterCameraForward; // xyz = camera forward (world space)
+    float4 _SecondaryDirectionalDirectionIntensity;
+    float4 _SecondaryDirectionalColorLayers; // rgb = color, w = 8-bit rendering layers
+    // Exponential height fog (E1.7), packed by HeightFogPacking. color.w = enabled.
+    float4 _HeightFogFirstData;
+    float4 _HeightFogSecondData;
+    float4 _HeightFogCommonData;
+    float4 _HeightFogInscatterData;
+    float4 _HeightFogColor;
+    float4 _HeightFogInscatteringColor;
 };
 
 // Standard shadow state for the modern backends. Mirrors the GLSL Lighting.glsl uniform surface
@@ -46,7 +58,7 @@ cbuffer StandardLighting : register(b3)
 // the packer fills (e.g. _DirectionalLightShadowEnabled is _ShadowParams0.x).
 cbuffer StandardShadows : register(b4)
 {
-    float4 _ShadowAtlasSizePad;        // xy = _ShadowAtlasSize, z = _ScreenSpaceShadowsEnabled, w = pad
+    float4 _ShadowAtlasSizePad;        // xy = _ShadowAtlasSize, z = _ScreenSpaceShadowsEnabled, w = _CascadeBlendWidth
     float4 _ShadowParams0;             // x = _DirectionalLightShadowEnabled, y = bias, z = normalBias, w = strength
     float4 _ShadowParams1;             // x = quality, y = _CascadeCount, z = atlas projected-Y scale, w = _SoftShadowTaps
     float4x4 _CascadeShadowMatrix0;
@@ -61,6 +73,8 @@ cbuffer StandardShadows : register(b4)
     float4 _PointShadowFaceParams[XENGINE_STANDARD_MAX_SHADOW_CASTERS * 6];
     float4x4 _SpotShadowMatrices[XENGINE_STANDARD_MAX_SHADOW_CASTERS];
     float4 _SpotShadowAtlasParams[XENGINE_STANDARD_MAX_SHADOW_CASTERS];
+    float4 _ShadowFadeParams;          // x = shadowDistance, y = fadeStart, z = invFadeRange, w = pad
+    float4 _SubtractiveShadowColor;    // rgb = subtractive shadow tint, a = 1
 };
 
 #ifndef XENGINE_STANDARD_STATIC_LIGHT_DATA_TEXTURE_REGISTER
@@ -97,10 +111,19 @@ SamplerState _ShadowAtlasSampler : register(XENGINE_STANDARD_SHADOW_ATLAS_SAMPLE
 Texture2D _ScreenSpaceShadowmap : register(XENGINE_STANDARD_SCREEN_SPACE_SHADOW_TEXTURE_REGISTER);
 SamplerState _ScreenSpaceShadowmapSampler : register(XENGINE_STANDARD_SCREEN_SPACE_SHADOW_SAMPLER_REGISTER);
 
-// Per-object baked lightmap (only sampled when _GIMode == 1). RGBM-encoded baked irradiance; the
-// engine binds the active lightmap page through SetTexture("_Lightmap", ...) per renderable.
+// Per-object baked lightmap (only sampled when _GIMode == 1). RGBM-encoded or linear HDR baked irradiance;
+// optional directional lightmap (t30) and shadowmask (t31) share _LightmapSampler so Metal's 16-sampler limit
+// is untouched while every desktop/mobile backend gets full baked GI & shadowmask parity.
 Texture2D _Lightmap : register(XENGINE_STANDARD_LIGHTMAP_TEXTURE_REGISTER);
 SamplerState _LightmapSampler : register(XENGINE_STANDARD_LIGHTMAP_SAMPLER_REGISTER);
+#ifndef XENGINE_STANDARD_LIGHTMAP_DIR_TEXTURE_REGISTER
+#define XENGINE_STANDARD_LIGHTMAP_DIR_TEXTURE_REGISTER t30
+#endif
+#ifndef XENGINE_STANDARD_SHADOWMASK_TEXTURE_REGISTER
+#define XENGINE_STANDARD_SHADOWMASK_TEXTURE_REGISTER t31
+#endif
+Texture2D _LightmapDir : register(XENGINE_STANDARD_LIGHTMAP_DIR_TEXTURE_REGISTER);
+Texture2D _ShadowMask : register(XENGINE_STANDARD_SHADOWMASK_TEXTURE_REGISTER);
 
 int StandardSoftShadowTapCount()
 {
@@ -114,7 +137,7 @@ int StandardSoftShadowTapCount()
 
 float StandardApplyScreenSpaceShadows(float shadowFactor, float2 screenPosition)
 {
-    if (_ShadowAtlasSizePad.z == 0.0)
+    if (_ReceiveShadows < 0.5 || _ShadowAtlasSizePad.z == 0.0)
         return shadowFactor;
     float2 uv = screenPosition / max(_ScreenParams.xy, 1.0.xx);
     return shadowFactor * _ScreenSpaceShadowmap.SampleLevel(_ScreenSpaceShadowmapSampler, uv, 0).r;
@@ -148,6 +171,13 @@ int2 StandardTextureCoord(int linearIndex, int dimension, int shift)
     return int2(linearIndex & mask, linearIndex >> shift);
 }
 
+// Reads back an integer packed by LightDataEncoding.Encode: (value + 2^22) in the mantissa of a
+// normal float, so GPUs that flush denormals to zero on load never see a small integer become 0.
+int StandardDecodeInt(float stored)
+{
+    return (asint(stored) & 0x007FFFFF) - 4194304;
+}
+
 StandardLightSample StandardFetchLight(Texture2D lightTexture, int dimension, int shift, int slot)
 {
     int baseIndex = slot * LBVH_TEXELS_PER_LIGHT;
@@ -157,7 +187,7 @@ StandardLightSample StandardFetchLight(Texture2D lightTexture, int dimension, in
 
     // typeAndFlags packs LightType (bits 0-1) and ShadowEnabled (bit 2). Matches the row layout
     // LightBVHTextures writes and LightBVH.hlsl decodes for the fog path.
-    int typeAndFlags = asint(directionFlags.w);
+    int typeAndFlags = StandardDecodeInt(directionFlags.w);
     int type = typeAndFlags & 3;
     int shadowEnabled = (typeAndFlags >> 2) & 1;
     int cookieEnabled = (typeAndFlags >> 3) & 1;
@@ -197,7 +227,7 @@ StandardLightSample StandardFetchLight(Texture2D lightTexture, int dimension, in
         float4 shadow = lightTexture.Load(int3(StandardTextureCoord(baseIndex + 4, dimension, shift), 0));
         light.ShadowStrength = shadow.x;
         light.ShadowQuality = shadow.y;
-        light.ShadowSlot = asint(shadow.z);
+        light.ShadowSlot = StandardDecodeInt(shadow.z);
         light.CookieIntensity = shadow.w;
     }
 
@@ -278,7 +308,7 @@ int2 StandardClusterHeader(float3 worldPosition)
     int cluster = (slice * tilesY + ty) * tilesX + tx;
     float4 header = _ClusterLightList.Load(int3(StandardClusterCoord(cluster), 0));
     // min() caps the loop so a corrupt texture cannot stall the fragment shader.
-    return int2(asint(header.x), min(asint(header.y), 1024));
+    return int2(StandardDecodeInt(header.x), min(StandardDecodeInt(header.y), 1024));
 }
 
 // Resolve one entry slot to its light. encoded > 0 = static BVH slot (encoded-1),
@@ -289,7 +319,7 @@ StandardLightSample StandardClusterFetchLight(int entrySlot)
     float4 t = _ClusterLightList.Load(int3(StandardClusterCoord(entrySlot >> 2), 0));
     int ch = entrySlot & 3;
     float raw = ch == 0 ? t.x : (ch == 1 ? t.y : (ch == 2 ? t.z : t.w));
-    int encoded = asint(raw);
+    int encoded = StandardDecodeInt(raw);
     if (encoded > 0)
         return StandardFetchLight(_StaticLightData, _StandardStaticLightMeta.x,
                                   _StandardStaticLightMeta.y, encoded - 1);
@@ -312,8 +342,8 @@ int StandardBvhNext(
         int baseIndex = current * 2;
         float4 lo = nodeTexture.Load(int3(StandardTextureCoord(baseIndex, dimension, shift), 0));
         float4 hi = nodeTexture.Load(int3(StandardTextureCoord(baseIndex + 1, dimension, shift), 0));
-        int hitNext = asint(lo.w);
-        int missNext = asint(hi.w);
+        int hitNext = StandardDecodeInt(lo.w);
+        int missNext = StandardDecodeInt(hi.w);
         if (hitNext < 0)
         {
             float3 center = (lo.xyz + hi.xyz) * 0.5;
@@ -517,50 +547,45 @@ float3 StandardCalculateTranslucency(
 //  Shadow sampling (matches Lighting.glsl SampleDirectional/Point/SpotShadow)
 // ===========================================================================
 
-// Directional cascade shadows. Selects a cascade by squared world distance (the GLSL path compares
-// against the squared split so neither side takes a per-fragment sqrt). worldDist = distance * 2,
-// hence the * 4 factor on the squared distance.
-float StandardSampleDirectionalShadow(float3 worldPosition, float3 worldNormal, float2 screenPosition)
+// Computes smooth shadow distance fade [0=inside shadow distance, 1=at or past shadowDistance].
+// Returns 0 when _ShadowFadeParams.x <= 0 (legacy/fade-disabled callers).
+float StandardComputeShadowFade(float3 worldPosition)
 {
-    int cascadeCount = (int)_ShadowParams1.y;
-    if (cascadeCount == 0)
+    if (_ShadowFadeParams.x <= 0.0)
         return 0.0;
+    float worldDist = length(worldPosition - _WorldSpaceCameraPos) * 2.0;
+    return saturate((worldDist - _ShadowFadeParams.y) * _ShadowFadeParams.z);
+}
 
-    float3 toCamera = worldPosition - _WorldSpaceCameraPos;
-    float worldDistSq = dot(toCamera, toCamera) * 4.0;
-
-    float4x4 cascadeMatrix = _CascadeShadowMatrix0;
-    float4 cascadeParams = _CascadeAtlasParams0;
-
-    [flatten]
-    if (cascadeCount >= 1 && worldDistSq <= _CascadeAtlasParams0.w * _CascadeAtlasParams0.w)
+void StandardGetCascadeData(int cascadeIndex, out float4x4 cascadeMatrix, out float4 cascadeParams)
+{
+    if (cascadeIndex == 0)
     {
         cascadeMatrix = _CascadeShadowMatrix0;
         cascadeParams = _CascadeAtlasParams0;
     }
-    else if (cascadeCount >= 2 && worldDistSq <= _CascadeAtlasParams1.w * _CascadeAtlasParams1.w)
+    else if (cascadeIndex == 1)
     {
         cascadeMatrix = _CascadeShadowMatrix1;
         cascadeParams = _CascadeAtlasParams1;
     }
-    else if (cascadeCount >= 3 && worldDistSq <= _CascadeAtlasParams2.w * _CascadeAtlasParams2.w)
+    else if (cascadeIndex == 2)
     {
         cascadeMatrix = _CascadeShadowMatrix2;
         cascadeParams = _CascadeAtlasParams2;
     }
-    else if (cascadeCount >= 4 && worldDistSq <= _CascadeAtlasParams3.w * _CascadeAtlasParams3.w)
+    else
     {
         cascadeMatrix = _CascadeShadowMatrix3;
         cascadeParams = _CascadeAtlasParams3;
     }
-    else
-    {
-        if (cascadeCount == 1) { cascadeMatrix = _CascadeShadowMatrix0; cascadeParams = _CascadeAtlasParams0; }
-        else if (cascadeCount == 2) { cascadeMatrix = _CascadeShadowMatrix1; cascadeParams = _CascadeAtlasParams1; }
-        else if (cascadeCount == 3) { cascadeMatrix = _CascadeShadowMatrix2; cascadeParams = _CascadeAtlasParams2; }
-        else { cascadeMatrix = _CascadeShadowMatrix3; cascadeParams = _CascadeAtlasParams3; }
-    }
+}
 
+float StandardSampleSingleDirectionalCascade(int cascadeIndex, float3 worldPosition, float3 worldNormal, float2 screenPosition)
+{
+    float4x4 cascadeMatrix;
+    float4 cascadeParams;
+    StandardGetCascadeData(cascadeIndex, cascadeMatrix, cascadeParams);
     if (cascadeParams.z <= 0.0)
         return 0.0;
 
@@ -589,9 +614,74 @@ float StandardSampleDirectionalShadow(float3 worldPosition, float3 worldNormal, 
                                     _ShadowParams0.w, pcfRadius, screenPosition, StandardSoftShadowTapCount());
 }
 
+// Directional cascade shadows with optional smooth inter-cascade blending.
+// Returns realtime shadow occlusion [0=lit, 1=shadowed].
+float StandardSampleDirectionalShadow(float3 worldPosition, float3 worldNormal, float2 screenPosition)
+{
+    if (_ReceiveShadows < 0.5)
+        return 0.0;
+    int cascadeCount = (int)_ShadowParams1.y;
+    if (cascadeCount == 0)
+        return 0.0;
+
+    float3 toCamera = worldPosition - _WorldSpaceCameraPos;
+    float worldDistSq = dot(toCamera, toCamera) * 4.0;
+    if (_ShadowFadeParams.x > 0.0 && worldDistSq > _ShadowFadeParams.x * _ShadowFadeParams.x)
+        return 0.0;
+
+    int cascadeIndex = cascadeCount - 1;
+    float prevSplit = 0.0;
+    float currSplit = _CascadeAtlasParams0.w;
+
+    if (cascadeCount >= 1 && worldDistSq <= _CascadeAtlasParams0.w * _CascadeAtlasParams0.w)
+    {
+        cascadeIndex = 0;
+        prevSplit = 0.0;
+        currSplit = _CascadeAtlasParams0.w;
+    }
+    else if (cascadeCount >= 2 && worldDistSq <= _CascadeAtlasParams1.w * _CascadeAtlasParams1.w)
+    {
+        cascadeIndex = 1;
+        prevSplit = _CascadeAtlasParams0.w;
+        currSplit = _CascadeAtlasParams1.w;
+    }
+    else if (cascadeCount >= 3 && worldDistSq <= _CascadeAtlasParams2.w * _CascadeAtlasParams2.w)
+    {
+        cascadeIndex = 2;
+        prevSplit = _CascadeAtlasParams1.w;
+        currSplit = _CascadeAtlasParams2.w;
+    }
+    else if (cascadeCount >= 4 && worldDistSq <= _CascadeAtlasParams3.w * _CascadeAtlasParams3.w)
+    {
+        cascadeIndex = 3;
+        prevSplit = _CascadeAtlasParams2.w;
+        currSplit = _CascadeAtlasParams3.w;
+    }
+
+    float shadow = StandardSampleSingleDirectionalCascade(cascadeIndex, worldPosition, worldNormal, screenPosition);
+
+    float blendWidth = clamp(_ShadowAtlasSizePad.w, 0.0, 0.5);
+    if (blendWidth > 0.001 && cascadeIndex + 1 < cascadeCount)
+    {
+        float worldDist = sqrt(worldDistSq);
+        float band = max((currSplit - prevSplit) * blendWidth, 1e-4);
+        float blendStart = currSplit - band;
+        if (worldDist > blendStart)
+        {
+            float t = saturate((worldDist - blendStart) / band);
+            float nextShadow = StandardSampleSingleDirectionalCascade(cascadeIndex + 1, worldPosition, worldNormal, screenPosition);
+            shadow = lerp(shadow, nextShadow, t);
+        }
+    }
+
+    return shadow;
+}
+
 // Point shadow: pick one of six cube faces by dominant axis, then sample that face's atlas tile.
 float StandardSamplePointShadow(StandardLightSample light, float3 worldPosition, float3 worldNormal, float2 screenPosition)
 {
+    if (_ReceiveShadows < 0.5)
+        return 0.0;
     float3 lightToFrag = worldPosition - light.Position;
     float3 absDir = abs(lightToFrag);
 
@@ -628,6 +718,8 @@ float StandardSamplePointShadow(StandardLightSample light, float3 worldPosition,
 // Spot shadow: single atlas tile per shadow-casting spot light.
 float StandardSampleSpotShadow(StandardLightSample light, float3 worldPosition, float3 worldNormal, float2 screenPosition)
 {
+    if (_ReceiveShadows < 0.5)
+        return 0.0;
     float4 atlasParams = _SpotShadowAtlasParams[light.ShadowSlot];
     if (atlasParams.z <= 0.0)
         return 0.0;
@@ -738,7 +830,7 @@ float3 StandardEvaluateLight(
     return result;
 }
 
-float3 StandardEvaluateDirectional(
+float3 StandardEvaluateDirectionalWithShadowMask(
     float3 worldPosition,
     float3 worldNormal,
     float3 viewDirection,
@@ -750,27 +842,30 @@ float3 StandardEvaluateDirectional(
     float translucency,
     float scatterPower,
     float scatterDistortion,
-    float scatterScale)
+    float scatterScale,
+    float bakedShadowMask)
 {
     if (_StandardLightFlags.x == 0)
         return 0.0.xxx;
     if (!LightAffectsObject(_StandardLightFlags.w))
+        return 0.0.xxx;
+    // Subtractive mode: direct light for lightmapped statics is baked into the lightmap.
+    if (_GIMode == 1 && XEngineGetMixedLightingMode(_BakedLightingFlags) == 3)
         return 0.0.xxx;
 
     float3 lightDirection = normalize(_StandardDirectionalDirectionIntensity.xyz);
     float3 halfway = normalize(lightDirection + viewDirection);
     float nDotL = max(dot(worldNormal, lightDirection), 0.0);
 
-    // Shadow: cascade selection by squared world distance (matches SampleDirectionalShadow in
-    // Lighting.glsl; worldDist = distance * 2 so the squared form scales by 4). Sampled when either
-    // the front-lit PBR term or the translucency term will use it.
     float shadowFactor = 1.0;
     if (nDotL > 0.0 || translucency > 0.0)
     {
         float shadow = 0.0;
         if (_ShadowParams0.x != 0.0)
             shadow = StandardSampleDirectionalShadow(worldPosition, worldNormal, screenPosition);
-        shadowFactor = StandardApplyScreenSpaceShadows(1.0 - shadow, screenPosition);
+        float shadowFade = StandardComputeShadowFade(worldPosition);
+        float mixedAtten = XEngineMixRealtimeAndBakedShadow(shadow, bakedShadowMask, shadowFade, _BakedLightingFlags);
+        shadowFactor = StandardApplyScreenSpaceShadows(mixedAtten, screenPosition);
     }
 
     float3 radiance = _StandardDirectionalColor.rgb * (_StandardDirectionalDirectionIntensity.w * 8.0) * SampleMainLightCookie(worldPosition);
@@ -803,7 +898,7 @@ float3 StandardEvaluateDirectional(
     return result;
 }
 
-float3 StandardCalculateLighting(
+float3 StandardEvaluateDirectional(
     float3 worldPosition,
     float3 worldNormal,
     float3 viewDirection,
@@ -817,10 +912,67 @@ float3 StandardCalculateLighting(
     float scatterDistortion,
     float scatterScale)
 {
-    float3 result = StandardEvaluateDirectional(worldPosition, worldNormal, viewDirection, screenPosition, albedo, metallic, roughness, ao, translucency, scatterPower, scatterDistortion, scatterScale);
+    return StandardEvaluateDirectionalWithShadowMask(
+        worldPosition, worldNormal, viewDirection, screenPosition,
+        albedo, metallic, roughness, ao,
+        translucency, scatterPower, scatterDistortion, scatterScale, 1.0);
+}
+
+bool SecondaryDirectionalAffectsObject()
+{
+    return _SecondaryDirectionalDirectionIntensity.w > 0.0
+        && LightAffectsObject((int)_SecondaryDirectionalColorLayers.w)
+        && dot(_SecondaryDirectionalDirectionIntensity.xyz, _SecondaryDirectionalDirectionIntensity.xyz) > 0.0;
+}
+
+float3 StandardEvaluateSecondaryDirectional(float3 normal, float3 viewDirection,
+    float3 albedo, float metallic, float roughness, float ao, float translucency,
+    float scatterPower, float scatterDistortion, float scatterScale)
+{
+    if (!SecondaryDirectionalAffectsObject()) return 0.0.xxx;
+    float3 lightDirection = normalize(_SecondaryDirectionalDirectionIntensity.xyz);
+    float nDotL = max(dot(normal, lightDirection), 0.0);
+    float3 color = _SecondaryDirectionalColorLayers.rgb * _SecondaryDirectionalDirectionIntensity.w;
+    float3 result = 0.0.xxx;
+    if (nDotL > 0.0)
+    {
+        float3 halfway = normalize(lightDirection + viewDirection);
+        float nDotV = max(dot(normal, viewDirection), 0.0);
+        float lDotH = max(dot(lightDirection, halfway), 0.0);
+        float3 f0 = lerp(0.04.xxx, albedo, metallic);
+        float3 fresnel = StandardFresnel(lDotH, f0);
+        float3 diffuseWeight = (1.0.xxx - fresnel) * (1.0 - metallic);
+        float3 specular = StandardDistributionGGX(normal, halfway, roughness)
+            * StandardGeometrySmith(normal, viewDirection, lightDirection, roughness) * fresnel
+            / max(4.0 * nDotV * nDotL, 0.0001);
+        float3 diffuse = diffuseWeight * albedo * StandardDisneyDiffuse(nDotV, nDotL, lDotH, roughness);
+        result = (diffuse + specular) * color * 8.0 * nDotL * ao;
+    }
+    if (translucency > 0.0)
+        result += StandardCalculateTranslucency(lightDirection, viewDirection, normal,
+            translucency, scatterPower, scatterDistortion, scatterScale, color) * albedo;
+    return result;
+}
+
+float3 StandardCalculateLightingWithShadowMask(
+    float3 worldPosition,
+    float3 worldNormal,
+    float3 viewDirection,
+    float2 screenPosition,
+    float3 albedo,
+    float metallic,
+    float roughness,
+    float ao,
+    float translucency,
+    float scatterPower,
+    float scatterDistortion,
+    float scatterScale,
+    float bakedShadowMask)
+{
+    float3 result = StandardEvaluateDirectionalWithShadowMask(worldPosition, worldNormal, viewDirection, screenPosition, albedo, metallic, roughness, ao, translucency, scatterPower, scatterDistortion, scatterScale, bakedShadowMask);
+    result += StandardEvaluateSecondaryDirectional(worldNormal, viewDirection, albedo, metallic, roughness, ao,
+        translucency, scatterPower, scatterDistortion, scatterScale);
 #ifdef XENGINE_CLUSTERED_LIGHTS
-    // Clustered path: one lookup + compact index loop. Superset of the BVH result; out-of-range
-    // lights contribute exactly 0 (attenuation window), so lighting is identical.
     if (_ClusterGridParams.w > 0.5)
     {
         int2 header = StandardClusterHeader(worldPosition);
@@ -859,12 +1011,124 @@ float3 StandardCalculateLighting(
     return result;
 }
 
+float3 StandardCalculateLighting(
+    float3 worldPosition,
+    float3 worldNormal,
+    float3 viewDirection,
+    float2 screenPosition,
+    float3 albedo,
+    float metallic,
+    float roughness,
+    float ao,
+    float translucency,
+    float scatterPower,
+    float scatterDistortion,
+    float scatterScale)
+{
+    return StandardCalculateLightingWithShadowMask(
+        worldPosition, worldNormal, viewDirection, screenPosition,
+        albedo, metallic, roughness, ao,
+        translucency, scatterPower, scatterDistortion, scatterScale, 1.0);
+}
+
 float3 StandardCalculateAmbient(float3 normal)
 {
     float3 ambient = _StandardAmbientColor.rgb;
     if (_StandardAmbientModeStrength.y > 0.5)
         ambient = lerp(_StandardAmbientGroundColor.rgb, _StandardAmbientSkyColor.rgb, saturate(normal.y * 0.5 + 0.5));
     return ambient * _StandardAmbientModeStrength.z;
+}
+
+// ===========================================================================
+//  Lambertian 2D/3D forward lighting (for Sprites/Diffuse, Spine/Diffuse, etc.)
+// ===========================================================================
+
+float3 StandardEvaluateLocalLightLambert(StandardLightSample light, float3 worldPosition, float3 worldNormal)
+{
+    if (!LightAffectsObject(light.RenderingLayers))
+        return 0.0.xxx;
+    float3 toLight = light.Position - worldPosition;
+    float distSq = dot(toLight, toLight);
+    float range = max(light.Range, 0.0001);
+    float rangeSq = range * range;
+    if (distSq >= rangeSq)
+        return 0.0.xxx;
+    float dist = sqrt(max(distSq, 1e-6));
+    float3 lightDir = toLight / dist;
+    float nDotL = max(dot(worldNormal, lightDir), 0.0);
+    if (nDotL <= 0.0)
+        return 0.0.xxx;
+
+    float normDistSq = distSq / rangeSq;
+    float window = saturate(1.0 - normDistSq * normDistSq);
+    window *= window;
+    float atten = window / (1.0 + 25.0 * normDistSq);
+    if (light.Type == 2)
+    {
+        float coneCos = dot(normalize(light.Direction), -lightDir);
+        if (coneCos <= light.SpotCos)
+            return 0.0.xxx;
+        atten *= smoothstep(light.SpotCos, light.InnerSpotCos, coneCos);
+    }
+    return light.Color * (light.Intensity * atten * nDotL);
+}
+
+float3 StandardCalculateLambertLighting(float3 worldPosition, float3 worldNormal)
+{
+    float3 total = StandardCalculateAmbient(worldNormal);
+
+    if (_StandardLightFlags.x != 0 && LightAffectsObject(_StandardLightFlags.w))
+    {
+        float nDotL = max(dot(worldNormal, normalize(_StandardDirectionalDirectionIntensity.xyz)), 0.0);
+        total += _StandardDirectionalColor.rgb * (_StandardDirectionalDirectionIntensity.w * nDotL);
+    }
+
+    if (SecondaryDirectionalAffectsObject())
+    {
+        float nDotL = max(dot(worldNormal, normalize(_SecondaryDirectionalDirectionIntensity.xyz)), 0.0);
+        total += _SecondaryDirectionalColorLayers.rgb * (_SecondaryDirectionalDirectionIntensity.w * nDotL);
+    }
+
+#ifdef XENGINE_CLUSTERED_LIGHTS
+    if (_ClusterGridParams.w > 0.5)
+    {
+        int2 header = StandardClusterHeader(worldPosition);
+        for (int i = 0; i < header.y; i++)
+        {
+            StandardLightSample light = StandardClusterFetchLight(header.x + i);
+            total += StandardEvaluateLocalLightLambert(light, worldPosition, worldNormal);
+        }
+        return total;
+    }
+#endif
+
+    if (_StandardLightFlags.y >= 0 && _StandardStaticLightMeta.x > 0 && _StandardStaticLightMeta.z > 0)
+    {
+        int current = _StandardLightFlags.y;
+        int slot;
+        while ((slot = StandardBvhNext(current, _StaticLightNodes, _StandardStaticLightMeta.z,
+                                       _StandardStaticLightMeta.w, worldPosition)) >= 0)
+        {
+            StandardLightSample light = StandardFetchLight(_StaticLightData, _StandardStaticLightMeta.x,
+                                                            _StandardStaticLightMeta.y, slot);
+            total += StandardEvaluateLocalLightLambert(light, worldPosition, worldNormal);
+        }
+    }
+
+    if (_StandardLightFlags.z >= 0 && _StandardDynamicLightMeta.x > 0 && _StandardDynamicLightMeta.z > 0)
+    {
+        int current = _StandardLightFlags.z;
+        int slot;
+        while ((slot = StandardBvhNext(current, _DynamicLightNodes, _StandardDynamicLightMeta.z,
+                                       _StandardDynamicLightMeta.w, worldPosition)) >= 0)
+        {
+            StandardLightSample light = StandardFetchLight(_DynamicLightData, _StandardDynamicLightMeta.x,
+                                                            _StandardDynamicLightMeta.y, slot);
+            total += StandardEvaluateLocalLightLambert(light, worldPosition, worldNormal);
+        }
+    }
+
+    return total;
 }
 
 // ===========================================================================
@@ -906,13 +1170,45 @@ float3 StandardShadeSH9(float3 n)
 // path evaluates StandardShadeSH9 with the surface normal. Realtime-ambient falls through to
 // StandardCalculateAmbient so the modern backends reproduce the existing default-scene behavior
 // exactly. Mode 3 floors the probes with a small ambient so un-converged areas keep light.
-float3 StandardCalculateGI(float3 worldPos, float3 worldNormal, float2 lightmapUV2, float2 uv0)
+float2 StandardResolveLightmapUV(float2 lightmapUV2, float2 uv0, float4 instanceLightmapScaleOffset)
+{
+    int uvMode = abs(_LightmapUV);
+    float2 base = (uvMode == 1) ? lightmapUV2 : uv0;
+    float4 scaleOffset = _LightmapScaleOffset;
+#if defined(GPU_INSTANCING) && defined(XENGINE_STANDARD_INSTANCE_VERTEX)
+    scaleOffset = instanceLightmapScaleOffset;
+#endif
+    return base * scaleOffset.xy + scaleOffset.zw;
+}
+
+float StandardSampleBakedShadowMask(float2 lightmapUV2, float2 uv0, float4 instanceLightmapScaleOffset)
+{
+    if (_GIMode != 1 || !XEngineHasShadowMask(_BakedLightingFlags))
+        return 1.0;
+    float2 lmUV = StandardResolveLightmapUV(lightmapUV2, uv0, instanceLightmapScaleOffset);
+    return _ShadowMask.Sample(_LightmapSampler, lmUV).r;
+}
+
+float3 StandardCalculateGI(float3 worldPos, float3 worldNormal, float2 lightmapUV2, float2 uv0,
+    float4 instanceLightmapScaleOffset, float2 screenPosition)
 {
     if (_GIMode == 1)
     {
-        float2 base = (_LightmapUV == 1) ? lightmapUV2 : uv0;
-        float2 lmUV = base * _LightmapScaleOffset.xy + _LightmapScaleOffset.zw;
-        return StandardDecodeRGBM(_Lightmap.Sample(_LightmapSampler, lmUV));
+        float2 lmUV = StandardResolveLightmapUV(lightmapUV2, uv0, instanceLightmapScaleOffset);
+        float4 sample = _Lightmap.Sample(_LightmapSampler, lmUV);
+        float3 bakedGI = (_LightmapUV < 0) ? sample.rgb : StandardDecodeRGBM(sample);
+        if (XEngineHasDirectionalLightmap(_BakedLightingFlags))
+        {
+            float4 dirTex = _LightmapDir.Sample(_LightmapSampler, lmUV);
+            bakedGI = XEngineDecodeDirectionalLightmap(bakedGI, dirTex, worldNormal);
+        }
+        if (XEngineGetMixedLightingMode(_BakedLightingFlags) == 3 && _ShadowParams0.x != 0.0)
+        {
+            float rtShadow = StandardSampleDirectionalShadow(worldPos, worldNormal, screenPosition);
+            float shadowFade = StandardComputeShadowFade(worldPos);
+            bakedGI = XEngineApplySubtractiveShadow(bakedGI, rtShadow, shadowFade, _SubtractiveShadowColor.rgb, _BakedLightingFlags);
+        }
+        return bakedGI;
     }
     if (_GIMode == 2)
         return StandardShadeSH9(worldNormal);
@@ -922,20 +1218,54 @@ float3 StandardCalculateGI(float3 worldPos, float3 worldNormal, float2 lightmapU
     return StandardCalculateAmbient(worldNormal);
 }
 
+float3 StandardCalculateGI(float3 worldPos, float3 worldNormal, float2 lightmapUV2, float2 uv0,
+    float4 instanceLightmapScaleOffset)
+{
+    return StandardCalculateGI(worldPos, worldNormal, lightmapUV2, uv0, instanceLightmapScaleOffset, 0.0.xx);
+}
+
+float3 StandardCalculateGI(float3 worldPos, float3 worldNormal, float2 lightmapUV2, float2 uv0)
+{
+    return StandardCalculateGI(worldPos, worldNormal, lightmapUV2, uv0, _LightmapScaleOffset, 0.0.xx);
+}
+
+float3 StandardApplyDistanceFog(float3 color, float3 worldPosition)
+{
+    if (_StandardFogStates.x + _StandardFogStates.y + _StandardFogStates.z < 0.5)
+        return color;
+
+    float depth = length(_WorldSpaceCameraPos - worldPosition);
+    float visibility = 0.0;
+    visibility += (depth * _StandardFogParams.z + _StandardFogParams.w) * _StandardFogStates.x;
+    visibility += exp2(-depth * _StandardFogParams.y) * _StandardFogStates.y;
+    visibility += exp2(-depth * depth * _StandardFogParams.x * _StandardFogParams.x) * _StandardFogStates.z;
+    return lerp(_StandardFogColor.rgb, color, saturate(visibility));
+}
+
+XEngineHeightFogParams StandardHeightFogParams()
+{
+    XEngineHeightFogParams p;
+    p.first = _HeightFogFirstData;
+    p.second = _HeightFogSecondData;
+    p.commonData = _HeightFogCommonData;
+    p.inscatter = _HeightFogInscatterData;
+    p.color = _HeightFogColor;
+    p.inscatterColor = _HeightFogInscatteringColor;
+    return p;
+}
+
+// Height fog only (sky / custom shaders that skip distance fog).
+float3 StandardApplyHeightFog(float3 color, float3 worldPosition)
+{
+    float4 fog = XEngineEvaluateHeightFog(StandardHeightFogParams(), worldPosition, _WorldSpaceCameraPos,
+        _StandardDirectionalDirectionIntensity.xyz);
+    return XEngineApplyHeightFog(color, fog);
+}
+
+// Classic distance fog followed by exponential height fog (disabled height fog is a no-op).
 float3 StandardApplyFog(float3 color, float3 worldPosition)
 {
-    float depth = length(_WorldSpaceCameraPos - worldPosition);
-    float factor = 0.0;
-    if (_StandardFogStates.x > 0.5)
-        factor = saturate(_StandardFogParams.z * depth + _StandardFogParams.w);
-    else if (_StandardFogStates.y > 0.5)
-        factor = 1.0 - exp(-_StandardFogParams.x * depth);
-    else if (_StandardFogStates.z > 0.5)
-    {
-        float density = _StandardFogParams.y * depth;
-        factor = 1.0 - exp(-density * density);
-    }
-    return lerp(color, _StandardFogColor.rgb, saturate(factor));
+    return StandardApplyHeightFog(StandardApplyDistanceFog(color, worldPosition), worldPosition);
 }
 
 #endif

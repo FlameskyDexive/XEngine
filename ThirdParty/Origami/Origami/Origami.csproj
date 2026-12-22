@@ -16,4 +16,9 @@
     <ProjectReference Include="..\..\Paper\Paper\Paper.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="XEngine.Editor" />
+    <InternalsVisibleTo Include="XEngine.Editor.Test" />
+  </ItemGroup>
+
 </Project>

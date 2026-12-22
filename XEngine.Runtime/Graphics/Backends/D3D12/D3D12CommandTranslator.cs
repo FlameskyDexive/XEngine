@@ -26,11 +26,32 @@ namespace XEngine.Runtime.Backends.D3D12;
 /// </summary>
 internal sealed unsafe class D3D12CommandTranslator
 {
-    private const ulong TransientUniformArenaSize = 64 * 1024;
+    private const ulong TransientUniformArenaSize = 2 * 1024 * 1024;
     private const ulong TransientBufferUploadArenaSize = 4 * 1024 * 1024;
 
     private readonly D3D12GraphicsDevice _device;
     private readonly ID3D12DescriptorHeap[] _descriptorHeaps;
+    private ID3D12DescriptorHeap? _boundSrvHeap;
+    private ID3D12DescriptorHeap? _boundSamplerHeap;
+
+    private void BindDescriptorHeaps(ID3D12GraphicsCommandList list)
+    {
+        ID3D12DescriptorHeap srvHeap = _device.CbvSrvUavHeap;
+        ID3D12DescriptorHeap samplerHeap = _device.SamplerHeap;
+        if (ReferenceEquals(_boundSrvHeap, srvHeap) && ReferenceEquals(_boundSamplerHeap, samplerHeap))
+            return;
+        _descriptorHeaps[0] = srvHeap;
+        _descriptorHeaps[1] = samplerHeap;
+        list.SetDescriptorHeaps(2, _descriptorHeaps);
+        _boundSrvHeap = srvHeap;
+        _boundSamplerHeap = samplerHeap;
+        // D3D12 spec: SetDescriptorHeaps invalidates active root descriptor tables.
+        _lastSrvTableGpu = default;
+        _lastSamplerTableGpu = default;
+        _lastTextureLayout = null;
+        _texturesDirty = true;
+    }
+
     private readonly HashSet<CommandOpcode> _warnedOpcodes = new();
     private bool _warnedDrawNoPso;
 
@@ -45,6 +66,8 @@ internal sealed unsafe class D3D12CommandTranslator
     private readonly Dictionary<string, GraphicsBuffer> _uniformBuffers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, D3D12TransientUniformBinding> _transientUniformBuffers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, GraphicsTexture> _textures = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, float> _textureDecodeOverrides = new(StringComparer.Ordinal);
+    private bool _usesTextureSampling;
     // Material-owned texture bindings plus the per-draw instance texture names layered on top of
     // them; ClearObjectTextureBindings restores an instance-bound name (a text's font atlas via
     // _MainTex, a renderable's _Lightmap) to its material/global binding before the next draw.
@@ -66,12 +89,38 @@ internal sealed unsafe class D3D12CommandTranslator
     private readonly Rendering.PropertyState _mergedMaterialProperties = new();
     private bool _materialUniformsDirty;
     private bool _standardLightingDirty;
-    private List<ID3D12Resource>? _submissionTransientResources;
+    private bool _standardShadowsDirty;
+    private bool _standardReflectionProbesDirty;
+    private bool _standardLightCookiesDirty;
+    private bool _texturesDirty = true;
+    private bool _hasDirectTextureOverrides;
+    private D3D12ShaderLayoutResource? _lastTextureLayout;
+    private GpuDescriptorHandle _cachedSrvTableGpu;
+    private GpuDescriptorHandle _cachedSamplerTableGpu;
+    private D3D12TextureResource[] _resolvedTexturesScratch = new D3D12TextureResource[32];
+
+    // Per-frame SRP-Batcher Material CB cache keyed by immutable (SnapshotId, ShaderId, BlockName).
+    // Cleared when the frame uniform arena resets or when global uniforms mutate.
+    private readonly Dictionary<(long SnapshotId, int ShaderId, string BlockName), D3D12TransientUniformBinding> _frameMaterialCbCache = new(128);
+    private bool _usingPersistentFrameArena;
+
+    private D3D12SubmissionResources? _submissionTransientResources;
     private ID3D12Resource? _transientUniformArena;
     private ulong _transientUniformArenaOffset;
+    private ulong _transientUniformArenaSize;
     private byte* _transientUniformArenaPtr; // persistent upload-heap mapping (mapped once at creation)
     // Pooled scratch for generic cbuffer packing (fallback path). Grows on demand.
     private byte[]? _genericUniformScratch;
+
+    private void MarkGlobalsDirty()
+    {
+        _standardLightingDirty = true;
+        _standardShadowsDirty = true;
+        _standardReflectionProbesDirty = true;
+        _standardLightCookiesDirty = true;
+        _materialUniformsDirty = true;
+        _frameMaterialCbCache.Clear();
+    }
 
     // White texture fallback for missing texture bindings. D3D12 requires all descriptor
     // set bindings to be valid; when a shader declares a sampler but no texture is provided
@@ -79,6 +128,7 @@ internal sealed unsafe class D3D12CommandTranslator
     // instead of crashing the draw with "D3D12 draw requires texture '<name>'".
     // Per-device instance, created by InitializeMissingBindingFallbacks during device init.
     private Texture2D? _whiteTextureFallbackRef;
+    private Texture2D? _blackTextureFallbackRef;
 
     /// <summary>Drops both transient arenas. Called at every non-frame Translate and by the
     /// device whenever the frame's transient resources are disposed (BeginFrame / mid-frame
@@ -87,7 +137,10 @@ internal sealed unsafe class D3D12CommandTranslator
     {
         _transientUniformArena = null;
         _transientUniformArenaOffset = 0;
+        _transientUniformArenaSize = 0;
         _transientUniformArenaPtr = null;
+        _usingPersistentFrameArena = false;
+        _frameMaterialCbCache.Clear();
         _transientBufferUploadArena = null;
         _transientBufferUploadArenaOffset = 0;
         // Both call sites coincide with a command-list Reset, so tracked list state resets too.
@@ -106,13 +159,39 @@ internal sealed unsafe class D3D12CommandTranslator
     private D3D12FramebufferResource? _lastBoundFramebuffer;
     private bool _lastBoundBackbuffer;
     private int _lastStencilRef = -1;
+    private readonly ulong[] _lastRootCbvAddresses = new ulong[16];
+    private GpuDescriptorHandle _lastSrvTableGpu;
+    private GpuDescriptorHandle _lastSamplerTableGpu;
+    private ulong _lastIndexBufferVa;
+    private uint _lastIndexBufferSize;
+    private bool _lastIndexBuffer32;
+    private uint _lastBoundVaoHandle;
+    private bool _lastBoundVaoIncludeInstance;
 
     private void ResetTrackedListState()
     {
         _lastPipelineState = null;
         _lastRootSignature = null;
         _lastTopology = unchecked((Vortice.Direct3D.PrimitiveTopology)(-1));
+        InvalidateTrackedGraphicsRootBindings();
+        InvalidateTrackedInputAssembly();
         InvalidateTrackedRenderTargets();
+    }
+
+    private void InvalidateTrackedGraphicsRootBindings()
+    {
+        Array.Clear(_lastRootCbvAddresses);
+        _lastSrvTableGpu = default;
+        _lastSamplerTableGpu = default;
+    }
+
+    private void InvalidateTrackedInputAssembly()
+    {
+        _lastIndexBufferVa = 0;
+        _lastIndexBufferSize = 0;
+        _lastIndexBuffer32 = false;
+        _lastBoundVaoHandle = 0;
+        _lastBoundVaoIncludeInstance = false;
     }
 
     private void InvalidateTrackedRenderTargets()
@@ -136,6 +215,18 @@ internal sealed unsafe class D3D12CommandTranslator
             return;
         list.SetGraphicsRootSignature(rootSignature);
         _lastRootSignature = rootSignature;
+        InvalidateTrackedGraphicsRootBindings();
+    }
+
+    private void SetIndexBufferTracked(ID3D12GraphicsCommandList list, ulong gpuVa, uint sizeInBytes, bool index32Bit)
+    {
+        if (_lastIndexBufferVa == gpuVa && _lastIndexBufferSize == sizeInBytes && _lastIndexBuffer32 == index32Bit)
+            return;
+        var indexView = new IndexBufferView(gpuVa, sizeInBytes, index32Bit);
+        list.IASetIndexBuffer(&indexView);
+        _lastIndexBufferVa = gpuVa;
+        _lastIndexBufferSize = sizeInBytes;
+        _lastIndexBuffer32 = index32Bit;
     }
 
     private void SetTopologyTracked(ID3D12GraphicsCommandList list, Vortice.Direct3D.PrimitiveTopology topology)
@@ -157,7 +248,7 @@ internal sealed unsafe class D3D12CommandTranslator
     public void Translate(
         CommandBuffer commandBuffer,
         ID3D12GraphicsCommandList list,
-        List<ID3D12Resource> transientResources,
+        D3D12SubmissionResources transientResources,
         bool preserveUniformArena = false)
     {
         var stream = commandBuffer._stream.AsSpan(0, commandBuffer._streamPos);
@@ -168,6 +259,7 @@ internal sealed unsafe class D3D12CommandTranslator
         _uniformBuffers.Clear();
         _transientUniformBuffers.Clear();
         _textures.Clear();
+        _textureDecodeOverrides.Clear();
         _materialTextures.Clear();
         _objectTextureNames.Clear();
         _objectUniforms = Rendering.ObjectUniformsData.Identity;
@@ -181,10 +273,18 @@ internal sealed unsafe class D3D12CommandTranslator
         _instanceMaterialOverrides = null;
         _materialUniformsDirty = true;
         _standardLightingDirty = true;
+        _standardShadowsDirty = true;
+        _standardReflectionProbesDirty = true;
+        _standardLightCookiesDirty = true;
+        _texturesDirty = true;
+        _hasDirectTextureOverrides = false;
+        _lastTextureLayout = null;
         _submissionTransientResources = transientResources;
         if (!preserveUniformArena)
             ResetTransientArenas();
         _currentComputeShader = null;
+        _boundSrvHeap = null;
+        _boundSamplerHeap = null;
         GraphicsBuffer? globalUniforms = Rendering.GlobalUniforms.GetBuffer();
         if (globalUniforms is { Handle: not 0 })
             _uniformBuffers["GlobalUniforms"] = globalUniforms;
@@ -303,7 +403,14 @@ internal sealed unsafe class D3D12CommandTranslator
                 }
                 case CommandOpcode.SetShader:
                 {
-                    _currentShader = objects[ReadU16(stream, ref pos)] as ShaderVariant;
+                    var nextShader = objects[ReadU16(stream, ref pos)] as ShaderVariant;
+                    if (ReferenceEquals(_currentShader, nextShader))
+                        break;
+                    _currentShader = nextShader;
+                    _usesTextureSampling = Rendering.TextureSamplingMetadata.HasUniforms(_currentShader?.Bytecode);
+                    _materialUniformsDirty = true;
+                    _lastTextureLayout = null;
+                    _texturesDirty = true;
                     if (_currentShader?.Bytecode?.Format != ShaderBytecodeFormat.Dxil)
                         WarnOnce(CommandOpcode.SetShader, "D3D12 shader bind skipped: expected a DXIL ShaderVariant.");
                     else
@@ -319,7 +426,8 @@ internal sealed unsafe class D3D12CommandTranslator
                     // this draw carries such keys or the previous one did - the common 3D batch
                     // case (object-block-only states) keeps the packed buffer untouched.
                     Rendering.PropertyState? overrides =
-                        properties != null && Rendering.MaterialUniformPacking.HasMaterialBlockOverrides(properties)
+                        properties != null && (Rendering.MaterialUniformPacking.HasMaterialBlockOverrides(properties)
+                            || (_usesTextureSampling && properties._textures.Count > 0))
                             ? properties
                             : null;
                     if (overrides != null || _instanceMaterialOverrides != null)
@@ -331,18 +439,37 @@ internal sealed unsafe class D3D12CommandTranslator
                 }
                 case CommandOpcode.SetProperties:
                 {
-                    _materialProperties = (Rendering.PropertyState?)objects[ReadU16(stream, ref pos)];
+                    var nextProps = (Rendering.PropertyState?)objects[ReadU16(stream, ref pos)];
+                    if (ReferenceEquals(_materialProperties, nextProps)
+                        && _materialShader == null
+                        && _instanceMaterialOverrides == null
+                        && _objectTextureNames.Count == 0
+                        && !_hasDirectTextureOverrides
+                        && nextProps is { SnapshotId: > 0 })
+                        break;
+                    _materialProperties = nextProps;
                     _materialShader = null;
                     _instanceMaterialOverrides = null;
+                    _hasDirectTextureOverrides = false;
                     _materialUniformsDirty = true;
                     ApplyMaterialTextureBindings();
                     break;
                 }
                 case CommandOpcode.SetMaterialProperties:
                 {
-                    _materialProperties = (Rendering.PropertyState?)objects[ReadU16(stream, ref pos)];
-                    _materialShader = (Resources.Shader?)objects[ReadU16(stream, ref pos)];
+                    var nextProps = (Rendering.PropertyState?)objects[ReadU16(stream, ref pos)];
+                    var nextShader = (Resources.Shader?)objects[ReadU16(stream, ref pos)];
+                    if (ReferenceEquals(_materialProperties, nextProps)
+                        && ReferenceEquals(_materialShader, nextShader)
+                        && _instanceMaterialOverrides == null
+                        && _objectTextureNames.Count == 0
+                        && !_hasDirectTextureOverrides
+                        && nextProps is { SnapshotId: > 0 })
+                        break;
+                    _materialProperties = nextProps;
+                    _materialShader = nextShader;
                     _instanceMaterialOverrides = null;
+                    _hasDirectTextureOverrides = false;
                     _materialUniformsDirty = true;
                     ApplyMaterialTextureBindings();
                     break;
@@ -352,16 +479,22 @@ internal sealed unsafe class D3D12CommandTranslator
                     _materialProperties = null;
                     _materialShader = null;
                     _instanceMaterialOverrides = null;
+                    _hasDirectTextureOverrides = false;
                     _materialUniformsDirty = true;
+                    _texturesDirty = true;
                     ClearObjectTextureBindings();
                     Rendering.MaterialUniformPacking.ClearTextureBindings(_textures);
                     Rendering.MaterialUniformPacking.ClearTextureBindings(_materialTextures);
+                    _textureDecodeOverrides.Clear();
                     break;
                 }
                 case CommandOpcode.SetGlobalTexture:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Resources.Texture2D? texture = (Resources.Texture2D?)objects[ReadU16(stream, ref pos)];
+                    _textureDecodeOverrides[name] = Rendering.TextureSamplingMetadata.GetDecode(texture);
+                    if (_usesTextureSampling) { _materialUniformsDirty = true; _frameMaterialCbCache.Clear(); }
+                    _texturesDirty = true;
                     if (texture != null)
                     {
                         _textures[name] = texture.Handle;
@@ -370,7 +503,41 @@ internal sealed unsafe class D3D12CommandTranslator
                     else
                     {
                         _textures.Remove(name);
-                        Rendering.PropertyState.s_globalTextures.Remove(name);
+                        Rendering.PropertyState.s_globalTextures.TryRemove(name, out _);
+                    }
+                    break;
+                }
+                case CommandOpcode.SetGlobalTexture3D:
+                {
+                    string tex3DName = (string)objects[ReadU16(stream, ref pos)]!;
+                    Resources.Texture3D? tex3D = (Resources.Texture3D?)objects[ReadU16(stream, ref pos)];
+                    _texturesDirty = true;
+                    if (tex3D != null && tex3D.IsValid())
+                    {
+                        _textures[tex3DName] = tex3D.Handle;
+                        Rendering.PropertyState.s_globalTextures3D[tex3DName] = tex3D;
+                    }
+                    else
+                    {
+                        _textures.Remove(tex3DName);
+                        Rendering.PropertyState.s_globalTextures3D.TryRemove(tex3DName, out _);
+                    }
+                    break;
+                }
+                case CommandOpcode.SetGlobalTexture2DArray:
+                {
+                    string arrName = (string)objects[ReadU16(stream, ref pos)]!;
+                    Resources.Texture2DArray? arrTex = (Resources.Texture2DArray?)objects[ReadU16(stream, ref pos)];
+                    _texturesDirty = true;
+                    if (arrTex != null && arrTex.IsValid())
+                    {
+                        _textures[arrName] = arrTex.Handle;
+                        Rendering.PropertyState.s_globalTextures2DArray[arrName] = arrTex;
+                    }
+                    else
+                    {
+                        _textures.Remove(arrName);
+                        Rendering.PropertyState.s_globalTextures2DArray.TryRemove(arrName, out _);
                     }
                     break;
                 }
@@ -378,7 +545,8 @@ internal sealed unsafe class D3D12CommandTranslator
                 {
                     string cubeName = (string)objects[ReadU16(stream, ref pos)]!;
                     Resources.Cubemap? cube = (Resources.Cubemap?)objects[ReadU16(stream, ref pos)];
-                    if (cube != null)
+                    _texturesDirty = true;
+                    if (cube != null && cube.IsValid())
                     {
                         _textures[cubeName] = cube.Handle;
                         Rendering.PropertyState.s_globalTexturesCube[cubeName] = cube;
@@ -386,7 +554,7 @@ internal sealed unsafe class D3D12CommandTranslator
                     else
                     {
                         _textures.Remove(cubeName);
-                        Rendering.PropertyState.s_globalTexturesCube.Remove(cubeName);
+                        Rendering.PropertyState.s_globalTexturesCube.TryRemove(cubeName, out _);
                     }
                     break;
                 }
@@ -394,57 +562,62 @@ internal sealed unsafe class D3D12CommandTranslator
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     _textures.Remove(name);
-                    Rendering.PropertyState.s_globalTextures.Remove(name);
-                    Rendering.PropertyState.s_globalTexturesCube.Remove(name);
+                    _texturesDirty = true;
+                    _textureDecodeOverrides[name] = 0f; // Device-white fallback after this clear.
+                    if (_usesTextureSampling) { _materialUniformsDirty = true; _frameMaterialCbCache.Clear(); }
+                    Rendering.PropertyState.s_globalTextures.TryRemove(name, out _);
+                    Rendering.PropertyState.s_globalTextures3D.TryRemove(name, out _);
+                    Rendering.PropertyState.s_globalTextures2DArray.TryRemove(name, out _);
+                    Rendering.PropertyState.s_globalTexturesCube.TryRemove(name, out _);
                     break;
                 }
                 case CommandOpcode.SetGlobalInt:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Rendering.PropertyState.s_globalInts[name] = ReadI32(stream, ref pos);
-                    _standardLightingDirty = true;
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalFloat:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Rendering.PropertyState.s_globalFloats[name] = ReadF32(stream, ref pos);
-                    _standardLightingDirty = true;
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalVec2:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Rendering.PropertyState.s_globalVectors2[name] = ReadStruct<Vector.Float2>(stream, ref pos);
-                    _standardLightingDirty = true;
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalVec3:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Rendering.PropertyState.s_globalVectors3[name] = ReadStruct<Vector.Float3>(stream, ref pos);
-                    _standardLightingDirty = true;
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalVec4:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
-                    Rendering.PropertyState.s_globalVectors4[name] = ReadStruct<Vector.Float4>(stream, ref pos);
-                    _standardLightingDirty = true;
+                    Rendering.PropertyState.SetGlobalVector4Internal(name, ReadStruct<Vector.Float4>(stream, ref pos));
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalColor:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
-                    Rendering.PropertyState.s_globalColors[name] = ReadStruct<XEngine.Vector.Color>(stream, ref pos);
-                    _standardLightingDirty = true;
+                    Rendering.PropertyState.SetGlobalColorInternal(name, ReadStruct<XEngine.Vector.Color>(stream, ref pos));
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalMatrix:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Rendering.PropertyState.s_globalMatrices[name] = ReadStruct<Vector.Float4x4>(stream, ref pos);
-                    _standardLightingDirty = true;
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalMatrices:
@@ -455,16 +628,38 @@ internal sealed unsafe class D3D12CommandTranslator
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Vector.Float4x4[] values = (Vector.Float4x4[])objects[ReadU16(stream, ref pos)]!;
                     Rendering.PropertyState.SetGlobalMatricesInternal(name, values);
-                    _standardLightingDirty = true;
+                    MarkGlobalsDirty();
+                    break;
+                }
+                case CommandOpcode.SetGlobalFloatArray:
+                {
+                    string name = (string)objects[ReadU16(stream, ref pos)]!;
+                    float[]? values = (float[]?)objects[ReadU16(stream, ref pos)];
+                    Rendering.PropertyState.SetGlobalFloatArrayInternal(name, values);
+                    MarkGlobalsDirty();
+                    break;
+                }
+                case CommandOpcode.SetGlobalVectorArray:
+                {
+                    string name = (string)objects[ReadU16(stream, ref pos)]!;
+                    Vector.Float4[]? values = (Vector.Float4[]?)objects[ReadU16(stream, ref pos)];
+                    Rendering.PropertyState.SetGlobalVectorArrayInternal(name, values);
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.ClearAllGlobals:
                     Rendering.PropertyState.ClearGlobalsInternal();
+                    // The sampler table is cleared too: material metadata must not
+                    // survive while its sampler reads the per-device white fallback.
+                    foreach (string name in _textures.Keys)
+                        _textureDecodeOverrides[name] = 0f;
                     _textures.Clear();
-                    _standardLightingDirty = true;
+                    _texturesDirty = true;
+                    MarkGlobalsDirty();
                     break;
                 case CommandOpcode.ClearInstanceProperties:
                 {
+                    ClearObjectTextureBindings();
                     _objectUniforms = Rendering.ObjectUniformsData.Identity;
                     _objectUniformsDirty = true;
                     if (_instanceMaterialOverrides != null)
@@ -563,8 +758,15 @@ internal sealed unsafe class D3D12CommandTranslator
                 {
                     string? name = (string?)objects[ReadU16(stream, ref pos)];
                     GraphicsTexture? texture = objects[ReadU16(stream, ref pos)] as GraphicsTexture;
+                    float decode = ReadU8(stream, ref pos);
                     if (name != null && texture != null)
+                    {
                         _textures[name] = texture;
+                        _textureDecodeOverrides[name] = decode;
+                        _texturesDirty = true;
+                        _hasDirectTextureOverrides = true;
+                        if (_usesTextureSampling) _materialUniformsDirty = true;
+                    }
                     break;
                 }
                 case CommandOpcode.SetTextureWrap:
@@ -573,6 +775,14 @@ internal sealed unsafe class D3D12CommandTranslator
                     byte axis = ReadU8(stream, ref pos);
                     var wrap = (TextureWrap)ReadU8(stream, ref pos);
                     SetTextureWrap(texture, axis, wrap);
+                    break;
+                }
+                case CommandOpcode.SetTextureSamplerParametersOp:
+                {
+                    var texture = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
+                    float mipBias = ReadF32(stream, ref pos);
+                    int anisoLevel = ReadI32(stream, ref pos);
+                    SetTextureSamplerParameters(texture, mipBias, anisoLevel);
                     break;
                 }
                 case CommandOpcode.SetTextureFiltersOp:
@@ -609,8 +819,9 @@ internal sealed unsafe class D3D12CommandTranslator
                     uint startIndex = ReadU32(stream, ref pos);
                     int baseVertex = ReadI32(stream, ref pos);
                     bool index32Bit = ReadU8(stream, ref pos) != 0;
+                    uint firstInstance = ReadU32(stream, ref pos);
                     if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
-                    DrawIndexedInstanced(list, vao, topology, indexCount, instanceCount, startIndex, baseVertex, index32Bit);
+                    DrawIndexedInstanced(list, vao, topology, indexCount, instanceCount, startIndex, baseVertex, index32Bit, firstInstance);
                     break;
                 }
                 case CommandOpcode.DrawArrays:
@@ -723,8 +934,9 @@ internal sealed unsafe class D3D12CommandTranslator
                     var tex = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
                     if (tex.Handle != 0 && _device.Textures.Remove(tex.Handle, out D3D12TextureResource? res))
                     {
-                        _device.ReleaseMipGenerationRtvs(res);
-                        RetireResource(res.Resource);
+                        RetireTextureStorage(res);
+                        if (res.HasSamplerDescriptor)
+                            _submissionTransientResources!.SamplerKeys.Add(res.SamplerKey);
                         tex.Handle = 0;
                     }
                     break;
@@ -762,6 +974,20 @@ internal sealed unsafe class D3D12CommandTranslator
                     uint d = ReadU32(stream, ref pos);
                     ReadOnlySpan<byte> data = ReadBlob<byte>(stream, ref pos, store);
                     AllocateTexture3D(tex, mip, w, h, d, data);
+                    break;
+                }
+                case CommandOpcode.UpdateTexture3D:
+                {
+                    var tex = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
+                    int mip = ReadI32(stream, ref pos);
+                    int x = ReadI32(stream, ref pos);
+                    int y = ReadI32(stream, ref pos);
+                    int z = ReadI32(stream, ref pos);
+                    uint w = ReadU32(stream, ref pos);
+                    uint h = ReadU32(stream, ref pos);
+                    uint d = ReadU32(stream, ref pos);
+                    ReadOnlySpan<byte> data = ReadBlob<byte>(stream, ref pos, store);
+                    UpdateTexture3D(tex, mip, x, y, z, w, h, d, data);
                     break;
                 }
                 case CommandOpcode.AllocateTextureCubeFace:
@@ -922,13 +1148,14 @@ internal sealed unsafe class D3D12CommandTranslator
             out ID3D12RootSignature rootSignature,
             out GpuDescriptorHandle pointSampler,
             out GpuDescriptorHandle linearSampler);
-        list.SetDescriptorHeaps(_descriptorHeaps);
+        BindDescriptorHeaps(list);
         list.SetPipelineState(pipeline);
         list.SetGraphicsRootSignature(rootSignature);
         list.IASetPrimitiveTopology(Vortice.Direct3D.PrimitiveTopology.TriangleList);
         _lastPipelineState = pipeline;
         _lastRootSignature = rootSignature;
         _lastTopology = Vortice.Direct3D.PrimitiveTopology.TriangleList;
+        InvalidateTrackedGraphicsRootBindings();
         list.RSSetViewport(new Viewport(
             dstX,
             dstY,
@@ -947,6 +1174,7 @@ internal sealed unsafe class D3D12CommandTranslator
         list.SetGraphicsRoot32BitConstant(2, BitConverter.SingleToUInt32Bits(srcHeight / (float)source.Height), 3);
         list.DrawInstanced(3, 1, 0, 0);
         TransitionFramebuffer(list, destination, ResourceStates.PixelShaderResource);
+        RestoreViewportAndScissor(list);
     }
 
     private void DoDefaultColorBlit(ID3D12GraphicsCommandList list, D3D12FramebufferResource destination,
@@ -964,13 +1192,14 @@ internal sealed unsafe class D3D12CommandTranslator
         _device.TransitionCurrentRenderTarget(list, ResourceStates.PixelShaderResource);
         TransitionFramebuffer(list, destination, ResourceStates.RenderTarget);
         ID3D12PipelineState pipeline = _device.GetOrCreateFramebufferBlitPipeline(destination.ColorFormat, out ID3D12RootSignature rootSignature, out GpuDescriptorHandle pointSampler, out GpuDescriptorHandle linearSampler);
-        list.SetDescriptorHeaps(_descriptorHeaps);
+        BindDescriptorHeaps(list);
         list.SetPipelineState(pipeline);
         list.SetGraphicsRootSignature(rootSignature);
         list.IASetPrimitiveTopology(Vortice.Direct3D.PrimitiveTopology.TriangleList);
         _lastPipelineState = pipeline;
         _lastRootSignature = rootSignature;
         _lastTopology = Vortice.Direct3D.PrimitiveTopology.TriangleList;
+        InvalidateTrackedGraphicsRootBindings();
         list.RSSetViewport(new Viewport(dstX, dstY, checked((uint)(dstWidth - dstX)), checked((uint)(dstHeight - dstY)), 0f, 1f));
         list.RSSetScissorRect(new RectI(dstX, dstY, dstWidth, dstHeight));
         list.OMSetRenderTargets(destination.Rtv, null);
@@ -984,6 +1213,7 @@ internal sealed unsafe class D3D12CommandTranslator
         list.DrawInstanced(3, 1, 0, 0);
         TransitionFramebuffer(list, destination, ResourceStates.PixelShaderResource);
         _device.TransitionCurrentRenderTarget(list, ResourceStates.RenderTarget);
+        RestoreViewportAndScissor(list);
     }
 
     private void DoDepthBlit(
@@ -1176,6 +1406,7 @@ internal sealed unsafe class D3D12CommandTranslator
             previous.State = initialState;
             buffer.SizeInBytes = checked((uint)size);
             RetireResource(oldResource);
+            InvalidateTrackedInputAssembly();
         }
         catch
         {
@@ -1191,12 +1422,39 @@ internal sealed unsafe class D3D12CommandTranslator
         if (_device.Buffers.Remove(buf.Handle, out D3D12BufferResource? res))
             RetireResource(res.Resource);
         buf.Handle = 0;
+        InvalidateTrackedInputAssembly();
     }
 
     private void RetireResource(ID3D12Resource? resource)
     {
         if (resource != null)
             _submissionTransientResources!.Add(resource);
+    }
+
+    private void RetireMipGenerationViews(D3D12TextureResource resource)
+    {
+        _device.ReleaseMipGenerationRtvs(resource);
+        for (int i = 0; i < resource.MipGenerationSrvs.Length; i++)
+            if (resource.MipGenerationSrvs[i].Cpu.Ptr != 0)
+                _submissionTransientResources!.SrvDescriptors.Add(resource.MipGenerationSrvs[i]);
+        resource.MipGenerationSrvs = Array.Empty<D3D12DescriptorAllocation>();
+    }
+
+    private void RetireTextureViews(D3D12TextureResource resource)
+    {
+        RetireMipGenerationViews(resource);
+        if (resource.HasSrvDescriptor)
+        {
+            _submissionTransientResources!.SrvDescriptors.Add(resource.SrvDescriptor);
+            resource.HasSrvDescriptor = false;
+            resource.SrvDescriptor = default;
+        }
+    }
+
+    private void RetireTextureStorage(D3D12TextureResource resource)
+    {
+        RetireTextureViews(resource);
+        RetireResource(resource.Resource);
     }
 
     private void CreateFramebuffer(GraphicsFrameBuffer framebuffer)
@@ -1380,7 +1638,7 @@ internal sealed unsafe class D3D12CommandTranslator
         if (mip != 0)
             return;
 
-        RetireResource(res.Resource);
+        RetireTextureStorage(res);
         Format format = D3D12Formats.ToDxgiFormat(tex.ImageFormat);
         bool isDepth = D3D12Formats.IsDepth(tex.ImageFormat);
         uint sampleCount = tex.SampleCount < 1 ? 1 : tex.SampleCount;
@@ -1394,6 +1652,8 @@ internal sealed unsafe class D3D12CommandTranslator
         res.Resource = _device.CreateCommittedTexture2D(width, height, format, flags, initial, 1, sampleCount);
         res.Width = width;
         res.Height = height;
+        res.MipLevels = 1;
+        res.AvailableMipLevels = 1;
         res.Format = format;
         res.State = initial;
         res.SampleCount = sampleCount;
@@ -1415,7 +1675,7 @@ internal sealed unsafe class D3D12CommandTranslator
                 ViewDimension = ShaderResourceViewDimension.Texture2DMultisampled,
                 Shader4ComponentMapping = ShaderComponentMapping.Default,
             };
-            _device.Device.CreateShaderResourceView(res.Resource, msSrv, res.SrvDescriptor.Cpu);
+            _device.WriteSrvDescriptor(res.Resource, msSrv, res.SrvDescriptor);
             WriteSamplerDescriptor(res);
             if (data.Length > 0)
                 throw new NotSupportedException("D3D12 multisample textures cannot be uploaded to; resolve into a single-sample texture instead.");
@@ -1444,7 +1704,7 @@ internal sealed unsafe class D3D12CommandTranslator
                     ResourceMinLODClamp = 0,
                 },
             };
-            _device.Device.CreateShaderResourceView(res.Resource, srv, res.SrvDescriptor.Cpu);
+            _device.WriteSrvDescriptor(res.Resource, srv, res.SrvDescriptor);
 
             WriteSamplerDescriptor(res);
         }
@@ -1474,7 +1734,7 @@ internal sealed unsafe class D3D12CommandTranslator
                     ResourceMinLODClamp = 0,
                 },
             };
-            _device.Device.CreateShaderResourceView(res.Resource, depthSrv, res.SrvDescriptor.Cpu);
+            _device.WriteSrvDescriptor(res.Resource, depthSrv, res.SrvDescriptor);
             WriteSamplerDescriptor(res);
         }
 
@@ -1574,9 +1834,13 @@ internal sealed unsafe class D3D12CommandTranslator
     {
         uint handle = _device.AllocateHandle();
         vao.Handle = handle;
+        uint[] vertexBuffers = new uint[vao.VertexBuffers.Length];
+        for (int i = 0; i < vertexBuffers.Length; i++)
+            vertexBuffers[i] = vao.VertexBuffers[i].Handle;
         _device.VertexArrays[handle] = new D3D12VertexArrayResource
         {
-            VertexBuffer = vao.Vertices.Handle,
+            VertexBuffer = vertexBuffers[0],
+            VertexBuffers = vertexBuffers,
             IndexBuffer = vao.Indices?.Handle ?? 0,
             InstanceBuffer = vao.InstanceBuffer?.Handle ?? 0,
             Format = vao.Format,
@@ -1602,7 +1866,7 @@ internal sealed unsafe class D3D12CommandTranslator
             throw new NotSupportedException("D3D12 depth volume or array textures are not supported.");
 
         bool isArray = tex.Type == TextureType.Texture2DArray;
-        RetireResource(resource.Resource);
+        RetireTextureStorage(resource);
         Format format = D3D12Formats.ToDxgiFormat(tex.ImageFormat);
         resource.Resource = isArray
             ? _device.CreateCommittedTexture2D(width, height, format, ResourceFlags.None, ResourceStates.Common, 1, 1, depth)
@@ -1610,6 +1874,8 @@ internal sealed unsafe class D3D12CommandTranslator
         resource.Width = width;
         resource.Height = height;
         resource.Depth = depth;
+        resource.MipLevels = 1;
+        resource.AvailableMipLevels = 1;
         resource.Format = format;
         resource.State = ResourceStates.Common;
 
@@ -1646,7 +1912,7 @@ internal sealed unsafe class D3D12CommandTranslator
                     ResourceMinLODClamp = 0,
                 },
             };
-        _device.Device.CreateShaderResourceView(resource.Resource, srv, resource.SrvDescriptor.Cpu);
+        _device.WriteSrvDescriptor(resource.Resource, srv, resource.SrvDescriptor);
         WriteSamplerDescriptor(resource);
 
         if (data.Length > 0)
@@ -1680,6 +1946,61 @@ internal sealed unsafe class D3D12CommandTranslator
         }
     }
 
+    private void UpdateTexture3D(
+        GraphicsTexture tex,
+        int mip,
+        int x,
+        int y,
+        int z,
+        uint width,
+        uint height,
+        uint depth,
+        ReadOnlySpan<byte> data)
+    {
+        if (tex.Handle == 0 || data.Length == 0 || !_device.Textures.TryGetValue(tex.Handle, out D3D12TextureResource? resource) || resource.Resource == null)
+            return;
+
+        int bytesPerPixel = D3D12Formats.BytesPerPixel(tex.ImageFormat);
+        if (tex.Type == TextureType.Texture2DArray)
+        {
+            _device.UploadTexture2DArraySubRegion(
+                resource.Resource,
+                data,
+                mip,
+                x,
+                y,
+                z,
+                width,
+                height,
+                depth,
+                bytesPerPixel,
+                resource.State,
+                out ResourceStates uploadedState);
+            resource.State = uploadedState;
+        }
+        else if (tex.Type == TextureType.Texture3D)
+        {
+            _device.UploadTexture3DSubRegion(
+                resource.Resource,
+                data,
+                mip,
+                x,
+                y,
+                z,
+                width,
+                height,
+                depth,
+                bytesPerPixel,
+                resource.State,
+                out ResourceStates uploadedState);
+            resource.State = uploadedState;
+        }
+        else
+        {
+            throw new InvalidOperationException("D3D12 UpdateTexture3D requires a Texture3D or Texture2DArray resource.");
+        }
+    }
+
     private void AllocateTextureCubeFace(
         GraphicsTexture tex,
         int face,
@@ -1703,7 +2024,7 @@ internal sealed unsafe class D3D12CommandTranslator
 
         if (resource.Resource == null || (mip == 0 && (resource.Width != size || resource.Height != size)))
         {
-            RetireResource(resource.Resource);
+            RetireTextureStorage(resource);
             Format format = D3D12Formats.ToDxgiFormat(tex.ImageFormat);
             uint mipLevels = CalculateMipLevels(size);
             resource.Resource = _device.CreateCommittedTextureCube(size, mipLevels, format, ResourceStates.Common);
@@ -1734,7 +2055,7 @@ internal sealed unsafe class D3D12CommandTranslator
                     ResourceMinLODClamp = 0,
                 },
             };
-            _device.Device.CreateShaderResourceView(resource.Resource, srv, resource.SrvDescriptor.Cpu);
+            _device.WriteSrvDescriptor(resource.Resource, srv, resource.SrvDescriptor);
             WriteSamplerDescriptor(resource);
             CreateMipGenerationViews(resource, 6);
         }
@@ -1789,7 +2110,7 @@ internal sealed unsafe class D3D12CommandTranslator
 
     private void CreateMipGenerationViews(D3D12TextureResource resource, uint arraySize)
     {
-        _device.ReleaseMipGenerationRtvs(resource);
+        RetireMipGenerationViews(resource);
         int generatedMipCount = checked((int)resource.MipLevels - 1);
         resource.MipGenerationSrvs = new D3D12DescriptorAllocation[generatedMipCount];
         resource.MipGenerationRtvs = new CpuDescriptorHandle[checked(generatedMipCount * (int)arraySize)];
@@ -1813,7 +2134,7 @@ internal sealed unsafe class D3D12CommandTranslator
                     ResourceMinLODClamp = 0,
                 },
             };
-            _device.Device.CreateShaderResourceView(resource.Resource, srv, srvDescriptor.Cpu);
+            _device.WriteSrvDescriptor(resource.Resource, srv, srvDescriptor);
 
             uint targetMip = sourceMip + 1;
             for (uint face = 0; face < arraySize; face++)
@@ -1841,27 +2162,35 @@ internal sealed unsafe class D3D12CommandTranslator
     {
         if (texture.Handle == 0 || !_device.Textures.TryGetValue(texture.Handle, out D3D12TextureResource? resource) || resource.Resource == null)
             return;
-        if (resource.Type is not TextureType.Texture2D and not TextureType.TextureCubeMap)
-            throw new NotSupportedException("D3D12 mip generation supports 2D textures and cubemaps.");
+        if (resource.Type is not TextureType.Texture2D and not TextureType.TextureCubeMap and not TextureType.Texture2DArray)
+            throw new NotSupportedException("D3D12 mip generation supports 2D textures, 2D texture arrays, and cubemaps.");
         bool isCube = resource.Type == TextureType.TextureCubeMap;
+        bool isArray = resource.Type == TextureType.Texture2DArray;
         if (isCube && resource.CubeInitializedFaces != 0b0011_1111)
             throw new InvalidOperationException("D3D12 cubemap mip generation requires all base-level faces.");
         if (!isCube && resource.MipLevels == 1)
             RebuildTexture2DMipChain(list, resource);
         if (resource.MipLevels <= 1)
             return;
+        if (resource.State == ResourceStates.Common)
+        {
+            list.ResourceBarrierTransition(resource.Resource, ResourceStates.Common, ResourceStates.PixelShaderResource);
+            resource.State = ResourceStates.PixelShaderResource;
+        }
         if (resource.State != ResourceStates.PixelShaderResource)
             throw new InvalidOperationException("D3D12 mip generation requires pixel-shader resource state.");
 
         ID3D12PipelineState pipeline = _device.GetOrCreateCubemapMipPipeline(resource.Format, out ID3D12RootSignature rootSignature);
-        list.SetDescriptorHeaps(_descriptorHeaps);
+        BindDescriptorHeaps(list);
         list.SetPipelineState(pipeline);
         list.SetGraphicsRootSignature(rootSignature);
         list.IASetPrimitiveTopology(Vortice.Direct3D.PrimitiveTopology.TriangleList);
         _lastPipelineState = pipeline;
         _lastRootSignature = rootSignature;
         _lastTopology = Vortice.Direct3D.PrimitiveTopology.TriangleList;
+        InvalidateTrackedGraphicsRootBindings();
 
+        uint arraySize = isCube ? 6u : isArray ? Math.Max(1u, resource.Depth) : 1u;
         for (uint mip = 1; mip < resource.MipLevels; mip++)
         {
             uint sourceWidth = Math.Max(1u, resource.Width >> checked((int)(mip - 1)));
@@ -1874,7 +2203,6 @@ internal sealed unsafe class D3D12CommandTranslator
             list.SetGraphicsRoot32BitConstant(1, sourceWidth, 1);
             list.SetGraphicsRoot32BitConstant(1, sourceHeight, 2);
 
-            uint arraySize = isCube ? 6u : 1u;
             for (uint face = 0; face < arraySize; face++)
             {
                 uint targetSubresource = mip + face * resource.MipLevels;
@@ -1899,6 +2227,7 @@ internal sealed unsafe class D3D12CommandTranslator
         }
 
         resource.AvailableMipLevels = resource.MipLevels;
+        RestoreViewportAndScissor(list);
     }
 
     private void RebuildTexture2DMipChain(ID3D12GraphicsCommandList list, D3D12TextureResource resource)
@@ -1907,6 +2236,9 @@ internal sealed unsafe class D3D12CommandTranslator
         if (mipLevels <= 1)
             return;
 
+        bool isArray = resource.Type == TextureType.Texture2DArray;
+        uint arraySize = isArray ? Math.Max(1u, resource.Depth) : 1u;
+
         ID3D12Resource previous = resource.Resource!;
         ID3D12Resource replacement = _device.CreateCommittedTexture2D(
             resource.Width,
@@ -1914,39 +2246,64 @@ internal sealed unsafe class D3D12CommandTranslator
             resource.Format,
             ResourceFlags.AllowRenderTarget,
             ResourceStates.Common,
-            mipLevels);
+            mipLevels,
+            1,
+            arraySize);
 
         list.ResourceBarrierTransition(previous, resource.State, ResourceStates.CopySource);
         list.ResourceBarrierTransition(replacement, ResourceStates.Common, ResourceStates.CopyDest);
-        list.CopyTextureRegion(
-            new TextureCopyLocation(replacement, 0),
-            0,
-            0,
-            0,
-            new TextureCopyLocation(previous, 0),
-            null);
+        for (uint slice = 0; slice < arraySize; slice++)
+        {
+            uint dstSubresource = slice * mipLevels;
+            list.CopyTextureRegion(
+                new TextureCopyLocation(replacement, dstSubresource),
+                0,
+                0,
+                0,
+                new TextureCopyLocation(previous, slice),
+                null);
+        }
         list.ResourceBarrierTransition(replacement, ResourceStates.CopyDest, ResourceStates.PixelShaderResource);
         _submissionTransientResources!.Add(previous);
 
+        RetireTextureViews(resource);
+        resource.SrvDescriptor = _device.AllocateSrvDescriptor();
+        resource.HasSrvDescriptor = true;
         resource.Resource = replacement;
         resource.MipLevels = mipLevels;
         resource.AvailableMipLevels = 1;
         resource.State = ResourceStates.PixelShaderResource;
-        var srv = new ShaderResourceViewDescription
-        {
-            Format = resource.Format,
-            ViewDimension = ShaderResourceViewDimension.Texture2D,
-            Shader4ComponentMapping = ShaderComponentMapping.Default,
-            Texture2D = new Texture2DShaderResourceView
+        var srv = isArray
+            ? new ShaderResourceViewDescription
             {
-                MostDetailedMip = 0,
-                MipLevels = mipLevels,
-                PlaneSlice = 0,
-                ResourceMinLODClamp = 0,
-            },
-        };
-        _device.Device.CreateShaderResourceView(replacement, srv, resource.SrvDescriptor.Cpu);
-        CreateMipGenerationViews(resource, 1);
+                Format = resource.Format,
+                ViewDimension = ShaderResourceViewDimension.Texture2DArray,
+                Shader4ComponentMapping = ShaderComponentMapping.Default,
+                Texture2DArray = new Texture2DArrayShaderResourceView
+                {
+                    MostDetailedMip = 0,
+                    MipLevels = mipLevels,
+                    FirstArraySlice = 0,
+                    ArraySize = arraySize,
+                    PlaneSlice = 0,
+                    ResourceMinLODClamp = 0,
+                },
+            }
+            : new ShaderResourceViewDescription
+            {
+                Format = resource.Format,
+                ViewDimension = ShaderResourceViewDimension.Texture2D,
+                Shader4ComponentMapping = ShaderComponentMapping.Default,
+                Texture2D = new Texture2DShaderResourceView
+                {
+                    MostDetailedMip = 0,
+                    MipLevels = mipLevels,
+                    PlaneSlice = 0,
+                    ResourceMinLODClamp = 0,
+                },
+            };
+        _device.WriteSrvDescriptor(replacement, srv, resource.SrvDescriptor);
+        CreateMipGenerationViews(resource, arraySize);
     }
 
     private static uint CalculateMipLevels(uint size)
@@ -1972,6 +2329,16 @@ internal sealed unsafe class D3D12CommandTranslator
         ReplaceSamplerDescriptorIfAllocated(resource);
     }
 
+    private void SetTextureSamplerParameters(GraphicsTexture texture, float mipBias, int anisoLevel)
+    {
+        if (texture.Handle == 0 || !_device.Textures.TryGetValue(texture.Handle, out D3D12TextureResource? resource))
+            return;
+
+        resource.MipBias = mipBias;
+        resource.AnisoLevel = anisoLevel;
+        ReplaceSamplerDescriptorIfAllocated(resource);
+    }
+
     private void ReplaceSamplerDescriptorIfAllocated(D3D12TextureResource resource)
     {
         if (!resource.HasSamplerDescriptor)
@@ -1982,12 +2349,23 @@ internal sealed unsafe class D3D12CommandTranslator
 
     private void WriteSamplerDescriptor(D3D12TextureResource resource)
     {
-        resource.SamplerDescriptor = _device.GetOrCreateSamplerDescriptor(
+        var key = D3D12GraphicsDevice.GetSamplerKey(
             resource.MinFilter,
             resource.MagFilter,
             resource.WrapS,
             resource.WrapT,
-            resource.WrapR);
+            resource.WrapR,
+            resource.MipBias,
+            resource.AnisoLevel);
+
+        if (resource.HasSamplerDescriptor && resource.SamplerKey == key)
+            return;
+
+        var descriptor = _device.AcquireSamplerDescriptor(key);
+        if (resource.HasSamplerDescriptor)
+            _submissionTransientResources!.SamplerKeys.Add(resource.SamplerKey);
+        resource.SamplerKey = key;
+        resource.SamplerDescriptor = descriptor;
         resource.HasSamplerDescriptor = true;
     }
 
@@ -2013,8 +2391,7 @@ internal sealed unsafe class D3D12CommandTranslator
             return;
         }
         if (!_device.VertexArrays.TryGetValue(vao.Handle, out D3D12VertexArrayResource? vertexArray) ||
-            !_device.Buffers.TryGetValue(vertexArray.VertexBuffer, out D3D12BufferResource? vertexBuffer) ||
-            vertexBuffer.Resource == null)
+            vertexArray.VertexBuffers.Length == 0)
         {
             WarnOnce(CommandOpcode.DrawArrays, "D3D12 DrawArrays skipped: vertex-array resources are incomplete.");
             return;
@@ -2025,18 +2402,13 @@ internal sealed unsafe class D3D12CommandTranslator
         var key = new GraphicsPipelineKey(_currentShader, vao.Handle, topology, in _currentRaster, index32Bit: false, vao.Format, vao.InstanceFormat, GetCurrentSampleCount());
         ID3D12PipelineState pipeline = _device.GetOrCreateGraphicsPipeline(key, _currentShader, GetCurrentTargetFormats());
         D3D12ShaderLayoutResource layout = _device.GetOrCreateShaderLayout(_currentShader);
-        var vertexView = new VertexBufferView(
-            vertexBuffer.Resource.GPUVirtualAddress,
-            checked((uint)vertexBuffer.Size),
-            checked((uint)vertexArray.Format.Size));
-
         BindCurrentRenderTargets(list);
         ApplyCurrentScissor(list);
         SetPipelineTracked(list, pipeline);
         SetGraphicsRootSignatureTracked(list, layout.RootSignature);
         BindShaderResources(list, layout);
         SetTopologyTracked(list, D3D12Formats.ToTopology(topology));
-        list.IASetVertexBuffers(0, 1, &vertexView);
+        if (!BindVertexBuffers(list, vao.Handle, vertexArray, includeInstance: false, CommandOpcode.DrawArrays)) return;
         list.DrawInstanced(count, 1, checked((uint)first), 0);
     }
 
@@ -2055,9 +2427,8 @@ internal sealed unsafe class D3D12CommandTranslator
             return;
         }
         if (!_device.VertexArrays.TryGetValue(vao.Handle, out D3D12VertexArrayResource? vertexArray) ||
-            !_device.Buffers.TryGetValue(vertexArray.VertexBuffer, out D3D12BufferResource? vertexBuffer) ||
             !_device.Buffers.TryGetValue(vertexArray.IndexBuffer, out D3D12BufferResource? indexBuffer) ||
-            vertexBuffer.Resource == null || indexBuffer.Resource == null)
+            vertexArray.VertexBuffers.Length == 0 || indexBuffer.Resource == null)
         {
             WarnOnce(CommandOpcode.DrawIndexed, "D3D12 DrawIndexed skipped: vertex-array resources are incomplete.");
             return;
@@ -2068,14 +2439,6 @@ internal sealed unsafe class D3D12CommandTranslator
         var key = new GraphicsPipelineKey(_currentShader, vao.Handle, topology, in _currentRaster, index32Bit, vao.Format, vao.InstanceFormat, GetCurrentSampleCount());
         ID3D12PipelineState pipeline = _device.GetOrCreateGraphicsPipeline(key, _currentShader, GetCurrentTargetFormats());
         D3D12ShaderLayoutResource layout = _device.GetOrCreateShaderLayout(_currentShader);
-        var vertexView = new VertexBufferView(
-            vertexBuffer.Resource.GPUVirtualAddress,
-            checked((uint)vertexBuffer.Size),
-            checked((uint)vertexArray.Format.Size));
-        var indexView = new IndexBufferView(
-            indexBuffer.Resource.GPUVirtualAddress,
-            checked((uint)indexBuffer.Size),
-            index32Bit);
 
         BindCurrentRenderTargets(list);
         ApplyCurrentScissor(list);
@@ -2083,8 +2446,8 @@ internal sealed unsafe class D3D12CommandTranslator
         SetGraphicsRootSignatureTracked(list, layout.RootSignature);
         BindShaderResources(list, layout);
         SetTopologyTracked(list, D3D12Formats.ToTopology(topology));
-        list.IASetVertexBuffers(0, 1, &vertexView);
-        list.IASetIndexBuffer(&indexView);
+        if (!BindVertexBuffers(list, vao.Handle, vertexArray, includeInstance: false, CommandOpcode.DrawIndexed)) return;
+        SetIndexBufferTracked(list, indexBuffer.Resource.GPUVirtualAddress, checked((uint)indexBuffer.Size), index32Bit);
         list.DrawIndexedInstanced(indexCount, 1, startIndex, baseVertex, 0);
     }
 
@@ -2096,7 +2459,8 @@ internal sealed unsafe class D3D12CommandTranslator
         uint instanceCount,
         uint startIndex,
         int baseVertex,
-        bool index32Bit)
+        bool index32Bit,
+        uint firstInstance)
     {
         if (_currentShader?.Bytecode?.Format != ShaderBytecodeFormat.Dxil || vao == null || vao.Handle == 0)
         {
@@ -2105,10 +2469,8 @@ internal sealed unsafe class D3D12CommandTranslator
         }
         if (!_device.VertexArrays.TryGetValue(vao.Handle, out D3D12VertexArrayResource? vertexArray) ||
             vertexArray.InstanceFormat == null ||
-            !_device.Buffers.TryGetValue(vertexArray.VertexBuffer, out D3D12BufferResource? vertexBuffer) ||
-            !_device.Buffers.TryGetValue(vertexArray.InstanceBuffer, out D3D12BufferResource? instanceBuffer) ||
             !_device.Buffers.TryGetValue(vertexArray.IndexBuffer, out D3D12BufferResource? indexBuffer) ||
-            vertexBuffer.Resource == null || instanceBuffer.Resource == null || indexBuffer.Resource == null)
+            vertexArray.VertexBuffers.Length == 0 || indexBuffer.Resource == null)
         {
             WarnOnce(CommandOpcode.DrawIndexedInstanced, "D3D12 DrawIndexedInstanced skipped: vertex-array resources are incomplete.");
             return;
@@ -2117,12 +2479,6 @@ internal sealed unsafe class D3D12CommandTranslator
         var key = new GraphicsPipelineKey(_currentShader, vao.Handle, topology, in _currentRaster, index32Bit, vao.Format, vao.InstanceFormat, GetCurrentSampleCount());
         ID3D12PipelineState pipeline = _device.GetOrCreateGraphicsPipeline(key, _currentShader, GetCurrentTargetFormats());
         D3D12ShaderLayoutResource layout = _device.GetOrCreateShaderLayout(_currentShader);
-        VertexBufferView* vertexViews = stackalloc VertexBufferView[2]
-        {
-            new(vertexBuffer.Resource.GPUVirtualAddress, checked((uint)vertexBuffer.Size), checked((uint)vertexArray.Format.Size)),
-            new(instanceBuffer.Resource.GPUVirtualAddress, checked((uint)instanceBuffer.Size), checked((uint)vertexArray.InstanceFormat.Size)),
-        };
-        var indexView = new IndexBufferView(indexBuffer.Resource.GPUVirtualAddress, checked((uint)indexBuffer.Size), index32Bit);
 
         BindCurrentRenderTargets(list);
         ApplyCurrentScissor(list);
@@ -2130,9 +2486,9 @@ internal sealed unsafe class D3D12CommandTranslator
         SetGraphicsRootSignatureTracked(list, layout.RootSignature);
         BindShaderResources(list, layout);
         SetTopologyTracked(list, D3D12Formats.ToTopology(topology));
-        list.IASetVertexBuffers(0, 2, vertexViews);
-        list.IASetIndexBuffer(&indexView);
-        list.DrawIndexedInstanced(indexCount, instanceCount, startIndex, baseVertex, 0);
+        if (!BindVertexBuffers(list, vao.Handle, vertexArray, includeInstance: true, CommandOpcode.DrawIndexedInstanced)) return;
+        SetIndexBufferTracked(list, indexBuffer.Resource.GPUVirtualAddress, checked((uint)indexBuffer.Size), index32Bit);
+        list.DrawIndexedInstanced(indexCount, instanceCount, startIndex, baseVertex, firstInstance);
     }
 
     private void DispatchCompute(
@@ -2174,9 +2530,8 @@ internal sealed unsafe class D3D12CommandTranslator
             return;
         }
         if (!_device.VertexArrays.TryGetValue(vao.Handle, out D3D12VertexArrayResource? vertexArray) ||
-            !_device.Buffers.TryGetValue(vertexArray.VertexBuffer, out D3D12BufferResource? vertexBuffer) ||
             !_device.Buffers.TryGetValue(vertexArray.IndexBuffer, out D3D12BufferResource? indexBuffer) ||
-            vertexBuffer.Resource == null || indexBuffer.Resource == null)
+            vertexArray.VertexBuffers.Length == 0 || indexBuffer.Resource == null)
         {
             WarnOnce(CommandOpcode.DrawIndexedIndirect, "D3D12 DrawIndexedIndirect skipped: vertex-array resources are incomplete.");
             return;
@@ -2192,14 +2547,6 @@ internal sealed unsafe class D3D12CommandTranslator
         var key = new GraphicsPipelineKey(_currentShader, vao.Handle, topology, in _currentRaster, index32Bit, vao.Format, vao.InstanceFormat, GetCurrentSampleCount());
         ID3D12PipelineState pipeline = _device.GetOrCreateGraphicsPipeline(key, _currentShader, GetCurrentTargetFormats());
         D3D12ShaderLayoutResource layout = _device.GetOrCreateShaderLayout(_currentShader);
-        var vertexView = new VertexBufferView(
-            vertexBuffer.Resource.GPUVirtualAddress,
-            checked((uint)vertexBuffer.Size),
-            checked((uint)vertexArray.Format.Size));
-        var indexView = new IndexBufferView(
-            indexBuffer.Resource.GPUVirtualAddress,
-            checked((uint)indexBuffer.Size),
-            index32Bit);
 
         TransitionBuffer(list, argsResource, ResourceStates.IndirectArgument);
         BindCurrentRenderTargets(list);
@@ -2208,8 +2555,8 @@ internal sealed unsafe class D3D12CommandTranslator
         SetGraphicsRootSignatureTracked(list, layout.RootSignature);
         BindShaderResources(list, layout, compute: false);
         SetTopologyTracked(list, D3D12Formats.ToTopology(topology));
-        list.IASetVertexBuffers(0, 1, &vertexView);
-        list.IASetIndexBuffer(&indexView);
+        if (!BindVertexBuffers(list, vao.Handle, vertexArray, includeInstance: false, CommandOpcode.DrawIndexedIndirect)) return;
+        SetIndexBufferTracked(list, indexBuffer.Resource.GPUVirtualAddress, checked((uint)indexBuffer.Size), index32Bit);
         list.ExecuteIndirect(_device.GetDrawIndexedCommandSignature(), 1, argsResource.Resource, offset, null!, 0);
     }
 
@@ -2227,6 +2574,67 @@ internal sealed unsafe class D3D12CommandTranslator
         _lastPipelineState = pipeline;
         list.SetComputeRootSignature(layout.RootSignature);
         BindShaderResources(list, layout, compute: true);
+        return true;
+    }
+
+    private bool BindVertexBuffers(
+        ID3D12GraphicsCommandList list,
+        uint vaoHandle,
+        D3D12VertexArrayResource vertexArray,
+        bool includeInstance,
+        CommandOpcode opcode)
+    {
+        if (vaoHandle != 0 && _lastBoundVaoHandle == vaoHandle && _lastBoundVaoIncludeInstance == includeInstance)
+            return true;
+
+        int vertexCount = vertexArray.VertexBuffers.Length;
+        if (vertexCount == 0)
+        {
+            WarnOnce(opcode, "D3D12 draw skipped: the vertex array has no per-vertex streams.");
+            return false;
+        }
+
+        int bindingCount = vertexCount + (includeInstance ? 1 : 0);
+        VertexBufferView* views = stackalloc VertexBufferView[bindingCount];
+        VertexFormat.VertexStream[] streams = vertexArray.Format.Streams;
+        if (streams.Length != vertexCount)
+        {
+            WarnOnce(opcode, "D3D12 draw skipped: vertex stream layout and buffer counts differ.");
+            return false;
+        }
+
+        for (int i = 0; i < vertexCount; i++)
+        {
+            if (!_device.Buffers.TryGetValue(vertexArray.VertexBuffers[i], out D3D12BufferResource? resource) || resource.Resource == null)
+            {
+                WarnOnce(opcode, "D3D12 draw skipped: a per-vertex stream buffer is missing.");
+                return false;
+            }
+            views[i] = new VertexBufferView(
+                resource.Resource.GPUVirtualAddress,
+                checked((uint)resource.Size),
+                checked((uint)streams[i].Stride));
+        }
+
+        if (includeInstance)
+        {
+            if (vertexArray.InstanceFormat is not { Streams.Length: 1 } instanceFormat ||
+                !_device.Buffers.TryGetValue(vertexArray.InstanceBuffer, out D3D12BufferResource? instanceResource) ||
+                instanceResource.Resource == null)
+            {
+                WarnOnce(opcode, "D3D12 instanced draw skipped: the instance stream buffer is missing or invalid.");
+                return false;
+            }
+            byte sourceStream = instanceFormat.Streams[0].SourceStream;
+            views[vertexCount] = new VertexBufferView(
+                instanceResource.Resource.GPUVirtualAddress,
+                checked((uint)instanceResource.Size),
+                checked((uint)instanceFormat.GetStreamStride(sourceStream)));
+        }
+
+        list.IASetVertexBuffers(0, (uint)bindingCount, views);
+        _lastBoundVaoHandle = vaoHandle;
+        _lastBoundVaoIncludeInstance = includeInstance;
         return true;
     }
 
@@ -2298,29 +2706,99 @@ internal sealed unsafe class D3D12CommandTranslator
         if (textureCount == 0 && samplerCount == 0)
             return;
 
-        list.SetDescriptorHeaps(2, _descriptorHeaps);
-
-        for (int i = 0; i < textureCount; i++)
+        GpuDescriptorHandle srvTableGpu;
+        GpuDescriptorHandle samplerTableGpu;
+        if (!compute && !_texturesDirty && ReferenceEquals(_lastTextureLayout, layout)
+            && ReferenceEquals(_boundSrvHeap, _device.CbvSrvUavHeap)
+            && ReferenceEquals(_boundSamplerHeap, _device.SamplerHeap))
         {
-            ShaderBindingSlot binding = bindingLayout.Textures[i];
-            D3D12TextureResource resource = GetTextureResource(binding.Name);
-            uint rootIndex = checked((uint)(buffers.Length + i));
-            if (compute)
-                list.SetComputeRootDescriptorTable(rootIndex, resource.SrvDescriptor.Gpu);
-            else
-                list.SetGraphicsRootDescriptorTable(rootIndex, resource.SrvDescriptor.Gpu);
+            srvTableGpu = _cachedSrvTableGpu;
+            samplerTableGpu = _cachedSamplerTableGpu;
+        }
+        else
+        {
+            if (_resolvedTexturesScratch.Length < textureCount)
+                _resolvedTexturesScratch = new D3D12TextureResource[Math.Max(textureCount, 32)];
+
+            // Resolve textures & compact tables BEFORE BindDescriptorHeaps so any SRV heap growth
+            // binds the active shader-visible heap before setting root descriptor tables.
+            srvTableGpu = default;
+            if (textureCount == 1)
+            {
+                D3D12TextureResource resource = GetTextureResource(bindingLayout.Textures[0].Name);
+                _resolvedTexturesScratch[0] = resource;
+                srvTableGpu = resource.SrvDescriptor.Gpu;
+            }
+            else if (textureCount > 1)
+            {
+                Span<int> srvIndices = textureCount <= 64 ? stackalloc int[textureCount] : new int[textureCount];
+                for (int i = 0; i < textureCount; i++)
+                {
+                    D3D12TextureResource resource = GetTextureResource(bindingLayout.Textures[i].Name);
+                    _resolvedTexturesScratch[i] = resource;
+                    srvIndices[i] = resource.SrvDescriptor.Index;
+                }
+                srvTableGpu = _device.GetOrAllocateTransientSrvTable(srvIndices);
+            }
+
+            samplerTableGpu = default;
+            int[] samplerToTex = layout.SamplerToTextureIndex;
+            string[] samplerTexNames = layout.SamplerTextureNames;
+            if (samplerCount == 1)
+            {
+                int texIdx = samplerToTex.Length > 0 ? samplerToTex[0] : -1;
+                D3D12TextureResource res = (uint)texIdx < (uint)textureCount
+                    ? _resolvedTexturesScratch[texIdx]
+                    : GetTextureResource(samplerTexNames.Length > 0 ? samplerTexNames[0] : string.Empty);
+                samplerTableGpu = res.SamplerDescriptor.Gpu;
+            }
+            else if (samplerCount > 1)
+            {
+                Span<int> samplerIndices = samplerCount <= 64 ? stackalloc int[samplerCount] : new int[samplerCount];
+                for (int i = 0; i < samplerCount; i++)
+                {
+                    int texIdx = i < samplerToTex.Length ? samplerToTex[i] : -1;
+                    D3D12TextureResource res = (uint)texIdx < (uint)textureCount
+                        ? _resolvedTexturesScratch[texIdx]
+                        : GetTextureResource(i < samplerTexNames.Length ? samplerTexNames[i] : string.Empty);
+                    samplerIndices[i] = res.SamplerDescriptor.Index;
+                }
+                samplerTableGpu = _device.GetOrCreateSamplerTable(samplerIndices);
+            }
+
+            BindDescriptorHeaps(list);
+
+            if (!compute)
+            {
+                _lastTextureLayout = layout;
+                _cachedSrvTableGpu = srvTableGpu;
+                _cachedSamplerTableGpu = samplerTableGpu;
+                _texturesDirty = false;
+            }
         }
 
-        for (int i = 0; i < samplerCount; i++)
+        if (textureCount > 0 && layout.SrvTableRootIndex >= 0)
         {
-            ShaderBindingSlot binding = bindingLayout.Samplers[i];
-            string textureName = FindTextureNameForSampler(bindingLayout.Textures, binding.Slot);
-            D3D12TextureResource resource = GetTextureResource(textureName);
-            uint rootIndex = checked((uint)(buffers.Length + textureCount + i));
+            uint rootIndex = checked((uint)layout.SrvTableRootIndex);
             if (compute)
-                list.SetComputeRootDescriptorTable(rootIndex, resource.SamplerDescriptor.Gpu);
-            else
-                list.SetGraphicsRootDescriptorTable(rootIndex, resource.SamplerDescriptor.Gpu);
+                list.SetComputeRootDescriptorTable(rootIndex, srvTableGpu);
+            else if (_lastSrvTableGpu.Ptr != srvTableGpu.Ptr)
+            {
+                list.SetGraphicsRootDescriptorTable(rootIndex, srvTableGpu);
+                _lastSrvTableGpu = srvTableGpu;
+            }
+        }
+
+        if (samplerCount > 0 && layout.SamplerTableRootIndex >= 0)
+        {
+            uint rootIndex = checked((uint)layout.SamplerTableRootIndex);
+            if (compute)
+                list.SetComputeRootDescriptorTable(rootIndex, samplerTableGpu);
+            else if (_lastSamplerTableGpu.Ptr != samplerTableGpu.Ptr)
+            {
+                list.SetGraphicsRootDescriptorTable(rootIndex, samplerTableGpu);
+                _lastSamplerTableGpu = samplerTableGpu;
+            }
         }
     }
 
@@ -2365,8 +2843,12 @@ internal sealed unsafe class D3D12CommandTranslator
 
             if (compute)
                 list.SetComputeRootConstantBufferView(rootIndex, address);
-            else
+            else if (rootIndex >= (uint)_lastRootCbvAddresses.Length || _lastRootCbvAddresses[rootIndex] != address)
+            {
                 list.SetGraphicsRootConstantBufferView(rootIndex, address);
+                if (rootIndex < (uint)_lastRootCbvAddresses.Length)
+                    _lastRootCbvAddresses[rootIndex] = address;
+            }
             return;
         }
 
@@ -2428,6 +2910,7 @@ internal sealed unsafe class D3D12CommandTranslator
 
     private void ApplyObjectProperties(Rendering.PropertyState? properties)
     {
+        Rendering.ObjectUniformsData previous = _objectUniforms;
         _objectUniforms = Rendering.ObjectUniformsData.Identity;
         // Instance-bound textures (a text's font atlas via _MainTex, a renderable's _Lightmap)
         // are owned per draw: restore the previous draw's names to their material/global binding
@@ -2451,6 +2934,12 @@ internal sealed unsafe class D3D12CommandTranslator
                 _objectUniforms._LightmapUV = lightmapUV;
             if (properties._ints.TryGetValue("_RenderingLayerMask", out int renderingLayerMask))
                 _objectUniforms._RenderingLayerMask = renderingLayerMask;
+            if (properties._floats.TryGetValue("_ReceiveShadows", out float receiveShadows))
+                _objectUniforms._ReceiveShadows = receiveShadows;
+            if (properties._ints.TryGetValue("_BakedLightingFlags", out int bakedLightingFlags))
+                _objectUniforms._BakedLightingFlags = bakedLightingFlags;
+            if (properties._floats.TryGetValue("_LodFade", out float lodFade))
+                _objectUniforms._LodFade = lodFade;
             if (properties._vectors4.TryGetValue("_LightmapScaleOffset", out Vector.Float4 lightmapScaleOffset))
                 _objectUniforms._LightmapScaleOffset = lightmapScaleOffset;
             if (properties._vectors4.TryGetValue("xengine_SHAr", out Vector.Float4 shAr)) _objectUniforms.xengine_SHAr = shAr;
@@ -2465,27 +2954,48 @@ internal sealed unsafe class D3D12CommandTranslator
             // Missing/unloaded textures fall through to the material/shader-default binding.
             foreach (var entry in properties._textures)
             {
-                Resources.Texture2D? texture = entry.Value.Res;
-                if (!texture.IsValid())
+                GraphicsTexture? texture = properties.ResolveTextureHandle(
+                    properties._textures, TextureType.Texture2D, entry.Key);
+                if (texture == null)
                     continue;
 
-                _textures[entry.Key] = texture.Handle;
+                _textures[entry.Key] = texture;
+                _texturesDirty = true;
+                if (_usesTextureSampling)
+                    _textureDecodeOverrides[entry.Key] = Rendering.TextureSamplingMetadata.ResolveBound(
+                        entry.Key, texture, _materialProperties, _materialShader, properties);
                 _objectTextureNames.Add(entry.Key);
             }
         }
-        _objectUniformsDirty = true;
+        if (!_transientUniformBuffers.ContainsKey("ObjectUniforms")
+            || !MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref previous, 1))
+                .SequenceEqual(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref _objectUniforms, 1))))
+        {
+            _objectUniformsDirty = true;
+        }
     }
 
     private void ClearObjectTextureBindings()
     {
+        if (_objectTextureNames.Count == 0)
+            return;
+        _texturesDirty = true;
         foreach (string name in _objectTextureNames)
         {
+            _textureDecodeOverrides.Remove(name);
             if (_materialTextures.TryGetValue(name, out GraphicsTexture materialTexture))
                 _textures[name] = materialTexture;
             else if (Rendering.PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture) && globalTexture.IsValid())
                 _textures[name] = globalTexture.Handle;
             else
                 _textures.Remove(name);
+            if (_usesTextureSampling)
+            {
+                TryGetBoundTexture(name, out GraphicsTexture restored);
+                _textureDecodeOverrides[name] = Rendering.TextureSamplingMetadata.ResolveBound(
+                    name, restored, _materialProperties, _materialShader);
+                _materialUniformsDirty = true;
+            }
         }
 
         _objectTextureNames.Clear();
@@ -2511,12 +3021,9 @@ internal sealed unsafe class D3D12CommandTranslator
 
     private void EnsureStandardShadowsBuffer(ShaderBindingSlot[] buffers)
     {
-        // The shadow block is repacked unconditionally when the shader declares it: it cannot share
-        // the StandardLighting dirty flag because EnsureStandardLightingBuffer clears that flag.
-        // Per-draw command-ordered shadow globals (atlas params, cascade matrices, shadow slots)
-        // must reach every draw even when the lighting block is already clean. The all-float4
-        // StandardShadows cbuffer layout now matches the C# StandardShadowsUniformsData marshal
-        // exactly, so binding the pack is safe.
+        if (!_standardShadowsDirty)
+            return;
+
         for (int i = 0; i < buffers.Length; i++)
         {
             if (buffers[i].Name != "StandardShadows")
@@ -2525,12 +3032,16 @@ internal sealed unsafe class D3D12CommandTranslator
             Rendering.StandardShadowsUniformsData data = Rendering.MaterialUniformPacking.PackStandardShadows();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
             _transientUniformBuffers["StandardShadows"] = AllocateTransientUniform(bytes);
+            _standardShadowsDirty = false;
             return;
         }
     }
 
     private void EnsureStandardReflectionProbesBuffer(ShaderBindingSlot[] buffers)
     {
+        if (!_standardReflectionProbesDirty)
+            return;
+
         for (int i = 0; i < buffers.Length; i++)
         {
             if (buffers[i].Name != "StandardReflectionProbes")
@@ -2539,12 +3050,16 @@ internal sealed unsafe class D3D12CommandTranslator
             Rendering.StandardReflectionProbesUniformsData data = Rendering.MaterialUniformPacking.PackStandardReflectionProbes();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
             _transientUniformBuffers["StandardReflectionProbes"] = AllocateTransientUniform(bytes);
+            _standardReflectionProbesDirty = false;
             return;
         }
     }
 
     private void EnsureStandardLightCookiesBuffer(ShaderBindingSlot[] buffers)
     {
+        if (!_standardLightCookiesDirty)
+            return;
+
         for (int i = 0; i < buffers.Length; i++)
         {
             if (buffers[i].Name != "StandardLightCookies")
@@ -2553,6 +3068,7 @@ internal sealed unsafe class D3D12CommandTranslator
             Rendering.StandardLightCookiesUniformsData data = Rendering.MaterialUniformPacking.PackStandardLightCookies();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
             _transientUniformBuffers["StandardLightCookies"] = AllocateTransientUniform(bytes);
+            _standardLightCookiesDirty = false;
             return;
         }
     }
@@ -2580,15 +3096,64 @@ internal sealed unsafe class D3D12CommandTranslator
         }
     }
 
+    private static bool IsSystemUniformBlock(string name)
+        => name is "GlobalUniforms" or "ObjectUniforms" or "StandardLighting" or "StandardShadows"
+            or "StandardReflectionProbes" or "StandardLightCookies" or "UIVS" or "UIPS";
+
     private void EnsureMaterialUniformsBuffer(ShaderBindingSlot[] buffers)
     {
         if (!_materialUniformsDirty)
             return;
 
+        bool canCache = _materialProperties is { SnapshotId: > 0 }
+            && _instanceMaterialOverrides == null
+            && _objectTextureNames.Count == 0
+            && !_hasDirectTextureOverrides;
+        long snapshotId = canCache ? _materialProperties!.SnapshotId : 0;
+        int variantId = _currentShader?.Id ?? 0;
+
+        if (canCache)
+        {
+            bool allMaterialBlocksCached = true;
+            for (int i = 0; i < buffers.Length; i++)
+            {
+                if (buffers[i].Kind != ShaderBindingKind.Buffer)
+                    continue;
+                string blockName = buffers[i].Name;
+                if (IsSystemUniformBlock(blockName) || _uniformBuffers.ContainsKey(blockName))
+                    continue;
+                if (_frameMaterialCbCache.TryGetValue((snapshotId, variantId, blockName), out D3D12TransientUniformBinding cached))
+                {
+                    _transientUniformBuffers[blockName] = cached;
+                }
+                else
+                {
+                    allMaterialBlocksCached = false;
+                    break;
+                }
+            }
+            if (allMaterialBlocksCached)
+            {
+                _materialUniformsDirty = false;
+                return;
+            }
+        }
+
+        if (_usesTextureSampling)
+            Rendering.TextureSamplingMetadata.RefreshModernAliases(_textures, _textureDecodeOverrides,
+                _materialProperties, _materialShader, _instanceMaterialOverrides);
         Rendering.PropertyState? materialProperties = EffectiveMaterialProperties;
         for (int i = 0; i < buffers.Length; i++)
         {
             string name = buffers[i].Name;
+            if (buffers[i].Kind != ShaderBindingKind.Buffer || IsSystemUniformBlock(name))
+                continue;
+            if (canCache && _frameMaterialCbCache.TryGetValue((snapshotId, variantId, name), out D3D12TransientUniformBinding cachedBlock))
+            {
+                _transientUniformBuffers[name] = cachedBlock;
+                _materialUniformsDirty = false;
+                continue;
+            }
             if (name == "BlitMaterial")
             {
                 Rendering.BlitMaterialUniformsData data = Rendering.MaterialUniformPacking.PackBlit(materialProperties, _materialShader);
@@ -2605,10 +3170,21 @@ internal sealed unsafe class D3D12CommandTranslator
                 _materialUniformsDirty = false;
                 continue;
             }
+            if (name == "UnlitSurfaceMaterial")
+            {
+                Rendering.UnlitSurfaceMaterialUniformsData data = Rendering.MaterialUniformPacking.PackUnlitSurface(materialProperties, _materialShader);
+                ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
+                _transientUniformBuffers[name] = AllocateTransientUniform(bytes);
+                _materialUniformsDirty = false;
+                continue;
+            }
             if (name == "ParticleMaterial")
             {
                 Rendering.ParticleMaterialUniformsData data = Rendering.MaterialUniformPacking.PackParticle(materialProperties, _materialShader);
                 ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
+                // A project shader may still declare the block without its last vector.
+                if (buffers[i].ByteSize > 0 && buffers[i].ByteSize < bytes.Length)
+                    bytes = bytes[..buffers[i].ByteSize];
                 _transientUniformBuffers[name] = AllocateTransientUniform(bytes);
                 _materialUniformsDirty = false;
                 continue;
@@ -2621,17 +3197,19 @@ internal sealed unsafe class D3D12CommandTranslator
                 _materialUniformsDirty = false;
                 continue;
             }
-            if (name == "DefaultUIMaterial")
+            if (name == "StandardMaterial")
             {
-                Rendering.DefaultUIMaterialUniformsData data = Rendering.MaterialUniformPacking.PackDefaultUI(materialProperties, _materialShader);
+                Rendering.StandardMaterialUniformsData data = Rendering.MaterialUniformPacking.PackStandard(materialProperties, _materialShader, _textureDecodeOverrides);
                 ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
+                if (buffers[i].ByteSize > 0 && buffers[i].ByteSize < bytes.Length)
+                    bytes = bytes[..buffers[i].ByteSize];
                 _transientUniformBuffers[name] = AllocateTransientUniform(bytes);
                 _materialUniformsDirty = false;
                 continue;
             }
-            if (name == "StandardMaterial")
+            if (name == "StandardSurfaceMaterial")
             {
-                Rendering.StandardMaterialUniformsData data = Rendering.MaterialUniformPacking.PackStandard(materialProperties, _materialShader);
+                Rendering.StandardSurfaceMaterialUniformsData data = Rendering.MaterialUniformPacking.PackStandardSurface(materialProperties, _materialShader, _textureDecodeOverrides);
                 ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
                 _transientUniformBuffers[name] = AllocateTransientUniform(bytes);
                 _materialUniformsDirty = false;
@@ -2977,12 +3555,26 @@ internal sealed unsafe class D3D12CommandTranslator
                     int byteSize = buffers[i].ByteSize;
                     if (byteSize > 0)
                     {
-                        byte[] scratch = GetPooledScratch(byteSize);
-                        Rendering.GenericMaterialUniformPacking.Pack(plan, materialProperties, _materialShader, scratch);
+                        Span<byte> scratch = GetPooledScratch(byteSize).AsSpan(0, byteSize);
+                        Rendering.GenericMaterialUniformPacking.Pack(plan, materialProperties, _materialShader, scratch, _textureDecodeOverrides);
                         _transientUniformBuffers[name] = AllocateTransientUniform(scratch);
                     }
                     continue;
                 }
+            }
+        }
+
+        if (canCache)
+        {
+            for (int i = 0; i < buffers.Length; i++)
+            {
+                if (buffers[i].Kind != ShaderBindingKind.Buffer)
+                    continue;
+                string blockName = buffers[i].Name;
+                if (IsSystemUniformBlock(blockName) || _uniformBuffers.ContainsKey(blockName))
+                    continue;
+                if (_transientUniformBuffers.TryGetValue(blockName, out D3D12TransientUniformBinding packed))
+                    _frameMaterialCbCache[(snapshotId, variantId, blockName)] = packed;
             }
         }
 
@@ -3027,25 +3619,52 @@ internal sealed unsafe class D3D12CommandTranslator
 
     private void ApplyMaterialTextureBindings()
     {
+        _texturesDirty = true;
+        if (_usesTextureSampling && _textureDecodeOverrides.Count > 0) _materialUniformsDirty = true;
         ClearObjectTextureBindings();
+        // The following material/instance bind replaces those restored objects too.
+        _textureDecodeOverrides.Clear();
         ShaderBindingSlot[]? textureSlots = _currentShader?.Bytecode?.BindingLayout?.Textures;
         Rendering.MaterialUniformPacking.ApplyTextureBindings(_materialTextures, _materialProperties, _materialShader, textureSlots);
         Rendering.MaterialUniformPacking.ApplyTextureBindings(_textures, _materialProperties, _materialShader, textureSlots);
+        if (_usesTextureSampling && textureSlots != null)
+            for (int i = 0; i < textureSlots.Length; i++)
+            {
+                string name = textureSlots[i].Name;
+                TryGetBoundTexture(name, out GraphicsTexture bound);
+                _textureDecodeOverrides[name] = Rendering.TextureSamplingMetadata.ResolveBound(
+                    name, bound, _materialProperties, _materialShader);
+            }
     }
 
     private D3D12TransientUniformBinding AllocateTransientUniform(ReadOnlySpan<byte> bytes)
     {
         const ulong alignment = 256;
         ulong alignedSize = ((ulong)bytes.Length + alignment - 1) / alignment * alignment;
-        if (_transientUniformArena == null || _transientUniformArenaOffset + alignedSize > TransientUniformArenaSize)
+        if (_transientUniformArena == null || _transientUniformArenaOffset + alignedSize > _transientUniformArenaSize)
         {
-            _transientUniformArena = _device.CreateCommittedBuffer(
-                TransientUniformArenaSize,
-                HeapType.Upload,
-                ResourceStates.GenericRead);
-            _submissionTransientResources!.Add(_transientUniformArena);
-            _transientUniformArenaOffset = 0;
-            _transientUniformArenaPtr = _transientUniformArena.Map<byte>(0);
+            if (!_usingPersistentFrameArena
+                && alignedSize <= D3D12GraphicsDevice.PersistentFrameUniformArenaSize
+                && _device.TryGetFrameUniformArena(out ID3D12Resource frameArena, out byte* framePtr, out ulong frameSize))
+            {
+                _transientUniformArena = frameArena;
+                _transientUniformArenaPtr = framePtr;
+                _transientUniformArenaSize = frameSize;
+                _transientUniformArenaOffset = 0;
+                _usingPersistentFrameArena = true;
+            }
+            else
+            {
+                ulong allocSize = Math.Max(TransientUniformArenaSize, alignedSize);
+                _transientUniformArena = _device.CreateCommittedBuffer(
+                    allocSize,
+                    HeapType.Upload,
+                    ResourceStates.GenericRead);
+                _submissionTransientResources!.Add(_transientUniformArena);
+                _transientUniformArenaOffset = 0;
+                _transientUniformArenaSize = allocSize;
+                _transientUniformArenaPtr = _transientUniformArena.Map<byte>(0);
+            }
         }
 
         ulong offset = _transientUniformArenaOffset;
@@ -3129,11 +3748,18 @@ internal sealed unsafe class D3D12CommandTranslator
     private void ApplyCurrentScissor(ID3D12GraphicsCommandList list)
         => list.RSSetScissorRect(_scissorEnabled ? _scissorRect : _viewportRect);
 
+    private void RestoreViewportAndScissor(ID3D12GraphicsCommandList list)
+    {
+        if (_viewportRect.Width > 0 && _viewportRect.Height > 0)
+            list.RSSetViewport(new Viewport(_viewportRect.X, _viewportRect.Y, (uint)_viewportRect.Width, (uint)_viewportRect.Height, 0f, 1f));
+        ApplyCurrentScissor(list);
+    }
+
     private D3D12RenderTargetFormats GetCurrentTargetFormats()
     {
         D3D12FramebufferResource? framebuffer = GetPendingFramebuffer();
         return framebuffer == null
-            ? new D3D12RenderTargetFormats(new D3D12ColorAttachmentFormats(Format.R8G8B8A8_UNorm), Format.Unknown)
+            ? new D3D12RenderTargetFormats(new D3D12ColorAttachmentFormats(_device.CurrentRenderTargetFormat), Format.Unknown)
             : new D3D12RenderTargetFormats(framebuffer.ColorFormats, framebuffer.DepthFormat, framebuffer.SampleCount);
     }
 
@@ -3345,6 +3971,29 @@ internal sealed unsafe class D3D12CommandTranslator
             return true;
         }
 
+        if (Rendering.PropertyState.s_globalTextures3D.TryGetValue(name, out Texture3D globalTex3D)
+            && globalTex3D.IsValid() && globalTex3D.Handle.Handle != 0)
+        {
+            texture = globalTex3D.Handle;
+            return true;
+        }
+
+        if (Rendering.PropertyState.s_globalTextures2DArray.TryGetValue(name, out Texture2DArray globalTexArr)
+            && globalTexArr.IsValid() && globalTexArr.Handle.Handle != 0)
+        {
+            texture = globalTexArr.Handle;
+            return true;
+        }
+
+        // Additive / GI-overlay textures must sample zero when unbound so standalone shader draws
+        // outside URP do not receive +1.0 white irradiance from the generic white fallback.
+        if (name is "_ScreenSpaceIrradianceTexture" or "_GiProbeData" or "_GiIrradianceAtlas" or "_GiProbeMoments"
+            && _blackTextureFallbackRef is { IsDisposed: false } black && black.Handle.Handle != 0)
+        {
+            texture = black.Handle;
+            return true;
+        }
+
         // Final fallback: bind the per-device 1x1 white texture instead of leaving the descriptor
         // empty. Missing texture bindings used to crash the draw; now the sampler reads white.
         if (_whiteTextureFallbackRef is { IsDisposed: false } white && white.Handle.Handle != 0)
@@ -3367,14 +4016,25 @@ internal sealed unsafe class D3D12CommandTranslator
     /// </summary>
     internal void InitializeMissingBindingFallbacks()
     {
-        if (_whiteTextureFallbackRef is { IsDisposed: false } existing && existing.Handle.Handle != 0)
+        if (_whiteTextureFallbackRef is { IsDisposed: false } existing && existing.Handle.Handle != 0
+            && _blackTextureFallbackRef is { IsDisposed: false } existingBlack && existingBlack.Handle.Handle != 0)
             return;
 
-        _whiteTextureFallbackRef = new Texture2D(1, 1, false, TextureImageFormat.Color4b);
-        using CommandBuffer cmd = global::XEngine.Runtime.Graphics.GetCommandBuffer("WhiteFallback.Create");
-        cmd.EncodeCreateTexture(_whiteTextureFallbackRef.Handle);
-        cmd.EncodeAllocateTexture2D(_whiteTextureFallbackRef.Handle, 0, 1, 1, 0, [255, 255, 255, 255]);
-        cmd.EncodeSetTextureFilters(_whiteTextureFallbackRef.Handle, TextureMin.Nearest, TextureMag.Nearest);
+        using CommandBuffer cmd = global::XEngine.Runtime.Graphics.GetCommandBuffer("MissingBindingFallbacks.Create");
+        if (_whiteTextureFallbackRef is not { IsDisposed: false } w || w.Handle.Handle == 0)
+        {
+            _whiteTextureFallbackRef = new Texture2D(1, 1, false, TextureImageFormat.Color4b);
+            cmd.EncodeCreateTexture(_whiteTextureFallbackRef.Handle);
+            cmd.EncodeAllocateTexture2D(_whiteTextureFallbackRef.Handle, 0, 1, 1, 0, [255, 255, 255, 255]);
+            cmd.EncodeSetTextureFilters(_whiteTextureFallbackRef.Handle, TextureMin.Nearest, TextureMag.Nearest);
+        }
+        if (_blackTextureFallbackRef is not { IsDisposed: false } b || b.Handle.Handle == 0)
+        {
+            _blackTextureFallbackRef = new Texture2D(1, 1, false, TextureImageFormat.Color4b);
+            cmd.EncodeCreateTexture(_blackTextureFallbackRef.Handle);
+            cmd.EncodeAllocateTexture2D(_blackTextureFallbackRef.Handle, 0, 1, 1, 0, [0, 0, 0, 0]);
+            cmd.EncodeSetTextureFilters(_blackTextureFallbackRef.Handle, TextureMin.Nearest, TextureMag.Nearest);
+        }
         _device.Execute(cmd, wait: true);
     }
 
@@ -3447,10 +4107,17 @@ internal sealed unsafe class D3D12CommandTranslator
                 _ = objects[ReadU16(stream, ref pos)];
                 break;
             case CommandOpcode.SetGlobalTexture3D:
+            case CommandOpcode.SetGlobalTexture2DArray:
             case CommandOpcode.SetGlobalTextureCube:
+            case CommandOpcode.SetGlobalFloatArray:
+            case CommandOpcode.SetGlobalVectorArray:
+                _ = objects[ReadU16(stream, ref pos)];
+                _ = objects[ReadU16(stream, ref pos)];
+                break;
             case CommandOpcode.SetUniformTexture:
                 _ = objects[ReadU16(stream, ref pos)];
                 _ = objects[ReadU16(stream, ref pos)];
+                _ = ReadU8(stream, ref pos);
                 break;
             case CommandOpcode.SetGlobalInt:
                 _ = objects[ReadU16(stream, ref pos)];
@@ -3511,6 +4178,12 @@ internal sealed unsafe class D3D12CommandTranslator
                 _ = ReadU8(stream, ref pos);
                 _ = ReadU8(stream, ref pos);
                 break;
+            case CommandOpcode.SetTextureSamplerParametersOp:
+            {
+                _ = ReadU16(stream, ref pos);
+                pos += sizeof(float) + sizeof(int);
+                break;
+            }
             case CommandOpcode.SetTextureFiltersOp:
                 _ = objects[ReadU16(stream, ref pos)];
                 _ = ReadU8(stream, ref pos);

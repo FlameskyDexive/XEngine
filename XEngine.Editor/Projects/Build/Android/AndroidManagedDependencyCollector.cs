@@ -142,7 +142,7 @@ internal static class AndroidManagedDependencyCollector
             assemblyName.Equals("dxil", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static IReadOnlyList<string> ReadRuntimeAssemblyFiles(string depsPath)
+    internal static IReadOnlyList<string> ReadRuntimeAssemblyFiles(string depsPath)
     {
         using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(depsPath));
         JsonElement targets = document.RootElement.GetProperty("targets");
@@ -150,7 +150,8 @@ internal static class AndroidManagedDependencyCollector
         bool found = false;
         foreach (JsonProperty target in targets.EnumerateObject())
         {
-            if (!target.Name.Contains("/android-", StringComparison.Ordinal))
+            if (!target.Name.Contains("/android-", StringComparison.Ordinal) &&
+                !target.Name.Contains("/linux-bionic-", StringComparison.Ordinal))
                 continue;
             runtimeTarget = target.Value;
             found = true;

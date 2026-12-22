@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <OutputType>Library</OutputType>
+    </PropertyGroup>
+
+    <PropertyGroup>
+        <PackageId>XEngine.Graphite.ShaderDef.Compiler</PackageId>
+        <Description>The Slang-based shader parser and compiler for XEngine.Graphite.ShaderDef.</Description>
+        <PackageTags>graphics api DirectX Vulkan Metal direct-x slang compiler shader</PackageTags>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\..\Slang\Slang\XEngine.Slang.csproj" />
+        <ProjectReference Include="..\..\..\Crumb\Crumb\XEngine.Crumb.csproj" />
+        <ProjectReference Include="..\..\Graphite\XEngine.Graphite.csproj" />
+        <ProjectReference Include="..\Core\XEngine.Graphite.ShaderDef.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="XEngine.Graphite.ShaderDef.Compiler.Tests" />
+        <InternalsVisibleTo Include="XEngine.Graphite.ShaderDef.Tests" />
+    </ItemGroup>
+</Project>

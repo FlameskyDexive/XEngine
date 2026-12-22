@@ -115,7 +115,7 @@ internal sealed class MenuNavigation
         if (!_hoverReady || !paper.IsParentHovered || (_keyboard && !_pointerMoved)
             || ContextMenu.PointerSurfaceFilter?.Invoke(paper) == false) return;
         var level = At(depth);
-        int open = builder.Items[index] is ContextBuilder.CtxSubmenu ? index : -1;
+        int open = builder.Items[index] is ContextBuilder.CtxSubmenu { Enabled: true } ? index : -1;
         if (level.Selected == index && level.Open == open) return;
         Select(builder, depth, index);
         level.Open = open;
@@ -132,7 +132,7 @@ internal sealed class MenuNavigation
     {
         ContextBuilder.CtxItem { Enabled: true } => 1,
         ContextBuilder.CtxToggle { Enabled: true } => 2,
-        ContextBuilder.CtxSubmenu { Sub: not null } => 3,
+        ContextBuilder.CtxSubmenu { Enabled: true, Sub: not null } => 3,
         _ => 0,
     };
 
@@ -176,15 +176,19 @@ internal sealed class MenuNavigation
         if (index < 0 || index >= builder.Items.Count) return false;
         switch (builder.Items[index])
         {
-            case ContextBuilder.CtxSubmenu { Sub: { } sub }:
+            case ContextBuilder.CtxSubmenu { Enabled: true, Sub: { } sub }:
                 At(depth).Open = index;
                 Trim(depth + 1);
                 Move(sub, depth + 1, 1);
                 return false;
             case ContextBuilder.CtxItem { Enabled: true } item:
-                close(); item.OnClick?.Invoke(); return true;
+                if (builder.OwnedDispatch != null) builder.OwnedDispatch(item.OnClick);
+                else { close(); item.OnClick?.Invoke(); }
+                return true;
             case ContextBuilder.CtxToggle { Enabled: true } toggle:
-                close(); toggle.OnClick?.Invoke(); return true;
+                if (builder.OwnedDispatch != null) builder.OwnedDispatch(toggle.OnClick);
+                else { close(); toggle.OnClick?.Invoke(); }
+                return true;
             default: return false;
         }
     }
@@ -225,7 +229,7 @@ internal sealed class MenuNavigation
                 Select(builder, depth, -1); level.Open = -1; Trim(depth + 1);
             }
             if (level.Open < 0 || level.Open != level.Selected
-                || builder.Items[level.Open] is not ContextBuilder.CtxSubmenu { Sub: { } child }) break;
+                || builder.Items[level.Open] is not ContextBuilder.CtxSubmenu { Enabled: true, Sub: { } child }) break;
             builder = child; depth++;
         }
         if (_selectFirst) { _selectFirst = false; Move(builder, depth, 1); }

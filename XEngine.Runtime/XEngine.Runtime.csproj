@@ -15,7 +15,7 @@
        closure; iOS uses native Metal and the same offline-shader closure. Desktop windowing, extra
        graphics backends, and runtime shader compilers are excluded on those players. -->
   <PropertyGroup>
-    <IsAndroidTarget Condition="'$(IsAndroidTarget)' == '' AND $(RuntimeIdentifier.StartsWith('android-'))">true</IsAndroidTarget>
+    <IsAndroidTarget Condition="'$(IsAndroidTarget)' == '' AND ($(RuntimeIdentifier.StartsWith('android-')) OR $(RuntimeIdentifier.StartsWith('linux-bionic-')))">true</IsAndroidTarget>
     <IsAndroidTarget Condition="'$(IsAndroidTarget)' == ''">false</IsAndroidTarget>
     <DefineConstants Condition="'$(IsAndroidTarget)' == 'true'">$(DefineConstants);XENGINE_ANDROID;XENGINE_MOBILE</DefineConstants>
     <IsHarmonyOSTarget Condition="'$(IsHarmonyOSTarget)' == '' AND '$(OpenHarmonyTarget)' == 'true'">true</IsHarmonyOSTarget>
@@ -70,7 +70,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Magick.NET-Q8-AnyCPU" Version="14.13.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
+    <PackageReference Include="Magick.NET-Q16-HDRI-AnyCPU" Version="14.17.2" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
     <PackageReference Include="StbImageSharp" Version="2.30.15" Condition="'$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsIosTarget)' == 'true' OR '$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm'" />
 
     <!-- LZ4 block compression for the AssetBundle container format (see
@@ -151,7 +151,7 @@
   <ItemGroup Condition="'$(IsBrowserTarget)' == 'true'">
     <Compile Remove="Window.cs" />
     <Compile Remove="InputManagement\DefaultInputHandler.cs" />
-    <Compile Remove="Graphics\Backends\OpenGL\OpenGLGraphicsDevice.cs" />
+    <Compile Remove="Graphics\Backends\OpenGL\OpenGLGraphicsDevice*.cs" />
     <Compile Remove="Graphics\Backends\OpenGL\SilkWindowSurface.cs" />
     <Compile Remove="Graphics\Backends\D3D12\**\*.cs" />
     <Compile Remove="Graphics\Backends\Metal\**\*.cs" />

@@ -29,6 +29,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     public int AssetCount => _guidToEntry.Count;
 
     private readonly Project _project;
+    internal bool IsForProject(Project project) => ReferenceEquals(_project, project);
     // Concurrent so the background AssetLoader thread can read entries / write loaded assets
     // while the main thread imports/scans. (_pathToGuid is main-thread-only the loader never touches it.)
     private readonly ConcurrentDictionary<Guid, AssetEntry> _guidToEntry = new();
@@ -36,7 +37,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     private readonly ConcurrentDictionary<Guid, (Guid parentGuid, int index)> _subAssetIndex = new();
     // GPU-uploaded thumbnail cache. Main-thread-only (texture creation isn't thread-safe), same
     // as _pathToGuid every UI that shows asset thumbnails shares this instead of keeping its own.
-    private readonly Dictionary<Guid, Runtime.Resources.Texture2D?> _thumbnailTextures = new();
+    private readonly Dictionary<Guid, (Runtime.Resources.Texture2D? Texture, int Revision)> _thumbnailTextures = new();
     // Importing (and the file writes / GPU work it implies) stays on the main thread; the
     // background loader only deserializes already-imported on-disk cache files.
     private int _mainThreadId = -1;
@@ -77,6 +78,22 @@ public partial class EditorAssetBackend : AssetBackendBase
 
     /// <summary>Bumps when the Project panel's folder/file index is invalidated.</summary>
     public int FolderIndexVersion { get; private set; }
+    internal int LabelIndexVersion { get; private set; }
+
+    internal void SetEntryLabels(AssetEntry entry, string[] labels)
+    {
+        bool same = entry.Labels.Length == labels.Length;
+        for (int i = 0; same && i < labels.Length; i++)
+            same = string.Equals(entry.Labels[i], labels[i], StringComparison.Ordinal);
+        if (same) return;
+        entry.Labels = labels;
+        LabelIndexVersion++;
+    }
+
+    internal void SaveMetadataIndex()
+    {
+        if (MetadataCache.TrySave(_project.MetadataDbPath, _guidToEntry.Values, out _)) _importDiagnosticsDirty = false;
+    }
 
     private void MarkFolderIndexDirty()
     {
@@ -123,6 +140,9 @@ public partial class EditorAssetBackend : AssetBackendBase
     private List<KeyValuePair<Guid, AssetEntry>>? _initRemovals;
     private int _initRemovalIndex;
     private List<AssetEntry>? _initDirty;
+    private HashSet<AssetEntry>? _initDeferredScenes;
+    private List<AssetEntry>? _initSceneImports;
+    private int _initSceneImportIndex;
     private int _initDirtyIndex;
     private int _initApplied;
     private long _initLastReclaimAllocated;
@@ -313,8 +333,7 @@ public partial class EditorAssetBackend : AssetBackendBase
             // read-only so we only index pre-existing .meta files, never create them.
             if (!item.IsReadOnlyPackage)
             {
-                MetaFile.EnsureMeta(item.Path, "DefaultImporter");
-                return false;
+                if (!MetaFile.Exists(item.Path)) MetaFile.EnsureMeta(item.Path, "DefaultImporter");
             }
             if (MetaFile.Exists(item.Path))
             {
@@ -322,7 +341,7 @@ public partial class EditorAssetBackend : AssetBackendBase
                 try { ScanAssetFolder(item.Path, item.RelativePath); }
                 catch (Exception ex)
                 {
-                    Runtime.Debug.LogError($"Failed to scan package folder '{item.RelativePath}': {ex.Message}");
+                    Runtime.Debug.LogWarning($"Failed to scan folder '{item.RelativePath}': {ex.Message}");
                 }
             }
             return false;
@@ -390,6 +409,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     private void BeginImportPhase()
     {
         _initPhase = InitPhase.Import;
+        _initDeferredScenes = new HashSet<AssetEntry>();
         List<AssetEntry> dirty = new();
         foreach (var e in _guidToEntry.Values)
             if (e.NeedsReimport)
@@ -440,6 +460,26 @@ public partial class EditorAssetBackend : AssetBackendBase
         bool drained = !HasPendingBackgroundImports;
         if (drained)
         {
+            if (_initDeferredScenes is { } deferred)
+            {
+                _initDeferredScenes = null;
+                if (deferred.Count > 0)
+                {
+                    _initSceneImports = new List<AssetEntry>(deferred);
+                    _initSceneImports.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
+                    Runtime.Debug.Log($"Importing {deferred.Count} scenes after their startup dependencies.");
+                }
+            }
+
+            if (_initSceneImports is { } scenes && _initSceneImportIndex < scenes.Count)
+            {
+                var scene = scenes[_initSceneImportIndex++];
+                if (scene.NeedsReimport)
+                    EnqueueBackgroundImport(scene);
+                return false;
+            }
+
+            _initSceneImports = null;
             EndImportPhase();
             _initPhase = InitPhase.Finalize;
             return false;
@@ -460,7 +500,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     private void InitFinalize()
     {
         // Save updated cache
-        MetadataCache.Save(_project.MetadataDbPath, _guidToEntry.Values);
+        SaveMetadataIndex();
 
         // Start file watching
         _watcher = new AssetWatcher();
@@ -626,7 +666,8 @@ public partial class EditorAssetBackend : AssetBackendBase
 
     private void MarkPackageRootsDirty()
     {
-        Projects.Packages.PackageManager.Invalidate();
+        // A watcher can run while Project is drawing either tree. Coalesce callbacks
+        // without clearing the published package snapshot on the watcher thread.
         Interlocked.Exchange(ref _packageRootsDirty, 1);
         ScriptAssemblyManager.RequestRecompile();
     }
@@ -742,6 +783,7 @@ public partial class EditorAssetBackend : AssetBackendBase
         var map = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in _guidToEntry.Values)
         {
+            if (entry.IsFolder) continue;
             string path = entry.Path.Replace('\\', '/');
 
             // Load path = everything after the last "Resources/" segment (or a leading "Resources/").
@@ -794,18 +836,52 @@ public partial class EditorAssetBackend : AssetBackendBase
     /// inactive attack/skill clips resident even after the editor has been idle for a minute.</summary>
     public void PrepareSceneAnimationAssets(Runtime.Resources.Scene scene)
     {
-        var roots = new HashSet<Guid>();
+        var animRoots = new HashSet<Guid>();
+        var renderRoots = new HashSet<Guid>();
         foreach (var go in scene.AllObjects)
         {
             var animator = go.GetComponent<Animator>();
-            if (animator == null) continue;
-            if (animator.Controller.AssetID != Guid.Empty) roots.Add(animator.Controller.AssetID);
-            if (animator.Clip.AssetID != Guid.Empty) roots.Add(animator.Clip.AssetID);
+            if (animator != null)
+            {
+                if (animator.Controller.AssetID != Guid.Empty) animRoots.Add(animator.Controller.AssetID);
+                if (animator.Clip.AssetID != Guid.Empty) animRoots.Add(animator.Clip.AssetID);
+            }
+
+            var sr = go.GetComponent<SpriteRenderer>();
+            if (sr != null)
+            {
+                if (sr.Sprite.AssetID != Guid.Empty) renderRoots.Add(sr.Sprite.AssetID);
+                if (sr.Material.AssetID != Guid.Empty) renderRoots.Add(sr.Material.AssetID);
+            }
+
+            var mr = go.GetComponent<MeshRenderer>();
+            if (mr != null)
+            {
+                if (mr.Mesh.AssetID != Guid.Empty) renderRoots.Add(mr.Mesh.AssetID);
+                for (int i = 0; i < mr.Materials.Count; i++)
+                {
+                    if (mr.Materials[i].AssetID != Guid.Empty) renderRoots.Add(mr.Materials[i].AssetID);
+                }
+            }
+
+            var smr = go.GetComponent<SkinnedMeshRenderer>();
+            if (smr != null)
+            {
+                if (smr.SharedMesh.AssetID != Guid.Empty) renderRoots.Add(smr.SharedMesh.AssetID);
+                for (int i = 0; i < smr.Materials.Count; i++)
+                {
+                    if (smr.Materials[i].AssetID != Guid.Empty) renderRoots.Add(smr.Materials[i].AssetID);
+                }
+            }
         }
-        foreach (Guid id in _dependencies.GetTransitiveDependencies(roots))
+        foreach (Guid id in _dependencies.GetTransitiveDependencies(animRoots))
         {
             AssetDatabase.LockToScene(id, scene);
             AssetLoader.Request(id);
+        }
+        foreach (Guid id in _dependencies.GetTransitiveDependencies(renderRoots))
+        {
+            AssetDatabase.LockToScene(id, scene);
         }
     }
 
@@ -836,6 +912,9 @@ public partial class EditorAssetBackend : AssetBackendBase
         // Try loading main asset from disk cache
         string cachePath = GetCachePath(assetId);
         var entry = GetEntry(assetId);
+        // A best-effort cache delete may fail (e.g. external read lock). An orphan cache
+        // never grants ownership or revives an externally deleted asset.
+        if (entry == null || entry.IsFolder) return null;
 
         // Validate cache check importer version matches current importer
         if (onMainThread && entry != null && !string.IsNullOrEmpty(entry.ImporterType))
@@ -864,10 +943,7 @@ public partial class EditorAssetBackend : AssetBackendBase
                 {
                     obj.AssetID = assetId;
                     if (entry != null) obj.AssetPath = entry.Path;
-                    // Legacy Mesh caches omitted Name. Recover it without reimporting or
-                    // rewriting the cache; explicitly serialized names (including empty) win.
-                    if (obj is Runtime.Resources.Mesh && entry != null && !echo.TryGet("Name", out _))
-                        obj.Name = Path.GetFileNameWithoutExtension(entry.Path);
+                    RestoreCacheDisplayName(obj, echo, Path.GetFileNameWithoutExtension(entry.Path));
                     SetLoaded(assetId, obj);
                     if (onMainThread) EnqueueThumbnailIfMissing(assetId, obj);
 
@@ -925,7 +1001,7 @@ public partial class EditorAssetBackend : AssetBackendBase
             {
                 obj.AssetID = sub.Guid;
                 obj.AssetPath = $"{parentEntry.Path}#{sub.Name}";
-                if (obj is Runtime.Resources.Mesh && !echo.TryGet("Name", out _)) obj.Name = sub.Name;
+                RestoreCacheDisplayName(obj, echo, sub.Name);
                 SetLoaded(sub.Guid, obj);
                 if (onMainThread) EnqueueThumbnailIfMissing(sub.Guid, obj);
                 return obj;
@@ -939,6 +1015,19 @@ public partial class EditorAssetBackend : AssetBackendBase
         return null;
     }
 
+    private static void RestoreCacheDisplayName(EngineObject asset, EchoObject echo, string fallbackName)
+    {
+        if (asset is not Runtime.Resources.Mesh && asset is not Runtime.Resources.Texture2D) return;
+
+        // Old Mesh and Texture2D caches omit Name. Recover display metadata without
+        // reimporting or rewriting the cache. Texture2D's custom deserializer also
+        // omits explicit names, so restore those after construction, including empty.
+        if (!echo.TryGet("Name", out var name))
+            asset.Name = fallbackName;
+        else if (asset is Runtime.Resources.Texture2D && name.TagType == EchoType.String)
+            asset.Name = name.StringValue;
+    }
+
     /// <summary>Lazily backfill a thumbnail the first time an asset is actually loaded (import/reimport
     /// already enqueue directly - this only catches the gap where a cache-file deserialize resolves an
     /// asset whose thumbnail is missing, e.g. a fresh checkout where thumbnails aren't checked into
@@ -947,9 +1036,6 @@ public partial class EditorAssetBackend : AssetBackendBase
     /// loader also uses.</summary>
     private void EnqueueThumbnailIfMissing(Guid guid, EngineObject obj)
     {
-        if (File.Exists(ThumbnailGenerator.GetThumbnailPath(guid, _project.ThumbnailsPath)))
-            return;
-
         string? sourceFile = obj is Runtime.Resources.Texture2D && !_subAssetIndex.ContainsKey(guid)
             ? ResolveAssetAbsolutePath(obj.AssetPath)
             : null;
@@ -1002,6 +1088,7 @@ public partial class EditorAssetBackend : AssetBackendBase
             string cachePath = GetCachePath(guid);
             if (File.Exists(cachePath))
                 try { File.Delete(cachePath); } catch { }
+            XEngine.Editor.Build.PlatformCache.PlatformCacheManager.Current?.NotifyAssetRemoved(guid);
         }
 
         if (toRemove.Count > 0)
@@ -1051,41 +1138,55 @@ public partial class EditorAssetBackend : AssetBackendBase
             if (pathPrefix.Length == 0)
             {
                 // Project Assets/ — ensure folder .meta exists (writable).
-                MetaFile.EnsureMeta(dir, "DefaultImporter");
+                if (!MetaFile.Exists(dir)) MetaFile.EnsureMeta(dir, "DefaultImporter");
             }
-            else
+            if (MetaFile.Exists(dir))
             {
-                // Package — only index if a .meta already exists; never write into a package.
-                if (MetaFile.Exists(dir))
+                string relativePath = NormalizePath(pathPrefix + Path.GetRelativePath(rootAbsolutePath, dir));
+                foundPaths.Add(relativePath);
+                try { ScanAssetFolder(dir, relativePath); }
+                catch (Exception ex)
                 {
-                    string relativePath = NormalizePath(pathPrefix + Path.GetRelativePath(rootAbsolutePath, dir));
-                    foundPaths.Add(relativePath);
-                    try { ScanAssetFolder(dir, relativePath); }
-                    catch (Exception ex)
-                    {
-                        Runtime.Debug.LogError($"Failed to scan package folder '{relativePath}': {ex.Message}");
-                    }
+                    Runtime.Debug.LogWarning($"Failed to scan folder '{relativePath}': {ex.Message}");
                 }
             }
         }
     }
 
     /// <summary>Register a single folder asset (by its pre-existing .meta) without writing anything
-    /// to disk. Used for package folders, which are read-only.</summary>
+    /// to disk or queueing a runtime import. Package folders remain read-only.</summary>
     private void ScanAssetFolder(string absoluteDir, string relativePath)
     {
-        var meta = MetaFile.Read(MetaFile.GetMetaPath(absoluteDir));
-        if (_pathToGuid.TryGetValue(relativePath, out _)) return; // already tracked
-        if (_guidToEntry.ContainsKey(meta.Guid)) return;          // GUID already in use by another asset
+        if (_pathToGuid.TryGetValue(relativePath, out var indexedGuid))
+        {
+            _guidToEntry[indexedGuid].IsFolder = true;
+            _guidToEntry[indexedGuid].NeedsReimport = false;
+        }
+        var document = EchoObject.ReadFromString(File.ReadAllText(MetaFile.GetMetaPath(absoluteDir)));
+        var meta = ReadFolderMetadata(document);
+        if (_pathToGuid.TryGetValue(relativePath, out var existingGuid))
+        {
+            var existing = _guidToEntry[existingGuid];
+            existing.IsFolder = true;
+            existing.NeedsReimport = false;
+            if (meta.Guid != existingGuid)
+                throw new InvalidDataException("The folder meta identity changed; the last valid index is retained.");
+            SetEntryLabels(existing, meta.Labels);
+            existing.MetaFingerprint = ComputeMetaFingerprint(meta);
+            return;
+        }
+        if (_guidToEntry.ContainsKey(meta.Guid))
+            throw new InvalidDataException("The folder GUID is already in use by another source; no identity was rewritten.");
         _guidToEntry[meta.Guid] = new AssetEntry
         {
             Guid = meta.Guid,
             Path = relativePath,
-            ImporterType = "DefaultImporter",
+            ImporterType = meta.ImporterType,
             ImporterVersion = meta.ImporterVersion,
             MetaFingerprint = ComputeMetaFingerprint(meta),
-            NeedsReimport = true,
+            IsFolder = true,
         };
+        SetEntryLabels(_guidToEntry[meta.Guid], meta.Labels);
         _pathToGuid[relativePath] = meta.Guid;
     }
 
@@ -1100,6 +1201,53 @@ public partial class EditorAssetBackend : AssetBackendBase
             || name.Equals("license.txt", StringComparison.OrdinalIgnoreCase);
     }
 
+    // Never regenerate an existing broken model companion: doing so changes its GUID and
+    // could silently opt a legacy model into the new mesh-order policy.
+    private bool TryEnsureModelMeta(string absolutePath, string relativePath, string importerName,
+        int importerVersion, EchoObject? initialSettings, out MetaFileData meta)
+    {
+        try
+        {
+            string metaPath = MetaFile.GetMetaPath(absolutePath);
+            if (File.Exists(metaPath)) meta = MetaFile.Read(metaPath);
+            else
+            {
+                if (_pathToGuid.ContainsKey(relativePath))
+                    throw new InvalidDataException("An existing model has lost its .meta.");
+                var created = MetaFile.CreateNew(importerName, importerVersion, initialSettings);
+                FileStream? stream = null;
+                try { stream = new FileStream(metaPath, FileMode.CreateNew, FileAccess.Write, FileShare.None); }
+                catch (IOException) when (File.Exists(metaPath)) { }
+                if (stream == null) meta = MetaFile.Read(metaPath); // a concurrent creator won
+                else
+                {
+                    // CreateNew ensures a concurrent companion is never overwritten. A failed
+                    // write is left in place for explicit recovery, rather than reminting a GUID.
+                    using (stream)
+                    using (var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false)))
+                    {
+                        var doc = EchoObject.NewCompound();
+                        doc["guid"] = new EchoObject(created.Guid.ToString());
+                        doc["importer"] = new EchoObject(created.ImporterType);
+                        doc["importerVersion"] = new EchoObject(created.ImporterVersion);
+                        if (created.Settings != null) doc["settings"] = created.Settings.Clone();
+                        writer.Write(doc.WriteToString());
+                    }
+                    meta = created;
+                }
+            }
+            if (meta.Guid == Guid.Empty || (meta.Settings != null && meta.Settings.TagType != EchoType.Compound))
+                throw new InvalidDataException("Model meta must have a valid GUID and compound settings.");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Runtime.Debug.LogError($"Model '{relativePath}' has an unreadable or invalid .meta; preserving it: {ex.Message}");
+            meta = null!;
+            return false;
+        }
+    }
+
     /// <summary>Reconcile a single asset file against the index: register new assets, flag changed ones
     /// for reimport, and handle GUID collisions/regeneration. Isolated per-file so ScanAssets can skip a
     /// broken file without losing the rest of the scan. <paramref name="isReadOnlyPackage"/> marks
@@ -1112,7 +1260,7 @@ public partial class EditorAssetBackend : AssetBackendBase
 
         // Get default settings from the importer (for new meta files)
         var importer = EditorRegistries.CreateImporterByName(importerName);
-        var defaultSettings = importer?.DefaultSettings();
+        var defaultSettings = importer?.NewAssetSettings();
 
         // Ensure .meta exists. For read-only package assets, only read an existing .meta — never
         // create or rewrite one (the package owns its .meta files). A missing .meta is a warning.
@@ -1145,7 +1293,11 @@ public partial class EditorAssetBackend : AssetBackendBase
         }
         else
         {
-            meta = MetaFile.EnsureMeta(file, importerName, importer?.Version ?? 1, defaultSettings);
+            if (importer is EditorModelImporter)
+            {
+                if (!TryEnsureModelMeta(file, relativePath, importerName, importer.Version, defaultSettings, out meta)) return;
+            }
+            else meta = MetaFile.EnsureMeta(file, importerName, importer?.Version ?? 1, defaultSettings);
         }
 
         // Package import settings live in the companion .meta, so source-file mtime alone cannot
@@ -1157,6 +1309,8 @@ public partial class EditorAssetBackend : AssetBackendBase
         {
             // Already tracked check if needs reimport
             var entry = _guidToEntry[existingGuid];
+            entry.IsFolder = false;
+            SetEntryLabels(entry, meta.Labels);
             long currentTicks = File.GetLastWriteTimeUtc(file).Ticks;
 
             // Importer selection changed (importer added/removed, or a registry initialized before
@@ -1261,6 +1415,7 @@ public partial class EditorAssetBackend : AssetBackendBase
                     MetaFingerprint = metaFingerprint,
                     NeedsReimport = true
                 };
+                SetEntryLabels(copyEntry, meta.Labels);
                 _guidToEntry[newGuid] = copyEntry;
                 _pathToGuid[relativePath] = newGuid;
             }
@@ -1269,6 +1424,7 @@ public partial class EditorAssetBackend : AssetBackendBase
                 // The original is gone: this is a move/rename - just repoint the entry.
                 _pathToGuid.Remove(oldPath);
                 entry.Path = relativePath;
+                SetEntryLabels(entry, meta.Labels);
                 _pathToGuid[relativePath] = meta.Guid;
             }
         }
@@ -1284,9 +1440,12 @@ public partial class EditorAssetBackend : AssetBackendBase
                 MetaFingerprint = metaFingerprint,
                 NeedsReimport = true
             };
+            SetEntryLabels(entry, meta.Labels);
             _guidToEntry[meta.Guid] = entry;
             _pathToGuid[relativePath] = meta.Guid;
         }
+        if (_guidToEntry.TryGetValue(meta.Guid, out var scanned) && scanned.Path == relativePath)
+            scanned.SourceMetaImporterType = meta.ImporterType;
     }
 
     // ================================================================
@@ -1333,6 +1492,15 @@ public partial class EditorAssetBackend : AssetBackendBase
     {
         error = null;
         sourceOnly = false;
+        // A same-asset request from OnEnable/OnValidate/OnDisable cannot publish recursively
+        // through a half-retired family. It is rejected before beginning a new import attempt.
+        if (_applyingImportResults.Contains(entry.Guid))
+        {
+            error = "Cannot reimport an asset while its import result is being published. Retry after the import completes.";
+            return false;
+        }
+        long revision = Interlocked.Increment(ref entry.ImportRevision);
+        if (entry.IsFolder) { entry.NeedsReimport = false; sourceOnly = true; return false; }
         string absolutePath = ResolveAssetAbsolutePath(entry.Path);
         if (!File.Exists(absolutePath))
         {
@@ -1340,15 +1508,39 @@ public partial class EditorAssetBackend : AssetBackendBase
             error = "The source file is missing: " + entry.Path;
             return false;
         }
-        var result = ImportCore(entry, absolutePath);
-        bool imported = ApplyImportResult(result);
-        error = result.Error;
-        sourceOnly = result.SourceOnly;
-        return imported;
+        CopyFamily? copyFamily = null;
+        _copyFamilies?.TryGetValue(entry.Guid, out copyFamily);
+        if (_copyFamilies != null && copyFamily == null)
+        {
+            error = "An external dependency needs reimport. Reimport the original before copying: " + entry.Path;
+            _copyImportError ??= error;
+            return false;
+        }
+        if (copyFamily != null && !_copyImporting.Add(entry.Guid))
+        {
+            error = "A copied asset family was reentered while importing.";
+            _copyImportError ??= error;
+            return false;
+        }
+        try
+        {
+            if (copyFamily != null && !CopyOutputUnchanged(entry))
+            {
+                error = "A copied source or companion changed before import; retry after the external edit settles.";
+                return false;
+            }
+            var result = ImportCoreAtPath(entry, absolutePath, entry.Path, revision);
+            if (copyFamily != null) ValidateCopyImport(result, copyFamily);
+            bool imported = ApplyImportResult(result);
+            error = result.Error;
+            sourceOnly = result.SourceOnly;
+            return imported;
+        }
+        finally { if (copyFamily != null) _copyImporting.Remove(entry.Guid); }
     }
-    private void SerializeToCache(Guid guid, EngineObject obj, SerializationContext? context = null)
+    private bool SerializeToCache(Guid guid, EngineObject obj, SerializationContext? context = null, string? directory = null)
     {
-        string cachePath = GetCachePath(guid);
+        string cachePath = directory == null ? GetCachePath(guid) : Path.Combine(directory, $"{guid}.asset");
         Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
 
         try
@@ -1376,10 +1568,12 @@ public partial class EditorAssetBackend : AssetBackendBase
             string tempPath = cachePath + ".tmp";
             echo.WriteToBinary(new FileInfo(tempPath));
             File.Move(tempPath, cachePath, overwrite: true);
+            return true;
         }
         catch (Exception ex)
         {
             Runtime.Debug.LogWarning($"Failed to cache asset {guid}: {ex.Message}");
+            return false;
         }
     }
 
@@ -1437,6 +1631,22 @@ public partial class EditorAssetBackend : AssetBackendBase
         }
         parentGuid = Guid.Empty;
         return false;
+    }
+
+    internal AssetEntry? GetThumbnailOwner(Guid guid, out string? assetType)
+    {
+        if (_guidToEntry.TryGetValue(guid, out var entry))
+        {
+            assetType = entry.MainAssetTypeName;
+            return entry;
+        }
+        assetType = null;
+        if (!_subAssetIndex.TryGetValue(guid, out var sub)
+            || !_guidToEntry.TryGetValue(sub.parentGuid, out entry)) return null;
+        var children = entry.SubAssets;
+        if ((uint)sub.index < (uint)children.Length && children[sub.index].Guid == guid)
+            assetType = children[sub.index].TypeName;
+        return entry;
     }
 
     public IEnumerable<AssetEntry> GetAllEntries() => _guidToEntry.Values;
@@ -1518,6 +1728,15 @@ public partial class EditorAssetBackend : AssetBackendBase
         EnsureFolderIndex();
         return _folderIndex.TryGetValue(NormalizePath(folderRelativePath ?? ""), out var c)
             ? c.SubFolders : Array.Empty<FolderRecord>();
+    }
+
+    /// <summary>All searchable folder records, including resolved package display names. Uses the cached index.</summary>
+    public IEnumerable<FolderRecord> GetAllFolders()
+    {
+        EnsureFolderIndex();
+        foreach (var contents in _folderIndex.Values)
+            foreach (var folder in contents.SubFolders)
+                yield return folder;
     }
 
     /// <summary>Immediate asset files of the given folder (""=Assets root). Served from the cached index.</summary>
@@ -1655,7 +1874,13 @@ public partial class EditorAssetBackend : AssetBackendBase
     }
 
     /// <summary>Load a cached thumbnail for an asset. Returns (width, height, pixels) or null.</summary>
-    public (int width, int height, byte[] pixels)? LoadThumbnail(Guid guid) => ThumbnailGenerator.LoadThumbnail(guid, _project.ThumbnailsPath);
+    public (int width, int height, byte[] pixels)? LoadThumbnail(Guid guid)
+    {
+        int revision = ThumbnailGenerator.GetCacheRevision(guid, this);
+        if (revision == ThumbnailGenerator.TypeIconOnly) return null;
+        var data = ThumbnailGenerator.LoadThumbnailData(guid, _project.ThumbnailsPath, revision);
+        return data is { } image ? (image.Width, image.Height, image.Pixels) : null;
+    }
 
     /// <summary>
     /// Resolve an asset GUID to its cached GPU thumbnail texture, building it from the on-disk
@@ -1668,30 +1893,43 @@ public partial class EditorAssetBackend : AssetBackendBase
     {
         if (guid == Guid.Empty) return null;
 
+        int revision = ThumbnailGenerator.GetCacheRevision(guid, this);
         if (_thumbnailTextures.TryGetValue(guid, out var cached))
-            return cached;
+        {
+            if (cached.Revision == revision) return cached.Texture;
+            InvalidateThumbnailTexture(guid);
+        }
 
-        var thumb = LoadThumbnail(guid);
-        if (thumb == null) return null;
+        if (revision == ThumbnailGenerator.TypeIconOnly) return null;
+        var thumb = ThumbnailGenerator.LoadThumbnailData(guid, _project.ThumbnailsPath, revision);
+        if (thumb == null)
+        {
+            // An already-loaded asset may have a legacy encoding or old generation revision. Queue a lazy
+            // replacement without synchronously loading visible assets or using the Play backend.
+            var loaded = GetLoadedAsset(guid);
+            if (loaded != null) EnqueueThumbnailIfMissing(guid, loaded);
+            return null;
+        }
 
         try
         {
-            var (w, h, pixels) = thumb.Value;
+            var (w, h, pixels, linearRgb) = thumb.Value;
             if (Thumbnails.ThumbnailGenerator.IsUnusablePreview(pixels))
             {
-                _thumbnailTextures[guid] = null;
+                _thumbnailTextures[guid] = (null, revision);
                 return null;
             }
 
             var tex = new Runtime.Resources.Texture2D((uint)w, (uint)h, false, TextureImageFormat.Color4b);
+            tex.Srgb = !linearRgb;
             tex.SetData<byte>(pixels);
             tex.SetTextureFilters(TextureMin.Linear, TextureMag.Linear);
-            _thumbnailTextures[guid] = tex;
+            _thumbnailTextures[guid] = (tex, revision);
             return tex;
         }
         catch
         {
-            _thumbnailTextures[guid] = null;
+            _thumbnailTextures[guid] = (null, revision);
             return null;
         }
     }
@@ -1701,7 +1939,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     {
         if (_thumbnailTextures.TryGetValue(guid, out var tex))
         {
-            tex?.Dispose();
+            tex.Texture?.Dispose();
             _thumbnailTextures.Remove(guid);
         }
     }
@@ -1710,7 +1948,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     public void ClearThumbnailTextureCache()
     {
         foreach (var tex in _thumbnailTextures.Values)
-            tex?.Dispose();
+            tex.Texture?.Dispose();
         _thumbnailTextures.Clear();
     }
 
@@ -1752,14 +1990,16 @@ public partial class EditorAssetBackend : AssetBackendBase
             Guid = meta.Guid,
             Path = relativePath,
             ImporterType = importerName,
+            SourceMetaImporterType = meta.ImporterType,
             NeedsReimport = true
         };
         _guidToEntry[meta.Guid] = entry;
         _pathToGuid[relativePath] = meta.Guid;
         MarkFolderIndexDirty();
 
-        RunImport(entry);
-        MetadataCache.Save(_project.MetadataDbPath, _guidToEntry.Values);
+        bool imported = RunImport(entry);
+        SaveMetadataIndex();
+        if (imported) OnAssetsImported?.Invoke(new[] { entry.Path });
     }
 
     /// <summary>
@@ -1775,7 +2015,13 @@ public partial class EditorAssetBackend : AssetBackendBase
 
         string importerName = EditorRegistries.GetImporterTypeNameForFile(absolutePath);
         var importer = EditorRegistries.CreateImporterByName(importerName);
-        var meta = MetaFile.EnsureMeta(absolutePath, importerName, importer?.Version ?? 1, importer?.DefaultSettings());
+        MetaFileData meta;
+        if (importer is EditorModelImporter)
+        {
+            if (!TryEnsureModelMeta(absolutePath, relativePath, importerName, importer.Version, importer.NewAssetSettings(), out meta))
+                return Guid.Empty;
+        }
+        else meta = MetaFile.EnsureMeta(absolutePath, importerName, importer?.Version ?? 1, importer?.NewAssetSettings());
 
         // If we still track this path under a guid that no longer matches the on-disk .meta, the file
         // was replaced out-of-band (e.g. the lightmapper deletes + rewrites its whole folder via the
@@ -1794,9 +2040,10 @@ public partial class EditorAssetBackend : AssetBackendBase
         if (_pathToGuid.TryGetValue(relativePath, out var existingGuid) && _guidToEntry.TryGetValue(existingGuid, out var existing))
         {
             existing.NeedsReimport = true;
-            RunImport(existing);
+            bool imported = RunImport(existing);
             ReimportDirectDependents(existing.Guid);
-            MetadataCache.Save(_project.MetadataDbPath, _guidToEntry.Values);
+            SaveMetadataIndex();
+            if (imported) OnAssetsImported?.Invoke(new[] { existing.Path });
             return existing.Guid;
         }
 
@@ -1805,13 +2052,15 @@ public partial class EditorAssetBackend : AssetBackendBase
             Guid = meta.Guid,
             Path = relativePath,
             ImporterType = importerName,
+            SourceMetaImporterType = meta.ImporterType,
             NeedsReimport = true,
         };
         _guidToEntry[meta.Guid] = entry;
         _pathToGuid[relativePath] = meta.Guid;
         MarkFolderIndexDirty();
-        RunImport(entry);
-        MetadataCache.Save(_project.MetadataDbPath, _guidToEntry.Values);
+        bool importedNew = RunImport(entry);
+        SaveMetadataIndex();
+        if (importedNew) OnAssetsImported?.Invoke(new[] { entry.Path });
         return meta.Guid;
     }
 
@@ -1852,8 +2101,14 @@ public partial class EditorAssetBackend : AssetBackendBase
         {
             entry.NeedsReimport = true;
             RunImport(entry);
-            MetadataCache.Save(_project.MetadataDbPath, _guidToEntry.Values);
+            SaveMetadataIndex();
         }
+
+        // The thumbnail cache is keyed by asset, not content, so an import alone would keep showing
+        // the previous state. Retire it so the next Project lookup renders what was just saved.
+        ThumbnailGenerator.DeleteThumbnail(obj.AssetID, _project.ThumbnailsPath);
+        InvalidateThumbnailTexture(obj.AssetID);
+        ThumbnailGenerator.Enqueue(obj.AssetID, GetLoadedAsset(obj.AssetID) ?? obj);
     }
 
     /// <summary>
@@ -1892,6 +2147,7 @@ public partial class EditorAssetBackend : AssetBackendBase
             string cachePath = GetCachePath(guid);
             if (File.Exists(cachePath))
                 try { File.Delete(cachePath); } catch { }
+            XEngine.Editor.Build.PlatformCache.PlatformCacheManager.Current?.NotifyAssetRemoved(guid);
         }
 
         // Delete files. The index/dispose state above has already been cleared, so an
@@ -1913,7 +2169,7 @@ public partial class EditorAssetBackend : AssetBackendBase
             Runtime.Debug.LogWarning($"Failed to delete asset file '{relativePath}': {ex.Message}");
         }
 
-        MetadataCache.Save(_project.MetadataDbPath, _guidToEntry.Values);
+        SaveMetadataIndex();
         OnAssetsDeleted?.Invoke(new[] { relativePath });
         MarkFolderIndexDirty();
 
@@ -1987,7 +2243,7 @@ public partial class EditorAssetBackend : AssetBackendBase
                 UpdateSubAssetPaths(movedEntry, newRelativePath);
         }
 
-        MetadataCache.Save(_project.MetadataDbPath, _guidToEntry.Values);
+        SaveMetadataIndex();
         OnAssetMoved?.Invoke(oldRelativePath, newRelativePath);
         MarkFolderIndexDirty();
         return true;
@@ -2007,7 +2263,7 @@ public partial class EditorAssetBackend : AssetBackendBase
         if (!TryResolveAssetPath(newRelativeFolder, out string newAbs)) return false;
 
         if (!Directory.Exists(oldAbs)) return false;
-        if (Directory.Exists(newAbs) || File.Exists(newAbs))
+        if (Directory.Exists(newAbs) || File.Exists(newAbs) || File.Exists(newAbs + ".meta"))
         {
             Runtime.Debug.LogWarning($"Cannot move folder: '{newRelativeFolder}' already exists.");
             return false;
@@ -2044,31 +2300,20 @@ public partial class EditorAssetBackend : AssetBackendBase
         try
         {
             Directory.Move(oldAbs, newAbs);
+            // The folder's companion sits beside it, so Directory.Move does not carry it.
+            if (File.Exists(oldAbs + ".meta")) File.Move(oldAbs + ".meta", newAbs + ".meta");
         }
         catch (Exception ex)
         {
+            if (!Directory.Exists(oldAbs) && Directory.Exists(newAbs))
+                try { Directory.Move(newAbs, oldAbs); } catch { /* best effort rollback */ }
             Runtime.Debug.LogError($"Failed to move folder '{oldRelativeFolder}' -> '{newRelativeFolder}': {ex.Message}");
             return false;
         }
 
-        foreach (var (oldPath, newPath, guid) in toRemap)
-        {
-            _pathToGuid.Remove(oldPath);
-            _pathToGuid[newPath] = guid;
-            if (_guidToEntry.TryGetValue(guid, out var entry))
-            {
-                entry.Path = newPath;
+        RemapFolderEntries(toRemap);
 
-                // Update sub-asset AssetPaths (they use "parent/path#SubName" format)
-                UpdateSubAssetPaths(entry, newPath);
-            }
-            if (TryGetLoaded(guid, out var obj))
-                obj.AssetPath = newPath;
-
-            OnAssetMoved?.Invoke(oldPath, newPath);
-        }
-
-        MetadataCache.Save(_project.MetadataDbPath, _guidToEntry.Values);
+        SaveMetadataIndex();
         MarkFolderIndexDirty();
         return true;
     }
@@ -2100,9 +2345,28 @@ public partial class EditorAssetBackend : AssetBackendBase
         if (!_guidToEntry.TryGetValue(guid, out var entry))
             return new(guid, null, AssetReimportStatus.NotFound,
                 "The selected asset is no longer registered.", Array.Empty<AssetReimportFailure>());
+        if (entry.IsFolder)
+        {
+            if (!Directory.Exists(ResolveAssetAbsolutePath(entry.Path)))
+                return new(guid, entry.Path, AssetReimportStatus.MissingSource,
+                    "The source folder is missing: " + entry.Path, Array.Empty<AssetReimportFailure>());
+            try
+            {
+                ScanAssetFolder(ResolveAssetAbsolutePath(entry.Path), entry.Path);
+                SaveMetadataIndex();
+                return new(guid, entry.Path, AssetReimportStatus.SourceOnly, null, Array.Empty<AssetReimportFailure>());
+            }
+            catch (Exception ex)
+            {
+                return new(guid, entry.Path, AssetReimportStatus.Failed, ex.Message, Array.Empty<AssetReimportFailure>());
+            }
+        }
         if (!File.Exists(ResolveAssetAbsolutePath(entry.Path)))
+        {
+            Interlocked.Increment(ref entry.ImportRevision);
             return new(guid, entry.Path, AssetReimportStatus.MissingSource,
                 "The source file is missing: " + entry.Path, Array.Empty<AssetReimportFailure>());
+        }
 
         // ApplyImportResult retires the old family only after importer validation succeeds.
         entry.NeedsReimport = true;
@@ -2110,7 +2374,7 @@ public partial class EditorAssetBackend : AssetBackendBase
         var dependentFailures = new List<AssetReimportFailure>();
         // Source-only inputs (e.g. shader includes) still invalidate their dependents.
         ReimportDirectDependents(guid, failures: dependentFailures);
-        MetadataCache.Save(_project.MetadataDbPath, _guidToEntry.Values);
+        SaveMetadataIndex();
         if (imported) OnAssetsImported?.Invoke(new[] { entry.Path });
 
         // Only the newly applied object is evidence of a successful import. Get() could
@@ -2150,7 +2414,7 @@ public partial class EditorAssetBackend : AssetBackendBase
         ImportDirty();
         FlushBackgroundImports(60_000);
         RefreshResourcesMap();
-        MetadataCache.Save(_project.MetadataDbPath, _guidToEntry.Values);
+        SaveMetadataIndex();
         OnAssetsImported?.Invoke(_guidToEntry.Values.Select(e => e.Path).ToArray());
         Runtime.Debug.Log($"[EditorAssetBackend] RefreshAll complete: {_guidToEntry.Count} assets.");
     }
@@ -2215,7 +2479,8 @@ public partial class EditorAssetBackend : AssetBackendBase
         // Hash the parsed/canonical representation instead of reopening the .meta after callers
         // already parsed it. This ignores formatting, filesystem timestamps, and compound-key
         // ordering while preserving GUID/importer/version/settings changes that affect import
-        // semantics.
+        // semantics. Labels are editor search metadata, deliberately excluded so changing
+        // them never invalidates runtime caches or disposes a loaded asset family.
         var echo = EchoObject.NewCompound();
         echo["guid"] = new EchoObject(meta.Guid.ToString());
         echo["importer"] = new EchoObject(meta.ImporterType);
@@ -2258,16 +2523,18 @@ public partial class EditorAssetBackend : AssetBackendBase
         return value.Clone();
     }
 
-    private static bool TryReadMetaFingerprint(string absoluteAssetPath, out string fingerprint)
+    private static bool TryReadMetaFingerprint(string absoluteAssetPath, out string fingerprint, out MetaFileData? meta)
     {
         fingerprint = "";
+        meta = null;
         try
         {
             string metaPath = MetaFile.GetMetaPath(absoluteAssetPath);
             if (!File.Exists(metaPath))
                 return true;
 
-            fingerprint = ComputeMetaFingerprint(MetaFile.Read(metaPath));
+            meta = MetaFile.Read(metaPath);
+            fingerprint = ComputeMetaFingerprint(meta);
             return true;
         }
         catch (IOException)
@@ -2405,11 +2672,23 @@ public partial class EditorAssetBackend : AssetBackendBase
     /// <summary>Import a newly created or modified file, tracking it if it isn't already.</summary>
     private void ImportFileChange(string absolutePath, string relativePath, List<string> imported)
     {
+        // A queued child notification can outlive a containing directory rename. Never create
+        // a companion for a source that is already gone (nor treat a vanished folder as a file).
+        if (!File.Exists(absolutePath)) return;
         if (GUI.SceneView.EditorSceneManager.ShouldSkipWatcherImport(relativePath))
             return;
 
         string importerName = EditorRegistries.GetImporterTypeNameForFile(absolutePath);
-        var meta = MetaFile.EnsureMeta(absolutePath, importerName);
+        var importer = EditorRegistries.CreateImporterByName(importerName);
+        var watchedSettings = importer?.NewWatchedAssetSettings();
+        MetaFileData meta;
+        if (importer is EditorModelImporter)
+        {
+            if (!TryEnsureModelMeta(absolutePath, relativePath, importerName, importer.Version, watchedSettings, out meta)) return;
+        }
+        else meta = watchedSettings == null
+            ? MetaFile.EnsureMeta(absolutePath, importerName)
+            : MetaFile.EnsureMeta(absolutePath, importerName, importer?.Version ?? 1, watchedSettings);
 
         if (!_guidToEntry.ContainsKey(meta.Guid))
         {
@@ -2418,6 +2697,7 @@ public partial class EditorAssetBackend : AssetBackendBase
                 Guid = meta.Guid,
                 Path = relativePath,
                 ImporterType = importerName,
+                SourceMetaImporterType = meta.ImporterType,
                 NeedsReimport = true
             };
             _guidToEntry[meta.Guid] = entry;
@@ -2434,6 +2714,7 @@ public partial class EditorAssetBackend : AssetBackendBase
         if (_importsInFlight.Contains(meta.Guid))
         {
             _guidToEntry[meta.Guid].NeedsReimport = true;
+            Interlocked.Increment(ref _guidToEntry[meta.Guid].ImportRevision);
             return;
         }
 
@@ -2472,16 +2753,27 @@ public partial class EditorAssetBackend : AssetBackendBase
     private int _pendingFileEventIndex;
     private readonly List<string> _batchImported = new();
     private readonly List<string> _batchDeleted = new();
+    private bool _batchMetadataChanged;
+    private bool _batchResourcesChanged;
     private Core.Progress.ProgressHandle _batchProgress;
 
     public void ProcessFileChanges()
     {
+        if (_copyFamilies != null) return; // Keep watcher events queued through the synchronous copy/import batch.
+        if (_pendingFileEvents == null)
+            for (int i = _copyEchoBatches.Count - 1; i >= 0; i--)
+                if (!_copyEchoBatches[i].Active && _copyEchoBatches[i].Expires <= DateTime.UtcNow.Ticks)
+                    _copyEchoBatches.RemoveAt(i);
         PruneInternalWriteRecords(DateTime.UtcNow.Ticks);
 
         if (Interlocked.Exchange(ref _packageRootsDirty, 0) != 0)
             RefreshPackageInputs();
 
         if (_watcher == null) return;
+        // A native watcher error invalidates source-unit observations immediately. Re-arm the
+        // existing project watcher here, outside Inspector painting, with a throttled retry.
+        if (_watcher.RecoverFaulted(out string? watcherError))
+            Runtime.Debug.LogError($"AssetWatcher lost events; inspect/reimport affected assets. {watcherError}");
 
         if (_pendingFileEvents == null)
         {
@@ -2491,6 +2783,8 @@ public partial class EditorAssetBackend : AssetBackendBase
             _pendingFileEventIndex = 0;
             _batchImported.Clear();
             _batchDeleted.Clear();
+            _batchMetadataChanged = false;
+            _batchResourcesChanged = false;
 
             // Unity-style escalation: short batches live on the status-bar spinner; a batch that
             // outlives the popup delay escalates to the corner import card (input gate included).
@@ -2520,14 +2814,11 @@ public partial class EditorAssetBackend : AssetBackendBase
         _pendingFileEvents = null;
         Core.Progress.EditorProgress.Finish(_batchProgress, success: true,
             message: Loc.Get("progress.import.done", new { count = _batchImported.Count }));
-        if (_batchImported.Count > 0 || _batchDeleted.Count > 0)
+        if (_batchMetadataChanged || _batchImported.Count > 0 || _batchDeleted.Count > 0 || _importDiagnosticsDirty)
         {
-            MetadataCache.Save(_project.MetadataDbPath, _guidToEntry.Values);
-            if (_batchImported.Count > 0) OnAssetsImported?.Invoke(_batchImported.ToArray());
-            if (_batchDeleted.Count > 0) OnAssetsDeleted?.Invoke(_batchDeleted.ToArray());
-
+            SaveMetadataIndex();
             // Refresh resources map if any changes involved Resources/ folders
-            bool touchedResources = false;
+            bool touchedResources = _batchResourcesChanged;
             for (int i = 0; i < _batchImported.Count && !touchedResources; i++)
             {
                 string p = _batchImported[i];
@@ -2540,11 +2831,14 @@ public partial class EditorAssetBackend : AssetBackendBase
             }
             if (touchedResources)
                 RefreshResourcesMap();
+            if (_batchImported.Count > 0) OnAssetsImported?.Invoke(_batchImported.ToArray());
+            if (_batchDeleted.Count > 0) OnAssetsDeleted?.Invoke(_batchDeleted.ToArray());
         }
     }
 
     private void ProcessOneFileEvent(FileEvent evt)
     {
+        if (TrySuppressCopyEcho(evt)) return;
         // CreateAsset/SaveAsset already imported the exact bytes synchronously. Suppress only
         // matching Created/Modified notifications from those writes; a changed fingerprint is
         // treated as an external edit and proceeds through the normal dependency path.
@@ -2554,17 +2848,39 @@ public partial class EditorAssetBackend : AssetBackendBase
 
         // Any change to a real (non-.meta) file or folder can add/remove/rename an entry or
         // change a file's size/date, so the cached folder index the Project Panel reads is stale.
-        // .meta files are ours and don't affect the displayed structure.
+        // .meta changes affect labels/settings, but not the displayed folder structure.
         if (!evt.Path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
             MarkFolderIndexDirty();
 
-        // Skip directory events - ScanAssets handles directory .meta creation
-        if (Directory.Exists(evt.Path)) return;
-
         string relativePath = ToRelativePath(evt.Path);
 
-        // Skip .meta files we manage them
-        if (relativePath.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)) return;
+        // Directory renames remap indexed descendants without runtime import. Other directory
+        // events can register a new directory. A late Deleted event for a restored source
+        // never removes the replacement; its Created/Modified event handles reconciliation.
+        if (evt.Type == FileEventType.Deleted && (Directory.Exists(evt.Path) || File.Exists(evt.Path)))
+            return;
+        if (Directory.Exists(evt.Path))
+        {
+            if (evt.Type == FileEventType.Renamed)
+                ProcessDirectoryRename(evt, relativePath);
+            else if (!IsPackageRelativePath(relativePath))
+            {
+                try
+                {
+                    if (!MetaFile.Exists(evt.Path)) MetaFile.EnsureMeta(evt.Path, "DefaultImporter");
+                    ScanAssetFolder(evt.Path, relativePath);
+                    _batchMetadataChanged = true;
+                }
+                catch (Exception ex) { Runtime.Debug.LogWarning($"Failed to scan folder '{relativePath}': {ex.Message}"); }
+            }
+            return;
+        }
+
+        if (relativePath.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
+        {
+            _batchMetadataChanged |= ProcessMetaFileChange(evt.Path, relativePath);
+            return;
+        }
 
         switch (evt.Type)
         {
@@ -2575,30 +2891,7 @@ public partial class EditorAssetBackend : AssetBackendBase
 
             case FileEventType.Deleted:
             {
-                if (_pathToGuid.TryGetValue(relativePath, out var guid))
-                {
-                    var deletedEntry = _guidToEntry.GetValueOrDefault(guid);
-
-                    // Dispose main + sub-assets so AssetRefs detect invalidation
-                    DisposeAndRemove(guid);
-                    if (deletedEntry != null)
-                        RemoveSubAssets(deletedEntry, includeThumbnails: false);
-
-                    _guidToEntry.TryRemove(guid, out _);
-                    _pathToGuid.Remove(relativePath);
-                    _dependencies.RemoveAsset(guid);
-
-                    // Clean main cache file
-                    string cachePath = GetCachePath(guid);
-                    if (File.Exists(cachePath))
-                        try { File.Delete(cachePath); } catch { }
-
-                    _batchDeleted.Add(relativePath);
-
-                    // Script deleted trigger recompile
-                    if (relativePath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-                        ScriptAssemblyManager.RequestRecompile();
-                }
+                ProcessSourceDeletion(relativePath);
                 break;
             }
 
@@ -2649,6 +2942,8 @@ public partial class EditorAssetBackend : AssetBackendBase
                         }
 
                         OnAssetMoved?.Invoke(oldRelative, relativePath);
+                        _batchMetadataChanged = true;
+                        _batchResourcesChanged |= IsResourcesPath(oldRelative) || IsResourcesPath(relativePath);
                     }
                 }
                 break;
@@ -2667,12 +2962,12 @@ public partial class EditorAssetBackend : AssetBackendBase
             Core.Progress.EditorProgressVisibility.ImmediatePopup);
         try
         {
-            // MarkPackageRootsDirty already Invalidated. Do not drop a just-rebuilt cache here
-            // and force a second Resolve+walk on the same tick.
+            Projects.Packages.PackageManager.RefreshMounts(_project);
+            InvalidateFolderIndex();
             ScanAssets();
             ImportDirty();
-        FlushBackgroundImports(60_000);
-            MetadataCache.Save(_project.MetadataDbPath, _guidToEntry.Values);
+            FlushBackgroundImports(60_000);
+            SaveMetadataIndex();
             ConfigurePackageMountWatchers();
             RefreshResourcesMap();
         }
@@ -2792,6 +3087,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     public void Dispose()
     {
         ShutdownBackgroundImport();
+        SaveImportDiagnosticsIfDirty();
         _watcher?.Dispose();
         _watcher = null;
         _internalWriteRecords.Clear();

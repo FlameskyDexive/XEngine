@@ -44,6 +44,11 @@ internal static class FbxModelMapper
         private readonly Quaternion _preRotation;
         private readonly Quaternion _postRotation;
         private readonly int _rotationOrder;
+        private readonly FbxAxisBasis? _axes;
+        private readonly FbxAxisBasis? _unbakedRootAxes;
+        private readonly bool _nativePolicy, _skinned, _nativeRotationActive;
+        private readonly Float3 _sourcePivot;
+        private readonly Quaternion _sourcePre, _sourcePost;
 
         // With no pivots or offsets, local rotation and scale never move the local origin.
         internal bool HasUnpivotedOrigin => _rotationOffset == Float3.Zero &&
@@ -60,7 +65,10 @@ internal static class FbxModelMapper
             Float3 scalingPivot,
             Quaternion preRotation,
             Quaternion postRotation,
-            int rotationOrder)
+            int rotationOrder,
+            FbxAxisBasis? axes = null, FbxAxisBasis? unbakedRootAxes = null,
+            bool nativePolicy = false, bool skinned = false, Float3 sourcePivot = default,
+            Quaternion sourcePre = default, Quaternion sourcePost = default, bool nativeRotationActive = false)
         {
             DefaultTranslation = defaultTranslation;
             DefaultRotationDegrees = defaultRotationDegrees;
@@ -72,7 +80,16 @@ internal static class FbxModelMapper
             _preRotation = preRotation;
             _postRotation = postRotation;
             _rotationOrder = rotationOrder;
+            _axes = axes;
+            _unbakedRootAxes = unbakedRootAxes;
+            _nativePolicy = nativePolicy; _skinned = skinned; _sourcePivot = sourcePivot;
+            _sourcePre = sourcePre; _sourcePost = sourcePost; _nativeRotationActive = nativeRotationActive;
         }
+
+        internal LocalTransformStack WithUnbakedRoot(FbxAxisBasis axes) => new(
+            DefaultTranslation, DefaultRotationDegrees, DefaultScale, _rotationOffset,
+            _rotationPivot, _scalingOffset, _scalingPivot, _preRotation, _postRotation,
+            _rotationOrder, _axes, axes, _nativePolicy, _skinned, _sourcePivot, _sourcePre, _sourcePost, _nativeRotationActive);
 
         /// <summary>
         /// Composes one absolute FBX local-transform sample. XEngine matrices use column vectors,
@@ -82,22 +99,96 @@ internal static class FbxModelMapper
         internal Float4x4 ComposeMatrix(
             Float3 translation,
             Float3 rotationDegrees,
-            Float3 scale)
+            Float3 scale, bool animationSample = false)
         {
+            Quaternion sourceRotation = EulerToQuat(rotationDegrees, _rotationOrder);
+            Quaternion effectiveRotation = _nativeRotationActive
+                ? _sourcePre * sourceRotation * Quaternion.Conjugate(_sourcePost) : sourceRotation;
+            Quaternion localRotation = effectiveRotation;
+            Quaternion pivotRotation = effectiveRotation;
+            Float3 staticEuler = _nativePolicy ? FbxNativeTransform.EulerDegrees(effectiveRotation, _rotationOrder) : rotationDegrees;
+            Float3 pivotOffset = Float3.Zero;
+            if (_nativePolicy && _sourcePivot != Float3.Zero)
+            {
+                Quaternion k = pivotRotation * Quaternion.Conjugate(_sourcePre * sourceRotation * _sourcePost);
+                Quaternion f = k * k * pivotRotation;
+                pivotOffset = _sourcePivot - Rotate(f, _sourcePivot);
+                if (_axes is { } pivotAxes) pivotOffset = pivotAxes.Position(pivotOffset);
+            }
+            if (_axes is { } axes)
+            {
+                translation = axes.Position(translation);
+                rotationDegrees = axes.Euler(rotationDegrees);
+                staticEuler = axes.Euler(staticEuler);
+                scale = axes.Scale(scale);
+                // Unity preserves the source rotation order for animation curves,
+                // while static defaults compose mapped Euler components in XYZ.
+                Float3 imaginary = axes.Euler(new Float3(localRotation.X, localRotation.Y, localRotation.Z));
+                localRotation = new Quaternion(imaginary.X, imaginary.Y, imaginary.Z, localRotation.W);
+            }
             Float4x4 matrix = Float4x4.Identity;
             matrix *= Float4x4.CreateTranslation(translation);
             matrix *= Float4x4.CreateTranslation(_rotationOffset);
-            matrix *= Float4x4.CreateTranslation(_rotationPivot);
-            matrix *= Float4x4.CreateFromQuaternion(_preRotation);
-            matrix *= Float4x4.CreateFromQuaternion(EulerToQuat(rotationDegrees, _rotationOrder));
-            matrix *= Float4x4.CreateFromQuaternion(Quaternion.Conjugate(_postRotation));
-            matrix *= Float4x4.CreateTranslation(-_rotationPivot);
+            matrix *= Float4x4.CreateTranslation(_nativePolicy ? pivotOffset : _rotationPivot);
+            if (_nativePolicy)
+            {
+                Quaternion rotation = animationSample ? localRotation
+                    : _unbakedRootAxes.HasValue ? effectiveRotation : EulerToQuat(staticEuler, 0);
+                matrix *= Float4x4.CreateFromQuaternion(rotation);
+            }
+            else
+            {
+                matrix *= Float4x4.CreateFromQuaternion(_preRotation);
+                matrix *= Float4x4.CreateFromQuaternion(EulerToQuat(rotationDegrees, _rotationOrder));
+                matrix *= Float4x4.CreateFromQuaternion(Quaternion.Conjugate(_postRotation));
+            }
+            if (!_nativePolicy) matrix *= Float4x4.CreateTranslation(-_rotationPivot);
             matrix *= Float4x4.CreateTranslation(_scalingOffset);
             matrix *= Float4x4.CreateTranslation(_scalingPivot);
             matrix *= Float4x4.CreateScale(scale);
             matrix *= Float4x4.CreateTranslation(-_scalingPivot);
+            if (_unbakedRootAxes is { } rootAxes)
+            {
+                // Translation before the rotation pivot uses the declared root
+                // axes. Terms after that boundary follow the root correction.
+                // Converting the final translation as one vector loses pivots.
+                Float3 prefix = translation + _rotationOffset + _rotationPivot;
+                Float4x4 mirror = Float4x4.CreateScale(new Float3(-1, 1, 1));
+                Float4x4 correction = Float4x4.CreateFromQuaternion(rootAxes.RootRotation);
+                Float3 position = rootAxes.RootPosition(prefix)
+                    + (correction * mirror * new Float4(matrix.c3.XYZ - prefix, 0)).XYZ;
+                matrix = correction * mirror * matrix * mirror;
+                matrix.c3 = new Float4(position, 1);
+                if (!animationSample && _rotationOrder != 0)
+                {
+                    // SDK decomposes the compensated root in its authored order;
+                    // Unity reconstructs its static default with fixed XYZ.
+                    FbxNativeTransform.Decompose(matrix, out _, out Quaternion q, out Float3 s);
+                    matrix = Float4x4.CreateTRS(position, FbxNativeTransform.RecomposeXYZ(q, _rotationOrder), s);
+                }
+            }
+            if (_nativePolicy && _skinned && _sourcePivot != Float3.Zero)
+            {
+                Float3 rotatedPivot = Rotate(pivotRotation, _sourcePivot);
+                Float3 adjustment;
+                if (_unbakedRootAxes is { } skinAxes)
+                {
+                    Float3 mirrored = new(-rotatedPivot.X, rotatedPivot.Y, rotatedPivot.Z);
+                    Float3 mirroredPivot = new(-_sourcePivot.X, _sourcePivot.Y, _sourcePivot.Z);
+                    adjustment = Rotate(skinAxes.RootRotation, mirrored) - mirroredPivot;
+                }
+                else
+                {
+                    adjustment = rotatedPivot - _sourcePivot;
+                    if (_axes is { } skinBakeAxes) adjustment = skinBakeAxes.Position(adjustment);
+                }
+                matrix.c3 += new Float4(adjustment, 0);
+            }
             return matrix;
         }
+
+        private static Float3 Rotate(Quaternion q, Float3 v)
+            => (Float4x4.CreateFromQuaternion(q) * new Float4(v, 0)).XYZ;
 
         internal void Decompose(
             Float3 translation,
@@ -105,13 +196,11 @@ internal static class FbxModelMapper
             Float3 scale,
             out Float3 localPosition,
             out Quaternion localRotation,
-            out Float3 localScale)
+            out Float3 localScale, bool animationSample = false)
         {
-            SceneBakerHelpers.DecomposeMatrix(
-                ComposeMatrix(translation, rotationDegrees, scale),
-                out localPosition,
-                out localRotation,
-                out localScale);
+            Float4x4 matrix = ComposeMatrix(translation, rotationDegrees, scale, animationSample);
+            if (_nativePolicy) FbxNativeTransform.Decompose(matrix, out localPosition, out localRotation, out localScale);
+            else SceneBakerHelpers.DecomposeMatrix(matrix, out localPosition, out localRotation, out localScale);
         }
     }
 
@@ -146,7 +235,9 @@ internal static class FbxModelMapper
             {
                 Name = string.IsNullOrEmpty(obj.Name) ? $"Model_{obj.Id}" : obj.Name,
             };
-            LocalTransformStack transformStack = CaptureTransformStack(obj.Properties);
+            LocalTransformStack transformStack = CaptureTransformStack(obj.Properties,
+                ctx.Settings.BakeAxisConversion == true ? scene.FbxAxes : null,
+                scene.FbxAxes.HasValue, HasSkin(doc, obj.Id));
             transformStack.Decompose(
                 transformStack.DefaultTranslation,
                 transformStack.DefaultRotationDegrees,
@@ -197,10 +288,19 @@ internal static class FbxModelMapper
         // 4. Build the scene root: a synthetic root with the orphans (models that had no parent)
         // as its children. FBX's RootNode id 0 isn't typically materialized as an object.
         var root = new IntermediateNode { Name = "<RootNode>" };
-        foreach (var node in nodesByFbxId.Values)
+        foreach (var source in modelObjects)
         {
+            var node = nodesByFbxId[source.Id];
             if (node.Parent is null)
             {
+                if (ctx.Settings.BakeAxisConversion == false && scene.FbxAxes is { } axes)
+                {
+                    LocalTransformStack stack = transformStacks[source.Id].WithUnbakedRoot(axes);
+                    transformStacks[source.Id] = stack;
+                    stack.Decompose(stack.DefaultTranslation, stack.DefaultRotationDegrees, stack.DefaultScale,
+                        out Float3 position, out Quaternion rotation, out Float3 scale);
+                    node.LocalPosition = position; node.LocalRotation = rotation; node.LocalScale = scale;
+                }
                 node.Parent = root;
                 root.Children.Add(node);
             }
@@ -295,7 +395,23 @@ internal static class FbxModelMapper
         _ = ctx;
     }
 
-    internal static LocalTransformStack CaptureTransformStack(FbxPropertyTable p)
+    private static bool HasSkin(FbxDocument doc, long modelId)
+    {
+        if (!doc.ConnectionsByDestination.TryGetValue(modelId, out var inputs)) return false;
+        foreach (var input in inputs)
+        {
+            if (input.Type != "OO" || !doc.Objects.TryGetValue(input.Source, out var geometry)
+                || geometry.ObjectType != "Geometry" || geometry.Subtype != "Mesh") continue;
+            if (!doc.ConnectionsByDestination.TryGetValue(geometry.Id, out var deformers)) continue;
+            foreach (var link in deformers)
+                if (link.Type == "OO" && doc.Objects.TryGetValue(link.Source, out var deformer)
+                    && deformer.ObjectType == "Deformer" && deformer.Subtype == "Skin") return true;
+        }
+        return false;
+    }
+
+    internal static LocalTransformStack CaptureTransformStack(FbxPropertyTable p, FbxAxisBasis? axes = null,
+        bool nativeRotationPolicy = false, bool skinned = false)
     {
         ReadVec3(p, "Lcl Translation", out var lclT, Float3.Zero);
         ReadVec3(p, "Lcl Rotation", out var lclR, Float3.Zero);
@@ -308,7 +424,23 @@ internal static class FbxModelMapper
         ReadVec3(p, "PreRotation", out var preRot, Float3.Zero);
         ReadVec3(p, "PostRotation", out var postRot, Float3.Zero);
 
+        Float3 sourcePivot = rotPiv;
+        Quaternion sourcePre = EulerToQuat(preRot, 0), sourcePost = EulerToQuat(postRot, 0);
+        if (axes is { } basis)
+        {
+            rotOff = basis.Position(rotOff); rotPiv = basis.Position(rotPiv);
+            scaleOff = basis.Position(scaleOff); scalePiv = basis.Position(scalePiv);
+            preRot = basis.Euler(preRot); postRot = basis.Euler(postRot);
+        }
+
         int rotOrder = p.GetIntOr("RotationOrder", 0); // 0 = XYZ Euler (default)
+        if (nativeRotationPolicy && (uint)rotOrder > 5) rotOrder = 0; // Match existing unsupported-order fallback.
+        if (nativeRotationPolicy && p.GetIntOr("RotationActive", 0) == 0)
+        {
+            rotOrder = 0;
+            preRot = Float3.Zero;
+            postRot = Float3.Zero;
+        }
         Quaternion Rpre = EulerToQuat(preRot, 0);    // pre/post are always XYZ regardless of RotationOrder
         Quaternion Rpost = EulerToQuat(postRot, 0);
 
@@ -322,7 +454,9 @@ internal static class FbxModelMapper
             scalePiv,
             Rpre,
             Rpost,
-            rotOrder);
+            rotOrder, axes, nativePolicy: nativeRotationPolicy, skinned: skinned,
+            sourcePivot: sourcePivot, sourcePre: sourcePre, sourcePost: sourcePost,
+            nativeRotationActive: nativeRotationPolicy && p.GetIntOr("RotationActive", 0) != 0);
     }
 
     /// <summary>

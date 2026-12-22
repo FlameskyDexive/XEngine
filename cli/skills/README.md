@@ -28,6 +28,10 @@ file — re-path to the `Assets/` source. `asset_search` excludes `Library/` to 
 
 | Skill | What it does |
 |---|---|
+| [engine-guide](engine-guide/SKILL.md) | XEngine project structure, build, replay and acceptance flow. |
+| [game-pipeline](game-pipeline/SKILL.md) | Create and validate `.xengine/game.json`, evidence and packages. |
+| [runtime-qa](runtime-qa/SKILL.md) | Run fixed-step input replay checks. |
+| [capture-game](capture-game/SKILL.md) | Capture deterministic frame evidence and optional video. |
 | [inspect-scene](inspect-scene/SKILL.md) | Read a `.scene`'s hierarchy/transforms/components offline. |
 | [inspect-animator](inspect-animator/SKILL.md) | Read a `.controller` (`animator_inspect` / `animator_validate`) and optionally screenshot the Animator window. |
 | [edit-animator](edit-animator/SKILL.md) | Patch `.controller` states/transitions/parameters/layers/nested state machines/BlendTrees (journaled). |
@@ -36,9 +40,9 @@ file — re-path to the `Assets/` source. `asset_search` excludes `Library/` to 
 | [edit-scene](edit-scene/SKILL.md) | Create / patch / delete GameObjects; every change is journaled with provenance. |
 | [edit-prefab](edit-prefab/SKILL.md) | Read / patch `.prefab` files (recursive GO search, structured edits). |
 | [trace-history](trace-history/SKILL.md) | Query the operation journal — how a scene/project evolved (author/intent/delta). |
-| [inspect-pipeline](inspect-pipeline/SKILL.md) | Read Universal `.pipeline` / `.renderer` Echo assets (HDR, scale, shadows). |
+| [inspect-pipeline](inspect-pipeline/SKILL.md) | Read Standard Render Pipeline `.pipeline` / `.renderer` Echo assets (HDR, scale, shadows). |
 | [edit-pipeline](edit-pipeline/SKILL.md) | Patch pipeline/renderer assets via `asset_data_patch` (journaled). |
-| [inspect-volume](inspect-volume/SKILL.md) | Read Universal `.volumeprofile` Echo assets (volume components). |
+| [inspect-volume](inspect-volume/SKILL.md) | Read `.volumeprofile` Echo assets (volume components). |
 | [inspect-shader-graph](inspect-shader-graph/SKILL.md) | Read `.shadergraph` Echo assets (nodes/edges/properties + content hash). |
 | [edit-shader-graph](edit-shader-graph/SKILL.md) | Patch `.shadergraph` (journaled) and compile dual GLSL+Slang Shader DSL. |
 | [inspect-vfx-graph](inspect-vfx-graph/SKILL.md) | Read `.vfx` Echo assets (contexts/blocks/operators/edges + content hash). |
@@ -89,7 +93,7 @@ prompt templates):
 - **asset-data** (offline, journaled): `asset_data_inspect`, `asset_data_patch` (generic ScriptableObject data)
 - **volume** (offline, journaled): `volume_inspect`, `volume_patch` (`.volumeprofile`)
 - **shadergraph** (offline, journaled patch): `shadergraph_inspect`, `shadergraph_patch`, `shadergraph_compile` (`.shadergraph` → dual GLSL+Slang)
-- **vfxgraph** (offline, journaled patch): `vfxgraph_inspect`, `vfxgraph_patch`, `vfxgraph_compile`, `vfxgraph_nodes`, `vfxgraph_create` (`.vfx` → compute + output Shader DSL)
+- **effectgraph** (offline, journaled patch; CLI aliases `effectgraph-*` / legacy `vfxgraph-*`): `vfxgraph_inspect`, `vfxgraph_patch`, `vfxgraph_compile`, `vfxgraph_nodes`, `vfxgraph_create` (`.vfx` → compute + output Shader DSL)
 - **navigation** (offline, journaled settings patch): `nav_inspect`, `nav_query_path`, `nav_export`, `nav_settings_patch` (`.navmesh`)
 - **animation** (offline, journaled writes): `character_wire` (clips → `.controller` + scene Animator), `animator_inspect`, `animator_validate`, `animator_state_create` / `animator_state_patch` / `animator_state_delete`, `animator_transition_create` / `animator_transition_patch` / `animator_transition_delete` / `animator_transition_reorder`, `animator_parameter_add` / `animator_parameter_remove`, `animator_layer_add` / `animator_layer_patch`, `animator_statemachine_create` / `animator_statemachine_delete` / `animator_statemachine_move`, `clip_inspect`, `clip_retarget`, `clip_patch`, `clip_curve_patch`, `clip_event_add` / `clip_event_patch` / `clip_event_remove`, `blendtree_inspect` / `blendtree_patch`, `overridecontroller_inspect` / `overridecontroller_patch`, `avatarmask_inspect` / `avatarmask_patch`
 - **journal**: `journal_query`
@@ -99,9 +103,11 @@ prompt templates):
   `dotnet test`); editor CLI `XEngine.Editor --refresh-assets --project <root>` (headless import → `Library/cache`)
 - **harness**: `xengine-cli harness-install / harness-status / harness-upgrade` (seed the agent
   scaffolding — `.mcp.json` / `AGENTS.md` / skills — into a game project; both editions)
+- **game** (offline): `game_init`, `game_inspect`, `game_assemble`, `game_verify`, `game_capture`, `game_package`
 - **workflow**: `workflow_list`, `workflow_run`
 - **prompts**: `diagnose_build_failure`, `edit_scene_safely`, `import_and_reference_asset`, `trace_history`, `edit_pipeline_safely`, `compile_shadergraph`, `compile_vfxgraph`, `author_animator_controller`, `debug_animation_state`
 - **runtime** (in-process server only — editor running with `--serve`): `runtime_state`,
+  `runtime_input`, `runtime_wait`, `runtime_assert`, `runtime_capture`,
   `runtime_logs`, `runtime_playmode`, `runtime_live_scene`, `runtime_screenshot`, `runtime_stats`,
   `runtime_render_debug`, `runtime_panel_screenshot`, `runtime_selection`, `runtime_menu`,
   `runtime_eval`, `runtime_refresh` (force asset-db refresh), `runtime_animation_bind`,

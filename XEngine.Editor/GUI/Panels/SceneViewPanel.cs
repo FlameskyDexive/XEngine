@@ -21,7 +21,6 @@ using XEngine.Editor.Core;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Theming;
 using XEngine.Editor.UI;
-using XEngine.Editor.UI.Rendering;
 
 namespace XEngine.Editor.GUI.Panels;
 
@@ -36,28 +35,50 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     private EditorCamera? _editorCamera;
     private readonly GameViewRenderSchedule _renderSchedule = new();
 
+    // Unity 7's Cameras overlay starts at 250x180. The Scene overlay chrome consumes 12px
+    // horizontally and 53px vertically, so the camera image keeps its own size separately.
+    private const float CameraPreviewMinimumFrameWidth = 250f;
+    private const float CameraPreviewMinimumFrameHeight = 180f;
+    private const float CameraPreviewMaximumFrameSize = 4000f;
+    private const float CameraPreviewFrameChromeWidth = 12f;
+    private const float CameraPreviewFrameChromeHeight = 53f;
+    private const int CameraPreviewMaximumRenderDimension = 1600;
+    private float _cameraPreviewContentWidth = CameraPreviewMinimumFrameWidth - CameraPreviewFrameChromeWidth;
+    private float _cameraPreviewContentHeight = CameraPreviewMinimumFrameHeight - CameraPreviewFrameChromeHeight;
+
     private readonly SceneViewSettings _settings = new();
     private readonly SceneOverlayHost _overlays = new();
     private CameraPreview? _cameraPreview;
     // The preview is a second full pipeline render; without its own schedule it re-rendered on
     // every Scene View frame (editor-camera orbit included, which never changes what the
     // previewed camera sees). Keyed by scene/quality versions + the previewed camera's own
-    // transform version; play mode renders continuously like the Game View.
+    // transform version. Like Scene/Game, classic rendering must also refresh in edit mode:
+    // asynchronous asset readiness does not advance scene or camera edit versions.
     private readonly GameViewRenderSchedule _cameraPreviewSchedule = new();
     private Camera? _previewCamera;
     private bool _previewMatchGameAspect = true;
     private bool _overlaysBuilt;
 
-    /// <summary>Height of the Unity-style toolbar strip above the viewport.</summary>
-    private const float ToolbarHeight = 26f;
-    private UiPaperSubtreeRegion? _toolbarPaint;
-    private Paper? _paintRegionPaper;
-    private readonly UiMemoryBudget _paintGeometryBudget = new(4 * 1024 * 1024);
-    private readonly UiMemoryBudget _paintAtlasBudget = new(8 * 1024 * 1024);
-    private ulong _toolbarPaintKey;
-    private bool _toolbarPointerOver;
-    internal long ToolbarRegionCaptures => _toolbarPaint?.CaptureCount ?? -1;
     internal SceneViewSettings Settings => _settings;
+    internal Float2 CameraPreviewContentSize => new(_cameraPreviewContentWidth, _cameraPreviewContentHeight);
+    internal Float2 CameraPreviewFrameSize => new(
+        _cameraPreviewContentWidth + CameraPreviewFrameChromeWidth,
+        _cameraPreviewContentHeight + CameraPreviewFrameChromeHeight);
+    private SceneDebugModePopup? _debugModePopup;
+    internal SceneDebugModePopup DebugModePopup => _debugModePopup ??= new(this);
+    private SceneDrawModesOverlayPopup? _drawModesPopup;
+    internal SceneDrawModesOverlayPopup DrawModesPopup => _drawModesPopup ??= new(this);
+    private SceneToolsOverlayPopup? _toolsPopup;
+    internal SceneToolsOverlayPopup ToolsPopup => _toolsPopup ??= new(this);
+    private SceneGridSettingsPopup? _gridSettingsPopup;
+    internal SceneGridSettingsPopup GridSettingsPopup => _gridSettingsPopup ??= new(this);
+    private SceneGridOverlayPopup? _gridPopup;
+    internal SceneGridOverlayPopup GridPopup => _gridPopup ??= new(this);
+    internal SceneOverlay? GridOverlay => _overlays.Find("grid");
+    internal void CloseGridSettingsForParent(IModal parent) => _gridSettingsPopup?.CloseForParent(parent);
+    internal SceneOverlay? ToolsOverlay => _overlays.Find("tools");
+    internal SceneOverlay? DrawModesOverlay => _overlays.Find("draw-modes");
+    internal void CloseDebugForParent(IModal parent) => _debugModePopup?.CloseForParent(parent);
 
     // Paper element id of the viewport box, captured during layout. Compared against the hovered
     // element so an overlay under the pointer doesn't also feed camera navigation and picking.
@@ -67,16 +88,22 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     // Release them before a hot-reload so they don't pin the script AssemblyLoadContext.
     public void OnScriptReloadCleanup()
     {
+        StopTransformDrag();
         _editorCamera?.ReleaseSceneReferences();
         ActiveCamera = null;
         if (ReferenceEquals(ActiveInstance, this)) ActiveInstance = null;
+        s_openPanels.Remove(this);
+        _cachedOutlineSelectionVersion = -1;
+        _cachedOutlineSceneStructureVersion = -1;
+        _outlineTargets.Clear();
         _previewCamera = null;
         _cameraPreview?.Dispose();
         _cameraPreview = null;
-        DisposePaintRegions();
     }
     private Gizmo.TransformGizmo? _transformGizmo;
     private bool _wasGizmoActive;
+    private long _dragSelectionVersion;
+    private readonly SceneScaleDragSnapshot _scaleDrag = new();
     private Gizmo.ViewManipulatorGizmo? _viewManipulator;
 
     /// <summary>The most recently active SceneViewPanel's camera. Used by other panels for "Move to View" etc.</summary>
@@ -84,6 +111,37 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     /// <summary>The Scene view that last drew, used to frame Hierarchy double-clicks.</summary>
     public static SceneViewPanel? ActiveInstance { get; private set; }
+
+    private static readonly List<SceneViewPanel> s_openPanels = new();
+
+    /// <summary>Invalidates all open Scene view panels so they re-render on the next frame.</summary>
+    internal static void InvalidateAll()
+    {
+        for (int i = 0; i < s_openPanels.Count; i++)
+            s_openPanels[i].InvalidateRender();
+        ActiveInstance?.InvalidateRender();
+    }
+
+    /// <summary>True when any open Scene view has Unity 7-style Always Refresh enabled.</summary>
+    internal static bool AnyAlwaysRefreshEnabled
+    {
+        get
+        {
+            for (int i = 0; i < s_openPanels.Count; i++)
+            {
+                if (s_openPanels[i]._settings.AlwaysRefresh)
+                    return true;
+            }
+            return ActiveInstance?._settings.AlwaysRefresh == true;
+        }
+    }
+
+    /// <summary>
+    /// Unity 7 <c>SceneViewState.m_AlwaysRefresh</c> + <c>IgnoreAlwaysRefreshWhenNotFocused</c>
+    /// parity: continuous refresh runs only while the editor window group is focused.
+    /// </summary>
+    internal bool IsAlwaysRefreshActive(bool windowFocused)
+        => _settings.AlwaysRefresh && windowFocused;
 
     public static ISceneViewEditor? ActiveSceneViewEditor { get; private set; }
     public static GameObject? ActiveSceneViewTarget { get; private set; }
@@ -151,6 +209,8 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         }
         ActiveCamera = _editorCamera;
         ActiveInstance = this;
+        if (!s_openPanels.Contains(this))
+            s_openPanels.Add(this);
 
         // Shift+F focus lock: any camera navigation breaks the follow; otherwise keep framing.
         if (_followSelection)
@@ -171,34 +231,33 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         {
             if (clipWindow.IsRecording)
                 AnimationRecording.Instance.Tick(clipWindow.PlaybackTime);
-            else
-                AnimationPreviewSession.Instance.Sync(clipWindow.CurrentClip, clipWindow.PlaybackTime);
+            else if (clipWindow.IsPreviewEnabled && clipWindow.CurrentRoot != null)
+                AnimationPreviewSession.Instance.Sync(clipWindow.CurrentClip, clipWindow.PlaybackTime, clipWindow.CurrentRoot);
         }
 
         GizmoSettings.Install();
         BuildOverlays();
         ApplySettings();
 
-        float viewHeight = MathF.Max(0, height - ToolbarHeight);
-
         using (paper.Column("sv_root").Size(width, height).Enter())
         {
-            using (EditorProfiler.BeginCpuScope("SceneChrome"))
-            using (paper.Box("sv_toolbar_paint").Height(ToolbarHeight).Width(width).Enter())
-            {
-                AttachPaintRegion(paper);
-                SceneViewToolbar.Draw(paper, font, this, _settings, _overlays, ToolbarHeight);
-            }
-
-            // The viewport and its overlays get their own container so SelfDirected overlay
-            // positions are measured from the viewport corners, not from under the toolbar.
-            using (paper.Box("sv_view_area").Size(width, viewHeight).Enter())
-                DrawViewport(paper, font, width, viewHeight);
+            // Unity's View Options, Draw Modes, Grid and Tool Settings groups are all dockable
+            // overlays. Keep them in the viewport's own coordinate space rather than reserving
+            // a second, fixed 26px strip above the Scene image.
+            using (paper.Box("sv_view_area").Size(width, height).Enter())
+                DrawViewport(paper, font, width, height);
         }
     }
 
     /// <summary>Invalidate the cached scene render (toolbar and overlays call this after a change).</summary>
     internal void InvalidateRender() => _renderSchedule.Invalidate();
+
+    /// <summary>Shared per-view background toggle used by the FX menu and view manipulator.</summary>
+    internal void ToggleShowBackground()
+    {
+        _settings.ShowBackground = !_settings.ShowBackground;
+        InvalidateRender();
+    }
 
     /// <summary>Frame the current selection in the active Scene view, including overlay UI.</summary>
     public static void FrameActiveSelection()
@@ -215,9 +274,16 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         if (_editorCamera == null) return;
 
         _editorCamera.ShowGrid = _settings.ShowGrid;
+        if (_editorCamera.GridSize != _settings.GridSize)
+        {
+            _editorCamera.GridSize = _settings.GridSize;
+            _renderSchedule.Invalidate();
+        }
+        _editorCamera.EditorGrid = CreateGridParameters();
         _editorCamera.ShowGizmos = _settings.ShowGizmos;
         _editorCamera.UseSceneEffects = _settings.EffectsEnabled;
         _editorCamera.DebugView = _settings.DrawMode;
+        _editorCamera.SceneLightingEnabled = _settings.SceneLightingEnabled;
         _editorCamera.Camera.ClearFlags = _settings.ShowBackground
             ? CameraClearFlags.Skybox
             : CameraClearFlags.SolidColor;
@@ -227,6 +293,48 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             _editorCamera.SetOrthographic(true);
         else
             _editorCamera.SetProjectionOrthographic(_settings.ViewOrthographic);
+    }
+
+    private EditorGridParameters CreateGridParameters()
+    {
+        if (!TryGetTransformGizmoPivot(out _, out Float3 pivot))
+            return _settings.CreateGridParameters(Float3.Zero, hasHandle: false);
+
+        return _settings.CreateGridParameters(pivot, hasHandle: true);
+    }
+
+    /// <summary>
+    /// Resolve one handle subject for the transform gizmo and nearest-grid mode. The active
+    /// GameObject supplies the Pivot/local reference; Center mode averages the selected objects.
+    /// </summary>
+    private bool TryGetTransformGizmoPivot(out GameObject anchor, out Float3 pivot)
+    {
+        var selection = Selection.Selected;
+        GameObject? first = null;
+        GameObject? active = Selection.GetActiveAs<GameObject>();
+        bool activeIsSelected = false;
+        Float3 sum = Float3.Zero;
+        int count = 0;
+
+        for (int i = 0; i < selection.Count; i++)
+        {
+            if (selection[i] is not GameObject go) continue;
+            first ??= go;
+            activeIsSelected |= ReferenceEquals(active, go);
+            sum += go.Transform.Position;
+            count++;
+        }
+
+        if (first == null)
+        {
+            anchor = null!;
+            pivot = Float3.Zero;
+            return false;
+        }
+
+        anchor = activeIsSelected ? active! : first;
+        pivot = _settings.Pivot == PivotMode.Center ? sum / count : anchor.Transform.Position;
+        return true;
     }
 
     // The gear menu keeps the coarse view options; the toolbar owns the day-to-day toggles.
@@ -264,20 +372,72 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             EditorIcons.ArrowsUpDownLeftRight, DrawToolsOverlay)
         {
             Corner = OverlayCorner.TopLeft,
-            Offset = new Float2(12, 12),
-            Width = 34,
+            Offset = new Float2(12, 48),
+            // Intrinsic 37px buttons plus 3px per side; custom toolbars may be wider.
+            Width = 0,
+            VerticalToolbar = true,
+            DockZone = OverlayDockZone.LeftColumn,
+            DockSection = OverlayDockSection.Before,
+            DockIndex = 0,
+            CollapsedIconProvider = dpi => SceneTransformToolIcons.Get(CurrentToolIcon, false, dpi),
+            ObserveCollapsedTrigger = (paper, trigger) => ToolsPopup.Observe(paper, trigger),
+            ToggleCollapsedPopup = () => ToolsPopup.Toggle(),
             CompactHandle = true,
             IconDraw = SceneViewIcons.Move,
+        });
+
+        _overlays.Add(new SceneOverlay("tool-settings", Loc.Get("overlay.tool_settings"),
+            EditorIcons.Sliders, (paper, font) => SceneViewToolbar.DrawToolSettingsBody(paper, font, _settings))
+        {
+            Corner = OverlayCorner.TopLeft,
+            Offset = new Float2(12, 12),
+            HorizontalToolbar = true,
+            DockZone = OverlayDockZone.TopToolbar,
+            DockSection = OverlayDockSection.Before,
+            DockIndex = 0,
+            IconDraw = SceneViewIcons.Pivot,
+        });
+
+        _overlays.Add(new SceneOverlay("view-options", Loc.Get("overlay.view_options"),
+            EditorIcons.Sliders, (paper, font) => SceneViewToolbar.DrawViewOptionsBody(paper, font, this, _settings, _overlays))
+        {
+            Corner = OverlayCorner.TopRight,
+            Offset = new Float2(12, 12),
+            HorizontalToolbar = true,
+            DockZone = OverlayDockZone.TopToolbar,
+            DockSection = OverlayDockSection.After,
+            DockIndex = 0,
+            IconDraw = SceneViewIcons.Overlays,
+        });
+
+        _overlays.Add(new SceneOverlay("draw-modes", Loc.Get("overlay.draw_modes"),
+            EditorIcons.Cube, (paper, font) => SceneViewToolbar.DrawDrawModesBody(paper, font, this, _settings))
+        {
+            Corner = OverlayCorner.TopLeft,
+            Offset = new Float2(12, 84),
+            HorizontalToolbar = true,
+            DockZone = OverlayDockZone.TopToolbar,
+            DockSection = OverlayDockSection.After,
+            DockIndex = 1,
+            IconDraw = SceneViewIcons.Pivot,
+            CollapsedIconProvider = dpi => SceneViewToolbar.CollapsedDrawModeIcon(_settings, dpi),
+            ObserveCollapsedTrigger = (paper, trigger) => DrawModesPopup.Observe(paper, trigger),
+            ToggleCollapsedPopup = () => DrawModesPopup.Toggle(),
         });
 
         _overlays.Add(new SceneOverlay("grid", Loc.Get("overlay.grid_and_snap"),
             EditorIcons.BorderAll, DrawGridSnapOverlay)
         {
-            Corner = OverlayCorner.TopRight,
+            Corner = OverlayCorner.TopLeft,
             Offset = new Float2(12, 100),
-            Width = 176,
-            Visible = false,
+            HorizontalToolbar = true,
+            DockZone = OverlayDockZone.TopToolbar,
+            DockSection = OverlayDockSection.Before,
+            DockIndex = 1,
             IconDraw = SceneViewIcons.Grid,
+            CollapsedIconProvider = dpi => SceneToolbarControlIcons.Get(SceneToolbarControl.Grid, false, dpi),
+            ObserveCollapsedTrigger = (paper, trigger) => GridPopup.Observe(paper, trigger),
+            ToggleCollapsedPopup = () => GridPopup.Toggle(),
         });
 
         _overlays.Add(new SceneOverlay("cameras", Loc.Get("overlay.cameras"),
@@ -285,7 +445,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         {
             Corner = OverlayCorner.BottomRight,
             Offset = new Float2(12, 12),
-            Width = 220,
+            Width = CameraPreviewFrameSize.X,
             IconDraw = SceneViewIcons.Camera,
             ContextMenu = menu => menu.Toggle(Loc.Get("overlay.match_game_aspect"),
                 () => _previewMatchGameAspect = !_previewMatchGameAspect, () => _previewMatchGameAspect),
@@ -295,16 +455,26 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     }
 
     // The active scene-view editor may replace the default gizmo-mode buttons with its own toolbar.
-    private void DrawToolsOverlay(Paper paper, Scribe.FontFile font)
+    private void DrawToolsOverlay(Paper paper, Scribe.FontFile font) => DrawToolsContent(paper, font, false);
+
+    internal SceneTransformToolIcon CurrentToolIcon => _gizmoMode switch
+    {
+        Gizmo.TransformGizmoMode.Rotate => SceneTransformToolIcon.Rotate,
+        Gizmo.TransformGizmoMode.ScaleAll => SceneTransformToolIcon.Scale,
+        Gizmo.TransformGizmoMode.Universal => SceneTransformToolIcon.Transform,
+        _ => SceneTransformToolIcon.Move,
+    };
+
+    internal void DrawToolsContent(Paper paper, Scribe.FontFile font, bool horizontal)
     {
         var sceneEditor = ActiveSceneViewEditor;
         bool suppressDefault = sceneEditor != null && sceneEditor.DrawToolbar(paper, "sv_sce", font);
         if (!suppressDefault)
-            DrawDefaultToolbar(paper, font);
+            DrawDefaultToolbar(paper, font, horizontal);
     }
 
     private void DrawGridSnapOverlay(Paper paper, Scribe.FontFile font)
-        => SceneViewToolbar.DrawGridSnapBody(paper, font, this, _settings);
+        => SceneViewToolbar.DrawGridStrip(paper, font, this, _settings);
 
     private void DrawCameraPreviewOverlay(Paper paper, Scribe.FontFile font)
     {
@@ -341,45 +511,54 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             }
         }
 
-        if (camera == null)
-        {
-            paper.Box("sv_cp_empty").Width(UnitValue.Stretch()).Height(72).Rounded(4)
-                .BackgroundColor(Color.Black)
-                .Text(Loc.Get("overlay.no_preview"), font).TextColor(EditorTheme.InkDim)
-                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter);
-            return;
-        }
-
         var texture = _cameraPreview?.Texture;
-        float previewWidth = 210f;
-        float aspect = _previewMatchGameAspect && texture != null && texture.Height > 0
-            ? texture.Width / (float)texture.Height
-            : 16f / 9f;
-        float previewHeight = MathF.Max(40f, previewWidth / MathF.Max(0.1f, aspect));
-
+        float previewWidth = _cameraPreviewContentWidth;
+        float previewHeight = _cameraPreviewContentHeight;
         var box = paper.Box("sv_cp_img").Width(previewWidth).Height(previewHeight).Rounded(4)
             .BackgroundColor(Color.Black);
         if (texture == null || texture.IsDisposed)
         {
-            box.BackgroundColor(Color.Black)
-                .Text(Loc.Get("overlay.no_preview"), font).TextColor(EditorTheme.InkDim)
+            box.Text(Loc.Get("overlay.no_preview"), font).TextColor(EditorTheme.InkDim)
                 .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter);
-            return;
+        }
+        else
+        {
+            Texture2D captured = texture;
+            box.OnPostLayout((handle, _) => paper.Draw(ref handle, (canvas, r) =>
+            {
+                if (captured.IsDisposed) return;
+                float x = (float)r.Min.X, y = (float)r.Min.Y;
+                float width = (float)r.Size.X, height = (float)r.Size.Y;
+                float targetAspect = captured.Width / (float)Math.Max(1u, captured.Height);
+                float fittedWidth = width, fittedHeight = height;
+                if (width / MathF.Max(1f, height) > targetAspect)
+                {
+                    fittedWidth = height * targetAspect;
+                    x += (width - fittedWidth) * 0.5f;
+                }
+                else
+                {
+                    fittedHeight = width / MathF.Max(0.1f, targetAspect);
+                    y += (height - fittedHeight) * 0.5f;
+                }
+                canvas.ClearBrush();
+                canvas.SetBrushTexture(captured);
+                canvas.SetBrushTextureTransform(RenderTargetPreview.Transform(x, y, fittedWidth, fittedHeight));
+                canvas.RoundedRectFilled(x, y, fittedWidth, fittedHeight, 2, Color.White);
+                canvas.ClearBrushTexture();
+            }));
         }
 
-        Texture2D captured = texture;
-        box.OnPostLayout((handle, _) => paper.Draw(ref handle, (canvas, r) =>
-        {
-            if (captured.IsDisposed) return;
-            float rx = (float)r.Min.X, ry = (float)r.Min.Y;
-            float rw = (float)r.Size.X, rh = (float)r.Size.Y;
-            canvas.ClearBrush();
-            canvas.SetBrushTexture(captured);
-            canvas.SetBrushTextureTransform(
-                RenderTargetPreview.Transform(rx, ry, rw, rh));
-            canvas.RoundedRectFilled(rx, ry, rw, rh, 4, Color.White);
-            canvas.ClearBrushTexture();
-        }));
+        using (box.Enter())
+            paper.Box("sv_cp_resize")
+                .PositionType(PositionType.SelfDirected)
+                .Position(MathF.Max(0f, previewWidth - 14f), MathF.Max(0f, previewHeight - 14f))
+                .Size(14, 14).Rounded(3).BackgroundColor(Color.FromArgb(150, 0, 0, 0))
+                .Icon(paper, SceneViewIcons.Grip, EditorTheme.Ink300, size: 8f)
+                .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                .Cursor(PaperCursor.ResizeNWSE)
+                .CursorDragging(PaperCursor.ResizeNWSE)
+                .OnDragging(e => ResizeCameraPreview((float)e.Delta.X, (float)e.Delta.Y));
     }
 
     /// <summary>
@@ -426,40 +605,34 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         return cameras.Count > 0 ? cameras[0] : null;
     }
 
-    private void DrawDefaultToolbar(Paper paper, Scribe.FontFile font)
+    private void DrawDefaultToolbar(Paper paper, Scribe.FontFile font, bool horizontal = false)
     {
-        bool isTranslate = _gizmoMode == Gizmo.TransformGizmoMode.Translate;
-        bool isRotate = _gizmoMode == Gizmo.TransformGizmoMode.Rotate;
-        bool isScale = _gizmoMode == Gizmo.TransformGizmoMode.ScaleAll;
-        bool isUniversal = _gizmoMode == Gizmo.TransformGizmoMode.Universal;
+        var chrome = EditorTheme.SceneViewChrome;
+        Tool("sv_move_btn", SceneTransformToolIcon.Move, Gizmo.TransformGizmoMode.Translate, true, false);
+        Tool("sv_rotate_btn", SceneTransformToolIcon.Rotate, Gizmo.TransformGizmoMode.Rotate, false, false);
+        Tool("sv_scale_btn", SceneTransformToolIcon.Scale, Gizmo.TransformGizmoMode.ScaleAll, false, false);
+        Tool("sv_universal_btn", SceneTransformToolIcon.Transform, Gizmo.TransformGizmoMode.Universal, false, true);
 
-        paper.Box("sv_move_btn")
-            .Width(24).Height(24).Rounded(6)
-            .BackgroundColor(isTranslate ? EditorTheme.ToolbarActive : Color.Transparent)
-            .Hovered.BackgroundColor(EditorTheme.Hover).End()
-            .Icon(paper, SceneViewIcons.Move, EditorTheme.Ink500, size: 14f)
-            .OnClick(0, (_, _) => SetGizmoMode(Gizmo.TransformGizmoMode.Translate));
-
-        paper.Box("sv_rotate_btn")
-            .Width(24).Height(24).Rounded(6)
-            .BackgroundColor(isRotate ? EditorTheme.ToolbarActive : Color.Transparent)
-            .Hovered.BackgroundColor(EditorTheme.Hover).End()
-            .Icon(paper, SceneViewIcons.Rotate, EditorTheme.Ink500, size: 14f)
-            .OnClick(0, (_, _) => SetGizmoMode(Gizmo.TransformGizmoMode.Rotate));
-
-        paper.Box("sv_scale_btn")
-            .Width(24).Height(24).Rounded(6)
-            .BackgroundColor(isScale ? EditorTheme.ToolbarActive : Color.Transparent)
-            .Hovered.BackgroundColor(EditorTheme.Hover).End()
-            .Icon(paper, SceneViewIcons.Scale, EditorTheme.Ink500, size: 14f)
-            .OnClick(0, (_, _) => SetGizmoMode(Gizmo.TransformGizmoMode.ScaleAll));
-
-        paper.Box("sv_universal_btn")
-            .Width(24).Height(24).Rounded(6)
-            .BackgroundColor(isUniversal ? EditorTheme.ToolbarActive : Color.Transparent)
-            .Hovered.BackgroundColor(EditorTheme.Hover).End()
-            .Icon(paper, SceneViewIcons.Universal, EditorTheme.Ink500, size: 14f)
-            .OnClick(0, (_, _) => SetGizmoMode(Gizmo.TransformGizmoMode.Universal));
+        void Tool(string id, SceneTransformToolIcon icon, Gizmo.TransformGizmoMode mode, bool first, bool last)
+        {
+            bool active = _gizmoMode == mode;
+            var button = paper.Box(id).Size(horizontal ? 32 : 37, chrome.ControlHeight)
+                .BackgroundColor(active ? chrome.ButtonChecked : chrome.ButtonNormal)
+                .Hovered.BackgroundColor(active ? chrome.ButtonCheckedHover : chrome.ButtonHover).End()
+                .Icon(paper, SceneTransformToolIcons.Get(icon, active, paper.DpiScale),
+                    active ? EditorTheme.Accent : EditorTheme.Ink300, size: 16)
+                .OnClick((panel: this, mode), static (state, _) => state.panel.SetGizmoMode(state.mode));
+            if (horizontal)
+            {
+                if (first) button.RoundedLeft(2);
+                if (last) button.RoundedRight(2);
+            }
+            else
+            {
+                if (first) button.RoundedTop(3);
+                if (last) button.RoundedBottom(3);
+            }
+        }
     }
 
     private void DrawViewport(Paper paper, Scribe.FontFile font, float width, float height)
@@ -551,6 +724,9 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             if (!sceneEditorConsumedInput && !sceneEditorSuppressesGizmo)
                 gizmoMoved = UpdateTransformGizmo(paper, scene, width, height);
 
+            // Refresh after transform input so nearest-plane mode follows the active handle now.
+            _editorCamera.EditorGrid = CreateGridParameters();
+
             // A scene editor draws hover-reactive handles every frame, so keep the cached RT fresh
             // while the pointer is over the viewport - not only on frames it consumed input (idle
             // hover no longer consumes, see UISceneEditor.OnSceneInput).
@@ -563,16 +739,27 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             // frame play started and keep showing a static pose. Unity keeps the Scene View live.
             // On-demand rendering off (default) likewise keeps the cached RT re-rendering every
             // presented frame so Inspector edits are visible immediately.
-            bool scheduled = _renderSchedule.ShouldRender(
-                Runtime.Application.IsPlaying || !EditorSettings.Instance.OnDemandRendering,
+            // GameView is the primary Play-mode surface. Rendering a second full SceneView
+            // pipeline in the background doubles camera, shadow and post-process work while the
+            // user is judging GameView performance. Keep the cached SceneView image visible and
+            // resume live SceneView rendering as soon as GameView is closed.
+            bool pauseForGameViewPlay = Runtime.Application.IsPlaying
+                && GameViewPanel.ActiveInstance != null;
+            bool windowFocused = EditorApplication.Instance?.IsWindowGroupActive ?? Window.IsFocused;
+            bool continuous = Runtime.Application.IsPlaying
+                || !EditorSettings.Instance.OnDemandRendering
+                || IsAlwaysRefreshActive(windowFocused);
+            long sceneVersion = EditorSceneManager.ChangeVersion ^ ((long)scene.StructureVersion << 24);
+            bool scheduled = !pauseForGameViewPlay && _renderSchedule.ShouldRender(
+                continuous,
                 scene,
-                EditorSceneManager.ChangeVersion,
+                sceneVersion,
                 QualitySettings.Version,
                 (int)rtWidth,
                 (int)rtHeight,
                 Selection.ChangeVersion + ((long)_editorCamera.PoseVersion << 20));
             dueForRender = EditorViewportRenderGate.ShouldRender(
-                panelVisible: true,
+                panelVisible: !pauseForGameViewPlay,
                 hostVisible: Window.IsVisible,
                 width: (int)rtWidth,
                 height: (int)rtHeight,
@@ -581,7 +768,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             if (dueForRender)
             {
                 using var profilerScope = EditorProfiler.BeginCpuScope("SceneView");
-                PublishSelectionOutlineTargets();
+                PublishSelectionOutlineTargets(scene);
                 DrawSelectionGizmos();
                 FrameDebugger.BeginTargetScope(FrameDebuggerScopeKind.SceneView);
                 try
@@ -604,12 +791,18 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         }
 
         if (dueForRender)
-            RenderCameraPreview();
+        {
+            int poseVersion = _editorCamera.PoseVersion;
+            bool navigatingEditorCamera = !Runtime.Application.IsPlaying
+                && (cameraMoved || (_hasLastPreviewEditorPoseVersion && poseVersion != _lastPreviewEditorPoseVersion));
+            _lastPreviewEditorPoseVersion = poseVersion;
+            _hasLastPreviewEditorPoseVersion = true;
+            RenderCameraPreviewCore(deferContinuousWhileNavigating: navigatingEditorCamera);
+        }
 
         if (rt != null && rt.MainTexture != null)
         {
-            paper.Box("sv_viewport")
-                .Size(width, height)
+            CreateViewportElement(paper, width, height)
                 .OnPostLayout((handle, rect) =>
                 {
                     // Cache absolute rect for gizmo coordinate space
@@ -765,22 +958,24 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                     SetGizmoMode(Gizmo.TransformGizmoMode.Universal);
             }
 
-            // Accept asset drops via registry-discovered handlers
+            // Accept asset drops via registry-discovered handlers (+ C# script attachment)
             if (isHovered && DragDrop.IsDraggingType<AssetDragPayload>())
             {
                 var dragPayload = (AssetDragPayload)DragDrop.Payload!;
                 var handler = EditorRegistries.FindSceneDropHandler(dragPayload.AssetType);
-                DragDrop.SetVisualMode(paper, handler == null ? DragVisualMode.Rejected
-                    : dragPayload.AssetType == typeof(Material) ? DragVisualMode.Link : DragVisualMode.Copy);
+                bool isScript = handler == null && ScriptAssetDropHelper.ResolveMonoBehaviourType(dragPayload) != null;
+                DragDrop.SetVisualMode(paper, handler == null && !isScript ? DragVisualMode.Rejected
+                    : (dragPayload.AssetType == typeof(Material) || isScript) ? DragVisualMode.Link : DragVisualMode.Copy);
 
-                if (handler != null)
+                string? hint = handler?.DropHint ?? (isScript ? $"{EditorIcons.FileCode}  Drop on object to attach script" : null);
+                if (hint != null)
                 {
                     paper.Box("sv_drop_indicator")
                         .PositionType(PositionType.SelfDirected)
                         .Position(0, height - 24).Size(width, 24)
                         .BackgroundColor(Color.FromArgb(150, EditorTheme.Neutral400))
                         .IsNotInteractable()
-                        .Text(handler.DropHint, font)
+                        .Text(hint, font)
                         .TextColor(EditorTheme.Purple400)
                         .FontSize(EditorTheme.FontSizeSmall)
                         .Alignment(TextAlignment.MiddleCenter);
@@ -790,7 +985,8 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             if (isHovered && DragDrop.IsDropFrameFor(paper) && DragDrop.Payload is AssetDragPayload assetDrop)
             {
                 var handler = EditorRegistries.FindSceneDropHandler(assetDrop.AssetType);
-                if (handler != null)
+                bool isScript = handler == null && ScriptAssetDropHelper.ResolveMonoBehaviourType(assetDrop) != null;
+                if (handler != null || isScript)
                 {
                     // Convert Paper-space pointer to viewport-local using the cached viewport
                     // rect. CurrentParent here is an enclosing container (toolbar row etc.),
@@ -798,13 +994,15 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                     Float2 mouseLocal = paper.PointerPos - new Float2(
                         (float)_viewportAbsoluteRect.Min.X, (float)_viewportAbsoluteRect.Min.Y);
 
-                    handler.Handle(assetDrop, new SceneDropContext
+                    var dropCtx = new SceneDropContext
                     {
                         Scene = scene,
                         Camera = _editorCamera!,
                         MouseLocal = mouseLocal,
                         PanelSize = new Float2(width, height),
-                    });
+                    };
+                    if (handler != null) handler.Handle(assetDrop, dropCtx);
+                    else ScriptAssetDropHelper.HandleSceneDrop(assetDrop, dropCtx);
                     DragDrop.EndDrag();
                 }
             }
@@ -819,6 +1017,13 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             _overlays.Draw(paper, font, width, height);
         }
     }
+
+    /// <summary>
+    /// Unity 7's SceneView camera container uses RenderHints.ClipWithScissors. Keep the rendered
+    /// view and its foreground gizmos/scene-editor overlays inside the same viewport rectangle.
+    /// </summary>
+    internal static ElementBuilder CreateViewportElement(Paper paper, float width, float height)
+        => paper.Box("sv_viewport").Size(width, height).Clip();
 
     /// <summary>
     /// True only when the pointer is over the render texture itself. Overlays are children of the
@@ -841,7 +1046,12 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             && p.Y >= (float)_viewportAbsoluteRect.Min.Y && p.Y < (float)_viewportAbsoluteRect.Max.Y;
     }
 
-    private void RenderCameraPreview()
+    private int _lastPreviewEditorPoseVersion;
+    private bool _hasLastPreviewEditorPoseVersion;
+
+    private void RenderCameraPreview() => RenderCameraPreviewCore(deferContinuousWhileNavigating: false);
+
+    private void RenderCameraPreviewCore(bool deferContinuousWhileNavigating)
     {
         var overlay = _overlays.Find("cameras");
         if (overlay is not { Visible: true, Collapsed: false })
@@ -850,20 +1060,21 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         Camera? camera = FindPreviewCamera();
         if (camera == null) return;
 
-        // "Match Game aspect" frames the preview exactly like the Game view is currently framed;
-        // otherwise fall back to 16:9 so the overlay keeps a stable shape.
-        float aspect = 16f / 9f;
-        if (_previewMatchGameAspect && GameViewPanel.ActiveInstance?.RenderTarget is { } gameTarget
-            && gameTarget.Height > 0)
-            aspect = gameTarget.Width / (float)gameTarget.Height;
-
-        const int previewWidth = 320;
-        int previewHeight = Math.Clamp((int)MathF.Round(previewWidth / MathF.Max(0.1f, aspect)), 32, 640);
+        // Keep the preview target at least as sharp as the original 320px-wide preview, then
+        // scale it to the camera aspect and cap GPU allocation while allowing a large UI pane.
+        float aspect = CameraPreviewAspect();
+        float targetWidth = MathF.Max(320f, _cameraPreviewContentWidth);
+        float targetHeight = targetWidth / MathF.Max(0.1f, aspect);
+        float renderScale = MathF.Min(1f, CameraPreviewMaximumRenderDimension / MathF.Max(targetWidth, targetHeight));
+        int previewWidth = Math.Clamp((int)MathF.Round(targetWidth * renderScale), 32, CameraPreviewMaximumRenderDimension);
+        int previewHeight = Math.Clamp((int)MathF.Round(targetHeight * renderScale), 32, CameraPreviewMaximumRenderDimension);
 
         _cameraPreview ??= new CameraPreview();
         Scene? previewScene = camera.GameObject?.Scene;
+        bool continuous = Runtime.Application.IsPlaying
+            || (!deferContinuousWhileNavigating && !EditorSettings.Instance.OnDemandRendering);
         bool previewDue = previewScene != null && _cameraPreviewSchedule.ShouldRender(
-            Runtime.Application.IsPlaying,
+            continuous,
             previewScene,
             EditorSceneManager.ChangeVersion,
             QualitySettings.Version,
@@ -872,6 +1083,29 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             camera.InstanceID + ((long)camera.Transform.Version << 20));
         if (previewDue || _cameraPreview.LastCamera != camera || _cameraPreview.Texture == null)
             _cameraPreview.Render(camera, previewWidth, previewHeight);
+    }
+
+    private float CameraPreviewAspect()
+    {
+        if (_previewMatchGameAspect && GameViewPanel.ActiveInstance?.RenderTarget is { Height: > 0 } target)
+            return target.Width / (float)target.Height;
+        return 16f / 9f;
+    }
+
+    internal void ResizeCameraPreview(float deltaX, float deltaY)
+    {
+        var current = CameraPreviewContentSize;
+        var resized = new Float2(
+            float.IsFinite(deltaX) ? current.X + deltaX : current.X,
+            float.IsFinite(deltaY) ? current.Y + deltaY : current.Y);
+        _cameraPreviewContentWidth = Math.Clamp(resized.X,
+            CameraPreviewMinimumFrameWidth - CameraPreviewFrameChromeWidth,
+            CameraPreviewMaximumFrameSize - CameraPreviewFrameChromeWidth);
+        _cameraPreviewContentHeight = Math.Clamp(resized.Y,
+            CameraPreviewMinimumFrameHeight - CameraPreviewFrameChromeHeight,
+            CameraPreviewMaximumFrameSize - CameraPreviewFrameChromeHeight);
+        if (_overlays.Find("cameras") is { } overlay)
+            overlay.Width = CameraPreviewFrameSize.X;
     }
 
     internal static GameObject? PickObjectAt(Scene scene, EditorCamera camera, Float2 screenPos, Float2 panelSize)
@@ -1041,21 +1275,54 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         state["px"] = p.X; state["py"] = p.Y; state["pz"] = p.Z;
         state["yaw"] = _editorCamera.Yaw;
         state["pitch"] = _editorCamera.Pitch;
+        state["cameraPreviewContentWidth"] = _cameraPreviewContentWidth;
+        state["cameraPreviewContentHeight"] = _cameraPreviewContentHeight;
+        state["cameraPreviewFrameWidth"] = CameraPreviewFrameSize.X;
+        state["cameraPreviewFrameHeight"] = CameraPreviewFrameSize.Y;
         state["grid"] = _settings.ShowGrid;
         state["gizmos"] = _settings.ShowGizmos;
         state["gridSize"] = _settings.GridSize;
+        state["gridSizeX"] = _settings.GridSizes.X;
+        state["gridSizeY"] = _settings.GridSizes.Y;
+        state["gridSizeZ"] = _settings.GridSizes.Z;
+        state["gridSizeLinked"] = _settings.GridSizeLinked;
+        state["gridPlane"] = (int)_settings.GridPlane;
+        state["gridOpacity"] = _settings.GridOpacity;
+        state["gridClosestToHandle"] = _settings.ShowClosestGridToHandle;
+        state["gridPositionX"] = _settings.GridPosition.X;
+        state["gridPositionY"] = _settings.GridPosition.Y;
+        state["gridPositionZ"] = _settings.GridPosition.Z;
+        state["gridRotationX"] = _settings.GridRotation.X;
+        state["gridRotationY"] = _settings.GridRotation.Y;
+        state["gridRotationZ"] = _settings.GridRotation.Z;
+        state["gridLastPositionX"] = _settings.LastCustomGridPosition.X;
+        state["gridLastPositionY"] = _settings.LastCustomGridPosition.Y;
+        state["gridLastPositionZ"] = _settings.LastCustomGridPosition.Z;
+        state["gridLastRotationX"] = _settings.LastCustomGridRotation.X;
+        state["gridLastRotationY"] = _settings.LastCustomGridRotation.Y;
+        state["gridLastRotationZ"] = _settings.LastCustomGridRotation.Z;
         state["pivot"] = (int)_settings.Pivot;
         state["handleOrientation"] = (int)_settings.Orientation;
         state["snap"] = _settings.SnapEnabled;
+        state["snapMoveEnabled"] = _settings.MoveSnapEnabled;
+        state["snapAngleEnabled"] = _settings.AngleSnapEnabled;
+        state["snapScaleEnabled"] = _settings.ScaleSnapEnabled;
         state["snapMove"] = _settings.MoveSnap;
+        state["snapMoveX"] = _settings.MoveSnapSizes.X;
+        state["snapMoveY"] = _settings.MoveSnapSizes.Y;
+        state["snapMoveZ"] = _settings.MoveSnapSizes.Z;
+        state["snapMoveLinked"] = _settings.MoveSnapLinked;
         state["snapRotate"] = _settings.RotateSnap;
         state["snapScale"] = _settings.ScaleSnap;
         state["drawMode"] = (int)_settings.DrawMode;
+        state["sceneLighting"] = _settings.SceneLightingEnabled;
+        state["lastDebugDrawMode"] = (int)_settings.LastDebugDrawMode;
         state["is2D"] = _settings.Is2D;
         state["viewOrtho"] = _settings.ViewOrthographic;
         state["showBackground"] = _settings.ShowBackground;
         state["audio"] = _settings.AudioEnabled;
         state["fx"] = _settings.EffectsEnabled;
+        state["alwaysRefresh"] = _settings.AlwaysRefresh;
         state["outline"] = GizmoSettings.SelectionOutline;
         state["selectionWire"] = GizmoSettings.SelectionWire;
         state["icons3d"] = GizmoSettings.Show3DIcons;
@@ -1088,24 +1355,85 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         _pendingPitch = state["pitch"]?.GetValue<float>() ?? 15f;
         _hasPendingPose = true;
 
+        float frameWidth = ReadFiniteFloat(state, "cameraPreviewFrameWidth",
+            CameraPreviewMinimumFrameWidth);
+        float frameHeight = ReadFiniteFloat(state, "cameraPreviewFrameHeight",
+            CameraPreviewMinimumFrameHeight);
+        float contentWidth = ReadFiniteFloat(state, "cameraPreviewContentWidth",
+            frameWidth - CameraPreviewFrameChromeWidth);
+        float contentHeight = ReadFiniteFloat(state, "cameraPreviewContentHeight",
+            frameHeight - CameraPreviewFrameChromeHeight);
+        _cameraPreviewContentWidth = Math.Clamp(contentWidth,
+            CameraPreviewMinimumFrameWidth - CameraPreviewFrameChromeWidth,
+            CameraPreviewMaximumFrameSize - CameraPreviewFrameChromeWidth);
+        _cameraPreviewContentHeight = Math.Clamp(contentHeight,
+            CameraPreviewMinimumFrameHeight - CameraPreviewFrameChromeHeight,
+            CameraPreviewMaximumFrameSize - CameraPreviewFrameChromeHeight);
+
         _settings.ShowGrid = state["grid"]?.GetValue<bool>() ?? _settings.ShowGrid;
         _settings.ShowGizmos = state["gizmos"]?.GetValue<bool>() ?? _settings.ShowGizmos;
         _settings.GridSize = state["gridSize"]?.GetValue<float>() ?? _settings.GridSize;
+        if (state["gridSizeX"] is not null || state["gridSizeY"] is not null || state["gridSizeZ"] is not null)
+        {
+            _settings.GridSizes = new Float3(
+                state["gridSizeX"]?.GetValue<float>() ?? _settings.GridSizes.X,
+                state["gridSizeY"]?.GetValue<float>() ?? _settings.GridSizes.Y,
+                state["gridSizeZ"]?.GetValue<float>() ?? _settings.GridSizes.Z);
+            _settings.RestoreGridSizeLink(state["gridSizeLinked"]?.GetValue<bool>() ?? _settings.GridSizeLinked);
+        }
+        if (state["gridPlane"]?.GetValue<int>() is int gridPlane && gridPlane is >= 0 and <= 2)
+            _settings.GridPlane = (EditorGridAxis)gridPlane;
+        if (state["gridOpacity"]?.GetValue<float>() is float gridOpacity)
+            _settings.SetGridOpacity(gridOpacity);
+        _settings.ShowClosestGridToHandle = state["gridClosestToHandle"]?.GetValue<bool>() ?? _settings.ShowClosestGridToHandle;
+        if (state["gridPositionX"] is not null || state["gridPositionY"] is not null || state["gridPositionZ"] is not null
+            || state["gridRotationX"] is not null || state["gridRotationY"] is not null || state["gridRotationZ"] is not null
+            || state["gridLastPositionX"] is not null || state["gridLastPositionY"] is not null || state["gridLastPositionZ"] is not null
+            || state["gridLastRotationX"] is not null || state["gridLastRotationY"] is not null || state["gridLastRotationZ"] is not null)
+        {
+            _settings.RestoreGridTransform(
+                new Float3(state["gridPositionX"]?.GetValue<float>() ?? _settings.GridPosition.X,
+                    state["gridPositionY"]?.GetValue<float>() ?? _settings.GridPosition.Y,
+                    state["gridPositionZ"]?.GetValue<float>() ?? _settings.GridPosition.Z),
+                new Float3(state["gridRotationX"]?.GetValue<float>() ?? _settings.GridRotation.X,
+                    state["gridRotationY"]?.GetValue<float>() ?? _settings.GridRotation.Y,
+                    state["gridRotationZ"]?.GetValue<float>() ?? _settings.GridRotation.Z),
+                new Float3(state["gridLastPositionX"]?.GetValue<float>() ?? _settings.LastCustomGridPosition.X,
+                    state["gridLastPositionY"]?.GetValue<float>() ?? _settings.LastCustomGridPosition.Y,
+                    state["gridLastPositionZ"]?.GetValue<float>() ?? _settings.LastCustomGridPosition.Z),
+                new Float3(state["gridLastRotationX"]?.GetValue<float>() ?? _settings.LastCustomGridRotation.X,
+                    state["gridLastRotationY"]?.GetValue<float>() ?? _settings.LastCustomGridRotation.Y,
+                    state["gridLastRotationZ"]?.GetValue<float>() ?? _settings.LastCustomGridRotation.Z));
+        }
         if (state["pivot"]?.GetValue<int>() is int pivot && pivot is 0 or 1)
             _settings.Pivot = (PivotMode)pivot;
         if (state["handleOrientation"]?.GetValue<int>() is int orientation && orientation is 0 or 1)
             _settings.Orientation = (HandleOrientation)orientation;
-        _settings.SnapEnabled = state["snap"]?.GetValue<bool>() ?? _settings.SnapEnabled;
+        _settings.MoveSnapEnabled = state["snapMoveEnabled"]?.GetValue<bool>() ?? state["snap"]?.GetValue<bool>() ?? _settings.MoveSnapEnabled;
+        _settings.AngleSnapEnabled = state["snapAngleEnabled"]?.GetValue<bool>() ?? state["snap"]?.GetValue<bool>() ?? _settings.AngleSnapEnabled;
+        _settings.ScaleSnapEnabled = state["snapScaleEnabled"]?.GetValue<bool>() ?? state["snap"]?.GetValue<bool>() ?? _settings.ScaleSnapEnabled;
         _settings.MoveSnap = state["snapMove"]?.GetValue<float>() ?? _settings.MoveSnap;
+        if (state["snapMoveX"] is not null || state["snapMoveY"] is not null || state["snapMoveZ"] is not null)
+        {
+            _settings.MoveSnapSizes = new Float3(
+                state["snapMoveX"]?.GetValue<float>() ?? _settings.MoveSnapSizes.X,
+                state["snapMoveY"]?.GetValue<float>() ?? _settings.MoveSnapSizes.Y,
+                state["snapMoveZ"]?.GetValue<float>() ?? _settings.MoveSnapSizes.Z);
+            _settings.RestoreMoveSnapLink(state["snapMoveLinked"]?.GetValue<bool>() ?? _settings.MoveSnapLinked);
+        }
         _settings.RotateSnap = state["snapRotate"]?.GetValue<float>() ?? _settings.RotateSnap;
         _settings.ScaleSnap = state["snapScale"]?.GetValue<float>() ?? _settings.ScaleSnap;
-        if (state["drawMode"]?.GetValue<int>() is int drawMode && drawMode is 0 or 1)
+        if (state["drawMode"]?.GetValue<int>() is int drawMode && drawMode is >= 0 and <= 4)
             _settings.DrawMode = (Runtime.Rendering.DebugViewMode)drawMode;
+        _settings.SceneLightingEnabled = state["sceneLighting"]?.GetValue<bool>() ?? _settings.SceneLightingEnabled;
+        if (state["lastDebugDrawMode"]?.GetValue<int>() is int lastDebugMode)
+            _settings.RestoreLastDebugMode((Runtime.Rendering.DebugViewMode)lastDebugMode);
         _settings.Is2D = state["is2D"]?.GetValue<bool>() ?? _settings.Is2D;
         _settings.ViewOrthographic = state["viewOrtho"]?.GetValue<bool>() ?? _settings.ViewOrthographic;
         _settings.ShowBackground = state["showBackground"]?.GetValue<bool>() ?? _settings.ShowBackground;
         _settings.AudioEnabled = state["audio"]?.GetValue<bool>() ?? _settings.AudioEnabled;
         _settings.EffectsEnabled = state["fx"]?.GetValue<bool>() ?? _settings.EffectsEnabled;
+        _settings.AlwaysRefresh = state["alwaysRefresh"]?.GetValue<bool>() ?? _settings.AlwaysRefresh;
         GizmoSettings.SelectionOutline = state["outline"]?.GetValue<bool>() ?? GizmoSettings.SelectionOutline;
         // Pre-split layouts only stored "outline" for both; fall back to it so an upgrade keeps the
         // wire box the user already had rather than silently dropping it.
@@ -1135,22 +1463,50 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
         // Overlay placement needs the overlay list, which is built on the first OnGUI.
         BuildOverlays();
-        _overlays.Restore(state["overlays"] as System.Text.Json.Nodes.JsonArray);
+        var overlayState = state["overlays"] as System.Text.Json.Nodes.JsonArray;
+        _overlays.Restore(overlayState);
+        // Older layouts put the Tools header exactly where the new Tool Settings group starts.
+        // Migrate only that old default, preserving explicit layouts saved with the new group.
+        bool hasToolSettings = false;
+        if (overlayState != null)
+            foreach (var entry in overlayState)
+                if (entry is System.Text.Json.Nodes.JsonObject overlay &&
+                    overlay["id"]?.GetValue<string>() == "tool-settings")
+                    hasToolSettings = true;
+        if (!hasToolSettings && _overlays.Find("tools") is { Corner: OverlayCorner.TopLeft } tools &&
+            tools.Offset.X == 12f && tools.Offset.Y == 12f)
+            tools.Offset = new Float2(12, 48);
+        if (_overlays.Find("cameras") is { } cameras)
+            cameras.Width = CameraPreviewFrameSize.X;
+    }
+
+    private static float ReadFiniteFloat(System.Text.Json.Nodes.JsonObject state, string key, float fallback)
+    {
+        if (state[key] is not System.Text.Json.Nodes.JsonValue value)
+            return fallback;
+        if (value.TryGetValue<float>(out float single) && float.IsFinite(single))
+            return single;
+        if (value.TryGetValue<double>(out double number) && double.IsFinite(number)
+            && number >= float.MinValue && number <= float.MaxValue)
+            return (float)number;
+        if (value.TryGetValue<int>(out int integer))
+            return integer;
+        return fallback;
     }
 
     /// <summary>
-    /// Create an empty Universal scene (camera, light, global volume) and load it.
+    /// Create an empty scene (camera, light, global volume) and load it.
     /// </summary>
     public static void CreateAndLoadDefaultScene()
     {
         Guid volumeGuid = Guid.Empty;
         if (EditorAssetBackend.Instance != null)
-            volumeGuid = EditorAssetBackend.Instance.PathToGuid(UniversalProjectTemplate.VolumeProfilePath);
+            volumeGuid = EditorAssetBackend.Instance.PathToGuid(StandardProjectTemplate.VolumeProfilePath);
 
-        Scene scene = UniversalProjectTemplate.CreateEmptyScene(volumeGuid, "Untitled Scene");
+        Scene scene = StandardProjectTemplate.CreateEmptyScene(volumeGuid, "Untitled Scene");
         Scene.Load(scene);
         Undo.Clear();
-        Runtime.Debug.Log("Created default Universal scene.");
+        Runtime.Debug.Log("Created default scene.");
     }
 
     /// <summary>
@@ -1197,6 +1553,9 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     }
 
     private readonly List<GameObject> _outlineTargets = new();
+    private long _cachedOutlineSelectionVersion = -1;
+    private long _cachedOutlineSceneStructureVersion = -1;
+    private bool _cachedOutlineEnabled;
 
     /// <summary>
     /// Give "Fade Gizmos" this view's pixel metric, so a gizmo's screen size can be judged in the
@@ -1225,19 +1584,31 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     /// <summary>
     /// ★ M7 — Hands the current selection to the pipeline so it can draw the screen-space outline.
-    /// The list is reused frame to frame; an empty list turns the outline passes off.
+    /// Cached by <see cref="Selection.ChangeVersion"/>, <see cref="GizmoSettings.SelectionOutline"/>,
+    /// and <see cref="Scene.StructureVersion"/> so camera-orbit frames do zero rebuild work.
     /// </summary>
-    private void PublishSelectionOutlineTargets()
+    private void PublishSelectionOutlineTargets(Scene scene)
     {
         if (_editorCamera == null) return;
-        _outlineTargets.Clear();
-        if (GizmoSettings.SelectionOutline)
+        long selVer = Selection.ChangeVersion;
+        long structVer = scene.StructureVersion;
+        bool outlineEnabled = GizmoSettings.SelectionOutline;
+        if (_cachedOutlineSelectionVersion != selVer
+            || _cachedOutlineSceneStructureVersion != structVer
+            || _cachedOutlineEnabled != outlineEnabled)
         {
-            var selected = Selection.Selected;
-            for (int i = 0; i < selected.Count; i++)
+            _cachedOutlineSelectionVersion = selVer;
+            _cachedOutlineSceneStructureVersion = structVer;
+            _cachedOutlineEnabled = outlineEnabled;
+            _outlineTargets.Clear();
+            if (outlineEnabled)
             {
-                if (selected[i] is GameObject go)
-                    _outlineTargets.Add(go);
+                var selected = Selection.Selected;
+                for (int i = 0; i < selected.Count; i++)
+                {
+                    if (selected[i] is GameObject go && !go.IsDisposed)
+                        _outlineTargets.Add(go);
+                }
             }
         }
         _editorCamera.SelectionOutlineTargets = _outlineTargets;
@@ -1313,6 +1684,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     private void SetGizmoMode(Gizmo.TransformGizmoMode mode)
     {
+        StopTransformDrag();
         _gizmoMode = mode;
         _transformGizmo?.SetMode(mode);
         _renderSchedule.Invalidate();
@@ -1321,39 +1693,23 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     private bool UpdateTransformGizmo(Paper paper, Scene scene, float width, float height)
     {
         _gizmoActive = false;
-        if (_editorCamera == null) return false;
+        if (_editorCamera == null) { StopTransformDrag(); return false; }
+        ValidateTransformSelection();
 
-        // Only show gizmo when GameObjects are selected
-        var selectedGOs = Selection.GetSelected<GameObject>().GetEnumerator();
-        if (!selectedGOs.MoveNext()) return false;
+        // Keep the displayed transform subject in sync with nearest-grid handle mode.
+        if (!TryGetTransformGizmoPivot(out var activeGO, out Float3 center))
+        { StopTransformDrag(); return false; }
 
         _gizmoActive = true;
-
-        var firstGO = selectedGOs.Current;
-        if (firstGO == null) return false;
 
         // Create gizmo if needed
         _transformGizmo ??= new Gizmo.TransformGizmo(_gizmoMode);
 
-        // Center pivots on the whole selection; Pivot mode uses the active object's own origin.
-        Float3 center = firstGO.Transform.Position;
-        if (_settings.Pivot == PivotMode.Center)
-        {
-            Float3 sum = Float3.Zero;
-            int count = 0;
-            foreach (var go in Selection.GetSelected<GameObject>())
-            {
-                sum += go.Transform.Position;
-                count++;
-            }
-            if (count > 0) center = sum / count;
-        }
-
         // Handles align to the active object in Local mode and to the world axes in Global mode.
         Quaternion rotation = _settings.Orientation == HandleOrientation.Local
-            ? firstGO.Transform.Rotation
+            ? activeGO.Transform.Rotation
             : Quaternion.Identity;
-        Float3 scale = firstGO.Transform.LossyScale;
+        Float3 scale = activeGO.Transform.LossyScale;
         _transformGizmo.Orientation = _settings.Orientation == HandleOrientation.Local
             ? Gizmo.TransformGizmo.GizmoOrientation.Local
             : Gizmo.TransformGizmo.GizmoOrientation.Global;
@@ -1378,11 +1734,8 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
         // Input state for the gizmo (Origami gizmo has no Runtime dependency). Ctrl still snaps on
         // demand even when the toolbar's snap toggle is off.
-        _transformGizmo.SnapDistance = MathF.Max(0.0001f, _settings.MoveSnap);
-        _transformGizmo.SnapAngle = MathF.Max(0.01f, _settings.RotateSnap);
-        _transformGizmo.SnapScale = MathF.Max(0.0001f, _settings.ScaleSnap);
-        _transformGizmo.Snapping = _settings.SnapEnabled
-            || Input.GetKey(KeyCode.ControlLeft) || Input.GetKey(KeyCode.ControlRight);
+        _settings.ConfigureSnapping(_transformGizmo,
+            Input.GetKey(KeyCode.ControlLeft) || Input.GetKey(KeyCode.ControlRight));
         _transformGizmo.IsShiftDown = Input.GetKey(KeyCode.ShiftLeft) || Input.GetKey(KeyCode.ShiftRight);
         _transformGizmo.IsMouseDown = Input.GetMouseButtonDown(0) && !cameraNav;
         _transformGizmo.IsMouseUp = Input.GetMouseButtonUp(0);
@@ -1393,12 +1746,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         // Gizmo drawing happens in the viewport's DrawForeground callback (needs canvas)
 
         // Continuous undo: track gizmo drag start/end
-        bool gizmoActive = result.HasValue;
-        if (gizmoActive && !_wasGizmoActive)
-            Undo.BeginContinuous(Selection.GetSelected<GameObject>().ToArray(), "Transform");
-        if (!gizmoActive && _wasGizmoActive)
-            Undo.EndContinuous();
-        _wasGizmoActive = gizmoActive;
+        UpdateTransformDragLifetime(_transformGizmo.IsDragging);
 
         if (result.HasValue)
         {
@@ -1442,16 +1790,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             }
 
             // Apply scale; Center pivot also scales the offsets from the shared center.
-            if (r.ScaleDelta.HasValue)
-            {
-                bool aroundCenter = _settings.Pivot == PivotMode.Center;
-                foreach (var go in Selection.GetSelected<GameObject>())
-                {
-                    if (aroundCenter)
-                        go.Transform.Position = center + (go.Transform.Position - center) * r.ScaleDelta.Value;
-                    go.Transform.LocalScale *= r.ScaleDelta.Value;
-                }
-            }
+            ApplyScaleResult(r, center);
 
             EditorSceneManager.MarkDirty();
             _renderSchedule.Invalidate();
@@ -1459,6 +1798,37 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         }
 
         return false;
+    }
+
+    internal void ValidateTransformSelection()
+    {
+        if ((_wasGizmoActive && _dragSelectionVersion != Selection.ChangeVersion) || _scaleDrag.SelectionChanged)
+            StopTransformDrag();
+    }
+
+    internal void UpdateTransformDragLifetime(bool active)
+    {
+        if (active && !_wasGizmoActive)
+        {
+            _dragSelectionVersion = Selection.ChangeVersion;
+            Undo.BeginContinuous(Selection.GetSelected<GameObject>().ToArray(), "Transform");
+        }
+        if (!active && _wasGizmoActive) Undo.EndContinuous();
+        _wasGizmoActive = active;
+        if (!active) _scaleDrag.Clear();
+    }
+
+    private void StopTransformDrag()
+    {
+        _transformGizmo?.CancelDrag();
+        UpdateTransformDragLifetime(false);
+    }
+
+    internal void ApplyScaleResult(Gizmo.GizmoResult result, Float3 center)
+    {
+        if (result.Scale is not { } multiplier) return;
+        if (!_scaleDrag.Active) _scaleDrag.Begin(center, _settings.Pivot == PivotMode.Center);
+        _scaleDrag.Apply(multiplier);
     }
 
     // ================================================================
@@ -1494,73 +1864,27 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     public override void OnClosed()
     {
+        StopTransformDrag();
+        _debugModePopup?.Release();
+        _drawModesPopup?.Release();
+        _toolsPopup?.Release();
+        _gridSettingsPopup?.Release();
+        _gridPopup?.Release();
+        _overlays.CancelInput();
         if (ReferenceEquals(ActiveInstance, this))
         {
             ActiveInstance = null;
             ActiveCamera = null;
         }
+        s_openPanels.Remove(this);
+        _cachedOutlineSelectionVersion = -1;
+        _cachedOutlineSceneStructureVersion = -1;
+        _outlineTargets.Clear();
         _cameraPreview?.Dispose();
         _cameraPreview = null;
         _previewCamera = null;
-        DisposePaintRegions();
-    }
-
-    private void AttachPaintRegion(Paper paper)
-    {
-        if (!Program.ScenePaintIncremental || !paper.Renderer.SupportsRenderLayers) return;
-        if (!ReferenceEquals(_paintRegionPaper, paper))
-        {
-            _toolbarPaint?.Dispose();
-            _toolbarPaint = null;
-            _paintRegionPaper = paper;
-        }
-        if (_toolbarPaint == null)
-        {
-            paper.StabilizeFontAtlasBeforeRender = true;
-            paper.Canvas.EnableFontAtlasRetirement();
-            _toolbarPaint = new UiPaperSubtreeRegion(paper, _paintGeometryBudget, _paintAtlasBudget, 512,
-                shareHostFonts: true, compareVisualState: false);
-        }
-        var rect = paper.CurrentParent.Data.LayoutRect;
-        bool pointerOver = paper.PointerPos.X >= rect.Min.X && paper.PointerPos.X <= rect.Max.X
-            && paper.PointerPos.Y >= rect.Min.Y && paper.PointerPos.Y <= rect.Max.Y;
-        ulong key = ToolbarPaintKey();
-        if (_toolbarPaint.CaptureCount == 0 || key != _toolbarPaintKey || pointerOver || _toolbarPointerOver)
-            _toolbarPaint.Invalidate();
-        _toolbarPaintKey = key;
-        _toolbarPointerOver = pointerOver;
-        _toolbarPaint.Attach(paper.CurrentParent);
-    }
-
-    private void DisposePaintRegions()
-    {
-        _toolbarPaint?.Dispose();
-        _toolbarPaint = null;
-        _paintRegionPaper = null;
-        _toolbarPaintKey = 0;
-        _toolbarPointerOver = false;
-    }
-
-    private ulong ToolbarPaintKey()
-    {
-        ulong key = (ulong)(int)_settings.DrawMode;
-        key = key * 397 ^ (ulong)(int)_settings.Pivot;
-        key = key * 397 ^ (ulong)(int)_settings.Orientation;
-        key = key * 397 ^ (_settings.ShowGrid ? 1u : 0u);
-        key = key * 397 ^ (uint)BitConverter.SingleToInt32Bits(_settings.GridSize);
-        key = key * 397 ^ (_settings.SnapEnabled ? 1u : 0u);
-        key = key * 397 ^ (uint)BitConverter.SingleToInt32Bits(_settings.MoveSnap);
-        key = key * 397 ^ (uint)BitConverter.SingleToInt32Bits(_settings.RotateSnap);
-        key = key * 397 ^ (uint)BitConverter.SingleToInt32Bits(_settings.ScaleSnap);
-        key = key * 397 ^ (_settings.Is2D ? 1u : 0u);
-        key = key * 397 ^ (_settings.SceneLightingEnabled ? 1u : 0u);
-        key = key * 397 ^ (_settings.AudioEnabled ? 1u : 0u);
-        key = key * 397 ^ (_settings.EffectsEnabled ? 1u : 0u);
-        key = key * 397 ^ (_settings.ShowGizmos ? 1u : 0u);
-        key = key * 397 ^ (GizmosWindow.IsOpenFor(this) ? 1u : 0u);
-        foreach (var overlay in _overlays.Overlays)
-            key = key * 397 ^ (overlay.Visible ? 1u : 0u);
-        return key;
+        _editorCamera?.Dispose();
+        _editorCamera = null;
     }
 
     private void DrawViewManipulator(Paper paper, Scribe.FontFile font, float width, float height)
@@ -1569,13 +1893,15 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
         _viewManipulator ??= new Gizmo.ViewManipulatorGizmo();
 
-        const float gizmoSize = 96f;
+        // The matched Unity 7 baseline at 96 DPI uses a roughly 55px orientation backdrop
+        // with about 20px of right inset. Keep the label within the same compact widget area.
+        const float gizmoSize = 56f;
         _viewManipulator.SetCamera(_editorCamera.Camera.GameObject.Transform.Forward,
             _editorCamera.Camera.GameObject.Transform.Up);
 
         paper.Box("sv_view_manip")
             .PositionType(PositionType.SelfDirected)
-            .Position(width - gizmoSize - 4, 8)
+            .Position(width - gizmoSize - 20, 8 + _overlays.TopToolbarHeight)
             .Size(gizmoSize, gizmoSize + 18)
             .OnRightClick(_ => ShowViewCubeMenu(paper))
             .OnPostLayout((handle, rect) => paper.DrawForeground(ref handle, (canvas, r) =>
@@ -1622,11 +1948,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 () => SetViewOrthographic(!_settings.ViewOrthographic),
                 () => !_settings.ViewOrthographic);
             menu.Toggle(Loc.Get("scene.view_show_background"),
-                () =>
-                {
-                    _settings.ShowBackground = !_settings.ShowBackground;
-                    InvalidateRender();
-                },
+                ToggleShowBackground,
                 () => _settings.ShowBackground);
         });
     }

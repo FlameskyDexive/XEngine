@@ -742,6 +742,8 @@ namespace XEngine.Quill
         /// <summary>Dependency stamp for retained text geometry; changes on atlas rebuild/fallback changes.</summary>
         public int FontAtlasRevision => _scribeRenderer.FontEngine.AtlasVersion;
         public object FontAtlasTexture => _scribeRenderer.FontEngine.Texture;
+        public void SetPixelGridFontRasterization(bool enabled, float maxPixelSize = 28f)
+            => _scribeRenderer.FontEngine.SetPixelGridRasterization(enabled, maxPixelSize);
         private int _frameFontAtlasRevision;
         /// <summary>A paint containing an atlas rebuild must be regenerated before retention.</summary>
         public bool IsFontAtlasStableForFrame => _frameFontAtlasRevision == FontAtlasRevision;
@@ -3138,6 +3140,8 @@ namespace XEngine.Quill
         /// <returns>An enumerable of system fonts.</returns>
         public IEnumerable<FontFile> EnumerateSystemFonts() => _scribeRenderer.FontEngine.EnumerateSystemFonts();
 
+        public IEnumerable<FontFile> EnumerateSystemFonts(FontSizeMode sizeMode) => _scribeRenderer.FontEngine.EnumerateSystemFonts(sizeMode);
+
     /// <summary>
     /// Scales dimensional fields of TextLayoutSettings from logical units to physical pixels
     /// so they can be fed to the font engine (which always works in physical pixels).
@@ -3231,6 +3235,11 @@ namespace XEngine.Quill
         /// The layout must have been created via <see cref="CreateLayout"/>.
         /// </summary>
         public void DrawLayout(TextLayout layout, float x, float y, Color32 color, Float2? origin = null)
+            => DrawLayout(layout, x, y, color, ReadOnlySpan<FontColorRange>.Empty, origin);
+
+        /// <summary>Draws a shaped layout once with sorted UTF-16 color ranges.</summary>
+        public void DrawLayout(TextLayout layout, float x, float y, Color32 color,
+            ReadOnlySpan<FontColorRange> ranges, Float2? origin = null)
         {
             Float2 position = new Float2(x, y);
             if (origin.HasValue)
@@ -3240,7 +3249,7 @@ namespace XEngine.Quill
                 position.Y -= (layoutSize.Y / _framebufferScale) * origin.Value.Y;
             }
             Float2 pixelPosition = position * _framebufferScale;
-            _scribeRenderer.FontEngine.DrawLayout(layout, pixelPosition, new FontColor(color.R, color.G, color.B, color.A), _scribeRenderer);
+            _scribeRenderer.FontEngine.DrawLayout(layout, pixelPosition, new FontColor(color.R, color.G, color.B, color.A), _scribeRenderer, ranges);
         }
 
         #region Markdown

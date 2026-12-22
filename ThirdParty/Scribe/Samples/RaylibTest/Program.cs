@@ -207,11 +207,16 @@ internal class Program
         var renderer = new RaylibFontRenderer();
         var fontAtlas = new FontSystem(renderer, 1024, 1024);
 
-        font = new FontFile(new FileInfo("Fonts/arial.ttf"));
-        fontm = new FontFile(new FileInfo("Fonts/consola.ttf"));
-        fontb = new FontFile(new FileInfo("Fonts/arialb.ttf"));
-        fonti = new FontFile(new FileInfo("Fonts/ariali.ttf"));
-        fontbi = new FontFile(new FileInfo("Fonts/arialbi.ttf"));
+        // OFL 1.1 fonts vendored next to the sample (licence texts in the same
+        // folder; registered in THIRD_PARTY_NOTICES.md). They replace the
+        // Microsoft-supplied Arial/Consolas files previously used here.
+        font = new FontFile(new FileInfo("Fonts/Geist-Regular.ttf"));
+        fontm = new FontFile(new FileInfo("Fonts/JetBrainsMono-Regular.ttf"));
+        fontb = new FontFile(new FileInfo("Fonts/Geist-Bold.ttf"));
+        // No italic face is vendored under a permissive licence, so the italic
+        // demo styles fall back to the regular/bold Geist faces.
+        fonti = new FontFile(new FileInfo("Fonts/Geist-Regular.ttf"));
+        fontbi = new FontFile(new FileInfo("Fonts/Geist-Bold.ttf"));
 
         var imageProvider = new RaylibMarkdownImageProvider();
 

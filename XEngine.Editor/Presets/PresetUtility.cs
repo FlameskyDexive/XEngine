@@ -36,7 +36,18 @@ public static class PresetUtility
     public static string? CreatePreset(object target, string relativeFolder)
     {
         var type = target.GetType();
-        var echo = Serializer.Serialize(type, target);
+        EchoObject echo;
+        try
+        {
+            echo = target is Runtime.Resources.Material material
+                ? Inspector.MaterialPresetEdit.CaptureData(material)
+                : Serializer.Serialize(type, target);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[Presets] Could not capture preset: " + ex.Message);
+            return null;
+        }
         if (echo == null) return null;
 
         var preset = new Preset
@@ -118,6 +129,8 @@ public static class PresetUtility
     /// </summary>
     public static bool ApplyToAsset(Preset preset, EngineObject asset)
     {
+        if (asset is Runtime.Resources.Material material)
+            return Inspector.MaterialPresetEdit.Change(preset, material);
         var type = asset.GetType();
         if (preset.ResolveTargetType() != type) return false;
         var source = DeserializeSource(preset, type);

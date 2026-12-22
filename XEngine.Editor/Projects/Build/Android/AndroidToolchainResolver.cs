@@ -63,7 +63,8 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
         ValidateOptions(options);
         AndroidToolchainHostLock host = ResolveHost();
         if (!host.Supported)
-            throw new PlatformNotSupportedException("Android builds currently support only Windows x64 build hosts.");
+            throw new PlatformNotSupportedException(
+                $"Android builds support Windows x64, macOS (arm64/x64), and Linux x64 hosts; current host is {host.OperatingSystem} ({host.Architecture}).");
 
         progress?.Report(new AndroidToolchainResolveProgress("Cache", "Verifying imported toolchain", 0, ProbeCount));
         (string importedRoot, AndroidToolchainImportManifest? importManifest) =
@@ -529,21 +530,75 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
     private static IEnumerable<string> GetStandardDotNetRoots()
     {
         yield return Environment.GetEnvironmentVariable("DOTNET_ROOT") ?? string.Empty;
-        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet");
+        if (OperatingSystem.IsWindows())
+        {
+            yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet");
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            yield return "/usr/local/share/dotnet";
+            yield return "/opt/homebrew/share/dotnet";
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(home))
+                yield return Path.Combine(home, ".dotnet");
+        }
+        else
+        {
+            yield return "/usr/share/dotnet";
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(home))
+                yield return Path.Combine(home, ".dotnet");
+        }
     }
 
     private static IEnumerable<string> GetStandardJavaRoots()
     {
         yield return Environment.GetEnvironmentVariable("JAVA_HOME") ?? string.Empty;
-        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        foreach (string parent in new[] { Path.Combine(programFiles, "Microsoft"), Path.Combine(programFiles, "Eclipse Adoptium"), Path.Combine(programFiles, "Java") })
+        if (OperatingSystem.IsWindows())
         {
-            if (!Directory.Exists(parent))
-                continue;
-            string[] directories = Directory.GetDirectories(parent, "*17*", SearchOption.TopDirectoryOnly);
-            Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
-            for (int i = directories.Length - 1; i >= 0; i--)
-                yield return directories[i];
+            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            foreach (string parent in new[] { Path.Combine(programFiles, "Microsoft"), Path.Combine(programFiles, "Eclipse Adoptium"), Path.Combine(programFiles, "Java") })
+            {
+                if (!Directory.Exists(parent))
+                    continue;
+                string[] directories = Directory.GetDirectories(parent, "*17*", SearchOption.TopDirectoryOnly);
+                Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
+                for (int i = directories.Length - 1; i >= 0; i--)
+                    yield return directories[i];
+            }
+            yield break;
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            const string jvms = "/Library/Java/JavaVirtualMachines";
+            if (Directory.Exists(jvms))
+            {
+                string[] directories = Directory.GetDirectories(jvms);
+                Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
+                for (int i = directories.Length - 1; i >= 0; i--)
+                {
+                    if (Path.GetFileName(directories[i]).Contains("17", StringComparison.Ordinal))
+                        yield return Path.Combine(directories[i], "Contents", "Home");
+                }
+                for (int i = directories.Length - 1; i >= 0; i--)
+                    yield return Path.Combine(directories[i], "Contents", "Home");
+            }
+            yield return "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home";
+            yield return "/usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home";
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(home))
+            {
+                string managedJdk = Path.Combine(home, ".local", "share", "XEngine", "PlatformSDKs", "android", "jdk");
+                if (Directory.Exists(managedJdk))
+                {
+                    foreach (string dir in Directory.GetDirectories(managedJdk))
+                    {
+                        string macHome = Path.Combine(dir, "Contents", "Home");
+                        yield return Directory.Exists(macHome) ? macHome : dir;
+                    }
+                }
+            }
         }
     }
 
@@ -551,6 +606,16 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
     {
         yield return Environment.GetEnvironmentVariable("ANDROID_SDK_ROOT") ?? string.Empty;
         yield return Environment.GetEnvironmentVariable("ANDROID_HOME") ?? string.Empty;
+        if (OperatingSystem.IsMacOS())
+        {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(home))
+            {
+                yield return Path.Combine(home, "Library", "Android", "sdk");
+                yield return Path.Combine(home, ".local", "share", "XEngine", "PlatformSDKs", "android", "sdk");
+            }
+            yield break;
+        }
         yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Android", "Sdk");
     }
 
@@ -572,6 +637,13 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
     private static IEnumerable<string> GetStandardBundletoolPaths(string cacheRoot)
     {
         yield return Path.Combine(cacheRoot, "bundletool.jar");
+        if (OperatingSystem.IsMacOS())
+        {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(home))
+                yield return Path.Combine(home, "Library", "Android", "sdk", "tools", "bundletool.jar");
+            yield break;
+        }
         yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Android", "Sdk", "tools", "bundletool.jar");
     }
 
@@ -599,8 +671,21 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
         if (!Directory.Exists(prebuilt))
             return null;
         string fileName = OperatingSystem.IsWindows() ? "clang.exe" : "clang";
+        string preferredHost = OperatingSystem.IsWindows()
+            ? "windows-x86_64"
+            : OperatingSystem.IsMacOS()
+                ? "darwin-x86_64"
+                : "linux-x86_64";
+        string preferredClang = Path.Combine(prebuilt, preferredHost, "bin", fileName);
+        if (File.Exists(preferredClang))
+            return preferredClang;
         string[] paths = Directory.GetFiles(prebuilt, fileName, SearchOption.AllDirectories);
         Array.Sort(paths, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < paths.Length; i++)
+        {
+            if (string.Equals(Path.GetFileName(Path.GetDirectoryName(paths[i])), "bin", StringComparison.OrdinalIgnoreCase))
+                return paths[i];
+        }
         return paths.Length == 0 ? null : paths[0];
     }
 
@@ -782,11 +867,21 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
         };
     }
 
+    internal static bool IsSupportedBuildHost(bool isWindows, bool isMacOS, bool isLinux, Architecture architecture) =>
+        (isWindows && architecture == Architecture.X64) ||
+        (isMacOS && (architecture == Architecture.Arm64 || architecture == Architecture.X64)) ||
+        (isLinux && architecture == Architecture.X64);
+
     private static AndroidToolchainHostLock ResolveHost()
     {
         string operatingSystem = RuntimeInformation.OSDescription;
-        string architecture = RuntimeInformation.OSArchitecture.ToString();
-        bool supported = OperatingSystem.IsWindows() && RuntimeInformation.OSArchitecture == Architecture.X64;
+        Architecture arch = RuntimeInformation.OSArchitecture;
+        string architecture = arch.ToString();
+        bool supported = IsSupportedBuildHost(
+            OperatingSystem.IsWindows(),
+            OperatingSystem.IsMacOS(),
+            OperatingSystem.IsLinux(),
+            arch);
         return new AndroidToolchainHostLock(
             operatingSystem,
             Environment.OSVersion.VersionString,

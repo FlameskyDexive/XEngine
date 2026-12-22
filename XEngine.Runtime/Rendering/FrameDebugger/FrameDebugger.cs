@@ -445,9 +445,14 @@ internal sealed class FrameCaptureBuilder
             // Unity-style leaf label: "Draw Mesh <mesh>" when the recorder annotated identity,
             // raw GPU op label otherwise.
             if (isDraw && op.Annotation != null && !string.IsNullOrEmpty(op.Annotation.MeshName))
+            {
                 op.Label = op.VisibleKind == FrameEventKind.DrawInstanced
                     ? $"Draw Mesh {op.Annotation.MeshName} (instanced)"
                     : $"Draw Mesh {op.Annotation.MeshName}";
+                if (!string.IsNullOrEmpty(op.Annotation.ObjectName)
+                    && op.Annotation.ObjectName.StartsWith("StaticBatch[", StringComparison.Ordinal))
+                    op.Label += " [" + op.Annotation.ObjectName + "]";
+            }
             var leaf = new FrameEvent
             {
                 Index = _leaves.Count,

@@ -26,6 +26,20 @@ internal sealed class Pipeline
         var flags = _context.Settings.PostProcess;
         foreach (var step in _orderedSteps)
         {
+            if (step is GenerateSmoothNormalsStep)
+            {
+                if (_context.Settings.SourceBlendShapeNormals is { } shapes)
+                {
+                    SourceBlendShapeNormals.Run(scene, _context, shapes);
+                    continue; // The explicit policy owns base and shape normals.
+                }
+                else if (_context.Settings.SourceNormalGeneration is { } policy)
+                    SourceNormalGeneration.Run(scene, _context, policy);
+            }
+            if (step is GenerateNormalsStep && _context.Settings.SourceBlendShapeNormals is not null) continue;
+            // Source identity is meaningful only before vertex remapping/optimization.
+            // Release at this phase boundary even when tangent generation is disabled.
+            if (step is CalcTangentSpaceStep) ReleaseNormalTopology(scene);
             if ((flags & step.Flag) == 0)
                 continue;
 
@@ -46,6 +60,17 @@ internal sealed class Pipeline
                     _context.Format,
                     ex);
             }
+        }
+    }
+
+    private static void ReleaseNormalTopology(IntermediateScene scene)
+    {
+        for (int m = 0; m < scene.Meshes.Count; m++)
+        {
+            scene.Meshes[m].NormalTopology = null;
+            scene.Meshes[m].SourceVertices = null;
+            scene.Meshes[m].SourceControlPoints = null;
+            scene.Meshes[m].SourcePolygons = null;
         }
     }
 
@@ -88,6 +113,7 @@ internal sealed class Pipeline
         new OptimizeGraphStep(),
         new SplitLargeMeshesStep(),
         new ImproveCacheLocalityStep(),
+        new OptimizeVertexOrderStep(),
 
         // Bookkeeping.
         new EmbedTexturesStep(),

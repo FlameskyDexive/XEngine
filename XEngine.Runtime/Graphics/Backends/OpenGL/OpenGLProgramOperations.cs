@@ -14,7 +14,10 @@ internal static class OpenGLProgramOperations
     {
         program.Handle = gl.CreateProgram();
 
-        CompileAndAttach(gl, program, program.PendingFragmentSource, ShaderType.FragmentShader, "Fragment");
+        string? fragment = program.PendingFragmentSource;
+        if (fragment != null && fragment.Contains(FragmentBudget, StringComparison.Ordinal))
+            fragment = ApplyFragmentBudget(fragment, gl.GetInteger(GLEnum.MaxTextureImageUnits));
+        CompileAndAttach(gl, program, fragment, ShaderType.FragmentShader, "Fragment");
         CompileAndAttach(gl, program, program.PendingVertexSource, ShaderType.VertexShader, "Vertex");
         CompileAndAttach(gl, program, program.PendingGeometrySource, ShaderType.GeometryShader, "Geometry");
 
@@ -35,14 +38,33 @@ internal static class OpenGLProgramOperations
         }
 
         gl.Flush();
+        gl.GetProgram(program.Handle, ProgramPropertyARB.ActiveUniforms, out int uniformCount);
+        var samplingUniforms = new System.Collections.Generic.List<(string Uniform, string Texture)>();
+        for (uint i = 0; i < uniformCount; i++)
+        {
+            string name = gl.GetActiveUniform(program.Handle, i, out int size, out UniformType type);
+            if (size == 1 && type == UniformType.Float &&
+                Rendering.TextureSamplingMetadata.TryGetTextureName(name, out string textureName))
+                samplingUniforms.Add((name, textureName));
+        }
+        program.textureSamplingUniforms = samplingUniforms.ToArray();
         program.ClearPendingSources();
     }
+
+    // Opt in at the shader's own directive, keeping #version and extension declarations first.
+    // Some GL linkers count samplers even inside a constant-false GLSL branch.
+    private const string FragmentBudget = "#ifndef XENGINE_FRAGMENT_TEXTURE_UNITS";
+
+    internal static string ApplyFragmentBudget(string source, int units)
+        => source.Replace(FragmentBudget,
+            $"#define XENGINE_FRAGMENT_TEXTURE_UNITS {units}\n{FragmentBudget}", StringComparison.Ordinal);
 
     public static void Use(GL gl, GraphicsProgram? program)
     {
         if (program == null)
         {
             gl.UseProgram(0);
+            GraphicsProgram.currentProgram = null;
             return;
         }
 

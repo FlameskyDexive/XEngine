@@ -442,6 +442,7 @@ public static partial class Undo
     public static void CommitNumericEdits()
     {
         while (s_numericSessions.Count > 0) s_numericSessions[^1].Complete(cancel: false);
+        CompleteAssetEdits(cancel: false);
     }
 
     private static void FlushNumericLifetimes()

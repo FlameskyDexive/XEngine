@@ -11,6 +11,8 @@ public abstract class DockPanel
 {
     public abstract string Title { get; }
     public virtual string Icon => "";
+    /// <summary>Minimum logical leaf size including the tab bar. Zero preserves legacy sizing.</summary>
+    public virtual XEngine.Vector.Float2 MinimumSize => XEngine.Vector.Float2.Zero;
     public bool IsOpen { get; set; } = true;
 
     public abstract void OnGUI(Paper paper, float width, float height);

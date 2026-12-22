@@ -195,7 +195,12 @@ public sealed class UiQuillPaintCache : IDisposable
             for (int i = 0; i < _callCount; i++)
             {
                 var call = _calls[i];
-                command.SetTexture("texture0", Resolve(call.Texture)); command.SetTexture("fontTexture", Resolve(call.FontAtlas));
+                var texture = Resolve(call.Texture);
+                command.SetTexture("texture0", texture);
+                // Match PaperRenderer's direct path. Linear GPU formats carrying sRGB
+                // source pixels need the UI shader decode on explicit backends too.
+                command.SetFloat("texture0SrgbDecode", (RequiresSrgbDecode(texture) ? 1f : 0f) + (texture.IgnoreAlphaInUi ? 2f : 0f));
+                command.SetTexture("fontTexture", Resolve(call.FontAtlas));
                 command.SetBuffer("UiBrushes", _brushes[call.BrushPage]!.Buffer, 2);
                 command.DrawIndexed(_vao, Topology.Triangles, (uint)call.ElementCount, indexOffset, 0, true);
                 indexOffset += (uint)call.ElementCount;
@@ -232,6 +237,12 @@ public sealed class UiQuillPaintCache : IDisposable
             Array.Clear(_brushTickets, 0, _pageCount); _encodingOpen = false;
         }
     }
+
+    private static bool RequiresSrgbDecode(Texture2D texture) => texture.Srgb && texture.ImageFormat is
+        TextureImageFormat.Color4b or
+        TextureImageFormat.Etc2Rgb8 or
+        TextureImageFormat.Etc2Rgba8 or
+        TextureImageFormat.Astc4x4;
 
     private Texture2D Resolve(object? borrowed)
     {

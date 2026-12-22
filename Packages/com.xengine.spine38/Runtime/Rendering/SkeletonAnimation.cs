@@ -8,6 +8,15 @@ using XEngine.Runtime.Rendering;
 
 namespace XEngine.Spine38;
 
+/// <summary>Controls how much work <see cref="SkeletonAnimation.UpdateAnimation"/> performs each tick.</summary>
+public enum SpineUpdateMode
+{
+    Nothing = 0,
+    OnlyAnimationStatus = 1,
+    EverythingExceptMesh = 2,
+    FullUpdate = 3,
+}
+
 /// <summary>
 /// Poses a <see cref="SkeletonRenderer"/> from <see cref="AnimationState"/> each LateUpdate.
 /// </summary>
@@ -19,6 +28,7 @@ public class SkeletonAnimation : SkeletonRenderer
     public float TimeScale = 1f;
     public bool UnscaledTime;
     public string InitialSkinName = "";
+    public SpineUpdateMode UpdateMode = SpineUpdateMode.FullUpdate;
 
     [NonSerialized] private AnimationState? _state;
     [NonSerialized] private bool _initialized;
@@ -34,9 +44,24 @@ public class SkeletonAnimation : SkeletonRenderer
         }
     }
 
-    public event AnimationState.TrackEntryEventDelegate? AnimationEvent;
+    public event AnimationState.TrackEntryDelegate? AnimationStart;
+    public event AnimationState.TrackEntryDelegate? AnimationInterrupt;
+    public event AnimationState.TrackEntryDelegate? AnimationEnd;
+    public event AnimationState.TrackEntryDelegate? AnimationDispose;
     public event AnimationState.TrackEntryDelegate? AnimationComplete;
+    public event AnimationState.TrackEntryEventDelegate? AnimationEvent;
+
+    /// <summary>Called before <see cref="AnimationState.Apply"/> runs.</summary>
+    public event Action<SkeletonAnimation>? BeforeApply;
+
+    /// <summary>Called after <see cref="AnimationState.Apply"/> and before <see cref="Skeleton.UpdateWorldTransform"/>.</summary>
     public event Action<SkeletonAnimation>? UpdateLocal;
+
+    /// <summary>Called immediately after <see cref="Skeleton.UpdateWorldTransform"/> (used by <see cref="BoneFollower"/>).</summary>
+    public event Action<SkeletonAnimation>? UpdateWorld;
+
+    /// <summary>Called after the animation update and mesh rebuild complete.</summary>
+    public event Action<SkeletonAnimation>? UpdateComplete;
 
     public void Initialize(bool overwrite)
     {
@@ -52,7 +77,14 @@ public class SkeletonAnimation : SkeletonRenderer
         }
 
         if (!string.IsNullOrEmpty(InitialSkinName))
-            _skeleton.SetSkin(InitialSkinName);
+        {
+            Skin? skin = _skeleton.Data.FindSkin(InitialSkinName);
+            if (skin != null)
+            {
+                _skeleton.SetSkin(skin);
+                _skeleton.SetSlotsToSetupPose();
+            }
+        }
 
         SkeletonDataAsset? asset = SkeletonDataAsset.ResWeak
             ?? AssetDatabase.Get(SkeletonDataAsset.AssetID) as SkeletonDataAsset;
@@ -60,8 +92,12 @@ public class SkeletonAnimation : SkeletonRenderer
             ? asset.GetAnimationStateData()
             : new AnimationStateData(_skeleton.Data);
         _state = new AnimationState(stateData);
-        _state.Event += OnSpineEvent;
+        _state.Start += OnSpineStart;
+        _state.Interrupt += OnSpineInterrupt;
+        _state.End += OnSpineEnd;
+        _state.Dispose += OnSpineDispose;
         _state.Complete += OnSpineComplete;
+        _state.Event += OnSpineEvent;
 
         if (!string.IsNullOrEmpty(AnimationName))
         {
@@ -71,6 +107,8 @@ public class SkeletonAnimation : SkeletonRenderer
             _appliedAnimationName = AnimationName;
         }
 
+        ApplyFlipToSkeleton(_skeleton);
+        _skeleton.UpdateWorldTransform();
         _initialized = true;
     }
 
@@ -151,6 +189,9 @@ public class SkeletonAnimation : SkeletonRenderer
 
     public void UpdateAnimation(float deltaTime)
     {
+        if (UpdateMode == SpineUpdateMode.Nothing)
+            return;
+
         Initialize(overwrite: false);
         if (_state == null || _skeleton == null)
             return;
@@ -158,10 +199,22 @@ public class SkeletonAnimation : SkeletonRenderer
         SyncInspectorAnimation();
         float scaled = deltaTime * TimeScale;
         _state.Update(scaled);
+
+        if (UpdateMode == SpineUpdateMode.OnlyAnimationStatus)
+            return;
+
+        BeforeApply?.Invoke(this);
         _state.Apply(_skeleton);
         _skeleton.Update(scaled);
+        ApplyFlipToSkeleton(_skeleton);
         UpdateLocal?.Invoke(this);
         _skeleton.UpdateWorldTransform();
+        UpdateWorld?.Invoke(this);
+
+        if (UpdateMode == SpineUpdateMode.FullUpdate)
+            RebuildMesh();
+
+        UpdateComplete?.Invoke(this);
     }
 
     public override void InvalidateSkeleton()
@@ -199,18 +252,23 @@ public class SkeletonAnimation : SkeletonRenderer
         _appliedAnimationName = AnimationName;
     }
 
-    private void OnSpineEvent(TrackEntry entry, Event e)
-        => AnimationEvent?.Invoke(entry, e);
-
-    private void OnSpineComplete(TrackEntry entry)
-        => AnimationComplete?.Invoke(entry);
+    private void OnSpineStart(TrackEntry entry) => AnimationStart?.Invoke(entry);
+    private void OnSpineInterrupt(TrackEntry entry) => AnimationInterrupt?.Invoke(entry);
+    private void OnSpineEnd(TrackEntry entry) => AnimationEnd?.Invoke(entry);
+    private void OnSpineDispose(TrackEntry entry) => AnimationDispose?.Invoke(entry);
+    private void OnSpineComplete(TrackEntry entry) => AnimationComplete?.Invoke(entry);
+    private void OnSpineEvent(TrackEntry entry, Event e) => AnimationEvent?.Invoke(entry, e);
 
     private void DetachState()
     {
         if (_state == null)
             return;
-        _state.Event -= OnSpineEvent;
+        _state.Start -= OnSpineStart;
+        _state.Interrupt -= OnSpineInterrupt;
+        _state.End -= OnSpineEnd;
+        _state.Dispose -= OnSpineDispose;
         _state.Complete -= OnSpineComplete;
+        _state.Event -= OnSpineEvent;
         _state = null;
     }
 

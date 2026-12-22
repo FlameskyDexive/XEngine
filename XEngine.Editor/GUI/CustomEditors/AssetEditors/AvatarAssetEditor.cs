@@ -27,6 +27,15 @@ public class AvatarAssetEditor : AssetImporterEditor
     private bool _dirty;
     private string? _autoMapRootName;
 
+    public override AssetInspectorCapabilities Capabilities => new(
+        CanEdit: true,
+        HasImporterSettings: false,
+        SupportsSubAssets: false,
+        SupportsMultiEdit: false,
+        SupportsPreview: false,
+        PreviewKind: AssetPreviewKind.None,
+        ThumbnailKind: AssetPreviewKind.Animation);
+
     public override void OnGUI(Paper paper, string id, AssetEntry entry, EngineObject? asset)
     {
         if (_currentGuid != entry.Guid)

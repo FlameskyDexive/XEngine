@@ -26,7 +26,7 @@ public class DesktopBuildPipeline : BuildPipeline
 {
     public override string DisplayName => "Desktop";
     public override string Id => "xengine.desktop";
-    public override string[] SupportedRuntimeIdentifiers => ["win-x64", "linux-x64", "osx-x64", "osx-arm64"];
+    public override string[] SupportedRuntimeIdentifiers => ["win-x64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"];
 
     public override BuildResult Build(BuildSettings settings, BuildProgress? progress)
     {
@@ -40,11 +40,27 @@ public class DesktopBuildPipeline : BuildPipeline
         BuildProgress? progress = null,
         CancellationToken cancellation = default)
     {
-        var sw = Stopwatch.StartNew();
-
         var project = Project.Current;
         if (project == null)
             return new BuildResult { Success = false, Errors = "No project open." };
+
+        return await BuildAsync(
+                BuildInvocationContext.FromActive(project, settings, outputDirectory),
+                progress,
+                cancellation)
+            .ConfigureAwait(false);
+    }
+
+    public override async Task<BuildResult> BuildAsync(
+        BuildInvocationContext context,
+        BuildProgress? progress = null,
+        CancellationToken cancellation = default)
+    {
+        var sw = Stopwatch.StartNew();
+
+        var project = context.Project;
+        var settings = context.Settings;
+        string? outputDirectory = context.OutputDirectoryOverride;
 
         try
         {
@@ -57,14 +73,14 @@ public class DesktopBuildPipeline : BuildPipeline
 
             // 1. Validate
             progress?.Log("Validating project...", 0.05f);
-            ResolvedBuildOptions options = ResolvedBuildOptions.From(settings, outputDirectory);
+            ResolvedBuildOptions options = context.Options;
             var enabledScenes = options.Scenes.Where(s => s.Enabled && s.SceneGuid != Guid.Empty).ToList();
             if (enabledScenes.Count == 0)
             {
                 return new BuildResult { Success = false, Errors = "No scenes in build. Add at least one scene." };
             }
 
-            DesktopBuildProfile desktopProfile = settings.GetProfile<DesktopBuildProfile>(this.GetType());
+            DesktopBuildProfile desktopProfile = context.GetPlatformProfile<DesktopBuildProfile>(this.GetType());
             string targetPlatform = BuildPlatforms.FromBuildTarget(desktopProfile.Platform);
 
             // User game-side assemblies to ship (default + asmdef, in dependency order).
@@ -121,7 +137,7 @@ public class DesktopBuildPipeline : BuildPipeline
             // AllAssets option is intentionally ignored here so an unrelated project asset cannot
             // leak into the player inputs.
             var collection = CollectAssets(
-                settings,
+                context,
                 progress,
                 assetBundleOnly: options.PackagingMode == AssetPackagingMode.AssetBundle);
             progress?.Log($"Collected {collection.AllAssets.Count} assets, {collection.ResourcesMap.Count} resources.");
@@ -180,6 +196,7 @@ public class DesktopBuildPipeline : BuildPipeline
                     runtimeSelections.Add(new(variant.ShaderAssetGuid, variant.PassName,
                         GraphicsBackend.Metal, variant.CanonicalKeywordSet));
             }
+            progress?.Log($"Compiling {runtimeSelections.Count} Desktop runtime shader selection(s)...", 0.31f);
             if (!ShaderImporter.CompileArtifactSelections(project, runtimeSelections))
                 throw new InvalidOperationException("Failed to compile Desktop runtime shader variants.");
             string shaderPackageDir = Path.Combine(buildTempDir, "Shaders");
@@ -200,7 +217,10 @@ public class DesktopBuildPipeline : BuildPipeline
             IReadOnlyDictionary<Guid, byte[]> textureOverrides = BuildTexturePayloadDowngrader.CreateOverrides(
                 project,
                 collection.AllAssets,
-                BuildTexturePayloadDowngrader.ResolveSettings(settings, desktopProfile.Platform));
+                BuildTexturePayloadDowngrader.ResolveSettings(context.Profile, desktopProfile.Platform),
+                context.CacheStore,
+                context.CacheSpec);
+            bool compressMeshes = context.CompressMeshVertexData;
 
             // For embedded mode, copy assets to temp dir before csproj generation
             // so they can be included as EmbeddedResource
@@ -210,7 +230,7 @@ public class DesktopBuildPipeline : BuildPipeline
                 progress?.Log("Preparing embedded assets...", 0.35f);
                 string embeddedDir = Path.Combine(buildTempDir, "Assets");
                 Directory.CreateDirectory(embeddedDir);
-                CopyLooseAssets(collection.AllAssets, embeddedDir, progress, textureOverrides);
+                CopyLooseAssets(collection.AllAssets, embeddedDir, progress, textureOverrides, compressMeshes);
                 GenerateManifest(Path.Combine(embeddedDir, "asset_manifest.bin"),
                     collection.AllAssets, collection.ResourcesMap, defaultScene);
 
@@ -224,7 +244,7 @@ public class DesktopBuildPipeline : BuildPipeline
 
             GeneratePlayerSource(project, settings, desktopProfile, defaultScene, buildTempDir,
                 buildAssemblies.Select(b => b.Name).ToList(), options.PackagingMode);
-            GeneratePlayerCsproj(project, settings, desktopProfile, buildTempDir, embeddedAssetPaths);
+            GeneratePlayerCsproj(project, settings, desktopProfile, buildTempDir, embeddedAssetPaths, context);
             progress?.Log("Generated player source and project.");
 
             // 4. Compile
@@ -305,10 +325,10 @@ public class DesktopBuildPipeline : BuildPipeline
                 switch (options.PackagingMode)
                 {
                     case AssetPackagingMode.XEnginePak:
-                        assetCount = PackAssets(collection.AllAssets, contentDir, options.MaxPakSizeMB, progress, textureOverrides);
+                        assetCount = PackAssets(collection.AllAssets, contentDir, options.MaxPakSizeMB, progress, textureOverrides, compressMeshes);
                         break;
                     case AssetPackagingMode.LooseFiles:
-                        assetCount = CopyLooseAssets(collection.AllAssets, contentDir, progress, textureOverrides);
+                        assetCount = CopyLooseAssets(collection.AllAssets, contentDir, progress, textureOverrides, compressMeshes);
                         break;
                     case AssetPackagingMode.AssetBundle:
                         // Build every collector package into Content/{packageName}/. Each package
@@ -319,7 +339,8 @@ public class DesktopBuildPipeline : BuildPipeline
                             contentDir,
                             progress,
                             textureOverrides,
-                            packedAssetGuids);
+                            packedAssetGuids,
+                            compressMeshes);
                 if (packedAssetGuids != null && packedAssetGuids.Count != collection.AllAssets.Count)
                 {
                     throw new InvalidOperationException(
@@ -346,7 +367,7 @@ public class DesktopBuildPipeline : BuildPipeline
             progress?.Log($"Packaged {assetCount} assets ({options.PackagingMode}).");
 
             // 6. Export settings
-            ExportSettings(settingsDir, progress);
+            ExportSettings(context, settingsDir, progress);
             progress?.Log("Exported project settings.");
 
             // 7. Copy native libraries from the engine runtime payload. The editor can run with its
@@ -405,10 +426,11 @@ public class DesktopBuildPipeline : BuildPipeline
 
     private void GeneratePlayerSource(Project project, BuildSettings settings, DesktopBuildProfile desktopProfile, Guid defaultSceneGuid, string outputDir, List<string> gameAssemblyNames, AssetPackagingMode packagingMode)
     {
-        CopyDefaultDesktopBranding(outputDir);
-        string productName = "XEngine";
-        try { productName = EditorRegistries.GetSettings<GeneralSettings>().ProductName; } catch { }
+        GeneralSettings? general = null;
+        try { general = EditorRegistries.GetSettings<GeneralSettings>(); } catch { }
+        string productName = general?.ProductName ?? "XEngine";
         if (string.IsNullOrWhiteSpace(productName)) productName = "XEngine";
+        WriteBranding(general, project, outputDir);
 
         // C# array literal of user game assemblies to load at startup (dependency order).
         string gameAssembliesLiteral = string.Join(", ", gameAssemblyNames.Select(n => $"\"{n}\""));
@@ -476,13 +498,46 @@ public class DesktopBuildPipeline : BuildPipeline
             if (__args.Contains("--headless") || __args.Contains("-headless"))
             {
                 var __opts = new XEngine.Runtime.HeadlessRunOptions();
+                string __captureDir = null;
+                int __captureFrames = 0;
+                int __captureFps = 30;
+                int __captureWidth = {{desktopProfile.WindowWidth}};
+                int __captureHeight = {{desktopProfile.WindowHeight}};
                 for (int __i = 0; __i < __args.Length - 1; __i++)
                 {
                     if ((__args[__i] == "--frames" || __args[__i] == "--max-frames") && long.TryParse(__args[__i + 1], out var __f)) __opts.MaxFrames = __f;
                     else if ((__args[__i] == "--seconds" || __args[__i] == "--max-seconds") && double.TryParse(__args[__i + 1], System.Globalization.CultureInfo.InvariantCulture, out var __s)) __opts.MaxSeconds = __s;
                     else if (__args[__i] == "--fps" && int.TryParse(__args[__i + 1], out var __fps)) __opts.TargetFps = __fps;
+                    else if (__args[__i] == "--fixed-delta" && float.TryParse(__args[__i + 1], System.Globalization.CultureInfo.InvariantCulture, out var __dt)) __opts.FixedDeltaSeconds = __dt;
+                    else if (__args[__i] == "--input-script") __opts.InputScriptPath = __args[__i + 1];
+                    else if (__args[__i] == "--seed" && int.TryParse(__args[__i + 1], out var __seed)) __opts.Seed = __seed;
+                    else if (__args[__i] == "--telemetry") __opts.TelemetryPath = __args[__i + 1];
+                    else if (__args[__i] == "--stop-on-error") __opts.StopOnError = true;
+                    else if (__args[__i] == "--capture-dir") __captureDir = __args[__i + 1];
+                    else if (__args[__i] == "--capture-frames" && int.TryParse(__args[__i + 1], out var __cf)) __captureFrames = __cf;
+                    else if (__args[__i] == "--capture-fps" && int.TryParse(__args[__i + 1], out var __cfps)) __captureFps = __cfps;
+                    else if (__args[__i] == "--capture-width" && int.TryParse(__args[__i + 1], out var __cw)) __captureWidth = __cw;
+                    else if (__args[__i] == "--capture-height" && int.TryParse(__args[__i + 1], out var __ch)) __captureHeight = __ch;
                 }
-                __game.RunHeadless(__opts);
+                if (!string.IsNullOrWhiteSpace(__captureDir))
+                {
+                    __game.RunCapture(new XEngine.Runtime.CaptureOptions
+                    {
+                        OutputDirectory = __captureDir,
+                        Frames = __captureFrames > 0 ? __captureFrames : 90,
+                        Fps = __captureFps,
+                        Width = __captureWidth,
+                        Height = __captureHeight,
+                        FixedDeltaSeconds = __captureFps > 0 ? 1f / __captureFps : 1f / 30f,
+                        InputScriptPath = __opts.InputScriptPath,
+                        Seed = __opts.Seed,
+                        TelemetryPath = __opts.TelemetryPath,
+                    });
+                }
+                else
+                {
+                    __game.RunHeadless(__opts);
+                }
             }
             else
             {
@@ -749,7 +804,7 @@ public class DesktopBuildPipeline : BuildPipeline
             """);
     }
 
-    private void GeneratePlayerCsproj(Project project, BuildSettings settings, DesktopBuildProfile desktopProfile, string outputDir, List<string>? embeddedAssetPaths = null)
+    private void GeneratePlayerCsproj(Project project, BuildSettings settings, DesktopBuildProfile desktopProfile, string outputDir, List<string>? embeddedAssetPaths = null, BuildInvocationContext? context = null)
     {
         // Relative references below are computed against outputDir; normalize the macOS /var
         // symlink prefix first so csc's lexical "../" resolution matches the real location.
@@ -757,6 +812,7 @@ public class DesktopBuildPipeline : BuildPipeline
         string engineDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!;
         string runtimeDll = Path.Combine(engineDir, "XEngine.Runtime.dll");
         string versionDefine = ScriptCompiler.GetVersionDefine();
+        string platformDefines = context != null ? FinalizeDefineString(context, this) : FinalizeDefineString(settings, this);
 
         var sb = new StringBuilder();
         sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
@@ -767,7 +823,7 @@ public class DesktopBuildPipeline : BuildPipeline
         sb.AppendLine("    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>");
         sb.AppendLine("    <Nullable>enable</Nullable>");
         sb.AppendLine($"    <AssemblyName>{project.Name}</AssemblyName>");
-        sb.AppendLine($"    <DefineConstants>XENGINE;{versionDefine};{FinalizeDefineString(settings, this)}</DefineConstants>"); // NO XENGINE_EDITOR
+        sb.AppendLine($"    <DefineConstants>XENGINE;{versionDefine};{platformDefines}</DefineConstants>"); // NO XENGINE_EDITOR
         sb.AppendLine($"    <RuntimeIdentifier>{desktopProfile.RuntimeIdentifier}</RuntimeIdentifier>");
         sb.AppendLine("    <ApplicationIcon>xengine.ico</ApplicationIcon>");
 
@@ -853,20 +909,20 @@ public class DesktopBuildPipeline : BuildPipeline
         File.WriteAllText(Path.Combine(outputDir, $"{project.Name}.Player.csproj"), sb.ToString());
     }
 
-    private static void CopyDefaultDesktopBranding(string outputDirectory)
+    /// <summary>
+    /// The player icons come from the project's application icon (General settings) when one is
+    /// configured, and otherwise from the engine defaults — the same choice as Android and HarmonyOS.
+    /// </summary>
+    private static void WriteBranding(GeneralSettings? general, Project project, string outputDirectory)
     {
-        Assembly assembly = typeof(DesktopBuildPipeline).Assembly;
-        CopyEmbeddedBrandingFile(assembly, "XEngine.Editor.Resources.xengine.ico", Path.Combine(outputDirectory, "xengine.ico"));
-        CopyEmbeddedBrandingFile(assembly, "XEngine.Editor.Resources.xengine-icon.rgba", Path.Combine(outputDirectory, "xengine-icon.rgba"));
-    }
-
-    private static void CopyEmbeddedBrandingFile(Assembly assembly, string resourceName, string destination)
-    {
-        using Stream? source = assembly.GetManifestResourceStream(resourceName);
-        if (source == null)
-            throw new InvalidOperationException($"Missing embedded branding resource '{resourceName}'.");
-        using FileStream output = new(destination, FileMode.Create, FileAccess.Write, FileShare.None);
-        source.CopyTo(output);
+        string? applicationIcon = general?.ResolveApplicationIconPath(project);
+        if (applicationIcon == null)
+        {
+            DesktopBranding.WriteDefault(outputDirectory);
+            return;
+        }
+        DesktopBranding.WriteFromPng(applicationIcon, outputDirectory);
+        Runtime.Debug.Log($"[Build] Baked executable and window icons from '{general!.ApplicationIconPath}'.");
     }
 
     internal static string GetEmbeddedResourceLogicalName(string buildTempDirectory, string resourcePath)
@@ -1150,6 +1206,7 @@ public class DesktopBuildPipeline : BuildPipeline
             "osx-arm64" => ["libglfw.3.dylib", "libopenal.dylib", "Magick.Native-Q8-arm64.dll.dylib"],
             "osx-x64" => ["libglfw.3.dylib", "libopenal.dylib", "Magick.Native-Q8-x64.dll.dylib"],
             "linux-x64" => ["libglfw.so.3", "libopenal.so.1", "Magick.Native-Q8-x64.dll.so"],
+            "linux-arm64" => ["libglfw.so.3", "libopenal.so.1"],
             "win-x64" => ["glfw3.dll", "soft_oal.dll", "OpenAL32.dll", "Magick.Native-Q8-x64.dll"],
             _ => [],
         };

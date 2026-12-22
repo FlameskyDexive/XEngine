@@ -150,6 +150,7 @@ public sealed class Texture2DArray : Texture, ISerializable
         compoundTag.Add("MinFilter", new((int)MinFilter));
         compoundTag.Add("MagFilter", new((int)MagFilter));
         compoundTag.Add("Wrap", new((int)WrapMode));
+        WriteSamplerParameters(compoundTag);
         Memory<byte> memory = new byte[GetSize()];
         GetData(memory);
         compoundTag.Add("Data", new(memory.ToArray()));
@@ -177,5 +178,6 @@ public sealed class Texture2DArray : Texture, ISerializable
 
         SetTextureFilters(minFilter, magFilter);
         SetWrapModes(wrap, wrap);
+        ReadSamplerParameters(value);
     }
 }

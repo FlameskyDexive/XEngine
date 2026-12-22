@@ -1,11 +1,11 @@
-# 2D SpriteShape
+# 2D Shape Sprite
 
 Spline profiles, fill/edge/corner sprites, and collider generation for 2D shapes.
 
 This is an official optional package (`installByDefault: false`). Package Manager lists it as
 Available until Install copies it into `Library/PackageCache`. It is part of
 `com.xengine.feature.2d`. Install the feature package to get every 2D subpackage, or install this
-package independently when you only need 2D SpriteShape.
+package independently when you only need 2D Shape Sprite.
 
 Runtime types live in `XEngine.Runtime`:
 

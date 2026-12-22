@@ -94,7 +94,16 @@ public sealed class CanvasScaler : MonoBehaviour, ICanvasScaler
     {
         float contentScale = Window.InternalWindow != null ? Window.ContentScale : 0f;
         float dpi = CanvasPhysicalScale.ResolveDpi(_fallbackScreenDpi, contentScale);
-        return CanvasPhysicalScale.ComputeScaleFactor(dpi, _defaultSpriteDpi);
+        float targetDpi = _physicalUnit switch
+        {
+            Unit.Centimeters => 2.54f,
+            Unit.Millimeters => 25.4f,
+            Unit.Inches      => 1f,
+            Unit.Points      => 72f,
+            Unit.Picas       => 6f,
+            _                => _defaultSpriteDpi,
+        };
+        return CanvasPhysicalScale.ComputeScaleFactor(dpi, targetDpi);
     }
 
     private bool SetField<T>(ref T field, T value, UIDirtyFlags flags)

@@ -55,7 +55,7 @@ Pass "UI"
         in vec2 fragTexCoord;
         in vec4 fragColor;
         in vec2 fragPos;
-        in float fragBrushIndex;
+        flat in float fragBrushIndex;
 
         out vec4 finalColor;
 
@@ -206,6 +206,15 @@ Pass "UI"
 
             color = uiColorToLinear(color);
 
+            // Direct pixel-grid coverage text mode: UV.x >= 4.0. The atlas holds analytical area
+            // coverage directly for small UI sizes (<= 28 physical px), snapped 1:1 to physical pixels.
+            if (fragTexCoord.x >= 4.0) {
+                vec2 uv = fragTexCoord - vec2(4.0);
+                float coverage = texture(fontTexture, uv).r;
+                finalColor = color * textCoverageGamma(coverage, color) * mask;
+                return;
+            }
+
             // SDF text mode: UV.x >= 2.0. The atlas holds a single-channel signed distance field
             // (replicated across RGB); reconstruct sharp coverage from it.
             if (fragTexCoord.x >= 2.0) {
@@ -237,7 +246,9 @@ Pass "UI"
                 float dpi = max(dpiScale, 0.001);
                 vec2 logicalPos = fragPos / dpi;
                 vec4 texel = texture(texture0, applyAffine(uiBrushData[rec + 8], uiBrushData[rec + 7].zw, logicalPos));
-                if (texture0SrgbDecode > 0.5) texel.rgb = srgbToLinear(texel.rgb);
+                bool srgbDecode = (texture0SrgbDecode > 0.5 && texture0SrgbDecode < 1.5) || texture0SrgbDecode > 2.5;
+                if (srgbDecode) texel.rgb = srgbToLinear(texel.rgb);
+                if (texture0SrgbDecode > 1.5) texel.a = 1.0;
                 // Canvas uses premultiplied-alpha blending. Image files contain straight RGBA, so
                 // premultiply their sampled RGB to keep fully transparent pixels from tinting the UI.
                 fill = color * vec4(texel.rgb * texel.a, texel.a);
@@ -460,6 +471,13 @@ Pass "UI"
 
             color = uiColorToLinear(color);
 
+            if (input.fragTexCoord.x >= 4.0)
+            {
+                float2 uv = input.fragTexCoord - float2(4.0, 4.0);
+                float coverage = fontTexture.Sample(fontSampler, uv).r;
+                return color * textCoverageGamma(coverage, color) * mask;
+            }
+
             if (input.fragTexCoord.x >= 2.0)
             {
                 float2 uv = input.fragTexCoord - float2(2.0, 2.0);
@@ -478,7 +496,9 @@ Pass "UI"
                 float dpi = max(dpiScale, 0.001);
                 float2 logicalPos = input.fragPos / dpi;
                 float4 texel = texture0.Sample(texture0Sampler, applyAffine(uiBrushData[rec + 8], uiBrushData[rec + 7].zw, logicalPos));
-                if (texture0SrgbDecode > 0.5) texel.rgb = srgbToLinear(texel.rgb);
+                bool srgbDecode = (texture0SrgbDecode > 0.5 && texture0SrgbDecode < 1.5) || texture0SrgbDecode > 2.5;
+                if (srgbDecode) texel.rgb = srgbToLinear(texel.rgb);
+                if (texture0SrgbDecode > 1.5) texel.a = 1.0;
                 // Canvas uses premultiplied-alpha blending. Image files contain straight RGBA, so
                 // premultiply their sampled RGB to keep fully transparent pixels from tinting the UI.
                 fill = color * float4(texel.rgb * texel.a, texel.a);

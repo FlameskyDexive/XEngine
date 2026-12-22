@@ -13,6 +13,7 @@ using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Settings;
 using XEngine.Editor.Projects.Scripting;
 using XEngine.Runtime;
+using XEngine.Runtime.ParticleSystem;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Rendering.Shaders;
 using XEngine.Runtime.Resources;
@@ -89,7 +90,7 @@ internal readonly record struct ShaderVariantTraceReplay(
     string Source,
     bool Found);
 
-internal static class VulkanShaderVariantCollector
+internal static partial class VulkanShaderVariantCollector
 {
     internal const int MaxContributorContributions = 4096;
     private static readonly IReadOnlyDictionary<string, bool> EmptyKeywords =
@@ -137,15 +138,38 @@ internal static class VulkanShaderVariantCollector
             int passIndex = 0;
             foreach (ShaderPass pass in root.Shader.Passes)
             {
+                Dictionary<string, string[]>? standardStreamKeys = pass.ShaderName == "Default/Standard"
+                    ? new(StringComparer.Ordinal) : null;
                 string passStableId = string.IsNullOrWhiteSpace(pass.Name)
                     ? "pass-" + passIndex.ToString("D4", CultureInfo.InvariantCulture)
                     : pass.Name;
                 Add(root.ShaderAssetGuid, pass.Name, passStableId, string.Empty, "default");
 
-                // Metal Players cannot compile shader variants at runtime. Include variants
-                // declared by the shader even when their selecting assets are instantiated later
-                // from Resources and therefore are not visible in the build scene hierarchy.
-                if (backend == GraphicsBackend.Metal && pass.HasHlsl)
+                // Built-in primitive meshes such as Mesh.CreateCube carry tangents even
+                // when no scene asset contributes their layout to the build closure.
+                if (pass.ShaderName == "Default/Standard")
+                {
+                    string primitiveKey = root.Shader.BuildKeywordKey(new Dictionary<string, bool>(StringComparer.Ordinal)
+                    {
+                        ["HAS_TANGENTS"] = true
+                    });
+                    if (stripper.KeepCanonicalKeywordSet(primitiveKey))
+                        Add(root.ShaderAssetGuid, pass.Name, passStableId, primitiveKey, "runtime-primitive");
+                }
+
+                // Metal Players cannot compile variants at runtime. Transparent meshes can
+                // also acquire any declared vertex-stream layout dynamically on every Player
+                // backend, including when instantiated from Resources outside build scenes.
+                if ((backend == GraphicsBackend.Metal
+                        || pass.ShaderName == "Default/StandardTransparent"
+                        || pass.ShaderName == "Default/Unlit"
+                        || pass.ShaderName == "Default/Standard"
+                        || pass.ShaderName == "Default/Particle"
+                        || pass.ShaderName == "Default/Line"
+                        || pass.ShaderName.StartsWith("Default/Sprite", StringComparison.Ordinal)
+                        || pass.ShaderName.StartsWith("UI/", StringComparison.Ordinal)
+                        || pass.ShaderName.StartsWith("Spine/", StringComparison.Ordinal))
+                    && pass.HasHlsl)
                 {
                     for (int variantIndex = 0; variantIndex < root.Shader.OfflineVariantKeys.Count; variantIndex++)
                     {
@@ -167,9 +191,9 @@ internal static class VulkanShaderVariantCollector
                     }
                     string source = string.IsNullOrWhiteSpace(usage.Source) ? "explicit" : usage.Source;
                     // Keep the package lookup key identical to Material.KeywordKey at runtime.
-                    // Mesh layout collection carries attributes used by every pass, while a shader
-                    // manifest admits only its declared variant axes (for example StandardShadow
-                    // keeps HAS_TANGENTS but rejects HAS_NORMALS and HAS_UV).
+                    // Mesh layout collection carries attributes used by every pass; the shader's
+                    // manifest admits only its declared variant axes. The filter is shader-wide,
+                    // so all Standard passes retain the declared normal and UV axes.
                     Dictionary<string, bool>? keywords = usage.CanonicalKeywordSet != null
                         ? ParseKeywordSet(usage.CanonicalKeywordSet)
                         : usage.Keywords is Dictionary<string, bool> dictionary
@@ -227,19 +251,57 @@ internal static class VulkanShaderVariantCollector
                     string keywordSet,
                     string reason)
                 {
-                    var identity = new DescriptorIdentity(guid, stablePassId, keywordSet);
-                    if (!descriptors.TryGetValue(identity, out MutableDescriptor? descriptor))
+                    AddOne(keywordSet, reason);
+                    if (pass.ShaderName != "Default/Standard") return;
+
+                    // Normal and UV streams can vary on dynamically created meshes even
+                    // when a scene contributed only one layout for this base keyword set.
+                    // Cross the discovered bases (and default) rather than eagerly compiling
+                    // the full built-in manifest on every desktop build. Respect the same
+                    // stripper as the original usage for every generated key.
+                    if (!standardStreamKeys!.TryGetValue(keywordSet, out string[]? streamKeys))
                     {
-                        descriptor = new MutableDescriptor(
-                            guid,
-                            passName,
-                            stablePassId,
-                            keywordSet,
-                            RuntimeSlangShaderCompiler.CompilerIdentity,
-                            targetProfile);
-                        descriptors.Add(identity, descriptor);
+                        // A build may discover every stream layout for the same material.
+                        // Reuse its closure instead of parsing/sorting eight keys again for
+                        // every usage and each lighting specialization.
+                        Dictionary<string, bool> streamKeywords = ParseKeywordSet(keywordSet) ?? new(StringComparer.Ordinal);
+                        int lightingModes = backend is GraphicsBackend.Vulkan or GraphicsBackend.Metal ? 2 : 1;
+                        streamKeys = new string[lightingModes * 4];
+                        for (int lighting = 0; lighting < lightingModes; lighting++)
+                        {
+                            if (lightingModes == 2)
+                                streamKeywords["DIRECTIONAL_ONLY"] = lighting != 0;
+                            for (int mask = 0; mask < 4; mask++)
+                            {
+                                streamKeywords["HAS_NORMALS"] = (mask & 1) != 0;
+                                streamKeywords["HAS_UV"] = (mask & 2) != 0;
+                                streamKeys[lighting * 4 + mask] = root.Shader.BuildKeywordKey(streamKeywords);
+                            }
+                        }
+                        foreach (string streamKey in streamKeys)
+                            standardStreamKeys.TryAdd(streamKey, streamKeys);
                     }
-                    descriptor.Reasons.Add(reason);
+                    string streamReason = reason + ":vertex-stream-compat";
+                    foreach (string streamKey in streamKeys)
+                        if (stripper.KeepCanonicalKeywordSet(streamKey))
+                            AddOne(streamKey, streamReason);
+
+                    void AddOne(string key, string detail)
+                    {
+                        var identity = new DescriptorIdentity(guid, stablePassId, key);
+                        if (!descriptors.TryGetValue(identity, out MutableDescriptor? descriptor))
+                        {
+                            descriptor = new MutableDescriptor(
+                                guid,
+                                passName,
+                                stablePassId,
+                                key,
+                                RuntimeSlangShaderCompiler.CompilerIdentity,
+                                targetProfile);
+                            descriptors.Add(identity, descriptor);
+                        }
+                        descriptor.Reasons.Add(detail);
+                    }
                 }
             }
         }
@@ -324,12 +386,13 @@ internal static class VulkanShaderVariantCollector
         GraphicsBackend backend = GraphicsBackend.Vulkan)
     {
         ArgumentNullException.ThrowIfNull(collectedAssets);
-        stripper ??= ShaderVariantStripper.FromPipeline(UniversalRenderPipeline.Default);
+        stripper ??= ShaderVariantStripper.FromPipeline(StandardRenderPipeline.Default);
         HashSet<Guid> collectedAssetSet = new(collectedAssets);
         var shaderRoots = new Dictionary<Guid, RootBuilder>();
+        var opaqueMeshBudget = new OpaqueMeshFallbackBudget();
         QualitySettings.AntiAliasingMode buildAntiAliasing =
             EditorRegistries.GetSettings<GraphicsSettings>().AntiAliasing;
-        UniversalRenderPipelineGlobalSettings? globalSettings = UniversalRenderPipelineGlobalSettings.Active;
+        StandardRenderPipelineGlobalSettings? globalSettings = StandardRenderPipelineGlobalSettings.Active;
         if (globalSettings is { ExportShaderVariants: false })
         {
             Debug.Log("[VulkanShaderVariantCollector] ExportShaderVariants is off — skipping variant collection.");
@@ -353,6 +416,7 @@ internal static class VulkanShaderVariantCollector
                     continue;
                 if (!shaderRoots.ContainsKey(guid))
                     shaderRoots.Add(guid, new RootBuilder(shader));
+                AddRuntimeUiVertexVariants(shaderRoots[guid]);
             }
         }
         if (logLevel >= 1 && strippedShaders > 0)
@@ -377,6 +441,7 @@ internal static class VulkanShaderVariantCollector
                 {
                     if (!shaderRoots.ContainsKey(guid))
                         shaderRoots.Add(guid, new RootBuilder(shader));
+                    AddRuntimeUiVertexVariants(shaderRoots[guid]);
                     continue;
                 }
 
@@ -388,6 +453,8 @@ internal static class VulkanShaderVariantCollector
                     CollectRegisteredSceneUsages(shaderRoots, scene, entry.Path);
                     CollectScenePipelineUsages(shaderRoots, scene, entry.Path, buildAntiAliasing);
                 }
+                else if (asset is PrefabAsset prefab)
+                    CollectPrefabMeshUsages(shaderRoots, prefab, entry.Path, opaqueMeshBudget, stripper);
             }
         }
 
@@ -687,7 +754,8 @@ internal static class VulkanShaderVariantCollector
         IReadOnlyDictionary<string, bool>? materialKeywords,
         Mesh mesh,
         bool supportsBlendShapes = true,
-        bool isInstanced = false)
+        bool isInstanced = false,
+        bool useMeshSkinning = true)
     {
         ArgumentNullException.ThrowIfNull(mesh);
 
@@ -708,7 +776,7 @@ internal static class VulkanShaderVariantCollector
         keywords["HAS_COLORS"] = mesh.HasColors || mesh.HasColors32;
         keywords["HAS_BONEINDICES"] = mesh.HasBoneIndices;
         keywords["HAS_BONEWEIGHTS"] = mesh.HasBoneWeights;
-        keywords["SKINNED"] = mesh.HasBoneIndices && mesh.HasBoneWeights;
+        keywords["SKINNED"] = useMeshSkinning && mesh.HasBoneIndices && mesh.HasBoneWeights;
         keywords["BLENDSHAPES"] = supportsBlendShapes && mesh.HasBlendShapes;
         if (isInstanced)
             keywords["GPU_INSTANCING"] = true;
@@ -778,14 +846,14 @@ internal static class VulkanShaderVariantCollector
         var sink = new ShaderVariantSceneSink(
             (material, fallbackShader, fallbackGuid, source, keywords) =>
                 AddMaterialOrBuiltInUsage(shaderRoots, material, fallbackShader, fallbackGuid, source, keywords),
-            (material, mesh, source) =>
+            (material, mesh, source, useMeshSkinning, useMeshBlendShapes) =>
                 AddMaterialOrBuiltInUsage(
                     shaderRoots,
                     material,
                     Shader.LoadDefault(DefaultShader.Standard),
                     BuiltInAssets.GuidFor(DefaultShader.Standard),
                     source,
-                    CreateMeshVariantKeywords(material?._localKeywords, mesh, supportsBlendShapes: false, isInstanced: true)));
+                    CreateMeshVariantKeywords(material?._localKeywords, mesh, supportsBlendShapes: useMeshBlendShapes, isInstanced: true, useMeshSkinning: useMeshSkinning)));
         ShaderVariantSceneCollectors.CollectAll(scene, scenePath, sink);
     }
 
@@ -864,8 +932,8 @@ internal static class VulkanShaderVariantCollector
 
             if (!hasCameraAntiAliasing)
             {
-                DefaultShader? qualityShader = UniversalRenderPipeline.ResolveFallbackAntiAliasingShader(
-                    UniversalRenderPipeline.Default.AntialiasingMode,
+                DefaultShader? qualityShader = StandardRenderPipeline.ResolveFallbackAntiAliasingShader(
+                    StandardRenderPipeline.Default.AntialiasingMode,
                     projectAntiAliasing ?? QualitySettings.AntiAliasing,
                     hasCameraAntiAliasing: false);
                 if (qualityShader.HasValue)
@@ -979,7 +1047,7 @@ internal static class VulkanShaderVariantCollector
             Mesh? mesh = meshRef.Res;
             if (mesh == null)
                 continue;
-            AddRendererMaterialUsages(shaderRoots, renderer.Materials, mesh, scenePath, renderer.Identifier, supportsBlendShapes: true);
+            AddRendererMaterialUsages(shaderRoots, renderer.Materials, mesh, scenePath, renderer.Identifier, supportsBlendShapes: true, useMeshSkinning: false);
         }
 
         foreach (SkinnedMeshRenderer? renderer in scene.FindObjectsOfType<SkinnedMeshRenderer>())
@@ -991,7 +1059,18 @@ internal static class VulkanShaderVariantCollector
             Mesh? mesh = meshRef.Res;
             if (mesh == null)
                 continue;
-            AddRendererMaterialUsages(shaderRoots, renderer.Materials, mesh, scenePath, renderer.Identifier, supportsBlendShapes: false);
+            AddRendererMaterialUsages(shaderRoots, renderer.Materials, mesh, scenePath, renderer.Identifier, supportsBlendShapes: true, useMeshSkinning: true);
+        }
+
+        foreach (ParticleSystemComponent? particle in scene.FindObjectsOfType<ParticleSystemComponent>())
+        {
+            if (particle == null) continue;
+            AssetRef<Mesh> meshRef = particle.RenderMesh;
+            AssetRef<Material> materialRef = particle.Material;
+            meshRef.EnsureLoaded();
+            materialRef.EnsureLoaded();
+            if (meshRef.Res is Mesh mesh && materialRef.Res is Material material)
+                AddParticleMeshUsage(shaderRoots, material, mesh, scenePath, particle.Identifier, "scene-particle-mesh");
         }
     }
 
@@ -1022,9 +1101,11 @@ internal static class VulkanShaderVariantCollector
         Mesh mesh,
         string scenePath,
         Guid rendererId,
-        bool supportsBlendShapes)
+        bool supportsBlendShapes,
+        bool useMeshSkinning,
+        string sourceKind = "scene-mesh")
     {
-        string source = "scene-mesh:" + scenePath + ":" + rendererId.ToString("N");
+        string source = sourceKind + ":" + scenePath + ":" + rendererId.ToString("N");
         for (int materialIndex = 0; materialIndex < materials.Count; materialIndex++)
         {
             AssetRef<Material> materialRef = materials[materialIndex];
@@ -1036,7 +1117,16 @@ internal static class VulkanShaderVariantCollector
                 shaderRoots,
                 material,
                 source,
-                CreateMeshVariantKeywords(material._localKeywords, mesh, supportsBlendShapes));
+                CreateMeshVariantKeywords(material._localKeywords, mesh, supportsBlendShapes, useMeshSkinning: useMeshSkinning));
+            // Compatible Standard skinned draws may be combined at runtime when two or more
+            // matching objects appear, including repeated prefab instances.
+            if (useMeshSkinning && mesh.HasBoneIndices && mesh.HasBoneWeights &&
+                ReferenceEquals(material.Shader, Shader.LoadDefault(DefaultShader.Standard)))
+            {
+                AddMaterialUsage(shaderRoots, material, source + ":skinned-instanced",
+                    CreateMeshVariantKeywords(material._localKeywords, mesh, supportsBlendShapes,
+                        isInstanced: true, useMeshSkinning: true));
+            }
         }
     }
 
@@ -1142,6 +1232,53 @@ internal static class VulkanShaderVariantCollector
         internal string CompilerIdentity { get; } = compilerIdentity;
         internal string TargetProfile { get; } = targetProfile;
         internal SortedSet<string> Reasons { get; } = new(StringComparer.Ordinal);
+    }
+
+    private static void AddRuntimeUiVertexVariants(RootBuilder root)
+    {
+        bool isUi = root.Shader.GetPassesWithTag("RenderOrder", "UI").Count > 0;
+        bool isUnlit = string.Equals(root.Shader.Name, "Default/Unlit", StringComparison.Ordinal);
+        if (!isUi && !isUnlit)
+            return;
+
+        // StandardRenderPipeline.DrawUIItems and RenderPipeline toggle HAS_UV / HAS_UV2 / HAS_COLORS
+        // per mesh at draw time; seed those vertex-layout variants so standalone players never miss them.
+        root.Usages.Add(new VulkanShaderVariantUsage("builtin-rt:has-uv", new Dictionary<string, bool>(StringComparer.Ordinal)
+        {
+            ["HAS_UV"] = true,
+        }));
+        root.Usages.Add(new VulkanShaderVariantUsage("builtin-rt:has-colors", new Dictionary<string, bool>(StringComparer.Ordinal)
+        {
+            ["HAS_COLORS"] = true,
+        }));
+        root.Usages.Add(new VulkanShaderVariantUsage("builtin-rt:has-colors-uv", new Dictionary<string, bool>(StringComparer.Ordinal)
+        {
+            ["HAS_COLORS"] = true,
+            ["HAS_UV"] = true,
+        }));
+        if (isUi)
+        {
+            root.Usages.Add(new VulkanShaderVariantUsage("builtin-ui:has-colors-uv-uv2", new Dictionary<string, bool>(StringComparer.Ordinal)
+            {
+                ["HAS_COLORS"] = true,
+                ["HAS_UV"] = true,
+                ["HAS_UV2"] = true,
+            }));
+        }
+        if (isUnlit)
+        {
+            root.Usages.Add(new VulkanShaderVariantUsage("builtin-unlit:has-normals-uv", new Dictionary<string, bool>(StringComparer.Ordinal)
+            {
+                ["HAS_NORMALS"] = true,
+                ["HAS_UV"] = true,
+            }));
+            root.Usages.Add(new VulkanShaderVariantUsage("builtin-unlit:has-colors-normals-uv", new Dictionary<string, bool>(StringComparer.Ordinal)
+            {
+                ["HAS_COLORS"] = true,
+                ["HAS_NORMALS"] = true,
+                ["HAS_UV"] = true,
+            }));
+        }
     }
 
     private sealed class RootBuilder(Shader shader, IReadOnlyList<VulkanShaderVariantUsage>? usages = null)

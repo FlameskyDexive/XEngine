@@ -684,6 +684,7 @@ public static class ScriptCompiler
         sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
         sb.AppendLine("  <PropertyGroup>");
         sb.AppendLine("    <TargetFramework>net10.0</TargetFramework>");
+        sb.AppendLine("    <LangVersion>14.0</LangVersion>");
         // EnableDefaultItems=false stops MSBuild from auto-globbing DLLs sitting next to the
         // project; every reference is added explicitly below.
         sb.AppendLine("    <EnableDefaultItems>false</EnableDefaultItems>");
@@ -697,6 +698,12 @@ public static class ScriptCompiler
             ? $"XENGINE;XENGINE_EDITOR;{GetVersionDefine()};{GetEditorPlatformDefines()}"
             : $"XENGINE;{GetVersionDefine()}";
         sb.AppendLine($"    <DefineConstants>{defines}</DefineConstants>");
+        // NuGet packages from Directory.Build.props have to sit next to the user assembly: the SDK
+        // leaves package assemblies out of a .NET class library's output by default, and the
+        // editor's script context probes this output folder for dependencies it cannot resolve
+        // (ScriptAssemblyManager.ResolveManagedPlugin).
+        if (ProjectDeclaresPackages(project))
+            sb.AppendLine("    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>");
         sb.AppendLine("  </PropertyGroup>");
 
         sb.AppendLine("  <ItemGroup>");

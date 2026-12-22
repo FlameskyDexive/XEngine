@@ -1,6 +1,6 @@
 {
   "name": "com.xengine.gpu-animation",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "displayName": "GPU Animation",
   "description": "Animation Baker and Instancing: bake skinned-mesh animations into vertex animation textures (VAT) and render thousands of GPU-instanced animated characters. Official optional package: listed in Package Manager, not mounted until installed.",
   "installByDefault": false,

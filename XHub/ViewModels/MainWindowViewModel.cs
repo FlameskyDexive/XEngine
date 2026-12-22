@@ -63,12 +63,12 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    /// <summary>Projects-page "新建项目" shortcut with the Universal 3D template preselected.</summary>
+    /// <summary>Projects-page "新建项目" shortcut with the Standard 3D template preselected.</summary>
     [RelayCommand]
     public async Task NewProjectAsync()
     {
         SelectedPage = HubPageId.Templates;
-        await Templates.StartWizardAsync(TemplateCatalog.Universal3D);
+        await Templates.StartWizardAsync(TemplateCatalog.Standard3D);
     }
 
     public Loc Loc => Loc.Instance;

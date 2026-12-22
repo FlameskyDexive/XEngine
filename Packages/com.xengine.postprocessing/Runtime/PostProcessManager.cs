@@ -101,6 +101,16 @@ public sealed class PostProcessManager
         return false;
     }
 
+    internal void CopyActiveSettings(List<PostProcessEffectSettings> destination)
+    {
+        destination.Clear();
+        foreach (PostProcessEffectSettings settings in _stack.Values)
+        {
+            if (settings.IsEnabledAndSupported())
+                destination.Add(settings);
+        }
+    }
+
     public void ResetForTests()
     {
         _volumes.Clear();

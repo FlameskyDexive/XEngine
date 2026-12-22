@@ -1,4 +1,4 @@
-﻿#ifndef XENGINE_CG
+#ifndef XENGINE_CG
 #define XENGINE_CG
 
 #include "ShaderVariables"
@@ -23,6 +23,39 @@ vec3 linearToGammaSpace(vec3 lin)
 vec3 gammaToLinearSpace(vec3 gamma)
 {
     return gamma * (gamma * (gamma * 0.305306011 + 0.682171111) + 0.012522878);
+}
+
+// Decode only authored color RGB stored in a non-sRGB texture. Hardware-sRGB and
+// linear/HDR samples pass through exactly; alpha and data textures never enter here.
+vec3 DecodeColorTexture(vec3 sampleColor, float srgbDecode)
+{
+    if (srgbDecode <= 0.0 || _ColorSpaceParams.x > 0.5) return sampleColor;
+    vec3 low = sampleColor / 12.92;
+    vec3 high = pow(max((sampleColor + 0.055) / 1.055, vec3(0.0)), vec3(2.4));
+    return mix(high, low, lessThanEqual(sampleColor, vec3(0.04045)));
+}
+
+// Convert authored sRGB/gamma color (tints, vertex colors, un-tagged inputs) into the active
+// working color space: identity in Gamma mode, gamma->linear in Linear mode.
+vec3 XEngineToWorkingSpace(vec3 srgbColor)
+{
+    return _ColorSpaceParams.x > 0.5 ? srgbColor : gammaToLinearSpace(srgbColor);
+}
+
+// Decode a color texture sample into the active working space without double-decoding
+// hardware-sRGB textures or linearizing in Gamma mode.
+vec3 XEngineDecodeTextureColor(vec3 sampleColor, float srgbDecode)
+{
+    return DecodeColorTexture(sampleColor, srgbDecode);
+}
+
+// Convert premultiplied-alpha sRGB color to working space without over-darkening semi-transparent
+// edges (avoids (rgb * a)^2.2 = rgb^2.2 * a^2.2 error in Linear mode; identity in Gamma mode).
+vec3 XEnginePmaToWorkingSpace(vec3 pmaRgb, float alpha)
+{
+    if (_ColorSpaceParams.x > 0.5) return pmaRgb;
+    if (alpha <= 1e-5) return vec3(0.0);
+    return gammaToLinearSpace(pmaRgb / alpha) * alpha;
 }
 // ============================================================================
 
@@ -298,6 +331,39 @@ vec3 DecodeViewNormal(vec4 encoded)
 {
     vec3 viewNormal = encoded.xyz * 2.0 - 1.0;
     return normalize(mat3(XENGINE_MATRIX_I_V) * viewNormal);
+}
+
+// LOD dither cross-fade (see XEngineCG.hlsl). Fragment shaders:
+//   if (!XEngineLodDitherVisible(_LodFade, gl_FragCoord.xy)) discard;
+float XEngineBayer4x4(vec2 pixel)
+{
+    ivec2 p = ivec2(pixel) & 3;
+    int idx = p.y * 4 + p.x;
+    float b = 0.0;
+    if (idx == 0) b = 0.0; else if (idx == 1) b = 8.0; else if (idx == 2) b = 2.0; else if (idx == 3) b = 10.0;
+    else if (idx == 4) b = 12.0; else if (idx == 5) b = 4.0; else if (idx == 6) b = 14.0; else if (idx == 7) b = 6.0;
+    else if (idx == 8) b = 3.0; else if (idx == 9) b = 11.0; else if (idx == 10) b = 1.0; else if (idx == 11) b = 9.0;
+    else if (idx == 12) b = 15.0; else if (idx == 13) b = 7.0; else if (idx == 14) b = 13.0; else b = 5.0;
+    return (b + 0.5) / 16.0;
+}
+
+bool XEngineLodDitherVisible(float lodFade, vec2 pixel)
+{
+    if (lodFade == 0.0)
+        return true;
+    float threshold = XEngineBayer4x4(pixel);
+    float f = abs(lodFade);
+    return lodFade > 0.0 ? (threshold < f) : (threshold >= 1.0 - f);
+}
+
+// Shadow-caster pancake depth clamp for orthographic directional cascades: flattens upstream
+// casters that lie past the near clip plane onto the near plane instead of clipping them out.
+vec4 ApplyShadowPancakeClamp(vec4 clipPos)
+{
+    vec4 origin = XENGINE_MATRIX_P * vec4(0.0, 0.0, 0.0, 1.0);
+    if (abs(origin.w) > 0.5)
+        clipPos.z = max(clipPos.z, -clipPos.w);
+    return clipPos;
 }
 
 // Camera-centered sky dome: drop view translation so the mesh is not a world-space sphere.

@@ -4,7 +4,6 @@
 using System.IO;
 
 using ImageMagick;
-using ImageMagick.Formats;
 
 using XEngine.Runtime;
 
@@ -40,7 +39,7 @@ public sealed class PsdImporter : AssetImporter
             images.Read(ctx.AbsolutePath, MagickFormat.Psd);
             for (int i = 0; i < images.Count; i++)
             {
-                IMagickImage<byte> image = images[i];
+                var image = images[i];
                 string name = LayerName(image);
                 if (string.IsNullOrWhiteSpace(name))
                     continue;
@@ -62,11 +61,11 @@ public sealed class PsdImporter : AssetImporter
         }
     }
 
-    private static string LayerName(IMagickImage<byte> image)
+    private static string LayerName(object image)
     {
-        PsdAdditionalInfo? info = PsdAdditionalInfo.FromImage(image);
-        if (!string.IsNullOrWhiteSpace(info?.LayerName))
-            return info.LayerName;
-        return image.Label ?? "";
+        // Magick.NET selects byte or float quantum images from the package reference. Read the
+        // common Label property through reflection so the importer remains compatible with both
+        // Q8 and Q16-HDRI without a package-specific compile-time type.
+        return image.GetType().GetProperty("Label")?.GetValue(image) as string ?? string.Empty;
     }
 }

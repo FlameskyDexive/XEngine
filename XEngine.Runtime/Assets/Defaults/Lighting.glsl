@@ -3,8 +3,8 @@
 // Provides: CalculateForwardLighting(), CalculateAmbient(), ApplyFog()
 //
 // Light data lives in two BVHs (static + dynamic). Per fragment we walk both trees and
-// accumulate contributions from every light whose tight AABB contains worldPos. The single
-// directional light is uploaded separately and evaluated unconditionally (no BVH).
+// accumulate contributions from every light whose tight AABB contains worldPos. The
+// main and secondary directional lights use separate uniform slots (no BVH).
 
 #ifndef XENGINE_LIGHTING
 #define XENGINE_LIGHTING
@@ -15,6 +15,8 @@
 #include "LightBVH"
 #include "ShaderLibrary/LightCookie"
 #include "ShaderLibrary/RenderingLayers"
+#include "ShaderLibrary/BakedGI"
+#include "ShaderLibrary/HeightFog"
 
 // ============================================================
 //  Directional light (a single one per scene)
@@ -30,6 +32,16 @@ uniform float _DirectionalLightShadowNormalBias;
 uniform float _DirectionalLightShadowStrength;
 uniform float _DirectionalLightShadowQuality;
 uniform int   _DirectionalLightRenderingLayers;
+// One unshadowed, cookie-free forward fill. Color.w contains the 8-bit layer mask.
+uniform vec4 _SecondaryDirectionalDirectionIntensity;
+uniform vec4 _SecondaryDirectionalColorLayers;
+
+bool SecondaryDirectionalAffectsObject()
+{
+    return _SecondaryDirectionalDirectionIntensity.w > 0.0
+        && LightAffectsObject(int(_SecondaryDirectionalColorLayers.w))
+        && dot(_SecondaryDirectionalDirectionIntensity.xyz, _SecondaryDirectionalDirectionIntensity.xyz) > 0.0;
+}
 
 // ============================================================
 //  Local-light shadow atlas (closest N point + spot lights share these slots)
@@ -50,6 +62,9 @@ uniform vec4 _CascadeAtlasParams0;
 uniform vec4 _CascadeAtlasParams1;
 uniform vec4 _CascadeAtlasParams2;
 uniform vec4 _CascadeAtlasParams3;
+uniform float _CascadeBlendWidth;
+uniform vec4 _ShadowFadeParams;
+uniform vec4 _SubtractiveShadowColor;
 
 // Point shadows (6 faces per light). A point light occupying slot s uses indices [s*6 .. s*6+5].
 uniform mat4 _PointShadowMatrices[MAX_SHADOW_CASTERS * 6];
@@ -71,6 +86,14 @@ uniform vec4 _FogColor;
 uniform vec4 _FogParams;
 uniform vec3 _FogStates;
 
+// Exponential height fog (E1.7), packed by HeightFogPacking. _HeightFogColor.w = enabled.
+uniform vec4 _HeightFogFirstData;
+uniform vec4 _HeightFogSecondData;
+uniform vec4 _HeightFogCommonData;
+uniform vec4 _HeightFogInscatterData;
+uniform vec4 _HeightFogColor;
+uniform vec4 _HeightFogInscatteringColor;
+
 // ============================================================
 //  Ambient lighting uniforms
 // ============================================================
@@ -86,9 +109,9 @@ uniform float _AmbientStrength;
 //
 //  Replaces the per-fragment dual-BVH walk with a single cluster lookup + compact light index
 //  loop. Layout MUST stay in lockstep with ClusterLightList.cs:
-//    texel c in [0, clusterCount)        : header  (.x = floatBits(firstEntrySlot),
-//                                                   .y = floatBits(count))
-//    entry slot s (>= clusterCount * 4)  : texel s>>2, channel s&3, floatBits(encoded)
+//    texel c in [0, clusterCount)        : header  (.x = packed firstEntrySlot,
+//                                                   .y = packed count, LBVH_DecodeInt)
+//    entry slot s (>= clusterCount * 4)  : texel s>>2, channel s&3, packed(encoded)
 //    encoded > 0 -> static BVH slot (encoded-1); encoded < 0 -> dynamic slot (-encoded-1)
 //  cluster = (slice * tilesY + tileY) * tilesX + tileX, tiles in NDC space, slices exponential
 //  in view depth. When _ClusterGridParams.w == 0 the caller falls back to the BVH walk, so a
@@ -127,7 +150,7 @@ ivec2 Cluster_Header(vec3 worldPos)
     int cluster = (slice * tilesY + ty) * tilesX + tx;
     vec4 header = texelFetch(_ClusterLightList, Cluster_Coord(cluster), 0);
     // min() caps the loop so a corrupt texture cannot stall the fragment shader.
-    return ivec2(floatBitsToInt(header.x), min(floatBitsToInt(header.y), 1024));
+    return ivec2(LBVH_DecodeInt(header.x), min(LBVH_DecodeInt(header.y), 1024));
 }
 
 // Resolve one entry slot to its light. Ternary channel select avoids dynamic vector indexing
@@ -137,7 +160,7 @@ LightSample Cluster_FetchLight(int entrySlot)
     vec4 t = texelFetch(_ClusterLightList, Cluster_Coord(entrySlot >> 2), 0);
     int ch = entrySlot & 3;
     float raw = ch == 0 ? t.x : (ch == 1 ? t.y : (ch == 2 ? t.z : t.w));
-    int encoded = floatBitsToInt(raw);
+    int encoded = LBVH_DecodeInt(raw);
     if (encoded > 0)
         return LBVH_FetchLight(_StaticLightData, _StaticLightTexSize, _StaticLightTexShift, encoded - 1);
     return LBVH_FetchLight(_DynamicLightData, _DynamicLightTexSize, _DynamicLightTexShift, -encoded - 1);
@@ -166,37 +189,21 @@ vec3 GetTangentViewDir(vec3 worldPos, vec3 worldNormal, vec3 worldTangent, vec3 
 //  Shadow sampling
 // ============================================================
 
-float SampleDirectionalShadow(vec3 worldPos, vec3 worldNormal)
+float ComputeShadowFade(vec3 worldPos)
 {
-    if (_CascadeCount == 0) return 0.0;
+    if (_ShadowFadeParams.x <= 0.0) return 0.0;
+    float worldDist = length(worldPos - _WorldSpaceCameraPos.xyz) * 2.0;
+    return clamp((worldDist - _ShadowFadeParams.y) * _ShadowFadeParams.z, 0.0, 1.0);
+}
 
-    // Compare squared distance against squared cascade splits to avoid the per-fragment sqrt.
-    // worldDistance was distance(...) * 2.0, so the squared form is dot(d,d) * 4.0.
-    vec3 toCamera = worldPos - _WorldSpaceCameraPos.xyz;
-    float worldDistSq = dot(toCamera, toCamera) * 4.0;
-
+float SampleSingleDirectionalCascade(int cascadeIdx, vec3 worldPos, vec3 worldNormal)
+{
     mat4 cascadeMatrix;
     vec4 cascadeParams;
-
-    if (_CascadeCount >= 1 && worldDistSq <= _CascadeAtlasParams0.w * _CascadeAtlasParams0.w) {
-        cascadeMatrix = _CascadeShadowMatrix0;
-        cascadeParams = _CascadeAtlasParams0;
-    } else if (_CascadeCount >= 2 && worldDistSq <= _CascadeAtlasParams1.w * _CascadeAtlasParams1.w) {
-        cascadeMatrix = _CascadeShadowMatrix1;
-        cascadeParams = _CascadeAtlasParams1;
-    } else if (_CascadeCount >= 3 && worldDistSq <= _CascadeAtlasParams2.w * _CascadeAtlasParams2.w) {
-        cascadeMatrix = _CascadeShadowMatrix2;
-        cascadeParams = _CascadeAtlasParams2;
-    } else if (_CascadeCount >= 4 && worldDistSq <= _CascadeAtlasParams3.w * _CascadeAtlasParams3.w) {
-        cascadeMatrix = _CascadeShadowMatrix3;
-        cascadeParams = _CascadeAtlasParams3;
-    } else {
-        // Beyond all cascades: clamp to last available.
-        if      (_CascadeCount == 1) { cascadeMatrix = _CascadeShadowMatrix0; cascadeParams = _CascadeAtlasParams0; }
-        else if (_CascadeCount == 2) { cascadeMatrix = _CascadeShadowMatrix1; cascadeParams = _CascadeAtlasParams1; }
-        else if (_CascadeCount == 3) { cascadeMatrix = _CascadeShadowMatrix2; cascadeParams = _CascadeAtlasParams2; }
-        else                         { cascadeMatrix = _CascadeShadowMatrix3; cascadeParams = _CascadeAtlasParams3; }
-    }
+    if (cascadeIdx == 0)      { cascadeMatrix = _CascadeShadowMatrix0; cascadeParams = _CascadeAtlasParams0; }
+    else if (cascadeIdx == 1) { cascadeMatrix = _CascadeShadowMatrix1; cascadeParams = _CascadeAtlasParams1; }
+    else if (cascadeIdx == 2) { cascadeMatrix = _CascadeShadowMatrix2; cascadeParams = _CascadeAtlasParams2; }
+    else                      { cascadeMatrix = _CascadeShadowMatrix3; cascadeParams = _CascadeAtlasParams3; }
 
     if (cascadeParams.z <= 0.0) return 0.0;
 
@@ -216,12 +223,7 @@ float SampleDirectionalShadow(vec3 worldPos, vec3 worldNormal)
     float texelWorldSize = ((cascadeParams.w * 4.0) / (cascadeParams.z * atlasSize)) * 8.0;
     float currentDepth = projCoords.z - (slopeBias + texelWorldSize);
 
-    // World-normalized PCF radius: a fixed texel kernel blurs far more world space in the coarse far
-    // cascades than the fine near ones, so the softness (and the shadow) visibly jumps at each split.
-    // Scale the kernel to hold the penumbra roughly constant in world units. cascadeParams.w = world
-    // span, .z = tile resolution. Clamped so near cascades don't over-spread the 8 taps and far cascades
-    // don't collapse below the hardware tap.
-    const float shadowPenumbraWorld = 0.04; // target penumbra in world units (Tunable)
+    const float shadowPenumbraWorld = 0.04;
     float worldPerTexel = cascadeParams.w / max(cascadeParams.z, 1.0);
     float pcfRadius = clamp(shadowPenumbraWorld / worldPerTexel, 0.75, 4.0);
 
@@ -229,8 +231,49 @@ float SampleDirectionalShadow(vec3 worldPos, vec3 worldNormal)
                            currentDepth, _DirectionalLightShadowQuality, _DirectionalLightShadowStrength, pcfRadius);
 }
 
+float SampleDirectionalShadow(vec3 worldPos, vec3 worldNormal)
+{
+    if (_ReceiveShadows < 0.5 || _CascadeCount == 0) return 0.0;
+
+    vec3 toCamera = worldPos - _WorldSpaceCameraPos.xyz;
+    float worldDistSq = dot(toCamera, toCamera) * 4.0;
+    if (_ShadowFadeParams.x > 0.0 && worldDistSq > _ShadowFadeParams.x * _ShadowFadeParams.x)
+        return 0.0;
+
+    int cascadeIdx = _CascadeCount - 1;
+    float prevSplit = 0.0;
+    float currSplit = _CascadeAtlasParams0.w;
+
+    if (_CascadeCount >= 1 && worldDistSq <= _CascadeAtlasParams0.w * _CascadeAtlasParams0.w) {
+        cascadeIdx = 0; prevSplit = 0.0; currSplit = _CascadeAtlasParams0.w;
+    } else if (_CascadeCount >= 2 && worldDistSq <= _CascadeAtlasParams1.w * _CascadeAtlasParams1.w) {
+        cascadeIdx = 1; prevSplit = _CascadeAtlasParams0.w; currSplit = _CascadeAtlasParams1.w;
+    } else if (_CascadeCount >= 3 && worldDistSq <= _CascadeAtlasParams2.w * _CascadeAtlasParams2.w) {
+        cascadeIdx = 2; prevSplit = _CascadeAtlasParams1.w; currSplit = _CascadeAtlasParams2.w;
+    } else if (_CascadeCount >= 4 && worldDistSq <= _CascadeAtlasParams3.w * _CascadeAtlasParams3.w) {
+        cascadeIdx = 3; prevSplit = _CascadeAtlasParams2.w; currSplit = _CascadeAtlasParams3.w;
+    }
+
+    float shadow = SampleSingleDirectionalCascade(cascadeIdx, worldPos, worldNormal);
+
+    float blendWidth = clamp(_CascadeBlendWidth, 0.0, 0.5);
+    if (blendWidth > 0.001 && cascadeIdx + 1 < _CascadeCount) {
+        float worldDist = sqrt(worldDistSq);
+        float band = max((currSplit - prevSplit) * blendWidth, 1e-4);
+        float blendStart = currSplit - band;
+        if (worldDist > blendStart) {
+            float t = clamp((worldDist - blendStart) / band, 0.0, 1.0);
+            float nextShadow = SampleSingleDirectionalCascade(cascadeIdx + 1, worldPos, worldNormal);
+            shadow = mix(shadow, nextShadow, t);
+        }
+    }
+
+    return shadow;
+}
+
 float SamplePointShadow(LightSample L, int shadowSlot, vec3 worldPos, vec3 worldNormal)
 {
+    if (_ReceiveShadows < 0.5) return 0.0;
     vec3 lightToFrag = worldPos - L.Position;
     vec3 absDir = abs(lightToFrag);
 
@@ -267,6 +310,7 @@ float SamplePointShadow(LightSample L, int shadowSlot, vec3 worldPos, vec3 world
 
 float SampleSpotShadow(LightSample L, int shadowSlot, vec3 worldPos, vec3 worldNormal)
 {
+    if (_ReceiveShadows < 0.5) return 0.0;
     vec4 atlasParams = _SpotShadowAtlasParams[shadowSlot];
     if (atlasParams.z <= 0.0) return 0.0;
 
@@ -291,7 +335,7 @@ float SampleSpotShadow(LightSample L, int shadowSlot, vec3 worldPos, vec3 worldN
 
 float ApplyScreenSpaceShadows(float shadowFactor)
 {
-    if (_ScreenSpaceShadowsEnabled == 0)
+    if (_ReceiveShadows < 0.5 || _ScreenSpaceShadowsEnabled == 0)
         return shadowFactor;
     vec2 uv = gl_FragCoord.xy / _ScreenParams.xy;
     return shadowFactor * texture(_ScreenSpaceShadowmap, uv).r;
@@ -546,6 +590,55 @@ vec3 EvaluateDirectionalAniso(vec3 worldPos, vec3 worldNormal, vec3 viewDir,
 }
 
 // ============================================================
+//  Secondary directional BRDFs. Local-light loops and their attenuation stay unchanged.
+// ============================================================
+
+vec3 EvaluateSecondaryDirectional(vec3 worldNormal, vec3 viewDir,
+    vec3 albedo, float metallic, float roughness, float ao, vec3 F0)
+{
+    if (!SecondaryDirectionalAffectsObject()) return vec3(0.0);
+    vec3 lightDir = normalize(_SecondaryDirectionalDirectionIntensity.xyz);
+    float NdotL = max(dot(worldNormal, lightDir), 0.0);
+    if (NdotL <= 0.0) return vec3(0.0);
+    vec3 halfDir = normalize(lightDir + viewDir);
+    float NdotV = abs(dot(worldNormal, viewDir));
+    float LdotH = max(dot(lightDir, halfDir), 0.0);
+    vec3 F = FresnelSchlick(LdotH, F0);
+    vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
+    vec3 specular = DistributionGGX(worldNormal, halfDir, roughness)
+        * GeometrySmith(worldNormal, viewDir, lightDir, roughness) * F
+        / (4.0 * NdotV * NdotL + 0.0001);
+    vec3 diffuse = kD * albedo * DisneyDiffuse(NdotV, NdotL, LdotH, roughness);
+    vec3 radiance = _SecondaryDirectionalColorLayers.rgb * (_SecondaryDirectionalDirectionIntensity.w * 8.0);
+    return (diffuse + specular) * radiance * NdotL * ao;
+}
+
+vec3 EvaluateSecondaryDirectionalAniso(vec3 worldNormal, vec3 viewDir,
+    vec3 worldTangent, vec3 worldBitangent, vec3 albedo, float metallic,
+    float mt, float mb, float roughness, float ao, vec3 F0)
+{
+    if (!SecondaryDirectionalAffectsObject()) return vec3(0.0);
+    vec3 lightDir = normalize(_SecondaryDirectionalDirectionIntensity.xyz);
+    float NdotL = max(dot(worldNormal, lightDir), 0.0);
+    if (NdotL <= 0.0) return vec3(0.0);
+    vec3 halfDir = normalize(lightDir + viewDir);
+    float NdotV = abs(dot(worldNormal, viewDir));
+    float LdotH = max(dot(lightDir, halfDir), 0.0);
+    float NdotH = max(dot(worldNormal, halfDir), 0.0);
+    float TdotH = dot(worldTangent, halfDir), BdotH = dot(worldBitangent, halfDir);
+    float TdotV = dot(worldTangent, viewDir), BdotV = dot(worldBitangent, viewDir);
+    float TdotL = dot(worldTangent, lightDir), BdotL = dot(worldBitangent, lightDir);
+    float D = DistributionGGXAniso(TdotH, BdotH, NdotH, mt, mb);
+    float V = GeometrySmithAniso(TdotV, BdotV, NdotV, TdotL, BdotL, NdotL, mt, mb);
+    vec3 F = FresnelSchlick(LdotH, F0);
+    vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
+    float diffuse = DisneyDiffuse(NdotV, NdotL, LdotH, roughness) * NdotL;
+    float specular = max(0.0, (V * D) * PI * NdotL);
+    vec3 radiance = _SecondaryDirectionalColorLayers.rgb * (_SecondaryDirectionalDirectionIntensity.w * 8.0);
+    return (kD * albedo * diffuse + specular * F) * radiance * ao;
+}
+
+// ============================================================
 //  Forward lighting entry points (BVH-driven)
 // ============================================================
 
@@ -556,6 +649,7 @@ vec3 CalculateForwardLighting(vec3 worldPos, vec3 worldNormal, vec3 viewDir,
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
 
     vec3 totalLight = EvaluateDirectional(worldPos, worldNormal, viewDir, albedo, metallic, roughness, ao, F0);
+    totalLight += EvaluateSecondaryDirectional(worldNormal, viewDir, albedo, metallic, roughness, ao, F0);
 
 #ifdef XENGINE_CLUSTERED_LIGHTS
     // Clustered path: one cluster lookup + compact index loop. Superset of the BVH result;
@@ -610,6 +704,8 @@ vec3 CalculateForwardLightingAniso(vec3 worldPos, vec3 worldNormal, vec3 viewDir
 
     vec3 totalLight = EvaluateDirectionalAniso(worldPos, worldNormal, viewDir, worldTangent, worldBitangent,
                                                 albedo, metallic, mt, mb, roughness, ao, F0);
+    totalLight += EvaluateSecondaryDirectionalAniso(worldNormal, viewDir, worldTangent, worldBitangent,
+        albedo, metallic, mt, mb, roughness, ao, F0);
 
 #ifdef XENGINE_CLUSTERED_LIGHTS
     if (_ClusterGridParams.w > 0.5) {
@@ -730,19 +826,26 @@ vec3 EvaluateLocalLightTranslucent(LightSample L, vec3 worldPos, vec3 worldNorma
 //  PBR + translucency share the same attenuation and shadow.
 // ============================================================
 
-vec3 CalculateForwardLighting(vec3 worldPos, vec3 worldNormal, vec3 viewDir,
-                              vec3 albedo, float metallic, float roughness, float ao,
-                              float translucency, float scatterPower,
-                              float scatterDist, float scatterScale)
+vec3 CalculateForwardLightingWithShadowMask(vec3 worldPos, vec3 worldNormal, vec3 viewDir,
+                                            vec3 albedo, float metallic, float roughness, float ao,
+                                            float translucency, float scatterPower,
+                                            float scatterDist, float scatterScale,
+                                            float bakedShadowMask, bool suppressDirectionalForSubtractive)
 {
     roughness = ApplySpecularAA(roughness, worldNormal);
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
     bool hasTrans = translucency > 0.0;
 
-    vec3 totalLight = vec3(0.0);
+    vec3 totalLight = EvaluateSecondaryDirectional(worldNormal, viewDir, albedo, metallic, roughness, ao, F0);
+    if (hasTrans && SecondaryDirectionalAffectsObject()) {
+        vec3 scatter = CalculateTranslucency(normalize(_SecondaryDirectionalDirectionIntensity.xyz),
+            viewDir, worldNormal, translucency, scatterPower, scatterDist, scatterScale,
+            _SecondaryDirectionalColorLayers.rgb * _SecondaryDirectionalDirectionIntensity.w);
+        totalLight += scatter * albedo;
+    }
 
     // ---- Directional light ----
-    if (_DirectionalLightEnabled != 0 && LightAffectsObject(_DirectionalLightRenderingLayers)) {
+    if (!suppressDirectionalForSubtractive && _DirectionalLightEnabled != 0 && LightAffectsObject(_DirectionalLightRenderingLayers)) {
         vec3 lightDir = normalize(_DirectionalLightDirection);
         vec3 radiance = _DirectionalLightColor * (_DirectionalLightIntensity * 8.0) * SampleMainLightCookie(worldPos);
 
@@ -752,7 +855,9 @@ vec3 CalculateForwardLighting(vec3 worldPos, vec3 worldNormal, vec3 viewDir,
 #else
         float shadow = (_DirectionalLightShadowEnabled != 0)
             ? SampleDirectionalShadow(worldPos, worldNormal) : 0.0;
-        shadowFactor = ApplyScreenSpaceShadows(1.0 - shadow);
+        float shadowFade = ComputeShadowFade(worldPos);
+        float mixedAtten = XEngineMixRealtimeAndBakedShadow(shadow, bakedShadowMask, shadowFade, _BakedLightingFlags);
+        shadowFactor = ApplyScreenSpaceShadows(mixedAtten);
 #endif
 
         // PBR
@@ -780,6 +885,7 @@ vec3 CalculateForwardLighting(vec3 worldPos, vec3 worldNormal, vec3 viewDir,
         }
     }
 
+#ifndef DIRECTIONAL_ONLY
 #ifdef XENGINE_CLUSTERED_LIGHTS
     if (_ClusterGridParams.w > 0.5) {
         ivec2 header = Cluster_Header(worldPos);
@@ -818,8 +924,19 @@ vec3 CalculateForwardLighting(vec3 worldPos, vec3 worldNormal, vec3 viewDir,
                               translucency, scatterPower, scatterDist, scatterScale);
         }
     }
+#endif
 
     return totalLight;
+}
+
+vec3 CalculateForwardLighting(vec3 worldPos, vec3 worldNormal, vec3 viewDir,
+                              vec3 albedo, float metallic, float roughness, float ao,
+                              float translucency, float scatterPower,
+                              float scatterDist, float scatterScale)
+{
+    return CalculateForwardLightingWithShadowMask(
+        worldPos, worldNormal, viewDir, albedo, metallic, roughness, ao,
+        translucency, scatterPower, scatterDist, scatterScale, 1.0, false);
 }
 
 // ============================================================
@@ -835,6 +952,96 @@ vec3 CalculateAmbient(vec3 worldNormal)
     ambient += mix(_AmbientGroundColor.rgb, _AmbientSkyColor.rgb, upDot * 0.5 + 0.5) * _AmbientMode.y;
 
     return ambient;
+}
+
+// ============================================================
+//  Lambertian 2D/3D forward lighting (for Sprites/Diffuse, Spine/Diffuse, etc.)
+// ============================================================
+
+vec3 EvaluateLocalLightLambert(LightSample L, vec3 worldPos, vec3 worldNormal)
+{
+    if (!LightAffectsObject(L.RenderingLayers))
+        return vec3(0.0);
+    vec3 toLight = L.Position - worldPos;
+    float distSq = dot(toLight, toLight);
+    float range = max(L.Range, 0.0001);
+    float rangeSq = range * range;
+    if (distSq >= rangeSq)
+        return vec3(0.0);
+    float dist = sqrt(max(distSq, 1e-6));
+    vec3 lightDir = toLight / dist;
+    float NdotL = max(dot(worldNormal, lightDir), 0.0);
+    if (NdotL <= 0.0)
+        return vec3(0.0);
+
+    float normDistSq = distSq / rangeSq;
+    float window = clamp(1.0 - normDistSq * normDistSq, 0.0, 1.0);
+    window *= window;
+    float atten = window / (1.0 + 25.0 * normDistSq);
+    if (L.Type == 2)
+    {
+        float coneCos = dot(normalize(L.Direction), -lightDir);
+        if (coneCos <= L.SpotCos)
+            return vec3(0.0);
+        atten *= smoothstep(L.SpotCos, L.InnerSpotCos, coneCos);
+    }
+    return L.Color * (L.Intensity * atten * NdotL);
+}
+
+vec3 CalculateLambertLighting(vec3 worldPos, vec3 worldNormal)
+{
+    vec3 total = CalculateAmbient(worldNormal) * _AmbientStrength;
+
+    if (_DirectionalLightEnabled != 0 && LightAffectsObject(_DirectionalLightRenderingLayers))
+    {
+        float NdotL = max(dot(worldNormal, normalize(_DirectionalLightDirection)), 0.0);
+        total += _DirectionalLightColor * (_DirectionalLightIntensity * NdotL);
+    }
+
+    if (SecondaryDirectionalAffectsObject())
+    {
+        float NdotL = max(dot(worldNormal, normalize(_SecondaryDirectionalDirectionIntensity.xyz)), 0.0);
+        total += _SecondaryDirectionalColorLayers.rgb * (_SecondaryDirectionalDirectionIntensity.w * NdotL);
+    }
+
+#ifdef XENGINE_CLUSTERED_LIGHTS
+    if (_ClusterGridParams.w > 0.5)
+    {
+        ivec2 header = Cluster_Header(worldPos);
+        for (int i = 0; i < header.y; i++)
+        {
+            LightSample L = Cluster_FetchLight(header.x + i);
+            total += EvaluateLocalLightLambert(L, worldPos, worldNormal);
+        }
+        return total;
+    }
+#endif
+
+    if (_StaticLightRoot >= 0)
+    {
+        LBVH_Iter it;
+        LBVH_Begin(it, _StaticLightRoot);
+        int slot;
+        while ((slot = LBVH_Next(it, _StaticLightNodes, _StaticNodeTexSize, _StaticNodeTexShift, worldPos)) >= 0)
+        {
+            LightSample L = LBVH_FetchLight(_StaticLightData, _StaticLightTexSize, _StaticLightTexShift, slot);
+            total += EvaluateLocalLightLambert(L, worldPos, worldNormal);
+        }
+    }
+
+    if (_DynamicLightRoot >= 0)
+    {
+        LBVH_Iter it;
+        LBVH_Begin(it, _DynamicLightRoot);
+        int slot;
+        while ((slot = LBVH_Next(it, _DynamicLightNodes, _DynamicNodeTexSize, _DynamicNodeTexShift, worldPos)) >= 0)
+        {
+            LightSample L = LBVH_FetchLight(_DynamicLightData, _DynamicLightTexSize, _DynamicLightTexShift, slot);
+            total += EvaluateLocalLightLambert(L, worldPos, worldNormal);
+        }
+    }
+
+    return total;
 }
 
 // ============================================================
@@ -874,17 +1081,25 @@ vec3 ShadeSH9(vec3 n)
 //  Fog
 // ============================================================
 
+vec3 ApplyHeightFog(vec3 color, vec3 worldPos)
+{
+    vec4 fog = XEngineEvaluateHeightFog(_HeightFogFirstData, _HeightFogSecondData, _HeightFogCommonData,
+        _HeightFogInscatterData, _HeightFogColor, _HeightFogInscatteringColor,
+        worldPos, _WorldSpaceCameraPos.xyz, _DirectionalLightDirection);
+    return XEngineApplyHeightFog(color, fog);
+}
+
 vec3 ApplyFog(vec3 color, vec3 worldPos)
 {
     if (_FogStates.x + _FogStates.y + _FogStates.z < 0.5)
-        return color;
+        return ApplyHeightFog(color, worldPos);
 
     float fogCoord = length(worldPos - _WorldSpaceCameraPos.xyz);
     float xengineFog = 0.0;
     xengineFog += (fogCoord * _FogParams.z + _FogParams.w) * _FogStates.x;
     xengineFog += exp2(-fogCoord * _FogParams.y) * _FogStates.y;
     xengineFog += exp2(-fogCoord * fogCoord * _FogParams.x * _FogParams.x) * _FogStates.z;
-    return mix(_FogColor.rgb, color, clamp(xengineFog, 0.0, 1.0));
+    return ApplyHeightFog(mix(_FogColor.rgb, color, clamp(xengineFog, 0.0, 1.0)), worldPos);
 }
 
 #endif

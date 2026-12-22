@@ -12,7 +12,7 @@ using XEngine.Spine38;
 namespace XEngine.Spine38.Editor;
 
 [CustomEditor(typeof(SkeletonAnimation))]
-public sealed class SkeletonAnimationEditor : CustomEditor
+public sealed class SkeletonAnimationEditor : CustomEditor, IDisposable
 {
     private readonly SpineInspectorPreview _preview = new();
 
@@ -60,6 +60,8 @@ public sealed class SkeletonAnimationEditor : CustomEditor
         SkeletonDataAsset? previewAsset = data ?? animation.SkeletonDataAsset.ResWeak ?? animation.SkeletonDataAsset.Res;
         _preview.Draw(paper, $"{id}_pv", previewAsset, animation.AnimationName, animation.InitialSkinName);
     }
+
+    public void Dispose() => _preview.Dispose();
 
     private static int IndexOf(IReadOnlyList<string> items, string value)
     {

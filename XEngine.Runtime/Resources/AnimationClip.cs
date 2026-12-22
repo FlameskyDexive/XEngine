@@ -36,15 +36,51 @@ public sealed class AnimationClip : EngineObject, ISerializable
 {
     private float _duration;
     private float _ticksPerSecond = 1f;
+    private float _frameRate;
     private float _durationInTicks;
     private AnimationWrapMode _wrap;
+    private bool _loopTime;
+    private bool _hasExplicitLoopTime;
+    private bool _loopPose;
+    private float _cycleOffset;
     private string? _rootBonePath;
     private ClipRootMotionPolicy _rootMotionPolicy;
 
     public float Duration { get { EnsureNotDisposed(); return _duration; } set { EnsureNotDisposed(); _duration = value; } }
     public float TicksPerSecond { get { EnsureNotDisposed(); return _ticksPerSecond; } set { EnsureNotDisposed(); _ticksPerSecond = value; } }
+    /// <summary>
+    /// Nominal source/authored frames per second, independent of curve time units. Zero means
+    /// unknown (including legacy clips); reduced or nonuniform key spacing does not define FPS.
+    /// This metadata never retimes curves or changes playback duration.
+    /// </summary>
+    public float FrameRate { get { EnsureNotDisposed(); return _frameRate; } set { EnsureNotDisposed(); _frameRate = float.IsFinite(value) && value > 0f ? value : 0f; } }
     public float DurationInTicks { get { EnsureNotDisposed(); return _durationInTicks; } set { EnsureNotDisposed(); _durationInTicks = value; } }
     public AnimationWrapMode Wrap { get { EnsureNotDisposed(); return _wrap; } set { EnsureNotDisposed(); _wrap = value; } }
+
+    /// <summary>
+    /// Unity-aligned clip loop flag, independent of legacy <see cref="Wrap"/>.
+    /// Legacy serialized clips without an explicit <c>LoopTime</c> key inherit <c>Wrap == Loop</c>.
+    /// </summary>
+    public bool LoopTime
+    {
+        get { EnsureNotDisposed(); return _hasExplicitLoopTime ? _loopTime : _wrap == AnimationWrapMode.Loop; }
+        set { EnsureNotDisposed(); _loopTime = value; _hasExplicitLoopTime = true; }
+    }
+
+    /// <summary>
+    /// When true on a looping clip, blends out the start-to-end pose delta across the clip so
+    /// the last frame meets frame zero seamlessly (Unity Loop Pose).
+    /// </summary>
+    public bool LoopPose { get { EnsureNotDisposed(); return _loopPose; } set { EnsureNotDisposed(); _loopPose = value; } }
+
+    /// <summary>
+    /// Normalized phase offset applied when sampling the clip (Unity Cycle Offset, 0..1 wraps).
+    /// </summary>
+    public float CycleOffset
+    {
+        get { EnsureNotDisposed(); return _cycleOffset; }
+        set { EnsureNotDisposed(); _cycleOffset = float.IsFinite(value) ? value : 0f; }
+    }
     /// <summary>
     /// Model-relative trajectory path. LegacyAutomatic falls back when this is absent/unresolved;
     /// ExplicitBone never falls back. Disabled ignores this path. Changes take effect at Bind/SetClip.
@@ -72,6 +108,23 @@ public sealed class AnimationClip : EngineObject, ISerializable
             GenericCurve g = list[i];
             if (g.Path == path && g.TypeName == typeName && g.Property == property)
                 return g;
+        }
+        return null;
+    }
+
+    /// <summary>Step-evaluated sprite frame tracks (Unity PPtrCurve for SpriteRenderer / UIImage).</summary>
+    private List<SpriteTrack> _spriteTracks = [];
+    public List<SpriteTrack> SpriteTracks { get { EnsureNotDisposed(); return _spriteTracks; } }
+
+    public SpriteTrack? FindSpriteTrack(string path, string typeName, string property)
+    {
+        EnsureNotDisposed();
+        var list = _spriteTracks;
+        for (int i = 0; i < list.Count; i++)
+        {
+            SpriteTrack s = list[i];
+            if (s.Path == path && s.TypeName == typeName && s.Property == property)
+                return s;
         }
         return null;
     }
@@ -208,8 +261,21 @@ public sealed class AnimationClip : EngineObject, ISerializable
         Name = value.Get("Name")?.StringValue ?? "Animation";
         Duration = value.Get("Duration")?.FloatValue ?? 0;
         TicksPerSecond = value.Get("TicksPerSecond")?.FloatValue ?? 1;
+        FrameRate = value.Get("FrameRate")?.FloatValue ?? 0f;
         DurationInTicks = value.Get("DurationInTicks")?.FloatValue ?? 0;
         Wrap = (AnimationWrapMode)(value.Get("Wrap")?.IntValue ?? 0);
+        if (value.Get("LoopTime") is { } loopTimeObj)
+        {
+            _loopTime = loopTimeObj.BoolValue;
+            _hasExplicitLoopTime = true;
+        }
+        else
+        {
+            _hasExplicitLoopTime = false;
+            _loopTime = _wrap == AnimationWrapMode.Loop;
+        }
+        LoopPose = value.Get("LoopPose")?.BoolValue ?? false;
+        CycleOffset = value.Get("CycleOffset")?.FloatValue ?? 0f;
         RootBonePath = value.Get("RootBonePath")?.StringValue;
         RootMotionPolicy = (ClipRootMotionPolicy)(value.Get("RootMotionPolicy")?.IntValue ?? 0);
 
@@ -328,6 +394,31 @@ public sealed class AnimationClip : EngineObject, ISerializable
             }
         }
 
+        EchoObject? spriteList = value.Get("SpriteTracks");
+        if (spriteList != null)
+        {
+            foreach (EchoObject n in spriteList.List)
+            {
+                var track = new SpriteTrack
+                {
+                    Path = n.Get("Path")?.StringValue ?? "",
+                    TypeName = n.Get("TypeName")?.StringValue ?? nameof(SpriteRenderer),
+                    Property = n.Get("Property")?.StringValue ?? "m_Sprite",
+                };
+                EchoObject? keysObj = n.Get("Keys");
+                if (keysObj != null)
+                {
+                    foreach (EchoObject k in keysObj.List)
+                    {
+                        float t = k.Get("Time")?.FloatValue ?? 0f;
+                        AssetRef<Resources.Sprite> sp = Serializer.Deserialize<AssetRef<Resources.Sprite>>(k.Get("Sprite"), ctx);
+                        track.Keys.Add(new SpriteKeyframe(t, sp));
+                    }
+                }
+                SpriteTracks.Add(track);
+            }
+        }
+
         EchoObject? evList = value.Get("Events");
         if (evList != null)
         {
@@ -354,8 +445,16 @@ public sealed class AnimationClip : EngineObject, ISerializable
         value.Add("Name", new EchoObject(Name));
         value.Add("Duration", new EchoObject(Duration));
         value.Add("TicksPerSecond", new EchoObject(TicksPerSecond));
+        if (FrameRate > 0f)
+            value.Add("FrameRate", new EchoObject(FrameRate));
         value.Add("DurationInTicks", new EchoObject(DurationInTicks));
         value.Add("Wrap", new EchoObject((int)Wrap));
+        if (_hasExplicitLoopTime || _loopTime)
+            value.Add("LoopTime", new EchoObject(LoopTime));
+        if (_loopPose)
+            value.Add("LoopPose", new EchoObject(true));
+        if (_cycleOffset != 0f)
+            value.Add("CycleOffset", new EchoObject(_cycleOffset));
         if (RootBonePath != null)
             value.Add("RootBonePath", new EchoObject(RootBonePath));
         if (RootMotionPolicy != ClipRootMotionPolicy.LegacyAutomatic)
@@ -441,6 +540,30 @@ public sealed class AnimationClip : EngineObject, ISerializable
             value.Add("GenericCurves", genList);
         }
 
+        if (SpriteTracks.Count > 0)
+        {
+            var spriteList = EchoObject.NewList();
+            foreach (SpriteTrack s in SpriteTracks)
+            {
+                var node = EchoObject.NewCompound();
+                node.Add("Path", new EchoObject(s.Path ?? ""));
+                node.Add("TypeName", new EchoObject(s.TypeName ?? nameof(SpriteRenderer)));
+                node.Add("Property", new EchoObject(s.Property ?? "m_Sprite"));
+                var keysList = EchoObject.NewList();
+                for (int i = 0; i < s.Keys.Count; i++)
+                {
+                    SpriteKeyframe k = s.Keys[i];
+                    var kn = EchoObject.NewCompound();
+                    kn.Add("Time", new EchoObject(k.Time));
+                    kn.Add("Sprite", Serializer.Serialize(k.Sprite, ctx));
+                    keysList.ListAdd(kn);
+                }
+                node.Add("Keys", keysList);
+                spriteList.ListAdd(node);
+            }
+            value.Add("SpriteTracks", spriteList);
+        }
+
         if (Events.Count > 0)
         {
             var evList = EchoObject.NewList();
@@ -481,6 +604,72 @@ public sealed class AnimationClip : EngineObject, ISerializable
         public string TypeName = string.Empty;
         public string Property = string.Empty;
         public AnimationCurve Curve = new();
+    }
+
+    /// <summary>One timestamped sprite reference in a <see cref="SpriteTrack"/>.</summary>
+    public struct SpriteKeyframe
+    {
+        public float Time;
+        public AssetRef<Resources.Sprite> Sprite;
+
+        public SpriteKeyframe(float time, AssetRef<Resources.Sprite> sprite)
+        {
+            Time = time;
+            Sprite = sprite;
+        }
+
+        public SpriteKeyframe(float time, Resources.Sprite? sprite)
+        {
+            Time = time;
+            Sprite = sprite != null ? new AssetRef<Resources.Sprite>(sprite) : default;
+        }
+    }
+
+    /// <summary>Step-evaluated sprite frame track targeting a <see cref="SpriteRenderer"/> or <see cref="UI.UIImage"/>.</summary>
+    public sealed class SpriteTrack
+    {
+        public string Path = string.Empty;
+        public string TypeName = nameof(SpriteRenderer);
+        public string Property = "m_Sprite";
+        public List<SpriteKeyframe> Keys = [];
+
+        /// <summary>
+        /// Evaluates the active sprite at <paramref name="time"/> using Unity PPtrCurve step semantics
+        /// (the last keyframe whose <see cref="SpriteKeyframe.Time"/> &lt;= <paramref name="time"/>).
+        /// </summary>
+        public bool TryEvaluateAt(float time, out AssetRef<Resources.Sprite> sprite)
+        {
+            int n = Keys.Count;
+            if (n == 0)
+            {
+                sprite = default;
+                return false;
+            }
+            if (n == 1 || time <= Keys[0].Time)
+            {
+                sprite = Keys[0].Sprite;
+                return true;
+            }
+            if (time >= Keys[n - 1].Time)
+            {
+                sprite = Keys[n - 1].Sprite;
+                return true;
+            }
+
+            int lo = 0;
+            int hi = n - 1;
+            while (lo < hi)
+            {
+                int mid = lo + ((hi - lo + 1) >> 1);
+                if (Keys[mid].Time <= time)
+                    lo = mid;
+                else
+                    hi = mid - 1;
+            }
+
+            sprite = Keys[lo].Sprite;
+            return true;
+        }
     }
 
     /// <summary>Per-bone animation data with separate curves for each transform component.</summary>

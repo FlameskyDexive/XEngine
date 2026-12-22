@@ -19,14 +19,14 @@ public partial class AnimationClipEditorModel
         int n = 0;
         if (SelectedChannel == Channel.Generic && SelectedKeys.Count > 0)
         {
-            var g = Clip.FindGenericCurve(SelectedBonePath, SelectedKeys[0].TypeName, SelectedKeys[0].Property);
+            var g = Clip.FindGenericCurve(SelectedBonePath, SelectedTypeName, SelectedProperty);
             if (g?.Curve == null) return false;
             tmp[0] = g.Curve;
             n = 1;
         }
         else if (SelectedChannel == Channel.BlendShape && SelectedKeys.Count > 0)
         {
-            var bs = Clip.FindBlendShapeTrack(SelectedBonePath, SelectedKeys[0].Property);
+            var bs = Clip.FindBlendShapeTrack(SelectedBonePath, SelectedProperty);
             if (bs?.Weight == null) return false;
             tmp[0] = bs.Weight;
             n = 1;
@@ -45,7 +45,7 @@ public partial class AnimationClipEditorModel
 
     public bool ApplyTangentPreset(string preset)
     {
-        if (!TryGetSelectedCurve(out AnimationCurve curve, out int idx))
+        if (!CanEditSelectedTangent || !TryGetSelectedCurve(out AnimationCurve curve, out int idx))
             return false;
         KeyFrame key = curve.Keys[idx];
         switch (preset)
@@ -82,7 +82,7 @@ public partial class AnimationClipEditorModel
 
     public bool SetSelectedSideTangentMode(bool incoming, AnimationTangentMode mode)
     {
-        if (!TryGetSelectedCurve(out AnimationCurve curve, out int idx))
+        if (!CanEditSelectedTangent || !TryGetSelectedCurve(out AnimationCurve curve, out int idx))
             return false;
         KeyFrame key = curve.Keys[idx];
         if (incoming) key.InTangentMode = mode;
@@ -93,7 +93,7 @@ public partial class AnimationClipEditorModel
 
     public bool SetSelectedWeighted(bool incoming, bool on)
     {
-        if (!TryGetSelectedCurve(out AnimationCurve curve, out int idx))
+        if (!CanEditSelectedTangent || !TryGetSelectedCurve(out AnimationCurve curve, out int idx))
             return false;
         KeyFrame key = curve.Keys[idx];
         AnimationWeightedMode bit = incoming ? AnimationWeightedMode.In : AnimationWeightedMode.Out;
@@ -104,7 +104,7 @@ public partial class AnimationClipEditorModel
 
     public bool SetSelectedTangent(bool incoming, float tangent, float? weight)
     {
-        if (!TryGetSelectedCurve(out AnimationCurve curve, out int idx))
+        if (!CanEditSelectedTangent || !TryGetSelectedCurve(out AnimationCurve curve, out int idx))
             return false;
         KeyFrame key = curve.Keys[idx];
         if (incoming)

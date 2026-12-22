@@ -25,7 +25,7 @@ internal static class PostProcessMenu
         var go = HierarchyPanel.CreateGameObject("Post-process Camera", MenuContext.ActiveGameObject);
         Camera camera = go.AddComponent<Camera>();
         camera.HDR = true;
-        UniversalAdditionalCameraData data = UniversalAdditionalCameraData.GetOrAdd(camera);
+        StandardAdditionalCameraData data = StandardAdditionalCameraData.GetOrAdd(camera);
         data.RenderPostProcessing = true;
         go.AddComponent<PostProcessLayer>();
     }

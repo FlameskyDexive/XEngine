@@ -3,10 +3,21 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading;
 
 using XEngine.PaperUI;
 
 namespace XEngine.OrigamiUI;
+
+/// <summary>Presentation for a foldout container.</summary>
+public enum OrigamiFoldoutStyle
+{
+    /// <summary>Rounded card used by standalone Origami widgets.</summary>
+    Card,
+    /// <summary>Compact flat header and body used by Unity-style editor Inspectors.</summary>
+    UnityInspector,
+}
 
 /// <summary>
 /// Static entry-point for the Origami widget library.
@@ -21,6 +32,16 @@ public static partial class Origami
     [ThreadStatic] private static Stack<OrigamiTheme>? t_stack;
     [ThreadStatic] private static PaperUI.Paper? t_activePaper;
     [ThreadStatic] private static OrigamiTheme? t_activeSurfaceTheme;
+    [ThreadStatic] private static OrigamiFoldoutStyle? t_foldoutStyleOverride;
+    [ThreadStatic] private static HeaderStyle? t_headerStyleOverride;
+
+    private sealed class SurfaceLease
+    {
+        public int Generation;
+        public int Released;
+    }
+
+    private static readonly ConditionalWeakTable<PaperUI.Paper, SurfaceLease> s_surfaceLeases = new();
 
     private static OrigamiTheme _root = OrigamiTheme.CreateDefaults();
 
@@ -94,6 +115,45 @@ public static partial class Origami
 
     /// <summary>The currently active theme — top of the push stack, or <see cref="Root"/> if empty.</summary>
     public static OrigamiTheme Current => (t_stack is { Count: > 0 } s) ? s.Peek() : _root;
+
+    /// <summary>The foldout presentation used by builders created on this thread.</summary>
+    public static OrigamiFoldoutStyle CurrentFoldoutStyle => t_foldoutStyleOverride ?? OrigamiFoldoutStyle.Card;
+
+    /// <summary>
+    /// Scope a foldout presentation without changing the active theme or standalone defaults.
+    /// The style is captured when each <see cref="FoldoutBuilder"/> is created.
+    /// </summary>
+    public static FoldoutStyleScope PushFoldoutStyle(OrigamiFoldoutStyle style)
+    {
+        var previous = t_foldoutStyleOverride;
+        t_foldoutStyleOverride = style;
+        return new FoldoutStyleScope(previous);
+    }
+
+    public readonly struct FoldoutStyleScope : IDisposable
+    {
+        private readonly OrigamiFoldoutStyle? _previous;
+        internal FoldoutStyleScope(OrigamiFoldoutStyle? previous) => _previous = previous;
+        public void Dispose() => t_foldoutStyleOverride = _previous;
+    }
+
+    /// <summary>The default header presentation used by builders created on this thread.</summary>
+    public static HeaderStyle CurrentHeaderStyle => t_headerStyleOverride ?? HeaderStyle.Text;
+
+    /// <summary>Scope the default header presentation without changing explicit builder styles.</summary>
+    public static HeaderStyleScope PushHeaderStyle(HeaderStyle style)
+    {
+        var previous = t_headerStyleOverride;
+        t_headerStyleOverride = style;
+        return new HeaderStyleScope(previous);
+    }
+
+    public readonly struct HeaderStyleScope : IDisposable
+    {
+        private readonly HeaderStyle? _previous;
+        internal HeaderStyleScope(HeaderStyle? previous) => _previous = previous;
+        public void Dispose() => t_headerStyleOverride = _previous;
+    }
 
     /// <summary>True while a <see cref="SetTheme"/> transition is in progress.</summary>
     public static bool IsTransitioning => _transitionTarget != null;
@@ -194,7 +254,13 @@ public static partial class Origami
     /// <param name="deltaSeconds">Frame delta time in seconds.</param>
     public static void BeginFrame(PaperUI.Paper paper, float deltaSeconds)
     {
+        BeginFrameAt(paper, deltaSeconds, System.Diagnostics.Stopwatch.GetTimestamp());
+    }
+
+    internal static void BeginFrameAt(PaperUI.Paper paper, float deltaSeconds, long nowTicks)
+    {
         t_activePaper = paper;
+        TooltipSystem.BeginFrameAt(paper, nowTicks);
         TickTransition(deltaSeconds);
         t_activeSurfaceTheme = Current;
         DragDrop.BeginFrame(paper);
@@ -226,19 +292,48 @@ public static partial class Origami
     public static IDisposable PushOffscreenSurface()
     {
         PaperUI.Paper? previous = t_activePaper;
-        return new ActiveSurfaceScope(previous, t_activeSurfaceTheme);
+        int previousGeneration = previous == null ? 0 : GetSurfaceGeneration(previous);
+        return new ActiveSurfaceScope(previous, t_activeSurfaceTheme, previousGeneration);
     }
 
-    private sealed class ActiveSurfaceScope(PaperUI.Paper? previous, OrigamiTheme? previousTheme) : IDisposable
+    private sealed class ActiveSurfaceScope(PaperUI.Paper? previous, OrigamiTheme? previousTheme,
+        int previousGeneration) : IDisposable
     {
         private bool _restored;
         public void Dispose()
         {
             if (_restored) return;
             _restored = true;
-            t_activePaper = previous;
-            t_activeSurfaceTheme = previousTheme;
+            bool canRestore = previous != null && IsSurfaceAvailable(previous, previousGeneration);
+            t_activePaper = canRestore ? previous : null;
+            t_activeSurfaceTheme = canRestore ? previousTheme : null;
         }
+    }
+
+    internal static void NotifySurfaceReleased(PaperUI.Paper paper)
+    {
+        OrigamiUI.Modal.ReleaseSurface(paper);
+        SurfaceLease lease = s_surfaceLeases.GetValue(paper, static _ => new SurfaceLease());
+        Interlocked.Increment(ref lease.Generation);
+        Volatile.Write(ref lease.Released, 1);
+        if (ReferenceEquals(t_activePaper, paper))
+        {
+            t_activePaper = null;
+            t_activeSurfaceTheme = null;
+        }
+    }
+
+    private static int GetSurfaceGeneration(PaperUI.Paper paper)
+    {
+        SurfaceLease lease = s_surfaceLeases.GetValue(paper, static _ => new SurfaceLease());
+        return Volatile.Read(ref lease.Generation);
+    }
+
+    private static bool IsSurfaceAvailable(PaperUI.Paper paper, int generation)
+    {
+        SurfaceLease lease = s_surfaceLeases.GetValue(paper, static _ => new SurfaceLease());
+        return Volatile.Read(ref lease.Released) == 0
+            && Volatile.Read(ref lease.Generation) == generation;
     }
 
     /// <summary>
@@ -262,7 +357,7 @@ public static partial class Origami
 
     /// <summary>Begin building a foldout. Terminate with <c>.Body(...)</c> to render.</summary>
     public static FoldoutBuilder Foldout(Paper paper, string id, string label)
-        => new FoldoutBuilder(paper, id, label, Current);
+        => new FoldoutBuilder(paper, id, label, Current, CurrentFoldoutStyle);
 
     /// <summary>
     /// Begin building a scroll view of the given fixed viewport size. Terminate with
@@ -714,13 +809,14 @@ public static partial class Origami
     // ── Toggle factories ─────────────────────────────────────────
 
     /// <summary>
-    /// Begin building a generic toggle. Defaults to switch style — chain
+    /// Begin building a generic toggle. Uses the host's checkbox profile when present,
+    /// otherwise defaults to switch style. Chain
     /// <see cref="ToggleBuilder.AsCheckbox"/> / <see cref="ToggleBuilder.AsRadio"/> to switch style.
     /// </summary>
     public static ToggleBuilder Toggle(Paper paper, string id, bool value, Action<bool> setter)
         => new ToggleBuilder(paper, id, value, setter, Current);
 
-    /// <summary>Sliding-pill switch — alias for <see cref="Toggle"/> defaults.</summary>
+    /// <summary>Explicit sliding-pill switch, independent of the host's boolean presentation.</summary>
     public static ToggleBuilder Switch(Paper paper, string id, bool value, Action<bool> setter)
         => new ToggleBuilder(paper, id, value, setter, Current).AsSwitch();
 

@@ -2,12 +2,15 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
+using ModelContextProtocol.Protocol;
 using XEngine.Ai.Protocol;
 
 namespace XEngine.Ai.Server;
@@ -100,6 +103,12 @@ internal static class AiServerHostBuilderExtensions
 
         builder.Services.AddSingleton(dispatcher);
         var mcp = builder.Services.AddMcpServer().WithStdioServerTransport();
+        // Preserve the SDK's single-session services, but keep stdin ownership across host
+        // replacement. Its default cancellable wrapper can abandon a still-pending OS read.
+        // Resolve lazily: inspecting DI registrations must not start reading the process pipe.
+        builder.Services.Replace(ServiceDescriptor.Singleton<ITransport>(static services =>
+            new StreamServerTransport(RestartableStdinStream.StandardInput, new BufferedStream(Console.OpenStandardOutput()),
+                loggerFactory: services.GetRequiredService<ILoggerFactory>())));
         mcp.WithEditionTools(typeof(AiServerHost).Assembly, edition);
         foreach (var asm in extraToolAssemblies)
             mcp.WithEditionTools(asm, edition);

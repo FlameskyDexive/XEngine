@@ -8,6 +8,8 @@ internal sealed class GameViewCaptureRequestQueue<T>
 {
     private readonly List<GameViewCaptureRequest<T>> _pending = new();
 
+    internal bool HasPending => _pending.Count > 0;
+
     internal GameViewCaptureRequest<T> Request()
     {
         var request = new GameViewCaptureRequest<T>();

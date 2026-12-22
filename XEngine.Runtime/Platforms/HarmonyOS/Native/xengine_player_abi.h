@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define XENGINE_PLAYER_ABI_VERSION 8u
+#define XENGINE_PLAYER_ABI_VERSION 9u
 
 typedef struct xengine_player xengine_player;
 
@@ -61,6 +61,10 @@ typedef struct xengine_player_create_args {
     xengine_player_create_vulkan_surface_callback create_vulkan_surface;
     xengine_player_set_preferred_orientation_callback set_preferred_orientation;
     int32_t (*set_keep_screen_on)(int32_t enabled, void* context);
+    // Soft keyboard requests from the engine to the host (ABI v9): 1 shows the system keyboard,
+    // 0 hides it. Like the orientation request it is stored by the host and drained by the ArkTS
+    // poller. Returns 0 when the request was stored.
+    int32_t (*set_soft_keyboard)(int32_t show, void* context);
 } xengine_player_create_args;
 
 uint32_t xengine_player_abi_version(void);
@@ -92,6 +96,19 @@ void xengine_player_focus(xengine_player* player, int32_t focused);
 void xengine_player_tick(xengine_player* player, int64_t frame_time_nanos);
 int32_t xengine_player_text_input_active(xengine_player* player);
 int32_t xengine_player_text_input_type(xengine_player* player);
+// Soft keyboard bridge (ABI v9). The host replaces the engine field's content with the UTF-8 text
+// the system IME committed into its proxy editor; selection indices are UTF-16 code units, matching
+// ArkTS string indices. xengine_player_text_input_text copies the engine field's current text
+// (NUL terminated) into the host buffer and returns its byte length, or -1 when the buffer is too
+// small. xengine_player_end_text_input reports that the user dismissed the keyboard.
+void xengine_player_set_text_input(
+    xengine_player* player,
+    const char* utf8,
+    int32_t byte_length,
+    int32_t selection_start,
+    int32_t selection_length);
+int32_t xengine_player_text_input_text(xengine_player* player, char* utf8, int32_t capacity);
+void xengine_player_end_text_input(xengine_player* player);
 // Reports the physical orientation (XENGINE_PLAYER_ORIENTATION_*) the device rotated to so the
 // engine can resolve Screen.CurrentOrientation. Unknown values are ignored by the engine.
 void xengine_player_set_display_orientation(xengine_player* player, int32_t orientation);

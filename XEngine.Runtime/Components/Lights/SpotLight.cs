@@ -154,7 +154,7 @@ public partial class SpotLight : Light
             Position = Transform.Position,
             Direction = Transform.Forward,
             Color = new Float3(this.Color.R, this.Color.G, this.Color.B),
-            Intensity = Intensity,
+            Intensity = ResolvePhysicalIntensity(SpotAngle * 2f),
             Range = Range,
             SpotAngle = SpotAngle,
             InnerSpotAngle = InnerSpotAngle,

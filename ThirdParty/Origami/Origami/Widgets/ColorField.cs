@@ -24,6 +24,8 @@ public sealed class ColorPalette
 
     /// <summary>Called when the user clicks the + button. Return the color to add, or null to cancel.</summary>
     public Func<Color?>? OnAdd { get; set; }
+    /// <summary>Optional current-color save action for editor-owned persistent swatches.</summary>
+    public Action<Color>? OnAddColor { get; set; }
 
     /// <summary>Called after a color is removed (right-click). Index is the removed position.</summary>
     public Action<int>? OnRemoved { get; set; }
@@ -43,7 +45,7 @@ public sealed class ColorPalette
 /// HSV/RGB/Hex input modes, preview, and optional palette.
 /// No dependencies on XEngine.Editor or XEngine.Runtime - fully self-contained.
 /// </summary>
-public sealed class ColorFieldBuilder
+public sealed partial class ColorFieldBuilder
 {
     private readonly Paper _paper;
     private readonly string _id;
@@ -97,6 +99,7 @@ public sealed class ColorFieldBuilder
     public void Show()
     {
         if (Origami.IsReadOnly) _readOnly = true;
+        if (_unityStyle) { ShowUnityField(); return; }
         var font = _theme.Font;
         var ink = _theme.Ink;
         var metrics = _theme.Metrics;
@@ -249,12 +252,12 @@ public sealed class ColorFieldBuilder
 
     // ── SV Square ────────────────────────────────────────────────
 
-    private void DrawSVSquare(ElementHandle popEl, float size, float h, float s, float v, float a)
+    private void DrawSVSquare(ElementHandle popEl, float size, float h, float s, float v, float a, Action<Color>? emit = null)
     {
         var svRound = _theme.Metrics.SmallRounding;
         _paper.Box($"{_id}_cf_sv").Size(size, size)
-            .OnClick(e => SetSV(popEl, e, a))
-            .OnDragging(e => SetSV(popEl, e, a))
+            .OnClick(e => SetSV(popEl, e, a, emit))
+            .OnDragging(e => SetSV(popEl, e, a, emit))
             .Cursor(PaperCursor.Crosshair)
             .OnPostLayout((handle, rect) => _paper.Draw(ref handle, (canvas, r) =>
             {
@@ -285,14 +288,14 @@ public sealed class ColorFieldBuilder
             }));
     }
 
-    private void SetSV(ElementHandle popEl, PaperUI.Events.ElementEvent e, float a)
+    private void SetSV(ElementHandle popEl, PaperUI.Events.ElementEvent e, float a, Action<Color>? emit = null)
     {
         float ns = Math.Clamp((float)e.NormalizedPosition.X, 0, 1);
         float nv = 1f - Math.Clamp((float)e.NormalizedPosition.Y, 0, 1);
         _paper.SetElementStorage(popEl, "s", ns);
         _paper.SetElementStorage(popEl, "v", nv);
         float h = _paper.GetElementStorage(popEl, "h", 0f);
-        _setter(HSVToColor(h, ns, nv, _paper.GetElementStorage(popEl, "a", a)));
+        (emit ?? _setter)(HSVToColor(h, ns, nv, _paper.GetElementStorage(popEl, "a", a)));
     }
 
     // ── Hue Bar ──────────────────────────────────────────────────
@@ -627,11 +630,15 @@ internal sealed class ColorPickerModal : IModal
     private readonly ColorPalette? _palette;
     private readonly float _anchorX;
     private readonly float _anchorY;
+    private readonly bool _unityStyle;
+    private readonly Color _original;
+    private readonly ColorFieldEditSession? _session;
 
     public bool CloseOnBackdrop => true;
     public bool CloseOnEscape => true;
 
-    public ColorPickerModal(string id, Color value, Action<Color> setter, bool showAlpha, bool hdr, ColorPalette? palette, float anchorX, float anchorY)
+    public ColorPickerModal(string id, Color value, Action<Color> setter, bool showAlpha, bool hdr, ColorPalette? palette, float anchorX, float anchorY,
+        bool unityStyle = false, ColorFieldEditSession? session = null)
     {
         _id = id;
         _value = value;
@@ -641,17 +648,25 @@ internal sealed class ColorPickerModal : IModal
         _palette = palette;
         _anchorX = anchorX;
         _anchorY = anchorY;
+        _unityStyle = unityStyle; _original = value; _session = session;
+        if (session != null) { session.Modal = this; OnDismissed = _ => session.End?.Invoke(); }
     }
 
     public void Draw(Paper paper, int layer, int stackIndex)
     {
+        if (_session != null)
+        {
+            var current = _session.Read();
+            if (!current.HasValue) { Modal.Remove(this); _session.End?.Invoke(); return; }
+            _value = current.Value;
+        }
         var theme = Origami.Current;
         var m = theme.Metrics;
 
         using (paper.Column($"{_id}_cpmod")
             .PositionType(PositionType.SelfDirected)
             .Position(_anchorX, _anchorY)
-            .Width(300f).Height(UnitValue.Auto)
+            .Width(_unityStyle ? MathF.Min(235, MathF.Max(1, paper.Width - 16)) : 300f).Height(UnitValue.Auto)
             .BackgroundColor(theme.Popover)                 // solid Nebula popover
             .BorderColor(theme.BorderStrong).BorderWidth(1)    // bd-strong
             .Rounded(m.ContainerRounding)
@@ -664,12 +679,13 @@ internal sealed class ColorPickerModal : IModal
             var builder = new ColorFieldBuilder(paper, _id, _value, v =>
             {
                 _value = v;
-                _setter(v);
+                if (_session != null) _session.Change(v); else _setter(v);
             }, theme);
             if (!_showAlpha) builder.Alpha(false);
             if (_hdr) builder.HDR(true);
             if (_palette != null) builder.Palette(_palette);
-            builder.RenderPopover();
+            if (_unityStyle) builder.RenderUnityPopover(_original, () => { Modal.Remove(this); _session?.End?.Invoke(); });
+            else builder.RenderPopover();
         }
     }
 }

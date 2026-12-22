@@ -137,6 +137,13 @@ public struct ElementData
     /// <summary> Whether this element has one or more children that are hooked to it. An optimization flag for interaction hooking. </summary>
     public bool IsAHookedParent;
 
+    // Per-frame: MoveToRoot changed the parent from a non-root element.
+    internal bool WasReparentedToRoot;
+
+    // Per-frame: this parent contains a hooked child that MoveToRoot moved here.
+    // Lets ordinary hook propagation keep its original per-child fast path.
+    internal bool HasMovedHookedChildToRoot;
+
     /// <summary>  Tab navigation - element's position in tab order (-1 means not focusable via tab) </summary>
     public int TabIndex;
 
@@ -249,6 +256,7 @@ public struct ElementData
             ChildIndices = kids,
             IsHookedToParent = false,
             IsAHookedParent = false,
+            HasMovedHookedChildToRoot = false,
             TabIndex = -1,
             Visible = true,
             LayoutType = LayoutType.Column,

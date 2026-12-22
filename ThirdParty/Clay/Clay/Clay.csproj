@@ -24,6 +24,7 @@
     <InternalsVisibleTo Include="Clay.Tests" />
     <InternalsVisibleTo Include="DiffDebugger" />
     <InternalsVisibleTo Include="XEngine.Editor.Test" />
+    <InternalsVisibleTo Include="XEngine.Runtime" />
   </ItemGroup>
 
 </Project>

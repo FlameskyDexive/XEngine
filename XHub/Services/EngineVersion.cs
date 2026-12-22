@@ -22,14 +22,31 @@ public sealed record EngineVersion : IComparable<EngineVersion?>
     /// <summary>The version text exactly as supplied (display form, e.g. "V1.0.0a1").</summary>
     public string Display { get; private init; } = "";
 
-    public bool IsPreview => Prerelease.Length > 0;
+    public bool IsPreview => Prerelease.Length > 0 && !IsFinal;
 
     public string Channel => IsPreview ? "preview" : "stable";
+
+    /// <summary>Strict lifecycle stage for new releases; legacy prerelease tokens remain preview-compatible.</summary>
+    public string LifecycleStage => IsAlpha ? "alpha" : IsBeta ? "beta" : IsFinal ? "final" : IsRelease ? "release" : "legacy-preview";
+
+    public bool IsAlpha => IsNumberedStage('a');
+
+    public bool IsBeta => IsNumberedStage('b');
+
+    public bool IsFinal => IsNumberedStage('f');
+
+    public bool IsRelease => Prerelease.Length == 0;
+
+    public int LifecycleSequence =>
+        (IsAlpha || IsBeta || IsFinal) && int.TryParse(Prerelease[1..], out int sequence) ? sequence : 0;
 
     public string Canonical =>
         Prerelease.Length > 0 ? $"{Major}.{Minor}.{Patch}-{Prerelease}" : $"{Major}.{Minor}.{Patch}";
 
     public override string ToString() => Display;
+
+    private bool IsNumberedStage(char stage) =>
+        Prerelease.Length > 1 && Prerelease[0] == stage && int.TryParse(Prerelease[1..], out int sequence) && sequence > 0;
 
     public static bool TryParse(string? text, out EngineVersion version)
     {
@@ -207,13 +224,14 @@ public sealed record EngineVersion : IComparable<EngineVersion?>
         return (token.Length > 0 ? token[0] : '\0', number);
     }
 
-    /// <summary>Channel ordering for letter prereleases: a(lpha) &lt; b(eta) &lt; rc; unknown letters follow.</summary>
+    /// <summary>Channel ordering for letter stages: a(lpha) &lt; b(eta) &lt; rc &lt; f(inal); unknown letters follow.</summary>
     private static int PrereleaseRank(char letter) => letter switch
     {
         'a' => 1,
         'b' => 2,
         'c' or 'r' => 3, // "rc1" / legacy "c"
-        _ => 4,
+        'f' => 4,        // "f1" / "f2" final release
+        _ => 5,
     };
 
     /// <summary>True when <paramref name="project"/> was stamped by a NEWER editor than <paramref name="candidate"/> (a downgrade open).</summary>

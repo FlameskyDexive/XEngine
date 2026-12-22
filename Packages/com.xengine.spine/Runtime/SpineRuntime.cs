@@ -4,5 +4,5 @@ namespace XEngine.Spine;
 public static class SpineRuntime
 {
     public const string PackageName = "com.xengine.spine";
-    public const string Version = "0.2.0";
+    public const string Version = "0.2.2";
 }

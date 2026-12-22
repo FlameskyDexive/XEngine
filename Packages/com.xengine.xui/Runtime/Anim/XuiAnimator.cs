@@ -285,7 +285,10 @@ public sealed class XuiAnimationTicker : MonoBehaviour
     /// </remarks>
     public bool DisableWhenIdle { get; set; }
 
-    public override void Update() => Tick(Time.DeltaTime);
+    /// <summary>When true (default), transitions advance on <see cref="Time.UnscaledDeltaTime"/> so pause menus animate smoothly.</summary>
+    public bool UnscaledTime { get; set; } = true;
+
+    public override void Update() => Tick(UnscaledTime ? Time.UnscaledDeltaTime : Time.DeltaTime);
 
     /// <summary>Advances every animator under this root. Exposed so a test can step time by hand.</summary>
     public void Tick(float deltaSeconds)

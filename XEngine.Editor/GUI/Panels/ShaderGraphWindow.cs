@@ -25,6 +25,7 @@ public sealed class ShaderGraphWindow : DockPanel, IScriptReloadCleanup
 {
     public override string Title => "Shader Graph";
     public override string Icon => EditorIcons.WandMagicSparkles;
+    public override Float2 MinimumSize => new(640f, 360f);
 
     private const float ToolbarHeight = 32f;
     private const float SplitterSize = 4f;
@@ -37,6 +38,7 @@ public sealed class ShaderGraphWindow : DockPanel, IScriptReloadCleanup
     private float _sidebarWidth = 200f;
     private string? _selectedNodeId;
     private string _compileError = "";
+    private string _status = "";
     private readonly List<GraphNode> _nodes = new();
     private readonly List<GraphConnection> _wires = new();
     private readonly NodeGraphController _ctrl = new();
@@ -77,6 +79,10 @@ public sealed class ShaderGraphWindow : DockPanel, IScriptReloadCleanup
     public override bool SerializeState(JsonObject state)
     {
         state["sidebarWidth"] = _sidebarWidth;
+        state["zoom"] = _ctrl.Zoom;
+        state["panX"] = _ctrl.Pan.X;
+        state["panY"] = _ctrl.Pan.Y;
+        state["selectedNode"] = _selectedNodeId;
         return true;
     }
 
@@ -84,6 +90,13 @@ public sealed class ShaderGraphWindow : DockPanel, IScriptReloadCleanup
     {
         if (state.TryGetPropertyValue("sidebarWidth", out JsonNode? sw) && sw is JsonValue sv && sv.TryGetValue(out float sidebar))
             _sidebarWidth = Math.Clamp(sidebar, MinSidebar, MaxSidebar);
+        float zoom = 0.85f;
+        float panX = 20f, panY = 20f;
+        if (state["zoom"] is JsonValue zv && zv.TryGetValue(out float storedZoom)) zoom = storedZoom;
+        if (state["panX"] is JsonValue px && px.TryGetValue(out float storedPanX)) panX = storedPanX;
+        if (state["panY"] is JsonValue py && py.TryGetValue(out float storedPanY)) panY = storedPanY;
+        _ctrl.SetView(new Float2(panX, panY), Math.Clamp(zoom, 0.05f, 4f));
+        _selectedNodeId = state["selectedNode"]?.GetValue<string>();
     }
 
     public void SetGraph(ShaderGraphAsset? graph)
@@ -93,7 +106,12 @@ public sealed class ShaderGraphWindow : DockPanel, IScriptReloadCleanup
         _compileError = "";
         _graphDirty = true;
         if (_graph != null)
+        {
             EnsureDefaultLayout(_graph);
+            // Unity frames the graph after its first layout. NodeGraphController consumes this
+            // one-shot command on the next draw; InitialView remains the no-content fallback.
+            _ctrl.FrameAll();
+        }
         RebuildGraph();
     }
 
@@ -104,12 +122,30 @@ public sealed class ShaderGraphWindow : DockPanel, IScriptReloadCleanup
         try
         {
             _compileError = "";
-            return ShaderGraphCompiler.CompileToSource(_graph);
+            string source = ShaderGraphCompiler.CompileToSource(_graph);
+            _status = "Compiled";
+            return source;
         }
         catch (Exception ex)
         {
             _compileError = ex.Message;
+            _status = "Compile failed";
             return "";
+        }
+    }
+
+    private void SaveGraph()
+    {
+        if (_graph == null) return;
+        try
+        {
+            EditorAssetBackend.Instance?.SaveAsset(_graph);
+            _graphDirty = false;
+            _status = "Saved";
+        }
+        catch (Exception ex)
+        {
+            _status = "Save failed: " + ex.Message;
         }
     }
 
@@ -221,16 +257,24 @@ public sealed class ShaderGraphWindow : DockPanel, IScriptReloadCleanup
 
     private void DrawToolbar(Paper paper, float width, FontFile? font)
     {
-        using (paper.Row("sg_tb").Width(width).Height(ToolbarHeight).Padding(8, 4, 4, 4).Enter())
+        float actionW = width < 760f ? 196f : 286f;
+        using (paper.Row("sg_tb").Width(width).Height(ToolbarHeight).Padding(8, 4, 4, 4).RowBetween(4).Enter())
         {
             string name = _graph == null ? "No graph" : _graph.ShaderName;
             if (font != null)
-                paper.Box("sg_tb_name").Width(Math.Max(120f, width - 280f)).Height(24)
+                paper.Box("sg_tb_name").Width(Math.Max(100f, width - actionW)).Height(24)
                     .Text(name, font).TextColor(EditorTheme.Ink500)
                     .Alignment(XEngine.PaperUI.TextAlignment.MiddleLeft);
-            Origami.Button(paper, "sg_compile", "Compile", () => CompilePreview()).Show();
+            Origami.Button(paper, "sg_save", "Save", SaveGraph).Ghost().Width(52).Show();
+            Origami.Button(paper, "sg_frame", "Frame", () => _ctrl.FrameAll()).Ghost().Width(54).Show();
+            Origami.Button(paper, "sg_compile", "Compile", () => CompilePreview()).Width(66).Show();
+            if (font != null && !string.IsNullOrEmpty(_status))
+                paper.Box("sg_status").Width(88).Height(24).Text(_status, font)
+                    .TextColor(EditorTheme.Ink300).FontSize(EditorTheme.FontSizeSmall)
+                    .Alignment(XEngine.PaperUI.TextAlignment.MiddleRight).TextTruncate();
             if (!string.IsNullOrEmpty(_compileError) && font != null)
-                paper.Box("sg_err").Width(160).Height(24).Text(_compileError, font).TextColor(EditorTheme.Red400);
+                paper.Box("sg_err").Width(Math.Min(180f, Math.Max(80f, width - actionW))).Height(24)
+                    .Text(_compileError, font).TextColor(EditorTheme.Red400).TextTruncate();
         }
     }
 

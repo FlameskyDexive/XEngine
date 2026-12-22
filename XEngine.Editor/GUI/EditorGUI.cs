@@ -19,8 +19,73 @@ namespace XEngine.Editor.GUI;
 /// <summary>
 /// Shared immediate-mode building blocks for the editor's own panels and inspectors
 /// </summary>
-public static class EditorGUI
+public static partial class EditorGUI
 {
+    public enum InspectorStyleProfile { Default, Unity7, AssetUnity7 }
+
+    [ThreadStatic]
+    private static InspectorStyleProfile s_inspectorStyleProfile;
+
+    internal static InspectorStyleProfile CurrentInspectorStyleProfile => s_inspectorStyleProfile;
+    internal static bool UsesCompactInspectorStyle => s_inspectorStyleProfile != InspectorStyleProfile.Default;
+    internal static bool UsesAssetInspectorStyle => s_inspectorStyleProfile == InspectorStyleProfile.AssetUnity7;
+    internal const float CompactInspectorLeftGutterExtra = 16f;
+    internal const float CompactInspectorRightGutterExtra = 9f;
+
+    internal static float InspectorLabelWidth(float defaultWidth, float? requestedWidth = null)
+    {
+        if (requestedWidth is float explicitWidth) return explicitWidth;
+        if (!UsesCompactInspectorStyle) return defaultWidth;
+        float contextWidth = InspectorFileUnitRow.CurrentWidth;
+        if (contextWidth > 0f)
+            return ResponsiveInspectorLabelWidth(contextWidth);
+        return MathF.Max(0f, defaultWidth - 10f);
+    }
+
+    /// <summary>Unity 7's <c>EditorGUIUtility.labelWidth</c> hierarchy-mode formula:
+    /// <c>Max(Ceil(w * 0.45) - 40, 120)</c>, clamped at very narrow widths (&lt; 260 px) so the
+    /// control column keeps enough room for popup captions without clipping to a few letters.</summary>
+    internal static float ResponsiveInspectorLabelWidth(float contextWidth)
+    {
+        if (!float.IsFinite(contextWidth) || contextWidth <= 0f) return 120f;
+        float unityWidth = MathF.Max(MathF.Ceiling(contextWidth * 0.45f) - 40f, 120f);
+        float maxForControl = MathF.Max(80f, contextWidth - 140f);
+        return MathF.Min(unityWidth, maxForControl);
+    }
+
+    /// <summary>Opt shared editor controls into Inspector-only presentation without changing
+    /// standalone Origami widgets or editor windows outside the Inspector.</summary>
+    public static InspectorStyleScope PushInspectorStyleProfile(InspectorStyleProfile profile)
+    {
+        var previous = s_inspectorStyleProfile;
+        s_inspectorStyleProfile = profile;
+        var foldoutStyle = Origami.PushFoldoutStyle(profile != InspectorStyleProfile.Default
+            ? OrigamiFoldoutStyle.UnityInspector : OrigamiFoldoutStyle.Card);
+        var headerStyle = Origami.PushHeaderStyle(profile == InspectorStyleProfile.AssetUnity7
+            ? HeaderStyle.Component : HeaderStyle.Text);
+        return new InspectorStyleScope(previous, foldoutStyle, headerStyle);
+    }
+
+    public readonly struct InspectorStyleScope : IDisposable
+    {
+        private readonly InspectorStyleProfile _previous;
+        private readonly Origami.FoldoutStyleScope _foldoutStyle;
+        private readonly Origami.HeaderStyleScope _headerStyle;
+        internal InspectorStyleScope(InspectorStyleProfile previous,
+            Origami.FoldoutStyleScope foldoutStyle, Origami.HeaderStyleScope headerStyle)
+        {
+            _previous = previous;
+            _foldoutStyle = foldoutStyle;
+            _headerStyle = headerStyle;
+        }
+        public void Dispose()
+        {
+            _headerStyle.Dispose();
+            _foldoutStyle.Dispose();
+            s_inspectorStyleProfile = _previous;
+        }
+    }
+
     // =====================================================================
     //  Rows
     // =====================================================================
@@ -33,6 +98,11 @@ public static class EditorGUI
     /// </summary>
     public static void Row(Paper paper, string id, string label, Action drawControl,
         bool separator = false, float? labelWidth = null, bool compact = false, float minHeight = 0f)
+        => Row(paper, id, label, drawControl, null, separator, labelWidth, compact, minHeight);
+
+    /// <summary>A property row with optional hover help; the original overload remains available to compiled extensions.</summary>
+    public static void Row(Paper paper, string id, string label, Action drawControl, string? tooltip,
+        bool separator = false, float? labelWidth = null, bool compact = false, float minHeight = 0f)
     {
         var m = Origami.Current.Metrics;
 
@@ -42,7 +112,7 @@ public static class EditorGUI
             // padding) so hand-drawn rows line up with the reflection-drawn PropertyGrid. Compact rows
             // rely on their host column's ColBetween instead, so they take no bottom margin.
             DrawRowLine(paper, id, label, drawControl, m, labelWidth, compact, minHeight,
-                vpad: 0, bottomMargin: compact ? 0f : (m.Fields?.RowSpacing ?? m.SpacingLarge));
+                vpad: 0, bottomMargin: compact ? 0f : (m.Fields?.RowSpacing ?? m.SpacingLarge), tooltip);
             return;
         }
 
@@ -50,29 +120,42 @@ public static class EditorGUI
         using (paper.Column(id).Height(UnitValue.Auto).Margin(0, 0, 0, m.Spacing).Enter())
         {
             DrawRowLine(paper, UiId.Underscore(id, "r"), label, drawControl, m, labelWidth, compact, minHeight,
-                vpad: m.PaddingSmall, bottomMargin: 0);
+                vpad: m.PaddingSmall, bottomMargin: 0, tooltip);
             paper.Box(UiId.Underscore(id, "d")).Height(1).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
         }
     }
 
     private static void DrawRowLine(Paper paper, string id, string label, Action drawControl,
-        OrigamiMetrics m, float? labelWidth, bool compact, float minHeight, float vpad, float bottomMargin)
+        OrigamiMetrics m, float? labelWidth, bool compact, float minHeight, float vpad, float bottomMargin,
+        string? tooltip)
     {
         var font = EditorTheme.DefaultFont;
         float rh = minHeight > 0f ? minHeight : m.RowHeight;
         // Compact rows (theme editor) use a brighter, smaller label and no horizontal padding since the
         // hosting column already pads; standard rows use the muted label + a PaddingLarge gutter.
-        float hpad = compact ? 0f : m.PaddingLarge;
+        bool unityInspector = UsesCompactInspectorStyle;
+        float leftPad = compact ? 0f : m.PaddingLarge;
+        float rightPad = leftPad;
+        float effectiveLabelWidth = unityInspector && !compact
+            ? InspectorLabelWidth(m.LabelWidth, labelWidth)
+            : labelWidth ?? m.LabelWidth;
+        if (unityInspector && !compact)
+        {
+            leftPad += CompactInspectorLeftGutterExtra;
+            rightPad += CompactInspectorRightGutterExtra;
+        }
         var labelColor = compact ? EditorTheme.Ink500 : Origami.Current.Ink.C300;
         float labelSize = compact ? EditorTheme.FontSizeSmall : (m.Fields?.FontSize ?? m.FontSize);
-        using (paper.Row(id).Height(UnitValue.Auto).MinHeight(rh)
-            .Padding(hpad, hpad, vpad, vpad).RowBetween(m.Padding)
-            .Margin(0, 0, 0, bottomMargin).Enter())
+        var row = paper.Row(id).Height(UnitValue.Auto).MinHeight(rh)
+            .Padding(leftPad, rightPad, vpad, vpad).RowBetween(m.Padding)
+            .Margin(0, 0, 0, bottomMargin);
+        if (!string.IsNullOrWhiteSpace(tooltip)) row.Tooltip(tooltip);
+        using (row.Enter())
         {
             if (!string.IsNullOrEmpty(label) && font != null)
-                paper.Box(UiId.Underscore(id, "l")).Width(labelWidth ?? m.LabelWidth).Height(rh)
+                paper.Box(UiId.Underscore(id, "l")).Width(effectiveLabelWidth).Height(rh)
                     .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                    .Text(label, font).TextColor(labelColor).FontSize(labelSize)
+                .Text(label, font).TextColor(labelColor).FontSize(labelSize)
                     .Alignment(TextAlignment.MiddleLeft).TextTruncate();
 
             // The control sizes to its widget and centers via stretch margins. (A forced MinHeight here
@@ -85,17 +168,27 @@ public static class EditorGUI
     /// <summary>A settings-window row (label + control with a bottom divider by default).</summary>
     public static void SettingsRow(Paper paper, string id, string label, Action drawControl,
         bool separator = true, float? labelWidth = null, bool compact = false, float minHeight = 0f)
-        => Row(paper, id, label, drawControl, separator, labelWidth, compact, minHeight);
+        => SettingsRow(paper, id, label, drawControl, null, separator, labelWidth, compact, minHeight);
 
-    /// <summary>A label + pill-toggle settings row (respects the label gutter).</summary>
+    /// <summary>A settings row with hover help.</summary>
+    public static void SettingsRow(Paper paper, string id, string label, Action drawControl, string? tooltip,
+        bool separator = true, float? labelWidth = null, bool compact = false, float minHeight = 0f)
+        => Row(paper, id, label, drawControl, tooltip, separator, labelWidth, compact, minHeight);
+
+    /// <summary>A label + checkbox settings row (respects the label gutter).</summary>
     public static void SettingsToggle(Paper paper, string id, string label, bool value,
         Action<bool> setter, bool separator = true, bool compact = false)
+        => SettingsToggle(paper, id, label, value, setter, null, separator, compact);
+
+    /// <summary>A checkbox settings row with hover help.</summary>
+    public static void SettingsToggle(Paper paper, string id, string label, bool value,
+        Action<bool> setter, string? tooltip, bool separator = true, bool compact = false)
         => SettingsRow(paper, id, label, () =>
         {
             using (paper.Row(UiId.Underscore(id, "tw")).Height(Origami.Current.Metrics.RowHeight)
                 .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).Enter())
-                Origami.Switch(paper, UiId.Underscore(id, "sw"), value, setter).NoLabel().Show();
-        }, separator, compact: compact);
+                Origami.Checkbox(paper, UiId.Underscore(id, "sw"), value, setter).NoLabel().Show();
+        }, tooltip, separator, compact: compact);
 
     /// <summary>A label + slider settings row. The value is rounded to 2 decimals before
     /// <paramref name="setter"/> is called; <paramref name="format"/> controls the readout.</summary>
@@ -219,17 +312,19 @@ public static class EditorGUI
     {
         var font = EditorTheme.DefaultFont;
         if (font == null) return width;
+        var chrome = EditorTheme.SettingsChrome;
 
-        using (paper.Column(id).Width(width).BackgroundColor(Color.FromArgb(255, 42, 42, 42)).Enter())
+        using (paper.Column(id).Width(width).BackgroundColor(chrome.RailBackground).Enter())
         using (paper.Column(UiId.Underscore(id, "grp")).Height(UnitValue.Auto).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-            .Padding(8, 8, 10, 10).ColBetween(2).BackgroundColor(Color.FromArgb(255, 42, 42, 42)).Enter())
+            .Padding(chrome.RailPadding, chrome.RailPadding, 10, 10).ColBetween(2)
+            .BackgroundColor(chrome.RailBackground).Enter())
         {
             foreach (var (cid, label, icon) in cats)
             {
                 bool on = cid == active;
                 using (paper.Row(UiId.Underscore(id, cid)).Height(rowHeight).Rounded(3).Padding(10, 10, 0, 0)
-                    .BackgroundColor(on ? EditorTheme.Selected : Color.Transparent)
-                    .Hovered.BackgroundColor(on ? EditorTheme.Selected : EditorTheme.Hover).End()
+                    .BackgroundColor(on ? chrome.SelectionBackground : Color.Transparent)
+                    .Hovered.BackgroundColor(on ? chrome.SelectionBackground : chrome.HoverBackground).End()
                     .OnClick(cid, (c, _) => onSelect(c))
                     .Enter())
                 {
@@ -250,15 +345,37 @@ public static class EditorGUI
     /// variant (theme editor) is shorter and sits flush-left since its host column already pads.</summary>
     public static void SectionHeader(Paper paper, string id, string text, bool first = false, bool compact = false)
     {
-        var font = EditorTheme.FontSemiBold ?? EditorTheme.DefaultFont;
+        bool unityInspector = UsesCompactInspectorStyle;
+        var font = unityInspector ? EditorTheme.DefaultFont : EditorTheme.FontSemiBold ?? EditorTheme.DefaultFont;
         if (font == null) return;
+
+        if (UsesAssetInspectorStyle)
+        {
+            var chrome = Origami.Current.AssetInspector ?? EditorTheme.AssetInspectorChrome;
+            float assetTopGap = first ? chrome.SectionTopGap : chrome.SectionTopGap + 2f;
+            paper.Box(id).Height(chrome.SectionHeight)
+                .Margin(0, 0, assetTopGap, chrome.SectionBottomGap)
+                .Padding(chrome.SectionPadding, chrome.SectionPadding, 0, 0)
+                .Rounded(chrome.SectionRadius)
+                .BackgroundColor(chrome.SectionBackground)
+                .BorderColor(chrome.SectionBorder).BorderWidth(chrome.PreviewBorderWidth)
+                .Hovered.BackgroundColor(chrome.SectionHover).End()
+                .IsNotInteractable()
+                .Text(text, font).TextColor(chrome.SectionText)
+                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
+            return;
+        }
+
         var m = Origami.Current.Metrics;
-        float h = compact ? 18f : 22f;
-        float leftPad = compact ? 0f : m.PaddingLarge;
-        float topGap = compact ? (first ? 0f : EditorTheme.Spacing * 2f) : (first ? 2f : 14f);
-        float botGap = compact ? EditorTheme.Spacing : 4f;
+        float h = compact || unityInspector ? 18f : 22f;
+        float leftPad = compact ? 0f : unityInspector ? 24f : m.PaddingLarge;
+        float topGap = unityInspector
+            ? (first ? 4f : 8f)
+            : compact ? (first ? 0f : EditorTheme.Spacing * 2f) : (first ? 2f : 14f);
+        float botGap = unityInspector ? 2f : compact ? EditorTheme.Spacing : 4f;
         paper.Box(id).Height(h).Margin(leftPad, 0, topGap, botGap).IsNotInteractable()
-            .Text(text.ToUpperInvariant(), font).TextColor(EditorTheme.AccentText)
+            .Text(unityInspector ? text : text.ToUpperInvariant(), font)
+            .TextColor(unityInspector ? EditorTheme.Ink400 : EditorTheme.AccentText)
             .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
     }
 
@@ -276,6 +393,36 @@ public static class EditorGUI
     public static void Group(Paper paper, string id, string? title, Action body, string? icon = null)
     {
         var m = Origami.Current.Metrics;
+        if (UsesCompactInspectorStyle)
+        {
+            using (paper.Column(id).Height(UnitValue.Auto)
+                .Margin(m.PaddingLarge, m.PaddingLarge, 0, m.SpacingSmall).Enter())
+            {
+                var profileFont = EditorTheme.DefaultFont;
+                if (!string.IsNullOrEmpty(title) && profileFont != null)
+                {
+                    using (paper.Row(UiId.Underscore(id, "gh")).Height(20).RowBetween(m.SpacingSmall)
+                        .IsNotInteractable().Enter())
+                    {
+                        if (!string.IsNullOrEmpty(icon))
+                            paper.Box(UiId.Underscore(id, "gi")).Width(16).Height(20).IsNotInteractable()
+                                .Text(icon, profileFont).TextColor(EditorTheme.Ink400)
+                                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter);
+                        paper.Box(UiId.Underscore(id, "gt")).Height(20).IsNotInteractable()
+                            .Text(title, profileFont).TextColor(EditorTheme.Ink400)
+                            .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
+                    }
+                    paper.Box(UiId.Underscore(id, "gd")).Height(1)
+                        .BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
+                }
+
+                using (paper.Column(UiId.Underscore(id, "gb")).Height(UnitValue.Auto)
+                    .Padding(0, 0, m.SpacingSmall, m.SpacingSmall).Enter())
+                    body();
+            }
+            return;
+        }
+
         using (paper.Column(id).Height(UnitValue.Auto)
             .Margin(m.PaddingLarge, m.PaddingLarge, 0, m.SpacingLarge)
             .Rounded(10).Clip()
@@ -301,6 +448,23 @@ public static class EditorGUI
             using (paper.Column(UiId.Underscore(id, "gb")).Height(UnitValue.Auto)
                 .Padding(m.SpacingSmall, m.SpacingSmall, m.SpacingMedium, m.SpacingMedium).Enter())
                 body();
+        }
+    }
+
+    /// <summary>Compact neutral title used by Unity-style Inspector asset editors.</summary>
+    public static void InspectorTitle(Paper paper, string id, string title, string? icon = null)
+    {
+        var font = EditorTheme.FontSemiBold ?? EditorTheme.DefaultFont;
+        if (font == null) return;
+        using (paper.Row(id).Width(UnitValue.Stretch()).Height(24).Padding(6, 6, 0, 0).RowBetween(6).Enter())
+        {
+            if (!string.IsNullOrEmpty(icon))
+                paper.Box(UiId.Underscore(id, "i")).Width(16).Height(24).IsNotInteractable()
+                    .Text(icon, font).TextColor(EditorTheme.Ink400).FontSize(11)
+                    .Alignment(TextAlignment.MiddleCenter);
+            paper.Box(UiId.Underscore(id, "t")).Width(UnitValue.Stretch()).Height(24).IsNotInteractable()
+                .Text(title, font).TextColor(EditorTheme.Ink500).FontSize(12)
+                .Alignment(TextAlignment.MiddleLeft).TextTruncate();
         }
     }
 

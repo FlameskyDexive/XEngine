@@ -1,6 +1,6 @@
 ---
 name: inspect-volume
-description: Read a Universal VolumeProfile (.volumeprofile) offline via volume_inspect. Echo text, journal-safe.
+description: Read a VolumeProfile (.volumeprofile) offline via volume_inspect. Echo text, journal-safe.
 ---
 
 # inspect-volume

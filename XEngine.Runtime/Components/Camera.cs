@@ -83,9 +83,55 @@ public partial class Camera : MonoBehaviour
 {
     // A render invocation may view a scene without owning an object in its hierarchy.
     [SerializeIgnore] internal Scene? RenderSceneOverride;
+    [SerializeIgnore] private List<RenderPipeline>? _renderResourceOwners;
+    [SerializeIgnore] internal CameraRenderView? RenderViewOverride;
+    [SerializeIgnore] private List<CameraRenderView>? _renderViews;
     /// <summary>Scene being rendered during a pipeline invocation, otherwise the owning scene.
     /// Effects and render extensions should use this instead of GameObject.Scene.</summary>
     public Scene? RenderScene => RenderSceneOverride ?? Scene;
+
+    // A camera may have used several pipelines before destruction. Remember only real owners,
+    // independently of the current Pipeline field, and release on the normal component lifecycle.
+    internal void RegisterRenderResourceOwner(RenderPipeline pipeline)
+    {
+        EnsureNotDisposed();
+        _renderResourceOwners ??= new List<RenderPipeline>(1);
+        if (!_renderResourceOwners.Contains(pipeline))
+            _renderResourceOwners.Add(pipeline);
+    }
+
+    internal void RegisterRenderView(CameraRenderView view)
+    {
+        EnsureNotDisposed();
+        _renderViews ??= new List<CameraRenderView>(1);
+        _renderViews.Add(view);
+    }
+
+    internal void UnregisterRenderView(CameraRenderView view) => _renderViews?.Remove(view);
+
+    public override void OnDispose()
+    {
+        SurfaceCacheGiRuntime.Reset(this);
+        try
+        {
+            // Dispose removes itself from this list. Views may outlive the panel's current scene.
+            while (_renderViews is { Count: > 0 })
+                _renderViews[^1].Dispose();
+            if (_renderResourceOwners != null)
+            {
+                for (int i = 0; i < _renderResourceOwners.Count; i++)
+                {
+                    try { _renderResourceOwners[i].ReleaseCameraResources(this); }
+                    catch (Exception exception) { Debug.LogError($"Camera resource cleanup failed: {exception.Message}"); }
+                }
+                _renderResourceOwners.Clear();
+            }
+        }
+        finally
+        {
+            base.OnDispose();
+        }
+    }
 
     public List<ImageEffect> Effects = [];
 
@@ -95,6 +141,12 @@ public partial class Camera : MonoBehaviour
 
     public enum ProjectionType { Perspective, Orthographic }
     public ProjectionType ProjectionMode = ProjectionType.Perspective;
+
+    /// <summary>Unity-compatible transparency sort mode. <see cref="TransparencySortMode.Default"/> sorts
+    /// perspective cameras by 3D distance and orthographic cameras along the camera forward axis.</summary>
+    public enum TransparencySortMode { Default, Perspective, Orthographic, CustomAxis }
+    public TransparencySortMode TransparencySort = TransparencySortMode.Default;
+    public Float3 TransparencySortAxis = Float3.UnitZ;
 
     public float FieldOfView = 60f;
     public float OrthographicSize = 0.5f;
@@ -128,8 +180,10 @@ public partial class Camera : MonoBehaviour
 
     public bool IsOrthographic => ProjectionMode == ProjectionType.Orthographic;
 
-    private float _aspect;
-    private bool _customAspect;
+    // Imported source-camera aspects survive prefab serialization while staying out of the
+    // Inspector's authored fields; the public property remains the supported control surface.
+    [SerializeField, HideInInspector] private float _aspect;
+    [SerializeField, HideInInspector] private bool _customAspect;
 
     // The projection matrix used for rendering. May be jittered by TAA.
     private Float4x4 _projectionMatrix;
@@ -227,6 +281,7 @@ public partial class Camera : MonoBehaviour
     /// </summary>
     public override void OnDisable()
     {
+        SurfaceCacheGiRuntime.Reset(this);
         foreach (var effect in _lastActiveEffects)
         {
             if (effect == null) continue;
@@ -313,7 +368,7 @@ public partial class Camera : MonoBehaviour
 
     public void Render(in RenderingData? data = null)
     {
-        RenderPipeline pipeline = Pipeline ?? UniversalRenderPipeline.Default;
+        RenderPipeline pipeline = Pipeline ?? StandardRenderPipeline.Default;
         pipeline.Render(this, data ?? new());
     }
 

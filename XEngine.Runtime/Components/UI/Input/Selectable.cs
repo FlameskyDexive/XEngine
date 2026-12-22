@@ -183,11 +183,11 @@ public class Selectable : UIBehaviour,
     [SerializeField] private Color _selectedColor    = new(0.96f, 0.96f, 0.96f, 1f);
     [SerializeField] private Color _disabledColor    = new(0.78f, 0.78f, 0.78f, 0.5f);
 
-    public Color NormalColor      { get => _normalColor;      set { _normalColor = value;      RefreshState(immediate: false); } }
-    public Color HighlightedColor { get => _highlightedColor; set { _highlightedColor = value; RefreshState(immediate: false); } }
-    public Color PressedColor     { get => _pressedColor;     set { _pressedColor = value;     RefreshState(immediate: false); } }
-    public Color SelectedColor    { get => _selectedColor;    set { _selectedColor = value;    RefreshState(immediate: false); } }
-    public Color DisabledColor    { get => _disabledColor;    set { _disabledColor = value;    RefreshState(immediate: false); } }
+    public Color NormalColor      { get => _normalColor;      set { _normalColor = value;      RefreshState(immediate: true); } }
+    public Color HighlightedColor { get => _highlightedColor; set { _highlightedColor = value; RefreshState(immediate: true); } }
+    public Color PressedColor     { get => _pressedColor;     set { _pressedColor = value;     RefreshState(immediate: true); } }
+    public Color SelectedColor    { get => _selectedColor;    set { _selectedColor = value;    RefreshState(immediate: true); } }
+    public Color DisabledColor    { get => _disabledColor;    set { _disabledColor = value;    RefreshState(immediate: true); } }
 
     /// <summary>Seconds the tint takes to lerp to a new target color. 0 = snap.</summary>
     [SerializeField] private float _transitionDuration = 0.08f;
@@ -234,7 +234,7 @@ public class Selectable : UIBehaviour,
     public override void Update()
     {
         if (!Application.IsPlaying) return;
-        if (_transition == Transition.SpriteSwap) return;
+        if (_transition != Transition.ColorTint) return;
         ISelectableGraphic? target = ResolveGraphicTarget();
         if (target == null) return;
 
@@ -247,7 +247,8 @@ public class Selectable : UIBehaviour,
             return;
         }
 
-        _transitionElapsed += Time.DeltaTime;
+        // UnscaledDeltaTime ensures pause menus (Time.TimeScale == 0) still transition smoothly.
+        _transitionElapsed += Time.UnscaledDeltaTime;
         float t = Maths.Clamp(_transitionElapsed / dur, 0f, 1f);
         _displayedColor = Color.Lerp(_fromColor, _toColor, t);
         target.Color = _displayedColor;
@@ -327,12 +328,15 @@ public class Selectable : UIBehaviour,
 
         Rect sourceRect = GameObject.RectTransform?.ComputedRect ?? default;
         Float2 source = (sourceRect.Min + sourceRect.Max) * 0.5f;
+        GameCanvas? myCanvas = GetCanvas();
         Selectable? best = null;
         float bestScore = float.MaxValue;
         foreach (GameObject go in scene.ActiveObjects)
         {
             Selectable? candidate = go.GetComponent<Selectable>();
             if (candidate == null || ReferenceEquals(candidate, this) || !candidate.EnabledInHierarchy || !candidate.IsInteractable()) continue;
+            if (candidate.NavigationSettings.NavigationMode == Navigation.Mode.None) continue;
+            if (myCanvas != null && !ReferenceEquals(candidate.GetCanvas(), myCanvas)) continue;
             RectTransform? rt = go.RectTransform;
             if (rt == null) continue;
             Rect rect = rt.ComputedRect;
@@ -365,6 +369,8 @@ public class Selectable : UIBehaviour,
         if (next == _currentState && !immediate) return;
 
         _currentState = next;
+        if (_transition == Transition.None)
+            return;
         if (_transition == Transition.SpriteSwap)
         {
             ApplySpriteSwap();
@@ -382,7 +388,7 @@ public class Selectable : UIBehaviour,
 
         _fromColor = _displayedColor;
         _toColor = targetColor;
-        bool instant = immediate || _transition == Transition.None;
+        bool instant = immediate || _transitionDuration <= 0f;
         _transitionElapsed = instant ? float.PositiveInfinity : 0f;
 
         ISelectableGraphic? target = ResolveGraphicTarget();
@@ -400,6 +406,11 @@ public class Selectable : UIBehaviour,
             return _resolvedGraphicTarget = component;
         if (_targetGraphic != null)
             return _resolvedGraphicTarget = _targetGraphic;
+        foreach (MonoBehaviour mb in GameObject.GetComponents<MonoBehaviour>())
+        {
+            if (mb is ISelectableGraphic graphic)
+                return _resolvedGraphicTarget = graphic;
+        }
         return _resolvedGraphicTarget = GetComponent<UIImage>();
     }
 

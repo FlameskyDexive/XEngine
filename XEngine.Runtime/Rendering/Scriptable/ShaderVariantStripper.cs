@@ -9,7 +9,7 @@ using XEngine.Runtime.Resources;
 namespace XEngine.Runtime.Rendering;
 
 /// <summary>
-/// Keywords owned by optional Universal Features. Player-build collection drops variants that
+/// Keywords owned by optional Standard pipeline Features. Player-build collection drops variants that
 /// enable these when the matching Feature is absent or disabled (M19).
 /// </summary>
 public static class ShaderStripKeywords
@@ -30,10 +30,10 @@ public enum ShaderStripFeature : uint
 }
 
 /// <summary>
-/// Pre-filters shader variants from <see cref="UniversalRenderPipelineAsset"/> + enabled <see cref="RendererFeature"/>s.
+/// Pre-filters shader variants from <see cref="StandardRenderPipelineAsset"/> + enabled <see cref="RendererFeature"/>s.
 /// Editor import still compiles every declared variant; player CollectForBuild drops Feature-owned
 /// shaders, DeferredLighting unless Deferred or DeferredPlus, and keyword combinations
-/// that cannot run. <see cref="UniversalRenderPipelineGlobalSettings"/> gates the whole pass
+/// that cannot run. <see cref="StandardRenderPipelineGlobalSettings"/> gates the whole pass
 /// (StripUnusedVariants) and the 2D family (Strip2DUnusedVariants). Not a hot path (build /
 /// collect time).
 /// </summary>
@@ -41,7 +41,7 @@ public sealed class ShaderVariantStripper
 {
     private readonly bool _strip;
     private readonly ShaderStripFeature _enabled;
-    // Snapshot of UniversalRenderPipelineGlobalSettings at construction; a null settings asset
+    // Snapshot of StandardRenderPipelineGlobalSettings at construction; a null settings asset
     // (legacy projects) keeps the pre-settings behavior exactly.
     private readonly bool _stripAll;
     private readonly bool _alwaysKeep2D;
@@ -50,7 +50,7 @@ public sealed class ShaderVariantStripper
     {
         _strip = strip;
         _enabled = enabled;
-        UniversalRenderPipelineGlobalSettings? settings = UniversalRenderPipelineGlobalSettings.Active;
+        StandardRenderPipelineGlobalSettings? settings = StandardRenderPipelineGlobalSettings.Active;
         _stripAll = strip && (settings?.StripUnusedVariants ?? true);
         // No settings asset → old feature-mask behavior; with one → Unity 6.7 default keeps the
         // 2D family unless Strip2DUnusedVariants is explicitly on.
@@ -82,7 +82,7 @@ public sealed class ShaderVariantStripper
         return new ShaderVariantStripper(strip: true, enabled);
     }
 
-    internal static ShaderVariantStripper FromPipeline(UniversalRenderPipeline? pipeline)
+    internal static ShaderVariantStripper FromPipeline(StandardRenderPipeline? pipeline)
     {
         ShaderVariantStripper features = FromFeatures(pipeline?.RendererFeatures);
         ShaderStripFeature enabled = features.EnabledFeatures;

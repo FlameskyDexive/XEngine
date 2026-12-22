@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using XEngine.Runtime.Resources;
 using XEngine.Vector;
 
 namespace XEngine.Runtime.ParticleSystem.Modules;
@@ -18,7 +19,10 @@ public enum EmissionShape
     Circle,
     Sphere,
     Box,
-    Cone
+    Cone,
+    Hemisphere,
+    Donut,
+    Mesh
 }
 
 /// <summary>
@@ -71,7 +75,9 @@ public class EmissionModule : ParticleSystemModule
     public float RadiusThickness = 1f;
     public float Arc = 360f;                 // Circle/cone arc in degrees, beginning at +X
     public float ConeAngle = 25.0f;          // For Cone (in degrees)
-    public bool EmitFromShell = false;       // For Sphere, Circle (emit from surface only)
+    public float DonutRadius = 0.25f;        // For Donut minor tube radius
+    public AssetRef<Mesh> ShapeMesh;         // For Mesh surface emission
+    public bool EmitFromShell = false;       // For Sphere, Circle, Hemisphere (emit from surface only)
     public Float3 BoxSize = Float3.One;      // For Box
 
     [NonSerialized]
@@ -278,6 +284,79 @@ public class EmissionModule : ParticleSystemModule
                         1f,
                         MathF.Sin(angle) * spread
                     ));
+                }
+                break;
+
+            case EmissionShape.Hemisphere:
+                {
+                    Float3 d = RandomDirection(random);
+                    if (ShapeUsesZAxis)
+                        d.Z = MathF.Abs(d.Z);
+                    else
+                        d.Y = MathF.Abs(d.Y);
+                    direction = d;
+                    float r = EmitFromShell ? Radius : MathF.Cbrt(random.NextSingle()) * Radius;
+                    position = direction * r;
+                }
+                break;
+
+            case EmissionShape.Donut:
+                {
+                    float majorAngle = random.NextSingle() * Math.Clamp(Arc, 0f, 360f) * (MathF.PI / 180f);
+                    float minorAngle = random.NextSingle() * 2f * MathF.PI;
+                    float tubeR = EmitFromShell ? DonutRadius : MathF.Sqrt(random.NextSingle()) * DonutRadius;
+                    float ringR = MathF.Max(0f, Radius) + MathF.Cos(minorAngle) * tubeR;
+                    float cosMaj = MathF.Cos(majorAngle);
+                    float sinMaj = MathF.Sin(majorAngle);
+                    if (ShapeUsesZAxis)
+                    {
+                        position = new Float3(cosMaj * ringR, sinMaj * ringR, MathF.Sin(minorAngle) * tubeR);
+                        direction = Float3.Normalize(new Float3(cosMaj * MathF.Cos(minorAngle), sinMaj * MathF.Cos(minorAngle), MathF.Sin(minorAngle)));
+                    }
+                    else
+                    {
+                        position = new Float3(cosMaj * ringR, MathF.Sin(minorAngle) * tubeR, sinMaj * ringR);
+                        direction = Float3.Normalize(new Float3(cosMaj * MathF.Cos(minorAngle), MathF.Sin(minorAngle), sinMaj * MathF.Cos(minorAngle)));
+                    }
+                }
+                break;
+
+            case EmissionShape.Mesh:
+                {
+                    Mesh? mesh = ShapeMesh.Res;
+                    if (mesh != null && mesh.Vertices != null && mesh.Vertices.Length > 0)
+                    {
+                        Float3[] verts = mesh.Vertices;
+                        uint[]? indices = mesh.Indices;
+                        if (indices != null && indices.Length >= 3)
+                        {
+                            int tri = random.Next(0, indices.Length / 3) * 3;
+                            uint i0 = indices[tri];
+                            uint i1 = indices[tri + 1];
+                            uint i2 = indices[tri + 2];
+                            if (i0 < verts.Length && i1 < verts.Length && i2 < verts.Length)
+                            {
+                                float r1 = random.NextSingle();
+                                float r2 = random.NextSingle();
+                                if (r1 + r2 > 1f) { r1 = 1f - r1; r2 = 1f - r2; }
+                                float r0 = 1f - r1 - r2;
+                                position = verts[i0] * r0 + verts[i1] * r1 + verts[i2] * r2;
+                                Float3 n = Float3.Cross(verts[i1] - verts[i0], verts[i2] - verts[i0]);
+                                direction = Float3.LengthSquared(n) > 1e-8f ? Float3.Normalize(n) : Float3.UnitY;
+                                break;
+                            }
+                        }
+                        int vi = random.Next(0, verts.Length);
+                        position = verts[vi];
+                        direction = mesh.Normals != null && vi < mesh.Normals.Length && Float3.LengthSquared(mesh.Normals[vi]) > 1e-6f
+                            ? Float3.Normalize(mesh.Normals[vi])
+                            : Float3.UnitY;
+                    }
+                    else
+                    {
+                        position = Float3.Zero;
+                        direction = RandomDirection(random);
+                    }
                 }
                 break;
         }

@@ -35,11 +35,18 @@ public sealed class TextFieldBuilder
     private UnitValue _width = UnitValue.Stretch();
     private float _height = 24f;
     private bool _toolbar;
+    private bool _toolbarStripEnd;
     private float? _fontSize;
+    private OrigamiSearchFieldStyle? _searchStyle;
+    private IOrigamiIcon? _searchIcon, _clearIcon;
+    private Action? _searchIconClick;
     private bool _readOnly;
+    private bool _disabled;
     private int _maxLength;
     private string _placeholder = "";
     private bool _selectAllOnFocus;
+    private bool _focusOnShow;
+    private Action<ElementHandle>? _focusTarget;
     private Func<ITextInputEditSession>? _editSessionFactory;
     private bool _mono;
     private string? _suffixText;
@@ -69,6 +76,7 @@ public sealed class TextFieldBuilder
 
     // Behaviour
     private bool _submitOnEnter;
+    private bool _ignoreTab;
     private bool _delayed;
 
     // Filtering
@@ -116,22 +124,37 @@ public sealed class TextFieldBuilder
     public TextFieldBuilder Height(float height) { _height = MathF.Max(_toolbar ? 16 : (_theme.Metrics.Fields?.MinimumHeight ?? 20), height); return this; }
 
     /// <summary>Opt into compact toolbar chrome without changing ordinary property fields.</summary>
-    public TextFieldBuilder Toolbar(float height = 16f, float fontSize = 11f)
+    public TextFieldBuilder Toolbar(float height = 16f, float fontSize = 11f, bool stripEnd = false)
     {
         _toolbar = true;
+        _toolbarStripEnd = stripEnd;
         _height = MathF.Max(16, height);
         _fontSize = Math.Clamp(fontSize, 8, _height - 2);
         return this;
     }
 
+    /// <summary>Use authored images and explicit chrome for a compact toolbar search field.</summary>
+    public TextFieldBuilder SearchStyle(OrigamiSearchFieldStyle style, IOrigamiIcon search, IOrigamiIcon clear)
+    { _searchStyle = style; _searchIcon = search; _clearIcon = clear; return this; }
+
+    /// <summary>Optional search-scope menu on the search icon.</summary>
+    public TextFieldBuilder SearchIconClick(Action onClick) { _searchIconClick = onClick; return this; }
+
     // ── Behaviour ──────────────────────────────────────────────────────
 
     public TextFieldBuilder ReadOnly(bool readOnly = true) { _readOnly = readOnly; return this; }
+    /// <summary>Disable input and focus with muted chrome. ReadOnly alone remains selectable.</summary>
+    public TextFieldBuilder Disabled(bool disabled = true) { _disabled = disabled; return this; }
     public TextFieldBuilder MaxLength(int maxLength) { _maxLength = Math.Max(0, maxLength); return this; }
     public TextFieldBuilder Placeholder(string text) { _placeholder = text ?? string.Empty; return this; }
     public TextFieldBuilder SelectAllOnFocus(bool select = true) { _selectAllOnFocus = select; return this; }
+    /// <summary>Request focus for this draw. Call with true once when opening a search picker.</summary>
+    public TextFieldBuilder FocusOnShow(bool focus = true) { _focusOnShow = focus; return this; }
+    /// <summary>Expose the stable input owner without depending on the widget's child layout.</summary>
+    public TextFieldBuilder FocusTarget(Action<ElementHandle> target) { _focusTarget = target; return this; }
     /// <summary>When true, pressing Enter in a single-line field commits the value and defocuses.</summary>
     public TextFieldBuilder SubmitOnEnter(bool submit = true) { _submitOnEnter = submit; return this; }
+    public TextFieldBuilder IgnoreTab(bool ignore = true) { _ignoreTab = ignore; return this; }
     /// <summary>Single-line drafts commit on Enter or blur; Escape cancels. Ordinary fields remain live.</summary>
     public TextFieldBuilder Delayed(bool delayed = true) { _delayed = delayed; return this; }
 
@@ -280,7 +303,7 @@ public sealed class TextFieldBuilder
 
     public void Show()
     {
-        if (Origami.IsReadOnly) _readOnly = true;
+        if (Origami.IsReadOnly || _disabled) _readOnly = true;
         var ramp = _theme.Get(_variant);
         var ink = _theme.Ink;
         var font = _theme.Font;
@@ -308,6 +331,18 @@ public sealed class TextFieldBuilder
                                       : (_variant == OrigamiVariant.Default ? bdSoft : ramp.C400);
         Color focusBorder = hasError ? _theme.Red.C500
                           : (_variant == OrigamiVariant.Default ? _theme.Primary.C500 : ramp.C500);
+        var searchStyle = _toolbar && _isSearch ? _searchStyle : null;
+        if (searchStyle is { } chrome)
+        {
+            bgColor = chrome.Background;
+            if (!hasError) { idleBorder = chrome.Border; focusBorder = chrome.FocusBorder; }
+        }
+        if (_disabled)
+        {
+            bgColor = Color.FromArgb(bgColor.A / 2, bgColor);
+            idleBorder = Color.FromArgb(idleBorder.A / 2, idleBorder);
+            focusBorder = idleBorder;
+        }
 
         // Total widget height = field row + helper line (when present).
         float helperH = (hasError || !string.IsNullOrEmpty(_helperText)) ? 16f : 0f;
@@ -325,25 +360,44 @@ public sealed class TextFieldBuilder
                 .BackgroundColor(bgColor)
                 .BorderColor(idleBorder).BorderWidth(1)
                 .Rounded(_theme.Metrics.Rounding)
-                .TabIndex(0);
+                .TabIndex(_disabled ? -1 : 0);
+            if (_disabled) rowBuilder.IsNotInteractable();
+            if (_toolbarStripEnd) rowBuilder.Rounded(0, 2, 2, 0);
             if (_toolbar || fields?.FocusGlowRadius <= 0f)
                 rowBuilder.Focused.BorderColor(focusBorder).End();
             else
                 rowBuilder.Focused.BorderColor(focusBorder).Glow(0, 0, fields?.FocusGlowRadius ?? 10, 1, glowColor).End();
+            if (searchStyle is { } searchChrome)
+            {
+                rowBuilder.Rounded(searchChrome.LeftRadius, 0, 0, searchChrome.LeftRadius);
+                if (!hasError) rowBuilder.Hovered.BorderColor(searchChrome.HoverBorder).End();
+            }
 
             using (rowBuilder.Enter())
             {
                 rowHandle = _paper.CurrentParent;
+                _focusTarget?.Invoke(rowHandle);
+                if (searchStyle is { } styled && !hasError)
+                {
+                    bool focused = _paper.IsParentFocusWithin || _paper.IsParentActive;
+                    Color border = focused ? styled.FocusBorder : _paper.IsParentHovered ? styled.HoverBorder : styled.Border;
+                    rowBuilder.BorderColor(border);
+                    Color top = focused || _paper.IsParentHovered ? border : styled.TopBorder;
+                    DrawSearchTopBorder(ref rowHandle, top, styled.LeftRadius);
+                }
 
                 // Leading slot ─────────────────────────────────────────
                 if (_isSearch)
                 {
-                    DrawVecIcon($"{_id}_lead", "search", ink.C300, leftPad: _toolbar ? 0 : 10,
-                        rightPad: _toolbar ? 0 : 4, click: null, fieldH);
+                    if (searchStyle.HasValue && _searchIcon != null)
+                        DrawObjIcon($"{_id}_lead", _searchIcon, Color.White, 0, 0, _disabled ? null : _searchIconClick, slotWidth: 14, size: 8);
+                    else
+                        DrawVecIcon($"{_id}_lead", "search", ink.C300, leftPad: _toolbar ? 0 : 10,
+                            rightPad: _toolbar ? 0 : 4, click: _disabled ? null : _searchIconClick, fieldH);
                 }
                 else if (!string.IsNullOrEmpty(_leadingIconGlyph))
                 {
-                    DrawIcon($"{_id}_lead", _leadingIconGlyph!, ink.C400, leftPad: 8, rightPad: 4, click: _leadingIconClick, font);
+                    DrawIcon($"{_id}_lead", _leadingIconGlyph!, ink.C400, leftPad: 8, rightPad: 4, click: _disabled ? null : _leadingIconClick, font);
                 }
 
                 // Prefix (.pre) ────────────────────────────────────────
@@ -380,13 +434,14 @@ public sealed class TextFieldBuilder
                 // The edit element ─────────────────────────────────────
                 var settings = ElementBuilder.TextInputSettings.Default;
                 settings.Font = (_mono && !_isSearch) ? (_theme.Mono ?? font) : font;
-                settings.TextColor = ink.C500;
+                settings.TextColor = _disabled ? Color.FromArgb(ink.C500.A / 2, ink.C500) : ink.C500;
                 settings.PlaceholderColor = ink.C300;
                 settings.Placeholder = _placeholder;
                 settings.ReadOnly = _readOnly;
                 settings.MaxLength = _maxLength;
                 settings.SelectAllOnFocus = _selectAllOnFocus;
                 settings.Delayed = _delayed && !_multiLine;
+                settings.IgnoreTab = _ignoreTab;
                 settings.EditSessionFactory = !_delayed && !_multiLine ? _editSessionFactory : null;
                 settings.CharFilter = _charFilter;
                 if (_multiLine) settings.DoWrap = true;
@@ -407,16 +462,20 @@ public sealed class TextFieldBuilder
                     settings.ForceSelectAll = true;
                     _paper.SetElementStorage(rowHandle, KeyForcePending, false);
                 }
+                if (_disabled) settings.ForceValue = _value ?? string.Empty;
 
                 bool noLeftPad = _isSearch || !string.IsNullOrEmpty(_leadingIconGlyph) || !string.IsNullOrEmpty(_prefixText);
-                float editLeftPad = noLeftPad ? 0 : (_toolbar ? 3 : (fields?.PaddingLeft ?? 8));
+                float editLeftPad = noLeftPad ? 0 : (_toolbarStripEnd ? 1 : _toolbar ? 3 : (fields?.PaddingLeft ?? 8));
 
                 // Inner edit element. HookToParent + IsNotInteractable lets the row collect
                 // clicks (so it gains focus via TabIndex(0)) while the textfield's own event
                 // handlers (cursor placement, drag-select, keyboard) still fire via the hook.
+                // Reserve full line height (ascender + descender) within the field border so
+                // underscores and descenders ('g', 'j', 'p', 'q', 'y', '_') never clip at the bottom.
+                float singleLineEditH = MathF.Min(MathF.Max(1f, fieldH - 2f), MathF.Ceiling(fontSize * 1.35f));
                 var editBuilder = _paper.Box($"{_id}_tf")
                     .Width(UnitValue.Stretch())
-                    .Height(_multiLine ? UnitValue.Stretch() : fontSize)
+                    .Height(_multiLine ? UnitValue.Stretch() : singleLineEditH)
                     .Margin(editLeftPad, 0, UnitValue.Stretch(), UnitValue.Stretch())
                     .HookToParent()
                     .IsNotInteractable()
@@ -430,6 +489,19 @@ public sealed class TextFieldBuilder
                     editBuilder.TextField(_value, settings,
                         onChange: v => _setter(v ?? string.Empty),
                         intID: _id.GetHashCode());
+
+                if (_disabled)
+                {
+                    var edit = editBuilder._handle;
+                    var input = _paper.GetElementStorage(edit, "TextInputState", default(ElementBuilder.TextInputState));
+                    var session = input.EditSession;
+                    input.EditSession = null;
+                    input.Value = input.EditStartValue = _value ?? string.Empty;
+                    input.CursorPosition = input.Value.Length;
+                    input.ClearSelection();
+                    _paper.SetElementStorage(edit, "TextInputState", input);
+                    session?.Complete(cancel: true);
+                }
 
                 // Suffix (.suf) — muted mono unit after the input.
                 if (!string.IsNullOrEmpty(_suffixText) && font != null)
@@ -449,9 +521,7 @@ public sealed class TextFieldBuilder
                 if (_showClearButton && !string.IsNullOrEmpty(_value) && !_readOnly)
                 {
                     var capturedRowForClear = rowHandle;
-                    DrawVecIcon($"{_id}_clear", "x", ink.C400, leftPad: _toolbar ? 0 : 4,
-                        rightPad: _toolbar || _isPassword ? 0 : 8,
-                        click: () =>
+                    Action clear = () =>
                         {
                             if (!_delayed || _multiLine) _setter(string.Empty);
                             // Force-push so the focused field's internal value also clears
@@ -461,7 +531,12 @@ public sealed class TextFieldBuilder
                             // Toolbar clear buttons disappear when empty. Restore the input
                             // row's focus so subsequent typing does not target that stale slot.
                             if (_toolbar) _paper.SetFocus(capturedRowForClear);
-                        }, fieldH);
+                        };
+                    if (searchStyle.HasValue && _clearIcon != null)
+                        DrawObjIcon($"{_id}_clear", _clearIcon, Color.White, 0, 0, clear, slotWidth: 14, size: 12);
+                    else
+                        DrawVecIcon($"{_id}_clear", "x", ink.C400, leftPad: _toolbar ? 0 : 4,
+                            rightPad: _toolbar || _isPassword ? 0 : 8, click: clear, fieldH);
                     drewTrailing = true;
                 }
 
@@ -469,38 +544,51 @@ public sealed class TextFieldBuilder
                 {
                     var capturedRow = rowHandle;
                     DrawObjIcon($"{_id}_eye", pwShow ? icons.EyeOff : icons.Eye, ink.C400, leftPad: 4, rightPad: 6,
-                        click: () => _paper.SetElementStorage(capturedRow, "pwShow", !pwShow));
+                        click: _disabled ? null : () => _paper.SetElementStorage(capturedRow, "pwShow", !pwShow));
                     drewTrailing = true;
                 }
 
                 if (!drewTrailing && _trailingContent != null)
                 {
-                    _trailingContent();
+                    int first = _paper.ElementCount;
+                    using (Origami.BeginReadOnlyScope(_disabled)) _trailingContent();
+                    if (_disabled)
+                        for (int i = first; i < _paper.ElementCount; i++)
+                        {
+                            ref var child = ref _paper.GetElementData(i);
+                            child.IsNotInteractable = true;
+                            child.IsFocusable = false;
+                            child.TabIndex = -1;
+                        }
                     drewTrailing = true;
                 }
 
                 if (!drewTrailing && !string.IsNullOrEmpty(_trailingIconGlyph))
                 {
                     DrawIcon($"{_id}_trail", _trailingIconGlyph!, ink.C400, leftPad: 4, rightPad: 6,
-                        click: _trailingIconClick, font);
+                        click: _disabled ? null : _trailingIconClick, font);
                 }
                 else if (!drewTrailing)
                 {
                     // Reserve trailing padding so the text doesn't kiss the right border.
-                    _paper.Box($"{_id}_endpad").Width(_toolbar && _isSearch ? 14 : (fields?.PaddingRight ?? 6)).Height(fieldH).IsNotInteractable();
+                    _paper.Box($"{_id}_endpad").Width(_toolbar && _isSearch ? 14 : _toolbarStripEnd ? 1 : (fields?.PaddingRight ?? 6)).Height(fieldH).IsNotInteractable();
                 }
 
                 // AutoComplete popover ─────────────────────────────────
-                if (_acItems != null && _acItems.Count > 0)
+                if (!_readOnly && _acItems != null && _acItems.Count > 0)
                     DrawAutoCompletePopover(rowHandle, ramp);
 
+                if (_disabled) ClearDisabledFocus(rowHandle);
+
                 // Submit on Enter: defocus the field when Enter is pressed (single-line only)
-                if (_submitOnEnter && !_delayed && _editSessionFactory == null && !_multiLine && _paper.IsParentFocusWithin
+                if (!_disabled && _submitOnEnter && !_delayed && _editSessionFactory == null && !_multiLine && _paper.IsParentFocusWithin
                     && _paper.IsKeyPressed(PaperKey.Enter))
                 {
                     _paper.ClearFocus();
                 }
             }
+
+            if (_focusOnShow && !_readOnly) _paper.SetFocus(rowHandle);
 
             // ── Helper / error line ───────────────────────────────────
             if (helperH > 0f)
@@ -547,10 +635,11 @@ public sealed class TextFieldBuilder
         }
     }
 
-    private void DrawObjIcon(string id, IOrigamiIcon? icon, Color color, float leftPad, float rightPad, Action? click)
+    private void DrawObjIcon(string id, IOrigamiIcon? icon, Color color, float leftPad, float rightPad, Action? click,
+        float slotWidth = 16, float size = 15)
     {
-        var box = _paper.Box(id).Width(16).Height(_height).Margin(leftPad, rightPad, 0, 0)
-            .Icon(_paper, icon, color, size: 15f);
+        var box = _paper.Box(id).Width(slotWidth).Height(_height).Margin(leftPad, rightPad, 0, 0)
+            .Icon(_paper, icon, color, size: size);
 
         if (click != null) box.OnClick(_ => click()).Cursor(PaperCursor.Pointer);
         else box.IsNotInteractable();
@@ -558,6 +647,14 @@ public sealed class TextFieldBuilder
 
     /// <summary>Stable identity of the vector icon painter for versioned draw keys.</summary>
     private static readonly object s_vecIconPaintSource = new();
+
+    private void DrawSearchTopBorder(ref ElementHandle handle, Color color, float radius)
+    {
+        ulong key = unchecked((uint)color.ToArgb());
+        _paper.DrawVersioned(ref handle, "origami.search.top-border", key,
+            unchecked((uint)BitConverter.SingleToInt32Bits(radius)), s_vecIconPaintSource, null,
+            (canvas, rect) => canvas.RectFilled(rect.Min.X + radius, rect.Min.Y, MathF.Max(0, rect.Size.X - radius), 1, color));
+    }
 
     // Vector search magnifier / clear-X (the icon font ships empty glyphs). The painter reads only
     // the kind, the colour and the element rectangle, so it declares that as its exact key: a
@@ -701,6 +798,24 @@ public sealed class TextFieldBuilder
                     .FontSize(_theme.Metrics.FontSize)
                     .OnClick(_ => ApplyPick(capturedRow, item));
             }
+        }
+    }
+
+    private void ClearDisabledFocus(ElementHandle row)
+    {
+        int id = _paper.FocusedElementId;
+        if (id == 0) return;
+        var focused = _paper.FindElementByID(id);
+        if (!focused.IsValid || focused.Data.ID != id) return;
+        // Focus-within is a previous-frame cache. Follow the live focus ancestry so a
+        // field disabled after another control took focus cannot clear that control.
+        int remaining = _paper.ElementCount;
+        while (focused.IsValid && remaining-- > 0)
+        {
+            if (focused.Data.ID == row.Data.ID) { _paper.ClearFocus(); return; }
+            int parent = focused.Data.ParentIndex;
+            if (parent < 0) return;
+            focused = new ElementHandle(_paper, parent);
         }
     }
 

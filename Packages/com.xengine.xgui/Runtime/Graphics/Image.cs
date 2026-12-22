@@ -1,3 +1,4 @@
+using System;
 using XEngine.Echo;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
@@ -11,19 +12,40 @@ namespace XEngine.Runtime.UI;
 public class Image : MaskableGraphic, ISelectableSpriteGraphic
 {
     [SerializeField] private AssetRef<Sprite> _sprite = new(XguiDefaultResources.ResolveDefaultSpriteGuid());
-    // Keep the serialized names and display behavior in lockstep with Runtime.UI.UIImage so a
-    // migration can retain authored geometry instead of merely preserving a subset of its fields.
     [SerializeField] private bool _preserveAspect;
     [SerializeField] private ImageType _type = ImageType.Sliced;
+    [SerializeField] private bool _fillCenter = true;
     [SerializeField] private float _pixelsPerUnitMultiplier = 1f;
     [SerializeField] private FillMethod _fillMethod = FillMethod.Radial360;
     [SerializeField] private int _fillOrigin;
     [SerializeField] private float _fillAmount = 1f;
     [SerializeField] private bool _fillClockwise;
+    [SerializeField] private float _alphaHitTestMinimumThreshold;
+
+    [SerializeIgnore] private Sprite? _overrideSprite;
+    [SerializeIgnore] private Texture2D? _cachedAlphaTex;
+    [SerializeIgnore] private byte[]? _cachedAlphaChannel;
 
     public AssetRef<Sprite> Sprite { get => _sprite; set => SetField(ref _sprite, value, UIDirtyFlags.Vertices | UIDirtyFlags.Material); }
+
+    /// <summary>Runtime non-serialized sprite override (used by Selectable sprite swap &amp; dynamic UI icons).</summary>
+    public Sprite? OverrideSprite
+    {
+        get => _overrideSprite;
+        set
+        {
+            if (ReferenceEquals(_overrideSprite, value)) return;
+            _overrideSprite = value;
+            MarkDirty(UIDirtyFlags.Vertices | UIDirtyFlags.Material);
+        }
+    }
+
+    /// <summary>Effective sprite rendered by this Image (<see cref="OverrideSprite"/> ?? <see cref="Sprite"/>).</summary>
+    public Sprite? ActiveSprite => _overrideSprite ?? _sprite.ResWeak ?? _sprite.Res;
+
     public bool PreserveAspect { get => _preserveAspect; set => SetField(ref _preserveAspect, value, UIDirtyFlags.Vertices); }
     public ImageType Type { get => _type; set => SetField(ref _type, value, UIDirtyFlags.Vertices); }
+    public bool FillCenter { get => _fillCenter; set => SetField(ref _fillCenter, value, UIDirtyFlags.Vertices); }
     public float PixelsPerUnitMultiplier
     {
         get => _pixelsPerUnitMultiplier;
@@ -34,13 +56,100 @@ public class Image : MaskableGraphic, ISelectableSpriteGraphic
     public float FillAmount { get => _fillAmount; set => SetField(ref _fillAmount, Maths.Clamp(value, 0f, 1f), UIDirtyFlags.Vertices); }
     public bool FillClockwise { get => _fillClockwise; set => SetField(ref _fillClockwise, value, UIDirtyFlags.Vertices); }
 
+    /// <summary>Minimum sprite texture alpha required for a raycast hit to succeed (0 disables alpha hit-testing).</summary>
+    public float AlphaHitTestMinimumThreshold
+    {
+        get => _alphaHitTestMinimumThreshold;
+        set => _alphaHitTestMinimumThreshold = Maths.Clamp(value, 0f, 1f);
+    }
+
+    /// <summary>Effective pixels-per-unit scale aligning Sprite.PixelsPerUnit with CanvasScaler.ReferencePixelsPerUnit.</summary>
+    public float EffectivePixelsPerUnitScale
+    {
+        get
+        {
+            Sprite? sprite = ActiveSprite;
+            float spritePpu = sprite != null && sprite.PixelsPerUnit > 0f ? sprite.PixelsPerUnit : 100f;
+            float refPpu = 100f;
+            GameCanvas? canvas = GetCanvas();
+            if (canvas != null)
+            {
+                CanvasScaler? scaler = canvas.GameObject.GetComponent<CanvasScaler>();
+                if (scaler != null && scaler.EnabledInHierarchy)
+                    refPpu = Maths.Max(scaler.ReferencePixelsPerUnit, 0.001f);
+            }
+            return (refPpu / spritePpu) * _pixelsPerUnitMultiplier;
+        }
+    }
+
     public override void SetNativeSize()
     {
         RectTransform? rt = GameObject.RectTransform;
         if (rt == null) return;
-        if (!GraphicNativeSize.TryFromSprite(_sprite.Res, PixelsPerUnitMultiplier, out Float2 size))
+        if (!GraphicNativeSize.TryFromSprite(ActiveSprite, EffectivePixelsPerUnitScale, out Float2 size))
             return;
         GraphicNativeSize.Apply(rt, size);
+    }
+
+    public override bool IsRaycastLocationValid(Float2 localDesignPoint)
+    {
+        if (_alphaHitTestMinimumThreshold <= 0f)
+            return true;
+
+        Sprite? sprite = ActiveSprite;
+        Texture2D? tex = sprite?.Texture.ResWeak ?? sprite?.Texture.Res;
+        RectTransform? rt = GameObject.RectTransform;
+        if (sprite == null || tex == null || rt == null || tex.Width == 0 || tex.Height == 0)
+            return true;
+
+        Rect r = rt.LocalRect;
+        if (r.Size.X <= 0f || r.Size.Y <= 0f) return false;
+
+        float nx = (localDesignPoint.X - r.Min.X) / r.Size.X;
+        float ny = (localDesignPoint.Y - r.Min.Y) / r.Size.Y;
+        if (nx < 0f || nx > 1f || ny < 0f || ny > 1f)
+            return false;
+
+        float u = (sprite.Rect.X + nx * sprite.Rect.Width) / tex.Width;
+        float v = (sprite.Rect.Y + ny * sprite.Rect.Height) / tex.Height;
+        if (!TrySampleCachedAlpha(tex, u, v, out float alpha))
+            return true;
+
+        return alpha >= _alphaHitTestMinimumThreshold;
+    }
+
+    private bool TrySampleCachedAlpha(Texture2D tex, float u, float v, out float alpha)
+    {
+        alpha = 1f;
+        if (tex.ImageFormat != TextureImageFormat.Color4b && tex.ImageFormat != TextureImageFormat.Color4bSrgb)
+            return false;
+        if (Graphics.Device == null || Graphics.Device.Backend == RHI.GraphicsBackend.Null)
+            return false;
+
+        if (!ReferenceEquals(_cachedAlphaTex, tex) || _cachedAlphaChannel == null)
+        {
+            int pixelCount = (int)(tex.Width * tex.Height);
+            if (pixelCount <= 0) return false;
+            try
+            {
+                byte[] rgba = new byte[pixelCount * 4];
+                tex.GetData<byte>(rgba);
+                byte[] alphas = new byte[pixelCount];
+                for (int i = 0; i < pixelCount; i++)
+                    alphas[i] = rgba[i * 4 + 3];
+                _cachedAlphaTex = tex;
+                _cachedAlphaChannel = alphas;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        int px = Math.Clamp((int)(u * tex.Width), 0, (int)tex.Width - 1);
+        int py = Math.Clamp((int)(v * tex.Height), 0, (int)tex.Height - 1);
+        alpha = _cachedAlphaChannel[py * (int)tex.Width + px] / 255f;
+        return true;
     }
 
     protected override void OnPopulateMesh(VertexHelper vertices)
@@ -51,11 +160,10 @@ public class Image : MaskableGraphic, ISelectableSpriteGraphic
         if (rt == null) return;
         Rect rect = new(-rt.Pivot.X * rt.ComputedRect.Size.X, -rt.Pivot.Y * rt.ComputedRect.Size.Y,
             (1f - rt.Pivot.X) * rt.ComputedRect.Size.X, (1f - rt.Pivot.Y) * rt.ComputedRect.Size.Y);
-        // Tint is supplied as a material property by Graphic so a color-only edit
-        // does not rebuild or upload the local mesh.
         Color tint = Color.White;
-        Sprite? sprite = _sprite.Res;
-        if (sprite?.Texture.Res is Texture2D texture && texture.Width > 0 && texture.Height > 0)
+        Sprite? sprite = ActiveSprite;
+        Texture2D? texture = sprite?.Texture.ResWeak ?? sprite?.Texture.Res;
+        if (sprite != null && texture != null && texture.Width > 0 && texture.Height > 0)
         {
             float u0 = sprite.Rect.X / (float)texture.Width;
             float v0 = sprite.Rect.Y / (float)texture.Height;
@@ -66,29 +174,45 @@ public class Image : MaskableGraphic, ISelectableSpriteGraphic
         if (_preserveAspect && sprite != null)
             rect = FitAspect(rect, sprite.Rect.Width, sprite.Rect.Height);
 
+        float ppuScale = EffectivePixelsPerUnitScale;
+
         switch (Type)
         {
-            case ImageType.Filled: builder.AddFilled(rect, tint, FillMethod, FillOrigin, FillAmount, FillClockwise); break;
+            case ImageType.Filled:
+                builder.AddFilled(rect, tint, FillMethod, FillOrigin, FillAmount, FillClockwise);
+                break;
             case ImageType.Tiled:
             {
-                Float2 tileSize = sprite == null
-                    ? new Float2(32f, 32f)
-                    : new Float2(sprite.Rect.Width * _pixelsPerUnitMultiplier,
-                        sprite.Rect.Height * _pixelsPerUnitMultiplier);
-                builder.AddTiled(rect, tileSize, tint);
+                if (sprite != null && HasBorder(sprite.Border))
+                {
+                    Float4 border = sprite.Border * ppuScale;
+                    ScaleBordersToFit(ref border, rect.Size);
+                    Float4 uvBorders = ComputeUvBorders(sprite);
+                    Float2 innerTile = new Float2(
+                        Maths.Max((sprite.Rect.Width - sprite.Border.X - sprite.Border.Z) * ppuScale, 1f),
+                        Maths.Max((sprite.Rect.Height - sprite.Border.Y - sprite.Border.W) * ppuScale, 1f));
+                    builder.AddTiledNineSlice(rect, border, uvBorders, innerTile, tint, _fillCenter);
+                }
+                else
+                {
+                    Float2 tileSize = sprite == null
+                        ? new Float2(32f, 32f)
+                        : new Float2(sprite.Rect.Width * ppuScale, sprite.Rect.Height * ppuScale);
+                    builder.AddTiled(rect, tileSize, tint);
+                }
                 break;
             }
-            case ImageType.Sliced when sprite is { Border: var border }:
-                border *= _pixelsPerUnitMultiplier;
+            case ImageType.Sliced when sprite != null && HasBorder(sprite.Border):
+            {
+                Float4 border = sprite.Border * ppuScale;
                 ScaleBordersToFit(ref border, rect.Size);
-                Float4 uvBorders = new(
-                    sprite.Border.X / Maths.Max(sprite.Rect.Width, 1),
-                    sprite.Border.Y / Maths.Max(sprite.Rect.Height, 1),
-                    sprite.Border.Z / Maths.Max(sprite.Rect.Width, 1),
-                    sprite.Border.W / Maths.Max(sprite.Rect.Height, 1));
-                ClampUvBorders(ref uvBorders);
-                builder.AddNineSlice(rect, border, uvBorders, tint); break;
-            default: builder.AddQuad(rect, tint, Float2.Zero, Float2.One); break;
+                Float4 uvBorders = ComputeUvBorders(sprite);
+                builder.AddNineSlice(rect, border, uvBorders, tint, _fillCenter);
+                break;
+            }
+            default:
+                builder.AddQuad(rect, tint, Float2.Zero, Float2.One);
+                break;
         }
         PublishMesh(builder, context);
     }
@@ -96,10 +220,25 @@ public class Image : MaskableGraphic, ISelectableSpriteGraphic
     public override void PopulateProperties(PropertyState props, in UIContext context)
     {
         base.PopulateProperties(props, context);
-        Texture2D texture = _sprite.Res?.Texture.Res ?? Texture2D.LoadDefault(DefaultTexture.White);
+        Sprite? sprite = ActiveSprite;
+        Texture2D texture = sprite?.Texture.ResWeak ?? sprite?.Texture.Res ?? Texture2D.LoadDefault(DefaultTexture.White);
         props.SetTexture("_MainTex", texture);
         props.SetVector("_Tiling", new Float2(1f, 1f));
         props.SetVector("_Offset", Float2.Zero);
+    }
+
+    private static bool HasBorder(in Float4 b)
+        => b.X > 0f || b.Y > 0f || b.Z > 0f || b.W > 0f;
+
+    private static Float4 ComputeUvBorders(Sprite sprite)
+    {
+        Float4 uvBorders = new(
+            sprite.Border.X / Maths.Max(sprite.Rect.Width, 1),
+            sprite.Border.Y / Maths.Max(sprite.Rect.Height, 1),
+            sprite.Border.Z / Maths.Max(sprite.Rect.Width, 1),
+            sprite.Border.W / Maths.Max(sprite.Rect.Height, 1));
+        ClampUvBorders(ref uvBorders);
+        return uvBorders;
     }
 
     private static Rect FitAspect(Rect rect, float sourceWidth, float sourceHeight)

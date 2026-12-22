@@ -23,6 +23,28 @@ public static class RenderStats
         public long Triangles;
         public long Vertices;
         public int Batches;
+        /// <summary>Static scene batches promoted to GPU instanced draws.</summary>
+        public int StaticBatchGroups;
+        /// <summary>Instances submitted through static scene batches.</summary>
+        public int StaticBatchInstances;
+        /// <summary>Dynamic mesh batches promoted to GPU instanced draws.</summary>
+        public int DynamicBatchGroups;
+        /// <summary>Instances submitted through dynamic mesh batches.</summary>
+        public int DynamicBatchInstances;
+        /// <summary>Static MeshRenderer collections served from their scene-lifetime cache.</summary>
+        public int StaticCollectionCacheHits;
+        /// <summary>Static MeshRenderer cache rebuilds caused by a first load or invalidation.</summary>
+        public int StaticCollectionCacheBuilds;
+        /// <summary>Full scene static registry rebuilds recorded this frame.</summary>
+        public int StaticRegistryFullRebuilds;
+        /// <summary>Dirty-renderer static registry rebuilds recorded this frame.</summary>
+        public int StaticRegistryPartialRebuilds;
+        /// <summary>Instance payload bytes rebuilt for static batches this frame.</summary>
+        public long StaticInstanceUploadBytes;
+        /// <summary>Dynamic MeshRenderer collections served from their proxy cache.</summary>
+        public int DynamicCollectionCacheHits;
+        /// <summary>Dynamic MeshRenderer proxy cache rebuilds.</summary>
+        public int DynamicCollectionCacheBuilds;
         public long MeshVertexUploadBytes;
         public long MeshVertexBytesSaved;
 
@@ -30,6 +52,8 @@ public static class RenderStats
         public int RenderablesCollected;
         public int RenderablesCulled;
         public int RenderablesDrawn;
+        /// <summary>Renderers hidden by <see cref="LODGroup"/>s for the camera that collected last.</summary>
+        public int LodRenderersHidden;
 
         // ── Shadows ──────────────────────────────────────────
         public int ShadowDrawCalls;
@@ -101,6 +125,8 @@ public static class RenderStats
         public int ExecutedPasses;
         /// <summary>RenderGraph nodes culled because no live pass reads their writes (M18).</summary>
         public int CulledGraphPasses;
+        /// <summary>Transient RenderGraph textures aliased onto reused physical GPU slots (URP 17.7 parity).</summary>
+        public int RenderGraphAliasedTargets;
         /// <summary>On-demand opaque color copies (M7).</summary>
         public int CopyColorPasses;
         /// <summary>On-demand depth binds/copies (M7).</summary>
@@ -109,6 +135,8 @@ public static class RenderStats
         public int GiAlbedoPasses;
         /// <summary>Real-time GI fullscreen passes submitted (SSGI gather/temporal/blur/composite).</summary>
         public int GiPasses;
+        /// <summary>World-space Surface Cache GI passes that had resident patches.</summary>
+        public int SurfaceCachePasses;
         /// <summary>Probe tiles refreshed by the dynamic irradiance volume this frame.</summary>
         public int GiProbesUpdated;
         /// <summary>RTHandle allocations that constructed or adopted a render target.</summary>
@@ -181,14 +209,52 @@ public static class RenderStats
         public float ShadowPassMs;
         public float PostFxMs;
         public float UIPassCpuMs;
+        /// <summary>CPU time spent collecting scene renderables for the active camera(s).</summary>
+        public float RenderCollectMs;
+        /// <summary>CPU time spent in the scene static registry during collection.</summary>
+        public float StaticRegistryMs;
+        /// <summary>CPU time spent invoking component render-collection callbacks.</summary>
+        public float ComponentCollectMs;
+        /// <summary>Diagnostic CPU time spent in MeshRenderer collection callbacks.</summary>
+        public float MeshRendererCollectMs;
+        /// <summary>Diagnostic CPU time spent in SkinnedMeshRenderer collection callbacks.</summary>
+        public float SkinnedRendererCollectDetailedMs;
+        /// <summary>Diagnostic CPU time spent in particle collection callbacks.</summary>
+        public float ParticleCollectDetailedMs;
+        /// <summary>Diagnostic CPU time spent in other collection callbacks.</summary>
+        public float OtherComponentCollectMs;
+        /// <summary>CPU time spent selecting LOD levels for the active camera(s).</summary>
+        public float LodUpdateMs;
+        /// <summary>CPU time spent collecting skinned mesh renderers.</summary>
+        public float SkinnedCollectMs;
+        /// <summary>CPU time spent collecting particle-system renderables.</summary>
+        public float ParticleCollectMs;
+        /// <summary>CPU time spent recomputing and uploading skinned bone palettes.</summary>
+        public float SkinningUpdateMs;
+        /// <summary>CPU/command encoding time spent uploading skinned bone textures.</summary>
+        public float BoneTextureUploadMs;
+        /// <summary>Skinned palette rows packed into the scene atlas this frame.</summary>
+        public int SkinnedPaletteRows;
+        /// <summary>Scene skinned palette texture uploads encoded this frame.</summary>
+        public int SkinnedPaletteUploads;
     }
 
     private static Frame s_current;
     private static Frame s_last;
+    private static long s_frameIndex;
     private static bool s_inShadowPass;
     private static bool s_frameActive;
+    private static int s_staticRegistryFullRebuildsTotal;
+    private static int s_staticRegistryPartialRebuildsTotal;
+    private static long s_staticInstanceUploadBytesTotal;
     private static long s_sectionStart;
     private static long s_uiPassStart;
+    private static long s_renderCollectStart;
+    private static long s_staticRegistryStart;
+    private static long s_componentCollectStart;
+    private static readonly bool s_detailedCollectTimings =
+        string.Equals(Environment.GetEnvironmentVariable("XENGINE_RENDER_DIAG"), "1", StringComparison.Ordinal);
+    private static long s_lodUpdateStart;
 
     // Frame time history for graphs
     private static readonly float[] s_frameTimeHistory = new float[120];
@@ -211,11 +277,20 @@ public static class RenderStats
 
     /// <summary>True while a frame's counters are being recorded.</summary>
     public static bool IsFrameActive => s_frameActive;
+    public static int StaticRegistryFullRebuildsTotal => s_staticRegistryFullRebuildsTotal;
+    public static int StaticRegistryPartialRebuildsTotal => s_staticRegistryPartialRebuildsTotal;
+    public static long StaticInstanceUploadBytesTotal => s_staticInstanceUploadBytesTotal;
+
+    /// <summary>Monotonic render-frame counter for same-frame snapshot mutation detection.</summary>
+    internal static long FrameIndex => s_frameIndex;
+
+    internal static void AdvanceFrameIndex() => s_frameIndex++;
 
     /// <summary>Reset all counters. Called by the pipeline at the start of a frame.</summary>
     [HotPath]
     public static void BeginFrame()
     {
+        s_frameIndex++;
         s_current = default;
         s_inShadowPass = false;
         s_frameActive = true;
@@ -260,6 +335,75 @@ public static class RenderStats
     [HotPath] public static void BeginPostFx() => s_sectionStart = System.Diagnostics.Stopwatch.GetTimestamp();
     [HotPath] public static void EndPostFx() => s_current.PostFxMs += ElapsedMs();
 
+    [HotPath]
+    public static void BeginRenderCollect()
+    {
+        if (s_frameActive) s_renderCollectStart = System.Diagnostics.Stopwatch.GetTimestamp();
+    }
+
+    [HotPath]
+    public static void EndRenderCollect()
+    {
+        if (!s_frameActive || s_renderCollectStart == 0) return;
+        s_current.RenderCollectMs += ElapsedSince(s_renderCollectStart);
+        s_renderCollectStart = 0;
+    }
+
+    [HotPath]
+    public static void BeginStaticRegistry()
+    {
+        if (s_frameActive) s_staticRegistryStart = System.Diagnostics.Stopwatch.GetTimestamp();
+    }
+
+    [HotPath]
+    public static void EndStaticRegistry()
+    {
+        if (!s_frameActive || s_staticRegistryStart == 0) return;
+        s_current.StaticRegistryMs += ElapsedSince(s_staticRegistryStart);
+        s_staticRegistryStart = 0;
+    }
+
+    [HotPath]
+    public static void BeginComponentCollect()
+    {
+        if (s_frameActive) s_componentCollectStart = System.Diagnostics.Stopwatch.GetTimestamp();
+    }
+
+    [HotPath]
+    public static void EndComponentCollect()
+    {
+        if (!s_frameActive || s_componentCollectStart == 0) return;
+        s_current.ComponentCollectMs += ElapsedSince(s_componentCollectStart);
+        s_componentCollectStart = 0;
+    }
+
+    internal static bool DetailedCollectTimings => s_detailedCollectTimings;
+    [HotPath] public static void RecordMeshRendererCollect(float milliseconds) => s_current.MeshRendererCollectMs += milliseconds;
+    [HotPath] public static void RecordSkinnedRendererCollectDetailed(float milliseconds) => s_current.SkinnedRendererCollectDetailedMs += milliseconds;
+    [HotPath] public static void RecordParticleCollectDetailed(float milliseconds) => s_current.ParticleCollectDetailedMs += milliseconds;
+    [HotPath] public static void RecordOtherComponentCollect(float milliseconds) => s_current.OtherComponentCollectMs += milliseconds;
+
+    [HotPath]
+    public static void BeginLodUpdate()
+    {
+        if (s_frameActive) s_lodUpdateStart = System.Diagnostics.Stopwatch.GetTimestamp();
+    }
+
+    [HotPath]
+    public static void EndLodUpdate()
+    {
+        if (!s_frameActive || s_lodUpdateStart == 0) return;
+        s_current.LodUpdateMs += ElapsedSince(s_lodUpdateStart);
+        s_lodUpdateStart = 0;
+    }
+
+    [HotPath] public static void RecordSkinnedCollect(float milliseconds) => s_current.SkinnedCollectMs += milliseconds;
+    [HotPath] public static void RecordParticleCollect(float milliseconds) => s_current.ParticleCollectMs += milliseconds;
+    [HotPath] public static void RecordSkinningUpdate(float milliseconds) => s_current.SkinningUpdateMs += milliseconds;
+    [HotPath] public static void RecordBoneTextureUpload(float milliseconds) => s_current.BoneTextureUploadMs += milliseconds;
+    [HotPath] public static void RecordSkinnedPaletteRows(int rows) => s_current.SkinnedPaletteRows = rows;
+    [HotPath] public static void RecordSkinnedPaletteUpload() => s_current.SkinnedPaletteUploads++;
+
     /// <summary>Starts timing one retained-mode UI collection and submission.</summary>
     [HotPath]
     public static void BeginUIPass()
@@ -280,9 +424,12 @@ public static class RenderStats
 
     private static float ElapsedMs()
     {
-        long now = System.Diagnostics.Stopwatch.GetTimestamp();
-        return (float)((now - s_sectionStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+        return ElapsedSince(s_sectionStart);
     }
+
+    private static float ElapsedSince(long start)
+        => (float)((System.Diagnostics.Stopwatch.GetTimestamp() - start)
+            * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
 
     [HotPath] public static void AddCamera() => s_current.Cameras++;
 
@@ -360,6 +507,11 @@ public static class RenderStats
     [HotPath] public static void RecordPassEnqueued() => s_current.EnqueuedPasses++;
     [HotPath] public static void RecordPassExecuted() => s_current.ExecutedPasses++;
     [HotPath] public static void RecordCulledGraphPass() => s_current.CulledGraphPasses++;
+    [HotPath] public static void RecordRenderGraphAliasedTargets(int aliasedCount)
+    {
+        if (aliasedCount > 0)
+            s_current.RenderGraphAliasedTargets += aliasedCount;
+    }
     [HotPath] public static void RecordShadowCascades(int count)
     {
         if (!s_frameActive) return;
@@ -369,6 +521,7 @@ public static class RenderStats
     [HotPath] public static void RecordCopyDepth() => s_current.CopyDepthPasses++;
     [HotPath] public static void RecordGiAlbedoPass() => s_current.GiAlbedoPasses++;
     [HotPath] public static void RecordGiPass() => s_current.GiPasses++;
+    [HotPath] public static void RecordSurfaceCachePass() => s_current.SurfaceCachePasses++;
     [HotPath] public static void RecordGiProbesUpdated(int count) => s_current.GiProbesUpdated += count;
     [HotPath] public static void RecordRTHandleAlloc() => s_current.RTHandleAllocations++;
     [HotPath] public static void RecordRTHandleReuse() => s_current.RTHandleReuses++;
@@ -408,6 +561,59 @@ public static class RenderStats
     [HotPath] public static void RecordImageEffectsSkipped(int count) => s_current.ImageEffectsSkipped += count;
 
     [HotPath] public static void AddBatch() => s_current.Batches++;
+
+    [HotPath]
+    public static void AddStaticBatch(int instances)
+    {
+        s_current.StaticBatchGroups++;
+        s_current.StaticBatchInstances += instances;
+    }
+
+    [HotPath]
+    public static void AddDynamicBatch(int instances)
+    {
+        s_current.DynamicBatchGroups++;
+        s_current.DynamicBatchInstances += instances;
+    }
+
+    [HotPath]
+    public static void RecordStaticCollectionCache(bool rebuilt)
+    {
+        if (rebuilt) s_current.StaticCollectionCacheBuilds++;
+        else s_current.StaticCollectionCacheHits++;
+    }
+
+    [HotPath]
+    public static void RecordStaticRegistryRebuild(bool partial)
+    {
+        if (partial)
+        {
+            s_current.StaticRegistryPartialRebuilds++;
+            s_staticRegistryPartialRebuildsTotal++;
+        }
+        else
+        {
+            s_current.StaticRegistryFullRebuilds++;
+            s_staticRegistryFullRebuildsTotal++;
+        }
+    }
+
+    [HotPath]
+    public static void RecordStaticInstanceUpload(long bytes)
+    {
+        if (bytes > 0)
+        {
+            s_current.StaticInstanceUploadBytes += bytes;
+            s_staticInstanceUploadBytesTotal += bytes;
+        }
+    }
+
+    [HotPath]
+    public static void RecordDynamicCollectionCache(bool rebuilt)
+    {
+        if (rebuilt) s_current.DynamicCollectionCacheBuilds++;
+        else s_current.DynamicCollectionCacheHits++;
+    }
 
     [HotPath]
     public static void RecordVirtualGeometry(int visibleClusters, int visibleTriangles)
@@ -507,6 +713,10 @@ public static class RenderStats
             s_current.RenderablesDrawn += drawn;
         }
     }
+
+    /// <summary>Renderers LOD groups left hidden for the camera that is collecting now.</summary>
+    [HotPath]
+    public static void AddLodRenderersHidden(int hidden) => s_current.LodRenderersHidden += hidden;
 
     public static void AddLightCounts(int total, int directional, int point, int spot, int shadowCasters)
     {

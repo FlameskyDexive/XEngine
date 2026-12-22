@@ -22,15 +22,29 @@ namespace XEngine.Runtime.Backends.D3D12;
 
 internal readonly struct D3D12DescriptorAllocation
 {
+    private readonly D3D12GraphicsDevice? _srvOwner;
+    private readonly GpuDescriptorHandle _gpu;
+
     public D3D12DescriptorAllocation(CpuDescriptorHandle cpu, GpuDescriptorHandle gpu, int index)
     {
+        _srvOwner = null;
         Cpu = cpu;
-        Gpu = gpu;
+        _gpu = gpu;
+        Index = index;
+    }
+
+    internal D3D12DescriptorAllocation(D3D12GraphicsDevice srvOwner, CpuDescriptorHandle cpu, int index)
+    {
+        _srvOwner = srvOwner;
+        Cpu = cpu;
+        _gpu = default;
         Index = index;
     }
 
     public CpuDescriptorHandle Cpu { get; }
-    public GpuDescriptorHandle Gpu { get; }
+    // An SRV allocation keeps a stable CPU storage slot/index across heap growth.
+    // Resolve at recording time; already recorded GPU handles keep their old heap.
+    public GpuDescriptorHandle Gpu => _srvOwner?.GetSrvGpuHandle(Index) ?? _gpu;
     public int Index { get; }
 }
 
@@ -39,25 +53,28 @@ internal readonly record struct D3D12SamplerKey(
     TextureMag Mag,
     TextureWrap WrapS,
     TextureWrap WrapT,
-    TextureWrap WrapR);
+    TextureWrap WrapR,
+    float MipBias,
+    uint AnisoLevel);
 
 /// <summary>
 /// Direct3D 12 <see cref="IGraphicsDevice"/> with swapchain presentation and
 /// per-submit command translation via <see cref="D3D12CommandTranslator"/>.
 /// </summary>
-public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceLifecycle
+public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceLifecycle
 {
     public const int MaxFramesInFlight = 2;
     private const int MaxPresentationSurfaces = 16;
     private const int CustomRtvHeapSize = 64;
     private const int CustomDsvHeapSize = 32;
     private const int CbvSrvUavHeapSize = 1024;
-    private const int SamplerHeapSize = 64;
+    private const int SamplerHeapSize = 2048; // D3D12 shader-visible sampler heap limit.
 
     private readonly GraphicsDeviceOptions _options;
     private readonly object _gate = new();
 
     private IDXGIFactory4? _factory;
+    private bool _allowTearing;
     private IDXGIAdapter1? _adapter;
     private ID3D12Device? _device;
     private ID3D12CommandQueue? _queue;
@@ -75,28 +92,33 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
     private GpuTimestampFrame _lastGpuTimestampFrame;
     private bool _hasGpuTimestampFrame;
 
-    private ID3D12DescriptorHeap? _rtvHeap;
-    private ID3D12DescriptorHeap? _dsvHeap;
+    private D3D12CpuDescriptorPool? _rtvDescriptors;
+    private D3D12CpuDescriptorPool? _dsvDescriptors;
     private ID3D12DescriptorHeap? _cbvSrvUavHeap;
     private ID3D12DescriptorHeap? _samplerHeap;
-    private int _rtvDescriptorSize;
-    private int _dsvDescriptorSize;
+    private ID3D12DescriptorHeap? _samplerCpuHeap;
     private int _cbvSrvUavDescriptorSize;
     private int _samplerDescriptorSize;
-    private int _nextRtvDescriptor;
-    private int _nextDsvDescriptor;
-    private readonly Stack<CpuDescriptorHandle> _freeRtvDescriptors = new(CustomRtvHeapSize);
-    private readonly Stack<CpuDescriptorHandle> _freeDsvDescriptors = new(CustomDsvHeapSize);
     private int _nextSrvDescriptor;
+    private readonly Stack<D3D12DescriptorAllocation> _freeSrvDescriptors = new();
     private int _nextSamplerDescriptor;
-    private readonly Dictionary<D3D12SamplerKey, D3D12DescriptorAllocation> _samplerDescriptors = new();
+    private readonly Dictionary<D3D12SamplerKey, (D3D12DescriptorAllocation Descriptor, int References)> _samplerDescriptors = new();
+    private readonly Stack<D3D12DescriptorAllocation> _freeSamplerDescriptors = new();
+    private readonly List<(ulong Hash, int[] Indices, GpuDescriptorHandle Gpu, int Next)> _samplerTables = new();
+    private readonly Dictionary<ulong, int> _samplerTableBuckets = new();
+
+    // Persistent per-frame-in-flight 2 MB upload uniform ring arenas (permanently mapped).
+    // Recycled on BeginFrameLocked after WaitFence — eliminates ~50 CreateCommittedResource/frame.
+    internal const ulong PersistentFrameUniformArenaSize = 2 * 1024 * 1024;
+    private readonly ID3D12Resource?[] _frameUniformArenas = new ID3D12Resource?[MaxFramesInFlight];
+    private readonly nint[] _frameUniformArenaPtrs = new nint[MaxFramesInFlight];
 
     private readonly ID3D12CommandAllocator?[] _frameAllocators = new ID3D12CommandAllocator?[MaxFramesInFlight];
     private readonly ID3D12GraphicsCommandList?[] _frameLists = new ID3D12GraphicsCommandList?[MaxFramesInFlight];
-    private readonly List<ID3D12Resource>[] _frameTransientResources =
-        [new List<ID3D12Resource>(), new List<ID3D12Resource>()];
-    private readonly List<(ulong FenceValue, List<ID3D12Resource> Resources)> _pendingTransientResources = new();
-    private readonly Stack<List<ID3D12Resource>> _transientResourceListPool = new();
+    private readonly D3D12SubmissionResources[] _frameTransientResources =
+        [new D3D12SubmissionResources(), new D3D12SubmissionResources()];
+    private readonly List<(ulong FenceValue, D3D12SubmissionResources Resources)> _pendingTransientResources = new();
+    private readonly Stack<D3D12SubmissionResources> _transientResourceListPool = new();
 
     private ID3D12CommandAllocator? _immediateAllocator;
     private ID3D12GraphicsCommandList? _immediateList;
@@ -170,6 +192,8 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
             Result factoryResult = CreateDXGIFactory2(debug, out _factory);
             if (factoryResult.Failure || _factory == null)
                 throw new InvalidOperationException($"Failed to create DXGI factory: {factoryResult}.");
+            using (IDXGIFactory5? factory5 = _factory.QueryInterfaceOrNull<IDXGIFactory5>())
+                _allowTearing = factory5 != null && factory5.PresentAllowTearing;
 
             _adapter = PickAdapter(_factory, _options.PreferredAdapterIndex);
             if (_adapter == null)
@@ -206,7 +230,11 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
     internal ID3D12Resource CurrentRenderTarget =>
         CurrentBackBuffer ?? _headlessRenderTarget ?? throw new InvalidOperationException("The D3D12 default render target is unavailable.");
     internal CpuDescriptorHandle CurrentRtv => HasSwapchain ? _rtvHandles[_frameIndex] : _headlessRtv;
+    // Flip-model buffers remain UNorm resources, but window RTVs encode linear
+    // shader output to sRGB, matching Vulkan. Offscreen/headless targets stay raw.
+    internal Format CurrentRenderTargetFormat => HasSwapchain ? Format.R8G8B8A8_UNorm_SRgb : Format.R8G8B8A8_UNorm;
     internal bool HasSwapchain => _swapchain != null && _backBuffers.Length != 0 && _backBuffers[_frameIndex] != null;
+    public bool IsSwapchainSrgb => HasSwapchain;
     internal int FrameIndex => _frameIndex;
     internal Dictionary<uint, D3D12BufferResource> Buffers => _buffers;
     internal Dictionary<uint, D3D12TextureResource> Textures => _textures;
@@ -219,30 +247,13 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
 
     internal CpuDescriptorHandle AllocateRtvDescriptor()
     {
-        lock (_gate)
-        {
-            if (_freeRtvDescriptors.TryPop(out CpuDescriptorHandle recycled)) return recycled;
-            int capacity = MaxPresentationSurfaces * MaxFramesInFlight + 1 + CustomRtvHeapSize;
-            if (_nextRtvDescriptor >= capacity)
-                throw new InvalidOperationException($"The D3D12 RTV descriptor heap is full ({capacity} descriptors).");
-
-            int offset = _nextRtvDescriptor++ * _rtvDescriptorSize;
-            return _rtvHeap!.GetCPUDescriptorHandleForHeapStart() + offset;
-        }
+        lock (_gate) return _rtvDescriptors!.Allocate();
     }
 
     internal CpuDescriptorHandle AllocateDsvDescriptor()
     {
         EnsureInitialized();
-        lock (_gate)
-        {
-            if (_freeDsvDescriptors.TryPop(out CpuDescriptorHandle recycled)) return recycled;
-            if (_nextDsvDescriptor >= CustomDsvHeapSize)
-                throw new InvalidOperationException($"The D3D12 DSV descriptor heap is full ({CustomDsvHeapSize} descriptors).");
-
-            int offset = _nextDsvDescriptor++ * _dsvDescriptorSize;
-            return _dsvHeap!.GetCPUDescriptorHandleForHeapStart() + offset;
-        }
+        lock (_gate) return _dsvDescriptors!.Allocate();
     }
 
     // RTV/DSV heaps are not shader-visible: D3D12 snapshots their descriptors when
@@ -250,12 +261,12 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
     // the translator they can be recycled; GPU resources still retire behind fences.
     internal void ReleaseRtvDescriptor(CpuDescriptorHandle handle)
     {
-        lock (_gate) _freeRtvDescriptors.Push(handle);
+        lock (_gate) _rtvDescriptors!.Release(handle);
     }
 
     internal void ReleaseDsvDescriptor(CpuDescriptorHandle handle)
     {
-        lock (_gate) _freeDsvDescriptors.Push(handle);
+        lock (_gate) _dsvDescriptors!.Release(handle);
     }
 
     internal void ReleaseMipGenerationRtvs(D3D12TextureResource resource)
@@ -270,13 +281,16 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
         EnsureInitialized();
         lock (_gate)
         {
-            return AllocateDescriptor(
-                _cbvSrvUavHeap!,
-                ref _nextSrvDescriptor,
-                CbvSrvUavHeapSize,
-                _cbvSrvUavDescriptorSize,
-                "CBV/SRV/UAV");
+            RetireCompletedTransientResources();
+            if (_freeSrvDescriptors.TryPop(out D3D12DescriptorAllocation recycled)) return recycled;
+            return AllocateNewSrvDescriptor();
         }
+    }
+
+    private void ReleaseSrvDescriptor(D3D12DescriptorAllocation descriptor)
+    {
+        _srvDescriptorWritten[descriptor.Index] = false;
+        _freeSrvDescriptors.Push(descriptor);
     }
 
     internal D3D12DescriptorAllocation AllocateSamplerDescriptor()
@@ -293,40 +307,141 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
         }
     }
 
-    internal D3D12DescriptorAllocation GetOrCreateSamplerDescriptor(
+    internal static D3D12SamplerKey GetSamplerKey(
         TextureMin min,
         TextureMag mag,
         TextureWrap wrapS,
         TextureWrap wrapT,
-        TextureWrap wrapR)
+        TextureWrap wrapR,
+        float mipBias,
+        int anisoLevel)
+    {
+        bool usesMipmaps = min is not (TextureMin.Nearest or TextureMin.Linear);
+        mipBias = usesMipmaps ? Math.Min(mipBias, 15.99f) : 0f;
+        uint effectiveAniso = 1;
+        if (anisoLevel == 0 && D3D12Formats.UsesAnisotropy(min, mag))
+            effectiveAniso = D3D12Formats.MaxSamplerAnisotropy;
+        else if (min is TextureMin.LinearMipmapNearest or TextureMin.LinearMipmapLinear && mag == TextureMag.Linear)
+            effectiveAniso = (uint)Math.Max(1, anisoLevel);
+
+        return new D3D12SamplerKey(min, mag, wrapS, wrapT, wrapR, mipBias, effectiveAniso);
+    }
+
+    internal D3D12DescriptorAllocation AcquireSamplerDescriptor(D3D12SamplerKey key)
     {
         EnsureInitialized();
-        var key = new D3D12SamplerKey(min, mag, wrapS, wrapT, wrapR);
         lock (_gate)
         {
-            if (_samplerDescriptors.TryGetValue(key, out D3D12DescriptorAllocation cached))
-                return cached;
+            if (_samplerDescriptors.TryGetValue(key, out var cached))
+            {
+                _samplerDescriptors[key] = (cached.Descriptor, cached.References + 1);
+                return cached.Descriptor;
+            }
 
-            D3D12DescriptorAllocation allocation = AllocateDescriptor(
-                _samplerHeap!,
-                ref _nextSamplerDescriptor,
-                SamplerHeapSize,
-                _samplerDescriptorSize,
-                "sampler");
+            D3D12DescriptorAllocation allocation = _freeSamplerDescriptors.TryPop(out var recycled)
+                ? recycled : AllocateSamplerDescriptor();
             var description = new SamplerDescription(
-                D3D12Formats.ToFilter(min, mag),
-                D3D12Formats.ToAddressMode(wrapS),
-                D3D12Formats.ToAddressMode(wrapT),
-                D3D12Formats.ToAddressMode(wrapR),
-                0,
-                1,
+                D3D12Formats.ToFilter(key.Min, key.Mag, key.AnisoLevel > 1),
+                D3D12Formats.ToAddressMode(key.WrapS),
+                D3D12Formats.ToAddressMode(key.WrapT),
+                D3D12Formats.ToAddressMode(key.WrapR),
+                key.MipBias,
+                key.AnisoLevel,
                 ComparisonFunction.Always,
                 0,
-                float.MaxValue);
+                key.Min is TextureMin.Nearest or TextureMin.Linear ? 0 : float.MaxValue);
             _device!.CreateSampler(ref description, allocation.Cpu);
-            _samplerDescriptors.Add(key, allocation);
+            if (_samplerCpuHeap != null)
+            {
+                CpuDescriptorHandle shadowCpu = _samplerCpuHeap.GetCPUDescriptorHandleForHeapStart()
+                    + allocation.Index * _samplerDescriptorSize;
+                _device.CreateSampler(ref description, shadowCpu);
+            }
+            _samplerDescriptors.Add(key, (allocation, 1));
             return allocation;
         }
+    }
+
+    internal unsafe bool TryGetFrameUniformArena(out ID3D12Resource resource, out byte* mappedPtr, out ulong size)
+    {
+        if (!_frameBegun)
+        {
+            resource = null!;
+            mappedPtr = null;
+            size = 0;
+            return false;
+        }
+        int slot = _frameIndex;
+        ID3D12Resource? arena = _frameUniformArenas[slot];
+        if (arena == null)
+        {
+            arena = CreateCommittedBuffer(
+                PersistentFrameUniformArenaSize,
+                HeapType.Upload,
+                ResourceStates.GenericRead);
+            _frameUniformArenas[slot] = arena;
+            _frameUniformArenaPtrs[slot] = (nint)arena.Map<byte>(0);
+        }
+        resource = arena;
+        mappedPtr = (byte*)_frameUniformArenaPtrs[slot];
+        size = PersistentFrameUniformArenaSize;
+        return true;
+    }
+
+    internal GpuDescriptorHandle GetOrCreateSamplerTable(ReadOnlySpan<int> samplerIndices)
+    {
+        EnsureInitialized();
+        ulong hash = HashDescriptorIndices(samplerIndices);
+        lock (_gate)
+        {
+            if (_samplerTableBuckets.TryGetValue(hash, out int idx))
+            {
+                while (idx >= 0)
+                {
+                    var entry = _samplerTables[idx];
+                    if (entry.Hash == hash && entry.Indices.AsSpan().SequenceEqual(samplerIndices))
+                        return entry.Gpu;
+                    idx = entry.Next;
+                }
+            }
+
+            int count = samplerIndices.Length;
+            if (_nextSamplerDescriptor + count > SamplerHeapSize)
+                throw new InvalidOperationException(
+                    $"The D3D12 sampler descriptor heap is full ({SamplerHeapSize} descriptors; requested contiguous table of {count}).");
+
+            int dstStart = _nextSamplerDescriptor;
+            _nextSamplerDescriptor += count;
+            CpuDescriptorHandle srcHeapStart = _samplerCpuHeap!.GetCPUDescriptorHandleForHeapStart();
+            CpuDescriptorHandle dstHeapStart = _samplerHeap!.GetCPUDescriptorHandleForHeapStart();
+            for (int i = 0; i < count; i++)
+            {
+                CpuDescriptorHandle src = srcHeapStart + samplerIndices[i] * _samplerDescriptorSize;
+                CpuDescriptorHandle dst = dstHeapStart + (dstStart + i) * _samplerDescriptorSize;
+                _device!.CopyDescriptorsSimple(1, dst, src, DescriptorHeapType.Sampler);
+            }
+
+            GpuDescriptorHandle tableGpu = _samplerHeap.GetGPUDescriptorHandleForHeapStart()
+                + dstStart * _samplerDescriptorSize;
+            int prevHead = _samplerTableBuckets.TryGetValue(hash, out int existingHead) ? existingHead : -1;
+            int newIndex = _samplerTables.Count;
+            _samplerTables.Add((hash, samplerIndices.ToArray(), tableGpu, prevHead));
+            _samplerTableBuckets[hash] = newIndex;
+            return tableGpu;
+        }
+    }
+
+    private void ReleaseSamplerDescriptor(D3D12SamplerKey key)
+    {
+        var entry = _samplerDescriptors[key];
+        if (entry.References > 1)
+        {
+            _samplerDescriptors[key] = (entry.Descriptor, entry.References - 1);
+            return;
+        }
+
+        _samplerDescriptors.Remove(key);
+        _freeSamplerDescriptors.Push(entry.Descriptor);
     }
 
     internal D3D12DescriptorAllocation GetCurrentRenderTargetSrv()
@@ -353,12 +468,12 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
 
         var srv = new ShaderResourceViewDescription
         {
-            Format = Format.R8G8B8A8_UNorm,
+            Format = CurrentRenderTargetFormat,
             ViewDimension = Vortice.Direct3D12.ShaderResourceViewDimension.Texture2D,
             Shader4ComponentMapping = ShaderComponentMapping.Default,
             Texture2D = new Texture2DShaderResourceView { MostDetailedMip = 0, MipLevels = 1 },
         };
-        Device.CreateShaderResourceView(CurrentRenderTarget, srv, allocation.Cpu);
+        WriteSrvDescriptor(CurrentRenderTarget, srv, allocation);
         return allocation;
     }
 
@@ -386,25 +501,22 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
         _queue = _device!.CreateCommandQueue(new CommandQueueDescription(CommandListType.Direct));
         _fence = _device.CreateFence(0);
 
-        _rtvHeap = _device.CreateDescriptorHeap(new DescriptorHeapDescription(
-            DescriptorHeapType.RenderTargetView,
-            MaxPresentationSurfaces * MaxFramesInFlight + 1 + CustomRtvHeapSize));
-        _dsvHeap = _device.CreateDescriptorHeap(new DescriptorHeapDescription(
-            DescriptorHeapType.DepthStencilView, CustomDsvHeapSize));
+        _rtvDescriptors = new D3D12CpuDescriptorPool(_device, DescriptorHeapType.RenderTargetView,
+            MaxPresentationSurfaces * MaxFramesInFlight + 1 + CustomRtvHeapSize);
+        _dsvDescriptors = new D3D12CpuDescriptorPool(_device, DescriptorHeapType.DepthStencilView, CustomDsvHeapSize);
         _cbvSrvUavHeap = _device.CreateDescriptorHeap(new DescriptorHeapDescription(
             DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView,
             CbvSrvUavHeapSize,
             DescriptorHeapFlags.ShaderVisible));
+        _srvGpuStart = _cbvSrvUavHeap.GetGPUDescriptorHandleForHeapStart();
         _samplerHeap = _device.CreateDescriptorHeap(new DescriptorHeapDescription(
             DescriptorHeapType.Sampler,
             SamplerHeapSize,
             DescriptorHeapFlags.ShaderVisible));
-        _rtvDescriptorSize = (int)_device.GetDescriptorHandleIncrementSize(DescriptorHeapType.RenderTargetView);
-        _dsvDescriptorSize = (int)_device.GetDescriptorHandleIncrementSize(DescriptorHeapType.DepthStencilView);
-        _nextRtvDescriptor = 0;
-        _nextDsvDescriptor = 0;
-        _freeRtvDescriptors.Clear();
-        _freeDsvDescriptors.Clear();
+        _samplerCpuHeap = _device.CreateDescriptorHeap(new DescriptorHeapDescription(
+            DescriptorHeapType.Sampler,
+            SamplerHeapSize,
+            DescriptorHeapFlags.None));
         _cbvSrvUavDescriptorSize = (int)_device.GetDescriptorHandleIncrementSize(
             DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
         _samplerDescriptorSize = (int)_device.GetDescriptorHandleIncrementSize(DescriptorHeapType.Sampler);
@@ -518,16 +630,28 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
         _immediateAllocator?.Dispose();
         _immediateAllocator = null;
 
-        _rtvHeap?.Dispose();
-        _rtvHeap = null;
-        _dsvHeap?.Dispose();
-        _dsvHeap = null;
+        _rtvDescriptors?.Dispose();
+        _rtvDescriptors = null;
+        _dsvDescriptors?.Dispose();
+        _dsvDescriptors = null;
         _cbvSrvUavHeap?.Dispose();
         _cbvSrvUavHeap = null;
+        DisposeSrvDescriptorStorage();
         _samplerHeap?.Dispose();
         _samplerHeap = null;
+        _samplerCpuHeap?.Dispose();
+        _samplerCpuHeap = null;
 
         _samplerDescriptors.Clear();
+        for (int i = 0; i < MaxFramesInFlight; i++)
+        {
+            _frameUniformArenas[i]?.Dispose();
+            _frameUniformArenas[i] = null;
+            _frameUniformArenaPtrs[i] = 0;
+        }
+        _freeSamplerDescriptors.Clear();
+        _samplerTables.Clear();
+        _samplerTableBuckets.Clear();
 
         _fence?.Dispose();
         _fence = null;
@@ -558,6 +682,7 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
             Scaling = Scaling.Stretch,
             SwapEffect = SwapEffect.FlipDiscard,
             AlphaMode = AlphaMode.Unspecified,
+            Flags = _allowTearing ? SwapChainFlags.AllowTearing : SwapChainFlags.None,
         };
 
         using IDXGISwapChain1 swap1 = _factory!.CreateSwapChainForHwnd(_queue, hwnd, swapDesc);
@@ -647,6 +772,13 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
     private void DestroyActivePresentationSurfaceResources()
     {
         DestroySwapchainBuffers();
+        // All callers wait for the surface's queued work before destruction.
+        for (int i = 0; i < _defaultTargetSrvAllocated.Length; i++)
+            if (_defaultTargetSrvAllocated[i])
+            {
+                ReleaseSrvDescriptor(_defaultTargetSrvs[i]);
+                _defaultTargetSrvAllocated[i] = false;
+            }
         for (int i = 0; i < _rtvHandles.Length; i++)
             ReleaseRtvDescriptor(_rtvHandles[i]);
         _rtvHandles = Array.Empty<CpuDescriptorHandle>();
@@ -864,7 +996,14 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
     public void BeginFrame()
     {
         lock (_gate)
+        {
+            // Detached hosts leave their surface active after presenting. Generic
+            // frames belong to the primary window, even if that last host was minimized.
+            if (_primaryPresentationSurface.IsValid
+                && _presentationSurfaces.ContainsKey(_primaryPresentationSurface))
+                ActivatePresentationSurface(_primaryPresentationSurface);
             BeginFrameLocked();
+        }
     }
 
     private void BeginFrameLocked()
@@ -873,6 +1012,7 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
         ApplyPendingResize();
         WaitFence(_frameFenceValues[_frameIndex]);
         DisposeTransientResources(_frameTransientResources[_frameIndex]);
+        ResetFrameTransientSrvTables(_frameIndex);
         _translator?.ResetTransientArenas();
 
         _frameAllocators[_frameIndex]!.Reset();
@@ -910,8 +1050,9 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
 
         if (HasSwapchain)
         {
-            uint syncInterval = _options.VSync || (_windowSurface?.VSync ?? true) ? 1u : 0u;
-            _swapchain!.Present(syncInterval);
+            uint syncInterval = (_windowSurface?.VSync ?? _options.VSync) ? 1u : 0u;
+            PresentFlags presentFlags = syncInterval == 0u && _allowTearing ? PresentFlags.AllowTearing : PresentFlags.None;
+            _swapchain!.Present(syncInterval, presentFlags);
             _frameIndex = (int)_swapchain.CurrentBackBufferIndex;
         }
         else
@@ -978,6 +1119,8 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
             return;
         ulong value = Signal();
         WaitFence(value);
+        if (!_frameBegun)
+            ResetFrameTransientSrvTables(0);
     }
 
     public ulong GetFenceValue() => _fenceValue;
@@ -1014,7 +1157,9 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
             return cached;
 
         ShaderBindingLayout bindingLayout = variant.Bytecode?.BindingLayout ?? new ShaderBindingLayout();
-        int count = bindingLayout.Buffers.Length + bindingLayout.Textures.Length + bindingLayout.Samplers.Length;
+        bool hasTextures = bindingLayout.Textures.Length > 0;
+        bool hasSamplers = bindingLayout.Samplers.Length > 0;
+        int count = bindingLayout.Buffers.Length + (hasTextures ? 1 : 0) + (hasSamplers ? 1 : 0);
         var parameters = new RootParameter[count];
         int index = 0;
 
@@ -1027,18 +1172,40 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
                 ShaderVisibility.All);
         }
 
-        for (int i = 0; i < bindingLayout.Textures.Length; i++)
+        int srvTableRootIndex = -1;
+        if (hasTextures)
         {
-            ShaderBindingSlot slot = bindingLayout.Textures[i];
-            var range = new DescriptorRange(DescriptorRangeType.ShaderResourceView, 1, (uint)slot.Slot, 0, 0);
-            parameters[index++] = new RootParameter(new RootDescriptorTable([range]), ShaderVisibility.All);
+            srvTableRootIndex = index;
+            var srvRanges = new DescriptorRange[bindingLayout.Textures.Length];
+            for (int i = 0; i < bindingLayout.Textures.Length; i++)
+            {
+                ShaderBindingSlot slot = bindingLayout.Textures[i];
+                srvRanges[i] = new DescriptorRange(
+                    DescriptorRangeType.ShaderResourceView,
+                    1,
+                    (uint)slot.Slot,
+                    (uint)slot.Space,
+                    (uint)i);
+            }
+            parameters[index++] = new RootParameter(new RootDescriptorTable(srvRanges), ShaderVisibility.All);
         }
 
-        for (int i = 0; i < bindingLayout.Samplers.Length; i++)
+        int samplerTableRootIndex = -1;
+        if (hasSamplers)
         {
-            ShaderBindingSlot slot = bindingLayout.Samplers[i];
-            var range = new DescriptorRange(DescriptorRangeType.Sampler, 1, (uint)slot.Slot, 0, 0);
-            parameters[index++] = new RootParameter(new RootDescriptorTable([range]), ShaderVisibility.All);
+            samplerTableRootIndex = index;
+            var samplerRanges = new DescriptorRange[bindingLayout.Samplers.Length];
+            for (int i = 0; i < bindingLayout.Samplers.Length; i++)
+            {
+                ShaderBindingSlot slot = bindingLayout.Samplers[i];
+                samplerRanges[i] = new DescriptorRange(
+                    DescriptorRangeType.Sampler,
+                    1,
+                    (uint)slot.Slot,
+                    (uint)slot.Space,
+                    (uint)i);
+            }
+            parameters[index++] = new RootParameter(new RootDescriptorTable(samplerRanges), ShaderVisibility.All);
         }
 
         RootSignatureFlags flags = variant.Bytecode is { HasGraphics: true }
@@ -1046,10 +1213,39 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
             : RootSignatureFlags.None;
         var description = new RootSignatureDescription(flags, parameters, []);
         ID3D12RootSignature rootSignature = _device!.CreateRootSignature(ref description, RootSignatureVersion.Version1);
+        int[] samplerToTextureIndex = new int[bindingLayout.Samplers.Length];
+        string[] samplerTextureNames = new string[bindingLayout.Samplers.Length];
+        for (int i = 0; i < bindingLayout.Samplers.Length; i++)
+        {
+            int samplerSlot = bindingLayout.Samplers[i].Slot;
+            int texIdx = -1;
+            string texName = string.Empty;
+            for (int t = 0; t < bindingLayout.Textures.Length; t++)
+            {
+                if (bindingLayout.Textures[t].Slot == samplerSlot)
+                {
+                    texIdx = t;
+                    texName = bindingLayout.Textures[t].Name;
+                    break;
+                }
+            }
+            if (texIdx < 0 && bindingLayout.Textures.Length > 0)
+            {
+                texIdx = 0;
+                texName = bindingLayout.Textures[0].Name;
+            }
+            samplerToTextureIndex[i] = texIdx;
+            samplerTextureNames[i] = texName;
+        }
+
         var resource = new D3D12ShaderLayoutResource
         {
             RootSignature = rootSignature,
             BindingLayout = bindingLayout,
+            SrvTableRootIndex = srvTableRootIndex,
+            SamplerTableRootIndex = samplerTableRootIndex,
+            SamplerToTextureIndex = samplerToTextureIndex,
+            SamplerTextureNames = samplerTextureNames,
         };
         _shaderLayouts.Add(variant.Id, resource);
         return resource;
@@ -1058,7 +1254,7 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
     internal ID3D12PipelineState GetOrCreateGraphicsPipeline(
         GraphicsPipelineKey key,
         ShaderVariant variant)
-        => GetOrCreateGraphicsPipeline(key, variant, Format.R8G8B8A8_UNorm);
+        => GetOrCreateGraphicsPipeline(key, variant, CurrentRenderTargetFormat);
 
     internal ID3D12PipelineState GetOrCreateGraphicsPipeline(
         GraphicsPipelineKey key,
@@ -1213,9 +1409,10 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
             D3D12Formats.ToBlend(raster.BlendSrc),
             D3D12Formats.ToBlend(raster.BlendDst),
             D3D12Formats.ToBlendOp(raster.Blend),
-            D3D12Formats.ToBlend(raster.BlendSrc),
-            D3D12Formats.ToBlend(raster.BlendDst),
-            D3D12Formats.ToBlendOp(raster.Blend),
+            // Separate alpha blend factors (falls back to AlphaBlendFactor(BlendSrc/Dst) when unset).
+            D3D12Formats.ToBlend(raster.BlendSrcAlpha),
+            D3D12Formats.ToBlend(raster.BlendDstAlpha),
+            D3D12Formats.ToBlendOp(raster.BlendAlpha),
             LogicOp.Noop,
             (ColorWriteEnable)raster.ColorMask);
         return description;
@@ -1419,17 +1616,24 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
         VertexFormat.Element[] vertexElements = vertexArray.Format.Elements;
         VertexFormat.Element[] instanceElements = vertexArray.InstanceFormat?.Elements ?? [];
         var descriptions = new InputElementDescription[vertexElements.Length + instanceElements.Length];
-        AddInputElements(descriptions, 0, vertexElements, 0, InputClassification.PerVertexData);
-        AddInputElements(descriptions, vertexElements.Length, instanceElements, 1, InputClassification.PerInstanceData);
+        AddInputElements(descriptions, 0, vertexElements, 0, InputClassification.PerVertexData, vertexArray.Format);
+        AddInputElements(
+            descriptions,
+            vertexElements.Length,
+            instanceElements,
+            (uint)vertexArray.Format.Streams.Length,
+            InputClassification.PerInstanceData,
+            vertexArray.InstanceFormat);
         return descriptions;
     }
 
-    private static void AddInputElements(
+    internal static void AddInputElements(
         InputElementDescription[] descriptions,
         int destinationOffset,
         VertexFormat.Element[] elements,
         uint inputSlot,
-        InputClassification classification)
+        InputClassification classification,
+        VertexFormat? streamFormat = null)
     {
         for (int i = 0; i < elements.Length; i++)
         {
@@ -1444,7 +1648,9 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
                 semanticIndex,
                 D3D12Formats.ToVertexFormat(element.Type, element.Count, element.Normalized),
                 (uint)element.Offset,
-                inputSlot,
+                !perInstance && streamFormat != null
+                    ? (uint)streamFormat.GetBindingIndex(element.Stream)
+                    : inputSlot,
                 classification,
                 perInstance ? (uint)element.Divisor : 0);
         }
@@ -1715,6 +1921,175 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
         after = ResourceStates.PixelShaderResource;
     }
 
+    internal void UploadTexture3DSubRegion(
+        ID3D12Resource destination,
+        ReadOnlySpan<byte> data,
+        int mip,
+        int x,
+        int y,
+        int z,
+        uint width,
+        uint height,
+        uint depth,
+        int bytesPerPixel,
+        ResourceStates before,
+        out ResourceStates after)
+    {
+        uint rowSize = checked(width * (uint)bytesPerPixel);
+        uint sliceSize = checked(rowSize * height);
+        int expectedSize = checked((int)(sliceSize * depth));
+        if (data.Length < expectedSize)
+            throw new ArgumentException($"D3D12 3D texture sub-upload expected at least {expectedSize} bytes, got {data.Length}.", nameof(data));
+
+        uint rowPitch = (rowSize + 255u) & ~255u;
+        ulong uploadSlicePitch = checked((ulong)rowPitch * height);
+        ulong uploadSize = checked(uploadSlicePitch * depth);
+        var footprint = new PlacedSubresourceFootPrint
+        {
+            Offset = 0,
+            Footprint = new SubresourceFootPrint
+            {
+                Format = destination.Description.Format,
+                Width = width,
+                Height = height,
+                Depth = depth,
+                RowPitch = rowPitch,
+            },
+        };
+
+        using ID3D12Resource upload = CreateCommittedBuffer(uploadSize, HeapType.Upload, ResourceStates.GenericRead);
+        unsafe
+        {
+            byte* mapped = upload.Map<byte>(0);
+            try
+            {
+                fixed (byte* source = data)
+                {
+                    for (uint slice = 0; slice < depth; slice++)
+                    {
+                        byte* sourceSlice = source + slice * sliceSize;
+                        byte* destinationSlice = mapped + slice * uploadSlicePitch;
+                        for (uint row = 0; row < height; row++)
+                        {
+                            byte* sourceRow = sourceSlice + row * rowSize;
+                            byte* destinationRow = destinationSlice + row * rowPitch;
+                            System.Buffer.MemoryCopy(sourceRow, destinationRow, rowPitch, rowSize);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                upload.Unmap(0);
+            }
+        }
+
+        using ID3D12CommandAllocator allocator = _device!.CreateCommandAllocator(CommandListType.Direct);
+        using ID3D12GraphicsCommandList list = _device.CreateCommandList<ID3D12GraphicsCommandList>(CommandListType.Direct, allocator, null);
+        if (before != ResourceStates.CopyDest)
+            list.ResourceBarrierTransition(destination, before, ResourceStates.CopyDest);
+        list.CopyTextureRegion(
+            new TextureCopyLocation(destination, (uint)mip),
+            (uint)x,
+            (uint)y,
+            (uint)z,
+            new TextureCopyLocation(upload, footprint),
+            null);
+        list.ResourceBarrierTransition(destination, ResourceStates.CopyDest, ResourceStates.PixelShaderResource);
+        list.Close();
+        _queue!.ExecuteCommandList(list);
+        WaitIdle();
+        after = ResourceStates.PixelShaderResource;
+    }
+
+    internal void UploadTexture2DArraySubRegion(
+        ID3D12Resource destination,
+        ReadOnlySpan<byte> data,
+        int mip,
+        int x,
+        int y,
+        int firstLayer,
+        uint width,
+        uint height,
+        uint layerCount,
+        int bytesPerPixel,
+        ResourceStates before,
+        out ResourceStates after)
+    {
+        uint rowSize = checked(width * (uint)bytesPerPixel);
+        uint sliceSize = checked(rowSize * height);
+        int expectedSize = checked((int)(sliceSize * layerCount));
+        if (data.Length < expectedSize)
+            throw new ArgumentException($"D3D12 texture-array sub-upload expected at least {expectedSize} bytes, got {data.Length}.", nameof(data));
+
+        uint rowPitch = (rowSize + 255u) & ~255u;
+        ulong rawSlicePitch = checked((ulong)rowPitch * height);
+        const ulong placementAlignment = 512;
+        ulong uploadSlicePitch = (rawSlicePitch + placementAlignment - 1ul) & ~(placementAlignment - 1ul);
+        ulong uploadSize = checked(uploadSlicePitch * layerCount);
+
+        using ID3D12Resource upload = CreateCommittedBuffer(uploadSize, HeapType.Upload, ResourceStates.GenericRead);
+        unsafe
+        {
+            byte* mapped = upload.Map<byte>(0);
+            try
+            {
+                fixed (byte* source = data)
+                {
+                    for (uint slice = 0; slice < layerCount; slice++)
+                    {
+                        byte* sourceSlice = source + slice * sliceSize;
+                        byte* destinationSlice = mapped + slice * uploadSlicePitch;
+                        for (uint row = 0; row < height; row++)
+                        {
+                            byte* sourceRow = sourceSlice + row * rowSize;
+                            byte* destinationRow = destinationSlice + row * rowPitch;
+                            System.Buffer.MemoryCopy(sourceRow, destinationRow, rowPitch, rowSize);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                upload.Unmap(0);
+            }
+        }
+
+        uint mipLevels = Math.Max(1u, (uint)destination.Description.MipLevels);
+        using ID3D12CommandAllocator allocator = _device!.CreateCommandAllocator(CommandListType.Direct);
+        using ID3D12GraphicsCommandList list = _device.CreateCommandList<ID3D12GraphicsCommandList>(CommandListType.Direct, allocator, null);
+        if (before != ResourceStates.CopyDest)
+            list.ResourceBarrierTransition(destination, before, ResourceStates.CopyDest);
+        for (uint layer = 0; layer < layerCount; layer++)
+        {
+            uint subresource = (uint)mip + ((uint)firstLayer + layer) * mipLevels;
+            var footprint = new PlacedSubresourceFootPrint
+            {
+                Offset = layer * uploadSlicePitch,
+                Footprint = new SubresourceFootPrint
+                {
+                    Format = destination.Description.Format,
+                    Width = width,
+                    Height = height,
+                    Depth = 1,
+                    RowPitch = rowPitch,
+                },
+            };
+            list.CopyTextureRegion(
+                new TextureCopyLocation(destination, subresource),
+                (uint)x,
+                (uint)y,
+                0,
+                new TextureCopyLocation(upload, footprint),
+                null);
+        }
+        list.ResourceBarrierTransition(destination, ResourceStates.CopyDest, ResourceStates.PixelShaderResource);
+        list.Close();
+        _queue!.ExecuteCommandList(list);
+        WaitIdle();
+        after = ResourceStates.PixelShaderResource;
+    }
+
     internal void UploadTexture2DArray(
         ID3D12Resource destination,
         ReadOnlySpan<byte> data,
@@ -1880,20 +2255,35 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
 
     private void ExecuteImmediate(CommandBuffer commandBuffer, bool wait)
     {
-        List<ID3D12Resource> transientResources = RentTransientResourceList();
+        D3D12SubmissionResources transientResources = RentTransientResourceList();
         PrepareImmediateSubmission();
         try
         {
+            _immediateSubmissionResources = transientResources;
             _translator!.Translate(commandBuffer, _immediateList, transientResources);
         }
         catch
         {
-            DisposeTransientResources(transientResources);
-            ReturnTransientResourceList(transientResources);
-            RecreateImmediateSubmissionContext();
+            // Earlier queued draws may still reference replaced textures/views.
+            // This failed list was not submitted; drain previous work first without masking the root error.
+            try
+            {
+                WaitIdle();
+                DisposeTransientResources(transientResources);
+                ReturnTransientResourceList(transientResources);
+                RecreateImmediateSubmissionContext();
+            }
+            catch
+            {
+                // Preserve the originating exception (e.g. if the device was removed).
+            }
             throw;
         }
-        _immediateList.Close();
+        finally
+        {
+            _immediateSubmissionResources = null;
+        }
+        _immediateList!.Close();
         _queue!.ExecuteCommandList(_immediateList);
         ulong fenceValue = Signal();
         _immediateFenceValue = fenceValue;
@@ -1903,6 +2293,8 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
             _immediateFenceValue = 0;
             DisposeTransientResources(transientResources);
             ReturnTransientResourceList(transientResources);
+            if (!_frameBegun)
+                ResetFrameTransientSrvTables(0);
         }
         else
         {
@@ -1918,6 +2310,12 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
             _immediateFenceValue = 0;
         }
 
+        if (!_frameBegun && _pendingTransientResources.Count == 0)
+            ResetFrameTransientSrvTables(0);
+
+        if (_immediateAllocator == null || _immediateList == null)
+            RecreateImmediateSubmissionContext();
+
         _immediateAllocator!.Reset();
         _immediateList!.Reset(_immediateAllocator);
     }
@@ -1925,7 +2323,9 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
     private void RecreateImmediateSubmissionContext()
     {
         _immediateList?.Dispose();
+        _immediateList = null;
         _immediateAllocator?.Dispose();
+        _immediateAllocator = null;
         _immediateAllocator = _device!.CreateCommandAllocator(CommandListType.Direct);
         _immediateList = _device.CreateCommandList<ID3D12GraphicsCommandList>(
             CommandListType.Direct,
@@ -1944,6 +2344,7 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
         WaitFence(fenceValue);
 
         DisposeTransientResources(_frameTransientResources[_frameIndex]);
+        ResetFrameTransientSrvTables(_frameIndex);
         _translator?.ResetTransientArenas();
         _frameAllocators[_frameIndex]!.Reset();
         list.Reset(_frameAllocators[_frameIndex]!);
@@ -1954,6 +2355,7 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
         if (_fence == null)
             return;
         ulong completedValue = _fence.CompletedValue;
+        RetireCompletedSrvHeaps(completedValue);
         for (int i = _pendingTransientResources.Count - 1; i >= 0; i--)
         {
             if (_pendingTransientResources[i].FenceValue > completedValue)
@@ -1964,17 +2366,23 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
         }
     }
 
-    private static void DisposeTransientResources(List<ID3D12Resource> resources)
+    private void DisposeTransientResources(D3D12SubmissionResources resources)
     {
-        for (int i = 0; i < resources.Count; i++)
-            resources[i].Dispose();
+        for (int i = 0; i < resources.Resources.Count; i++)
+            resources.Resources[i].Dispose();
+        for (int i = 0; i < resources.SrvDescriptors.Count; i++)
+            ReleaseSrvDescriptor(resources.SrvDescriptors[i]);
+        for (int i = 0; i < resources.SamplerKeys.Count; i++)
+            ReleaseSamplerDescriptor(resources.SamplerKeys[i]);
+        for (int i = 0; i < resources.DescriptorHeaps.Count; i++)
+            resources.DescriptorHeaps[i].Dispose();
         resources.Clear();
     }
 
-    private List<ID3D12Resource> RentTransientResourceList() =>
-        _transientResourceListPool.Count > 0 ? _transientResourceListPool.Pop() : new List<ID3D12Resource>();
+    private D3D12SubmissionResources RentTransientResourceList() =>
+        _transientResourceListPool.Count > 0 ? _transientResourceListPool.Pop() : new D3D12SubmissionResources();
 
-    private void ReturnTransientResourceList(List<ID3D12Resource> resources)
+    private void ReturnTransientResourceList(D3D12SubmissionResources resources)
     {
         resources.Clear();
         _transientResourceListPool.Push(resources);
@@ -2023,7 +2431,11 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
         for (int i = 0; i < MaxFramesInFlight; i++)
         {
             _backBuffers[i] = _swapchain!.GetBuffer<ID3D12Resource>((uint)i);
-            _device!.CreateRenderTargetView(_backBuffers[i], null, _rtvHandles[i]);
+            _device!.CreateRenderTargetView(_backBuffers[i], new RenderTargetViewDescription
+            {
+                Format = Format.R8G8B8A8_UNorm_SRgb,
+                ViewDimension = RenderTargetViewDimension.Texture2D,
+            }, _rtvHandles[i]);
             _backBufferStates[i] = ResourceStates.Common;
         }
     }
@@ -2048,7 +2460,7 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
             checked((uint)width),
             checked((uint)height),
             Format.R8G8B8A8_UNorm,
-            SwapChainFlags.None);
+            _allowTearing ? SwapChainFlags.AllowTearing : SwapChainFlags.None);
         if (resize.Failure)
             throw new InvalidOperationException($"D3D12 swapchain resize failed: {resize}.");
 
@@ -2101,6 +2513,7 @@ public sealed class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceL
             MaxFramesInFlight = MaxFramesInFlight,
             SupportsCompute = true,
             SupportsGeometryShader = true,
+            SupportsWireframeRasterization = true,
             SupportsTimestampQueries = _timestampQueryHeap != null,
             HardwareSupportsTimestampQueries = _timestampFrequency > 0,
             BackendName = "Direct3D 12",
@@ -2277,6 +2690,7 @@ internal sealed class D3D12TextureResource
     public ResourceStates State = ResourceStates.Common;
     public D3D12DescriptorAllocation SrvDescriptor;
     public D3D12DescriptorAllocation SamplerDescriptor;
+    public D3D12SamplerKey SamplerKey;
     public bool HasSrvDescriptor;
     public bool HasSamplerDescriptor;
     public TextureWrap WrapS = TextureWrap.Repeat;
@@ -2284,6 +2698,8 @@ internal sealed class D3D12TextureResource
     public TextureWrap WrapR = TextureWrap.Repeat;
     public TextureMin MinFilter = TextureMin.Linear;
     public TextureMag MagFilter = TextureMag.Linear;
+    public float MipBias;
+    public int AnisoLevel; // Zero retains the legacy backend default.
 }
 
 internal sealed class D3D12FramebufferResource
@@ -2441,6 +2857,7 @@ internal readonly struct D3D12ColorAttachmentFormats : IEquatable<D3D12ColorAtta
 internal sealed class D3D12VertexArrayResource
 {
     public uint VertexBuffer;
+    public uint[] VertexBuffers = [];
     public uint IndexBuffer;
     public uint InstanceBuffer;
     public VertexFormat Format = null!;
@@ -2451,4 +2868,8 @@ internal sealed class D3D12ShaderLayoutResource
 {
     public ID3D12RootSignature RootSignature = null!;
     public ShaderBindingLayout BindingLayout = null!;
+    public int SrvTableRootIndex = -1;
+    public int SamplerTableRootIndex = -1;
+    public int[] SamplerToTextureIndex = [];
+    public string[] SamplerTextureNames = [];
 }

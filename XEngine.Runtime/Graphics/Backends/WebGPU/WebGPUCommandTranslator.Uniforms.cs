@@ -182,10 +182,11 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             {
                 "BlitMaterial" => StorePackedUniform(name, MaterialUniformPacking.PackBlit(materialProperties, _materialShader)),
                 "UnlitMaterial" => StorePackedUniform(name, MaterialUniformPacking.PackUnlit(materialProperties, _materialShader)),
+                "UnlitSurfaceMaterial" => StorePackedUniform(name, MaterialUniformPacking.PackUnlitSurface(materialProperties, _materialShader)),
                 "ParticleMaterial" => StorePackedUniform(name, MaterialUniformPacking.PackParticle(materialProperties, _materialShader)),
                 "VfxOutputMaterial" => StorePackedUniform(name, MaterialUniformPacking.PackVfxOutput(materialProperties, _materialShader)),
-                "DefaultUIMaterial" => StorePackedUniform(name, MaterialUniformPacking.PackDefaultUI(materialProperties, _materialShader)),
                 "StandardMaterial" => StorePackedUniform(name, MaterialUniformPacking.PackStandard(materialProperties, _materialShader)),
+                "StandardSurfaceMaterial" => StorePackedUniform(name, MaterialUniformPacking.PackStandardSurface(materialProperties, _materialShader)),
                 "AnisotropicMaterial" => StorePackedUniform(name, MaterialUniformPacking.PackAnisotropic(materialProperties, _materialShader)),
                 "TerrainMaterial" => StorePackedUniform(name, MaterialUniformPacking.PackTerrain(materialProperties, _materialShader)),
                 "GrassMaterial" => StorePackedUniform(name, MaterialUniformPacking.PackGrass(materialProperties, _materialShader)),
@@ -248,7 +249,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         if (byteSize <= 0)
             return false;
 
-        byte[] scratch = GetPooledScratch(byteSize);
+        Span<byte> scratch = GetPooledScratch(byteSize).AsSpan(0, byteSize);
         Rendering.GenericMaterialUniformPacking.Pack(plan, materialProperties, _materialShader, scratch);
         _transientUniformBuffers[name] = AllocateTransientUniform(scratch);
         return true;
@@ -352,6 +353,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                 _objectUniforms._LightmapUV = lightmapUV;
             if (properties._ints.TryGetValue("_RenderingLayerMask", out int renderingLayerMask))
                 _objectUniforms._RenderingLayerMask = renderingLayerMask;
+            if (properties._floats.TryGetValue("_ReceiveShadows", out float receiveShadows))
+                _objectUniforms._ReceiveShadows = receiveShadows;
+            if (properties._ints.TryGetValue("_BakedLightingFlags", out int bakedLightingFlags))
+                _objectUniforms._BakedLightingFlags = bakedLightingFlags;
+            if (properties._floats.TryGetValue("_LodFade", out float lodFade))
+                _objectUniforms._LodFade = lodFade;
             if (properties._vectors4.TryGetValue("_LightmapScaleOffset", out Float4 lightmapScaleOffset))
                 _objectUniforms._LightmapScaleOffset = lightmapScaleOffset;
             if (properties._vectors4.TryGetValue("xengine_SHAr", out Float4 shAr)) _objectUniforms.xengine_SHAr = shAr;
@@ -497,6 +504,20 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             && globalCube.IsValid() && globalCube.Handle.Handle != 0)
         {
             texture = globalCube.Handle;
+            return true;
+        }
+
+        if (PropertyState.s_globalTextures3D.TryGetValue(name, out Texture3D globalTex3D)
+            && globalTex3D.IsValid() && globalTex3D.Handle.Handle != 0)
+        {
+            texture = globalTex3D.Handle;
+            return true;
+        }
+
+        if (PropertyState.s_globalTextures2DArray.TryGetValue(name, out Texture2DArray globalTexArr)
+            && globalTexArr.IsValid() && globalTexArr.Handle.Handle != 0)
+        {
+            texture = globalTexArr.Handle;
             return true;
         }
 

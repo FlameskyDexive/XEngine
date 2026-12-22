@@ -17,15 +17,16 @@ namespace XEngine.Editor;
 /// </summary>
 public static class MetadataCache
 {
-    // The logical schema is unchanged: the binary format carries the same v2 AssetEntry fields as
-    // the legacy Echo document. Keeping this number at 2 is what allows v2 text caches to migrate.
+    // Optional fields extend the logical v2 schema; old Echo rows default missing fields.
     private const int CurrentVersion = 2;
 
-    // Binary format version is separate from the logical metadata schema version. Version 2 adds
-    // AssetEntry.MetaFingerprint while retaining the logical v2 schema. Keep reading v1 so an
-    // existing cache upgrades naturally on the next save/scan instead of forcing a cold failure.
+    // Binary format is separate: v2 adds MetaFingerprint, v3 StableSourceId, v4 import diagnostics. Keep old
+    // layouts readable so reopening a project does not force a full import to populate new data.
     private const byte LegacyBinaryFormatVersion = 1;
-    private const byte BinaryFormatVersion = 2;
+    private const byte MetaFingerprintFormatVersion = 2;
+    private const byte StableSourceIdFormatVersion = 3;
+    private const byte ImportDiagnosticsFormatVersion = 4;
+    private const byte BinaryFormatVersion = 4;
 
     // A distinctive header makes accidental recognition of an Echo text file effectively impossible while still
     // being cheap to check before falling back to the legacy reader.
@@ -78,7 +79,11 @@ public static class MetadataCache
     }
 
     public static void Save(string metadataDbPath, IEnumerable<AssetEntry> entries)
+        => TrySave(metadataDbPath, entries, out _);
+
+    internal static bool TrySave(string metadataDbPath, IEnumerable<AssetEntry> entries, out string? error)
     {
+        error = null;
         try
         {
             // Snapshot before opening the temporary file. If the source enumerable throws, the
@@ -120,10 +125,13 @@ public static class MetadataCache
                 // for the real cache. The destination is never deleted here.
                 TryDelete(temporaryPath);
             }
+            return true;
         }
         catch (Exception ex)
         {
             Runtime.Debug.LogWarning($"Failed to save metadata cache: {ex.Message}");
+            error = ex.Message;
+            return false;
         }
     }
 
@@ -151,7 +159,7 @@ public static class MetadataCache
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
 
         byte formatVersion = reader.ReadByte();
-        if (formatVersion != LegacyBinaryFormatVersion && formatVersion != BinaryFormatVersion)
+        if (formatVersion < LegacyBinaryFormatVersion || formatVersion > BinaryFormatVersion)
             throw new InvalidDataException($"Unsupported metadata binary format v{formatVersion}.");
 
         int schemaVersion = reader.ReadInt32();
@@ -249,6 +257,7 @@ public static class MetadataCache
             WriteString(writer, sub.Name);
             WriteString(writer, sub.TypeName);
             WriteGuidArray(writer, sub.Dependencies);
+            WriteString(writer, sub.StableSourceId);
         }
 
         // AssetProvenance is a reference field. Preserve its presence while normalizing a null
@@ -260,6 +269,13 @@ public static class MetadataCache
             WriteString(writer, entry.Provenance.EditReason);
             writer.Write(entry.Provenance.EditedAtUtcTicks);
             WriteNullableString(writer, entry.Provenance.LastEditOperationId);
+        }
+        writer.Write(entry.ImportDiagnostics.Length);
+        foreach (var diagnostic in entry.ImportDiagnostics)
+        {
+            writer.Write((byte)diagnostic.Severity);
+            WriteString(writer, diagnostic.Message);
+            WriteString(writer, diagnostic.StackTrace);
         }
     }
 
@@ -274,7 +290,7 @@ public static class MetadataCache
             LastModifiedTicks = reader.ReadInt64(),
             // v1 caches predate meta fingerprints. Leaving this empty lets the startup scan either
             // baseline from a cache newer than source/.meta or conservatively reimport once.
-            MetaFingerprint = formatVersion >= BinaryFormatVersion ? ReadString(reader) ?? "" : "",
+            MetaFingerprint = formatVersion >= MetaFingerprintFormatVersion ? ReadString(reader) ?? "" : "",
             MainAssetTypeName = ReadNullableString(reader),
             Dependencies = ReadGuidArray(reader),
             Labels = ReadStringArray(reader),
@@ -296,6 +312,8 @@ public static class MetadataCache
                     Name = ReadString(reader) ?? throw new InvalidDataException("Sub-asset name is null."),
                     TypeName = ReadString(reader) ?? throw new InvalidDataException("Sub-asset type is null."),
                     Dependencies = ReadGuidArray(reader),
+                    StableSourceId = formatVersion >= StableSourceIdFormatVersion
+                        ? ReadString(reader) ?? throw new InvalidDataException("Sub-asset source id is null.") : "",
                 };
             }
             entry.SubAssets = subAssets;
@@ -317,6 +335,21 @@ public static class MetadataCache
             entry.Provenance = new AssetProvenance();
         }
 
+        if (formatVersion >= ImportDiagnosticsFormatVersion)
+        {
+            int count = ReadCount(reader, ImportDiagnosticScope.MaxRecords, "import diagnostic");
+            if (count > 0)
+            {
+                entry.ImportDiagnostics = new AssetImportDiagnostic[count];
+                for (int i = 0; i < count; i++)
+                    entry.ImportDiagnostics[i] = new()
+                    {
+                        Severity = (AssetImportLogFlags)reader.ReadByte(),
+                        Message = ReadString(reader) ?? throw new InvalidDataException("Import diagnostic message is null."),
+                        StackTrace = ReadString(reader) ?? throw new InvalidDataException("Import diagnostic stack is null."),
+                    };
+            }
+        }
         return entry;
     }
 
@@ -331,9 +364,24 @@ public static class MetadataCache
 
         foreach (var sub in entry.SubAssets)
         {
-            if (sub == null || sub.Guid == Guid.Empty || sub.Name == null || sub.TypeName == null || sub.Dependencies == null)
+            if (sub == null || sub.Guid == Guid.Empty || sub.Name == null || sub.TypeName == null
+                || sub.StableSourceId == null || sub.Dependencies == null)
                 throw new InvalidDataException($"Metadata cache entry {entry.Guid} has an invalid sub-asset.");
         }
+        if (entry.ImportDiagnostics == null || entry.ImportDiagnostics.Length > ImportDiagnosticScope.MaxRecords)
+            throw new InvalidDataException("Metadata cache contains an invalid import diagnostic collection.");
+        int diagnosticCharacters = 0;
+        foreach (var diagnostic in entry.ImportDiagnostics)
+        {
+            if (diagnostic == null || diagnostic.Message == null || diagnostic.StackTrace == null
+                || diagnostic.Severity is not (AssetImportLogFlags.Error or AssetImportLogFlags.Warning)
+                || diagnostic.Message.Length > ImportDiagnosticScope.MaxTextLength
+                || diagnostic.StackTrace.Length > ImportDiagnosticScope.MaxTextLength)
+                throw new InvalidDataException("Metadata cache contains an invalid import diagnostic.");
+            diagnosticCharacters += diagnostic.Message.Length + diagnostic.StackTrace.Length;
+        }
+        if (diagnosticCharacters > ImportDiagnosticScope.MaxRetainedCharacters + 256)
+            throw new InvalidDataException("Metadata cache contains oversized import diagnostics.");
     }
 
     private static void WriteGuid(BinaryWriter writer, Guid value)

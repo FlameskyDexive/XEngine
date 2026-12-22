@@ -18,6 +18,9 @@ public sealed class BlendShape
     /// <summary>Blend-shape name.</summary>
     public required string Name { get; init; }
 
+    /// <summary>Authored initial renderer weight (0..100), independent of frame activation weights.</summary>
+    public float DefaultWeight { get; init; }
+
     /// <summary>One or more deformed frames; weights interpolate between them.</summary>
     public required BlendShapeFrame[] Frames { get; init; }
 }

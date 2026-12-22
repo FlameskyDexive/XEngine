@@ -7,21 +7,21 @@ using XHub.Models;
 
 namespace XHub.Services;
 
-/// <summary>First-version template catalog (§3.2): the existing Universal 3D template only.
+/// <summary>First-version template catalog (§3.2): the existing Standard 3D template only.
 /// 2D, sample projects and a remote template market are later-version scope.</summary>
 public static class TemplateCatalog
 {
     public sealed record Template(string Id, string NameKey, string DescriptionKey, string MinEngineVersion, string PreviewKind);
 
-    public static readonly Template Universal3D =
-        new("universal-3d", "template.universal3d.name", "template.universal3d.description", "0.0.1", "universal3d");
+    public static readonly Template Standard3D =
+        new("standard-3d", "template.standard3d.name", "template.standard3d.description", "0.0.1", "standard3d");
 
-    public static readonly Template[] Templates = [Universal3D];
+    public static readonly Template[] Templates = [Standard3D];
 }
 
 /// <summary>
 /// New-project flow (§3.2): 选择引擎版本 → 选择模板 → 名称与父目录 → 校验 → 创建 → 登记并打开.
-/// The create itself reuses the editor's own <c>Project.Create</c>/<c>UniversalProjectTemplate.Seed</c>
+/// The create itself reuses the editor's own <c>Project.Create</c>/<c>StandardProjectTemplate.Seed</c>
 /// through the hub protocol — XHub never re-implements project initialization. The write happens
 /// in a temporary staging directory that is committed (moved) into place only after the editor
 /// reports success; any failure removes the staging tree and no success record is written.

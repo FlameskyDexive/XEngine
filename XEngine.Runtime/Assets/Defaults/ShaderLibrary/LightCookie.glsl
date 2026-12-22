@@ -4,6 +4,10 @@
 // Directional cookie: dedicated 2D texture. Local cookies: packed into _LightCookieAtlas.
 // No cookie / outside projection → rgb 1 so lighting is unchanged.
 
+#ifdef XENGINE_NO_LIGHT_COOKIES
+vec3 SampleMainLightCookie(vec3 worldPos) { return vec3(1.0); }
+vec3 SampleLocalLightCookie(LightSample L, vec3 worldPos) { return vec3(1.0); }
+#else
 uniform sampler2D _LightCookieMain;
 uniform int _LightCookieMainEnabled;
 uniform float _LightCookieMainIntensity;
@@ -73,5 +77,7 @@ vec3 SampleLocalLightCookie(LightSample L, vec3 worldPos)
         : LightCookiePointUv(worldPos, L.Position);
     return SampleLightCookieAtlas(uv, L.CookieRect, L.CookieIntensity);
 }
+
+#endif // XENGINE_NO_LIGHT_COOKIES
 
 #endif

@@ -1,6 +1,18 @@
 #ifndef XENGINE_CG_HLSL
 #define XENGINE_CG_HLSL
 
+// Match hardware sRGB sampling before applying linear tints. Keep linear HDR
+// (including negative components) untouched and decode neither alpha nor data.
+float3 DecodeColorTexture(float3 sampleColor, float srgbDecode)
+{
+    if (srgbDecode <= 0.0) return sampleColor;
+    float3 low = sampleColor / 12.92;
+    float3 high = pow(max((sampleColor + 0.055) / 1.055, 0.0.xxx), 2.4.xxx);
+    return float3(sampleColor.r <= 0.04045 ? low.r : high.r,
+                  sampleColor.g <= 0.04045 ? low.g : high.g,
+                  sampleColor.b <= 0.04045 ? low.b : high.b);
+}
+
 // Minimal HLSL counterpart of ShaderVariables / XEngineCG for dual-backend shaders.
 // Layout mirrors the GLSL GlobalUniforms UBO where practical.
 
@@ -33,6 +45,10 @@ cbuffer GlobalUniforms : register(b0)
     float4 _SinTime;
     float4 _CosTime;
     float4 xengine_DeltaTime;
+    float4 _ColorSpaceParams;
+    float4 _GlobalFogColor;
+    float4 _GlobalFogParams;
+    float4 _GlobalFogStates;
 };
 
 cbuffer ObjectUniforms : register(b1)
@@ -58,6 +74,11 @@ cbuffer ObjectUniforms : register(b1)
     float4 xengine_SHBg;
     float4 xengine_SHBb;
     float4 xengine_SHC;
+    int boneCount;
+    float _ReceiveShadows;
+    int _BakedLightingFlags;
+    // Signed LOD dither cross-fade (0 = off), written by LODGroup. Fragment shaders: if (!XEngineLodDitherVisible(_LodFade, pos.xy)) discard;
+    float _LodFade;
 };
 
 #define XENGINE_MATRIX_V xengine_MatV
@@ -71,11 +92,12 @@ cbuffer ObjectUniforms : register(b1)
 #if defined(GPU_INSTANCING) && defined(XENGINE_STANDARD_INSTANCE_VERTEX)
 static float4x4 xengine_InstanceModel;
 static float4 xengine_InstanceColor;
+static float4 xengine_InstanceCustomData;
 static int xengine_SkinPaletteRow;
 static int xengine_MorphPaletteRow;
 static int xengine_MorphActiveCount;
 #define XENGINE_INSTANCE_ATTRIBUTES float4 instanceModel0 : TEXCOORD8; float4 instanceModel1 : TEXCOORD9; float4 instanceModel2 : TEXCOORD10; float4 instanceModel3 : TEXCOORD11; float4 instanceColor : TEXCOORD12; float4 instanceCustomData : TEXCOORD13;
-#define XENGINE_SETUP_INSTANCE(v) xengine_InstanceModel = transpose(float4x4(v.instanceModel0, v.instanceModel1, v.instanceModel2, v.instanceModel3)); xengine_InstanceColor = v.instanceColor; xengine_SkinPaletteRow = (int)v.instanceCustomData.x; xengine_MorphPaletteRow = (int)v.instanceCustomData.y; xengine_MorphActiveCount = (int)v.instanceCustomData.z
+#define XENGINE_SETUP_INSTANCE(v) xengine_InstanceModel = transpose(float4x4(v.instanceModel0, v.instanceModel1, v.instanceModel2, v.instanceModel3)); xengine_InstanceColor = v.instanceColor; xengine_InstanceCustomData = v.instanceCustomData; xengine_SkinPaletteRow = (int)v.instanceCustomData.x; xengine_MorphPaletteRow = (int)v.instanceCustomData.y; xengine_MorphActiveCount = (int)v.instanceCustomData.z
 #define XENGINE_MATRIX_M xengine_InstanceModel
 #else
 #define XENGINE_INSTANCE_ATTRIBUTES
@@ -125,7 +147,7 @@ float4x4 XSkinGetBoneMatrix(int boneIndex)
         float4(c0.w, c1.w, c2.w, c3.w));
 }
 
-float4 XSkinPosition(float3 position, float4 boneIdx, float4 boneWgt)
+float4 XSkinPosition(float3 position, uint4 boneIdx, float4 boneWgt)
 {
     float4 skinned = float4(0.0, 0.0, 0.0, 0.0);
     [unroll]
@@ -141,7 +163,7 @@ float4 XSkinPosition(float3 position, float4 boneIdx, float4 boneWgt)
     return skinned;
 }
 
-float3 XSkinNormal(float3 normal, float4 boneIdx, float4 boneWgt)
+float3 XSkinNormal(float3 normal, uint4 boneIdx, float4 boneWgt)
 {
     float3 skinned = float3(0.0, 0.0, 0.0);
     [unroll]
@@ -155,12 +177,12 @@ float3 XSkinNormal(float3 normal, float4 boneIdx, float4 boneWgt)
     return skinned;
 }
 
-float4 TransformClipSkinned(float3 objectPos, float4 boneIdx, float4 boneWgt)
+float4 TransformClipSkinned(float3 objectPos, uint4 boneIdx, float4 boneWgt)
 {
     return mul(XENGINE_MATRIX_VP, mul(XENGINE_MATRIX_M, XSkinPosition(objectPos, boneIdx, boneWgt)));
 }
 
-float3 TransformPositionSkinned(float3 objectPos, float4 boneIdx, float4 boneWgt)
+float3 TransformPositionSkinned(float3 objectPos, uint4 boneIdx, float4 boneWgt)
 {
     return mul(XENGINE_MATRIX_M, XSkinPosition(objectPos, boneIdx, boneWgt)).xyz;
 }
@@ -180,6 +202,35 @@ float3 TransformPosition(float3 objectPos)
 float3 TransformDirection(float3 dir)
 {
     return normalize(mul((float3x3)XENGINE_MATRIX_M, dir));
+}
+
+// Shadow-caster pancake depth clamp for orthographic directional cascades: flattens upstream
+// casters that lie past the near clip plane onto the near plane instead of clipping them out.
+// LOD dither cross-fade (Unity LOD_FADE_CROSSFADE parity). lodFade = 0 disables; +f keeps the
+// pixels whose 4x4 Bayer threshold is below f (outgoing level); -f keeps the complement
+// (incoming level) so the two levels tile the screen without overlap or holes.
+float XEngineBayer4x4(float2 pixel)
+{
+    uint2 p = uint2(pixel) & 3u;
+    const float bayer[16] = { 0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0 };
+    return (bayer[p.y * 4u + p.x] + 0.5) / 16.0;
+}
+
+bool XEngineLodDitherVisible(float lodFade, float2 pixel)
+{
+    if (lodFade == 0.0)
+        return true;
+    float threshold = XEngineBayer4x4(pixel);
+    float f = abs(lodFade);
+    return lodFade > 0.0 ? (threshold < f) : (threshold >= 1.0 - f);
+}
+
+float4 ApplyShadowPancakeClamp(float4 clipPos)
+{
+    float4 origin = mul(XENGINE_MATRIX_P, float4(0.0, 0.0, 0.0, 1.0));
+    if (abs(origin.w) > 0.5)
+        clipPos.z = max(clipPos.z, 0.0);
+    return clipPos;
 }
 
 // Camera-centered sky dome: drop view translation so the mesh is not a world-space sphere.
@@ -216,6 +267,24 @@ float3 gammaToLinearSpace(float3 gamma)
     return gamma * (gamma * (gamma * 0.305306011 + 0.682171111) + 0.012522878);
 }
 
+float3 XEngineToWorkingSpace(float3 srgbColor)
+{
+    return _ColorSpaceParams.x > 0.5 ? srgbColor : gammaToLinearSpace(srgbColor);
+}
+
+float3 XEngineDecodeTextureColor(float3 sampleColor, float srgbDecode)
+{
+    if (_ColorSpaceParams.x > 0.5) return sampleColor;
+    return DecodeColorTexture(sampleColor, srgbDecode);
+}
+
+float3 XEnginePmaToWorkingSpace(float3 pmaRgb, float alpha)
+{
+    if (_ColorSpaceParams.x > 0.5) return pmaRgb;
+    if (alpha <= 1e-5) return float3(0.0, 0.0, 0.0);
+    return gammaToLinearSpace(pmaRgb / alpha) * alpha;
+}
+
 float linearizeDepth(float depth, float nearZ, float farZ)
 {
     float z = depth * 2.0 - 1.0;
@@ -241,8 +310,15 @@ float3 DecodeViewNormal(float4 encoded)
 
 float3 ApplyFog(float3 color, float3 worldPos)
 {
-    // Stub: full fog lives in Lighting.glsl; keep identity until HLSL lighting is ported.
-    return color;
+    if (_GlobalFogStates.x + _GlobalFogStates.y + _GlobalFogStates.z < 0.5)
+        return color;
+
+    float fogCoord = length(worldPos - _WorldSpaceCameraPos);
+    float visibility = 0.0;
+    visibility += (fogCoord * _GlobalFogParams.z + _GlobalFogParams.w) * _GlobalFogStates.x;
+    visibility += exp2(-fogCoord * _GlobalFogParams.y) * _GlobalFogStates.y;
+    visibility += exp2(-fogCoord * fogCoord * _GlobalFogParams.x * _GlobalFogParams.x) * _GlobalFogStates.z;
+    return lerp(_GlobalFogColor.rgb, color, saturate(visibility));
 }
 
 float4 GetInstanceColor()
@@ -251,6 +327,15 @@ float4 GetInstanceColor()
     return xengine_InstanceColor;
 #else
     return float4(1, 1, 1, 1);
+#endif
+}
+
+float4 GetInstanceCustomData()
+{
+#if defined(GPU_INSTANCING) && defined(XENGINE_STANDARD_INSTANCE_VERTEX)
+    return xengine_InstanceCustomData;
+#else
+    return float4(0, 0, 0, 0);
 #endif
 }
 

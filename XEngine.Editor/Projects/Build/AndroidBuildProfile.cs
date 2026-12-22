@@ -49,6 +49,12 @@ public class AndroidBuildProfile : PlatformBuildProfile
     public AndroidOutputMode OutputMode = AndroidOutputMode.ExportProject;
 
     /// <summary>
+    /// Runtime packaging backend. CoreCLR produces a net10.0-android player; NativeAOT cross-compiles
+    /// the managed closure into a native shared library (libxengine_player.so) hosted via JNI.
+    /// </summary>
+    public AndroidRuntimeBackend RuntimeBackend = AndroidRuntimeBackend.CoreCLR;
+
+    /// <summary>
     /// Managed trimming policy. Safe enables conservative ILLink roots for generated Android
     /// projects; Full remains blocked until the complete reflection/device evidence gate passes.
     /// </summary>
@@ -113,9 +119,25 @@ public class AndroidBuildProfile : PlatformBuildProfile
             Origami.EnumDropdown(paper, "and_output_mode_v", OutputMode,
                 value => { OutputMode = value; EditorRegistries.SaveSettings(); }).Show(), separator: false);
 
+        EditorGUI.SettingsRow(paper, "and_runtime_backend", "Runtime Backend", () =>
+            Origami.EnumDropdown(paper, "and_runtime_backend_v", RuntimeBackend,
+                value => { RuntimeBackend = value; EditorRegistries.SaveSettings(); }).Show(), separator: false);
+
         EditorGUI.SettingsRow(paper, "and_managed_stripping", "Managed Stripping", () =>
-            Origami.EnumDropdown(paper, "and_managed_stripping_v", ManagedStripping,
-                value => { ManagedStripping = value; EditorRegistries.SaveSettings(); }).Show(), separator: false);
+        {
+            if (RuntimeBackend == AndroidRuntimeBackend.NativeAOT)
+            {
+                paper.Box("and_managed_stripping_aot").Height(EditorTheme.RowHeight).IsNotInteractable()
+                    .Text("Managed automatically by NativeAOT (ILC)", EditorTheme.DefaultFont)
+                    .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
+                    .Alignment(TextAlignment.MiddleLeft);
+            }
+            else
+            {
+                Origami.EnumDropdown(paper, "and_managed_stripping_v", ManagedStripping,
+                    value => { ManagedStripping = value; EditorRegistries.SaveSettings(); }).Show();
+            }
+        }, separator: false);
 
         EditorGUI.SettingsRow(paper, "and_application_id", "Application ID", () =>
             Origami.TextField(paper, "and_application_id_v", ApplicationId,
@@ -563,6 +585,7 @@ public class AndroidBuildProfile : PlatformBuildProfile
     {
         TargetAbis = ["arm64-v8a"];
         OutputMode = AndroidOutputMode.ExportProject;
+        RuntimeBackend = AndroidRuntimeBackend.CoreCLR;
         ManagedStripping = AndroidManagedStrippingMode.Disabled;
         ApplicationId = "com.xengine.game";
         VersionCode = 1;

@@ -13,6 +13,7 @@ using XEngine.Editor.Projects;
 using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
+using XEngine.PaperUI.LayoutEngine;
 using XEngine.Quill;
 using XEngine.Runtime;
 using XEngine.Scribe;
@@ -38,14 +39,15 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
     private readonly List<float> _rowTimes = new();
     private bool _subscribed;
 
-    private const float ToolbarHeight = AnimationEditorChrome.ToolbarHeight;
-    private const float RulerHeight = AnimationEditorChrome.RulerHeight;
-    private const float ChannelRowHeight = AnimationEditorChrome.RowHeight;
-    private const float TabsHeight = 22f;
+    private static readonly float ToolbarHeight = AnimationEditorChrome.ToolbarHeight;
+    private const float RulerHeight = 21f; // Timeline header ruler height.
+    private const float EventHeaderHeight = 21f;
+    private static readonly float ChannelRowHeight = AnimationEditorChrome.RowHeight;
     private const float DiamondRadiusPx = 6f;
     private const float SplitterSize = 4f;
-    private const float MinLeft = 120f;
-    private const float MaxLeft = 420f;
+    private const float InitialLeft = 250f;
+    private const float MinLeft = 200f;
+    private const float MinRight = 200f;
 
     private double _playbackTime;
     private bool _isPlaying;
@@ -62,8 +64,8 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
     private bool _marqueeAdditive;
     private float _marqueeX0, _marqueeY0, _marqueeX1, _marqueeY1;
     private bool _skipNextClick;
-    private float _leftWidth = AnimationEditorChrome.SidebarWidth;
-    private float _curveSplit = 0.35f;
+    private float _leftWidth = InitialLeft;
+    private float _curveSplit = 0.35f; // Legacy layout data; content modes now occupy the same rect.
     private bool _layoutLoaded;
 
     private FontFile? _font;
@@ -85,7 +87,7 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
     public float SidebarWidth
     {
         get => _leftWidth;
-        set => _leftWidth = Math.Clamp(value, MinLeft, MaxLeft);
+        set => _leftWidth = ClampLeftWidth(value);
     }
     public float CurveSplit
     {
@@ -103,7 +105,7 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
     public override void RestoreState(JsonObject state)
     {
         if (state.TryGetPropertyValue("sidebarWidth", out JsonNode? sw) && sw is JsonValue sv && sv.TryGetValue(out float sidebar))
-            _leftWidth = Math.Clamp(sidebar, MinLeft, MaxLeft);
+            _leftWidth = ClampLeftWidth(sidebar);
         if (state.TryGetPropertyValue("curveSplit", out JsonNode? cs) && cs is JsonValue cv && cv.TryGetValue(out float split))
             _curveSplit = Math.Clamp(split, 0.15f, 0.85f);
         _layoutLoaded = true;
@@ -111,6 +113,7 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
 
     public void OnScriptReloadCleanup()
     {
+        _queryTypes.Clear();
         DisposePaintRegions();
         PublishContinuousPresent(false, ref _countedContinuous);
         SetClip(null);
@@ -118,9 +121,16 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
 
     public override void OnClosed()
     {
+        CloseToolbarMenu();
+        _toolbarBindingVersion++;
+        _sampleRateContextVersion++;
+        ClearCurveBindings();
+        CloseAddPropertyPopup(release: true);
+        CompleteEventDrag();
         DisposePaintRegions();
         PublishContinuousPresent(false, ref _countedContinuous);
         StopRecordingSession();
+        _previewEnabled = false;
         AnimationPreviewSession.Instance.Stop();
         if (_subscribed) { Selection.OnSelectionChanged -= TryLoadFromSelection; _subscribed = false; }
     }
@@ -136,11 +146,20 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
 
     public void SetClip(AnimationClip? clip)
     {
+        CloseToolbarMenu();
+        _toolbarBindingVersion++;
+        _sampleRateContextVersion++;
+        ClearCurveBindings();
+        CloseAddPropertyPopup(release: true);
+        CompleteEventDrag();
         StopRecordingSession();
+        AnimationPreviewSession.Instance.Stop();
+        _previewEnabled = false;
         _model.SetClip(clip);
         _font = EditorTheme.Font ?? _font;
         _playbackTime = 0;
         _isPlaying = false;
+        PublishContinuousPresent(false, ref _countedContinuous);
         _lastAddEventTime = null;
         _selectedEventIndex = -1;
         _showAddProperty = false;
@@ -198,6 +217,7 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
     private void BindFromSceneObject(GameObject go)
     {
         GameObject root = AnimationWindowBinding.FindAnimationRoot(go) ?? go;
+        bool rootChanged = !ReferenceEquals(_model.Root, root);
         _model.Root = root;
         var clips = new List<AnimationClip>();
         AnimationWindowBinding.CollectClips(root, clips);
@@ -208,6 +228,8 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
         }
         if (_model.Clip == null || !clips.Contains(_model.Clip))
             SetClip(clips[0]);
+        else if (rootChanged)
+            SetClip(_model.Clip);
         else
             _model.RefreshAvailableClips();
     }
@@ -225,12 +247,20 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
     public override void OnGUI(Paper paper, float width, float height)
     {
         using var profilerScope = EditorProfiler.BeginCpuScope("Animation");
+        _model.TimeViewMargin = 40;
         if (!_subscribed)
         {
             Selection.OnSelectionChanged += TryLoadFromSelection;
             _subscribed = true;
             TryLoadFromSelection();
         }
+
+        // A removed/unloaded asset must leave a disabled toolbar before layout or shortcuts
+        // access its curves. SetClip also retires the old preview and interaction sessions.
+        if (_model.Clip is { IsDisposed: true }) SetClip(null);
+        ReconcileReadOnlyVisibility();
+        ReconcileQueryMode();
+        if (EnableQueryBuilder) EnsureQueryCatalog();
 
         var now = DateTime.UtcNow;
         double dt = (now - _lastFrameTime).TotalSeconds;
@@ -242,27 +272,28 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
                 _playbackTime %= _model.Clip.Duration;
         }
 
-        if (paper.IsKeyPressed(PaperKey.Delete) && !_model.ClipIsReadOnly)
+        bool animationOwnsKeyboard = CanHandleAnimationKeyboard(paper);
+        if (animationOwnsKeyboard && paper.IsKeyPressed(PaperKey.Delete) && !_model.ClipIsReadOnly && !Application.IsPlaying)
         {
             if (_model.HasKeyframeSelection)
             {
-                SnapshotClip();
-                _model.RemoveSelectedKeys();
+                if (_showCurves || QueryDopesheet) DeleteDisplayedCurveKeys();
+                else { SnapshotClip(); _model.RemoveSelectedKeys(); }
             }
             else if (_selectedEventIndex >= 0)
                 RemoveSelectedEvent();
         }
 
-        // Keyboard shortcuts scoped to the timeline area (Unity: window focus; here: pointer over it).
-        if (_timelineHovered && _model.Clip != null)
+        // Unity dispatches Animation shortcuts to the focused window, independent of pointer position.
+        if (animationOwnsKeyboard)
         {
             bool ctrl = Ctrl(paper);
             if (ctrl && paper.IsKeyPressed(PaperKey.C) && _model.SelectedKeys.Count > 0)
-                _model.CopySelectedKeys();
-            else if (ctrl && paper.IsKeyPressed(PaperKey.V) && !_model.ClipIsReadOnly && _model.CopiedKeyCount > 0)
+            { if (_showCurves || QueryDopesheet) CopyDisplayedCurveKeys(); else _model.CopySelectedKeys(); }
+            else if (ctrl && paper.IsKeyPressed(PaperKey.V) && !_model.ClipIsReadOnly && !Application.IsPlaying)
             {
-                SnapshotClip();
-                _model.PasteKeys((float)_playbackTime);
+                if (_showCurves || QueryDopesheet) PasteDisplayedCurveKeys((float)_playbackTime);
+                else if (_model.CopiedKeyCount > 0) { SnapshotClip(); _model.PasteKeys((float)_playbackTime); }
             }
             else if (!ctrl && paper.IsKeyPressed(PaperKey.K) && !_model.ClipIsReadOnly)
                 AddKeyframeAtPlayhead();
@@ -275,42 +306,47 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
         if (_timelineHovered && paper.IsPointerDown(PaperMouseBtn.Middle) && paper.IsPointerMoving)
         {
             float span = _model.ViewEndTime - _model.ViewStartTime;
-            _model.PanView(-(float)paper.PointerDelta.X / Math.Max(1f, _lastTimelineWidth) * span);
+            _model.PanView(-(float)paper.PointerDelta.X / _model.TimePixelSpan(_lastTimelineWidth) * span);
+            if (_showCurves && _drawCurveHeight > 0 && _scrollSession == null)
+            {
+                CurveValueRange(out float min, out float max);
+                double delta = paper.PointerDelta.Y / CurvePlotHeight(_drawCurveHeight) * ((double)max - min);
+                SetScrollRange(true, -max - delta, -min - delta);
+            }
         }
 
         TickRecordingOrPreview();
         EnsureLayoutLoaded();
-        _model.FillVisibleRows(_rows);
+        FillFilteredRows();
         PublishContinuousPresent(_isPlaying || _recording || _scrubbing || _draggingKey || _marquee || _draggingEvent,
             ref _countedContinuous);
 
         using (paper.Column("animclip_root").Size(width, height).Enter())
         {
             DrawToolbar(paper, width);
+            float toolbarHeight = GetToolbarHeight(width);
             if (_model.Clip != null)
             {
-                float bannerH = (_model.ClipIsReadOnly ? 22f : 0f) + (_recording ? 22f : 0f);
-                float bodyH = height - ToolbarHeight - bannerH;
+                float bannerH = _model.ClipIsReadOnly ? 22f : 0f;
+                float bodyH = Math.Max(1f, height - toolbarHeight - bannerH);
                 if (_model.ClipIsReadOnly)
                     DrawReadOnlyBanner(paper, width);
-                if (_recording)
-                    DrawRecordingBanner(paper, width);
-                float left = Math.Min(_leftWidth, Math.Max(MinLeft, width - 180f));
+                float left = FitLeftWidth(_leftWidth, width);
                 using (paper.Row("animclip_body").Width(width).Height(bodyH).Enter())
                 {
                     DrawLeftPane(paper, left, bodyH);
-                    DrawVSplitter(paper, bodyH);
+                    DrawVSplitter(paper, bodyH, width, left);
                     DrawRightPane(paper, width - left - SplitterSize, bodyH);
                 }
             }
             else if (_model.NeedsCreatePrompt)
-                DrawCreatePrompt(paper, width, height - ToolbarHeight);
+                DrawCreatePrompt(paper, width, Math.Max(1f, height - toolbarHeight));
             else
             {
                 string empty = _model.Root != null
                     ? $"No clips on {_model.Root.Name}. Create an Animation Clip to begin."
                     : AnimationEditorChrome.EmptyClip;
-                paper.Box("animclip_empty").Width(width).Height(height - ToolbarHeight)
+                paper.Box("animclip_empty").Width(width).Height(Math.Max(1f, height - toolbarHeight))
                     .BackgroundColor(AnimationEditorChrome.Canvas)
                     .Text(empty, EditorTheme.DefaultFont!)
                     .TextColor(AnimationEditorChrome.TextMuted)
@@ -321,63 +357,92 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
 
     private void DrawToolbar(Paper paper, float width)
     {
-        using (paper.Row("animclip_tb").Height(ToolbarHeight)
-            .BackgroundColor(AnimationEditorChrome.Panel)
-            .Padding(6, 2, 2, 0).ColBetween(4).Enter())
+        int rows = (int)(GetToolbarHeight(width) / ToolbarHeight);
+        using var toolbar = paper.Column("animclip_toolbar").Width(width).Height(rows * ToolbarHeight)
+            .BackgroundColor(AnimationEditorChrome.Panel).Enter();
+        paper.Box("animclip_toolbar_border").PositionType(PositionType.SelfDirected)
+            .Position(0, rows * ToolbarHeight - 1).Size(width, 1)
+            .BackgroundColor(System.Drawing.Color.FromArgb(35, 35, 35)).IsNotInteractable();
+        using (paper.Row("animclip_tb").Width(width).Height(ToolbarHeight)
+            .Padding(2, 2, 0, 0).ColBetween(0).Enter())
         {
-            // Unity-style clip picker: the dropdown itself carries the current clip name, and lists
-            // every available clip plus a trailing "Create New Clip…" entry (Animator-window feel).
-            const string createNew = "+ Create New Clip…";
-            if (_model.AvailableClips.Count > 0)
+            // Installed UXML: clipPanel, timeline-toolbar, animation-options in one 22px row.
+            // Narrow windows wrap groups as an explicit usability adaptation.
+            float pickerWidth = Math.Min(250f, Math.Max(1f, width - ContentSwitcherWidth - 33f));
+            using (paper.Row("animclip_clip_panel").Width(pickerWidth + 3).Height(ToolbarHeight)
+                .Padding(0, 3, 1, 1).Enter())
+                DrawClipPicker(paper, pickerWidth);
+            if (_model.Clip != null && rows == 1)
             {
-                var names = new List<string>(_model.AvailableClips.Count + 1);
-                int sel = -1;
-                for (int i = 0; i < _model.AvailableClips.Count; i++)
-                {
-                    var c = _model.AvailableClips[i];
-                    string n = string.IsNullOrEmpty(c.Name) ? "(unnamed)" : c.Name;
-                    names.Add(n);
-                    if (ReferenceEquals(c, _model.Clip)) sel = i;
-                }
-                names.Add(createNew);
-                int createIndex = names.Count - 1;
-                Origami.Dropdown(paper, "animclip_pick", sel, si =>
-                {
-                    if (si == createIndex)
-                    {
-                        PromptCreateClip();
-                        return;
-                    }
-                    if ((uint)si < (uint)_model.AvailableClips.Count)
-                        SetClip(_model.AvailableClips[si]);
-                }, names).Width(220).Height(20).Show();
+                DrawToolbarTransport(paper);
+                DrawTimeFields(paper);
             }
-            else
+            paper.Box("animclip_tb_spring").Width(UnitValue.Stretch()).Height(1).IsNotInteractable();
+            DrawContentSwitcher(paper);
+            DrawToolbarOptions(paper);
+        }
+        if (rows > 1)
+        {
+            using (paper.Row("animclip_tb_play").Width(width).Height(ToolbarHeight)
+                .Padding(2, 2, 0, 0).ColBetween(0).Enter())
             {
-                Origami.Button(paper, "animclip_new_empty", createNew, PromptCreateClip)
-                    .Ghost().Height(20).Show();
-            }
-
-            if (_model.Clip != null)
-            {
-                Origami.Button(paper, "animclip_prev", "◀", () =>
-                {
-                    _isPlaying = false;
-                    _playbackTime = _model.StepFrame((float)_playbackTime, -1);
-                }).Ghost().Height(20).Show();
-                Origami.Button(paper, "animclip_next", "▶", () =>
-                {
-                    _isPlaying = false;
-                    _playbackTime = _model.StepFrame((float)_playbackTime, 1);
-                }).Ghost().Height(20).Show();
-
-                DrawM39ToolbarControls(paper);
-
-                paper.Box("animclip_tb_spring").Width(width).Height(1);
-                Origami.Button(paper, "animclip_save", "Save", SaveClip)
-                    .Disabled(_model.ClipIsReadOnly).Show();
+                DrawToolbarTransport(paper);
+                if (rows == 2) DrawTimeFields(paper);
             }
         }
+        if (rows == 3)
+        {
+            using (paper.Row("animclip_tb_fields").Width(width).Height(ToolbarHeight)
+                .Padding(2, 2, 0, 0).Enter())
+                DrawTimeFields(paper);
+        }
+    }
+
+    private float GetToolbarHeight(float width) =>
+        ToolbarHeight * (_model.Clip == null || width >= 900f ? 1 : width >= 640f ? 2 : 3);
+
+    private void DrawToolbarTransport(Paper paper)
+    {
+        using (paper.Row("animclip_play_controls").Width(204).Height(ToolbarHeight)
+            .Padding(0, 0, 1, 1).ColBetween(0).Enter())
+            DrawPlaybackControls(paper);
+    }
+
+    private void DrawClipPicker(Paper paper, float width)
+    {
+        // Unity-style clip picker: the dropdown itself carries the current clip name, and lists
+        // every available clip plus a trailing "Create New Clip…" entry (Animator-window feel).
+        const string createNew = "+ Create New Clip…";
+        if (_model.AvailableClips.Count > 0)
+        {
+            var names = new List<string>(_model.AvailableClips.Count + 1);
+            int sel = -1;
+            for (int i = 0; i < _model.AvailableClips.Count; i++)
+            {
+                var c = _model.AvailableClips[i];
+                string n = string.IsNullOrEmpty(c.Name) ? "(unnamed)" : c.Name;
+                names.Add(n);
+                if (ReferenceEquals(c, _model.Clip)) sel = i;
+            }
+            names.Add(createNew);
+            int createIndex = names.Count - 1;
+            Origami.Dropdown(paper, "animclip_pick", sel, si =>
+            {
+                if (si == createIndex)
+                {
+                    PromptCreateClip();
+                    return;
+                }
+                if ((uint)si < (uint)_model.AvailableClips.Count)
+                    SetClip(_model.AvailableClips[si]);
+            }, names).Width(width).Height(20).Show();
+        }
+        else
+        {
+            Origami.Button(paper, "animclip_new_empty", createNew, PromptCreateClip)
+                .Ghost().Width(width).Height(20).Show();
+        }
+
     }
 
     private void DrawCreatePrompt(Paper paper, float width, float height)
@@ -467,34 +532,30 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
         if (_layoutLoaded) return;
         _layoutLoaded = true;
         var settings = EditorSettings.Instance;
-        _leftWidth = Math.Clamp(settings.AnimationSidebarWidth, MinLeft, MaxLeft);
+        _leftWidth = ClampLeftWidth(settings.AnimationSidebarWidth);
         _curveSplit = Math.Clamp(settings.AnimationCurveSplit, 0.15f, 0.85f);
     }
 
-    private void DrawVSplitter(Paper paper, float h)
+    private static float ClampLeftWidth(float width)
+        => float.IsFinite(width) ? Math.Max(MinLeft, width) : InitialLeft;
+
+    private static float FitLeftWidth(float preferredWidth, float parentWidth)
+    {
+        // Keep Unity's 200 px minimum on each side while the panel is wide enough;
+        // narrower hosts temporarily yield space from the left column to the timeline.
+        float max = Math.Max(1f, parentWidth - SplitterSize - MinRight);
+        float min = Math.Min(MinLeft, max);
+        return Math.Clamp(ClampLeftWidth(preferredWidth), min, max);
+    }
+
+    private void DrawVSplitter(Paper paper, float h, float parentWidth, float currentLeftWidth)
     {
         paper.Box("animclip_vsplit").Width(SplitterSize).Height(h)
             .BackgroundColor(AnimationEditorChrome.Splitter)
             .Cursor(PaperCursor.ResizeHorizontal)
-            .OnDragging(e => _leftWidth = Math.Clamp(_leftWidth + (float)e.Delta.X, MinLeft, MaxLeft))
+            .OnDragging(e => _leftWidth = FitLeftWidth(currentLeftWidth + (float)e.Delta.X, parentWidth))
             .OnDragEnd(_ => PersistLayout());
     }
-
-    private void DrawHSplitter(Paper paper, float w)
-    {
-        paper.Box("animclip_hsplit").Width(w).Height(SplitterSize)
-            .BackgroundColor(AnimationEditorChrome.Splitter)
-            .Cursor(PaperCursor.ResizeVertical)
-            .OnDragging(e =>
-            {
-                // Delta.Y positive grows the top (dopesheet) strip.
-                float body = Math.Max(80f, _lastSheetHeight);
-                _curveSplit = Math.Clamp(_curveSplit + (float)e.Delta.Y / body, 0.15f, 0.85f);
-            })
-            .OnDragEnd(_ => PersistLayout());
-    }
-
-    private float _lastSheetHeight = 200f;
 
     // Vertical scroll of the left property list, mirrored into the dopesheet so both sides
     // show the same row window (row i draws at i*ChannelRowHeight - _propsScrollY).
@@ -513,36 +574,31 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
 
     private void DrawLeftPane(Paper paper, float w, float h)
     {
-        bool hasKey = _model.HasKeyframeSelection;
+        bool hasKey = !ReadOnlyPropertiesHidden && _model.HasKeyframeSelection;
         int comps = AnimationClipEditorModel.ComponentCount(_model.SelectedChannel);
         float valueH = hasKey ? 22f + comps * 22f : 0f;
-        float addH = _showAddProperty ? Math.Min(h * 0.55f, 280f) : 22f;
-        float listH = Math.Max(40f, h - TabsHeight - addH - valueH);
+        float listH = Math.Max(1f, h - RulerHeight - EventHeaderHeight - valueH);
 
         using (paper.Column("animclip_left").Width(w).Height(h)
             .BackgroundColor(AnimationEditorChrome.Raised)
             .Enter())
         {
+            DrawKeyframeHeader(paper, w);
+            DrawPropertyHeader(paper, w);
             using (paper.Column("animclip_props_paint").Width(w).Height(listH).Enter())
             {
                 AttachPaintRegion(paper, ref _listPaintRegion);
-                DrawPropertyList(paper, w, listH);
+                if (ReadOnlyPropertiesHidden) DrawHiddenReadOnlyProperties(paper, w, listH);
+                else DrawPropertyList(paper, w, listH);
             }
             if (hasKey)
                 DrawKeyframeInspector(paper, w, valueH);
-            DrawAddProperty(paper, w, addH);
-            Origami.Tabs(paper, "animclip_view_tabs", _showCurves ? 1 : 0, v => _showCurves = v == 1)
-                .Underline()
-                .Height(TabsHeight)
-                .Tab("Dopesheet")
-                .Tab("Curves")
-                .Show();
         }
     }
 
     private void DrawPropertyList(Paper paper, float w, float h)
     {
-        Origami.ScrollView(paper, "animclip_props", w, h).Padding(2).Body(vp =>
+        Origami.ScrollView(paper, "animclip_props", w, h).Padding(0).Body(vp =>
         {
             _propsScrollY = vp.ScrollY;
             // Virtualize: rigged characters have hundreds of channels; materializing a Row widget for
@@ -559,10 +615,7 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
             {
                 var row = _rows[i];
                 bool sel = row.Kind != AnimationClipEditorModel.PropertyRowKind.Bone
-                    && _model.SelectedBonePath == row.BonePath
-                    && _model.SelectedChannel == row.Channel
-                    && (row.Kind != AnimationClipEditorModel.PropertyRowKind.Component
-                        || _model.SelectedComponentIndex == row.Component);
+                    && _model.IsPropertySelected(row);
                 int idx = i;
                 using (paper.Row($"animclip_pr{idx}").Width(w).Height(ChannelRowHeight)
                     .BackgroundColor(sel ? AnimationEditorChrome.Selection : AnimationEditorChrome.Raised)
@@ -572,20 +625,21 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
                             _model.ToggleBoneExpanded(row.BonePath);
                         else
                         {
-                            _model.SelectedBonePath = row.BonePath;
-                            _model.SelectedChannel = row.Channel;
-                            _model.SelectedComponentIndex = row.Component;
+                            _model.SelectProperty(row);
                         }
                     })
                     .Enter())
                 {
-                    string prefix = row.HasChildren ? (row.Expanded ? "▾ " : "▸ ") : "  ";
-                    string pad = row.Depth == 0 ? "" : row.Depth == 1 ? "  " : "    ";
-                    Origami.Label(paper, $"animclip_prl{idx}", $"{pad}{prefix}{row.Label}").Show();
+                    float indent = row.Depth * 12f;
+                    if (indent > 0) paper.Box("indent").Size(indent, ChannelRowHeight).IsNotInteractable();
+                    var arrow = paper.Box("foldout").Size(16, ChannelRowHeight).IsNotInteractable();
+                    if (row.HasChildren) arrow.Icon(paper, EditorFoldoutIcons.Instance.GetIcon(row.Expanded, false, false, paper.DpiScale)!, System.Drawing.Color.White, size: 13);
+                    float expandWidth = row.Kind == AnimationClipEditorModel.PropertyRowKind.Channel && row.HasChildren ? 24 : 0;
+                    Origami.Label(paper, $"animclip_prl{idx}", row.Label).Width(Math.Max(1, w - indent - 16 - expandWidth)).Height(ChannelRowHeight).Ellipsis().Show();
                     if (row.Kind == AnimationClipEditorModel.PropertyRowKind.Channel && row.HasChildren)
                     {
                         Origami.Button(paper, $"animclip_prx{idx}", row.Expanded ? "−" : "+", () =>
-                            _model.ToggleComponentsVisible(row.BonePath, row.Channel)).Ghost().Height(16).Show();
+                            _model.ToggleComponentsVisible(row.BonePath, row.Channel)).Ghost().Width(24).Height(16).Show();
                     }
                 }
             }
@@ -599,6 +653,8 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
     {
         using (paper.Column("animclip_keyins").Width(w).Height(h).Padding(4, 2, 2, 2).Enter())
         {
+            if (_showCurves || QueryDopesheet || _model.SelectedChannel is AnimationClipEditorModel.Channel.Generic or AnimationClipEditorModel.Channel.BlendShape)
+            { DrawCurveKeyInspector(paper, w); return; }
             Origami.Label(paper, "animclip_kt", $"t  {_model.SelectedKeyframeTime:F3}s").Show();
             int n = AnimationClipEditorModel.ComponentCount(_model.SelectedChannel);
             string[] names = n == 4 ? new[] { "X", "Y", "Z", "W" } : new[] { "X", "Y", "Z" };
@@ -624,35 +680,35 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
         }
     }
 
-    private void DrawAddProperty(Paper paper, float w, float h) => DrawAddPropertyPopup(paper, w, h);
-
     private void DrawRightPane(Paper paper, float w, float h)
     {
-        _lastTimelineWidth = w;
-        float eventH = AnimationEditorChrome.EventTrackHeight;
+        float eventH = EventHeaderHeight;
         float inspectH = _selectedEventIndex >= 0 ? AnimationEditorChrome.EventInspectorHeight : 0f;
-        _lastSheetHeight = Math.Max(80f, h - RulerHeight - eventH - inspectH);
+        float sheetH = Math.Max(0f, h - RulerHeight - eventH - inspectH);
+        float rail = _showCurves && w >= CurveScrollSize && sheetH >= CurveScrollSize ? CurveScrollSize : 0;
+        float plotW = Math.Max(0, w - rail);
+        _lastTimelineWidth = plotW;
         using (paper.Column("animclip_right").Width(w).Height(h).Enter())
         {
             using (paper.Column("animclip_timeline_paint").Width(w).Height(RulerHeight + eventH).Enter())
             {
                 AttachPaintRegion(paper, ref _timelinePaintRegion);
-                DrawTimeRuler(paper, w);
-                DrawEventTrack(paper, w);
+                using (paper.Row("animclip_header_row").Size(w, RulerHeight + eventH).Enter())
+                {
+                    using (paper.Column("animclip_headers_content").Size(plotW, RulerHeight + eventH).Enter())
+                    { DrawTimeRuler(paper, plotW); DrawEventTrack(paper, plotW); }
+                    if (rail > 0)
+                    using (paper.Box("animclip_header_padding").Size(rail, RulerHeight + eventH).BackgroundColor(AnimationEditorChrome.TimeAreaHeader).Enter())
+                        paper.Box("border").PositionType(PositionType.SelfDirected).Position(-1, 0).Size(1, RulerHeight + eventH).BackgroundColor(AnimationEditorChrome.Splitter);
+                }
             }
             if (_selectedEventIndex >= 0)
                 DrawEventInspector(paper, w);
-            float sheetH = h - RulerHeight - eventH - inspectH;
             using (paper.Column("animclip_sheet_paint").Width(w).Height(sheetH).Enter())
             {
                 AttachPaintRegion(paper, ref _sheetPaintRegion);
                 if (_showCurves)
-                {
-                    float dopeH = Math.Clamp(sheetH * _curveSplit, 40f, Math.Max(40f, sheetH - 40f));
-                    DrawDopesheetArea(paper, w, dopeH);
-                    DrawHSplitter(paper, w);
-                    DrawCurveArea(paper, w, sheetH - dopeH - SplitterSize);
-                }
+                    DrawCurveScrollArea(paper, plotW, sheetH, rail);
                 else
                     DrawDopesheetArea(paper, w, sheetH);
             }
@@ -663,21 +719,19 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
     {
         paper.Box("animclip_ruler")
             .Width(width).Height(RulerHeight)
-            .BackgroundColor(AnimationEditorChrome.Raised)
-            .OnEnter(_ => _timelineHovered = true)
+            .BackgroundColor(_recording ? AnimationEditorChrome.RecordingHeader
+                : _previewEnabled ? AnimationEditorChrome.PreviewModeHeader : AnimationEditorChrome.TimeAreaHeader)
+            .OnHover(_ => _timelineHovered = true)
             .OnLeave(_ => _timelineHovered = false)
             .OnClick(0, (_, e) =>
             {
-                _playbackTime = _model.ScreenXToTime((float)e.RelativePosition.X, width);
-                if (_playbackTime < 0) _playbackTime = 0;
+                ScrubTo(_model.ScreenXToTime((float)e.RelativePosition.X, width));
             })
             .OnDragStart(_ => _scrubbing = true)
             .OnDragging(e =>
             {
                 _scrubbing = true;
-                _isPlaying = false;
-                _playbackTime = _model.ScreenXToTime((float)e.RelativePosition.X, width);
-                if (_playbackTime < 0) _playbackTime = 0;
+                ScrubTo(_model.ScreenXToTime((float)e.RelativePosition.X, width));
             })
             .OnDragEnd(_ => _scrubbing = false)
             .OnScroll(e => HandleTimelineZoom(e, width))
@@ -699,52 +753,68 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
     {
         var font = _font ?? EditorTheme.Font;
         Float2 origin = rect.Min;
-        double start = _model.ViewStartTime;
-        double end = _model.ViewEndTime;
-        double duration = end - start;
-        if (duration <= 0) return;
-        double step = ChooseTickStep(duration);
-        double first = Math.Ceiling(start / step) * step;
-        for (double t = first; t <= end + 1e-6; t += step)
+        double start = _model.ScreenXToTime(0, rulerWidth);
+        double end = _model.ScreenXToTime(rulerWidth, rulerWidth);
+        var ticks = new AnimationAxisTicks(start, end, rulerWidth, 3, 80, TimeTickPeriods());
+        if (!ticks.IsValid) return;
+        float rate = _timeTickRate;
+        canvas.SetStrokeWidth(1);
+        for (int level = ticks.FirstLevel; level <= ticks.LastLevel; level++)
         {
+            float strength = .9f * MathF.Sqrt((float)ticks.Strength(level));
+            if (strength < .01f) continue;
+            // Installed timeareadark --line-color: RGB180/.85, modulated by strength/.5.
+            canvas.SetStrokeColor(new Color32(180, 180, 180, (byte)(255 * Math.Min(1, strength * 2 * .85f))));
+            var minor = ticks.Ticks(level);
+            for (int i = 0; i < minor.Count; i++)
+            {
+                if (level < ticks.LastLevel && minor.OnHigherLevel(i, ticks.GetPeriod(level + 1))) continue;
+                double t = minor.Value(i); if (t < 0) continue;
+                float x = origin.X + _model.TimeToScreenX((float)(Math.Round(t * rate) / rate), rulerWidth);
+                canvas.BeginPath(); canvas.MoveTo(x, origin.Y + RulerHeight);
+                canvas.LineTo(x, origin.Y + RulerHeight * (1 - .7f * strength)); canvas.Stroke();
+            }
+        }
+        var format = TimeFormat;
+        float labelSpacing = format == AnimationTimeFormat.TimeCode
+            ? AnimationTimecode.RulerLabelSpacing(end, rate) : 40;
+        var labels = ticks.Labels(labelSpacing);
+        for (int i = 0; i < labels.Count; i++)
+        {
+            double t = Math.Round(labels.Value(i) * rate) / rate; if (t < 0) continue;
             float x = origin.X + _model.TimeToScreenX((float)t, rulerWidth);
-            canvas.SetFillColor(AnimationEditorChrome.TextMuted32);
-            canvas.MoveTo(x, origin.Y);
-            canvas.LineTo(x, origin.Y + RulerHeight);
-            canvas.Stroke();
             if (font != null)
-                canvas.DrawText($"{t:F1}", x + 2, origin.Y + 4, AnimationEditorChrome.Text32, 10f, font);
+            {
+                string label = format == AnimationTimeFormat.TimeCode ? AnimationTimecode.Format(t, rate, 2)
+                    : format == AnimationTimeFormat.Frames ? Math.Round(t * rate).ToString("0")
+                    : t.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                canvas.DrawText(label, x + 3, origin.Y + 3, AnimationEditorChrome.Text32, 10f, font);
+            }
         }
 
         float px = origin.X + _model.TimeToScreenX((float)_playbackTime, rulerWidth);
-        canvas.SetFillColor(PlayheadColor);
+        canvas.SetStrokeColor(PlayheadColor);
+        canvas.BeginPath();
         canvas.MoveTo(px, origin.Y);
         canvas.LineTo(px, origin.Y + RulerHeight);
         canvas.Stroke();
-    }
-
-    private static double ChooseTickStep(double duration)
-    {
-        if (duration <= 1) return 0.25;
-        if (duration <= 5) return 0.5;
-        if (duration <= 10) return 1;
-        if (duration <= 30) return 2;
-        return 5;
     }
 
     private void DrawDopesheetArea(Paper paper, float width, float height)
     {
         paper.Box("animclip_dopesheet").Width(width).Height(height)
             .BackgroundColor(AnimationEditorChrome.Canvas)
-            .OnEnter(_ => _timelineHovered = true)
+            .OnHover(_ => _timelineHovered = true)
             .OnLeave(_ => _timelineHovered = false)
             .OnClick(0, (_, e) => HandleDopesheetClick((float)e.RelativePosition.X, (float)e.RelativePosition.Y, width, paper))
-            .OnDragStart(e => HandleDopesheetDragStart((float)e.StartPosition.X, (float)e.StartPosition.Y, width, paper))
+            .OnDragStart(e => HandleDopesheetDragStart(e.StartPosition.X - e.ElementRect.Min.X,
+                e.StartPosition.Y - e.ElementRect.Min.Y, width, paper))
             .OnDragging(e => HandleDopesheetDragging((float)e.RelativePosition.X, (float)e.RelativePosition.Y, width, paper))
             .OnDragEnd(_ =>
             {
                 if (_marquee)
                     CommitMarquee(width);
+                CompleteSheetQueryDrag();
                 _draggingKey = false;
                 _dragUndoArmed = false;
                 _marquee = false;
@@ -769,6 +839,7 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
 
     private void HandleDopesheetClick(float relX, float relY, float width, Paper paper)
     {
+        if (_showCurves) return;
         if (_skipNextClick) { _skipNextClick = false; return; }
         if (_model.Clip == null || !TryRowAt(relY, out var row))
         {
@@ -781,31 +852,50 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
 
         float time = _model.ScreenXToTime(relX, width);
         float radius = PickRadiusSeconds(width);
-        if (_model.TryHitKeyframe(row.BonePath, row.Channel, time, radius, out int keyIndex, out float keyTime))
+        if (QueryDopesheet)
         {
-            _model.SelectKeyframe(row.BonePath, row.Channel, keyIndex, keyTime, row.Component, additive: Ctrl(paper));
+            if (TryHitQueryRow(row, time, radius, out float hit)) SelectQueryRowTime(row, hit, Ctrl(paper));
+            else if (!Ctrl(paper)) AddCurveKeys(QueryRowBindings(row), time);
+            return;
+        }
+        if (_model.TryHitKeyframe(row.BonePath, row.Channel, time, radius, out int keyIndex, out float keyTime, row.TypeName, row.Property))
+        {
+            _model.SelectKeyframe(row.BonePath, row.Channel, keyIndex, keyTime, row.Component, Ctrl(paper), row.TypeName, row.Property);
             return;
         }
 
         if (Ctrl(paper) || _model.ClipIsReadOnly) return;
         SnapshotClip();
-        _model.AddKeyframe(row.BonePath, row.Channel, _model.SnapToFrame(time));
+        if (row.Channel == AnimationClipEditorModel.Channel.Generic) _model.AddGenericProperty(row.BonePath, row.TypeName, row.Property, _model.SnapToFrame(time));
+        else if (row.Channel == AnimationClipEditorModel.Channel.BlendShape) _model.AddBlendShapeProperty(row.BonePath, row.Property, _model.SnapToFrame(time));
+        else _model.AddKeyframe(row.BonePath, row.Channel, _model.SnapToFrame(time));
     }
 
     private void HandleDopesheetDragStart(float relX, float relY, float width, Paper paper)
     {
+        if (_showCurves) return;
         _marquee = false;
         _draggingKey = false;
         if (_model.Clip == null) return;
         float time = _model.ScreenXToTime(relX, width);
         float radius = PickRadiusSeconds(width);
+        if (QueryDopesheet)
+        {
+            if (TryRowAt(relY, out var queryRow) && queryRow.Kind != AnimationClipEditorModel.PropertyRowKind.Bone
+                && TryHitQueryRow(queryRow, time, radius, out float hit))
+            {
+                SelectQueryRowTime(queryRow, hit, Ctrl(paper), false); _dragKeyFromTime = hit;
+                BeginSheetQueryDrag(); return;
+            }
+            BeginQueryMarquee(relX, relY, Ctrl(paper)); return;
+        }
         if (TryRowAt(relY, out var row)
             && row.Kind != AnimationClipEditorModel.PropertyRowKind.Bone
-            && _model.TryHitKeyframe(row.BonePath, row.Channel, time, radius, out int keyIndex, out float keyTime))
+            && _model.TryHitKeyframe(row.BonePath, row.Channel, time, radius, out int keyIndex, out float keyTime, row.TypeName, row.Property))
         {
             bool additive = Ctrl(paper);
-            if (!_model.IsKeySelected(row.BonePath, row.Channel, keyTime))
-                _model.SelectKeyframe(row.BonePath, row.Channel, keyIndex, keyTime, row.Component, additive);
+            if (!_model.IsKeySelected(row.BonePath, row.Channel, keyTime, row.TypeName, row.Property))
+                _model.SelectKeyframe(row.BonePath, row.Channel, keyIndex, keyTime, row.Component, additive, row.TypeName, row.Property);
             _draggingKey = true;
             _dragKeyFromTime = keyTime;
             _dragUndoArmed = false;
@@ -819,11 +909,19 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
 
     private void HandleDopesheetDragging(float relX, float relY, float width, Paper paper)
     {
+        if (_showCurves) return;
         if (_marquee)
         {
             _marqueeX1 = relX;
             _marqueeY1 = relY;
             return;
+        }
+        if (QueryDopesheet)
+        {
+            if (!_draggingKey) return;
+            float next = Math.Max(0, _model.ScreenXToTime(relX, width));
+            if (!Ctrl(paper)) next = _model.SnapToFrame(next);
+            MoveSheetQueryKeys(next - _dragKeyFromTime); return;
         }
         if (!_draggingKey || _model.SelectedKeys.Count == 0 || _model.ClipIsReadOnly) return;
         if (!_dragUndoArmed)
@@ -843,12 +941,14 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
 
     private void CommitMarquee(float width)
     {
+        if (QueryDopesheet && !QueryMarqueeValid) return;
         _skipNextClick = true;
         int r0 = RowIndexAt(_marqueeY0);
         int r1 = RowIndexAt(_marqueeY1);
         float t0 = _model.ScreenXToTime(_marqueeX0, width);
         float t1 = _model.ScreenXToTime(_marqueeX1, width);
-        _model.MarqueeSelect(_rows, r0, r1, t0, t1, _marqueeAdditive);
+        if (QueryDopesheet) MarqueeQueryRows(r0, r1, t0, t1, _marqueeAdditive);
+        else _model.MarqueeSelect(_rows, r0, r1, t0, t1, _marqueeAdditive);
     }
 
     private int RowIndexAt(float relY)
@@ -872,47 +972,33 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
     }
 
     private bool _curveOverlayAll;
-    private const float CurveToolsH = 20f;
 
     public bool CurveOverlayAll
     {
         get => _curveOverlayAll;
-        set => _curveOverlayAll = value;
+        set { if (_curveOverlayAll == value) return; CompleteCurveDrag(); _curveContextEpoch++; _curveOverlayAll = value; _model.BumpVisual(); }
     }
 
     private void DrawCurveArea(Paper paper, float width, float height)
     {
+        if (height <= 0) return;
         using (paper.Column("animclip_curvewrap").Width(width).Height(height).Enter())
         {
-            using (paper.Row("animclip_curvetools").Width(width).Height(CurveToolsH)
-                .BackgroundColor(AnimationEditorChrome.Panel).Padding(4, 0, 1, 1).ColBetween(4).Enter())
-            {
-                var allBtn = Origami.Button(paper, "animclip_cv_all",
-                    _curveOverlayAll ? "All Channels ✓" : "All Channels",
-                    () => _curveOverlayAll = !_curveOverlayAll).Ghost().Height(18);
-                if (_curveOverlayAll) allBtn.Primary();
-                allBtn.Show();
-                Origami.Button(paper, "animclip_cv_f", "F", () =>
-                {
-                    if (_model.HasKeyframeSelection) _model.FrameSelection();
-                }).Ghost().Height(18).Show();
-                Origami.Button(paper, "animclip_cv_a", "A", () => _model.FrameAll())
-                    .Ghost().Height(18).Show();
-            }
-            float bodyH = Math.Max(30f, height - CurveToolsH);
-            paper.Box("animclip_curves").Width(width).Height(bodyH)
+            float bodyH = height;
+            paper.Box("animclip_curves").Width(width).Height(bodyH).Clip()
                 .BackgroundColor(AnimationEditorChrome.Canvas)
-                .OnEnter(_ => _timelineHovered = true)
+                .OnHover(_ => _timelineHovered = true)
                 .OnLeave(_ => _timelineHovered = false)
                 .OnClick(0, (_, e) => HandleCurveClick((float)e.RelativePosition.X, (float)e.RelativePosition.Y, width, bodyH))
-                .OnDragStart(e => HandleCurveDragStart((float)e.StartPosition.X, (float)e.StartPosition.Y, width, bodyH))
+                .OnDragStart(e => HandleCurveDragStart(e.StartPosition.X - e.ElementRect.Min.X,
+                    e.StartPosition.Y - e.ElementRect.Min.Y, width, bodyH))
                 .OnDragging(e => HandleCurveDragging((float)e.RelativePosition.X, (float)e.RelativePosition.Y, width, bodyH, paper))
-                .OnDragEnd(_ => { _draggingKey = false; _draggingTangent = 0; _dragUndoArmed = false; })
+                .OnDragEnd(_ => CompleteCurveDrag())
                 .OnRightClick(_ =>
                 {
-                    if (!_curveOverlayAll) OpenTangentContextMenu();
+                    if (_showCurves) OpenCurveContextMenu(paper);
                 })
-                .OnScroll(e => HandleTimelineZoom(e, width))
+                .OnScroll(e => HandleCurveZoom(e, width, bodyH, paper))
                 .OnPostLayout((handle, _) =>
                 {
                     _drawCurveWidth = width;
@@ -922,359 +1008,6 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
         }
     }
 
-    private const float CurveHeaderH = 24f;
-
-    private void CurveValueRange(AnimationClip.AnimBone bone, AnimationClipEditorModel.Channel channel, out float minVal, out float maxVal)
-    {
-        minVal = float.MaxValue;
-        maxVal = float.MinValue;
-        int n = AnimationClipEditorModel.FillCurves(bone, channel, _curveBuf);
-        for (int ci = 0; ci < n; ci++)
-        {
-            if (_curveBuf[ci] == null) continue;
-            var keys = _curveBuf[ci]!.Keys;
-            for (int k = 0; k < keys.Count; k++)
-            {
-                float v = keys[k].Value;
-                if (v < minVal) minVal = v;
-                if (v > maxVal) maxVal = v;
-            }
-        }
-        if (maxVal - minVal < 0.001f) { minVal -= 0.5f; maxVal += 0.5f; }
-    }
-
-    private float ScreenYToValue(float relY, float height, float minVal, float maxVal)
-    {
-        float areaH = height - CurveHeaderH - 8f;
-        float y = relY - CurveHeaderH;
-        float t = 1f - y / Math.Max(1f, areaH);
-        return minVal + t * (maxVal - minVal);
-    }
-
-    private void HandleCurveClick(float relX, float relY, float width, float height)
-    {
-        if (_curveOverlayAll)
-        {
-            HandleOverlayClick(relX, relY, width, height);
-            return;
-        }
-        if (!TryCurveContext(out string bonePath, out var bone, out var channel)) return;
-        CurveValueRange(bone, channel, out float minVal, out float maxVal);
-        if (TryHitCurveKey(relX, relY, width, height, bone, channel, minVal, maxVal, out int comp, out int keyIndex, out float keyTime))
-        {
-            _model.SelectKeyframe(bonePath, channel, keyIndex, keyTime, comp);
-            return;
-        }
-        if (_model.ClipIsReadOnly) return;
-        SnapshotClip();
-        _model.AddKeyframe(bonePath, channel, _model.SnapToFrame(_model.ScreenXToTime(relX, width)));
-    }
-
-    private void HandleCurveDragStart(float relX, float relY, float width, float height)
-    {
-        if (_curveOverlayAll) { _draggingKey = false; _draggingTangent = 0; return; }
-        if (!TryCurveContext(out string bonePath, out var bone, out var channel)) return;
-        CurveValueRange(bone, channel, out float minVal, out float maxVal);
-        if (TryBeginTangentDrag(relX, relY, width, height))
-        {
-            _draggingKey = false;
-            return;
-        }
-        if (!TryHitCurveKey(relX, relY, width, height, bone, channel, minVal, maxVal, out int comp, out int keyIndex, out float keyTime))
-        {
-            _draggingKey = false;
-            return;
-        }
-        _model.SelectKeyframe(bonePath, channel, keyIndex, keyTime, comp);
-        _draggingKey = true;
-        _dragKeyFromTime = keyTime;
-        _dragUndoArmed = false;
-    }
-
-    private void HandleCurveDragging(float relX, float relY, float width, float height, Paper paper)
-    {
-        if (_curveOverlayAll) return;
-        if (_draggingTangent != 0)
-        {
-            HandleTangentDragging(relX, relY, width, height);
-            return;
-        }
-        if (!_draggingKey || _model.SelectedBonePath == null || _model.ClipIsReadOnly) return;
-        if (!TryCurveContext(out _, out var bone, out var channel)) return;
-        if (!_dragUndoArmed)
-        {
-            SnapshotClip();
-            _dragUndoArmed = true;
-        }
-        CurveValueRange(bone, channel, out float minVal, out float maxVal);
-        float toTime = _model.ScreenXToTime(relX, width);
-        if (toTime < 0f) toTime = 0f;
-        bool snap = !Ctrl(paper);
-        if (snap) toTime = _model.SnapToFrame(toTime);
-        float from = _dragKeyFromTime;
-        float delta = toTime - from;
-        if (_model.MoveSelectedKeys(delta, snap))
-            _dragKeyFromTime = _model.SelectedKeyframeTime;
-        if (_model.SelectedComponentIndex >= 0 && _model.SelectedBonePath != null)
-        {
-            float val = ScreenYToValue(relY, height, minVal, maxVal);
-            _model.SetKeyframeValue(_model.SelectedBonePath, channel, _model.SelectedKeyframeTime, _model.SelectedComponentIndex, val);
-        }
-    }
-
-    private bool TryCurveContext(out string bonePath, out AnimationClip.AnimBone bone, out AnimationClipEditorModel.Channel channel)
-    {
-        bonePath = "";
-        bone = null!;
-        channel = _model.SelectedChannel;
-        var paths = _model.GetBonePaths();
-        bonePath = _model.SelectedBonePath ?? (paths.Count > 0 ? paths[0] : "");
-        if (string.IsNullOrEmpty(bonePath)) return false;
-        var b = _model.Clip?.GetBone(bonePath);
-        if (b == null) return false;
-        bone = b;
-        return true;
-    }
-
-    private bool TryHitCurveKey(float relX, float relY, float width, float height,
-        AnimationClip.AnimBone bone, AnimationClipEditorModel.Channel channel,
-        float minVal, float maxVal, out int component, out int keyIndex, out float keyTime)
-    {
-        component = -1;
-        keyIndex = -1;
-        keyTime = float.NaN;
-        float areaH = height - CurveHeaderH - 8f;
-        float range = maxVal - minVal;
-        if (range <= 0f) range = 1f;
-        int n = AnimationClipEditorModel.FillCurves(bone, channel, _curveBuf);
-        float best = DiamondRadiusPx * DiamondRadiusPx;
-        for (int c = 0; c < n; c++)
-        {
-            if (_curveBuf[c] == null) continue;
-            var keys = _curveBuf[c]!.Keys;
-            for (int k = 0; k < keys.Count; k++)
-            {
-                float x = _model.TimeToScreenX(keys[k].Position, width);
-                float ny = (keys[k].Value - minVal) / range;
-                float y = CurveHeaderH + areaH - ny * areaH;
-                float dx = x - relX;
-                float dy = y - relY;
-                float d2 = dx * dx + dy * dy;
-                if (d2 < best)
-                {
-                    best = d2;
-                    component = c;
-                    keyIndex = k;
-                    keyTime = keys[k].Position;
-                }
-            }
-        }
-        return component >= 0;
-    }
-
-    private static readonly AnimationClipEditorModel.Channel[] OverlayChannels =
-    {
-        AnimationClipEditorModel.Channel.Position,
-        AnimationClipEditorModel.Channel.Rotation,
-        AnimationClipEditorModel.Channel.Scale,
-    };
-
-    private void OverlayValueRange(AnimationClip.AnimBone bone, out float minVal, out float maxVal)
-    {
-        minVal = float.MaxValue;
-        maxVal = float.MinValue;
-        for (int ch = 0; ch < OverlayChannels.Length; ch++)
-        {
-            int n = AnimationClipEditorModel.FillCurves(bone, OverlayChannels[ch], _curveBuf);
-            for (int ci = 0; ci < n; ci++)
-            {
-                if (_curveBuf[ci] == null) continue;
-                var keys = _curveBuf[ci]!.Keys;
-                for (int k = 0; k < keys.Count; k++)
-                {
-                    float v = keys[k].Value;
-                    if (v < minVal) minVal = v;
-                    if (v > maxVal) maxVal = v;
-                }
-            }
-        }
-        if (minVal > maxVal) { minVal = 0f; maxVal = 1f; }
-        if (maxVal - minVal < 0.001f) { minVal -= 0.5f; maxVal += 0.5f; }
-    }
-
-    /// <summary>All-channels overlay: every P/R/S component curve of the context bone on one shared value axis.</summary>
-    private void DrawOverlayContent(Canvas canvas, Rect rect, float width, float height)
-    {
-        var font = _font ?? EditorTheme.Font;
-        Float2 origin = rect.Min;
-        if (!TryCurveContext(out string bonePath, out var bone, out _)) return;
-
-        if (font != null)
-            canvas.DrawText($"{bonePath} — All Channels", origin.X + 6f, origin.Y + 4f,
-                AnimationEditorChrome.TextBright32, 12f, font);
-
-        float curveAreaY = origin.Y + CurveHeaderH;
-        float curveAreaH = height - CurveHeaderH - 8f;
-        OverlayValueRange(bone, out float minVal, out float maxVal);
-        float range = maxVal - minVal;
-
-        canvas.SetStrokeColor(AnimationEditorChrome.GridLine32);
-        canvas.SetStrokeWidth(1f);
-        for (int i = 0; i <= 4; i++)
-        {
-            float y = curveAreaY + i * curveAreaH / 4f;
-            canvas.MoveTo(origin.X, y);
-            canvas.LineTo(origin.X + width, y);
-            canvas.Stroke();
-        }
-
-        for (int ch = 0; ch < OverlayChannels.Length; ch++)
-        {
-            var channel = OverlayChannels[ch];
-            Color32 color = channel switch
-            {
-                AnimationClipEditorModel.Channel.Rotation => RotColor,
-                AnimationClipEditorModel.Channel.Scale => SclColor,
-                _ => PosColor,
-            };
-            int n = AnimationClipEditorModel.FillCurves(bone, channel, _curveBuf);
-            for (int c = 0; c < n; c++)
-            {
-                var curve = _curveBuf[c];
-                if (curve == null || curve.Keys.Count == 0) continue;
-                canvas.SetStrokeColor(color);
-                canvas.SetStrokeWidth(1.25f);
-                SampleCurve(canvas, curve, origin, width, curveAreaY, curveAreaH, minVal, range);
-
-                var keys = curve.Keys;
-                for (int k = 0; k < keys.Count; k++)
-                {
-                    float x = origin.X + _model.TimeToScreenX(keys[k].Position, width);
-                    float normalized = (keys[k].Value - minVal) / range;
-                    float y = curveAreaY + curveAreaH - normalized * curveAreaH;
-                    bool sel = bonePath == _model.SelectedBonePath && channel == _model.SelectedChannel
-                               && _model.HasKeyframeSelection
-                               && AnimationClipEditorModel.Near(keys[k].Position, _model.SelectedKeyframeTime);
-                    canvas.CircleFilled(x, y, 2.5f, sel ? SelectedColor : color);
-                }
-            }
-        }
-
-        float px = origin.X + _model.TimeToScreenX((float)_playbackTime, width);
-        canvas.SetStrokeColor(PlayheadColor);
-        canvas.SetStrokeWidth(1.5f);
-        canvas.MoveTo(px, curveAreaY);
-        canvas.LineTo(px, curveAreaY + curveAreaH);
-        canvas.Stroke();
-    }
-
-    /// <summary>Overlay click: hit-test across every channel's keys; selecting one switches the edit context to its channel.</summary>
-    private void HandleOverlayClick(float relX, float relY, float width, float height)
-    {
-        if (!TryCurveContext(out string bonePath, out var bone, out _)) return;
-        OverlayValueRange(bone, out float minVal, out float maxVal);
-        float range = maxVal - minVal;
-        if (range <= 0f) range = 1f;
-        float areaH = height - CurveHeaderH - 8f;
-        float best = DiamondRadiusPx * DiamondRadiusPx;
-        var bestChannel = AnimationClipEditorModel.Channel.Position;
-        int bestComp = -1, bestKey = -1;
-        float bestTime = float.NaN;
-        for (int ch = 0; ch < OverlayChannels.Length; ch++)
-        {
-            var channel = OverlayChannels[ch];
-            int n = AnimationClipEditorModel.FillCurves(bone, channel, _curveBuf);
-            for (int c = 0; c < n; c++)
-            {
-                if (_curveBuf[c] == null) continue;
-                var keys = _curveBuf[c]!.Keys;
-                for (int k = 0; k < keys.Count; k++)
-                {
-                    float x = _model.TimeToScreenX(keys[k].Position, width);
-                    float ny = (keys[k].Value - minVal) / range;
-                    float y = CurveHeaderH + areaH - ny * areaH;
-                    float dx = x - relX;
-                    float dy = y - relY;
-                    float d2 = dx * dx + dy * dy;
-                    if (d2 < best)
-                    {
-                        best = d2;
-                        bestChannel = channel;
-                        bestComp = c;
-                        bestKey = k;
-                        bestTime = keys[k].Position;
-                    }
-                }
-            }
-        }
-        if (bestComp >= 0)
-            _model.SelectKeyframe(bonePath, bestChannel, bestKey, bestTime, bestComp);
-    }
-
-    private void DrawCurvesContent(Canvas canvas, Rect rect, float width, float height)
-    {
-        if (_curveOverlayAll)
-        {
-            DrawOverlayContent(canvas, rect, width, height);
-            return;
-        }
-        var font = _font ?? EditorTheme.Font;
-        Float2 origin = rect.Min;
-        if (!TryCurveContext(out string bonePath, out var bone, out var channel)) return;
-
-        if (font != null)
-            canvas.DrawText($"{bonePath} — {channel}", origin.X + 6f, origin.Y + 4f,
-                AnimationEditorChrome.TextBright32, 12f, font);
-
-        float curveAreaY = origin.Y + CurveHeaderH;
-        float curveAreaH = height - CurveHeaderH - 8f;
-        CurveValueRange(bone, channel, out float minVal, out float maxVal);
-        float range = maxVal - minVal;
-
-        canvas.SetStrokeColor(AnimationEditorChrome.GridLine32);
-        canvas.SetStrokeWidth(1f);
-        for (int i = 0; i <= 4; i++)
-        {
-            float y = curveAreaY + i * curveAreaH / 4f;
-            canvas.MoveTo(origin.X, y);
-            canvas.LineTo(origin.X + width, y);
-            canvas.Stroke();
-        }
-
-        int n = AnimationClipEditorModel.FillCurves(bone, channel, _curveBuf);
-        for (int c = 0; c < n; c++)
-        {
-            var curve = _curveBuf[c];
-            if (curve == null || curve.Keys.Count == 0) continue;
-            Color32 color = c switch { 0 => CompX, 1 => CompY, 2 => CompZ, _ => CompW };
-
-            canvas.SetStrokeColor(color);
-            canvas.SetStrokeWidth(1.5f);
-            SampleCurve(canvas, curve, origin, width, curveAreaY, curveAreaH, minVal, range);
-
-            var keys = curve.Keys;
-            for (int k = 0; k < keys.Count; k++)
-            {
-                float x = origin.X + _model.TimeToScreenX(keys[k].Position, width);
-                float normalized = (keys[k].Value - minVal) / range;
-                float y = curveAreaY + curveAreaH - normalized * curveAreaH;
-                bool sel = bonePath == _model.SelectedBonePath && channel == _model.SelectedChannel
-                           && _model.HasKeyframeSelection
-                           && AnimationClipEditorModel.Near(keys[k].Position, _model.SelectedKeyframeTime)
-                           && (_model.SelectedComponentIndex < 0 || _model.SelectedComponentIndex == c);
-                canvas.CircleFilled(x, y, 3f, sel ? SelectedColor : color);
-            }
-        }
-
-        DrawSelectedTangentHandles(canvas, origin, width, curveAreaY, curveAreaH, minVal, range);
-
-        float px = origin.X + _model.TimeToScreenX((float)_playbackTime, width);
-        canvas.SetStrokeColor(PlayheadColor);
-        canvas.SetStrokeWidth(1.5f);
-        canvas.MoveTo(px, curveAreaY);
-        canvas.LineTo(px, curveAreaY + curveAreaH);
-        canvas.Stroke();
-    }
 
     private void DrawDopesheetContent(Canvas canvas, Rect rect, float width, float height)
     {
@@ -1296,7 +1029,7 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
 
             float pad = Math.Max(AnimationClipEditorModel.KeyTimeEpsilon,
                 (_model.ViewEndTime - _model.ViewStartTime) * 0.02f);
-            _model.FillRowKeyTimes(row, _rowTimes, _model.ViewStartTime - pad, _model.ViewEndTime + pad);
+            FillDopesheetTimes(row, _rowTimes, _model.ViewStartTime - pad, _model.ViewEndTime + pad);
             float rowCenterY = y + ChannelRowHeight * 0.5f;
             float diamondR = row.Kind == AnimationClipEditorModel.PropertyRowKind.Bone ? 2.5f : 3.5f;
             for (int k = 0; k < _rowTimes.Count; k++)
@@ -1305,7 +1038,7 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
                 float x = origin.X + _model.TimeToScreenX(t, width);
                 if (x < origin.X || x > origin.X + width) continue;
                 bool sel = row.Kind != AnimationClipEditorModel.PropertyRowKind.Bone
-                           && _model.IsKeySelected(row.BonePath, row.Channel, t);
+                           && IsDopesheetRowSelected(row, t);
                 canvas.SetFillColor(sel ? AnimationEditorChrome.Selection32 : AnimationEditorChrome.Keyframe32);
                 DrawDiamond(canvas, x, rowCenterY, diamondR);
             }
@@ -1355,6 +1088,9 @@ public partial class AnimationClipWindow : DockPanel, IScriptReloadCleanup
 
     private void SaveClip()
     {
+        Undo.CommitNumericEdits();
+        CompleteCurveDrag();
+        CompleteEventDrag();
         var clip = _model.Clip;
         if (clip == null || _model.ClipIsReadOnly) return;
         try

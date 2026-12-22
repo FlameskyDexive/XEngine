@@ -18,6 +18,16 @@ public static class CanvasRegistry
     private static readonly List<GameCanvas> s_empty = new(0);
     private static readonly HashSet<Scene> s_dirtyScenes = new();
     private static Float2? s_screenSizeOverride;
+    private static ulong s_hierarchyVersion = 1;
+
+    /// <summary>
+    /// Monotonic counter incremented whenever a UI hierarchy changes parent, adds/removes a Canvas,
+    /// or removes a UIBehaviour from a scene. Lets package registries (e.g. GraphicRegistry) skip
+    /// O(N) ownership scans on steady-state frames.
+    /// </summary>
+    public static ulong HierarchyVersion => s_hierarchyVersion;
+
+    public static void BumpHierarchyVersion() => s_hierarchyVersion++;
 
     /// <summary>Active render target size supplied by the pipeline during Canvas collection.</summary>
     public static Float2? ScreenSizeOverride
@@ -40,6 +50,7 @@ public static class CanvasRegistry
             if (ReferenceEquals(list[i], canvas)) return;
         list.Add(canvas);
         s_dirtyScenes.Add(scene);
+        s_hierarchyVersion++;
     }
 
     internal static void Unregister(GameCanvas canvas)
@@ -49,6 +60,7 @@ public static class CanvasRegistry
         {
             list.Remove(canvas);
             s_dirtyScenes.Add(scene);
+            s_hierarchyVersion++;
             if (list.Count == 0)
             {
                 s_canvases.Remove(scene);
@@ -85,6 +97,9 @@ public static class CanvasRegistry
         if (!s_dirtyScenes.Remove(scene) || !s_canvases.TryGetValue(scene, out List<GameCanvas>? list)) return;
         list.Sort(static (a, b) =>
         {
+            int layer = SortingLayer.GetLayerValueFromName(a.SortingLayerName)
+                .CompareTo(SortingLayer.GetLayerValueFromName(b.SortingLayerName));
+            if (layer != 0) return layer;
             int order = a.SortOrder.CompareTo(b.SortOrder);
             return order != 0 ? order : a.InstanceID.CompareTo(b.InstanceID);
         });
@@ -100,6 +115,11 @@ public static class CanvasRegistry
 
     /// <summary>Collects attached Canvas nodes for one render surface in stable canvas order.</summary>
     public static void CollectRenderNodes(Scene scene, UISurface surface, List<CanvasRenderNode> destination)
+        => CollectRenderNodes(scene, surface, destination, camera: null);
+
+    /// <summary>Collects attached Canvas nodes for one render surface, optionally filtering
+    /// <see cref="UISurface.Camera"/> canvases to those bound to <paramref name="camera"/>.</summary>
+    public static void CollectRenderNodes(Scene scene, UISurface surface, List<CanvasRenderNode> destination, Camera? camera)
     {
         if (scene == null || destination == null) return;
         if (!s_canvases.TryGetValue(scene, out List<GameCanvas>? canvases)) return;
@@ -108,7 +128,7 @@ public static class CanvasRegistry
         for (int i = 0; i < canvases.Count; i++)
         {
             GameCanvas canvas = canvases[i];
-            canvas.CollectRenderNodes(surface, destination);
+            canvas.CollectRenderNodes(surface, destination, camera);
         }
     }
 
@@ -130,6 +150,7 @@ public static class CanvasRegistry
     /// <summary>Drops baked UI GPU meshes after a device loss so the next rebuild uploads again.</summary>
     internal static void DiscardAllGpuMeshes()
     {
+        UIFontSystem.Reset();
         foreach (KeyValuePair<Scene, List<GameCanvas>> entry in s_canvases)
         {
             List<GameCanvas> list = entry.Value;

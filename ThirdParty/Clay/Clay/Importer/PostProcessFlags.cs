@@ -71,6 +71,9 @@ public enum PostProcessFlags : uint
     /// <summary>Reorder triangle indices for better vertex-cache locality.</summary>
     ImproveCacheLocality = 1u << 17,
 
+    /// <summary>Reorder vertices by first index use for better vertex-fetch locality.</summary>
+    OptimizeVertexOrder = 1u << 18,
+
     /// <summary>Split meshes that exceed the configured vertex limit.</summary>
     SplitLargeMeshes = 1u << 19,
 
@@ -129,5 +132,6 @@ public static class PostProcessPresets
         PostProcessFlags.OptimizeMeshes |
         PostProcessFlags.OptimizeGraph |
         PostProcessFlags.ImproveCacheLocality |
+        PostProcessFlags.OptimizeVertexOrder |
         PostProcessFlags.ValidateDataStructure;
 }

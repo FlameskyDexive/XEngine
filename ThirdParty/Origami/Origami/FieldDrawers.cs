@@ -14,7 +14,8 @@ namespace XEngine.OrigamiUI;
 public class BoolDrawer : FieldDrawer
 {
     public override void Draw(Paper paper, string id, object? value, Type fieldType, Action<object?> onChange, int depth)
-        => Origami.Switch(paper, id, (bool)(value ?? false), v => onChange(v)).Primary().Show();
+        => Origami.Toggle(paper, id, (bool)(value ?? false), v => onChange(v))
+            .Primary().Indeterminate(PropertyGridRenderer.IsMixedField).Show();
 }
 
 public class IntDrawer : FieldDrawer

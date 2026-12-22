@@ -9,7 +9,7 @@ namespace XEngine.VFX;
 /// plain fields so AI CLI can inspect and patch the file as text. Compile with
 /// <see cref="VfxGraphCompiler"/>.
 /// </summary>
-[CreateAssetMenu("Effects/Visual Effect Graph", Extension = VfxGraphAsset.FileExtension, Order = 44)]
+[CreateAssetMenu("Effects/Effect Graph", Extension = VfxGraphAsset.FileExtension, Order = 44)]
 public sealed class VfxGraphAsset : ScriptableObject
 {
     public const string FileExtension = ".vfx";

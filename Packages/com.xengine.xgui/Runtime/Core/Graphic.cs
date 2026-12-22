@@ -67,7 +67,10 @@ public abstract class Graphic : UIBehaviour, ISelectableGraphic
         Material material = _material.Res ?? base.GetMaterial();
         IMaterialModifier[] modifiers = _materialModifiers ??= Array.Empty<IMaterialModifier>();
         for (int i = 0; i < modifiers.Length; i++)
+        {
+            if (modifiers[i] is MonoBehaviour mb && !mb.EnabledInHierarchy) continue;
             material = modifiers[i].GetModifiedMaterial(material) ?? material;
+        }
         return material;
     }
 
@@ -112,6 +115,12 @@ public abstract class Graphic : UIBehaviour, ISelectableGraphic
         props.SetColor("_MainColor", _color * new Color(1f, 1f, 1f, context.Alpha));
     }
 
+    public override void NotifyModifiersChanged()
+    {
+        RefreshModifierCache();
+        MarkDirty(UIDirtyFlags.Vertices | UIDirtyFlags.Material);
+    }
+
     public override void GenerateMesh(UIMeshBuilder builder, in UIContext context)
     {
         _populateContext = context;
@@ -120,7 +129,10 @@ public abstract class Graphic : UIBehaviour, ISelectableGraphic
         IMeshModifier[] modifiers = _meshModifiers ??= Array.Empty<IMeshModifier>();
         VertexHelper vertices = new(builder);
         for (int i = 0; i < modifiers.Length; i++)
+        {
+            if (modifiers[i] is MonoBehaviour mb && !mb.EnabledInHierarchy) continue;
             modifiers[i].ModifyMesh(vertices);
+        }
     }
 
     protected UIContext PopulateContext => _populateContext;

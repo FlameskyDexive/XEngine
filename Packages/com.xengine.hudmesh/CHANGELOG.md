@@ -2,6 +2,16 @@
 
 All notable changes to this package are documented here. Newest first.
 
+## [0.1.2] - 2026-12-21
+
+- Test suite follows the engine's Standard Render Pipeline class rename
+  (`CommonRenderPipeline` -> `StandardRenderPipeline`); no runtime change.
+
+## [0.1.1] - 2026-12-18
+
+- Test suite follows the engine's Common Render Pipeline (CRP) class rename
+  (`UniversalRenderPipeline` -> `CommonRenderPipeline`); no runtime change.
+
 ## [0.1.0] - 2026-09-21
 
 - Package scaffold: `package.json`, runtime/editor asmdefs with identity

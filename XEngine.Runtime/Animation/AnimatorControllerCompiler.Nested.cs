@@ -72,12 +72,12 @@ public static partial class AnimatorControllerCompiler
             behaviours.Bind(states, globalIndex, s);
 
             BlendTree? bt = s.BlendTree?.Res;
-            if (bt != null)
+            if (AnimatorMotionResources.HasTree(s))
             {
                 motionKind.Add(1);
                 motionClips.Add(null);
                 motionBlendTrees.Add(bt);
-                motionBlendTreeParamIndex.Add(string.IsNullOrEmpty(bt.ParameterName)
+                motionBlendTreeParamIndex.Add(bt == null || string.IsNullOrEmpty(bt.ParameterName)
                     ? -1
                     : author.GetParameterIndex(bt.ParameterName));
             }
@@ -133,7 +133,7 @@ public static partial class AnimatorControllerCompiler
                     if (entries[e].Conditions.Count == 0)
                         continue;
                     AppendNestedOne(entries[e], author, sm, parentOf, localIndex, defaultOf,
-                        flatTransitions, flatConditions);
+                        flatTransitions, flatConditions, AnimatorGraphTransitionKind.Entry);
                 }
             }
             var names = s.TransitionNames;
@@ -180,7 +180,8 @@ public static partial class AnimatorControllerCompiler
         Dictionary<AnimatorController.StateMachine, Dictionary<string, int>> localIndex,
         Dictionary<AnimatorController.StateMachine, int> defaultOf,
         List<TransitionDef> outTransitions,
-        List<ConditionDef> outConditions)
+        List<ConditionDef> outConditions,
+        AnimatorGraphTransitionKind origin = AnimatorGraphTransitionKind.None)
     {
         if (t.DestinationStateName == AnimatorController.ExitStateName
             && parentOf.TryGetValue(sm, out AnimatorController.StateMachine? parent)
@@ -195,14 +196,15 @@ public static partial class AnimatorControllerCompiler
                 any = true;
                 EmitNested(outs[i], author,
                     ResolveNestedDest(outs[i].DestinationStateName, parent, parentOf, localIndex, defaultOf),
-                    outTransitions, outConditions);
+                    outTransitions, outConditions, AnimatorGraphTransitionKind.Exit | GraphRoute(outs[i].DestinationStateName, parent));
             }
             if (any)
                 return;
         }
 
         int dest = ResolveNestedDest(t.DestinationStateName, sm, parentOf, localIndex, defaultOf);
-        EmitNested(t, author, dest, outTransitions, outConditions);
+        AnimatorGraphTransitionKind route = origin | GraphRoute(t.DestinationStateName, sm);
+        EmitNested(t, author, dest, outTransitions, outConditions, route);
     }
 
     private static void EmitNested(
@@ -210,7 +212,8 @@ public static partial class AnimatorControllerCompiler
         AnimatorController author,
         int dest,
         List<TransitionDef> outTransitions,
-        List<ConditionDef> outConditions)
+        List<ConditionDef> outConditions,
+        AnimatorGraphTransitionKind graphKind = AnimatorGraphTransitionKind.None)
     {
         int condStart = outConditions.Count;
         var conds = t.Conditions;
@@ -227,6 +230,7 @@ public static partial class AnimatorControllerCompiler
 
         outTransitions.Add(new TransitionDef
         {
+            GraphKind = graphKind | GraphRoute(t.DestinationStateName),
             DestinationStateIndex = dest,
             Duration = t.Duration,
             Offset = t.Offset,

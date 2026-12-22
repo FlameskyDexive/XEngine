@@ -18,11 +18,17 @@ namespace XEngine.Runtime;
 [ComponentIcon("\uf00a")]
 public sealed class TilemapRenderer : MonoBehaviour
 {
-    private const float SortBias = 0.0001f;
-
     public AssetRef<Material> Material;
     public int SortingLayer;
     public int SortingOrder;
+
+    public string SortingLayerName
+    {
+        get => Rendering.SortingLayer.IDToName(SortingLayer);
+        set => SortingLayer = Rendering.SortingLayer.NameToID(value);
+    }
+
+    public SpriteMaskInteraction MaskInteraction = SpriteMaskInteraction.None;
     public RenderingLayerMask RenderingLayers = RenderingLayerMask.Everything;
 
     [System.NonSerialized] private readonly Dictionary<long, Mesh> _meshes = [];
@@ -30,6 +36,22 @@ public sealed class TilemapRenderer : MonoBehaviour
     [System.NonSerialized] private List<long>? _removeScratch;
     [System.NonSerialized] private HashSet<long>? _liveScratch;
     [System.NonSerialized] private PropertyState? _props;
+    [System.NonSerialized] private PropertyState? _propertyBlock;
+
+    public void SetPropertyBlock(MaterialPropertyBlock? properties)
+    {
+        _propertyBlock = properties == null || properties.IsEmpty
+            ? null
+            : MaterialPropertyBlock.CloneDeep(properties.State);
+    }
+
+    public void GetPropertyBlock(MaterialPropertyBlock properties)
+    {
+        System.ArgumentNullException.ThrowIfNull(properties);
+        properties.CopyFrom(_propertyBlock);
+    }
+
+    public bool HasPropertyBlock() => _propertyBlock != null && !_propertyBlock.IsEmpty;
 
     public int ChunkMeshCount => _meshes.Count;
 
@@ -105,10 +127,11 @@ public sealed class TilemapRenderer : MonoBehaviour
         Material mat = Material.Res ?? SpriteRenderer.ResolveDefaultMaterial();
         _props ??= new PropertyState();
         _props.Clear();
+        if (_propertyBlock != null && !_propertyBlock.IsEmpty)
+            _props.ApplyOverride(_propertyBlock);
 
         Float4x4 world = Transform.LocalToWorldMatrix;
-        if (SortingLayer != 0 || SortingOrder != 0)
-            world *= Float4x4.CreateTranslation(new Float3(0f, 0f, (SortingLayer * 1000 + SortingOrder) * SortBias));
+        RenderableSortKey sortKey = SpriteSorting.ResolveSortKey(this, SortingLayer, SortingOrder);
 
         foreach (KeyValuePair<long, Mesh> pair in _meshes)
         {
@@ -116,8 +139,12 @@ public sealed class TilemapRenderer : MonoBehaviour
             if (mesh.VertexCount < 4)
                 continue;
             mesh.Upload();
-            renderables.Add(new MeshRenderable(mesh, mat, world, GameObject.LayerIndex, _props,
-                renderingLayerMask: RenderingLayers.Mask));
+            var r = new MeshRenderable(mesh, mat, world, GameObject.LayerIndex, _props,
+                renderingLayerMask: RenderingLayers.Mask,
+                sortKey: sortKey,
+                maskInteraction: MaskInteraction);
+            r.SetOwner(GameObject);
+            renderables.Add(r);
         }
     }
 

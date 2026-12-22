@@ -39,6 +39,11 @@ public sealed class ShaderCompileResult
     /// <summary>Vulkan / D3D12 / Metal / WebGPU: compute-stage bytecode.</summary>
     public byte[]? ComputeBytecode { get; init; }
 
+    /// <summary>Compute local workgroup dimensions from the source numthreads declaration.</summary>
+    public uint ComputeThreadsX { get; init; } = 8;
+    public uint ComputeThreadsY { get; init; } = 8;
+    public uint ComputeThreadsZ { get; init; } = 1;
+
     /// <summary>Optional reflection layout parsed from the compiler output.</summary>
     public ShaderBindingLayout? BindingLayout { get; init; }
 

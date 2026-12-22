@@ -21,6 +21,15 @@ internal sealed class IntermediateMesh
 
     public List<IntermediateFace> Faces { get; } = new();
 
+    // Original source identity survives UV/material/corner expansion until normal generation.
+    // Null outside the opt-in pre-normal pipeline interval. Shared domains are immutable.
+    public SourceNormalTopology? NormalTopology { get; set; }
+    public SourceVertexIdentity[]? SourceVertices { get; set; }
+    // OBJ retains vertex dedup: positions and source polygons therefore need
+    // independent streams, indexed by mesh vertex and current face respectively.
+    public int[]? SourceControlPoints { get; set; }
+    public int[]? SourcePolygons { get; set; }
+
     /// <summary>
     /// Per-vertex joint indices when skinned. Packed as <c>vertexCount * MaxInfluencesPerVertex</c>
     /// integers; the bone indices are local to the owning skin's joint list. <c>null</c> when not
@@ -133,6 +142,7 @@ internal enum PrimitiveKind
 internal sealed class IntermediateBlendShape
 {
     public required string Name { get; init; }
+    public float DefaultWeight { get; init; }
     public List<IntermediateBlendShapeFrame> Frames { get; } = new();
 }
 
@@ -142,4 +152,7 @@ internal sealed class IntermediateBlendShapeFrame
     public required Float3[] DeltaPositions { get; init; }
     public Float3[]? DeltaNormals { get; init; }
     public Float3[]? DeltaTangents { get; init; }
+    // Sparse FBX target membership; absent entries and zero authored normals
+    // have different fallback semantics. Never part of the baked shape.
+    public bool[]? NormalTargets { get; init; }
 }

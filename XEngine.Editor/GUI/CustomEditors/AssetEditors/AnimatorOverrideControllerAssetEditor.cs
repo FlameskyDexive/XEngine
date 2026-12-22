@@ -19,6 +19,15 @@ public class AnimatorOverrideControllerAssetEditor : AssetImporterEditor
     private Guid _currentGuid;
     private bool _dirty;
 
+    public override AssetInspectorCapabilities Capabilities => new(
+        CanEdit: true,
+        HasImporterSettings: false,
+        SupportsSubAssets: false,
+        SupportsMultiEdit: false,
+        SupportsPreview: true,
+        PreviewKind: AssetPreviewKind.Animation,
+        ThumbnailKind: AssetPreviewKind.Animation);
+
     public override void OnGUI(Paper paper, string id, AssetEntry entry, EngineObject? asset)
     {
         if (_currentGuid != entry.Guid)

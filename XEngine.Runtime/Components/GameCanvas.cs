@@ -52,6 +52,9 @@ public class GameCanvas : MonoBehaviour
     /// <summary>Whether this canvas should currently be treated as world-space (its own mode, or the editor override).</summary>
     internal bool UseWorldSpace => EditorWorldSpaceOverride || RenderMode == RenderMode.WorldSpace;
 
+    /// <summary>Whether this canvas renders onto a camera-aligned plane in world space.</summary>
+    internal bool UseCameraSpace => !EditorWorldSpaceOverride && RenderMode == RenderMode.ScreenSpaceCamera;
+
     /// <summary>
     /// Design-pixels per world unit used when the scene view shows a screen-space canvas in 3D.
     /// Overlay canvases are authored in pixels (often 1280×720); mapping those 1:1 to world units
@@ -100,13 +103,44 @@ public class GameCanvas : MonoBehaviour
 
     [SerializeField] private Camera? _renderCamera;
     /// <summary>
-    /// Optional camera whose target RenderTexture supplies the canvas pixel size when
-    /// <see cref="ScreenSizeOverride"/> is unset. Overlay drawing still goes through the UI queue.
+    /// Camera used for <see cref="RenderMode.ScreenSpaceCamera"/> projection and optional
+    /// target RenderTexture size resolution when <see cref="ScreenSizeOverride"/> is unset.
     /// </summary>
     public Camera? RenderCamera
     {
         get => _renderCamera;
-        set => SetField(ref _renderCamera, value, UIDirtyFlags.Layout);
+        set => SetField(ref _renderCamera, value, UIDirtyFlags.Layout | UIDirtyFlags.Hierarchy);
+    }
+
+    [SerializeField] private float _planeDistance = 100f;
+    /// <summary>Distance in front of <see cref="RenderCamera"/> at which a <see cref="RenderMode.ScreenSpaceCamera"/> canvas plane sits.</summary>
+    public float PlaneDistance
+    {
+        get => _planeDistance;
+        set => SetField(ref _planeDistance, Maths.Max(0.01f, value), UIDirtyFlags.Layout);
+    }
+
+    [SerializeField] private string _sortingLayerName = "Default";
+    /// <summary>Named sorting layer for canvas ordering relative to other canvases and 2D renderers.</summary>
+    public string SortingLayerName
+    {
+        get => _sortingLayerName;
+        set => SetField(ref _sortingLayerName, string.IsNullOrEmpty(value) ? "Default" : value, UIDirtyFlags.Hierarchy);
+    }
+
+    /// <summary>Numeric sorting layer ID matching <see cref="SortingLayerName"/>.</summary>
+    public int SortingLayerID
+    {
+        get => SortingLayer.NameToID(_sortingLayerName);
+        set => SortingLayerName = SortingLayer.IDToName(value);
+    }
+
+    [SerializeField] private bool _overrideSorting;
+    /// <summary>When true on a nested canvas, overrides the parent canvas's sorting layer and sort order.</summary>
+    public bool OverrideSorting
+    {
+        get => _overrideSorting;
+        set => SetField(ref _overrideSorting, value, UIDirtyFlags.Hierarchy);
     }
 
     [SerializeField] private int _targetRotationDegrees;
@@ -146,19 +180,39 @@ public class GameCanvas : MonoBehaviour
     // ----------------------------------------------------------------
 
     private static Material? s_sharedUIMaterial;
-    /// <summary>Shared <see cref="Material"/> using the <c>Default/DefaultUI</c> shader.
-    /// Lazy-allocated; reused across every UI element that doesn't override
-    /// <see cref="UIBehaviour.GetMaterial"/>.</summary>
+    /// <summary>Shared <see cref="Material"/> using the <c>Default/DefaultUI</c> shader.</summary>
     public static Material SharedUIMaterial
         => s_sharedUIMaterial ??= new Material(Shader.LoadDefault(DefaultShader.DefaultUI));
 
+    private static Material? s_sharedUIWorldMaterial;
+    /// <summary>Shared depth-tested <see cref="Material"/> using <c>Default/DefaultUIWorld</c> for WorldSpace canvases.</summary>
+    public static Material SharedUIWorldMaterial
+        => s_sharedUIWorldMaterial ??= new Material(Shader.LoadDefault(DefaultShader.DefaultUIWorld));
+
     private static Material? s_sharedTextMaterial;
-    /// <summary>Shared <see cref="Material"/> using the <c>Default/DefaultText</c> shader, which
-    /// reconstructs sharp coverage from the single-channel SDF glyph atlas. Reused by every text
-    /// element (UI <c>TextComponent</c> and the 3D <c>TextMeshComponent</c>) that doesn't override
-    /// its material.</summary>
+    /// <summary>Shared <see cref="Material"/> using <c>Default/DefaultText</c> for SDF UI text.</summary>
     public static Material SharedTextMaterial
         => s_sharedTextMaterial ??= new Material(Shader.LoadDefault(DefaultShader.DefaultText));
+
+    private static Material? s_sharedTextWorldMaterial;
+    /// <summary>Shared depth-tested <see cref="Material"/> using <c>Default/DefaultTextWorld</c> for WorldSpace SDF UI text.</summary>
+    public static Material SharedTextWorldMaterial
+        => s_sharedTextWorldMaterial ??= new Material(Shader.LoadDefault(DefaultShader.DefaultTextWorld));
+
+    private static Material? s_sharedUIAdditiveMaterial;
+    /// <summary>Shared additive <see cref="Material"/> using <c>UI/Additive</c>.</summary>
+    public static Material SharedUIAdditiveMaterial
+        => s_sharedUIAdditiveMaterial ??= new Material(Shader.LoadDefault(DefaultShader.UIAdditive));
+
+    private static Material? s_sharedUIGrayscaleMaterial;
+    /// <summary>Shared grayscale <see cref="Material"/> using <c>UI/Grayscale</c>.</summary>
+    public static Material SharedUIGrayscaleMaterial
+        => s_sharedUIGrayscaleMaterial ??= new Material(Shader.LoadDefault(DefaultShader.UIGrayscale));
+
+    private static Material? s_sharedUIPmaMaterial;
+    /// <summary>Shared premultiplied-alpha <see cref="Material"/> using <c>UI/PMA</c>.</summary>
+    public static Material SharedUIPmaMaterial
+        => s_sharedUIPmaMaterial ??= new Material(Shader.LoadDefault(DefaultShader.UIPMA));
 
     // ----------------------------------------------------------------
     // NEW: render tree + dirty state
@@ -171,6 +225,7 @@ public class GameCanvas : MonoBehaviour
     [SerializeIgnore] private long _nonConvergedLayoutFrame = -1;
     [SerializeIgnore] private readonly List<CanvasRenderer> _registeredRenderers = new(4);
     [SerializeIgnore] private readonly List<GameObject> _layoutRoots = new(4);
+    [SerializeIgnore] private readonly List<GameObject> _dirtyRectLayoutRoots = new(4);
     [SerializeIgnore] private bool _hasLaidOut;
     [SerializeIgnore] private readonly List<MonoBehaviour> _layoutComponentScratch = new(4);
     // Separate from the layout scratch: the render walk holds its copy across EnsureBaked calls, which
@@ -313,6 +368,9 @@ public class GameCanvas : MonoBehaviour
             CanvasRenderNode node = renderer.RenderNode;
             if (node.IsAttached && node.Surface == surface)
                 destination.Add(node);
+            CanvasRenderNode secondary = renderer.SecondaryNode;
+            if (secondary.IsAttached && secondary.Surface == surface)
+                destination.Add(secondary);
             CanvasRenderNode unwind = renderer.UnwindNode;
             if (unwind.IsAttached && unwind.Surface == surface)
                 destination.Add(unwind);
@@ -328,6 +386,9 @@ public class GameCanvas : MonoBehaviour
             CanvasRenderNode node = renderer.RenderNode;
             if (node.IsAttached && node.Surface == surface)
                 destination.Add(node);
+            CanvasRenderNode secondary = renderer.SecondaryNode;
+            if (secondary.IsAttached && secondary.Surface == surface)
+                destination.Add(secondary);
             CanvasRenderNode unwind = renderer.UnwindNode;
             if (unwind.IsAttached && unwind.Surface == surface)
                 destination.Add(unwind);
@@ -343,9 +404,20 @@ public class GameCanvas : MonoBehaviour
     /// Collects this canvas through the Runtime host contract. The old tree remains the
     /// compatibility producer; callers receive only neutral CanvasRenderNode instances.
     /// </summary>
+    [SerializeIgnore] private Camera? _activeRenderCamera;
+
     public int CollectRenderNodes(UISurface surface, List<CanvasRenderNode> destination)
+        => CollectRenderNodes(surface, destination, camera: null);
+
+    /// <summary>Collects render nodes for <paramref name="surface"/>, optionally filtering
+    /// <see cref="RenderMode.ScreenSpaceCamera"/> canvases by <paramref name="camera"/>.</summary>
+    public int CollectRenderNodes(UISurface surface, List<CanvasRenderNode> destination, Camera? camera)
     {
         if (!EnabledInHierarchy || UIRenderTree.ToSurface(RenderMode) != surface) return 0;
+        if (surface == UISurface.Camera && camera != null && _renderCamera != null && !ReferenceEquals(_renderCamera, camera))
+            return 0;
+        if (camera != null)
+            _activeRenderCamera = camera;
         int before = destination.Count;
         RebuildIfDirty();
         Tree.RefreshTransforms();
@@ -444,6 +516,9 @@ public class GameCanvas : MonoBehaviour
                 && (_aggregateDirty & UIDirtyFlags.Layout) != 0
                 && (_aggregateDirty & UIDirtyFlags.Hierarchy) == 0
                 && CanvasUpdateDispatcher.TryCollectLayoutRoots(this, _layoutRoots);
+            if (rebuildLayoutRoots && _dirtyRectLayoutRoots.Count > 0)
+                MergeDirtyRectLayoutRoots();
+            _dirtyRectLayoutRoots.Clear();
             if ((_aggregateDirty & UIDirtyFlags.Layout) != 0 || !_hasLaidOut || rootRectChanged)
                 RenderStats.RecordDirtyLayoutRoot(rebuildLayoutRoots ? _layoutRoots.Count : 1);
 
@@ -500,7 +575,8 @@ public class GameCanvas : MonoBehaviour
         for (int i = 0; i < _registeredRenderers.Count; i++)
             _registeredRenderers[i].ClearStencilUnwind();
         int dfs = 0;
-        BuildRenderRecursive(GameObject, rootRect, UIContext.Default, canvasScissor: null, activeClip: null,
+        UIContext rootCtx = ComputeInheritedCanvasContext();
+        BuildRenderRecursive(GameObject, rootRect, rootCtx, canvasScissor: null, activeClip: null,
             activeStencilDepth: 0, ref dfs);
         CanvasUpdateDispatcher.Execute(this, CanvasUpdatePhase.GraphicRebuild);
         CanvasUpdateDispatcher.Execute(this, CanvasUpdatePhase.MaterialUpdate);
@@ -562,6 +638,60 @@ public class GameCanvas : MonoBehaviour
             Rect parentRect = root.Parent?.RectTransform?.ComputedRect ?? rootRect;
             Rect layoutRootRect = BuildLayoutChild(root, parentRect, parentArrangesChildren: false);
             BuildLayoutRecursive(root, layoutRootRect);
+        }
+    }
+
+    /// <summary>
+    /// Records a RectTransform whose layout geometry changed (even if its GameObject owns no
+    /// Graphic component) so partial layout-root rebuilds never skip non-Graphic containers.
+    /// </summary>
+    internal void MarkRectTransformLayoutDirty(GameObject target)
+    {
+        if (target != null && !target.IsDisposed)
+        {
+            bool exists = false;
+            for (int i = 0; i < _dirtyRectLayoutRoots.Count; i++)
+            {
+                if (ReferenceEquals(_dirtyRectLayoutRoots[i], target))
+                {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) _dirtyRectLayoutRoots.Add(target);
+        }
+        MarkDirty(UIDirtyFlags.Layout);
+    }
+
+    private void MergeDirtyRectLayoutRoots()
+    {
+        for (int i = 0; i < _dirtyRectLayoutRoots.Count; i++)
+        {
+            GameObject dirty = _dirtyRectLayoutRoots[i];
+            if (dirty.IsDisposed || !dirty.EnabledInHierarchy) continue;
+
+            // Climb to the highest layout group / self-controller ancestor inside this canvas.
+            GameObject candidate = dirty;
+            for (GameObject? cur = dirty; cur != null; cur = cur.Parent)
+            {
+                if (FindActiveLayoutGroup(cur) != null)
+                    candidate = cur;
+                if (ReferenceEquals(cur, GameObject)) break;
+            }
+
+            bool covered = false;
+            for (int r = _layoutRoots.Count - 1; r >= 0; r--)
+            {
+                GameObject existing = _layoutRoots[r];
+                if (ReferenceEquals(existing, candidate) || candidate.IsChildOf(existing))
+                {
+                    covered = true;
+                    break;
+                }
+                if (existing.IsChildOf(candidate))
+                    _layoutRoots.RemoveAt(r);
+            }
+            if (!covered) _layoutRoots.Add(candidate);
         }
     }
 
@@ -637,7 +767,7 @@ public class GameCanvas : MonoBehaviour
 
             Rect childRect = child.RectTransform?.ComputedRect ?? parentRect;
 
-            // ---- RectMask: coarse AABB cull (canvas-space rect) + precise per-fragment clip. ----
+            // ---- RectMask: coarse AABB cull (canvas-space rect) + 2-level nested per-fragment clip. ----
             Rect? childScissor = canvasScissor;
             UIClip? childClip = activeClip;
             RectMask? rectMask = child.GetComponent<RectMask>();
@@ -648,13 +778,19 @@ public class GameCanvas : MonoBehaviour
                 // Empty scissor -> whole subtree contributes nothing. Skip it.
                 if (childScissor!.Value.Size.X <= 0f || childScissor.Value.Size.Y <= 0f)
                     continue;
-                // The innermost mask supplies the shader clip; nested masks still intersect for the cull.
-                childClip = ComputeClip(rectMask);
+                // Preserve outer ancestor mask clip alongside the new inner mask clip so nested
+                // RectMask / RectMask2D regions intersect accurately in shader space.
+                childClip = ComputeClip(rectMask, activeClip);
             }
 
-            // Coarse cull: if the layout rect can't intersect the active mask rect, skip the subtree.
-            if (childScissor is { } cs && !RectsIntersect(cs, childRect))
-                continue;
+            // Coarse cull: NEVER skip recursing into descendants based solely on the container's own
+            // ComputedRect (zero-sized layout anchors and overflow containers legitimately have visible
+            // children inside the mask). Only skip emitting self-geometry for non-rotated leaves strictly
+            // outside the scissor rect.
+            bool skipSelfDraw = childScissor is { } cs
+                && child.Children.Count == 0
+                && child.Transform.LocalRotation == Quaternion.Identity
+                && !RectsIntersect(cs, childRect);
 
             CanvasRenderer? hostRenderer = child.GetComponent<CanvasRenderer>();
 
@@ -682,45 +818,49 @@ public class GameCanvas : MonoBehaviour
 
             // (Re)bake every UIBehaviour that produces geometry, then add a UIRenderItem.
             bool rendererPrepared = false;
-            for (int i = 0; i < _renderComponentScratch.Count; i++)
+            if (!skipSelfDraw)
             {
-                UIBehaviour ui = _renderComponentScratch[i];
-                if (!ui.EnabledInHierarchy) continue;
+                for (int i = 0; i < _renderComponentScratch.Count; i++)
+                {
+                    UIBehaviour ui = _renderComponentScratch[i];
+                    if (!ui.EnabledInHierarchy) continue;
 
-                ui.SetRenderContext(childCtx);
-                EnsureBaked(ui, childCtx);
-                long sortKey = BuildSortKey(dfsIndex);
-                // A package Graphic owns a CanvasRenderer and is submitted through the
-                // neutral host below. Do not also emit the legacy compatibility item or
-                // the same primitive would be drawn twice. Legacy UI components have no
-                // CanvasRenderer and continue through the old pooled tree unchanged.
-                if (hostRenderer != null && ui.IsGraphic)
-                {
-                    if (!rendererPrepared)
+                    ui.SetRenderContext(childCtx);
+                    EnsureBaked(ui, childCtx);
+                    long sortKey = BuildSortKey(dfsIndex);
+                    bool maskable = ui.IsMaskable || writesStencil;
+                    UIClip? effectiveClip = maskable ? childClip : null;
+                    uint effectiveStencil = maskable ? activeStencilDepth : 0u;
+                    Rect? effectiveScissor = maskable ? childScissor : null;
+
+                    if (hostRenderer != null && ui.IsGraphic)
                     {
-                        CanvasClipState clipState = BuildCanvasClipState(childClip, activeStencilDepth,
-                            writesStencil, childStencilDepth, stencilMask?.ShowMaskGraphic != true);
-                        hostRenderer.SetClipState(clipState);
-                        hostRenderer.SetHierarchySortKey(sortKey);
-                        hostRenderer.SetRaycastState(childCtx.BlocksRaycasts, childScissor);
-                        hostRenderer.SetRenderContext(childCtx);
-                        UIRaycastRegistry.UpdateState(ui, sortKey, childCtx.BlocksRaycasts, clipState, childScissor);
-                        rendererPrepared = true;
-                        dfsIndex++;
+                        if (!rendererPrepared)
+                        {
+                            CanvasClipState clipState = BuildCanvasClipState(effectiveClip, effectiveStencil,
+                                writesStencil, childStencilDepth, stencilMask?.ShowMaskGraphic != true);
+                            hostRenderer.SetClipState(clipState);
+                            hostRenderer.SetHierarchySortKey(sortKey);
+                            hostRenderer.SetRaycastState(childCtx.BlocksRaycasts, effectiveScissor);
+                            hostRenderer.SetRenderContext(childCtx);
+                            UIRaycastRegistry.UpdateState(ui, sortKey, childCtx.BlocksRaycasts, clipState, effectiveScissor);
+                            rendererPrepared = true;
+                            dfsIndex += ui.CachedSecondaryMesh != null ? 2 : 1;
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                if (ui.CachedMesh is { } mesh)
-                    EmitItem(ui, mesh, dfsIndex++, childClip, childCtx, secondary: false);
-                if (ui.CachedSecondaryMesh is { } secondaryMesh && ui.GetSecondaryMaterial() is { } secondaryMat)
-                    EmitItem(ui, secondaryMesh, dfsIndex++, childClip, childCtx, secondary: true, secondaryMat);
-                if (ui.IsRaycastCandidate)
-                {
-                    CanvasClipState clipState = BuildCanvasClipState(childClip, activeStencilDepth,
-                        writesStencil, childStencilDepth, stencilMask?.ShowMaskGraphic != true);
-                    UIRaycastRegistry.UpdateState(ui, sortKey, childCtx.BlocksRaycasts, clipState, childScissor);
-                    if (ui.CachedMesh == null && ui.CachedSecondaryMesh == null)
-                        dfsIndex++;
+                    if (ui.CachedMesh is { } mesh)
+                        EmitItem(ui, mesh, dfsIndex++, effectiveClip, childCtx, secondary: false, stencilDepth: effectiveStencil);
+                    if (ui.CachedSecondaryMesh is { } secondaryMesh && ui.GetSecondaryMaterial() is { } secondaryMat)
+                        EmitItem(ui, secondaryMesh, dfsIndex++, effectiveClip, childCtx, secondary: true, secondaryMat, effectiveStencil);
+                    if (ui.IsRaycastCandidate)
+                    {
+                        CanvasClipState clipState = BuildCanvasClipState(effectiveClip, effectiveStencil,
+                            writesStencil, childStencilDepth, stencilMask?.ShowMaskGraphic != true);
+                        UIRaycastRegistry.UpdateState(ui, sortKey, childCtx.BlocksRaycasts, clipState, effectiveScissor);
+                        if (ui.CachedMesh == null && ui.CachedSecondaryMesh == null)
+                            dfsIndex++;
+                    }
                 }
             }
 
@@ -728,10 +868,7 @@ public class GameCanvas : MonoBehaviour
 
             if (writesStencil && hostRenderer != null)
             {
-                CanvasClipState rectState = childClip is { } rect
-                    ? CanvasClipState.Rect(BuildItemModel(rect.Source).Invert(), rect.Rect,
-                        rect.Radius, rect.Softness)
-                    : CanvasClipState.None;
+                CanvasClipState rectState = BuildRectClipState(childClip);
                 CanvasClipState unwindState = CanvasClipState.StencilUnwind(activeStencilDepth,
                     childStencilDepth, rectState);
                 hostRenderer.PrepareStencilUnwind(this, BuildSortKey(dfsIndex++), unwindState);
@@ -739,21 +876,57 @@ public class GameCanvas : MonoBehaviour
         }
     }
 
+    private UIContext ComputeInheritedCanvasContext()
+    {
+        UIContext ctx = UIContext.Default;
+        // Walk ancestors so nested GameCanvas inherits parent CanvasGroup alpha/interactable/blocksRaycasts.
+        GameObject? cur = GameObject.Parent;
+        if (cur == null) return ctx;
+        List<CanvasGroup>? groups = null;
+        while (cur != null)
+        {
+            CanvasGroup? grp = cur.GetComponent<CanvasGroup>();
+            if (grp != null && grp.EnabledInHierarchy)
+                (groups ??= new List<CanvasGroup>(2)).Add(grp);
+            cur = cur.Parent;
+        }
+        if (groups != null)
+        {
+            for (int i = groups.Count - 1; i >= 0; i--)
+                ctx = groups[i].ApplyTo(ctx);
+        }
+        // Also apply CanvasGroup on the canvas root GameObject itself.
+        CanvasGroup? selfGrp = GameObject.GetComponent<CanvasGroup>();
+        if (selfGrp != null && selfGrp.EnabledInHierarchy)
+            ctx = selfGrp.ApplyTo(ctx);
+        return ctx;
+    }
+
+    private CanvasClipState BuildRectClipState(UIClip? clip)
+    {
+        if (clip is not { } rect)
+            return CanvasClipState.None;
+        if (rect.OuterSource != null)
+        {
+            return CanvasClipState.RectNested(
+                BuildItemModel(rect.Source).Invert(), rect.Rect, rect.Radius, rect.Softness,
+                BuildItemModel(rect.OuterSource).Invert(), rect.OuterRect, rect.OuterRadius, rect.OuterSoftness);
+        }
+        return CanvasClipState.Rect(BuildItemModel(rect.Source).Invert(), rect.Rect, rect.Radius, rect.Softness);
+    }
+
     private CanvasClipState BuildCanvasClipState(UIClip? clip, uint activeStencilDepth,
         bool writesStencil, uint writeDepth, bool suppressWriterColor)
     {
-        CanvasClipState rectState = clip is { } rect
-            ? CanvasClipState.Rect(BuildItemModel(rect.Source).Invert(), rect.Rect, rect.Radius, rect.Softness)
-            : CanvasClipState.None;
+        CanvasClipState rectState = BuildRectClipState(clip);
         if (writesStencil)
             return CanvasClipState.StencilWrite(writeDepth, activeStencilDepth, suppressWriterColor, rectState);
         return activeStencilDepth > 0 ? CanvasClipState.WithStencil(rectState, activeStencilDepth) : rectState;
     }
 
-    /// <summary>Builds the shader clip region for a <see cref="RectMask"/>: its rect in the mask's own
-    /// pivot-centered local pixel space (the space the item's inverse-mask matrix maps into) plus radius
-    /// and softness. The world->local matrix itself is derived per item from the mask's model.</summary>
-    private static UIClip ComputeClip(RectMask mask)
+    /// <summary>Builds the shader clip region for a <see cref="RectMask"/>, preserving any outer
+    /// ancestor mask clip so nested RectMasks intersect on the GPU.</summary>
+    private static UIClip ComputeClip(RectMask mask, UIClip? outerClip)
     {
         RectTransform rt = mask.GameObject.RectTransform!;
         Rect cr = rt.ComputedRect;
@@ -767,6 +940,9 @@ public class GameCanvas : MonoBehaviour
         float maxY = (1f - pivot.Y) * h - pad.Y;
 
         float radius = Maths.Clamp(mask.CornerRadius, 0f, 0.5f * Maths.Min(maxX - minX, maxY - minY));
+        if (outerClip is { } outer)
+            return new UIClip(mask, new Float4(minX, minY, maxX, maxY), radius, mask.Softness,
+                outer.Source, outer.Rect, outer.Radius, outer.Softness);
         return new UIClip(mask, new Float4(minX, minY, maxX, maxY), radius, mask.Softness);
     }
 
@@ -777,7 +953,9 @@ public class GameCanvas : MonoBehaviour
         // a mesh rebuild or text shaping pass. Pixel-perfect overlay snapping also keys off scale
         // so a scaler change rebakes verts onto the new pixel grid.
         Float2 size = ui.GameObject.RectTransform?.ComputedRect.Size ?? Float2.Zero;
-        float bakeScale = PixelPerfectActive ? ScaleFactor : 0f;
+        // Track ScaleFactor for pixel-perfect mode and for screen-space TextComponent so
+        // pixel-grid glyph rasterization re-bakes cleanly whenever canvas scale changes.
+        float bakeScale = (PixelPerfectActive || (ui is TextComponent && !UseWorldSpace)) ? ScaleFactor : 0f;
         bool needsBake = ui.CachedMesh is null
                       || (ui.DirtyFlags & UIDirtyFlags.Vertices) != 0
                       || !ui.LastBakeSize.Equals(size)
@@ -833,7 +1011,7 @@ public class GameCanvas : MonoBehaviour
     }
 
     private void EmitItem(UIBehaviour ui, Mesh mesh, int dfsIndex, UIClip? clip, in UIContext context,
-        bool secondary = false, Material? secondaryMaterial = null)
+        bool secondary = false, Material? secondaryMaterial = null, uint stencilDepth = 0)
     {
         UIRenderItem item = Tree.RentItem();
         item.Initialize(
@@ -846,7 +1024,8 @@ public class GameCanvas : MonoBehaviour
             surface:  UIRenderTree.ToSurface(RenderMode),
             clip:     clip,
             context:  context,
-            useSecondaryProperties: secondary);
+            useSecondaryProperties: secondary,
+            stencilDepth: stencilDepth);
         Tree.Add(item);
     }
 
@@ -858,9 +1037,11 @@ public class GameCanvas : MonoBehaviour
     /// </summary>
     internal long BuildSortKey(int dfsIndex)
     {
-        long canvasDisc = InstanceID & 0x1FFFFF;
-        long dfs = (uint)dfsIndex & 0x1FFFFF;
-        return ((long)SortOrder << 42) + (canvasDisc << 21) + dfs;
+        long layer = Math.Clamp(SortingLayer.GetLayerValueFromName(_sortingLayerName), -512, 511) + 512L;
+        long sort = Math.Clamp(SortOrder, -32768, 32767) + 32768L;
+        long canvasDisc = InstanceID & 0x3FFFFL;
+        long dfs = (uint)dfsIndex & 0x7FFFFL;
+        return (layer << 53) | (sort << 37) | (canvasDisc << 19) | dfs;
     }
 
     private static Rect IntersectRect(Rect a, Rect b)
@@ -886,9 +1067,42 @@ public class GameCanvas : MonoBehaviour
     /// Exposed so the scene-view editor and gizmos stay in sync with the actual rendering by
     /// consuming the same matrix.
     /// </remarks>
-    public Float4x4 CanvasToWorld => UseWorldSpace
-        ? OverlayWorldMatrix
-        : Float4x4.CreateScale(Maths.Max(ScaleFactor, 0.001f));
+    public Float4x4 CanvasToWorld
+    {
+        get
+        {
+            if (UseWorldSpace)
+                return OverlayWorldMatrix;
+            if (UseCameraSpace)
+                return ComputeCameraSpaceMatrix();
+            return Float4x4.CreateScale(Maths.Max(ScaleFactor, 0.001f));
+        }
+    }
+
+    private Float4x4 ComputeCameraSpaceMatrix()
+    {
+        Camera? cam = _renderCamera ?? _activeRenderCamera;
+        if (cam == null)
+            return Float4x4.CreateScale(Maths.Max(ScaleFactor, 0.001f));
+
+        float rootW = Maths.Max(_rootRect.Size.X, 1f);
+        float rootH = Maths.Max(_rootRect.Size.Y, 1f);
+        float dist = Maths.Clamp(_planeDistance, cam.NearClipPlane + 0.001f, Maths.Max(cam.NearClipPlane + 0.01f, cam.FarClipPlane - 0.001f));
+
+        float frustumHeight = cam.ProjectionMode == Camera.ProjectionType.Orthographic
+            ? Maths.Max(cam.OrthographicSize, 0.001f)
+            : 2f * dist * MathF.Tan(cam.FieldOfView * 0.5f * (MathF.PI / 180f));
+
+        float scale = frustumHeight / rootH;
+        Float3 camPos = cam.Transform.Position;
+        Quaternion camRot = cam.Transform.Rotation;
+        Float3 planeCenter = camPos + cam.Transform.Forward * dist;
+
+        // Place design-pixel (0..rootW, 0..rootH) centered on the camera's forward plane at `dist`,
+        // oriented so +X is camera right and +Y is camera up.
+        return Float4x4.CreateTRS(planeCenter, camRot, new Float3(scale, scale, scale))
+             * Float4x4.CreateTranslation(new Float3(-rootW * 0.5f, -rootH * 0.5f, 0f));
+    }
 
     private Float4x4 OverlayWorldMatrix
     {
@@ -962,7 +1176,7 @@ public class GameCanvas : MonoBehaviour
     /// Builds the canvas-design-pixel space matrix that places a RectTransform's pivot-centered
     /// mesh into the canvas frame, threading <b>parent rotation and scale</b> down the chain.
     /// </summary>
-    internal Float4x4 BuildRectModel(RectTransform rt)
+    public Float4x4 BuildRectModel(RectTransform rt)
     {
         Rect cr = rt.ComputedRect;
         Float2 pivot = rt.Pivot;
@@ -977,9 +1191,9 @@ public class GameCanvas : MonoBehaviour
         }
 
         // Element TRS: rotation/scale apply around the pivot (mesh is pivot-centered),
-        // then the pivot is placed at its layout position.
+        // then the pivot is placed at its layout position (preserving LocalPosition.Z for World/Camera UI).
         Float4x4 model = Float4x4.CreateTRS(
-            new Float3(pivotX, pivotY, 0),
+            new Float3(pivotX, pivotY, rt.LocalPosition.Z),
             rt.LocalRotation,
             rt.LocalScale);
 

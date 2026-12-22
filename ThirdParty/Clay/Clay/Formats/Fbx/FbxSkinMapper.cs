@@ -173,7 +173,12 @@ internal static class FbxSkinMapper
                 // Read TransformLink (bone bind-pose world) and Transform (mesh bind-pose world).
                 Float4x4 transformLink = ReadMatrix(cluster.Node, "TransformLink") ?? Float4x4.Identity;
                 Float4x4 transform = meshBindWorldOverride ?? ReadMatrix(cluster.Node, "Transform") ?? Float4x4.Identity;
-                Float4x4 invBind = Inverse4x4(transformLink) * transform;
+                // Preserve the native SDK's relative-offset/TRS matrix boundary.
+                // The legacy path retains its existing source-repair behavior.
+                Float4x4 invBind = scene.FbxAxes.HasValue
+                    ? FbxClusterBindPose.Decode(transformLink,
+                        ReadMatrix(cluster.Node, "Transform") ?? Float4x4.Identity)
+                    : Inverse4x4(transformLink) * transform;
 
                 iSkin.BoneNodes.Add(boneNode);
                 iSkin.InverseBindPoses.Add(invBind);
@@ -248,8 +253,11 @@ internal static class FbxSkinMapper
         // matches the bind pose. Walk in scene.Nodes order (depth-first / topological), so when
         // we compute a bone's local from inv(parent.bindWorld) * boneBindWorld, the parent has
         // already been overridden when applicable.
-        Dictionary<IntermediateNode, Float3> bindOrigins = CompleteBindPoseAncestors(doc, modelMapping, scene, boneBindWorld);
-        OverrideBindPoseFromCluster(scene, boneBindWorld, bindOrigins);
+        if (!scene.FbxAxes.HasValue)
+        {
+            Dictionary<IntermediateNode, Float3> bindOrigins = CompleteBindPoseAncestors(doc, modelMapping, scene, boneBindWorld);
+            OverrideBindPoseFromCluster(scene, boneBindWorld, bindOrigins);
+        }
 
         return result;
     }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 using Spine;
 
@@ -8,20 +9,41 @@ using XEngine.Vector;
 
 namespace XEngine.Spine38;
 
-/// <summary>CPU mesh for one texture / blend-mode run of a skeleton draw order.</summary>
+/// <summary>Mesh generation options matching spine-unity 3.8 <c>MeshGenerator.Settings</c>.</summary>
+public struct SpineMeshGeneratorSettings
+{
+    public bool PmaVertexColors;
+    public bool TintBlack;
+    public bool AddNormals;
+    public float ZSpacing;
+
+    public static SpineMeshGeneratorSettings Default => new()
+    {
+        PmaVertexColors = true,
+        TintBlack = false,
+        AddNormals = false,
+        ZSpacing = 0f,
+    };
+}
+
+/// <summary>CPU mesh for one texture / blend-mode / custom-material run of a skeleton draw order.</summary>
 public struct SpineMeshBatch
 {
     public Texture2D? Texture;
     public BlendMode BlendMode;
+    public Material? CustomMaterial;
     public Float3[] Vertices;
     public Float2[] UVs;
+    public Float2[]? UV2s;
+    public Float2[]? UV3s;
+    public Float3[]? Normals;
     public Color32[] Colors;
     public uint[] Indices;
 }
 
 /// <summary>
 /// Builds triangle meshes from a posed 3.8 <see cref="Skeleton"/>. Follows spine-unity 3.8
-/// MeshGenerator vertex/UV pairing (1:1 copy of ComputeWorldVertices + attachment UVs).
+/// MeshGenerator vertex/UV/TintBlack/Normals/ZSpacing pairing with zero steady-state allocations.
 /// </summary>
 public sealed class SpineMeshGenerator
 {
@@ -33,29 +55,57 @@ public sealed class SpineMeshGenerator
     private int _batchCount;
     private Float3[] _verts = [];
     private Float2[] _uvOut = [];
+    private Float2[] _uv2Out = [];
+    private Float2[] _uv3Out = [];
+    private Float3[] _normalsOut = [];
     private Color32[] _colors = [];
     private uint[] _indices = [];
     private int _vertexCount;
     private int _indexCount;
     private Texture2D? _currentTexture;
     private BlendMode _currentBlend;
+    private Material? _currentCustomMaterial;
     private bool _batchOpen;
+    private SpineMeshGeneratorSettings _activeSettings;
+    private Float3 _boundsMin;
+    private Float3 _boundsMax;
+    private bool _hasBounds;
 
     public int BatchCount => _batchCount;
+    public bool HasBounds => _hasBounds;
+    public Float3 BoundsMin => _boundsMin;
+    public Float3 BoundsMax => _boundsMax;
 
     public SpineMeshBatch GetBatch(int index) => _batches[index];
 
     public void Build(Skeleton skeleton, Color tint)
+        => Build(skeleton, tint, SpineMeshGeneratorSettings.Default, customSlotMaterials: null);
+
+    public void Build(
+        Skeleton skeleton,
+        Color tint,
+        in SpineMeshGeneratorSettings settings,
+        Dictionary<Slot, Material>? customSlotMaterials = null)
     {
+        _activeSettings = settings;
         _batchCount = 0;
         _vertexCount = 0;
         _indexCount = 0;
         _batchOpen = false;
+        _hasBounds = false;
+        _boundsMin = new Float3(float.MaxValue, float.MaxValue, float.MaxValue);
+        _boundsMax = new Float3(float.MinValue, float.MinValue, float.MinValue);
         _clipper.ClipEnd();
+
+        bool hasSlotOverrides = customSlotMaterials != null && customSlotMaterials.Count > 0;
+        bool flippedWinding = (skeleton.ScaleX * skeleton.ScaleY) < 0f;
+        Float3 normal = flippedWinding ? new Float3(0f, 0f, 1f) : new Float3(0f, 0f, -1f);
 
         ExposedList<Slot> drawOrder = skeleton.DrawOrder;
         Slot[] slots = drawOrder.Items;
         int slotCount = drawOrder.Count;
+        int visibleSlotIndex = 0;
+
         for (int i = 0; i < slotCount; i++)
         {
             Slot slot = slots[i];
@@ -72,10 +122,22 @@ public sealed class SpineMeshGenerator
                 continue;
             }
 
+            Material? slotMat = null;
+            if (hasSlotOverrides)
+                customSlotMaterials!.TryGetValue(slot, out slotMat);
+
+            float z = visibleSlotIndex * settings.ZSpacing;
+
             if (attachment is RegionAttachment region)
-                AppendRegion(skeleton, slot, region, tint);
+            {
+                AppendRegion(skeleton, slot, region, tint, z, normal, slotMat);
+                visibleSlotIndex++;
+            }
             else if (attachment is MeshAttachment mesh)
-                AppendMesh(skeleton, slot, mesh, tint);
+            {
+                AppendMesh(skeleton, slot, mesh, tint, z, normal, slotMat);
+                visibleSlotIndex++;
+            }
 
             _clipper.ClipEnd(slot);
         }
@@ -84,30 +146,46 @@ public sealed class SpineMeshGenerator
         Flush();
     }
 
-    private void AppendRegion(Skeleton skeleton, Slot slot, RegionAttachment region, Color tint)
+    private void AppendRegion(
+        Skeleton skeleton,
+        Slot slot,
+        RegionAttachment region,
+        Color tint,
+        float z,
+        Float3 normal,
+        Material? customMaterial)
     {
         EnsureWorld(8);
         region.ComputeWorldVertices(slot.Bone, _world, 0);
-        Color32 color = Premultiply(
+        Color32 color = PackColor(
             skeleton.R * slot.R * region.R * tint.R,
             skeleton.G * slot.G * region.G * tint.G,
             skeleton.B * slot.B * region.B * tint.B,
-            skeleton.A * slot.A * region.A * tint.A);
-        AppendVertices(slot, region.RendererObject, 8, QuadTriangles, QuadTriangles.Length, color, region.UVs);
+            skeleton.A * slot.A * region.A * tint.A,
+            _activeSettings.PmaVertexColors);
+        AppendVertices(slot, region.RendererObject, 8, QuadTriangles, QuadTriangles.Length, color, region.UVs, z, normal, customMaterial);
     }
 
-    private void AppendMesh(Skeleton skeleton, Slot slot, MeshAttachment mesh, Color tint)
+    private void AppendMesh(
+        Skeleton skeleton,
+        Slot slot,
+        MeshAttachment mesh,
+        Color tint,
+        float z,
+        Float3 normal,
+        Material? customMaterial)
     {
         int worldLength = mesh.WorldVerticesLength;
         EnsureWorld(worldLength);
         mesh.ComputeWorldVertices(slot, 0, worldLength, _world, 0);
-        Color32 color = Premultiply(
+        Color32 color = PackColor(
             skeleton.R * slot.R * mesh.R * tint.R,
             skeleton.G * slot.G * mesh.G * tint.G,
             skeleton.B * slot.B * mesh.B * tint.B,
-            skeleton.A * slot.A * mesh.A * tint.A);
+            skeleton.A * slot.A * mesh.A * tint.A,
+            _activeSettings.PmaVertexColors);
         int[] triangles = mesh.Triangles;
-        AppendVertices(slot, mesh.RendererObject, worldLength, triangles, triangles.Length, color, mesh.UVs);
+        AppendVertices(slot, mesh.RendererObject, worldLength, triangles, triangles.Length, color, mesh.UVs, z, normal, customMaterial);
     }
 
     private void AppendVertices(
@@ -117,16 +195,24 @@ public sealed class SpineMeshGenerator
         int[] triangles,
         int triangleLength,
         Color32 color,
-        float[] uvs)
+        float[] uvs,
+        float z,
+        Float3 normal,
+        Material? customMaterial)
     {
         Texture2D? texture = ResolveTexture(rendererObject);
         BlendMode blend = slot.Data.BlendMode;
-        if (_batchOpen && (!ReferenceEquals(texture, _currentTexture) || blend != _currentBlend))
+        if (_batchOpen && (!ReferenceEquals(texture, _currentTexture)
+            || blend != _currentBlend
+            || !ReferenceEquals(customMaterial, _currentCustomMaterial)))
+        {
             Flush();
+        }
         if (!_batchOpen)
         {
             _currentTexture = texture;
             _currentBlend = blend;
+            _currentCustomMaterial = customMaterial;
             _batchOpen = true;
         }
 
@@ -148,14 +234,39 @@ public sealed class SpineMeshGenerator
         if (addVerts <= 0 || usedTriangleLength < 3)
             return;
 
-        EnsureOutput(_vertexCount + addVerts, _indexCount + usedTriangleLength);
+        bool tintBlack = _activeSettings.TintBlack;
+        bool addNormals = _activeSettings.AddNormals;
+        Float2 darkRg = tintBlack ? new Float2(slot.R2, slot.G2) : Float2.Zero;
+        Float2 darkB = tintBlack ? new Float2(slot.B2, 0f) : Float2.Zero;
+
+        EnsureOutput(_vertexCount + addVerts, _indexCount + usedTriangleLength, tintBlack, addNormals);
         int baseVertex = _vertexCount;
         for (int i = 0; i < addVerts; i++)
         {
             int src = i << 1;
-            _verts[baseVertex + i] = new Float3(world[src], world[src + 1], 0f);
+            float vx = world[src];
+            float vy = world[src + 1];
+            _verts[baseVertex + i] = new Float3(vx, vy, z);
             _uvOut[baseVertex + i] = new Float2(usedUvs[src], usedUvs[src + 1]);
             _colors[baseVertex + i] = color;
+
+            if (tintBlack)
+            {
+                _uv2Out[baseVertex + i] = darkRg;
+                _uv3Out[baseVertex + i] = darkB;
+            }
+            if (addNormals)
+            {
+                _normalsOut[baseVertex + i] = normal;
+            }
+
+            if (vx < _boundsMin.X) _boundsMin.X = vx;
+            if (vy < _boundsMin.Y) _boundsMin.Y = vy;
+            if (z < _boundsMin.Z) _boundsMin.Z = z;
+            if (vx > _boundsMax.X) _boundsMax.X = vx;
+            if (vy > _boundsMax.Y) _boundsMax.Y = vy;
+            if (z > _boundsMax.Z) _boundsMax.Z = z;
+            _hasBounds = true;
         }
 
         for (int i = 0; i < usedTriangleLength; i++)
@@ -183,8 +294,26 @@ public sealed class SpineMeshGenerator
         CopyExact(ref batch.UVs, _uvOut, _vertexCount);
         CopyExact(ref batch.Colors, _colors, _vertexCount);
         CopyExact(ref batch.Indices, _indices, _indexCount);
+
+        if (_activeSettings.TintBlack)
+        {
+            CopyExact(ref batch.UV2s!, _uv2Out, _vertexCount);
+            CopyExact(ref batch.UV3s!, _uv3Out, _vertexCount);
+        }
+        else
+        {
+            batch.UV2s = null;
+            batch.UV3s = null;
+        }
+
+        if (_activeSettings.AddNormals)
+            CopyExact(ref batch.Normals!, _normalsOut, _vertexCount);
+        else
+            batch.Normals = null;
+
         batch.Texture = _currentTexture;
         batch.BlendMode = _currentBlend;
+        batch.CustomMaterial = _currentCustomMaterial;
         _batches[_batchCount] = batch;
         _batchCount++;
 
@@ -199,7 +328,7 @@ public sealed class SpineMeshGenerator
             _world = new float[length];
     }
 
-    private void EnsureOutput(int verts, int indices)
+    private void EnsureOutput(int verts, int indices, bool tintBlack, bool addNormals)
     {
         if (_verts.Length < verts)
         {
@@ -207,6 +336,19 @@ public sealed class SpineMeshGenerator
             Array.Resize(ref _verts, cap);
             Array.Resize(ref _uvOut, cap);
             Array.Resize(ref _colors, cap);
+        }
+
+        if (tintBlack && _uv2Out.Length < verts)
+        {
+            int cap = Math.Max(verts, Math.Max(16, _uv2Out.Length * 2));
+            Array.Resize(ref _uv2Out, cap);
+            Array.Resize(ref _uv3Out, cap);
+        }
+
+        if (addNormals && _normalsOut.Length < verts)
+        {
+            int cap = Math.Max(verts, Math.Max(16, _normalsOut.Length * 2));
+            Array.Resize(ref _normalsOut, cap);
         }
 
         if (_indices.Length < indices)
@@ -249,13 +391,14 @@ public sealed class SpineMeshGenerator
         }
     }
 
-    private static Color32 Premultiply(float r, float g, float b, float a)
+    private static Color32 PackColor(float r, float g, float b, float a, bool premultiply)
     {
         a = Math.Clamp(a, 0f, 1f);
+        float mult = premultiply ? a : 1f;
         return new Color32(
-            (byte)(Math.Clamp(r, 0f, 1f) * a * 255f),
-            (byte)(Math.Clamp(g, 0f, 1f) * a * 255f),
-            (byte)(Math.Clamp(b, 0f, 1f) * a * 255f),
+            (byte)(Math.Clamp(r, 0f, 1f) * mult * 255f),
+            (byte)(Math.Clamp(g, 0f, 1f) * mult * 255f),
+            (byte)(Math.Clamp(b, 0f, 1f) * mult * 255f),
             (byte)(a * 255f));
     }
 }

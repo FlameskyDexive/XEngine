@@ -96,6 +96,8 @@ internal sealed class UIBatchComposer
         if (mesh == null || mesh.VertexCount <= 0 || mesh.IndexCount <= 0)
             return false;
 
+        Color tint = properties.GetColor("_MainColor");
+        bool isHdrTint = tint.R > 1.0001f || tint.G > 1.0001f || tint.B > 1.0001f || tint.R < 0f || tint.G < 0f || tint.B < 0f;
         prepared = new PreparedItem
         {
             Material = material,
@@ -105,10 +107,10 @@ internal sealed class UIBatchComposer
             Texture = properties.GetTexture("_MainTex"),
             Tiling = properties.GetVector2("_Tiling"),
             Offset = properties.GetVector2("_Offset"),
-            Tint = properties.GetColor("_MainColor"),
+            Tint = tint,
             Clip = node.Clip,
             HasUv2 = mesh.HasUV2,
-            Exclusive = node.Clip.IsStencilWrite || node.Clip.IsStencilUnwind,
+            Exclusive = node.Clip.IsStencilWrite || node.Clip.IsStencilUnwind || isHdrTint,
         };
         return true;
     }
@@ -121,7 +123,137 @@ internal sealed class UIBatchComposer
         && a.HasUv2 == b.HasUv2
         && a.Tiling.Equals(b.Tiling)
         && a.Offset.Equals(b.Offset)
-        && a.Clip.Equals(b.Clip);
+        && a.Clip.Equals(b.Clip)
+        && CustomPropertiesEqual(a.Properties, b.Properties);
+
+    private static bool CustomPropertiesEqual(PropertyState a, PropertyState b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+
+        // Compare all non-standard float uniforms (e.g. _Grayscale, _AlphaClip, _OutlineWidth, _GlowPower).
+        if (!DictFloatsMatch(a._floats, b._floats)) return false;
+        if (!DictIntsMatch(a._ints, b._ints)) return false;
+        if (!DictVec2Match(a._vectors2, b._vectors2)) return false;
+        if (!DictVec3Match(a._vectors3, b._vectors3)) return false;
+        if (!DictVec4Match(a._vectors4, b._vectors4)) return false;
+        if (!DictColorsMatch(a._colors, b._colors)) return false;
+        if (!DictTexturesMatch(a._textures, b._textures)) return false;
+        return true;
+    }
+
+    private static bool IsClipOrStandardKey(string key)
+        => key == "_ClipEnable" || key == "_ClipRadius" || key == "_ClipSoftness"
+        || key == "_ClipEnable2" || key == "_ClipRadius2" || key == "_ClipSoftness2"
+        || key == "_ClipRect" || key == "_ClipRect2"
+        || key == "_ClipToLocal" || key == "_ClipToLocal2"
+        || key == "_Tiling" || key == "_Offset" || key == "_MainColor"
+        || key == "_MainTex" || key == "_ObjectID";
+
+    private static bool DictFloatsMatch(Dictionary<string, float> a, Dictionary<string, float> b)
+    {
+        foreach (var kv in a)
+        {
+            if (IsClipOrStandardKey(kv.Key)) continue;
+            if (!b.TryGetValue(kv.Key, out float bv)) { if (kv.Value != 0f) return false; }
+            else if (MathF.Abs(kv.Value - bv) > 1e-6f) return false;
+        }
+        foreach (var kv in b)
+        {
+            if (IsClipOrStandardKey(kv.Key) || a.ContainsKey(kv.Key)) continue;
+            if (kv.Value != 0f) return false;
+        }
+        return true;
+    }
+
+    private static bool DictIntsMatch(Dictionary<string, int> a, Dictionary<string, int> b)
+    {
+        foreach (var kv in a)
+        {
+            if (IsClipOrStandardKey(kv.Key)) continue;
+            if (!b.TryGetValue(kv.Key, out int bv) || kv.Value != bv) return false;
+        }
+        foreach (var kv in b)
+        {
+            if (IsClipOrStandardKey(kv.Key) || a.ContainsKey(kv.Key)) continue;
+            return false;
+        }
+        return true;
+    }
+
+    private static bool DictVec2Match(Dictionary<string, Float2> a, Dictionary<string, Float2> b)
+    {
+        foreach (var kv in a)
+        {
+            if (IsClipOrStandardKey(kv.Key)) continue;
+            if (!b.TryGetValue(kv.Key, out Float2 bv) || !kv.Value.Equals(bv)) return false;
+        }
+        foreach (var kv in b)
+        {
+            if (IsClipOrStandardKey(kv.Key) || a.ContainsKey(kv.Key)) continue;
+            return false;
+        }
+        return true;
+    }
+
+    private static bool DictVec3Match(Dictionary<string, Float3> a, Dictionary<string, Float3> b)
+    {
+        foreach (var kv in a)
+        {
+            if (IsClipOrStandardKey(kv.Key)) continue;
+            if (!b.TryGetValue(kv.Key, out Float3 bv) || !kv.Value.Equals(bv)) return false;
+        }
+        foreach (var kv in b)
+        {
+            if (IsClipOrStandardKey(kv.Key) || a.ContainsKey(kv.Key)) continue;
+            return false;
+        }
+        return true;
+    }
+
+    private static bool DictVec4Match(Dictionary<string, Float4> a, Dictionary<string, Float4> b)
+    {
+        foreach (var kv in a)
+        {
+            if (IsClipOrStandardKey(kv.Key)) continue;
+            if (!b.TryGetValue(kv.Key, out Float4 bv) || !kv.Value.Equals(bv)) return false;
+        }
+        foreach (var kv in b)
+        {
+            if (IsClipOrStandardKey(kv.Key) || a.ContainsKey(kv.Key)) continue;
+            return false;
+        }
+        return true;
+    }
+
+    private static bool DictColorsMatch(Dictionary<string, Color> a, Dictionary<string, Color> b)
+    {
+        foreach (var kv in a)
+        {
+            if (IsClipOrStandardKey(kv.Key)) continue;
+            if (!b.TryGetValue(kv.Key, out Color bv) || !kv.Value.Equals(bv)) return false;
+        }
+        foreach (var kv in b)
+        {
+            if (IsClipOrStandardKey(kv.Key) || a.ContainsKey(kv.Key)) continue;
+            return false;
+        }
+        return true;
+    }
+
+    private static bool DictTexturesMatch(Dictionary<string, AssetRef<Texture2D>> a, Dictionary<string, AssetRef<Texture2D>> b)
+    {
+        foreach (var kv in a)
+        {
+            if (IsClipOrStandardKey(kv.Key)) continue;
+            if (!b.TryGetValue(kv.Key, out AssetRef<Texture2D> bv) || !ReferenceEquals(kv.Value.Res, bv.Res)) return false;
+        }
+        foreach (var kv in b)
+        {
+            if (IsClipOrStandardKey(kv.Key) || a.ContainsKey(kv.Key)) continue;
+            return false;
+        }
+        return true;
+    }
 
     private struct PreparedItem
     {

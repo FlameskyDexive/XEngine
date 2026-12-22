@@ -100,7 +100,11 @@ public sealed class BlendTreePlayable : AnimationPlayable
 
     /// <summary>★ M43 — Build a playable graph from an authored tree (nested children, auto thresholds).</summary>
     public static BlendTreePlayable Build(BlendTree tree, SkeletonBinding binding, AnimatorController? author = null)
+        => Build(tree, binding, author, new HashSet<BlendTree>(ReferenceEqualityComparer.Instance));
+
+    private static BlendTreePlayable Build(BlendTree tree, SkeletonBinding binding, AnimatorController? author, HashSet<BlendTree> path)
     {
+        if (!path.Add(tree)) throw new InvalidOperationException("Cyclic BlendTree motion graph.");
         var btp = new BlendTreePlayable { Type = tree.Type };
         btp.Bind(binding);
         if (author != null)
@@ -117,8 +121,11 @@ public sealed class BlendTreePlayable : AnimationPlayable
             BlendTree.Child c = children[i];
             AnimationPlayable? childPlayable = null;
             BlendTree? nested = c.Tree.Res;
-            if (nested != null)
-                childPlayable = Build(nested, binding, author);
+            if (!c.Tree.IsExplicitNull)
+            {
+                if (nested == null) continue;
+                childPlayable = Build(nested, binding, author, path);
+            }
             else
             {
                 AnimationClip? clip = c.Clip.Res;
@@ -146,6 +153,7 @@ public sealed class BlendTreePlayable : AnimationPlayable
             btp.AddChild(childPlayable, threshold, c.Position, directIdx, c.TimeSync, c.Phase);
         }
         btp.ApplyDurationSync();
+        path.Remove(tree);
         return btp;
     }
 

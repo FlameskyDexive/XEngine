@@ -12,6 +12,12 @@ struct XEngineVertexInput
 #ifdef HAS_UV2
     float2 vertexTexCoord1 : TEXCOORD1;
 #endif
+#ifdef HAS_UV3
+    float2 vertexTexCoord2 : TEXCOORD2;
+#endif
+#ifdef HAS_UV4
+    float2 vertexTexCoord3 : TEXCOORD3;
+#endif
 #ifdef HAS_NORMALS
     float3 vertexNormal : NORMAL;
 #endif
@@ -22,7 +28,7 @@ struct XEngineVertexInput
     float4 vertexTangent : TANGENT;
 #endif
 #ifdef HAS_BONEINDICES
-    float4 vertexBoneIndices : BLENDINDICES;
+    uint4 vertexBoneIndices : BLENDINDICES;
 #endif
 #ifdef HAS_BONEWEIGHTS
     float4 vertexBoneWeights : BLENDWEIGHT;
@@ -35,6 +41,12 @@ static float2 vertexTexCoord0 = float2(0.0, 0.0);
 #ifndef HAS_UV2
 static float2 vertexTexCoord1 = float2(0.0, 0.0);
 #endif
+#ifndef HAS_UV3
+static float2 vertexTexCoord2 = float2(0.0, 0.0);
+#endif
+#ifndef HAS_UV4
+static float2 vertexTexCoord3 = float2(0.0, 0.0);
+#endif
 #ifndef HAS_NORMALS
 static float3 vertexNormal = float3(0.0, 1.0, 0.0);
 #endif
@@ -45,7 +57,7 @@ static float4 vertexColor = float4(1.0, 1.0, 1.0, 1.0);
 static float4 vertexTangent = float4(1.0, 0.0, 0.0, 1.0);
 #endif
 #ifndef HAS_BONEINDICES
-static float4 vertexBoneIndices = float4(0.0, 0.0, 0.0, 0.0);
+static uint4 vertexBoneIndices = uint4(0u, 0u, 0u, 0u);
 #endif
 #ifndef HAS_BONEWEIGHTS
 static float4 vertexBoneWeights = float4(0.0, 0.0, 0.0, 0.0);

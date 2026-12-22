@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.3 (2026-12-21)
+
+- Test suite follows the engine's Standard Render Pipeline class rename
+  (`CommonRenderPipeline*` -> `StandardRenderPipeline*`); no runtime change.
+
+## 0.1.2 (2026-12-18)
+
+- Test suite follows the engine's Common Render Pipeline (CRP) class rename
+  (`UniversalRenderPipeline*` / `UniversalAdditionalCameraData` -> `Common*`); no runtime change.
+
 ## 0.1.1 (2026-09-28)
 
 - Half-precision (RGBA16F) VAT atlases: half the GPU memory per crowd, Linear-filterable on

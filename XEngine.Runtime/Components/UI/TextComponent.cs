@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Collections.Generic;
 
 using XEngine.Echo;
 using XEngine.Runtime.Rendering;
@@ -114,13 +115,29 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
     }
 
     /// <summary>The assigned font, or the engine's embedded default font when none is set.</summary>
-    public FontAsset? ResolvedFont => _font.Res ?? FontAsset.LoadDefault();
+    public FontAsset? ResolvedFont => _font.ResWeak ?? _font.Res ?? FontAsset.LoadDefault();
+
+    [SerializeField] private bool _maskable = true;
+    /// <summary>When false, this text opts out of parent RectMask and Stencil Mask clipping.</summary>
+    public bool Maskable
+    {
+        get => _maskable;
+        set => SetField(ref _maskable, value, UIDirtyFlags.Hierarchy | UIDirtyFlags.Clip);
+    }
+
+    public override bool IsMaskable => _maskable;
 
     [SerializeField] private Color _textColor = Color.White;
     public Color TextColor
     {
         get => _textColor;
-        set => SetField(ref _textColor, value, UIDirtyFlags.Vertices);
+        set
+        {
+            UIDirtyFlags flags = (!_richText && !HasActiveMeshModifiers())
+                ? UIDirtyFlags.Material
+                : UIDirtyFlags.Vertices;
+            SetField(ref _textColor, value, flags);
+        }
     }
 
     [SerializeField] private string _text = string.Empty;
@@ -142,6 +159,30 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
     {
         get => _size;
         set => SetField(ref _size, Maths.Max(1, value), UIDirtyFlags.Vertices | UIDirtyFlags.Layout);
+    }
+
+    [SerializeField] private float _lineSpacing = 1.0f;
+    /// <summary>Line height multiplier (1.0 = normal, 1.25 = 25% taller lines).</summary>
+    public float LineSpacing
+    {
+        get => _lineSpacing;
+        set => SetField(ref _lineSpacing, Maths.Max(0.1f, value), UIDirtyFlags.Vertices | UIDirtyFlags.Layout);
+    }
+
+    [SerializeField] private float _characterSpacing;
+    /// <summary>Additional horizontal spacing in design pixels between consecutive glyphs.</summary>
+    public float CharacterSpacing
+    {
+        get => _characterSpacing;
+        set => SetField(ref _characterSpacing, value, UIDirtyFlags.Vertices | UIDirtyFlags.Layout);
+    }
+
+    [SerializeField] private float _wordSpacing;
+    /// <summary>Additional horizontal spacing in design pixels added to word spaces.</summary>
+    public float WordSpacing
+    {
+        get => _wordSpacing;
+        set => SetField(ref _wordSpacing, value, UIDirtyFlags.Vertices | UIDirtyFlags.Layout);
     }
 
     [SerializeField] private HorizontalWrapMode _horizontalOverflow = HorizontalWrapMode.Wrap;
@@ -213,10 +254,40 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
         set => SetField(ref _material, value, UIDirtyFlags.Material);
     }
 
-    public override Material GetMaterial() => _material.Res ?? GameCanvas.SharedTextMaterial;
+    public override Material GetMaterial()
+    {
+        Material mat;
+        if (_material.Res != null)
+        {
+            mat = _material.Res;
+        }
+        else
+        {
+            bool worldSpace = GetCanvas()?.UseWorldSpace == true;
+            bool isBitmap = ResolvedFont?.IsBitmapFont == true;
+            mat = isBitmap
+                ? (worldSpace ? GameCanvas.SharedUIWorldMaterial : GameCanvas.SharedUIMaterial)
+                : (worldSpace ? GameCanvas.SharedTextWorldMaterial : GameCanvas.SharedTextMaterial);
+        }
+
+        if (GameObject != null)
+        {
+            foreach (MonoBehaviour comp in GameObject.GetComponents<MonoBehaviour>())
+            {
+                if (comp is IUIMaterialModifierHost mod && comp.EnabledInHierarchy)
+                    mat = mod.GetModifiedUIMaterial(mat) ?? mat;
+            }
+        }
+        return mat;
+    }
 
     public override Material? GetSecondaryMaterial()
-        => _spriteAtlasTexture != null ? GameCanvas.SharedUIMaterial : null;
+    {
+        if (_spriteAtlasTexture == null) return null;
+        return GetCanvas()?.UseWorldSpace == true
+            ? GameCanvas.SharedUIWorldMaterial
+            : GameCanvas.SharedUIMaterial;
+    }
 
     public override void PopulateSecondaryProperties(PropertyState p, in UIContext context)
     {
@@ -252,18 +323,21 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
             if (atlas == null) atlas = tex;
             else if (!ReferenceEquals(atlas, tex)) continue; // v1: single atlas page
 
-            float x0 = _captureOriginX + g.Position.X;
-            float yTopLayout = g.Position.Y;
-            float yBotLayout = g.Position.Y + g.SpriteSize.Y;
+            float invScale = 1f / Maths.Max(_richLayoutScale, 0.001f);
+            float x0 = _captureOriginX + g.Position.X * invScale;
+            float yTopLayout = g.Position.Y * invScale;
+            float yBotLayout = (g.Position.Y + g.SpriteSize.Y) * invScale;
+            float spriteW = g.SpriteSize.X * invScale;
             float y0 = _captureBaseY - yBotLayout;
             float y1 = _captureBaseY - yTopLayout;
-            if (clipX && (x0 > maxX || x0 + g.SpriteSize.X < minX)) continue;
+            if (clipX && (x0 > maxX || x0 + spriteW < minX)) continue;
             if (clipY && (y1 < minY || y0 > maxY)) continue;
 
+            // PopulateSecondaryProperties supplies `_MainColor.a = context.Alpha` once; do NOT square alpha here.
             Color tint = new Color(
-                g.Color.R / 255f, g.Color.G / 255f, g.Color.B / 255f, g.Color.A / 255f * context.Alpha);
+                g.Color.R / 255f, g.Color.G / 255f, g.Color.B / 255f, g.Color.A / 255f);
             builder.AddQuad(
-                new Rect(x0, y0, x0 + g.SpriteSize.X, y1),
+                new Rect(x0, y0, x0 + spriteW, y1),
                 tint,
                 g.SpriteUvMin,
                 g.SpriteUvMax);
@@ -292,11 +366,45 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
     [SerializeIgnore] private FontAsset? _seenItalicFont;
     [SerializeIgnore] private FontAsset? _seenBoldItalicFont;
     [SerializeIgnore] private FontAsset? _seenMonoFont;
+    [SerializeIgnore] private bool _fontSlotsChecked;
+    [SerializeIgnore] private bool _hasPendingFontSlot;
+    [SerializeIgnore] private bool _bakedWithMaterialTint;
+
+    private bool HasActiveMeshModifiers()
+    {
+        if (GameObject == null) return false;
+        foreach (MonoBehaviour comp in GameObject.GetComponents<MonoBehaviour>())
+        {
+            if (comp is IUIMeshModifierHost && comp.EnabledInHierarchy)
+                return true;
+        }
+        return false;
+    }
+
+    public override void NotifyModifiersChanged()
+    {
+        MarkDirty(UIDirtyFlags.Vertices | UIDirtyFlags.Material);
+    }
 
     private bool RefreshResolvedFonts()
     {
-        FontAsset? f = _font.Res, b = _boldFont.Res, i = _italicFont.Res,
-            bi = _boldItalicFont.Res, m = _monoFont.Res;
+        if (_fontSlotsChecked && !_hasPendingFontSlot)
+            return false;
+
+        FontAsset? f = _font.ResWeak ?? _font.Res;
+        FontAsset? b = _boldFont.ResWeak ?? _boldFont.Res;
+        FontAsset? i = _italicFont.ResWeak ?? _italicFont.Res;
+        FontAsset? bi = _boldItalicFont.ResWeak ?? _boldItalicFont.Res;
+        FontAsset? m = _monoFont.ResWeak ?? _monoFont.Res;
+
+        _fontSlotsChecked = true;
+        _hasPendingFontSlot =
+            (_font.AssetID != Guid.Empty && f == null) ||
+            (_boldFont.AssetID != Guid.Empty && b == null) ||
+            (_italicFont.AssetID != Guid.Empty && i == null) ||
+            (_boldItalicFont.AssetID != Guid.Empty && bi == null) ||
+            (_monoFont.AssetID != Guid.Empty && m == null);
+
         if (ReferenceEquals(f, _seenFont) && ReferenceEquals(b, _seenBoldFont)
             && ReferenceEquals(i, _seenItalicFont) && ReferenceEquals(bi, _seenBoldItalicFont)
             && ReferenceEquals(m, _seenMonoFont))
@@ -309,6 +417,13 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
         return true;
     }
 
+    public override void OnDirtyFlagsChanged(UIDirtyFlags flags)
+    {
+        base.OnDirtyFlagsChanged(flags);
+        if ((flags & (UIDirtyFlags.Material | UIDirtyFlags.Vertices)) != 0)
+            _fontSlotsChecked = false;
+    }
+
     // Cached rich-text layout. Reused across frames so its animation start-time survives (a fresh
     // layout each rebuild would re-anchor to "now" and freeze animated effects). Rebuilt only when the
     // text or layout-affecting settings change.
@@ -316,6 +431,7 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
     [SerializeIgnore] private int _richSig;
     [SerializeIgnore] private bool _richAnimated;
     [SerializeIgnore] private float _richVerticalOffset;
+    [SerializeIgnore] private float _richLayoutScale = 1f;
     [SerializeIgnore] private TextLinkInfo[] _linkInfos = Array.Empty<TextLinkInfo>();
     [SerializeIgnore] private float _captureOriginX;
     [SerializeIgnore] private float _captureBaseY;
@@ -374,12 +490,26 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
     public override void GenerateMesh(UIMeshBuilder builder, in UIContext context)
     {
         FontAsset? font = ResolvedFont;
-        if (font is null || font.FontFile is null || string.IsNullOrEmpty(Text)) return;
+        if (font is null || string.IsNullOrEmpty(Text)) return;
 
         var rt = GameObject.RectTransform;
         if (rt is null) return;
         Rect r = rt.ComputedRect;
         if (r.Size.X <= 0 || r.Size.Y <= 0) return;
+
+        bool hasModifiers = HasActiveMeshModifiers();
+        bool useMaterialTint = !_richText && !hasModifiers;
+        _bakedWithMaterialTint = useMaterialTint;
+        Color bakeColor = useMaterialTint ? Color.White : TextColor;
+
+        if (font.IsBitmapFont && font.BitmapData is { } bmp)
+        {
+            GenerateBitmapMesh(builder, bmp, r, rt.Pivot, bakeColor);
+            ApplyMeshModifiers(builder);
+            return;
+        }
+
+        if (font.FontFile is null) return;
 
         UIFontSystem fs = UIFontSystem.Default;
         FontFile fontFile = font.FontFile;
@@ -387,82 +517,325 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
         float h = r.Size.Y;
         float pixelSize = ResolvePixelSize(Text, w, h, fontFile);
 
-        // Element-local pivot-centered space (matches GameCanvas.BuildItemModel), +Y up. The rect's
-        // TOP-LEFT is at (-pivot.X * w, (1 - pivot.Y) * h); Scribe's layout Y grows downward, so the
-        // capture bridge maps it as y -> baseY - y.
         Float2 pivot = rt.Pivot;
         float originX = -pivot.X * w;
         float originY = (1f - pivot.Y) * h;
 
-        // CanvasGroup alpha is a material property; keep shaped glyph geometry and authored colors.
-        Color tinted = TextColor;
-        FontColor color = new FontColor(tinted.R, tinted.G, tinted.B, tinted.A);
-        FontQuality rasterQuality = _quality; // raster-bucket adaptation parked; see Canvas.ScaleSettings note
+        FontColor color = new FontColor(bakeColor.R, bakeColor.G, bakeColor.B, bakeColor.A);
+        FontQuality rasterQuality = ResolveRasterQuality(pixelSize);
+        GameCanvas? canvas = GetCanvas();
+        bool usePixelGrid = CanUsePixelGrid(canvas, rt, pixelSize, out float pixelScale);
+        float layoutScale = usePixelGrid ? pixelScale : 1f;
 
-        // Scribe generates the geometry (plain or rich-tag parsed) and drives DrawQuads; the capture
-        // maps it into element-local space and appends it to the mesh. Vertical alignment isn't done
-        // by Scribe (its alignment is horizontal-only), so we offset the whole box by the layout height.
-        if (_richText)
+        bool prevPixelGrid = fs.System.EnablePixelGridRasterization;
+        float prevMaxPx = fs.System.MaxPixelGridFontSize;
+        fs.System.EnablePixelGridRasterization = usePixelGrid;
+        fs.System.MaxPixelGridFontSize = UIFontSystem.PixelGridMaxSize;
+        try
         {
-            RichTextLayoutSettings rich = new RichTextLayoutSettings
+            if (_richText)
             {
-                RegularFont = fontFile,
-                BoldFont = ResolveStyleFont(_boldFont, fontFile),
-                ItalicFont = ResolveStyleFont(_italicFont, fontFile),
-                BoldItalicFont = ResolveStyleFont(_boldItalicFont, fontFile),
-                MonoFont = ResolveStyleFont(_monoFont, fontFile),
-                PixelSize = pixelSize,
-                Quality = rasterQuality,
-                MaxWidth = ResolveMaxWidth(w),
-                WrapMode = CurrentWrapMode(),
-                Alignment = ToScribeAlignment(_alignment),
-                DefaultColor = color,
-                SpriteProvider = BindSpriteProvider(),
-            };
-            int sig = ComputeRichSignature(fontFile, pixelSize, w, tinted, rasterQuality);
-            if (_richLayout == null || sig != _richSig)
+                float physPixelSize = pixelSize * layoutScale;
+                float physMaxWidth = ResolveMaxWidth(w) * layoutScale;
+                RichTextLayoutSettings rich = CreateRichSettings(fontFile, physPixelSize, physMaxWidth, bakeColor, rasterQuality, layoutScale);
+                int sig = ComputeRichSignature(fontFile, physPixelSize, w, bakeColor, rasterQuality, usePixelGrid, layoutScale);
+                if (_richLayout == null || sig != _richSig)
+                {
+                    if (_richLayout == null) _richLayout = new RichTextLayout(_text, rich);
+                    else { _richLayout.SetSource(_text); _richLayout.SetSettings(rich); }
+                    _richLayout.Update(fs.System);
+                    _richAnimated = _richLayout.Effects.Count > 0;
+                    _richSig = sig;
+                    _richLayoutScale = layoutScale;
+                    RebuildLinkInfos(_richLayout);
+                }
+
+                if (_verticalOverflow == VerticalWrapMode.Ellipsis)
+                    _richLayout.ApplyEllipsis(h * layoutScale, fs.System);
+
+                float verticalOffset = ComputeVerticalOffset(_alignment, h, _richLayout.Size.Y / layoutScale);
+                _richVerticalOffset = verticalOffset;
+                _captureOriginX = originX;
+                _captureBaseY = originY - verticalOffset;
+                BeginClippedCapture(fs, builder, canvas, r, rt.Pivot, originX, originY - verticalOffset, w, h, pixelSize, rasterQuality, usePixelGrid, layoutScale);
+                try { _richLayout.Draw(fs.System, fs, Float2.Zero, (double)Time.TimeSinceStartup); }
+                finally { fs.EndCapture(); }
+            }
+            else
             {
-                if (_richLayout == null) _richLayout = new RichTextLayout(_text, rich);
-                else { _richLayout.SetSource(_text); _richLayout.SetSettings(rich); }
-                _richLayout.Update(fs.System);
-                _richAnimated = _richLayout.Effects.Count > 0;
-                _richSig = sig;
-                RebuildLinkInfos(_richLayout);
+                float physPixelSize = pixelSize * layoutScale;
+                float physMaxWidth = ResolveMaxWidth(w) * layoutScale;
+                TextLayoutSettings settings = CreatePlainSettings(fontFile, physPixelSize, physMaxWidth, rasterQuality, layoutScale);
+                TextLayout layout = fs.System.CreateLayout(_text, settings);
+
+                float verticalOffset = ComputeVerticalOffset(_alignment, h, layout.Size.Y / layoutScale);
+                BeginClippedCapture(fs, builder, canvas, r, rt.Pivot, originX, originY - verticalOffset, w, h, pixelSize, rasterQuality, usePixelGrid, layoutScale);
+                try { fs.System.DrawLayout(layout, Float2.Zero, color); }
+                finally { fs.EndCapture(); }
+            }
+        }
+        finally
+        {
+            fs.System.EnablePixelGridRasterization = prevPixelGrid;
+            fs.System.MaxPixelGridFontSize = prevMaxPx;
+        }
+
+        ApplyMeshModifiers(builder);
+    }
+
+    private void ApplyMeshModifiers(UIMeshBuilder builder)
+    {
+        if (builder.IsEmpty || GameObject == null) return;
+        foreach (MonoBehaviour comp in GameObject.GetComponents<MonoBehaviour>())
+        {
+            if (comp is IUIMeshModifierHost mod && comp.EnabledInHierarchy)
+                mod.ModifyUIMesh(builder);
+        }
+    }
+
+    private FontQuality ResolveRasterQuality(float pixelSize)
+    {
+        GameCanvas? canvas = GetCanvas();
+        if (canvas == null || canvas.UseWorldSpace)
+            return _quality;
+        float effectivePx = pixelSize * Maths.Max(canvas.ScaleFactor, 0.001f);
+        FontQuality picked = _quality.PickBucket(effectivePx);
+        // Never downgrade SDF fallback below Normal (32) unless the author explicitly chose Low;
+        // 16px single-channel SDF collapses CJK strokes and Latin counters into blurry blobs.
+        if (_quality >= FontQuality.Normal && picked < FontQuality.Normal)
+            picked = FontQuality.Normal;
+        return picked;
+    }
+
+    private bool CanUsePixelGrid(GameCanvas? canvas, RectTransform rt, float pixelSize, out float pixelScale)
+    {
+        pixelScale = 1f;
+        if (canvas == null || canvas.UseWorldSpace)
+            return false;
+
+        Material? customMat = _material.Res;
+        if (customMat != null)
+        {
+            string? shaderName = customMat.Shader?.Name;
+            if (shaderName != "Default/DefaultText" && shaderName != "Default/DefaultTextWorld")
+                return false;
+            PropertyState props = customMat._properties;
+            if (props.GetFloat("_OutlineWidth") > 0.0001f
+                || props.GetFloat("_GlowPower") > 0.0001f
+                || props.GetFloat("_UnderlaySoftness") > 0.0001f)
+                return false;
+            Float2 underOff = props.GetVector2("_UnderlayOffset");
+            if (underOff.X * underOff.X + underOff.Y * underOff.Y > 1e-8f)
+                return false;
+        }
+
+        if (!IsAxisAlignedUnitChain(rt, canvas))
+            return false;
+
+        float scale = Maths.Max(canvas.ScaleFactor, 0.001f);
+        float effectivePx = pixelSize * scale;
+        if (!_richText && (effectivePx < 5f || effectivePx > UIFontSystem.PixelGridMaxSize))
+            return false;
+        if (_richText && effectivePx < 5f)
+            return false;
+
+        pixelScale = scale;
+        return true;
+    }
+
+    private static bool IsAxisAlignedUnitChain(RectTransform rt, GameCanvas canvas)
+    {
+        RectTransform? canvasRt = canvas.GameObject.RectTransform;
+        GameObject? cur = rt.GameObject;
+        while (cur != null)
+        {
+            RectTransform? curRt = cur.RectTransform;
+            if (curRt == null || ReferenceEquals(curRt, canvasRt)) break;
+            Quaternion q = curRt.LocalRotation;
+            if (Maths.Abs(q.X) > 1e-4f || Maths.Abs(q.Y) > 1e-4f || Maths.Abs(q.Z) > 1e-4f)
+                return false;
+            Float3 s = curRt.LocalScale;
+            if (Maths.Abs(s.X - 1f) > 1e-4f || Maths.Abs(s.Y - 1f) > 1e-4f)
+                return false;
+            cur = cur.Parent;
+        }
+        return true;
+    }
+
+    private void GenerateBitmapMesh(UIMeshBuilder builder, BitmapFontData bmp, Rect rect, Float2 pivot, Color tint)
+    {
+        float w = rect.Size.X;
+        float h = rect.Size.Y;
+        float pixelSize = ResolveBitmapPixelSize(_text, w, h, bmp);
+        float scale = pixelSize / Maths.Max(bmp.Size, 1f);
+        float lineHeight = Maths.Max(bmp.LineHeight, bmp.Size) * scale * _lineSpacing;
+        float invScaleW = 1f / Maths.Max(bmp.ScaleW, 1f);
+        float invScaleH = 1f / Maths.Max(bmp.ScaleH, 1f);
+
+        List<(int start, int length, float width)> lines = BuildBitmapLines(_text, bmp, scale, ResolveMaxWidth(w));
+        float totalHeight = lines.Count * lineHeight;
+        float verticalOffset = ComputeVerticalOffset(_alignment, h, totalHeight);
+
+        float originX = -pivot.X * w;
+        float originY = (1f - pivot.Y) * h;
+        float minX = -pivot.X * w;
+        float maxX = (1f - pivot.X) * w;
+        float minY = -pivot.Y * h;
+        float maxY = (1f - pivot.Y) * h;
+        bool clipX = _horizontalOverflow == HorizontalWrapMode.Wrap;
+        bool clipY = _verticalOverflow == VerticalWrapMode.Truncate || _verticalOverflow == VerticalWrapMode.Ellipsis;
+
+        builder.SetUVRect(Float2.Zero, Float2.One);
+
+        for (int lineIdx = 0; lineIdx < lines.Count; lineIdx++)
+        {
+            (int start, int length, float lineWidth) = lines[lineIdx];
+            float lineTop = originY - verticalOffset - lineIdx * lineHeight;
+            float lineBot = lineTop - lineHeight;
+            if (clipY && lineBot < minY - 0.5f)
+                break;
+
+            float penX = originX;
+            if ((_alignment & TAlignment.Right) != 0)
+                penX = originX + (w - lineWidth);
+            else if ((_alignment & TAlignment.Middle) != 0)
+                penX = originX + (w - lineWidth) * 0.5f;
+
+            int prevId = -1;
+            for (int c = 0; c < length; c++)
+            {
+                int ch = _text[start + c];
+                if (prevId >= 0)
+                    penX += bmp.GetKerning(prevId, ch) * scale;
+
+                if (bmp.TryGetGlyph(ch, out BitmapGlyph g))
+                {
+                    if (g.Width > 0f && g.Height > 0f)
+                    {
+                        float gx0 = penX + g.XOffset * scale;
+                        float gx1 = gx0 + g.Width * scale;
+                        float gyTop = lineTop - g.YOffset * scale;
+                        float gyBot = gyTop - g.Height * scale;
+
+                        bool outside = (clipX && (gx0 > maxX || gx1 < minX)) || (clipY && (gyTop < minY || gyBot > maxY));
+                        if (!outside)
+                        {
+                            // Texture2D.LoadFromFile flips images vertically so texture top is v = 1, bottom is v = 0.
+                            float u0 = g.X * invScaleW;
+                            float u1 = (g.X + g.Width) * invScaleW;
+                            float vBot = 1f - (g.Y + g.Height) * invScaleH;
+                            float vTop = 1f - g.Y * invScaleH;
+                            builder.AddQuad(new Rect(gx0, gyBot, gx1, gyTop), tint, new Float2(u0, vBot), new Float2(u1, vTop));
+                        }
+                    }
+
+                    penX += g.XAdvance * scale + _characterSpacing;
+                    if (ch == ' ') penX += _wordSpacing;
+                }
+                else if (ch == ' ')
+                {
+                    penX += pixelSize * 0.33f + _wordSpacing + _characterSpacing;
+                }
+                prevId = ch;
+            }
+        }
+    }
+
+    private float ResolveBitmapPixelSize(string text, float width, float height, BitmapFontData bmp)
+    {
+        int requested = Maths.Max(1, _size);
+        if (!_bestFit || string.IsNullOrEmpty(text) || width <= 0f || height <= 0f)
+            return requested;
+        int min = Maths.Max(1, _bestFitMinSize);
+        int max = Maths.Max(min, _bestFitMaxSize);
+        int lo = min, hi = max, best = min;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) / 2;
+            Float2 measured = MeasureBitmapLayout(text, mid, ResolveMaxWidth(width), bmp);
+            if (measured.X <= width + 0.01f && measured.Y <= height + 0.01f)
+            {
+                best = mid;
+                lo = mid + 1;
+            }
+            else hi = mid - 1;
+        }
+        return best;
+    }
+
+    private Float2 MeasureBitmapLayout(string text, float pixelSize, float maxWidth, BitmapFontData bmp)
+    {
+        float scale = pixelSize / Maths.Max(bmp.Size, 1f);
+        float lineHeight = Maths.Max(bmp.LineHeight, bmp.Size) * scale * _lineSpacing;
+        List<(int start, int length, float width)> lines = BuildBitmapLines(text, bmp, scale, maxWidth);
+        float maxW = 0f;
+        for (int i = 0; i < lines.Count; i++)
+            if (lines[i].width > maxW) maxW = lines[i].width;
+        return new Float2(maxW, lines.Count * lineHeight);
+    }
+
+    private List<(int start, int length, float width)> BuildBitmapLines(string text, BitmapFontData bmp, float scale, float maxWidth)
+    {
+        var lines = new List<(int start, int length, float width)>(4);
+        bool wrap = maxWidth > 0f && _horizontalOverflow == HorizontalWrapMode.Wrap;
+        int lineStart = 0;
+        float lineWidth = 0f;
+        int lastSpaceIdx = -1;
+        float widthAtLastSpace = 0f;
+        int prevId = -1;
+
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '\r') continue;
+            if (c == '\n')
+            {
+                lines.Add((lineStart, i - lineStart, lineWidth));
+                lineStart = i + 1;
+                lineWidth = 0f;
+                lastSpaceIdx = -1;
+                prevId = -1;
+                continue;
             }
 
-            if (_verticalOverflow == VerticalWrapMode.Ellipsis)
-                _richLayout.ApplyEllipsis(h, fs.System);
+            float adv = prevId >= 0 ? bmp.GetKerning(prevId, c) * scale : 0f;
+            if (bmp.TryGetGlyph(c, out BitmapGlyph g))
+                adv += g.XAdvance * scale + _characterSpacing + (c == ' ' ? _wordSpacing : 0f);
+            else if (c == ' ')
+                adv += bmp.Size * scale * 0.33f + _wordSpacing + _characterSpacing;
 
-            float verticalOffset = ComputeVerticalOffset(_alignment, h, _richLayout.Size.Y);
-            _richVerticalOffset = verticalOffset;
-            _captureOriginX = originX;
-            _captureBaseY = originY - verticalOffset;
-            BeginClippedCapture(fs, builder, originX, originY - verticalOffset, w, h, rt.Pivot, pixelSize, rasterQuality);
-            try { _richLayout.Draw(fs.System, fs, Float2.Zero, (double)Time.TimeSinceStartup); }
-            finally { fs.EndCapture(); }
-        }
-        else
-        {
-            TextLayoutSettings settings = new TextLayoutSettings
+            if (wrap && lineWidth + adv > maxWidth && i > lineStart)
             {
-                Font          = fontFile,
-                PixelSize     = pixelSize,
-                Quality       = rasterQuality,
-                Alignment     = ToScribeAlignment(_alignment),
-                MaxWidth      = ResolveMaxWidth(w),
-                WrapMode      = CurrentWrapMode(),
-                LineHeight    = 1.0f,
-                TabSize       = 4,
-                LetterSpacing = 0f,
-                WordSpacing   = 0f,
-            };
-            TextLayout layout = fs.System.CreateLayout(_text, settings);
+                if (lastSpaceIdx > lineStart)
+                {
+                    lines.Add((lineStart, lastSpaceIdx - lineStart, widthAtLastSpace));
+                    i = lastSpaceIdx;
+                    lineStart = lastSpaceIdx + 1;
+                }
+                else
+                {
+                    lines.Add((lineStart, i - lineStart, lineWidth));
+                    lineStart = i;
+                    i--;
+                }
+                lineWidth = 0f;
+                lastSpaceIdx = -1;
+                prevId = -1;
+                continue;
+            }
 
-            float verticalOffset = ComputeVerticalOffset(_alignment, h, layout.Size.Y);
-            BeginClippedCapture(fs, builder, originX, originY - verticalOffset, w, h, rt.Pivot, pixelSize, rasterQuality);
-            try { fs.System.DrawLayout(layout, Float2.Zero, color); }
-            finally { fs.EndCapture(); }
+            if (c == ' ')
+            {
+                lastSpaceIdx = i;
+                widthAtLastSpace = lineWidth;
+            }
+            lineWidth += adv;
+            prevId = c;
         }
+
+        if (lineStart <= text.Length)
+            lines.Add((lineStart, text.Length - lineStart, lineWidth));
+        return lines;
     }
 
 
@@ -499,8 +872,16 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
     public Float2 GetPreferredValues(string? text, float maxWidth, float maxHeight)
     {
         FontAsset? resolved = ResolvedFont;
-        if (resolved?.FontFile is null || string.IsNullOrEmpty(text)) return Float2.Zero;
+        if (resolved is null || string.IsNullOrEmpty(text)) return Float2.Zero;
         float width = float.IsFinite(maxWidth) ? Maths.Max(0f, maxWidth) : 0f;
+        if (resolved.IsBitmapFont && resolved.BitmapData is { } bmp)
+        {
+            float bmpPx = _bestFit && float.IsFinite(maxWidth) && float.IsFinite(maxHeight)
+                ? ResolveBitmapPixelSize(text, maxWidth, maxHeight, bmp)
+                : Maths.Max(1, _size);
+            return MeasureBitmapLayout(text, bmpPx, width, bmp);
+        }
+        if (resolved.FontFile is null) return Float2.Zero;
         float pixelSize = _bestFit && float.IsFinite(maxWidth) && float.IsFinite(maxHeight)
             ? ResolvePixelSize(text, maxWidth, maxHeight, resolved.FontFile)
             : Maths.Max(1, _size);
@@ -549,7 +930,7 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
         return new Float2((float)layoutPlain.Size.X, (float)layoutPlain.Size.Y);
     }
 
-    private RichTextLayoutSettings CreateRichSettings(FontFile fontFile, float pixelSize, float maxWidth, Color tinted, FontQuality rasterQuality)
+    private RichTextLayoutSettings CreateRichSettings(FontFile fontFile, float pixelSize, float maxWidth, Color tinted, FontQuality rasterQuality, float spacingScale = 1f)
     {
         FontColor color = new FontColor(tinted.R, tinted.G, tinted.B, tinted.A);
         return new RichTextLayoutSettings
@@ -565,6 +946,9 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
             WrapMode = CurrentWrapMode(),
             Alignment = ToScribeAlignment(_alignment),
             DefaultColor = color,
+            LineHeight = _lineSpacing,
+            LetterSpacing = _characterSpacing * spacingScale,
+            WordSpacing = _wordSpacing * spacingScale,
             SpriteProvider = BindSpriteProvider(),
         };
     }
@@ -572,11 +956,9 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
     private static FontFile ResolveStyleFont(AssetRef<FontAsset> slot, FontFile fallback)
         => slot.Res?.FontFile ?? fallback;
 
-    // The cached rich layout must rebuild when the fonts it was shaped with change - including
-    // the async case where a slot resolved to the fallback first and the real font streamed in
-    // later - so the signature hashes the resolved FontFile identities, not the AssetRef values.
-    private int ComputeRichSignature(FontFile fontFile, float pixelSize, float w, Color tinted, FontQuality rasterQuality)
+    private int ComputeRichSignature(FontFile fontFile, float pixelSize, float w, Color tinted, FontQuality rasterQuality, bool usePixelGrid = false, float layoutScale = 1f)
         => HashCode.Combine(_text, pixelSize, (int)rasterQuality, w,
+            HashCode.Combine(usePixelGrid, layoutScale, _lineSpacing, _characterSpacing, _wordSpacing),
             HashCode.Combine((int)_alignment, (int)_horizontalOverflow, (int)_verticalOverflow, _bestFit, tinted),
             HashCode.Combine(
                 System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(fontFile),
@@ -603,22 +985,23 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
         }
     }
 
-    private TextLayoutSettings CreatePlainSettings(FontFile fontFile, float pixelSize, float maxWidth)
+    private TextLayoutSettings CreatePlainSettings(FontFile fontFile, float pixelSize, float maxWidth, FontQuality? qualityOverride = null, float spacingScale = 1f)
         => new TextLayoutSettings
         {
             Font          = fontFile,
             PixelSize     = pixelSize,
-            Quality       = _quality,
+            Quality       = qualityOverride ?? _quality,
             Alignment     = ToScribeAlignment(_alignment),
             MaxWidth      = maxWidth,
             WrapMode      = CurrentWrapMode(),
-            LineHeight    = 1.0f,
+            LineHeight    = _lineSpacing,
             TabSize       = 4,
-            LetterSpacing = 0f,
-            WordSpacing   = 0f,
+            LetterSpacing = _characterSpacing * spacingScale,
+            WordSpacing   = _wordSpacing * spacingScale,
         };
 
-    private void BeginClippedCapture(UIFontSystem fs, UIMeshBuilder builder, float originX, float baseY, float width, float height, Float2 pivot, float pixelSize, FontQuality rasterQuality)
+    private void BeginClippedCapture(UIFontSystem fs, UIMeshBuilder builder, GameCanvas? canvas, Rect computedRect, Float2 pivot,
+        float originX, float baseY, float width, float height, float pixelSize, FontQuality rasterQuality, bool usePixelGrid, float layoutScale)
     {
         // Glyph quad extends past its ink by the distance-field margin (transparent pixels).
         // Expand the cull rect by that margin so an edge glyph is not dropped for its padding
@@ -638,7 +1021,24 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
         bool clipX = _horizontalOverflow == HorizontalWrapMode.Wrap;
         bool clipY = _verticalOverflow == VerticalWrapMode.Truncate
             || _verticalOverflow == VerticalWrapMode.Ellipsis;
-        fs.BeginCapture(builder, originX, baseY, 1f, minX, maxX, minY, maxY, clipX, clipY);
+        if (usePixelGrid && canvas != null)
+        {
+            // Snap the layout origin into physical pixels while compensating for the element's
+            // pivot offset so (effectivePivot + localVertex) * layoutScale lands on exact integer
+            // physical pixels regardless of ScaleFactor or fractional RectTransform positions.
+            float pivotX = computedRect.Min.X + pivot.X * width;
+            float pivotY = computedRect.Min.Y + pivot.Y * height;
+            float effectivePivotX = canvas.PixelPerfectActive ? CanvasPixelSnap.Snap(pivotX, layoutScale) : pivotX;
+            float effectivePivotY = canvas.PixelPerfectActive ? CanvasPixelSnap.Snap(pivotY, layoutScale) : pivotY;
+            float snappedOriginPhysX = MathF.Round((effectivePivotX + originX) * layoutScale);
+            float snappedBasePhysY = MathF.Round((effectivePivotY + baseY) * layoutScale);
+            fs.BeginCapture(builder, snappedOriginPhysX, snappedBasePhysY, 1f / layoutScale,
+                minX, maxX, minY, maxY, clipX, clipY, -effectivePivotX, -effectivePivotY);
+        }
+        else
+        {
+            fs.BeginCapture(builder, originX, baseY, 1f, minX, maxX, minY, maxY, clipX, clipY);
+        }
     }
 
     /// <summary>
@@ -649,7 +1049,10 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
     public float MeasureWidth(string? s)
     {
         FontAsset? font = ResolvedFont;
-        if (font is null || font.FontFile is null || string.IsNullOrEmpty(s)) return 0f;
+        if (font is null || string.IsNullOrEmpty(s)) return 0f;
+        if (font.IsBitmapFont && font.BitmapData is { } bmp)
+            return MeasureBitmapLayout(s, Maths.Max(1, _size), 0f, bmp).X;
+        if (font.FontFile is null) return 0f;
 
         TextLayoutSettings settings = new TextLayoutSettings
         {
@@ -659,10 +1062,10 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
             Alignment     = ScribeAlign.Left,
             MaxWidth      = float.MaxValue,
             WrapMode      = TextWrapMode.NoWrap,
-            LineHeight    = 1.0f,
+            LineHeight    = _lineSpacing,
             TabSize       = 4,
-            LetterSpacing = 0f,
-            WordSpacing   = 0f,
+            LetterSpacing = _characterSpacing,
+            WordSpacing   = _wordSpacing,
         };
         TextLayout layout = UIFontSystem.Default.System.CreateLayout(s, settings);
         return (float)layout.Size.X;
@@ -670,11 +1073,15 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
 
     public override void PopulateProperties(PropertyState p, in UIContext context)
     {
-        // Always re-read the atlas through System.Texture - it can be replaced when the
-        // atlas grows. Falls back to a 1x1 white texture if Scribe hasn't allocated yet.
-        Texture2D atlas = UIFontSystem.Default.Atlas ?? Texture2D.LoadDefault(DefaultTexture.White);
+        FontAsset? font = ResolvedFont;
+        Texture2D atlas = font is { IsBitmapFont: true }
+            ? (font.GetBitmapPage(0) ?? Texture2D.LoadDefault(DefaultTexture.White))
+            : (UIFontSystem.Default.Atlas ?? Texture2D.LoadDefault(DefaultTexture.White));
         p.SetTexture("_MainTex", atlas);
-        p.SetColor("_MainColor", new Color(1f, 1f, 1f, context.Alpha));
+        Color mainColor = _bakedWithMaterialTint
+            ? new Color(_textColor.R, _textColor.G, _textColor.B, _textColor.A * context.Alpha)
+            : new Color(1f, 1f, 1f, context.Alpha);
+        p.SetColor("_MainColor", mainColor);
         p.SetVector("_Tiling", new Float2(1, 1));
         p.SetVector("_Offset", Float2.Zero);
     }
@@ -754,20 +1161,39 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
             ? ResolvePixelSize(_text, w, h, fontFile)
             : Maths.Max(1, _size);
         Color tinted = TextColor;
+        FontQuality rasterQuality = ResolveRasterQuality(pixelSize);
+        GameCanvas? canvas = GetCanvas();
+        bool usePixelGrid = CanUsePixelGrid(canvas, rt, pixelSize, out float pixelScale);
+        float layoutScale = usePixelGrid ? pixelScale : 1f;
+        float physPixelSize = pixelSize * layoutScale;
+        float physMaxWidth = ResolveMaxWidth(w) * layoutScale;
 
-        RichTextLayoutSettings rich = CreateRichSettings(fontFile, pixelSize, ResolveMaxWidth(w), tinted, _quality);
-        int sig = ComputeRichSignature(fontFile, pixelSize, w, tinted, _quality);
+        RichTextLayoutSettings rich = CreateRichSettings(fontFile, physPixelSize, physMaxWidth, tinted, rasterQuality, layoutScale);
+        int sig = ComputeRichSignature(fontFile, physPixelSize, w, tinted, rasterQuality, usePixelGrid, layoutScale);
         if (_richLayout == null || sig != _richSig)
         {
-            if (_richLayout == null) _richLayout = new RichTextLayout(_text, rich);
-            else { _richLayout.SetSource(_text); _richLayout.SetSettings(rich); }
-            _richLayout.Update(fs.System);
+            bool prevPixelGrid = fs.System.EnablePixelGridRasterization;
+            float prevMaxPx = fs.System.MaxPixelGridFontSize;
+            fs.System.EnablePixelGridRasterization = usePixelGrid;
+            fs.System.MaxPixelGridFontSize = UIFontSystem.PixelGridMaxSize;
+            try
+            {
+                if (_richLayout == null) _richLayout = new RichTextLayout(_text, rich);
+                else { _richLayout.SetSource(_text); _richLayout.SetSettings(rich); }
+                _richLayout.Update(fs.System);
+            }
+            finally
+            {
+                fs.System.EnablePixelGridRasterization = prevPixelGrid;
+                fs.System.MaxPixelGridFontSize = prevMaxPx;
+            }
             _richAnimated = _richLayout.Effects.Count > 0;
             _richSig = sig;
+            _richLayoutScale = layoutScale;
             RebuildLinkInfos(_richLayout);
         }
 
-        _richVerticalOffset = ComputeVerticalOffset(_alignment, h, _richLayout.Size.Y);
+        _richVerticalOffset = ComputeVerticalOffset(_alignment, h, _richLayout.Size.Y / layoutScale);
         return true;
     }
 
@@ -784,7 +1210,7 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
         Float2 fromBl = designPosition - r.Min;
         // Layout origin is the top-left of the text block (after vertical alignment offset).
         // X grows right from the left edge; Y grows down from the top of the text block.
-        layoutLocal = new Float2(fromBl.X, (h - fromBl.Y) - _richVerticalOffset);
+        layoutLocal = new Float2(fromBl.X * _richLayoutScale, ((h - fromBl.Y) - _richVerticalOffset) * _richLayoutScale);
         return true;
     }
 
@@ -824,15 +1250,16 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
             return info;
         }
 
+        float invScale = 1f / Maths.Max(_richLayoutScale, 0.001f);
         var glyphs = _richLayout.Glyphs;
         var chars = new TextCharacterInfo[glyphs.Count];
         for (int i = 0; i < glyphs.Count; i++)
         {
             RichGlyph g = glyphs[i];
-            float x0 = g.Position.X;
-            float y0 = g.Position.Y;
-            float x1 = x0 + (g.IsSprite ? g.SpriteSize.X : g.Advance);
-            float y1 = y0 + (g.IsSprite ? g.SpriteSize.Y : g.PixelSize);
+            float x0 = g.Position.X * invScale;
+            float y0 = g.Position.Y * invScale;
+            float x1 = x0 + (g.IsSprite ? g.SpriteSize.X : g.Advance) * invScale;
+            float y1 = y0 + (g.IsSprite ? g.SpriteSize.Y : g.PixelSize) * invScale;
             // Layout is +Y down; expose bottom-left / top-right in that space for TMP-like queries.
             chars[i] = new TextCharacterInfo(g.Character, g.CharIndex, g.LineIndex,
                 new Float2(x0, y1), new Float2(x1, y0), g.LinkHref);

@@ -26,12 +26,12 @@ namespace XEngine.Runtime.Backends.Metal;
 internal sealed unsafe partial class MetalCommandTranslator
 {
     /// <summary>
-    /// Buffer index reserved for instance data. Metal shares one per-stage buffer index space
-    /// between vertex fetch (via the vertex descriptor) and shader buffer arguments. Mesh data
-    /// uses the next index so both streams stay above every cbuffer slot.
+    /// Vertex streams occupy the highest Metal buffer indices; the instance stream has a fixed
+    /// slot below them. Two mesh streams plus one instance stream fit the guaranteed buffer slots.
     /// </summary>
-    internal const uint MetalInstanceDataBufferIndex = 29;
+    internal const uint MetalInstanceDataBufferIndex = 28;
     internal const uint MetalVertexDataBufferIndex = 30;
+    internal const int MetalMaximumVertexStreams = 2;
 
     private const int UniformSlotLimit = (int)MetalInstanceDataBufferIndex;
     private const int InlineUniformByteLimit = 4 * 1024;
@@ -135,6 +135,12 @@ internal sealed unsafe partial class MetalCommandTranslator
                 _objectUniforms._LightmapUV = lightmapUV;
             if (properties._ints.TryGetValue("_RenderingLayerMask", out int renderingLayerMask))
                 _objectUniforms._RenderingLayerMask = renderingLayerMask;
+            if (properties._floats.TryGetValue("_ReceiveShadows", out float receiveShadows))
+                _objectUniforms._ReceiveShadows = receiveShadows;
+            if (properties._ints.TryGetValue("_BakedLightingFlags", out int bakedLightingFlags))
+                _objectUniforms._BakedLightingFlags = bakedLightingFlags;
+            if (properties._floats.TryGetValue("_LodFade", out float lodFade))
+                _objectUniforms._LodFade = lodFade;
             if (properties._vectors4.TryGetValue("_LightmapScaleOffset", out Float4 lightmapScaleOffset))
                 _objectUniforms._LightmapScaleOffset = lightmapScaleOffset;
             if (properties._vectors4.TryGetValue("xengine_SHAr", out Float4 shAr)) _objectUniforms.xengine_SHAr = shAr;
@@ -321,6 +327,45 @@ internal sealed unsafe partial class MetalCommandTranslator
         }
     }
 
+    /// <summary>Bind compute-stage resources using the same logical names as graphics passes.</summary>
+    private void BindComputeResources(ShaderVariant shader)
+    {
+        if (shader.Bytecode?.BindingLayout is not ShaderBindingLayout layout)
+            return;
+        foreach (ShaderBindingSlot slot in layout.Buffers)
+        {
+            if ((slot.Stages & ShaderStageMask.Compute) == 0)
+                continue;
+            int index = PhysicalIndex(slot, ShaderStageMask.Compute);
+            if (_uniformBuffers.TryGetValue(slot.Name, out GraphicsBuffer? buffer) && buffer.Handle != 0
+                && _device.Buffers.TryGetValue(buffer.Handle, out MetalBufferResource? resource)
+                && resource.Buffer != 0)
+            {
+                MetalNative.SetComputeBuffer(_computeEncoder, resource.Buffer, 0, (nuint)index);
+            }
+            else
+            {
+                WarnOnce($"compute-buffer:{slot.Name}", $"compute buffer '{slot.Name}' is not bound.");
+            }
+        }
+        foreach (ShaderBindingSlot slot in layout.Textures)
+        {
+            if ((slot.Stages & ShaderStageMask.Compute) == 0)
+                continue;
+            int index = PhysicalIndex(slot, ShaderStageMask.Compute);
+            if (_textures.TryGetValue(slot.Name, out GraphicsTexture? texture) && texture.Handle != 0
+                && _device.Textures.TryGetValue(texture.Handle, out MetalTextureResource? resource)
+                && resource.Texture != 0)
+            {
+                MetalNative.SetComputeTexture(_computeEncoder, resource.Texture, (nuint)index);
+            }
+            else
+            {
+                WarnOnce($"compute-texture:{slot.Name}", $"compute texture '{slot.Name}' is not bound.");
+            }
+        }
+    }
+
     private string TraceBufferBindings(ShaderBindingSlot[] slots)
     {
         if (slots.Length == 0)
@@ -487,10 +532,11 @@ internal sealed unsafe partial class MetalCommandTranslator
             case "MaterialUniforms":
             case "BlitMaterial":
             case "UnlitMaterial":
+            case "UnlitSurfaceMaterial":
             case "ParticleMaterial":
             case "VfxOutputMaterial":
-            case "DefaultUIMaterial":
             case "StandardMaterial":
+            case "StandardSurfaceMaterial":
             case "AnisotropicMaterial":
             case "TerrainMaterial":
             case "GrassMaterial":
@@ -614,10 +660,11 @@ internal sealed unsafe partial class MetalCommandTranslator
         {
             case "BlitMaterial": return ToBytes(MaterialUniformPacking.PackBlit(properties, shader));
             case "UnlitMaterial": return ToBytes(MaterialUniformPacking.PackUnlit(properties, shader));
+            case "UnlitSurfaceMaterial": return ToBytes(MaterialUniformPacking.PackUnlitSurface(properties, shader));
             case "ParticleMaterial": return ToBytes(MaterialUniformPacking.PackParticle(properties, shader));
             case "VfxOutputMaterial": return ToBytes(MaterialUniformPacking.PackVfxOutput(properties, shader));
-            case "DefaultUIMaterial": return ToBytes(MaterialUniformPacking.PackDefaultUI(properties, shader));
             case "StandardMaterial": return ToBytes(MaterialUniformPacking.PackStandard(properties, shader));
+            case "StandardSurfaceMaterial": return ToBytes(MaterialUniformPacking.PackStandardSurface(properties, shader));
             case "AnisotropicMaterial": return ToBytes(MaterialUniformPacking.PackAnisotropic(properties, shader));
             case "TerrainMaterial": return ToBytes(MaterialUniformPacking.PackTerrain(properties, shader));
             case "GrassMaterial": return ToBytes(MaterialUniformPacking.PackGrass(properties, shader));
@@ -846,6 +893,20 @@ internal sealed unsafe partial class MetalCommandTranslator
             && cube.IsValid() && cube.Handle.Handle != 0)
         {
             texture = cube.Handle;
+            return true;
+        }
+
+        if (PropertyState.s_globalTextures3D.TryGetValue(name, out Resources.Texture3D globalTex3D)
+            && globalTex3D.IsValid() && globalTex3D.Handle.Handle != 0)
+        {
+            texture = globalTex3D.Handle;
+            return true;
+        }
+
+        if (PropertyState.s_globalTextures2DArray.TryGetValue(name, out Resources.Texture2DArray globalTexArr)
+            && globalTexArr.IsValid() && globalTexArr.Handle.Handle != 0)
+        {
+            texture = globalTexArr.Handle;
             return true;
         }
 

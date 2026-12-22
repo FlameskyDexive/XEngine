@@ -7,24 +7,37 @@ using System.Threading;
 namespace XEngine.Runtime.Rendering;
 
 /// <summary>
+/// Project working color space (Unity <c>PlayerSettings.colorSpace</c> parity).
+/// Linear shades in linear RGB and encodes sRGB on presentation; Gamma shades and blends directly
+/// in encoded gamma space (matching Gamma-workflow 2D games).
+/// </summary>
+public enum ColorSpace
+{
+    Linear = 0,
+    Gamma = 1,
+}
+
+/// <summary>
 /// Global quality knobs for player and editor preview tiers.
 /// Editor initializes a lighter default (smaller shadow atlas) via <see cref="ApplyEditorDefaults"/>.
 /// Each tier may also override the render pipeline asset (Unity 6.7 customRenderPipeline per
-/// quality level); <see cref="UniversalPipelineAssignment"/> resolves tier override → graphics
+/// quality level); <see cref="StandardPipelineAssignment"/> resolves tier override → graphics
 /// default whenever it changes.
 /// </summary>
 public static class QualitySettings
 {
     private static int s_shadowAtlasSize = 4096;
     private static float s_shadowDistance = 100f;
+    private static float s_lodBias = 1f;
     private static int s_maxShadowCascades = 4;
     private static bool s_shadowsEnabled = true;
     private static SoftShadowQuality s_softShadowQuality = SoftShadowQuality.Medium;
     private static bool s_imageEffectsEnabled = true;
     private static AntiAliasingMode s_antiAliasing = AntiAliasingMode.Disabled;
+    private static ColorSpace s_colorSpace = ColorSpace.Linear;
     private static QualityTier s_tier = QualityTier.Full;
     private static long s_version;
-    private static readonly UniversalRenderPipelineAsset?[] s_pipelineOverrides = new UniversalRenderPipelineAsset?[2];
+    private static readonly StandardRenderPipelineAsset?[] s_pipelineOverrides = new StandardRenderPipelineAsset?[2];
 
     /// <summary>Raised when the effective pipeline override changes (assignment or tier switch).</summary>
     internal static event Action? PipelineOverrideChanged;
@@ -106,6 +119,23 @@ public static class QualitySettings
         }
     }
 
+    /// <summary>
+    /// Scales the on-screen share of every <see cref="LODGroup"/> when it chooses a level. 1 uses
+    /// the levels' own thresholds; below 1 the coarser levels take over closer to the camera, above
+    /// 1 further away. Non-finite and non-positive values fall back to 1.
+    /// </summary>
+    public static float LodBias
+    {
+        get => s_lodBias;
+        set
+        {
+            float v = float.IsFinite(value) && value > 0f ? value : 1f;
+            if (MathF.Abs(s_lodBias - v) < 1e-6f) return;
+            s_lodBias = v;
+            Touch();
+        }
+    }
+
     /// <summary>Quality cap on directional-light cascade count; valid levels are 1, 2 and 4.</summary>
     public static int MaxShadowCascades
     {
@@ -178,18 +208,34 @@ public static class QualitySettings
         }
     }
 
+    /// <summary>
+    /// Active project working color space (Linear or Gamma). Updates <see cref="GlobalUniforms"/>
+    /// immediately so shaders and post-processing observe the change on the next draw.
+    /// </summary>
+    public static ColorSpace ColorSpace
+    {
+        get => s_colorSpace;
+        set
+        {
+            if (s_colorSpace == value) return;
+            s_colorSpace = value;
+            GlobalUniforms.SetColorSpace(value);
+            Touch();
+        }
+    }
+
     /// <summary>Pipeline override of the current tier (Unity 6.7 customRenderPipeline per level).</summary>
-    public static UniversalRenderPipelineAsset? PipelineOverride => PipelineOverrideFor(s_tier);
+    public static StandardRenderPipelineAsset? PipelineOverride => PipelineOverrideFor(s_tier);
 
     /// <summary>Pipeline override of a specific tier; null falls back to the graphics default.</summary>
-    public static UniversalRenderPipelineAsset? PipelineOverrideFor(QualityTier tier)
+    public static StandardRenderPipelineAsset? PipelineOverrideFor(QualityTier tier)
         => s_pipelineOverrides[(int)tier];
 
     /// <summary>
     /// Set a tier's pipeline override (null = fall back to the graphics default). Re-resolves the
     /// active pipeline immediately when the current tier is affected.
     /// </summary>
-    public static void SetPipelineOverride(QualityTier tier, UniversalRenderPipelineAsset? asset)
+    public static void SetPipelineOverride(QualityTier tier, StandardRenderPipelineAsset? asset)
     {
         int index = (int)tier;
         if (index < 0 || index >= s_pipelineOverrides.Length)

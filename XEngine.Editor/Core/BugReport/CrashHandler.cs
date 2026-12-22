@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading.Tasks;
 
 using XEngine.Editor.Projects;
+using XEngine.OrigamiUI;
 using XEngine.Rosetta;
 using XEngine.Runtime;
 
@@ -20,6 +21,33 @@ namespace XEngine.Editor.Core.BugReport;
 public static class CrashHandler
 {
     private static bool _installed;
+    private static GUI.Popups.BugReportPrefill? _pendingCrashPrefill;
+
+    /// <summary>Latest crash prefill captured on startup, consumed when the user opens Help -> Report a Bug.</summary>
+    internal static GUI.Popups.BugReportPrefill? PendingCrashPrefill => _pendingCrashPrefill;
+
+    internal static GUI.Popups.BugReportPrefill? ConsumePendingCrashPrefill()
+    {
+        var prefill = _pendingCrashPrefill;
+        _pendingCrashPrefill = null;
+        return prefill;
+    }
+
+    internal static bool ShouldShowInteractiveCrashMessageBox(
+        bool isWindows, bool serve, bool buildMode, bool refreshAssets,
+        string? panelScreenshotType, string? noDialogEnv, string? optInDialogEnv = null)
+    {
+        if (!isWindows) return false;
+        if (serve || buildMode || refreshAssets || !string.IsNullOrEmpty(panelScreenshotType))
+            return false;
+        if (!string.IsNullOrEmpty(noDialogEnv))
+            return false;
+        // Opt-in only: a blocking Win32 MessageBoxW hangs crashed editor processes and blocks
+        // AI / desktop iteration windows. Crashes always persist Logs/Crashes/crash-*.txt and
+        // surface a non-blocking Toast + Help -> Report a Bug prefill on the next launch.
+        return string.Equals(optInDialogEnv, "1", StringComparison.Ordinal)
+            || string.Equals(optInDialogEnv, "true", StringComparison.OrdinalIgnoreCase);
+    }
 
     public static void Install()
     {
@@ -64,9 +92,18 @@ public static class CrashHandler
     /// </summary>
     private static void ShowCrashDialog(Exception ex, string reportPath)
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!ShouldShowInteractiveCrashMessageBox(
+                OperatingSystem.IsWindows(),
+                Program.Serve,
+                Program.BuildMode,
+                Program.RefreshAssetsMode,
+                Program.PanelScreenshotType,
+                Environment.GetEnvironmentVariable("XENGINE_NO_CRASH_DIALOG"),
+                Environment.GetEnvironmentVariable("XENGINE_CRASH_DIALOG")))
+            return;
 
-        const uint mbIconError = 0x10u, mbYesNo = 0x4u;
+        // Never pass MB_TOPMOST so a crash dialog never hijacks unrelated desktop windows.
+        const uint mbIconError = 0x10u, mbYesNo = 0x4u, mbSetForeground = 0x00010000u;
         string text =
             "XEngine Editor 遇到致命错误，即将退出。\n\n"
             + $"{ex.GetType().Name}: {ex.Message}\n\n"
@@ -74,7 +111,11 @@ public static class CrashHandler
             + "是否打开这份报错日志？";
         string caption = "XEngine Editor";
 
-        int choice = MessageBoxW(IntPtr.Zero, text, caption, mbYesNo | mbIconError);
+        nint owner = IntPtr.Zero;
+        try { owner = Window.InternalWindow?.Native?.Win32?.Hwnd ?? IntPtr.Zero; }
+        catch { owner = IntPtr.Zero; }
+
+        int choice = MessageBoxW(owner, text, caption, mbYesNo | mbIconError | mbSetForeground);
         if (choice == 6) // IDYES
         {
             try { System.Diagnostics.Process.Start("notepad.exe", $"\"{reportPath}\""); }
@@ -156,13 +197,25 @@ public static class CrashHandler
                 || latestReported == null || summary == null)
                 return;
 
-            GUI.Popups.BugReporterDialog.Open(new GUI.Popups.BugReportPrefill
+            _pendingCrashPrefill = new GUI.Popups.BugReportPrefill
             {
                 Title = Loc.Get("bugreport.crash.title"),
                 CategoryIndex = GUI.Popups.BugReporterDialog.CategoryCrash,
                 Description = Loc.Get("bugreport.crash.intro") + "\n\n" + summary,
                 CrashFilePath = latestReported,
-            });
+            };
+
+            string fileName = Path.GetFileName(latestReported);
+            Debug.LogWarning($"[CrashRecovery] Previous session exited unexpectedly. Crash report saved to: {latestReported}");
+
+            // Surface a non-blocking toast instead of auto-pushing a full-window modal on startup,
+            // so neither interactive editing nor AI/MCP popup workflows get blocked behind a backdrop.
+            if (!Program.Serve && string.IsNullOrEmpty(Program.PanelScreenshotType))
+            {
+                Toasts.Warning(
+                    Loc.Get("bugreport.crash.title"),
+                    $"Previous crash logged ({fileName}). Open Help → Report a Bug to inspect or send.");
+            }
         }
         catch
         {

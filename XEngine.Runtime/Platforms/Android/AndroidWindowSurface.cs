@@ -14,14 +14,20 @@ namespace XEngine.Runtime.Platforms.Android;
 /// <summary>Vulkan WSI adapter over an acquired Android <c>ANativeWindow*</c>.</summary>
 public sealed unsafe class AndroidWindowSurface : IWindowSurface
 {
+    private readonly Func<nint, nint, nint>? _createVulkanSurface;
     private int _width;
     private int _height;
 
-    public AndroidWindowSurface(nint nativeWindow, int width, int height)
+    public AndroidWindowSurface(
+        nint nativeWindow,
+        int width,
+        int height,
+        Func<nint, nint, nint>? createVulkanSurface = null)
     {
         if (nativeWindow == nint.Zero)
             throw new ArgumentException("ANativeWindow handle cannot be zero.", nameof(nativeWindow));
         NativeHandle = nativeWindow;
+        _createVulkanSurface = createVulkanSurface;
         UpdateSize(width, height);
     }
 
@@ -40,6 +46,14 @@ public sealed unsafe class AndroidWindowSurface : IWindowSurface
     {
         if (instance == nint.Zero)
             throw new ArgumentException("Vulkan instance cannot be zero.", nameof(instance));
+
+        if (_createVulkanSurface != null)
+        {
+            nint nativeSurface = _createVulkanSurface(instance, NativeHandle);
+            if (nativeSurface == nint.Zero)
+                throw new InvalidOperationException("Android native host returned a zero Vulkan surface.");
+            return nativeSurface;
+        }
 
         using Vk vk = Vk.GetApi();
         var vkInstance = new Instance(instance);

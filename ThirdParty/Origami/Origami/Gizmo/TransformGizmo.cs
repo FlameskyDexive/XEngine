@@ -26,7 +26,9 @@ public struct GizmoResult
     public Float3? TranslationDelta;
     public Float3? TotalTranslation;
 
+    /// <summary>Cumulative multiplier since Pick; apply to the original scale, including zero/recovery.</summary>
     public Float3? Scale;
+    /// <summary>Legacy one plus the additive multiplier change, not a multiplicative frame ratio.</summary>
     public Float3? ScaleDelta;
     public Float3? StartScale;
 
@@ -69,6 +71,8 @@ public enum TransformGizmoMode
 public class TransformGizmo
 {
     public bool IsOver => _hoveredGizmo != null || _focusedGizmo != null;
+    /// <summary>Pointer capture survives a frame with no valid transform sample.</summary>
+    public bool IsDragging => _focusedGizmo != null;
 
     public Rect Viewport;
     public float GizmoSize = 75.0f;
@@ -85,6 +89,12 @@ public class TransformGizmo
     public GizmoOrientation Orientation = GizmoOrientation.Local;
 
     public bool Snapping = false;
+    public bool MoveSnapping;
+    public bool AngleSnapping;
+    public bool ScaleSnapping;
+    public bool IsMoveSnapping => Snapping || MoveSnapping;
+    public bool IsAngleSnapping => Snapping || AngleSnapping;
+    public bool IsScaleSnapping => Snapping || ScaleSnapping;
     public bool IsShiftDown = false;
     public bool IsMouseDown = false;
     public bool IsMouseUp = false;
@@ -92,6 +102,27 @@ public class TransformGizmo
     /// is what stops a transform drag from sticking and moving the selection forever.</summary>
     public bool IsMouseHeld = false;
     public float SnapDistance = 1f;
+    private Float3 _moveSnapSize = Float3.One;
+    private bool _hasMoveSnapSize;
+    /// <summary>
+    /// Per-handle-axis incremental move step. Zero disables snapping on that axis; invalid or
+    /// negative vectors preserve the previous valid value. SnapDistance remains the scalar
+    /// compatibility fallback for view-plane translation and existing callers.
+    /// </summary>
+    public Float3 MoveSnapSize
+    {
+        get => _moveSnapSize;
+        set
+        {
+            if (!float.IsFinite(value.X) || !float.IsFinite(value.Y) || !float.IsFinite(value.Z)
+                || value.X < 0f || value.Y < 0f || value.Z < 0f)
+                return;
+            _moveSnapSize = new Float3(MathF.Min(value.X, 1024f), MathF.Min(value.Y, 1024f), MathF.Min(value.Z, 1024f));
+            _hasMoveSnapSize = true;
+        }
+    }
+    /// <summary>Whether a caller supplied per-axis values; false preserves scalar SnapDistance behavior.</summary>
+    public bool HasMoveSnapSize => _hasMoveSnapSize;
     public float SnapAngle = 15f;
     public float SnapScale = 0.5f;
 
@@ -118,9 +149,18 @@ public class TransformGizmo
 
     public void SetMode(TransformGizmoMode mode)
     {
+        CancelDrag();
         Mode = mode;
         _subGizmos.Clear();
         CreateSubGizmos();
+    }
+
+    public void CancelDrag()
+    {
+        _focusedGizmo?.SetFocused(false);
+        _hoveredGizmo?.SetFocused(false);
+        _focusedGizmo = null;
+        _hoveredGizmo = null;
     }
 
     public void UpdateCamera(Rect viewport, Float4x4 viewMatrix, Float4x4 projectionMatrix,

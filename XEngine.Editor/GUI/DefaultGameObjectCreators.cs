@@ -45,14 +45,14 @@ internal static class DefaultGameObjectCreators
     {
         var go = HierarchyPanel.CreateGameObject("Directional Light", MenuContext.ActiveGameObject);
         go.Transform.Rotation = Quaternion.FromEuler(new Float3(-50, 30, 0));
-        UniversalAdditionalLightData.GetOrAdd(go.AddComponent<DirectionalLight>());
+        StandardAdditionalLightData.GetOrAdd(go.AddComponent<DirectionalLight>());
     }
 
     [MenuItem("GameObject/Light/Point Light", priority: 31, Icon = EditorIcons.Lightbulb)]
     static void CreatePointLight()
     {
         var go = HierarchyPanel.CreateGameObject("Point Light", MenuContext.ActiveGameObject);
-        UniversalAdditionalLightData.GetOrAdd(go.AddComponent<PointLight>());
+        StandardAdditionalLightData.GetOrAdd(go.AddComponent<PointLight>());
     }
 
     [MenuItem("GameObject/Light/Spot Light", priority: 32, Icon = EditorIcons.Bullseye)]
@@ -60,7 +60,7 @@ internal static class DefaultGameObjectCreators
     {
         var go = HierarchyPanel.CreateGameObject("Spot Light", MenuContext.ActiveGameObject);
         go.Transform.Rotation = Quaternion.FromEuler(new Float3(90, 0, 0));
-        UniversalAdditionalLightData.GetOrAdd(go.AddComponent<SpotLight>());
+        StandardAdditionalLightData.GetOrAdd(go.AddComponent<SpotLight>());
     }
 
     [MenuItem("GameObject/Light/Reflection Probe", priority: 33, Icon = EditorIcons.Circle)]
@@ -151,7 +151,7 @@ internal static class DefaultGameObjectCreators
         volume.IsGlobal = true;
         if (EditorAssetBackend.Instance != null)
         {
-            Guid guid = EditorAssetBackend.Instance.PathToGuid(UniversalProjectTemplate.VolumeProfilePath);
+            Guid guid = EditorAssetBackend.Instance.PathToGuid(StandardProjectTemplate.VolumeProfilePath);
             if (guid != Guid.Empty)
                 volume.Profile = new AssetRef<VolumeProfile>(guid);
         }
@@ -163,7 +163,7 @@ internal static class DefaultGameObjectCreators
         var go = HierarchyPanel.CreateGameObject("Camera", MenuContext.ActiveGameObject);
         Camera cam = go.AddComponent<Camera>();
         cam.HDR = true;
-        UniversalAdditionalCameraData data = UniversalAdditionalCameraData.GetOrAdd(cam);
+        StandardAdditionalCameraData data = StandardAdditionalCameraData.GetOrAdd(cam);
         data.RenderPostProcessing = true;
         data.RenderShadows = true;
         go.AddComponent<AudioListener>();

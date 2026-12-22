@@ -162,7 +162,7 @@ public sealed class RenderTexture : EngineObject, ISerializable
 
     #region Pool
 
-    private readonly struct RenderTextureKey(int width, int height, bool hasDepth, TextureImageFormat[] format, int samples = 1)
+    private readonly struct RenderTextureKey(int width, int height, bool hasDepth, TextureImageFormat[] format, int samples = 1, TextureImageFormat depthFormat = TextureImageFormat.Depth24f)
         : IEquatable<RenderTextureKey>
     {
         public readonly int Width = width;
@@ -172,11 +172,12 @@ public sealed class RenderTexture : EngineObject, ISerializable
 
         /// <summary>Part of pool identity: a 1x request must never be served a 4x target.</summary>
         public readonly int Samples = samples;
+        public readonly TextureImageFormat DepthFormat = hasDepth ? depthFormat : TextureImageFormat.Depth24f;
 
         public bool Equals(RenderTextureKey key)
         {
             if (Width == key.Width && Height == key.Height && HasDepth == key.HasDepth &&
-                Samples == key.Samples && Format.Length == key.Format.Length)
+                Samples == key.Samples && DepthFormat == key.DepthFormat && Format.Length == key.Format.Length)
             {
                 for (int i = 0; i < Format.Length; i++)
                     if (Format[i] != key.Format[i])
@@ -193,6 +194,7 @@ public sealed class RenderTexture : EngineObject, ISerializable
             hash = hash * 23 + Height.GetHashCode();
             hash = hash * 23 + HasDepth.GetHashCode();
             hash = hash * 23 + Samples.GetHashCode();
+            hash = hash * 23 + ((int)DepthFormat).GetHashCode();
             foreach (TextureImageFormat format in Format)
                 hash = hash * 23 + ((int)format).GetHashCode();
             return hash;
@@ -207,8 +209,11 @@ public sealed class RenderTexture : EngineObject, ISerializable
     private const int MaxActiveFrames = 3; // Warn if held longer than 3 frames
 
     public static RenderTexture GetTemporaryRT(int width, int height, bool hasDepth, TextureImageFormat[] format)
+        => GetTemporaryRT(width, height, hasDepth, format, TextureImageFormat.Depth24f);
+
+    public static RenderTexture GetTemporaryRT(int width, int height, bool hasDepth, TextureImageFormat[] format, TextureImageFormat depthFormat)
     {
-        var key = new RenderTextureKey(width, height, hasDepth, format);
+        var key = new RenderTextureKey(width, height, hasDepth, format, 1, depthFormat);
         RenderStats.RecordTransientRenderTarget(width, height, hasDepth, format);
 
         RenderTexture renderTexture;
@@ -220,7 +225,7 @@ public sealed class RenderTexture : EngineObject, ISerializable
         }
         else
         {
-            renderTexture = new RenderTexture(width, height, hasDepth, format);
+            renderTexture = new RenderTexture(width, height, hasDepth, format, 1, depthFormat);
         }
 
         // Track in active pool
@@ -252,7 +257,10 @@ public sealed class RenderTexture : EngineObject, ISerializable
             renderTexture.Height,
             renderTexture.hasDepthAttachment,
             renderTexture.textureFormats,
-            renderTexture.sampleCount);
+            renderTexture.sampleCount,
+            renderTexture.hasDepthAttachment && renderTexture._internalDepth != null
+                ? renderTexture._internalDepth.ImageFormat
+                : TextureImageFormat.Depth24f);
 
         renderTexture.IsTransient = false;
 
@@ -279,7 +287,10 @@ public sealed class RenderTexture : EngineObject, ISerializable
             renderTexture.Height,
             renderTexture.hasDepthAttachment,
             renderTexture.textureFormats,
-            renderTexture.sampleCount);
+            renderTexture.sampleCount,
+            renderTexture.hasDepthAttachment && renderTexture._internalDepth != null
+                ? renderTexture._internalDepth.ImageFormat
+                : TextureImageFormat.Depth24f);
 
         // Remove from active pool
         if (active.TryGetValue(key, out List<(RenderTexture, long frameAcquired)>? activeList))

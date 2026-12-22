@@ -11,9 +11,9 @@ using XEngine.Vector;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Oriented box that projects an albedo texture onto scene depth (M16 screen-space decal).
-/// Local Y is the projection axis; UV is local XZ mapped to [0,1]. Full size is
-/// <see cref="Size"/> scaled by lossy scale. Independent of <see cref="LayerMask"/>.
+/// Oriented box that projects an albedo or custom decal material onto scene depth
+/// (screen-space decal). Local Y is the projection axis; UV is local XZ mapped to [0,1]
+/// then transformed by <see cref="UvScale"/> / <see cref="UvOffset"/>.
 /// </summary>
 [AddComponentMenu("Rendering/Decal Projector")]
 [ComponentIcon("\uf1fc")]
@@ -28,6 +28,21 @@ public sealed class DecalProjector : MonoBehaviour
 
     [SerializeField] public AssetRef<Texture2D> Texture;
 
+    /// <summary>Optional custom decal material (e.g. AoE telegraph ring, scorch crater). Falls back to Default/ScreenSpaceDecal when unset.</summary>
+    [SerializeField] public AssetRef<Material> Material;
+
+    /// <summary>UV tiling scale applied to projected decal UVs (supports flipbook sheets and radial fills).</summary>
+    [SerializeField] public Float2 UvScale = Float2.One;
+
+    /// <summary>UV offset applied after scaling projected decal UVs.</summary>
+    [SerializeField] public Float2 UvOffset = Float2.Zero;
+
+    /// <summary>Normal-angle fade threshold in [0, 1] (0 disables angle fade; higher values fade steep grazing surfaces smoothly).</summary>
+    [SerializeField] public float NormalFade = 0.2f;
+
+    /// <summary>Sort key ascending: lower values draw first, higher values draw on top (e.g. AoE warning over ground crack).</summary>
+    [SerializeField] public int DrawOrder = 0;
+
     /// <summary>Which object rendering layers this projector affects. Default Everything.</summary>
     [SerializeField] public RenderingLayerMask RenderingLayers = RenderingLayerMask.Everything;
 
@@ -40,11 +55,20 @@ public sealed class DecalProjector : MonoBehaviour
         if (!float.IsFinite(Opacity))
             Opacity = 1f;
         Opacity = Maths.Clamp(Opacity, 0f, 1f);
+        if (!float.IsFinite(NormalFade))
+            NormalFade = 0.2f;
+        NormalFade = Maths.Clamp(NormalFade, 0f, 1f);
+        if (!float.IsFinite(UvScale.X) || !float.IsFinite(UvScale.Y))
+            UvScale = Float2.One;
+        if (!float.IsFinite(UvOffset.X) || !float.IsFinite(UvOffset.Y))
+            UvOffset = Float2.Zero;
         Size = new Float3(
             MathF.Max(0.01f, float.IsFinite(Size.X) ? Size.X : 2f),
             MathF.Max(0.01f, float.IsFinite(Size.Y) ? Size.Y : 2f),
             MathF.Max(0.01f, float.IsFinite(Size.Z) ? Size.Z : 2f));
     }
+
+    public Float4 GetUvScaleOffset() => new(UvScale.X, UvScale.Y, UvOffset.X, UvOffset.Y);
 
     /// <summary>Model matrix for a unit cube (±0.5) that fills the projector volume.</summary>
     public Float4x4 GetVolumeMatrix()
@@ -62,6 +86,9 @@ public sealed class DecalProjector : MonoBehaviour
     /// UV is local XZ + 0.5 (projection along local Y).
     /// </summary>
     public static bool TryWorldToUv(Float3 worldPosition, in Float4x4 worldToLocal, out Float2 uv)
+        => TryWorldToUv(worldPosition, worldToLocal, Float2.One, Float2.Zero, out uv);
+
+    public static bool TryWorldToUv(Float3 worldPosition, in Float4x4 worldToLocal, Float2 uvScale, Float2 uvOffset, out Float2 uv)
     {
         Float4 local = worldToLocal * new Float4(worldPosition, 1f);
         if (MathF.Abs(local.X) > 0.5f || MathF.Abs(local.Y) > 0.5f || MathF.Abs(local.Z) > 0.5f)
@@ -70,7 +97,7 @@ public sealed class DecalProjector : MonoBehaviour
             return false;
         }
 
-        uv = new Float2(local.X + 0.5f, local.Z + 0.5f);
+        uv = new Float2((local.X + 0.5f) * uvScale.X + uvOffset.X, (local.Z + 0.5f) * uvScale.Y + uvOffset.Y);
         return true;
     }
 

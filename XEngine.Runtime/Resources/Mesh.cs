@@ -5,9 +5,12 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 
 using XEngine.Echo;
 using XEngine.Vector;
+using Jitter2.Collision.Shapes;
+using Jitter2.LinearMath;
 
 using static XEngine.Runtime.VertexFormat;
 
@@ -17,6 +20,15 @@ public enum IndexFormat : byte
 {
     UInt16 = 0,
     UInt32 = 1
+}
+
+/// <summary>Serialized mesh-data compression strength used by model import settings.</summary>
+public enum MeshCompressionLevel : byte
+{
+    Off = 0,
+    Low = 1,
+    Medium = 2,
+    High = 3,
 }
 
 /// <summary>Defines a portion of a Mesh's index buffer as a submesh.</summary>
@@ -60,8 +72,9 @@ public sealed class BlendShapeFrame
 [CreateAssetMenu("Mesh", Extension = ".mesh", Order = 4)]
 public class Mesh : EngineObject, ISerializable
 {
-    private readonly bool _isReadable = true;
-    private readonly bool _isWritable = true;
+    private const int CollisionCookFormatVersion = 1;
+    private bool _isReadable = true;
+    private bool _isWritable = true;
 
     /// <summary> Whether this mesh is readable by the CPU </summary>
     public bool isReadable { get { EnsureNotDisposed(); return _isReadable; } }
@@ -89,6 +102,55 @@ public class Mesh : EngineObject, ISerializable
     }
 
     private bool _compressVertexData;
+    private MeshCompressionLevel _meshCompressionLevel;
+
+    internal void SetModelMeshCompression(MeshCompressionLevel level)
+    {
+        EnsureNotDisposed();
+        if (level is not (MeshCompressionLevel.Off or MeshCompressionLevel.Low
+            or MeshCompressionLevel.Medium or MeshCompressionLevel.High))
+            throw new ArgumentOutOfRangeException(nameof(level), level, "Unknown model mesh compression level.");
+        _meshCompressionLevel = level;
+    }
+
+    private static CompressionLevel GetSerializationCompression(MeshCompressionLevel level) => level switch
+    {
+        MeshCompressionLevel.Low => CompressionLevel.Fastest,
+        MeshCompressionLevel.Medium => CompressionLevel.Optimal,
+        MeshCompressionLevel.High => CompressionLevel.SmallestSize,
+        _ => throw new ArgumentOutOfRangeException(nameof(level), level, "Mesh compression must be enabled."),
+    };
+
+    private static byte[] CompressSerializedMeshData(byte[] source, MeshCompressionLevel level)
+    {
+        using var output = new MemoryStream();
+        using (var compressor = new DeflateStream(output, GetSerializationCompression(level), leaveOpen: true))
+            compressor.Write(source);
+        return output.ToArray();
+    }
+
+    private static byte[] DecompressSerializedMeshData(byte[] source, int expectedLength)
+    {
+        if (expectedLength < 0 || expectedLength > 1_073_741_824)
+            throw new InvalidDataException("Compressed Mesh data has an invalid uncompressed length.");
+
+        using var input = new MemoryStream(source, writable: false);
+        using var decompressor = new DeflateStream(input, CompressionMode.Decompress);
+        using var output = new MemoryStream(expectedLength);
+        byte[] buffer = new byte[81920];
+        int read;
+        while ((read = decompressor.Read(buffer, 0, buffer.Length)) != 0)
+        {
+            if (output.Length > expectedLength - read)
+                throw new InvalidDataException("Compressed Mesh data exceeds its declared uncompressed length.");
+            output.Write(buffer, 0, read);
+        }
+
+        if (output.Length != expectedLength)
+            throw new InvalidDataException("Compressed Mesh data does not match its declared uncompressed length.");
+        return output.ToArray();
+    }
+
     /// <summary>Pack bounded normals/tangents as SNORM16 and colors as UNORM8 on GPU upload.
     /// CPU streams, positions, UVs and skinning data retain their original precision.</summary>
     public bool CompressVertexData
@@ -127,7 +189,7 @@ public class Mesh : EngineObject, ISerializable
     /// </summary>
     public Float3[] Vertices
     {
-        get { EnsureNotDisposed(); return vertices ?? []; }
+        get => ReadVertexData(vertices ?? []);
         set
         {
             EnsureNotDisposed();
@@ -147,6 +209,8 @@ public class Mesh : EngineObject, ISerializable
                 colors32 = null;
                 uv = null;
                 uv2 = null;
+                uv3 = null;
+                uv4 = null;
                 indices = null;
                 // Blend-shape deltas are indexed by vertex; a vertex-count change invalidates them.
                 _blendShapes = Array.Empty<BlendShape>();
@@ -191,6 +255,18 @@ public class Mesh : EngineObject, ISerializable
         set => WriteVertexData(ref uv2, CopyArray(value), value.Length);
     }
 
+    public Float2[] UV3
+    {
+        get => ReadVertexData(uv3 ?? []);
+        set => WriteVertexData(ref uv3, CopyArray(value), value.Length);
+    }
+
+    public Float2[] UV4
+    {
+        get => ReadVertexData(uv4 ?? []);
+        set => WriteVertexData(ref uv4, CopyArray(value), value.Length);
+    }
+
     public uint[] Indices
     {
         get => ReadVertexData(indices ?? []);
@@ -222,6 +298,8 @@ public class Mesh : EngineObject, ISerializable
     public bool HasColors32 { get { EnsureNotDisposed(); return (colors32?.Length ?? 0) > 0; } }
     public bool HasUV { get { EnsureNotDisposed(); return (uv?.Length ?? 0) > 0; } }
     public bool HasUV2 { get { EnsureNotDisposed(); return (uv2?.Length ?? 0) > 0; } }
+    public bool HasUV3 { get { EnsureNotDisposed(); return (uv3?.Length ?? 0) > 0; } }
+    public bool HasUV4 { get { EnsureNotDisposed(); return (uv4?.Length ?? 0) > 0; } }
 
     public bool HasBoneIndices { get { EnsureNotDisposed(); return (boneIndices?.Length ?? 0) > 0; } }
     public bool HasBoneWeights { get { EnsureNotDisposed(); return (boneWeights?.Length ?? 0) > 0; } }
@@ -246,8 +324,40 @@ public class Mesh : EngineObject, ISerializable
     /// <summary>The blend shapes (morph targets) on this mesh.</summary>
     public BlendShape[] BlendShapes
     {
-        get { EnsureNotDisposed(); return _blendShapes; }
-        set { EnsureNotDisposed(); _blendShapes = value ?? Array.Empty<BlendShape>(); _morphDirty = true; }
+        get => ReadVertexData(_blendShapes);
+        set
+        {
+            EnsureNotDisposed();
+            if (!isWritable) return;
+            _blendShapes = value ?? Array.Empty<BlendShape>();
+            _morphDirty = true;
+        }
+    }
+
+    // Internal engine/editor consumers need the import-time CPU backing streams for rendering,
+    // preview, morph uploads, and device recovery even when public script access is disabled.
+    // These are intentionally not exposed through the public Mesh data properties.
+    internal Float3[] VerticesForEngine { get { EnsureNotDisposed(); return vertices ?? []; } }
+    internal Float3[] NormalsForEngine { get { EnsureNotDisposed(); return normals ?? []; } }
+    internal Float4[] TangentsForEngine { get { EnsureNotDisposed(); return tangents ?? []; } }
+    internal Color[] ColorsForEngine { get { EnsureNotDisposed(); return colors ?? []; } }
+    internal Color32[] Colors32ForEngine { get { EnsureNotDisposed(); return colors32 ?? []; } }
+    internal Float2[] UVForEngine { get { EnsureNotDisposed(); return uv ?? []; } }
+    internal Float2[] UV2ForEngine { get { EnsureNotDisposed(); return uv2 ?? []; } }
+    internal Float2[] UV3ForEngine { get { EnsureNotDisposed(); return uv3 ?? []; } }
+    internal Float2[] UV4ForEngine { get { EnsureNotDisposed(); return uv4 ?? []; } }
+    internal uint[] IndicesForEngine { get { EnsureNotDisposed(); return indices ?? []; } }
+    internal Float4[] BoneIndicesForEngine { get { EnsureNotDisposed(); return boneIndices ?? []; } }
+    internal Float4[] BoneWeightsForEngine { get { EnsureNotDisposed(); return boneWeights ?? []; } }
+    internal BlendShape[] BlendShapesForEngine { get { EnsureNotDisposed(); return _blendShapes; } }
+
+    /// <summary>Configures the imported mesh's public CPU read/write access without dropping
+    /// engine-owned backing streams used by rendering and device recreation.</summary>
+    internal void SetReadWriteEnabled(bool enabled)
+    {
+        EnsureNotDisposed();
+        _isReadable = enabled;
+        _isWritable = enabled;
     }
 
     public bool HasBlendShapes { get { EnsureNotDisposed(); return _blendShapes.Length > 0; } }
@@ -398,7 +508,16 @@ public class Mesh : EngineObject, ISerializable
         set
         {
             _changed = value;
-            if (value) _version++;
+            if (value)
+            {
+                _version++;
+                _preBakeConvexCollisionMesh = false;
+                _preBakeTriangleCollisionMesh = false;
+                _preBakedCollisionTriangleVertices = null;
+                _preBakedCollisionTriangles = null;
+                _preBakedCollisionConvexVertices = null;
+                BakedPhysics = null;
+            }
         }
     }
 
@@ -430,6 +549,8 @@ public class Mesh : EngineObject, ISerializable
     Color32[]? colors32;
     Float2[]? uv;
     Float2[]? uv2;
+    Float2[]? uv3;
+    Float2[]? uv4;
     uint[]? indices;
     Float4[]? boneIndices;
     Float4[]? boneWeights;
@@ -439,6 +560,7 @@ public class Mesh : EngineObject, ISerializable
 
     GraphicsVertexArray? vertexArrayObject;
     GraphicsBuffer vertexBuffer;
+    GraphicsBuffer[]? vertexStreamBuffers;
     GraphicsBuffer indexBuffer;
     private RHI.IGraphicsDevice? _gpuDevice;
 
@@ -447,13 +569,204 @@ public class Mesh : EngineObject, ISerializable
     GraphicsBuffer? instanceBuffer;
     int instanceBufferCapacity = 0;
 
+    // 2-slot inline cache mapping external persistent/ring instance buffers (e.g. StaticBatchRegistry
+    // GPU-resident static buffer and RenderPipeline pre-pass dynamic ring buffer) to VAOs that share
+    // this mesh's vertex/index buffers. Cleared whenever vertex/index buffers rebuild or dispose.
+    GraphicsBuffer? _extInstBuf0;
+    GraphicsVertexArray? _extInstVao0;
+    GraphicsBuffer? _extInstBuf1;
+    GraphicsVertexArray? _extInstVao1;
+    bool _extInstEvictSlot1;
+
     // Track last uploaded state for buffer reuse optimization
     private int lastVertexCount = 0;
     private int lastIndexCount = 0;
     private VertexFormat lastVertexLayout = null;
 
-    /// <summary>Cached physics bake (see <see cref="PhysicsWorld.BakeMesh"/>).
+    /// <summary>Cached physics bake (see <see cref="PhysicsWorld.BakeMesh"/>).</summary>
     internal BakedPhysicsMesh? BakedPhysics;
+
+    private bool _preBakeConvexCollisionMesh;
+    private bool _preBakeTriangleCollisionMesh;
+    private int? _importedLodLevelCount;
+    private Float3[]? _preBakedCollisionTriangleVertices;
+    private TriangleMesh.Triangle[]? _preBakedCollisionTriangles;
+    private Float3[]? _preBakedCollisionConvexVertices;
+
+    /// <summary>Whether this imported Mesh carries persisted convex collision input.</summary>
+    public bool PreBakeConvexCollisionMesh => _preBakeConvexCollisionMesh;
+
+    /// <summary>Whether this imported Mesh carries persisted triangle collision input.</summary>
+    public bool PreBakeTriangleCollisionMesh => _preBakeTriangleCollisionMesh;
+
+    /// <summary>
+    /// Number of geometry LOD levels represented by this imported Mesh object, or null when the
+    /// importer cannot establish it. This is import metadata only; it is not the number of
+    /// sibling levels in an LODGroup or virtual-geometry cluster levels generated for the mesh.
+    /// </summary>
+    public int? ImportedLodLevelCount { get { EnsureNotDisposed(); return _importedLodLevelCount; } }
+
+    internal Float3[]? PreBakedCollisionTriangleVertices => _preBakedCollisionTriangleVertices;
+    internal TriangleMesh.Triangle[]? PreBakedCollisionTriangles => _preBakedCollisionTriangles;
+    internal Float3[]? PreBakedCollisionConvexVertices => _preBakedCollisionConvexVertices;
+
+    /// <summary>Set source-reported model LOD metadata without changing geometry-derived caches.</summary>
+    internal void SetImportedLodLevelCount(int? levelCount)
+    {
+        EnsureNotDisposed();
+        if (levelCount is < 1)
+            throw new ArgumentOutOfRangeException(nameof(levelCount), levelCount,
+                "An imported LOD level count must be positive; use null when the source importer has no value.");
+        _importedLodLevelCount = levelCount;
+    }
+
+    /// <summary>Set importer-owned collision data and invalidate derived physics caches.</summary>
+    internal void SetModelCollisionBake(bool preBakeConvex, bool preBakeTriangle,
+        Float3[]? triangleVertices, TriangleMesh.Triangle[]? triangles, Float3[]? convexVertices)
+    {
+        EnsureNotDisposed();
+        if (preBakeTriangle != (triangleVertices != null) || preBakeTriangle != (triangles != null))
+            throw new ArgumentException("Cooked triangle mesh data must be present exactly when triangle pre-baking is enabled.", nameof(triangleVertices));
+        if (preBakeConvex != (convexVertices != null))
+            throw new ArgumentException("Convex collision data must be present exactly when convex pre-baking is enabled.", nameof(convexVertices));
+
+        changed = true;
+        _preBakeConvexCollisionMesh = preBakeConvex;
+        _preBakeTriangleCollisionMesh = preBakeTriangle;
+        _preBakedCollisionTriangleVertices = triangleVertices == null ? null : (Float3[])triangleVertices.Clone();
+        _preBakedCollisionTriangles = triangles == null ? null : (TriangleMesh.Triangle[])triangles.Clone();
+        _preBakedCollisionConvexVertices = convexVertices == null ? null : (Float3[])convexVertices.Clone();
+    }
+
+    private static byte[] SerializeCollisionVertices(Float3[] vertices)
+    {
+        using MemoryStream stream = new(checked(sizeof(int) + vertices.Length * 3 * sizeof(float)));
+        using BinaryWriter writer = new(stream);
+        writer.Write(vertices.Length);
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            writer.Write(vertices[i].X);
+            writer.Write(vertices[i].Y);
+            writer.Write(vertices[i].Z);
+        }
+        return stream.ToArray();
+    }
+
+    private static Float3[] DeserializeCollisionVertices(EchoObject value, string key)
+    {
+        if (value.TagType != EchoType.ByteArray)
+            throw new InvalidDataException($"{key} must be a byte array.");
+        byte[] bytes = value.ByteArrayValue;
+        if (bytes.Length < sizeof(int))
+            throw new InvalidDataException($"{key} is truncated.");
+
+        using MemoryStream stream = new(bytes, writable: false);
+        using BinaryReader reader = new(stream);
+        int count = reader.ReadInt32();
+        long expectedBytes = sizeof(int) + (long)count * 3 * sizeof(float);
+        if (count < 0 || expectedBytes != bytes.Length)
+            throw new InvalidDataException($"{key} has an invalid vertex count or payload length.");
+
+        Float3[] result = new Float3[count];
+        for (int i = 0; i < count; i++)
+        {
+            float x = reader.ReadSingle();
+            float y = reader.ReadSingle();
+            float z = reader.ReadSingle();
+            if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z))
+                throw new InvalidDataException($"{key} contains a non-finite vertex.");
+            result[i] = new Float3(x, y, z);
+        }
+        return result;
+    }
+
+    private static byte[] SerializeCookedTriangleMesh(Float3[] vertices, TriangleMesh.Triangle[] triangles)
+    {
+        using MemoryStream stream = new();
+        using BinaryWriter writer = new(stream);
+        writer.Write(vertices.Length);
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            writer.Write(vertices[i].X);
+            writer.Write(vertices[i].Y);
+            writer.Write(vertices[i].Z);
+        }
+        writer.Write(triangles.Length);
+        for (int i = 0; i < triangles.Length; i++)
+        {
+            TriangleMesh.Triangle triangle = triangles[i];
+            writer.Write(triangle.IndexA);
+            writer.Write(triangle.IndexB);
+            writer.Write(triangle.IndexC);
+            writer.Write(triangle.NeighborA);
+            writer.Write(triangle.NeighborB);
+            writer.Write(triangle.NeighborC);
+            writer.Write((float)triangle.Normal.X);
+            writer.Write((float)triangle.Normal.Y);
+            writer.Write((float)triangle.Normal.Z);
+        }
+        return stream.ToArray();
+    }
+
+    private static void DeserializeCookedTriangleMesh(EchoObject value, out Float3[] vertices,
+        out TriangleMesh.Triangle[] triangles)
+    {
+        const string key = "BakedTriangleCollisionMesh";
+        if (value.TagType != EchoType.ByteArray)
+            throw new InvalidDataException($"{key} must be a byte array.");
+        byte[] bytes = value.ByteArrayValue;
+        if (bytes.Length < 2 * sizeof(int))
+            throw new InvalidDataException($"{key} is truncated.");
+
+        using MemoryStream stream = new(bytes, writable: false);
+        using BinaryReader reader = new(stream);
+        int vertexCount = reader.ReadInt32();
+        if (vertexCount < 0 || sizeof(int) + (long)vertexCount * 3 * sizeof(float) + sizeof(int) > bytes.Length)
+            throw new InvalidDataException($"{key} has an invalid vertex count or payload length.");
+        vertices = new Float3[vertexCount];
+        for (int i = 0; i < vertexCount; i++)
+        {
+            float x = reader.ReadSingle();
+            float y = reader.ReadSingle();
+            float z = reader.ReadSingle();
+            if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z))
+                throw new InvalidDataException($"{key} contains a non-finite vertex.");
+            vertices[i] = new Float3(x, y, z);
+        }
+        int triangleCount = reader.ReadInt32();
+        long expectedBytes = stream.Position + (long)triangleCount * (6 * sizeof(int) + 3 * sizeof(float));
+        if (triangleCount < 0 || expectedBytes != bytes.Length)
+            throw new InvalidDataException($"{key} has an invalid triangle count or payload length.");
+        triangles = new TriangleMesh.Triangle[triangleCount];
+        for (int i = 0; i < triangleCount; i++)
+        {
+            var triangle = new TriangleMesh.Triangle(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32())
+            {
+                NeighborA = reader.ReadInt32(),
+                NeighborB = reader.ReadInt32(),
+                NeighborC = reader.ReadInt32(),
+                Normal = new JVector(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()),
+            };
+            triangles[i] = triangle;
+        }
+        _ = TriangleMesh.FromCooked(ToJVectors(vertices), triangles);
+    }
+
+    private static JVector[] ToJVectors(Float3[] vertices)
+    {
+        JVector[] result = new JVector[vertices.Length];
+        for (int i = 0; i < vertices.Length; i++)
+            result[i] = new JVector(vertices[i].X, vertices[i].Y, vertices[i].Z);
+        return result;
+    }
+
+    private static bool ReadOptionalBoolean(EchoObject owner, string key)
+    {
+        if (!owner.TryGet(key, out var value)) return false;
+        if (value.TagType != EchoType.Bool)
+            throw new InvalidDataException($"{key} must be a boolean.");
+        return value.BoolValue;
+    }
 
     public Mesh() { }
 
@@ -466,6 +779,8 @@ public class Mesh : EngineObject, ISerializable
         colors32 = null;
         uv = null;
         uv2 = null;
+        uv3 = null;
+        uv4 = null;
         indices = null;
         tangents = null;
         boneIndices = null;
@@ -527,16 +842,29 @@ public class Mesh : EngineObject, ISerializable
             return;
         }
 
-        byte[] vertexBlob = MakeVertexDataBlob(layout);
-        int floatStride = 12 + (HasUV ? 8 : 0) + (HasUV2 ? 8 : 0) + (HasNormals ? 12 : 0)
+        byte[][] vertexBlobs;
+        try
+        {
+            vertexBlobs = MakeVertexDataBlobs(layout);
+        }
+        catch (InvalidOperationException ex)
+        {
+            WarnUploadSkipped(ex.Message);
+            return;
+        }
+        int floatStride = 12 + (HasUV ? 8 : 0) + (HasUV2 ? 8 : 0) + (HasUV3 ? 8 : 0) + (HasUV4 ? 8 : 0) + (HasNormals ? 12 : 0)
             + (HasColors || HasColors32 ? 16 : 0) + (HasTangents ? 16 : 0)
             + (HasBoneIndices ? 16 : 0) + (HasBoneWeights ? 16 : 0);
-        Rendering.RenderStats.RecordMeshVertexUpload(vertexBlob.Length, (floatStride - layout.Size) * vertices.Length);
-        if (vertexBlob == null)
-            return;
+        int uploadedVertexBytes = 0;
+        for (int i = 0; i < vertexBlobs.Length; i++)
+            uploadedVertexBytes = checked(uploadedVertexBytes + vertexBlobs[i].Length);
+        Rendering.RenderStats.RecordMeshVertexUpload(uploadedVertexBytes, (floatStride - layout.Size) * vertices.Length);
 
         // Check if we can reuse existing buffers
-        bool canReuseVertexBuffer = vertexBuffer != null && lastVertexCount == vertices.Length && VertexLayoutMatches(lastVertexLayout, layout);
+        bool canReuseVertexBuffers = vertexStreamBuffers != null
+            && vertexStreamBuffers.Length == vertexBlobs.Length
+            && lastVertexCount == vertices.Length
+            && VertexLayoutMatches(lastVertexLayout, layout);
         bool canReuseIndexBuffer = indexBuffer != null && lastIndexCount == indices.Length;
 
         // Resource creation and reuse both flow through CommandBuffers submitted in
@@ -545,14 +873,18 @@ public class Mesh : EngineObject, ISerializable
         // guaranteed to see the new data because the executor preserves submit order.
         using var cmd = Graphics.GetCommandBuffer("Mesh.Upload");
 
-        if (canReuseVertexBuffer)
+        if (canReuseVertexBuffers)
         {
-            cmd.UpdateBuffer<byte>(vertexBuffer, vertexBlob);
+            for (int i = 0; i < vertexBlobs.Length; i++)
+                cmd.UpdateBuffer<byte>(vertexStreamBuffers![i], vertexBlobs[i]);
         }
         else
         {
-            vertexBuffer?.Dispose();
-            vertexBuffer = Graphics.CreateBuffer(BufferType.VertexBuffer, vertexBlob, true);
+            DisposeVertexStreamBuffers();
+            vertexStreamBuffers = new GraphicsBuffer[vertexBlobs.Length];
+            for (int i = 0; i < vertexBlobs.Length; i++)
+                vertexStreamBuffers[i] = Graphics.CreateBuffer(BufferType.VertexBuffer, vertexBlobs[i], true);
+            vertexBuffer = vertexStreamBuffers[0];
             lastVertexCount = vertices.Length;
             lastVertexLayout = layout;
         }
@@ -597,11 +929,13 @@ public class Mesh : EngineObject, ISerializable
         // VAO recreation must come AFTER the upload submit so the create-VAO CB is
         // sequenced behind the buffer create/update CBs. CreateGLObject (run later on
         // the render thread) then binds buffers whose handles are already valid.
-        if (!canReuseVertexBuffer || !canReuseIndexBuffer || vertexArrayObject == null)
+        if (!canReuseVertexBuffers || !canReuseIndexBuffer || vertexArrayObject == null)
         {
             vertexArrayObject?.Dispose();
-            vertexArrayObject = Graphics.CreateVertexArray(layout, vertexBuffer, indexBuffer);
-            Debug.Log($"VAO: [ID {vertexArrayObject}] Mesh uploaded successfully to VRAM (GPU)");
+            vertexArrayObject = Graphics.CreateVertexArray(layout, vertexStreamBuffers!, indexBuffer);
+            instancedVAO?.Dispose();
+            instancedVAO = null;
+            DeferDisposeExternalInstanceVaos();
         }
     }
 
@@ -627,6 +961,16 @@ public class Mesh : EngineObject, ISerializable
     /// </para>
     /// </summary>
     /// <param name="instanceCount">Maximum number of instances this call needs to draw.</param>
+    private static readonly VertexFormat s_instanceVertexFormat = new VertexFormat(new[]
+    {
+        new Element((VertexSemantic)8, VertexType.Float, 4, divisor: 1),  // ModelRow0
+        new Element((VertexSemantic)9, VertexType.Float, 4, divisor: 1),  // ModelRow1
+        new Element((VertexSemantic)10, VertexType.Float, 4, divisor: 1), // ModelRow2
+        new Element((VertexSemantic)11, VertexType.Float, 4, divisor: 1), // ModelRow3
+        new Element((VertexSemantic)12, VertexType.Float, 4, divisor: 1), // Color (RGBA)
+        new Element((VertexSemantic)13, VertexType.Float, 4, divisor: 1), // CustomData
+    });
+
     /// <param name="instanceBuf">Output: the instance buffer to upload data into via cmd.UpdateBuffer.</param>
     /// <returns>The instanced VAO to bind for drawing.</returns>
     public GraphicsVertexArray EnsureInstanceVAO(int instanceCount, out GraphicsBuffer instanceBuf)
@@ -640,16 +984,6 @@ public class Mesh : EngineObject, ISerializable
             instanceBuf = null;
             return null;
         }
-
-        var instanceFormat = new VertexFormat(new[]
-        {
-            new Element((VertexSemantic)8, VertexType.Float, 4, divisor: 1),  // ModelRow0
-            new Element((VertexSemantic)9, VertexType.Float, 4, divisor: 1),  // ModelRow1
-            new Element((VertexSemantic)10, VertexType.Float, 4, divisor: 1), // ModelRow2
-            new Element((VertexSemantic)11, VertexType.Float, 4, divisor: 1), // ModelRow3
-            new Element((VertexSemantic)12, VertexType.Float, 4, divisor: 1), // Color (RGBA)
-            new Element((VertexSemantic)13, VertexType.Float, 4, divisor: 1), // CustomData
-        });
 
         if (instanceBuffer == null || instanceCount > instanceBufferCapacity)
         {
@@ -675,9 +1009,9 @@ public class Mesh : EngineObject, ISerializable
             var meshFormat = GetVertexLayout(this);
             instancedVAO = Graphics.CreateVertexArray(
                 meshFormat,
-                vertexBuffer,
+                vertexStreamBuffers!,
                 indexBuffer,
-                instanceFormat,
+                s_instanceVertexFormat,
                 instanceBuffer
             );
         }
@@ -687,27 +1021,98 @@ public class Mesh : EngineObject, ISerializable
     }
 
     /// <summary>
+    /// Returns a cached instanced <see cref="GraphicsVertexArray"/> binding this mesh's vertex/index
+    /// buffers alongside an externally owned GPU-resident or pre-pass ring <paramref name="externalInstanceBuffer"/>.
+    /// Avoids per-draw <c>UpdateBuffer</c> calls on a shared per-mesh buffer.
+    /// </summary>
+    internal GraphicsVertexArray? EnsureInstanceVAOForBuffer(GraphicsBuffer externalInstanceBuffer)
+    {
+        EnsureNotDisposed();
+        Upload();
+
+        if (vertexArrayObject == null || vertexStreamBuffers == null)
+            return null;
+
+        if (ReferenceEquals(_extInstBuf0, externalInstanceBuffer) && _extInstVao0 != null)
+            return _extInstVao0;
+        if (ReferenceEquals(_extInstBuf1, externalInstanceBuffer) && _extInstVao1 != null)
+            return _extInstVao1;
+
+        var meshFormat = GetVertexLayout(this);
+        GraphicsVertexArray created = Graphics.CreateVertexArray(
+            meshFormat,
+            vertexStreamBuffers,
+            indexBuffer,
+            s_instanceVertexFormat,
+            externalInstanceBuffer
+        );
+
+        if (_extInstVao0 == null)
+        {
+            _extInstBuf0 = externalInstanceBuffer;
+            _extInstVao0 = created;
+        }
+        else if (_extInstVao1 == null)
+        {
+            _extInstBuf1 = externalInstanceBuffer;
+            _extInstVao1 = created;
+        }
+        else if (!_extInstEvictSlot1)
+        {
+            Graphics.DeferDispose(_extInstVao0);
+            _extInstBuf0 = externalInstanceBuffer;
+            _extInstVao0 = created;
+            _extInstEvictSlot1 = true;
+        }
+        else
+        {
+            Graphics.DeferDispose(_extInstVao1);
+            _extInstBuf1 = externalInstanceBuffer;
+            _extInstVao1 = created;
+            _extInstEvictSlot1 = false;
+        }
+
+        return created;
+    }
+
+    private void DeferDisposeExternalInstanceVaos()
+    {
+        if (_extInstVao0 != null) Graphics.DeferDispose(_extInstVao0);
+        if (_extInstVao1 != null) Graphics.DeferDispose(_extInstVao1);
+        _extInstBuf0 = null;
+        _extInstVao0 = null;
+        _extInstBuf1 = null;
+        _extInstVao1 = null;
+        _extInstEvictSlot1 = false;
+    }
+
+    /// <summary>
     /// Assigns CPU streams by reference for per-frame generated meshes. The caller retains
     /// ownership; mutate in place and call <see cref="MarkGeometryChanged"/> or assign again
     /// before the next <see cref="Upload"/>.
     /// </summary>
     public void AssignStreams(Float3[] verts, Float2[] uvs, Color32[] colors, uint[] indices)
-        => AssignStreams(verts, uvs, uv2: null, colors, indices);
+        => AssignStreams(verts, uvs, uv2: null, uv3: null, normals: null, colors, indices);
 
     /// <inheritdoc cref="AssignStreams(Float3[], Float2[], Color32[], uint[])"/>
     public void AssignStreams(Float3[] verts, Float2[] uvs, Float2[]? uv2, Color32[] colors, uint[] indices)
+        => AssignStreams(verts, uvs, uv2, uv3: null, normals: null, colors, indices);
+
+    /// <inheritdoc cref="AssignStreams(Float3[], Float2[], Color32[], uint[])"/>
+    public void AssignStreams(Float3[] verts, Float2[] uvs, Float2[]? uv2, Float2[]? uv3, Float3[]? normals, Color32[] colors, uint[] indices)
     {
         EnsureNotDisposed();
         if (!isWritable) return;
         indexFormat = IndexFormat.UInt32;
         meshTopology = Topology.Triangles;
         vertices = verts;
-        normals = null;
+        this.normals = normals;
         tangents = null;
         this.colors = null;
         colors32 = colors;
         uv = uvs;
         this.uv2 = uv2;
+        this.uv3 = uv3;
         this.indices = indices;
         boneIndices = null;
         boneWeights = null;
@@ -729,23 +1134,7 @@ public class Mesh : EngineObject, ISerializable
     }
 
     private bool VertexLayoutMatches(VertexFormat a, VertexFormat b)
-    {
-        if (a == null || b == null) return false;
-        if (a.Size != b.Size) return false;
-        if (a.Elements.Length != b.Elements.Length) return false;
-
-        for (int i = 0; i < a.Elements.Length; i++)
-        {
-            Element elemA = a.Elements[i];
-            Element elemB = b.Elements[i];
-            if (elemA.Semantic != elemB.Semantic ||
-                elemA.Type != elemB.Type ||
-                elemA.Count != elemB.Count)
-                return false;
-        }
-
-        return true;
-    }
+        => a != null && a.HasSameLayout(b);
 
     public void RecalculateBounds()
     {
@@ -1431,12 +1820,29 @@ public class Mesh : EngineObject, ISerializable
         _gpuDevice = Graphics.Device;
     }
 
+    private void DisposeVertexStreamBuffers()
+    {
+        if (vertexStreamBuffers is { } streams)
+        {
+            for (int i = 0; i < streams.Length; i++)
+                streams[i]?.Dispose();
+        }
+        else
+        {
+            // Mesh instances created before the stream array was populated still own
+            // the legacy single-stream buffer through this field.
+            vertexBuffer?.Dispose();
+        }
+
+        vertexStreamBuffers = null;
+        vertexBuffer = null!;
+    }
+
     private void DeleteGPUBuffers()
     {
         vertexArrayObject?.Dispose();
         vertexArrayObject = null;
-        vertexBuffer?.Dispose();
-        vertexBuffer = null;
+        DisposeVertexStreamBuffers();
         indexBuffer?.Dispose();
         indexBuffer = null;
         _gpuDevice = null;
@@ -1450,6 +1856,13 @@ public class Mesh : EngineObject, ISerializable
         instanceBuffer?.Dispose();
         instanceBuffer = null;
         instanceBufferCapacity = 0;
+        _extInstVao0?.Dispose();
+        _extInstVao0 = null;
+        _extInstBuf0 = null;
+        _extInstVao1?.Dispose();
+        _extInstVao1 = null;
+        _extInstBuf1 = null;
+        _extInstEvictSlot1 = false;
 
         // Morph delta textures will be rebuilt from CPU blend-shape data on next use.
         DisposeMorphTextures();
@@ -1480,10 +1893,16 @@ public class Mesh : EngineObject, ISerializable
         List<Element> elements = [new Element(VertexSemantic.Position, VertexType.Float, 3)];
 
         if (mesh.HasUV)
-            elements.Add(new Element(VertexSemantic.TexCoord0, VertexType.Float, 2));
+            elements.Add(new Element(VertexSemantic.TexCoord0, VertexType.Float, 2, stream: 1));
 
         if (mesh.HasUV2)
-            elements.Add(new Element(VertexSemantic.TexCoord1, VertexType.Float, 2));
+            elements.Add(new Element(VertexSemantic.TexCoord1, VertexType.Float, 2, stream: 1));
+
+        if (mesh.HasUV3)
+            elements.Add(new Element(VertexSemantic.TexCoord2, VertexType.Float, 2, stream: 1));
+
+        if (mesh.HasUV4)
+            elements.Add(new Element(VertexSemantic.TexCoord3, VertexType.Float, 2, stream: 1));
 
         if (mesh.HasNormals)
             elements.Add(mesh._compressVertexData && CanPack(mesh.normals)
@@ -1500,11 +1919,11 @@ public class Mesh : EngineObject, ISerializable
                 ? new Element(VertexSemantic.Tangent, VertexType.Short, 4, 0, true)
                 : new Element(VertexSemantic.Tangent, VertexType.Float, 4, 0, true));
 
-        if (mesh.HasBoneIndices)
-            elements.Add(new Element(VertexSemantic.BoneIndex, VertexType.Float, 4));
-
         if (mesh.HasBoneWeights)
-            elements.Add(new Element(VertexSemantic.BoneWeight, VertexType.Float, 4));
+            elements.Add(new Element(VertexSemantic.BoneWeight, VertexType.Float, 4, stream: 2));
+
+        if (mesh.HasBoneIndices)
+            elements.Add(new Element(VertexSemantic.BoneIndex, VertexType.UnsignedInt, 4, stream: 2));
 
         return new VertexFormat([.. elements]);
     }
@@ -1530,53 +1949,205 @@ public class Mesh : EngineObject, ISerializable
 
     internal byte[] MakeVertexDataBlob(VertexFormat layout)
     {
-        byte[] buffer = new byte[checked(layout.Size * vertices.Length)];
-        bool packedNormal = false, packedTangent = false, packedColor = false;
-        foreach (var element in layout.Elements)
+        byte[][] streams = MakeVertexDataBlobs(layout);
+        if (streams.Length == 1) return streams[0];
+
+        byte[] combined = new byte[checked(layout.Size * vertices.Length)];
+        int combinedOffset = 0;
+        for (int i = 0; i < streams.Length; i++)
         {
-            if (element.Semantic == (uint)VertexSemantic.Normal) packedNormal = element.Type == VertexType.Short;
-            if (element.Semantic == (uint)VertexSemantic.Tangent) packedTangent = element.Type == VertexType.Short;
-            if (element.Semantic == (uint)VertexSemantic.Color) packedColor = element.Type == VertexType.UnsignedByte;
+            streams[i].CopyTo(combined, combinedOffset);
+            combinedOffset += streams[i].Length;
         }
-        int offset = 0;
+        return combined;
+    }
+
+    internal byte[][] MakeVertexDataBlobs(VertexFormat layout)
+    {
+        byte[][] streams = new byte[layout.Streams.Length][];
+        for (int i = 0; i < streams.Length; i++)
+            streams[i] = new byte[checked(layout.Streams[i].Stride * vertices.Length)];
+
+        Element positionElement = RequireVertexElement(layout, VertexSemantic.Position);
+        Element? uvElement = FindVertexElement(layout, VertexSemantic.TexCoord0);
+        Element? uv2Element = FindVertexElement(layout, VertexSemantic.TexCoord1);
+        Element? uv3Element = FindVertexElement(layout, VertexSemantic.TexCoord2);
+        Element? uv4Element = FindVertexElement(layout, VertexSemantic.TexCoord3);
+        Element? normalElement = FindVertexElement(layout, VertexSemantic.Normal);
+        Element? colorElement = FindVertexElement(layout, VertexSemantic.Color);
+        Element? tangentElement = FindVertexElement(layout, VertexSemantic.Tangent);
+        Element? boneWeightElement = FindVertexElement(layout, VertexSemantic.BoneWeight);
+        Element? boneIndexElement = FindVertexElement(layout, VertexSemantic.BoneIndex);
+
+        VertexElementWriter positionWriter = CreateVertexElementWriter(layout, streams, positionElement);
+        VertexElementWriter uvWriter = HasUV
+            ? CreateVertexElementWriter(layout, streams, uvElement)
+            : default;
+        VertexElementWriter uv2Writer = HasUV2
+            ? CreateVertexElementWriter(layout, streams, uv2Element)
+            : default;
+        VertexElementWriter uv3Writer = HasUV3
+            ? CreateVertexElementWriter(layout, streams, uv3Element)
+            : default;
+        VertexElementWriter uv4Writer = HasUV4
+            ? CreateVertexElementWriter(layout, streams, uv4Element)
+            : default;
+        VertexElementWriter normalWriter = HasNormals
+            ? CreateVertexElementWriter(layout, streams, normalElement)
+            : default;
+        VertexElementWriter colorWriter = HasColors || HasColors32
+            ? CreateVertexElementWriter(layout, streams, colorElement)
+            : default;
+        VertexElementWriter tangentWriter = HasTangents
+            ? CreateVertexElementWriter(layout, streams, tangentElement)
+            : default;
+        VertexElementWriter boneWeightWriter = HasBoneWeights
+            ? CreateVertexElementWriter(layout, streams, boneWeightElement)
+            : default;
+        VertexElementWriter boneIndexWriter = HasBoneIndices
+            ? CreateVertexElementWriter(layout, streams, boneIndexElement)
+            : default;
+
+        bool packedNormal = normalElement?.Type == VertexType.Short;
+        bool packedTangent = tangentElement?.Type == VertexType.Short;
+        bool packedColor = colorElement?.Type == VertexType.UnsignedByte;
+
+        if (positionElement.Type != VertexType.Float || positionElement.Count != 3)
+            throw new InvalidOperationException("Mesh positions require a Float32x3 vertex attribute.");
+        if (HasBoneWeights && (boneWeightElement!.Type != VertexType.Float
+                || boneWeightElement.Count != 4 || boneWeightElement.Stride != 16))
+            throw new InvalidOperationException("Bone weights require a Float32x4 vertex attribute.");
+        if (HasBoneIndices && (boneIndexElement!.Type != VertexType.UnsignedInt
+                || boneIndexElement.Count != 4 || boneIndexElement.Stride != 16))
+            throw new InvalidOperationException("Bone indices require a UInt32x4 vertex attribute.");
+
         for (int i = 0; i < vertices.Length; i++)
         {
-            Write3(vertices[i]);
-            if (HasUV) { Write(uv[i].X); Write(uv[i].Y); }
-            if (HasUV2) { Write(uv2[i].X); Write(uv2[i].Y); }
+            WriteFloat3(positionWriter.ForVertex(i), vertices[i]);
+            if (HasUV) WriteFloat2(uvWriter.ForVertex(i), uv[i]);
+            if (HasUV2) WriteFloat2(uv2Writer.ForVertex(i), uv2[i]);
+            if (HasUV3) WriteFloat2(uv3Writer.ForVertex(i), uv3[i]);
+            if (HasUV4) WriteFloat2(uv4Writer.ForVertex(i), uv4[i]);
             if (HasNormals)
             {
-                if (packedNormal) { WriteShort(normals[i].X); WriteShort(normals[i].Y); WriteShort(normals[i].Z); WriteShort(0); }
-                else Write3(normals[i]);
+                Span<byte> destination = normalWriter.ForVertex(i);
+                if (packedNormal) WriteSNorm16x4(destination, normals[i].X, normals[i].Y, normals[i].Z, 0);
+                else WriteFloat3(destination, normals[i]);
             }
             if (HasColors || HasColors32)
             {
                 Color c = HasColors ? colors[i] : (Color)colors32[i];
-                if (packedColor) { WriteByte(c.R); WriteByte(c.G); WriteByte(c.B); WriteByte(c.A); }
-                else { Write(c.R); Write(c.G); Write(c.B); Write(c.A); }
+                Span<byte> destination = colorWriter.ForVertex(i);
+                if (packedColor) WriteUNorm8x4(destination, c.R, c.G, c.B, c.A);
+                else WriteFloat4(destination, c.R, c.G, c.B, c.A);
             }
             if (HasTangents)
             {
                 var t = tangents[i];
-                if (packedTangent) { WriteShort(t.X); WriteShort(t.Y); WriteShort(t.Z); WriteShort(t.W); }
-                else Write4(t);
+                Span<byte> destination = tangentWriter.ForVertex(i);
+                if (packedTangent) WriteSNorm16x4(destination, t.X, t.Y, t.Z, t.W);
+                else WriteFloat4(destination, t.X, t.Y, t.Z, t.W);
             }
-            if (HasBoneIndices) Write4(boneIndices[i]);
-            if (HasBoneWeights) Write4(boneWeights[i]);
+            if (HasBoneWeights) WriteFloat4(boneWeightWriter.ForVertex(i), boneWeights[i].X,
+                boneWeights[i].Y, boneWeights[i].Z, boneWeights[i].W);
+            if (HasBoneIndices)
+            {
+                Span<byte> destination = boneIndexWriter.ForVertex(i);
+                Float4 source = boneIndices[i];
+                WriteUInt32(destination, 0, ConvertBoneIndex(source.X));
+                WriteUInt32(destination, 1, ConvertBoneIndex(source.Y));
+                WriteUInt32(destination, 2, ConvertBoneIndex(source.Z));
+                WriteUInt32(destination, 3, ConvertBoneIndex(source.W));
+            }
         }
-        if (offset != buffer.Length) throw new InvalidOperationException("Mesh vertex layout size mismatch.");
-        return buffer;
+        return streams;
 
-        void Write(float value) { BinaryPrimitives.WriteSingleLittleEndian(buffer.AsSpan(offset, 4), value); offset += 4; }
-        void WriteShort(float value) { BinaryPrimitives.WriteInt16LittleEndian(buffer.AsSpan(offset, 2), (short)MathF.Round(value * 32767f)); offset += 2; }
-        void WriteByte(float value) { buffer[offset++] = (byte)MathF.Round(value * 255f); }
-        void Write3(Float3 v) { Write(v.X); Write(v.Y); Write(v.Z); }
-        void Write4(Float4 v) { Write(v.X); Write(v.Y); Write(v.Z); Write(v.W); }
+    }
+
+    private static Element? FindVertexElement(VertexFormat layout, VertexSemantic semantic)
+    {
+        uint target = (uint)semantic;
+        for (int i = 0; i < layout.Elements.Length; i++)
+            if (layout.Elements[i].Semantic == target)
+                return layout.Elements[i];
+        return null;
+    }
+
+    private static Element RequireVertexElement(VertexFormat layout, VertexSemantic semantic)
+        => FindVertexElement(layout, semantic)
+            ?? throw new InvalidOperationException($"Mesh layout is missing the {semantic} vertex attribute.");
+
+    private static VertexElementWriter CreateVertexElementWriter(VertexFormat layout, byte[][] streams, Element? element)
+    {
+        if (element is null)
+            throw new InvalidOperationException("Mesh vertex layout is missing an attribute required by the mesh data.");
+        int binding = layout.GetBindingIndex(element.Stream);
+        return new VertexElementWriter(streams[binding], layout.GetStreamStride(element.Stream), element.Offset, element.Stride);
+    }
+
+    private readonly struct VertexElementWriter(byte[] buffer, int streamStride, int offset, int size)
+    {
+        private readonly byte[] _buffer = buffer;
+        private readonly int _streamStride = streamStride;
+        private readonly int _offset = offset;
+        private readonly int _size = size;
+
+        public Span<byte> ForVertex(int vertexIndex)
+            => _buffer.AsSpan(checked(vertexIndex * _streamStride + _offset), _size);
+    }
+
+    private static void WriteFloat2(Span<byte> destination, Float2 value)
+    {
+        BinaryPrimitives.WriteSingleLittleEndian(destination, value.X);
+        BinaryPrimitives.WriteSingleLittleEndian(destination[4..], value.Y);
+    }
+
+    private static void WriteFloat3(Span<byte> destination, Float3 value)
+    {
+        BinaryPrimitives.WriteSingleLittleEndian(destination, value.X);
+        BinaryPrimitives.WriteSingleLittleEndian(destination[4..], value.Y);
+        BinaryPrimitives.WriteSingleLittleEndian(destination[8..], value.Z);
+    }
+
+    private static void WriteFloat4(Span<byte> destination, float x, float y, float z, float w)
+    {
+        BinaryPrimitives.WriteSingleLittleEndian(destination, x);
+        BinaryPrimitives.WriteSingleLittleEndian(destination[4..], y);
+        BinaryPrimitives.WriteSingleLittleEndian(destination[8..], z);
+        BinaryPrimitives.WriteSingleLittleEndian(destination[12..], w);
+    }
+
+    private static void WriteSNorm16x4(Span<byte> destination, float x, float y, float z, float w)
+    {
+        BinaryPrimitives.WriteInt16LittleEndian(destination, (short)MathF.Round(x * 32767f));
+        BinaryPrimitives.WriteInt16LittleEndian(destination[2..], (short)MathF.Round(y * 32767f));
+        BinaryPrimitives.WriteInt16LittleEndian(destination[4..], (short)MathF.Round(z * 32767f));
+        BinaryPrimitives.WriteInt16LittleEndian(destination[6..], (short)MathF.Round(w * 32767f));
+    }
+
+    private static void WriteUNorm8x4(Span<byte> destination, float x, float y, float z, float w)
+    {
+        destination[0] = (byte)MathF.Round(x * 255f);
+        destination[1] = (byte)MathF.Round(y * 255f);
+        destination[2] = (byte)MathF.Round(z * 255f);
+        destination[3] = (byte)MathF.Round(w * 255f);
+    }
+
+    private static void WriteUInt32(Span<byte> destination, int component, uint value)
+        => BinaryPrimitives.WriteUInt32LittleEndian(destination[(component * 4)..], value);
+
+    private static uint ConvertBoneIndex(float value)
+    {
+        if (!float.IsFinite(value) || value < 0 || value != MathF.Truncate(value) || (double)value > uint.MaxValue)
+            throw new InvalidOperationException($"Bone index '{value}' cannot be represented as UInt32.");
+        return (uint)value;
     }
 
     public void Serialize(ref EchoObject compoundTag, SerializationContext ctx)
     {
         compoundTag.Add("Name", new EchoObject(Name));
+        if (_importedLodLevelCount is { } lodLevelCount)
+            compoundTag.Add("ImportedLodLevelCount", new EchoObject(lodLevelCount));
         using (MemoryStream memoryStream = new())
         using (BinaryWriter writer = new(memoryStream))
         {
@@ -1759,8 +2330,22 @@ public class Mesh : EngineObject, ISerializable
                 }
             }
 
+            byte[] meshData = memoryStream.ToArray();
+            if (_meshCompressionLevel != MeshCompressionLevel.Off)
+            {
+                compoundTag.Add("MeshDataCompression", new EchoObject((int)_meshCompressionLevel));
+                compoundTag.Add("MeshDataUncompressedLength", new EchoObject(meshData.Length));
+                meshData = CompressSerializedMeshData(meshData, _meshCompressionLevel);
+            }
+
             compoundTag.Add("CompressVertexData", new EchoObject(_compressVertexData));
-            compoundTag.Add("MeshData", new EchoObject(memoryStream.ToArray()));
+            compoundTag.Add("IsReadable", new EchoObject(_isReadable));
+            compoundTag.Add("IsWritable", new EchoObject(_isWritable));
+            compoundTag.Add("MeshData", new EchoObject(meshData));
+            if (uv3 is { Length: > 0 })
+                compoundTag.Add("UV3Data", new EchoObject(SerializeFloat2Stream(uv3)));
+            if (uv4 is { Length: > 0 })
+                compoundTag.Add("UV4Data", new EchoObject(SerializeFloat2Stream(uv4)));
             compoundTag.Add("MeshType", new EchoObject((int)meshTopology));
             compoundTag.Add("MeshIndexFormat", new EchoObject((int)indexFormat));
             compoundTag.Add("BoundsMinX", new EchoObject(bounds.Min.X));
@@ -1769,6 +2354,17 @@ public class Mesh : EngineObject, ISerializable
             compoundTag.Add("BoundsMaxX", new EchoObject(bounds.Max.X));
             compoundTag.Add("BoundsMaxY", new EchoObject(bounds.Max.Y));
             compoundTag.Add("BoundsMaxZ", new EchoObject(bounds.Max.Z));
+            compoundTag.Add("PreBakeConvexCollisionMesh", new EchoObject(_preBakeConvexCollisionMesh));
+            compoundTag.Add("PreBakeTriangleCollisionMesh", new EchoObject(_preBakeTriangleCollisionMesh));
+            if (_preBakeConvexCollisionMesh || _preBakeTriangleCollisionMesh)
+            {
+                compoundTag.Add("CollisionBakeDataVersion", new EchoObject(CollisionCookFormatVersion));
+                if (_preBakedCollisionConvexVertices != null)
+                    compoundTag.Add("BakedConvexCollisionVertices", new EchoObject(SerializeCollisionVertices(_preBakedCollisionConvexVertices)));
+                if (_preBakedCollisionTriangleVertices != null && _preBakedCollisionTriangles != null)
+                    compoundTag.Add("BakedTriangleCollisionMesh", new EchoObject(
+                        SerializeCookedTriangleMesh(_preBakedCollisionTriangleVertices, _preBakedCollisionTriangles)));
+            }
         }
     }
 
@@ -1776,7 +2372,34 @@ public class Mesh : EngineObject, ISerializable
     {
         // Optional for meshes written before display names were persisted.
         if (value.TryGet("Name", out var name)) Name = name.StringValue ?? string.Empty;
+        _importedLodLevelCount = null;
+        if (value.TryGet("ImportedLodLevelCount", out var lodLevelCount))
+        {
+            if (lodLevelCount.TagType != EchoType.Int || lodLevelCount.IntValue < 1)
+                throw new InvalidDataException("ImportedLodLevelCount must be a positive integer.");
+            _importedLodLevelCount = lodLevelCount.IntValue;
+        }
         _compressVertexData = value.TryGet("CompressVertexData", out var compression) && compression.BoolValue;
+        _isReadable = !value.TryGet("IsReadable", out var readable) || readable.TagType != EchoType.Bool || readable.BoolValue;
+        _isWritable = value.TryGet("IsWritable", out var writable)
+            ? writable.TagType != EchoType.Bool || writable.BoolValue
+            : _isReadable;
+        _meshCompressionLevel = MeshCompressionLevel.Off;
+        byte[] meshData = value["MeshData"].ByteArrayValue;
+        if (value.TryGet("MeshDataCompression", out var compressionMode))
+        {
+            if (compressionMode.TagType != EchoType.Int || compressionMode.IntValue is < 1 or > 3)
+                throw new InvalidDataException("MeshDataCompression must be integer 1 (Low), 2 (Medium), or 3 (High).");
+            if (!value.TryGet("MeshDataUncompressedLength", out var lengthTag) || lengthTag.TagType != EchoType.Int)
+                throw new InvalidDataException("Compressed Mesh data is missing its uncompressed length.");
+            _meshCompressionLevel = (MeshCompressionLevel)compressionMode.IntValue;
+            meshData = DecompressSerializedMeshData(meshData, lengthTag.IntValue);
+        }
+        else if (value.TryGet("MeshDataUncompressedLength", out _))
+        {
+            throw new InvalidDataException("Mesh data has an uncompressed length without a compression mode.");
+        }
+
         meshTopology = (Topology)value["MeshType"].IntValue;
         indexFormat = (IndexFormat)value["MeshIndexFormat"].IntValue;
         bounds = new AABB(
@@ -1784,7 +2407,7 @@ public class Mesh : EngineObject, ISerializable
             new Float3(value["BoundsMaxX"].FloatValue, value["BoundsMaxY"].FloatValue, value["BoundsMaxZ"].FloatValue)
         );
 
-        using (MemoryStream memoryStream = new(value["MeshData"].ByteArrayValue))
+        using (MemoryStream memoryStream = new(meshData))
         using (BinaryReader reader = new(memoryStream))
         {
             indexFormat = (IndexFormat)reader.ReadByte();
@@ -1973,7 +2596,68 @@ public class Mesh : EngineObject, ISerializable
                 catch { /* Old format without blend shapes ignore */ }
             }
 
+            if (value.TryGet("UV3Data", out var uv3Tag) && uv3Tag.TagType == EchoType.ByteArray)
+                uv3 = DeserializeFloat2Stream(uv3Tag.ByteArrayValue);
+            else
+                uv3 = null;
+            if (value.TryGet("UV4Data", out var uv4Tag) && uv4Tag.TagType == EchoType.ByteArray)
+                uv4 = DeserializeFloat2Stream(uv4Tag.ByteArrayValue);
+            else
+                uv4 = null;
+
             changed = true;
         }
+
+        // Load importer-owned data after marking the mesh geometry dirty. The changed setter clears
+        // any cooked data from an earlier geometry version, so parsing this block first would erase it.
+        _preBakeConvexCollisionMesh = ReadOptionalBoolean(value, "PreBakeConvexCollisionMesh");
+        _preBakeTriangleCollisionMesh = ReadOptionalBoolean(value, "PreBakeTriangleCollisionMesh");
+        _preBakedCollisionConvexVertices = value.TryGet("BakedConvexCollisionVertices", out var convexData)
+            ? DeserializeCollisionVertices(convexData, "BakedConvexCollisionVertices") : null;
+        if (value.TryGet("BakedTriangleCollisionMesh", out var triangleData))
+            DeserializeCookedTriangleMesh(triangleData, out _preBakedCollisionTriangleVertices, out _preBakedCollisionTriangles);
+        else
+        {
+            _preBakedCollisionTriangleVertices = null;
+            _preBakedCollisionTriangles = null;
+        }
+        if (_preBakeConvexCollisionMesh != (_preBakedCollisionConvexVertices != null)
+            || _preBakeTriangleCollisionMesh != (_preBakedCollisionTriangleVertices != null)
+            || _preBakeTriangleCollisionMesh != (_preBakedCollisionTriangles != null))
+            throw new InvalidDataException("Mesh collision bake flags do not match their persisted cooked data.");
+        if (_preBakeConvexCollisionMesh || _preBakeTriangleCollisionMesh)
+        {
+            if (!value.TryGet("CollisionBakeDataVersion", out var version)
+                || version.TagType != EchoType.Int || version.IntValue != CollisionCookFormatVersion)
+                throw new InvalidDataException("Mesh collision bake data has an unsupported format version.");
+        }
+        else if (value.TryGet("CollisionBakeDataVersion", out _))
+        {
+            throw new InvalidDataException("Mesh collision bake data has a version but no enabled bake flags.");
+        }
+    }
+
+    private static byte[] SerializeFloat2Stream(Float2[] values)
+    {
+        byte[] bytes = new byte[checked(values.Length * sizeof(float) * 2)];
+        Span<float> dst = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(bytes.AsSpan());
+        for (int i = 0; i < values.Length; i++)
+        {
+            dst[i * 2 + 0] = values[i].X;
+            dst[i * 2 + 1] = values[i].Y;
+        }
+        return bytes;
+    }
+
+    private static Float2[] DeserializeFloat2Stream(byte[] bytes)
+    {
+        if (bytes.Length == 0 || (bytes.Length % (sizeof(float) * 2)) != 0)
+            return [];
+        ReadOnlySpan<float> src = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(bytes.AsSpan());
+        int count = src.Length / 2;
+        var result = new Float2[count];
+        for (int i = 0; i < count; i++)
+            result[i] = new Float2(src[i * 2 + 0], src[i * 2 + 1]);
+        return result;
     }
 }

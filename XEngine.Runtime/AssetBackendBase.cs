@@ -114,7 +114,14 @@ public abstract class AssetBackendBase
 
             if (_loadedAssets.TryRemove(guid, out var obj))
             {
-                try { obj.Dispose(); } catch (Exception ex) { Debug.LogWarning($"Error disposing idle asset {guid}: {ex.Message}"); }
+                try
+                {
+                    if (!Graphics.IsHeadless && obj is Resources.Texture)
+                        Graphics.DeferDispose(obj);
+                    else
+                        obj.Dispose();
+                }
+                catch (Exception ex) { Debug.LogWarning($"Error disposing idle asset {guid}: {ex.Message}"); }
                 AssetDatabase.Forget(guid);
             }
         }

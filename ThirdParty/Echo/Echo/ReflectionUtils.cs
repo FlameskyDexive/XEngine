@@ -78,6 +78,8 @@ public static class ReflectionUtils
     private static readonly ConcurrentDictionary<string, Type?> TypeCache = new();
     // Cache for serializable fields (with pre-computed attribute data)
     private static readonly ConcurrentDictionary<RuntimeTypeHandle, CachedFieldInfo[]> SerializableFieldsCache = new();
+    // Serializable fields in the order fixed-structure (ordinal) lists are written in.
+    private static readonly ConcurrentDictionary<RuntimeTypeHandle, CachedFieldInfo[]> FixedStructureFieldCache = new();
     // Compiled parameterless constructors (incl. non-public); a null value means "not compilable,
     // use Activator" so misses aren't re-attempted per instantiation.
     private static readonly ConcurrentDictionary<RuntimeTypeHandle, Func<object>?> ActivatorCache = new();
@@ -86,6 +88,7 @@ public static class ReflectionUtils
     {
         TypeCache.Clear();
         SerializableFieldsCache.Clear();
+        FixedStructureFieldCache.Clear();
         ActivatorCache.Clear();
     }
 
@@ -347,6 +350,87 @@ public static class ReflectionUtils
 
             return fields.ToArray();
         });
+    }
+
+    /// <summary>
+    /// <see cref="GetSerializableFields"/> in the order fixed-structure lists carry their values:
+    /// declaration order, base types first. CoreCLR reports that order through metadata tokens,
+    /// which is the order the editor has always written. NativeAOT has no tokens (reading
+    /// <see cref="MemberInfo.MetadataToken"/> throws), so there the order is rebuilt from the
+    /// inheritance depth of each declaring type; one type's fields are already enumerated in
+    /// declaration order. The two agree for every fixed-structure type whose base type is
+    /// declared before its derived types, and for every struct.
+    /// </summary>
+    internal static CachedFieldInfo[] GetSerializableFieldsInFixedStructureOrder(this object target)
+    {
+        Type targetType = target.GetType();
+        return FixedStructureFieldCache.GetOrAdd(targetType.TypeHandle, _ =>
+        {
+            CachedFieldInfo[] fields = target.GetSerializableFields();
+            int[] tokens = new int[fields.Length];
+            return TryReadMetadataTokens(fields, tokens)
+                ? StableSortByKeys(fields, tokens)
+                : OrderByInheritanceDepth(fields);
+        });
+    }
+
+    /// <summary>The order used where metadata tokens are unavailable (NativeAOT).</summary>
+    internal static CachedFieldInfo[] OrderByInheritanceDepth(CachedFieldInfo[] fields)
+    {
+        int[] depths = new int[fields.Length];
+        for (int i = 0; i < fields.Length; i++)
+        {
+            int depth = 0;
+            for (Type? current = fields[i].Field.DeclaringType; current != null && current != typeof(object); current = current.BaseType)
+                depth++;
+            depths[i] = depth;
+        }
+        return StableSortByKeys(fields, depths);
+    }
+
+    private static bool TryReadMetadataTokens(CachedFieldInfo[] fields, int[] tokens)
+    {
+        for (int i = 0; i < fields.Length; i++)
+        {
+            try
+            {
+                tokens[i] = fields[i].Field.MetadataToken;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Stable insertion sort over indices: equal keys keep their enumeration order.
+    private static CachedFieldInfo[] StableSortByKeys(CachedFieldInfo[] fields, int[] keys)
+    {
+        int count = fields.Length;
+        if (count < 2)
+            return fields;
+
+        Span<int> order = stackalloc int[count];
+        for (int i = 0; i < count; i++)
+            order[i] = i;
+        for (int i = 1; i < count; i++)
+        {
+            int current = order[i];
+            int key = keys[current];
+            int j = i - 1;
+            while (j >= 0 && keys[order[j]] > key)
+            {
+                order[j + 1] = order[j];
+                j--;
+            }
+            order[j + 1] = current;
+        }
+
+        var sorted = new CachedFieldInfo[count];
+        for (int i = 0; i < count; i++)
+            sorted[i] = fields[order[i]];
+        return sorted;
     }
 
     private static bool IsFieldSerializable(FieldInfo field)

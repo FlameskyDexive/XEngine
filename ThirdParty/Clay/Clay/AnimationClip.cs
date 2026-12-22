@@ -38,6 +38,9 @@ public sealed class AnimationClip
     /// <summary>Length of the clip, <see cref="EndTime"/> minus <see cref="StartTime"/>.</summary>
     public float Duration => EndTime - StartTime;
 
+    /// <summary>Declared nominal source FPS, or zero when unknown. Independent of key timestamps in seconds.</summary>
+    public float FrameRate { get; init; }
+
     /// <summary>Curves driving node transforms or blend-shape weights.</summary>
     public required AnimationBinding[] Bindings { get; init; }
 }

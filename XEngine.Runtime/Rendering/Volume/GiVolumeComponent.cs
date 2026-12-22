@@ -15,6 +15,30 @@ public sealed class GlobalIlluminationVolumeComponent : VolumeComponent
     public bool OverrideEnable;
     public bool Enable;
 
+    public bool OverrideMethod;
+    public GiMethod Method = GiMethod.ScreenSpace;
+
+    public bool OverrideTraceMode;
+    public GiTraceMode TraceMode = GiTraceMode.Auto;
+
+    public bool OverrideQuality;
+    public GiQuality Quality = GiQuality.Medium;
+
+    public bool OverrideCacheSize;
+    public float CacheSize = 32f;
+
+    public bool OverrideCascadeCount;
+    public int CascadeCount = 3;
+
+    public bool OverrideCacheCapacity;
+    public int CacheCapacity = 65536;
+
+    public bool OverrideCacheUpdatesPerFrame;
+    public int CacheUpdatesPerFrame = 1024;
+
+    public bool OverrideMultiBounce;
+    public bool MultiBounce;
+
     public bool OverrideIntensity;
     public float Intensity = 1f;
 
@@ -39,13 +63,28 @@ public sealed class GlobalIlluminationVolumeComponent : VolumeComponent
     public bool OverrideDebugView;
     public int DebugView;
 
-    public bool WantsEffect => Active && OverrideEnable && Enable;
+    public bool WantsEffect => Active && OverrideEnable && Enable && Method == GiMethod.ScreenSpace;
+    public bool WantsSurfaceCacheEffect => Active && OverrideEnable && Enable && Method == GiMethod.SurfaceCache;
 
     public override void Interp(VolumeComponent state, float interpFactor)
     {
         if (state is not GlobalIlluminationVolumeComponent other)
             return;
         InterpBool(ref Enable, ref OverrideEnable, other.Enable, other.OverrideEnable, interpFactor);
+        int method = (int)Method;
+        InterpInt(ref method, ref OverrideMethod, (int)other.Method, other.OverrideMethod, interpFactor);
+        Method = (GiMethod)method;
+        int traceMode = (int)TraceMode;
+        InterpInt(ref traceMode, ref OverrideTraceMode, (int)other.TraceMode, other.OverrideTraceMode, interpFactor);
+        TraceMode = (GiTraceMode)traceMode;
+        int quality = (int)Quality;
+        InterpInt(ref quality, ref OverrideQuality, (int)other.Quality, other.OverrideQuality, interpFactor);
+        Quality = (GiQuality)quality;
+        InterpFloat(ref CacheSize, ref OverrideCacheSize, other.CacheSize, other.OverrideCacheSize, interpFactor);
+        InterpInt(ref CascadeCount, ref OverrideCascadeCount, other.CascadeCount, other.OverrideCascadeCount, interpFactor);
+        InterpInt(ref CacheCapacity, ref OverrideCacheCapacity, other.CacheCapacity, other.OverrideCacheCapacity, interpFactor);
+        InterpInt(ref CacheUpdatesPerFrame, ref OverrideCacheUpdatesPerFrame, other.CacheUpdatesPerFrame, other.OverrideCacheUpdatesPerFrame, interpFactor);
+        InterpBool(ref MultiBounce, ref OverrideMultiBounce, other.MultiBounce, other.OverrideMultiBounce, interpFactor);
         InterpFloat(ref Intensity, ref OverrideIntensity, other.Intensity, other.OverrideIntensity, interpFactor);
         InterpFloat(ref Radius, ref OverrideRadius, other.Radius, other.OverrideRadius, interpFactor);
         InterpInt(ref Resolution, ref OverrideResolution, other.Resolution, other.OverrideResolution, interpFactor);
@@ -59,6 +98,22 @@ public sealed class GlobalIlluminationVolumeComponent : VolumeComponent
     {
         OverrideEnable = false;
         Enable = false;
+        OverrideMethod = false;
+        Method = GiMethod.ScreenSpace;
+        OverrideTraceMode = false;
+        TraceMode = GiTraceMode.Auto;
+        OverrideQuality = false;
+        Quality = GiQuality.Medium;
+        OverrideCacheSize = false;
+        CacheSize = 32f;
+        OverrideCascadeCount = false;
+        CascadeCount = 3;
+        OverrideCacheCapacity = false;
+        CacheCapacity = 65536;
+        OverrideCacheUpdatesPerFrame = false;
+        CacheUpdatesPerFrame = 1024;
+        OverrideMultiBounce = false;
+        MultiBounce = false;
         OverrideIntensity = false;
         Intensity = 1f;
         OverrideRadius = false;

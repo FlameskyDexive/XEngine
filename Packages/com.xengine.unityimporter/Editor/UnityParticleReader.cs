@@ -6,7 +6,7 @@ using System.Linq;
 namespace XEngine.UnityImporter.Editor;
 
 // ---------------------------------------------------------------------------
-// Intermediate model: everything Hovl Studio / Shuriken prefabs use, captured
+// Intermediate model: everything the imported serialized particle prefabs use, captured
 // as plain data so the importer can map it onto XEngine's ParticleSystemComponent
 // (and so golden tests can assert on parsed values without any engine types).
 // Field semantics follow Unity's serialized ParticleSystem (class 198),

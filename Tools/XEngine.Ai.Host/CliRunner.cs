@@ -316,7 +316,41 @@ internal static class CliRunner
                 GetRequiredOption(args, "--player"),
                 GetOptionalOption(args, "--scene"),
                 GetIntOption(args, "--max-frames", 60),
-                GetIntOption(args, "--max-seconds", 0)).ConfigureAwait(false),
+                GetIntOption(args, "--max-seconds", 0),
+                ParseOptionalDouble(GetOptionalOption(args, "--fixed-delta")),
+                GetOptionalOption(args, "--input-script"),
+                ParseOptionalInt(GetOptionalOption(args, "--seed")),
+                GetFlag(args, "--stop-on-error"),
+                GetOptionalOption(args, "--telemetry")).ConfigureAwait(false),
+            HostCommand.GameInit => services.GetRequiredService<GamePipelineService>().Init(
+                GetRequiredOption(args, "--brief"),
+                GetOptionalOption(args, "--dimension"),
+                GetOptionalOption(args, "--name"),
+                GetOptionalOption(args, "--entry-scene"),
+                GetOptionalOption(args, "--controls"),
+                GetOptionalOption(args, "--assets"),
+                GetOptionalOption(args, "--idempotency-key"),
+                GetOptionalOption(args, "--input-script")),
+            HostCommand.GameInspect => services.GetRequiredService<GamePipelineService>().Inspect(),
+            HostCommand.GameAssemble => services.GetRequiredService<GamePipelineService>().Assemble(),
+            HostCommand.GameVerify => await services.GetRequiredService<GamePipelineService>().VerifyAsync(
+                GetOptionalOption(args, "--run-id"), GetOptionalOption(args, "--evidence"),
+                GetOptionalOption(args, "--editor"), GetOptionalOption(args, "--player"),
+                GetOptionalOption(args, "--build-output"), GetFlag(args, "--capture")).ConfigureAwait(false),
+            HostCommand.GamePackage => services.GetRequiredService<GamePipelineService>().Package(
+                GetRequiredOption(args, "--output"), GetOptionalOption(args, "--evidence")),
+            HostCommand.GameCapture => await BuildRunner.CaptureAsync(
+                GetRequiredOption(args, "--player"),
+                GetRequiredOption(args, "--output"),
+                GetIntOption(args, "--frames", 90),
+                GetIntOption(args, "--fps", 30),
+                GetIntOption(args, "--width", 1280),
+                GetIntOption(args, "--height", 720),
+                GetOptionalOption(args, "--input-script"),
+                GetFlag(args, "--encode-video"),
+                GetFlag(args, "--require-video"),
+                ParseOptionalInt(GetOptionalOption(args, "--seed")),
+                GetOptionalOption(args, "--telemetry")).ConfigureAwait(false),
             HostCommand.RunTests => await TestRunner.RunAsync(
                 GetOptionalOption(args, "--target"),
                 services.GetRequiredService<ProjectDescriptor>().SolutionPath,
@@ -427,6 +461,15 @@ internal static class CliRunner
         if (string.IsNullOrEmpty(value)) return null;
         return float.TryParse(value, System.Globalization.NumberStyles.Float,
             System.Globalization.CultureInfo.InvariantCulture, out float parsed)
+            ? parsed
+            : throw new ArgumentException($"Expected a number, got '{value}'.");
+    }
+
+    private static double? ParseOptionalDouble(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return null;
+        return double.TryParse(value, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out double parsed)
             ? parsed
             : throw new ArgumentException($"Expected a number, got '{value}'.");
     }

@@ -20,10 +20,16 @@ public class MeshRenderable : IRenderable
     private ulong _shadowCasterVersion;
     private uint _renderingLayerMask;
     private GameObject? _owner;
+    private bool _useMeshSkinning;
+    private ShadowCastingMode _shadowCastingMode;
+    private bool _receiveShadows;
+    private RenderableSortKey _sortKey;
+    private SpriteMaskInteraction _maskInteraction;
 
     public MeshRenderable(Mesh mesh, Material material, Float4x4 matrix, int layerIndex, PropertyState? propertyBlock = null,
         int subMeshIndex = -1, bool staticForShadows = false, ulong shadowCasterVersion = 0,
-        uint renderingLayerMask = 0xFFu)
+        uint renderingLayerMask = 0xFFu, ShadowCastingMode shadowCastingMode = ShadowCastingMode.On,
+        bool receiveShadows = true, RenderableSortKey sortKey = default, SpriteMaskInteraction maskInteraction = SpriteMaskInteraction.None)
     {
         _mesh = mesh;
         _material = material;
@@ -34,6 +40,11 @@ public class MeshRenderable : IRenderable
         _staticForShadows = staticForShadows;
         _shadowCasterVersion = shadowCasterVersion;
         _renderingLayerMask = renderingLayerMask;
+        _useMeshSkinning = true;
+        _shadowCastingMode = shadowCastingMode;
+        _receiveShadows = receiveShadows;
+        _sortKey = sortKey;
+        _maskInteraction = maskInteraction;
     }
 
     /// <summary>Re-arms a cached instance for this frame's collect. Renderables are consumed
@@ -41,7 +52,9 @@ public class MeshRenderable : IRenderable
     /// a renderer can reuse one instance per submesh across frames - same lifetime contract as
     /// the per-renderer PropertyState cache.</summary>
     internal void Reset(Mesh mesh, Material material, in Float4x4 matrix, int layerIndex, PropertyState properties,
-        int subMeshIndex, bool staticForShadows, ulong shadowCasterVersion, uint renderingLayerMask)
+        int subMeshIndex, bool staticForShadows, ulong shadowCasterVersion, uint renderingLayerMask,
+        bool useMeshSkinning = true, ShadowCastingMode shadowCastingMode = ShadowCastingMode.On,
+        bool receiveShadows = true, RenderableSortKey sortKey = default, SpriteMaskInteraction maskInteraction = SpriteMaskInteraction.None)
     {
         _mesh = mesh;
         _material = material;
@@ -53,12 +66,25 @@ public class MeshRenderable : IRenderable
         _staticForShadows = staticForShadows;
         _shadowCasterVersion = shadowCasterVersion;
         _renderingLayerMask = renderingLayerMask;
+        _useMeshSkinning = useMeshSkinning;
+        _shadowCastingMode = shadowCastingMode;
+        _receiveShadows = receiveShadows;
+        _sortKey = sortKey;
+        _maskInteraction = maskInteraction;
     }
 
     public Material GetMaterial() => _material;
+    public bool UseMeshSkinning => _useMeshSkinning;
     public int GetLayer() => _layerIndex;
     public uint GetRenderingLayerMask() => _renderingLayerMask;
+    public ShadowCastingMode ShadowCastingMode => _shadowCastingMode;
+    public bool ReceiveShadows => _receiveShadows;
     public GameObject? GetOwner() => _owner;
+    public RenderableSortKey GetSortKey() => _sortKey;
+    public SpriteMaskInteraction MaskInteraction => _maskInteraction;
+
+    public void SetSortKey(RenderableSortKey sortKey) => _sortKey = sortKey;
+    public void SetMaskInteraction(SpriteMaskInteraction maskInteraction) => _maskInteraction = maskInteraction;
 
     /// <summary>★ M7 — Records the scene object this proxy draws for (selection outline, editor tooling).</summary>
     internal void SetOwner(GameObject? owner) => _owner = owner;

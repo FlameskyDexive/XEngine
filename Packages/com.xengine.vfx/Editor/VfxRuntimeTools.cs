@@ -18,7 +18,7 @@ using XEngine.Vector;
 namespace XEngine.VFX.Editor;
 
 /// <summary>
-/// In-process MCP tools for live Visual Effect Graph playback. Registered when
+/// In-process MCP tools for live Effect Graph playback. Registered when
 /// <c>com.xengine.vfx</c> Editor is loaded; <see cref="McpToolAssemblyScan"/> picks this assembly up.
 /// </summary>
 [McpServerToolType]

@@ -94,7 +94,7 @@ public sealed class IosBuildProfile : PlatformBuildProfile
     /// from Windows.</summary>
     public override void OnGUI(Paper paper)
     {
-        EditorGUI.SettingsRow(paper, "ios_toolchain", "Toolchain (Xcode)", () =>
+        EditorGUI.SettingsRow(paper, "ios_toolchain", XEngine.Rosetta.Loc.Get("build.ios.toolchain"), () =>
         {
             using (paper.Row("ios_toolchain_row").Height(28).RowBetween(6).Enter())
             {
@@ -105,7 +105,7 @@ public sealed class IosBuildProfile : PlatformBuildProfile
                         : EditorTheme.Ink400)
                     .FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft).TextTruncate();
-                Origami.Button(paper, "ios_toolchain_check", $"{EditorIcons.CircleInfo}  Check Xcode", () =>
+                Origami.Button(paper, "ios_toolchain_check", $"{EditorIcons.CircleInfo}  {XEngine.Rosetta.Loc.Get("build.ios.check_xcode")}", () =>
                 {
                     _xcodeCheck = new XcodeLocator().LocateAsync(new Version(16, 0))
                         .GetAwaiter().GetResult();
@@ -113,7 +113,7 @@ public sealed class IosBuildProfile : PlatformBuildProfile
             }
         }, separator: false);
 
-        EditorGUI.SettingsRow(paper, "ios_preflight", "Signing Preflight", () =>
+        EditorGUI.SettingsRow(paper, "ios_preflight", XEngine.Rosetta.Loc.Get("build.ios.signing_preflight"), () =>
         {
             bool teamIdSet = !string.IsNullOrWhiteSpace(TeamId);
             bool profileReady = SigningStyle == IosSigningStyle.Automatic

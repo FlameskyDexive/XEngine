@@ -1,0 +1,13 @@
+{
+  "name": "com.xengine.bonecloth",
+  "version": "0.1.1",
+  "displayName": "Bone Cloth",
+  "description": "Bone-chain cloth for XEngine: per-bone verlet chains with tether/distance constraints, sin-noise wind, sphere/capsule/plane colliders, and world-rotation write-back after the Animator. Scenes saved with earlier releases keep loading.",
+  "keywords": ["xengine"],
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "supportedPlatforms": [ "Windows", "Linux", "macOS", "Android", "iOS", "Web", "HarmonyOS" ],
+  "dependencies": {}
+}

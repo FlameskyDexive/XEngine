@@ -62,7 +62,7 @@ internal static class SubAssetResolver
         float unitScale = settings != null && settings.TryGet("unitScale", out EchoObject? us) ? us!.FloatValue : 1.0f;
         bool flipUVs = settings == null || !settings.TryGet("flipUVs", out EchoObject? fu) || fu!.BoolValue;
 
-        Model model = ModelImportReplay.Load(absolutePath, extension, unitScale, flipUVs);
+        Model model = ModelImportReplay.Load(absolutePath, extension, unitScale, flipUVs, settings);
 
         var subAssets = new List<SubAssetInfo>();
         var warnings = new List<string>();

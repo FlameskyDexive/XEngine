@@ -48,6 +48,14 @@ public abstract class AssetImporter
     /// </summary>
     public virtual EchoObject? DefaultSettings() => null;
 
+    /// <summary>Settings written when creating a new companion meta. Existing metas still
+    /// receive only <see cref="DefaultSettings"/> as import-time missing-field fallbacks.</summary>
+    public virtual EchoObject? NewAssetSettings() => DefaultSettings();
+
+    /// <summary>Optional new-meta settings for watcher-discovered source files. Null keeps the
+    /// historical watcher behavior; importers opt in when their new metadata has a distinct contract.</summary>
+    public virtual EchoObject? NewWatchedAssetSettings() => null;
+
     /// <summary>
     /// When true, files handled by this importer are not real runtime assets and are excluded from
     /// build packaging (e.g. scripts, plugins, assembly definitions). Plugins are still shipped, but

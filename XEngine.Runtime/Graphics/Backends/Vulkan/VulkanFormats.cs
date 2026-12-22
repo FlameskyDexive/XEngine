@@ -153,6 +153,10 @@ internal static class VulkanFormats
             (VertexFormat.VertexType.Int, 1, _) => Format.R32Sint,
             (VertexFormat.VertexType.Int, 2, _) => Format.R32G32Sint,
             (VertexFormat.VertexType.Int, 4, _) => Format.R32G32B32A32Sint,
+            (VertexFormat.VertexType.UnsignedInt, 1, _) => Format.R32Uint,
+            (VertexFormat.VertexType.UnsignedInt, 2, _) => Format.R32G32Uint,
+            (VertexFormat.VertexType.UnsignedInt, 3, _) => Format.R32G32B32Uint,
+            (VertexFormat.VertexType.UnsignedInt, 4, _) => Format.R32G32B32A32Uint,
             _ => Format.R32G32B32A32Sfloat,
         };
     }

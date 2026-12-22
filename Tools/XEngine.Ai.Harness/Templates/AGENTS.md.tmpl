@@ -77,3 +77,13 @@ the editor's simulated mode.**
    （CollectPath 覆盖该资产目录），代码经 `AssetRef<T>` / `AssetDatabase.Get(guid)` 加载，并在
    编辑器 Play（模拟加载，无需出包）里验证——未配置收集器的资产编辑器里能加载，打进
    AssetBundle 包体后不存在。
+
+## AI game pipeline
+
+For a complete deterministic vertical slice, start with `game-init` and read the resulting
+`.xengine/game.json`. Run `game-assemble` to materialize mock-first assets, the entry scene,
+controller script and frame-indexed replay. Use `game-verify` to collect build/headless/capture,
+logs, performance budgets, asset hashes and journal evidence. `game-package` creates a stable zip
+containing the manifest, replay, generated game content and acceptance report. The live editor adds
+`runtime_input`, `runtime_wait`, `runtime_assert`, `runtime_capture` and `runtime_stats` for the
+same QA contract.

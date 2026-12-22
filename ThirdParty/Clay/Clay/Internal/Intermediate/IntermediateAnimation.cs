@@ -11,6 +11,7 @@ namespace XEngine.Clay.Internal.Intermediate;
 internal sealed class IntermediateAnimation
 {
     public string Name { get; set; } = string.Empty;
+    public float FrameRate { get; set; }
     public List<IntermediateAnimationBinding> Bindings { get; } = new();
 }
 

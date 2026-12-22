@@ -2,6 +2,11 @@ Shader "Default/SpriteLit"
 
 Variants
 {
+    Variant("HAS_UV")
+    Variant("HAS_UV", "HAS_COLORS")
+    Variant("GPU_INSTANCING")
+    Variant("GPU_INSTANCING", "HAS_UV")
+    Variant("GPU_INSTANCING", "HAS_UV", "HAS_COLORS")
 }
 
 Properties
@@ -34,7 +39,13 @@ Pass "SpriteLit"
 			void main()
 			{
 				gl_Position = TransformClip(vertexPosition);
-				texCoord0 = vertexTexCoord0 * _Tiling + _Offset;
+				vec2 uv = vertexTexCoord0;
+#ifdef GPU_INSTANCING
+				vec4 uvRect = GetInstanceCustomData();
+				if (uvRect.z != 0.0 || uvRect.w != 0.0)
+					uv = uv * uvRect.zw + uvRect.xy;
+#endif
+				texCoord0 = uv * _Tiling + _Offset;
 				vColor = GetInstanceColor();
 			}
 		}
@@ -51,14 +62,16 @@ Pass "SpriteLit"
 			uniform sampler2D _MainTex;
 			uniform sampler2D _LightTexture2D;
 			uniform vec4 _MainColor;
+			uniform float _MainTex_SrgbDecode;
 
 			void main()
 			{
-				vec4 albedo = texture(_MainTex, texCoord0) * vColor * _MainColor;
-				vec3 baseColor = gammaToLinearSpace(albedo.rgb);
+				vec4 texSample = texture(_MainTex, texCoord0);
+				vec4 tint = vColor * _MainColor;
+				vec3 baseColor = XEngineDecodeTextureColor(texSample.rgb, _MainTex_SrgbDecode) * XEngineToWorkingSpace(tint.rgb);
 				vec2 screenUv = gl_FragCoord.xy / _ScreenParams.xy;
 				vec3 light = texture(_LightTexture2D, screenUv).rgb;
-				fragColor = vec4(baseColor * light, albedo.a);
+				fragColor = vec4(baseColor * light, texSample.a * tint.a);
 			}
 		}
 	ENDGLSL
@@ -66,19 +79,26 @@ Pass "SpriteLit"
 	SLANGPROGRAM
 		Vertex
 		{
+			#define XENGINE_STANDARD_INSTANCE_VERTEX
 			#include "XEngineCG"
 
-			cbuffer UnlitMaterial : register(b2)
+			cbuffer SpriteMaterial : register(b2)
 			{
 				float2 _Tiling;
 				float2 _Offset;
 				float4 _MainColor;
+				float _MainTex_SrgbDecode;
+				float3 _SpritePadding;
 			};
 
 			struct VSInput
 			{
 				float3 vertexPosition : POSITION;
 				float2 vertexTexCoord0 : TEXCOORD0;
+#ifdef HAS_COLORS
+				float4 vertexColor : COLOR0;
+#endif
+				XENGINE_INSTANCE_ATTRIBUTES
 			};
 
 			struct VSOutput
@@ -90,10 +110,22 @@ Pass "SpriteLit"
 
 			VSOutput main(VSInput input)
 			{
+				XENGINE_SETUP_INSTANCE(input);
 				VSOutput o;
 				o.position = TransformClip(input.vertexPosition);
-				o.texCoord0 = input.vertexTexCoord0 * _Tiling + _Offset;
-				o.vColor = GetInstanceColor();
+				float2 uv = input.vertexTexCoord0;
+#ifdef GPU_INSTANCING
+				float4 uvRect = GetInstanceCustomData();
+				if (uvRect.z != 0.0 || uvRect.w != 0.0)
+					uv = uv * uvRect.zw + uvRect.xy;
+#endif
+				o.texCoord0 = uv * _Tiling + _Offset;
+#ifdef HAS_COLORS
+				float4 meshColor = input.vertexColor;
+#else
+				float4 meshColor = float4(1.0, 1.0, 1.0, 1.0);
+#endif
+				o.vColor = meshColor * GetInstanceColor();
 				return o;
 			}
 		}
@@ -102,11 +134,13 @@ Pass "SpriteLit"
 		{
 			#include "XEngineCG"
 
-			cbuffer UnlitMaterial : register(b2)
+			cbuffer SpriteMaterial : register(b2)
 			{
 				float2 _Tiling;
 				float2 _Offset;
 				float4 _MainColor;
+				float _MainTex_SrgbDecode;
+				float3 _SpritePadding;
 			};
 
 			Texture2D _MainTex : register(t0);
@@ -123,11 +157,12 @@ Pass "SpriteLit"
 
 			float4 main(PSInput input) : SV_Target
 			{
-				float4 albedo = _MainTex.Sample(_MainTexSampler, input.texCoord0) * input.vColor * _MainColor;
-				float3 baseColor = gammaToLinearSpace(albedo.rgb);
+				float4 texSample = _MainTex.Sample(_MainTexSampler, input.texCoord0);
+				float4 tint = input.vColor * _MainColor;
+				float3 baseColor = XEngineDecodeTextureColor(texSample.rgb, _MainTex_SrgbDecode) * XEngineToWorkingSpace(tint.rgb);
 				float2 screenUv = input.position.xy / _ScreenParams.xy;
 				float3 light = _LightTexture2D.Sample(_LightTexture2DSampler, screenUv).rgb;
-				return float4(baseColor * light, albedo.a);
+				return float4(baseColor * light, texSample.a * tint.a);
 			}
 		}
 	ENDSLANG

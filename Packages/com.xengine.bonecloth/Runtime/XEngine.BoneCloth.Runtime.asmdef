@@ -1,0 +1,10 @@
+{
+    "name": "XEngine.BoneCloth.Runtime",
+    "rootNamespace": "XEngine.BoneCloth",
+    "references": [ "XEngine.Runtime" ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "noEngineReferences": false
+}

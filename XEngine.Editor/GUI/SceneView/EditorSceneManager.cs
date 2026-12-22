@@ -5,7 +5,9 @@ using XEngine.Echo;
 using XEngine.Editor.Importers;
 
 using XEngine.Runtime;
+using XEngine.Animation;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.Rendering;
 using XEngine.Editor.GUI.Panels;
 using XEngine.Editor.Projects.Settings;
 using XEngine.Editor.Core;
@@ -37,11 +39,42 @@ public static class EditorSceneManager
             if (value)
             {
                 s_changeVersion++;
+                if (!Application.IsPlaying && Scene.Current is Scene scene)
+                    NotifyEditModeStaticBatches(scene);
                 // Scene edits also affect idle/detached Inspectors and Hierarchies. Input
                 // only wakes its own surface, and an already-dirty scene can change again.
                 EditorApplication.Instance?.InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint);
             }
         }
+    }
+
+    private static void NotifyEditModeStaticBatches(Scene scene)
+    {
+        var selected = Selection.Selected;
+        if (selected.Count == 0)
+        {
+            scene.InvalidateStaticBatches();
+            return;
+        }
+        for (int i = 0; i < selected.Count; i++)
+        {
+            if (selected[i] is not GameObject go)
+            {
+                scene.InvalidateStaticBatches();
+                return;
+            }
+            MarkStaticSubtreeDirty(scene, go);
+        }
+    }
+
+    private static void MarkStaticSubtreeDirty(Scene scene, GameObject go)
+    {
+        if (go.IsDisposed) return;
+        if (go.IsStatic)
+            scene.MarkStaticDirty(go);
+        var children = go.Children;
+        for (int i = 0; i < children.Count; i++)
+            MarkStaticSubtreeDirty(scene, children[i]);
     }
 
     /// <summary>Monotonic editor-scene version used by cached preview views.</summary>
@@ -194,12 +227,50 @@ public static class EditorSceneManager
         => EditorRegistries.DispatchDoubleClick(relativePath, guid);
 
     [AssetDoubleClickHandler(".scene")]
-    private static bool OpenSceneHandler(string relativePath, Guid guid) => OpenScene(relativePath);
+    private static bool OpenSceneHandler(string relativePath, Guid guid)
+    {
+        SceneFileCommands.Open(relativePath);
+        return true;
+    }
 
     [AssetDoubleClickHandler(".prefab")]
     private static bool OpenPrefabHandler(string relativePath, Guid guid)
     {
         PrefabEditingMode.Enter(guid);
+        return true;
+    }
+
+    [AssetDoubleClickHandler(".shadergraph")]
+    private static bool OpenShaderGraphHandler(string relativePath, Guid guid)
+    {
+        if (AssetDatabase.Get(guid) is not ShaderGraphAsset graph) return false;
+        ShaderGraphWindow.OpenGraph(graph);
+        return true;
+    }
+
+    [AssetDoubleClickHandler(".anim")]
+    private static bool OpenAnimationClipHandler(string relativePath, Guid guid) => OpenAnimationClip(guid);
+
+    internal static bool OpenAnimationClip(Guid guid)
+    {
+        if (AssetDatabase.Get(guid) is not AnimationClip clip) return false;
+        var app = EditorApplication.Instance;
+        if (app == null) return false;
+        app.OpenPanel(typeof(AnimationClipWindow));
+        if (app.FindOpenPanel(typeof(AnimationClipWindow)) is not AnimationClipWindow window) return false;
+        window.SetClip(clip);
+        return true;
+    }
+
+    [AssetDoubleClickHandler(".controller")]
+    private static bool OpenAnimatorControllerHandler(string relativePath, Guid guid)
+    {
+        if (AssetDatabase.Get(guid) is not AnimatorController controller) return false;
+        var app = EditorApplication.Instance;
+        if (app == null) return false;
+        app.OpenPanel(typeof(AnimatorWindow));
+        if (app.FindOpenPanel(typeof(AnimatorWindow)) is not AnimatorWindow window) return false;
+        window.SetController(controller);
         return true;
     }
 
@@ -209,10 +280,9 @@ public static class EditorSceneManager
         Undo.CommitNumericEdits();
 
         string absolutePath = Path.Combine(Project.Current.AssetsPath, relativePath);
-        Directory.CreateDirectory(Path.GetDirectoryName(absolutePath)!);
-
         try
         {
+            Directory.CreateDirectory(Path.GetDirectoryName(absolutePath)!);
             var echo = Serializer.Serialize(typeof(object), Scene.Current);
             if (echo == null)
             {

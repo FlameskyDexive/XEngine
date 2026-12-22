@@ -20,6 +20,10 @@ public sealed class AudioClip : EngineObject, ISerializable
     private UInt64 dataSize;
     private UInt64 hashCode;
     private bool streamFromDisk;
+    private int sampleRate;
+    private int channels;
+    private double lengthSeconds;
+    private bool forceToMono;
 
     // Echo creates an empty instance before restoring the cached encoded data.
     private AudioClip()
@@ -54,6 +58,34 @@ public sealed class AudioClip : EngineObject, ISerializable
     public bool StreamFromDisk
     {
         get { EnsureNotDisposed(); return streamFromDisk; }
+    }
+
+    /// <summary>Decoded sample rate in Hz captured during import, or 0 when unavailable.</summary>
+    public int SampleRate
+    {
+        get { EnsureNotDisposed(); return sampleRate; }
+        set { EnsureNotDisposed(); sampleRate = Math.Max(0, value); }
+    }
+
+    /// <summary>Decoded channel count captured during import, or 0 when unavailable.</summary>
+    public int Channels
+    {
+        get { EnsureNotDisposed(); return channels; }
+        set { EnsureNotDisposed(); channels = Math.Max(0, value); }
+    }
+
+    /// <summary>Decoded duration in seconds captured during import, or 0 when unavailable.</summary>
+    public double LengthSeconds
+    {
+        get { EnsureNotDisposed(); return lengthSeconds; }
+        set { EnsureNotDisposed(); lengthSeconds = value > 0 && double.IsFinite(value) ? value : 0; }
+    }
+
+    /// <summary>True when the clip was imported with Force To Mono enabled.</summary>
+    public bool ForceToMono
+    {
+        get { EnsureNotDisposed(); return forceToMono; }
+        set { EnsureNotDisposed(); forceToMono = value; }
     }
 
     /// <summary>
@@ -180,8 +212,12 @@ public sealed class AudioClip : EngineObject, ISerializable
 
     public void Serialize(ref EchoObject compound, SerializationContext ctx)
     {
-        // Save the name
+        // Save the name and optional decoded import metadata
         compound.Add("Name", new EchoObject(clipName ?? string.Empty));
+        if (sampleRate > 0) compound.Add("SampleRate", new EchoObject(sampleRate));
+        if (channels > 0) compound.Add("Channels", new EchoObject(channels));
+        if (lengthSeconds > 0) compound.Add("LengthSeconds", new EchoObject(lengthSeconds));
+        if (forceToMono) compound.Add("ForceToMono", new EchoObject(true));
 
         // Check if this is a file-based clip
         bool isFileBased = !string.IsNullOrEmpty(filePath);
@@ -224,8 +260,12 @@ public sealed class AudioClip : EngineObject, ISerializable
 
     public void Deserialize(EchoObject value, SerializationContext ctx)
     {
-        // Restore the name
+        // Restore the name and optional decoded metadata (absent in legacy v2 clips)
         clipName = value["Name"].StringValue;
+        sampleRate = value.TryGet("SampleRate", out EchoObject? sr) ? Math.Max(0, sr.IntValue) : 0;
+        channels = value.TryGet("Channels", out EchoObject? ch) ? Math.Max(0, ch.IntValue) : 0;
+        lengthSeconds = value.TryGet("LengthSeconds", out EchoObject? len) && double.IsFinite(len.DoubleValue) && len.DoubleValue > 0 ? len.DoubleValue : 0;
+        forceToMono = value.TryGet("ForceToMono", out EchoObject? mono) && mono.BoolValue;
 
         bool isFileBased = value["IsFileBased"].BoolValue;
 

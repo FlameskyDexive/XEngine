@@ -4,6 +4,7 @@
 using System;
 
 using XEngine.Runtime;
+using XEngine.Runtime.Resources;
 
 namespace XEngine.Editor.GUI;
 
@@ -12,9 +13,11 @@ public sealed class PreviewWidget : IDisposable
 {
     private PreviewRenderer? _renderer;
     private EngineObject? _last;
+    private AssetBackendBase? _lastBackend;
     private readonly int _width;
     private readonly int _height;
     private readonly bool _showGrid;
+    internal PreviewRenderer? Current => _renderer;
 
     public PreviewWidget(int width = 256, int height = 256, bool showGrid = false)
     {
@@ -30,10 +33,15 @@ public sealed class PreviewWidget : IDisposable
             _renderer = new PreviewRenderer(_width, _height);
             _renderer.ShowGrid = _showGrid;
         }
-        if (_last != subject)
+        if (_last != subject || !ReferenceEquals(_lastBackend, AssetDatabase.Current))
         {
+            bool rebind = ReferenceEquals(_lastBackend, AssetDatabase.Current)
+                && _last is Material oldMaterial && subject is Material material
+                && material.AssetID != Guid.Empty && oldMaterial.AssetID == material.AssetID
+                && _renderer.TryRebindMaterial(material);
             _last = subject;
-            setup(_renderer);
+            _lastBackend = AssetDatabase.Current;
+            if (!rebind) setup(_renderer);
         }
         return _renderer;
     }
@@ -47,5 +55,6 @@ public sealed class PreviewWidget : IDisposable
         _renderer?.Dispose();
         _renderer = null;
         _last = null;
+        _lastBackend = null;
     }
 }

@@ -11,6 +11,8 @@ using XEngine.Editor.Core;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Packages;
 using XEngine.Editor.Theming;
+using XEngine.Editor.UI;
+using XEngine.Editor.UI.Rendering;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
@@ -21,8 +23,40 @@ using TextAlignment = XEngine.PaperUI.TextAlignment;
 namespace XEngine.Editor.GUI.Panels;
 
 /// <summary>Catalog-backed, dockable package browser modeled after the Unity 6 package workflow.</summary>
-public sealed class PackageManagerPanel : DockPanel
+public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
 {
+    private UiPaperSubtreeRegion? _workspacePaintRegion;
+    private Paper? _paintRegionPaper;
+    private readonly UiMemoryBudget _paintGeometryBudget = new(4 * 1024 * 1024);
+    private readonly UiMemoryBudget _paintAtlasBudget = new(8 * 1024 * 1024);
+
+    public void OnScriptReloadCleanup()
+    {
+        _workspacePaintRegion?.Dispose();
+        _workspacePaintRegion = null;
+        _paintRegionPaper = null;
+    }
+
+    public override void OnClosed() => OnScriptReloadCleanup();
+
+    private void AttachPaintRegion(Paper paper)
+    {
+        if (!Program.SettingsPaintIncremental || !paper.Renderer.SupportsRenderLayers) return;
+        if (!ReferenceEquals(_paintRegionPaper, paper))
+        {
+            _workspacePaintRegion?.Dispose();
+            _workspacePaintRegion = null;
+            _paintRegionPaper = paper;
+        }
+        if (_workspacePaintRegion == null)
+        {
+            paper.StabilizeFontAtlasBeforeRender = true;
+            paper.Canvas.EnableFontAtlasRetirement();
+            _workspacePaintRegion = new UiPaperSubtreeRegion(paper, _paintGeometryBudget, _paintAtlasBudget, 512,
+                shareHostFonts: true, compareVisualState: true);
+        }
+        _workspacePaintRegion.Attach(paper.CurrentParent);
+    }
     private const string All = "all";
     private const string InProject = "in-project";
     private const string Updates = "updates";
@@ -32,6 +66,9 @@ public sealed class PackageManagerPanel : DockPanel
     private const string Embedded = "embedded";
     private const string Local = "local";
     private const string Git = "git";
+    internal const string SortAscendingOption = "Name (asc)";
+    internal const string SortDescendingOption = "Name (desc)";
+    internal const float DetailTabHorizontalPadding = 10f;
     private const float FooterHeight = 25f;
 
     private readonly List<PackageCatalogEntry> _filtered = new();
@@ -62,6 +99,7 @@ public sealed class PackageManagerPanel : DockPanel
     {
         FontFile? font = EditorTheme.DefaultFont;
         if (font == null) return;
+        OrigamiSettingsChromeStyle chrome = EditorTheme.SettingsChrome;
         if (Project.Current == null)
         {
             EditorGUI.EmptyState(paper, "pmw_no_project", "Open a project to manage packages.", font);
@@ -71,7 +109,7 @@ public sealed class PackageManagerPanel : DockPanel
         if (_snapshot == null && !_refreshing)
             RequestRefresh();
 
-        DrawToolbar(paper, font, width);
+        DrawToolbar(paper, font, width, chrome);
         PackageManagerLayout layout = ComputeLayout(width, height);
         float workspaceHeight = layout.WorkspaceHeight;
         bool compact = layout.Compact;
@@ -81,6 +119,7 @@ public sealed class PackageManagerPanel : DockPanel
 
         using (paper.Row("pmw_workspace").Width(width).Height(workspaceHeight).Clip().Enter())
         {
+            AttachPaintRegion(paper);
             if (!compact)
             {
                 DrawRail(paper, font, railWidth, workspaceHeight);
@@ -100,31 +139,51 @@ public sealed class PackageManagerPanel : DockPanel
             : !string.IsNullOrWhiteSpace(_status)
                 ? _status
                 : $"{_snapshot?.Entries.Count ?? 0} packages in catalog";
-        paper.Box("pmw_footer").Width(width).Height(FooterHeight).Padding(9, 9, 0, 0)
+        paper.Box("pmw_footer").Width(width).Height(FooterHeight).Padding(chrome.RailPadding + 1, chrome.RailPadding + 1, 0, 0)
             .Text(footer, font).TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
             .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
     }
 
-    private void DrawToolbar(Paper paper, FontFile font, float width)
+    private void DrawToolbar(Paper paper, FontFile font, float width, OrigamiSettingsChromeStyle chrome)
     {
-        using (paper.Row("pmw_toolbar").Width(width).Height(66).Padding(8, 8, 6, 4).RowBetween(6).Enter())
+        using (paper.Row("pmw_toolbar").Width(width).Height(chrome.ToolbarHeight)
+            .Padding(chrome.RailPadding, chrome.RailPadding, 5, 5).RowBetween(6)
+            .BackgroundColor(chrome.ToolbarBackground).Enter())
         {
             Origami.SearchField(paper, "pmw_search", _search, value => _search = value, "Search packages...")
-                .Width(UnitValue.StretchOne).Show();
-            Origami.Button(paper, "pmw_sort", $"{EditorIcons.Sort} {(_sortAscending ? "A-Z" : "Z-A")}",
-                () => _sortAscending = !_sortAscending).Width(74).Show();
+                .Width(UnitValue.StretchOne).Height(chrome.ToolbarHeight - 10).Show();
+            Origami.Button(paper, "pmw_sort", SortLabel(_sortAscending),
+                    () => Origami.ContextMenuAtPointer(BuildSortMenu))
+                .TrailingIcon(EditorIcons.ChevronDown).Height(chrome.ToolbarHeight - 10).Show();
             Origami.Button(paper, "pmw_clear", EditorIcons.Filter, () =>
             {
                 _search = "";
                 _filter = All;
-            }).Width(30).Tooltip("Clear filters").Show();
+            }).Width(30).Height(chrome.ToolbarHeight - 10).Tooltip("Clear filters").Show();
         }
     }
 
+    private void BuildSortMenu(ContextBuilder menu)
+    {
+        menu.Item(SortAscendingOption, () => SelectSortOption(ascending: true), on: _sortAscending)
+            .Item(SortDescendingOption, () => SelectSortOption(ascending: false), on: !_sortAscending);
+    }
+
+    internal bool SortAscending => _sortAscending;
+
+    internal void SelectSortOption(bool ascending) => _sortAscending = ascending;
+
+    internal static string SortLabel(bool ascending) => $"Sort: Name ({(ascending ? "asc" : "desc")})";
+
+    internal static Comparison<PackageCatalogEntry> NameComparer(bool ascending)
+        => ascending ? CompareAscending : CompareDescending;
+
     private void DrawRail(Paper paper, FontFile font, float width, float height)
     {
-        using (paper.Column("pmw_rail").Width(width).Height(height).Padding(8, 8, 8, 8)
-            .BackgroundColor(EditorTheme.Neutral200).ColBetween(2).Enter())
+        OrigamiSettingsChromeStyle chrome = EditorTheme.SettingsChrome;
+        using (paper.Column("pmw_rail").Width(width).Height(height)
+            .Padding(chrome.RailPadding, chrome.RailPadding, 8, 8)
+            .BackgroundColor(chrome.RailBackground).ColBetween(2).Enter())
         {
             RailHeader(paper, font, "Project", "project");
             RailItem(paper, font, "all", "All Packages", EditorIcons.BoxOpen, All, Count(All), width);
@@ -146,25 +205,27 @@ public sealed class PackageManagerPanel : DockPanel
 
     private static void RailHeader(Paper paper, FontFile font, string label, string id)
         => paper.Box("pmw_rail_header_" + id).Height(24).Padding(5, 5, 0, 0)
-            .Text(label.ToUpperInvariant(), font).TextColor(EditorTheme.InkDim)
+            .Text(label.ToUpperInvariant(), font).TextColor(EditorTheme.SettingsChrome.MutedText)
             .FontSize(EditorTheme.FontSizeSmall - 1).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
 
     private void RailItem(Paper paper, FontFile font, string id, string label, string icon,
         string filter, int count, float width)
     {
+        OrigamiSettingsChromeStyle chrome = EditorTheme.SettingsChrome;
         bool selected = _filter == filter;
-        using (paper.Row("pmw_rail_" + id).Width(width - 16f).Height(28).Rounded(4).Padding(6, 6, 0, 0)
-            .BackgroundColor(selected ? EditorTheme.Selected : System.Drawing.Color.Transparent)
-            .Hovered.BackgroundColor(selected ? EditorTheme.Selected : EditorTheme.Hover).End()
+        using (paper.Row("pmw_rail_" + id).Width(width - chrome.RailPadding * 2f).Height(chrome.RailRowHeight)
+            .Rounded(4).Padding(6, 6, 0, 0)
+            .BackgroundColor(selected ? chrome.SelectionBackground : System.Drawing.Color.Transparent)
+            .Hovered.BackgroundColor(selected ? chrome.SelectionBackground : chrome.HoverBackground).End()
             .OnClick(filter, (value, _) => _filter = value).Enter())
         {
-            paper.Box("pmw_rail_icon_" + id).Width(16).Height(28).Text(icon, font)
+            paper.Box("pmw_rail_icon_" + id).Width(16).Height(chrome.RailRowHeight).Text(icon, font)
                 .TextColor(selected ? EditorTheme.AccentText : EditorTheme.Ink300)
                 .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter).IsNotInteractable();
-            paper.Box("pmw_rail_label_" + id).Width(UnitValue.StretchOne).Height(28).Margin(7, 0, 0, 0)
+            paper.Box("pmw_rail_label_" + id).Width(UnitValue.StretchOne).Height(chrome.RailRowHeight).Margin(7, 0, 0, 0)
                 .Text(label, font).TextColor(selected ? EditorTheme.Ink500 : EditorTheme.Ink300)
                 .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
-            paper.Box("pmw_rail_count_" + id).Width(27).Height(28).Text(count.ToString(), font)
+            paper.Box("pmw_rail_count_" + id).Width(27).Height(chrome.RailRowHeight).Text(count.ToString(), font)
                 .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
                 .Alignment(TextAlignment.MiddleRight).IsNotInteractable();
         }
@@ -179,7 +240,8 @@ public sealed class PackageManagerPanel : DockPanel
             _selectedVersion = DefaultSelectedVersion(_filtered[0]);
         }
 
-        using (paper.Column("pmw_list_panel").Width(width).Height(height).BackgroundColor(EditorTheme.Neutral300).Enter())
+        using (paper.Column("pmw_list_panel").Width(width).Height(height)
+            .BackgroundColor(EditorTheme.SettingsChrome.ContentBackground).Enter())
         {
             paper.Box("pmw_list_title").Height(34).Padding(10, 10, 0, 0).Text("Packages", font)
                 .TextColor(EditorTheme.Ink500).FontSize(EditorTheme.FontSize)
@@ -206,8 +268,8 @@ public sealed class PackageManagerPanel : DockPanel
         string version = entry.InstalledVersion ?? entry.LatestVersion ?? "unknown";
         string state = StateLabel(entry.State);
         using (paper.Row($"pmw_row_{index}").Height(42).Rounded(3).Padding(8, 7, 0, 0)
-            .BackgroundColor(selected ? EditorTheme.Selected : System.Drawing.Color.Transparent)
-            .Hovered.BackgroundColor(selected ? EditorTheme.Selected : EditorTheme.Hover).End()
+            .BackgroundColor(selected ? EditorTheme.SettingsChrome.SelectionBackground : System.Drawing.Color.Transparent)
+            .Hovered.BackgroundColor(selected ? EditorTheme.SettingsChrome.SelectionBackground : EditorTheme.SettingsChrome.HoverBackground).End()
             .OnClick(entry.Name, (name, _) => SelectPackage(name)).Enter())
         {
             paper.Box($"pmw_row_icon_{index}").Width(18).Height(42).Text(EditorIcons.Box, font)
@@ -227,7 +289,8 @@ public sealed class PackageManagerPanel : DockPanel
     private void DrawDetails(Paper paper, FontFile font, float width, float height)
     {
         PackageCatalogEntry? entry = FindEntry(_selectedPackage);
-        using (paper.Column("pmw_details").Width(width).Height(height).BackgroundColor(EditorTheme.Neutral200).Enter())
+        using (paper.Column("pmw_details").Width(width).Height(height)
+            .BackgroundColor(EditorTheme.SettingsChrome.ContentBackground).Enter())
         {
             if (entry == null)
             {
@@ -257,7 +320,7 @@ public sealed class PackageManagerPanel : DockPanel
                 DetailTab(paper, font, "Dependencies");
                 DetailTab(paper, font, "Samples");
             }
-            paper.Box("pmw_detail_line").Height(1).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
+            paper.Box("pmw_detail_line").Height(1).BackgroundColor(EditorTheme.SettingsChrome.Divider).IsNotInteractable();
 
             Origami.ScrollView(paper, "pmw_detail_scroll", width, MathF.Max(80, height - 143f)).Body(() =>
             {
@@ -329,17 +392,26 @@ public sealed class PackageManagerPanel : DockPanel
 
     private static void LinkButton(Paper paper, string id, string label, string icon, string root, string? url, bool compact)
         => Origami.Button(paper, "pmw_link_" + id, compact ? icon : label, () => OpenPackageLink(root, url))
-            .Width(compact ? 28 : UnitValue.Auto).Ghost().Tooltip(label)
+            // Keep the three Unity Package Manager links in stable slots. Auto-sized labels can
+            // consume the trailing detail width and clip the last link at the common 1180px host
+            // size, especially with localized text.
+            .Width(compact ? 28 : label switch
+            {
+                "Changelog" => 82,
+                "License" => 62,
+                _ => 54,
+            }).Ghost().Tooltip(label)
             .Disabled(string.IsNullOrWhiteSpace(url)).Show();
 
     private void DetailTab(Paper paper, FontFile font, string tab)
     {
         bool selected = _tab == tab;
-        paper.Box("pmw_tab_" + tab.ToLowerInvariant()).Width(UnitValue.Auto).Height(30).Padding(8, 8, 0, 0)
+        paper.Box("pmw_tab_" + tab.ToLowerInvariant()).Width(UnitValue.Auto).Height(30)
+            .Padding(DetailTabHorizontalPadding, DetailTabHorizontalPadding, 0, 0)
             .Text(tab, font).TextColor(selected ? EditorTheme.Ink500 : EditorTheme.Ink300)
             .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter)
-            .BackgroundColor(selected ? EditorTheme.Selected : System.Drawing.Color.Transparent)
-            .Hovered.BackgroundColor(selected ? EditorTheme.Selected : EditorTheme.Hover).End()
+            .BackgroundColor(selected ? EditorTheme.SettingsChrome.SelectionBackground : System.Drawing.Color.Transparent)
+            .Hovered.BackgroundColor(selected ? EditorTheme.SettingsChrome.SelectionBackground : EditorTheme.SettingsChrome.HoverBackground).End()
             .OnClick(tab, (value, _) => _tab = value);
     }
 
@@ -433,7 +505,7 @@ public sealed class PackageManagerPanel : DockPanel
                             .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                     }
                     PackageSample captured = sample;
-                    Origami.Button(paper, "pmw_sample_import_" + i, "Import", () => ImportSample(entry, captured))
+                    Origami.Button(paper, "pmw_sample_import_" + i, XEngine.Rosetta.Loc.Get("package.import"), () => ImportSample(entry, captured))
                         .Width(68).Disabled(entry.Resolved == null || _refreshing || _operating).Show();
                 }
             }
@@ -450,12 +522,22 @@ public sealed class PackageManagerPanel : DockPanel
 
     private async XTaskVoid RefreshAsync(Project project)
     {
+        PackageCatalogSnapshot? localSnapshot = null;
         PackageCatalogSnapshot? snapshot = null;
         string? error = null;
         try
         {
             await XTask.SwitchToThreadPool();
-            // Local build first, then npm registry search + packuments (update detection).
+            // Publish the local project/built-in catalog before touching the network. Unity's
+            // Package Manager keeps the project view usable while the remote registry refreshes;
+            // waiting for a registry timeout here made every backend look permanently empty.
+            localSnapshot = PackageCatalog.Build(project);
+            await XTask.SwitchToMainThread();
+            if (Project.Current == project)
+                _snapshot = localSnapshot;
+
+            await XTask.SwitchToThreadPool();
+            // Continue with npm registry search + packuments (update detection).
             snapshot = await PackageCatalog.BuildWithRemoteAsync(project);
         }
         catch (Exception ex)
@@ -592,7 +674,7 @@ public sealed class PackageManagerPanel : DockPanel
                 continue;
             _filtered.Add(entry);
         }
-        _filtered.Sort(_sortAscending ? CompareAscending : CompareDescending);
+        _filtered.Sort(NameComparer(_sortAscending));
     }
 
     private bool MatchesFilter(PackageCatalogEntry entry) => _filter switch
@@ -694,9 +776,10 @@ public sealed class PackageManagerPanel : DockPanel
 
     internal static PackageManagerLayout ComputeLayout(float width, float height)
     {
-        float workspaceHeight = MathF.Max(180f, height - 66f - FooterHeight);
-        bool compact = width < 700f;
-        float railWidth = compact ? 0f : Math.Clamp(width * 0.2f, 150f, 190f);
+        OrigamiSettingsChromeStyle chrome = EditorTheme.SettingsChrome;
+        float workspaceHeight = MathF.Max(180f, height - chrome.ToolbarHeight - FooterHeight);
+        bool compact = width < chrome.CompactBreakpoint;
+        float railWidth = compact ? 0f : Math.Clamp(width * 0.2f, chrome.RailWidth - 22f, chrome.RailWidth + 18f);
         float listWidth = compact ? Math.Clamp(width * 0.42f, 190f, 280f) : Math.Clamp(width * 0.32f, 230f, 340f);
         float gutter = compact ? 1f : 2f;
         float detailWidth = MathF.Max(220f, width - railWidth - listWidth - gutter);

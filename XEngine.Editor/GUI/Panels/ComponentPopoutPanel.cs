@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Text.Json.Nodes;
 
 using XEngine.OrigamiUI;
 using XEngine.Editor.Inspector;
@@ -18,13 +19,15 @@ namespace XEngine.Editor.GUI.Panels;
 /// </summary>
 public class ComponentPopoutPanel : DockPanel
 {
-    private readonly Guid _goIdentifier;
-    private readonly Guid _compIdentifier;
-    private readonly string _compTypeName;
+    private Guid _goIdentifier;
+    private Guid _compIdentifier;
+    private string _compTypeName;
     private string _displayTitle;
+    private bool _collapsed;
 
     public override string Title => _displayTitle;
     public override string Icon => EditorIcons.ArrowUpRightFromSquare;
+    public override XEngine.Vector.Float2 MinimumSize => new(320f, 260f);
 
     public ComponentPopoutPanel(Guid goIdentifier, Guid compIdentifier, string compTypeName)
     {
@@ -34,8 +37,42 @@ public class ComponentPopoutPanel : DockPanel
         _displayTitle = compTypeName;
     }
 
-    // Parameterless constructor for serialization fallback (won't be useful but prevents crashes)
+    // Dock layout restoration creates panels without constructor arguments; RestoreState supplies the target.
     public ComponentPopoutPanel() : this(Guid.Empty, Guid.Empty, "Component") { }
+
+    public override bool SerializeState(JsonObject state)
+    {
+        state["gameObjectIdentifier"] = _goIdentifier.ToString("D");
+        state["componentIdentifier"] = _compIdentifier.ToString("D");
+        state["componentTypeName"] = _compTypeName;
+        state["collapsed"] = _collapsed;
+        return true;
+    }
+
+    public override void RestoreState(JsonObject state)
+    {
+        if (TryReadGuid(state, "gameObjectIdentifier", out Guid goIdentifier))
+            _goIdentifier = goIdentifier;
+        if (TryReadGuid(state, "componentIdentifier", out Guid compIdentifier))
+            _compIdentifier = compIdentifier;
+        if (state["componentTypeName"] is JsonValue value
+            && value.TryGetValue<string>(out string? typeName)
+            && !string.IsNullOrWhiteSpace(typeName))
+        {
+            _compTypeName = typeName;
+            _displayTitle = typeName;
+        }
+        if (state["collapsed"] is JsonValue collapsed && collapsed.TryGetValue(out bool isCollapsed))
+            _collapsed = isCollapsed;
+    }
+
+    private static bool TryReadGuid(JsonObject state, string key, out Guid identifier)
+    {
+        identifier = Guid.Empty;
+        return state[key] is JsonValue value
+            && value.TryGetValue<string>(out string? text)
+            && Guid.TryParse(text, out identifier);
+    }
 
     public override void OnGUI(Paper paper, float width, float height)
     {
@@ -80,7 +117,8 @@ public class ComponentPopoutPanel : DockPanel
                 .FirstOrDefault() as AddComponentMenuAttribute;
             string icon = attr?.Icon ?? EditorIcons.Cube;
 
-            using (paper.Row("cpop_header").Height(28).ChildLeft(8).RowBetween(6).Enter())
+            using (paper.Row("cpop_header").Height(30).ChildLeft(8).RowBetween(6)
+                .BackgroundColor(EditorTheme.Glass).BorderColor(EditorTheme.BorderSoft).BorderWidth(1).Rounded(4).Enter())
             {
                 paper.Box("cpop_icon")
                     .Width(20).Height(28)
@@ -96,9 +134,16 @@ public class ComponentPopoutPanel : DockPanel
                     .Height(28).ChildRight(8)
                     .Text(Loc.Get("component.on", new { name = go.Name }), font).TextColor(EditorTheme.Ink400)
                     .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleRight);
+
+                Origami.IconButton(paper, "cpop_collapse", _collapsed ? EditorIcons.ChevronRight : EditorIcons.ChevronDown,
+                    () => _collapsed = !_collapsed)
+                    .Width(24).Height(24).Tooltip(_collapsed ? "Expand component" : "Collapse component").Show();
             }
 
             Origami.Separator(paper, "cpop_sep").Show();
+
+            if (_collapsed)
+                return;
 
             // Draw the component editor
             string compId = $"cpop_{comp.Identifier}";

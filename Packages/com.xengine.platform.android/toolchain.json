@@ -1,8 +1,8 @@
 {
   "manifestVersion": 1,
   "platform": "android",
-  "hostRequirement": "windows-x64",
-  "notes": "Vendor sources only in this revision; pinned mirror entries (kind=mirror, sha256 required) are appended per component once calibrated by the install pipeline. sdkmanager components install into the managed SDK root via cmdline-tools.",
+  "hostRequirement": "windows-x64|osx-arm64|osx-x64",
+  "notes": "Vendor sources for Windows x64 and macOS (arm64/x64); pinned mirror entries (kind=mirror, sha256 required) are appended per component once calibrated by the install pipeline. sdkmanager components install into the managed SDK root via cmdline-tools.",
   "components": [
     {
       "id": "jdk",
@@ -10,12 +10,28 @@
       "version": "temurin-17.0.13+11",
       "optional": false,
       "sources": [
-        { "kind": "vendor", "url": "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_x64_windows_hotspot_17.0.13_11.zip" , "sha256": "6b64255e1bd690b09a135d44ac6b0d6bd4490728a8bad81904941d2789d394c0" }
+        { "kind": "vendor", "url": "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_x64_windows_hotspot_17.0.13_11.zip", "sha256": "6b64255e1bd690b09a135d44ac6b0d6bd4490728a8bad81904941d2789d394c0" }
       ],
       "layout": "jdk/temurin-17.0.13+11",
       "stripRootSegments": 1,
       "verify": "bin/java.exe",
-      "env": { "JAVA_HOME": "{componentRoot}" }
+      "env": { "JAVA_HOME": "{componentRoot}" },
+      "hosts": {
+        "osx-arm64": {
+          "sources": [
+            { "kind": "vendor", "url": "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_aarch64_mac_hotspot_17.0.13_11.tar.gz", "sha256": "d8b2f77f755d06e81a540834c5be22ed86f3c8a51a20396606c074303f8f9e2d" }
+          ],
+          "stripRootSegments": 1,
+          "verify": "Contents/Home/bin/java"
+        },
+        "osx-x64": {
+          "sources": [
+            { "kind": "vendor", "url": "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_x64_mac_hotspot_17.0.13_11.tar.gz", "sha256": "840535070200a944a6b582d258ee84608bd25c9f2b5d1cdddb58dfadb019675a" }
+          ],
+          "stripRootSegments": 1,
+          "verify": "Contents/Home/bin/java"
+        }
+      }
     },
     {
       "id": "cmdline-tools",
@@ -23,11 +39,27 @@
       "version": "11076708",
       "optional": false,
       "sources": [
-        { "kind": "vendor", "url": "https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip" , "sha256": "4d6931209eebb1bfb7c7e8b240a6a3cb3ab24479ea294f3539429574b1eec862" }
+        { "kind": "vendor", "url": "https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip", "sha256": "4d6931209eebb1bfb7c7e8b240a6a3cb3ab24479ea294f3539429574b1eec862" }
       ],
       "layout": "sdk/cmdline-tools/latest",
       "stripRootSegments": 1,
-      "verify": "bin/sdkmanager.bat"
+      "verify": "bin/sdkmanager.bat",
+      "hosts": {
+        "osx-arm64": {
+          "sources": [
+            { "kind": "vendor", "url": "https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip", "sha256": "7bc5c72ba0275c80a8f19684fb92793b83a6b5c94d4d179fc5988930282d7e64" }
+          ],
+          "stripRootSegments": 1,
+          "verify": "bin/sdkmanager"
+        },
+        "osx-x64": {
+          "sources": [
+            { "kind": "vendor", "url": "https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip", "sha256": "7bc5c72ba0275c80a8f19684fb92793b83a6b5c94d4d179fc5988930282d7e64" }
+          ],
+          "stripRootSegments": 1,
+          "verify": "bin/sdkmanager"
+        }
+      }
     },
     {
       "id": "sdk",
@@ -35,7 +67,11 @@
       "optional": false,
       "packages": ["platform-tools", "build-tools;35.0.0", "platforms;android-36", "ndk;30.0.16248370"],
       "layout": "sdk",
-      "verify": "platform-tools/adb.exe"
+      "verify": "platform-tools/adb.exe",
+      "hosts": {
+        "osx-arm64": { "verify": "platform-tools/adb" },
+        "osx-x64": { "verify": "platform-tools/adb" }
+      }
     },
     {
       "id": "bundletool",
@@ -43,7 +79,7 @@
       "version": "1.17.0",
       "optional": true,
       "sources": [
-        { "kind": "vendor", "url": "https://github.com/google/bundletool/releases/download/1.17.0/bundletool-all-1.17.0.jar" , "sha256": "54ebee1f1de8367d9ad26b4672bfb2976b0b12142e15d683fc7b8e254fc6cc1b" }
+        { "kind": "vendor", "url": "https://github.com/google/bundletool/releases/download/1.17.0/bundletool-all-1.17.0.jar", "sha256": "54ebee1f1de8367d9ad26b4672bfb2976b0b12142e15d683fc7b8e254fc6cc1b" }
       ],
       "layout": "bundletool/bundletool.jar"
     }

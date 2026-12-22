@@ -37,7 +37,8 @@ public sealed class CircleCollider2D : Collider2D
     protected override B2ShapeId CreateShape(B2BodyId bodyId, ref B2ShapeDef def)
     {
         Float3 scale = Transform != null ? Transform.LossyScale : Float3.One;
-        var circle = new B2Circle(new B2Vec2(Offset.X, Offset.Y), ScaledRadius(scale));
+        Float2 center = LocalPointToBodyLocal(Offset);
+        var circle = new B2Circle(new B2Vec2(center.X, center.Y), ScaledRadius(scale));
         return B2Shapes.b2CreateCircleShape(bodyId, ref def, ref circle);
     }
 

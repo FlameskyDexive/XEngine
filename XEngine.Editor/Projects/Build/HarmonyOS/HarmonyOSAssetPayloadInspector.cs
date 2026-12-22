@@ -227,7 +227,11 @@ internal static class HarmonyOSAssetPayloadInspector
                 string value = key.Value ?? throw new InvalidDataException("HarmonyOS shader catalog contains an empty artifact key.");
                 string relativePath = value + ".xshader";
                 string path = GetContainedPath(shaderDirectory, relativePath);
-                if (!File.Exists(path) || !catalogFiles.Add(relativePath))
+                // The packager stores one file per distinct key, so assets with identical compile
+                // requests share an artifact: resolve and validate each file on its first mention.
+                if (!catalogFiles.Add(relativePath))
+                    continue;
+                if (!File.Exists(path))
                     throw new InvalidDataException($"HarmonyOS shader catalog does not match artifact '{relativePath}'.");
                 try
                 {

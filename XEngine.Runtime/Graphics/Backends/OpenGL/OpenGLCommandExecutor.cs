@@ -26,17 +26,47 @@ namespace XEngine.Runtime.Backends.OpenGL;
 /// Adding a new command type means adding a switch case here.
 /// </para>
 /// </summary>
-internal sealed class OpenGLCommandExecutor
+internal sealed partial class OpenGLCommandExecutor
 {
     private readonly GL _gl;
+    private float _maxTextureAnisotropy;
+    private float _maxTextureLodBias;
+
+    private void SetTextureSamplerParameters(GraphicsTexture texture, float mipBias, int anisoLevel)
+    {
+        if (_maxTextureAnisotropy == 0f)
+        {
+            _gl.GetFloat((GLEnum)0x84FD, out _maxTextureLodBias); // GL_MAX_TEXTURE_LOD_BIAS
+            _maxTextureAnisotropy = 1f;
+            if (_gl.IsExtensionPresent("GL_EXT_texture_filter_anisotropic") ||
+                _gl.IsExtensionPresent("GL_ARB_texture_filter_anisotropic"))
+                _gl.GetFloat((GLEnum)0x84FF, out _maxTextureAnisotropy); // GL_MAX_TEXTURE_MAX_ANISOTROPY
+        }
+
+        TextureTarget target = OpenGLTextureOperations.GetTarget(texture.Type);
+        OpenGLTextureOperations.Bind(_gl, texture);
+        _gl.TexParameter(target, (GLEnum)0x8501, Math.Clamp(mipBias, -_maxTextureLodBias, _maxTextureLodBias)); // GL_TEXTURE_LOD_BIAS
+        if (_maxTextureAnisotropy > 1f)
+            _gl.TexParameter(target, (GLEnum)0x84FE, Math.Min(anisoLevel, _maxTextureAnisotropy)); // GL_TEXTURE_MAX_ANISOTROPY
+    }
     private readonly OpenGLPropertyApply _propertyApply;
     private readonly OpenGLRasterStateApply _rasterStateApply;
 
-    public OpenGLCommandExecutor(GL gl)
+    public OpenGLCommandExecutor(GL gl, Action<GraphicsFrameBuffer>? deleteFramebuffer = null,
+        Action<GraphicsVertexArray>? deleteVertexArray = null, OpenGLContainerLifetime? containerLifetime = null)
     {
         _gl = gl ?? throw new ArgumentNullException(nameof(gl));
+        _deleteFramebuffer = deleteFramebuffer;
+        _deleteVertexArray = deleteVertexArray;
+        _containerLifetime = containerLifetime ?? new OpenGLContainerLifetime();
         _propertyApply = new OpenGLPropertyApply(gl);
         _rasterStateApply = new OpenGLRasterStateApply(gl);
+    }
+
+    public void Dispose()
+    {
+        ReleaseContextContainers();
+        _propertyApply.Dispose();
     }
 
     // ─────────────────────── Mirror state ───────────────────────
@@ -78,18 +108,43 @@ internal sealed class OpenGLCommandExecutor
     // (depends on how many globals + material props are bound this draw), so a
     // cached "unit X = texture Y" mapping would desync within a single frame.
 
-    // Per-uniform SetTexture opcodes can be encoded BEFORE the draw, but their
-    // texture-slot allocation must wait until AFTER PrepareDraw has bound globals
-    // and the material/instance property blocks otherwise they race for slot 0
-    // and the global walk silently overwrites the per-uniform binding. Buffer them
-    // here and flush at the tail of PrepareDraw.
-    private readonly List<(string name, GraphicsTexture tex)> _pendingDirectTextures = new(8);
+    // Direct textures remain bound until SetShader, just like scalar uniforms.
+    // Rebind the complete set after the bulk property walks on every draw: slot
+    // allocation restarts each draw, so rebinding only changed samplers aliases
+    // unchanged samplers to unrelated textures. Replace by name to bound storage.
+    private readonly List<(string name, GraphicsTexture tex, float decode)> _pendingDirectTextures = new(8);
+
+    // Dirty-tracking state for PrepareDraw: skips redundant FillShaderDefaults / ApplyGlobals /
+    // ApplyMaterial / ApplyInstance / texture-unit walks across draws sharing the same program and
+    // immutable PropertyState snapshots (Node 3 SRP-Batcher state dedup).
+    private long _glGlobalsVersion;
+    private int _glTextureUnitStateVersion;
+    private int _directTexVersion;
+    private bool _hasDirectUniformOverrides;
+    private GraphicsProgram? _lastPreparedProgram;
+    private uint _lastPreparedProgramHandle;
+    private uint _lastPreparedGlobalBufHandle;
+    private long _lastPreparedGlobalsVersion = -1;
+    private int _lastPreparedTexUnitStateVersion = -1;
+    private PropertyState? _lastPreparedMaterialProps;
+    private long _lastPreparedMaterialSnapshotId;
+    private Resources.Shader? _lastPreparedMaterialShader;
+    private int _lastPreparedMaterialTexSlotEnd;
+    private PropertyState? _lastPreparedInstanceProps;
+    private long _lastPreparedInstanceSnapshotId;
+    private int _lastPreparedDirectTexVersion = -1;
+    private int _lastPreparedDirectTexCount = -1;
+    private bool _lastPreparedHadDirectUniforms;
 
     // ─────────────────────── Entry point ───────────────────────
 
     [HotPath]
     public void Execute(CommandBuffer cmd)
     {
+        // Force the first draw in each CommandBuffer to verify GL bindings cleanly (e.g. after
+        // external texture uploads or cross-CB state changes), while subsequent draws inside the
+        // same CommandBuffer reuse prepared program/material/instance state at O(1).
+        _glTextureUnitStateVersion++;
         var stream = cmd._stream.AsSpan(0, cmd._streamPos);
         var objects = cmd._objects;
         var store = cmd._store;
@@ -195,7 +250,12 @@ internal sealed class OpenGLCommandExecutor
                     // Pending per-uniform texture binds were meant for the previous
                     // shader's uniform layout drop them so they don't get applied to
                     // a different program at the next draw.
-                    _pendingDirectTextures.Clear();
+                    if (_pendingDirectTextures.Count > 0)
+                    {
+                        _pendingDirectTextures.Clear();
+                        _directTexVersion++;
+                    }
+                    _hasDirectUniformOverrides = false;
                     break;
                 }
                 case CommandOpcode.SetProperties:
@@ -233,55 +293,67 @@ internal sealed class OpenGLCommandExecutor
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     var tex = (Texture2D?)objects[ReadU16(stream, ref pos)];
                     if (tex != null) PropertyState.s_globalTextures[name] = tex;
-                    else PropertyState.s_globalTextures.Remove(name);
+                    else PropertyState.s_globalTextures.TryRemove(name, out _);
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.ClearGlobalTexture:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
-                    PropertyState.s_globalTextures.Remove(name);
+                    PropertyState.s_globalTextures.TryRemove(name, out _);
+                    PropertyState.s_globalTextures3D.TryRemove(name, out _);
+                    PropertyState.s_globalTextures2DArray.TryRemove(name, out _);
+                    PropertyState.s_globalTexturesCube.TryRemove(name, out _);
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.SetGlobalInt:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     PropertyState.s_globalInts[name] = ReadI32(stream, ref pos);
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.SetGlobalFloat:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     PropertyState.s_globalFloats[name] = ReadF32(stream, ref pos);
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.SetGlobalVec2:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     PropertyState.s_globalVectors2[name] = ReadStruct<Float2>(stream, ref pos);
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.SetGlobalVec3:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     PropertyState.s_globalVectors3[name] = ReadStruct<Float3>(stream, ref pos);
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.SetGlobalVec4:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
-                    PropertyState.s_globalVectors4[name] = ReadStruct<Float4>(stream, ref pos);
+                    PropertyState.SetGlobalVector4Internal(name, ReadStruct<Float4>(stream, ref pos));
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.SetGlobalColor:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
-                    PropertyState.s_globalColors[name] = ReadStruct<Color>(stream, ref pos);
+                    PropertyState.SetGlobalColorInternal(name, ReadStruct<Color>(stream, ref pos));
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.SetGlobalMatrix:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     PropertyState.s_globalMatrices[name] = ReadStruct<Float4x4>(stream, ref pos);
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.SetGlobalMatrices:
@@ -289,6 +361,7 @@ internal sealed class OpenGLCommandExecutor
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     var values = (Float4x4[])objects[ReadU16(stream, ref pos)]!;
                     PropertyState.SetGlobalMatricesInternal(name, values);
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.SetGlobalBuffer:
@@ -298,6 +371,7 @@ internal sealed class OpenGLCommandExecutor
                     uint binding = ReadU32(stream, ref pos);
                     PropertyState.s_globalBuffers[name] = buf;
                     PropertyState.s_globalBufferBindings[name] = binding;
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.SetGlobalTexture3D:
@@ -305,7 +379,8 @@ internal sealed class OpenGLCommandExecutor
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     var tex = (Texture3D?)objects[ReadU16(stream, ref pos)];
                     if (tex != null) PropertyState.s_globalTextures3D[name] = tex;
-                    else PropertyState.s_globalTextures3D.Remove(name);
+                    else PropertyState.s_globalTextures3D.TryRemove(name, out _);
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.SetGlobalTextureCube:
@@ -313,12 +388,39 @@ internal sealed class OpenGLCommandExecutor
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     var tex = (Cubemap?)objects[ReadU16(stream, ref pos)];
                     if (tex != null) PropertyState.s_globalTexturesCube[name] = tex;
-                    else PropertyState.s_globalTexturesCube.Remove(name);
+                    else PropertyState.s_globalTexturesCube.TryRemove(name, out _);
+                    _glGlobalsVersion++;
+                    break;
+                }
+                case CommandOpcode.SetGlobalTexture2DArray:
+                {
+                    string name = (string)objects[ReadU16(stream, ref pos)]!;
+                    var tex = (Texture2DArray?)objects[ReadU16(stream, ref pos)];
+                    if (tex != null) PropertyState.s_globalTextures2DArray[name] = tex;
+                    else PropertyState.s_globalTextures2DArray.TryRemove(name, out _);
+                    _glGlobalsVersion++;
+                    break;
+                }
+                case CommandOpcode.SetGlobalFloatArray:
+                {
+                    string name = (string)objects[ReadU16(stream, ref pos)]!;
+                    var values = (float[]?)objects[ReadU16(stream, ref pos)];
+                    PropertyState.SetGlobalFloatArrayInternal(name, values);
+                    _glGlobalsVersion++;
+                    break;
+                }
+                case CommandOpcode.SetGlobalVectorArray:
+                {
+                    string name = (string)objects[ReadU16(stream, ref pos)]!;
+                    var values = (Float4[]?)objects[ReadU16(stream, ref pos)];
+                    PropertyState.SetGlobalVectorArrayInternal(name, values);
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.ClearAllGlobals:
                 {
                     PropertyState.ClearGlobalsInternal();
+                    _glGlobalsVersion++;
                     break;
                 }
                 case CommandOpcode.SetUniformFloat:
@@ -327,6 +429,7 @@ internal sealed class OpenGLCommandExecutor
                     float v = ReadF32(stream, ref pos);
                     if (_boundProgram == null) break;
                     _propertyApply.SetFloatCached(_boundProgram, name, v);
+                    _hasDirectUniformOverrides = true;
                     break;
                 }
                 case CommandOpcode.SetUniformInt:
@@ -335,6 +438,7 @@ internal sealed class OpenGLCommandExecutor
                     int v = ReadI32(stream, ref pos);
                     if (_boundProgram == null) break;
                     _propertyApply.SetIntCached(_boundProgram, name, v);
+                    _hasDirectUniformOverrides = true;
                     break;
                 }
                 case CommandOpcode.SetUniformVec2:
@@ -343,6 +447,7 @@ internal sealed class OpenGLCommandExecutor
                     Float2 v = new(ReadF32(stream, ref pos), ReadF32(stream, ref pos));
                     if (_boundProgram == null) break;
                     _propertyApply.SetVec2Cached(_boundProgram, name, v);
+                    _hasDirectUniformOverrides = true;
                     break;
                 }
                 case CommandOpcode.SetUniformVec3:
@@ -351,6 +456,7 @@ internal sealed class OpenGLCommandExecutor
                     Float3 v = new(ReadF32(stream, ref pos), ReadF32(stream, ref pos), ReadF32(stream, ref pos));
                     if (_boundProgram == null) break;
                     _propertyApply.SetVec3Cached(_boundProgram, name, v);
+                    _hasDirectUniformOverrides = true;
                     break;
                 }
                 case CommandOpcode.SetUniformVec4:
@@ -359,6 +465,7 @@ internal sealed class OpenGLCommandExecutor
                     Float4 v = new(ReadF32(stream, ref pos), ReadF32(stream, ref pos), ReadF32(stream, ref pos), ReadF32(stream, ref pos));
                     if (_boundProgram == null) break;
                     _propertyApply.SetVec4Cached(_boundProgram, name, v);
+                    _hasDirectUniformOverrides = true;
                     break;
                 }
                 case CommandOpcode.SetUniformMatrix:
@@ -367,6 +474,8 @@ internal sealed class OpenGLCommandExecutor
                     Float4x4 m = ReadStruct<Float4x4>(stream, ref pos);
                     if (_boundProgram == null) break;
                     _propertyApply.SetMatrixCached(_boundProgram, name, in m);
+                    if (name is not ("xengine_ObjectToWorld" or "xengine_WorldToObject" or "xengine_PrevObjectToWorld"))
+                        _hasDirectUniformOverrides = true;
                     break;
                 }
                 case CommandOpcode.SetUniformMatrixArray:
@@ -376,16 +485,25 @@ internal sealed class OpenGLCommandExecutor
                     var blob = ReadBlob<Float4x4>(stream, ref pos, store);
                     if (_boundProgram == null) break;
                     _propertyApply.SetMatrixArray(_boundProgram, name, (uint)count, blob);
+                    _hasDirectUniformOverrides = true;
                     break;
                 }
                 case CommandOpcode.SetUniformTexture:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     var tex = (GraphicsTexture?)objects[ReadU16(stream, ref pos)];
+                    float decode = ReadU8(stream, ref pos);
                     if (tex == null) break;
                     // Defer binding to PrepareDraw so the slot allocation happens
                     // after globals/material/instance have consumed their slots.
-                    _pendingDirectTextures.Add((name, tex));
+                    int index = 0;
+                    for (; index < _pendingDirectTextures.Count; index++)
+                        if (_pendingDirectTextures[index].name == name) break;
+                    if (index < _pendingDirectTextures.Count)
+                        _pendingDirectTextures[index] = (name, tex, decode);
+                    else
+                        _pendingDirectTextures.Add((name, tex, decode));
+                    _directTexVersion++;
                     break;
                 }
                 case CommandOpcode.SetUniformBuffer:
@@ -414,14 +532,21 @@ internal sealed class OpenGLCommandExecutor
                     uint h = ReadU32(stream, ref pos);
                     int mip = ReadI32(stream, ref pos);
                     var blob = ReadBlob<byte>(stream, ref pos, store);
-                    if (tex != null) DoUpdateTexture(tex, mip, x, y, w, h, blob);
+                    if (tex != null)
+                    {
+                        DoUpdateTexture(tex, mip, x, y, w, h, blob);
+                        _glTextureUnitStateVersion++;
+                    }
                     break;
                 }
                 case CommandOpcode.GenerateMipmap:
                 {
                     var tex = (GraphicsTexture?)objects[ReadU16(stream, ref pos)];
                     if (tex != null)
+                    {
                         OpenGLTextureOperations.GenerateMipmap(_gl, tex);
+                        _glTextureUnitStateVersion++;
+                    }
                     break;
                 }
                 case CommandOpcode.DrawIndexed:
@@ -445,8 +570,9 @@ internal sealed class OpenGLCommandExecutor
                     uint startIndex = ReadU32(stream, ref pos);
                     int baseVertex = ReadI32(stream, ref pos);
                     bool i32 = ReadU8(stream, ref pos) != 0;
+                    uint firstInstance = ReadU32(stream, ref pos);
                     if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
-                    DoDrawIndexedInstanced(vao, topo, indexCount, instanceCount, startIndex, baseVertex, i32);
+                    DoDrawIndexedInstanced(vao, topo, indexCount, instanceCount, startIndex, baseVertex, i32, firstInstance);
                     break;
                 }
                 case CommandOpcode.DrawArrays:
@@ -547,6 +673,14 @@ internal sealed class OpenGLCommandExecutor
                     OpenGLTextureOperations.SetWrap(_gl, tex, axis, mode);
                     break;
                 }
+                case CommandOpcode.SetTextureSamplerParametersOp:
+                {
+                    var texture = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
+                    float mipBias = ReadF32(stream, ref pos);
+                    int anisoLevel = ReadI32(stream, ref pos);
+                    SetTextureSamplerParameters(texture, mipBias, anisoLevel);
+                    break;
+                }
                 case CommandOpcode.SetTextureFiltersOp:
                 {
                     var tex = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
@@ -598,42 +732,31 @@ internal sealed class OpenGLCommandExecutor
                 case CommandOpcode.CreateVertexArrayOp:
                 {
                     var vao = (GraphicsVertexArray)objects[ReadU16(stream, ref pos)]!;
-                    OpenGLVertexArrayOperations.Create(_gl, vao);
-                    // Creation binds the new VAO to configure it then leaves GL on
-                    // VAO 0. Sync the mirror so the next BindVAO doesn't skip as redundant.
-                    _lastBoundVAO = 0;
+                    _ = GetVertexArray(vao);
                     break;
                 }
                 case CommandOpcode.DisposeVertexArray:
                 {
                     var vao = (GraphicsVertexArray)objects[ReadU16(stream, ref pos)]!;
-                    if (vao.Handle != 0)
-                    {
-                        // GL implicitly unbinds a deleted VAO mirror that here.
-                        if (_lastBoundVAO == vao.Handle) _lastBoundVAO = 0;
-                        OpenGLVertexArrayOperations.Delete(_gl, vao);
-                    }
+                    if (_deleteVertexArray != null) _deleteVertexArray(vao);
+                    else DeleteLocalVertexArray(vao);
+                    _containerLifetime.Retire(vao);
+                    vao.Handle = 0;
                     break;
                 }
                 case CommandOpcode.CreateFramebufferOp:
                 {
                     var fb = (GraphicsFrameBuffer)objects[ReadU16(stream, ref pos)]!;
-                    OpenGLFramebufferOperations.Create(_gl, fb);
-                    // Creation binds the new FBO to attach textures then leaves GL on
-                    // FBO 0. Sync the mirrors so the next ApplyRenderTarget doesn't skip.
-                    _lastDrawFb = 0;
-                    _lastReadFb = 0;
+                    _ = GetFramebuffer(fb);
                     break;
                 }
                 case CommandOpcode.DisposeFramebuffer:
                 {
                     var fb = (GraphicsFrameBuffer)objects[ReadU16(stream, ref pos)]!;
-                    if (fb.Handle != 0)
-                    {
-                        if (_lastDrawFb == fb.Handle) _lastDrawFb = 0;
-                        if (_lastReadFb == fb.Handle) _lastReadFb = 0;
-                        OpenGLFramebufferOperations.Delete(_gl, fb);
-                    }
+                    if (_deleteFramebuffer != null) _deleteFramebuffer(fb);
+                    else DeleteLocalFramebuffer(fb);
+                    _containerLifetime.Retire(fb);
+                    fb.Handle = 0;
                     break;
                 }
                 case CommandOpcode.CompileShader:
@@ -717,8 +840,8 @@ internal sealed class OpenGLCommandExecutor
 
     private void ApplyRenderTarget(GraphicsFrameBuffer? draw, GraphicsFrameBuffer? read)
     {
-        uint dh = draw?.Handle ?? 0;
-        uint rh = read?.Handle ?? 0;
+        uint dh = draw == null ? 0 : GetFramebuffer(draw);
+        uint rh = read == null ? 0 : GetFramebuffer(read);
         if (ReferenceEquals(draw, read))
         {
             if (dh != _lastDrawFb || dh != _lastReadFb)
@@ -757,7 +880,7 @@ internal sealed class OpenGLCommandExecutor
 
     private void BindVAO(GraphicsVertexArray? vao)
     {
-        uint h = vao?.Handle ?? 0;
+        uint h = vao == null ? 0 : GetVertexArray(vao);
         if (h == _lastBoundVAO) return;
         _gl.BindVertexArray(h);
         _lastBoundVAO = h;
@@ -839,7 +962,7 @@ internal sealed class OpenGLCommandExecutor
     }
 
     private void DoDrawIndexedInstanced(GraphicsVertexArray? vao, Topology topo, uint indexCount,
-                                         uint instanceCount, uint startIndex, int baseVertex, bool i32)
+                                         uint instanceCount, uint startIndex, int baseVertex, bool i32, uint firstInstance)
     {
         if (vao == null) return;
         PrepareDraw();
@@ -851,10 +974,12 @@ internal sealed class OpenGLCommandExecutor
 
         unsafe
         {
-            // baseVertex variant is unused in the existing engine; ignore.
-            _ = baseVertex;
-            _gl.DrawElementsInstanced(mode, indexCount, fmt,
-                (void*)(startIndex * indexSize), instanceCount);
+            if (firstInstance == 0 && baseVertex == 0)
+                _gl.DrawElementsInstanced(mode, indexCount, fmt,
+                    (void*)(startIndex * indexSize), instanceCount);
+            else
+                _gl.DrawElementsInstancedBaseVertexBaseInstance(mode, indexCount, fmt,
+                    (void*)(startIndex * indexSize), instanceCount, baseVertex, firstInstance);
         }
     }
 
@@ -871,10 +996,6 @@ internal sealed class OpenGLCommandExecutor
     /// Texture slot counter resets each call.</summary>
     private void PrepareDraw()
     {
-        // Raster state is applied eagerly when SetRasterState is encountered (see
-        // that opcode handler). The only case where it might still be unset is the
-        // very first draw of the application before any SetRasterState fired
-        // push GL defaults so we're not reading uninitialised state.
         if (!_rasterInitialized)
         {
             _rasterStateApply.Apply(in _raster);
@@ -883,43 +1004,105 @@ internal sealed class OpenGLCommandExecutor
 
         if (_boundProgram == null) return;
 
+        var globalBuf = Rendering.GlobalUniforms.GetBuffer();
+        uint globalBufHandle = globalBuf?.Handle ?? 0;
+        long matSnapId = _boundProperties?.SnapshotId ?? 0;
+        long instSnapId = _boundInstanceProperties?.SnapshotId ?? 0;
+
+        bool materialStable = ReferenceEquals(_lastPreparedProgram, _boundProgram)
+            && _lastPreparedProgramHandle == _boundProgram.Handle
+            && _lastPreparedGlobalBufHandle == globalBufHandle
+            && _lastPreparedGlobalsVersion == _glGlobalsVersion
+            && _lastPreparedTexUnitStateVersion == _glTextureUnitStateVersion
+            && !_hasDirectUniformOverrides
+            && !_lastPreparedHadDirectUniforms
+            && ReferenceEquals(_lastPreparedMaterialShader, _boundShader)
+            && ((_boundProperties == null && _lastPreparedMaterialProps == null)
+                || (_boundProperties != null && matSnapId > 0
+                    && ReferenceEquals(_lastPreparedMaterialProps, _boundProperties)
+                    && _lastPreparedMaterialSnapshotId == matSnapId));
+
+        bool instanceStable = (_boundInstanceProperties == null && _lastPreparedInstanceProps == null)
+            || (_boundInstanceProperties != null && instSnapId > 0
+                && ReferenceEquals(_lastPreparedInstanceProps, _boundInstanceProperties)
+                && _lastPreparedInstanceSnapshotId == instSnapId);
+
+        bool directTexStable = _lastPreparedDirectTexVersion == _directTexVersion
+            && _lastPreparedDirectTexCount == _pendingDirectTextures.Count;
+
+        if (materialStable && instanceStable && directTexStable)
+            return;
+
+        if (materialStable
+            && (_lastPreparedInstanceProps == null
+                || (_lastPreparedInstanceProps._textures.Count == 0
+                    && !MaterialUniformPacking.HasMaterialBlockOverrides(_lastPreparedInstanceProps))))
+        {
+            // Program, globals, shader defaults, and material uniforms/textures are unchanged:
+            // re-apply only the instance slice and direct textures starting after material units.
+            _texSlotCounter = _lastPreparedMaterialTexSlotEnd;
+            if (_boundInstanceProperties != null)
+                _propertyApply.ApplyInstance(_boundInstanceProperties, _boundProgram, this);
+            for (int i = 0; i < _pendingDirectTextures.Count; i++)
+            {
+                var (name, tex, _) = _pendingDirectTextures[i];
+                int slot = AllocateTextureSlot();
+                BindTextureToUnit(slot, tex);
+                _propertyApply.SetSamplerSlot(_boundProgram, name, slot);
+            }
+            _propertyApply.ApplyTextureSampling(_boundProgram, _boundProperties, _boundShader,
+                _boundInstanceProperties, _pendingDirectTextures);
+
+            _lastPreparedInstanceProps = _boundInstanceProperties;
+            _lastPreparedInstanceSnapshotId = instSnapId;
+            _lastPreparedDirectTexVersion = _directTexVersion;
+            _lastPreparedDirectTexCount = _pendingDirectTextures.Count;
+            return;
+        }
+
         _texSlotCounter = 0;
 
-        // GlobalUniforms UBO must be bound on every draw shaders that read camera
-        // matrices, time, screen size, etc. expect block 0 to hold this buffer.
-        // Done here (rather than per encoding site) so the high-level cmd.DrawMesh /
-        // cmd.Blit paths get it automatically; the low-level cmd.DrawIndexed path
-        // in DrawRenderables also benefits without needing an explicit cmd.SetBuffer.
-        // _propertyApply.BindUniformBuffer skips when the program doesn't declare the
-        // block, so shaders that don't use it pay nothing.
-        var globalBuf = Rendering.GlobalUniforms.GetBuffer();
         if (globalBuf != null)
             _propertyApply.BindUniformBuffer(_boundProgram, "GlobalUniforms", globalBuf, 0);
 
-        // Global property block (PropertyState statics).
+        if (_boundShader != null && _boundShader.IsValid())
+            _propertyApply.FillShaderDefaults(_boundShader, _boundProperties, _boundProgram, this);
+
         _propertyApply.ApplyGlobals(_boundProgram, this);
 
         if (_boundProperties != null)
             _propertyApply.ApplyMaterial(_boundProperties, _boundProgram, this);
 
-        // Shader defaults fill in anything the material didn't override.
-        if (_boundShader != null && _boundShader.IsValid())
-            _propertyApply.FillShaderDefaults(_boundShader, _boundProperties, _boundProgram, this);
+        int materialTexSlotEnd = _texSlotCounter;
 
         if (_boundInstanceProperties != null)
             _propertyApply.ApplyInstance(_boundInstanceProperties, _boundProgram, this);
 
-        // Per-uniform SetTexture binds, flushed AFTER globals/material/instance so
-        // they get fresh slots that don't collide with the bulk walks above. Cleared
-        // after the draw so the next draw's per-uniform sets get their own slots.
         for (int i = 0; i < _pendingDirectTextures.Count; i++)
         {
-            var (name, tex) = _pendingDirectTextures[i];
+            var (name, tex, _) = _pendingDirectTextures[i];
             int slot = AllocateTextureSlot();
             BindTextureToUnit(slot, tex);
-            _propertyApply.SetIntCached(_boundProgram, name, slot);
+            _propertyApply.SetSamplerSlot(_boundProgram, name, slot);
         }
-        _pendingDirectTextures.Clear();
+        _propertyApply.ApplyTextureSampling(_boundProgram, _boundProperties, _boundShader,
+            _boundInstanceProperties, _pendingDirectTextures);
+
+        _lastPreparedProgram = _boundProgram;
+        _lastPreparedProgramHandle = _boundProgram.Handle;
+        _lastPreparedGlobalBufHandle = globalBufHandle;
+        _lastPreparedGlobalsVersion = _glGlobalsVersion;
+        _lastPreparedTexUnitStateVersion = _glTextureUnitStateVersion;
+        _lastPreparedMaterialProps = _boundProperties;
+        _lastPreparedMaterialSnapshotId = matSnapId;
+        _lastPreparedMaterialShader = _boundShader;
+        _lastPreparedMaterialTexSlotEnd = materialTexSlotEnd;
+        _lastPreparedInstanceProps = _boundInstanceProperties;
+        _lastPreparedInstanceSnapshotId = instSnapId;
+        _lastPreparedDirectTexVersion = _directTexVersion;
+        _lastPreparedDirectTexCount = _pendingDirectTextures.Count;
+        _lastPreparedHadDirectUniforms = _hasDirectUniformOverrides;
+        _hasDirectUniformOverrides = false;
     }
 
     // ─────────────────────── Texture slot management ───────────────────────

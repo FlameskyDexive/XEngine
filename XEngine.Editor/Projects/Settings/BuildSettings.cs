@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
+using XEngine.Editor.Build.PlatformCache;
 using XEngine.Editor.Build.Profiles;
 using XEngine.Editor.Utils;
 
@@ -71,6 +72,12 @@ public sealed class BuildSettings : ProjectSettingsBase
     public List<PlatformBuildProfile> PlatformProfiles = new();
 
     /// <summary>
+    /// Multi-platform pre-import cache configuration. Stored with BuildSettings so teams can share
+    /// which profiles/targets stay warm; never exported into player builds.
+    /// </summary>
+    public PlatformCacheSettings PlatformCache = new();
+
+    /// <summary>
     /// Platform settings owned by the active <c>BuildProfile</c>, but only when that profile targets
     /// <paramref name="pipelineType"/>. Returns null when no profile is active, when the active one
     /// builds a different platform, or when there is no project open at all (standalone
@@ -91,6 +98,15 @@ public sealed class BuildSettings : ProjectSettingsBase
         if (GetActiveProfileSettings(pipelineType) is T fromActiveProfile)
             return fromActiveProfile;
 
+        return GetProfileFallback<T>(pipelineType);
+    }
+
+    /// <summary>
+    /// Lookup or lazily create a legacy profile in <see cref="PlatformProfiles"/> without reading
+    /// <see cref="ActiveProfileGuid"/>. Used by <c>BuildInvocationContext</c> during direct builds.
+    /// </summary>
+    internal T GetProfileFallback<T>(Type pipelineType) where T : PlatformBuildProfile
+    {
         var profile = PlatformProfiles.FirstOrDefault(profile => pipelineType == profile.GetPipelineType());
         if (profile == null)
         {
@@ -110,6 +126,11 @@ public sealed class BuildSettings : ProjectSettingsBase
         if (fromActiveProfile != null)
             return fromActiveProfile;
 
+        return GetOrCreateProfileFallback(pipelineType);
+    }
+
+    internal PlatformBuildProfile GetOrCreateProfileFallback(Type pipelineType)
+    {
         var profile = PlatformProfiles.FirstOrDefault(profile => pipelineType == profile.GetPipelineType());
 
         // If the profile is null, create the profile
@@ -247,6 +268,7 @@ public sealed class BuildSettings : ProjectSettingsBase
         // migration reads this list, would mint profile assets for platforms the project never
         // configured.
         PlatformProfiles.Clear();
+        PlatformCache = new PlatformCacheSettings();
         ActiveProfileGuid = Guid.Empty;
         ActivePipelineId = "";
     }

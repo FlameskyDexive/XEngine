@@ -120,6 +120,9 @@ public sealed class Loc : INotifyPropertyChanged
         ["installations.setDefault"] = "设为默认",
         ["installations.openFolder"] = "定位目录",
         ["installations.remove"] = "移除记录",
+        ["installations.channel.alpha"] = "Alpha",
+        ["installations.channel.beta"] = "Beta",
+        ["installations.channel.release"] = "Release",
         ["installations.channel.preview"] = "预览",
         ["installations.channel.stable"] = "稳定",
         ["installations.channel.unknown"] = "未知",
@@ -136,9 +139,9 @@ public sealed class Loc : INotifyPropertyChanged
         // ── Templates page ─────────────────────────────────────────
         ["templates.title"] = "模板",
         ["templates.use"] = "使用此模板",
-        ["template.universal3d.name"] = "Universal 3D",
-        ["template.universal3d.description"] = "标准 3D 工程模板：默认场景、通用渲染管线资源与基础目录结构。",
-        ["templates.empty.hint"] = "安装引擎版本后即可使用 Universal 3D 模板创建项目。",
+        ["template.standard3d.name"] = "标准 3D",
+        ["template.standard3d.description"] = "标准 3D 工程模板：默认场景、默认渲染管线资源与基础目录结构。",
+        ["templates.empty.hint"] = "安装引擎版本后即可使用标准 3D 模板创建项目。",
 
         // ── New-project wizard ─────────────────────────────────────
         ["wizard.title"] = "新建项目",
@@ -327,6 +330,9 @@ public sealed class Loc : INotifyPropertyChanged
         ["installations.setDefault"] = "Set as Default",
         ["installations.openFolder"] = "Show in Folder",
         ["installations.remove"] = "Remove Record",
+        ["installations.channel.alpha"] = "Alpha",
+        ["installations.channel.beta"] = "Beta",
+        ["installations.channel.release"] = "Release",
         ["installations.channel.preview"] = "Preview",
         ["installations.channel.stable"] = "Stable",
         ["installations.channel.unknown"] = "Unknown",
@@ -343,9 +349,9 @@ public sealed class Loc : INotifyPropertyChanged
         // ── Templates page ─────────────────────────────────────────
         ["templates.title"] = "Templates",
         ["templates.use"] = "Use This Template",
-        ["template.universal3d.name"] = "Universal 3D",
-        ["template.universal3d.description"] = "The standard 3D project template: default scene, universal render pipeline assets, and the base folder layout.",
-        ["templates.empty.hint"] = "Install an engine version to create projects from the Universal 3D template.",
+        ["template.standard3d.name"] = "Standard 3D",
+        ["template.standard3d.description"] = "The standard 3D project template: default scene, default render pipeline assets, and the base folder layout.",
+        ["templates.empty.hint"] = "Install an engine version to create projects from the Standard 3D template.",
 
         // ── New-project wizard ─────────────────────────────────────
         ["wizard.title"] = "New Project",

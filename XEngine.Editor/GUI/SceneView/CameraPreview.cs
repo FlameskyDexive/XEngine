@@ -8,12 +8,13 @@ namespace XEngine.Editor.GUI.SceneView;
 
 /// <summary>
 /// Renders a scene <see cref="Camera"/> into its own small render target so the Scene view can show
-/// what that camera actually sees. The camera's real target is swapped in and out around the render,
-/// the same way the Game view borrows scene cameras.
+/// what that camera actually sees. The source camera keeps its identity; this view owns independent
+/// pipeline targets/history and restores the source's derived render state after every invocation.
 /// </summary>
 internal sealed class CameraPreview : IDisposable
 {
     private RenderTexture? _renderTarget;
+    private CameraRenderView? _view;
 
     /// <summary>The camera rendered by the most recent <see cref="Render"/> call.</summary>
     public Camera? LastCamera { get; private set; }
@@ -36,13 +37,11 @@ internal sealed class CameraPreview : IDisposable
         EnsureRenderTarget(width, height);
         if (_renderTarget == null) return;
 
-        RenderTexture? original = camera.Target;
         try
         {
-            camera.Target = _renderTarget;
-            camera.UpdateRenderData();
-            var pipeline = camera.Pipeline ?? UniversalRenderPipeline.Default;
-            pipeline.Render(camera, new RenderingData());
+            if (_view == null || _view.IsDisposed)
+                _view = new CameraRenderView();
+            _view.Render(camera, _renderTarget, new RenderingData { PublishTargetColorEncoding = true });
             LastCamera = camera;
         }
         catch (Exception exception)
@@ -50,11 +49,6 @@ internal sealed class CameraPreview : IDisposable
             // A broken camera must not take the Scene view down with it; drop the preview instead.
             Debug.LogError($"[SceneView] Camera preview render failed: {exception.Message}");
             LastCamera = null;
-        }
-        finally
-        {
-            camera.Target = original;
-            camera.UpdateRenderData();
         }
     }
 
@@ -71,6 +65,8 @@ internal sealed class CameraPreview : IDisposable
 
     public void Dispose()
     {
+        _view?.Dispose();
+        _view = null;
         if (_renderTarget != null)
             Graphics.DeferDispose(_renderTarget);
         _renderTarget = null;

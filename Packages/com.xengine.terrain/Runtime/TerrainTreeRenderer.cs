@@ -120,7 +120,7 @@ internal class TerrainTreeRenderer
                         terrain.GameObject.LayerIndex,
                         s_emptyProps,
                         bbBounds,
-                        renderingLayerMask: terrain.RenderingLayers.Mask));
+                        renderingLayerMask: terrain.RenderingLayers.Mask) { UseMeshSkinning = false, UseMeshBlendShapes = false });
                 }
             }
         }
@@ -181,7 +181,7 @@ internal class TerrainTreeRenderer
                 s_emptyProps,
                 worldBounds,
                 subMeshIndex: subMeshCount > 1 ? sub : -1,
-                renderingLayerMask: terrain.RenderingLayers.Mask));
+                renderingLayerMask: terrain.RenderingLayers.Mask) { UseMeshSkinning = false, UseMeshBlendShapes = false });
         }
     }
 

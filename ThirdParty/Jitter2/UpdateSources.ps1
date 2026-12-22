@@ -1,6 +1,6 @@
 # Sync the Jitter2 kernel and its test suite from an upstream checkout into this folder.
 #
-# Usage: powershell -File ThirdParty/Jitter2/UpdateSources.ps1 D:\Engine\jitterphysics2
+# Usage: powershell -File ThirdParty/Jitter2/UpdateSources.ps1 <path-to-jitterphysics2-checkout>
 #
 # IMPORTANT: XEngine maintains local modifications to the Jitter2 kernel (see PATCHES.md).
 # A plain sync would overwrite them. This script therefore refreshes .upstream-baseline/

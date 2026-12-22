@@ -16,30 +16,43 @@ namespace XEngine.Editor.Projects.Settings;
 /// <summary>
 /// Project-wide rendering defaults. These settings are exported with player builds and can be
 /// changed at runtime through <see cref="QualitySettings"/> for an in-game quality menu.
-/// Assign <see cref="DefaultPipeline"/> so cameras use the Universal <see cref="UniversalRenderPipelineAsset"/>.
+/// Assign <see cref="DefaultPipeline"/> so cameras use the Standard <see cref="StandardRenderPipelineAsset"/>.
 /// </summary>
 [ProjectSettings("Graphics", EditorIcons.Display, order: 35)]
 public sealed class GraphicsSettings : ProjectSettingsBase
 {
-    /// <summary>Project default Universal pipeline (Unity GraphicsSettings.defaultRenderPipeline).</summary>
-    public AssetRef<UniversalRenderPipelineAsset> DefaultPipeline;
+    /// <summary>Project default Standard pipeline (the counterpart of Unity's GraphicsSettings.defaultRenderPipeline).</summary>
+    public AssetRef<StandardRenderPipelineAsset> DefaultPipeline;
 
     /// <summary>
     /// URP global settings asset (Unity 6.7 m_RenderPipelineGlobalSettingsMap). Drives the
     /// shader-variant stripping switches at player-build collect time. Optional: an empty
     /// reference keeps the engine's default stripping behavior.
     /// </summary>
-    public AssetRef<UniversalRenderPipelineGlobalSettings> PipelineGlobalSettings;
+    public AssetRef<StandardRenderPipelineGlobalSettings> PipelineGlobalSettings;
 
     public bool ShadowsEnabled = true;
     public float ShadowDistance = 100f;
     public int ShadowAtlasSize = 4096;
     public bool ImageEffectsEnabled = true;
     public QualitySettings.AntiAliasingMode AntiAliasing = QualitySettings.AntiAliasingMode.Disabled;
+    /// <summary>
+    /// Unity-parity linear-workflow preset: when true, newly imported sRGB color textures default to
+    /// hardware sRGB sampling (<c>sRGBSampling = true</c>, uploading <c>Color4bSrgb</c>) so ported
+    /// Unity shaders sample linear RGB directly without manual shader decoding.
+    /// </summary>
+    public bool DefaultHardwareSrgbSampling;
+
+    /// <summary>
+    /// Project working color space (<see cref="Runtime.Rendering.ColorSpace.Linear"/> or
+    /// <see cref="Runtime.Rendering.ColorSpace.Gamma"/>). Matches Unity <c>PlayerSettings.colorSpace</c>.
+    /// </summary>
+    public ColorSpace ColorSpace = ColorSpace.Linear;
 
     public override void Apply()
     {
         ApplyPipeline();
+        QualitySettings.ColorSpace = ColorSpace;
 
         // Editing a project must retain the editor's Preview tier. The same serialized values are
         // applied when entering Play Mode and by PlayerSettingsLoader in a built player.
@@ -53,7 +66,7 @@ public sealed class GraphicsSettings : ProjectSettingsBase
         QualitySettings.AntiAliasing = AntiAliasing;
     }
 
-    /// <summary>Point <see cref="UniversalRenderPipeline.Default"/> at <see cref="DefaultPipeline"/>.</summary>
+    /// <summary>Point <see cref="StandardRenderPipeline.Default"/> at <see cref="DefaultPipeline"/>.</summary>
     public void ApplyPipeline()
     {
         ApplyGlobalSettings();
@@ -63,22 +76,22 @@ public sealed class GraphicsSettings : ProjectSettingsBase
         // must resolve the pipeline (and its renderer) synchronously, like Unity's SRP assign.
         if (DefaultPipeline.AssetID == Guid.Empty)
         {
-            UniversalPipelineAssignment.GraphicsDefault = null;
+            StandardPipelineAssignment.GraphicsDefault = null;
             return;
         }
 
         DefaultPipeline.EnsureLoaded();
-        UniversalRenderPipelineAsset? pipeline = DefaultPipeline.Res;
+        StandardRenderPipelineAsset? pipeline = DefaultPipeline.Res;
         if (pipeline == null)
         {
             Debug.LogWarning($"GraphicsSettings: default pipeline {DefaultPipeline.AssetID} is missing.");
-            UniversalPipelineAssignment.GraphicsDefault = null;
+            StandardPipelineAssignment.GraphicsDefault = null;
             return;
         }
 
         DefaultPipeline.LockPermanent();
         pipeline.Renderer.EnsureLoaded();
-        UniversalPipelineAssignment.GraphicsDefault = pipeline;
+        StandardPipelineAssignment.GraphicsDefault = pipeline;
     }
 
     /// <summary>Cache <see cref="PipelineGlobalSettings"/> for build-time stripping decisions.</summary>
@@ -86,21 +99,21 @@ public sealed class GraphicsSettings : ProjectSettingsBase
     {
         if (PipelineGlobalSettings.AssetID == Guid.Empty)
         {
-            UniversalRenderPipelineGlobalSettings.Active = null;
+            StandardRenderPipelineGlobalSettings.Active = null;
             return;
         }
 
         PipelineGlobalSettings.EnsureLoaded();
-        UniversalRenderPipelineGlobalSettings? settings = PipelineGlobalSettings.Res;
+        StandardRenderPipelineGlobalSettings? settings = PipelineGlobalSettings.Res;
         if (settings == null)
         {
             Debug.LogWarning($"GraphicsSettings: pipeline global settings {PipelineGlobalSettings.AssetID} is missing.");
-            UniversalRenderPipelineGlobalSettings.Active = null;
+            StandardRenderPipelineGlobalSettings.Active = null;
             return;
         }
 
         PipelineGlobalSettings.LockPermanent();
-        UniversalRenderPipelineGlobalSettings.Active = settings;
+        StandardRenderPipelineGlobalSettings.Active = settings;
     }
 
     public override void ResetToDefaults()
@@ -112,31 +125,37 @@ public sealed class GraphicsSettings : ProjectSettingsBase
         ShadowAtlasSize = 4096;
         ImageEffectsEnabled = true;
         AntiAliasing = QualitySettings.AntiAliasingMode.Disabled;
+        DefaultHardwareSrgbSampling = false;
+        ColorSpace = ColorSpace.Linear;
     }
 
     public override void OnGUI(Paper paper, float width)
     {
-        Origami.Header(paper, "graphics_h_pipeline", $"{EditorIcons.Display}  Scriptable Render Pipeline Settings").Underline().Show();
+        Origami.Header(paper, "graphics_h_pipeline", $"{EditorIcons.Display}  {XEngine.Rosetta.Loc.Get("settings.graphics.srp_settings")}").Underline().Show();
         DrawDefaultPipeline(paper);
         DrawPipelineGlobalSettings(paper);
 
         paper.Box("graphics_sp_shadows").Height(8);
-        Origami.Header(paper, "graphics_h_shadows", $"{EditorIcons.Sun}  Shadows").Underline().Show();
+        Origami.Header(paper, "graphics_h_shadows", $"{EditorIcons.Sun}  {XEngine.Rosetta.Loc.Get("settings.graphics.shadows")}").Underline().Show();
 
-        EditorGUI.SettingsToggle(paper, "graphics_shadows", "Realtime Shadows", ShadowsEnabled,
+        EditorGUI.SettingsToggle(paper, "graphics_shadows", XEngine.Rosetta.Loc.Get("settings.graphics.realtime_shadows"), ShadowsEnabled,
             value => { ShadowsEnabled = value; Apply(); EditorRegistries.SaveSettings(); });
-        EditorGUI.SettingsSliderField(paper, "graphics_shadow_distance", "Shadow Distance", ShadowDistance, 1f, 1000f,
+        EditorGUI.SettingsSliderField(paper, "graphics_shadow_distance", XEngine.Rosetta.Loc.Get("settings.graphics.shadow_distance"), ShadowDistance, 1f, 1000f,
             value => { ShadowDistance = value; Apply(); EditorRegistries.SaveSettings(); }, "F0");
-        EditorGUI.SettingsEnumDropdown(paper, "graphics_shadow_atlas", "Shadow Atlas", ToAtlasSize(ShadowAtlasSize),
+        EditorGUI.SettingsEnumDropdown(paper, "graphics_shadow_atlas", XEngine.Rosetta.Loc.Get("settings.graphics.shadow_atlas"), ToAtlasSize(ShadowAtlasSize),
             value => { ShadowAtlasSize = (int)value; Apply(); EditorRegistries.SaveSettings(); });
 
         paper.Box("graphics_sp_post").Height(8);
-        Origami.Header(paper, "graphics_h_post", $"{EditorIcons.Display}  Post Processing").Underline().Show();
+        Origami.Header(paper, "graphics_h_post", $"{EditorIcons.Display}  {XEngine.Rosetta.Loc.Get("settings.graphics.post_processing")}").Underline().Show();
 
-        EditorGUI.SettingsToggle(paper, "graphics_image_effects", "Image Effects", ImageEffectsEnabled,
+        EditorGUI.SettingsToggle(paper, "graphics_image_effects", XEngine.Rosetta.Loc.Get("settings.graphics.image_effects"), ImageEffectsEnabled,
             value => { ImageEffectsEnabled = value; Apply(); EditorRegistries.SaveSettings(); });
-        EditorGUI.SettingsEnumDropdown(paper, "graphics_aa", "Anti-Aliasing", AntiAliasing,
+        EditorGUI.SettingsEnumDropdown(paper, "graphics_aa", XEngine.Rosetta.Loc.Get("settings.graphics.anti_aliasing"), AntiAliasing,
             value => { AntiAliasing = value; Apply(); EditorRegistries.SaveSettings(); });
+        EditorGUI.SettingsEnumDropdown(paper, "graphics_color_space", XEngine.Rosetta.Loc.Get("settings.graphics.color_space"), ColorSpace,
+            value => { ColorSpace = value; Apply(); EditorRegistries.SaveSettings(); });
+        EditorGUI.SettingsToggle(paper, "graphics_hw_srgb_sampling", XEngine.Rosetta.Loc.Get("settings.graphics.hw_srgb_sampling"), DefaultHardwareSrgbSampling,
+            value => { DefaultHardwareSrgbSampling = value; EditorRegistries.SaveSettings(); });
     }
 
     private void DrawDefaultPipeline(Paper paper)
@@ -145,10 +164,10 @@ public sealed class GraphicsSettings : ProjectSettingsBase
         if (font == null)
             return;
 
-        UniversalRenderPipelineAsset current = DefaultPipeline.Res;
+        StandardRenderPipelineAsset current = DefaultPipeline.Res;
         string name = current != null ? current.Name : "None";
 
-        EditorGUI.SettingsRow(paper, "graphics_pipeline", "Default Render Pipeline", () =>
+        EditorGUI.SettingsRow(paper, "graphics_pipeline", XEngine.Rosetta.Loc.Get("settings.graphics.default_pipeline"), () =>
         {
             using (paper.Row("graphics_pipeline_row").Height(20).Enter())
             {
@@ -166,10 +185,10 @@ public sealed class GraphicsSettings : ProjectSettingsBase
                     .OnClick((object)null, (_, e) =>
                     {
                         e.StopPropagation();
-                        SelectorModal.Open("Select Pipeline Asset", typeof(UniversalRenderPipelineAsset), SelectorTabs.Assets,
+                        SelectorModal.Open("Select Pipeline Asset", typeof(StandardRenderPipelineAsset), SelectorTabs.Assets,
                             asset =>
                             {
-                                DefaultPipeline = new AssetRef<UniversalRenderPipelineAsset>(asset as UniversalRenderPipelineAsset);
+                                DefaultPipeline = new AssetRef<StandardRenderPipelineAsset>(asset as StandardRenderPipelineAsset);
                                 EditorRegistries.SaveSettings();
                                 Apply();
                             });
@@ -204,10 +223,10 @@ public sealed class GraphicsSettings : ProjectSettingsBase
         if (font == null)
             return;
 
-        UniversalRenderPipelineGlobalSettings current = PipelineGlobalSettings.Res;
+        StandardRenderPipelineGlobalSettings current = PipelineGlobalSettings.Res;
         string name = current != null ? current.Name : "None";
 
-        EditorGUI.SettingsRow(paper, "graphics_global_settings", "Pipeline Global Settings", () =>
+        EditorGUI.SettingsRow(paper, "graphics_global_settings", XEngine.Rosetta.Loc.Get("settings.graphics.global_settings"), () =>
         {
             using (paper.Row("graphics_global_row").Height(20).Enter())
             {
@@ -225,10 +244,10 @@ public sealed class GraphicsSettings : ProjectSettingsBase
                     .OnClick((object)null, (_, e) =>
                     {
                         e.StopPropagation();
-                        SelectorModal.Open("Select Pipeline Global Settings", typeof(UniversalRenderPipelineGlobalSettings), SelectorTabs.Assets,
+                        SelectorModal.Open("Select Pipeline Global Settings", typeof(StandardRenderPipelineGlobalSettings), SelectorTabs.Assets,
                             asset =>
                             {
-                                PipelineGlobalSettings = new AssetRef<UniversalRenderPipelineGlobalSettings>(asset as UniversalRenderPipelineGlobalSettings);
+                                PipelineGlobalSettings = new AssetRef<StandardRenderPipelineGlobalSettings>(asset as StandardRenderPipelineGlobalSettings);
                                 EditorRegistries.SaveSettings();
                                 Apply();
                             });

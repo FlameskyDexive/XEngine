@@ -1,6 +1,10 @@
 // This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
+using System.Collections.Generic;
+
+using XEngine.Runtime.Jobs;
 using XEngine.Runtime.Resources;
 using XEngine.Vector;
 
@@ -8,6 +12,713 @@ using Material = XEngine.Runtime.Resources.Material;
 using Shader = XEngine.Runtime.Resources.Shader;
 
 namespace XEngine.Runtime.Rendering;
+
+/// <summary>
+/// World-space Surface Cache GI entry point. It is separate from SSGI so selecting SurfaceCache
+/// cannot add a screen-space result a second time.
+/// </summary>
+public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
+{
+    private const int MaxGpuResolvedPatches = 256;
+    private const int MaxSamplesPerMesh = 6;
+    private const int SpatialGridDim = 8;
+    private const int SpatialGridCells = SpatialGridDim * SpatialGridDim * SpatialGridDim; // 512 cells -> 64x8 Float4 tex
+    private const double FrameRayBudgetMs = 2.0;
+
+    private struct PatchJob
+    {
+        public SurfaceCachePatchKey Key;
+        public Float3 Position;
+        public Float3 Normal;
+        public Float3 SampleIrradiance;
+    }
+
+    private SurfaceCacheLight[] _lightScratch = Array.Empty<SurfaceCacheLight>();
+    private PatchJob[] _jobScratch = Array.Empty<PatchJob>();
+    private SurfaceCachePatchGpu[] _patchReadback = Array.Empty<SurfaceCachePatchGpu>();
+    private Float4[] _patchTexScratch = Array.Empty<Float4>();
+    private Float4[] _gridTexScratch = Array.Empty<Float4>();
+    private Texture2D? _patchTex;
+    private Texture2D? _gridTex;
+    private GraphicsBuffer? _dummyPatchBuf;
+    private int _patchTexCapacity;
+    private Material? _compositeMat;
+    private TextureImageFormat[]? _formatScratch;
+    private static readonly TextureImageFormat[] s_screenIrradianceFormats = [TextureImageFormat.Short4];
+    private RenderTexture? _screenIrradianceRT;
+    private long _inlineResolvedFrame = -1;
+    private Camera? _inlineResolvedCamera;
+    private SurfaceCacheGiContext? _lastUploadedContext;
+    private uint _lastUploadedGeneration;
+    private uint _lastUploadedMutationVersion;
+    private int _uploadedPatchCount;
+    private SurfaceCacheGiContext? _lastSeededContext;
+    private uint _lastSeededTlasVersion;
+    private uint _lastSeededLightingGen;
+    private bool _seedConverged;
+    private Float3 _gridMin;
+    private Float3 _gridInvCellSize;
+    private Float3 _fallbackIrradiance;
+    private float _effectivePatchRadius = 2.5f;
+    private bool _gridReady;
+
+    // Parallel job scratch (main-thread-driven sequential frame encode; zero closure alloc).
+    private SurfaceCacheLightingIntegrator? _parallelIntegrator;
+    private int _parallelLightCount;
+    private Float3 _parallelSky;
+    private float _parallelSkyIntensity;
+    private bool _parallelMultiBounce;
+    private int _parallelWaveOffset;
+    private Action<int, int>? _parallelBody;
+
+    /// <summary>Telemetry: number of patches CPU-traced during the last frame.</summary>
+    public static int LastFrameUpdatedPatches { get; private set; }
+    /// <summary>Telemetry: number of patches dispatched to GPU Compute BVH raytracing during the last frame.</summary>
+    public static int LastFrameGpuTracedPatches { get; private set; }
+
+    public override RenderStage Stage => RenderStage.AfterOpaques;
+    public override RenderFeatureRequirements Requirements => RenderFeatureRequirements.Depth | RenderFeatureRequirements.Normals;
+
+    internal static int ResolveDebugView(Camera? camera)
+    {
+        GlobalIlluminationVolumeComponent giVol = VolumeManager.Instance.Get<GlobalIlluminationVolumeComponent>();
+        if (giVol.Active && giVol.OverrideDebugView)
+            return giVol.DebugView;
+        return camera?.RenderScene?.Gi.DebugView ?? 0;
+    }
+
+    /// <summary>
+    /// Unity 7 <c>SurfaceCacheGIRendererFeature</c> fast path: resolves world-space Surface Cache
+    /// irradiance into a persistent 1/4-resolution RGBA16F texture right after the DepthNormals
+    /// prepass and before opaque forward shading, eliminating the full-scene <c>GiAlbedo</c>
+    /// geometry pass and the full-res post-opaque composite/copy blits.
+    /// </summary>
+    internal bool ResolvePreOpaqueIrradiance(
+        CommandBuffer command,
+        Camera camera,
+        IReadOnlyList<IRenderable>? renderables,
+        IReadOnlyList<IRenderableLight>? lights,
+        RenderTexture depthNormals,
+        int fullWidth,
+        int fullHeight,
+        out Texture2D? irradianceTex)
+    {
+        irradianceTex = null;
+        LastFrameUpdatedPatches = 0;
+        LastFrameGpuTracedPatches = 0;
+
+        if (camera == null || !depthNormals.IsValid() || fullWidth <= 0 || fullHeight <= 0)
+            return false;
+        if (ResolveDebugView(camera) != 0)
+            return false;
+        if (!PreparePatchesAndGrid(command, camera, renderables, lights,
+                out SurfaceCacheGiContext? gi, out SurfaceCacheSettings settings,
+                out bool gpuBufferActive, out int activePatchCount))
+            return false;
+        if (gi == null || activePatchCount <= 0 || _patchTex == null || _gridTex == null)
+            return false;
+
+        int irrW = Math.Max(1, fullWidth / 4);
+        int irrH = Math.Max(1, fullHeight / 4);
+        if (_screenIrradianceRT == null || _screenIrradianceRT.IsDisposed
+            || _screenIrradianceRT.Width != irrW || _screenIrradianceRT.Height != irrH)
+        {
+            if (_screenIrradianceRT != null)
+                Graphics.DeferDispose(_screenIrradianceRT);
+            _screenIrradianceRT = new RenderTexture(irrW, irrH, false, s_screenIrradianceFormats);
+            _screenIrradianceRT.SetDebugName("SurfaceCacheIrradianceQuarter");
+            _screenIrradianceRT.MainTexture.SetTextureFilters(TextureMin.Linear, TextureMag.Linear);
+            Graphics.SetWrapS(_screenIrradianceRT.MainTexture.Handle, TextureWrap.ClampToEdge);
+            Graphics.SetWrapT(_screenIrradianceRT.MainTexture.Handle, TextureWrap.ClampToEdge);
+        }
+
+        _compositeMat ??= new Material(Shader.LoadDefault(DefaultShader.SSGI));
+        Float4x4 invView = camera.ViewMatrix.Invert();
+
+        _compositeMat.SetMatrix("_SurfaceCacheInvView", invView);
+        _compositeMat.SetFloat("_Intensity", settings.Intensity);
+        _compositeMat.SetInt("_SurfaceCachePatchCount", activePatchCount);
+        _compositeMat.SetFloat("_SurfaceCacheRadius", _effectivePatchRadius);
+        _compositeMat.SetInt("_SurfaceCacheGridEnabled", _gridReady ? 1 : 0);
+        _compositeMat.SetInt("_SurfaceCacheUseGpuBuffer", gpuBufferActive ? 1 : 0);
+        _compositeMat.SetVector("_SurfaceCacheGridMin", new Float4(_gridMin, 0f));
+        _compositeMat.SetVector("_SurfaceCacheGridInvCellSize", new Float4(_gridInvCellSize, SpatialGridDim));
+        _compositeMat.SetVector("_SurfaceCacheFallbackIrr", new Float4(_fallbackIrradiance, 1f));
+        _compositeMat.SetVector("_SurfaceCacheTargetSize", new Float4(irrW, irrH, 1f / fullWidth, 1f / fullHeight));
+        _compositeMat.SetTexture("_SurfaceCachePatchTex", _patchTex);
+        _compositeMat.SetTexture("_SurfaceCacheGridTex", _gridTex);
+
+        if (gpuBufferActive && gi.GpuPatchBuffer != null)
+        {
+            command.SetBuffer("_SurfaceCachePatchBuf", gi.GpuPatchBuffer);
+        }
+        else if (SurfaceCacheGpu.IsGpuRayTracingSupported)
+        {
+            _dummyPatchBuf ??= Graphics.CreateBuffer(BufferType.StructuredBuffer, new SurfaceCachePatchGpu[1], dynamic: false);
+            command.SetBuffer("_SurfaceCachePatchBuf", _dummyPatchBuf);
+        }
+
+        // Pass 6 = "SurfaceCacheIrradiance" in Default/SSGI.shader (reads already-bound
+        // _CameraDepthTexture & _CameraNormalsTexture from the prepass without copying SceneColor).
+        command.Blit(_screenIrradianceRT, _compositeMat, 6);
+
+        _inlineResolvedFrame = RenderStats.FrameIndex;
+        _inlineResolvedCamera = camera;
+        irradianceTex = _screenIrradianceRT.MainTexture;
+        RenderStats.RecordSurfaceCachePass();
+        return true;
+    }
+
+    private bool PreparePatchesAndGrid(
+        CommandBuffer? command,
+        Camera camera,
+        IReadOnlyList<IRenderable>? renderables,
+        IReadOnlyList<IRenderableLight>? contextLights,
+        out SurfaceCacheGiContext? giOut,
+        out SurfaceCacheSettings settingsOut,
+        out bool gpuBufferActive,
+        out int activePatchCount)
+    {
+        giOut = null;
+        settingsOut = default;
+        gpuBufferActive = false;
+        activePatchCount = 0;
+
+        if (camera == null || !SurfaceCacheGiRuntime.TryGetContext(camera, out SurfaceCacheGiContext? gi))
+            return false;
+        if (renderables == null || renderables.Count == 0 || gi.SceneGeometry.InstanceCount == 0)
+            return false;
+
+        int lightCount = BuildLights(contextLights);
+        gi.Patches.InvalidateStaleGeometry(gi.SceneGeometry);
+        ReadOnlySpan<SurfaceCacheLight> lights = _lightScratch.AsSpan(0, lightCount);
+        Scene.AmbientLightParams ambient = camera.RenderScene.Ambient;
+        Float3 sky = ambient.UseHemisphere
+            ? new Float3(ambient.SkyColor.X, ambient.SkyColor.Y, ambient.SkyColor.Z)
+            : new Float3(ambient.Color.X, ambient.Color.Y, ambient.Color.Z);
+        SurfaceCacheSettings settings = gi.Settings;
+
+        ulong lightingHash = ComputeLightingHash(lights, sky, ambient.Strength, settings.MultiBounce, gi.SceneGeometry.TlasVersion);
+        uint lightingGen = gi.UpdateLightingGeneration(lightingHash);
+
+        bool useGpuRayTrace = SurfaceCacheGpu.IsGpuRayTracingSupported
+            && settings.TraceMode != GiTraceMode.Software;
+
+        int budget = Math.Min(settings.UpdatesPerFrame, MaxGpuResolvedPatches);
+        if (_jobScratch.Length < budget)
+            _jobScratch = new PatchJob[Math.Max(budget, 16)];
+
+        gi.SceneGeometry.EnsureTlasBuilt();
+        SurfaceCacheRayScene.Instance[] sceneInstances = gi.SceneGeometry.TlasInstances;
+        if (sceneInstances.Length == 0)
+            return false;
+
+        bool seedStateChanged = !ReferenceEquals(_lastSeededContext, gi)
+            || _lastSeededTlasVersion != gi.SceneGeometry.TlasVersion
+            || _lastSeededLightingGen != lightingGen;
+        if (seedStateChanged)
+            _seedConverged = false;
+
+        int pendingCount = 0;
+        Float3 gridOrigin = Float3.Zero;
+        bool skipSeed = !seedStateChanged && gi.Patches.Count > 0 && (useGpuRayTrace || _seedConverged);
+
+        if (!skipSeed)
+        {
+            Float3 camPos = camera.Transform.Position;
+            float rangeSq = settings.CacheSize * settings.CacheSize;
+            int inRangeCount = 0;
+            for (int i = 0; i < sceneInstances.Length; i++)
+            {
+                if (DistanceSqToInstance(camPos, sceneInstances[i]) <= rangeSq)
+                    inRangeCount++;
+            }
+            bool filterByRange = inRangeCount > 0;
+            int eligibleCount = filterByRange ? inRangeCount : sceneInstances.Length;
+            int instStep = Math.Max(eligibleCount / budget, 1);
+            int samplesPerInst = eligibleCount >= budget
+                ? 1
+                : Math.Clamp(budget / Math.Max(eligibleCount, 1), 1, MaxSamplesPerMesh);
+
+            int eligibleIndex = 0;
+            int totalSeededOrChecked = 0;
+            for (int i = 0; i < sceneInstances.Length && pendingCount < budget && totalSeededOrChecked < budget; i++)
+            {
+                SurfaceCacheRayScene.Instance inst = sceneInstances[i];
+                if (filterByRange && DistanceSqToInstance(camPos, inst) > rangeSq)
+                    continue;
+                if ((eligibleIndex++ % instStep) != 0)
+                    continue;
+
+                Float3[] verts = inst.Blas.Vertices;
+                uint[] indices = inst.Blas.Indices;
+                int triCount = indices.Length / 3;
+                if (verts.Length == 0 || triCount <= 0)
+                    continue;
+
+                int sampleCount = Math.Min(triCount, samplesPerInst);
+                int triStride = Math.Max(triCount / sampleCount, 1);
+                Float4x4 model = inst.LocalToWorld;
+                for (int t = 0; t < triCount && pendingCount < budget && totalSeededOrChecked < budget; t += triStride)
+                {
+                    int i0 = (int)indices[t * 3 + 0];
+                    int i1 = (int)indices[t * 3 + 1];
+                    int i2 = (int)indices[t * 3 + 2];
+                    if ((uint)i0 >= (uint)verts.Length || (uint)i1 >= (uint)verts.Length || (uint)i2 >= (uint)verts.Length)
+                        continue;
+                    Float3 p0 = Float4x4.TransformPoint(verts[i0], model);
+                    Float3 p1 = Float4x4.TransformPoint(verts[i1], model);
+                    Float3 p2 = Float4x4.TransformPoint(verts[i2], model);
+                    Float3 centroid = (p0 + p1 + p2) * (1f / 3f);
+                    Float3 normal = Float3.NormalizeSafe(Float3.Cross(p1 - p0, p2 - p0), Float3.UnitY);
+                    SurfaceCachePatchKey key = SurfaceCachePatchKey.FromWorldPosition(inst.Id, centroid, normal,
+                        gridOrigin, settings.CacheSize, 0, inst.GeometryVersion);
+                    totalSeededOrChecked++;
+                    if (useGpuRayTrace)
+                    {
+                        gi.RequestPatch(in key, centroid, normal, out bool added);
+                        if (added) pendingCount++;
+                        continue;
+                    }
+                    if (IsPatchAlreadyConverged(gi.Patches, in key, lightingGen))
+                        continue;
+                    _jobScratch[pendingCount++] = new PatchJob { Key = key, Position = centroid, Normal = normal };
+                }
+            }
+
+            _lastSeededContext = gi;
+            _lastSeededTlasVersion = gi.SceneGeometry.TlasVersion;
+            _lastSeededLightingGen = lightingGen;
+            if (!useGpuRayTrace && pendingCount == 0 && gi.Patches.Count > 0)
+                _seedConverged = true;
+        }
+
+        if (!useGpuRayTrace && pendingCount > 0)
+        {
+            int evaluated = EvaluatePendingPatches(gi, lightCount, sky, ambient.Strength, settings.MultiBounce, pendingCount);
+            for (int i = 0; i < evaluated; i++)
+            {
+                ref PatchJob job = ref _jobScratch[i];
+                ref SurfaceCachePatch patch = ref gi.RequestPatch(in job.Key, job.Position, job.Normal, out _);
+                float response = patch.Confidence <= 0f ? 1f : 0.25f;
+                patch.FastIrradiance = patch.FastIrradiance * (1f - response) + job.SampleIrradiance * response;
+                float stableResponse = patch.Confidence <= 0f ? 1f : 0.1f;
+                patch.StableIrradiance = patch.StableIrradiance * (1f - stableResponse) + job.SampleIrradiance * stableResponse;
+                patch.Confidence = MathF.Min(1f, patch.Confidence + 0.25f);
+                patch.Age = 0;
+                patch.EvaluatedLightingGen = lightingGen;
+            }
+            if (evaluated > 0)
+                gi.Patches.MarkMutated();
+            LastFrameUpdatedPatches = evaluated;
+        }
+
+        if (gi.Patches.Count == 0)
+            return false;
+
+        int resolvedGpuCount = 0;
+        if (command != null && useGpuRayTrace && gi.TryEncodeGpuRayTrace(command, lights, sky, ambient.Strength,
+                settings.MultiBounce, MaxGpuResolvedPatches, out resolvedGpuCount, out bool gpuDispatched))
+        {
+            gpuBufferActive = true;
+            if (gpuDispatched)
+                LastFrameGpuTracedPatches = resolvedGpuCount;
+        }
+
+        if (command != null)
+        {
+            bool patchDataDirty = !ReferenceEquals(_lastUploadedContext, gi)
+                || _lastUploadedGeneration != gi.Generation
+                || _lastUploadedMutationVersion != gi.Patches.MutationVersion
+                || _patchTex == null
+                || _gridTex == null;
+
+            if (patchDataDirty)
+            {
+                int patchCount = Math.Min(gi.Patches.Count, MaxGpuResolvedPatches);
+                EnsurePatchTexture(patchCount);
+                int copied = gi.Patches.CopyTo(_patchReadback.AsSpan(0, patchCount));
+                _uploadedPatchCount = copied;
+                if (copied > 0)
+                {
+                    if (!gpuBufferActive)
+                    {
+                        float patchRadius = MathF.Max(settings.CacheSize / 6f, 2.5f);
+                        for (int i = 0; i < copied; i++)
+                        {
+                            SurfaceCachePatchGpu p = _patchReadback[i];
+                            _patchTexScratch[i * 3 + 0] = new Float4(p.Position.X, p.Position.Y, p.Position.Z, patchRadius);
+                            _patchTexScratch[i * 3 + 1] = new Float4(p.Normal.X, p.Normal.Y, p.Normal.Z, p.IrradianceConfidence.W);
+                            _patchTexScratch[i * 3 + 2] = new Float4(p.IrradianceConfidence.X, p.IrradianceConfidence.Y, p.IrradianceConfidence.Z, 1f);
+                        }
+                        command.UpdateTexture<Float4>(_patchTex!, 0, 0, (uint)(copied * 3), 1, _patchTexScratch.AsSpan(0, copied * 3));
+                    }
+
+                    BuildSpatialGrid(copied, sky * MathF.Max(ambient.Strength, 0.1f), settings.CacheSize);
+                    command.UpdateTexture<Float4>(_gridTex!, 0, 0, SpatialGridDim * SpatialGridDim, SpatialGridDim,
+                        _gridTexScratch.AsSpan(0, SpatialGridCells));
+                }
+                _lastUploadedContext = gi;
+                _lastUploadedGeneration = gi.Generation;
+                _lastUploadedMutationVersion = gi.Patches.MutationVersion;
+            }
+        }
+
+        giOut = gi;
+        settingsOut = settings;
+        activePatchCount = gpuBufferActive ? resolvedGpuCount : _uploadedPatchCount;
+        return true;
+    }
+
+    public override void OnRenderEffect(RenderContext context)
+    {
+        // Skip post-opaque composite when pre-opaque inline 1/4-res irradiance already resolved
+        // this camera on the current frame (normal forward path with DebugView == 0).
+        if (_inlineResolvedFrame == RenderStats.FrameIndex && ReferenceEquals(_inlineResolvedCamera, context.Camera))
+            return;
+
+        LastFrameUpdatedPatches = 0;
+        LastFrameGpuTracedPatches = 0;
+        if (context.Camera == null)
+            return;
+
+        bool canComposite = context.DepthNormals.IsValid() && context.SceneColor != null
+            && context.Width > 0 && context.Height > 0;
+        using var command = canComposite ? Graphics.GetCommandBuffer("SurfaceCacheGI") : null;
+
+        if (!PreparePatchesAndGrid(command, context.Camera, context.Renderables, context.Lights,
+                out SurfaceCacheGiContext? gi, out SurfaceCacheSettings settings,
+                out bool gpuBufferActive, out int activePatchCount))
+            return;
+
+        if (canComposite && command != null && gi != null && activePatchCount > 0 && _patchTex != null && _gridTex != null)
+        {
+            float patchRadius = _effectivePatchRadius;
+            _compositeMat ??= new Material(Shader.LoadDefault(DefaultShader.SSGI));
+            int debugView = ResolveDebugView(context.Camera);
+            Float4x4 invView = context.Camera.ViewMatrix.Invert();
+
+            _compositeMat.SetMatrix("_SurfaceCacheInvView", invView);
+            _compositeMat.SetFloat("_Intensity", settings.Intensity);
+            _compositeMat.SetInt("_SurfaceCachePatchCount", activePatchCount);
+            _compositeMat.SetInt("_GiDebugView", debugView);
+            _compositeMat.SetFloat("_SurfaceCacheRadius", patchRadius);
+            _compositeMat.SetInt("_SurfaceCacheGridEnabled", _gridReady ? 1 : 0);
+            _compositeMat.SetInt("_SurfaceCacheUseGpuBuffer", gpuBufferActive ? 1 : 0);
+            _compositeMat.SetVector("_SurfaceCacheGridMin", new Float4(_gridMin, 0f));
+            _compositeMat.SetVector("_SurfaceCacheGridInvCellSize", new Float4(_gridInvCellSize, SpatialGridDim));
+            _compositeMat.SetVector("_SurfaceCacheFallbackIrr", new Float4(_fallbackIrradiance, 1f));
+            _compositeMat.SetTexture("_SurfaceCachePatchTex", _patchTex);
+            _compositeMat.SetTexture("_SurfaceCacheGridTex", _gridTex);
+
+            if (gpuBufferActive && gi.GpuPatchBuffer != null)
+            {
+                command.SetBuffer("_SurfaceCachePatchBuf", gi.GpuPatchBuffer);
+            }
+            else if (SurfaceCacheGpu.IsGpuRayTracingSupported)
+            {
+                _dummyPatchBuf ??= Graphics.CreateBuffer(BufferType.StructuredBuffer, new SurfaceCachePatchGpu[1], dynamic: false);
+                command.SetBuffer("_SurfaceCachePatchBuf", _dummyPatchBuf);
+            }
+
+            command.SetGlobalTexture("_CameraDepthTexture", context.DepthNormals.InternalDepth);
+            command.SetGlobalTexture("_CameraNormalsTexture", context.DepthNormals.InternalTextures[0]);
+            if (context.GiAlbedoTexture != null)
+                command.SetGlobalTexture("_GiAlbedoTexture", context.GiAlbedoTexture);
+
+            _formatScratch ??= new TextureImageFormat[1];
+            _formatScratch[0] = context.SceneColor!.MainTexture.ImageFormat;
+            RenderTexture temp = RenderTexture.GetTemporaryRT(context.Width, context.Height, false, _formatScratch);
+            // Pass 5 = "SurfaceCacheComposite" in Default/SSGI.shader
+            command.Blit(context.SceneColor, temp, _compositeMat, 5);
+            command.Blit(temp, context.SceneColor, null, 0);
+
+            command.ClearGlobalTexture("_CameraDepthTexture");
+            command.ClearGlobalTexture("_CameraNormalsTexture");
+            if (context.GiAlbedoTexture != null)
+                command.ClearGlobalTexture("_GiAlbedoTexture");
+            RenderTexture.ReleaseTemporaryRT(temp);
+        }
+
+        if (command != null)
+        {
+            Graphics.Submit(command);
+            RenderStats.RecordSurfaceCachePass();
+        }
+    }
+
+    private static float DistanceSqToInstance(Float3 p, SurfaceCacheRayScene.Instance inst)
+    {
+        float dx = p.X < inst.WorldMin.X ? inst.WorldMin.X - p.X : (p.X > inst.WorldMax.X ? p.X - inst.WorldMax.X : 0f);
+        float dy = p.Y < inst.WorldMin.Y ? inst.WorldMin.Y - p.Y : (p.Y > inst.WorldMax.Y ? p.Y - inst.WorldMax.Y : 0f);
+        float dz = p.Z < inst.WorldMin.Z ? inst.WorldMin.Z - p.Z : (p.Z > inst.WorldMax.Z ? p.Z - inst.WorldMax.Z : 0f);
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    private static bool IsPatchAlreadyConverged(SurfaceCachePatchCache cache, in SurfaceCachePatchKey key, uint lightingGen)
+    {
+        if (!cache.TryGetSlotIndex(in key, out int slot))
+            return false;
+        ref SurfaceCachePatch patch = ref cache.GetPatchBySlot(slot);
+        return patch.EvaluatedLightingGen == lightingGen && patch.Confidence > 0f;
+    }
+
+    private int EvaluatePendingPatches(SurfaceCacheGiContext gi, int lightCount, Float3 sky,
+        float skyIntensity, bool multiBounce, int pendingCount)
+    {
+        _parallelIntegrator = gi.Lighting;
+        _parallelLightCount = lightCount;
+        _parallelSky = sky;
+        _parallelSkyIntensity = skyIntensity;
+        _parallelMultiBounce = multiBounce;
+        _parallelBody ??= ExecutePatchJobRange;
+
+        long startTick = System.Diagnostics.Stopwatch.GetTimestamp();
+        double ticksPerMs = System.Diagnostics.Stopwatch.Frequency / 1000.0;
+        int waveSize = JobSystem.Enabled && pendingCount >= 8 ? 32 : 8;
+        int completed = 0;
+
+        while (completed < pendingCount)
+        {
+            int batch = Math.Min(waveSize, pendingCount - completed);
+            if (JobSystem.Enabled && batch >= 4)
+            {
+                _parallelWaveOffset = completed;
+                JobSystem.ParallelFor(batch, 4, _parallelBody).Complete();
+            }
+            else
+            {
+                for (int k = 0; k < batch; k++)
+                    EvaluateSingleJob(completed + k);
+            }
+            completed += batch;
+
+            // Stop after the wave if we hit the frame budget (always guarantees >= 1 wave progress).
+            double elapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - startTick) / ticksPerMs;
+            if (elapsedMs >= FrameRayBudgetMs)
+                break;
+        }
+        return completed;
+    }
+
+    private void ExecutePatchJobRange(int start, int end)
+    {
+        int offset = _parallelWaveOffset;
+        for (int i = start; i < end; i++)
+            EvaluateSingleJob(offset + i);
+    }
+
+    private void EvaluateSingleJob(int index)
+    {
+        ref PatchJob job = ref _jobScratch[index];
+        ReadOnlySpan<SurfaceCacheLight> lights = _lightScratch.AsSpan(0, _parallelLightCount);
+        job.SampleIrradiance = _parallelIntegrator!.EvaluateIrradiance(
+            job.Position, job.Normal, Float3.One, lights, _parallelSky, _parallelSkyIntensity, _parallelMultiBounce);
+    }
+
+    private void BuildSpatialGrid(int patchCount, Float3 skyFallback, float cacheSize)
+    {
+        if (_gridTexScratch.Length < SpatialGridCells)
+            _gridTexScratch = new Float4[SpatialGridCells];
+
+        Float3 min = new(float.PositiveInfinity);
+        Float3 max = new(float.NegativeInfinity);
+        Float3 irrSum = Float3.Zero;
+        float irrNonZero = 0f;
+        for (int i = 0; i < patchCount; i++)
+        {
+            Float4 pos = _patchReadback[i].Position;
+            if (pos.X < min.X) min.X = pos.X;
+            if (pos.Y < min.Y) min.Y = pos.Y;
+            if (pos.Z < min.Z) min.Z = pos.Z;
+            if (pos.X > max.X) max.X = pos.X;
+            if (pos.Y > max.Y) max.Y = pos.Y;
+            if (pos.Z > max.Z) max.Z = pos.Z;
+            Float4 irr = _patchReadback[i].IrradianceConfidence;
+            if (irr.W > 0f)
+            {
+                irrSum += new Float3(irr.X, irr.Y, irr.Z);
+                irrNonZero += 1f;
+            }
+        }
+        _fallbackIrradiance = irrNonZero > 0f ? (irrSum / irrNonZero) : skyFallback;
+
+        Float3 pad = new(1f, 1f, 1f);
+        min -= pad;
+        max += pad;
+        Float3 span = new(
+            MathF.Max(max.X - min.X, 1f),
+            MathF.Max(max.Y - min.Y, 1f),
+            MathF.Max(max.Z - min.Z, 1f));
+        Float3 cellSize = span / SpatialGridDim;
+        float cellDiag = MathF.Sqrt(cellSize.X * cellSize.X + cellSize.Y * cellSize.Y + cellSize.Z * cellSize.Z);
+        _effectivePatchRadius = MathF.Max(MathF.Max(cacheSize / 6f, cellDiag * 1.25f), 2.5f);
+        _gridMin = min;
+        _gridInvCellSize = new Float3(1f / cellSize.X, 1f / cellSize.Y, 1f / cellSize.Z);
+
+        // Precompute the 4 nearest patches for each 8x8x8 voxel cell so the GPU composite shader
+        // does O(1) constant-time 4-patch lookup (13 L1-cached fetches) instead of looping 256 patches.
+        for (int cy = 0; cy < SpatialGridDim; cy++)
+        {
+            float wy = min.Y + (cy + 0.5f) * cellSize.Y;
+            for (int cz = 0; cz < SpatialGridDim; cz++)
+            {
+                float wz = min.Z + (cz + 0.5f) * cellSize.Z;
+                for (int cx = 0; cx < SpatialGridDim; cx++)
+                {
+                    float wx = min.X + (cx + 0.5f) * cellSize.X;
+                    int i0 = -1, i1 = -1, i2 = -1, i3 = -1;
+                    float d0 = float.PositiveInfinity, d1 = float.PositiveInfinity,
+                          d2 = float.PositiveInfinity, d3 = float.PositiveInfinity;
+
+                    for (int p = 0; p < patchCount; p++)
+                    {
+                        Float4 pp = _patchReadback[p].Position;
+                        float dx = pp.X - wx, dy = pp.Y - wy, dz = pp.Z - wz;
+                        float distSq = dx * dx + dy * dy + dz * dz;
+                        if (distSq < d0)
+                        {
+                            d3 = d2; i3 = i2;
+                            d2 = d1; i2 = i1;
+                            d1 = d0; i1 = i0;
+                            d0 = distSq; i0 = p;
+                        }
+                        else if (distSq < d1)
+                        {
+                            d3 = d2; i3 = i2;
+                            d2 = d1; i2 = i1;
+                            d1 = distSq; i1 = p;
+                        }
+                        else if (distSq < d2)
+                        {
+                            d3 = d2; i3 = i2;
+                            d2 = distSq; i2 = p;
+                        }
+                        else if (distSq < d3)
+                        {
+                            d3 = distSq; i3 = p;
+                        }
+                    }
+
+                    // Pack cell (cx, cy, cz) at 2D texel (cx + cz * 8, cy) -> row-major index cy * 64 + cz * 8 + cx.
+                    int texIdx = (cy * SpatialGridDim + cz) * SpatialGridDim + cx;
+                    _gridTexScratch[texIdx] = new Float4(i0, i1, i2, i3);
+                }
+            }
+        }
+        _gridReady = patchCount > 4;
+    }
+
+    private static ulong ComputeLightingHash(ReadOnlySpan<SurfaceCacheLight> lights, Float3 sky,
+        float skyIntensity, bool multiBounce, uint tlasVersion)
+    {
+        ulong hash = 14695981039346656037UL;
+        const ulong prime = 1099511628211UL;
+        hash = (hash ^ tlasVersion) * prime;
+        hash = (hash ^ (multiBounce ? 1UL : 0UL)) * prime;
+        hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(sky.X)) * prime;
+        hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(sky.Y)) * prime;
+        hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(sky.Z)) * prime;
+        hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(skyIntensity)) * prime;
+        hash = (hash ^ (uint)lights.Length) * prime;
+        for (int i = 0; i < lights.Length; i++)
+        {
+            SurfaceCacheLight l = lights[i];
+            hash = (hash ^ (ulong)l.Type) * prime;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(l.Position.X)) * prime;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(l.Position.Y)) * prime;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(l.Position.Z)) * prime;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(l.DirectionToLight.X)) * prime;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(l.DirectionToLight.Y)) * prime;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(l.DirectionToLight.Z)) * prime;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(l.Color.X)) * prime;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(l.Color.Y)) * prime;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(l.Color.Z)) * prime;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(l.Intensity)) * prime;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(l.Range)) * prime;
+            hash = (hash ^ (l.CastShadows ? 1UL : 0UL)) * prime;
+        }
+        return hash;
+    }
+
+    private void EnsurePatchTexture(int count)
+    {
+        int needed = Math.Max(count, 16);
+        if (_patchReadback.Length < needed)
+            _patchReadback = new SurfaceCachePatchGpu[needed];
+        if (_patchTexScratch.Length < needed * 3)
+            _patchTexScratch = new Float4[needed * 3];
+        if (_patchTex == null || _patchTexCapacity < needed)
+        {
+            _patchTex?.Dispose();
+            _patchTex = new Texture2D((uint)(needed * 3), 1, false, TextureImageFormat.Float4);
+            _patchTex.SetTextureFilters(TextureMin.Nearest, TextureMag.Nearest);
+            Graphics.SetWrapS(_patchTex.Handle, TextureWrap.ClampToEdge);
+            Graphics.SetWrapT(_patchTex.Handle, TextureWrap.ClampToEdge);
+            _patchTexCapacity = needed;
+        }
+        if (_gridTex == null)
+        {
+            _gridTex = new Texture2D(SpatialGridDim * SpatialGridDim, SpatialGridDim, false, TextureImageFormat.Float4);
+            _gridTex.SetTextureFilters(TextureMin.Nearest, TextureMag.Nearest);
+            Graphics.SetWrapS(_gridTex.Handle, TextureWrap.ClampToEdge);
+            Graphics.SetWrapT(_gridTex.Handle, TextureWrap.ClampToEdge);
+        }
+    }
+
+    private int BuildLights(IReadOnlyList<IRenderableLight>? source)
+    {
+        int count = source?.Count ?? 0;
+        if (_lightScratch.Length < count)
+            _lightScratch = new SurfaceCacheLight[Math.Max(count, _lightScratch.Length * 2 + 1)];
+        for (int i = 0; i < count; i++)
+        {
+            ForwardLightData data = source![i].GetForwardLightData();
+            SurfaceCacheLightType type = data.Type switch
+            {
+                LightType.Directional => SurfaceCacheLightType.Directional,
+                LightType.Spot => SurfaceCacheLightType.Spot,
+                _ => SurfaceCacheLightType.Point,
+            };
+            Float3 direction = type == SurfaceCacheLightType.Directional ? -data.Direction : data.Direction;
+            _lightScratch[i] = new SurfaceCacheLight(type, data.Color, data.Intensity, data.Position,
+                direction, data.Range, data.SpotAngle, data.InnerSpotAngle, data.ShadowEnabled);
+        }
+        return count;
+    }
+
+    public override void OnDisable()
+    {
+        _lightScratch = Array.Empty<SurfaceCacheLight>();
+        _jobScratch = Array.Empty<PatchJob>();
+        _patchReadback = Array.Empty<SurfaceCachePatchGpu>();
+        _patchTexScratch = Array.Empty<Float4>();
+        _gridTexScratch = Array.Empty<Float4>();
+        _patchTex?.Dispose();
+        _patchTex = null;
+        _gridTex?.Dispose();
+        _gridTex = null;
+        _dummyPatchBuf?.Dispose();
+        _dummyPatchBuf = null;
+        if (_screenIrradianceRT != null)
+        {
+            Graphics.DeferDispose(_screenIrradianceRT);
+            _screenIrradianceRT = null;
+        }
+        _inlineResolvedFrame = -1;
+        _inlineResolvedCamera = null;
+        _patchTexCapacity = 0;
+        _lastUploadedContext = null;
+        _lastSeededContext = null;
+        _lastSeededTlasVersion = 0;
+        _lastSeededLightingGen = 0;
+        _seedConverged = false;
+        _uploadedPatchCount = 0;
+        _gridReady = false;
+        _compositeMat?.Dispose();
+        _compositeMat = null;
+    }
+}
 
 /// <summary>
 /// Screen-space global illumination (Surface Cache GI, screen-space tier). Per-pixel
@@ -71,7 +782,7 @@ public sealed class ScreenSpaceGlobalIlluminationEffect : ImageEffect
         var vol = VolumeStack;
         if (vol != null && vol.OverrideIntensity) return vol.Intensity;
         var gi = SceneGi(camera);
-        if (gi.Enable) return gi.Intensity;
+        if (gi.Enable && gi.Method == GiMethod.ScreenSpace) return gi.Intensity;
         return Intensity;
     }
 
@@ -80,7 +791,7 @@ public sealed class ScreenSpaceGlobalIlluminationEffect : ImageEffect
         var vol = VolumeStack;
         if (vol != null && vol.OverrideRadius) return vol.Radius;
         var gi = SceneGi(camera);
-        if (gi.Enable) return gi.Radius;
+        if (gi.Enable && gi.Method == GiMethod.ScreenSpace) return gi.Radius;
         return Radius;
     }
 
@@ -89,7 +800,7 @@ public sealed class ScreenSpaceGlobalIlluminationEffect : ImageEffect
         var vol = VolumeStack;
         if (vol != null && vol.OverrideTemporal) return vol.UseTemporal;
         var gi = SceneGi(camera);
-        if (gi.Enable) return gi.UseTemporal;
+        if (gi.Enable && gi.Method == GiMethod.ScreenSpace) return gi.UseTemporal;
         return UseTemporal;
     }
 
@@ -98,7 +809,7 @@ public sealed class ScreenSpaceGlobalIlluminationEffect : ImageEffect
         var vol = VolumeStack;
         if (vol != null && vol.OverrideTemporalResponse) return vol.TemporalResponse;
         var gi = SceneGi(camera);
-        if (gi.Enable) return gi.TemporalResponse;
+        if (gi.Enable && gi.Method == GiMethod.ScreenSpace) return gi.TemporalResponse;
         return TemporalResponse;
     }
 
@@ -107,7 +818,7 @@ public sealed class ScreenSpaceGlobalIlluminationEffect : ImageEffect
         var vol = VolumeStack;
         if (vol != null && vol.OverrideBlur) return vol.BlurRadius;
         var gi = SceneGi(camera);
-        if (gi.Enable) return gi.BlurRadius;
+        if (gi.Enable && gi.Method == GiMethod.ScreenSpace) return gi.BlurRadius;
         return BlurRadius;
     }
 
@@ -120,7 +831,7 @@ public sealed class ScreenSpaceGlobalIlluminationEffect : ImageEffect
         else
         {
             var gi = SceneGi(camera);
-            if (!gi.Enable) return Resolution;
+            if (!gi.Enable || gi.Method != GiMethod.ScreenSpace) return Resolution;
             resolution = gi.Resolution;
         }
         return resolution switch
@@ -136,7 +847,7 @@ public sealed class ScreenSpaceGlobalIlluminationEffect : ImageEffect
         var vol = VolumeStack;
         if (vol != null && vol.OverrideDebugView) return vol.DebugView;
         var gi = SceneGi(camera);
-        if (gi.Enable) return gi.DebugView;
+        if (gi.Enable && gi.Method == GiMethod.ScreenSpace) return gi.DebugView;
         return DebugView;
     }
 

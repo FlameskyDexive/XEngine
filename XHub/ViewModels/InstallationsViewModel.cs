@@ -34,6 +34,8 @@ public partial class InstallationsViewModel : ViewModelBase
         {
             foreach (InstallationItemViewModel item in _allItems)
                 item.OnLanguageChanged();
+            foreach (ReleaseEntryViewModel item in Installable)
+                item.OnLanguageChanged();
         };
 
         RefreshFromLibrary();
@@ -229,6 +231,37 @@ public sealed class ReleaseEntryViewModel : ViewModelBase
 
     public bool IsStable => Entry.Channel == "stable";
 
+    public bool IsAlpha => TryGetVersion(out EngineVersion version) && version.IsAlpha;
+
+    public bool IsBeta => TryGetVersion(out EngineVersion version) && version.IsBeta;
+
+    public bool IsRelease => TryGetVersion(out EngineVersion version) && version.IsRelease;
+
+    public string StageText => Loc.Instance[StageKey];
+
+    public void OnLanguageChanged() => OnPropertyChanged(nameof(StageText));
+
+    private string StageKey
+    {
+        get
+        {
+            if (TryGetVersion(out EngineVersion version))
+            {
+                return version.LifecycleStage switch
+                {
+                    "alpha" => "installations.channel.alpha",
+                    "beta" => "installations.channel.beta",
+                    "release" => "installations.channel.release",
+                    _ => "installations.channel.preview",
+                };
+            }
+            return Entry.Channel == "stable" ? "installations.channel.release" : "installations.channel.preview";
+        }
+    }
+
+    private bool TryGetVersion(out EngineVersion version) =>
+        EngineVersion.TryParse(Entry.CanonicalVersion, out version);
+
     public string SizeText
     {
         get
@@ -260,6 +293,10 @@ public partial class InstallationItemViewModel : ViewModelBase
     public string ChannelText { get; private set; } = "";
     public bool IsPreview { get; private set; }
     public bool IsStable { get; private set; }
+    public bool IsAlpha { get; private set; }
+    public bool IsBeta { get; private set; }
+    public bool IsRelease { get; private set; }
+    public string StageText { get; private set; } = "";
     public string ArchitectureText { get; private set; } = "";
     public string SourceText { get; private set; } = "";
     public string StatusText { get; private set; } = "";
@@ -281,6 +318,19 @@ public partial class InstallationItemViewModel : ViewModelBase
         VersionText = _record.VersionDisplay.Length > 0 ? _record.VersionDisplay : Loc.Instance["installations.version.unknown"];
         IsPreview = _record.Channel == "preview";
         IsStable = _record.Channel == "stable";
+        EngineVersion? version = EngineVersion.TryParse(_record.CanonicalVersion, out EngineVersion parsed) ? parsed : null;
+        IsAlpha = version?.IsAlpha == true;
+        IsBeta = version?.IsBeta == true;
+        IsRelease = version?.IsRelease == true || (version == null && IsStable);
+        string stageKey = version?.LifecycleStage switch
+        {
+            "alpha" => "installations.channel.alpha",
+            "beta" => "installations.channel.beta",
+            "release" => "installations.channel.release",
+            "legacy-preview" => "installations.channel.preview",
+            _ => IsStable ? "installations.channel.release" : "installations.channel.preview",
+        };
+        StageText = Loc.Instance[stageKey];
         ChannelText = Loc.Instance[_record.Channel switch
         {
             "preview" => "installations.channel.preview",
@@ -302,6 +352,10 @@ public partial class InstallationItemViewModel : ViewModelBase
         OnPropertyChanged(nameof(ChannelText));
         OnPropertyChanged(nameof(IsPreview));
         OnPropertyChanged(nameof(IsStable));
+        OnPropertyChanged(nameof(IsAlpha));
+        OnPropertyChanged(nameof(IsBeta));
+        OnPropertyChanged(nameof(IsRelease));
+        OnPropertyChanged(nameof(StageText));
         OnPropertyChanged(nameof(ArchitectureText));
         OnPropertyChanged(nameof(SourceText));
         OnPropertyChanged(nameof(StatusText));

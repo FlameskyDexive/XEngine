@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <OutputType>Library</OutputType>
+    </PropertyGroup>
+
+    <PropertyGroup>
+        <PackageId>XEngine.Graphite.ShaderDef</PackageId>
+        <Description>The ShaderDef language spec and variant runtime for XEngine.Graphite.</Description>
+        <PackageTags>graphics api DirectX Vulkan Metal direct-x shader variant keyword</PackageTags>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\..\Vector\Vector\Vector.csproj" />
+        <ProjectReference Include="..\..\Graphite\XEngine.Graphite.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="XEngine.Graphite.ShaderDef.Tests" />
+        <InternalsVisibleTo Include="XEngine.Graphite.ShaderDef.Compiler" />
+        <InternalsVisibleTo Include="XEngine.Graphite.ShaderDef.Compiler.Tests" />
+    </ItemGroup>
+</Project>

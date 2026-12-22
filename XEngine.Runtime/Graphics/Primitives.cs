@@ -156,6 +156,46 @@ public struct RasterizerState
     public Blending BlendDst = Blending.OneMinusSrcAlpha;
     public BlendMode Blend = BlendMode.Add;
 
+    // Separate alpha channel blend state. Unset flags (including default(RasterizerState)
+    // and legacy serialized passes) fall back to AlphaBlendFactor(BlendSrc / BlendDst) and Blend.
+    [XEngine.Echo.SerializeField] private bool _hasSeparateBlendSrcAlpha;
+    [XEngine.Echo.SerializeField] private bool _hasSeparateBlendDstAlpha;
+    [XEngine.Echo.SerializeField] private bool _hasSeparateBlendAlphaMode;
+    [XEngine.Echo.SerializeField] private Blending _blendSrcAlpha;
+    [XEngine.Echo.SerializeField] private Blending _blendDstAlpha;
+    [XEngine.Echo.SerializeField] private BlendMode _blendAlpha;
+
+    public readonly bool HasSeparateAlphaBlend => _hasSeparateBlendSrcAlpha || _hasSeparateBlendDstAlpha;
+    public readonly bool HasSeparateAlphaBlendMode => _hasSeparateBlendAlphaMode;
+
+    public Blending BlendSrcAlpha
+    {
+        readonly get => _hasSeparateBlendSrcAlpha ? _blendSrcAlpha : AlphaBlendFactor(BlendSrc);
+        set { _blendSrcAlpha = AlphaBlendFactor(value); _hasSeparateBlendSrcAlpha = true; }
+    }
+
+    public Blending BlendDstAlpha
+    {
+        readonly get => _hasSeparateBlendDstAlpha ? _blendDstAlpha : AlphaBlendFactor(BlendDst);
+        set { _blendDstAlpha = AlphaBlendFactor(value); _hasSeparateBlendDstAlpha = true; }
+    }
+
+    public BlendMode BlendAlpha
+    {
+        readonly get => _hasSeparateBlendAlphaMode ? _blendAlpha : Blend;
+        set { _blendAlpha = value; _hasSeparateBlendAlphaMode = true; }
+    }
+
+    public void ClearSeparateAlphaBlend()
+    {
+        _hasSeparateBlendSrcAlpha = false;
+        _hasSeparateBlendDstAlpha = false;
+        _hasSeparateBlendAlphaMode = false;
+        _blendSrcAlpha = default;
+        _blendDstAlpha = default;
+        _blendAlpha = default;
+    }
+
     public PolyFace CullFace = PolyFace.Back;
 
     public WindingOrder Winding = WindingOrder.CW;
@@ -170,6 +210,22 @@ public struct RasterizerState
     public StencilOp StencilPassOp = StencilOp.Keep;
     public StencilOp StencilFailOp = StencilOp.Keep;
     public StencilOp StencilZFailOp = StencilOp.Keep;
+
+    /// <summary>The factor the alpha channel blends with: a state names one pair of factors for both
+    /// channels, and one that depends on colour (Multiply blending's DstColor) becomes its alpha
+    /// counterpart. D3D12 refuses a colour-dependent factor for the alpha channel, and a colour is not
+    /// an alpha anyway.</summary>
+    public static Blending AlphaBlendFactor(Blending factor) => factor switch
+    {
+        Blending.SrcColor => Blending.SrcAlpha,
+        Blending.OneMinusSrcColor => Blending.OneMinusSrcAlpha,
+        Blending.DstColor => Blending.DstAlpha,
+        Blending.OneMinusDstColor => Blending.OneMinusDstAlpha,
+        Blending.SrcAlphaSaturate => Blending.One,
+        Blending.Src1Color => Blending.Src1Alpha,
+        Blending.OneMinusSrc1Color => Blending.OneMinusSrc1Alpha,
+        _ => factor,
+    };
 
     public RasterizerState()
     {

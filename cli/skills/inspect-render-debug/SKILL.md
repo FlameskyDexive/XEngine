@@ -1,11 +1,11 @@
 ---
 name: inspect-render-debug
-description: Read the live Universal Rendering Debugger via runtime_render_debug (in-process editor --serve). Pass list, Features, RTHandles, lighting, Volume stack.
+description: Read the live Rendering Debugger via runtime_render_debug (in-process editor --serve). Pass list, Features, RTHandles, lighting, Volume stack.
 ---
 
 # inspect-render-debug
 
-Use when an AI needs to inspect the **running** Universal pipeline: which passes executed, which RendererFeatures are on, RTHandle sizes, lighting/cascades, and the Volume stack. This is live state, not an Echo asset.
+Use when an AI needs to inspect the **running** Common pipeline: which passes executed, which RendererFeatures are on, RTHandle sizes, lighting/cascades, and the Volume stack. This is live state, not an Echo asset.
 
 Requires the editor with `--serve`. Offline Host does **not** implement this tool.
 

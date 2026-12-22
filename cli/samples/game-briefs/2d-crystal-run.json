@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "name": "Crystal Run",
+  "dimension": "2d",
+  "brief": "Move through a small arena, collect three crystals, and show the completed score in the HUD.",
+  "entryScene": "Scenes/CrystalRun.scene",
+  "controls": [
+    { "id": "move", "device": "keyboard", "binding": "WASD", "action": "move" },
+    { "id": "collect", "device": "keyboard", "binding": "Space", "action": "collect" }
+  ],
+  "assets": [
+    { "id": "player", "kind": "sprite", "prompt": "bright top-down explorer sprite", "provider": "mock", "required": true },
+    { "id": "crystal", "kind": "sprite", "prompt": "three colorful crystal pickups", "provider": "mock", "required": true },
+    { "id": "pickup", "kind": "sfx", "prompt": "short crystal pickup chime", "provider": "mock", "required": false }
+  ],
+  "build": { "platform": "desktop" },
+  "capture": { "width": 1280, "height": 720, "fps": 30, "frames": 90, "encodeVideo": false, "requireVideo": false },
+  "acceptance": {
+    "maxFrameTimeP95Ms": 16.7,
+    "maxDrawCalls": 500,
+    "maxTriangles": 100000,
+    "requiredLogMarkers": ["CRYSTAL_RUN_COMPLETE"],
+    "forbiddenLogPatterns": ["Error", "Exception"],
+    "requireJournal": true
+  }
+}

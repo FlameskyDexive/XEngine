@@ -350,17 +350,17 @@ public sealed class LightmapBakeService
         // Lightmap UV: prefer the dedicated UV2 set (generated at import), fall back to the primary
         // UVs as a fallback. A mesh with no UVs at all still builds (as an occluder); zeros fill the
         // unused layers.
-        Float2[]? lmUV = mesh.HasUV2 ? mesh.UV2 : (mesh.HasUV ? mesh.UV : null);
+        Float2[]? lmUV = mesh.HasUV2 ? mesh.UV2ForEngine : (mesh.HasUV ? mesh.UVForEngine : null);
         hasLightmapUV = lmUV != null;
-        Float2[] uv0 = mesh.HasUV ? mesh.UV : (lmUV ?? new Float2[mesh.VertexCount]);
+        Float2[] uv0 = mesh.HasUV ? mesh.UVForEngine : (lmUV ?? new Float2[mesh.VertexCount]);
         Float2[] uv1 = lmUV ?? new Float2[mesh.VertexCount];
 
         var builder = bake.BeginMesh($"{nameKey}_{mesh.Name}")
-            .AddVertices(mesh.Vertices, mesh.Normals)
+            .AddVertices(mesh.VerticesForEngine, mesh.NormalsForEngine)
             .AddUVLayer("UV0", uv0)
             .AddUVLayer("UV1", uv1);
 
-        uint[] indices = mesh.Indices;
+        uint[] indices = mesh.IndicesForEngine;
         int subCount = mesh.SubMeshCount;
 
         for (int s = 0; s < subCount; s++)
@@ -427,7 +427,7 @@ public sealed class LightmapBakeService
         try
         {
             using var img = new MagickImage(abs);
-            img.ColorSpace = ColorSpace.sRGB;
+            img.ColorSpace = ImageMagick.ColorSpace.sRGB;
             img.ColorType = ColorType.TrueColorAlpha;
             img.Flip();
             byte[]? rgba = img.GetPixels().ToByteArray(PixelMapping.RGBA);

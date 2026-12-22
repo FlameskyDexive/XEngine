@@ -81,8 +81,25 @@ public class EditorCamera : IDisposable
     public int PoseVersion => _poseVersion;
     public bool ShowGizmos { get; set; } = true;
     public bool ShowGrid { get; set; } = true;
+    private float _gridSize = 1f;
+    /// <summary>Compatibility scalar; assigning it refreshes the linked legacy grid parameters.</summary>
+    public float GridSize
+    {
+        get => _gridSize;
+        set
+        {
+            _gridSize = float.IsFinite(value) && value > 0f
+                ? Math.Clamp(value, EditorGridParameters.MinimumCellSize, EditorGridParameters.MaximumCellSize)
+                : 1f;
+            EditorGrid = new EditorGridParameters(_gridSize);
+        }
+    }
+    /// <summary>Per-view grid values, kept separate from the shared default material.</summary>
+    public EditorGridParameters EditorGrid { get; set; } = new(1f);
     /// <summary>Scene draw mode forwarded into <see cref="RenderingData.DebugView"/>.</summary>
     public DebugViewMode DebugView { get; set; } = DebugViewMode.Shaded;
+    public bool SceneLightingEnabled { get; set; } = true;
+    private SceneDefaultLighting? _defaultLighting;
 
     /// <summary>★ M7 — Objects the pipeline should ring with the selection outline. Null = no outline.</summary>
     public IReadOnlyList<GameObject>? SelectionOutlineTargets { get; set; }
@@ -203,32 +220,58 @@ public class EditorCamera : IDisposable
         if (UseSceneEffects)
             CopySceneEffects(scene);
         else
-            _camera.Effects.Clear();
+        {
+            if (_camera.Effects.Count > 0)
+                _camera.Effects.Clear();
+            _lastEffectsApplied = false;
+        }
 
         // Update camera pixel dimensions
         _camera.UpdateRenderData();
 
         // Build rendering data
+        var renderData = CreateRenderingData(drawUI);
+
+        // Render
+        var pipeline = _camera.Pipeline ?? StandardRenderPipeline.Default;
+        pipeline.RenderScene(_camera, scene, renderData);
+    }
+
+    internal RenderingData CreateRenderingData(bool drawUI)
+    {
         var renderData = new RenderingData
         {
             DisplayGizmos = ShowGizmos,
             DisplayGrid = ShowGrid,
+            EditorGrid = EditorGrid,
             IsSceneView = true,
+            PublishTargetColorEncoding = true,
             DebugView = DebugView,
             SkipUI = !drawUI,
             SelectionOutlineTargets = SelectionOutlineTargets,
             SelectionOutlineColor = SelectionOutlineColor,
+            AllowPostProcessing = UseSceneEffects,
+            AllowGlobalIllumination = SceneLightingEnabled && UseSceneEffects,
         };
 
-        // Render
-        var pipeline = _camera.Pipeline ?? UniversalRenderPipeline.Default;
-        pipeline.RenderScene(_camera, scene, renderData);
+        if (!SceneLightingEnabled)
+        {
+            _defaultLighting ??= new SceneDefaultLighting(_camera.InstanceID);
+            _defaultLighting.Apply(_camera, ref renderData);
+        }
+        return renderData;
     }
 
     // Cached cloned effects for the editor camera. Persistent across frames so
     // temporal effects (TAA, motion blur) keep their history buffers intact.
     private readonly List<ImageEffect> _clonedEffects = new();
+    private readonly List<ImageEffect> _sourceEffectsScratch = new(4);
+    private readonly List<Camera> _sceneCamerasScratch = new(4);
     private Camera? _lastSceneCamera;
+    private long _lastEffectSyncSceneEditVersion = -1;
+    private long _lastEffectSyncStructureVersion = -1;
+    private bool _lastEffectsApplied;
+    internal int EffectDeserializeSyncCount { get; private set; }
 
     /// <summary>
     /// Drop references to scene-derived objects: the cached scene <see cref="Camera"/> and the
@@ -241,43 +284,69 @@ public class EditorCamera : IDisposable
         _renderScene.SetTarget(null!);
         DisposeClonedEffects();
         _camera.Effects.Clear();
+        _sourceEffectsScratch.Clear();
+        _sceneCamerasScratch.Clear();
         _lastSceneCamera = null;
+        _lastEffectSyncSceneEditVersion = -1;
+        _lastEffectSyncStructureVersion = -1;
+        _lastEffectsApplied = false;
     }
 
     /// <summary>
     /// Sync image effects from the scene's main camera. Clones effect instances on first
-    /// use or when the effect list changes, then uses DeserializeInto each frame to copy
-    /// settings without destroying internal state (TAA history, etc.).
+    /// use or when the effect list changes, then uses DeserializeInto only when scene edit
+    /// or topology versions advance (or during Play Mode) so Edit Mode camera orbits run with
+    /// zero serialization and zero allocations while preserving internal state (TAA history, etc.).
     /// </summary>
-    private void CopySceneEffects(Scene scene)
+    internal void CopySceneEffects(Scene scene)
     {
-        Camera? sceneCamera = FindSceneCamera(scene);
-        if (sceneCamera == null || sceneCamera == _camera)
+        long editVersion = EditorSceneManager.ChangeVersion;
+        long structureVersion = scene.StructureVersion;
+        if (_lastEffectsApplied
+            && !Application.IsPlaying
+            && editVersion == _lastEffectSyncSceneEditVersion
+            && structureVersion == _lastEffectSyncStructureVersion
+            && _lastSceneCamera != null
+            && !_lastSceneCamera.IsDisposed
+            && _lastSceneCamera.EnabledInHierarchy
+            && ReferenceEquals(_lastSceneCamera.GameObject?.Scene, scene))
         {
-            _camera.Effects.Clear();
-            DisposeClonedEffects();
-            _lastSceneCamera = null;
+            _camera.HDR = _lastSceneCamera.HDR;
             return;
         }
 
-        // Build a filtered list of non-null effects from the scene camera so null
-        // entries don't cause index misalignment between the source and clone lists.
-        var sourceEffects = new List<ImageEffect>();
-        foreach (var effect in sceneCamera.Effects)
+        Camera? sceneCamera = FindSceneCamera(scene);
+        if (sceneCamera == null || sceneCamera == _camera)
         {
+            if (_camera.Effects.Count > 0)
+                _camera.Effects.Clear();
+            DisposeClonedEffects();
+            _lastSceneCamera = null;
+            _lastEffectSyncSceneEditVersion = -1;
+            _lastEffectSyncStructureVersion = -1;
+            _lastEffectsApplied = false;
+            return;
+        }
+
+        // Build a filtered list of non-null effects into a reused scratch buffer (zero alloc).
+        _sourceEffectsScratch.Clear();
+        var cameraEffects = sceneCamera.Effects;
+        for (int i = 0; i < cameraEffects.Count; i++)
+        {
+            ImageEffect? effect = cameraEffects[i];
             if (effect != null)
-                sourceEffects.Add(effect);
+                _sourceEffectsScratch.Add(effect);
         }
 
         // Check if the effect list structure changed (different types, count, or camera)
-        bool needsReclone = sceneCamera != _lastSceneCamera
-            || sourceEffects.Count != _clonedEffects.Count;
+        bool needsReclone = !ReferenceEquals(sceneCamera, _lastSceneCamera)
+            || _sourceEffectsScratch.Count != _clonedEffects.Count;
 
         if (!needsReclone)
         {
-            for (int i = 0; i < sourceEffects.Count; i++)
+            for (int i = 0; i < _sourceEffectsScratch.Count; i++)
             {
-                if (sourceEffects[i].GetType() != _clonedEffects[i].GetType())
+                if (_sourceEffectsScratch[i].GetType() != _clonedEffects[i].GetType())
                 {
                     needsReclone = true;
                     break;
@@ -285,14 +354,21 @@ public class EditorCamera : IDisposable
             }
         }
 
+        bool needsPropertySync = needsReclone
+            || !_lastEffectsApplied
+            || Application.IsPlaying
+            || editVersion != _lastEffectSyncSceneEditVersion
+            || structureVersion != _lastEffectSyncStructureVersion;
+
         if (needsReclone)
         {
             // Dispose old clones first so persistent GPU resources (TAA history,
             // adaptation buffers, etc.) are freed before creating new instances.
             DisposeClonedEffects();
 
-            foreach (var effect in sourceEffects)
+            for (int i = 0; i < _sourceEffectsScratch.Count; i++)
             {
+                ImageEffect effect = _sourceEffectsScratch[i];
                 try
                 {
                     var echo = Echo.Serializer.Serialize(effect);
@@ -308,25 +384,42 @@ public class EditorCamera : IDisposable
                 }
             }
             _lastSceneCamera = sceneCamera;
+            EffectDeserializeSyncCount++;
         }
-        else
+        else if (needsPropertySync)
         {
             // Sync settings into existing clones (preserves internal state like TAA history)
-            for (int i = 0; i < sourceEffects.Count; i++)
+            for (int i = 0; i < _sourceEffectsScratch.Count; i++)
             {
                 try
                 {
-                    var echo = Echo.Serializer.Serialize(sourceEffects[i]);
+                    var echo = Echo.Serializer.Serialize(_sourceEffectsScratch[i]);
                     Echo.Serializer.DeserializeInto(echo, _clonedEffects[i]);
                 }
                 catch { }
             }
+            EffectDeserializeSyncCount++;
         }
 
-        // Apply cloned effects to editor camera
-        _camera.Effects.Clear();
-        _camera.Effects.AddRange(_clonedEffects);
+        if (needsReclone || !_lastEffectsApplied || !EffectsListMatches(_camera.Effects, _clonedEffects))
+        {
+            _camera.Effects.Clear();
+            for (int i = 0; i < _clonedEffects.Count; i++)
+                _camera.Effects.Add(_clonedEffects[i]);
+        }
         _camera.HDR = sceneCamera.HDR;
+        _lastEffectSyncSceneEditVersion = editVersion;
+        _lastEffectSyncStructureVersion = structureVersion;
+        _lastEffectsApplied = true;
+    }
+
+    private static bool EffectsListMatches(List<ImageEffect> target, List<ImageEffect> source)
+    {
+        if (target.Count != source.Count) return false;
+        for (int i = 0; i < target.Count; i++)
+            if (!ReferenceEquals(target[i], source[i]))
+                return false;
+        return true;
     }
 
     /// <summary>
@@ -343,28 +436,23 @@ public class EditorCamera : IDisposable
         _clonedEffects.Clear();
     }
 
-    private static Camera? FindSceneCamera(Scene scene)
+    private Camera? FindSceneCamera(Scene scene)
     {
-        // First try to find a camera tagged "Main Camera"
-        foreach (var go in scene.AllObjects)
+        // O(cameras) via Scene's enabled camera registry instead of scanning every scene GameObject.
+        _sceneCamerasScratch.Clear();
+        scene.CollectEnabledCameras(_sceneCamerasScratch);
+        Camera? fallback = null;
+        for (int i = 0; i < _sceneCamerasScratch.Count; i++)
         {
-            if (go.HideFlags.HasFlag(HideFlags.HideAndDontSave)) continue;
-            if (!go.CompareTag("Main Camera")) continue;
-
-            var cam = go.GetComponent<Camera>();
-            if (cam != null) return cam;
+            Camera cam = _sceneCamerasScratch[i];
+            GameObject? go = cam.GameObject;
+            if (go == null || (go.HideFlags & HideFlags.HideAndDontSave) != 0)
+                continue;
+            if (go.CompareTag("Main Camera"))
+                return cam;
+            fallback ??= cam;
         }
-
-        // Fallback: first visible Camera in the scene
-        foreach (var go in scene.AllObjects)
-        {
-            if (go.HideFlags.HasFlag(HideFlags.HideAndDontSave)) continue;
-
-            var cam = go.GetComponent<Camera>();
-            if (cam != null) return cam;
-        }
-
-        return null;
+        return fallback;
     }
 
     // ================================================================
@@ -837,6 +925,9 @@ public class EditorCamera : IDisposable
     {
         ReleaseLookLock();
         ReleaseSceneReferences();
+        // This camera renders while detached from a Scene, so GameObject's
+        // HasBeenEnabled gate does not own its component/resource cleanup.
+        _camera.Dispose();
         _cameraObject.Dispose();
         _renderTarget?.Dispose();
         _renderTarget = null;

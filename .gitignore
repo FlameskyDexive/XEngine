@@ -246,13 +246,12 @@ ClientBin/
 # redirected to /Build/PackageCheck/ and stay ignored.
 !Packages/**/Build~/
 !Packages/**/Build~/**
-# NuGet restore state under Build~ is machine-local (user profile paths) and regenerated.
-Packages/**/Build~/bin/
-Packages/**/Build~/obj/
 !Packages/**/Tests~/
 !Packages/**/Tests~/**
 Packages/**/Tests~/bin/
 Packages/**/Tests~/obj/
+Packages/**/Build~/bin/
+Packages/**/Build~/obj/
 *.dbmdl
 *.dbproj.schemaview
 *.jfm
@@ -432,3 +431,8 @@ Packages/com.xengine.xts/Native/artifacts/
 
 /SpineGenProject/*.csproj
 /SpineGenProject/*.slnx
+
+# Tracked output snapshots under project/tool Build/ folders (never commit binaries)
+XEngine.Editor/Build/
+XEngine.Runtime/Build/
+Tools/*/Build/

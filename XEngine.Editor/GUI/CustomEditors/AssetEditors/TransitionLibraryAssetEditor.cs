@@ -21,6 +21,15 @@ namespace XEngine.Editor.Inspector;
 [CustomAssetEditor(typeof(TransitionLibraryAsset))]
 public class TransitionLibraryAssetEditor : AssetImporterEditor
 {
+    public override AssetInspectorCapabilities Capabilities => new(
+        CanEdit: true,
+        HasImporterSettings: false,
+        SupportsSubAssets: false,
+        SupportsMultiEdit: false,
+        SupportsPreview: false,
+        PreviewKind: AssetPreviewKind.None,
+        ThumbnailKind: AssetPreviewKind.Animation);
+
     private Guid _currentGuid;
     private bool _dirty;
 

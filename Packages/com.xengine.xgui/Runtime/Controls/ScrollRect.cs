@@ -82,6 +82,30 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
     [SerializeIgnore] private Float2 _dragStartPointer;
     [SerializeIgnore] private Float2 _velocity;
     [SerializeIgnore] private Float2 _prevContentPos;
+    [SerializeIgnore] private bool _hasVelocitySample;
+    [SerializeIgnore] private bool _hasAppliedScrollbarReserve;
+    [SerializeIgnore] private float _lastReserveW;
+    [SerializeIgnore] private float _lastReserveH;
+
+    /// <summary>Current inertial scroll velocity in canvas design pixels per second.</summary>
+    public Float2 Velocity { get => _velocity; set => _velocity = value; }
+
+    /// <summary>Unity-compatible horizontal normalized scroll position [0, 1].</summary>
+    public float HorizontalNormalizedPosition
+    {
+        get => HorizontalNormalized();
+        set => SetHorizontalNormalized(value);
+    }
+
+    /// <summary>Unity-compatible vertical normalized scroll position [0, 1].</summary>
+    public float VerticalNormalizedPosition
+    {
+        get => VerticalNormalized();
+        set => SetVerticalNormalized(value);
+    }
+
+    /// <summary>Immediately stops any ongoing inertial motion.</summary>
+    public void StopMovement() => _velocity = Float2.Zero;
 
     public override void GenerateMesh(UIMeshBuilder builder, in UIContext context) { }
 
@@ -106,6 +130,7 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
         if (_content == null || e.Button != MouseButton.Left) return;
         _dragging = true;
         _velocity = Float2.Zero;
+        _hasVelocitySample = false;
         _dragStartContent = _content.AnchoredPosition;
         _dragStartPointer = e.DesignPosition;
         _prevContentPos = _dragStartContent;
@@ -156,11 +181,22 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
         SyncScrollbar(_horizontalScrollbar, horizontal: true);
         SyncScrollbar(_verticalScrollbar, horizontal: false);
 
+        float dt = Time.UnscaledDeltaTime;
         if (_dragging)
         {
-            float dt = Maths.Max(Time.DeltaTime, 1e-4f);
+            float safeDt = Maths.Max(dt, 1e-4f);
             Float2 cur = _content.AnchoredPosition;
-            _velocity = (cur - _prevContentPos) / dt;
+            Float2 instantVelocity = (cur - _prevContentPos) / safeDt;
+            if (!_hasVelocitySample && (instantVelocity.X != 0f || instantVelocity.Y != 0f))
+            {
+                _velocity = instantVelocity;
+                _hasVelocitySample = true;
+            }
+            else if (_hasVelocitySample)
+            {
+                float blend = Maths.Clamp(safeDt * 10f, 0f, 1f);
+                _velocity = Maths.Lerp(_velocity, instantVelocity, blend);
+            }
             _prevContentPos = cur;
             return;
         }
@@ -170,7 +206,7 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
             Float2 settled = ClampContent(_content.AnchoredPosition);
             if (settled != _content.AnchoredPosition)
             {
-                float t = Maths.Clamp(Time.DeltaTime / Maths.Max(_elasticity, 0.0001f), 0f, 1f);
+                float t = Maths.Clamp(dt / Maths.Max(_elasticity, 0.0001f), 0f, 1f);
                 SetContentPosition(Maths.Lerp(_content.AnchoredPosition, settled, t));
             }
         }
@@ -181,9 +217,9 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
             return;
         }
 
-        float decay = MathF.Pow(_decelerationRate, Time.DeltaTime);
+        float decay = MathF.Pow(_decelerationRate, dt);
         _velocity *= decay;
-        Float2 candidate = _content.AnchoredPosition + _velocity * Time.DeltaTime;
+        Float2 candidate = _content.AnchoredPosition + _velocity * dt;
         Float2 target = _movementType == MovementType.Unrestricted ? ApplyAxisLocks(candidate) : ClampContent(candidate);
         if (target.X != candidate.X) _velocity.X = 0f;
         if (target.Y != candidate.Y) _velocity.Y = 0f;
@@ -246,7 +282,7 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
 
     private void UpdateScrollbarVisibility()
     {
-        if (_content == null) return;
+        if (_content == null || (_verticalScrollbar == null && _horizontalScrollbar == null)) return;
 
         Rect rootRect = GameObject.RectTransform!.ComputedRect;
         Rect content = _content.ComputedRect;
@@ -282,6 +318,15 @@ public class ScrollRect : UIBehaviour, IBeginDragHandler, IDragHandler, IEndDrag
             _verticalScrollbar.GameObject.Enabled = verticalVisible;
         if (_horizontalScrollbar != null && _horizontalScrollbar.GameObject.Enabled != horizontalVisible)
             _horizontalScrollbar.GameObject.Enabled = horizontalVisible;
+
+        if (_hasAppliedScrollbarReserve
+            && Maths.Abs(reserveW - _lastReserveW) < 0.01f
+            && Maths.Abs(reserveH - _lastReserveH) < 0.01f)
+            return;
+
+        _hasAppliedScrollbarReserve = true;
+        _lastReserveW = reserveW;
+        _lastReserveH = reserveH;
 
         if (_viewport != null)
         {

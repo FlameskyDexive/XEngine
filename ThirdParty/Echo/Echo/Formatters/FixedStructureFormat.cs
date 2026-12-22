@@ -29,9 +29,7 @@ public sealed class FixedStructureFormat : ISerializationFormat
         // Reflection fallback
         var list = EchoObject.NewList();
 
-        var fields = value.GetSerializableFields()
-            .OrderBy(f => f.Field.MetadataToken)
-            .ToArray();
+        var fields = value.GetSerializableFieldsInFixedStructureOrder();
 
         foreach (var cachedField in fields)
         {
@@ -70,9 +68,7 @@ public sealed class FixedStructureFormat : ISerializationFormat
         // Reflection fallback
         var listValue = (List<EchoObject>)value.Value!;
 
-        var fields = result.GetSerializableFields()
-            .OrderBy(f => f.Field.MetadataToken)
-            .ToArray();
+        var fields = result.GetSerializableFieldsInFixedStructureOrder();
 
         if (fields.Length != listValue.Count)
         {

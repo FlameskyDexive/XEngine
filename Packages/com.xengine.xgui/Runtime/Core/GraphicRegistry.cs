@@ -16,6 +16,8 @@ public static class GraphicRegistry
     private static readonly Dictionary<Graphic, GameCanvas?> s_owners = new();
     private static readonly List<Graphic> s_rebindScratch = new();
     private static readonly HashSet<GameCanvas> s_raycastOrderDirty = new();
+    private static readonly HashSet<GameCanvas> s_hostRaycastOrderDirty = new();
+    private static ulong s_lastObservedHierarchyVersion;
     private static readonly RaycastCandidateComparer s_raycastCandidateComparer = new();
     private static readonly RaycastHostCandidateComparer s_raycastHostCandidateComparer = new();
     private static readonly Provider s_provider = new();
@@ -99,7 +101,10 @@ public static class GraphicRegistry
     {
         RegisterGraphic(graphic);
         if (s_owners.TryGetValue(graphic, out GameCanvas? canvas) && canvas != null)
+        {
             s_raycastOrderDirty.Add(canvas);
+            s_hostRaycastOrderDirty.Add(canvas);
+        }
     }
 
     public static void Reset()
@@ -110,10 +115,16 @@ public static class GraphicRegistry
         s_owners.Clear();
         s_rebindScratch.Clear();
         s_raycastOrderDirty.Clear();
+        s_hostRaycastOrderDirty.Clear();
+        s_lastObservedHierarchyVersion = 0;
     }
 
     private static void RefreshCanvasOwnership()
     {
+        ulong version = CanvasRegistry.HierarchyVersion;
+        if (version == s_lastObservedHierarchyVersion) return;
+        s_lastObservedHierarchyVersion = version;
+
         foreach (KeyValuePair<Graphic, GameCanvas?> entry in s_owners)
         {
             Graphic graphic = entry.Key;
@@ -159,26 +170,46 @@ public static class GraphicRegistry
         if (!hostRaycasts.Contains(graphic))
         {
             hostRaycasts.Add(graphic);
-            s_raycastOrderDirty.Add(canvas);
+            s_hostRaycastOrderDirty.Add(canvas);
         }
     }
 
     private static void RemoveFromCanvas(Graphic graphic, GameCanvas? canvas)
     {
-        if (canvas == null || !s_graphics.TryGetValue(canvas, out List<Graphic>? list)) return;
-        list.Remove(graphic);
-        if (list.Count == 0) s_graphics.Remove(canvas);
-
-        if (!s_raycastCandidates.TryGetValue(canvas, out List<Graphic>? raycasts)) return;
-        raycasts.Remove(graphic);
-        if (raycasts.Count == 0)
+        if (canvas == null) return;
+        if (s_graphics.TryGetValue(canvas, out List<Graphic>? list))
         {
-            s_raycastCandidates.Remove(canvas);
-            s_raycastHostCandidates.Remove(canvas);
-            s_raycastOrderDirty.Remove(canvas);
-            return;
+            list.Remove(graphic);
+            if (list.Count == 0) s_graphics.Remove(canvas);
         }
-        s_raycastOrderDirty.Add(canvas);
+
+        if (s_raycastCandidates.TryGetValue(canvas, out List<Graphic>? raycasts))
+        {
+            raycasts.Remove(graphic);
+            if (raycasts.Count == 0)
+            {
+                s_raycastCandidates.Remove(canvas);
+                s_raycastOrderDirty.Remove(canvas);
+            }
+            else
+            {
+                s_raycastOrderDirty.Add(canvas);
+            }
+        }
+
+        if (s_raycastHostCandidates.TryGetValue(canvas, out List<UIBehaviour>? hostRaycasts))
+        {
+            hostRaycasts.Remove(graphic);
+            if (hostRaycasts.Count == 0)
+            {
+                s_raycastHostCandidates.Remove(canvas);
+                s_hostRaycastOrderDirty.Remove(canvas);
+            }
+            else
+            {
+                s_hostRaycastOrderDirty.Add(canvas);
+            }
+        }
     }
 
     private sealed class Provider : IUIRaycastProvider
@@ -188,7 +219,7 @@ public static class GraphicRegistry
             RefreshCanvasOwnership();
             if (!s_raycastHostCandidates.TryGetValue(canvas, out List<UIBehaviour>? list))
                 return Array.Empty<UIBehaviour>();
-            if (s_raycastOrderDirty.Remove(canvas))
+            if (s_hostRaycastOrderDirty.Remove(canvas))
                 list.Sort(s_raycastHostCandidateComparer);
             return list;
         }

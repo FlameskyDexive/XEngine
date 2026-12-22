@@ -606,7 +606,7 @@ internal static partial class AnimationAssetOps
             names.Add(Scalar(n));
         var behaviours = new List<string>();
         foreach (EchoObject n in Items(s, "Behaviours"))
-            behaviours.Add(Scalar(n));
+            behaviours.Add(ReadBehaviourTypeName(n));
         string? motion = null;
         if (s.TryGet("Motion", out EchoObject? m) && m is not null)
             motion = GetAssetId(m);
@@ -621,6 +621,23 @@ internal static partial class AnimationAssetOps
             Str(s, "SpeedMultiplierParameter"), Str(s, "MirrorParameter"),
             Str(s, "CycleOffsetParameter"), Str(s, "TimeParameter"),
             behaviours);
+    }
+
+    static string ReadBehaviourTypeName(EchoObject value)
+    {
+        if (value.TagType == EchoType.String) return value.StringValue;
+        if (value.TagType == EchoType.Compound)
+        {
+            if (value.TryGet("TypeName", out EchoObject? typeName) && typeName.TagType == EchoType.String)
+                return typeName.StringValue;
+            if (value.TryGet("$value", out EchoObject? wrapped) && wrapped.TagType == EchoType.String)
+                return wrapped.StringValue;
+            if (value.TryGet("$t", out EchoObject? compactType) && compactType.TagType == EchoType.String
+                && TypeNameRegistry.ResolveCompactTypeName(compactType.StringValue) == typeof(string)
+                && value.TryGet("$v", out EchoObject? compactValue) && compactValue.TagType == EchoType.String)
+                return compactValue.StringValue;
+        }
+        return string.Empty;
     }
 
     static AnimatorTransitionInfo ReadTransition(EchoObject t)

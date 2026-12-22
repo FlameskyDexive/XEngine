@@ -1,0 +1,46 @@
+{
+  "name": "game-vertical-slice",
+  "description": "Validate a game brief, verify the project, and package the acceptance evidence.",
+  "inputs": {
+    "type": "object",
+    "properties": {
+      "outputPath": { "type": "string" },
+      "evidenceDirectory": { "type": "string" },
+      "editorExe": { "type": "string" },
+      "playerExe": { "type": "string" },
+      "runCapture": { "type": "boolean" }
+    },
+    "required": ["outputPath"]
+  },
+  "steps": [
+    {
+      "name": "assemble",
+      "tool": "game_assemble",
+      "arguments": {},
+      "dependsOn": [],
+      "failurePolicy": "Stop"
+    },
+    {
+      "name": "verify",
+      "tool": "game_verify",
+      "arguments": {
+        "evidenceDirectory": "${inputs.evidenceDirectory}",
+        "editorExe": "${inputs.editorExe}",
+        "playerExe": "${inputs.playerExe}",
+        "runCapture": "${inputs.runCapture}"
+      },
+      "dependsOn": ["assemble"],
+      "failurePolicy": "Stop"
+    },
+    {
+      "name": "package",
+      "tool": "game_package",
+      "arguments": {
+        "outputPath": "${inputs.outputPath}",
+        "evidenceDirectory": "${inputs.evidenceDirectory}"
+      },
+      "dependsOn": ["verify"],
+      "failurePolicy": "Stop"
+    }
+  ]
+}

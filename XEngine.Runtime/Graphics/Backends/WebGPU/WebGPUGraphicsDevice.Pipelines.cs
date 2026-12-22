@@ -87,8 +87,18 @@ public sealed unsafe partial class WebGPUGraphicsDevice
         if (hasDepth)
             depthStencilState = CreateDepthStencilState(in raster, targetFormats.DepthFormat);
 
-        WGPUVertexAttribute* attributes = stackalloc WGPUVertexAttribute[32];
-        WGPUVertexBufferLayout* buffers = stackalloc WGPUVertexBufferLayout[2];
+        int attributeCapacity = vertexArray == null
+            ? 1
+            : vertexArray.Format.Elements.Length + (vertexArray.InstanceFormat?.Elements.Length ?? 0);
+        int bufferCapacity = vertexArray == null
+            ? 1
+            : vertexArray.Format.Streams.Length + (vertexArray.InstanceFormat == null ? 0 : 1);
+        if (attributeCapacity > 32)
+            throw new NotSupportedException("WebGPU vertex layouts support at most 32 attributes in this backend.");
+        if (bufferCapacity > 8)
+            throw new NotSupportedException("WebGPU vertex layouts support at most eight vertex-buffer bindings.");
+        WGPUVertexAttribute* attributes = stackalloc WGPUVertexAttribute[attributeCapacity];
+        WGPUVertexBufferLayout* buffers = stackalloc WGPUVertexBufferLayout[bufferCapacity];
         int bufferCount = FillVertexLayouts(vertexArray, variant.Bytecode?.VertexInputLayout, attributes, buffers);
 
         fixed (byte* vertexName = vertexNameBytes)
@@ -161,29 +171,44 @@ public sealed unsafe partial class WebGPUGraphicsDevice
         if (vertexArray == null)
             return 0;
 
-        int attributeCount = FillVertexAttributes(vertexArray.Format, shaderInputs, attributes);
-        buffers[0] = new WGPUVertexBufferLayout
+        VertexFormat format = vertexArray.Format;
+        VertexFormat.VertexStream[] streams = format.Streams;
+        int attributeCount = 0;
+        for (int i = 0; i < streams.Length; i++)
         {
-            stepMode = WGPUVertexStepMode.Vertex,
-            arrayStride = (ulong)Math.Max(1, vertexArray.Format.Size),
-            attributeCount = (nuint)attributeCount,
-            attributes = attributes,
-        };
-        int bufferCount = 1;
-        if (vertexArray.InstanceFormat != null)
-        {
-            int instanceCount = FillVertexAttributes(
-                vertexArray.InstanceFormat,
+            VertexFormat.VertexStream stream = streams[i];
+            int streamAttributeCount = FillVertexAttributes(
+                format,
+                stream.SourceStream,
                 shaderInputs,
                 attributes + attributeCount);
-            buffers[1] = new WGPUVertexBufferLayout
+            buffers[stream.BindingIndex] = new WGPUVertexBufferLayout
+            {
+                stepMode = WGPUVertexStepMode.Vertex,
+                arrayStride = (ulong)stream.Stride,
+                attributeCount = (nuint)streamAttributeCount,
+                attributes = attributes + attributeCount,
+            };
+            attributeCount += streamAttributeCount;
+        }
+        int bufferCount = streams.Length;
+        if (vertexArray.InstanceFormat != null)
+        {
+            if (vertexArray.InstanceFormat.Streams.Length != 1)
+                throw new NotSupportedException("WebGPU instance input currently supports one vertex-buffer stream.");
+            int instanceCount = FillVertexAttributes(
+                vertexArray.InstanceFormat,
+                vertexArray.InstanceFormat.Streams[0].SourceStream,
+                shaderInputs,
+                attributes + attributeCount);
+            buffers[bufferCount] = new WGPUVertexBufferLayout
             {
                 stepMode = WGPUVertexStepMode.Instance,
-                arrayStride = (ulong)Math.Max(1, vertexArray.InstanceFormat.Size),
+                arrayStride = (ulong)vertexArray.InstanceFormat.GetStreamStride(vertexArray.InstanceFormat.Streams[0].SourceStream),
                 attributeCount = (nuint)instanceCount,
                 attributes = attributes + attributeCount,
             };
-            bufferCount = 2;
+            bufferCount++;
         }
 
         return bufferCount;
@@ -191,17 +216,20 @@ public sealed unsafe partial class WebGPUGraphicsDevice
 
     private static int FillVertexAttributes(
         VertexFormat format,
+        byte sourceStream,
         ShaderVertexInputLayout? shaderInputs,
         WGPUVertexAttribute* attributes)
     {
         VertexFormat.Element[] elements = format.Elements;
+        int destination = 0;
         for (int i = 0; i < elements.Length; i++)
         {
             VertexFormat.Element element = elements[i];
+            if (element.Stream != sourceStream) continue;
             uint location = shaderInputs != null && shaderInputs.TryGetLocation(element.Semantic, out uint shaderLocation)
                 ? shaderLocation
                 : element.Semantic;
-            attributes[i] = new WGPUVertexAttribute
+            attributes[destination++] = new WGPUVertexAttribute
             {
                 format = WebGPUFormats.ToVertexFormat(element.Type, element.Count, element.Normalized),
                 offset = (ulong)(ushort)element.Offset,
@@ -209,7 +237,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice
             };
         }
 
-        return elements.Length;
+        return destination;
     }
 
     internal WebGPUShaderLayoutResource GetOrCreateShaderLayout(ShaderVariant variant)
@@ -307,7 +335,14 @@ public sealed unsafe partial class WebGPUGraphicsDevice
             srcFactor = WebGPUFormats.ToBlendFactor(raster.BlendSrc),
             dstFactor = WebGPUFormats.ToBlendFactor(raster.BlendDst),
         };
-        return new WGPUBlendState { color = color, alpha = color };
+        // Separate alpha blend factors (falls back to AlphaBlendFactor(BlendSrc/Dst) when unset).
+        WGPUBlendComponent alpha = new()
+        {
+            operation = WebGPUFormats.ToBlendOp(raster.BlendAlpha),
+            srcFactor = WebGPUFormats.ToBlendFactor(raster.BlendSrcAlpha),
+            dstFactor = WebGPUFormats.ToBlendFactor(raster.BlendDstAlpha),
+        };
+        return new WGPUBlendState { color = color, alpha = alpha };
     }
 
     private static WGPUDepthStencilState CreateDepthStencilState(in RasterizerState raster, WGPUTextureFormat format)

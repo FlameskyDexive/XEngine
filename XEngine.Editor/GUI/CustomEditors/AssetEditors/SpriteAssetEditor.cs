@@ -23,6 +23,15 @@ namespace XEngine.Editor.Inspector;
 [CustomAssetEditor(typeof(Sprite))]
 public class SpriteAssetEditor : AssetImporterEditor
 {
+    public override AssetInspectorCapabilities Capabilities => new(
+        CanEdit: false,
+        HasImporterSettings: false,
+        SupportsSubAssets: false,
+        SupportsMultiEdit: false,
+        SupportsPreview: true,
+        PreviewKind: AssetPreviewKind.Sprite,
+        ThumbnailKind: AssetPreviewKind.Sprite);
+
     public override void OnGUI(Paper paper, string id, AssetEntry entry, EngineObject? asset)
     {
         if (asset is Sprite sprite)
@@ -59,6 +68,60 @@ public class SpriteAssetEditor : AssetImporterEditor
                 () => SpriteEditorWindow.OpenFor(texGuid)).Width(200).Show();
             if (ro) Origami.BeginReadOnly();
         }
+    }
+
+    public override bool HasPreview(EngineObject? asset) => asset is Sprite;
+
+    public override void OnPreviewGUI(Paper paper, string id, EngineObject asset, float width, float height)
+    {
+        if (asset is not Sprite sprite || sprite.Texture.Res is not Texture2D texture)
+        {
+            Origami.Label(paper, $"{id}_empty", "Sprite preview is unavailable because its source texture is missing.").Show();
+            return;
+        }
+
+        paper.Box($"{id}_sprite_preview").Width(width).Height(height)
+            .BackgroundColor(EditorTheme.Neutral600)
+            .StopEventPropagation()
+            .OnPostLayout((handle, rect) => paper.Draw(ref handle, (canvas, bounds) =>
+            {
+                if (texture.IsDisposed) return;
+                DrawSpritePreview(canvas, bounds, texture, sprite);
+            }));
+    }
+
+    private static void DrawSpritePreview(XEngine.Quill.Canvas canvas, XEngine.Vector.Rect bounds,
+        Texture2D texture, Sprite sprite)
+    {
+        float x = (float)bounds.Min.X, y = (float)bounds.Min.Y;
+        float width = (float)(bounds.Max.X - bounds.Min.X), height = (float)(bounds.Max.Y - bounds.Min.Y);
+        const float cell = 10f;
+        var a = Color32.FromArgb(255, 44, 40, 54);
+        var b = Color32.FromArgb(255, 34, 30, 44);
+        for (int row = 0; row < (int)MathF.Ceiling(height / cell); row++)
+            for (int col = 0; col < (int)MathF.Ceiling(width / cell); col++)
+                canvas.RectFilled(x + col * cell, y + row * cell,
+                    MathF.Min(cell, width - col * cell), MathF.Min(cell, height - row * cell),
+                    ((row + col) & 1) == 0 ? a : b);
+
+        float sourceWidth = Math.Max(1f, sprite.Rect.Width);
+        float sourceHeight = Math.Max(1f, sprite.Rect.Height);
+        float scale = MathF.Min(width / sourceWidth, height / sourceHeight);
+        float drawWidth = sourceWidth * scale, drawHeight = sourceHeight * scale;
+        float drawX = x + (width - drawWidth) * 0.5f, drawY = y + (height - drawHeight) * 0.5f;
+        float uMin = sprite.Rect.X / (float)Math.Max(1u, texture.Width);
+        float vMin = sprite.Rect.Y / (float)Math.Max(1u, texture.Height);
+        float uSize = sourceWidth / Math.Max(1u, texture.Width);
+        float vSize = sourceHeight / Math.Max(1u, texture.Height);
+        float sx = drawWidth / Math.Max(0.0001f, uSize);
+        float sy = -drawHeight / Math.Max(0.0001f, vSize);
+        float tx = drawX - uMin * sx;
+        float ty = drawY + drawHeight - vMin * sy;
+        canvas.SetBrushTexture(texture);
+        canvas.SetBrushTextureTransform(XEngine.Vector.Spatial.Transform2D.CreateTranslation(tx, ty)
+            * XEngine.Vector.Spatial.Transform2D.CreateScale(sx, sy));
+        canvas.RectFilled(drawX, drawY, drawWidth, drawHeight, Color32.FromArgb(255, 255, 255, 255));
+        canvas.ClearBrushTexture();
     }
 
     private static void InfoRow(Paper paper, string id, string label, string value)

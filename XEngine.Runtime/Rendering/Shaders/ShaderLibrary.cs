@@ -22,6 +22,8 @@ public static class ShaderLibrary
     public const string ImageBasedLighting = "ShaderLibrary/ImageBasedLighting";
     public const string LightCookie = "ShaderLibrary/LightCookie";
     public const string RenderingLayers = "ShaderLibrary/RenderingLayers";
+    public const string BakedGI = "ShaderLibrary/BakedGI";
+    public const string HeightFog = "ShaderLibrary/HeightFog";
 
     /// <summary>GLSL forward-lit stack (Standard / Terrain / Grass OpenGL path).</summary>
     public static readonly string[] ForwardLitGlslIncludes =
@@ -36,6 +38,8 @@ public static class ShaderLibrary
         ImageBasedLighting,
         LightCookie,
         RenderingLayers,
+        BakedGI,
+        HeightFog,
     ];
 
     /// <summary>Slang/HLSL forward-lit stack (Vulkan / D3D12 Standard path).</summary>
@@ -49,5 +53,7 @@ public static class ShaderLibrary
         ImageBasedLighting,
         LightCookie,
         RenderingLayers,
+        BakedGI,
+        HeightFog,
     ];
 }

@@ -5,6 +5,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
+using XEngine.Editor.Build.Profiles;
 using XEngine.Editor.Build.Web;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Build;
@@ -42,6 +43,46 @@ public class WebBuildPipeline : BuildPipeline
         BuildProgress? progress = null,
         CancellationToken cancellation = default)
     {
+        Project? project = Project.Current;
+        if (project != null)
+        {
+            return await BuildAsync(
+                    BuildInvocationContext.FromActive(project, settings, outputDirectory),
+                    progress,
+                    cancellation)
+                .ConfigureAwait(false);
+        }
+
+        return await BuildAsyncCore(
+                projectPath,
+                settings,
+                context: null,
+                outputDirectory,
+                progress,
+                cancellation)
+            .ConfigureAwait(false);
+    }
+
+    public override Task<BuildResult> BuildAsync(
+        BuildInvocationContext context,
+        BuildProgress? progress = null,
+        CancellationToken cancellation = default)
+        => BuildAsyncCore(
+            context.Project.RootPath,
+            context.Settings,
+            context,
+            context.OutputDirectoryOverride,
+            progress,
+            cancellation);
+
+    private async Task<BuildResult> BuildAsyncCore(
+        string projectPath,
+        BuildSettings settings,
+        BuildInvocationContext? context,
+        string? outputDirectory,
+        BuildProgress? progress,
+        CancellationToken cancellation)
+    {
         var stopwatch = Stopwatch.StartNew();
         try
         {
@@ -50,7 +91,10 @@ public class WebBuildPipeline : BuildPipeline
             string exportRoot = PrepareExportRoot(projectPath, outputDirectory);
             progress?.Log("[Web] Generating browser-wasm player project...", 0.2f);
 
-            WebBuildProfile profile = settings.GetProfile<WebBuildProfile>(GetType());
+            WebBuildProfile profile = context != null
+                ? context.GetPlatformProfile<WebBuildProfile>(GetType())
+                : settings.GetProfile<WebBuildProfile>(GetType());
+            ResolvedBuildOptions options = context?.Options ?? ResolvedBuildOptions.From(settings, outputDirectory);
             WebPlayerProjectLayout layout = await WebPlayerProjectGenerator.GenerateAsync(
                     exportRoot,
                     CreateOptions(profile),
@@ -62,7 +106,7 @@ public class WebBuildPipeline : BuildPipeline
             WebPublishPlan publish = WebPublishPlanner.Create(
                 layout.ProjectPath,
                 layout.RootDirectory,
-                settings.Config);
+                options.Config);
             progress?.Log("[Web] Publishing browser-wasm (wasm-tools, IsBrowserTarget=true)...", 0.7f);
             await WebPublishPlanner.RunAsync(publish, cancellation).ConfigureAwait(false);
 

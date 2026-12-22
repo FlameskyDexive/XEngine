@@ -80,6 +80,8 @@ public static class Window
     }
 
     public static Vector2D<int> Size => InternalWindow.Size;
+    // Same shape as the desktop facade: Window.InternalWindow is a different type per platform.
+    public static Vector2D<int> FramebufferSize => InternalWindow.FramebufferSize;
     public static bool IsVisible => InternalWindow.IsVisible;
 
     public static bool VSync

@@ -4,5 +4,5 @@ namespace XEngine.GpuAnimation;
 public static class GpuAnimationRuntime
 {
     public const string PackageName = "com.xengine.gpu-animation";
-    public const string Version = "0.1.1";
+    public const string Version = "0.1.3";
 }

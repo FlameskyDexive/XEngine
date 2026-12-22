@@ -21,6 +21,12 @@ public sealed class AspectRatioFitter : UIBehaviour, ILayoutSelfController
         set => SetField(ref _aspectRatio, Maths.Max(0.0001f, value), UIDirtyFlags.Layout);
     }
 
+    public override void OnDirtyFlagsChanged(UIDirtyFlags flags)
+        => CanvasUpdateRegistry.Register(this, flags);
+
+    public override void OnCanvasRebuildCompleted(UIDirtyFlags processedFlags)
+        => CanvasUpdateRegistry.Unregister(this, processedFlags);
+
     public override void GenerateMesh(UIMeshBuilder builder, in UIContext context) { }
 
     public override void ApplyLayout(in Rect parentRect)
@@ -28,25 +34,35 @@ public sealed class AspectRatioFitter : UIBehaviour, ILayoutSelfController
         RectTransform? rt = GameObject.RectTransform;
         if (rt == null || Mode == AspectMode.None) return;
 
+        float parentW = Maths.Max(0f, parentRect.Size.X);
+        float parentH = Maths.Max(0f, parentRect.Size.Y);
+        float anchorSpanX = parentW * (rt.AnchorMax.X - rt.AnchorMin.X);
+        float anchorSpanY = parentH * (rt.AnchorMax.Y - rt.AnchorMin.Y);
+
         Float2 size = rt.SizeDelta;
         float ratio = Maths.Max(0.0001f, AspectRatio);
         switch (Mode)
         {
             case AspectMode.WidthControlsHeight:
-                size.Y = size.X / ratio;
+            {
+                float currentW = anchorSpanX + size.X;
+                size.Y = (currentW / ratio) - anchorSpanY;
                 break;
+            }
             case AspectMode.HeightControlsWidth:
-                size.X = size.Y * ratio;
+            {
+                float currentH = anchorSpanY + size.Y;
+                size.X = (currentH * ratio) - anchorSpanX;
                 break;
+            }
             case AspectMode.FitInParent:
             case AspectMode.EnvelopeParent:
             {
-                float parentW = Maths.Max(0f, parentRect.Size.X);
-                float parentH = Maths.Max(0f, parentRect.Size.Y);
                 float width = Mode == AspectMode.FitInParent
                     ? Maths.Min(parentW, parentH * ratio)
                     : Maths.Max(parentW, parentH * ratio);
-                size = new Float2(width, width / ratio);
+                float height = width / ratio;
+                size = new Float2(width - anchorSpanX, height - anchorSpanY);
                 break;
             }
         }

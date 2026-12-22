@@ -180,7 +180,7 @@
 			if (private_loc[1] == 0 || private_loc[0] == 0)
 				return new Buf(FakePtr<byte>.Null, 0);
 			var pdict = cff.stbtt__buf_range((int)private_loc[1], (int)private_loc[0]);
-			pdict.stbtt__dict_get_ints(19, 1, new FakePtr<uint>(subrsoff));
+			pdict.stbtt__dict_get_ints(19, out subrsoff);
 			if (subrsoff == 0)
 				return new Buf(FakePtr<byte>.Null, 0);
 			cff.stbtt__buf_seek((int)(private_loc[1] + subrsoff));

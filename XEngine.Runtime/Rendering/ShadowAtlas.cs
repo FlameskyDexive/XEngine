@@ -93,7 +93,7 @@ public static class ShadowAtlas
 
         // No explicit configuration: a conservative 4096 default. Sizing to the device maximum
         // (8192² on desktop = 256+ MB depth VRAM, full-atlas clear per cache miss) must be an
-        // explicit QualitySettings/UniversalRenderPipelineAsset choice, never the fallback.
+        // explicit QualitySettings/StandardRenderPipelineAsset choice, never the fallback.
         return Maths.Min(4096, max);
     }
 

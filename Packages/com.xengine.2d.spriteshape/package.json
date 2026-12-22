@@ -1,7 +1,7 @@
 {
   "name": "com.xengine.2d.spriteshape",
   "version": "0.1.0",
-  "displayName": "2D SpriteShape",
+  "displayName": "2D Shape Sprite",
   "description": "Spline profiles, fill/edge/corner sprites, and collider generation for 2D shapes. Official optional package: listed in Package Manager, not mounted until installed.",
   "keywords": ["xengine"],
   "installByDefault": false,

@@ -9,6 +9,8 @@ Properties
     _MainTex ("Texture", Texture2D) = "white"
     _MainColor ("Tint", Color) = (1.0, 1.0, 1.0, 1.0)
     _Opacity ("Opacity", Float) = 1.0
+    _NormalFade ("Normal Angle Fade", Range(0.0, 1.0)) = 0.2
+    _UvScaleOffset ("UV Scale & Offset", Vector4) = (1.0, 1.0, 0.0, 0.0)
     _DecalRenderingLayers ("Rendering Layers", Int) = 255
 }
 
@@ -42,6 +44,8 @@ Pass "ScreenSpaceDecal"
         uniform sampler2D _CameraNormalsTexture;
         uniform vec4 _MainColor;
         uniform float _Opacity;
+        uniform float _NormalFade;
+        uniform vec4 _UvScaleOffset;
         uniform int _DecalRenderingLayers;
 
         layout(location = 0) out vec4 fragColor;
@@ -61,13 +65,24 @@ Pass "ScreenSpaceDecal"
             if (any(greaterThan(abs(local), vec3(0.5))))
                 discard;
 
-            int objectLayers = int(texture(_CameraNormalsTexture, uv).a * 255.0 + 0.5);
+            vec4 normalSample = texture(_CameraNormalsTexture, uv);
+            int objectLayers = int(normalSample.a * 255.0 + 0.5);
             if ((_DecalRenderingLayers & objectLayers) == 0)
                 discard;
 
-            vec2 decalUv = local.xz + 0.5;
+            float normalAtten = 1.0;
+            if (_NormalFade > 0.001)
+            {
+                vec3 surfaceNormal = normalize(normalSample.rgb * 2.0 - 1.0);
+                vec3 projectorAxis = normalize(xengine_ObjectToWorld[1].xyz);
+                float align = abs(dot(surfaceNormal, projectorAxis));
+                normalAtten = smoothstep(0.0, _NormalFade, align);
+            }
+
+            vec2 scale = (abs(_UvScaleOffset.x) > 1e-4 || abs(_UvScaleOffset.y) > 1e-4) ? _UvScaleOffset.xy : vec2(1.0);
+            vec2 decalUv = (local.xz + 0.5) * scale + _UvScaleOffset.zw;
             vec4 albedo = texture(_MainTex, decalUv) * _MainColor;
-            albedo.a *= _Opacity;
+            albedo.a *= _Opacity * normalAtten;
             if (albedo.a < 0.001)
                 discard;
             fragColor = albedo;
@@ -88,6 +103,7 @@ Pass "ScreenSpaceDecal"
             float _NormalFade;
             float _DecalPadding;
             float4 _MainColor;
+            float4 _UvScaleOffset;
         };
 
         struct VSInput
@@ -119,6 +135,7 @@ Pass "ScreenSpaceDecal"
             float _NormalFade;
             float _DecalPadding;
             float4 _MainColor;
+            float4 _UvScaleOffset;
         };
 
         Texture2D _MainTex : register(t0);
@@ -148,14 +165,24 @@ Pass "ScreenSpaceDecal"
             if (any(abs(local) > 0.5))
                 discard;
 
-            int objectLayers = (int)(_CameraNormalsTexture.Sample(_CameraNormalsSampler, uv).a * 255.0 + 0.5);
+            float4 normalSample = _CameraNormalsTexture.Sample(_CameraNormalsSampler, uv);
+            int objectLayers = (int)(normalSample.a * 255.0 + 0.5);
             if ((_DecalRenderingLayers & objectLayers) == 0)
                 discard;
 
-            float2 decalUv = local.xz + 0.5;
+            float normalAtten = 1.0;
+            if (_NormalFade > 0.001)
+            {
+                float3 surfaceNormal = normalize(normalSample.rgb * 2.0 - 1.0);
+                float3 projectorAxis = normalize(mul((float3x3)xengine_ObjectToWorld, float3(0.0, 1.0, 0.0)));
+                float align = abs(dot(surfaceNormal, projectorAxis));
+                normalAtten = smoothstep(0.0, _NormalFade, align);
+            }
+
+            float2 scale = (abs(_UvScaleOffset.x) > 1e-4 || abs(_UvScaleOffset.y) > 1e-4) ? _UvScaleOffset.xy : float2(1.0, 1.0);
+            float2 decalUv = (local.xz + 0.5) * scale + _UvScaleOffset.zw;
             float4 albedo = _MainTex.Sample(_MainTexSampler, decalUv) * _MainColor;
-            albedo.a *= _Opacity;
-            albedo.a *= 1.0 + (_NormalFade + _DecalPadding) * 0.0;
+            albedo.a *= _Opacity * normalAtten;
             if (albedo.a < 0.001)
                 discard;
             return albedo;

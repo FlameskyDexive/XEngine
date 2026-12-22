@@ -23,6 +23,10 @@ internal sealed class ImproveCacheLocalityStep : IPostProcess
     /// <summary>FIFO cache size used to score vertex reuse (typical GPU post-T&amp;L cache size).</summary>
     private const int CacheSize = 32;
 
+    // Limit scoring work for high-valence vertices. The scan cursor below advances
+    // past emitted triangles only once, so even a large fan stays bounded.
+    private const int MaxCandidatesPerFan = 128;
+
     public void Execute(IntermediateScene scene, ImportContext context)
     {
         foreach (var mesh in scene.Meshes)
@@ -32,25 +36,127 @@ internal sealed class ImproveCacheLocalityStep : IPostProcess
 
     private static void OptimizeOne(IntermediateMesh mesh)
     {
-        // Collect triangle faces and keep non-triangle ones aside.
-        var triIndex = new List<int>();
+        // A material's first appearance determines the baked submesh slot.
+        // Keep each effective material in its original face slots so existing
+        // renderer material overrides continue to address the same geometry.
+        var groups = new Dictionary<int, List<int>>();
+        bool hasOptimizableGroup = false;
         for (int i = 0; i < mesh.Faces.Count; i++)
-            if (mesh.Faces[i].Indices.Length == 3)
-                triIndex.Add(i);
+        {
+            var face = mesh.Faces[i];
+            if (face.Indices.Length != 3) continue;
+            int material = mesh.MaterialForFace(face);
+            if (!groups.TryGetValue(material, out var indices))
+                groups.Add(material, indices = new List<int>());
+            indices.Add(i);
+            if (indices.Count == 2) hasOptimizableGroup = true;
+        }
+        if (mesh.SourcePolygons is { } polygons && polygons.Length != mesh.Faces.Count)
+            throw new InvalidDataException("SourcePolygons must correspond to the face list.");
+        if (!hasOptimizableGroup) return;
+        // Multiple material groups can otherwise each allocate arrays sized to
+        // the entire mesh. Map only the vertices used by each group in O(V + T).
+        int[]? vertexMap = groups.Count > 1 ? new int[mesh.Positions.Count] : null;
+        int[]? vertexStamp = vertexMap is null ? null : new int[mesh.Positions.Count];
+        int groupStamp = 0;
+        foreach (var indices in groups.Values)
+            OptimizeGroup(mesh, indices, vertexMap, vertexStamp, ++groupStamp);
+    }
+
+    private static void OptimizeGroup(IntermediateMesh mesh, List<int> triIndex, int[]? vertexMap, int[]? vertexStamp, int groupStamp)
+    {
         if (triIndex.Count <= 1) return;
 
-        int vertexCount = mesh.Positions.Count;
+        int vertexCount = vertexMap is null ? mesh.Positions.Count : 0;
         int triCount = triIndex.Count;
 
         int[] triVerts = new int[triCount * 3];
+        var sourceFaces = new IntermediateFace[triCount];
+        int[]? sourcePolygons = mesh.SourcePolygons is null ? null : new int[triCount];
         for (int i = 0; i < triCount; i++)
         {
-            var face = mesh.Faces[triIndex[i]].Indices;
-            triVerts[i * 3 + 0] = face[0];
-            triVerts[i * 3 + 1] = face[1];
-            triVerts[i * 3 + 2] = face[2];
+            sourceFaces[i] = mesh.Faces[triIndex[i]];
+            if (sourcePolygons is not null) sourcePolygons[i] = mesh.SourcePolygons![triIndex[i]];
+            var face = sourceFaces[i].Indices;
+            for (int j = 0; j < 3; j++)
+            {
+                int vertex = face[j];
+                if ((uint)vertex >= (uint)mesh.Positions.Count)
+                    throw new InvalidDataException($"Face index {vertex} is outside the vertex range.");
+                if (vertexMap is not null)
+                {
+                    if (vertexStamp![vertex] != groupStamp)
+                    {
+                        vertexStamp[vertex] = groupStamp;
+                        vertexMap[vertex] = vertexCount++;
+                    }
+                    vertex = vertexMap[vertex];
+                }
+                triVerts[i * 3 + j] = vertex;
+            }
         }
 
+        int[] outTriSource = ComputeTriangleOrder(triVerts, vertexCount);
+
+        // Write only this material's slots; non-triangles and all other material
+        // slots remain untouched. Keep per-face source IDs with their faces.
+        for (int i = 0; i < triCount; i++)
+        {
+            int slot = triIndex[i];
+            int source = outTriSource[i];
+            mesh.Faces[slot] = sourceFaces[source];
+            if (sourcePolygons is not null) mesh.SourcePolygons![slot] = sourcePolygons[source];
+        }
+    }
+
+    /// <summary>Reorder a packed triangle range after downstream geometry processing.
+    /// The caller owns and reuses the vertex maps across submeshes; groupStamp must be nonzero
+    /// and unique for each call using that workspace. The input is unchanged on validation failure.</summary>
+    internal static void ReorderTriangleRange(uint[] indices, int start, int count,
+        int[] vertexMap, int[] vertexStamp, int groupStamp)
+    {
+        ArgumentNullException.ThrowIfNull(indices);
+        ArgumentNullException.ThrowIfNull(vertexMap);
+        ArgumentNullException.ThrowIfNull(vertexStamp);
+        if (vertexMap.Length != vertexStamp.Length || groupStamp <= 0)
+            throw new ArgumentException("Invalid vertex-map workspace or group stamp.");
+        if (start < 0 || count < 0 || start > indices.Length - count || count % 3 != 0)
+            throw new ArgumentOutOfRangeException(nameof(count), "Triangle range is outside the index buffer or incomplete.");
+        // Validate even small ranges so malformed input never silently succeeds.
+        for (int i = start; i < start + count; i++)
+            if (indices[i] >= (uint)vertexMap.Length)
+                throw new InvalidDataException($"Face index {indices[i]} is outside the vertex range.");
+        if (count <= 3) return;
+
+        int[] triVerts = new int[count];
+        int vertexCount = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int vertex = (int)indices[start + i];
+            if (vertexStamp[vertex] != groupStamp)
+            {
+                vertexStamp[vertex] = groupStamp;
+                vertexMap[vertex] = vertexCount++;
+            }
+            triVerts[i] = vertexMap[vertex];
+        }
+        int[] order = ComputeTriangleOrder(triVerts, vertexCount);
+        bool changed = false;
+        for (int i = 0; i < order.Length; i++)
+            if (order[i] != i) { changed = true; break; }
+        if (!changed) return;
+        var original = new uint[count];
+        Array.Copy(indices, start, original, 0, count);
+        for (int i = 0; i < order.Length; i++)
+        {
+            int src = order[i] * 3, dst = start + i * 3;
+            indices[dst] = original[src]; indices[dst + 1] = original[src + 1]; indices[dst + 2] = original[src + 2];
+        }
+    }
+
+    private static int[] ComputeTriangleOrder(int[] triVerts, int vertexCount)
+    {
+        int triCount = triVerts.Length / 3;
         // Build per-vertex triangle adjacency.
         int[] valence = new int[vertexCount];
         for (int t = 0; t < triCount * 3; t++)
@@ -71,6 +177,8 @@ internal sealed class ImproveCacheLocalityStep : IPostProcess
             adjTri[offsets[v1] + cursor[v1]++] = t;
             adjTri[offsets[v2] + cursor[v2]++] = t;
         }
+        // Reuse the adjacency construction cursors as monotonic scan positions.
+        Array.Clear(cursor);
 
         // Tipsify state.
         int[] liveTris = new int[vertexCount];
@@ -81,13 +189,13 @@ internal sealed class ImproveCacheLocalityStep : IPostProcess
 
         bool[] triEmitted = new bool[triCount];
 
-        int[] outIndices = new int[triCount * 3];
         int[] outTriSource = new int[triCount];
-        int outCursor = 0;
+        int emittedCount = 0;
         int timeStamp = CacheSize + 1;
         int next = 0;
 
         int fanningVertex = -1;
+        int lastTri = -1;
 
         for (int writeTri = 0; writeTri < triCount; writeTri++)
         {
@@ -97,24 +205,38 @@ internal sealed class ImproveCacheLocalityStep : IPostProcess
                 while (next < triCount && triEmitted[next]) next++;
                 if (next >= triCount) break;
                 int t = next++;
-                EmitTri(t, triVerts, outIndices, ref outCursor, triEmitted, liveTris, cacheTime, ref timeStamp, outTriSource);
+                EmitTri(t, triVerts, emittedCount++, triEmitted, liveTris, cacheTime, ref timeStamp, outTriSource);
+                lastTri = t;
                 fanningVertex = NextFan(triVerts, t, liveTris, cacheTime, timeStamp);
             }
             else
             {
                 int bestTri = -1;
                 int bestPriority = int.MinValue;
-                int start = offsets[fanningVertex];
-                int end = offsets[fanningVertex + 1];
-                for (int i = start; i < end; i++)
+                // For large fans, also look around the last triangle's other
+                // vertices. That finds shared edges even when the fan's input
+                // faces are shuffled and its bounded window misses them.
+                bool largeFan = offsets[fanningVertex + 1] - offsets[fanningVertex] > MaxCandidatesPerFan;
+                int scanVertices = largeFan ? 4 : 1;
+                for (int candidateVertex = 0; candidateVertex < scanVertices; candidateVertex++)
                 {
-                    int t = adjTri[i];
-                    if (triEmitted[t]) continue;
-                    int priority = TriScore(t, triVerts, cacheTime, timeStamp, liveTris);
-                    if (priority > bestPriority)
+                    int vertex = candidateVertex == 0 ? fanningVertex : triVerts[lastTri * 3 + candidateVertex - 1];
+                    if (candidateVertex > 0 && vertex == fanningVertex) continue;
+                    int start = offsets[vertex] + cursor[vertex];
+                    int end = offsets[vertex + 1];
+                    while (start < end && triEmitted[adjTri[start]]) start++;
+                    cursor[vertex] = start - offsets[vertex];
+                    int scanEnd = start + Math.Min(end - start, MaxCandidatesPerFan);
+                    for (int i = start; i < scanEnd; i++)
                     {
-                        bestPriority = priority;
-                        bestTri = t;
+                        int t = adjTri[i];
+                        if (triEmitted[t]) continue;
+                        int priority = TriScore(t, triVerts, cacheTime, timeStamp, liveTris);
+                        if (priority > bestPriority)
+                        {
+                            bestPriority = priority;
+                            bestTri = t;
+                        }
                     }
                 }
                 if (bestTri < 0)
@@ -123,44 +245,19 @@ internal sealed class ImproveCacheLocalityStep : IPostProcess
                     writeTri--;
                     continue;
                 }
-                EmitTri(bestTri, triVerts, outIndices, ref outCursor, triEmitted, liveTris, cacheTime, ref timeStamp, outTriSource);
+                EmitTri(bestTri, triVerts, emittedCount++, triEmitted, liveTris, cacheTime, ref timeStamp, outTriSource);
+                lastTri = bestTri;
                 fanningVertex = NextFan(triVerts, bestTri, liveTris, cacheTime, timeStamp);
             }
         }
 
-        // Write reordered triangles back into the mesh's face list (preserve non-triangle faces).
-        var newFaces = new List<IntermediateFace>(mesh.Faces.Count);
-        int triRead = 0;
-        for (int i = 0; i < mesh.Faces.Count; i++)
-        {
-            var face = mesh.Faces[i];
-            if (face.Indices.Length == 3)
-            {
-                if (triRead < triCount)
-                {
-                    newFaces.Add(mesh.Faces[triIndex[outTriSource[triRead]]].WithIndices(new[]
-                    {
-                        outIndices[triRead * 3 + 0],
-                        outIndices[triRead * 3 + 1],
-                        outIndices[triRead * 3 + 2],
-                    }));
-                    triRead++;
-                }
-            }
-            else
-            {
-                newFaces.Add(face);
-            }
-        }
-        mesh.Faces.Clear();
-        mesh.Faces.AddRange(newFaces);
+        return outTriSource;
     }
 
     private static void EmitTri(
         int t,
         int[] triVerts,
-        int[] outIndices,
-        ref int outCursor,
+        int emittedIndex,
         bool[] triEmitted,
         int[] liveTris,
         int[] cacheTime,
@@ -170,11 +267,10 @@ internal sealed class ImproveCacheLocalityStep : IPostProcess
         triEmitted[t] = true;
         // The reorder is why this is recorded: emitted slot n is no longer source triangle n, so
         // anything carried per triangle (its material) needs the mapping back.
-        outTriSource[outCursor / 3] = t;
+        outTriSource[emittedIndex] = t;
         for (int k = 0; k < 3; k++)
         {
             int v = triVerts[t * 3 + k];
-            outIndices[outCursor++] = v;
             liveTris[v]--;
             if (timeStamp - cacheTime[v] > CacheSize)
                 cacheTime[v] = timeStamp++;

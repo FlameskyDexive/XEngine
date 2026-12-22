@@ -130,9 +130,10 @@ public static class PlatformToolchainService
     }
 
     private static async Task<PlatformToolchainComponentResult> InstallComponentAsync(
-        ToolchainComponent component, string installRoot, string stateDir, string downloadDir,
+        ToolchainComponent rawComponent, string installRoot, string stateDir, string downloadDir,
         IProgress<PlatformToolchainProgress>? progress, CancellationToken cancellation)
     {
+        ToolchainComponent component = rawComponent.ResolveForHost();
         string statePath = Path.Combine(stateDir, component.Id + ".json");
         string fingerprint = ToolchainInstallState.ComputeFingerprint(component);
         string componentRoot = Path.Combine(installRoot, component.Layout.Replace('/', Path.DirectorySeparatorChar));

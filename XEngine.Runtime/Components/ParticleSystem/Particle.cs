@@ -33,6 +33,7 @@ public struct Particle
     public uint RandomSeed;
     public uint ForceStep;
     public Float4 Custom1;
+    public Float4 Custom2;
 
     // UV animation data
     public float UVFrame;        // Current animation frame

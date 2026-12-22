@@ -34,6 +34,7 @@ internal sealed unsafe partial class MetalCommandTranslator
     {
         if (_renderEncoder != 0)
             return;
+        EndCompute();
         if (_commandBuffer == 0)
             return;
         if (!_pass.HasPendingLoadOps && _pass.PendingTarget == null &&
@@ -253,9 +254,13 @@ internal sealed unsafe partial class MetalCommandTranslator
     {
         uint handle = _device.AllocateHandle();
         vao.Handle = handle;
+        uint[] vertexBuffers = new uint[vao.VertexBuffers.Length];
+        for (int i = 0; i < vertexBuffers.Length; i++)
+            vertexBuffers[i] = vao.VertexBuffers[i].Handle;
         _device.VertexArrays[handle] = new MetalVertexArrayResource
         {
-            VertexBuffer = vao.Vertices.Handle,
+            VertexBuffer = vertexBuffers[0],
+            VertexBuffers = vertexBuffers,
             InstanceBuffer = vao.InstanceBuffer?.Handle ?? 0,
             IndexBuffer = vao.Indices?.Handle ?? 0,
             Format = vao.Format,
@@ -333,7 +338,8 @@ internal sealed unsafe partial class MetalCommandTranslator
         uint instanceCount,
         uint firstIndex,
         int baseVertex,
-        int firstVertex)
+        int firstVertex,
+        uint firstInstance = 0)
     {
         BeginPassIfNeeded();
         nint vertexFunction = _mslVertex;
@@ -392,13 +398,28 @@ internal sealed unsafe partial class MetalCommandTranslator
         if (vaoHandle != 0)
             _device.VertexArrays.TryGetValue(vaoHandle, out vertexArray);
 
-        if (vertexArray != null &&
-            _device.Buffers.TryGetValue(vertexArray.VertexBuffer, out MetalBufferResource? vertexBuffer) &&
-            vertexBuffer.Buffer != 0)
+        if (vertexArray != null)
         {
-            // Vertex data owns the dedicated high buffer index (MetalBufferSlotVertexData) —
-            // cbuffers occupy the low per-kind indices below it.
-            MetalNative.SetVertexBuffer(_renderEncoder, vertexBuffer.Buffer, 0, MetalCommandTranslator.MetalVertexDataBufferIndex);
+            if (vertexArray.VertexBuffers.Length == 0 ||
+                vertexArray.VertexBuffers.Length > MetalCommandTranslator.MetalMaximumVertexStreams)
+            {
+                WarnOnce("DrawVertexStreams", "Metal draw skipped: the vertex stream count is unsupported.");
+                return;
+            }
+            for (int i = 0; i < vertexArray.VertexBuffers.Length; i++)
+            {
+                if (!_device.Buffers.TryGetValue(vertexArray.VertexBuffers[i], out MetalBufferResource? vertexBuffer) ||
+                    vertexBuffer.Buffer == 0)
+                {
+                    WarnOnce("DrawVertexStreams", "Metal draw skipped: a per-vertex stream buffer is missing.");
+                    return;
+                }
+                MetalNative.SetVertexBuffer(
+                    _renderEncoder,
+                    vertexBuffer.Buffer,
+                    0,
+                    MetalCommandTranslator.MetalVertexDataBufferIndex - (uint)i);
+            }
         }
 
         if (vertexArray?.InstanceFormat != null)
@@ -412,10 +433,13 @@ internal sealed unsafe partial class MetalCommandTranslator
                 return;
             }
 
+            nuint instanceOffset = firstInstance > 0
+                ? (nuint)firstInstance * (nuint)Math.Max(vertexArray.InstanceFormat.Size, 0)
+                : 0;
             MetalNative.SetVertexBuffer(
                 _renderEncoder,
                 instanceBuffer.Buffer,
-                0,
+                instanceOffset,
                 MetalCommandTranslator.MetalInstanceDataBufferIndex);
         }
 

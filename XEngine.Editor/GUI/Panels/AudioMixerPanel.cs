@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.Json.Nodes;
 
 using XEngine.Editor.Core;
 using XEngine.Editor.Projects;
@@ -14,6 +15,7 @@ using XEngine.PaperUI;
 using XEngine.Runtime;
 using XEngine.Runtime.Audio;
 using XEngine.Scribe;
+using XEngine.Vector;
 
 using TextAlignment = XEngine.PaperUI.TextAlignment;
 
@@ -39,8 +41,11 @@ public sealed class AudioMixerPanel : DockPanel
     private string _status = "";
     private string _newGroupName = "";
     private string _newSnapshotName = "";
+    private int _restoredMixerIndex = -1;
 
-    [MenuItem("Window/Audio/Mixer", priority: 0)]
+    public override Float2 MinimumSize => new(560f, 360f);
+
+    [MenuItem("Window/Audio/Audio Mixer", priority: 0)]
     private static void Open() => EditorApplication.Instance?.OpenPanel(typeof(AudioMixerPanel));
 
     public override string Title => "Audio Mixer";
@@ -63,6 +68,8 @@ public sealed class AudioMixerPanel : DockPanel
         }
 
         ScanMixers();
+        if (_restoredMixerIndex >= 0 && _restoredMixerIndex < _mixerPaths.Count && _selectedMixer != _restoredMixerIndex)
+            SelectMixer(_restoredMixerIndex);
         if (_selectedMixer >= _mixerPaths.Count) _selectedMixer = _mixerPaths.Count - 1;
 
         DrawMixerSelector(paper, font, width);
@@ -79,14 +86,31 @@ public sealed class AudioMixerPanel : DockPanel
         using (paper.Row("amx_scroll").Width(width).Height(height - RowHeight).Clip().Enter())
         using (paper.Column("amx_content").Width(width).Padding(10, 10, 8, 8).Enter())
         {
-            DrawGroups(paper, font);
-            DrawAddGroup(paper, font);
-            DrawSnapshots(paper, font);
+            float contentWidth = MathF.Min(380f, MathF.Max(240f, width - 20f));
+            DrawGroups(paper, font, contentWidth);
+            DrawAddGroup(paper, font, contentWidth);
+            DrawSnapshots(paper, font, contentWidth);
 
             paper.Box("amx_status").Width(width - 20).Height(RowHeight).Padding(8, 4, 0, 0)
                 .Text(_status, font).TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                 .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
         }
+    }
+
+    public override bool SerializeState(JsonObject state)
+    {
+        state["selectedMixer"] = _selectedMixer;
+        state["loadedPath"] = _loadedPath;
+        return true;
+    }
+
+    public override void RestoreState(JsonObject state)
+    {
+        if (state["selectedMixer"] is JsonValue index && index.TryGetValue(out int restored))
+            _restoredMixerIndex = restored;
+        if (state["loadedPath"] is JsonValue path && path.TryGetValue<string>(out string? restoredPath)
+            && !string.IsNullOrWhiteSpace(restoredPath))
+            _loadedPath = restoredPath;
     }
 
     // -----------------------------------------------------------------------------------------
@@ -195,11 +219,11 @@ public sealed class AudioMixerPanel : DockPanel
         }
     }
 
-    private void DrawGroups(Paper paper, FontFile font)
+    private void DrawGroups(Paper paper, FontFile font, float contentWidth)
     {
         if (_asset == null || _instance == null) return;
 
-        paper.Box("amx_groups_header").Width(_asset.Groups.Count * 0 + 380).Height(24).Padding(0, 2, 0, 0)
+        paper.Box("amx_groups_header").Width(contentWidth).Height(24).Padding(0, 2, 0, 0)
             .Text("GROUPS   (edits apply to playing audio immediately)", font)
             .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
             .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
@@ -212,9 +236,10 @@ public sealed class AudioMixerPanel : DockPanel
             string label = DescribeGroup(i, indent);
 
             // name + routing + duck/eff volume + mute/solo
-            using (paper.Row($"amx_g{i}_head").Width(380).Height(RowHeight).RowBetween(6).Enter())
+            using (paper.Row($"amx_g{i}_head").Width(contentWidth).Height(RowHeight).RowBetween(6).Enter())
             {
-                paper.Box($"amx_g{i}_name").Width(230).Height(RowHeight).Padding(8, 4, 0, 0)
+                float nameWidth = MathF.Max(120f, contentWidth - 150f);
+                paper.Box($"amx_g{i}_name").Width(nameWidth).Height(RowHeight).Padding(8, 4, 0, 0)
                     .Text(label, font)
                     .TextColor(EditorTheme.Ink500).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
@@ -240,7 +265,7 @@ public sealed class AudioMixerPanel : DockPanel
 
             // live post-fader meter (peak fills the bar; rms dims underneath) — N2
             _instance.GetMetering(i, out float meterPeak, out float meterRms);
-            float meterWidth = 380f;
+            float meterWidth = contentWidth;
             paper.Box($"amx_g{i}_meterbg").Width(meterWidth).Height(6)
                 .BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
             float peakFill = Math.Clamp(meterPeak, 0f, 1f);
@@ -255,11 +280,11 @@ public sealed class AudioMixerPanel : DockPanel
         }
     }
 
-    private void DrawAddGroup(Paper paper, FontFile font)
+    private void DrawAddGroup(Paper paper, FontFile font, float contentWidth)
     {
         if (_asset == null || _instance == null) return;
 
-        using (paper.Row("amx_addgroup").Width(380).Height(RowHeight).RowBetween(6).Enter())
+        using (paper.Row("amx_addgroup").Width(contentWidth).Height(RowHeight).RowBetween(6).Enter())
         {
             Origami.TextField(paper, "amx_newgroup_name", _newGroupName, v => _newGroupName = v)
                 .Width(230).Height(RowHeight - 6).Show();
@@ -274,11 +299,11 @@ public sealed class AudioMixerPanel : DockPanel
         }
     }
 
-    private void DrawSnapshots(Paper paper, FontFile font)
+    private void DrawSnapshots(Paper paper, FontFile font, float contentWidth)
     {
         if (_asset == null || _instance == null) return;
 
-        paper.Box("amx_snap_header").Width(380).Height(24).Padding(0, 6, 0, 0)
+        paper.Box("amx_snap_header").Width(contentWidth).Height(24).Padding(0, 6, 0, 0)
             .Text("SNAPSHOTS", font).TextColor(EditorTheme.InkDim)
             .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
 
@@ -287,9 +312,10 @@ public sealed class AudioMixerPanel : DockPanel
             var snapshot = _asset.Snapshots[i];
             bool active = _instance.ActiveSnapshot == snapshot.Name;
             int index = i;
-            using (paper.Row($"amx_snap{i}").Width(380).Height(RowHeight).RowBetween(6).Enter())
+            using (paper.Row($"amx_snap{i}").Width(contentWidth).Height(RowHeight).RowBetween(6).Enter())
             {
-                paper.Box($"amx_snap{i}_name").Width(230).Height(RowHeight).Padding(8, 4, 0, 0)
+                float nameWidth = MathF.Max(120f, contentWidth - 150f);
+                paper.Box($"amx_snap{i}_name").Width(nameWidth).Height(RowHeight).Padding(8, 4, 0, 0)
                     .Text($"{snapshot.Name} ({snapshot.Volumes.Count} overrides)", font)
                     .TextColor(active ? EditorTheme.Purple400 : EditorTheme.Ink500).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
@@ -301,7 +327,7 @@ public sealed class AudioMixerPanel : DockPanel
             }
         }
 
-        using (paper.Row("amx_snapadd").Width(380).Height(RowHeight).RowBetween(6).Enter())
+        using (paper.Row("amx_snapadd").Width(contentWidth).Height(RowHeight).RowBetween(6).Enter())
         {
             Origami.TextField(paper, "amx_newsnap_name", _newSnapshotName, v => _newSnapshotName = v)
                 .Width(230).Height(RowHeight - 6).Show();

@@ -78,31 +78,47 @@ public static class ShaderGraphSourceCompiler
     private static void EmitProperties(StringBuilder sb, State state)
     {
         sb.Append("Properties\n{\n");
+        string currentGroup = "";
         for (int i = 0; i < state.Properties.Count; i++)
         {
             ShaderGraphProperty p = state.Properties[i];
             string display = string.IsNullOrEmpty(p.DisplayName) ? p.Name : p.DisplayName;
+
+            // Consecutive properties of one group share a foldout header, mirroring a Shader
+            // Graph category. A property that names no group ends the previous one.
+            string group = p.Group ?? "";
+            if (!string.Equals(group, currentGroup, StringComparison.Ordinal))
+            {
+                currentGroup = group;
+                if (group.Length != 0)
+                    sb.Append("    [Foldout(").Append(group).Append(")]\n");
+            }
+            sb.Append("    ");
+            for (int attribute = 0; attribute < p.Attributes.Count; attribute++)
+                sb.Append('[').Append(p.Attributes[attribute]).Append("] ");
+            sb.Append(p.Name).Append(" (\"").Append(display).Append("\", ");
+
             switch (p.Type)
             {
                 case ShaderGraphValueType.Texture2D:
-                    sb.Append("    ").Append(p.Name).Append(" (\"").Append(display).Append("\", Texture2D) = \"")
+                    sb.Append("Texture2D) = \"")
                         .Append(string.IsNullOrEmpty(p.DefaultValue) ? "white" : p.DefaultValue).Append("\"\n");
                     break;
                 case ShaderGraphValueType.Color:
-                    sb.Append("    ").Append(p.Name).Append(" (\"").Append(display).Append("\", Color) = ")
+                    sb.Append("Color) = ")
                         .Append(ColorDefault(p.DefaultValue)).Append('\n');
                     break;
                 case ShaderGraphValueType.Float2:
-                    sb.Append("    ").Append(p.Name).Append(" (\"").Append(display).Append("\", Vector2) = (0.0, 0.0)\n");
+                    sb.Append("Vector2) = (0.0, 0.0)\n");
                     break;
                 case ShaderGraphValueType.Float3:
-                    sb.Append("    ").Append(p.Name).Append(" (\"").Append(display).Append("\", Vector3) = (0.0, 0.0, 0.0)\n");
+                    sb.Append("Vector3) = (0.0, 0.0, 0.0)\n");
                     break;
                 case ShaderGraphValueType.Float4:
-                    sb.Append("    ").Append(p.Name).Append(" (\"").Append(display).Append("\", Vector4) = (0.0, 0.0, 0.0, 0.0)\n");
+                    sb.Append("Vector4) = (0.0, 0.0, 0.0, 0.0)\n");
                     break;
                 default:
-                    sb.Append("    ").Append(p.Name).Append(" (\"").Append(display).Append("\", Float) = ")
+                    sb.Append("Float) = ")
                         .Append(string.IsNullOrEmpty(p.DefaultValue) ? "0.0" : p.DefaultValue).Append('\n');
                     break;
             }
@@ -241,7 +257,7 @@ public static class ShaderGraphSourceCompiler
     private static void EmitSlangVertexInput(StringBuilder sb)
     {
         sb.Append("\t\t\tstruct VSInput { float3 vertexPosition : POSITION; uint vertexId : SV_VertexID; float3 vertexNormal : NORMAL; float2 vertexTexCoord0 : TEXCOORD0;\n");
-        sb.Append("\t\t\t#ifdef HAS_BONEINDICES\n\t\t\tfloat4 vertexBoneIndices : BLENDINDICES;\n\t\t\t#endif\n");
+        sb.Append("\t\t\t#ifdef HAS_BONEINDICES\n\t\t\tuint4 vertexBoneIndices : BLENDINDICES;\n\t\t\t#endif\n");
         sb.Append("\t\t\t#ifdef HAS_BONEWEIGHTS\n\t\t\tfloat4 vertexBoneWeights : BLENDWEIGHT;\n\t\t\t#endif\n\t\t\t};\n");
     }
 

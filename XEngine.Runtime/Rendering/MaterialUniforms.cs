@@ -20,6 +20,19 @@ internal struct UnlitMaterialUniformsData
 #pragma warning restore IDE1006
 }
 
+/// <summary>Default/Unlit's material block: the block above, then what its fragment shader needs to
+/// know about Unity's surface options (see <see cref="SurfaceOptionsVector"/>).</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 16)]
+internal struct UnlitSurfaceMaterialUniformsData
+{
+#pragma warning disable IDE1006
+    public Float2 _Tiling;
+    public Float2 _Offset;
+    public Float4 _MainColor;
+    public Float4 _SurfaceOptions;
+#pragma warning restore IDE1006
+}
+
 [StructLayout(LayoutKind.Sequential, Pack = 16)]
 internal struct ScreenSpaceDecalUniformsData
 {
@@ -49,8 +62,10 @@ internal struct BlitMaterialUniformsData
 {
 #pragma warning disable IDE1006
     public float _FlipY;
+    public float _EncodeSrgb;
+    public float _ForceOpaqueAlpha;
+    public float _DecodeSrgb;
 #pragma warning restore IDE1006
-    public Float3 Padding;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 16)]
@@ -63,6 +78,9 @@ internal struct ParticleMaterialUniformsData
     public float _LengthScale;
 #pragma warning restore IDE1006
     public float _Padding0;
+    // What the fragment shaders need to know about Unity's surface options: y alpha clipping, w the
+    // alpha clip threshold (this shader is always transparent, so x and z do not matter).
+    public Float4 _SurfaceOptions;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 16)]
@@ -120,7 +138,26 @@ internal struct StandardMaterialUniformsData
     public float _ScatteringPower;
     public float _ScatteringDistortion;
     public float _ScatteringScale;
+    // Appended opt-in sampling metadata; the legacy 64-byte prefix remains stable.
+    public float _MainTex_SrgbDecode;
+    public float _EmissionTex_SrgbDecode;
+    private Float2 _SamplingPadding;
 #pragma warning restore IDE1006
+}
+
+/// <summary>Default/Standard's forward pass: the Standard block, then what its fragment shader needs to
+/// know about Unity's surface options (<see cref="MaterialUniformPacking.PackStandardSurface"/>). The
+/// Standard block is 80 bytes, so the vector follows at offset 80, where the shader declares it.
+/// The cull mode follows the vector at offset 96 for double-sided normal repair in the forward pass.</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 16)]
+internal struct StandardSurfaceMaterialUniformsData
+{
+    public StandardMaterialUniformsData Standard;
+    public Float4 _SurfaceOptions;
+    public float _Cull;
+    public float _HasTranslucencyMap;
+    public float _HasEmissionMap;
+    public float _HasNormalMap;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 16)]
@@ -194,6 +231,17 @@ internal struct StandardLightingUniformsData
     public Float4 _ClusterGridParams;    // x=tilesX, y=tilesY, z=zSlices, w=enabled
     public Float4 _ClusterZParams;       // x=sliceNear, y=slicesPerLog2Z, z=texSize, w=texShift
     public Float4 _ClusterCameraForward; // xyz=camera forward, w unused
+    // Secondary directional forward fill. Keep the legacy and cluster offsets stable.
+    public Float4 _SecondaryDirectionalDirectionIntensity;
+    public Float4 _SecondaryDirectionalColorLayers;
+    // Exponential height fog (E1.7). Appended so every earlier offset stays stable; mirrors the
+    // StandardLighting cbuffer tail and ShaderLibrary/HeightFog packing.
+    public Float4 _HeightFogFirstData;
+    public Float4 _HeightFogSecondData;
+    public Float4 _HeightFogCommonData;
+    public Float4 _HeightFogInscatterData;
+    public Float4 _HeightFogColor;
+    public Float4 _HeightFogInscatteringColor;
 #pragma warning restore IDE1006
 }
 
@@ -208,14 +256,14 @@ internal struct StandardLightingUniformsData
 // no scalar packing surprises across 16-byte slot boundaries. The packer writes the shadow
 // scalars into the matching channel of the float4 header slots (_ShadowParams0/1) and the HLSL
 // readers pull them back out by swizzle.
-[StructLayout(LayoutKind.Explicit, Size = 2608)]
+[StructLayout(LayoutKind.Explicit, Size = 2640)]
 internal unsafe struct StandardShadowsUniformsData
 {
     public const int MaxShadowCasters = ShaderConfig.MaxShadowCasters;
     public const int PointFaceCount = MaxShadowCasters * 6;
 
 #pragma warning disable IDE1006
-    // Header slot 0: xy = _ShadowAtlasSize, z = _ScreenSpaceShadowsEnabled, w = pad.
+    // Header slot 0: xy = _ShadowAtlasSize, z = _ScreenSpaceShadowsEnabled, w = _CascadeBlendWidth.
     [FieldOffset(0)] public Float4 _ShadowAtlasSizePad;
     // Header slot 1: x = _DirectionalLightShadowEnabled (as float), y = bias, z = normalBias, w = strength.
     [FieldOffset(16)] public Float4 _ShadowParams0;
@@ -238,6 +286,9 @@ internal unsafe struct StandardShadowsUniformsData
     // Spot shadow slots: MaxShadowCasters single-tile matrices + atlas params.
     [FieldOffset(2288)] public fixed float _SpotShadowMatrices[MaxShadowCasters * 16];    // 2288 .. 2544
     [FieldOffset(2544)] public fixed float _SpotShadowAtlasParams[MaxShadowCasters * 4];  // 2544 .. 2608
+    // Distance shadow fade (x=shadowDistance, y=fadeStart, z=invFadeRange, w=0) and Subtractive shadow tint.
+    [FieldOffset(2608)] public Float4 _ShadowFadeParams;                                  // 2608 .. 2624
+    [FieldOffset(2624)] public Float4 _SubtractiveShadowColor;                            // 2624 .. 2640
 #pragma warning restore IDE1006
 }
 
@@ -295,8 +346,9 @@ internal struct CutoutMaterialUniformsData
     public Float2 _Offset;
     public Float4 _MainColor;
     public float _AlphaCutoff;
+    public float _AlphaClip;
 #pragma warning restore IDE1006
-    public Float3 Padding;
+    public Float2 Padding;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 16)]
@@ -349,8 +401,8 @@ internal struct TonemapperUniformsData
     public float Saturation;
 #pragma warning disable IDE1006
     public float _FlipY;
+    public float _ForceOpaqueAlpha;
 #pragma warning restore IDE1006
-    public float Padding;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 16)]
@@ -537,8 +589,10 @@ internal struct BloomThresholdUniformsData
 {
 #pragma warning disable IDE1006
     public float _Threshold;
+    public float _SoftKnee;
+    public float _BloomClamp;
 #pragma warning restore IDE1006
-    public Float3 Padding;
+    public float Padding;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 16)]
@@ -617,6 +671,9 @@ internal struct BloomCompositeUniformsData
     public float _Intensity;
 #pragma warning restore IDE1006
     public Float3 Padding;
+#pragma warning disable IDE1006
+    public Float4 _BloomTint;
+#pragma warning restore IDE1006
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 16)]
@@ -758,13 +815,14 @@ internal struct GridUniformsData
 {
 #pragma warning disable IDE1006
     public Float4 _GridColor;
-    public float _PrimaryGridSize;
-    public float _SecondaryGridSize;
+    public Float2 _PrimaryGridSize;
+    public Float2 _SecondaryGridSize;
     public float _LineWidth;
     public float _Falloff;
     public float _MaxDist;
+    public float _GridOpacity;
+    public Float4 _GridUVData;
 #pragma warning restore IDE1006
-    public Float3 Padding;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 16)]
@@ -854,6 +912,8 @@ internal static class MaterialUniformPacking
         Resources.Texture2D? parallaxMapTexture = GetTextureOverride(properties, "_ParallaxMap");
         Resources.Texture2D? translucencyMapTexture = GetTextureOverride(properties, "_TranslucencyMap");
         Resources.Texture2D? lightmapTexture = GetTextureOverride(properties, "_Lightmap");
+        Resources.Texture2D? lightmapDirTexture = GetTextureOverride(properties, "_LightmapDir");
+        Resources.Texture2D? shadowMaskTexture = GetTextureOverride(properties, "_ShadowMask");
         Resources.Texture2D? anisoDirectionTexture = GetTextureOverride(properties, "_AnisoDirectionMap");
         Resources.Texture2D? heightmapTexture = GetTextureOverride(properties, "_Heightmap");
         Resources.Texture2D? splatmap0Texture = GetTextureOverride(properties, "_Splatmap0");
@@ -1024,74 +1084,76 @@ internal static class MaterialUniformPacking
             }
         }
 
-        AddTextureBinding(bindings, "_MainTex", mainTexture);
-        AddTextureBinding(bindings, "_NormalTex", normalTexture);
-        AddTextureBinding(bindings, "_SurfaceTex", surfaceTexture);
-        AddTextureBinding(bindings, "_EmissionTex", emissionTexture);
-        AddTextureBinding(bindings, "_ParallaxMap", parallaxMapTexture);
-        AddTextureBinding(bindings, "_TranslucencyMap", translucencyMapTexture);
-        AddTextureBinding(bindings, "_Lightmap", lightmapTexture);
-        AddTextureBinding(bindings, "_AnisoDirectionMap", anisoDirectionTexture);
-        AddTextureBinding(bindings, "_Heightmap", heightmapTexture);
-        AddTextureBinding(bindings, "_Splatmap0", splatmap0Texture);
-        AddTextureBinding(bindings, "_Splatmap1", splatmap1Texture);
-        AddTextureBinding(bindings, "_HolesMap", holesMapTexture);
-        AddTextureBinding(bindings, "_Layer0", layer0Texture);
-        AddTextureBinding(bindings, "_Layer0Normal", layer0NormalTexture);
-        AddTextureBinding(bindings, "_Layer1", layer1Texture);
-        AddTextureBinding(bindings, "_Layer1Normal", layer1NormalTexture);
-        AddTextureBinding(bindings, "_Layer2", layer2Texture);
-        AddTextureBinding(bindings, "_Layer2Normal", layer2NormalTexture);
-        AddTextureBinding(bindings, "_Layer3", layer3Texture);
-        AddTextureBinding(bindings, "_Layer3Normal", layer3NormalTexture);
-        AddTextureBinding(bindings, "_Layer4", layer4Texture);
-        AddTextureBinding(bindings, "_Layer4Normal", layer4NormalTexture);
-        AddTextureBinding(bindings, "_Layer5", layer5Texture);
-        AddTextureBinding(bindings, "_Layer5Normal", layer5NormalTexture);
-        AddTextureBinding(bindings, "_Layer6", layer6Texture);
-        AddTextureBinding(bindings, "_Layer6Normal", layer6NormalTexture);
-        AddTextureBinding(bindings, "_Layer7", layer7Texture);
-        AddTextureBinding(bindings, "_Layer7Normal", layer7NormalTexture);
-        AddTextureBinding(bindings, "_BloomTex", bloomTexture);
-        AddTextureBinding(bindings, "_MotionVectorsTex", motionVectorsTexture);
-        AddTextureBinding(bindings, "_AdaptedTex", adaptedTexture);
-        AddTextureBinding(bindings, "_HistoryTex", historyTexture);
-        AddTextureBinding(bindings, "_FogCurrentTex", fogCurrentTexture);
-        AddTextureBinding(bindings, "_FogHistoryTex", fogHistoryTexture);
-        AddTextureBinding(bindings, "_FogTex", fogTexture);
-        AddTextureBinding(bindings, "_StaticLightData", staticLightDataTexture);
-        AddTextureBinding(bindings, "_StaticLightNodes", staticLightNodesTexture);
-        AddTextureBinding(bindings, "_DynamicLightData", dynamicLightDataTexture);
-        AddTextureBinding(bindings, "_DynamicLightNodes", dynamicLightNodesTexture);
-        AddTextureBinding(bindings, "_ShadowAtlas", shadowAtlasTexture);
-        AddTextureBinding(bindings, "_ScreenSpaceShadowmap", screenSpaceShadowmap);
-        AddTextureBinding(bindings, "_LightCookieMain", lightCookieMainTexture);
-        AddTextureBinding(bindings, "_LightCookieAtlas", lightCookieAtlasTexture);
-        AddTextureBinding(bindings, "_Noise", noiseTexture);
-        AddTextureBinding(bindings, "_AOTex", aoTexture);
-        AddTextureBinding(bindings, "_PreviousBuffer", previousBuffer);
-        AddTextureBinding(bindings, "_CameraMotionVectorsTexture", cameraMotionVectorsTexture);
-        AddTextureBinding(bindings, "_CameraDepthTexture", cameraDepthTexture);
-        AddTextureBinding(bindings, "_CameraNormalsTexture", cameraNormalsTexture);
-        AddTextureBinding(bindings, "_HorizR", horizRTexture);
-        AddTextureBinding(bindings, "_BlurredTex", blurredTexture);
-        AddTextureBinding(bindings, "_RayCast", rayCastTexture);
-        AddTextureBinding(bindings, "_Scene0", scene0Texture);
-        AddTextureBinding(bindings, "_Scene1", scene1Texture);
-        AddTextureBinding(bindings, "_Scene2", scene2Texture);
-        AddTextureBinding(bindings, "_Scene3", scene3Texture);
-        AddTextureBinding(bindings, "_Scene4", scene4Texture);
-        AddTextureBinding(bindings, "_ReflectionBuffer", reflectionBuffer);
-        AddTextureBinding(bindings, "_AreaTex", areaTexture);
-        AddTextureBinding(bindings, "_SearchTex", searchTexture);
-        AddTextureBinding(bindings, "_BlendTex", blendTexture);
-        AddTextureBinding(bindings, "_LUTTex", lutTexture);
-        AddTextureBinding(bindings, "_CubeRight", cubeRight);
-        AddTextureBinding(bindings, "_CubeLeft", cubeLeft);
-        AddTextureBinding(bindings, "_CubeTop", cubeTop);
-        AddTextureBinding(bindings, "_CubeBottom", cubeBottom);
-        AddTextureBinding(bindings, "_CubeFront", cubeFront);
-        AddTextureBinding(bindings, "_CubeBack", cubeBack);
+        AddTextureBinding(bindings, "_MainTex", mainTexture, properties);
+        AddTextureBinding(bindings, "_NormalTex", normalTexture, properties);
+        AddTextureBinding(bindings, "_SurfaceTex", surfaceTexture, properties);
+        AddTextureBinding(bindings, "_EmissionTex", emissionTexture, properties);
+        AddTextureBinding(bindings, "_ParallaxMap", parallaxMapTexture, properties);
+        AddTextureBinding(bindings, "_TranslucencyMap", translucencyMapTexture, properties);
+        AddTextureBinding(bindings, "_Lightmap", lightmapTexture, properties);
+        AddTextureBinding(bindings, "_LightmapDir", lightmapDirTexture, properties);
+        AddTextureBinding(bindings, "_ShadowMask", shadowMaskTexture, properties);
+        AddTextureBinding(bindings, "_AnisoDirectionMap", anisoDirectionTexture, properties);
+        AddTextureBinding(bindings, "_Heightmap", heightmapTexture, properties);
+        AddTextureBinding(bindings, "_Splatmap0", splatmap0Texture, properties);
+        AddTextureBinding(bindings, "_Splatmap1", splatmap1Texture, properties);
+        AddTextureBinding(bindings, "_HolesMap", holesMapTexture, properties);
+        AddTextureBinding(bindings, "_Layer0", layer0Texture, properties);
+        AddTextureBinding(bindings, "_Layer0Normal", layer0NormalTexture, properties);
+        AddTextureBinding(bindings, "_Layer1", layer1Texture, properties);
+        AddTextureBinding(bindings, "_Layer1Normal", layer1NormalTexture, properties);
+        AddTextureBinding(bindings, "_Layer2", layer2Texture, properties);
+        AddTextureBinding(bindings, "_Layer2Normal", layer2NormalTexture, properties);
+        AddTextureBinding(bindings, "_Layer3", layer3Texture, properties);
+        AddTextureBinding(bindings, "_Layer3Normal", layer3NormalTexture, properties);
+        AddTextureBinding(bindings, "_Layer4", layer4Texture, properties);
+        AddTextureBinding(bindings, "_Layer4Normal", layer4NormalTexture, properties);
+        AddTextureBinding(bindings, "_Layer5", layer5Texture, properties);
+        AddTextureBinding(bindings, "_Layer5Normal", layer5NormalTexture, properties);
+        AddTextureBinding(bindings, "_Layer6", layer6Texture, properties);
+        AddTextureBinding(bindings, "_Layer6Normal", layer6NormalTexture, properties);
+        AddTextureBinding(bindings, "_Layer7", layer7Texture, properties);
+        AddTextureBinding(bindings, "_Layer7Normal", layer7NormalTexture, properties);
+        AddTextureBinding(bindings, "_BloomTex", bloomTexture, properties);
+        AddTextureBinding(bindings, "_MotionVectorsTex", motionVectorsTexture, properties);
+        AddTextureBinding(bindings, "_AdaptedTex", adaptedTexture, properties);
+        AddTextureBinding(bindings, "_HistoryTex", historyTexture, properties);
+        AddTextureBinding(bindings, "_FogCurrentTex", fogCurrentTexture, properties);
+        AddTextureBinding(bindings, "_FogHistoryTex", fogHistoryTexture, properties);
+        AddTextureBinding(bindings, "_FogTex", fogTexture, properties);
+        AddTextureBinding(bindings, "_StaticLightData", staticLightDataTexture, properties);
+        AddTextureBinding(bindings, "_StaticLightNodes", staticLightNodesTexture, properties);
+        AddTextureBinding(bindings, "_DynamicLightData", dynamicLightDataTexture, properties);
+        AddTextureBinding(bindings, "_DynamicLightNodes", dynamicLightNodesTexture, properties);
+        AddTextureBinding(bindings, "_ShadowAtlas", shadowAtlasTexture, properties);
+        AddTextureBinding(bindings, "_ScreenSpaceShadowmap", screenSpaceShadowmap, properties);
+        AddTextureBinding(bindings, "_LightCookieMain", lightCookieMainTexture, properties);
+        AddTextureBinding(bindings, "_LightCookieAtlas", lightCookieAtlasTexture, properties);
+        AddTextureBinding(bindings, "_Noise", noiseTexture, properties);
+        AddTextureBinding(bindings, "_AOTex", aoTexture, properties);
+        AddTextureBinding(bindings, "_PreviousBuffer", previousBuffer, properties);
+        AddTextureBinding(bindings, "_CameraMotionVectorsTexture", cameraMotionVectorsTexture, properties);
+        AddTextureBinding(bindings, "_CameraDepthTexture", cameraDepthTexture, properties);
+        AddTextureBinding(bindings, "_CameraNormalsTexture", cameraNormalsTexture, properties);
+        AddTextureBinding(bindings, "_HorizR", horizRTexture, properties);
+        AddTextureBinding(bindings, "_BlurredTex", blurredTexture, properties);
+        AddTextureBinding(bindings, "_RayCast", rayCastTexture, properties);
+        AddTextureBinding(bindings, "_Scene0", scene0Texture, properties);
+        AddTextureBinding(bindings, "_Scene1", scene1Texture, properties);
+        AddTextureBinding(bindings, "_Scene2", scene2Texture, properties);
+        AddTextureBinding(bindings, "_Scene3", scene3Texture, properties);
+        AddTextureBinding(bindings, "_Scene4", scene4Texture, properties);
+        AddTextureBinding(bindings, "_ReflectionBuffer", reflectionBuffer, properties);
+        AddTextureBinding(bindings, "_AreaTex", areaTexture, properties);
+        AddTextureBinding(bindings, "_SearchTex", searchTexture, properties);
+        AddTextureBinding(bindings, "_BlendTex", blendTexture, properties);
+        AddTextureBinding(bindings, "_LUTTex", lutTexture, properties);
+        AddTextureBinding(bindings, "_CubeRight", cubeRight, properties);
+        AddTextureBinding(bindings, "_CubeLeft", cubeLeft, properties);
+        AddTextureBinding(bindings, "_CubeTop", cubeTop, properties);
+        AddTextureBinding(bindings, "_CubeBottom", cubeBottom, properties);
+        AddTextureBinding(bindings, "_CubeFront", cubeFront, properties);
+        AddTextureBinding(bindings, "_CubeBack", cubeBack, properties);
 
         // Generic fallback (N2): bind every sampler slot the shader *declares* that the
         // whitelist above did not already bind. Resolution order — material PropertyState
@@ -1110,6 +1172,16 @@ internal static class MaterialUniformPacking
             string name = slot.Name;
             if (bindings.ContainsKey(name))
                 continue;
+
+            if (properties != null &&
+                (properties.TryGetRecordedTextureHandle(TextureType.Texture2D, name, out GraphicsTexture? recorded) ||
+                 properties.TryGetRecordedTextureHandle(TextureType.Texture2DArray, name, out recorded) ||
+                 properties.TryGetRecordedTextureHandle(TextureType.Texture3D, name, out recorded) ||
+                 properties.TryGetRecordedTextureHandle(TextureType.TextureCubeMap, name, out recorded)))
+            {
+                bindings[name] = recorded!;
+                continue;
+            }
 
             Resources.Texture2D? texture = GetTextureOverride(properties, name);
             if (texture == null && shader != null)
@@ -1135,6 +1207,15 @@ internal static class MaterialUniformPacking
             if (volume != null && !volume.IsDisposed)
             {
                 bindings[name] = volume.Handle;
+                continue;
+            }
+
+            Resources.Cubemap? cubemap = properties?.GetTextureCube(name);
+            if (cubemap == null && shader != null)
+                cubemap = GetShaderDefaultTextureCube(shader, name);
+            if (cubemap != null && !cubemap.IsDisposed)
+            {
+                bindings[name] = cubemap.Handle;
                 continue;
             }
 
@@ -1186,6 +1267,18 @@ internal static class MaterialUniformPacking
         return null;
     }
 
+    private static Resources.Cubemap? GetShaderDefaultTextureCube(Resources.Shader shader, string name)
+    {
+        Rendering.Shaders.ShaderProperty[] defaults = shader.PropertyArray;
+        for (int i = 0; i < defaults.Length; i++)
+        {
+            Rendering.Shaders.ShaderProperty property = defaults[i];
+            if (property.Name == name && property.PropertyType == Rendering.Shaders.ShaderPropertyType.TextureCube)
+                return property.TextureCubeValue;
+        }
+        return null;
+    }
+
     public static void ClearTextureBindings(Dictionary<string, GraphicsTexture> bindings)
     {
         // Clear EVERY entry, not just the engine-known whitelist names. Generic (N2) slots are
@@ -1210,6 +1303,79 @@ internal static class MaterialUniformPacking
 
         ApplyCommonOverrides(properties, ref data._Tiling, ref data._Offset, ref data._MainColor);
         return data;
+    }
+
+    public static UnlitSurfaceMaterialUniformsData PackUnlitSurface(PropertyState? properties, Resources.Shader? shader)
+    {
+        UnlitSurfaceMaterialUniformsData data = default;
+        SurfaceValues surface = default;
+        Rendering.Shaders.ShaderProperty[]? defaults = shader != null ? shader.PropertyArray : null;
+        if (defaults != null)
+        {
+            for (int i = 0; i < defaults.Length; i++)
+            {
+                Rendering.Shaders.ShaderProperty property = defaults[i];
+                ApplyCommonDefault(property, ref data._Tiling, ref data._Offset, ref data._MainColor);
+                ApplySurfaceDefault(property, ref surface);
+            }
+        }
+
+        ApplyCommonOverrides(properties, ref data._Tiling, ref data._Offset, ref data._MainColor);
+        ApplySurfaceOverrides(properties, ref surface);
+        data._SurfaceOptions = SurfaceOptionsVector(surface);
+        return data;
+    }
+
+    /// <summary>Unity's surface option properties, as the shader declares and the material sets them.</summary>
+    private struct SurfaceValues
+    {
+        public float Surface;           // _Surface: 0 opaque, 1 transparent
+        public float AlphaClip;         // _AlphaClip
+        public float Blend;             // _Blend: 0 alpha, 1 premultiply, 2 additive, 3 multiply
+        public float PreserveSpecular;  // _BlendModePreserveSpecular
+        public float Cutoff;            // _Cutoff, or _AlphaCutoff in the engine's own shaders
+        public float Cull;              // _Cull: 0 front and back, 1 front, 2 back
+    }
+
+    private static void ApplySurfaceDefault(Rendering.Shaders.ShaderProperty property, ref SurfaceValues values)
+    {
+        switch (property.Name)
+        {
+            case "_Surface": values.Surface = property.Value.X; break;
+            case "_AlphaClip": values.AlphaClip = property.Value.X; break;
+            case "_Blend": values.Blend = property.Value.X; break;
+            case "_BlendModePreserveSpecular": values.PreserveSpecular = property.Value.X; break;
+            case "_Cutoff":
+            case "_AlphaCutoff": values.Cutoff = property.Value.X; break;
+            case "_Cull": values.Cull = property.Value.X; break;
+        }
+    }
+
+    private static void ApplySurfaceOverrides(PropertyState? properties, ref SurfaceValues values)
+    {
+        if (properties == null) return;
+        if (properties._floats.TryGetValue("_Surface", out float surface)) values.Surface = surface;
+        if (properties._floats.TryGetValue("_AlphaClip", out float alphaClip)) values.AlphaClip = alphaClip;
+        if (properties._floats.TryGetValue("_Blend", out float blend)) values.Blend = blend;
+        if (properties._floats.TryGetValue("_BlendModePreserveSpecular", out float preserveSpecular)) values.PreserveSpecular = preserveSpecular;
+        if (properties._floats.TryGetValue("_Cutoff", out float cutoff)) values.Cutoff = cutoff;
+        if (properties._floats.TryGetValue("_AlphaCutoff", out float legacyCutoff)) values.Cutoff = legacyCutoff;
+        if (properties._floats.TryGetValue("_Cull", out float cull)) values.Cull = cull;
+    }
+
+    /// <summary>What a fragment shader needs to know about Unity's surface options: x the surface type
+    /// (1 = transparent), y alpha clipping, z how the blending mode changes the colour (0 not at all,
+    /// 1 premultiplied, 2 lerped towards white by the alpha), w the alpha clip threshold. The output is
+    /// premultiplied when the blending mode is Premultiply, or Alpha with preserved specular lighting:
+    /// both blend the source colour unscaled by alpha (SrcBlend One). Unity's Multiply mode modulates
+    /// the colour (<c>ApplyAlphaModulate</c>).</summary>
+    private static Float4 SurfaceOptionsVector(in SurfaceValues values)
+    {
+        bool transparent = values.Surface >= 0.5f;
+        bool alphaMode = values.Blend <= 0.5f;
+        bool premultiplied = values.Blend > 0.5f && values.Blend < 1.5f || alphaMode && values.PreserveSpecular > 0.5f;
+        float colour = !transparent ? 0f : premultiplied ? 1f : values.Blend > 2.5f ? 2f : 0f;
+        return new Float4(transparent ? 1f : 0f, values.AlphaClip >= 0.5f ? 1f : 0f, colour, values.Cutoff);
     }
 
     public static ScreenSpaceDecalUniformsData PackScreenSpaceDecal(PropertyState? properties, Resources.Shader? shader)
@@ -1296,11 +1462,23 @@ internal static class MaterialUniformPacking
             {
                 if (defaults[i].Name == "_FlipY")
                     data._FlipY = defaults[i].Value.X;
+                else if (defaults[i].Name == "_EncodeSrgb")
+                    data._EncodeSrgb = defaults[i].Value.X;
+                else if (defaults[i].Name == "_ForceOpaqueAlpha")
+                    data._ForceOpaqueAlpha = defaults[i].Value.X;
+                else if (defaults[i].Name == "_DecodeSrgb")
+                    data._DecodeSrgb = defaults[i].Value.X;
             }
         }
 
         if (properties != null && properties._floats.TryGetValue("_FlipY", out float flipY))
             data._FlipY = flipY;
+        if (properties != null && properties._floats.TryGetValue("_EncodeSrgb", out float encodeSrgb))
+            data._EncodeSrgb = encodeSrgb;
+        if (properties != null && properties._floats.TryGetValue("_ForceOpaqueAlpha", out float forceOpaqueAlpha))
+            data._ForceOpaqueAlpha = forceOpaqueAlpha;
+        if (properties != null && properties._floats.TryGetValue("_DecodeSrgb", out float decodeSrgb))
+            data._DecodeSrgb = decodeSrgb;
         return data;
     }
 
@@ -1337,6 +1515,7 @@ internal static class MaterialUniformPacking
             if (properties._floats.TryGetValue("_LengthScale", out float lengthScale))
                 data._LengthScale = lengthScale;
         }
+        data._SurfaceOptions = SurfaceOptionsVector(ReadSurfaceValues(properties, shader));
         return data;
     }
 
@@ -1469,9 +1648,14 @@ internal static class MaterialUniformPacking
         return data;
     }
 
-    public static StandardMaterialUniformsData PackStandard(PropertyState? properties, Resources.Shader? shader)
+    public static StandardMaterialUniformsData PackStandard(PropertyState? properties, Resources.Shader? shader,
+        Dictionary<string, float>? textureDecodeOverrides = null)
     {
         StandardMaterialUniformsData data = default;
+        data._MainTex_SrgbDecode = TextureSamplingMetadata.Resolve("_MainTex", properties, shader,
+            direct: textureDecodeOverrides);
+        data._EmissionTex_SrgbDecode = TextureSamplingMetadata.Resolve("_EmissionTex", properties, shader,
+            direct: textureDecodeOverrides);
         Rendering.Shaders.ShaderProperty[]? defaults = shader != null ? shader.PropertyArray : null;
         if (defaults != null)
         {
@@ -1518,7 +1702,81 @@ internal static class MaterialUniformPacking
             if (properties._floats.TryGetValue("_ScatteringScale", out float scatteringScale))
                 data._ScatteringScale = scatteringScale;
         }
+        // The G-buffer pass reads the threshold alone: with alpha clipping off it must stop discarding.
+        if (AlphaClippingOff(properties, shader))
+            data._AlphaCutoff = 0f;
         return data;
+    }
+
+    /// <summary>Default/Standard's forward pass: the Standard block, then what its fragment shader needs
+    /// to know about Unity's surface options (<see cref="SurfaceOptionsVector"/>).</summary>
+    public static StandardSurfaceMaterialUniformsData PackStandardSurface(PropertyState? properties, Resources.Shader? shader,
+        Dictionary<string, float>? textureDecodeOverrides = null)
+    {
+        StandardSurfaceMaterialUniformsData data = default;
+        data.Standard = PackStandard(properties, shader, textureDecodeOverrides);
+        SurfaceValues values = ReadSurfaceValues(properties, shader);
+        data._SurfaceOptions = SurfaceOptionsVector(values);
+        data._Cull = values.Cull;
+        data._HasTranslucencyMap = HasCustomTexture(properties, "_TranslucencyMap", Resources.DefaultTexture.White) ? 1f : 0f;
+        data._HasEmissionMap = HasCustomTexture(properties, "_EmissionTex", Resources.DefaultTexture.Emission) ? 1f : 0f;
+        data._HasNormalMap = HasCustomTexture(properties, "_NormalTex", Resources.DefaultTexture.Normal) ? 1f : 0f;
+        return data;
+    }
+
+    private static bool HasCustomTexture(PropertyState? properties, string name, Resources.DefaultTexture defaultTexture)
+    {
+        if (properties == null || !properties._textures.TryGetValue(name, out AssetRef<Resources.Texture2D> texture))
+            return false;
+
+        Guid defaultGuid = BuiltInAssets.GuidFor(defaultTexture);
+        if (texture.AssetID == defaultGuid)
+            return false;
+
+        if (properties.TryGetRecordedTextureHandle(TextureType.Texture2D, name, out GraphicsTexture? recordedTex))
+        {
+            Resources.Texture2D? weakTex = texture.ResWeak;
+            if (weakTex != null)
+                return weakTex.AssetID != defaultGuid;
+            return recordedTex != null;
+        }
+
+        if (texture.ResWeak is Resources.Texture2D resolved)
+            return resolved.AssetID != defaultGuid;
+
+        return texture.AssetID != Guid.Empty;
+    }
+
+    private static SurfaceValues ReadSurfaceValues(PropertyState? properties, Resources.Shader? shader)
+    {
+        SurfaceValues values = new() { Cull = 2f };
+        Rendering.Shaders.ShaderProperty[]? defaults = shader?.PropertyArray;
+        if (defaults != null)
+            for (int i = 0; i < defaults.Length; i++)
+                ApplySurfaceDefault(defaults[i], ref values);
+        ApplySurfaceOverrides(properties, ref values);
+        return values;
+    }
+
+    /// <summary>True when the shader declares Unity's alpha clip switch and it is off. The Slang programs
+    /// of the passes only opaque geometry draws into (prepass, G-buffer, shadows) test the threshold
+    /// alone, so they get a threshold of 0, which makes them stop discarding.</summary>
+    private static bool AlphaClippingOff(PropertyState? properties, Resources.Shader? shader)
+    {
+        Rendering.Shaders.ShaderProperty[]? defaults = shader?.PropertyArray;
+        if (defaults != null)
+        {
+            for (int i = 0; i < defaults.Length; i++)
+            {
+                if (defaults[i].Name != "_AlphaClip") continue;
+                float value = defaults[i].Value.X;
+                if (properties != null && properties._floats.TryGetValue("_AlphaClip", out float set)) value = set;
+                return value < 0.5f;
+            }
+        }
+        if (properties != null && properties._floats.TryGetValue("_AlphaClip", out float propValue))
+            return propValue < 0.5f;
+        return false;
     }
 
     public static StandardLightingUniformsData PackStandardLighting()
@@ -1568,6 +1826,14 @@ internal static class MaterialUniformPacking
         data._ClusterGridParams = GetGlobalVector4("_ClusterGridParams");
         data._ClusterZParams = GetGlobalVector4("_ClusterZParams");
         data._ClusterCameraForward = GetGlobalVector4("_ClusterCameraForward");
+        data._SecondaryDirectionalDirectionIntensity = GetGlobalVector4("_SecondaryDirectionalDirectionIntensity");
+        data._SecondaryDirectionalColorLayers = GetGlobalVector4("_SecondaryDirectionalColorLayers");
+        data._HeightFogFirstData = GetGlobalVector4("_HeightFogFirstData");
+        data._HeightFogSecondData = GetGlobalVector4("_HeightFogSecondData");
+        data._HeightFogCommonData = GetGlobalVector4("_HeightFogCommonData");
+        data._HeightFogInscatterData = GetGlobalVector4("_HeightFogInscatterData");
+        data._HeightFogColor = GetGlobalVector4("_HeightFogColor");
+        data._HeightFogInscatteringColor = GetGlobalVector4("_HeightFogInscatteringColor");
         return data;
     }
 
@@ -1590,7 +1856,7 @@ internal static class MaterialUniformPacking
             shadowAtlasSize.X,
             shadowAtlasSize.Y,
             GetGlobalInt("_ScreenSpaceShadowsEnabled"),
-            0f);
+            GetGlobalFloat("_CascadeBlendWidth"));
         // HLSL reads these back out by swizzle (_ShadowParams0.x = enabled, etc.), so pack the
         // command-ordered globals into the matching channels. Scalars are stored as float so the
         // HLSL int compares (_ShadowParams0.x != 0.0) and the cascade-count read ((int)_ShadowParams1.y)
@@ -1623,6 +1889,8 @@ internal static class MaterialUniformPacking
         CopyGlobalFloat4Array("_PointShadowFaceParams", data._PointShadowFaceParams, StandardShadowsUniformsData.PointFaceCount);
         CopyGlobalMatrixArray("_SpotShadowMatrices", data._SpotShadowMatrices, StandardShadowsUniformsData.MaxShadowCasters);
         CopyGlobalFloat4Array("_SpotShadowAtlasParams", data._SpotShadowAtlasParams, StandardShadowsUniformsData.MaxShadowCasters);
+        data._ShadowFadeParams = GetGlobalVector4("_ShadowFadeParams");
+        data._SubtractiveShadowColor = GetGlobalVector4("_SubtractiveShadowColor");
 
         return data;
     }
@@ -1631,12 +1899,12 @@ internal static class MaterialUniformPacking
     {
         StandardReflectionProbesUniformsData data = default;
         Float2 weights = GetGlobalVector2("_ProbeWeights");
-        data._ProbeCountWeights = new Float4(GetGlobalInt("_ReflectionProbeCount"), weights.X, weights.Y, 0f);
 
         Float3 p0 = GetGlobalVector3("_Probe0Position");
         Float4 params0 = GetGlobalVector4("_Probe0Params");
         Float3 min0 = GetGlobalVector3("_Probe0BoxMin");
         Float3 max0 = GetGlobalVector3("_Probe0BoxMax");
+        data._ProbeCountWeights = new Float4(GetGlobalInt("_ReflectionProbeCount"), weights.X, weights.Y, params0.W);
         data._Probe0PositionIntensity = new Float4(p0.X, p0.Y, p0.Z, params0.X);
         data._Probe0BoxMinProjection = new Float4(min0.X, min0.Y, min0.Z, params0.Y);
         data._Probe0BoxMaxMips = new Float4(max0.X, max0.Y, max0.Z, params0.Z);
@@ -1786,6 +2054,7 @@ internal static class MaterialUniformPacking
     public static CutoutMaterialUniformsData PackCutout(PropertyState? properties, Resources.Shader? shader)
     {
         CutoutMaterialUniformsData data = default;
+        data._AlphaClip = 1f;
         Rendering.Shaders.ShaderProperty[]? defaults = shader != null ? shader.PropertyArray : null;
         if (defaults != null)
         {
@@ -1795,12 +2064,26 @@ internal static class MaterialUniformPacking
                 ApplyCommonDefault(property, ref data._Tiling, ref data._Offset, ref data._MainColor);
                 if (property.Name == "_AlphaCutoff")
                     data._AlphaCutoff = property.Value.X;
+                else if (property.Name == "_AlphaClip")
+                    data._AlphaClip = property.Value.X;
             }
         }
 
         ApplyCommonOverrides(properties, ref data._Tiling, ref data._Offset, ref data._MainColor);
-        if (properties != null && properties._floats.TryGetValue("_AlphaCutoff", out float alphaCutoff))
-            data._AlphaCutoff = alphaCutoff;
+        if (properties != null)
+        {
+            if (properties._floats.TryGetValue("_AlphaCutoff", out float alphaCutoff))
+                data._AlphaCutoff = alphaCutoff;
+            if (properties._floats.TryGetValue("_AlphaClip", out float alphaClip))
+                data._AlphaClip = alphaClip;
+        }
+        // Keep _AlphaClip explicit for shaders checking (_AlphaClip > 0.5 && _AlphaCutoff > 0.0)
+        // and also zero _AlphaCutoff for any pass that tests the threshold alone.
+        if (AlphaClippingOff(properties, shader))
+        {
+            data._AlphaClip = 0f;
+            data._AlphaCutoff = 0f;
+        }
         return data;
     }
 
@@ -1969,6 +2252,8 @@ internal static class MaterialUniformPacking
                     data.Saturation = property.Value.X;
                 else if (property.Name == "_FlipY")
                     data._FlipY = property.Value.X;
+                else if (property.Name == "_ForceOpaqueAlpha")
+                    data._ForceOpaqueAlpha = property.Value.X;
             }
         }
 
@@ -1980,6 +2265,8 @@ internal static class MaterialUniformPacking
                 data.Saturation = saturation;
             if (properties._floats.TryGetValue("_FlipY", out float flipY))
                 data._FlipY = flipY;
+            if (properties._floats.TryGetValue("_ForceOpaqueAlpha", out float forceOpaqueAlpha))
+                data._ForceOpaqueAlpha = forceOpaqueAlpha;
         }
         return data;
     }
@@ -2287,17 +2574,26 @@ internal static class MaterialUniformPacking
                 Rendering.Shaders.ShaderProperty property = defaults[i];
                 if (property.Name == "_Threshold")
                     data._Threshold = property.Value.X;
+                else if (property.Name == "_SoftKnee")
+                    data._SoftKnee = property.Value.X;
+                else if (property.Name == "_BloomClamp")
+                    data._BloomClamp = property.Value.X;
             }
         }
 
         if (properties != null && properties._floats.TryGetValue("_Threshold", out float threshold))
             data._Threshold = threshold;
+        if (properties != null && properties._floats.TryGetValue("_SoftKnee", out float softKnee))
+            data._SoftKnee = softKnee;
+        if (properties != null && properties._floats.TryGetValue("_BloomClamp", out float clamp))
+            data._BloomClamp = clamp;
         return data;
     }
 
     public static BloomCompositeUniformsData PackBloomComposite(PropertyState? properties, Resources.Shader? shader)
     {
         BloomCompositeUniformsData data = default;
+        data._BloomTint = new Float4(1f, 1f, 1f, 1f);
         Rendering.Shaders.ShaderProperty[]? defaults = shader != null ? shader.PropertyArray : null;
         if (defaults != null)
         {
@@ -2306,11 +2602,15 @@ internal static class MaterialUniformPacking
                 Rendering.Shaders.ShaderProperty property = defaults[i];
                 if (property.Name == "_Intensity")
                     data._Intensity = property.Value.X;
+                else if (property.Name == "_BloomTint")
+                    data._BloomTint = property.Value;
             }
         }
 
         if (properties != null && properties._floats.TryGetValue("_Intensity", out float intensity))
             data._Intensity = intensity;
+        if (properties != null && properties._vectors4.TryGetValue("_BloomTint", out Float4 tint))
+            data._BloomTint = tint;
         return data;
     }
 
@@ -2816,9 +3116,13 @@ internal static class MaterialUniformPacking
                 if (property.Name == "_GridColor")
                     data._GridColor = property.Value;
                 else if (property.Name == "_PrimaryGridSize")
-                    data._PrimaryGridSize = property.Value.X;
+                    data._PrimaryGridSize = new Float2(property.Value.X, property.Value.Y);
                 else if (property.Name == "_SecondaryGridSize")
-                    data._SecondaryGridSize = property.Value.X;
+                    data._SecondaryGridSize = new Float2(property.Value.X, property.Value.Y);
+                else if (property.Name == "_GridOpacity")
+                    data._GridOpacity = property.Value.X;
+                else if (property.Name == "_GridUVData")
+                    data._GridUVData = property.Value;
                 else if (property.Name == "_LineWidth")
                     data._LineWidth = property.Value.X;
                 else if (property.Name == "_Falloff")
@@ -2831,10 +3135,14 @@ internal static class MaterialUniformPacking
         if (properties != null)
         {
             ApplyColorOverride(properties, "_GridColor", ref data._GridColor);
-            if (properties._floats.TryGetValue("_PrimaryGridSize", out float primaryGridSize))
+            if (properties._vectors2.TryGetValue("_PrimaryGridSize", out Float2 primaryGridSize))
                 data._PrimaryGridSize = primaryGridSize;
-            if (properties._floats.TryGetValue("_SecondaryGridSize", out float secondaryGridSize))
+            if (properties._vectors2.TryGetValue("_SecondaryGridSize", out Float2 secondaryGridSize))
                 data._SecondaryGridSize = secondaryGridSize;
+            if (properties._floats.TryGetValue("_GridOpacity", out float gridOpacity))
+                data._GridOpacity = gridOpacity;
+            if (properties._vectors4.TryGetValue("_GridUVData", out Float4 gridUvData))
+                data._GridUVData = gridUvData;
             if (properties._floats.TryGetValue("_LineWidth", out float lineWidth))
                 data._LineWidth = lineWidth;
             if (properties._floats.TryGetValue("_Falloff", out float falloff))
@@ -2959,10 +3267,16 @@ internal static class MaterialUniformPacking
     /// </summary>
     public static bool HasMaterialBlockOverrides(PropertyState properties)
     {
-        if (properties._floats.Count > 0 || properties._colors.Count > 0
-            || properties._vectors2.Count > 0 || properties._vectors3.Count > 0)
+        if (properties._colors.Count > 0
+            || properties._vectors2.Count > 0 || properties._vectors3.Count > 0
+            || properties._floatArr.Count > 0 || properties._vector4Arr.Count > 0 || properties._matrixArr.Count > 0)
         {
             return true;
+        }
+        foreach (string key in properties._floats.Keys)
+        {
+            if (key is not ("_ReceiveShadows" or "_LodFade"))
+                return true;
         }
         foreach (string key in properties._vectors4.Keys)
         {
@@ -2971,7 +3285,7 @@ internal static class MaterialUniformPacking
         }
         foreach (string key in properties._ints.Keys)
         {
-            if (key is not ("_ObjectID" or "_GIMode" or "_LightmapUV" or "_RenderingLayerMask"))
+            if (key is not ("_ObjectID" or "_GIMode" or "_LightmapUV" or "_RenderingLayerMask" or "_BakedLightingFlags"))
                 return true;
         }
         foreach (string key in properties._matrices.Keys)
@@ -3004,7 +3318,12 @@ internal static class MaterialUniformPacking
     private static Resources.Texture2D? GetTextureOverride(PropertyState? properties, string name)
     {
         if (properties != null && properties._textures.TryGetValue(name, out var texture))
-            return texture.Res;
+        {
+            // A recorded RHI binding already owns this draw's texture identity.
+            // Do not reload a disposed GUID just to populate the high-level whitelist.
+            return properties.TryGetRecordedTextureHandle(TextureType.Texture2D, name, out _)
+                ? texture.ResWeak : texture.Res;
+        }
         return null;
     }
 
@@ -3092,9 +3411,12 @@ internal static class MaterialUniformPacking
     private static void AddTextureBinding(
         Dictionary<string, GraphicsTexture> bindings,
         string name,
-        Resources.Texture2D? texture)
+        Resources.Texture2D? texture,
+        PropertyState? properties = null)
     {
-        if (texture != null && !texture.IsDisposed)
+        if (properties != null && properties.TryGetRecordedTextureHandle(TextureType.Texture2D, name, out GraphicsTexture? recorded))
+            bindings[name] = recorded!;
+        else if (texture != null && !texture.IsDisposed)
             bindings[name] = texture.Handle;
     }
 

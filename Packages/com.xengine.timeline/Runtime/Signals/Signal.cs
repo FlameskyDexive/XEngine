@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 
+using XEngine.Echo;
 using XEngine.Playables;
 using XEngine.Runtime;
 
@@ -21,19 +22,23 @@ public sealed class SignalAsset : EngineObject
 
 /// <summary>
 /// Component placed on a GameObject to receive timeline signals. Bindings map a signal name to a
-/// callback; <see cref="Raise"/> invokes the matching callbacks.
+/// callback; <see cref="Raise"/> invokes the matching callbacks and fires <see cref="SignalRaised"/>.
 /// </summary>
 [AddComponentMenu("Cutscene/Signal Receiver")]
 public class SignalReceiver : MonoBehaviour
 {
-    /// <summary>One name → callback binding.</summary>
+    /// <summary>One name → callback binding (name serialized for Echo persistence).</summary>
+    [Serializable]
     public class Binding
     {
         public string Name = string.Empty;
-        public Action? Callback;
+        [SerializeIgnore] public Action? Callback;
     }
 
-    public List<Binding> Bindings = new();
+    [SerializeField] public List<Binding> Bindings = new();
+
+    /// <summary>Broadcast event invoked whenever any signal marker fires on this receiver.</summary>
+    public event Action<string>? SignalRaised;
 
     /// <summary>Invokes every binding whose name matches <paramref name="name"/>.</summary>
     public void Raise(string name)
@@ -41,10 +46,12 @@ public class SignalReceiver : MonoBehaviour
         for (int i = 0; i < Bindings.Count; i++)
             if (Bindings[i].Name == name && Bindings[i].Callback != null)
                 Bindings[i].Callback!();
+        SignalRaised?.Invoke(name);
     }
 }
 
 /// <summary>A signal marker: fires at <see cref="Time"/> on the timeline.</summary>
+[Serializable]
 public class SignalMarker
 {
     public double Time;
@@ -53,12 +60,12 @@ public class SignalMarker
 
 /// <summary>
 /// A signal track: fires its markers' names on the bound <see cref="SignalReceiver"/> as the playhead
-/// crosses them (forward play and loop wrap; scrubbing back does not refire).
+/// crosses them (forward play and loop wrap; scrubbing back does not refire). Per-director playhead
+/// history lives inside the output so shared <see cref="TimelineAsset"/> instances stay isolated.
 /// </summary>
 public class SignalTrack : TimelineTrack
 {
     public List<SignalMarker> Markers = new();
-    private double _prevTime;
 
     public override void BuildInto(PlayableGraph graph, PlayableDirector director)
     {
@@ -70,14 +77,20 @@ public class SignalTrack : TimelineTrack
     {
         private readonly SignalTrack _track;
         private readonly SignalReceiver? _receiver;
-        internal SignalOutputImpl(SignalTrack track, SignalReceiver? receiver) { _track = track; _receiver = receiver; }
+        private double _prevTime = -1e-6d;
+
+        internal SignalOutputImpl(SignalTrack track, SignalReceiver? receiver)
+        {
+            _track = track;
+            _receiver = receiver;
+        }
 
         [XEngine.HotPath]
         public override void Apply(PlayableContext ctx)
         {
             if (_receiver == null) return;
             double cur = ctx.GlobalTime;
-            double prev = _track._prevTime;
+            double prev = _prevTime;
             var markers = _track.Markers;
             if (cur < prev)
             {
@@ -86,7 +99,7 @@ public class SignalTrack : TimelineTrack
                 Fire(markers, _receiver, -double.MaxValue, cur);
             }
             else Fire(markers, _receiver, prev, cur);
-            _track._prevTime = cur;
+            _prevTime = cur;
         }
 
         private static void Fire(List<SignalMarker> markers, SignalReceiver r, double from, double to)

@@ -31,6 +31,7 @@ public sealed class AndroidPlatformHost : IDisposable
     private readonly int _ownerThreadId = Environment.CurrentManagedThreadId;
     private readonly AndroidInputHandler _input;
     private readonly AndroidAudioHandler _audio;
+    private readonly Func<nint, nint, nint>? _createVulkanSurface;
     private AndroidWindowSurface? _surface;
     private AndroidInputCoordinateTransform _inputTransform = AndroidInputCoordinateTransform.Create(1, 1, 1, 1);
     private long _lastFrameTimeNanos;
@@ -50,8 +51,10 @@ public sealed class AndroidPlatformHost : IDisposable
     public AndroidPlatformHost(
         Func<string>? clipboardGetter = null,
         Action<string>? clipboardSetter = null,
-        Action<bool>? softKeyboard = null)
+        Action<bool>? softKeyboard = null,
+        Func<nint, nint, nint>? createVulkanSurface = null)
     {
+        _createVulkanSurface = createVulkanSurface;
         _input = new AndroidInputHandler(clipboardGetter, clipboardSetter, softKeyboard);
         _audio = new AndroidAudioHandler(AudioContext.SetPlaybackActive, static () => AudioContext.UnderrunCount);
         Input.PushHandler(_input);
@@ -76,7 +79,7 @@ public sealed class AndroidPlatformHost : IDisposable
             throw new InvalidOperationException("An Android surface is already attached.");
 
         UpdateFramebufferSize(width, height);
-        var surface = new AndroidWindowSurface(nativeWindow, width, height);
+        var surface = new AndroidWindowSurface(nativeWindow, width, height, _createVulkanSurface);
         Window.NotifySurfaceCreated(surface, width, height);
         try
         {
@@ -183,6 +186,7 @@ public sealed class AndroidPlatformHost : IDisposable
         _lastFrameTimeNanos = 0;
         _audio.Pause();
         _input.FocusLost();
+        PlayerPrefs.SaveSilently();
         Window.NotifyFocus(false);
     }
 
@@ -218,6 +222,12 @@ public sealed class AndroidPlatformHost : IDisposable
     {
         VerifyThread();
         return _input.HandleKey(androidKeyCode, pressed);
+    }
+
+    public bool TypeHardwareKey(int unicodeChar, bool pressed)
+    {
+        VerifyThread();
+        return _input.TypeHardwareKey(unicodeChar, pressed);
     }
 
     public bool GamepadConnected(int androidDeviceId)

@@ -9,7 +9,7 @@ namespace XEngine.Runtime.Rendering;
 
 /// <summary>
 /// Per-pipeline camera targets. <see cref="SetReferenceSize"/> is the scaled camera pixel size
-/// (already includes <see cref="UniversalRenderPipelineAsset.RenderScale"/> × <see cref="Camera.RenderScale"/>).
+/// (already includes <see cref="StandardRenderPipelineAsset.RenderScale"/> × <see cref="Camera.RenderScale"/>).
 /// </summary>
 public sealed class RTHandleSystem : IDisposable
 {
@@ -43,10 +43,10 @@ public sealed class RTHandleSystem : IDisposable
     /// <param name="sampleCount">MSAA sample count for the camera color target (1 = single-sample).
     /// Above 1 the target is multisampled and must be resolved before post processing samples it.</param>
     public RenderTexture AllocCameraColor(bool hasDepth, TextureImageFormat[] formats, int sampleCount = 1)
-        => CameraColor.Alloc(ReferenceWidth, ReferenceHeight, hasDepth, formats, sampleCount);
+        => CameraColor.Alloc(ReferenceWidth, ReferenceHeight, hasDepth, formats, sampleCount, TextureImageFormat.Depth24Stencil8);
 
     public RenderTexture AllocCameraPrepass(TextureImageFormat[] formats)
-        => CameraPrepass.Alloc(ReferenceWidth, ReferenceHeight, true, formats);
+        => CameraPrepass.Alloc(ReferenceWidth, ReferenceHeight, true, formats, 1, TextureImageFormat.Depth24Stencil8);
 
     public RenderTexture AllocCameraOpaque(TextureImageFormat[] formats)
         => CameraOpaque.Alloc(ReferenceWidth, ReferenceHeight, false, formats);

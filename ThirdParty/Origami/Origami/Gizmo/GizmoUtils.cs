@@ -37,7 +37,9 @@ public static class GizmoUtils
     }
 
     public static float RoundToInterval(float value, float interval)
-        => MathF.Round(value / interval) * interval;
+        => float.IsFinite(value) && float.IsFinite(interval) && interval > 0f
+            ? MathF.Round(value / interval) * interval
+            : value;
 
     public static Float3 PointOnPlane(Float3 planeNormal, Float3 planeOrigin, Ray ray)
     {
@@ -49,9 +51,32 @@ public static class GizmoUtils
     public static Float3 SnapTranslationVector(Float3 delta, TransformGizmo gizmo)
     {
         var deltaLength = Float3.Length(delta);
-        if (deltaLength > 1e-5f)
+        if (deltaLength > 1e-5f && float.IsFinite(gizmo.SnapDistance) && gizmo.SnapDistance > 0f)
             return delta / deltaLength * RoundToInterval(deltaLength, gizmo.SnapDistance);
         return delta;
+    }
+
+    /// <summary>
+    /// Snaps an axis drag against the increment assigned to that handle axis. Local orientation
+    /// rotates the handle direction; the X/Y/Z increment remains associated with the handle axis.
+    /// View translation retains the legacy scalar step because it has no stable grid-axis mapping.
+    /// </summary>
+    public static Float3 SnapTranslationVector(Float3 delta, GizmoDirection direction, TransformGizmo gizmo)
+    {
+        if (direction == GizmoDirection.View)
+            return SnapTranslationVector(delta, gizmo);
+
+        Float3 axis = GizmoNormal(gizmo, direction);
+        float step = MoveStep(gizmo, direction switch
+        {
+            GizmoDirection.X => 0,
+            GizmoDirection.Y => 1,
+            _ => 2,
+        });
+        float component = Float3.Dot(delta, axis);
+        if (step <= 0f || !float.IsFinite(component)) return delta;
+        float snapped = RoundToInterval(component, step);
+        return axis * snapped;
     }
 
     public static Float3 SnapTranslationPlane(Float3 delta, GizmoDirection direction, TransformGizmo gizmo)
@@ -60,18 +85,44 @@ public static class GizmoUtils
         var tangent = PlaneTangent(direction);
         bitangent = gizmo.Rotation * bitangent;
         tangent = gizmo.Rotation * tangent;
-        var cb = Float3.Cross(delta, -bitangent);
-        var ct = Float3.Cross(delta, tangent);
-        var lb = Float3.Length(cb);
-        var lt = Float3.Length(ct);
-        var n = GizmoNormal(gizmo, direction);
+        if (Float3.LengthSquared(tangent) < 1e-8f || Float3.LengthSquared(bitangent) < 1e-8f)
+            return delta;
 
-        if (lb > 1e-5f && lt > 1e-5f)
+        float tangentStep = MoveStep(gizmo, PlaneTangentAxis(direction));
+        float bitangentStep = MoveStep(gizmo, PlaneBitangentAxis(direction));
+        float tangentDelta = Float3.Dot(delta, tangent);
+        float bitangentDelta = Float3.Dot(delta, bitangent);
+        float snappedTangent = tangentStep > 0f && float.IsFinite(tangentDelta)
+            ? RoundToInterval(tangentDelta, tangentStep) : tangentDelta;
+        float snappedBitangent = bitangentStep > 0f && float.IsFinite(bitangentDelta)
+            ? RoundToInterval(bitangentDelta, bitangentStep) : bitangentDelta;
+        return tangent * snappedTangent + bitangent * snappedBitangent;
+    }
+
+    private static int PlaneTangentAxis(GizmoDirection direction) => direction switch
+    {
+        GizmoDirection.X => 2,
+        GizmoDirection.Y => 0,
+        _ => 1,
+    };
+
+    private static int PlaneBitangentAxis(GizmoDirection direction) => direction switch
+    {
+        GizmoDirection.X => 1,
+        GizmoDirection.Y => 2,
+        _ => 0,
+    };
+
+    private static float MoveStep(TransformGizmo gizmo, int axis)
+    {
+        if (!gizmo.HasMoveSnapSize) return gizmo.SnapDistance;
+        return axis switch
         {
-            return bitangent * RoundToInterval(lt, gizmo.SnapDistance) * Float3.Dot(ct / lt, n)
-                   + tangent * RoundToInterval(lb, gizmo.SnapDistance) * Float3.Dot(cb / lb, n);
-        }
-        return delta;
+            0 => gizmo.MoveSnapSize.X,
+            1 => gizmo.MoveSnapSize.Y,
+            2 => gizmo.MoveSnapSize.Z,
+            _ => 0f,
+        };
     }
 
     public static float PlaneSize(TransformGizmo gizmo)

@@ -38,6 +38,8 @@ public class SpriteEditorWindow : DockPanel
     private const float EdgeHit = 5f;
     private const float PivotRadius = 6f;
     private const float PivotHit = 9f;
+    internal const float ToolbarHeight = 21f;
+    internal const float ToolbarButtonHeight = 21f;
 
     private Guid _textureGuid;
     private AssetRef<Texture2D> _texture;
@@ -64,6 +66,7 @@ public class SpriteEditorWindow : DockPanel
 
     public override string Title => $"Sprite: {_texture.Res?.Name ?? "?"}";
     public override string Icon => EditorIcons.Image;
+    public override Float2 MinimumSize => new(720f, 420f);
 
     private bool IsSingle => _settings.Mode == SpriteMode.Single;
 
@@ -80,6 +83,11 @@ public class SpriteEditorWindow : DockPanel
     {
         if (_textureGuid == Guid.Empty) return false;
         state["texture"] = _textureGuid.ToString();
+        state["selected"] = _selected;
+        state["slicingOpen"] = _slicingOpen;
+        state["zoom"] = _view.Zoom;
+        state["panX"] = _view.Pan.X;
+        state["panY"] = _view.Pan.Y;
         return true;
     }
 
@@ -87,6 +95,18 @@ public class SpriteEditorWindow : DockPanel
     {
         if (Guid.TryParse(state["texture"]?.GetValue<string>(), out Guid guid))
             Load(guid);
+        if (state["selected"] is System.Text.Json.Nodes.JsonValue selected && selected.TryGetValue(out int selectedIndex))
+            _selected = selectedIndex;
+        if (state["slicingOpen"] is System.Text.Json.Nodes.JsonValue slicing && slicing.TryGetValue(out bool slicingOpen))
+            _slicingOpen = slicingOpen;
+        if (state["zoom"] is System.Text.Json.Nodes.JsonValue zoom && zoom.TryGetValue(out float storedZoom))
+            _view.Zoom = storedZoom;
+        if (state["panX"] is System.Text.Json.Nodes.JsonValue panX && panX.TryGetValue(out float storedPanX)
+            && state["panY"] is System.Text.Json.Nodes.JsonValue panY && panY.TryGetValue(out float storedPanY))
+        {
+            _view.Pan = new Float2(storedPanX, storedPanY);
+            _needsFrame = false;
+        }
     }
 
     private void Load(Guid textureGuid)
@@ -198,7 +218,7 @@ public class SpriteEditorWindow : DockPanel
                 DrawCanvas(paper);
                 paper.Box("se_vdiv").Width(1).Height(UnitValue.Stretch())
                     .BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
-                DrawSidebar(paper, height);
+                DrawSidebar(paper, height, width);
             }
         }
 
@@ -236,21 +256,34 @@ public class SpriteEditorWindow : DockPanel
 
     private void DrawToolbar(Paper paper)
     {
-        using (paper.Row("se_toolbar").Width(UnitValue.Stretch()).Height(36)
-            .Padding(8, 4).ColBetween(6).Enter())
+        using (paper.Row("se_toolbar").Width(UnitValue.Stretch()).Height(ToolbarHeight)
+            .Padding(8, 0).ColBetween(6).Enter())
         {
             if (!IsSingle)
             {
                 using (paper.Box("se_slicing_wrap").Width(UnitValue.Auto).Height(UnitValue.Stretch())
-                    .Margin(UnitValue.Auto, UnitValue.StretchOne)
+                    .Margin(UnitValue.Auto, UnitValue.ZeroPixels)
                     .OnPostLayout((h, r) => { _slicingBtnX = (float)r.Min.X; _slicingBtnY = (float)r.Max.Y; })
                     .Enter())
-                    Origami.Button(paper, "se_slicing", $"{EditorIcons.BorderAll}  Slicing", () => _slicingOpen = !_slicingOpen).Show();
+                    Origami.Button(paper, "se_slicing", $"{EditorIcons.BorderAll}  Slicing", () => _slicingOpen = !_slicingOpen)
+                        .Height(ToolbarButtonHeight).Show();
             }
 
-            paper.Box("se_spacer").Width(UnitValue.Stretch());
+                if (_target.Dirty)
+                    paper.Box("se_dirty").Width(62).Height(ToolbarButtonHeight)
+                        .Text("Unsaved", EditorTheme.DefaultFont!).TextColor(EditorTheme.AccentText)
+                        .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter);
 
-            Origami.Button(paper, "se_revert", "Revert", RevertChanges).Ghost().Disabled(!_target.Dirty).Show();
+                Origami.IconButton(paper, "se_frame", EditorIcons.RotateLeft, () =>
+                {
+                    _view.Reset();
+                    _needsFrame = true;
+                }).Width(ToolbarButtonHeight).Height(ToolbarButtonHeight).Tooltip("Frame texture").Show();
+
+                paper.Box("se_spacer").Width(UnitValue.Stretch());
+
+            Origami.Button(paper, "se_revert", "Revert", RevertChanges).Ghost().Disabled(!_target.Dirty)
+                .Height(ToolbarButtonHeight).Show();
         }
     }
 
@@ -873,9 +906,10 @@ public class SpriteEditorWindow : DockPanel
 
     // --- Sidebar ---------------------------------------------------------------------
 
-    private void DrawSidebar(Paper paper, float windowHeight)
+    private void DrawSidebar(Paper paper, float windowHeight, float windowWidth)
     {
-        using (paper.Column("se_side").Width(300).Height(UnitValue.Stretch())
+        float sideWidth = Math.Clamp(windowWidth * 0.34f, 240f, 300f);
+        using (paper.Column("se_side").Width(sideWidth).Height(UnitValue.Stretch())
             .Padding(8).ColBetween(6).Clip().Enter())
         {
             DrawAssetSettings(paper);

@@ -22,6 +22,7 @@ public enum Light2DType : byte
 /// XY light for <see cref="RendererKind.Renderer2D"/>. Global fills the light texture; Point has
 /// radial falloff; Sprite multiplies a cookie. Does not participate in LightBVH.
 /// </summary>
+[ExecuteAlways]
 [AddComponentMenu("Rendering/Light 2D")]
 [ComponentIcon("\uf0eb")]
 public sealed class Light2D : MonoBehaviour

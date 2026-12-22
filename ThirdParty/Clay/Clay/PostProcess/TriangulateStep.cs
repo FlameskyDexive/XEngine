@@ -33,13 +33,17 @@ internal sealed class TriangulateStep : IPostProcess
 
             var oldFaces = mesh.Faces;
             var newFaces = new List<IntermediateFace>(oldFaces.Count);
+            var sourcePolygons = mesh.SourcePolygons is null ? null : new List<int>(oldFaces.Count);
 
-            foreach (var face in oldFaces)
+            for (int f = 0; f < oldFaces.Count; f++)
             {
+                var face = oldFaces[f];
+                int first = newFaces.Count;
                 int n = face.Indices.Length;
                 if (n <= 3)
                 {
                     newFaces.Add(face);
+                    sourcePolygons?.Add(mesh.SourcePolygons![f]);
                     continue;
                 }
 
@@ -48,14 +52,19 @@ internal sealed class TriangulateStep : IPostProcess
                     int a = face.Indices[0], b = face.Indices[1], c = face.Indices[2], d = face.Indices[3];
                     newFaces.Add(face.WithIndices(new[] { a, b, c }));
                     newFaces.Add(face.WithIndices(new[] { a, c, d }));
+                    sourcePolygons?.Add(mesh.SourcePolygons![f]);
+                    sourcePolygons?.Add(mesh.SourcePolygons![f]);
                     continue;
                 }
 
                 EarClip(mesh, face, newFaces, context);
+                if (sourcePolygons is not null)
+                    for (int i = first; i < newFaces.Count; i++) sourcePolygons.Add(mesh.SourcePolygons![f]);
             }
 
             mesh.Faces.Clear();
             mesh.Faces.AddRange(newFaces);
+            if (sourcePolygons is not null) mesh.SourcePolygons = sourcePolygons.ToArray();
             mesh.PrimitiveKinds &= ~PrimitiveKind.Polygon;
             mesh.PrimitiveKinds |= PrimitiveKind.Triangle;
         }

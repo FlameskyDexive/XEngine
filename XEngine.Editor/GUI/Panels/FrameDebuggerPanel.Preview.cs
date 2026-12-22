@@ -244,6 +244,7 @@ public sealed partial class FrameDebuggerPanel
 
     public override void OnClosed()
     {
+        DisposePaintRegions();
         if (_previewRt is { IsDisposed: false })
             Graphics.DeferDispose(_previewRt);
         _previewRt = null;
@@ -398,8 +399,8 @@ public sealed partial class FrameDebuggerPanel
         const int maxEdges = 200_000;
         if (source.MeshTopology != Topology.Triangles)
             return null;
-        Float3[] vertices = source.Vertices;
-        uint[] indices = source.Indices;
+        Float3[] vertices = source.VerticesForEngine;
+        uint[] indices = source.IndicesForEngine;
         if (vertices.Length == 0 || indices.Length < 3)
             return null;
 

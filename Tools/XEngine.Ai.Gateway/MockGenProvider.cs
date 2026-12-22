@@ -65,6 +65,10 @@ public sealed class MockGenProvider : IGenProvider
                 => ("skybox", ".png", MockArtifacts.Png1x1(), "image/png"),
             GenRecipe.Kinds.Sfx
                 => ("audio", ".wav", MockArtifacts.SilentWav(), "audio/wav"),
+            GenRecipe.Kinds.Voice
+                => ("voice", ".wav", MockArtifacts.SilentWav(), "audio/wav"),
+            GenRecipe.Kinds.Music
+                => ("music", ".wav", MockArtifacts.SilentWav(), "audio/wav"),
             _ => throw new InvalidOperationException($"Mock provider cannot fabricate kind '{recipe.Kind}'."),
         };
 

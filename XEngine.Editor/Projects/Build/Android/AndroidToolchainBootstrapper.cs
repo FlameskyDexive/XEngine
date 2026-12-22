@@ -78,8 +78,7 @@ internal sealed class AndroidToolchainBootstrapper
 {
     internal const int ManifestSchemaVersion = 2;
     internal const string ManifestFileName = "unity-toolchain-import.json";
-    internal const string DefaultUnitySourceRoot =
-        @"F:\Unity\Unity2022.3.62f2_DS_20251014_Full\Editor\Data\PlaybackEngines\AndroidPlayer";
+    internal const string DefaultUnitySourceRoot = "";
 
     private const int CopyBufferSize = 1024 * 1024;
     private const int WindowsMaximumPathLength = 32760;

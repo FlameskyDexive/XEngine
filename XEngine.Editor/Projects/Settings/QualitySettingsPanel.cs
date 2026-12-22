@@ -18,16 +18,16 @@ namespace XEngine.Editor.Projects.Settings;
 /// <summary>
 /// Per-quality-tier settings (Unity 6.7 QualitySettings customRenderPipeline). Each tier may
 /// override the render pipeline asset; an empty reference falls back to the Graphics default
-/// (tier override → Graphics default → engine built-in, resolved by UniversalPipelineAssignment).
+/// (tier override → Graphics default → engine built-in, resolved by StandardPipelineAssignment).
 /// </summary>
 [ProjectSettings("Quality", EditorIcons.Gauge, order: 30)]
 public sealed class QualitySettingsPanel : ProjectSettingsBase
 {
     /// <summary>Pipeline override for the Preview tier (editor Scene/Game preview). Empty = Graphics default.</summary>
-    public AssetRef<UniversalRenderPipelineAsset> PreviewPipeline;
+    public AssetRef<StandardRenderPipelineAsset> PreviewPipeline;
 
     /// <summary>Pipeline override for the Full tier (play mode / player). Empty = Graphics default.</summary>
-    public AssetRef<UniversalRenderPipelineAsset> FullPipeline;
+    public AssetRef<StandardRenderPipelineAsset> FullPipeline;
 
     public override void Apply()
     {
@@ -47,11 +47,11 @@ public sealed class QualitySettingsPanel : ProjectSettingsBase
 
     public override void OnGUI(Paper paper, float width)
     {
-        Origami.Header(paper, "quality_h_pipeline", $"{EditorIcons.Gauge}  Render Pipeline per Quality Level")
+        Origami.Header(paper, "quality_h_pipeline", $"{EditorIcons.Gauge}  {XEngine.Rosetta.Loc.Get("settings.quality.pipeline_per_level")}")
             .Underline().Show();
-        DrawTierPipeline(paper, "quality_preview", "Preview Tier",
+        DrawTierPipeline(paper, "quality_preview", XEngine.Rosetta.Loc.Get("settings.quality.preview_tier"),
             () => PreviewPipeline, value => PreviewPipeline = value);
-        DrawTierPipeline(paper, "quality_full", "Full Tier",
+        DrawTierPipeline(paper, "quality_full", XEngine.Rosetta.Loc.Get("settings.quality.full_tier"),
             () => FullPipeline, value => FullPipeline = value);
         var active = BuildProfileRegistry.GetActive(EditorRegistries.GetSettings<BuildSettings>());
         var reference = FullPipeline;
@@ -61,7 +61,7 @@ public sealed class QualitySettingsPanel : ProjectSettingsBase
             foreach (var setting in active.Value.Profile.SettingOverrides)
                 if (setting.Enabled && setting.SettingsName == "Quality" && setting.FieldPath == "FullPipeline" &&
                     Guid.TryParse(setting.Value.Trim('"'), out var guid))
-                    reference = new AssetRef<UniversalRenderPipelineAsset>(guid);
+                    reference = new AssetRef<StandardRenderPipelineAsset>(guid);
         }
         var pipeline = Resolve(reference) ?? Resolve(EditorRegistries.GetSettings<GraphicsSettings>().DefaultPipeline);
         if (pipeline != null) DrawPlayerQuality(paper, pipeline);
@@ -69,32 +69,32 @@ public sealed class QualitySettingsPanel : ProjectSettingsBase
 
     private enum ShadowResolution { R512 = 512, R1024 = 1024, R2048 = 2048, R4096 = 4096, R8192 = 8192 }
 
-    private void DrawPlayerQuality(Paper paper, UniversalRenderPipelineAsset pipeline)
+    private void DrawPlayerQuality(Paper paper, StandardRenderPipelineAsset pipeline)
     {
-        Origami.Header(paper, "quality_player_h", "Player Render Quality").Underline().Show();
+        Origami.Header(paper, "quality_player_h", XEngine.Rosetta.Loc.Get("settings.quality.player_render_quality")).Underline().Show();
         Origami.Label(paper, "quality_player_asset", "Pipeline: " + pipeline.Name).Show();
-        EditorGUI.SettingsToggle(paper, "quality_shadows", "Shadows", pipeline.ShadowsEnabled,
+        EditorGUI.SettingsToggle(paper, "quality_shadows", XEngine.Rosetta.Loc.Get("settings.quality.shadows"), pipeline.ShadowsEnabled,
             value => { pipeline.ShadowsEnabled = value; SavePipeline(pipeline); });
-        EditorGUI.SettingsRow(paper, "quality_atlas", "Shadow Atlas Size", () =>
+        EditorGUI.SettingsRow(paper, "quality_atlas", XEngine.Rosetta.Loc.Get("settings.quality.shadow_atlas_size"), () =>
             Origami.EnumDropdown(paper, "quality_atlas_v", (ShadowResolution)pipeline.ShadowAtlasSize,
                 value => { pipeline.ShadowAtlasSize = (int)value; SavePipeline(pipeline); }).Show());
-        EditorGUI.SettingsRow(paper, "quality_soft", "Soft Shadow Quality", () =>
+        EditorGUI.SettingsRow(paper, "quality_soft", XEngine.Rosetta.Loc.Get("settings.quality.soft_shadow_quality"), () =>
             Origami.EnumDropdown(paper, "quality_soft_v", pipeline.SoftShadowQuality,
                 value => { pipeline.SoftShadowQuality = value; SavePipeline(pipeline); }).Show());
-        EditorGUI.SettingsRow(paper, "quality_cascades", "Max Shadow Cascades", () =>
+        EditorGUI.SettingsRow(paper, "quality_cascades", XEngine.Rosetta.Loc.Get("settings.quality.max_shadow_cascades"), () =>
             Origami.EnumDropdown(paper, "quality_cascades_v", (DirectionalLight.CascadeCount)pipeline.MaxShadowCascades,
                 value => { pipeline.MaxShadowCascades = (int)value; SavePipeline(pipeline); }).Show());
-        EditorGUI.SettingsRow(paper, "quality_distance", "Shadow Distance", () =>
+        EditorGUI.SettingsRow(paper, "quality_distance", XEngine.Rosetta.Loc.Get("settings.quality.shadow_distance"), () =>
             Origami.NumericField<float>(paper, "quality_distance_v", pipeline.ShadowDistance,
                 value => { pipeline.ShadowDistance = Math.Clamp(value, 1f, 1000f); SavePipeline(pipeline); }).Min(1).Max(1000).Show());
-        EditorGUI.SettingsRow(paper, "quality_scale", "Render Scale", () =>
+        EditorGUI.SettingsRow(paper, "quality_scale", XEngine.Rosetta.Loc.Get("settings.quality.render_scale"), () =>
             Origami.NumericField<float>(paper, "quality_scale_v", pipeline.RenderScale,
                 value => { pipeline.RenderScale = Math.Clamp(value, .25f, 2f); SavePipeline(pipeline); }).Min(.25f).Max(2f).Show());
         EditorGUI.SettingsToggle(paper, "quality_hdr", "HDR", pipeline.Hdr,
             value => { pipeline.Hdr = value; SavePipeline(pipeline); });
     }
 
-    private void SavePipeline(UniversalRenderPipelineAsset pipeline)
+    private void SavePipeline(StandardRenderPipelineAsset pipeline)
     {
         var entry = EditorAssetBackend.Instance?.GetEntry(pipeline.AssetID);
         if (entry == null || Projects.Project.Current == null) return;
@@ -104,7 +104,7 @@ public sealed class QualitySettingsPanel : ProjectSettingsBase
         Apply();
     }
 
-    private static UniversalRenderPipelineAsset? Resolve(AssetRef<UniversalRenderPipelineAsset> reference)
+    private static StandardRenderPipelineAsset? Resolve(AssetRef<StandardRenderPipelineAsset> reference)
     {
         if (reference.AssetID == Guid.Empty)
             return null;
@@ -113,13 +113,13 @@ public sealed class QualitySettingsPanel : ProjectSettingsBase
     }
 
     private void DrawTierPipeline(Paper paper, string id, string label,
-        Func<AssetRef<UniversalRenderPipelineAsset>> get, Action<AssetRef<UniversalRenderPipelineAsset>> set)
+        Func<AssetRef<StandardRenderPipelineAsset>> get, Action<AssetRef<StandardRenderPipelineAsset>> set)
     {
         var font = EditorTheme.DefaultFont;
         if (font == null)
             return;
 
-        UniversalRenderPipelineAsset current = get().Res;
+        StandardRenderPipelineAsset current = get().Res;
         string name = current != null ? current.Name : "None (Graphics default)";
 
         EditorGUI.SettingsRow(paper, id, label, () =>
@@ -140,10 +140,10 @@ public sealed class QualitySettingsPanel : ProjectSettingsBase
                     .OnClick((object)null, (_, e) =>
                     {
                         e.StopPropagation();
-                        SelectorModal.Open("Select Pipeline Asset", typeof(UniversalRenderPipelineAsset), SelectorTabs.Assets,
+                        SelectorModal.Open("Select Pipeline Asset", typeof(StandardRenderPipelineAsset), SelectorTabs.Assets,
                             asset =>
                             {
-                                set(new AssetRef<UniversalRenderPipelineAsset>(asset as UniversalRenderPipelineAsset));
+                                set(new AssetRef<StandardRenderPipelineAsset>(asset as StandardRenderPipelineAsset));
                                 EditorRegistries.SaveSettings();
                                 Apply();
                             });

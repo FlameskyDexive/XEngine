@@ -1,8 +1,10 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 
 using XEngine.Editor.Core;
+using XEngine.Editor.Build;
 using XEngine.Editor.GUI;
 using XEngine.Editor.Utils;
 using static XEngine.Editor.GUI.EditorGUI;
@@ -30,9 +32,49 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
 
     public override string Title => Loc.Get("panel.console");
     public override string Icon => EditorIcons.Terminal;
+    public override float HeaderWidth => 28f;
+
+    public override void OnHeaderContent(Paper paper, float width, float height)
+        => EditorToolbar.IconButton(paper, "con_opts", EditorIcons.EllipsisVertical_I,
+            () => Origami.ContextMenuAtPointer(BuildOptionsMenu), height: height).Rounding(0).Show();
 
     private const int MaxMessages = 500;
-    private static float RowHeight => EditorTheme.RowHeight + 2f;
+    private static OrigamiConsoleStyle Chrome => EditorTheme.ConsoleChrome;
+    private static float RowFontSize => Chrome.RowFontSize;
+    private static FontFile? s_consoleMonoFont;
+    private static bool s_consoleMonoFontLoaded;
+    private int _logLineCount = 2;
+    internal sealed record RowLayoutCache(TextLayout[] Layouts, string Time, DebugStackTrace? Trace);
+    private readonly Dictionary<long, RowLayoutCache> _rowLayouts = new();
+    private readonly HashSet<long> _liveRowIds = new();
+    private readonly List<long> _expiredRowIds = new();
+    private FontFile? _rowLayoutFont;
+    private Canvas? _rowLayoutCanvas;
+    private float _rowLayoutScale;
+    private int _rowLayoutLines;
+    private bool _rowLayoutTime;
+
+    // Same formula as ConsoleWindow.RowHeight, using the actual XEngine font metrics.
+    // The installed Unity GUIStyle's resolved lineHeight remains a separate reference gate.
+    internal static float LogLineHeight(FontFile font)
+        => MathF.Max(1f, MathF.Round((font.Ascent - font.Descent + font.Linegap) * font.ScaleForSize(RowFontSize)));
+    internal float LogRowHeight(FontFile font)
+        => (_logLineCount > 1 ? MathF.Max(32f, _logLineCount * LogLineHeight(font)) : LogLineHeight(font)) + 6f;
+
+    internal void SetLogLineCount(int count) => _logLineCount = Math.Clamp(count, 1, 10);
+
+    /// <summary>Console's Mono option uses Unity 7's bundled Roboto Mono face.</summary>
+    internal static FontFile? ConsoleMonoFont => GetConsoleMonoFont();
+
+    private static FontFile? GetConsoleMonoFont()
+    {
+        if (s_consoleMonoFontLoaded) return s_consoleMonoFont ?? EditorTheme.FontMono;
+        s_consoleMonoFontLoaded = true;
+        using var stream = EditorApplication.GetEmbeddedResource("ConsoleRobotoMono-Regular.ttf");
+        if (stream is not null)
+            s_consoleMonoFont = new FontFile(stream, FontSizeMode.Em);
+        return s_consoleMonoFont ?? EditorTheme.FontMono;
+    }
 
     // ── Incremental paint (Program.ConsolePaintIncremental) ─────────────────────────────
     // Two compared subtree regions sharing one geometry/atlas budget pair: the message list
@@ -68,6 +110,8 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
         _detailPaintRegion?.Dispose(); _detailPaintRegion = null;
         _paintRegionPaper = null;
         _drawPaper = null; _drawFont = null;
+        _rowLayouts.Clear(); _rowLayoutFont = null; _rowLayoutCanvas = null;
+        _detailDocument = null; _detailShownLinks = null;
     }
 
     public override void OnClosed() => OnScriptReloadCleanup();
@@ -103,20 +147,26 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
     /// <summary>Advances on every mutation of the shared store (append, adjacent merge, eviction,
     /// clear). Read under the lock or as a plain trigger value; it only has to differ, not be exact.</summary>
     private static int s_storeVersion;
+    private static long s_nextEntryId;
     private static int s_infoCount;
     private static int s_warnCount;
     private static int s_errCount;
+    private readonly record struct CollapsedGroupKey(string Message, LogSeverity Severity);
+    private static long s_nextCollapsedGroupGeneration;
+    // Count live store entries (not occurrences) in each Collapse group. The generation ends
+    // immediately when its last entry is evicted, even if the editor has not redrawn yet.
+    private static readonly Dictionary<CollapsedGroupKey, (long Generation, int LiveEntries)> s_liveCollapsedGroups = new();
 
     // Settings
     private bool _showTime = true;
+    private bool _useMonospaceFont;
     private bool _collapse; // default off, matching Unity's Console
-    private bool _multiLine = false;
 
     /// <summary>Height of the detail pane at the bottom of the panel, dragged by its splitter.</summary>
-    private float _detailHeight = 140f;
-    private const float MinDetailHeight = 44f;
-    private const float MinListHeight = 60f;
-    private const float SplitterSize = 4f;
+    private float _detailHeight = -1f; // negative uses Unity's initial 70/30 split until resized
+    private static float MinDetailHeight => Chrome.MinDetailHeight;
+    private static float MinListHeight => Chrome.MinListHeight;
+    private static float SplitterSize => Chrome.SplitterSize;
 
     /// <summary>Text last handed to the detail pane's text area, to detect a change of selected log.</summary>
     private string _detailShownText = "";
@@ -130,12 +180,18 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
 
     /// <summary>Wipe the log when play mode starts, like Unity's "Clear on Play".</summary>
     private static bool _clearOnPlay = true;
+    // Keep the new policies off for preexisting layouts so updating XEngine does not silently
+    // remove logs on builds or recompiles. Values are shared by all Console tabs and persisted.
+    private static bool _clearOnBuild;
+    private static bool _clearOnRecompile;
 
     // Filters
     private bool _showInfo = true;
     private bool _showWarnings = true;
     private bool _showErrors = true;
     private string _searchText = "";
+    private int _searchFocusId;
+    private bool _searchFocusTransferRequested;
 
     // Cached filtered list (rebuilt when messages or filters change). Per-instance: each Console
     // tab has its own filter settings/selection, so the cache derived from them must be per-instance
@@ -143,8 +199,34 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
     private int _lastMessageCount;
     private int _lastFilterHash;
     private bool _lastCollapseState;
+    // Like Unity's Console, a new log follows the tail only while this panel was already at the
+    // bottom. Snapshot the store tail separately from the filtered-list trigger so filter edits do
+    // not look like new logs, and tail Count covers adjacent-message aggregation.
+    private bool _hasObservedStoreTail;
+    private int _lastObservedStoreVersion;
+    private long _lastObservedTailId;
+    private int _lastObservedTailCount;
+    private bool _wasAtBottom;
     private readonly List<int> _filteredIndices = new();
+    // Parallel to _filteredIndices. In expanded mode the ordinal is the stable insertion ordinal
+    // within an aggregated LogEntry: oldest=0, and each append adds Count-1. Visible rows are
+    // emitted newest-to-oldest (Count-1..0), so a newly appended repeat moves old selections but
+    // never changes their identities. Unity confirms each visible row can be selected separately;
+    // stable occurrence ordinals are the XEngine adaptation for its aggregated Count storage.
+    private readonly List<ConsoleRowKey> _filteredRowKeys = new();
+    // One identity per retained store slot, not per expanded repeat row (store is capped at500).
+    private readonly long[] _filteredStoreIds = new long[MaxMessages];
     private int _selectedFilteredIndex = -1;
+    private readonly HashSet<ConsoleRowKey> _selectedRows = new();
+    private readonly List<ConsoleRowKey> _expiredSelections = new();
+    private ConsoleRowKey? _selectionAnchor;
+    private ConsoleRowKey? _activeDetailRow;
+    private uint _selectionRevision;
+    private uint _activeDetailRevision;
+    private readonly Dictionary<long, int> _liveOccurrenceCounts = new();
+    private (bool, bool, bool, bool) _selectionView = (true, true, true, false);
+
+    private readonly record struct ConsoleRowKey(long EntryId, int Occurrence, CollapsedGroupKey? Group, long GroupGeneration);
 
     // Collapse-mode grouping: per visible row, the total occurrence count across the whole store
     // (not just adjacent repeats) and its lazily built badge layout. Rebuilt with the filter list.
@@ -158,11 +240,13 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
 
     internal struct LogEntry
     {
+        public long Id;
         public string Message;
         public string FullMessage;
         public LogSeverity Severity;
         public string TimeString;
         public int Count;
+        public long GroupGeneration;
         public DebugStackTrace? StackTrace;
 
         // Cached text layouts, built lazily on first draw and reused every frame.
@@ -267,11 +351,24 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
             }
 
             s_storeVersion++;
+            var groupKey = new CollapsedGroupKey(message, severity);
+            if (s_liveCollapsedGroups.TryGetValue(groupKey, out var groupState))
+            {
+                groupState.LiveEntries++;
+                s_liveCollapsedGroups[groupKey] = groupState;
+            }
+            else
+            {
+                groupState = (++s_nextCollapsedGroupGeneration, 1);
+                s_liveCollapsedGroups[groupKey] = groupState;
+            }
             _messages.Add(new LogEntry
             {
+                Id = ++s_nextEntryId,
                 Message = firstLine,
                 FullMessage = message,
                 Severity = severity,
+                GroupGeneration = groupState.Generation,
                 TimeString = DateTime.Now.ToString("HH:mm:ss"),
                 Count = 1,
                 StackTrace = stackTrace,
@@ -282,6 +379,14 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
             {
                 var removed = _messages[0];
                 AddToCounts(removed.Severity, -removed.Count);
+                var removedGroup = new CollapsedGroupKey(removed.FullMessage, removed.Severity);
+                if (s_liveCollapsedGroups.TryGetValue(removedGroup, out var removedGroupState)
+                    && removedGroupState.Generation == removed.GroupGeneration)
+                {
+                    removedGroupState.LiveEntries--;
+                    if (removedGroupState.LiveEntries <= 0) s_liveCollapsedGroups.Remove(removedGroup);
+                    else s_liveCollapsedGroups[removedGroup] = removedGroupState;
+                }
                 _messages.RemoveAt(0);
             }
         }
@@ -296,9 +401,29 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
     public static void OnEnterPlayMode()
     {
         if (!_clearOnPlay) return;
+        ClearMessageStore();
+    }
+
+    /// <summary>Clear before a player build starts, leaving subsequent build diagnostics visible.</summary>
+    internal static void OnPlayerBuildStarted()
+    {
+        if (_clearOnBuild) ClearMessageStore();
+    }
+
+    /// <summary>Clear before ordinary script compilation, but preserve logs while a player build is active.</summary>
+    [OnScriptCompile]
+    private static void OnScriptCompileStarted()
+    {
+        if (!_clearOnRecompile || PlayerBuildLifecycle.IsPlayerBuildInProgress) return;
+        ClearMessageStore();
+    }
+
+    private static void ClearMessageStore()
+    {
         lock (_messagesLock)
         {
             _messages.Clear();
+            s_liveCollapsedGroups.Clear();
             ResetCounts();
             s_storeVersion++;
         }
@@ -313,29 +438,30 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
 
         using (paper.Column("con_root").Size(width, height).Enter())
         {
-            const float toolbarHeight = EditorToolbar.Height;
+            float toolbarHeight = Chrome.ToolbarHeight;
+            FontFile rowFont = _useMonospaceFont && GetConsoleMonoFont() is { } monoFont ? monoFont : font;
 
             // The detail pane is always present (empty until a log is picked) so the list doesn't
             // jump around as the selection changes, and it never squeezes the list below a usable size.
             float available = MathF.Max(0f, height - toolbarHeight - SplitterSize);
-            float detailHeight = Math.Clamp(_detailHeight, MinDetailHeight,
+            float detailHeight = Math.Clamp(_detailHeight < 0f ? available * .3f : _detailHeight, MinDetailHeight,
                 MathF.Max(MinDetailHeight, available - MinListHeight));
             float listHeight = MathF.Max(0f, available - detailHeight);
 
             DrawToolbar(paper, font, width);
-            DrawMessages(paper, font, width, listHeight);
+            DrawMessages(paper, font, rowFont, width, listHeight);
             DrawDetailSplitter(paper, width, available);
-            DrawDetail(paper, font, width, detailHeight);
+            DrawDetail(paper, rowFont, width, detailHeight);
         }
     }
 
     /// <summary>Drag handle between the log list and the detail pane. Dragging down shrinks the pane.</summary>
     private void DrawDetailSplitter(Paper paper, float width, float available)
         => paper.Box("con_detail_split").Width(width).Height(SplitterSize)
-            .BackgroundColor(EditorTheme.BorderSoft)
-            .Hovered.BackgroundColor(EditorTheme.Accent).End()
+            .BackgroundColor(Chrome.Splitter)
+            .Hovered.BackgroundColor(Chrome.SplitterHover).End()
             .Cursor(PaperCursor.ResizeVertical)
-            .OnDragging(e => _detailHeight = Math.Clamp(_detailHeight - (float)e.Delta.Y,
+            .OnDragging(e => _detailHeight = Math.Clamp((_detailHeight < 0f ? available * .3f : _detailHeight) - (float)e.Delta.Y,
                 MinDetailHeight, MathF.Max(MinDetailHeight, available - MinListHeight)));
 
     // ================================================================
@@ -343,89 +469,154 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
     // ================================================================
     private void DrawToolbar(Paper paper, FontFile font, float width)
     {
+        _searchFocusTransferRequested = false;
         var (infoCount, warnCount, errCount) = LogCounts();
+        string clear = Loc.Get("console.clear");
+        string collapse = Loc.Get("console.collapse");
+        string errorPause = Loc.Get("console.error_pause");
+        string infoText = ToolbarCountText(infoCount);
+        string warningText = ToolbarCountText(warnCount);
+        string errorText = ToolbarCountText(errCount);
+        float clearWidth = ToolbarTextWidth(paper, font, clear);
+        float collapseWidth = ToolbarTextWidth(paper, font, collapse);
+        float errorPauseWidth = ToolbarTextWidth(paper, font, errorPause);
+        float infoWidth = ToolbarCountWidth(paper, font, infoText);
+        float warningWidth = ToolbarCountWidth(paper, font, warningText);
+        float errorWidth = ToolbarCountWidth(paper, font, errorText);
+        float sourceWidth = Chrome.SourceWidth;
+        float clearMenuWidth = Chrome.ClearMenuWidth;
+        // Unity's Console hides the optional controls at 420 logical pixels and below.
+        float fixedWidth = clearWidth + clearMenuWidth + collapseWidth + errorPauseWidth + sourceWidth
+            + infoWidth + warningWidth + errorWidth + Chrome.ControlGap * 2f;
+        bool showExtraControls = width > Chrome.NarrowWidth && width >= fixedWidth + Chrome.SearchMinWidth;
+        float searchWidth = showExtraControls ? Math.Clamp(width - fixedWidth, Chrome.SearchMinWidth, Chrome.SearchMaxWidth) : 0f;
 
-        using (paper.Column("con_tb_col").Height(EditorToolbar.Height).Enter())
+        using (paper.Column("con_tb_col").Height(Chrome.ToolbarHeight).BackgroundColor(Chrome.ToolbarBackground).Enter())
         {
-            using (paper.Row("con_tb").Height(EditorToolbar.ButtonHeight).Padding(1, 1, 0, 0).RowBetween(2).Enter())
+            using (paper.Row("con_tb").Width(width).Height(Chrome.ControlHeight)
+                .Padding(Chrome.ToolbarPadding, Chrome.ToolbarPadding, 0, 0).Clip().Enter())
             {
-                LevelChip(paper, font, "con_collapse", EditorIcons.LayerGroup_I,
-                    _collapse ? EditorTheme.AccentText : EditorTheme.InkDim, Loc.Get("console.collapse"), null, _collapse, false, () => _collapse = !_collapse);
-
-                LevelChip(paper, font, "con_errpause", EditorIcons.CirclePause_I,
-                    _errorPause ? EditorTheme.AccentText : EditorTheme.InkDim, Loc.Get("console.error_pause"),
-                    null, _errorPause, false, () => _errorPause = !_errorPause);
-
-                paper.Box("con_div1").Width(1).Margin(4, 4, 0, 0).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
-
-                LevelChip(paper, font, "con_info", EditorIcons.CircleInfo_I, EditorTheme.Blue400, null, infoCount.ToString(), _showInfo, !_showInfo, () => _showInfo = !_showInfo);
-                LevelChip(paper, font, "con_warn", EditorIcons.TriangleExclamation_I, EditorTheme.Amber400, null, warnCount.ToString(), _showWarnings, !_showWarnings, () => _showWarnings = !_showWarnings);
-                LevelChip(paper, font, "con_err", EditorIcons.CircleExclamation_I, EditorTheme.Red400, null, errCount.ToString(), _showErrors, !_showErrors, () => _showErrors = !_showErrors);
-
-                paper.Box("con_sp");
-
-                using (paper.Row("con_search_wrap").Width(130).Height(EditorToolbar.SearchHeight).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).Enter())
-                    EditorToolbar.Search(paper, "con_search", _searchText, v => _searchText = v,
-                        130, Loc.Get("console.filter")).Show();
-
-                EditorToolbar.IconButton(paper, "con_clear", EditorIcons.Trash_I, ClearMessages).Show();
+                ToolbarTextButton(paper, font, "con_clear", clear, clearWidth, false,
+                    () => ClearMessagesAndReleaseFocus(paper));
                 EditorToolbar.IconButton(paper, "con_clear_opts", EditorIcons.CaretDown_I,
-                    () => Origami.ContextMenu((float)paper.PointerPos.X, (float)paper.PointerPos.Y, menu =>
+                    () => Origami.ContextMenuAtPointer(BuildClearMenu)).Width(clearMenuWidth).Rounding(0).Show();
+                ToolbarTextButton(paper, font, "con_collapse", collapse, collapseWidth, _collapse, () => _collapse = !_collapse);
+                if (showExtraControls)
+                {
+                    ToolbarTextButton(paper, font, "con_errpause", errorPause, errorPauseWidth, _errorPause, () => _errorPause = !_errorPause);
+                    ToolbarSourceIndicator(paper, font, sourceWidth);
+                }
+
+                paper.Box("con_sp").Width(UnitValue.StretchOne).IsNotInteractable();
+
+                if (showExtraControls)
+                    using (paper.Row("con_search_wrap").Width(searchWidth).Height(EditorToolbar.SearchHeight).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).Enter())
                     {
-                        menu.Item(Loc.Get("console.clear"), ClearMessages, icon: EditorIcons.Trash);
-                        menu.Separator();
-                        menu.Toggle(Loc.Get("console.clear_on_play"),
-                            () => _clearOnPlay = !_clearOnPlay, () => _clearOnPlay);
-                        menu.Toggle(Loc.Get("console.error_pause"),
-                            () => _errorPause = !_errorPause, () => _errorPause);
-                    })).Show();
-                EditorToolbar.IconButton(paper, "con_opts", EditorIcons.EllipsisVertical_I,
-                    () => Origami.ContextMenu((float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildOptionsMenu)).Show();
+                        EditorToolbar.Search(paper, "con_search", _searchText, v => _searchText = v,
+                                searchWidth, Loc.Get("console.filter"))
+                            .FocusTarget(handle => _searchFocusId = handle.Data.ID).Show();
+                        if (paper.IsElementFocused(_searchFocusId))
+                        {
+                            // Unity's Console Escape clears the active query and moves focus to
+                            // the log list so the next key navigates rows instead of editing text.
+                            if (paper.IsKeyPressed(PaperKey.Escape))
+                            {
+                                _searchText = string.Empty;
+                                _searchFocusTransferRequested = true;
+                            }
+                            else if (paper.IsKeyPressedOrRepeating(PaperKey.Up)
+                                || paper.IsKeyPressedOrRepeating(PaperKey.Down))
+                            {
+                                _searchFocusTransferRequested = true;
+                            }
+                        }
+                    }
+
+                LevelChip(paper, font, "con_info", 0, infoCount > 0, infoText, infoWidth, _showInfo, () => _showInfo = !_showInfo);
+                LevelChip(paper, font, "con_warn", 1, warnCount > 0, warningText, warningWidth, _showWarnings, () => _showWarnings = !_showWarnings);
+                LevelChip(paper, font, "con_err", 2, errCount > 0, errorText, errorWidth, _showErrors, () => _showErrors = !_showErrors);
             }
-            paper.Box("con_tb_div").Height(1).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
+            paper.Box("con_tb_div").Height(1).BackgroundColor(Chrome.ToolbarDivider).IsNotInteractable();
         }
     }
 
-    // cs-lvl chip: icon + optional label + optional count; "on" gets a glass inset, "off" dims.
-    private void LevelChip(Paper p, FontFile font, string id, IOrigamiIcon icon, Color iconColor, string? label, string? count, bool on, bool dim, Action onClick)
-    {
-        var mono = EditorTheme.FontMono ?? font;
-        Color ic = dim ? Color.FromArgb(115, iconColor.R, iconColor.G, iconColor.B) : iconColor;
+    private static float ToolbarTextWidth(Paper paper, FontFile font, string text)
+        => MathF.Ceiling((float)paper.MeasureText(text, Chrome.ToolbarFontSize, font, 0).X) + Chrome.ToolbarTextPadding;
 
-        using (p.Row(id).Width(UnitValue.Auto).Height(EditorToolbar.ButtonHeight).Rounded(EditorTheme.Roundness).Padding(5, 5, 0, 0).RowBetween(3).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-            .BackgroundColor(on ? EditorTheme.Glass : Color.Transparent)
-            .BorderColor(on ? EditorTheme.BorderSoft : Color.Transparent).BorderWidth(1)
-            .Transition(GuiProp.BackgroundColor, 0.15f).Transition(GuiProp.BorderColor, 0.15f)
-            .Hovered.BackgroundColor(on ? EditorTheme.Glass : EditorTheme.Hover).End()
+    private static float ToolbarCountWidth(Paper paper, FontFile font, string text)
+        => MathF.Max(30f, MathF.Ceiling((float)paper.MeasureText(text, Chrome.ToolbarFontSize, font, 0).X) + 21f);
+
+    private static string ToolbarCountText(int count) => count > 999 ? "999+" : count.ToString();
+
+    private void BuildClearMenu(ContextBuilder menu)
+    {
+        menu.Toggle(Loc.Get("console.clear_on_play"), () => _clearOnPlay = !_clearOnPlay, () => _clearOnPlay);
+        menu.Toggle(Loc.Get("console.clear_on_build"), () => _clearOnBuild = !_clearOnBuild, () => _clearOnBuild);
+        menu.Toggle(Loc.Get("console.clear_on_recompile"), () => _clearOnRecompile = !_clearOnRecompile,
+            () => _clearOnRecompile);
+    }
+
+    // The editor currently has no player-connection target model, so do not present a
+    // non-functional dropdown. Keep the only supported source visible as a passive indicator.
+    private static void ToolbarSourceIndicator(Paper paper, FontFile font, float width)
+    {
+        paper.Box("con_source").Width(width).Height(Chrome.ControlHeight).Padding(4, 2, 0, 0)
+            .Text("Editor", font).FontSize(Chrome.ToolbarFontSize).TextColor(EditorTheme.Ink300)
+            .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
+    }
+
+    private static void ToolbarTextButton(Paper paper, FontFile font, string id, string text,
+        float width, bool active, Action onClick)
+    {
+        paper.Box(id).Width(width).Height(Chrome.ControlHeight)
+            .BackgroundColor(active ? Chrome.ToolbarActive : Color.Transparent)
+            .Hovered.BackgroundColor(active ? Chrome.ToolbarActive : Chrome.ToolbarHover).End()
+            .Text(text, font).TextColor(EditorTheme.Ink300).FontSize(Chrome.ToolbarFontSize)
+            .Alignment(TextAlignment.MiddleCenter).OnClick(_ => onClick());
+    }
+
+    // Flat severity filters retain their individual toggle state and counts.
+    private static void LevelChip(Paper p, FontFile font, string id, int severity, bool hasMessages,
+        string count, float width, bool on, Action onClick)
+    {
+        var (icon, iconColor) = EditorConsoleIcons.Get(severity, hasMessages);
+        Color ic = on ? iconColor : Color.FromArgb(Chrome.DisabledIconAlpha, iconColor.R, iconColor.G, iconColor.B);
+
+        using (p.Row(id).Width(width).Height(Chrome.ControlHeight).Padding(2, 2, 0, 0).RowBetween(Chrome.ControlGap)
+            .BackgroundColor(on ? Chrome.ToolbarActive : Color.Transparent)
+            .Hovered.BackgroundColor(on ? Chrome.ToolbarActive : Chrome.ToolbarHover).End()
             .OnClick(_ => onClick())
             .Enter())
         {
-            p.Box(id + "_i").Width(14).Height(EditorToolbar.ButtonHeight).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                .Icon(p, icon, ic, size: 12f);
-            if (!string.IsNullOrEmpty(label))
-                p.Box(id + "_l").Width(UnitValue.Auto).Height(EditorToolbar.ButtonHeight).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-                    .Text(label, font).TextColor(on ? EditorTheme.Ink500 : (dim ? EditorTheme.InkFaint : EditorTheme.InkDim)).FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
-            if (!string.IsNullOrEmpty(count))
-                p.Box(id + "_c").Width(UnitValue.Auto).Height(EditorToolbar.ButtonHeight).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-                    .Text(count, mono).TextColor(dim ? EditorTheme.InkFaint : EditorTheme.Ink300).FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
+            p.Box(id + "_i").Width(Chrome.SmallIconSize).Height(Chrome.ControlHeight).IsNotInteractable()
+                .Icon(p, icon, ic, size: Chrome.SmallIconSize);
+            p.Box(id + "_c").Width(UnitValue.Stretch()).Height(Chrome.ControlHeight).IsNotInteractable()
+                .Text(count, font).TextColor(on ? EditorTheme.Ink300 : EditorTheme.InkFaint)
+                .FontSize(Chrome.ToolbarFontSize).Alignment(TextAlignment.MiddleLeft);
         }
     }
 
     private void ClearMessages()
     {
-        lock (_messagesLock)
-        {
-            _messages.Clear();
-            ResetCounts();
-            s_storeVersion++;
-        }
+        ClearMessageStore();
         _filteredIndices.Clear();
-        _selectedFilteredIndex = -1;
+        _filteredRowKeys.Clear();
+        ResetSelection();
         _listVersion++;
+    }
+
+    private void ClearMessagesAndReleaseFocus(Paper paper)
+    {
+        ClearMessages();
+        // Unity's Console sets GUIUtility.keyboardControl to zero after Clear.
+        paper.ClearFocus();
     }
 
     private void BuildOptionsMenu(ContextBuilder menu)
     {
+        // Retain XEngine's settings when the optional toolbar controls are hidden.
+        menu.Toggle(Loc.Get("console.error_pause"), () => _errorPause = !_errorPause, () => _errorPause);
+        menu.Separator();
         menu.Submenu(Loc.Get("console.log_tests"), sub =>
         {
             sub.Item(Loc.Get("console.log"), () => Debug.Log("This is a Normal Log."))
@@ -436,7 +627,19 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
         menu.Separator();
         menu.Header(Loc.Get("console.display"));
         menu.Toggle(Loc.Get("console.show_time"), () => _showTime = !_showTime, () => _showTime);
-        menu.Toggle(Loc.Get("console.multi_line"), () => _multiLine = !_multiLine, () => _multiLine);
+        menu.Submenu(Loc.Get("console.log_entry"), sub =>
+        {
+            for (int i = 1; i <= 10; i++)
+            {
+                int count = i;
+                sub.Toggle(string.Format(CultureInfo.CurrentCulture,
+                    Loc.Get(count == 1 ? "console.one_line" : "console.lines"), count),
+                    () => SetLogLineCount(count), () => _logLineCount == count);
+            }
+        });
+        if (GetConsoleMonoFont() is not null)
+            menu.Toggle(Loc.Get("console.use_monospace_font"), () => _useMonospaceFont = !_useMonospaceFont,
+                () => _useMonospaceFont);
         menu.Separator();
         menu.Header(Loc.Get("console.stack_trace"));
         menu.Toggle(Loc.Get("console.stack_none"), () => _stackTraceLevel = StackTraceLevel.None,
@@ -452,37 +655,101 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
     // ================================================================
     // Rows aren't individual elements: the whole list is one fixed-height box that only paints the
     // visible slice, drawing cached TextLayouts straight to the canvas so 500 messages stay cheap.
-    private void DrawMessages(Paper paper, FontFile font, float width, float height)
+    private void DrawMessages(Paper paper, FontFile font, FontFile rowFont, float width, float height)
     {
+        int storeVersion;
+        int storeCount;
+        int totalSeverityCount;
+        long tailId = 0;
+        int tailCount = 0;
+        lock (_messagesLock)
+        {
+            storeVersion = s_storeVersion;
+            storeCount = _messages.Count;
+            totalSeverityCount = s_infoCount + s_warnCount + s_errCount;
+            if (storeCount > 0)
+            {
+                var tail = _messages[^1];
+                tailId = tail.Id;
+                tailCount = tail.Count;
+            }
+        }
+
+        bool appendedToStoreTail = _hasObservedStoreTail
+            && storeVersion != _lastObservedStoreVersion
+            && storeCount > 0
+            && (tailId != _lastObservedTailId || tailCount > _lastObservedTailCount);
+        _hasObservedStoreTail = true;
+        _lastObservedStoreVersion = storeVersion;
+        _lastObservedTailId = tailId;
+        _lastObservedTailCount = tailCount;
+
         // The store version folds every mutation that leaves _messages.Count unchanged into the
         // rebuild trigger: adjacent-merge increments, and a full store (MaxMessages) where each new
         // log evicts the oldest so the count and often the per-severity totals stay the same while
         // every index shifts. Without it the filtered list went stale exactly when the log was busiest.
         int filterHash = HashCode.Combine(_showInfo, _showWarnings, _showErrors, _searchText,
-            s_infoCount + s_warnCount + s_errCount, s_storeVersion);
-        if (_lastMessageCount != _messages.Count || _lastFilterHash != filterHash || _lastCollapseState != _collapse)
+            totalSeverityCount, storeVersion);
+        if (_lastMessageCount != storeCount || _lastFilterHash != filterHash || _lastCollapseState != _collapse)
         {
-            _lastMessageCount = _messages.Count;
+            _lastMessageCount = storeCount;
             _lastFilterHash = filterHash;
             _lastCollapseState = _collapse;
             RebuildFilteredList();
         }
 
         int count = _filteredIndices.Count;
-        float rowH = _multiLine ? RowHeight * 1.85f : RowHeight;
-        _drawPaper = paper; _drawFont = font; _drawRowH = rowH;
+        bool searchNoResults = count == 0 && !string.IsNullOrEmpty(_searchText);
+        float rowH = LogRowHeight(rowFont);
+        float scale = paper.Canvas.LogicalToPixel(1f);
+        if (!ReferenceEquals(_rowLayoutFont, rowFont) || !ReferenceEquals(_rowLayoutCanvas, paper.Canvas) || _rowLayoutScale != scale
+            || _rowLayoutLines != _logLineCount || _rowLayoutTime != _showTime)
+        {
+            _rowLayouts.Clear();
+            for (int i = 0; i < _collapsedCountLayouts.Count; i++) _collapsedCountLayouts[i] = null;
+            _rowLayoutFont = rowFont; _rowLayoutScale = scale;
+            _rowLayoutCanvas = paper.Canvas;
+            _rowLayoutLines = _logLineCount; _rowLayoutTime = _showTime;
+        }
+        _drawPaper = paper; _drawFont = rowFont; _drawRowH = rowH;
         _drawFirst = 0; _drawLast = -1; _drawHoverRow = -1;
 
         // The list is the panel's first paint region; the empty-state label and the scrollbar are
         // part of it, so a settled list (no new log, no hover, no scroll) re-declares nothing.
-        using var listBody = paper.Column("con_list_paint_body").Size(width, height).Enter();
+        float scrollY = 0f;
+        var listBody = paper.Column("con_list_paint_body").Size(width, height).TabIndex(0)
+            .OnKeyPressed(e => HandleMessageListKey(paper, e, height, rowH, () => scrollY));
+        if (_searchFocusTransferRequested)
+        {
+            _searchFocusTransferRequested = false;
+            paper.SetFocus(listBody._handle);
+        }
+        using var listBodyScope = listBody.Enter();
         AttachPaintRegion(paper, ref _listPaintRegion);
 
-        Origami.ScrollView(paper, "con_msgs", width, height).ForceScrollbar().Body(() =>
+        if (appendedToStoreTail && _wasAtBottom)
+            Origami.ScrollTo("con_msgs", new Float2(0f, float.MaxValue));
+
+        // Unity's Console keeps a user's chosen scroll position stable, and follows new logs only
+        // when the previous target was already at the bottom. Console scrolling is immediate so
+        // this check observes the actual target (not an easing animation still in flight).
+        Origami.ScrollView(paper, "con_msgs", width, height).ForceScrollbar().SmoothScroll(false)
+            .ContentHeight(searchNoResults ? height : count * rowH).Body(viewport =>
         {
+            scrollY = viewport.ScrollY;
+            float maxScrollY = MathF.Max(0f, count * rowH - viewport.Height);
+            _wasAtBottom = viewport.ScrollY >= maxScrollY - 1f;
+
             if (count == 0)
             {
-                EditorGUI.EmptyState(paper, "con_empty", Loc.Get("console.no_logs"), font);
+                // Unity only fills an empty list when an active query produced no results.
+                // An empty unfiltered Console remains a blank log surface.
+                if (searchNoResults)
+                    paper.Box("con_empty").Size(viewport.Width, viewport.Height)
+                        .Text("No results for \"" + _searchText + "\"", font)
+                        .TextColor(Chrome.EmptyText).FontSize(Chrome.EmptyFontSize)
+                        .Wrap(XEngine.Scribe.TextWrapMode.Wrap)
+                        .Alignment(TextAlignment.MiddleCenter).IsNotInteractable();
                 return;
             }
 
@@ -491,28 +758,26 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
                 {
                     int row = (int)((float)e.RelativePosition.Y / rowH);
                     if (row < 0 || row >= _filteredIndices.Count) return;
-                    _selectedFilteredIndex = row;
+                    bool control = paper.IsKeyDown(PaperKey.LeftControl) || paper.IsKeyDown(PaperKey.RightControl);
+                    bool shift = paper.IsKeyDown(PaperKey.LeftShift) || paper.IsKeyDown(PaperKey.RightShift);
+                    SelectFilteredRow(row, control, shift);
                 })
                 .OnDoubleClick(e =>
                 {
                     // Unity opens the source of the top stack frame on double-click.
                     int row = (int)((float)e.RelativePosition.Y / rowH);
                     if (row < 0 || row >= _filteredIndices.Count) return;
-                    var entry = _messages[_filteredIndices[row]];
-                    if (entry.StackTrace is { StackFrames.Length: > 0 } trace)
-                        OpenStackFrame(trace.StackFrames[0]);
+                    if (!TryGetFilteredEntry(row, out var entry)) return;
+                    if (FirstFrameWithFile(entry) is { } sourceFrame)
+                        OpenStackFrame(sourceFrame);
                 })
                 .OnRightClick(0, (_, e) =>
                 {
                     int row = (int)((float)e.RelativePosition.Y / rowH);
                     if (row < 0 || row >= _filteredIndices.Count) return;
-                    _selectedFilteredIndex = row;
-                    var entry = _messages[_filteredIndices[row]];
-                    DebugStackFrame? src = null;
-                    var frames = entry.StackTrace?.StackFrames;
-                    if (frames != null)
-                        for (int i = 0; i < frames.Length; i++)
-                            if (!string.IsNullOrEmpty(frames[i].FileName)) { src = frames[i]; break; }
+                    SelectRightClickedRow(row);
+                    if (!TryGetFilteredEntry(row, out var entry)) return;
+                    DebugStackFrame? src = FirstFrameWithFile(entry);
                     Origami.ContextMenuAtPointer(menu =>
                     {
                         menu.Item(Loc.Get("console.copy_details"), () => paper.SetClipboard(DetailText(entry)));
@@ -525,7 +790,52 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
                     });
                 })
                 .OnPostLayout(this, static (self, handle, contentRect) => self.OnRowsLaidOut(handle, contentRect));
+
+            // Ctrl+A selects every currently visible row (including expanded repeat occurrences).
+            // Ctrl+C writes their messages in visible row order, without stack traces.
+            bool controlDown = paper.IsKeyDown(PaperKey.LeftControl) || paper.IsKeyDown(PaperKey.RightControl);
+            if ((paper.IsParentHovered || paper.IsParentFocusWithin) && !paper.WantsCaptureKeyboard
+                && !ShortcutManager.IsRebinding)
+            {
+                if (controlDown && paper.IsKeyPressed(PaperKey.A)) SelectAllFilteredRows();
+                else if (controlDown && paper.IsKeyPressed(PaperKey.C)) CopySelectedVisibleMessages(paper);
+            }
         });
+    }
+
+    private void HandleMessageListKey(Paper paper, XEngine.PaperUI.Events.KeyEvent e,
+        float viewportHeight, float rowHeight, Func<float> getScrollY)
+    {
+        int count = _filteredRowKeys.Count;
+        if (count == 0) return;
+
+        float scrollY = getScrollY();
+        float safeRowHeight = Math.Max(1f, rowHeight);
+        int pageRows = Math.Max(1, (int)MathF.Ceiling((scrollY % safeRowHeight + viewportHeight) / safeRowHeight) - 1);
+        int selected = (uint)_selectedFilteredIndex < (uint)count ? _selectedFilteredIndex : -1;
+        int next;
+        switch (e.Key)
+        {
+            // Unity's ListViewGUI keeps arrow navigation bounded and treats an unselected list's
+            // first Up/Down as row zero. Home/End and PageUp/PageDown are handled by the same list.
+            case PaperKey.Up: next = Math.Max(0, selected - 1); break;
+            case PaperKey.Down: next = Math.Clamp(selected + 1, 0, count - 1); break;
+            case PaperKey.Home: next = 0; break;
+            case PaperKey.End: next = count - 1; break;
+            case PaperKey.PageUp: next = Math.Max(0, selected - pageRows); break;
+            case PaperKey.PageDown: next = Math.Min(count - 1, selected + pageRows); break;
+            default: return;
+        }
+
+        bool control = paper.IsKeyDown(PaperKey.LeftControl) || paper.IsKeyDown(PaperKey.RightControl);
+        bool shift = paper.IsKeyDown(PaperKey.LeftShift) || paper.IsKeyDown(PaperKey.RightShift);
+        SelectFilteredRow(next, control, shift);
+
+        float rowTop = next * rowHeight;
+        float rowBottom = rowTop + rowHeight;
+        float targetY = rowTop < scrollY ? rowTop
+            : rowBottom > scrollY + viewportHeight ? rowBottom - viewportHeight : scrollY;
+        if (targetY != scrollY) Origami.ScrollTo("con_msgs", new Float2(0f, targetY));
     }
 
     /// <summary>
@@ -562,20 +872,22 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
         }
 
         var font = _drawFont!;
-        var mono = EditorTheme.FontMono ?? font;
         uint styleHash = unchecked((uint)HashCode.Combine(
-            HashCode.Combine(EditorTheme.Selected.ToArgb(), EditorTheme.Accent.ToArgb(), EditorTheme.BorderSoft.ToArgb(), EditorTheme.Neutral400.ToArgb()),
-            HashCode.Combine(EditorTheme.Ink300.ToArgb(), EditorTheme.Ink400.ToArgb(), EditorTheme.InkDim.ToArgb(), EditorTheme.InkFaint.ToArgb()),
+            HashCode.Combine(EditorTheme.Selected.ToArgb(), EditorTheme.Accent.ToArgb(), EditorTheme.BorderSoft.ToArgb(), EditorTheme.Neutral400.ToArgb(),
+                Chrome.RowSelected.ToArgb(), Chrome.RowEven.ToArgb(), Chrome.RowOdd.ToArgb()),
+            HashCode.Combine(EditorTheme.Ink300.ToArgb(), EditorTheme.Ink400.ToArgb(), EditorTheme.InkDim.ToArgb(), EditorTheme.InkFaint.ToArgb(),
+                Chrome.RowText.ToArgb(), Chrome.RowSelectedText.ToArgb(), Chrome.BadgeBackground.ToArgb()),
             HashCode.Combine(EditorTheme.Blue400.ToArgb(), EditorTheme.Amber400.ToArgb(), EditorTheme.Red400.ToArgb()),
             // The mono font is the draw's resource dependency; the other row fonts and the row
             // text size are folded in by identity / value.
             HashCode.Combine(RuntimeHelpers.GetHashCode(EditorTheme.FontSemiBold ?? font), RuntimeHelpers.GetHashCode(EditorTheme.FontBold ?? font),
                 EditorTheme.FontSizeSmall),
-            _showTime, _multiLine, _collapse, rowH));
-        ulong version = (ulong)styleHash << 32 | _listVersion;
+            _showTime, _logLineCount, _collapse, rowH));
         ulong detail = (ulong)(ushort)_drawFirst | (ulong)(ushort)(_drawLast + 1) << 16
             | (ulong)(ushort)(_selectedFilteredIndex + 1) << 32 | (ulong)(ushort)(_drawHoverRow + 1) << 48;
-        paper.DrawVersioned(ref handle, "console.rows", version, detail, s_rowPaintSource, mono, _drawRowsAction);
+        styleHash = unchecked((uint)HashCode.Combine(styleHash, _selectionRevision));
+        ulong version = (ulong)styleHash << 32 | _listVersion;
+        paper.DrawVersioned(ref handle, "console.rows", version, detail, s_rowPaintSource, font, _drawRowsAction);
     }
 
     private void DrawRowsDeferred(Canvas canvas, Rect r)
@@ -583,193 +895,157 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
 
     private void DrawRows(Canvas canvas, Rect r, FontFile font, float rowH, int first, int last, int hoverRow)
     {
-        var mono = EditorTheme.FontMono ?? font;
-        var semi = EditorTheme.FontSemiBold ?? font;
-        var bold = EditorTheme.FontBold ?? font;
-
         float left = (float)r.Min.X, right = (float)r.Max.X, top = (float)r.Min.Y, w = (float)r.Size.X;
-        const float padL = 12f, padR = 12f, gap = 8f, iconSize = 14f;
-
-        float LW(TextLayout l) => canvas.PixelToLogical((float)l.Size.X);
-        float LH(TextLayout l) => canvas.PixelToLogical((float)l.Size.Y);
-        void DrawMid(TextLayout l, float x, float cy, Color c) => canvas.DrawLayout(l, x, cy - LH(l) * 0.5f, c);
-        TextLayout Make(string text, FontFile f, float size) =>
-            canvas.CreateLayout(text, new TextLayoutSettings { Font = f, PixelSize = size, LineHeight = 1f, Quality = FontQuality.Normal });
+        float lineH = LogLineHeight(font);
+        bool small = _logLineCount == 1;
+        float iconSize = small ? Chrome.SmallIconSize : Chrome.LargeIconSize;
+        float iconX = left + (small ? Chrome.SmallIconOffset : Chrome.LargeIconOffset);
+        float textX = left + (small ? Chrome.SmallTextOffset : Chrome.LargeTextOffset);
+        var normalText = Chrome.RowText;
 
         for (int vi = first; vi <= last; vi++)
         {
-            // first/last were captured at layout time; a mid-frame Clear can shrink the list before
-            // this deferred draw runs, so re-check bounds against the live collections.
+            // A mid-frame Clear/eviction must not retarget a deferred painter.
             if (vi < 0 || vi >= _filteredIndices.Count) break;
-            int msgIdx = _filteredIndices[vi];
-            if (msgIdx < 0 || msgIdx >= _messages.Count) continue;
-            var msg = _messages[msgIdx];
-            (IOrigamiIcon icon, Color color, string name) = LevelOf(msg.Severity);
-            bool selected = vi == _selectedFilteredIndex;
-
+            if (!TryGetFilteredEntry(vi, out var msg)) continue;
+            bool selected = (uint)vi < (uint)_filteredRowKeys.Count && _selectedRows.Contains(_filteredRowKeys[vi]);
             float rowY = top + vi * rowH;
-            float line1 = rowY + (_multiLine ? rowH * 0.33f : rowH * 0.5f);
-            float line2 = rowY + rowH * 0.70f;
+            if (selected) canvas.RectFilled(left, rowY, w, rowH, Chrome.RowSelected);
+            else canvas.RectFilled(left, rowY, w, rowH, (vi & 1) != 0 ? Chrome.RowOdd : Chrome.RowEven);
 
-            if (selected)
+            // The installed Unity 7 32px row images are the exact bundled masters. The
+            // separately bundled XEngine 16px variants differ from Unity's installed small
+            // images, so draw the matching master into the 16px single-line slot as well.
+            var (icon, tint) = EditorConsoleIcons.GetRow(msg.Severity, small: false);
+            icon.Draw(canvas, new Rect(iconX, rowY + Chrome.RowTopPadding, iconX + iconSize,
+                rowY + Chrome.RowTopPadding + iconSize), tint);
+            float rightCursor = right - Chrome.RowRightMargin;
+            if (_collapse)
             {
-                canvas.RectFilled(left, rowY, w, rowH, EditorTheme.Selected);
-                canvas.RectFilled(left, rowY, 2f, rowH, EditorTheme.Accent);
-            }
-            else if (vi == hoverRow)
-                canvas.RectFilled(left, rowY, w, rowH, Color.FromArgb(13, 168, 85, 247));
-
-            float ix = left + padL;
-            icon.Draw(canvas, new Rect(ix, line1 - iconSize * 0.5f, ix + iconSize, line1 + iconSize * 0.5f), color, 1.6f);
-            float cursorX = ix + iconSize + gap;
-
-            msg.NameLayout ??= Make($"{name}:", semi, EditorTheme.FontSizeSmall);
-            DrawMid(msg.NameLayout, cursorX, line1, color);
-            cursorX += LW(msg.NameLayout) + 5f;
-
-            // Right cluster, laid out from the right edge inward; message clips before it.
-            float rightCursor = right - padR;
-
-            if (_showTime)
-            {
-                msg.TimeLayout ??= Make(msg.TimeString, mono, EditorTheme.FontSizeSmall);
-                float tw = LW(msg.TimeLayout);
-                DrawMid(msg.TimeLayout, rightCursor - tw, line1, EditorTheme.InkFaint);
-                rightCursor -= tw + gap;
-            }
-
-            string? src = SourceOf(msg);
-            if (!string.IsNullOrEmpty(src))
-            {
-                msg.SourceLayout ??= Make($"[{src}]", mono, EditorTheme.FontSizeSmall);
-                float sw = LW(msg.SourceLayout);
-                DrawMid(msg.SourceLayout, rightCursor - sw, line1, EditorTheme.InkDim);
-                rightCursor -= sw + gap;
-            }
-
-            int displayCount = _collapse && vi < _collapsedCounts.Count ? _collapsedCounts[vi] : msg.Count;
-            if (_collapse && displayCount > 1)
-            {
-                TextLayout? countLayout = vi < _collapsedCountLayouts.Count ? _collapsedCountLayouts[vi] : null;
-                if (countLayout == null)
+                int count = vi < _collapsedCounts.Count ? _collapsedCounts[vi] : msg.Count;
+                TextLayout? badge = vi < _collapsedCountLayouts.Count ? _collapsedCountLayouts[vi] : null;
+                if (badge == null)
                 {
-                    countLayout = Make(displayCount.ToString(), bold, EditorTheme.FontSizeSmall);
-                    if (vi < _collapsedCountLayouts.Count) _collapsedCountLayouts[vi] = countLayout;
+                    badge = canvas.CreateLayout(count.ToString(CultureInfo.InvariantCulture),
+                        new TextLayoutSettings { Font = font, PixelSize = RowFontSize, LineHeight = 1f });
+                    if (vi < _collapsedCountLayouts.Count) _collapsedCountLayouts[vi] = badge;
                 }
-                float cw = LW(countLayout), badgeW = cw + 12f, badgeH = 16f;
-                float badgeX = rightCursor - badgeW, badgeY = line1 - badgeH * 0.5f;
-                canvas.RoundedRectFilled(badgeX, badgeY, badgeW, badgeH, badgeH * 0.5f, EditorTheme.Neutral400);
-                canvas.DrawLayout(countLayout, badgeX + (badgeW - cw) * 0.5f, line1 - LH(countLayout) * 0.5f, EditorTheme.Ink300);
-                rightCursor -= badgeW + gap;
+                float bw = canvas.PixelToLogical((float)badge.Size.X) + Chrome.BadgeTextPadding * 2f;
+                float bx = rightCursor - bw, by = rowY + (rowH - Chrome.BadgeHeight) * .5f;
+                canvas.RoundedRectFilled(bx, by, bw, Chrome.BadgeHeight, Chrome.BadgeRadius, Chrome.BadgeBackground);
+                canvas.DrawLayout(badge, bx + Chrome.BadgeTextPadding,
+                    rowY + (rowH - canvas.PixelToLogical((float)badge.Size.Y)) * .5f,
+                    selected ? Chrome.RowSelectedText : normalText);
+                rightCursor = bx - Chrome.BadgeGap;
             }
 
-            float msgLimit = Math.Max(cursorX, rightCursor);
-            canvas.SaveState();
-            canvas.IntersectScissor(cursorX, rowY, msgLimit - cursorX, rowH);
-            msg.MessageLayout ??= Make(msg.Message, mono, EditorTheme.FontSizeSmall);
-            DrawMid(msg.MessageLayout, cursorX, line1, EditorTheme.Ink400);
-            if (_multiLine && msg.StackTrace is { StackFrames.Length: > 0 })
+            if (!_rowLayouts.TryGetValue(msg.Id, out var cached)
+                || (_showTime && cached.Time != msg.TimeString) || !ReferenceEquals(cached.Trace, msg.StackTrace))
             {
-                msg.StackLayout ??= Make(msg.StackTrace.StackFrames[0].ToString(), mono, EditorTheme.FontSizeSmall);
-                DrawMid(msg.StackLayout, cursorX, line2, EditorTheme.InkDim);
+                string[] text = RowTextLines(msg, _logLineCount, _showTime);
+                var layouts = new TextLayout[text.Length];
+                for (int i = 0; i < layouts.Length; i++)
+                    layouts[i] = canvas.CreateLayout(text[i], new TextLayoutSettings
+                        { Font = font, PixelSize = RowFontSize, LineHeight = 1f });
+                cached = new RowLayoutCache(layouts, msg.TimeString, msg.StackTrace);
+                // A concurrent eviction between snapshot and paint may leave a stale cached ID.
+                if (_rowLayouts.Count >= MaxMessages && !_rowLayouts.ContainsKey(msg.Id)) _rowLayouts.Clear();
+                _rowLayouts[msg.Id] = cached;
             }
+            var lines = cached.Layouts;
+            canvas.SaveState();
+            canvas.IntersectScissor(textX, rowY, MathF.Max(0f, rightCursor - textX), rowH);
+            for (int i = 0; i < lines.Length; i++)
+                canvas.DrawLayout(lines[i], textX, rowY + Chrome.RowTopPadding + i * lineH,
+                    selected ? Chrome.RowSelectedText : normalText);
             canvas.RestoreState();
-
-            canvas.RectFilled(left, rowY + rowH - 1f, w, 1f, EditorTheme.BorderSoft);
-
-            _messages[msgIdx] = msg;
         }
+    }
+
+    internal static string[] RowTextLines(LogEntry entry, int count, bool showTime)
+    {
+        // Native LogEntries supplies Unity's composed text. XEngine uses its own full message
+        // followed by stack frames; timestamp is an inline prefix rather than a separate column.
+        string text = DetailText(entry);
+        var lines = new List<string>(Math.Clamp(count, 1, 10));
+        int start = 0;
+        while (lines.Count < Math.Clamp(count, 1, 10) && start < text.Length)
+        {
+            int end = text.IndexOf('\n', start);
+            if (end < 0) end = text.Length;
+            int length = end - start;
+            if (length > 0 && text[start + length - 1] == '\r') length--;
+            lines.Add(text.Substring(start, length));
+            start = end + 1;
+        }
+        if (lines.Count == 0) lines.Add(string.Empty);
+        if (showTime) lines[0] = "[" + entry.TimeString + "] " + lines[0];
+        return lines.ToArray();
     }
 
     // ================================================================
     //  Detail pane
     // ================================================================
 
-    /// <summary>
-    /// The pane below the list showing the selected log in full: message, then one row per stack frame.
-    /// This is where log details live now — selecting a log no longer takes over the Inspector.
-    /// </summary>
+    private DetailDocument? _detailDocument;
+    private long _detailDocumentId;
+    private uint _detailDocumentSelectionRevision;
+    private DebugStackTrace? _detailDocumentTrace;
+    private StackTraceLevel _detailDocumentLevel;
+    private string? _detailDocumentAssets;
+    private TextInputLinks? _detailShownLinks;
+    internal sealed record DetailDocument(string Text, TextInputLinks Links);
+
+    internal static DetailDocument BuildDetailDocument(LogEntry entry, StackTraceLevel level, Action<DebugStackFrame> open)
+    {
+        var text = new System.Text.StringBuilder(entry.FullMessage);
+        var spans = new List<TextInputLinkSpan>();
+        var frames = entry.StackTrace?.StackFrames ?? Array.Empty<DebugStackFrame>();
+        if (level != StackTraceLevel.None)
+            for (int i = 0; i < frames.Length; i++)
+            {
+                var frame = frames[i];
+                if (level == StackTraceLevel.ScriptOnly && !IsScriptFrame(frame)) continue;
+                text.Append('\n').Append(frame.Method ?? "?");
+                if (string.IsNullOrEmpty(frame.FileName)) continue;
+                text.Append(" (at ");
+                int start = text.Length;
+                text.Append(frame.FileName);
+                if (frame.Line is int line) text.Append(':').Append(line.ToString(CultureInfo.InvariantCulture));
+                if (!frame.FileName.StartsWith('<')) spans.Add(new TextInputLinkSpan(start, text.Length - start, i));
+                text.Append(')');
+            }
+        string value = text.ToString();
+        var links = new TextInputLinks(value, spans.ToArray(), EditorTheme.ConsoleChrome.DetailLink, id => open(frames[id]));
+        return new DetailDocument(value, links);
+    }
+
     private void DrawDetail(Paper paper, FontFile font, float width, float height)
     {
-        var mono = EditorTheme.FontMono ?? font;
-        LogEntry? selected = SelectedEntry();
-
-        using (paper.Column("con_detail").Width(width).Height(height)
-            .BackgroundColor(EditorTheme.Neutral100).Enter())
+        var selected = SelectedEntry();
+        using (paper.Column("con_detail").Width(width).Height(height).BackgroundColor(Chrome.DetailBackground).Enter())
         {
-            // Second paint region: header, read-only text area and stack-frame links. The text
-            // area's painter is versioned by Paper (content, caret, selection, scroll, blink phase),
-            // so an unfocused detail pane settles and a focused one recaptures on caret flips only.
             AttachPaintRegion(paper, ref _detailPaintRegion);
             if (selected is not { } entry)
             {
-                paper.Box("con_detail_empty").Width(UnitValue.Stretch()).Height(UnitValue.Stretch())
-                    .IsNotInteractable()
-                    .Text(Loc.Get("console.select_log"), font).TextColor(EditorTheme.InkFaint)
-                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter);
+                _detailDocument = null; _detailShownLinks = null;
+                paper.Box("con_detail_empty").Width(UnitValue.Stretch()).Height(UnitValue.Stretch()).IsNotInteractable();
                 return;
             }
-
-            (IOrigamiIcon icon, Color color, string name) = LevelOf(entry.Severity);
-            string fullText = DetailText(entry);
-
-            using (paper.Row("con_detail_hdr").Height(22).Padding(10, 8, 0, 0).RowBetween(6).Enter())
+            string? assets = Projects.Project.Current?.AssetsPath;
+            if (_detailDocument == null || _detailDocumentId != entry.Id
+                || _detailDocumentSelectionRevision != _activeDetailRevision
+                || !ReferenceEquals(_detailDocumentTrace, entry.StackTrace) || _detailDocumentLevel != _stackTraceLevel
+                || _detailDocumentAssets != assets)
             {
-                paper.Box("con_detail_icon").Width(12).Height(22)
-                    .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                    .Icon(paper, icon, color, size: 11f);
-                paper.Box("con_detail_name").Width(UnitValue.Auto).Height(22)
-                    .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                    .Text(name, font).TextColor(color)
-                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
-                paper.Box("con_detail_time").Width(UnitValue.Auto).Height(22)
-                    .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                    .Text(entry.TimeString, mono).TextColor(EditorTheme.InkFaint)
-                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
-
-                paper.Box("con_detail_sp");
-
-                ToolbarIconBtn(paper, "con_detail_copy", EditorIcons.Copy, false,
-                    () => paper.SetClipboard(fullText));
+                _detailDocument = BuildDetailDocument(entry, _stackTraceLevel, OpenStackFrame);
+                _detailDocumentId = entry.Id; _detailDocumentTrace = entry.StackTrace;
+                _detailDocumentSelectionRevision = _activeDetailRevision;
+                _detailDocumentLevel = _stackTraceLevel; _detailDocumentAssets = assets;
             }
-
-            Origami.ScrollView(paper, "con_detail_body", width, MathF.Max(0f, height - 22f)).Body(() =>
-            {
-                DrawDetailText(paper, mono, entry.FullMessage, fullText, width - 14);
-                DrawStackFrameLinks(paper, mono, entry, width - 14);
-            });
-        }
-    }
-
-    /// <summary>
-    /// One row per stack frame under the message; frames that carry a source file render their
-    /// file:line part as a clickable link into the external code editor (Unity's "(at Foo.cs:42)").
-    /// </summary>
-    private void DrawStackFrameLinks(Paper paper, FontFile mono, LogEntry entry, float width)
-    {
-        if (_stackTraceLevel == StackTraceLevel.None) return;
-        var frames = entry.StackTrace?.StackFrames;
-        if (frames == null || frames.Length == 0) return;
-        for (int i = 0; i < frames.Length; i++)
-        {
-            var frame = frames[i];
-            if (_stackTraceLevel == StackTraceLevel.ScriptOnly && !IsScriptFrame(frame)) continue;
-            using (paper.Row($"con_frame_{i}").Width(width).Height(18).Padding(10, 0, 0, 0).Enter())
-            {
-                paper.Box($"con_frame_m_{i}").Width(UnitValue.Auto).Height(18).IsNotInteractable()
-                    .Text(frame.Method ?? "?", mono).TextColor(EditorTheme.InkDim)
-                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
-                if (string.IsNullOrEmpty(frame.FileName)) continue;
-
-                var captured = frame;
-                string link = frame.Line is int ln ? $"  (at {frame.FileName}:{ln})" : $"  (at {frame.FileName})";
-                paper.Box($"con_frame_f_{i}").Width(UnitValue.Auto).Height(18)
-                    .Text(link, mono).TextColor(EditorTheme.Blue400)
-                    .Hovered.TextColor(EditorTheme.Accent).End()
-                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft)
-                    .Cursor(PaperCursor.Pointer)
-                    .OnClick(0, (_, _) => OpenStackFrame(captured));
-            }
+            var document = _detailDocument;
+            Origami.ScrollView(paper, "con_detail_body", width, height).Body(() =>
+                DrawDetailText(paper, font, document, width - Chrome.DetailHorizontalInset));
         }
     }
 
@@ -777,32 +1053,36 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
     /// The message and stack trace as one read-only text area, so any part of it can be dragged over
     /// and copied the way it can in Unity's console — a plain text element offers no selection.
     /// </summary>
-    private void DrawDetailText(Paper paper, FontFile mono, string text, string copyText, float width)
+    private void DrawDetailText(Paper paper, FontFile font, DetailDocument document, float width)
     {
         var settings = ElementBuilder.TextInputSettings.Default;
-        settings.Font = mono;
-        settings.TextColor = EditorTheme.Ink500;
+        string text = document.Text;
+        settings.Font = font;
+        settings.TextColor = Chrome.DetailText;
+        settings.Links = document.Links;
+        settings.HideCaret = true;
         settings.ReadOnly = true;
         settings.DoWrap = true;
 
         // Picking another log entry while the pane still holds focus has to replace the text: the
         // field only adopts an external value on its own when unfocused.
-        if (!string.Equals(text, _detailShownText, StringComparison.Ordinal))
+        if (!string.Equals(text, _detailShownText, StringComparison.Ordinal) || !ReferenceEquals(document.Links, _detailShownLinks))
         {
             settings.ForceValue = text;
             _detailShownText = text;
+            _detailShownLinks = document.Links;
         }
 
         // TabIndex + HookToParent mirrors Origami's text field: the wrapper takes focus and clicks
         // (so Ctrl+C and Ctrl+A reach the field), while the hooked text element keeps its own
         // cursor-placement and drag-select handlers.
         using (paper.Box("con_detail_sel").Width(width).Height(UnitValue.Auto)
-            .Padding(10, 10, 0, 8).TabIndex(0).Enter())
+            .Padding(Chrome.DetailPadding, Chrome.DetailPadding, Chrome.DetailPadding, Chrome.DetailPadding).TabIndex(0).Enter())
         {
-            // Double-click now selects a word, so the jump to source moved to this menu.
+            // Double-click selects a word; source paths are links and the menu also offers a jump.
             ContextMenu.RightClickMenu(paper, "con_detail_ctx", menu =>
             {
-                menu.Item(Loc.Get("console.copy_details"), () => paper.SetClipboard(copyText));
+                menu.Item(Loc.Get("console.copy_details"), () => paper.SetClipboard(document.Text));
                 DebugStackFrame? frame = FirstFrameWithFile();
                 if (frame is { } target)
                     menu.Item(Loc.Get("console.open_source"), () => OpenStackFrame(target));
@@ -810,7 +1090,7 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
 
             paper.Box("con_detail_txt").Width(UnitValue.Stretch()).Height(UnitValue.Auto)
                 .HookToParent().IsNotInteractable()
-                .FontSize(EditorTheme.FontSizeSmall)
+                .FontSize(Chrome.DetailFontSize)
                 .TextArea(text, settings);
         }
     }
@@ -818,7 +1098,13 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
     /// <summary>Topmost stack frame of the selected log that carries a source file, if any.</summary>
     private DebugStackFrame? FirstFrameWithFile()
     {
-        var frames = SelectedEntry()?.StackTrace?.StackFrames;
+        return SelectedEntry() is { } entry ? FirstFrameWithFile(entry) : null;
+    }
+
+    /// <summary>Topmost stack frame in a log entry that carries a source file, if any.</summary>
+    internal static DebugStackFrame? FirstFrameWithFile(LogEntry entry)
+    {
+        var frames = entry.StackTrace?.StackFrames;
         if (frames == null) return null;
         for (int i = 0; i < frames.Length; i++)
         {
@@ -829,10 +1115,187 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
 
     private LogEntry? SelectedEntry()
     {
-        if (_selectedFilteredIndex < 0 || _selectedFilteredIndex >= _filteredIndices.Count)
-            return null;
-        int index = _filteredIndices[_selectedFilteredIndex];
-        return index >= 0 && index < _messages.Count ? _messages[index] : null;
+        if (_activeDetailRow is not { } key) return null;
+        // Selection may remain latent through a search filter, but the detail pane follows only a
+        // currently visible active row. Clearing the search restores it from the stable row key.
+        if (!_filteredRowKeys.Contains(key)) return null;
+        lock (_messagesLock)
+        {
+            if (key.Group is { } group)
+            {
+                for (int i = _messages.Count - 1; i >= 0; i--)
+                {
+                    var candidate = _messages[i];
+                    if (candidate.GroupGeneration == key.GroupGeneration
+                        && candidate.FullMessage == group.Message && candidate.Severity == group.Severity)
+                        return candidate;
+                }
+                return null;
+            }
+
+            int index = FindEntryIndex(key.EntryId);
+            if (index < 0 || key.Occurrence >= _messages[index].Count) return null;
+            return _messages[index];
+        }
+    }
+
+    private void ResetSelection()
+    {
+        bool changed = _selectedRows.Count != 0;
+        _selectedRows.Clear();
+        _selectionAnchor = null;
+        SetActiveDetailRow(null);
+        _selectedFilteredIndex = -1;
+        if (changed) _selectionRevision++;
+    }
+
+    private void SetActiveDetailRow(ConsoleRowKey? key)
+    {
+        if (_activeDetailRow == key) return;
+        _activeDetailRow = key;
+        _activeDetailRevision++;
+    }
+
+    private void SelectFilteredRow(int row)
+    {
+        SelectFilteredRow(row, control: false, shift: false);
+    }
+
+    private void SelectFilteredRow(int row, bool control, bool shift)
+    {
+        if ((uint)row >= (uint)_filteredRowKeys.Count) return;
+        SelectCapturedRowKey(_filteredRowKeys[row], control, shift);
+    }
+
+    // Resolve a captured identity against the latest view before applying a delayed row action.
+    // It prevents a stale callback from selecting whatever new message happens to occupy its old index.
+    private void SelectCapturedRowKey(ConsoleRowKey key, bool control, bool shift)
+    {
+        if (!IsLiveRowKey(key)) return;
+        int row = _filteredRowKeys.IndexOf(key);
+        if (row < 0 || !TryGetFilteredEntry(row, out _)) return;
+        bool changed = false;
+        if (shift)
+        {
+            int anchor = _selectionAnchor is { } anchorKey ? _filteredRowKeys.IndexOf(anchorKey) : -1;
+            if (anchor < 0) { anchor = row; _selectionAnchor = key; }
+            if (!control)
+            {
+                changed = _selectedRows.Count != 0;
+                _selectedRows.Clear();
+            }
+            int start = Math.Min(anchor, row), end = Math.Max(anchor, row);
+            for (int i = start; i <= end; i++) changed |= _selectedRows.Add(_filteredRowKeys[i]);
+        }
+        else if (control)
+        {
+            if (!_selectedRows.Add(key)) { _selectedRows.Remove(key); changed = true; }
+            else changed = true;
+            _selectionAnchor = key;
+        }
+        else
+        {
+            changed = _selectedRows.Count != 1 || !_selectedRows.Contains(key);
+            _selectedRows.Clear();
+            _selectedRows.Add(key);
+            _selectionAnchor = key;
+        }
+
+        SetActiveDetailRow(key);
+        _selectedFilteredIndex = row;
+        if (changed) _selectionRevision++;
+    }
+
+    private void SelectRightClickedRow(int row)
+    {
+        if ((uint)row >= (uint)_filteredRowKeys.Count) return;
+        SelectRightClickedRowKey(_filteredRowKeys[row]);
+    }
+
+    private void SelectRightClickedRowKey(ConsoleRowKey key)
+    {
+        if (!IsLiveRowKey(key)) return;
+        int row = _filteredRowKeys.IndexOf(key);
+        if (row < 0 || !TryGetFilteredEntry(row, out _)) return;
+        if (!_selectedRows.Contains(key))
+        {
+            _selectedRows.Clear();
+            _selectedRows.Add(key);
+            _selectionAnchor = key;
+            _selectionRevision++;
+        }
+        SetActiveDetailRow(key);
+        _selectedFilteredIndex = row;
+    }
+
+    private void SelectAllFilteredRows()
+    {
+        bool changed = false;
+        for (int row = 0; row < _filteredRowKeys.Count; row++)
+            changed |= _selectedRows.Add(_filteredRowKeys[row]);
+        if (_selectionAnchor == null && _filteredRowKeys.Count > 0)
+            _selectionAnchor = _activeDetailRow is { } active && _filteredRowKeys.Contains(active)
+                ? active : _filteredRowKeys[0];
+        if (changed) _selectionRevision++;
+    }
+
+    private void CopySelectedVisibleMessages(Paper paper)
+    {
+        string text = BuildSelectedVisibleMessages();
+        if (text.Length > 0) paper.SetClipboard(text);
+    }
+
+    private string BuildSelectedVisibleMessages()
+    {
+        var text = new System.Text.StringBuilder();
+        for (int row = 0; row < _filteredRowKeys.Count; row++)
+        {
+            if (!_selectedRows.Contains(_filteredRowKeys[row]) || !TryGetFilteredEntry(row, out var entry)) continue;
+            text.AppendLine(entry.FullMessage);
+        }
+        return text.ToString();
+    }
+
+    // Call under the store lock. A full-store append shifts every live index.
+    private static int FindEntryIndex(long id, int hint = -1)
+    {
+        if (id == 0) return -1;
+        if ((uint)hint < (uint)_messages.Count && _messages[hint].Id == id) return hint;
+        for (int i = 0; i < _messages.Count; i++) if (_messages[i].Id == id) return i;
+        return -1;
+    }
+
+    private bool TryGetFilteredEntry(int row, out LogEntry entry)
+    {
+        entry = default;
+        if ((uint)row >= (uint)_filteredIndices.Count) return false;
+        int hint = _filteredIndices[row];
+        lock (_messagesLock)
+        {
+            int index = FindEntryIndex(_filteredStoreIds[hint], hint);
+            if (index < 0) return false;
+            entry = _messages[index]; return true;
+        }
+    }
+
+    private static void SaveLayoutCaches(LogEntry painted, int hint)
+    {
+        lock (_messagesLock)
+        {
+            int index = FindEntryIndex(painted.Id, hint);
+            if (index < 0) return;
+            var current = _messages[index];
+            current.NameLayout ??= painted.NameLayout;
+            current.MessageLayout ??= painted.MessageLayout;
+            if (current.TimeString == painted.TimeString) current.TimeLayout ??= painted.TimeLayout;
+            if (current.Count == painted.Count) current.CountLayout ??= painted.CountLayout;
+            if (ReferenceEquals(current.StackTrace, painted.StackTrace))
+            {
+                current.SourceLayout ??= painted.SourceLayout;
+                current.StackLayout ??= painted.StackLayout;
+            }
+            _messages[index] = current;
+        }
     }
 
     /// <summary>Message plus stack trace, in the shape people expect to paste into a bug report.</summary>
@@ -865,9 +1328,31 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
     }
 
     private static void OpenStackFrame(DebugStackFrame frame)
+        => RouteStackFrame(frame, EditorUtils.OpenUrl, ExternalCodeEditor.Open, System.IO.File.Exists);
+
+    /// <summary>Routes Unity-style Console links without invoking external processes in tests.</summary>
+    internal static bool RouteStackFrame(DebugStackFrame frame, Action<string> openUrl,
+        Action<string, int, int> openFile, Func<string, bool> fileExists)
     {
-        if (string.IsNullOrEmpty(frame.FileName) || !System.IO.File.Exists(frame.FileName)) return;
-        ExternalCodeEditor.Open(frame.FileName, frame.Line ?? 0, frame.Column ?? 0);
+        string target = frame.FileName;
+        if (string.IsNullOrEmpty(target)) return false;
+
+        // Uri treats drive-qualified Windows paths (for example C:/src/File.cs) as absolute
+        // one-letter schemes on some platforms. Keep filesystem roots on the existing editor path.
+        bool filesystemPath = target[0] is '/' or '\\'
+            || (target.Length >= 2 && char.IsAsciiLetter(target[0]) && target[1] == ':');
+        string normalizedUri = target.Replace('\\', '/');
+        if (!filesystemPath && Uri.IsWellFormedUriString(normalizedUri, UriKind.Absolute))
+        {
+            // Match Unity: use slash-normalized text only to classify the target, then pass the
+            // original href to the platform URL handler.
+            openUrl(target);
+            return true;
+        }
+
+        if (!fileExists(target)) return false;
+        openFile(target, frame.Line ?? 0, frame.Column ?? 0);
+        return true;
     }
 
     /// <summary>
@@ -904,58 +1389,104 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
     private void RebuildFilteredList()
     {
         _listVersion++;
+        var selectionView = (_showInfo, _showWarnings, _showErrors, _collapse);
+        if (selectionView != _selectionView) ResetSelection();
+        _selectionView = selectionView;
+        _selectedFilteredIndex = -1;
         _filteredIndices.Clear();
+        _filteredRowKeys.Clear();
         _collapsedCounts.Clear();
         _collapsedCountLayouts.Clear();
         lock (_messagesLock)
         {
-        if (_collapse)
-        {
-            // Unity's Collapse groups identical logs globally (not just adjacent repeats):
-            // one row per (message, severity), newest occurrence on top, total count badge.
-            _collapseRowByKey.Clear();
-            for (int i = _messages.Count - 1; i >= 0; i--)
+            // Retain unchanged entry layouts during a busy stream, while bounding retained identities
+            // by the store cap. No per-rebuild sets/arrays or all-entry text shaping.
+            _liveRowIds.Clear();
+            _liveOccurrenceCounts.Clear();
+            for (int i = 0; i < _messages.Count; i++)
             {
                 var msg = _messages[i];
-                if (!ShouldShow(msg.Severity)) continue;
-                if (!EditorUtils.MatchesSearch(msg.Message, _searchText))
-                    continue;
-
-                var key = (msg.FullMessage, msg.Severity);
-                if (_collapseRowByKey.TryGetValue(key, out int row)
-                    && (uint)row < (uint)_collapsedCounts.Count)
-                {
-                    _collapsedCounts[row] += msg.Count;
-                    _collapsedCountLayouts[row] = null;
-                }
-                else
-                {
-                    _collapseRowByKey[key] = _filteredIndices.Count;
-                    _filteredIndices.Add(i);
-                    _collapsedCounts.Add(msg.Count);
-                    _collapsedCountLayouts.Add(null);
-                }
+                _liveRowIds.Add(msg.Id);
+                _liveOccurrenceCounts[msg.Id] = msg.Count;
+                _filteredStoreIds[i] = msg.Id;
             }
-        }
-        else
-        {
-            for (int i = _messages.Count - 1; i >= 0; i--)
-            {
-                var msg = _messages[i];
-                if (!ShouldShow(msg.Severity)) continue;
-                if (!EditorUtils.MatchesSearch(msg.Message, _searchText))
-                    continue;
+            _expiredRowIds.Clear();
+            foreach (var id in _rowLayouts.Keys)
+                if (!_liveRowIds.Contains(id)) _expiredRowIds.Add(id);
+            for (int i = 0; i < _expiredRowIds.Count; i++) _rowLayouts.Remove(_expiredRowIds[i]);
 
-                if (msg.Count == 1)
-                    _filteredIndices.Add(i);
-                else
-                    for (int t = 0; t < msg.Count; t++)
+            _expiredSelections.Clear();
+            foreach (var key in _selectedRows)
+                if (!IsLiveRowKey(key)) _expiredSelections.Add(key);
+            for (int i = 0; i < _expiredSelections.Count; i++) _selectedRows.Remove(_expiredSelections[i]);
+            bool selectionExpired = _expiredSelections.Count != 0;
+            if (_selectionAnchor is { } anchor && !IsLiveRowKey(anchor)) { _selectionAnchor = null; selectionExpired = true; }
+            if (_activeDetailRow is { } active && !IsLiveRowKey(active)) { SetActiveDetailRow(null); selectionExpired = true; }
+            if (selectionExpired) _selectionRevision++;
+
+            if (_collapse)
+            {
+                // Unity's Collapse groups identical logs globally (not just adjacent repeats):
+                // one row per (message, severity), newest occurrence on top, total count badge.
+                _collapseRowByKey.Clear();
+                for (int i = _messages.Count - 1; i >= 0; i--)
+                {
+                    var msg = _messages[i];
+                    if (!ShouldShow(msg.Severity)) continue;
+                    if (!EditorUtils.MatchesSearch(msg.FullMessage, _searchText)) continue;
+
+                    var group = new CollapsedGroupKey(msg.FullMessage, msg.Severity);
+                    var key = (msg.FullMessage, msg.Severity);
+                    if (_collapseRowByKey.TryGetValue(key, out int row)
+                        && (uint)row < (uint)_collapsedCounts.Count)
+                    {
+                        _collapsedCounts[row] += msg.Count;
+                        _collapsedCountLayouts[row] = null;
+                    }
+                    else
+                    {
+                        _collapseRowByKey[key] = _filteredIndices.Count;
                         _filteredIndices.Add(i);
+                        _filteredRowKeys.Add(new ConsoleRowKey(0, 0, group, msg.GroupGeneration));
+                        _collapsedCounts.Add(msg.Count);
+                        _collapsedCountLayouts.Add(null);
+                    }
+                }
+            }
+            else
+            {
+                for (int i = _messages.Count - 1; i >= 0; i--)
+                {
+                    var msg = _messages[i];
+                    if (!ShouldShow(msg.Severity)) continue;
+                    if (!EditorUtils.MatchesSearch(msg.FullMessage, _searchText)) continue;
+
+                    // Count is an aggregate, so each visible occurrence receives its insertion
+                    // ordinal. Reverse emission matches newest-first UI order without shifting keys.
+                    for (int t = msg.Count - 1; t >= 0; t--)
+                    {
+                        _filteredIndices.Add(i);
+                        _filteredRowKeys.Add(new ConsoleRowKey(msg.Id, t, null, 0));
+                    }
+                }
+            }
+
+            if (_activeDetailRow is { } selected)
+            {
+                for (int row = 0; row < _filteredRowKeys.Count; row++)
+                    if (_filteredRowKeys[row] == selected) { _selectedFilteredIndex = row; break; }
             }
         }
-        }
-        if (_selectedFilteredIndex >= _filteredIndices.Count)
-            _selectedFilteredIndex = -1;
+    }
+
+    // Called while holding _messagesLock during a rebuild, or against the same lock from detail
+    // resolution. A Collapse group key is valid only for its current live-log generation.
+    private bool IsLiveRowKey(ConsoleRowKey key)
+    {
+        if (key.Group is { } group)
+            return s_liveCollapsedGroups.TryGetValue(group, out var state) && state.Generation == key.GroupGeneration;
+        return _liveOccurrenceCounts.TryGetValue(key.EntryId, out int count)
+            && key.Occurrence >= 0 && key.Occurrence < count;
     }
 
     private bool ShouldShow(LogSeverity severity) => severity switch
@@ -970,23 +1501,31 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
     {
         state["detailHeight"] = _detailHeight;
         state["showTime"] = _showTime;
+        state["useMonospaceFont"] = _useMonospaceFont;
         state["collapse"] = _collapse;
-        state["multiLine"] = _multiLine;
+        state["logLineCount"] = _logLineCount;
         state["errorPause"] = _errorPause;
         state["clearOnPlay"] = _clearOnPlay;
+        state["clearOnBuild"] = _clearOnBuild;
+        state["clearOnRecompile"] = _clearOnRecompile;
         state["stackTrace"] = (int)_stackTraceLevel;
         return true;
     }
 
     public override void RestoreState(System.Text.Json.Nodes.JsonObject state)
     {
-        _detailHeight = Math.Clamp(state["detailHeight"]?.GetValue<float>() ?? _detailHeight,
-            MinDetailHeight, 600f);
+        float detailHeight = state["detailHeight"]?.GetValue<float>() ?? _detailHeight;
+        _detailHeight = detailHeight < 0f ? -1f : Math.Clamp(detailHeight, MinDetailHeight, 600f);
         _showTime = state["showTime"]?.GetValue<bool>() ?? _showTime;
+        _useMonospaceFont = state["useMonospaceFont"]?.GetValue<bool>() ?? _useMonospaceFont;
         _collapse = state["collapse"]?.GetValue<bool>() ?? _collapse;
-        _multiLine = state["multiLine"]?.GetValue<bool>() ?? _multiLine;
+        // Older layouts stored a bool. Preserve their chosen one/two-line density.
+        SetLogLineCount(state["logLineCount"]?.GetValue<int>()
+            ?? (state["multiLine"] is { } legacy ? (legacy.GetValue<bool>() ? 2 : 1) : _logLineCount));
         _errorPause = state["errorPause"]?.GetValue<bool>() ?? _errorPause;
         _clearOnPlay = state["clearOnPlay"]?.GetValue<bool>() ?? _clearOnPlay;
+        _clearOnBuild = state["clearOnBuild"]?.GetValue<bool>() ?? _clearOnBuild;
+        _clearOnRecompile = state["clearOnRecompile"]?.GetValue<bool>() ?? _clearOnRecompile;
         int stackLevel = state["stackTrace"]?.GetValue<int>() ?? (int)_stackTraceLevel;
         if (stackLevel is >= 0 and <= (int)StackTraceLevel.Full)
             _stackTraceLevel = (StackTraceLevel)stackLevel;

@@ -35,6 +35,8 @@ public class ParticleSystemComponent : MonoBehaviour
     // zonezero M9 additions:
     /// <summary>Seconds before the system starts emitting (Unity StartDelay).</summary>
     public float StartDelay = 0f;
+    /// <summary>Playback speed multiplier for particle simulation (0 = HitStop freeze, &gt;1 = accelerated VFX).</summary>
+    public float SimulationSpeed = 1.0f;
     /// <summary>Billboard render mode: 0 = view-plane, 1 = velocity-stretched.</summary>
     public ParticleRenderMode RenderMode = ParticleRenderMode.Billboard;
     public ParticleRenderAlignment RenderAlignment = ParticleRenderAlignment.View;
@@ -84,6 +86,33 @@ public class ParticleSystemComponent : MonoBehaviour
     private float _delayRemaining = 0f;
     private SimulationSpace _prevSimulationSpace = SimulationSpace.Local;
     private PropertyState _properties = new();
+    public int SortingLayer;
+    public int SortingOrder;
+
+    public string SortingLayerName
+    {
+        get => Rendering.SortingLayer.IDToName(SortingLayer);
+        set => SortingLayer = Rendering.SortingLayer.NameToID(value);
+    }
+
+    public SpriteMaskInteraction MaskInteraction = SpriteMaskInteraction.None;
+
+    [System.NonSerialized] private PropertyState? _propertyBlock;
+
+    public void SetPropertyBlock(MaterialPropertyBlock? properties)
+    {
+        _propertyBlock = properties == null || properties.IsEmpty
+            ? null
+            : MaterialPropertyBlock.CloneDeep(properties.State);
+    }
+
+    public void GetPropertyBlock(MaterialPropertyBlock properties)
+    {
+        ArgumentNullException.ThrowIfNull(properties);
+        properties.CopyFrom(_propertyBlock);
+    }
+
+    public bool HasPropertyBlock() => _propertyBlock != null && !_propertyBlock.IsEmpty;
     private Float3 _lastEmitterPosition;
     private Float3 _emitterStepStart;
     private Float3 _emitterWorldVelocity;
@@ -93,6 +122,9 @@ public class ParticleSystemComponent : MonoBehaviour
     private Float4x4[] _transforms = Array.Empty<Float4x4>();
     private Float4[] _colors = Array.Empty<Float4>();
     private Float4[] _customData = Array.Empty<Float4>();
+    private InstanceData[] _instanceData = Array.Empty<InstanceData>();
+    private readonly List<InstancedMeshRenderable> _particleRenderables = new(2);
+    private const int MaxInstancesPerBatch = 1023;
     private AABB _bounds; // Computed bounds from particle positions + sizes
     private Material? _orientedMaterial;
     private Material? _orientedMaterialSource;
@@ -138,6 +170,11 @@ public class ParticleSystemComponent : MonoBehaviour
         }
 
         if (!_isPlaying || deltaTime <= 0f || !float.IsFinite(deltaTime))
+            return;
+
+        float speed = float.IsFinite(SimulationSpeed) ? MathF.Max(0f, SimulationSpeed) : 1f;
+        deltaTime *= speed;
+        if (deltaTime <= 0f)
             return;
 
         // rpgvfx: track the emitter's world velocity (transform delta per frame) so the
@@ -352,36 +389,71 @@ public class ParticleSystemComponent : MonoBehaviour
         bool meshMode = RenderMode == ParticleRenderMode.Mesh;
         if (meshMode && RenderMesh.Res == null) return; // Never replace a streaming mesh with a quad.
         if (meshMode) renderMesh = RenderMesh.Res!;
-        bool orientedQuad = RenderMode == ParticleRenderMode.Billboard &&
-            (RenderAlignment == ParticleRenderAlignment.Local || RenderAlignment == ParticleRenderAlignment.World);
+        bool orientedQuad = RenderMode == ParticleRenderMode.HorizontalBillboard
+            || RenderMode == ParticleRenderMode.VerticalBillboard
+            || (RenderMode == ParticleRenderMode.Billboard &&
+                (RenderAlignment == ParticleRenderAlignment.Local || RenderAlignment == ParticleRenderAlignment.World));
         Material renderMaterial = meshMode || orientedQuad ? GetOrientedMaterial(material) : material;
 
         // Update instance data from particles
-        UpdateInstanceData();
+        UpdateInstanceDataForCamera(camera);
 
         // Setup per-object properties
         _properties.Clear();
         _properties.SetInt("_ObjectID", InstanceID);
+        if (_propertyBlock != null && !_propertyBlock.IsEmpty)
+            _properties.ApplyOverride(_propertyBlock);
 
-        // Create batched instanced renderables. SortingFudge (M9): bias the sort position
+        // Reuse the component-owned instanced proxy. SortingFudge (M9): bias the sort position
         // toward the camera so overlapping transparents draw in a stable, authored order.
         Float3 toCamera = camera.Transform.Position - Transform.Position;
         float toCameraLength = Float3.Length(toCamera);
         Float3 sortPosition = Transform.Position;
         if (SortingFudge != 0f && toCameraLength > 0.001f)
             sortPosition += toCamera * (SortingFudge / toCameraLength);
-        InstancedMeshRenderable.CreateBatched(
-            renderables,
-            renderMesh,
-            renderMaterial,
-            _transforms,
-            sortPosition,
-            _colors,
-            _customData,
-            GameObject.LayerIndex,
-            _properties,
-            _bounds
-        );
+        RenderableSortKey sortKey = SpriteSorting.ResolveSortKey(this, SortingLayer, SortingOrder);
+        int remaining = _particles.Count;
+        int offset = 0;
+        int batchIndex = 0;
+        while (remaining > 0)
+        {
+            int batchSize = Math.Min(remaining, MaxInstancesPerBatch);
+            if (batchIndex == _particleRenderables.Count)
+            {
+                _particleRenderables.Add(new InstancedMeshRenderable(
+                    renderMesh, renderMaterial, _instanceData, sortPosition, GameObject.LayerIndex,
+                    _properties, _bounds, instanceCount: batchSize, instanceDataOffset: offset,
+                    shadowCastingMode: ShadowCastingMode.Off, receiveShadows: false)
+                {
+                    UseMeshSkinning = false,
+                    UseMeshBlendShapes = false,
+                });
+            }
+
+            InstancedMeshRenderable particleRenderable = _particleRenderables[batchIndex];
+            particleRenderable.ResetInstances(
+                renderMesh,
+                renderMaterial,
+                _instanceData,
+                batchSize,
+                sortPosition,
+                GameObject.LayerIndex,
+                _properties,
+                _bounds,
+                subMeshIndex: -1,
+                renderingLayerMask: 0xFFu,
+                useMeshSkinning: false,
+                useMeshBlendShapes: false,
+                instanceDataOffset: offset,
+                shadowCastingMode: ShadowCastingMode.Off,
+                receiveShadows: false,
+                sortKey: sortKey,
+                maskInteraction: MaskInteraction);
+            renderables.Add(particleRenderable);
+            offset += batchSize;
+            remaining -= batchSize;
+            batchIndex++;
+        }
 
     }
 
@@ -420,10 +492,22 @@ public class ParticleSystemComponent : MonoBehaviour
             _lightProxies = grown;
         }
 
-        for (int i = 0; i < _particles.Count; i++)
+        int maxLights = Light.MaxLights > 0 ? Light.MaxLights : int.MaxValue;
+        float ratio = Math.Clamp(Light.Ratio, 0f, 1f);
+        if (ratio <= 0f) return;
+
+        int emitted = 0;
+        for (int i = 0; i < _particles.Count && emitted < maxLights; i++)
         {
             if (!_particles[i].IsAlive) continue;
+            if (ratio < 1f)
+            {
+                uint h = _particles[i].RandomSeed * 2654435761u;
+                float u = (h & 0x00FFFFFFu) * (1f / 16777215f);
+                if (u > ratio) continue;
+            }
             lights.Add(_lightProxies[i]);
+            emitted++;
         }
     }
 
@@ -810,14 +894,18 @@ public class ParticleSystemComponent : MonoBehaviour
         _quadMesh.Upload();
     }
 
-    private void UpdateInstanceData()
+    private void UpdateInstanceData() => UpdateInstanceDataForCamera(null);
+
+    private void UpdateInstanceDataForCamera(Camera? camera)
     {
         // Resize arrays if needed
-        if (_transforms.Length != _particles.Count)
+        if (_transforms.Length < _particles.Count)
         {
-            _transforms = new Float4x4[_particles.Count];
-            _colors = new Float4[_particles.Count];
-            _customData = new Float4[_particles.Count];
+            int capacity = Math.Max(_particles.Count, Math.Max(16, _transforms.Length * 2));
+            _transforms = new Float4x4[capacity];
+            _colors = new Float4[capacity];
+            _customData = new Float4[capacity];
+            _instanceData = new InstanceData[capacity];
         }
 
         // Initialize bounds tracking
@@ -827,8 +915,11 @@ public class ParticleSystemComponent : MonoBehaviour
         Float4x4 emitterMatrix = Transform.LocalToWorldMatrix;
         Float3 emitterScale = Transform.LossyScale;
         bool meshMode = RenderMode == ParticleRenderMode.Mesh;
-        bool orientedQuad = RenderMode == ParticleRenderMode.Billboard &&
-            (RenderAlignment == ParticleRenderAlignment.Local || RenderAlignment == ParticleRenderAlignment.World);
+        bool horizBillboard = RenderMode == ParticleRenderMode.HorizontalBillboard;
+        bool vertBillboard = RenderMode == ParticleRenderMode.VerticalBillboard;
+        bool orientedQuad = horizBillboard || vertBillboard || (RenderMode == ParticleRenderMode.Billboard &&
+            (RenderAlignment == ParticleRenderAlignment.Local || RenderAlignment == ParticleRenderAlignment.World));
+        Float3 camWorldPos = camera != null && camera.GameObject != null ? camera.Transform.Position : Float3.Zero;
 
         // Fill separate arrays from particles
         for (int i = 0; i < _particles.Count; i++)
@@ -888,7 +979,23 @@ public class ParticleSystemComponent : MonoBehaviour
             // general-purpose FromEuler API accepts degrees.
             Quaternion rotation3D = Quaternion.FromEuler(particle.Rotation3D.X * Maths.Rad2Deg,
                 particle.Rotation3D.Y * Maths.Rad2Deg, rotation * Maths.Rad2Deg);
-            if (meshMode || orientedQuad)
+            if (horizBillboard)
+            {
+                // Flat in XZ plane (ground shockwaves, magic circles, AoE rings).
+                Quaternion flatRot = Quaternion.FromEuler(-90f, 0f, 0f) * Quaternion.FromEuler(0f, 0f, rotation * Maths.Rad2Deg);
+                _transforms[i] = Float4x4.CreateTRS(position, flatRot, scaledSize);
+            }
+            else if (vertBillboard)
+            {
+                // Upright around world +Y facing the camera horizontally (flames, energy pillars).
+                Float3 toCam = camWorldPos - position;
+                float yawDeg = (toCam.X * toCam.X + toCam.Z * toCam.Z) > 1e-6f
+                    ? MathF.Atan2(toCam.X, toCam.Z) * Maths.Rad2Deg
+                    : 0f;
+                Quaternion vertRot = Quaternion.FromEuler(0f, yawDeg, 0f) * Quaternion.FromEuler(0f, 0f, rotation * Maths.Rad2Deg);
+                _transforms[i] = Float4x4.CreateTRS(position, vertRot, scaledSize);
+            }
+            else if (meshMode || orientedQuad)
             {
                 bool localOrientation = meshMode || RenderAlignment == ParticleRenderAlignment.Local;
                 Quaternion worldOrientation = meshMode ? particle.SpawnRotation
@@ -934,6 +1041,7 @@ public class ParticleSystemComponent : MonoBehaviour
 
             // CustomData: X=normalized lifetime, Y=UV offsetX, Z=UV offsetY, W=UV scale
             _customData[i] = new Float4(particle.NormalizedLifetime, uvTileInfo.X, uvTileInfo.Y, uvTileInfo.Z);
+            _instanceData[i] = new InstanceData(_transforms[i], _colors[i], _customData[i]);
         }
 
         // Store computed bounds
@@ -959,6 +1067,10 @@ public enum ParticleRenderMode
     /// <summary>Unity ParticleSystemRenderMode.None — the system simulates but renders
     /// nothing (Hovl uses it for helper/logic emitters; 84 systems in the pack).</summary>
     None = 3,
+    /// <summary>Flat quad aligned with the world XZ ground plane (shockwaves, AoE rings).</summary>
+    HorizontalBillboard = 4,
+    /// <summary>Upright quad rotating around world +Y to face the camera (flames, pillars).</summary>
+    VerticalBillboard = 5,
 }
 
 public enum ParticleRenderAlignment

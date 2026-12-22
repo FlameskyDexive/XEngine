@@ -1,24 +1,48 @@
 ﻿// This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
+using System.Collections.Generic;
 using XEngine.Echo;
 using XEngine.Vector;
 
+using Cubemap = XEngine.Runtime.Resources.Cubemap;
 using Texture2D = XEngine.Runtime.Resources.Texture2D;
 using Texture2DArray = XEngine.Runtime.Resources.Texture2DArray;
 using Texture3D = XEngine.Runtime.Resources.Texture3D;
 
 namespace XEngine.Runtime.Rendering.Shaders;
 
-public enum ShaderPropertyType { Float, Vector2, Vector3, Vector4, Color, Matrix, Texture2D, Texture3D, Int, Texture2DArray }
+public enum ShaderPropertyType { Float, Vector2, Vector3, Vector4, Color, Matrix, Texture2D, Texture3D, Int, Texture2DArray, TextureCube }
+
+/// <summary>Authoring encoding for material Color values. Legacy shaders use Linear.</summary>
+public enum ShaderColorEncoding { Linear = 0, Srgb = 1 }
 
 public class ShaderProperty
 {
     public string Name;
     public string DisplayName;
 
+    /// <summary>Raw bracket attributes preceding the declaration, e.g. <c>"HDR"</c>,
+    /// <c>"Toggle(_RIM_ON)"</c>, <c>"Header(Main Light)"</c>. Kept verbatim so the inspector can
+    /// apply Unity-compatible decorators and drawers; see <see cref="ShaderPropertyAttributes"/>.
+    /// Only written when non-empty, so shaders without attributes keep their cached text.</summary>
+    [SerializeIf(nameof(HasAttributes))]
+    public List<string> Attributes = new();
+
+    private bool HasAttributes() => Attributes != null && Attributes.Count != 0;
+
     [field: SerializeField]
     public ShaderPropertyType PropertyType { get; private set; }
+
+    /// <summary>Only applies to material/default Color values, before instance overrides.
+    /// Encoding is shader metadata; rebuild the Shader after changing declarations.</summary>
+    [field: SerializeField]
+    public ShaderColorEncoding ColorEncoding { get; internal set; }
+
+    /// <summary>Authoring UI hint; independent of color-space encoding and uniform values.</summary>
+    [field: SerializeField]
+    public bool IsHdr { get; internal set; }
 
     public Float4 Value;
     public Float4x4 MatrixValue;
@@ -26,6 +50,7 @@ public class ShaderProperty
     public Texture2D Texture2DValue;
     public Texture3D Texture3DValue;
     public Texture2DArray Texture2DArrayValue;
+    public Cubemap TextureCubeValue;
 
     /// <summary>
     /// Optional [min, max] hint for inspector UI. Populated by the shader parser when a
@@ -50,7 +75,24 @@ public class ShaderProperty
         Texture2DValue = other.Texture2DValue;
         Texture3DValue = other.Texture3DValue;
         Texture2DArrayValue = other.Texture2DArrayValue;
+        TextureCubeValue = other.TextureCubeValue;
     }
+
+    /// <summary>Suffix appended to a texture property name for its tiling/offset vector
+    /// (<c>xy</c> = tiling, <c>zw</c> = offset), mirroring Unity's <c>_MainTex_ST</c>.</summary>
+    public const string ScaleOffsetSuffix = "_ST";
+
+    [SerializeIgnore]
+    private ShaderAttribute[]? _parsedAttributes;
+
+    /// <summary><see cref="Attributes"/> parsed once; shader definitions are immutable after import.</summary>
+    internal ShaderAttribute[] ParsedAttributes
+        => _parsedAttributes ??= ShaderPropertyAttributes.ParseAll(Attributes);
+
+    /// <summary>True when a bracket attribute with this name precedes the declaration
+    /// (name compared ordinally, ignoring case; arguments are not considered).</summary>
+    public bool HasAttribute(string name)
+        => Attributes.Count != 0 && ShaderPropertyAttributes.TryFind(this, name, out _);
 
     public ShaderProperty(float value)
     {
@@ -171,4 +213,16 @@ public class ShaderProperty
 
     public static implicit operator Texture2DArray(ShaderProperty value)
         => value.Texture2DArrayValue;
+
+    public ShaderProperty(Cubemap value)
+    {
+        TextureCubeValue = value;
+        PropertyType = ShaderPropertyType.TextureCube;
+    }
+
+    public static implicit operator ShaderProperty(Cubemap value)
+        => new(value);
+
+    public static implicit operator Cubemap(ShaderProperty value)
+        => value.TextureCubeValue;
 }

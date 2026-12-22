@@ -44,7 +44,15 @@ public struct GlobalUniformsData
     public Float4 _Time;                      // 16 bytes
     public Float4 _SinTime;                   // 16 bytes
     public Float4 _CosTime;                   // 16 bytes
-    public Float4 xengine_DeltaTime;            // 16 bytes
+    public Float4 xengine_DeltaTime;          // 16 bytes
+
+    // Color space parameters: x = 1 in Gamma color space (0 in Linear), y = 1 - x
+    public Float4 _ColorSpaceParams;          // 16 bytes
+
+    // Global distance fog parameters (mirrors _FogColor/_FogParams/_FogStates for lightweight Slang shaders)
+    public Float4 _GlobalFogColor;            // 16 bytes
+    public Float4 _GlobalFogParams;           // 16 bytes
+    public Float4 _GlobalFogStates;           // 16 bytes
 
 #pragma warning restore IDE1006 // Naming Styles
 }
@@ -221,6 +229,40 @@ public static class GlobalUniforms
     public static void SetDeltaTime(Float4 value)
     {
         s_data.xengine_DeltaTime = (Float4)value;
+        s_isDirty = true;
+    }
+
+    public static void SetColorSpace(ColorSpace colorSpace)
+    {
+        float gamma = colorSpace == ColorSpace.Gamma ? 1.0f : 0.0f;
+        var next = new Float4(gamma, 1.0f - gamma, 0.0f, 0.0f);
+        if (s_data._ColorSpaceParams == next)
+            return;
+        s_data._ColorSpaceParams = next;
+        s_isDirty = true;
+    }
+
+    public static void SetFog(in Resources.Scene.FogParams fog)
+    {
+        Float4 fogColor = new Float4(fog.Color.R, fog.Color.G, fog.Color.B, fog.Color.A);
+        Float4 fogParams = Float4.Zero;
+        fogParams.X = fog.Density / 1.2011224f;
+        fogParams.Y = fog.Density / 0.693147181f;
+        float fogRange = fog.End - fog.Start;
+        if (MathF.Abs(fogRange) < 0.0001f) fogRange = 0.0001f;
+        fogParams.Z = -1.0f / fogRange;
+        fogParams.W = fog.End / fogRange;
+        Float4 fogStates = new Float4(
+            fog.Mode == Resources.Scene.FogParams.FogMode.Linear ? 1f : 0f,
+            fog.Mode == Resources.Scene.FogParams.FogMode.Exponential ? 1f : 0f,
+            fog.Mode == Resources.Scene.FogParams.FogMode.ExponentialSquared ? 1f : 0f,
+            0f);
+
+        if (s_data._GlobalFogColor == fogColor && s_data._GlobalFogParams == fogParams && s_data._GlobalFogStates == fogStates)
+            return;
+        s_data._GlobalFogColor = fogColor;
+        s_data._GlobalFogParams = fogParams;
+        s_data._GlobalFogStates = fogStates;
         s_isDirty = true;
     }
 

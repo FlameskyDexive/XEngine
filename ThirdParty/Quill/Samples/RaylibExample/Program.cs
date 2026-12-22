@@ -15,7 +15,7 @@ namespace RaylibExample
         static float rotation = 0.0f;
 
         static FontFile RobotoFont;
-        static FontFile AlamakFont;
+        static FontFile SpaceGroteskFont;
 
         static void Main(string[] args)
         {
@@ -34,11 +34,11 @@ namespace RaylibExample
             Canvas canvas = new Canvas(renderer, new FontAtlasSettings());
 
             RobotoFont = new FontFile("Fonts/Roboto.ttf");
-            AlamakFont = new FontFile("Fonts/Alamak.ttf");
+            SpaceGroteskFont = new FontFile("Fonts/SpaceGrotesk-Medium.ttf"); // Space Grotesk Medium (SIL OFL 1.1; licence text in Common/Fonts/LICENSE-SpaceGrotesk.txt and THIRD_PARTY_NOTICES.md) - replaces the unlicensed Alamak! demo font
 
             var demos = new List<IDemo>
             {
-                new CanvasDemo(canvas, demoTexture, RobotoFont, AlamakFont),
+                new CanvasDemo(canvas, demoTexture, RobotoFont, SpaceGroteskFont),
                 new SVGDemo(canvas),
                 new BenchmarkScene(canvas, RobotoFont)
             };

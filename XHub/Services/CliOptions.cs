@@ -130,5 +130,5 @@ public enum HubPageId
 
 public static class VersionInfo
 {
-    public const string DisplayVersion = "XHub 0.1.0";
+    public const string DisplayVersion = "XHub 0.1.2";
 }

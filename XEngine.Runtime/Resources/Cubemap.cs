@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 
 using XEngine.Echo;
+using XEngine.Runtime.RHI;
 
 namespace XEngine.Runtime.Resources;
 
@@ -16,8 +17,48 @@ namespace XEngine.Runtime.Resources;
 /// </summary>
 public sealed class Cubemap : Texture, ISerializable
 {
+    private static Cubemap? s_white;
+    private static IGraphicsDevice? s_whiteDevice;
+    private static Cubemap? s_black;
+    private static IGraphicsDevice? s_blackDevice;
+    private static Cubemap? s_gray;
+    private static IGraphicsDevice? s_grayDevice;
+
+    /// <summary>Shared 4x4 white cubemap fallback, recreated automatically when the graphics device changes.</summary>
+    public static Cubemap White => GetOrCreateSolid(ref s_white, ref s_whiteDevice, 1f, 1f, 1f);
+
+    /// <summary>Shared 4x4 black cubemap fallback, recreated automatically when the graphics device changes.</summary>
+    public static Cubemap Black => GetOrCreateSolid(ref s_black, ref s_blackDevice, 0f, 0f, 0f);
+
+    /// <summary>Shared 4x4 mid-gray cubemap fallback, recreated automatically when the graphics device changes.</summary>
+    public static Cubemap Gray => GetOrCreateSolid(ref s_gray, ref s_grayDevice, 0.5f, 0.5f, 0.5f);
+
+    private static Cubemap GetOrCreateSolid(ref Cubemap? slot, ref IGraphicsDevice? deviceSlot, float r, float g, float b)
+    {
+        IGraphicsDevice? current = Graphics.Device;
+        if (slot != null && !slot.IsDisposed && ReferenceEquals(deviceSlot, current))
+            return slot;
+
+        var cube = new Cubemap(4, mipChain: false, TextureImageFormat.Short4);
+        var pixels = new Half[4 * 4 * 4];
+        Half hr = (Half)r, hg = (Half)g, hb = (Half)b, ha = (Half)1f;
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            pixels[i + 0] = hr;
+            pixels[i + 1] = hg;
+            pixels[i + 2] = hb;
+            pixels[i + 3] = ha;
+        }
+        for (int face = 0; face < 6; face++)
+            cube.SetFaceData(face, pixels.AsMemory(), 0);
+        slot = cube;
+        deviceSlot = current;
+        return cube;
+    }
+
     private uint _size;
     private int _mipLevels;
+    private byte[]?[]? _importedFaceBytes;
 
     /// <summary>Edge length of each (square) face, in texels.</summary>
     public uint Size { get { EnsureNotDisposed(); return _size; } private set => _size = value; }
@@ -52,6 +93,7 @@ public sealed class Cubemap : Texture, ISerializable
 
         Size = size;
         MipLevels = mipChain ? MipCountFor(size) : 1;
+        _importedFaceBytes = null;
 
         for (int face = 0; face < 6; face++)
             for (int mip = 0; mip < MipLevels; mip++)
@@ -120,6 +162,15 @@ public sealed class Cubemap : Texture, ISerializable
         EnsureNotDisposed();
         fixed (void* ptr = data.Span)
             Graphics.TexImageCubeFace(Handle, face, mip, MipSize(mip), ptr);
+    }
+
+    /// <summary>Cache known-good import-time face bytes so first cache serialization never reads zeros on async/headless devices.</summary>
+    internal void CacheImportedFaceBytes(int face, int mip, byte[] bytes)
+    {
+        if ((uint)face >= 6 || (uint)mip >= (uint)MipLevels)
+            return;
+        _importedFaceBytes ??= new byte[6 * MipLevels][];
+        _importedFaceBytes[face * MipLevels + mip] = bytes;
     }
 
     /// <summary>Read back one face's mip level into <paramref name="destination"/>.
@@ -198,15 +249,27 @@ public sealed class Cubemap : Texture, ISerializable
         compoundTag.Add("Wrap", new((int)WrapMode));
 
         EchoObject faces = EchoObject.NewList();
+        byte[]?[]? cached = _importedFaceBytes;
         for (int face = 0; face < 6; face++)
         {
             for (int mip = 0; mip < MipLevels; mip++)
             {
-                byte[] dest = new byte[FaceByteSize(mip)];
-                Graphics.GetTexImageCubeFace(Handle, face, mip, dest);
+                int expected = FaceByteSize(mip);
+                int idx = face * MipLevels + mip;
+                byte[] dest;
+                if (cached != null && idx < cached.Length && cached[idx] is { Length: > 0 } cachedBytes && cachedBytes.Length == expected)
+                {
+                    dest = cachedBytes;
+                }
+                else
+                {
+                    dest = new byte[expected];
+                    Graphics.GetTexImageCubeFace(Handle, face, mip, dest);
+                }
                 faces.ListAdd(new(dest));
             }
         }
+        _importedFaceBytes = null;
         compoundTag.Add("Faces", faces);
     }
 

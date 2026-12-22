@@ -36,7 +36,7 @@ public static class AnimationPropertyCatalog
 
     static void Walk(GameObject go, string path, AnimationClip? clip, string? search, List<Entry> dest)
     {
-        AnimationClip.AnimBone? bone = clip != null && !string.IsNullOrEmpty(path) ? clip.GetBone(path) : null;
+        AnimationClip.AnimBone? bone = clip?.GetBone(path);
         OfferTransform(path, "Position", AnimationClipEditorModel.Channel.Position, bone, search, dest);
         OfferTransform(path, "Rotation", AnimationClipEditorModel.Channel.Rotation, bone, search, dest);
         OfferTransform(path, "Scale", AnimationClipEditorModel.Channel.Scale, bone, search, dest);
@@ -67,7 +67,7 @@ public static class AnimationPropertyCatalog
             for (int i = 0; i < fields.Length; i++)
             {
                 FieldInfo f = fields[i];
-                if (f.FieldType != typeof(float)) continue;
+                if ((f.FieldType != typeof(float) && f.FieldType != typeof(bool)) || f.IsInitOnly || f.IsLiteral) continue;
                 if (f.IsDefined(typeof(HideInInspectorAttribute), inherit: true)) continue;
                 OfferGeneric(path, typeName, t.Name, f.Name, search, clip, dest);
             }
@@ -75,8 +75,9 @@ public static class AnimationPropertyCatalog
             for (int i = 0; i < props.Length; i++)
             {
                 PropertyInfo p = props[i];
-                if (p.PropertyType != typeof(float) || p.GetIndexParameters().Length > 0) continue;
-                if (p.SetMethod == null || !p.SetMethod.IsPublic) continue;
+                if (t.GetField(p.Name, fieldFlags) != null) continue; // A public field shadows the inherited property binding.
+                if ((p.PropertyType != typeof(float) && p.PropertyType != typeof(bool)) || p.GetIndexParameters().Length > 0) continue;
+                if (p.SetMethod?.IsPublic != true || p.GetMethod?.IsPublic != true) continue;
                 if (p.IsDefined(typeof(HideInInspectorAttribute), inherit: true)) continue;
                 OfferGeneric(path, typeName, t.Name, p.Name, search, clip, dest);
             }

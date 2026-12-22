@@ -9,69 +9,104 @@ using XEngine.Vector.Geometry;
 namespace XEngine.Runtime.UI;
 
 /// <summary>
-/// A rounded-rect clip region contributed by a mask (see <see cref="RectMask"/>). The fragment shader
-/// maps each pixel into the mask's local space (via the mask's inverse model) and tests it against
-/// <see cref="Rect"/> with <see cref="Radius"/> rounded corners and a <see cref="Softness"/> edge.
+/// A rounded-rect clip region contributed by a mask (see <see cref="RectMask"/>), optionally
+/// retaining an outer ancestor clip region so nested <see cref="RectMask"/>s intersect in shader space.
 /// </summary>
 internal readonly struct UIClip
 {
-    public readonly UIBehaviour Source;   // mask element - its model gives the world->local matrix
+    public readonly UIBehaviour Source;   // inner mask element - its model gives world->local matrix
     public readonly Float4 Rect;          // (minX, minY, maxX, maxY) in mask-local pivot-centered pixels
     public readonly float Radius;
     public readonly float Softness;
 
-    public UIClip(UIBehaviour source, Float4 rect, float radius, float softness)
+    // Optional outer clip (for nested RectMask / RectMask2D intersection).
+    public readonly UIBehaviour? OuterSource;
+    public readonly Float4 OuterRect;
+    public readonly float OuterRadius;
+    public readonly float OuterSoftness;
+
+    public bool HasOuter => OuterSource != null;
+
+    public UIClip(UIBehaviour source, Float4 rect, float radius, float softness,
+        UIBehaviour? outerSource = null, Float4 outerRect = default, float outerRadius = 0f, float outerSoftness = 0f)
     {
         Source = source; Rect = rect; Radius = radius; Softness = softness;
+        OuterSource = outerSource; OuterRect = outerRect; OuterRadius = outerRadius; OuterSoftness = outerSoftness;
     }
 }
 
 /// <summary>
 /// One drawable UI primitive. Wraps a <see cref="UIBehaviour"/>'s baked mesh and material
-/// and exposes them through <see cref="IRenderable"/> so the existing
-/// <c>DrawRenderables</c> batcher can consume them unchanged.
+/// and exposes them through <see cref="IRenderable"/>.
 /// </summary>
-/// <remarks>
-/// Items are pooled via <see cref="UIRenderTree"/>. Direct construction from outside
-/// the UI namespace is discouraged.
-/// </remarks>
 internal sealed class UIRenderItem : IRenderable
 {
     // -------- Identity --------
-    public UIBehaviour Owner = null!;            // back-reference for property population
-    public GameCanvas  Canvas = null!;           // owning canvas (used when refreshing model matrices)
-    // The neutral adapter is owned by this item. Keeping the pair on the item means
-    // sorting the compatibility payload can never desynchronise it from its node.
+    public UIBehaviour Owner = null!;
+    public GameCanvas  Canvas = null!;
     internal CanvasRenderNode Node = null!;
 
     // -------- GPU payload --------
-    public Mesh        Mesh     = null!;         // == Owner.CachedMesh after Bake
-    public Material    Material = null!;         // resolved once per rebuild via Owner.GetMaterial()
+    public Mesh        Mesh     = null!;
+    public Material    Material = null!;
 
     // -------- Per-frame state --------
-    public Float4x4      Model;                  // canvas-local-pixel x canvas-world (see GameCanvas.BuildItemModel)
-    public PropertyState Props = new();          // reused; never reallocated
+    public Float4x4      Model;
+    public PropertyState Props = new();
     public UIContext RenderContext;
 
     // -------- Sort + lifecycle --------
-    public long   SortKey;                       // (SortOrder << 42) | (canvasDiscriminator << 21) | depthFirstIndex
-    public UISurface Surface;                    // mirrors Canvas.RenderMode, frozen at rebuild time
-    public uint   LastTransformVersion;          // (matrix-only refresh)
-    public UIDirtyFlags PropertyCacheState;      // tracks whether Props needs repopulating
+    public long   SortKey;
+    public UISurface Surface;
+    public uint   LastTransformVersion;
+    public uint   LastClipTransformVersion;
+    public uint   LastClip2TransformVersion;
+    public UIDirtyFlags PropertyCacheState;
     public bool UseSecondaryProperties;
 
     // -------- Clip (mask) state (set by the canvas during BuildRecursive) --------
     public bool         HasClip;
-    public UIBehaviour? ClipSource;              // the mask element, for per-frame ClipToLocal refresh
-    public Float4x4     ClipToLocal;             // world -> mask-local space (cancels CanvasToWorld)
-    public Float4       ClipRect;                // (minX, minY, maxX, maxY) in mask-local pixels
+    public UIBehaviour? ClipSource;
+    public Float4x4     ClipToLocal;
+    public Float4       ClipRect;
     public float        ClipRadius;
     public float        ClipSoftness;
 
+    public bool         HasClip2;
+    public UIBehaviour? ClipSource2;
+    public Float4x4     ClipToLocal2;
+    public Float4       ClipRect2;
+    public float        ClipRadius2;
+    public float        ClipSoftness2;
+
+    public uint         StencilDepth;
+
     /// <summary>Neutral clip projection used by the Runtime Canvas host.</summary>
-    public CanvasClipState ClipState => HasClip
-        ? CanvasClipState.Rect(ClipToLocal, ClipRect, ClipRadius, ClipSoftness)
-        : CanvasClipState.None;
+    public CanvasClipState ClipState
+    {
+        get
+        {
+            CanvasClipState rectState;
+            if (HasClip && HasClip2)
+            {
+                rectState = CanvasClipState.RectNested(
+                    ClipToLocal, ClipRect, ClipRadius, ClipSoftness,
+                    ClipToLocal2, ClipRect2, ClipRadius2, ClipSoftness2);
+            }
+            else if (HasClip)
+            {
+                rectState = CanvasClipState.Rect(ClipToLocal, ClipRect, ClipRadius, ClipSoftness);
+            }
+            else
+            {
+                rectState = CanvasClipState.None;
+            }
+
+            return StencilDepth > 0
+                ? CanvasClipState.WithStencil(rectState, StencilDepth)
+                : rectState;
+        }
+    }
 
     // ============================================================
     // IRenderable implementation
@@ -79,22 +114,13 @@ internal sealed class UIRenderItem : IRenderable
 
     public Material GetMaterial() => Material;
     public int GetLayer() => Owner.GameObject.LayerIndex;
+    public ShadowCastingMode ShadowCastingMode => ShadowCastingMode.Off;
     public int GetSubMeshIndex() => -1;
 
-    /// <summary>
-    /// Position used by the back-to-front sorter. We extract the translation from
-    /// <see cref="Model"/> via <c>TransformPoint(Float3.Zero, Model)</c> because
-    /// <c>Float4x4</c> in this engine has no <c>.Translation</c> property - it
-    /// stores columns (c0..c3) and is row-major in API surface only.
-    /// </summary>
     public Float3 GetPosition() => Float4x4.TransformPoint(Float3.Zero, Model);
 
     public void GetRenderingData(ViewerData v, out PropertyState p, out Mesh m, out Float4x4 model, out InstanceData[]? inst)
     {
-        // Repopulate Props only when the owning behaviour reports a Material/Hierarchy change.
-        // The first call after a rebuild always writes (Initialize resets PropertyCacheState to All),
-        // and any property edit dirties the canvas -> full rebuild -> fresh item -> repopulate, so a
-        // persisted item on a static frame can safely skip this.
         if ((PropertyCacheState & (UIDirtyFlags.Material | UIDirtyFlags.Hierarchy)) != 0)
         {
             Props.Clear();
@@ -106,8 +132,6 @@ internal sealed class UIRenderItem : IRenderable
             PropertyCacheState = UIDirtyFlags.None;
         }
 
-        // Clip uniforms are refreshed every frame (ClipToLocal follows the mask's transform via
-        // RefreshModelIfDirty), so they live outside the cached-property block above.
         if (HasClip)
         {
             Props.SetFloat("_ClipEnable", 1f);
@@ -121,15 +145,24 @@ internal sealed class UIRenderItem : IRenderable
             Props.SetFloat("_ClipEnable", 0f);
         }
 
+        if (HasClip2)
+        {
+            Props.SetFloat("_ClipEnable2", 1f);
+            Props.SetMatrix("_ClipToLocal2", ClipToLocal2);
+            Props.SetVector("_ClipRect2", ClipRect2);
+            Props.SetFloat("_ClipRadius2", ClipRadius2);
+            Props.SetFloat("_ClipSoftness2", ClipSoftness2);
+        }
+        else
+        {
+            Props.SetFloat("_ClipEnable2", 0f);
+        }
+
         p = Props; m = Mesh; model = Model; inst = null;
     }
 
     public void GetCullingData(out bool ok, out AABB bounds)
     {
-        // Mesh.bounds is the local AABB filled by RecalculateBounds() during Bake.
-        // For overlay/camera surfaces this AABB is in canvas-local pixel space,
-        // and `Model` resolves to that same space when the projection is the screen
-        // ortho (so transforming by Model still yields a meaningful AABB).
         ok = Mesh.IsValid();
         if (!ok) { bounds = default; return; }
         bounds = Mesh.bounds.TransformBy(Model);
@@ -139,13 +172,9 @@ internal sealed class UIRenderItem : IRenderable
     // Lifecycle helpers
     // ============================================================
 
-    /// <summary>
-    /// Called from <see cref="GameCanvas.RebuildIfDirty"/> to populate fields after
-    /// <see cref="UIMeshBuilder.Bake"/> has produced a fresh mesh.
-    /// </summary>
     internal void Initialize(UIBehaviour owner, GameCanvas canvas, Mesh mesh, Material material,
                              Float4x4 model, long sortKey, UISurface surface, UIClip? clip,
-                             in UIContext context, bool useSecondaryProperties = false)
+                             in UIContext context, bool useSecondaryProperties = false, uint stencilDepth = 0)
     {
         Owner = owner; Canvas = canvas;
         Mesh = mesh; Material = material;
@@ -154,8 +183,9 @@ internal sealed class UIRenderItem : IRenderable
         Surface = surface;
         RenderContext = context;
         UseSecondaryProperties = useSecondaryProperties;
+        StencilDepth = stencilDepth;
         LastTransformVersion = owner.Transform.Version;
-        PropertyCacheState = UIDirtyFlags.All;   // forces first GetRenderingData to populate
+        PropertyCacheState = UIDirtyFlags.All;
 
         if (clip is { } c)
         {
@@ -165,26 +195,67 @@ internal sealed class UIRenderItem : IRenderable
             ClipRadius = c.Radius;
             ClipSoftness = c.Softness;
             ClipToLocal = canvas.BuildItemModel(c.Source).Invert();
+            LastClipTransformVersion = c.Source.Transform.Version;
+
+            if (c.OuterSource != null)
+            {
+                HasClip2 = true;
+                ClipSource2 = c.OuterSource;
+                ClipRect2 = c.OuterRect;
+                ClipRadius2 = c.OuterRadius;
+                ClipSoftness2 = c.OuterSoftness;
+                ClipToLocal2 = canvas.BuildItemModel(c.OuterSource).Invert();
+                LastClip2TransformVersion = c.OuterSource.Transform.Version;
+            }
+            else
+            {
+                HasClip2 = false;
+                ClipSource2 = null;
+                LastClip2TransformVersion = 0;
+            }
         }
         else
         {
             HasClip = false;
             ClipSource = null;
+            LastClipTransformVersion = 0;
+            HasClip2 = false;
+            ClipSource2 = null;
+            LastClip2TransformVersion = 0;
         }
     }
 
     /// <summary>
-    /// Called once per frame, before the pipeline draws this surface, by
-    /// <see cref="UIRenderTree.RefreshTransforms"/>. Patches <see cref="Model"/>
-    /// when only the owning <see cref="Transform"/> has changed (no mesh rebuild needed).
+    /// Patches <see cref="Model"/> and clip matrices when either the owning transform OR any
+    /// ancestor mask's transform changed since last rebuild.
     /// </summary>
     internal void RefreshModelIfDirty()
     {
         uint v = Owner.Transform.Version;
-        if (v == LastTransformVersion) return;
-        Model = Canvas.BuildItemModel(Owner);
+        if (v != LastTransformVersion)
+        {
+            Model = Canvas.BuildItemModel(Owner);
+            LastTransformVersion = v;
+        }
+
         if (HasClip && ClipSource != null)
-            ClipToLocal = Canvas.BuildItemModel(ClipSource).Invert();
-        LastTransformVersion = v;
+        {
+            uint cv = ClipSource.Transform.Version;
+            if (cv != LastClipTransformVersion)
+            {
+                ClipToLocal = Canvas.BuildItemModel(ClipSource).Invert();
+                LastClipTransformVersion = cv;
+            }
+        }
+
+        if (HasClip2 && ClipSource2 != null)
+        {
+            uint cv2 = ClipSource2.Transform.Version;
+            if (cv2 != LastClip2TransformVersion)
+            {
+                ClipToLocal2 = Canvas.BuildItemModel(ClipSource2).Invert();
+                LastClip2TransformVersion = cv2;
+            }
+        }
     }
 }

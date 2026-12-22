@@ -19,6 +19,15 @@ namespace XEngine.Editor.Inspector;
 [CustomAssetEditor(typeof(InputActionMap))]
 public class InputActionMapEditor : AssetImporterEditor
 {
+    public override AssetInspectorCapabilities Capabilities => new(
+        CanEdit: true,
+        HasImporterSettings: false,
+        SupportsSubAssets: false,
+        SupportsMultiEdit: false,
+        SupportsPreview: false,
+        PreviewKind: AssetPreviewKind.None,
+        ThumbnailKind: AssetPreviewKind.None);
+
     private string? _selectedAction;
     private int _selectedBindingIdx = -1; // -1 = none, 0..N-1 = binding, N..N+M-1 = composite
     private bool _dirty;

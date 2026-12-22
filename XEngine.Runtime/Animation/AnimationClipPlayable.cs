@@ -50,7 +50,7 @@ public partial class AnimationClipPlayable : AnimationPlayable
     /// Current playback position as a fraction of the clip's duration. A zero-duration Unity
     /// animation still owns a state clock: its normalized time advances in seconds while the
     /// authored pose is sampled at time zero. This is required for ExitTime transitions on marker
-    /// clips such as Icey's Shopping state.
+    /// clips such as placeholder state clips.
     /// </summary>
     public float NormalizedTime => Duration > 0d ? (float)(Time / Duration)
         : Duration == 0d ? (float)Time : 0f;
@@ -78,6 +78,7 @@ public partial class AnimationClipPlayable : AnimationPlayable
     // Per-clip-blendshape index into the skeleton (-1 if unresolved). Parallel to Clip.BlendShapes.
     private int[]? _blendShapeMap;
     private GenericCurveBinder.Slot[]? _genericSlots;
+    private GenericCurveBinder.SpriteSlot[]? _spriteSlots;
     private AnimationClipEvent[]? _clipEvents;
     private TravelProjection _travelProjection;
     internal ClipRootMotionPolicy BoundRootMotionPolicy { get; private set; }
@@ -145,6 +146,7 @@ public partial class AnimationClipPlayable : AnimationPlayable
         _boneMap = null;
         _blendShapeMap = null;
         _genericSlots = null;
+        _spriteSlots = null;
         _clipEvents = null;
         _travelProjection = default;
         _rootMotionClipBone = -1;
@@ -156,6 +158,7 @@ public partial class AnimationClipPlayable : AnimationPlayable
         if (Clip != null)
             BuildMaps(Clip, binding);
         BindHumanoidSampler(binding);
+        BindingRevision++;
     }
 
     internal bool RefreshImportedAssets(IReadOnlyDictionary<Guid, EngineObject?> changes,
@@ -223,6 +226,7 @@ public partial class AnimationClipPlayable : AnimationPlayable
             _blendShapeMap[j] = binding.IndexOfBlendShape(bss[j].Path, bss[j].ShapeName);
 
         _genericSlots = GenericCurveBinder.Bind(clip, binding.Root);
+        _spriteSlots = GenericCurveBinder.BindSprites(clip, binding.Root);
         _clipEvents = AnimationEventBinder.Bind(clip, binding.Root);
     }
 
@@ -543,7 +547,11 @@ public partial class AnimationClipPlayable : AnimationPlayable
         }
 
         // Zero-duration marker clips advance their state clock but have no time span to sample.
-        float time = Duration > 0d ? (float)_sampleTime : 0f;
+        float duration = Duration > 0d ? (float)Duration : 0f;
+        float rawTime = duration > 0f ? (float)_sampleTime : 0f;
+        float time = ApplyCycleOffset(rawTime, duration, clip.CycleOffset, clip.LoopTime, Wrap);
+        bool applyLoopPose = clip.LoopPose && duration > 0f && (clip.LoopTime || Wrap == AnimationWrapMode.Loop);
+        float loopPhase = applyLoopPose ? Math.Clamp(time / duration, 0f, 1f) : 0f;
         BonePose[] dst = pose.Bones;
         List<AnimationClip.AnimBone> bones = clip.Bones;
         int[] map = _boneMap;
@@ -563,6 +571,12 @@ public partial class AnimationClipPlayable : AnimationPlayable
             {
                 ch |= PoseChannel.Position;
                 Float3 position = cb.EvaluatePositionAt(time);
+                if (applyLoopPose)
+                {
+                    Float3 startPos = cb.EvaluatePositionAt(0f);
+                    Float3 endPos = cb.EvaluatePositionAt(duration);
+                    position -= (endPos - startPos) * loopPhase;
+                }
                 if (_retarget![i])
                 {
                     position = _targetReferencePose![i].LocalPosition
@@ -574,6 +588,16 @@ public partial class AnimationClipPlayable : AnimationPlayable
             {
                 ch |= PoseChannel.Rotation;
                 Quaternion rot = cb.EvaluateRotationAt(time);
+                if (applyLoopPose)
+                {
+                    Quaternion startRot = cb.EvaluateRotationAt(0f);
+                    Quaternion endRot = cb.EvaluateRotationAt(duration);
+                    if (Quaternion.Dot(startRot, endRot) < 0f)
+                        endRot = -endRot;
+                    Quaternion deltaToStart = startRot * Quaternion.Inverse(endRot);
+                    Quaternion correction = Quaternion.Slerp(Quaternion.Identity, deltaToStart, loopPhase);
+                    rot = Quaternion.Normalize(correction * rot);
+                }
                 if (_retarget![i])
                 {
                     rot = _sourceParentToTargetBasis![i]
@@ -585,6 +609,12 @@ public partial class AnimationClipPlayable : AnimationPlayable
             {
                 ch |= PoseChannel.Scale;
                 Float3 scale = cb.EvaluateScaleAt(time);
+                if (applyLoopPose)
+                {
+                    Float3 startScale = cb.EvaluateScaleAt(0f);
+                    Float3 endScale = cb.EvaluateScaleAt(duration);
+                    scale -= (endScale - startScale) * loopPhase;
+                }
                 if (_retarget![i])
                     scale = RetargetScale(scale, cb.SourceScale, _targetReferencePose![i].LocalScale);
                 bp.LocalScale = scale;
@@ -612,6 +642,10 @@ public partial class AnimationClipPlayable : AnimationPlayable
         GenericCurveBinder.Slot[]? gen = _genericSlots;
         if (gen != null && gen.Length > 0)
             GenericCurveBinder.Apply(gen, time);
+
+        GenericCurveBinder.SpriteSlot[]? sprites = _spriteSlots;
+        if (sprites != null && sprites.Length > 0)
+            GenericCurveBinder.ApplySprites(sprites, time);
 
         FireEvents();
         HumanoidSampler?.ApplyMuscles(pose, time);
@@ -693,6 +727,30 @@ public partial class AnimationClipPlayable : AnimationPlayable
                 && e.NormalizedTime <= toNorm + boundaryEpsilon)
                 e.Callback?.Invoke();
         }
+    }
+
+    /// <summary>
+    /// Applies a clip's normalized <see cref="AnimationClip.CycleOffset"/> to the local sample clock.
+    /// Zero offset is a no-op so existing clips incur no extra arithmetic.
+    /// </summary>
+    internal static float ApplyCycleOffset(
+        float sampleTime,
+        float duration,
+        float cycleOffset,
+        bool loopTime,
+        AnimationWrapMode wrap)
+    {
+        if (duration <= 0f || cycleOffset == 0f || !float.IsFinite(cycleOffset))
+            return sampleTime;
+
+        float shifted = sampleTime + cycleOffset * duration;
+        if (loopTime || wrap == AnimationWrapMode.Loop)
+        {
+            float wrapped = shifted % duration;
+            if (wrapped < 0f) wrapped += duration;
+            return wrapped;
+        }
+        return Math.Clamp(shifted, 0f, duration);
     }
 
     /// <summary>

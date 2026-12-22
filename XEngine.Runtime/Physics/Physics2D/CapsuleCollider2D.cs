@@ -51,7 +51,7 @@ public sealed class CapsuleCollider2D : Collider2D
     {
         Rigidbody2D? rb = AttachedBody ?? GetComponent<Rigidbody2D>();
         float mass = rb != null ? rb.Mass : 1f;
-        GetWorldCapsule(out B2Vec2 c1, out B2Vec2 c2, out float r);
+        GetBodyLocalCapsule(out B2Vec2 c1, out B2Vec2 c2, out float r);
         float dx = c2.X - c1.X;
         float dy = c2.Y - c1.Y;
         float dist = Maths.Sqrt(dx * dx + dy * dy);
@@ -61,7 +61,7 @@ public sealed class CapsuleCollider2D : Collider2D
 
     protected override B2ShapeId CreateShape(B2BodyId bodyId, ref B2ShapeDef def)
     {
-        GetWorldCapsule(out B2Vec2 c1, out B2Vec2 c2, out float r);
+        GetBodyLocalCapsule(out B2Vec2 c1, out B2Vec2 c2, out float r);
         var capsule = new B2Capsule(c1, c2, r);
         return B2Shapes.b2CreateCapsuleShape(bodyId, ref def, ref capsule);
     }
@@ -91,7 +91,7 @@ public sealed class CapsuleCollider2D : Collider2D
         Debug.PopMatrix();
     }
 
-    private void GetWorldCapsule(out B2Vec2 center1, out B2Vec2 center2, out float worldRadius)
+    private void GetBodyLocalCapsule(out B2Vec2 center1, out B2Vec2 center2, out float worldRadius)
     {
         Float3 scale = Transform != null ? Transform.LossyScale : Float3.One;
         float sx = Maths.Abs(scale.X);
@@ -105,15 +105,15 @@ public sealed class CapsuleCollider2D : Collider2D
         float full = Maths.Max(height * along, worldRadius * 2f);
         float halfShaft = 0.5f * (full - 2f * worldRadius);
 
-        if (vertical)
-        {
-            center1 = new B2Vec2(Offset.X, Offset.Y - halfShaft);
-            center2 = new B2Vec2(Offset.X, Offset.Y + halfShaft);
-        }
-        else
-        {
-            center1 = new B2Vec2(Offset.X - halfShaft, Offset.Y);
-            center2 = new B2Vec2(Offset.X + halfShaft, Offset.Y);
-        }
+        Float2 center = LocalPointToBodyLocal(Offset);
+        float relAngle = GetBodyLocalAngleRad();
+        float c = Maths.Cos(relAngle);
+        float s = Maths.Sin(relAngle);
+
+        float ax = vertical ? -s * halfShaft : c * halfShaft;
+        float ay = vertical ? c * halfShaft : s * halfShaft;
+
+        center1 = new B2Vec2(center.X - ax, center.Y - ay);
+        center2 = new B2Vec2(center.X + ax, center.Y + ay);
     }
 }

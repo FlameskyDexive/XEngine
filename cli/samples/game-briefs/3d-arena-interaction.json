@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "name": "Arena Interaction",
+  "dimension": "3d",
+  "brief": "Move around a small arena, aim with the mouse, activate the target, and show the result in the HUD.",
+  "entryScene": "Scenes/ArenaInteraction.scene",
+  "controls": [
+    { "id": "move", "device": "keyboard", "binding": "WASD", "action": "move" },
+    { "id": "look", "device": "mouse", "binding": "delta", "action": "look" },
+    { "id": "activate", "device": "mouse", "binding": "Left", "action": "activate" }
+  ],
+  "assets": [
+    { "id": "player", "kind": "model3d", "prompt": "low-poly arena explorer", "provider": "mock", "required": true },
+    { "id": "target", "kind": "model3d", "prompt": "glowing arena target pedestal", "provider": "mock", "required": true },
+    { "id": "activate", "kind": "sfx", "prompt": "short energy activation sound", "provider": "mock", "required": false },
+    { "id": "theme", "kind": "music", "prompt": "short loop for a small sci-fi arena", "provider": "mock", "required": false }
+  ],
+  "build": { "platform": "desktop" },
+  "capture": { "width": 1280, "height": 720, "fps": 30, "frames": 90, "encodeVideo": false, "requireVideo": false },
+  "acceptance": {
+    "maxFrameTimeP95Ms": 33,
+    "maxDrawCalls": 1500,
+    "maxTriangles": 500000,
+    "requiredLogMarkers": ["ARENA_TARGET_ACTIVATED"],
+    "forbiddenLogPatterns": ["Error", "Exception"],
+    "requireJournal": true
+  }
+}

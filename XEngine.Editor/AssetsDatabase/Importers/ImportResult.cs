@@ -66,6 +66,18 @@ public class ImportContext
     // changes serialized references, so silently suffixing one would hide an importer bug.
     private readonly HashSet<string> _usedNames = [];
     private readonly HashSet<string> _usedStableSourceIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<EngineObject, string> _subAssetSourceIds = new(ReferenceEqualityComparer.Instance);
+
+    // The public SubAssets list is retained for importer compatibility. Only objects registered
+    // through AddSubAsset have a trustworthy source identity; never guess from Name or position.
+    internal string GetStableSourceId(EngineObject asset)
+    {
+        if (!_subAssetSourceIds.TryGetValue(asset, out string? sourceId)
+            || asset.AssetID != AssetEntry.DeriveSubAssetGuid(AssetGuid, sourceId)
+            || ReferenceEquals(asset, MainAsset))
+            throw new InvalidOperationException($"Unregistered or changed sub-asset identity in '{AbsolutePath}'.");
+        return sourceId;
+    }
 
     /// <summary>
     /// Add a sub-asset with a deterministic GUID derived from the parent GUID + unique name.
@@ -85,6 +97,9 @@ public class ImportContext
         ArgumentException.ThrowIfNullOrWhiteSpace(stableSourceId);
         ArgumentNullException.ThrowIfNull(asset);
 
+        if (_subAssetSourceIds.ContainsKey(asset) || ReferenceEquals(asset, MainAsset))
+            throw new InvalidOperationException($"Sub-asset instance is already registered in '{AbsolutePath}'.");
+
         if (!_usedStableSourceIds.Add(stableSourceId))
             throw new InvalidOperationException($"Duplicate sub-asset stable source id '{stableSourceId}' in '{AbsolutePath}'.");
 
@@ -97,6 +112,7 @@ public class ImportContext
             asset.Name = uniqueName;
 
         asset.AssetID = AssetEntry.DeriveSubAssetGuid(AssetGuid, stableSourceId);
+        _subAssetSourceIds.Add(asset, stableSourceId);
         SubAssets.Add(asset);
     }
 

@@ -44,6 +44,10 @@ public sealed class OrigamiRamp
 
     public static Color LerpColor(Color a, Color b, float t)
     {
+        // Preserve named/system colors when the endpoints are visually identical.
+        // Color equality includes the named-color state, while theme interpolation
+        // should remain identity-preserving for an unchanged token.
+        if (a.ToArgb() == b.ToArgb()) return a;
         if (t <= 0f) return a;
         if (t >= 1f) return b;
         int A = (int)(a.A + (b.A - a.A) * t);

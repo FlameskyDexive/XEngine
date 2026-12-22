@@ -110,6 +110,10 @@ public sealed class CinematicEffects : ImageEffect
 
     private Material _mat;
 
+    /// <summary>God rays sample the camera depth texture to restrict shafts to sky pixels.</summary>
+    public override RenderFeatureRequirements Requirements
+        => EnableGodRays ? RenderFeatureRequirements.Depth : RenderFeatureRequirements.None;
+
     public override void OnRenderEffect(RenderContext context)
     {
         _mat ??= new Material(Shader.LoadDefault(DefaultShader.CinematicEffects));
@@ -205,14 +209,19 @@ public sealed class CinematicEffects : ImageEffect
             _mat.SetInt("_GodRaySamples", Math.Clamp(GodRaySamples, 8, 128));
             _mat.SetFloat("_GodRayThreshold", GodRayThreshold);
 
-            // Project the sun direction into screen space
+            // Project the sun direction into screen space. Column-vector convention: VP = P * V.
             var camera = context.Camera;
             Float3 sunDir = GetSunDirection(camera);
-            Float4x4 vp = camera.ViewMatrix * camera.ProjectionMatrix;
+            Float4x4 vp = camera.ProjectionMatrix * camera.ViewMatrix;
             Float3 sunWorld = camera.Transform.Position - sunDir * 10000f;
             Float4 clip = Float4x4.TransformPoint(new Float4(sunWorld.X, sunWorld.Y, sunWorld.Z, 1.0f), vp);
-            Float2 sunScreen = new Float2(clip.X / clip.W * 0.5f + 0.5f, clip.Y / clip.W * 0.5f + 0.5f);
+            // Sun behind the camera: rays would stream from a mirrored point, so fade them out.
+            bool sunInFront = clip.W > 1e-4f;
+            float w = sunInFront ? clip.W : 1f;
+            Float2 sunScreen = new Float2(clip.X / w * 0.5f + 0.5f, clip.Y / w * 0.5f + 0.5f);
             _mat.SetVector("_SunScreenPos", sunScreen);
+            if (!sunInFront)
+                _mat.SetFloat("_GodRayIntensity", 0f);
 
             if (context.DepthNormals != null && context.DepthNormals.IsValid())
                 _mat.SetTexture("_CameraDepthTexture", context.DepthNormals.InternalDepth);

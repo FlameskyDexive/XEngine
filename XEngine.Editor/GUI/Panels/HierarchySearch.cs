@@ -8,6 +8,13 @@ using XEngine.Runtime;
 
 namespace XEngine.Editor.GUI.Panels;
 
+internal enum HierarchySearchMode
+{
+    All,
+    Name,
+    Type,
+}
+
 /// <summary>Unity-style Hierarchy search: name substring plus <c>t:Type</c> component filters.</summary>
 public readonly struct HierarchySearchQuery
 {
@@ -26,8 +33,21 @@ public static class HierarchySearch
 {
     private static readonly List<MonoBehaviour> s_compScratch = new();
 
-    public static HierarchySearchQuery Parse(string? raw)
+    public static HierarchySearchQuery Parse(string? raw) => Parse(raw, HierarchySearchMode.All);
+
+    internal static HierarchySearchQuery Parse(string? raw, HierarchySearchMode mode)
     {
+        if (mode == HierarchySearchMode.Name)
+            return new HierarchySearchQuery(raw?.Trim() ?? "", Array.Empty<string>());
+
+        if (mode == HierarchySearchMode.Type)
+        {
+            string type = raw?.Trim() ?? "";
+            if (type.StartsWith("t:", StringComparison.OrdinalIgnoreCase))
+                type = type[2..].Trim();
+            return new HierarchySearchQuery("", type.Length == 0 ? Array.Empty<string>() : new[] { type });
+        }
+
         if (string.IsNullOrWhiteSpace(raw))
             return new HierarchySearchQuery("", Array.Empty<string>());
 

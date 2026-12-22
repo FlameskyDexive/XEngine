@@ -69,68 +69,11 @@ public class AnimatorController : EngineObject
     /// Every <see cref="AnimationClip"/> reference this controller can reach — one per clip state, plus
     /// every child clip of each BlendTree state. Used for asset-bundle dependency extraction and for
     /// pre-loading (streaming) clips before the controller plays them, so playback doesn't stall.
+    /// Includes legacy clip inventory and repeated occurrences for batch extraction. A streaming
+    /// tree may leave this list incomplete; it is not an activation-readiness check.
     /// </summary>
     public virtual List<AssetRef<AnimationClip>> GetClipReferences()
-    {
-        var refs = new List<AssetRef<AnimationClip>>();
-        var layers = Layers;
-        if (layers.Count > 0)
-        {
-            for (int i = 0; i < layers.Count; i++)
-            {
-                Layer layer = layers[i];
-                if (layer.Root != null)
-                    CollectClipReferences(layer.Root, refs);
-                else
-                    CollectClipReferences(layer.States, refs);
-            }
-        }
-        else
-        {
-            CollectClipReferences(States, refs);
-        }
-        return refs;
-    }
-
-    private static void CollectClipReferences(StateMachine sm, List<AssetRef<AnimationClip>> refs)
-    {
-        CollectClipReferences(sm.States, refs);
-        var children = sm.StateMachines;
-        for (int i = 0; i < children.Count; i++)
-            CollectClipReferences(children[i], refs);
-    }
-
-    private static void CollectClipReferences(List<State> states, List<AssetRef<AnimationClip>> refs)
-    {
-        for (int i = 0; i < states.Count; i++)
-        {
-            State s = states[i];
-            BlendTree? bt = s.BlendTree?.Res;
-            if (bt != null)
-            {
-                CollectClipReferences(bt, refs);
-            }
-            else
-            {
-                refs.Add(s.Motion);
-                var extra = s.Motions;
-                for (int m = 0; m < extra.Count; m++)
-                    refs.Add(extra[m]);
-            }
-        }
-    }
-
-    private static void CollectClipReferences(BlendTree bt, List<AssetRef<AnimationClip>> refs)
-    {
-        var children = bt.Children;
-        for (int c = 0; c < children.Count; c++)
-        {
-            refs.Add(children[c].Clip);
-            BlendTree? nested = children[c].Tree.Res;
-            if (nested != null)
-                CollectClipReferences(nested, refs);
-        }
-    }
+        => AnimatorMotionResources.Collect(this, AnimatorMotionResources.Resolution.Inventory).Clips;
 
     /// <summary>One mixer input: a state machine, blend mode, weight, and optional AvatarMask.</summary>
     public class Layer
@@ -206,6 +149,14 @@ public class AnimatorController : EngineObject
         public string MirrorParameter = string.Empty;
         public string CycleOffsetParameter = string.Empty;
         public string TimeParameter = string.Empty;
+        /// <summary>Null preserves legacy string-only binding; false retains its name without driving speed.</summary>
+        public bool? SpeedParameterActive;
+        /// <summary>Null preserves legacy string-only binding; false retains its name without driving mirror.</summary>
+        public bool? MirrorParameterActive;
+        /// <summary>Null preserves legacy string-only binding; false retains its name without driving cycle offset.</summary>
+        public bool? CycleOffsetParameterActive;
+        /// <summary>Null preserves legacy string-only binding; false retains its name without driving motion time.</summary>
+        public bool? TimeParameterActive;
         /// <summary>The clip this state plays when <see cref="BlendTree"/> is null.</summary>
         public AssetRef<AnimationClip> Motion;
         /// <summary>Optional motion set for synced layers; compiler uses <see cref="Motion"/> or Motions[0].</summary>
@@ -220,8 +171,8 @@ public class AnimatorController : EngineObject
         public List<string> TransitionNames = new();
         /// <summary>Editor-canvas position (serialized for the Animator Window, M5).</summary>
         public float PosX, PosY;
-        /// <summary>Assembly-qualified or full type names of <see cref="StateMachineBehaviour"/> scripts on this state.</summary>
-        public List<string> Behaviours = new();
+        /// <summary>Serialized state behaviour instances; Echo still uses the Behaviours wire key.</summary>
+        public List<StateMachineBehaviourSlot> Behaviours = new();
         /// <summary>
         /// M61 — parameter curves: while this state plays, each listed parameter is driven by its
         /// curve sampled at the state's normalized time (Unity state parameter curves).

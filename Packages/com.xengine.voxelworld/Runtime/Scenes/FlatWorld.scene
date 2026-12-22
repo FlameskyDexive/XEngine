@@ -93,7 +93,7 @@
           },
           {
             "$id": 8,
-            "$type": "XEngine.Runtime.UniversalAdditionalCameraData, XEngine.Runtime",
+            "$type": "XEngine.Runtime.CommonAdditionalCameraData, XEngine.Runtime",
             "RenderShadows": true,
             "RenderPostProcessing": true,
             "Antialiasing": 0L,
@@ -191,7 +191,7 @@
           },
           {
             "$id": 13,
-            "$type": "XEngine.Runtime.UniversalAdditionalLightData, XEngine.Runtime",
+            "$type": "XEngine.Runtime.CommonAdditionalLightData, XEngine.Runtime",
             "UsePipelineSettings": true,
             "AdditionalLightsShadowResolutionTier": 1L,
             "SoftShadowQuality": 1L,

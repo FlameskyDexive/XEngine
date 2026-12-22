@@ -81,13 +81,26 @@ public sealed class SkeletonDataAsset : ScriptableObject
         SpineAtlasAsset? atlas,
         float scale = DefaultScale,
         bool isBinary = false)
+        => CreateRuntime(skeletonBytes, atlas != null ? [atlas] : [], scale, isBinary);
+
+    public static SkeletonDataAsset CreateRuntime(
+        byte[] skeletonBytes,
+        IReadOnlyList<SpineAtlasAsset> atlases,
+        float scale = DefaultScale,
+        bool isBinary = false)
     {
         var asset = ScriptableObject.CreateInstance<SkeletonDataAsset>();
         asset.Scale = scale;
         asset.IsBinary = isBinary;
         asset.SkeletonBytes = skeletonBytes ?? [];
-        if (atlas != null)
-            asset.AtlasAssets.Add(atlas);
+        if (atlases != null)
+        {
+            for (int i = 0; i < atlases.Count; i++)
+            {
+                if (atlases[i] != null)
+                    asset.AtlasAssets.Add(atlases[i]);
+            }
+        }
 
         SkeletonData data = asset.GetSkeletonData();
         ExposedList<global::Spine.Animation> animations = data.Animations;
@@ -96,6 +109,9 @@ public sealed class SkeletonDataAsset : ScriptableObject
         ExposedList<Skin> skins = data.Skins;
         for (int i = 0; i < skins.Count; i++)
             asset.SkinNames.Add(skins.Items[i].Name);
+        ExposedList<EventData> events = data.Events;
+        for (int i = 0; i < events.Count; i++)
+            asset.EventNames.Add(events.Items[i].Name);
         return asset;
     }
 
@@ -108,7 +124,8 @@ public sealed class SkeletonDataAsset : ScriptableObject
         for (int i = 0; i < AtlasAssets.Count; i++)
         {
             AssetRef<SpineAtlasAsset> atlasRef = AtlasAssets[i];
-            SpineAtlasAsset? atlasAsset = AssetDatabase.Get(atlasRef.AssetID) as SpineAtlasAsset;
+            SpineAtlasAsset? atlasAsset = atlasRef.ResWeak
+                ?? (atlasRef.AssetID != Guid.Empty ? AssetDatabase.Get(atlasRef.AssetID) as SpineAtlasAsset : null);
             if (atlasAsset == null || string.IsNullOrEmpty(atlasAsset.AtlasText))
                 continue;
             atlases.Add(atlasAsset.CreateAtlas(new SpineRuntimeTextureLoader(atlasAsset)));

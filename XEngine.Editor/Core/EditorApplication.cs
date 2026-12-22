@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -9,6 +9,7 @@ using XEngine.Editor.GUI.Popups;
 using XEngine.Editor.GUI.Panels;
 using XEngine.Editor.GUI.PropertyEditors;
 using XEngine.Editor.GUI.SceneView;
+using XEngine.Editor.Inspector;
 using XEngine.Editor.Importers;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Scripting;
@@ -92,6 +93,31 @@ public class EditorApplication : Game
     private bool _pendingProjectInitialization;
     private IDisposable? _origamiScope;
     private readonly EditorFrameScheduler _frameScheduler = new();
+    private EditorAssetBackend? _subscribedAssetBackend;
+    private bool _mainFrameAllowsTooltipContentFollowUp;
+    private bool _mainTooltipAwaitingPresent;
+    private long _mainPresentCountBeforeTooltipFrame;
+    private readonly List<ModelSourceUnitCaptionProvider> _modelUnitProviders = new();
+
+    // Main-thread-only registrations. Panel cleanup unregisters synchronously on close/reload.
+    internal void RegisterModelUnitProvider(ModelSourceUnitCaptionProvider provider)
+    {
+        if (!_modelUnitProviders.Contains(provider)) _modelUnitProviders.Add(provider);
+    }
+    internal void UnregisterModelUnitProvider(ModelSourceUnitCaptionProvider provider)
+        => _modelUnitProviders.Remove(provider);
+    internal bool IsModelUnitPanelVisible(DockPanel panel)
+    {
+        for (int i = 0; i < _workspace.Hosts.Count; i++)
+            if (_workspace.Hosts[i].IsVisible && _workspace.Hosts[i].IsPanelVisible(panel)) return true;
+        return false;
+    }
+    private void TickModelUnitProviders()
+    {
+        // A provider may remove itself (for example when its panel becomes hidden).
+        for (int i = _modelUnitProviders.Count - 1; i >= 0; i--)
+            _modelUnitProviders[i].Tick();
+    }
     private readonly EditorShellPaint _shellPaint = new();
     private const string LayoutFileExtension = ".xlayout";
     private string _activeLayoutName = "Default";
@@ -101,6 +127,8 @@ public class EditorApplication : Game
     private bool _startupSelectionApplied;
     private bool _startupVisibilityApplied;
     private double _lastAssetTickWarnUnscaled;
+    private long _lastIdleSweepPresentCount = -1;
+    private long _lastAssetTickUtcTicks;
 
     private string _curDefaultFont;
     private string _curDefaultBoldFont;
@@ -135,8 +163,7 @@ public class EditorApplication : Game
     // Play mode state
     private Echo.EchoObject? _savedEditorScene;
     private bool _isUnloadingPlayScene;
-    private int _savedActiveTabIndex = -1;
-    private DockNode? _savedActiveTabNode;
+    private readonly EditorPlayViewState _playViewState = new();
     private TimeData? _savedEditorTime;
 
 
@@ -194,7 +221,7 @@ public class EditorApplication : Game
         Core.BugReport.CrashHandler.Install();
 
         // Editor quality tier: smaller shadow atlas + Preview defaults.
-        // Empty scenes still skip atlas entirely (see UniversalRenderPipeline / NeedsShadowAtlas).
+        // Empty scenes still skip atlas entirely (see StandardRenderPipeline / NeedsShadowAtlas).
         Runtime.Rendering.QualitySettings.ApplyEditorDefaults();
 
         InitializeFont();
@@ -208,6 +235,10 @@ public class EditorApplication : Game
         // fallback resolution order.
         EditorTheme.FontIconOutline = LoadFallbackFont("XEngine.Editor.Resources.fa-regular-400.ttf");
         EditorTheme.FontIconSolid   = LoadFallbackFont("XEngine.Editor.Resources.fa-solid-900.ttf");
+        // Inline glyphs inherit the body's size unit; explicit icon handles above keep their
+        // historical dimensions. These two faces are owned once by the editor fallback chain.
+        LoadFallbackFont("XEngine.Editor.Resources.fa-regular-400.ttf", Scribe.FontSizeMode.Em);
+        LoadFallbackFont("XEngine.Editor.Resources.fa-solid-900.ttf", Scribe.FontSizeMode.Em);
 
         // Load CJK/international fallback fonts from system for localization support
         LoadSystemFallbackFonts();
@@ -216,6 +247,8 @@ public class EditorApplication : Game
         _ = EditorSettings.Instance; // triggers load + ApplyTheme
 
         _dockSpace = new DockSpace(CreateDefaultLayout());
+        DockSpace.OnPanelGuiException = static (panel, ex) =>
+            Runtime.Debug.LogError($"[{panel.GetType().Name}] Panel OnGUI exception isolated:\n{ex}");
         _nativeSurfaceManager = new EditorNativeSurfaceManager(_workspace, Window.InternalWindow);
         _workspace.TryCreateHost = _nativeSurfaceManager.TryCreate;
         _workspace.ReleaseHost = _nativeSurfaceManager.Release;
@@ -371,7 +404,7 @@ public class EditorApplication : Game
 
             // No path yet - prompt for one, but never interrupt an unattended auto-save.
             if (!SaveManager.IsAutoSave)
-                PromptSaveAs();
+                SceneFileCommands.Save(saveAs: true);
             return null;
         };
         SaveManager.OnSave += () =>
@@ -413,6 +446,8 @@ public class EditorApplication : Game
                 _mainSurfaceHost.IsVisible = visible;
                 if (visible)
                     _mainSurfaceHost.FrameScheduler.Invalidate(EditorSurfaceDirtyReason.Window);
+                if (PaperInstance is { } paper)
+                    OrigamiUI.TooltipSystem.SetSurfaceFocused(paper, visible && Window.IsFocused);
             }
 
             if (_persistWindowPlacement)
@@ -426,6 +461,8 @@ public class EditorApplication : Game
         };
 
         Window.FocusChanged += OnEditorSurfaceFocusChanged;
+        Window.PostRender += OnMainPaperPostRender;
+        Window.PostPresent += OnMainPaperPostPresent;
         Window.Resize += size =>
         {
             if (_mainSurfaceHost != null)
@@ -483,15 +520,15 @@ public class EditorApplication : Game
     {
         if (EditorTheme.DefaultFont != null) return;
 
-        // Body text uses Geist Medium (500): at 13px the Regular cut's ~1px stems lose coverage
-        // through the SDF distance field (DistanceRange=4 spans the whole stem), rendering as
-        // gray fuzz. Medium's ~1.3px stems survive the field and read solid. (2026-08 clarity pass)
-        EditorTheme.DefaultFont  = LoadBundledFont("Geist-Medium.ttf");
-        EditorTheme.FontMedium   = LoadBundledFont("Geist-Medium.ttf");
-        EditorTheme.FontSemiBold = LoadBundledFont("Geist-SemiBold.ttf");
-        EditorTheme.DefaultBoldFont = LoadBundledFont("Geist-Bold.ttf");
-        EditorTheme.FontMono     = LoadBundledFont("JetBrainsMono-Regular.ttf");
-        EditorTheme.FontDisplay  = LoadBundledFont("SpaceGrotesk-Bold.ttf");
+        // Unity7's embedded body/bold faces use em-sized text. Keep the font unit on
+        // each immutable face so existing gameplay and explicitly sized icons stay compatible.
+        EditorTheme.DefaultFont = LoadBundledFont("Inter-Regular.ttf", Scribe.FontSizeMode.Em);
+        EditorTheme.DefaultBoldFont = LoadBundledFont("Inter-SemiBold.ttf", Scribe.FontSizeMode.Em);
+        EditorTheme.FontMedium = EditorTheme.DefaultFont;
+        EditorTheme.FontSemiBold = EditorTheme.DefaultBoldFont;
+        EditorTheme.FontMono = LoadBundledFont("ConsoleRobotoMono-Regular.ttf", Scribe.FontSizeMode.Em)
+            ?? LoadBundledFont("JetBrainsMono-Regular.ttf", Scribe.FontSizeMode.Em);
+        EditorTheme.FontDisplay = LoadBundledFont("SpaceGrotesk-Bold.ttf", Scribe.FontSizeMode.Em);
         EditorTheme.FontLogo     = LoadBundledFont("Audiowide-Regular.ttf");
 
         _curDefaultFont = EditorTheme.DefaultFontName;
@@ -499,9 +536,16 @@ public class EditorApplication : Game
 
         // Rebuild the pushed Origami theme now that fonts exist.
         EditorTheme.SyncOrigami(0f);
+        ApplyFontRenderMode(EditorSettings.Instance.PixelGridFontRasterization);
     }
 
-    private static XEngine.Scribe.FontFile? LoadBundledFont(string fileName)
+    public void ApplyFontRenderMode(bool pixelGridEnabled)
+    {
+        PaperInstance?.Canvas?.SetPixelGridFontRasterization(pixelGridEnabled);
+    }
+
+    private static XEngine.Scribe.FontFile? LoadBundledFont(string fileName,
+        Scribe.FontSizeMode sizeMode = Scribe.FontSizeMode.PixelHeight)
     {
         using var stream = GetEmbeddedResource(fileName);
         if (stream == null)
@@ -509,7 +553,7 @@ public class EditorApplication : Game
             Runtime.Debug.LogWarning($"Missing bundled font: {fileName}");
             return null;
         }
-        return new XEngine.Scribe.FontFile(stream);
+        return new XEngine.Scribe.FontFile(stream, sizeMode);
     }
 
     protected override void PreparePaperFrame()
@@ -570,11 +614,11 @@ public class EditorApplication : Game
                     Toasts.Warning(Loc.Get("save.cant_play_mode"),
                         Loc.Get("save.cant_play_mode_msg"));
                 else
-                    PromptSaveAs();
+                    SceneFileCommands.Save(saveAs: true);
             }
             else if (ShortcutManager.IsPressed("Global/NewScene"))
             {
-                EditorSceneManager.NewScene();
+                SceneFileCommands.New();
             }
             else if (ShortcutManager.IsPressed("Global/Undo"))
             {
@@ -601,6 +645,10 @@ public class EditorApplication : Game
             else if (ShortcutManager.IsPressed("Global/Step"))
             {
                 StepOneFrame();
+            }
+            else if (ShortcutManager.IsPressed("Global/QuickSearch"))
+            {
+                GUI.Panels.QuickSearchWindow.OpenOrFocus();
             }
         }
 
@@ -770,36 +818,170 @@ public class EditorApplication : Game
             .BackgroundColor(EditorTheme.Toolbar).Enter())
         {
             _shellPaint.AttachToolbar(paper);
+            DrawHeaderLeft(paper, w, toolH, font);
             DrawPlayPill(paper, w, toolH, font);
             DrawHeaderStatus(paper, w, toolH, font);
         }
     }
 
-    /// <summary>Centered rounded "pill" holding the play / pause / step transport buttons.</summary>
+    /// <summary>Unity 7 Beta main toolbar left cluster: [XEngine brand menu | VCS/Git branch | Packages | AI/MCP].</summary>
+    private void DrawHeaderLeft(Paper paper, float w, float band, XEngine.Scribe.FontFile font)
+    {
+        float clH = HeaderChipHeight;
+        float pad = EditorTheme.DockPadding;
+        float r = EditorTheme.Roundness;
+
+        GitInfo.Poll();
+        string gitLabel = !GitInfo.GitInstalled
+            ? "No Git"
+            : (!GitInfo.IsRepository ? "No Repo" : (GitInfo.Branch.Length <= 14 ? GitInfo.Branch : GitInfo.Branch[..13] + "..."));
+        var gitIconColor = GitInfo.IsRepository
+            ? (GitInfo.HasChanges ? EditorTheme.Amber400 : EditorTheme.Green400)
+            : EditorTheme.InkDim;
+        string gitTip = GitInfo.IsRepository
+            ? (GitInfo.HasChanges ? $"Git: {GitInfo.Branch} (modified)" : $"Git: {GitInfo.Branch} (clean)")
+            : "Version Control (Git)";
+
+        bool mcpActive = AiServer != null;
+        var mcpDotColor = mcpActive ? EditorTheme.Green400 : EditorTheme.InkDim;
+
+        using (paper.Row("hdr_left").PositionType(PositionType.SelfDirected)
+            .Width(UnitValue.Auto).Height(clH)
+            .Margin(UnitValue.Pixels(pad), UnitValue.StretchOne, UnitValue.StretchOne, UnitValue.StretchOne)
+            .RowBetween(4).Enter())
+        {
+            // Brand menu (XEngine logo + chevron)
+            using (paper.Row("hdr_brand").Width(UnitValue.Auto).Height(clH).Rounded(r)
+                .Padding(6, 6, 0, 0).RowBetween(5)
+                .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                .Tooltip($"XEngine {EngineVersion}")
+                .OnClick(0, (_, _) => Origami.ContextMenu(
+                    (float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildBrandMenu))
+                .Enter())
+            {
+                paper.Box("hdr_brand_ico").Width(14).Height(clH).IsNotInteractable()
+                    .Icon(paper, EditorIcons.XEngineLogo, EditorTheme.Ink500, size: 13f);
+                paper.Box("hdr_brand_txt").Width(UnitValue.Auto).Height(clH).IsNotInteractable()
+                    .Text("XEngine", font).TextColor(EditorTheme.Ink500).FontSize(EditorTheme.FontSizeSmall)
+                    .Alignment(TextAlignment.MiddleLeft);
+                paper.Box("hdr_brand_chv").Width(10).Height(clH).IsNotInteractable()
+                    .Text(EditorIcons.ChevronDown, font).TextColor(EditorTheme.Ink300).FontSize(9f)
+                    .Alignment(TextAlignment.MiddleCenter);
+            }
+
+            // VCS / Git branch status pill
+            using (paper.Row("hdr_vcs").Width(UnitValue.Auto).Height(clH).Rounded(r)
+                .Padding(6, 6, 0, 0).RowBetween(5)
+                .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                .Tooltip(gitTip)
+                .OnClick(0, (_, _) => Toasts.Info("Version Control", gitTip))
+                .Enter())
+            {
+                paper.Box("hdr_vcs_ico").Width(12).Height(clH).IsNotInteractable()
+                    .Text(EditorIcons.CodeBranch, font).TextColor(gitIconColor).FontSize(11f)
+                    .Alignment(TextAlignment.MiddleCenter);
+                paper.Box("hdr_vcs_txt").Width(UnitValue.Auto).Height(clH).IsNotInteractable()
+                    .Text(gitLabel, font).TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
+                    .Alignment(TextAlignment.MiddleLeft);
+            }
+
+            // Packages shortcut button
+            using (paper.Row("hdr_pkgs").Width(UnitValue.Auto).Height(clH).Rounded(r)
+                .Padding(6, 6, 0, 0).RowBetween(5)
+                .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                .Tooltip("Package Manager")
+                .OnClick(0, (_, _) => OpenPanel(typeof(PackageManagerPanel)))
+                .Enter())
+            {
+                paper.Box("hdr_pkgs_ico").Width(12).Height(clH).IsNotInteractable()
+                    .Text(EditorIcons.Cubes, font).TextColor(EditorTheme.Ink400).FontSize(11f)
+                    .Alignment(TextAlignment.MiddleCenter);
+                paper.Box("hdr_pkgs_txt").Width(UnitValue.Auto).Height(clH).IsNotInteractable()
+                    .Text("Packages", font).TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
+                    .Alignment(TextAlignment.MiddleLeft);
+            }
+
+            // AI / MCP server status pill
+            using (paper.Row("hdr_mcp").Width(UnitValue.Auto).Height(clH).Rounded(r)
+                .Padding(6, 6, 0, 0).RowBetween(5)
+                .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                .Tooltip(mcpActive ? "AI / MCP In-Process Server: Connected" : "AI / MCP Server: Offline (launch with --serve)")
+                .OnClick(0, (_, _) => Toasts.Info("AI / MCP", mcpActive ? "In-process MCP server active." : "Offline mode (pass --serve to enable live MCP)."))
+                .Enter())
+            {
+                paper.Box("hdr_mcp_dot").Width(6).Height(6).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+                    .Rounded(3).BackgroundColor(mcpDotColor).IsNotInteractable();
+                paper.Box("hdr_mcp_ico").Width(12).Height(clH).IsNotInteractable()
+                    .Text(EditorIcons.WandMagicSparkles, font).TextColor(EditorTheme.Ink400).FontSize(11f)
+                    .Alignment(TextAlignment.MiddleCenter);
+                paper.Box("hdr_mcp_txt").Width(UnitValue.Auto).Height(clH).IsNotInteractable()
+                    .Text("AI/MCP", font).TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
+                    .Alignment(TextAlignment.MiddleLeft);
+            }
+        }
+    }
+
+    private void BuildBrandMenu(ContextBuilder ctx)
+    {
+        ctx.Item("About XEngine", () => GUI.Popups.AboutDialog.Open(), icon: EditorIcons.Info);
+        ctx.Separator();
+        ctx.Item("Project Settings...", () => OpenPanel(typeof(ProjectSettingsPanel)), icon: EditorIcons.Gear);
+        ctx.Item("Preferences...", () => OpenPanel(typeof(PreferencesPanel)), icon: EditorIcons.Sliders);
+        ctx.Separator();
+        ctx.Item("Open Project Launcher...", () => ReturnToLauncher(), icon: EditorIcons.FolderOpen);
+    }
+
+    private void BuildHelpQuickMenu(ContextBuilder ctx)
+    {
+        ctx.Item("Quick Search...", () => QuickSearchWindow.OpenOrFocus(), icon: EditorIcons.MagnifyingGlass, shortcut: "Ctrl+K");
+        ctx.Item("Shortcuts...", () => OpenPanel(typeof(PreferencesPanel)), icon: EditorIcons.Keyboard);
+        ctx.Separator();
+        ctx.Item("Report a Bug...", () => GUI.Popups.BugReporterDialog.Open(), icon: EditorIcons.Bug);
+        ctx.Item("About XEngine", () => GUI.Popups.AboutDialog.Open(), icon: EditorIcons.Info);
+    }
+
+    /// <summary>Unity 7 Beta centered monochrome #505050 transport capsule: [Play | Pause | Step].
+    /// Active Play/Pause states illuminate to Unity Blue (#0E548A).</summary>
     private void DrawPlayPill(Paper paper, float w, float band, XEngine.Scribe.FontFile font)
     {
+        float r = EditorTheme.Roundness;
+        bool isPlaying = Application.IsPlaying;
+        bool isPaused = Application.IsPaused;
+
         using (paper.Row("play_pill").PositionType(PositionType.SelfDirected)
-            .Size(UnitValue.Auto).Rounded(EditorTheme.Roundness)
+            .Size(UnitValue.Auto).Height(HeaderChipHeight).Rounded(r)
             .Margin(UnitValue.StretchOne)
-            .BackdropBlur(Origami.Current.Metrics.WindowBackdropBlur)
-            // Unity 6.7's transport cluster is one raised #505050 block on the near-black strip.
-            .BackgroundColor(EditorTheme.Neutral600).BorderColor(EditorTheme.BorderSoft).BorderWidth(1)
+            .BackgroundColor(EditorTheme.Neutral600)
+            .BorderColor(EditorTheme.BorderSoft).BorderWidth(1)
             .Enter())
         {
-            // Ghost buttons tint their icon by variant: green Play when stopped, red Stop while playing,
-            // amber Pause when paused; step stays neutral.
-            var play = Origami.IconButton(paper, "btn_play", Application.IsPlaying ? EditorIcons.CircleStop_I : EditorIcons.Play_I)
-                .OnClick(() => { if (Application.IsPlaying) ExitPlayMode(); else EnterPlayMode(); })
-                .Style(ButtonStyle.Ghost);
-            if (Application.IsPlaying) play.Danger(); else play.Success();
-            play.Show();
+            var playBg = isPlaying ? EditorTheme.Selected : System.Drawing.Color.Transparent;
+            var playHover = isPlaying ? EditorTheme.Selected : EditorTheme.Hover;
+            paper.Box("btn_play").Width(30).Height(HeaderChipHeight - 2).Rounded(r - 1)
+                .BackgroundColor(playBg)
+                .Hovered.BackgroundColor(playHover).End()
+                .Icon(paper, EditorIcons.Play_I, isPlaying ? System.Drawing.Color.White : EditorTheme.Ink500, size: 11f)
+                .Tooltip(isPlaying ? "Exit Play Mode (Ctrl+P)" : "Play (Ctrl+P)")
+                .OnClick(0, (_, _) => { if (Application.IsPlaying) ExitPlayMode(); else EnterPlayMode(); });
 
-            var pause = Origami.IconButton(paper, "btn_pause", EditorIcons.Pause_I, TogglePause).Style(ButtonStyle.Ghost);
-            if (Application.IsPaused) pause.Warning();
-            pause.Show();
+            paper.Box("play_div1").Width(1).Height(HeaderChipHeight - 2).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
 
-            Origami.IconButton(paper, "btn_step", EditorIcons.ForwardStep_I, StepOneFrame)
-                .Style(ButtonStyle.Ghost).Show();
+            var pauseBg = isPaused ? EditorTheme.Selected : System.Drawing.Color.Transparent;
+            var pauseHover = isPaused ? EditorTheme.Selected : EditorTheme.Hover;
+            paper.Box("btn_pause").Width(30).Height(HeaderChipHeight - 2)
+                .BackgroundColor(pauseBg)
+                .Hovered.BackgroundColor(pauseHover).End()
+                .Icon(paper, EditorIcons.Pause_I, isPaused ? System.Drawing.Color.White : EditorTheme.Ink500, size: 11f)
+                .Tooltip("Pause (Ctrl+Shift+P)")
+                .OnClick(0, (_, _) => TogglePause());
+
+            paper.Box("play_div2").Width(1).Height(HeaderChipHeight - 2).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
+
+            paper.Box("btn_step").Width(30).Height(HeaderChipHeight - 2).Rounded(r - 1)
+                .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                .Icon(paper, EditorIcons.ForwardStep_I, EditorTheme.Ink500, size: 11f)
+                .Tooltip("Step (Ctrl+Alt+P)")
+                .OnClick(0, (_, _) => StepOneFrame());
         }
     }
 
@@ -912,77 +1094,96 @@ public class EditorApplication : Game
             $"{Project.Current.Name} - {scene} - Windows, Mac, Linux - XEngine {EngineVersion} - <{GraphicsBackendApiName}>";
     }
 
+    /// <summary>Unity 7 Beta main toolbar right cluster:
+    /// [&lt; &gt; Selection History | Activity | Search (Ctrl+K) | Layout ▾ | ? Help].
+    /// Compact FPS/ms telemetry now lives at the right end of the bottom StatusBar.</summary>
     private void DrawHeaderStatus(Paper paper, float w, float band, XEngine.Scribe.FontFile font)
     {
         float clH = HeaderChipHeight;
         float pad = EditorTheme.DockPadding;
-        float rectPadX = 10f, dot = 8f;
+        float r = EditorTheme.Roundness;
 
-        int fps = _statusFpsShown < 0 ? _dispFps : _statusFpsShown;
-        string fpsNum = _statusFpsNumText;
-        string msText = _statusMsText;
-        string sustainedText = _statusSustainedText;
-        int cap = _dispSustainedFps;
-        // Dot reflects DELIVERED rate; dim when on-demand throttling hides it (not a perf fault).
-        var dotColor = fps >= 50 ? EditorTheme.Green400 : (fps >= 25 ? EditorTheme.Amber400 : EditorTheme.Red400);
+        bool canBack = Selection.CanNavigateBack;
+        bool canFwd = Selection.CanNavigateForward;
+        bool hasProgress = Core.Progress.EditorProgress.Snapshot().TopPopup != null;
 
-
-
-
-        // Cluster pinned to the right edge and vertically centered by margins; every child auto-sizes to
-        // its text, so there's no width math or MeasureText.
         using (paper.Row("hdr_status").PositionType(PositionType.SelfDirected)
             .Width(UnitValue.Auto).Height(clH)
-            .Margin(UnitValue.StretchOne, UnitValue.Pixels(pad), UnitValue.StretchOne, UnitValue.StretchOne).RowBetween(6).Enter())
+            .Margin(UnitValue.StretchOne, UnitValue.Pixels(pad), UnitValue.StretchOne, UnitValue.StretchOne)
+            .RowBetween(4).Enter())
         {
-            // FPS chip: [glowing dot + count] left-anchored, [FPS + X.Xms] right-anchored, spacer between.
-            // Auto width with a 120px floor lets the count grow into the spacer without moving anything.
-            // Flat on the toolbar strip (Unity 6.7's right-side controls have no chip fill).
-            using (paper.Row("hs_fps").Width(UnitValue.Auto).MinWidth(UnitValue.Pixels(120)).Height(clH).Rounded(7)
-                .Padding(rectPadX, rectPadX, 0, 0).Enter())
+            // Selection History (< >)
+            using (paper.Row("hdr_hist").Width(UnitValue.Auto).Height(clH).Rounded(r)
+                .BackgroundColor(EditorTheme.Neutral500).BorderColor(EditorTheme.BorderSoft).BorderWidth(1)
+                .Enter())
             {
-                paper.Box("hs_fps_dot").Width(dot).Height(dot).Margin(0, 7, UnitValue.StretchOne, UnitValue.StretchOne).Rounded(dot / 2f)
-                    .BackgroundColor(dotColor).Glow(0, 0, 8, 0, dotColor).IsNotInteractable();
-                paper.Box("hs_fps_num").Width(UnitValue.Auto).Height(clH).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                    .Text(fpsNum, font).TextColor(EditorTheme.Ink500).FontSize(EditorTheme.FontSize)
-                    .Alignment(TextAlignment.MiddleLeft);
-                paper.Box("hs_fps_sp").Height(1).IsNotInteractable();
-                paper.Box("hs_fps_lbl").Width(UnitValue.Auto).Height(clH).Margin(0, 4, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                    .Text("FPS", font).TextColor(EditorTheme.Ink300).FontSize(EditorTheme.FontSizeSmall)
-                    .Alignment(TextAlignment.MiddleRight);
-                paper.Box("hs_fps_sus").Width(UnitValue.Auto).Height(clH).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                    .Text($"可达 {sustainedText}", font).TextColor(EditorTheme.Ink300).FontSize(EditorTheme.FontSizeSmall)
-                    .Alignment(TextAlignment.MiddleRight);
-                paper.Box("hs_fps_ms").Width(UnitValue.Auto).MinWidth(UnitValue.Pixels(33)).Height(clH).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                    .Text(msText, font).TextColor(EditorTheme.Ink300).FontSize(EditorTheme.FontSizeSmall)
-                    .Alignment(TextAlignment.MiddleRight);
+                paper.Box("hdr_hist_back").Width(22).Height(clH - 2).Rounded(r - 1)
+                    .Hovered.BackgroundColor(canBack ? EditorTheme.Hover : System.Drawing.Color.Transparent).End()
+                    .Text(EditorIcons.ChevronLeft, font)
+                    .TextColor(canBack ? EditorTheme.Ink500 : EditorTheme.InkDim)
+                    .FontSize(10f).Alignment(TextAlignment.MiddleCenter)
+                    .Tooltip("Previous Selection")
+                    .OnClick(0, (_, _) => Selection.NavigateBack());
+
+                paper.Box("hdr_hist_div").Width(1).Height(clH - 2).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
+
+                paper.Box("hdr_hist_fwd").Width(22).Height(clH - 2).Rounded(r - 1)
+                    .Hovered.BackgroundColor(canFwd ? EditorTheme.Hover : System.Drawing.Color.Transparent).End()
+                    .Text(EditorIcons.ChevronRight, font)
+                    .TextColor(canFwd ? EditorTheme.Ink500 : EditorTheme.InkDim)
+                    .FontSize(10f).Alignment(TextAlignment.MiddleCenter)
+                    .Tooltip("Next Selection")
+                    .OnClick(0, (_, _) => Selection.NavigateForward());
             }
 
-
-
-            paper.Box("hs_cog").Width(clH).Height(clH).Rounded(7)
+            // Activity / Background jobs button
+            paper.Box("hdr_activity").Width(24).Height(clH).Rounded(r)
                 .Hovered.BackgroundColor(EditorTheme.Hover).End()
-                .Text(EditorIcons.Gear, font).TextColor(EditorTheme.Ink400)
-                .Hovered.TextColor(EditorTheme.Ink500).End()
-                .FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleCenter)
-                .OnClick(0, (_, _) => OpenPanel(typeof(ProjectSettingsPanel)));
+                .Text(EditorIcons.BarsProgress, font)
+                .TextColor(hasProgress ? EditorTheme.AccentText : EditorTheme.Ink400)
+                .FontSize(12f).Alignment(TextAlignment.MiddleCenter)
+                .Tooltip("Background Activity & Asset Database")
+                .OnClick(0, (_, _) => OpenPanel(typeof(AssetDatabasePanel)));
 
+            // Quick Search (Ctrl+K)
+            paper.Box("hdr_search").Width(24).Height(clH).Rounded(r)
+                .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                .Text(EditorIcons.MagnifyingGlass, font)
+                .TextColor(EditorTheme.Ink400)
+                .Hovered.TextColor(EditorTheme.Ink500).End()
+                .FontSize(12f).Alignment(TextAlignment.MiddleCenter)
+                .Tooltip("Quick Search (Ctrl+K)")
+                .OnClick(0, (_, _) => QuickSearchWindow.OpenOrFocus());
+
+            // Layout dropdown (Unity 7 compact button)
             string layoutButtonName = _activeLayoutName.Length <= 12
                 ? _activeLayoutName : _activeLayoutName[..11] + "...";
             if (layoutButtonName != _statusLayoutKey)
             {
                 _statusLayoutKey = layoutButtonName;
-                _statusLayoutText = $"Layout: {layoutButtonName} {EditorIcons.ChevronDown}";
+                _statusLayoutText = $"{layoutButtonName}  {EditorIcons.ChevronDown}";
             }
-            paper.Box("hdr_layout_btn").Width(148).Height(clH).Rounded(7)
-                .Padding(9, 9, 0, 0)
-                .Hovered.BackgroundColor(EditorTheme.Hover).End()
+            paper.Box("hdr_layout_btn").Width(UnitValue.Auto).MinWidth(UnitValue.Pixels(76)).Height(clH).Rounded(r)
+                .Padding(8, 8, 0, 0)
+                .BackgroundColor(EditorTheme.Neutral600).BorderColor(EditorTheme.BorderSoft).BorderWidth(1)
+                .Hovered.BackgroundColor(EditorTheme.Neutral700).End()
                 .Text(_statusLayoutText, font)
-                .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
+                .TextColor(EditorTheme.Ink500).FontSize(EditorTheme.FontSizeSmall)
                 .Alignment(TextAlignment.MiddleCenter)
-                .Tooltip("Layout")
+                .Tooltip("Editor Layout")
                 .OnClick(0, (_, _) => Origami.ContextMenu(
                     (float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildLayoutMenu));
+
+            // Help (?) quick button
+            paper.Box("hdr_help").Width(24).Height(clH).Rounded(r)
+                .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                .Text(EditorIcons.CircleQuestion, font)
+                .TextColor(EditorTheme.Ink400)
+                .Hovered.TextColor(EditorTheme.Ink500).End()
+                .FontSize(12f).Alignment(TextAlignment.MiddleCenter)
+                .Tooltip("Help & Shortcuts")
+                .OnClick(0, (_, _) => Origami.ContextMenu(
+                    (float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildHelpQuickMenu));
         }
     }
 
@@ -1089,7 +1290,8 @@ public class EditorApplication : Game
             }
             else
             {
-                ctx.Item(label, item.OnClick ?? (() => { }), enabled, icon: item.Icon, on: item.IsCheckedFunc?.Invoke() ?? false);
+                ctx.Item(label, item.OnClick ?? (() => { }), enabled, icon: item.Icon,
+                    shortcut: item.Shortcut, on: item.IsCheckedFunc?.Invoke() ?? false);
             }
         }
     }
@@ -1157,8 +1359,10 @@ public class EditorApplication : Game
             .BackgroundColor(EditorTheme.Toolbar).Enter())
         {
             _shellPaint.AttachStatus(paper);
-            // ---------- Column 1: console (last log on the left, counters on the right) ----------
-            using (paper.Row("sb_console").Width(UnitValue.StretchOne).Height(sh).Padding(pad, pad, 0, 0).Enter())
+            // ---------- Column 1: console (last log on the left, counters on the right; click opens Console) ----------
+            using (paper.Row("sb_console").Width(UnitValue.StretchOne).Height(sh).Padding(pad, pad, 0, 0)
+                .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                .OnClick(0, (_, _) => OpenPanel(typeof(ConsolePanel))).Enter())
             {
                 var last = ConsolePanel.LastLog();
                 if (last.HasValue)
@@ -1203,50 +1407,37 @@ public class EditorApplication : Game
             // ---------- Column 2.5: background-task progress (Unity-style status-bar spinner) ----------
             StatusBarProgressCell.Draw(paper);
 
-            // ---------- Column 3: editor stats on the left, graphics backend + Git on the right ----------
-            using (paper.Row("sb_stats").Height(sh).Padding(pad, pad, 0, 0).Enter())
+            // ---------- Column 3: selection, memory, compact FPS/ms readout (moved from top toolbar), backend ----------
+            using (paper.Row("sb_stats").Width(UnitValue.Auto).Height(sh).Padding(pad, pad, 0, 0).RowBetween(6).Enter())
             {
                 long memMb = _dispMemMb;
                 GlyphCell("sb_sel", EditorIcons.ArrowPointer, EditorTheme.Ink300, Selection.Count.ToString(), dim, Loc.Get("editor.stat_selected"));
                 GlyphCell("sb_mem", EditorIcons.Microchip, EditorTheme.Ink300, $"{memMb} MB", dim, Loc.Get("editor.stat_memory"));
 
-                paper.Box("sb_stats_spacer");
-
+                if (EditorSettings.Instance.ShowStatusBarPerf)
+                {
+                    Divider("sb_div_perf");
+                    int fps = _statusFpsShown < 0 ? _dispFps : _statusFpsShown;
+                    var fpsColor = fps >= 50 ? EditorTheme.Ink400 : (fps >= 25 ? EditorTheme.Amber400 : EditorTheme.Red400);
+                    paper.Box("sb_perf").Width(UnitValue.Auto).Height(sh).Margin(4, 4, 0, 0)
+                        .Text($"{_statusFpsNumText} FPS  ({_statusMsText})", font)
+                        .TextColor(fpsColor).FontSize(fs).Alignment(PaperUI.TextAlignment.MiddleRight)
+                        .Tooltip($"Present: {_statusFpsNumText} FPS | Sustained: {_statusSustainedText} FPS | CPU: {_statusMsText}")
+                        .OnClick(0, (_, _) => OpenPanel(typeof(ProfilerPanel)));
+                }
 
                 Divider("sb_div3");
-                DrawGitCell();
+                paper.Box("sb_backend").Width(UnitValue.Auto).Height(sh).Margin(4, 0, 0, 0).IsNotInteractable()
+                    .Text(GraphicsBackendApiName, font).TextColor(EditorTheme.InkDim).FontSize(fs)
+                    .Alignment(PaperUI.TextAlignment.MiddleRight);
+#if DEBUG
+                Divider("sb_div_dbg");
+                paper.Box("sb_debug_badge").Width(UnitValue.Auto).Height(sh).Margin(4, 0, 0, 0)
+                    .Text("[DEBUG]", font).TextColor(EditorTheme.Amber400).FontSize(fs)
+                    .Alignment(PaperUI.TextAlignment.MiddleRight)
+                    .Tooltip("Editor running in unoptimized Debug build — use Release build for real performance benchmarking.");
+#endif
             }
-        }
-
-        // Git status for the open project (branch + dirty/clean colour), far right of the footer.
-        void DrawGitCell()
-        {
-            GitInfo.Poll();
-
-            var iconColor = EditorTheme.InkDim;
-            var textColor = EditorTheme.InkDim;
-            string text, tip;
-            if (!GitInfo.GitInstalled)
-            {
-                text = Loc.Get("editor.git_not_installed");
-                tip = Loc.Get("editor.git_not_installed_tip");
-            }
-            else if (!GitInfo.IsRepository)
-            {
-                text = Loc.Get("editor.git_no_repo");
-                tip = Loc.Get("editor.git_no_repo_tip");
-            }
-            else
-            {
-                text = GitInfo.Branch;
-                iconColor = GitInfo.HasChanges ? EditorTheme.Amber400 : EditorTheme.Green400;
-                textColor = EditorTheme.Ink400;
-                tip = GitInfo.HasChanges
-                    ? Loc.Get("editor.git_dirty", new { branch = GitInfo.Branch })
-                    : Loc.Get("editor.git_clean", new { branch = GitInfo.Branch });
-            }
-
-            GlyphCell("sb_git", EditorIcons.CodeBranch, iconColor, text, textColor, tip);
         }
     }
 
@@ -1611,12 +1802,16 @@ public class EditorApplication : Game
                     return false;
 
                 _openingAssetBackend = null;
+                AttachAssetImportViewportRefresh(EditorAssetBackend.Instance);
                 // The initial project load placed package assemblies in the collectible script
                 // context, and the initialize re-ran EditorRegistries.Initialize — run the normal
                 // reload registration pass now that project services are ready, so package-owned
                 // menus, inspectors, and redirects are visible on first launch rather than only
                 // after the first script recompilation.
                 ReinitializeRegistries();
+                // Asset metadata is now loaded; re-apply GraphicsSettings so DefaultPipeline and
+                // PipelineGlobalSettings resolve in Edit Mode without waiting for Play Mode.
+                try { EditorRegistries.GetSettings<GraphicsSettings>().Apply(); } catch { }
                 return true;
             case 3:
                 ApplyPendingDockLayout();
@@ -1657,12 +1852,13 @@ public class EditorApplication : Game
 
     private static float EaseInOutQuart(float x) => x < 0.5f ? 8f * x * x * x * x : 1f - MathF.Pow(-2f * x + 2f, 4f) / 2f;
 
-    private Scribe.FontFile? LoadFallbackFont(string resourceName)
+    private Scribe.FontFile? LoadFallbackFont(string resourceName,
+        Scribe.FontSizeMode sizeMode = Scribe.FontSizeMode.PixelHeight)
     {
         using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName);
         if (stream == null) { Runtime.Debug.LogWarning($"Could not load font resource: {resourceName}"); return null; }
         Runtime.Debug.Log($"Loaded fallback font: {resourceName} ({stream.Length} bytes)");
-        var fontFile = new Scribe.FontFile(stream);
+        var fontFile = new Scribe.FontFile(stream, sizeMode);
         AddFallbackFont(fontFile);
         return fontFile;
     }
@@ -1699,7 +1895,8 @@ public class EditorApplication : Game
             "Noto Sans",           // Linux
         ];
 
-        var systemFonts = PaperInstance.EnumerateSystemFonts().ToArray();
+        var systemFonts = PaperInstance.EnumerateSystemFonts(
+            EditorTheme.DefaultFont?.SizeMode ?? Scribe.FontSizeMode.Em).ToArray();
         int loaded = 0;
 
         foreach (var family in fallbackFamilies)
@@ -1795,6 +1992,11 @@ public class EditorApplication : Game
         return _dockSpace.TryGetPanelRect(panelType, out Rect rect) && rect.Contains(paper.PointerPos);
     }
 
+    internal DockPanel? FindPanelAtPointer(Type panelType)
+        => _dockSpace != null && PaperInstance != null
+            && _dockSpace.TryGetVisiblePanelAt(PaperInstance.PointerPos, out DockPanel? panel)
+            && panel != null && panelType.IsInstanceOfType(panel) ? panel : null;
+
     /// <summary>Enumerate every open panel across all workspace hosts.</summary>
     private IEnumerable<DockPanel> EnumerateAllPanels()
     {
@@ -1842,62 +2044,6 @@ public class EditorApplication : Game
         }
     }
 
-    // ── Play-mode panel maximize (Unity's Maximize on Play) ─────────────────
-    private DockSpace? _maximizedDockSpace;
-    private DockNode? _maximizedSavedRoot;
-    private DockNode? _maximizedLeaf;
-    private DockNode? _maximizedLeafParent;
-
-    /// <summary>
-    /// Temporarily present only the leaf node holding <paramref name="panelType"/> by swapping it in
-    /// as the dock root. The original tree object stays intact and is restored on exit play — no
-    /// serialization is involved, so the layout comes back exactly as it was.
-    /// </summary>
-    internal void MaximizePanel(Type panelType)
-    {
-        if (_maximizedSavedRoot != null) return;
-        for (int i = 0; i < _workspace.Hosts.Count; i++)
-        {
-            DockSpace dockSpace = _workspace.Hosts[i].DockSpace;
-            DockNode? leaf = FindLeafContaining(dockSpace.Root, panelType);
-            if (leaf == null) continue;
-            if (ReferenceEquals(dockSpace.Root, leaf)) return; // leaf already fills the layout
-            _maximizedDockSpace = dockSpace;
-            _maximizedSavedRoot = dockSpace.Root;
-            _maximizedLeaf = leaf;
-            _maximizedLeafParent = leaf.Parent;
-            leaf.Parent = null;
-            dockSpace.Root = leaf;
-            return;
-        }
-    }
-
-    /// <summary>Undo <see cref="MaximizePanel"/>; a no-op when nothing is maximized.</summary>
-    internal void RestoreMaximizedPanel()
-    {
-        if (_maximizedDockSpace == null || _maximizedSavedRoot == null) return;
-        if (_maximizedLeaf != null) _maximizedLeaf.Parent = _maximizedLeafParent;
-        _maximizedDockSpace.Root = _maximizedSavedRoot;
-        _maximizedDockSpace = null;
-        _maximizedSavedRoot = null;
-        _maximizedLeaf = null;
-        _maximizedLeafParent = null;
-    }
-
-    private static DockNode? FindLeafContaining(DockNode? node, Type panelType)
-    {
-        if (node == null) return null;
-        if (node.IsLeaf)
-        {
-            if (node.Tabs != null)
-                foreach (var tab in node.Tabs)
-                    if (tab.GetType() == panelType)
-                        return node;
-            return null;
-        }
-        return FindLeafContaining(node.ChildA, panelType) ?? FindLeafContaining(node.ChildB, panelType);
-    }
-
     /// <summary>
     /// Open a panel. If it's already open, focus it. Otherwise create a new instance as a floating window.
     /// </summary>
@@ -1930,6 +2076,14 @@ public class EditorApplication : Game
             _workspace.TryAddPanelToHost(panel, 0);
     }
 
+    /// <summary>Close an open panel from whichever dock host owns it.</summary>
+    public bool ClosePanel(DockPanel panel)
+    {
+        if (!_workspace.TryClosePanel(panel)) return false;
+        InvalidateSurface(EditorSurfaceDirtyReason.Layout);
+        return true;
+    }
+
     private void MigrateLegacyFloatingWindows()
     {
         var hostIds = new List<int>(_workspace.Hosts.Count);
@@ -1944,24 +2098,6 @@ public class EditorApplication : Game
     /// </summary>
     public bool IsPanelOpen(Type panelType) => FindOpenPanel(panelType) != null;
 
-    /// <summary>Prompt for a scene file path and save the current scene there.</summary>
-    private void PromptSaveAs()
-    {
-        if (Project.Current == null) return;
-        EditorApplication.OpenFileDialog(FileDialogMode.Save, path =>
-        {
-            if (path == null || Project.Current == null) return;
-            string rel = EditorAssetBackend.NormalizePath(
-                System.IO.Path.GetRelativePath(Project.Current.AssetsPath, path));
-            if (!rel.EndsWith(".scene")) rel += ".scene";
-
-            if (EditorSceneManager.SaveAs(rel))
-                Toasts.Success(Loc.Get("save.saved"),
-                    Loc.Get("save.scene", new { name = Runtime.Resources.Scene.Current?.Name ?? "Untitled" }));
-        }, Project.Current.AssetsPath,
-           new[] { "*.scene" }, new[] { Loc.Get("editor.filter_scene") });
-    }
-
     // ================================================================
     //  Menu Registration
     // ================================================================
@@ -1970,60 +2106,100 @@ public class EditorApplication : Game
     {
         string file = Loc.Get("menu.file");
         string edit = Loc.Get("menu.edit");
+        string assets = Loc.Get("menu.assets");
+        string gameObject = "GameObject";
+        string component = "Component";
+        string tools = "Tools";
+        string window = "Window";
+        string help = Loc.Get("menu.help");
 
-        // File menu
-        MenuRegistry.Register($"{file}/{Loc.Get("menu.file.new_scene")}", () => EditorSceneManager.NewScene());
-        MenuRegistry.Register($"{file}/{Loc.Get("menu.file.open_scene")}", () =>
-        {
-            EditorApplication.OpenFileDialog(FileDialogMode.Open, path =>
-            {
-                if (path == null || Project.Current == null) return;
-                string rel = EditorAssetBackend.NormalizePath(
-                    System.IO.Path.GetRelativePath(Project.Current.AssetsPath, path));
-                EditorSceneManager.OpenScene(rel);
-            }, Project.Current?.AssetsPath,
-               new[] { "*.scene" }, new[] { Loc.Get("editor.filter_scene") });
-        });
+        // File menu (Unity 7 layout + right-aligned shortcuts)
+        MenuRegistry.Register($"{file}/{Loc.Get("menu.file.new_scene")}", SceneFileCommands.New, shortcut: "Ctrl+N");
+        MenuRegistry.Register($"{file}/{Loc.Get("menu.file.open_scene")}", SceneFileCommands.ChooseScene, shortcut: "Ctrl+O");
         MenuRegistry.RegisterSeparator(file);
-        MenuRegistry.Register($"{file}/{Loc.Get("menu.file.save_scene")}", () =>
-        {
-            if (!EditorSceneManager.Save())
-                PromptSaveAs();
-        });
-        MenuRegistry.Register($"{file}/{Loc.Get("menu.file.save_scene_as")}", () => PromptSaveAs());
+        MenuRegistry.Register($"{file}/{Loc.Get("menu.file.save_scene")}", () => SceneFileCommands.Save(), shortcut: "Ctrl+S");
+        MenuRegistry.Register($"{file}/{Loc.Get("menu.file.save_scene_as")}", () => SceneFileCommands.Save(saveAs: true), shortcut: "Ctrl+Shift+S");
         MenuRegistry.RegisterSeparator(file);
         MenuRegistry.Register($"{file}/{Loc.Get("menu.file.open_project")}", () => ReturnToLauncher());
         MenuRegistry.RegisterSeparator(file);
-        MenuRegistry.Register($"{file}/{Loc.Get("menu.file.build_project")}", () => OpenPanel(typeof(BuildSettingsPanel)));
+        MenuRegistry.Register($"{file}/{Loc.Get("menu.file.build_project")}", () => OpenPanel(typeof(BuildSettingsPanel)), shortcut: "Ctrl+Shift+B");
         MenuRegistry.RegisterSeparator(file);
         MenuRegistry.Register($"{file}/{Loc.Get("menu.file.exit")}", () => Game.Quit());
 
-        // Edit menu
+        // Edit menu (Unity 7 layout + shortcuts)
         MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.undo")}", () => Undo.PerformUndo(),
             isEnabled: () => Undo.CanUndo,
-            dynamicLabel: () => Undo.UndoDescription);
+            dynamicLabel: () => Undo.UndoDescription,
+            shortcut: "Ctrl+Z");
         MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.redo")}", () => Undo.PerformRedo(),
             isEnabled: () => Undo.CanRedo,
-            dynamicLabel: () => Undo.RedoDescription);
+            dynamicLabel: () => Undo.RedoDescription,
+            shortcut: "Ctrl+Y");
+        MenuRegistry.RegisterSeparator(edit);
+        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.cut")}", () =>
+        {
+            var gos = new List<GameObject>();
+            Selection.GetSelected(gos);
+            if (gos.Count > 0) GameObjectClipboard.Cut(gos);
+        }, isEnabled: () => Selection.GetActiveAs<GameObject>() != null, shortcut: "Ctrl+X");
+        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.copy")}", () =>
+        {
+            var gos = new List<GameObject>();
+            Selection.GetSelected(gos);
+            if (gos.Count > 0) GameObjectClipboard.Copy(gos);
+        }, isEnabled: () => Selection.GetActiveAs<GameObject>() != null, shortcut: "Ctrl+C");
+        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.paste")}", () => GameObjectClipboard.Paste(),
+            isEnabled: () => GameObjectClipboard.CanPaste, shortcut: "Ctrl+V");
+        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.duplicate")}", () =>
+        {
+            var gos = new List<GameObject>();
+            Selection.GetSelected(gos);
+            if (gos.Count > 0)
+            {
+                GameObjectClipboard.Copy(gos);
+                GameObjectClipboard.Paste();
+            }
+        }, isEnabled: () => Selection.GetActiveAs<GameObject>() != null, shortcut: "Ctrl+D");
+        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.select_all")}", () =>
+        {
+            var s = Runtime.Resources.Scene.Current;
+            if (s == null) return;
+            Selection.Clear();
+            foreach (var r in s.RootObjects) Selection.AddToSelection(r);
+        }, shortcut: "Ctrl+A");
+        MenuRegistry.RegisterSeparator(edit);
+        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.play")}", () => { if (Application.IsPlaying) ExitPlayMode(); else EnterPlayMode(); },
+            isChecked: () => Application.IsPlaying, shortcut: "Ctrl+P");
+        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.pause")}", TogglePause,
+            isChecked: () => Application.IsPaused, shortcut: "Ctrl+Shift+P");
+        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.step")}", StepOneFrame, shortcut: "Ctrl+Alt+P");
+        MenuRegistry.RegisterSeparator(edit);
+        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.search_all")}", () => QuickSearchWindow.OpenOrFocus(),
+            icon: EditorIcons.MagnifyingGlass, shortcut: "Ctrl+K");
         MenuRegistry.RegisterSeparator(edit);
         MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.project_settings")}", () => OpenPanel(typeof(ProjectSettingsPanel)));
         MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.save_layout")}", () => SaveProjectState());
-        MenuRegistry.RegisterSeparator(edit);
         MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.preferences")}", () => OpenPanel(typeof(PreferencesPanel)));
+        MenuRegistry.RegisterSeparator(edit);
+        MenuRegistry.Register($"{edit}/{Loc.Get("menu.edit.clear_all_playerprefs")}", ConfirmClearAllPlayerPrefs);
 
-        // All [MenuItem] methods: populates Assets/Create/*, Window/*, GameObject/*, and any custom roots
+        // All [MenuItem] methods: populates Assets/Create/*, Window/*, GameObject/*, Tools/*, and custom roots
         MenuItemAttribute.PopulateMenuRegistry();
 
-        // Help menu (bug reporter + diagnostics)
-        string help = Loc.Get("menu.help");
-        MenuRegistry.Register($"{help}/{Loc.Get("menu.help.report_bug")}",
-            () => GUI.Popups.BugReporterDialog.Open(), icon: EditorIcons.Bug);
-        MenuRegistry.RegisterSeparator(help);
-        MenuRegistry.Register($"{help}/{Loc.Get("menu.help.diagnostics")}/{Loc.Get("menu.help.throw_test")}",
-            () => Core.BugReport.CrashHandler.ThrowTestException());
+        // Component top-level menu populated from [AddComponentMenu] catalog (Unity 7 parity)
+        var compEntries = Inspector.GameObjectInspector.GetAvailableComponentMenuEntries();
+        for (int i = 0; i < compEntries.Count; i++)
+        {
+            var entry = compEntries[i];
+            var compType = entry.Type;
+            MenuRegistry.Register($"{component}/{entry.Path}", () =>
+            {
+                if (Selection.GetActiveAs<GameObject>() is { } target)
+                    Inspector.GameObjectInspector.AddComponentWithUndo(target, compType);
+            }, isEnabled: () => Selection.GetActiveAs<GameObject>() != null, icon: entry.Icon);
+        }
 
-        // Remaining Assets menu items that live here due to needing OpenFileDialog or db access
-        string assets = Loc.Get("menu.assets");
+        // Remaining Assets menu items
         MenuRegistry.RegisterSeparator(assets);
         MenuRegistry.Register($"{assets}/{Loc.Get("menu.assets.refresh")}", () =>
         {
@@ -2031,8 +2207,9 @@ public class EditorApplication : Game
             {
                 var db = new EditorAssetBackend(Project.Current);
                 db.Initialize();
+                AttachAssetImportViewportRefresh(db);
             }
-        });
+        }, shortcut: "Ctrl+R");
         MenuRegistry.Register($"{assets}/{Loc.Get("menu.assets.reimport_all")}", () =>
         {
             var db = EditorAssetBackend.Instance;
@@ -2041,13 +2218,6 @@ public class EditorApplication : Game
                 db.Reimport(entry.Guid);
             Runtime.Debug.Log("[AssetDatabase] Reimported all assets.");
         });
-
-        // About — last top-level menu bar entry (registered last, so it renders at the end).
-        // The bar renderer only draws roots WITH subitems, so model Unity's shape here too:
-        // an "About" menu whose single entry opens the dialog.
-        string aboutRoot = Loc.Get("menu.about");
-        MenuRegistry.Register($"{aboutRoot}/{Loc.Get("about.item")}", () => GUI.Popups.AboutDialog.Open(),
-            icon: EditorIcons.Info);
         MenuRegistry.RegisterSeparator(assets);
         MenuRegistry.Register($"{assets}/{Loc.Get("menu.assets.import_package")}", () =>
         {
@@ -2060,6 +2230,30 @@ public class EditorApplication : Game
             filters: new[] { "*.xenginepackage" },
             filterLabels: new[] { Loc.Get("editor.filter_package") });
         });
+
+        // Attach Unity 7 display shortcuts to key Window entries
+        MenuRegistry.SetShortcut("Window/General/Scene", "Ctrl+1");
+        MenuRegistry.SetShortcut("Window/General/Game", "Ctrl+2");
+        MenuRegistry.SetShortcut("Window/General/Inspector", "Ctrl+3");
+        MenuRegistry.SetShortcut("Window/General/Hierarchy", "Ctrl+4");
+        MenuRegistry.SetShortcut("Window/General/Project", "Ctrl+5");
+        MenuRegistry.SetShortcut("Window/General/Console", "Ctrl+Shift+C");
+        MenuRegistry.SetShortcut("Window/Animation/Animation", "Ctrl+6");
+        MenuRegistry.SetShortcut("Window/Analysis/Profiler", "Ctrl+7");
+        MenuRegistry.SetShortcut("Window/Search/New Window", "Ctrl+K");
+
+        // Help menu (Unity 7: About XEngine lives under Help, not as a separate top-level root)
+        MenuRegistry.Register($"{help}/{Loc.Get("about.item")}", () => GUI.Popups.AboutDialog.Open(),
+            icon: EditorIcons.Info);
+        MenuRegistry.RegisterSeparator(help);
+        MenuRegistry.Register($"{help}/{Loc.Get("menu.help.report_bug")}",
+            () => GUI.Popups.BugReporterDialog.Open(), icon: EditorIcons.Bug);
+        MenuRegistry.RegisterSeparator(help);
+        MenuRegistry.Register($"{help}/{Loc.Get("menu.help.diagnostics")}/{Loc.Get("menu.help.throw_test")}",
+            () => Core.BugReport.CrashHandler.ThrowTestException());
+
+        // Enforce canonical Unity 7 root menu bar order
+        MenuRegistry.EnsureRootOrder(file, edit, assets, gameObject, component, tools, window, help);
     }
 
     // ================================================================
@@ -2697,6 +2891,8 @@ public class EditorApplication : Game
         }
         if (type == null) return new MissingDockPanel(typeName);
         if (type == typeof(MissingDockPanel)) return new MissingDockPanel(typeName);
+        // Transient utility windows must not auto-reopen from persisted layouts across restarts.
+        if (type == typeof(GUI.Popups.BugReporterPanel)) return null;
         var panel = Activator.CreateInstance(type) as DockPanel;
         if (panel != null && state != null)
             try { panel.RestoreState(state); } catch { }
@@ -2768,6 +2964,17 @@ public class EditorApplication : Game
     /// <c>runtime_playmode</c> can toggle playmode. Preserves the full scene save/restore semantics.</summary>
     private AssetBundles.EditorBundleSimulation? _bundleSimulation;
 
+    // Animation preview writes temporary TRS into the editor scene. Release it before
+    // serializing a play copy, and release all scene bindings before either scene unload.
+    private void StopAnimationAuthoringForPlayTransition()
+    {
+        foreach (DockPanel panel in EnumerateAllPanels())
+            if (panel is AnimationClipWindow animation)
+                animation.Bind(null, null);
+        AnimationEditor.AnimationPreviewSession.Instance.Stop();
+        AnimationEditor.AnimationRecording.Instance.End();
+    }
+
     public void EnterPlayMode()
     {
         if (Application.IsPlaying) return;
@@ -2803,9 +3010,10 @@ public class EditorApplication : Game
         Runtime.Debug.Log($"[PlayInit] prepare done at {playSw.ElapsedMilliseconds}ms");
 
         // Save active tab (to restore on stop)
-        SaveActiveTab();
+        _playViewState.Capture(_workspace, typeof(GameViewPanel));
 
         // Serialize the current editor scene
+        StopAnimationAuthoringForPlayTransition();
         _savedEditorScene = Echo.Serializer.Serialize(scene);
         if (_savedEditorScene == null)
         {
@@ -2847,6 +3055,7 @@ public class EditorApplication : Game
         // Set play mode flags BEFORE loading so OnEnable/Start gates pass
         Runtime.Rendering.QualitySettings.ApplyPlayerDefaults();
         Application.IsPlaying = true;
+        try { EditorRegistries.GetSettings<GeneralSettings>().Apply(); } catch { }
         try { EditorRegistries.GetSettings<GraphicsSettings>().Apply(); } catch { }
         try { EditorRegistries.GetSettings<PlayerSettings>().Apply(); } catch { }
         Application.IsPaused = false;
@@ -2876,16 +3085,9 @@ public class EditorApplication : Game
         // Apply physics settings to the new scene
         try { EditorRegistries.GetSettings<PhysicsSettings>().Apply(); } catch { }
 
-        // Focus the Game View tab, unless the Game view's play-focus setting says to stay put.
-        // XENGINE_PLAY_CAPTURE_DIR needs the Game panel drawn every frame — force focus for the
-        // capture session regardless of the user's play-focus preference.
-        if (GameViewPanel.PlayFocus == PlayFocusMode.Focused || GameViewPanel.CaptureRequested)
-            FocusPanel(typeof(GameViewPanel));
-        else if (GameViewPanel.PlayFocus == PlayFocusMode.Maximized)
-        {
-            FocusPanel(typeof(GameViewPanel));
-            MaximizePanel(typeof(GameViewPanel));
-        }
+        // Preserve an existing manual maximum. Otherwise apply the selected Game view's
+        // per-window play-focus preference; capture sessions request one view to stay visible.
+        _playViewState.ApplyForGameViews(_workspace, GameViewPanel.CaptureRequested);
         EditorAudio.Apply();
 
         Runtime.Debug.Log("Entered play mode.");
@@ -2902,6 +3104,7 @@ public class EditorApplication : Game
         _isUnloadingPlayScene = true;
         try
         {
+            StopAnimationAuthoringForPlayTransition();
             Selection.Clear();
             Runtime.Resources.Scene.Unload();
         }
@@ -2911,10 +3114,12 @@ public class EditorApplication : Game
         }
 
         // Clear flags before restoring the editor scene.
+        PlayerPrefs.SaveSilently();
         Application.IsPlaying = false;
         Application.IsPaused = false;
         Application.StepRequested = false;
         Runtime.Rendering.QualitySettings.ApplyEditorDefaults();
+        try { EditorRegistries.GetSettings<GeneralSettings>().Apply(); } catch { }
         try { EditorRegistries.GetSettings<GraphicsSettings>().Apply(); } catch { }
         try { EditorRegistries.GetSettings<PlayerSettings>().Apply(); } catch { }
 
@@ -2949,11 +3154,7 @@ public class EditorApplication : Game
         // edit-mode frame either.
         ResetDeltaClock();
 
-        // Undo a Maximize-on-Play layout swap before tab restoration touches the tree.
-        RestoreMaximizedPanel();
-
-        // Restore the previously active tab
-        RestoreActiveTab();
+        _playViewState.Restore(_workspace);
 
         // Edit-mode audio follows the Scene view's speaker toggle again.
         EditorAudio.Apply();
@@ -2978,32 +3179,6 @@ public class EditorApplication : Game
     //  Tab Focus Helpers
     // ================================================================
 
-    private void SaveActiveTab()
-    {
-        for (int i = 0; i < _workspace.Hosts.Count && _savedActiveTabNode == null; i++)
-        {
-            DockSpace dockSpace = _workspace.Hosts[i].DockSpace;
-            _savedActiveTabNode = FindNodeContainingPanel(dockSpace.Root, typeof(GameViewPanel));
-            for (int j = 0; j < dockSpace.FloatingWindows.Count && _savedActiveTabNode == null; j++)
-            {
-                _savedActiveTabNode = FindNodeContainingPanel(
-                    dockSpace.FloatingWindows[j].Node, typeof(GameViewPanel));
-            }
-        }
-        _savedActiveTabIndex = _savedActiveTabNode?.ActiveTabIndex ?? -1;
-    }
-
-    private void RestoreActiveTab()
-    {
-        if (_savedActiveTabNode?.Tabs != null && _savedActiveTabIndex >= 0
-            && _savedActiveTabIndex < _savedActiveTabNode.Tabs.Count)
-        {
-            _savedActiveTabNode.ActiveTabIndex = _savedActiveTabIndex;
-        }
-        _savedActiveTabNode = null;
-        _savedActiveTabIndex = -1;
-    }
-
     private void FocusPanel(Type panelType)
     {
         for (int i = 0; i < _workspace.Hosts.Count; i++)
@@ -3024,6 +3199,7 @@ public class EditorApplication : Game
                 if (node.Tabs[j].GetType() == panelType)
                 {
                     node.ActiveTabIndex = j;
+                    DockSpace.SetFocusedPanel(node.Tabs[j]);
                     _workspace.BringToFront(host.Id);
                     return;
                 }
@@ -3097,6 +3273,7 @@ public class EditorApplication : Game
         }
 
         TickEditorAssetWork();
+        TickModelUnitProviders();
         GUI.ProgressDemoMenu.Tick(Time.UnscaledDeltaTime);
         GUI.ProgressDemoMenu.TryStartFromEnv();
         Inspector.MaterialEditorGUI.Tick();
@@ -3110,7 +3287,7 @@ public class EditorApplication : Game
     private float _startupMenuReadyAt = -1f;
 
     /// <summary>--run-menu: invoke an editor menu item once the project is ready, then quit.
-    /// Used headlessly to run builder menus (e.g. Zonezero/Rebuild Battle HUD Prefab).</summary>
+    /// Used headlessly to run builder menus (e.g. "Tools/Rebuild HUD Prefab").</summary>
     private void TryRunStartupMenu()
     {
         if (_startupMenuDone || string.IsNullOrEmpty(Program.RunMenuPath))
@@ -3118,7 +3295,7 @@ public class EditorApplication : Game
         if (Project.Current == null || EditorAssetBackend.Instance == null || Runtime.Resources.Scene.Current == null)
             return;
         // Project editor menus live in script assemblies. Firing before the first compile
-        // finishes reports "not found" and quits (Icey/Assets/CollectBundles, etc.).
+        // finishes reports "not found" and quits (e.g. custom project CollectBundles menus).
         if (Projects.Scripting.ScriptAssemblyManager.IsCompiling
             || Projects.Scripting.ScriptAssemblyManager.IsStartupLoadInProgress)
             return;
@@ -3179,7 +3356,22 @@ public class EditorApplication : Game
             ThumbnailGenerator.ProcessOne();
         }
 
-        EditorAssetBackend.Instance?.TickIdleSweep();
+        long nowUtcTicks = DateTime.UtcNow.Ticks;
+        long elapsedUtcTicks = _lastAssetTickUtcTicks != 0 ? Math.Max(0L, nowUtcTicks - _lastAssetTickUtcTicks) : 0L;
+        _lastAssetTickUtcTicks = nowUtcTicks;
+
+        long presentCount = Window.PresentCount;
+        if (presentCount == _lastIdleSweepPresentCount)
+        {
+            // Surface is idle-retained (OnDemandRendering skipped presenting): pause idle eviction
+            // clock so visible SceneView/GameView/UI assets do not age out and flash on wake.
+            AssetDatabase.AdvanceIdleClockPause(elapsedUtcTicks);
+        }
+        else
+        {
+            _lastIdleSweepPresentCount = presentCount;
+            EditorAssetBackend.Instance?.TickIdleSweep();
+        }
 
         double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0)
             * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
@@ -3470,15 +3662,39 @@ public class EditorApplication : Game
         _frameScheduler.RegisterAnimation(Time.UnscaledTotalTime + 0.2);
     }
 
+    private void AttachAssetImportViewportRefresh(EditorAssetBackend? backend)
+    {
+        if (ReferenceEquals(_subscribedAssetBackend, backend))
+            return;
+        if (_subscribedAssetBackend != null)
+            _subscribedAssetBackend.OnAssetsImported -= OnAssetsImportedRefreshViewports;
+        _subscribedAssetBackend = backend;
+        if (_subscribedAssetBackend != null)
+            _subscribedAssetBackend.OnAssetsImported += OnAssetsImportedRefreshViewports;
+    }
+
+    private void OnAssetsImportedRefreshViewports(string[] _)
+    {
+        SceneViewPanel.InvalidateAll();
+        GameViewPanel.ActiveInstance?.RequestRender();
+        InvalidateSurface(EditorSurfaceDirtyReason.AssetData);
+    }
+
     protected override bool ShouldRenderFrame()
     {
+        _mainFrameAllowsTooltipContentFollowUp = false;
         bool isMinimized = Window.InternalWindow.WindowState == Silk.NET.Windowing.WindowState.Minimized;
         if (isMinimized)
         {
             _frameScheduler.SetFocused(false);
+            if (PaperInstance is { } minimizedPaper)
+                OrigamiUI.TooltipSystem.SetSurfaceFocused(minimizedPaper, false);
             SetIdleTickRate(busy: false);
             return false;
         }
+
+        if (PaperInstance is { } paper && OrigamiUI.TooltipSystem.TryRequestFrame(paper))
+            _frameScheduler.Invalidate(EditorSurfaceDirtyReason.Tooltip);
 
         // On-demand rendering disabled (default): classic blanket render — every frame presents,
         // so live content changes (Inspector transform edits, tooling writes) show immediately.
@@ -3525,6 +3741,14 @@ public class EditorApplication : Game
             return true;
         }
 
+        // Unity 7 SceneViewState.m_AlwaysRefresh + IgnoreAlwaysRefreshWhenNotFocused parity:
+        // continuous refresh runs while the editor window group has focus and pauses when blurred.
+        if (IsWindowGroupActive && SceneViewPanel.AnyAlwaysRefreshEnabled)
+        {
+            SetIdleTickRate(busy: true);
+            return true;
+        }
+
         bool menuOpen = Modal.IsOpen || ContextMenu.IsOpen || MenuBarBuilder.HasOpenDropdown;
         bool pointerOverEditor = _nativeSurfaceManager?.IsPointerOverAnyEditorWindow ?? Window.IsFocused;
         bool keepUiLive = EditorUiRenderGate.ShouldKeepUiLive(
@@ -3553,6 +3777,8 @@ public class EditorApplication : Game
             }
 
             bool renderLive = _frameScheduler.ShouldRender(liveNow);
+            _mainFrameAllowsTooltipContentFollowUp = renderLive
+                && EditorFrameScheduler.HasExternalInvalidation(_frameScheduler.LastRenderReasons);
             SetIdleTickRate(busy: renderLive);
             return renderLive;
         }
@@ -3565,6 +3791,8 @@ public class EditorApplication : Game
             _frameScheduler.RegisterAnimation(now + 0.1);
 
         bool render = _frameScheduler.ShouldRender(now);
+        _mainFrameAllowsTooltipContentFollowUp = render
+            && EditorFrameScheduler.HasExternalInvalidation(_frameScheduler.LastRenderReasons);
         if (render)
             _lastLiveMouse = new Int2((int)ReadLiveMouse().X, (int)ReadLiveMouse().Y);
         SetIdleTickRate(busy: render);
@@ -3594,11 +3822,12 @@ public class EditorApplication : Game
         // NeedsFollowUpFrame is the next hop: that consumed-click frame already laid out with
         // the old widget state, so tree expand/collapse must paint once more (plus a short
         // animation window) without waiting for a mouse move.
-        if (EditorUiRenderGate.ShouldInvalidateForPaperInput(
-                PaperInstance.HasPendingButtonEdge, PaperInstance.NeedsFollowUpFrame))
+        if (EditorUiRenderGate.ShouldInvalidateForPaperInput(PaperInstance.HasPendingButtonEdge))
             InvalidateSurface(EditorSurfaceDirtyReason.Input);
+        if (EditorUiRenderGate.ShouldInvalidateForPaperFollowUp(PaperInstance.NeedsFollowUpFrame))
+            _frameScheduler.Invalidate(EditorSurfaceDirtyReason.UiFollowUp);
         if (EditorUiRenderGate.ShouldRegisterClickFollowUpAnimation(PaperInstance.NeedsFollowUpFrame))
-            _frameScheduler.RegisterAnimation(
+            _frameScheduler.RegisterUiFollowUpAnimation(
                 Time.UnscaledTotalTime + EditorUiRenderGate.PaperClickFollowUpSeconds);
 
         if (Input.InputString.Length != 0 || Input.MouseWheelDelta != 0f)
@@ -3624,6 +3853,12 @@ public class EditorApplication : Game
     {
         _nativeSurfaceManager?.SetMainWindowFocused(focused);
         _frameScheduler.SetFocused(IsWindowGroupActive);
+        if (PaperInstance is { } paper)
+        {
+            bool needsRepaint = OrigamiUI.TooltipSystem.SetSurfaceFocused(paper, focused);
+            if (needsRepaint)
+                _frameScheduler.Invalidate(EditorSurfaceDirtyReason.Tooltip);
+        }
         if (!focused)
         {
             // The primary Paper belongs to Game, not to the workspace host.
@@ -3632,6 +3867,26 @@ public class EditorApplication : Game
         }
         if (focused)
             ActivateBackgroundAnimation();
+    }
+
+    private void OnMainPaperPostRender(float _)
+    {
+        if (PaperInstance is not { } paper) return;
+        _mainPresentCountBeforeTooltipFrame = Window.PresentCount;
+        _mainTooltipAwaitingPresent = true;
+        bool needsFrame = OrigamiUI.TooltipSystem.CompletePaperFrame(
+            paper, _mainFrameAllowsTooltipContentFollowUp);
+        if (needsFrame && EditorSettings.Instance.OnDemandRendering)
+            _frameScheduler.Invalidate(EditorSurfaceDirtyReason.Tooltip);
+    }
+
+    private void OnMainPaperPostPresent(float _)
+    {
+        if (!_mainTooltipAwaitingPresent) return;
+        _mainTooltipAwaitingPresent = false;
+        if (PaperInstance is { } paper)
+            OrigamiUI.TooltipSystem.NotifyPresentation(
+                paper, Window.PresentCount > _mainPresentCountBeforeTooltipFrame);
     }
 
     private void OnEditorKeyChanged(KeyCode key, bool pressed)
@@ -3671,6 +3926,11 @@ public class EditorApplication : Game
 
     public override void Closing()
     {
+        Window.PostRender -= OnMainPaperPostRender;
+        Window.PostPresent -= OnMainPaperPostPresent;
+        if (PaperInstance is { } paper)
+            OrigamiUI.TooltipSystem.ReleaseSurface(paper);
+        while (_modelUnitProviders.Count > 0) _modelUnitProviders[^1].Dispose();
         PaperInstance?.CancelDragEdit();
         try { _nativeSurfaceManager?.Dispose(); }
         finally
@@ -3724,5 +3984,53 @@ public class EditorApplication : Game
                 DockNode.Split(SplitDirection.Vertical, 0.5f,
                     DockNode.Leaf(new InspectorPanel()),
                     DockNode.Leaf(new ConsolePanel()))));
+    }
+
+    private static void ConfirmClearAllPlayerPrefs()
+    {
+        try { EditorRegistries.GetSettings<GeneralSettings>().Apply(); } catch { }
+        string company = Application.CompanyName;
+        string product = Application.ProductName;
+        string message = Loc.Get("playerprefs.clear_confirm_message", new { company, product });
+
+        DialogModal? modal = null;
+        modal = new DialogModal
+        {
+            Title = Loc.Get("menu.edit.clear_all_playerprefs"),
+            Width = 420f,
+            CloseOnEscape = true,
+            DrawContent = p => Origami.Label(p, "clear_playerprefs_message", message).Show(),
+        };
+        modal.Button(Loc.Get("playerprefs.clear_confirm_button"), () =>
+        {
+            Modal.Remove(modal);
+            ClearAllPlayerPrefs();
+        }, OrigamiVariant.Primary);
+        modal.Button(Loc.Get("playerprefs.clear_cancel_button"), () => Modal.Remove(modal));
+        Modal.Push(modal);
+    }
+
+    internal static bool ClearAllPlayerPrefs()
+    {
+        try { EditorRegistries.GetSettings<GeneralSettings>().Apply(); } catch { }
+        string company = Application.CompanyName;
+        string product = Application.ProductName;
+        try
+        {
+            PlayerPrefs.DeleteAll();
+            PlayerPrefs.Save();
+            Runtime.Debug.Log($"[PlayerPrefs] Cleared all keys for '{company} / {product}'.");
+            Toasts.Show(
+                Loc.Get("playerprefs.cleared_title"),
+                Loc.Get("playerprefs.cleared_message", new { company, product }),
+                ToastType.Info, 3f);
+            return true;
+        }
+        catch (PlayerPrefsException ex)
+        {
+            Runtime.Debug.LogError($"[PlayerPrefs] Failed to clear keys: {ex.Message}");
+            Toasts.Warning(Loc.Get("playerprefs.clear_failed_title"), ex.Message);
+            return false;
+        }
     }
 }

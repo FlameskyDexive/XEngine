@@ -3,10 +3,12 @@
 
 using System;
 
+using XEngine.Editor.GUI;
 using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
+using XEngine.Rosetta;
 using XEngine.Runtime.Rendering;
 using XEngine.Scribe;
 
@@ -22,14 +24,13 @@ public sealed partial class FrameDebuggerPanel
         using (paper.Row("fd_toolbar").Width(width).Height(ToolbarHeight).Padding(8, 8, 4, 4).RowBetween(6).Enter())
         {
             bool enabled = FrameDebugger.IsEnabled;
-
-            Origami.Button(paper, "fd_enable", enabled ? "Disable Frame Debugger" : "Enable Frame Debugger",
-                    ToggleEnabled)
-                .Width(168)
-                .Tooltip(enabled
+            string enableLabel = Loc.Get(enabled ? "hierarchy.disable" : "hierarchy.enable");
+            _setEnabledHandler ??= SetFrameDebuggerEnabled;
+            EditorTextToolbarToggle.Draw(paper, "fd_enable", enableLabel, enabled, _setEnabledHandler,
+                enabled
                     ? "Stop capturing; live views render fully again"
-                    : "Capture the next frame; draws after the selected event are skipped in the game view")
-                .Show();
+                    : "Capture the next frame; draws after the selected event are skipped in the game view",
+                font, Origami.Current.Metrics.FontSize);
 
             // Unity's attach-target dropdown connects to remote players; XEngine has no remote
             // players yet, so it is a fixed "Editor" placeholder.

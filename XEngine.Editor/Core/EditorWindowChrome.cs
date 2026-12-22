@@ -10,9 +10,9 @@ using Silk.NET.Windowing;
 namespace XEngine.Editor.Core;
 
 /// <summary>
-/// Win32 chrome: light DWM caption matching the in-editor menu bar (#F3F3F3 / #202020),
-/// plus a #383838 class erase brush so idle-skip presents and HWND recreate do not flash
-/// the default white GDI background over the dark editor body.
+/// Win32 chrome: Unity 7.0 Beta (7000.0.0b1) dark DWM caption (#141414 / #D2D2D2) matching the
+/// unified dark menu bar + main toolbar, plus a #323232 class erase brush so idle-skip presents
+/// and HWND recreate do not flash white over the dark editor body. Supports live Light-mode switch.
 /// </summary>
 internal static class EditorWindowChrome
 {
@@ -20,21 +20,21 @@ internal static class EditorWindowChrome
     private const int DwmwaCaptionColor = 35;
     private const int DwmwaTextColor = 36;
     private const int WmSetIcon = 0x0080;
+    private const int WmNcDestroy = 0x0082;
     private const int WmEraseBkgnd = 0x0014;
     private const nint IconSmall = 0;
     private const nint IconBig = 1;
     private const int GclpHbrBackground = -10;
     private const int GwlpWndProc = -4;
 
-    // COLORREF 0x00BBGGRR for Unity Dark body #383838.
-    internal const int ClientEraseColor = unchecked((int)0x00383838);
+    // COLORREF 0x00BBGGRR for Unity 7.0 Beta Dark body (#323232) and unified obsidian header (#141414).
+    internal const int ClientEraseColor = unchecked((int)0x00323232);
+    internal const int CaptionColor = unchecked((int)0x00141414);
+    internal const int CaptionTextColor = unchecked((int)0x00D2D2D2);
 
-    // Light caption matches EditorTheme.MenuBar (#FFFFFF) + MenuBarInk (#202020) so the
-    // native title bar reads as one continuous light strip with the menu bar below it.
-    // Windows 10 ignores the explicit caption/text colors; darkMode=0 still yields the
-    // standard light caption (white bg / black text) there.
-    internal const int CaptionColor = unchecked((int)0x00FFFFFF);
-    internal const int CaptionTextColor = unchecked((int)0x00202020);
+    internal const int LightClientEraseColor = unchecked((int)0x00D7D7D7);
+    internal const int LightCaptionColor = unchecked((int)0x00EBEBEB);
+    internal const int LightCaptionTextColor = unchecked((int)0x00090909);
 
     private static nint s_iconLarge;
     private static nint s_iconSmall;
@@ -55,19 +55,20 @@ internal static class EditorWindowChrome
         ApplyWin32Icon(window);
     }
 
-    public static void ApplyCaption(IWindow window)
+    public static void ApplyCaption(IWindow window) => ApplyCaption(window, Theming.EditorTheme.IsLight);
+
+    public static void ApplyCaption(IWindow window, bool isLight)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
         nint hwnd = window.Native?.Win32?.Hwnd ?? 0;
         if (hwnd == 0) return;
 
-        // 0 = light caption regardless of the OS dark-app personalization, so the title
-        // bar never flips between white and black depending on where styling lands.
-        int darkMode = 0;
+        // Unity 7.0 Beta uses dark DWM titlebar (#141414) in Dark mode and light (#EBEBEB) in Light mode.
+        int darkMode = isLight ? 0 : 1;
         DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref darkMode, sizeof(int));
-        int caption = CaptionColor;
+        int caption = isLight ? LightCaptionColor : CaptionColor;
         DwmSetWindowAttribute(hwnd, DwmwaCaptionColor, ref caption, sizeof(int));
-        int text = CaptionTextColor;
+        int text = isLight ? LightCaptionTextColor : CaptionTextColor;
         DwmSetWindowAttribute(hwnd, DwmwaTextColor, ref text, sizeof(int));
     }
 
@@ -99,6 +100,8 @@ internal static class EditorWindowChrome
             return 1;
         if (!s_prevWndProcs.TryGetValue(hWnd, out nint prev) || prev == 0)
             return DefWindowProc(hWnd, msg, wParam, lParam);
+        if (msg == WmNcDestroy)
+            s_prevWndProcs.Remove(hWnd);
         return CallWindowProc(prev, hWnd, msg, wParam, lParam);
     }
 

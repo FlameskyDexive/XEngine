@@ -103,10 +103,44 @@ public static class SceneVisibilityManager
         NotifyChanged();
     }
 
+    /// <summary>Applies explicit visibility marks as one persisted editor-state change.</summary>
+    public static void SetHidden(IReadOnlyList<GameObject> gameObjects, IReadOnlyList<bool> hiddenStates)
+    {
+        if (gameObjects == null || hiddenStates == null) return;
+        int count = Math.Min(gameObjects.Count, hiddenStates.Count);
+        bool changed = false;
+        for (int i = 0; i < count; i++)
+        {
+            var go = gameObjects[i];
+            if (go == null) continue;
+            changed |= hiddenStates[i] ? s_hidden.Add(go.Identifier) : s_hidden.Remove(go.Identifier);
+        }
+        if (!changed) return;
+        SaveBound();
+        NotifyChanged();
+    }
+
     public static void SetPickingEnabled(GameObject go, bool enabled)
     {
         if (go == null) return;
         bool changed = enabled ? s_unpickable.Remove(go.Identifier) : s_unpickable.Add(go.Identifier);
+        if (!changed) return;
+        SaveBound();
+        NotifyChanged();
+    }
+
+    /// <summary>Applies explicit picking marks as one persisted editor-state change.</summary>
+    public static void SetPickingEnabled(IReadOnlyList<GameObject> gameObjects, IReadOnlyList<bool> enabledStates)
+    {
+        if (gameObjects == null || enabledStates == null) return;
+        int count = Math.Min(gameObjects.Count, enabledStates.Count);
+        bool changed = false;
+        for (int i = 0; i < count; i++)
+        {
+            var go = gameObjects[i];
+            if (go == null) continue;
+            changed |= enabledStates[i] ? s_unpickable.Remove(go.Identifier) : s_unpickable.Add(go.Identifier);
+        }
         if (!changed) return;
         SaveBound();
         NotifyChanged();
@@ -148,12 +182,14 @@ public static class SceneVisibilityManager
         AddIds(dto.Hidden, s_hidden);
         AddIds(dto.Unpickable, s_unpickable);
         s_version++;
+        Scene.Current?.InvalidateStaticBatches();
     }
 
     private static void NotifyChanged()
     {
         s_version++;
-        SceneViewPanel.ActiveInstance?.InvalidateRender();
+        Scene.Current?.InvalidateStaticBatches();
+        SceneViewPanel.InvalidateAll();
         EditorApplication.Instance?.InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint);
     }
 

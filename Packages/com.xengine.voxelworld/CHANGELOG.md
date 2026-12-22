@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.19] - 2026-12-18
+
+- Sample scenes (`EarthWorld`, `FlatWorld`) name the engine's camera and light data
+  components by their current type names (`CommonAdditionalCameraData` /
+  `CommonAdditionalLightData`); scenes saved with the former `Universal*` names keep
+  loading through the engine's aliases.
+
 ## [0.1.18] - 2026-09-21
 
 - Add the first dual-style character presentation profile and keep it separate from gameplay bounds.

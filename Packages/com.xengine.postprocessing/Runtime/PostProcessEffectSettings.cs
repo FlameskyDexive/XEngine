@@ -33,14 +33,33 @@ public abstract class PostProcessEffectSettings
             return;
 
         _parameters = new List<ParameterOverride>();
-        FieldInfo[] fields = GetType().GetFields(BindingFlags.Public | BindingFlags.Instance);
-        Array.Sort(fields, static (a, b) => a.MetadataToken.CompareTo(b.MetadataToken));
+        FieldInfo[] fields = GetFieldsInDeclarationOrder();
         for (int i = 0; i < fields.Length; i++)
         {
             if (!fields[i].FieldType.IsSubclassOf(typeof(ParameterOverride)))
                 continue;
             if (fields[i].GetValue(this) is ParameterOverride parameter)
                 _parameters.Add(parameter);
+        }
+    }
+
+    /// <summary>
+    /// Public instance fields in declaration order, base class first. CoreCLR reports it through
+    /// metadata tokens; NativeAOT has none (reading <see cref="MemberInfo.MetadataToken"/>
+    /// throws), and there the enumeration of <see cref="Type.GetFields"/> is used as is.
+    /// </summary>
+    private FieldInfo[] GetFieldsInDeclarationOrder()
+    {
+        FieldInfo[] fields = GetType().GetFields(BindingFlags.Public | BindingFlags.Instance);
+        FieldInfo[] ordered = (FieldInfo[])fields.Clone();
+        try
+        {
+            Array.Sort(ordered, static (a, b) => a.MetadataToken.CompareTo(b.MetadataToken));
+            return ordered;
+        }
+        catch (InvalidOperationException)
+        {
+            return fields;
         }
     }
 

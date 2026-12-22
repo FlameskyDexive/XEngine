@@ -109,6 +109,17 @@ struct HostState {
     xengine_player_set_preferred_orientation_callback set_preferred_orientation = nullptr;
     std::atomic<int32_t> pending_orientation_request{-1};
     std::atomic<int32_t> pending_keep_screen_on{-1};
+    // Soft keyboard bridge (ABI v9): the engine's show/hide request is drained by the same ArkTS
+    // poller; the text the system IME committed into the ArkTS proxy editor (and its caret) waits
+    // here for the player thread, and the engine field's current text is mirrored back each frame.
+    std::atomic<int32_t> pending_soft_keyboard{-1};
+    std::string pending_text_input;
+    int32_t pending_text_selection_start = 0;
+    int32_t pending_text_selection_length = 0;
+    bool text_input_pending = false;
+    bool text_input_end_pending = false;
+    std::string text_input_text;
+    std::string text_input_buffer;
 };
 
 HostState g_host;
@@ -116,6 +127,7 @@ OH_NativeXComponent_Callback g_surface_callbacks{};
 OH_NativeXComponent_MouseEvent_Callback g_mouse_callbacks{};
 constexpr unsigned int XEngineLogDomain = 0x3500;
 constexpr const char* XEngineLogTag = "XEngine";
+constexpr std::size_t MaximumTextInputBytes = 16 * 1024;
 
 void SignalPlayerWorkerLocked();
 
@@ -168,6 +180,15 @@ napi_value Int32Result(napi_env env, int32_t value)
 {
     napi_value result = nullptr;
     if (napi_create_int32(env, value, &result) != napi_ok) {
+        return nullptr;
+    }
+    return result;
+}
+
+napi_value Utf8Result(napi_env env, const std::string& value)
+{
+    napi_value result = nullptr;
+    if (napi_create_string_utf8(env, value.c_str(), value.size(), &result) != napi_ok) {
         return nullptr;
     }
     return result;
@@ -506,6 +527,35 @@ void DrainKeyEventsLocked()
     g_host.key_overflow_logged = false;
 }
 
+// Only the newest IME text matters: each update carries the editor's whole content, so an older
+// pending update is simply replaced by the time this runs.
+void DrainTextInputLocked()
+{
+    xengine_player* player = g_host.player;
+    bool end_pending = g_host.text_input_end_pending;
+    g_host.text_input_end_pending = false;
+    if (player == nullptr || !g_host.surface_attached) {
+        g_host.text_input_pending = false;
+        g_host.pending_text_input.clear();
+        return;
+    }
+    if (end_pending) {
+        xengine_player_end_text_input(player);
+    }
+    if (!g_host.text_input_pending) {
+        return;
+    }
+    g_host.text_input_pending = false;
+    std::string text;
+    text.swap(g_host.pending_text_input);
+    xengine_player_set_text_input(
+        player,
+        text.c_str(),
+        static_cast<int32_t>(text.size()),
+        g_host.pending_text_selection_start,
+        g_host.pending_text_selection_length);
+}
+
 void DrainMouseEventsLocked()
 {
     xengine_player* player = g_host.player;
@@ -561,6 +611,11 @@ void DestroyPlayerLocked()
     g_host.text_input_type = 0;
     g_host.pending_orientation_request = -1;
     g_host.pending_keep_screen_on = 0;
+    g_host.pending_soft_keyboard = -1;
+    g_host.pending_text_input.clear();
+    g_host.text_input_pending = false;
+    g_host.text_input_end_pending = false;
+    g_host.text_input_text.clear();
 }
 
 // Settings can be requested both during creation (host mutex held) and during unlocked ticks.
@@ -574,6 +629,12 @@ int32_t SetPreferredOrientation(int32_t packed_request, void*)
 int32_t SetKeepScreenOn(int32_t enabled, void*)
 {
     g_host.pending_keep_screen_on.store(enabled != 0 ? 1 : 0);
+    return 0;
+}
+
+int32_t SetSoftKeyboard(int32_t show, void*)
+{
+    g_host.pending_soft_keyboard.store(show != 0 ? 1 : 0);
     return 0;
 }
 
@@ -722,6 +783,7 @@ void RunPlayerWorker()
         int64_t frame_time_nanos = static_cast<int64_t>(g_host.pending_frame_time_nanos);
         g_host.frame_pending = false;
         if (g_host.surface_attached && g_host.resumed) {
+            DrainTextInputLocked();
             DrainKeyEventsLocked();
             DrainMouseEventsLocked();
             DrainMouseWheelEventsLocked();
@@ -739,6 +801,19 @@ void RunPlayerWorker()
 
             g_host.text_input_active = xengine_player_text_input_active(g_host.player) != 0;
             g_host.text_input_type = xengine_player_text_input_type(g_host.player);
+            if (g_host.text_input_active) {
+                // Mirror the engine field's text so ArkTS can seed its proxy editor with it. The
+                // query reuses a host-owned buffer; the mirrored copy only reallocates when the
+                // text grows.
+                std::string& buffer = g_host.text_input_buffer;
+                buffer.resize(MaximumTextInputBytes);
+                int32_t length = xengine_player_text_input_text(
+                    g_host.player, buffer.data(), static_cast<int32_t>(MaximumTextInputBytes));
+                if (length >= 0) {
+                    buffer.resize(static_cast<std::size_t>(length));
+                    g_host.text_input_text = buffer;
+                }
+            }
         }
     }
 }
@@ -797,11 +872,13 @@ napi_value ConfigurePlayer(napi_env env, napi_callback_info info)
     create_args.create_vulkan_surface = CreateVulkanSurface;
     create_args.set_preferred_orientation = SetPreferredOrientation;
     create_args.set_keep_screen_on = SetKeepScreenOn;
+    create_args.set_soft_keyboard = SetSoftKeyboard;
     g_host.player = xengine_player_create(&create_args);
     if (g_host.player == nullptr) {
         return Throw(env, "xengine_player_create failed.");
     }
     g_host.content_root = std::move(content_root);
+    g_host.text_input_buffer.reserve(MaximumTextInputBytes);
     if (g_host.requested_resumed) {
         EnqueueLifecycleLocked({LifecycleEventType::SetResumed, nullptr, 0, 0, true});
     }
@@ -1091,6 +1168,72 @@ napi_value TakeKeepScreenOn(napi_env env, napi_callback_info)
     return Int32Result(env, request);
 }
 
+// ArkTS drains the engine's pending soft keyboard request: 1 show, 0 hide, or -1.
+napi_value TakeSoftKeyboardRequest(napi_env env, napi_callback_info)
+{
+    int32_t request = g_host.pending_soft_keyboard.exchange(-1);
+    return Int32Result(env, request);
+}
+
+// The engine field's current text (UTF-8), mirrored after every frame while text input is active.
+napi_value TextInputText(napi_env env, napi_callback_info)
+{
+    std::lock_guard<std::mutex> guard(g_host.mutex);
+    return Utf8Result(env, g_host.text_input_text);
+}
+
+// ArkTS pushes the whole content of its proxy editor plus the caret (UTF-16 indices, as ArkTS
+// strings index). The player thread replaces the engine field's content with it before the next
+// frame.
+napi_value SetTextInput(napi_env env, napi_callback_info info)
+{
+    size_t argument_count = 3;
+    napi_value arguments[3] = {nullptr, nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argument_count, arguments, nullptr, nullptr) != napi_ok ||
+        argument_count != 3) {
+        return Throw(env, "setTextInput requires (text, selectionStart, selectionLength).");
+    }
+    int32_t selection_start = 0;
+    int32_t selection_length = 0;
+    if (napi_get_value_int32(env, arguments[1], &selection_start) != napi_ok ||
+        napi_get_value_int32(env, arguments[2], &selection_length) != napi_ok ||
+        selection_start < 0 || selection_length < 0) {
+        return Throw(env, "setTextInput requires non-negative selection indices.");
+    }
+    size_t length = 0;
+    if (napi_get_value_string_utf8(env, arguments[0], nullptr, 0, &length) != napi_ok ||
+        length > MaximumTextInputBytes) {
+        return Throw(env, "setTextInput text is unreadable or too long.");
+    }
+    std::string text(length + 1, '\0');
+    size_t written = 0;
+    if (napi_get_value_string_utf8(env, arguments[0], text.data(), length + 1, &written) != napi_ok) {
+        return Throw(env, "setTextInput text could not be read.");
+    }
+    text.resize(written);
+
+    std::lock_guard<std::mutex> guard(g_host.mutex);
+    g_host.pending_text_input = std::move(text);
+    g_host.pending_text_selection_start = selection_start;
+    g_host.pending_text_selection_length = selection_length;
+    g_host.text_input_pending = true;
+    SignalPlayerWorkerLocked();
+    return BooleanResult(env, true);
+}
+
+// ArkTS reports that the user dismissed the system keyboard while the engine still wanted text
+// input; the player thread then drops the engine field selection.
+napi_value EndTextInput(napi_env env, napi_callback_info)
+{
+    std::lock_guard<std::mutex> guard(g_host.mutex);
+    if (g_host.player == nullptr) {
+        return BooleanResult(env, false);
+    }
+    g_host.text_input_end_pending = true;
+    SignalPlayerWorkerLocked();
+    return BooleanResult(env, true);
+}
+
 // ArkTS reports the physical orientation the device rotated to (XENGINE_PLAYER_ORIENTATION_*).
 napi_value SetDisplayOrientation(napi_env env, napi_callback_info info)
 {
@@ -1124,6 +1267,10 @@ napi_value Init(napi_env env, napi_value exports)
         {"textInputType", nullptr, TextInputType, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"takePreferredOrientation", nullptr, TakePreferredOrientation, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"takeKeepScreenOn", nullptr, TakeKeepScreenOn, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"takeSoftKeyboardRequest", nullptr, TakeSoftKeyboardRequest, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"textInputText", nullptr, TextInputText, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setTextInput", nullptr, SetTextInput, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"endTextInput", nullptr, EndTextInput, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setDisplayOrientation", nullptr, SetDisplayOrientation, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     if (napi_define_properties(

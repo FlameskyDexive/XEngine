@@ -166,7 +166,7 @@ public partial class PointLight : Light
             Position = Transform.Position,
             Direction = Transform.Forward,
             Color = new Float3(this.Color.R, this.Color.G, this.Color.B),
-            Intensity = Intensity,
+            Intensity = ResolvePhysicalIntensity(),
             Range = Range,
             SpotAngle = 0,
             InnerSpotAngle = 0,

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.1] - 2026-12-18
+
+- User-visible product name renamed to **Effect Graph** (was "Visual Effect Graph"): package
+  display name, `Window / Effects / Effect Graph` menu, `VfxGraphWindow` title, the
+  `Assets / Create / Effects / Effect Graph` entry, inspector header and open button.
+- Compiled-shader banner and "missing context" errors now say "Effect Graph"; no serialized
+  format change (`.vfx` files, `VfxGraph*` types and namespaces are unchanged).
+- `VfxRuntime.Version` marker aligned with this release (0.1.1).
+- Regenerated shader sources still compile: the banner is comment-only.
+
 ## [0.1.0] - 2026-08-15
 
 - Official optional package: listed in Package Manager, copied to `Library/PackageCache` on Install.

@@ -50,9 +50,8 @@ public static unsafe class Graphics
 
     /// <summary>
     /// P7 stage B — how many presented frames the main thread may run ahead of the render thread.
-    /// <c>-1</c> (default) picks the per-host policy: the Player pipelines one frame so the vsync
-    /// wait moves off the main thread, the editor stays conservative (0) because interaction
-    /// latency and live inspection matter more than throughput there. Set explicitly (or use
+    /// <c>-1</c> (default) picks a one-frame pipeline for both the Player and the editor so
+    /// presentation wait moves off the main thread. Set explicitly (or use
     /// <c>--frame-pipelining=on|off</c> / <c>XENGINE_FRAME_PIPELINING</c>) to override.
     /// Requires <see cref="HasDedicatedRenderThread"/>; ignored otherwise.
     /// </summary>
@@ -73,7 +72,7 @@ public static unsafe class Graphics
         s_framePipeliningOverride ??= ParseFramePipeliningOverride();
         if (s_framePipeliningOverride.Value >= 0)
             return s_framePipeliningOverride.Value;
-        return Application.IsEditor ? 0 : 1;
+        return 1;
     }
 
     private static int ParseFramePipeliningOverride()
@@ -293,6 +292,7 @@ public static unsafe class Graphics
         if (!FrameDebugger.IsCapturing)
             cmd.CaptureSubmissionState();
         RenderStats.RecordCommandBufferSubmission(cmd.Name);
+        CommandBufferPool.ReleaseOwner(cmd);
         Device!.Execute(cmd, wait: false);
     }
 
@@ -325,11 +325,13 @@ public static unsafe class Graphics
         if (!FrameDebugger.IsCapturing)
             cmd.CaptureSubmissionState();
         RenderStats.RecordCommandBufferSubmission(cmd.Name);
+        CommandBufferPool.ReleaseOwner(cmd);
         Device!.Execute(cmd, wait: true);
     }
 
     internal static void BeginFrame()
     {
+        Rendering.RenderStats.AdvanceFrameIndex();
         FrameDebugger.OnBeginFrame();
         if (IsDeviceLost)
             return;
@@ -476,11 +478,14 @@ public static unsafe class Graphics
         Rendering.LightCookieAtlas.Dispose();
         Rendering.BRDFLutGenerator.Dispose();
         Rendering.SMAALookupTextures.Dispose();
-        Rendering.UniversalRenderPipeline.DisposeDefaultResources();
+        Rendering.StandardRenderPipeline.DisposeDefaultResources();
         Rendering.RTHandle.ReleaseAllTracked();
         Rendering.RenderPipeline.DisposeSharedResources();
         BuiltInAssets.DisposeCached();
         Resources.RenderTexture.DisposeTemporaryPool();
+        // Finalized GPU textures can arrive between the last rendered frame and shutdown.
+        // Retire them on this thread while their owning device still exists.
+        FlushDeferredDisposes();
         Device?.WaitIdle();
         Device?.Shutdown();
         Device?.Dispose();
@@ -498,6 +503,11 @@ public static unsafe class Graphics
         return new GraphicsBuffer(bufferType, System.Runtime.InteropServices.MemoryMarshal.AsBytes(data.AsSpan()), dynamic);
     }
 
+    internal static GraphicsBuffer CreateBuffer<T>(BufferType bufferType, ReadOnlySpan<T> data, bool dynamic = false) where T : unmanaged
+    {
+        return new GraphicsBuffer(bufferType, System.Runtime.InteropServices.MemoryMarshal.AsBytes(data), dynamic);
+    }
+
     public static GraphicsVertexArray CreateVertexArray(
         VertexFormat format,
         GraphicsBuffer vertices,
@@ -506,6 +516,17 @@ public static unsafe class Graphics
         GraphicsBuffer? instanceBuffer = null)
     {
         return new GraphicsVertexArray(format, vertices, indices, instanceFormat, instanceBuffer);
+    }
+
+    /// <summary>Creates a vertex array with one GPU buffer per compact per-vertex stream.</summary>
+    public static GraphicsVertexArray CreateVertexArray(
+        VertexFormat format,
+        GraphicsBuffer[] vertexStreams,
+        GraphicsBuffer? indices,
+        VertexFormat? instanceFormat = null,
+        GraphicsBuffer? instanceBuffer = null)
+    {
+        return new GraphicsVertexArray(format, vertexStreams, indices, instanceFormat, instanceBuffer);
     }
 
     public static GraphicsFrameBuffer CreateFramebuffer(GraphicsFrameBuffer.Attachment[] attachments, uint width, uint height)
@@ -552,6 +573,8 @@ public static unsafe class Graphics
     public static void SetWrapT(GraphicsTexture texture, TextureWrap wrap) => EncodeOneOp(c => c.EncodeSetTextureWrap(texture, 1, wrap), "Texture.SetWrapT");
     public static void SetWrapR(GraphicsTexture texture, TextureWrap wrap) => EncodeOneOp(c => c.EncodeSetTextureWrap(texture, 2, wrap), "Texture.SetWrapR");
     public static void SetTextureFilters(GraphicsTexture texture, TextureMin min, TextureMag mag) => EncodeOneOp(c => c.EncodeSetTextureFilters(texture, min, mag), "Texture.SetFilters");
+    public static void SetTextureSamplerParameters(GraphicsTexture texture, float mipBias, int anisoLevel)
+        => EncodeOneOp(c => c.EncodeSetTextureSamplerParameters(texture, mipBias, anisoLevel), "Texture.SetSamplerParameters");
     public static void SetTextureCompareMode(GraphicsTexture texture, bool enabled) => EncodeOneOp(c => c.EncodeSetTextureCompareMode(texture, enabled), "Texture.SetCompareMode");
     public static void GenerateMipmap(GraphicsTexture texture) => EncodeOneOp(c => c.GenerateMipmap(texture), "Texture.GenerateMipmap");
 

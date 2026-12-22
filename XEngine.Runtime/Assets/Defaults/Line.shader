@@ -78,7 +78,7 @@ Pass "Line"
 				gSurface = vec4(1.0, 0.0, 0.0, 1.0);
 
 				vec3 baseColor = albedo.rgb;
-				baseColor.rgb = gammaToLinearSpace(baseColor.rgb);
+				baseColor.rgb = XEngineToWorkingSpace(baseColor.rgb);
 
 				gAlbedo = vec4(baseColor, albedo.a);
 				gAlbedo.rgb = ApplyFog(fogCoord, gAlbedo.rgb);
@@ -159,7 +159,7 @@ Pass "Line"
 				o.gNormal = float4(0.0, 0.0, 1.0, 1.0);
 				o.gSurface = float4(1.0, 0.0, 0.0, 1.0);
 
-				float3 baseColor = gammaToLinearSpace(albedo.rgb);
+				float3 baseColor = XEngineToWorkingSpace(albedo.rgb);
 				baseColor = ApplyFog(baseColor, input.worldPos);
 				o.gAlbedo = float4(baseColor, albedo.a);
 				return o;

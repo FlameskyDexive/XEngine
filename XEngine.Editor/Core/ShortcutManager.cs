@@ -119,6 +119,10 @@ public static class ShortcutManager
     {
         if (IsRebinding) return false;
 
+        // Match Unity's Game View shortcut integration: when enabled, editor shortcuts do not
+        // run while a Game view owns focus during Play mode.
+        if (ShortcutIntegration.ShouldSuppressEditorShortcuts) return false;
+
         // Don't fire shortcuts when Paper has keyboard focus (e.g. text field is active)
         if (EditorApplication.Instance?.PaperInstance?.WantsCaptureKeyboard == true) return false;
 
@@ -294,6 +298,7 @@ internal static class BuiltInShortcuts
         ShortcutManager.Register("Global/Play", "Enter / Exit Play Mode", KeyCode.P, ctrl: true);
         ShortcutManager.Register("Global/Pause", "Pause Play Mode", KeyCode.P, ctrl: true, shift: true);
         ShortcutManager.Register("Global/Step", "Step One Frame", KeyCode.P, ctrl: true, alt: true);
+        ShortcutManager.Register("Global/QuickSearch", "Quick Search", KeyCode.K, ctrl: true);
 
         // Scene View
         ShortcutManager.Register("Scene/Focus", "Focus Selection", KeyCode.F);
@@ -317,11 +322,15 @@ internal static class BuiltInShortcuts
         ShortcutManager.Register("Hierarchy/PasteAsChild", "Paste As Child", KeyCode.V, ctrl: true, shift: true);
         ShortcutManager.Register("Hierarchy/SelectAll", "Select All", KeyCode.A, ctrl: true);
         ShortcutManager.Register("Hierarchy/Rename", "Rename Selected", KeyCode.F2);
+        ShortcutManager.Register("Hierarchy/ToggleActive", "Toggle Active State", KeyCode.A, shift: true, alt: true);
 
         // Project
         ShortcutManager.Register("Project/Delete", "Delete Selected", KeyCode.Delete);
         ShortcutManager.Register("Project/Rename", "Rename Selected", KeyCode.F2);
         ShortcutManager.Register("Project/Duplicate", "Duplicate Selected", KeyCode.D, ctrl: true);
+        ShortcutManager.Register("Project/Copy", "Copy Selected", KeyCode.C, ctrl: true);
+        ShortcutManager.Register("Project/Cut", "Cut Selected", KeyCode.X, ctrl: true);
+        ShortcutManager.Register("Project/Paste", "Paste", KeyCode.V, ctrl: true);
         ShortcutManager.Register("Project/SelectAll", "Select All", KeyCode.A, ctrl: true);
 
         // Graph Editor

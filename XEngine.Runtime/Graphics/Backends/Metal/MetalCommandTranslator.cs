@@ -27,9 +27,11 @@ internal sealed unsafe partial class MetalCommandTranslator
     private nint _commandBuffer;
     private nint _blitEncoder;
     private nint _renderEncoder;
+    private nint _computeEncoder;
     private nint _mslVertex;
     private nint _mslFragment;
     private ShaderVariant? _currentShader;
+    private ShaderVariant? _currentComputeShader;
     private RasterizerState _currentRaster = new()
     {
         DepthTest = false,
@@ -76,7 +78,9 @@ internal sealed unsafe partial class MetalCommandTranslator
         _commandBuffer = commandBuffer;
         _blitEncoder = 0;
         _renderEncoder = 0;
+        _computeEncoder = 0;
         _currentShader = null;
+        _currentComputeShader = null;
         _viewportSet = false;
         _scissorSet = false;
         _pass.Reset();
@@ -178,6 +182,12 @@ internal sealed unsafe partial class MetalCommandTranslator
                         SetTextureWrap(texture, axis, wrap);
                         break;
                     }
+                    case CommandOpcode.SetTextureSamplerParametersOp:
+                    {
+                        _ = ReadU16(stream, ref pos);
+                        pos += sizeof(float) + sizeof(int);
+                        break;
+                    }
                     case CommandOpcode.SetTextureFiltersOp:
                     {
                         var texture = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
@@ -275,6 +285,25 @@ internal sealed unsafe partial class MetalCommandTranslator
                         _currentShader = shader as ShaderVariant;
                         break;
                     }
+                    case CommandOpcode.SetComputeShader:
+                    {
+                        EndPass();
+                        _currentComputeShader = objects[ReadU16(stream, ref pos)] as ShaderVariant;
+                        break;
+                    }
+                    case CommandOpcode.DispatchCompute:
+                    {
+                        uint x = ReadU32(stream, ref pos);
+                        uint y = ReadU32(stream, ref pos);
+                        uint z = ReadU32(stream, ref pos);
+                        DispatchCompute(x, y, z);
+                        break;
+                    }
+                    case CommandOpcode.ResourceBarrier:
+                        _ = ReadU8(stream, ref pos);
+                        _ = objects[ReadU16(stream, ref pos)];
+                        EndCompute();
+                        break;
                     case CommandOpcode.CreateVertexArrayOp:
                     {
                         var vao = (GraphicsVertexArray)objects[ReadU16(stream, ref pos)]!;
@@ -332,7 +361,8 @@ internal sealed unsafe partial class MetalCommandTranslator
                         uint startIndex = ReadU32(stream, ref pos);
                         int baseVertex = ReadI32(stream, ref pos);
                         bool index32Bit = ReadU8(stream, ref pos) != 0;
-                        Draw(vao, topology, indexed: true, index32Bit, indexCount, instanceCount, startIndex, baseVertex, 0);
+                        uint firstInstance = ReadU32(stream, ref pos);
+                        Draw(vao, topology, indexed: true, index32Bit, indexCount, instanceCount, startIndex, baseVertex, 0, firstInstance);
                         break;
                     }
                     case CommandOpcode.AllocateTextureCubeFace:
@@ -374,7 +404,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         else
                         {
                             _textures.Remove(name);
-                            Rendering.PropertyState.s_globalTextures.Remove(name);
+                            Rendering.PropertyState.s_globalTextures.TryRemove(name, out _);
                         }
                         break;
                     }
@@ -382,25 +412,65 @@ internal sealed unsafe partial class MetalCommandTranslator
                     {
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         _textures.Remove(name);
-                        Rendering.PropertyState.s_globalTextures.Remove(name);
-                        Rendering.PropertyState.s_globalTexturesCube.Remove(name);
+                        Rendering.PropertyState.s_globalTextures.TryRemove(name, out _);
+                        Rendering.PropertyState.s_globalTextures3D.TryRemove(name, out _);
+                        Rendering.PropertyState.s_globalTextures2DArray.TryRemove(name, out _);
+                        Rendering.PropertyState.s_globalTexturesCube.TryRemove(name, out _);
                         break;
                     }
                     case CommandOpcode.SetGlobalTexture3D:
+                    {
+                        string name = (string)objects[ReadU16(stream, ref pos)]!;
+                        Resources.Texture3D? tex3D = objects[ReadU16(stream, ref pos)] as Resources.Texture3D;
+                        if (tex3D != null && tex3D.IsValid())
+                        {
+                            _textures[name] = tex3D.Handle;
+                            Rendering.PropertyState.s_globalTextures3D[name] = tex3D;
+                        }
+                        else
+                        {
+                            _textures.Remove(name);
+                            Rendering.PropertyState.s_globalTextures3D.TryRemove(name, out _);
+                        }
+                        break;
+                    }
+                    case CommandOpcode.SetGlobalTexture2DArray:
+                    {
+                        string name = (string)objects[ReadU16(stream, ref pos)]!;
+                        Resources.Texture2DArray? texArr = objects[ReadU16(stream, ref pos)] as Resources.Texture2DArray;
+                        if (texArr != null && texArr.IsValid())
+                        {
+                            _textures[name] = texArr.Handle;
+                            Rendering.PropertyState.s_globalTextures2DArray[name] = texArr;
+                        }
+                        else
+                        {
+                            _textures.Remove(name);
+                            Rendering.PropertyState.s_globalTextures2DArray.TryRemove(name, out _);
+                        }
+                        break;
+                    }
                     case CommandOpcode.SetGlobalTextureCube:
                     {
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
-                        GraphicsTexture? texture = objects[ReadU16(stream, ref pos)] as GraphicsTexture;
-                        if (texture != null)
-                            _textures[name] = texture;
+                        Resources.Cubemap? cube = objects[ReadU16(stream, ref pos)] as Resources.Cubemap;
+                        if (cube != null && cube.IsValid())
+                        {
+                            _textures[name] = cube.Handle;
+                            Rendering.PropertyState.s_globalTexturesCube[name] = cube;
+                        }
                         else
+                        {
                             _textures.Remove(name);
+                            Rendering.PropertyState.s_globalTexturesCube.TryRemove(name, out _);
+                        }
                         break;
                     }
                     case CommandOpcode.SetUniformTexture:
                     {
                         string? name = (string?)objects[ReadU16(stream, ref pos)];
                         GraphicsTexture? texture = objects[ReadU16(stream, ref pos)] as GraphicsTexture;
+                        _ = ReadU8(stream, ref pos); // Captured sampling metadata; consumed by GL/Vulkan/D3D12.
                         if (name != null && texture != null)
                             _textures[name] = texture;
                         break;
@@ -410,6 +480,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         Rendering.PropertyState.s_globalInts[name] = ReadI32(stream, ref pos);
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalFloat:
@@ -417,6 +488,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         Rendering.PropertyState.s_globalFloats[name] = ReadF32(stream, ref pos);
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalVec2:
@@ -424,6 +496,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         Rendering.PropertyState.s_globalVectors2[name] = ReadStruct<Float2>(stream, ref pos);
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalVec3:
@@ -431,20 +504,23 @@ internal sealed unsafe partial class MetalCommandTranslator
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         Rendering.PropertyState.s_globalVectors3[name] = ReadStruct<Float3>(stream, ref pos);
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalVec4:
                     {
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
-                        Rendering.PropertyState.s_globalVectors4[name] = ReadStruct<Float4>(stream, ref pos);
+                        Rendering.PropertyState.SetGlobalVector4Internal(name, ReadStruct<Float4>(stream, ref pos));
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalColor:
                     {
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
-                        Rendering.PropertyState.s_globalColors[name] = ReadStruct<Color>(stream, ref pos);
+                        Rendering.PropertyState.SetGlobalColorInternal(name, ReadStruct<Color>(stream, ref pos));
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalMatrix:
@@ -452,6 +528,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         Rendering.PropertyState.s_globalMatrices[name] = ReadStruct<Float4x4>(stream, ref pos);
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalMatrices:
@@ -460,6 +537,25 @@ internal sealed unsafe partial class MetalCommandTranslator
                         Float4x4[] values = (Float4x4[])objects[ReadU16(stream, ref pos)]!;
                         Rendering.PropertyState.SetGlobalMatricesInternal(name, values);
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
+                        break;
+                    }
+                    case CommandOpcode.SetGlobalFloatArray:
+                    {
+                        string name = (string)objects[ReadU16(stream, ref pos)]!;
+                        float[]? values = (float[]?)objects[ReadU16(stream, ref pos)];
+                        Rendering.PropertyState.SetGlobalFloatArrayInternal(name, values);
+                        _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
+                        break;
+                    }
+                    case CommandOpcode.SetGlobalVectorArray:
+                    {
+                        string name = (string)objects[ReadU16(stream, ref pos)]!;
+                        Float4[]? values = (Float4[]?)objects[ReadU16(stream, ref pos)];
+                        Rendering.PropertyState.SetGlobalVectorArrayInternal(name, values);
+                        _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetUniformInt:
@@ -606,6 +702,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         Rendering.PropertyState.ClearGlobalsInternal();
                         _textures.Clear();
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.ClearInstanceProperties:
@@ -670,6 +767,7 @@ internal sealed unsafe partial class MetalCommandTranslator
             if (_pass.HasPendingLoadOps)
                 BeginPassIfNeeded();
             EndPass();
+            EndCompute();
             EndBlit();
             _commandBuffer = 0;
         }
@@ -1004,6 +1102,40 @@ internal sealed unsafe partial class MetalCommandTranslator
         _blitEncoder = 0;
     }
 
+    private void DispatchCompute(uint groupCountX, uint groupCountY, uint groupCountZ)
+    {
+        if (_currentComputeShader?.Bytecode is not { HasCompute: true })
+        {
+            WarnOnce("DispatchCompute", "Metal dispatch skipped: no compute shader is bound.");
+            return;
+        }
+        EndPass();
+        if (_computeEncoder == 0)
+        {
+            _computeEncoder = MetalNative.ComputeCommandEncoder(_commandBuffer);
+            if (_computeEncoder == 0)
+                throw new InvalidOperationException("MTLCommandBuffer computeCommandEncoder returned nil.");
+            nint pipeline = _device.GetOrCreateComputePipeline_NoLock(_currentComputeShader);
+            if (pipeline == 0)
+                throw new InvalidOperationException("Metal compute shader did not produce a pipeline state.");
+            MetalNative.SetComputePipelineState(_computeEncoder, pipeline);
+            BindComputeResources(_currentComputeShader);
+        }
+        uint threadsX = _currentComputeShader.Bytecode.ComputeThreadsX;
+        uint threadsY = _currentComputeShader.Bytecode.ComputeThreadsY;
+        uint threadsZ = _currentComputeShader.Bytecode.ComputeThreadsZ;
+        MetalNative.DispatchThreadgroups(_computeEncoder, groupCountX, groupCountY, groupCountZ,
+            threadsX, threadsY, threadsZ);
+    }
+
+    private void EndCompute()
+    {
+        if (_computeEncoder == 0)
+            return;
+        MetalNative.EndEncoding(_computeEncoder);
+        _computeEncoder = 0;
+    }
+
     private static float ReadF32(ReadOnlySpan<byte> s, ref int pos)
     {
         var v = MemoryMarshal.Read<float>(s.Slice(pos));
@@ -1046,8 +1178,10 @@ internal sealed unsafe partial class MetalCommandTranslator
             case CommandOpcode.SetRenderTargets:
             case CommandOpcode.SetGlobalTexture:
             case CommandOpcode.SetGlobalTexture3D:
+            case CommandOpcode.SetGlobalTexture2DArray:
             case CommandOpcode.SetGlobalTextureCube:
-            case CommandOpcode.SetUniformTexture:
+            case CommandOpcode.SetGlobalFloatArray:
+            case CommandOpcode.SetGlobalVectorArray:
             case CommandOpcode.SetMaterialProperties:
                 _ = objects[ReadU16(stream, ref pos)];
                 _ = objects[ReadU16(stream, ref pos)];
@@ -1139,6 +1273,11 @@ internal sealed unsafe partial class MetalCommandTranslator
             case CommandOpcode.ResolveTexture:
                 _ = objects[ReadU16(stream, ref pos)];
                 _ = objects[ReadU16(stream, ref pos)];
+                break;
+            case CommandOpcode.SetUniformTexture:
+                _ = objects[ReadU16(stream, ref pos)];
+                _ = objects[ReadU16(stream, ref pos)];
+                _ = ReadU8(stream, ref pos);
                 break;
             default:
                 if (ComputeCommandLayout.TrySkip(op, stream, ref pos, objects))

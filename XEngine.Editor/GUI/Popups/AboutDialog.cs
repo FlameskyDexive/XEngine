@@ -26,11 +26,16 @@ public static class AboutDialog
 
     public static void Open()
     {
+        if (s_modal != null && Modal.Contains(s_modal))
+            return;
+
         s_modal = new DialogModal
         {
             Title = Loc.Get("about.title"),
             DrawContent = DrawContent,
             Width = 640,
+            CloseOnBackdrop = true,
+            CloseOnEscape = true,
             Icon = EditorIcons.Info_I,
         };
         Modal.Push(s_modal);

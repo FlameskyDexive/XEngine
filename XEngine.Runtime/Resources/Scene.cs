@@ -15,6 +15,24 @@ namespace XEngine.Runtime.Resources;
 [CreateAssetMenu("Scene", Extension = ".scene", Order = 0)]
 public class Scene : EngineObject, ISerializationCallbackReceiver
 {
+    // The scene owns the lighting buffers shared by its cameras. A weak global cache would
+    // leave their GPU resources awaiting GC after short-lived preview scenes are destroyed.
+    [SerializeIgnore] private SceneLightSystem? _renderLightSystem;
+    [SerializeIgnore] private SurfaceCacheRayScene? _surfaceCacheRayScene;
+
+    internal SceneLightSystem GetOrCreateLightSystem()
+    {
+        EnsureNotDisposed();
+        return _renderLightSystem ??= new SceneLightSystem();
+    }
+
+    /// <summary>Scene-owned world-space geometry source shared by all Surface Cache cameras.</summary>
+    public SurfaceCacheRayScene GetOrCreateSurfaceCacheRayScene()
+    {
+        EnsureNotDisposed();
+        return _surfaceCacheRayScene ??= new SurfaceCacheRayScene();
+    }
+
     #region Scene Manager
 
     /// <summary>
@@ -201,6 +219,32 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
     [SerializeIgnore]
     private long _structureVersion;
+    [SerializeIgnore]
+    private long _renderStateVersion;
+    private long _lodVersion;
+    internal long LodVersion => _lodVersion;
+    internal long RenderStateVersion => _renderStateVersion;
+    internal void BumpRenderStateVersion() => _renderStateVersion++;
+
+    [SerializeIgnore]
+    private StaticBatchRegistry? _staticBatchRegistry;
+    [SerializeIgnore]
+    private SkinnedPaletteAtlas? _skinnedPaletteAtlas;
+    [SerializeIgnore]
+    private bool _staticBatchingActive;
+
+    internal bool IsStaticBatchingActive => _staticBatchingActive;
+
+    /// <summary>
+    /// The static registry has a complete proxy for every enabled static MeshRenderer. When this
+    /// is true the component registry can skip its per-renderer static collection channel; an
+    /// incomplete/streaming build deliberately keeps that channel as the correctness fallback.
+    /// </summary>
+    internal bool IsStaticBatchingComplete => _staticBatchingActive && _staticBatchRegistry?.IsComplete == true;
+
+    internal bool IsStaticRendererBatched(MeshRenderer renderer)
+        => _staticBatchRegistry?.Contains(renderer) == true;
+
 
     /// <summary>
     /// Monotonic version bumped whenever this scene's topology changes: a GameObject is added or
@@ -210,7 +254,38 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     public long StructureVersion { get { EnsureNotDisposed(); return _structureVersion; } }
 
     /// <summary>Advances <see cref="StructureVersion"/>. Called by topology mutation paths only.</summary>
-    internal void BumpStructureVersion() => _structureVersion++;
+    internal void BumpStructureVersion(GameObject? staticObject = null)
+    {
+        _structureVersion++;
+        _renderStateVersion++;
+        if (staticObject != null && staticObject.IsStatic)
+            _staticBatchRegistry?.MarkDirty(staticObject);
+        else
+            _staticBatchRegistry?.Invalidate();
+    }
+
+    /// <summary>
+    /// Invalidates only the renderers owned by a LOD group. LOD selection changes are expected
+    /// during camera movement and must not discard every static batch in the scene or bump
+    /// <see cref="StructureVersion"/> (which tracks hierarchy topology, not per-camera LOD state).
+    /// </summary>
+    internal void MarkStaticLodChanged(LODGroup group, Camera? camera = null)
+    {
+        _renderStateVersion++;
+        _lodVersion++;
+        _staticBatchRegistry?.MarkDirty(group, camera);
+    }
+
+    /// <summary>Invalidates all cached static batches (e.g. after visibility filter or shader changes).</summary>
+    public void InvalidateStaticBatches()
+        => _staticBatchRegistry?.Invalidate();
+
+    /// <summary>Marks a single static GameObject's batch dirty for incremental partial rebuild.</summary>
+    public void MarkStaticDirty(GameObject gameObject)
+    {
+        if (gameObject != null)
+            _staticBatchRegistry?.MarkDirty(gameObject);
+    }
 
     public struct FogParams
     {
@@ -235,6 +310,41 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     }
 
     public FogParams Fog = new();
+
+    /// <summary>
+    /// Unreal / jws2-style two-layer exponential height fog. Applied on top of (after) the
+    /// classic distance <see cref="Fog"/> by Standard, terrain and any shader that includes
+    /// <c>ShaderLibrary/HeightFog</c>. Densities and falloffs use the jws2 (exp2) convention, so
+    /// exported <c>HeightFogData</c> values can be copied verbatim.
+    /// </summary>
+    public struct HeightFogParams
+    {
+        public bool Enabled;
+        public Color FogColor = new(0.6f, 0.65f, 0.75f, 1f);
+        public float FogDensity = 0.02f;
+        public float FogHeightFalloff = 0.2f;
+        public float FogHeight;
+        public float FogDensity2;
+        public float FogHeightFalloff2 = 0.2f;
+        public float FogHeightOffset2;
+        /// <summary>Fog starts accumulating this far from the camera.</summary>
+        public float StartDistance;
+        /// <summary>Receivers closer than this stay fog-free (jws2 cutoff); 0 disables.</summary>
+        public float FogCutoffDistance;
+        /// <summary>Maximum fog opacity (0..1). 1 lets distant geometry fully fade into fog.</summary>
+        public float FogMaxOpacity = 1f;
+        public bool DirectionalInscattering;
+        public Color DirectionalInscatteringColor = new(1f, 0.8f, 0.55f, 1f);
+        public float DirectionalInscatteringExponent = 4f;
+        public float DirectionalInscatteringStartDistance;
+        public float DirectionalInscatteringLuminance = 1f;
+
+        public HeightFogParams()
+        {
+        }
+    }
+
+    public HeightFogParams HeightFog = new();
 
     public struct AmbientLightParams
     {
@@ -272,6 +382,30 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     public struct GiParams
     {
         public bool Enable;
+
+        /// <summary>GI implementation used when <see cref="Enable"/> is true.</summary>
+        public GiMethod Method = GiMethod.ScreenSpace;
+
+        /// <summary>Ray tracing implementation for Surface Cache GI.</summary>
+        public GiTraceMode TraceMode = GiTraceMode.Auto;
+
+        /// <summary>Surface Cache quality preset. Higher values spend more update budget.</summary>
+        public GiQuality Quality = GiQuality.Medium;
+
+        /// <summary>World-space extent of the highest-resolution cache cascade.</summary>
+        public float CacheSize = 32f;
+
+        /// <summary>Number of cascades used by the surface cache.</summary>
+        public int CascadeCount = 3;
+
+        /// <summary>Maximum resident surface patches. The cache never grows beyond this value.</summary>
+        public int CacheCapacity = 65536;
+
+        /// <summary>Maximum patches updated in one frame.</summary>
+        public int CacheUpdatesPerFrame = 1024;
+
+        /// <summary>Allows a second bounce to read the previous cache generation.</summary>
+        public bool MultiBounce;
 
         public float Intensity = 1f;
 
@@ -352,11 +486,32 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
     public SkyboxParams Skybox = new();
 
+    /// <summary>Unity-compatible mixed lighting mode controlling how baked lightmaps/shadowmasks combine with realtime directional shadows.</summary>
+    public enum MixedLightingMode
+    {
+        /// <summary>Baked indirect GI only; all shadows are realtime.</summary>
+        BakedIndirect = 0,
+        /// <summary>Baked static shadows in ShadowMask combined with realtime dynamic shadows.</summary>
+        Shadowmask = 1,
+        /// <summary>Realtime directional shadows up to ShadowDistance, crossfading smoothly into baked ShadowMask beyond ShadowDistance.</summary>
+        DistanceShadowmask = 2,
+        /// <summary>Direct light baked into lightmap; realtime dynamic shadows darken the lightmap toward SubtractiveShadowColor.</summary>
+        Subtractive = 3,
+    }
+
     /// <summary>Baked lightmaps + light-probe data for this scene, produced by the editor lightmap bake.</summary>
     public sealed class BakedLightingData
     {
-        /// <summary>Baked lightmap atlas pages (RGBM-encoded). A renderer's <c>LightmapIndex</c> selects one.</summary>
+        /// <summary>Baked lightmap atlas pages (RGBM-encoded or linear HDR EXR). A renderer's <c>LightmapIndex</c> selects one.</summary>
         public List<AssetRef<Texture2D>> Lightmaps = new();
+        /// <summary>Baked directional lightmap pages (dominant indirect direction XYZ in [0,1] + directionality in A).</summary>
+        public List<AssetRef<Texture2D>> DirectionalLightmaps = new();
+        /// <summary>Baked shadowmask pages (R = main directional light occlusion [0=shadowed, 1=lit], G/B/A = additional mixed lights).</summary>
+        public List<AssetRef<Texture2D>> ShadowMasks = new();
+        /// <summary>Controls how baked lightmaps and shadowmasks blend with realtime directional shadows.</summary>
+        public MixedLightingMode MixedLightingMode = MixedLightingMode.BakedIndirect;
+        /// <summary>Shadow tint used when <see cref="MixedLightingMode"/> is <see cref="MixedLightingMode.Subtractive"/>.</summary>
+        public Color SubtractiveShadowColor = new(0.42f, 0.48f, 0.63f, 1.0f);
         /// <summary>World-space light-probe positions.</summary>
         public Float3[] ProbePositions = [];
         /// <summary>Baked SH per probe, indexed with <see cref="ProbePositions"/>.</summary>
@@ -367,6 +522,8 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         public int[] ProbeTetNeighbours = [];
 
         public bool HasLightmaps => Lightmaps.Count > 0;
+        public bool HasDirectionalLightmaps => DirectionalLightmaps.Count > 0;
+        public bool HasShadowMasks => ShadowMasks.Count > 0;
         public bool HasProbes => ProbeSH.Length > 0;
     }
 
@@ -828,6 +985,16 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         foreach (GameObject g in allObjects)
             g.Dispose();
 
+        _renderLightSystem?.Dispose();
+        _renderLightSystem = null;
+        _surfaceCacheRayScene?.Dispose();
+        _surfaceCacheRayScene = null;
+        _staticBatchRegistry?.Invalidate();
+        _staticBatchRegistry = null;
+        _skinnedPaletteAtlas?.Dispose();
+        _skinnedPaletteAtlas = null;
+        _staticBatchingActive = false;
+
         // Clear any remaining references
         _allObj.Clear();
         _allObjSet.Clear();
@@ -980,14 +1147,65 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
     /// <summary>
     /// Collects render data from all active components for the given camera.
-    /// Components add their renderables and lights to the provided lists.
+    /// Components add their renderables and lights to the provided lists. When
+    /// <paramref name="includeOffscreen"/> is true, component frustum culling is bypassed so
+    /// world-space systems such as Surface Cache GI can retain screen-external contributors.
     /// </summary>
-    public void CollectRenderables(Camera camera, List<IRenderable> renderables, List<IRenderableLight> lights)
+    public void CollectRenderables(Camera camera, List<IRenderable> renderables, List<IRenderableLight> lights,
+        bool includeOffscreen = false)
     {
         EnsureNotDisposed();
+        RenderStats.BeginRenderCollect();
+        try
+        {
         SpriteRendererRegistry.BeginCollect();
-        _componentRegistry.RunRenderCollect(camera, renderables, lights);
+        // LOD groups choose their levels before renderables are collected. World-space offscreen
+        // collection (SurfaceCache GI) uses each group's stable GlobalIlluminationLOD and restores
+        // the camera's active LOD state afterwards without dirtying static batches.
+        RenderStats.BeginLodUpdate();
+        try
+        {
+            if (includeOffscreen)
+                LodGroupRegistry.UpdateForGlobalIllumination(this);
+            else
+                LodGroupRegistry.UpdateForCamera(camera);
+        }
+        finally
+        {
+            RenderStats.EndLodUpdate();
+        }
+        // The registry evaluates RenderCollectFilter per camera, so it is safe and effective in
+        // both Play Mode and Edit Mode SceneView (collapsing thousands of static scene props into
+        // spatial instanced batches).
+        bool useStaticRegistry = !includeOffscreen;
+        _staticBatchingActive = false;
+        if (useStaticRegistry)
+        {
+            _staticBatchRegistry ??= new StaticBatchRegistry(this);
+            _staticBatchRegistry.Collect(camera, renderables);
+            _staticBatchingActive = _staticBatchRegistry.HasBatches;
+        }
+        try
+        {
+            RenderStats.BeginComponentCollect();
+            _componentRegistry.RunRenderCollect(camera, renderables, lights, includeOffscreen);
+            RenderStats.EndComponentCollect();
+            if (RenderPipeline.EnableSkinnedPaletteAtlas)
+                (_skinnedPaletteAtlas ??= new SkinnedPaletteAtlas()).Prepare(renderables);
+        }
+        finally
+        {
+            RenderStats.EndComponentCollect();
+            _staticBatchingActive = false;
+            if (includeOffscreen)
+                LodGroupRegistry.RestoreForCameraSilently(camera);
+        }
         SpriteRendererRegistry.EndCollect(renderables);
+        }
+        finally
+        {
+            RenderStats.EndRenderCollect();
+        }
     }
 
     /// <summary>
@@ -1027,19 +1245,26 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
         _collectedCameras.Clear();
         _seenCameras.Clear();
-        // _allObj is a flat list of every object (children included), so scanning each object's
-        // own component list visits every camera exactly once. The previous per-object
-        // GetComponentsInChildren recursion re-walked each subtree once per ancestor and
-        // allocated a nested iterator chain per object per frame.
-        foreach (GameObject obj in _allObj)
+        if (_isActive)
         {
-            if (obj.IsDisposed || !obj.EnabledInHierarchy)
-                continue;
-            List<MonoBehaviour> components = obj._components;
-            for (int i = 0; i < components.Count; i++)
+            // Active scenes already maintain an allocation-free, O(cameras) registry of enabled
+            // cameras updated on register/unregister, avoiding an O(all objects * components) scan
+            // every frame in large commercial scenes.
+            _componentRegistry.CollectEnabledCameras(_collectedCameras);
+        }
+        else
+        {
+            // Inactive offscreen/preview scenes haven't registered components with _componentRegistry yet.
+            foreach (GameObject obj in _allObj)
             {
-                if (components[i] is Camera camera && _seenCameras.Add(camera))
-                    _collectedCameras.Add(camera);
+                if (obj.IsDisposed || !obj.EnabledInHierarchy)
+                    continue;
+                List<MonoBehaviour> components = obj._components;
+                for (int i = 0; i < components.Count; i++)
+                {
+                    if (components[i] is Camera camera && _seenCameras.Add(camera))
+                        _collectedCameras.Add(camera);
+                }
             }
         }
 
@@ -1054,25 +1279,38 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
         try
         {
+            Camera? currentBaseCamera = null;
             for (int i = 0; i < _orderedCameras.Count; i++)
             {
                 Camera cam = _orderedCameras[i];
                 bool shareColor = cam.RenderType == CameraRenderType.Overlay;
+                if (!shareColor)
+                    currentBaseCamera = cam;
                 bool skipBlit = i + 1 < _orderedCameras.Count
                     && _orderedCameras[i + 1].RenderType == CameraRenderType.Overlay;
 
                 try
                 {
-                    RenderPipeline pipeline = cam.Pipeline ?? UniversalRenderPipeline.Default;
+                    RenderPipeline pipeline = cam.Pipeline ?? StandardRenderPipeline.Default;
                     var data = new RenderingData
                     {
                         StackShareColor = shareColor,
+                        StackBaseCamera = shareColor ? currentBaseCamera : null,
                         StackSkipFinalBlit = skipBlit,
                     };
 
-                    if (target.IsValid() && cam.Target.IsNotValid())
+                    RenderTexture? inheritedTarget = null;
+                    if (cam.Target.IsNotValid())
                     {
-                        try { cam.Target = target; pipeline.Render(cam, data); }
+                        if (shareColor && currentBaseCamera != null && currentBaseCamera.Target.IsValid())
+                            inheritedTarget = currentBaseCamera.Target;
+                        else if (target.IsValid())
+                            inheritedTarget = target;
+                    }
+
+                    if (inheritedTarget != null)
+                    {
+                        try { cam.Target = inheritedTarget; pipeline.Render(cam, data); }
                         finally { cam.Target = null; }
                     }
                     else

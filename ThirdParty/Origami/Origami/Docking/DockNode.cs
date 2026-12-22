@@ -22,6 +22,10 @@ public class DockNode
     // Leaf node data
     public List<DockPanel>? Tabs;
     public int ActiveTabIndex;
+    internal int FirstVisibleTabIndex;
+    internal float DockTabScrollOffset;
+    internal DockPanel? LastActivePanel;
+    internal int LastActiveTabIndex = -1;
 
     // Internal node data
     public SplitDirection Direction;
@@ -49,8 +53,11 @@ public class DockNode
         if (Tabs == null || index < 0 || index >= Tabs.Count) return null;
         var panel = Tabs[index];
         Tabs.RemoveAt(index);
-        if (ActiveTabIndex >= Tabs.Count)
-            ActiveTabIndex = Math.Max(0, Tabs.Count - 1);
+        if (Tabs.Count == 0)
+            ActiveTabIndex = 0;
+        else
+            ActiveTabIndex = Math.Clamp(ActiveTabIndex > index ? ActiveTabIndex - 1 : ActiveTabIndex,
+                0, Tabs.Count - 1);
         return panel;
     }
 
@@ -62,6 +69,7 @@ public class DockNode
         else
             Tabs.Insert(index, panel);
         ActiveTabIndex = Tabs.IndexOf(panel);
+        DockSpace.SetFocusedPanel(panel);
     }
 
     public bool ReplaceChild(DockNode target, DockNode replacement)

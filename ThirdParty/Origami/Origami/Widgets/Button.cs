@@ -61,7 +61,7 @@ public readonly struct ButtonContext
 /// cheap Filled variants. Hover, press, and focus all animate through <c>AnimateBool</c>
 /// for a polished feel without per-element layout churn.
 /// </remarks>
-public sealed class ButtonBuilder
+public sealed partial class ButtonBuilder
 {
     private static readonly object s_buttonPaintSource = new();
 
@@ -364,6 +364,7 @@ public sealed class ButtonBuilder
                 | (ulong)unchecked((uint)BitConverter.SingleToInt32Bits(snapshot.Rounding)) << 32;
             if (_customRender != null)
             {
+                _paper.GetElementStorage<IconPaintState?>(handle, IconPaintStateKey, null)?.Clear();
                 var custom = _customRender;
                 _paper.DrawVersioned(ref handle, "origami.button.custom", version, detail,
                     s_buttonPaintSource, snapshot.Font, (canvas, rect) =>
@@ -377,8 +378,12 @@ public sealed class ButtonBuilder
             }
             else
             {
-                _paper.DrawVersioned(ref handle, "origami.button", version, detail,
-                    s_buttonPaintSource, snapshot.Font, (canvas, rect) => PaintDefault(canvas, rect, in snapshot));
+                var source = IconPaintSource(ref handle, in snapshot, out bool volatileIcon);
+                if (volatileIcon)
+                    _paper.Draw(ref handle, (canvas, rect) => PaintDefault(canvas, rect, in snapshot));
+                else
+                    _paper.DrawVersioned(ref handle, "origami.button", version, detail,
+                        source, snapshot.Font, (canvas, rect) => PaintDefault(canvas, rect, in snapshot));
             }
 
             // Optional content callback runs as actual children (uses normal layout).
@@ -386,7 +391,7 @@ public sealed class ButtonBuilder
 
             // Hover tooltip routed through the shared TooltipSystem (drawn in Origami.EndFrame).
             if (!string.IsNullOrEmpty(_tooltip) && isHovered)
-                TooltipSystem.Hover(handle.Data.ID, _tooltip!);
+                TooltipSystem.HoverFromDraw(handle, _tooltip!);
         }
     }
 

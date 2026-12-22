@@ -1,0 +1,10 @@
+{
+    "name": "XEngine.CameraRig.Runtime",
+    "rootNamespace": "XEngine.CameraRig",
+    "references": [ "XEngine.Runtime" ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "noEngineReferences": false
+}

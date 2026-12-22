@@ -53,9 +53,11 @@ public readonly struct ToggleVisualContext
     public readonly float Size;
     /// <summary>The active theme — full access for callers that need icons, metrics, font.</summary>
     public readonly OrigamiTheme Theme;
+    public readonly bool IsHovered, IsPressed, IsFocused;
 
     internal ToggleVisualContext(bool value, bool? indeterminate, bool interactive,
-        float animT, OrigamiRamp surface, OrigamiRamp ink, float size, OrigamiTheme theme)
+        float animT, OrigamiRamp surface, OrigamiRamp ink, float size, OrigamiTheme theme,
+        bool isHovered = false, bool isPressed = false, bool isFocused = false)
     {
         Value = value;
         Indeterminate = indeterminate;
@@ -65,6 +67,7 @@ public readonly struct ToggleVisualContext
         Ink = ink;
         Size = size;
         Theme = theme;
+        IsHovered = isHovered; IsPressed = isPressed; IsFocused = isFocused;
     }
 }
 
@@ -100,6 +103,8 @@ public sealed class ToggleBuilder
     private OrigamiVariant _variant = OrigamiVariant.Default;
     private ToggleStyle _style = ToggleStyle.Switch;
     private float _size = 18f;
+    private bool _explicitSize;
+    private bool _hovered, _pressed, _focused;
 
     private string? _label;
     private string? _description;
@@ -109,6 +114,7 @@ public sealed class ToggleBuilder
     private bool _readOnly;
     private bool? _indeterminate;
     private bool _stretch;
+    private bool _stopPropagationOnClick;
 
     private string? _onText;
     private string? _offText;
@@ -127,6 +133,7 @@ public sealed class ToggleBuilder
         _setter = setter ?? throw new ArgumentNullException(nameof(setter));
         _theme = theme ?? throw new ArgumentNullException(nameof(theme));
         _value = value;
+        Style(theme.Checkboxes.HasValue ? ToggleStyle.Checkbox : ToggleStyle.Switch);
     }
 
     // ── Variant ────────────────────────────────────────────────────────
@@ -141,7 +148,12 @@ public sealed class ToggleBuilder
 
     // ── Style ──────────────────────────────────────────────────────────
 
-    public ToggleBuilder Style(ToggleStyle style) { _style = style; return this; }
+    public ToggleBuilder Style(ToggleStyle style)
+    {
+        _style = style;
+        if (!_explicitSize) _size = style == ToggleStyle.Checkbox && _theme.Checkboxes is { } checkbox ? checkbox.Size : 18f;
+        return this;
+    }
     public ToggleBuilder AsSwitch() => Style(ToggleStyle.Switch);
     public ToggleBuilder AsCheckbox() => Style(ToggleStyle.Checkbox);
     public ToggleBuilder AsRadio() => Style(ToggleStyle.Radio);
@@ -149,10 +161,12 @@ public sealed class ToggleBuilder
     // ── Sizing ─────────────────────────────────────────────────────────
 
     /// <summary>Visual size in pixels (default 18). The track / box / dot scale around this.</summary>
-    public ToggleBuilder Size(float size) { _size = MathF.Max(12, size); return this; }
+    public ToggleBuilder Size(float size) { _explicitSize = true; _size = MathF.Max(12, size); return this; }
     public ToggleBuilder Small() => Size(14);
     public ToggleBuilder Medium() => Size(18);
     public ToggleBuilder Large() => Size(24);
+    /// <summary>Stop the click after changing this toggle so an enclosing foldout does not also collapse.</summary>
+    public ToggleBuilder StopPropagationOnClick(bool stop = true) { _stopPropagationOnClick = stop; return this; }
     /// <summary>Stretch the row to fill the available width — useful when label is on the left so the visual hugs the right edge.</summary>
     public ToggleBuilder Stretch(bool stretch = true) { _stretch = stretch; return this; }
 
@@ -228,6 +242,8 @@ public sealed class ToggleBuilder
         // Row height auto-grows to the bigger of visual or label block.
         float labelH = hasDesc ? metrics.FontSize + 4 + (metrics.FontSize - 2) + 4 : metrics.FontSize + 6;
         float rowH = MathF.Max(vh + 4, labelH);
+        if (_style == ToggleStyle.Checkbox && _theme.Checkboxes is { } checkbox && !hasDesc)
+            rowH = MathF.Max(vh, checkbox.RowHeight);
 
         using (_paper.Column(_id)
             .Width(_stretch ? UnitValue.Stretch() : UnitValue.Auto)
@@ -244,19 +260,29 @@ public sealed class ToggleBuilder
             if (interactive)
             {
                 row.TabIndex(0);
-                row.OnClick(_ => _setter(!_value)).Cursor(PaperCursor.Pointer);
+                var clickState = (setter: _setter, value: _value, style: _style,
+                    indeterminate: _indeterminate, stopPropagation: _stopPropagationOnClick);
+                row.OnClick(clickState, static (state, e) =>
+                {
+                    if (state.stopPropagation) e.StopPropagation();
+                    state.setter((state.style == ToggleStyle.Checkbox && state.indeterminate == true) || !state.value);
+                }).Cursor(PaperCursor.Pointer);
             }
 
             using (row.Enter())
             {
                 var rowHandle = _paper.CurrentParent;
-                float t = _paper.AnimateBool(_value, 0.18f);
+                _hovered = interactive && _paper.IsParentHovered;
+                _pressed = interactive && _paper.IsParentActive;
+                _focused = interactive && _paper.IsElementFocused(rowHandle.Data.ID);
+                float t = _style == ToggleStyle.Checkbox && _theme.Checkboxes.HasValue
+                    ? (_value ? 1f : 0f) : _paper.AnimateBool(_value, 0.18f);
 
                 // Keyboard: Space toggles when focused (Tab reaches via TabIndex above).
                 if (interactive && _paper.IsElementFocused(rowHandle.Data.ID)
                     && _paper.IsKeyPressed(PaperKey.Space))
                 {
-                    _setter(!_value);
+                    _setter((_style == ToggleStyle.Checkbox && _indeterminate == true) || !_value);
                 }
 
                 bool labelLeft = drawLabel && _labelPosition == ToggleLabelPosition.Left;
@@ -308,6 +334,8 @@ public sealed class ToggleBuilder
         bool hasDesc = !string.IsNullOrEmpty(_description);
         Color labelColor = _disabled ? ink.C300 : ink.C500;
         Color descColor = _disabled ? ink.C200 : ink.C300;
+        float fontSize = _style == ToggleStyle.Checkbox && _theme.Checkboxes.HasValue
+            ? (metrics.Fields?.FontSize ?? metrics.FontSize) : metrics.FontSize;
 
         UnitValue colW = stretch ? UnitValue.Stretch() : UnitValue.Auto;
 
@@ -320,12 +348,12 @@ public sealed class ToggleBuilder
         {
             _paper.Box($"{_id}_lbl")
                 .Width(colW)
-                .Height(metrics.FontSize + 4)
+                .Height(fontSize + 4)
                 .Alignment(TextAlignment.MiddleLeft)
                 .IsNotInteractable()
                 .Text(_label!, font)
                 .TextColor(labelColor)
-                .FontSize(metrics.FontSize);
+                .FontSize(fontSize);
 
             if (hasDesc)
             {
@@ -349,7 +377,7 @@ public sealed class ToggleBuilder
         if (_customVisual != null)
         {
             var ctx = new ToggleVisualContext(_value, _indeterminate, !_disabled && !_readOnly,
-                t, ramp, ink, _size, _theme);
+                t, ramp, ink, _size, _theme, _hovered, _pressed, _focused);
             // Wrap custom visual in a sized box so the row layout is stable regardless of what
             // the caller draws inside.
             using (_paper.Box($"{_id}_cust")
@@ -509,6 +537,18 @@ public sealed class ToggleBuilder
         var metrics = _theme.Metrics;
 
         bool isIndet = _indeterminate == true;
+        var checkboxIcons = _theme.CheckboxIcons;
+        var image = checkboxIcons is IOrigamiDpiAwareCheckboxIcons dpiAwareIcons
+            ? dpiAwareIcons.GetIcon(_value, isIndet, _hovered, _focused, _paper.DisplayFramebufferScale.X)
+            : checkboxIcons?.GetIcon(_value, isIndet, _hovered, _focused);
+        if (image != null)
+        {
+            _paper.Box($"{_id}_chk").Width(_size).Height(_size)
+                .Margin(leftPad, rightPad, UnitValue.Stretch(), UnitValue.Stretch())
+                .IsNotInteractable().Icon(_paper, image,
+                    _disabled || _readOnly ? Color.FromArgb(128, 255, 255, 255) : Color.White);
+            return;
+        }
         float effT = isIndet ? 1f : t;
 
         var onRamp = OnRamp();
@@ -525,6 +565,14 @@ public sealed class ToggleBuilder
         Color glyphFg = WithAlpha(_theme.Ink.C700, effT);
         bool drawMark = effT > 0.05f;
         float radius = _size * 0.32f;
+        if (_theme.Checkboxes is { } chrome)
+        {
+            fill = _pressed ? chrome.PressedBackground : _hovered ? chrome.HoverBackground : chrome.Background;
+            border = _focused ? chrome.FocusBorder : _hovered ? chrome.HoverBorder : chrome.Border;
+            glyphFg = _disabled || _readOnly ? chrome.DisabledMark : chrome.Mark;
+            radius = chrome.CornerRadius;
+            drawMark = _value || isIndet;
+        }
 
         using (_paper.Box($"{_id}_chk")
             .Width(_size).Height(_size)
@@ -535,7 +583,7 @@ public sealed class ToggleBuilder
             ulong version = unchecked((uint)fill.ToArgb()) | (ulong)unchecked((uint)border.ToArgb()) << 32;
             ulong detail = unchecked((uint)glyphFg.ToArgb())
                 | (ulong)unchecked((uint)HashCode.Combine(isIndet, drawMark,
-                    BitConverter.SingleToInt32Bits(effT), BitConverter.SingleToInt32Bits(_size))) << 32;
+                    BitConverter.SingleToInt32Bits(radius), BitConverter.SingleToInt32Bits(_size))) << 32;
             PaintVersioned("origami.toggle.checkbox", version, detail, (canvas, rect) =>
             {
                 float x = (float)rect.Min.X;

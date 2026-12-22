@@ -203,6 +203,9 @@ internal static unsafe class MetalNative
         nuint indexBufferOffset,
         nuint instanceCount);
 
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void objc_msgSend_size2(nint receiver, nint selector, MTLSize grid, MTLSize group);
+
     [DllImport(Metal, EntryPoint = "MTLCreateSystemDefaultDevice")]
     private static extern nint MTLCreateSystemDefaultDevice();
 
@@ -303,6 +306,14 @@ internal static unsafe class MetalNative
     private static readonly nint s_setClearDepth;
     private static readonly nint s_setLevel;
     private static readonly nint s_renderEncoder;
+    private static readonly nint s_computeEncoder;
+    private static readonly nint s_newComputePipelineState;
+    private static readonly nint s_setComputePipeline;
+    private static readonly nint s_setComputeBuffer;
+    private static readonly nint s_setComputeBytes;
+    private static readonly nint s_setComputeTexture;
+    private static readonly nint s_setComputeSampler;
+    private static readonly nint s_dispatchThreadgroups;
     private static readonly nint s_setPipeline;
     private static readonly nint s_setViewport;
     private static readonly nint s_setScissorRect;
@@ -332,6 +343,14 @@ internal static unsafe class MetalNative
         s_newDepthStencilState = sel_registerName(MetalSelectorNames.NewDepthStencilStateWithDescriptor);
         s_commandBuffer = sel_registerName(MetalSelectorNames.CommandBuffer);
         sel_registerName(MetalSelectorNames.RenderCommandEncoderWithDescriptor);
+        s_computeEncoder = sel_registerName(MetalSelectorNames.ComputeCommandEncoder);
+        s_newComputePipelineState = sel_registerName(MetalSelectorNames.NewComputePipelineStateWithFunctionError);
+        s_setComputePipeline = sel_registerName(MetalSelectorNames.SetComputePipelineState);
+        s_setComputeBuffer = sel_registerName(MetalSelectorNames.SetComputeBufferOffsetAtIndex);
+        s_setComputeBytes = sel_registerName(MetalSelectorNames.SetComputeBytesLengthAtIndex);
+        s_setComputeTexture = sel_registerName(MetalSelectorNames.SetComputeTextureAtIndex);
+        s_setComputeSampler = sel_registerName(MetalSelectorNames.SetComputeSamplerStateAtIndex);
+        s_dispatchThreadgroups = sel_registerName(MetalSelectorNames.DispatchThreadgroupsThreadsPerThreadgroup);
         s_blitEncoder = sel_registerName(MetalSelectorNames.BlitCommandEncoder);
         s_presentDrawable = sel_registerName(MetalSelectorNames.PresentDrawable);
         s_commit = sel_registerName(MetalSelectorNames.Commit);
@@ -449,6 +468,22 @@ internal static unsafe class MetalNative
     internal static nint NewCommandQueue(nint device) => objc_msgSend(device, s_newCommandQueue);
 
     internal static nint NewCommandBuffer(nint queue) => objc_msgSend(queue, s_commandBuffer);
+
+    internal static nint ComputeCommandEncoder(nint commandBuffer) => objc_msgSend(commandBuffer, s_computeEncoder);
+
+    internal static nint NewComputePipelineState(nint device, nint function)
+    {
+        nint error = 0;
+        nint pipeline = objc_msgSend_nint2(device, s_newComputePipelineState, function, (nint)(&error));
+        if (pipeline == 0)
+        {
+            string detail = ReadNsError(error);
+            throw new InvalidOperationException(string.IsNullOrEmpty(detail)
+                ? "MTLDevice newComputePipelineStateWithFunction returned nil."
+                : $"MTLDevice newComputePipelineStateWithFunction failed: {detail}");
+        }
+        return pipeline;
+    }
 
     // The managed window/render loops do not provide AppKit's per-event pool around
     // Metal work. Scope factory-created command buffers, encoders and descriptors to
@@ -892,16 +927,21 @@ internal static unsafe class MetalNative
         ushort[] offsets,
         IReadOnlyList<uint> locations,
         IReadOnlyList<uint> bufferIndices,
-        nuint vertexStride,
+        IReadOnlyList<uint> vertexBufferIndices,
+        IReadOnlyList<nuint> vertexStrides,
         nuint instanceStride)
     {
         ArgumentNullException.ThrowIfNull(formats);
         ArgumentNullException.ThrowIfNull(offsets);
         ArgumentNullException.ThrowIfNull(locations);
         ArgumentNullException.ThrowIfNull(bufferIndices);
+        ArgumentNullException.ThrowIfNull(vertexBufferIndices);
+        ArgumentNullException.ThrowIfNull(vertexStrides);
         if (formats.Length != offsets.Length || formats.Length != locations.Count ||
             formats.Length != bufferIndices.Count || formats.Length == 0)
             throw new ArgumentException("Vertex attribute formats, offsets, locations, and buffer indices must be non-empty and equal length.");
+        if (vertexBufferIndices.Count == 0 || vertexBufferIndices.Count != vertexStrides.Count)
+            throw new ArgumentException("Vertex buffer indices and strides must be non-empty and equal length.");
 
         nint cls = objc_getClass("MTLVertexDescriptor");
         if (cls == 0)
@@ -923,11 +963,8 @@ internal static unsafe class MetalNative
         }
 
         nint layouts = objc_msgSend(descriptor, s_layouts);
-        SetLayout(
-            layouts,
-            MetalCommandTranslator.MetalVertexDataBufferIndex,
-            vertexStride,
-            MTLVertexStepFunction.PerVertex);
+        for (int i = 0; i < vertexBufferIndices.Count; i++)
+            SetLayout(layouts, vertexBufferIndices[i], vertexStrides[i], MTLVertexStepFunction.PerVertex);
         if (instanceStride > 0)
         {
             SetLayout(
@@ -991,9 +1028,10 @@ internal static unsafe class MetalNative
                 objc_msgSend_nuint(color, s_setSourceRgbBlend, (nuint)MetalFormats.ToBlendFactor(raster.BlendSrc));
                 objc_msgSend_nuint(color, s_setDestinationRgbBlend, (nuint)MetalFormats.ToBlendFactor(raster.BlendDst));
                 objc_msgSend_nuint(color, s_setRgbBlendOp, (nuint)MetalFormats.ToBlendOp(raster.Blend));
-                objc_msgSend_nuint(color, s_setSourceAlphaBlend, (nuint)MetalFormats.ToBlendFactor(raster.BlendSrc));
-                objc_msgSend_nuint(color, s_setDestinationAlphaBlend, (nuint)MetalFormats.ToBlendFactor(raster.BlendDst));
-                objc_msgSend_nuint(color, s_setAlphaBlendOp, (nuint)MetalFormats.ToBlendOp(raster.Blend));
+                // Separate alpha blend factors (falls back to AlphaBlendFactor(BlendSrc/Dst) when unset).
+                objc_msgSend_nuint(color, s_setSourceAlphaBlend, (nuint)MetalFormats.ToBlendFactor(raster.BlendSrcAlpha));
+                objc_msgSend_nuint(color, s_setDestinationAlphaBlend, (nuint)MetalFormats.ToBlendFactor(raster.BlendDstAlpha));
+                objc_msgSend_nuint(color, s_setAlphaBlendOp, (nuint)MetalFormats.ToBlendOp(raster.BlendAlpha));
             }
 
             // Metal's bit order is the reverse of Vulkan/D3D/WebGPU: R=8, G=4, B=2, A=1.
@@ -1203,6 +1241,30 @@ internal static unsafe class MetalNative
 
     internal static void SetFragmentSampler(nint encoder, nint sampler, nuint index) =>
         objc_msgSend_nuint2(encoder, s_setFragmentSampler, (nuint)sampler, index);
+
+    internal static void SetComputePipelineState(nint encoder, nint pipeline) =>
+        objc_msgSend_nint(encoder, s_setComputePipeline, pipeline);
+
+    internal static void SetComputeBuffer(nint encoder, nint buffer, nuint offset, nuint index) =>
+        objc_msgSend_bufferAt(encoder, s_setComputeBuffer, buffer, offset, index);
+
+    internal static void SetComputeBytes(nint encoder, ReadOnlySpan<byte> bytes, nuint index)
+    {
+        if (bytes.IsEmpty) return;
+        fixed (byte* data = bytes)
+            objc_msgSend_bufferAt(encoder, s_setComputeBytes, (nint)data, (nuint)bytes.Length, index);
+    }
+
+    internal static void SetComputeTexture(nint encoder, nint texture, nuint index) =>
+        objc_msgSend_nuint2(encoder, s_setComputeTexture, (nuint)texture, index);
+
+    internal static void SetComputeSampler(nint encoder, nint sampler, nuint index) =>
+        objc_msgSend_nuint2(encoder, s_setComputeSampler, (nuint)sampler, index);
+
+    internal static void DispatchThreadgroups(nint encoder, uint x, uint y, uint z, uint tx, uint ty, uint tz) =>
+        objc_msgSend_size2(encoder, s_dispatchThreadgroups,
+            new MTLSize { Width = Math.Max(1u, x), Height = Math.Max(1u, y), Depth = Math.Max(1u, z) },
+            new MTLSize { Width = Math.Max(1u, tx), Height = Math.Max(1u, ty), Depth = Math.Max(1u, tz) });
 
     internal static void DrawPrimitives(nint encoder, MTLPrimitiveType type, uint start, uint count, uint instances) =>
         objc_msgSend_drawPrim(encoder, s_drawPrimitives, (nuint)type, start, count, Math.Max(1u, instances));

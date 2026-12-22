@@ -122,8 +122,8 @@ namespace XEngine.Scribe
             AtlasGlyph ellipsisGlyph = null;
             if (font != null)
             {
-                ellipsisGlyph = fontSystem.GetOrCreateGlyph('\u2026', font, _settings.Quality)
-                    ?? fontSystem.GetOrCreateGlyph('.', font, _settings.Quality);
+                ellipsisGlyph = fontSystem.GetOrCreateGlyphForSize('\u2026', font, _settings.Quality, cs.PixelSize)
+                    ?? fontSystem.GetOrCreateGlyphForSize('.', font, _settings.Quality, cs.PixelSize);
                 if (ellipsisGlyph != null)
                 {
                     var gm = fontSystem.GetGlyphMetricsByIndex(ellipsisGlyph.Font, ellipsisGlyph.GlyphIndex, cs.PixelSize);
@@ -431,7 +431,7 @@ namespace XEngine.Scribe
 
             // Unmapped characters place the font's .notdef (tofu) rather than vanish; metrics are
             // fetched by glyph index so the notdef box gets its real advance.
-            var g = fontSystem.GetOrCreateGlyphOrNotdef(c, font, _settings.Quality);
+            var g = fontSystem.GetOrCreateGlyphOrNotdefForSize(c, font, _settings.Quality, cs.PixelSize);
             if (g == null) return;
 
             var gm = fontSystem.GetGlyphMetricsByIndex(g.Font, g.GlyphIndex, cs.PixelSize) ?? default;
@@ -583,7 +583,7 @@ namespace XEngine.Scribe
                 var cs = ResolveCharStyle(j);
                 var font = ResolveFont(cs.Flags);
                 if (font == null) continue;
-                var g = fontSystem.GetOrCreateGlyphOrNotdef(c, font, _settings.Quality);
+                var g = fontSystem.GetOrCreateGlyphOrNotdefForSize(c, font, _settings.Quality, cs.PixelSize);
                 if (g == null) continue;
 
                 var gm = fontSystem.GetGlyphMetricsByIndex(g.Font, g.GlyphIndex, cs.PixelSize) ?? default;
@@ -650,7 +650,7 @@ namespace XEngine.Scribe
                 var cs2 = ResolveCharStyle(j);
                 var font = ResolveFont(cs2.Flags);
                 if (font == null) continue;
-                var g = fontSystem.GetOrCreateGlyphOrNotdef(c, font, _settings.Quality);
+                var g = fontSystem.GetOrCreateGlyphOrNotdefForSize(c, font, _settings.Quality, cs2.PixelSize);
                 if (g == null) continue;
 
                 if (prevGlyphIdx != 0 && ReferenceEquals(prevFont, g.Font) && prevPixelSize == cs2.PixelSize)
@@ -691,8 +691,9 @@ namespace XEngine.Scribe
             {
                 if (_settings.RegularFont != null)
                 {
-                    asc = _settings.RegularFont.Ascent * _settings.RegularFont.ScaleForPixelHeight(_settings.PixelSize);
-                    desc = -_settings.RegularFont.Descent * _settings.RegularFont.ScaleForPixelHeight(_settings.PixelSize);
+                    float scale = _settings.RegularFont.ScaleForSize(_settings.PixelSize);
+                    asc = _settings.RegularFont.Ascent * scale;
+                    desc = -_settings.RegularFont.Descent * scale;
                 }
                 else
                 {
@@ -810,13 +811,28 @@ namespace XEngine.Scribe
                 // origin/baseline, then scaled per-glyph around its center for effects. The region is
                 // in font units; scale it to this glyph's pixel size at draw time.
                 var gm = fontSystem.GetGlyphMetricsByIndex(atlas.Font, atlas.GlyphIndex, g.PixelSize) ?? default;
-                float sc = atlas.Font.ScaleForPixelHeight(g.PixelSize);
+                float sc = atlas.Font.ScaleForSize(g.PixelSize);
                 float penX = position.X + g.Position.X - gm.OffsetX;
                 float baselineY = position.Y + g.Position.Y - gm.OffsetY;
-                float qx0 = penX + (float)(atlas.RegionX0 * sc);
-                float qy0 = baselineY + (float)(-atlas.RegionY1 * sc);
-                float qx1 = penX + (float)(atlas.RegionX1 * sc);
-                float qy1 = baselineY + (float)(-atlas.RegionY0 * sc);
+                float qx0, qy0, qx1, qy1;
+                float u0 = atlas.U0, v0 = atlas.V0, u1 = atlas.U1, v1 = atlas.V1;
+                if (atlas.IsPixelCoverage)
+                {
+                    float snappedPenX = MathF.Round(penX);
+                    float snappedBaseY = MathF.Round(baselineY);
+                    qx0 = snappedPenX + atlas.BitmapOffsetX;
+                    qy0 = snappedBaseY + atlas.BitmapOffsetY;
+                    qx1 = qx0 + atlas.AtlasWidth;
+                    qy1 = qy0 + atlas.AtlasHeight;
+                    u0 += 2.0f; v0 += 2.0f; u1 += 2.0f; v1 += 2.0f;
+                }
+                else
+                {
+                    qx0 = penX + (float)(atlas.RegionX0 * sc);
+                    qy0 = baselineY + (float)(-atlas.RegionY1 * sc);
+                    qx1 = penX + (float)(atlas.RegionX1 * sc);
+                    qy1 = baselineY + (float)(-atlas.RegionY0 * sc);
+                }
 
                 float cx = (qx0 + qx1) * 0.5f + fx.OffsetX;
                 float cy = (qy0 + qy1) * 0.5f + fx.OffsetY;
@@ -828,10 +844,10 @@ namespace XEngine.Scribe
 
                 var c = fx.Color;
 
-                verts.Add(new IFontRenderer.Vertex(new Float3(x0, y0, 0), c, new Float2(atlas.U0, atlas.V0)));
-                verts.Add(new IFontRenderer.Vertex(new Float3(x1, y0, 0), c, new Float2(atlas.U1, atlas.V0)));
-                verts.Add(new IFontRenderer.Vertex(new Float3(x0, y1, 0), c, new Float2(atlas.U0, atlas.V1)));
-                verts.Add(new IFontRenderer.Vertex(new Float3(x1, y1, 0), c, new Float2(atlas.U1, atlas.V1)));
+                verts.Add(new IFontRenderer.Vertex(new Float3(x0, y0, 0), c, new Float2(u0, v0)));
+                verts.Add(new IFontRenderer.Vertex(new Float3(x1, y0, 0), c, new Float2(u1, v0)));
+                verts.Add(new IFontRenderer.Vertex(new Float3(x0, y1, 0), c, new Float2(u0, v1)));
+                verts.Add(new IFontRenderer.Vertex(new Float3(x1, y1, 0), c, new Float2(u1, v1)));
 
                 indices.Add(vbase);
                 indices.Add(vbase + 1);

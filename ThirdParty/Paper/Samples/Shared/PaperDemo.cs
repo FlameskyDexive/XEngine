@@ -155,12 +155,12 @@ namespace Shared
                     Gui.Box("LogoInner")
                         .Size(50)
                         .Margin(10)
-                        .Text(Icons.Newspaper, Fonts.arial).FontSize(32).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleCenter);
+                        .Text(Icons.Newspaper, Fonts.sans).FontSize(32).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleCenter);
 
                     Gui.Box("LogoText")
                         .PositionType(PositionType.SelfDirected)
                         .Left(50 + 15)
-                        .Text("PaperUI Demo", Fonts.arial).FontSize(40).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft);
+                        .Text("PaperUI Demo", Fonts.sans).FontSize(40).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft);
                 }
 
                 // Spacer
@@ -197,7 +197,7 @@ namespace Shared
                 // Menu header
                 Gui.Box("MenuHeader")
                     .Height(60)
-                    .Text("Menu", Fonts.arial).FontSize(26).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleCenter);
+                    .Text("Menu", Fonts.sans).FontSize(26).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleCenter);
 
                 string[] menuIcons = { Icons.House, Icons.ChartBar, Icons.User, Icons.Gear, Icons.WindowMaximize };
                 string[] menuItems = { "Dashboard", "Analytics", "Users", "Settings" };//, "Windows" };
@@ -217,13 +217,13 @@ namespace Shared
                         Gui.Box("MenuItemIcon", i)
                             .Width(55)
                             .Height(50)
-                            .Text(menuIcons[i], Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleCenter).FontSize(19);
+                            .Text(menuIcons[i], Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleCenter).FontSize(19);
 
                         Gui.Box("MenuItem", i)
                             .Width(100)
                             .PositionType(PositionType.SelfDirected)
                             .Left(50 + 15)
-                            .Text(menuItems[i], Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleCenter).FontSize(19);
+                            .Text(menuItems[i], Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleCenter).FontSize(19);
                     }
                 }
 
@@ -245,13 +245,13 @@ namespace Shared
                         .Enter())
                     {
                         Gui.Box("UpgradeText")
-                            .Text("Upgrade to Pro", Fonts.arial).TextColor(Color.White).Alignment(TextAlignment.MiddleCenter).FontSize(26);
+                            .Text("Upgrade to Pro", Fonts.sans).TextColor(Color.White).Alignment(TextAlignment.MiddleCenter).FontSize(26);
 
                         Gui.Box("UpgradeButton")
                             .Style("button")
                             .Height(30)
                             .BackgroundColor(Color.White)
-                            .Text("Upgrade", Fonts.arial).TextColor(Themes.primaryColor).Alignment(TextAlignment.MiddleCenter).FontSize(19)
+                            .Text("Upgrade", Fonts.sans).TextColor(Themes.primaryColor).Alignment(TextAlignment.MiddleCenter).FontSize(19)
                             .OnClick((rect) => Console.WriteLine("Upgrade clicked"));
                     }
                 }
@@ -297,7 +297,7 @@ namespace Shared
                     using (Gui.Box("Tab", i)
                         .Width(Gui.Stretch(tabWidth))
                         .Style("tab")
-                        .Text(tabNames[i], Fonts.arial).TextColor(tabColor).Alignment(TextAlignment.MiddleCenter).FontSize(26)
+                        .Text(tabNames[i], Fonts.sans).TextColor(tabColor).Alignment(TextAlignment.MiddleCenter).FontSize(26)
                         .OnClick((rect) => selectedTabIndex = index)
                         .Enter())
                     {
@@ -353,10 +353,10 @@ namespace Shared
                         {
                             Gui.Box("StatLabel", i)
                                 .Height(Gui.Pixels(25))
-                                .Text(statNames[i], Fonts.arial).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19);
+                                .Text(statNames[i], Fonts.sans).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19);
 
                             Gui.Box("StatValue", i)
-                                .Text(statValues[i], Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(32);
+                                .Text(statValues[i], Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(32);
                         }
                     }
                 }
@@ -382,7 +382,7 @@ namespace Shared
                         .Enter())
                     {
                         using (Gui.Box("ChartTitle")
-                            .Text("Performance Overview", Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26)
+                            .Text("Performance Overview", Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26)
                             .Enter()) { }
 
                         using (Gui.Row("ChartControls")
@@ -402,7 +402,7 @@ namespace Shared
                                         .BackgroundColor(Color32.FromArgb(50, Themes.primaryColor))
                                         .End()
                                     .Transition(GuiProp.BackgroundColor, 0.2f)
-                                    .Text(period, Fonts.arial).TextColor(period == "Week" ? Color.White : Themes.lightTextColor).Alignment(TextAlignment.MiddleCenter).FontSize(19)
+                                    .Text(period, Fonts.sans).TextColor(period == "Week" ? Color.White : Themes.lightTextColor).Alignment(TextAlignment.MiddleCenter).FontSize(19)
                                     .OnClick((rect) => Console.WriteLine($"Period {period} clicked"))
                                     .Enter()) { }
                             }
@@ -543,7 +543,7 @@ namespace Shared
                         using (Gui.Box("PanelHeader")
                             .Height(60)
                             .Margin(20, 20, 20, 0)
-                            .Text("Recent Activity", Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26)
+                            .Text("Recent Activity", Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26)
                             .Enter()) { }
 
                         // Activity items
@@ -584,12 +584,12 @@ namespace Shared
                                     using (Gui.Box("ActivityText", i)
                                         .Height(Gui.Pixels(20))
                                         .Margin(0, 0, 15, 0)
-                                        .Text(activities[i], Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(19)
+                                        .Text(activities[i], Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(19)
                                         .Enter()) { }
 
                                     using (Gui.Box("ActivityTime", i)
                                         .Height(Gui.Pixels(20))
-                                        .Text(timestamps[i], Fonts.arial).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19)
+                                        .Text(timestamps[i], Fonts.sans).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19)
                                         .Enter()) { }
                                 }
                             }
@@ -620,7 +620,7 @@ namespace Shared
                     using (Gui.Box("AnalyticsHeader")
                         .Height(80)
                         .Margin(20)
-                        .Text("Analytics Dashboard", Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(32)
+                        .Text("Analytics Dashboard", Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(32)
                         .Enter()) { }
 
                     // Interactive slider as a demo control
@@ -631,7 +631,7 @@ namespace Shared
                     {
                         using (Gui.Box("SliderLabel")
                             .Height(30)
-                            .Text($"Green Amount: {sliderValue:F2}", Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26)
+                            .Text($"Green Amount: {sliderValue:F2}", Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26)
                             .Enter()) { }
 
                         // Slider control
@@ -713,7 +713,7 @@ namespace Shared
                                             .Height(50)
                                             .Rounded(25)
                                             .BackgroundColor(Color32.FromArgb(60, 255, 255, 255))
-                                            .Text(icon, Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleCenter).FontSize(26)
+                                            .Text(icon, Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleCenter).FontSize(26)
                                             .Enter()) { }
 
                                         // Content
@@ -723,11 +723,11 @@ namespace Shared
                                         {
                                             using (Gui.Box("CardTitle", i)
                                                 .Height(25)
-                                                .Text($"Item {i}", Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26)
+                                                .Text($"Item {i}", Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26)
                                                 .Enter()) { }
 
                                             using (Gui.Box("CardDescription", i)
-                                                .Text("Interactive card with animations", Fonts.arial).TextColor(Color32.FromArgb(200, Themes.textColor)).Alignment(TextAlignment.MiddleLeft).FontSize(19)
+                                                .Text("Interactive card with animations", Fonts.sans).TextColor(Color32.FromArgb(200, Themes.textColor)).Alignment(TextAlignment.MiddleLeft).FontSize(19)
                                                 .Enter()) { }
                                         }
                                     }
@@ -773,7 +773,7 @@ namespace Shared
                                 .Height(120)
                                 .BackgroundColor(Themes.secondaryColor)
                                 //.Style(BoxStyle.SolidRounded(secondaryColor, 60f))
-                                .Text("J", Fonts.arial).TextColor(Color.White).Alignment(TextAlignment.MiddleCenter).FontSize(48)
+                                .Text("J", Fonts.sans).TextColor(Color.White).Alignment(TextAlignment.MiddleCenter).FontSize(48)
                                 .Enter()) { }
 
                             // Spacer to Center Avatar
@@ -784,13 +784,13 @@ namespace Shared
                         // User name
                         using (Gui.Box("UserName")
                             .Height(40)
-                            .Text("John Doe", Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleCenter).FontSize(32)
+                            .Text("John Doe", Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleCenter).FontSize(32)
                             .Enter()) { }
 
                         // User title
                         using (Gui.Box("UserTitle")
                             .Height(30)
-                            .Text("Senior Developer", Fonts.arial).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleCenter).FontSize(26)
+                            .Text("Senior Developer", Fonts.sans).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleCenter).FontSize(26)
                             .Enter()) { }
                     }
 
@@ -811,12 +811,12 @@ namespace Shared
                             {
                                 using (Gui.Box("StatValue", i)
                                     .Height(40)
-                                    .Text(statValues[i], Fonts.arial).TextColor(Themes.primaryColor).Alignment(TextAlignment.MiddleCenter).FontSize(32)
+                                    .Text(statValues[i], Fonts.sans).TextColor(Themes.primaryColor).Alignment(TextAlignment.MiddleCenter).FontSize(32)
                                     .Enter()) { }
 
                                 using (Gui.Box("StatLabel", i)
                                     .Height(30)
-                                    .Text(statLabels[i], Fonts.arial).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleCenter).FontSize(19)
+                                    .Text(statLabels[i], Fonts.sans).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleCenter).FontSize(19)
                                     .Enter()) { }
                             }
                         }
@@ -838,11 +838,11 @@ namespace Shared
                             {
                                 using (Gui.Box("ContactLabel", i)
                                     .Width(100)
-                                    .Text(contactLabels[i] + ":", Fonts.arial).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19)
+                                    .Text(contactLabels[i] + ":", Fonts.sans).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19)
                                     .Enter()) { }
 
                                 using (Gui.Box("ContactValue", i)
-                                    .Text(contactValues[i], Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(19)
+                                    .Text(contactValues[i], Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(19)
                                     .Enter()) { }
                             }
                         }
@@ -866,7 +866,7 @@ namespace Shared
                         using (Gui.Box("ActivityHeader")
                             .Height(60)
                             .Margin(20, 20, 0, 0)
-                            .Text("Activity Tracker", Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26)
+                            .Text("Activity Tracker", Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26)
                             .Enter()) { }
 
                         // Week days
@@ -879,7 +879,7 @@ namespace Shared
                             foreach (var day in days)
                             {
                                 using (Gui.Box("Day", day.GetHashCode())
-                                    .Text(day, Fonts.arial).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleCenter).FontSize(19)
+                                    .Text(day, Fonts.sans).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleCenter).FontSize(19)
                                     .Enter()) { }
                             }
                         }
@@ -936,7 +936,7 @@ namespace Shared
                         using (Gui.Box("SkillsHeader")
                             .Height(20)
                             .Margin(20, 20, 20, 0)
-                            .Text("Skills", Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26)
+                            .Text("Skills", Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26)
                             .Enter()) { }
 
                         // Skill bars
@@ -957,7 +957,7 @@ namespace Shared
                                     // Skill label
                                     using (Gui.Box("SkillLabel", i)
                                         .Height(25)
-                                        .Text(skills[i], Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(19)
+                                        .Text(skills[i], Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(19)
                                         .Enter()) { }
 
                                     // Skill bar
@@ -979,7 +979,7 @@ namespace Shared
                                         // Percentage label
                                         using (Gui.Box("SkillPercent", i)
                                             .Width(40)
-                                            .Text($"{animatedLevel * 100:F0}%", Fonts.arial).TextColor(Themes.lightTextColor).Alignment(TextAlignment.Right).FontSize(19)
+                                            .Text($"{animatedLevel * 100:F0}%", Fonts.sans).TextColor(Themes.lightTextColor).Alignment(TextAlignment.Right).FontSize(19)
                                             .Enter()) { }
                                     }
                                 }
@@ -1038,7 +1038,7 @@ namespace Shared
                     Gui.Box("SettingsHeader")
                         .Height(80)
                         .Margin(20)
-                        .Text("General Settings", Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(32);
+                        .Text("General Settings", Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(32);
 
                     // Toggle options - much cleaner now!
                     string[] options = {
@@ -1055,7 +1055,7 @@ namespace Shared
                         {
                             // Option label
                             Gui.Box("SettingLabel", i)
-                                .Text(options[i], Fonts.arial).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26);
+                                .Text(options[i], Fonts.sans).TextColor(Themes.textColor).Alignment(TextAlignment.MiddleLeft).FontSize(26);
 
                             bool isOn = toggleState[i];
                             int index = i;
@@ -1072,7 +1072,7 @@ namespace Shared
                     // Save button
                     Gui.Box("SaveSettings")
                         .Style("button-primary")
-                        .Text("Save Changes", Fonts.arial).TextColor(Color.White).Alignment(TextAlignment.MiddleCenter).FontSize(26)
+                        .Text("Save Changes", Fonts.sans).TextColor(Color.White).Alignment(TextAlignment.MiddleCenter).FontSize(26)
                         .Margin(20, 0, 20, 20)
                         .OnClick((rect) => Console.WriteLine("Save settings clicked"));
                 }
@@ -1123,13 +1123,13 @@ namespace Shared
                 // Copyright
                 using (Gui.Box("Copyright")
                     .Margin(15, 0, 0, 0)
-                    .Text("© 2025 PaperUI Demo.", Fonts.arial).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19)
+                    .Text("© 2025 PaperUI Demo.", Fonts.sans).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19)
                     .Enter()) { }
 
                 // FPS Counter
-                Gui.Box("FPS").Text($"FPS: {1f / Gui.DeltaTime:F1}", Fonts.arial).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19);
-                Gui.Box("NodeCounter").Text($"Nodes: {Gui.CountOfAllElements}", Fonts.arial).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19);
-                Gui.Box("MS").Text($"Frame ms: {Gui.MillisecondsSpent}", Fonts.arial).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19);
+                Gui.Box("FPS").Text($"FPS: {1f / Gui.DeltaTime:F1}", Fonts.sans).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19);
+                Gui.Box("NodeCounter").Text($"Nodes: {Gui.CountOfAllElements}", Fonts.sans).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19);
+                Gui.Box("MS").Text($"Frame ms: {Gui.MillisecondsSpent}", Fonts.sans).TextColor(Themes.lightTextColor).Alignment(TextAlignment.MiddleLeft).FontSize(19);
 
                 // Footer links
                 string[] links = { "Terms", "Privacy", "Contact", "Help" };
@@ -1140,7 +1140,7 @@ namespace Shared
                     {
                         using (Gui.Box("Link", link.GetHashCode())
                             .Width(Gui.Stretch(1f / links.Length))
-                            .Text(link, Fonts.arial).TextColor(Themes.primaryColor).Alignment(TextAlignment.MiddleCenter).FontSize(19)
+                            .Text(link, Fonts.sans).TextColor(Themes.primaryColor).Alignment(TextAlignment.MiddleCenter).FontSize(19)
                             .OnClick((rect) => Console.WriteLine($"Link {link} clicked"))
                             .Enter()) { }
                     }

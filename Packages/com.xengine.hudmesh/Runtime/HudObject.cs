@@ -96,6 +96,20 @@ internal sealed class HudObject
         if (_manager is null || style is null)
             return;
 
+        // Digit widgets share the same material-slot table as blood bars.  Resolve every glyph
+        // before the widget snapshots its layout; otherwise the widget keeps slot -1 and its
+        // quads are silently skipped by Fill().
+        if (style.Mode == HudNumberMode.DigitAtlas)
+        {
+            string text = style.Sign && number > 0 ? "+" + number : number.ToString();
+            for (int i = 0; i < text.Length; i++)
+            {
+                HudSpriteInfo? sprite = _manager.Sprites.Get(string.Concat(style.Prefix, text[i]));
+                if (sprite is not null && sprite.MaterialSlot < 0)
+                    sprite.MaterialSlot = _manager.ResolveMaterialSlot(sprite);
+            }
+        }
+
         Float3 spawnPos = _rolePos + _roleWorldOffset;
         Camera? camera = _manager.ResolveCamera();
         if (camera is not null)

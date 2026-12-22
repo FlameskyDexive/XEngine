@@ -17,16 +17,16 @@ namespace XEngine.Editor;
 
 public static class AssetCreateMenu
 {
-    [MenuItem("Assets/Create/Rendering/URP Asset (with Universal Renderer)", priority: 39, Icon = EditorIcons.Display)]
-    static void CreateUrpAssetPairItem()
+    [MenuItem("Assets/Create/Rendering/Standard Pipeline Asset (with Renderer)", priority: 39, Icon = EditorIcons.Display)]
+    static void CreatePipelineAssetPairItem()
     {
         if (Project.Current == null) return;
-        var created = UniversalProjectTemplate.CreateUrpAssetPair(
-            Project.Current, GetCurrentFolder(), UniversalProjectTemplate.PipelineBaseName);
+        var created = StandardProjectTemplate.CreatePipelineAssetPair(
+            Project.Current, GetCurrentFolder(), StandardProjectTemplate.PipelineBaseName);
         if (created != null)
         {
             EditorAssetBackend.Instance?.InvalidateFolderIndex();
-            Debug.Log($"Created URP asset pair: {created.Value.PipelinePath} + {created.Value.RendererPath}");
+            Debug.Log($"Created Standard pipeline asset pair: {created.Value.PipelinePath} + {created.Value.RendererPath}");
         }
     }
 
@@ -38,14 +38,81 @@ public static class AssetCreateMenu
         task.BeginCreateTask(new AssetMenuEntry { Name = "New Folder", Extension = "", Icon = EditorRegistries.GetFileIconForExtension("") }, GetCurrentFolder());
     }
 
+    [MenuItem("Assets/Create/Prefab", priority: 15, Icon = EditorIcons.Cubes)]
+    static void CreatePrefabItem()
+    {
+        if (Project.Current == null) return;
+        string folder = GetCurrentFolder();
+        string absFolder = GetAbsoluteFolder(folder);
+        if (string.IsNullOrEmpty(absFolder)) return;
+        Directory.CreateDirectory(absFolder);
+        string uniqueName = FindUniqueName(absFolder, "New Prefab", ".prefab");
+        string relPath = string.IsNullOrEmpty(folder) ? uniqueName : $"{folder}/{uniqueName}";
+        using var root = new GameObject(Path.GetFileNameWithoutExtension(uniqueName));
+        EchoObject echo = Serializer.Serialize(typeof(object), root);
+        File.WriteAllText(Path.Combine(absFolder, uniqueName), echo.WriteToString());
+        EditorAssetBackend.Instance?.ImportFile(relPath);
+        EditorAssetBackend.Instance?.InvalidateFolderIndex();
+    }
+
     [MenuItem("Assets/Create/Shader", priority: 1000, Icon = EditorIcons.WandMagicSparkles, Separator = true)]
     static void CreateShaderItem() => CreateShader(GetCurrentFolder());
+
+    [MenuItem("Assets/Create/Shader Graph/Standard/Lit Shader Graph", priority: 1001, Icon = EditorIcons.WandMagicSparkles)]
+    static void CreateLitShaderGraphItem() => BeginCreateAsset(new AssetMenuEntry
+    {
+        Name = "Lit Shader Graph",
+        Extension = ".shadergraph",
+        Icon = EditorIcons.WandMagicSparkles,
+        Type = typeof(XEngine.Runtime.Rendering.ShaderGraphAsset),
+        Factory = static () => XEngine.Runtime.Rendering.ShaderGraphAsset.CreateLitConstantGraph(),
+    });
+
+    [MenuItem("Assets/Create/Shader Graph/Standard/Unlit Shader Graph", priority: 1002, Icon = EditorIcons.WandMagicSparkles)]
+    static void CreateUnlitShaderGraphItem() => BeginCreateAsset(new AssetMenuEntry
+    {
+        Name = "Unlit Shader Graph",
+        Extension = ".shadergraph",
+        Icon = EditorIcons.WandMagicSparkles,
+        Type = typeof(XEngine.Runtime.Rendering.ShaderGraphAsset),
+        Factory = static () => XEngine.Runtime.Rendering.ShaderGraphAsset.CreateUnlitAlbedoGraph(),
+    });
+
+    // Unity exposes these as first-class Create entries even though the runtime assets are Echo
+    // objects rather than ScriptableObjects. Keep them in the same registry as the attribute-driven
+    // entries so the toolbar and Project context menu share one ordering and action path.
+    [MenuItem("Assets/Create/Animation/Animation Clip", priority: 90, Icon = EditorIcons.Film)]
+    static void CreateAnimationClipItem() => BeginCreateAsset(new AssetMenuEntry
+    {
+        Name = "Animation Clip",
+        Extension = ".anim",
+        Icon = EditorIcons.Film,
+        Type = typeof(AnimationClip),
+        Factory = static () => new AnimationClip(),
+    });
+
+    [MenuItem("Assets/Create/2D/Sprite Atlas", priority: 75, Icon = EditorIcons.Images)]
+    static void CreateSpriteAtlasItem() => BeginCreateAsset(new AssetMenuEntry
+    {
+        Name = "Sprite Atlas",
+        Extension = ".spriteatlas",
+        Icon = EditorIcons.Images,
+        Type = typeof(SpriteAtlas),
+        Factory = static () => new SpriteAtlas(),
+    });
 
     [MenuItem("Assets/Create/C# Script", priority: 1010, Icon = EditorIcons.FileCode, Separator = true)]
     static void CreateScriptItem() => NewScriptDialog.Open(GetCurrentFolder());
 
     [MenuItem("Assets/Create/Assembly Definition", priority: 1011, Icon = EditorIcons.FileLines)]
     static void CreateAsmDefItem() => CreateAssemblyDefinition(GetCurrentFolder());
+
+    private static void BeginCreateAsset(AssetMenuEntry entry)
+    {
+        if (Project.Current == null || string.IsNullOrEmpty(GetAbsoluteFolder(GetCurrentFolder()))) return;
+        var task = new CreateAssetTask { TaskType = CreateAssetTask.AssetType.Asset };
+        task.BeginCreateTask(entry, GetCurrentFolder());
+    }
 
     public static string? CreateAsset(AssetMenuEntry entry, string relativeFolder, string? filename = null)
     {
@@ -89,10 +156,13 @@ public static class AssetCreateMenu
     public static string GetCurrentFolder()
     {
         var selected = Selection.GetActiveAs<ContentItem>();
-        if (selected != null && selected.IsFolder)
-            return selected.RelativePath;
-        return "";
+        string current = XEngine.OrigamiUI.DockSpace.FocusedPanel is ProjectPanel panel ? panel.CurrentFolder : "";
+        return ResolveCreateFolder(current, selected);
     }
+
+    internal static string ResolveCreateFolder(string current, ContentItem? selected)
+        => selected == null ? current : selected.IsFolder ? selected.RelativePath
+            : Path.GetDirectoryName(selected.RelativePath.Split('#')[0])?.Replace('\\', '/') ?? "";
 
     public static string GetAbsoluteFolder(string relativeFolder)
     {

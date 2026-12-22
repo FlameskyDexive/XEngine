@@ -55,6 +55,13 @@ public sealed class ResolvedPackage
     /// <summary>Human-readable display name (falls back to <see cref="Name"/>).</summary>
     public string DisplayName { get; init; } = "";
 
+    public bool HideInEditor { get; init; } = true;
+    public string? PackageType { get; init; }
+
+    /// <summary>Unity-compatible Project visibility; these packages remain resolved and loaded.</summary>
+    public bool AlwaysHiddenInProject => PackageType == "module"
+        || (PackageType == "feature" && Source != PackageSource.Embed);
+
     /// <summary>Asset roots to feed the asset database. By convention the whole package root is one
     /// asset root, minus <c>~</c>-suffixed directories (Unity/npm convention for "ignore").</summary>
     public List<string> AssetRoots { get; init; } = new();

@@ -887,12 +887,18 @@ public static class PropertyGridRenderer
         }
 
         var meta = GetEnumMeta(enumType);
-        var names = meta.Names;
-        var values = meta.Values;
+        var names = meta.PopupNames;
+        var values = meta.PopupValues;
         int currentIdx = value != null ? Array.IndexOf(values, value) : 0;
-        if (currentIdx < 0) currentIdx = 0;
+        if (currentIdx < 0 && values.Length > 0) currentIdx = 0;
 
-        Origami.Dropdown(paper, id, currentIdx, idx => onChange(values.GetValue(idx)), names).Show();
+        var dropdown = Origami.Dropdown(paper, id, currentIdx, idx =>
+        {
+            if ((uint)idx < (uint)values.Length)
+                onChange(values[idx]);
+        }, names);
+        if (names.Length == 0) dropdown.Placeholder(string.Empty);
+        dropdown.Show();
     }
 
     private static void DrawFlagsEnum(Paper paper, string id, Type enumType, object? value, Action<object?> onChange)
@@ -1292,13 +1298,64 @@ public static class PropertyGridRenderer
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Type, Type> s_listElemType = new();
 
-    /// <summary>Names + boxed values of an enum type, cached - Enum.GetNames/GetValues allocate
-    /// fresh arrays every call and enum fields redraw every frame. Callers must not mutate.</summary>
+    /// <summary>Enum values and InspectorPopup labels, cached because reflection allocates and enum
+    /// fields redraw every frame. Callers must not mutate.</summary>
     private static EnumMeta GetEnumMeta(Type enumType)
         => s_enumMeta.GetValue(enumType,
-            static e => new EnumMeta { Names = Enum.GetNames(e), Values = Enum.GetValues(e) });
+            static e =>
+            {
+                var names = Enum.GetNames(e);
+                var values = Enum.GetValues(e);
+                var popupNames = new List<string>(names.Length);
+                var popupValues = new List<object?>(names.Length);
+                for (int i = 0; i < names.Length; i++)
+                {
+                    var field = e.GetField(names[i], BindingFlags.Public | BindingFlags.Static);
+                    if (field?.IsDefined(typeof(ObsoleteAttribute), inherit: false) == true)
+                        continue;
 
-    private sealed class EnumMeta { public string[] Names = null!; public Array Values = null!; }
+                    popupNames.Add(field != null ? ResolveEnumDisplayName(field) : FormatFieldName(names[i]));
+                    popupValues.Add(values.GetValue(i));
+                }
+
+                return new EnumMeta
+                {
+                    Values = values,
+                    PopupNames = popupNames.ToArray(),
+                    PopupValues = popupValues.ToArray(),
+                };
+            });
+
+    /// <summary>
+    /// Unity's EnumPopup uses InspectorNameAttribute when present and otherwise nicifies the enum
+    /// field name. Match attributes by name so Origami remains decoupled from the runtime assembly;
+    /// the display member is named DisplayName by XEngine and displayName by Unity.
+    /// </summary>
+    private static string ResolveEnumDisplayName(FieldInfo field)
+    {
+        foreach (Attribute attribute in field.GetCustomAttributes(inherit: false).OfType<Attribute>())
+        {
+            Type attributeType = attribute.GetType();
+            if (attributeType.Name != "InspectorNameAttribute") continue;
+
+            const BindingFlags instancePublic = BindingFlags.Instance | BindingFlags.Public;
+            if (attributeType.GetProperty("DisplayName", instancePublic)?.GetValue(attribute) is string displayName)
+                return displayName;
+            if (attributeType.GetField("displayName", instancePublic)?.GetValue(attribute) is string unityDisplayName)
+                return unityDisplayName;
+            break;
+        }
+
+        return FormatFieldName(field.Name);
+    }
+
+    private sealed class EnumMeta
+    {
+        // Unfiltered values are retained for the flags inspector, whose multi-select behavior is unchanged.
+        public Array Values = null!;
+        public string[] PopupNames = null!;
+        public object?[] PopupValues = null!;
+    }
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Type, EnumMeta> s_enumMeta = new();
 
     private static bool IsSupportedDictionaryKey(Type t)

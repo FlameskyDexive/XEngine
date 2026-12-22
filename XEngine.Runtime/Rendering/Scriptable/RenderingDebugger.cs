@@ -28,7 +28,7 @@ public readonly struct VolumeDebugEntry
 }
 
 /// <summary>
-/// CPU snapshot of the Universal pipeline for the editor debugger and <c>runtime_render_debug</c>.
+/// CPU snapshot of the Standard pipeline for the editor debugger and <c>runtime_render_debug</c>.
 /// Not a GPU overdraw view — <see cref="OverdrawProxy"/> is extra color draws vs objects drawn.
 /// </summary>
 public sealed class RenderingDebugSnapshot
@@ -69,9 +69,9 @@ public static class RenderingDebugger
 {
     private static readonly RenderPassEvent[] s_events = new RenderPassEvent[32];
 
-    internal static RenderingDebugSnapshot Capture(UniversalRenderPipeline? pipeline = null)
+    internal static RenderingDebugSnapshot Capture(StandardRenderPipeline? pipeline = null)
     {
-        pipeline ??= UniversalRenderPipeline.Default;
+        pipeline ??= StandardRenderPipeline.Default;
         pipeline.CompileRenderGraphForTest(out int culled, out int executed);
 
         RenderStats.Frame frame = RenderStats.Last;

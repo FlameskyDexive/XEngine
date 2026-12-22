@@ -40,17 +40,22 @@ public class CreateAssetTask : EditorTask
         }, onCancel);
     }
 
-    public async void BeginCreateTask(AssetMenuEntry entry, string relativeFolder)
+    public void BeginCreateTask(AssetMenuEntry entry, string relativeFolder)
     {
         var panel = ProjectPanel.Instance;
-        if (panel != null)
+        var project = Projects.Project.Current;
+        if (panel != null && project != null && !ProjectPanel.IsPackagesTreePath(relativeFolder))
         {
+            panel.CancelPendingAssetCreation?.Invoke();
+            RenameOverlay.Cancel();
+            panel.NavigateTo(relativeFolder);
             string newName = entry.Name;
-            string? renameResult = null;
             bool finished = false;
             var item = new ContentItem()
             {
                 Name = newName,
+                RelativePath = (relativeFolder.Length > 0 ? relativeFolder + "/" : "") + "__creating_" + Guid.NewGuid().ToString("N"),
+                IsFolder = TaskType == AssetType.Folder,
                 Icon = TaskType switch
                 {
                     AssetType.Asset => EditorRegistries.GetFileIconForExtension(".asset"),
@@ -60,28 +65,32 @@ public class CreateAssetTask : EditorTask
                 }
             };
             panel.VirtualContentItems.Add(item);
-
-            StartRename(item, false, (n) =>
+            panel.AssetCreationVersion++;
+            panel.RevealPendingCreation(item);
+            // The rename callbacks already run on the editor thread. Capture the
+            // requested destination rather than polling and reading a later view.
+            void Finish(string? name)
             {
-                renameResult = n;
+                if (finished) return;
                 finished = true;
-            },
-            () => finished = true);
-
-            await IdleOnCondition(() => finished);
-
-            if (!string.IsNullOrEmpty(renameResult))
-            {
-                var path = TaskType switch
+                panel.VirtualContentItems.Remove(item);
+                panel.AssetCreationVersion++;
+                panel.CancelPendingAssetCreation = null;
+                if (string.IsNullOrWhiteSpace(name) || !ReferenceEquals(project, Projects.Project.Current)) return;
+                _ = TaskType switch
                 {
-                    AssetType.Asset => CreateAsset(entry, panel.CurrentFolder, renameResult),
-                    AssetType.Shader => CreateShader(renameResult, panel.CurrentFolder),
-                    AssetType.Folder => CreateFolder(renameResult, panel.CurrentFolder),
+                    AssetType.Asset => CreateAsset(entry, relativeFolder, name),
+                    AssetType.Shader => CreateShader(name, relativeFolder),
+                    AssetType.Folder => CreateFolder(name, relativeFolder),
                     _ => null
                 };
             }
-
-            panel.VirtualContentItems.Remove(item);
+            panel.CancelPendingAssetCreation = () =>
+            {
+                if (RenameOverlay.IsRenaming("proj_asset_" + item.RelativePath)) RenameOverlay.Cancel();
+                Finish(null);
+            };
+            StartRename(item, false, Finish, () => Finish(null));
         }
     }
 

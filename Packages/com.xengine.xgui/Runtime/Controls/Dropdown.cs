@@ -157,9 +157,20 @@ public sealed class Dropdown : Selectable, IPointerClickHandler, ISubmitHandler,
         if (!Application.IsPlaying || !_open) return;
 
         // The popup may be parented under a separate overlay, so neither subtree may count as an
-        // outside press. This intentionally runs only while the popup is visible.
-        if (Input.GetMouseButtonDown(0) && !IsWithinPopup(EventSystem.Current?.Hovered))
+        // outside press. Supports both desktop mouse clicks and mobile touch begins.
+        if ((Input.GetMouseButtonDown(0) || HasTouchBegan()) && !IsWithinPopup(EventSystem.Current?.Hovered))
             Close();
+    }
+
+    private static bool HasTouchBegan()
+    {
+        int count = Input.TouchCount;
+        for (int i = 0; i < count; i++)
+        {
+            if (Input.GetTouch(i).Phase == TouchPhase.Began)
+                return true;
+        }
+        return false;
     }
 
     /// <summary>Shows the popup, returning false when its configured template is incomplete.</summary>
@@ -254,10 +265,15 @@ public sealed class Dropdown : Selectable, IPointerClickHandler, ISubmitHandler,
             item.GameObject.Enabled = used;
             if (!used) continue;
 
+            Color rowColor = i == _value ? _itemSelectedColor : _itemColor;
             item.Label.Text = _options[i];
             item.Label.Size = _itemTextSize;
             item.Label.TextColor = _itemTextColor;
-            item.Background.Color = i == _value ? _itemSelectedColor : _itemColor;
+            item.Background.Color = rowColor;
+            // Keep Button's Normal/Selected colors synchronized so Selectable.Update does not clobber
+            // the highlighted row when Show() focuses the currently selected item.
+            item.Button.NormalColor = rowColor;
+            item.Button.SelectedColor = i == _value ? _itemSelectedColor : item.Button.SelectedColor;
 
             RectTransform rect = item.GameObject.RectTransform!;
             rect.AnchorMin = new Float2(0f, 1f);
@@ -339,10 +355,20 @@ public sealed class Dropdown : Selectable, IPointerClickHandler, ISubmitHandler,
         float height = _options.Count * _itemHeight;
         float minY = control.Min.Y - height;
 
-        if (_flipOnOverflow && TryGetCanvasBounds(out Rect canvas) && minY < canvas.Min.Y && control.Max.Y + height <= canvas.Max.Y)
+        bool hasCanvas = TryGetCanvasBounds(out Rect canvas);
+        if (_flipOnOverflow && hasCanvas && minY < canvas.Min.Y && control.Max.Y + height <= canvas.Max.Y)
             minY = control.Max.Y;
 
-        _optionsRoot.ComputedRect = new Rect(control.Min.X, minY, control.Min.X + width, minY + height);
+        // Author via AnchorMin/AnchorMax/Pivot/SizeDelta/AnchoredPosition so subsequent Canvas
+        // layout rebuilds preserve the popup placement instead of overwriting ComputedRect.
+        Rect parentRect = _optionsRoot.GameObject.Parent?.RectTransform?.ComputedRect
+            ?? (hasCanvas ? canvas : default);
+        _optionsRoot.AnchorMin = Float2.Zero;
+        _optionsRoot.AnchorMax = Float2.Zero;
+        _optionsRoot.Pivot = Float2.Zero;
+        _optionsRoot.SizeDelta = new Float2(width, height);
+        _optionsRoot.AnchoredPosition = new Float2(control.Min.X - parentRect.Min.X, minY - parentRect.Min.Y);
+        _optionsRoot.ComputeRect(parentRect);
     }
 
     private bool TryGetCanvasBounds(out Rect bounds)

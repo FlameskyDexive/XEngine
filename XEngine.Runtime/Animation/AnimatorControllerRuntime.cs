@@ -3,6 +3,7 @@
 
 using System;
 
+using XEngine.Echo;
 using XEngine.Playables;
 using XEngine.Runtime;
 
@@ -28,7 +29,7 @@ namespace XEngine.Animation;
 /// fires, at which point it's consumed (reset to 0) — matching Unity Mecanim semantics.
 /// </para>
 /// </remarks>
-public sealed class AnimatorControllerRuntime
+public sealed partial class AnimatorControllerRuntime
 {
     private readonly AnimatorControllerConstant _c;
     private readonly Guid[] _motionClipIds;
@@ -92,7 +93,17 @@ public sealed class AnimatorControllerRuntime
         int layerIndex,
         float[]? sharedParameters,
         AnimationMixerPlayable? targetMixer)
+        : this(constant, animator, layerIndex, sharedParameters, targetMixer,
+            new AnimatorParameterCurveTracker(constant.Parameters.Length))
     {
+    }
+
+    internal AnimatorControllerRuntime(
+        AnimatorControllerConstant constant, Animator animator, int layerIndex,
+        float[]? sharedParameters, AnimationMixerPlayable? targetMixer,
+        AnimatorParameterCurveTracker parameterCurves)
+    {
+        _parameterCurves = parameterCurves;
         _c = constant;
         _motionClipIds = new Guid[constant.MotionClips.Length];
         for (int i = 0; i < _motionClipIds.Length; i++)
@@ -130,12 +141,16 @@ public sealed class AnimatorControllerRuntime
     /// <summary>Resets all parameters to their authored defaults and forgets the current state.</summary>
     public void Reset()
     {
+        _parameterCurves.BeginEvaluation();
+        _parameterCurveEvaluation++;
         ResetParametersToDefaults();
         _currentState = -1;
         _fromState = -1;
         _activeRangeStart = -1;
         _activeOffsetInRange = -1;
         _entered = false;
+        _currentPlayable = null;
+        ClearGraphPlayback();
     }
 
     private void ResetParametersToDefaults()
@@ -237,6 +252,7 @@ public sealed class AnimatorControllerRuntime
     /// </summary>
     public void Evaluate(float dt)
     {
+        _parameterCurveEvaluation++;
         _evaluationDelta = dt;
         if (!_entered)
         {
@@ -302,7 +318,10 @@ public sealed class AnimatorControllerRuntime
         {
             int idx = s.CurveParameterIndices[i];
             if ((uint)idx < (uint)_params.Length)
+            {
                 _params[idx] = s.CurveParameterValues[i].Evaluate(normalized);
+                _parameterCurves.Record(idx, this, _parameterCurveEvaluation, _graphGeneration, p.FadeRevision);
+            }
         }
     }
 
@@ -387,7 +406,7 @@ public sealed class AnimatorControllerRuntime
                 continue;
             if (TransitionReady(t))
             {
-                FireTransition(t, start, i);
+                FireTransition(t, start, i, anyState);
                 return true;
             }
         }
@@ -409,7 +428,7 @@ public sealed class AnimatorControllerRuntime
 
             // Unity treats an authored exitTime of zero as the end of the first cycle,
             // rather than as an immediately satisfied gate. This matters for one-shot
-            // controller states such as Icey's Hit clip: the transition is evaluated at
+            // controller states such as a Hit clip: the transition is evaluated at
             // the first normalized-time boundary after entering the state.
             bool zeroExitTime = t.ExitTime <= 0f;
             float exitTime = zeroExitTime ? 1f : t.ExitTime;
@@ -460,7 +479,7 @@ public sealed class AnimatorControllerRuntime
         return true;
     }
 
-    private void FireTransition(TransitionDef t, int rangeStart, int offsetInRange)
+    private void FireTransition(TransitionDef t, int rangeStart, int offsetInRange, bool anyState)
     {
         // Consume trigger parameters referenced by an If condition on a trigger.
         int condCount = t.ConditionsCount;
@@ -502,7 +521,9 @@ public sealed class AnimatorControllerRuntime
             holdEntryFrame = true;
         EnterState(dest, fade, t.Offset, holdEntryFrame, skipFirstFadeUpdate: true,
             entryTimeSeconds: entryRemainder > 0d ? entryRemainder : -1d,
-            initialFadeDelta: entryRemainder > 0d ? (float)entryRemainder : 0f);
+            initialFadeDelta: entryRemainder > 0d ? (float)entryRemainder : 0f,
+            graphTransitionIndex: rangeStart + offsetInRange,
+            graphTransitionKind: t.GraphKind | (anyState ? AnimatorGraphTransitionKind.AnyState : AnimatorGraphTransitionKind.Controller));
     }
 
     /// <summary>
@@ -550,12 +571,15 @@ public sealed class AnimatorControllerRuntime
         bool holdEntryFrame = true,
         bool skipFirstFadeUpdate = false,
         double entryTimeSeconds = -1d,
-        float initialFadeDelta = 0f)
+        float initialFadeDelta = 0f,
+        int graphTransitionIndex = -1,
+        AnimatorGraphTransitionKind graphTransitionKind = AnimatorGraphTransitionKind.Code)
     {
         int previous = _currentState;
         if (previous >= 0)
             Dispatch(previous, BehaviourCb.Exit);
 
+        CaptureGraphEntry(graphTransitionIndex, graphTransitionKind);
         _currentState = stateIndex;
         StateDef s = _c.States[stateIndex];
 
@@ -582,6 +606,7 @@ public sealed class AnimatorControllerRuntime
                     ? _c.MotionBlendTreeParamIndexY[stateIndex] : -1;
                 ApplyStatePlayback(in s);
             }
+            PublishGraphEntry();
             Dispatch(stateIndex, BehaviourCb.Enter);
             return;
         }
@@ -593,6 +618,7 @@ public sealed class AnimatorControllerRuntime
             _currentPlayable = null;
             _currentBlendTreeParamIndex = -1;
             _currentBlendTreeParamIndexY = -1;
+            PublishGraphEntry();
             Dispatch(stateIndex, BehaviourCb.Enter);
             return;
         }
@@ -623,6 +649,7 @@ public sealed class AnimatorControllerRuntime
         else if (start > 0f)
             p.SetPlaybackTime(p.Duration > 0d ? start * p.Duration : p.Duration == 0d ? start : 0d);
         ApplyStatePlayback(in s);
+        PublishGraphEntry();
         Dispatch(stateIndex, BehaviourCb.Enter);
     }
 
@@ -654,6 +681,7 @@ public sealed class AnimatorControllerRuntime
     /// <summary>M35: follow another layer's local state (and optionally its normalized time).</summary>
     public void SyncFrom(AnimatorControllerRuntime source, bool affectTiming)
     {
+        _parameterCurveEvaluation++;
         int local = source.CurrentLocalStateIndex;
         if (local < 0 || _statesCount <= 0) return;
         if (local >= _statesCount) local = 0;
@@ -728,6 +756,7 @@ public sealed class AnimatorControllerRuntime
     {
         int[] indices = _c.BehaviourTypeIndices;
         string[] names = _c.BehaviourTypeNames;
+        EchoObject?[] payloads = _c.BehaviourPayloads;
         var instances = new StateMachineBehaviour?[indices.Length];
         int end = _statesStart + _statesCount;
         StateDef[] states = _c.States;
@@ -739,7 +768,10 @@ public sealed class AnimatorControllerRuntime
             {
                 int ti = indices[b];
                 if ((uint)ti >= (uint)names.Length) continue;
-                instances[b] = CreateBehaviour(names[ti]);
+                StateMachineBehaviour? instance = CreateBehaviour(names[ti]);
+                if (instance != null && (uint)b < (uint)payloads.Length && payloads[b] != null)
+                    Serializer.DeserializeInto(payloads[b]!.Clone(), instance);
+                instances[b] = instance;
             }
         }
         _instances = instances;

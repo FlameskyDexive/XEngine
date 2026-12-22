@@ -12,6 +12,8 @@ namespace XEngine.Editor.Projects.Settings;
 public class ProjectsEditorSettings : ProjectSettingsBase
 {
     public List<string> ColorPalette = DefaultColorPalette();
+    /// <summary>Material picker swatches retain alpha and raw HDR channels.</summary>
+    public List<XEngine.Vector.Color> MaterialColorSwatches = new();
 
     /// <summary>Last resolution preset selected in the Game View toolbar.</summary>
     public int SelectedResolutionIndex = 0;
@@ -19,6 +21,7 @@ public class ProjectsEditorSettings : ProjectSettingsBase
     public override void ResetToDefaults()
     {
         ColorPalette = DefaultColorPalette();
+        MaterialColorSwatches.Clear();
     }
 
     public override void OnGUI(Paper paper, float width)

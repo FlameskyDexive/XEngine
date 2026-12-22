@@ -30,7 +30,7 @@ namespace SilkExample
         private TextureSilk _whiteTexture;
         private TextureSilk _demoTexture;
         private FontFile RobotoFont;
-        private FontFile AlamakFont;
+        private FontFile SpaceGroteskFont;
         
         // Input tracking
         private bool _isDragging = false;
@@ -69,12 +69,12 @@ namespace SilkExample
 
             // Load fonts
             RobotoFont = new FontFile("Fonts/Roboto.ttf");
-            AlamakFont = new FontFile("Fonts/Alamak.ttf");
+            SpaceGroteskFont = new FontFile("Fonts/SpaceGrotesk-Medium.ttf"); // Space Grotesk Medium (SIL OFL 1.1; licence text in Common/Fonts/LICENSE-SpaceGrotesk.txt and THIRD_PARTY_NOTICES.md) - replaces the unlicensed Alamak! demo font
 
             // Initialize demos
             _demos = new List<IDemo>
             {
-                new CanvasDemo(_canvas, _demoTexture, RobotoFont, AlamakFont),
+                new CanvasDemo(_canvas, _demoTexture, RobotoFont, SpaceGroteskFont),
                 new SVGDemo(_canvas),
                 new BenchmarkScene(_canvas, RobotoFont),
             };

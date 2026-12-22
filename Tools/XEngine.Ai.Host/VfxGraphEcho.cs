@@ -7,7 +7,7 @@ using XEngine.VFX;
 namespace XEngine.Ai.Host;
 
 /// <summary>
-/// Maps an Echo <c>.vfx</c> tree onto the VFX Graph POCOs used by
+/// Maps an Echo <c>.vfx</c> tree onto the Effect Graph POCOs used by
 /// <see cref="VfxGraphSourceCompiler"/>. Host stays engine-agnostic (no ScriptableObject).
 /// </summary>
 internal static class VfxGraphEcho

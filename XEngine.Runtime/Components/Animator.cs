@@ -11,6 +11,28 @@ using XEngine.Playables;
 
 namespace XEngine.Runtime;
 
+/// <summary>Unity-compatible update clock mode for <see cref="Animator"/>.</summary>
+public enum AnimatorUpdateMode
+{
+    /// <summary>Advance in LateUpdate using scaled <see cref="Time.DeltaTime"/>.</summary>
+    Normal = 0,
+    /// <summary>Advance in FixedUpdate using <see cref="Time.FixedDeltaTime"/>.</summary>
+    AnimatePhysics = 1,
+    /// <summary>Advance in LateUpdate using <see cref="Time.UnscaledDeltaTime"/> (UI / pause / slow-mo-immune cutscenes).</summary>
+    UnscaledTime = 2,
+}
+
+/// <summary>Unity-compatible offscreen culling mode for <see cref="Animator"/>.</summary>
+public enum AnimatorCullingMode
+{
+    /// <summary>Always evaluate the full animation graph and write bone transforms.</summary>
+    AlwaysAnimate = 0,
+    /// <summary>Advance FSM/clocks when culled, skipping bone writes when invisible.</summary>
+    CullUpdateTransforms = 1,
+    /// <summary>Skip all graph evaluation while invisible.</summary>
+    CullCompletely = 2,
+}
+
 /// <summary>
 /// Drives skinned-mesh animation via a <see cref="PlayableGraph"/>. Code-driven API (M2): maintains a
 /// weighted mixer "layer" of <see cref="AnimationClipPlayable"/> states keyed by clip, with
@@ -46,15 +68,18 @@ public partial class Animator : MonoBehaviour
     /// constant and drives state selection each frame. Takes precedence over <see cref="Clip"/>.
     /// </summary>
     public AssetRef<AnimatorController> Controller;
+    private AnimatorController? _boundControllerAuthor;
 
     /// <summary>
     /// The authored state machine for this Animator. When <see cref="Controller"/> is an
-    /// <see cref="AnimatorOverrideController"/>, this is the override's <see cref="AnimatorOverrideController.Base"/>.
+    /// <see cref="AnimatorOverrideController"/>, this is the resolved base author through the
+    /// entire override chain. Direct asset assignment is retained for the active graph's lifetime.
     /// </summary>
     public AnimatorController? AuthoringController
     {
         get
         {
+            if (_boundControllerAuthor is { IsDisposed: false }) return _boundControllerAuthor;
             AnimatorController? c = Controller.Res;
             if (c is AnimatorOverrideController ov && ov.Base.Res != null)
                 return ov.Base.Res;
@@ -79,8 +104,18 @@ public partial class Animator : MonoBehaviour
     /// </summary>
     public AssetRef<Avatar> Avatar;
 
-    /// <summary>Playback speed multiplier applied to new states.</summary>
+    /// <summary>Live playback speed multiplier (0 = HitStop freeze, &lt;1 = slow-mo, 1 = normal).
+    /// Takes effect immediately on all active clips, blend trees, and FSM transitions.</summary>
     public float Speed = 1f;
+
+    /// <summary>Selects whether this animator steps in LateUpdate (scaled/unscaled) or FixedUpdate.</summary>
+    public AnimatorUpdateMode UpdateMode = AnimatorUpdateMode.Normal;
+
+    /// <summary>Controls offscreen evaluation cost when <see cref="IsVisibleForCulling"/> is false.</summary>
+    public AnimatorCullingMode CullingMode = AnimatorCullingMode.AlwaysAnimate;
+
+    /// <summary>Visibility signal consumed by <see cref="CullingMode"/>; defaults to true.</summary>
+    [NonSerialized] public bool IsVisibleForCulling = true;
 
     /// <summary>
     /// Optional maximum live animation step, in seconds; zero or negative means unlimited.
@@ -232,7 +267,7 @@ public partial class Animator : MonoBehaviour
 
         // Referenced but genuinely unresolvable right now: retry in LateUpdate. Without it the FSM
         // runtime is never built and every name-based Play/CrossFade silently no-ops.
-        _pendingControllerBind = Controller.AssetID != System.Guid.Empty;
+        _pendingControllerBind = !Controller.IsExplicitNull;
         if (_pendingControllerBind)
             return;
 
@@ -266,13 +301,32 @@ public partial class Animator : MonoBehaviour
         IsPlaying = false;
         _runtime = null;
         _layerRuntimes = null;
+        _boundControllerAuthor = null;
+        _parameterCurves = null;
         _pendingAutoPlay = false;
         _pendingControllerBind = false;
         _bindAttempts = 0;
         _output = null!;
     }
 
+    public override void FixedUpdate()
+    {
+        if (UpdateMode != AnimatorUpdateMode.AnimatePhysics)
+            return;
+        StepLive(Time.FixedDeltaTime);
+    }
+
     public override void LateUpdate()
+    {
+        if (UpdateMode == AnimatorUpdateMode.AnimatePhysics)
+            return;
+        float rawDelta = UpdateMode == AnimatorUpdateMode.UnscaledTime
+            ? Time.UnscaledDeltaTime
+            : Time.DeltaTime;
+        StepLive(rawDelta);
+    }
+
+    private void StepLive(float rawDelta)
     {
         if (_pendingAutoPlay)
         {
@@ -289,7 +343,7 @@ public partial class Animator : MonoBehaviour
         // transient streaming null. Retry whenever the FSM runtime still doesn't exist, not just
         // while an OnEnable-time flag survived. After the initial streaming window, back off
         // unresolved references, but still allow a later import/repair to become playable.
-        if (_runtime == null && _layerRuntimes == null && Controller.AssetID != System.Guid.Empty
+        if (_runtime == null && _layerRuntimes == null && !Controller.IsExplicitNull
             && (_bindAttempts < 300 || _bindAttempts++ % 60 == 0))
         {
             AnimatorController? controller = ResolveControllerNow();
@@ -306,13 +360,9 @@ public partial class Animator : MonoBehaviour
                 _bindAttempts++;
                 if (_bindAttempts % 60 == 0)
                 {
-                    List<AssetRef<AnimationClip>> refs = controller.GetClipReferences();
-                    int missing = 0;
-                    for (int i = 0; i < refs.Count; i++)
-                        if (!IsMotionResolvable(refs[i]))
-                            missing++;
-                    Debug.LogWarning($"[Animator] '{GameObject.Name}' waiting for controller clips " +
-                                     $"({controller.Name}) — {missing} unresolved.");
+                    var pending = AnimatorMotionResources.Collect(controller, AnimatorMotionResources.Resolution.Request);
+                    Debug.LogWarning($"[Animator] '{GameObject.Name}' waiting for controller motions " +
+                                     $"({controller.Name}) — {pending.UnresolvedCount} unresolved, invalid graph: {pending.InvalidGraph}.");
                 }
             }
             else if (++_bindAttempts == 300)
@@ -322,15 +372,20 @@ public partial class Animator : MonoBehaviour
             }
         }
 
+        if (CullingMode == AnimatorCullingMode.CullCompletely && !IsVisibleForCulling)
+            return;
+
         // Capture the root bone's bind local pos before this frame's animation overwrites it (used to
         // pin the bone and measure body-space delta). Captured once per clip.
         CaptureBindPoseIfNeeded();
 
         // The FSM (if any) decides what plays this frame before the graph advances, so any CrossFade
         // it issues applies in this same frame's graph evaluation.
-        float deltaTime = Time.DeltaTime;
+        float deltaTime = rawDelta;
         if (MaximumDeltaTime > 0f)
             deltaTime = Math.Min(deltaTime, MaximumDeltaTime);
+        float speedScale = float.IsFinite(Speed) ? MathF.Max(0f, Speed) : 1f;
+        deltaTime *= speedScale;
 
         // M48 — smoothed parameters converge and mixer blend inputs refresh before evaluation so a
         // parameter change this frame is visible in this frame's pose.
@@ -338,6 +393,12 @@ public partial class Animator : MonoBehaviour
         ApplyMixerParameters();
 
         EvaluateRuntimes(deltaTime);
+
+        if (CullingMode == AnimatorCullingMode.CullUpdateTransforms && !IsVisibleForCulling)
+        {
+            FlushExitWatchers();
+            return;
+        }
 
         PrepareRootMotionPolicy();
 
@@ -420,16 +481,22 @@ public partial class Animator : MonoBehaviour
     public void EvaluateGraph(float deltaTime)
     {
         if (_graph == null) return;
+        if (CullingMode == AnimatorCullingMode.CullCompletely && !IsVisibleForCulling)
+            return;
+        float speedScale = float.IsFinite(Speed) ? MathF.Max(0f, Speed) : 1f;
+        float scaledDelta = deltaTime * speedScale;
         CaptureBindPoseIfNeeded();
-        Parameters.Tick(deltaTime);
+        Parameters.Tick(scaledDelta);
         ApplyMixerParameters();
-        EvaluateRuntimes(deltaTime);
+        EvaluateRuntimes(scaledDelta);
+        if (CullingMode == AnimatorCullingMode.CullUpdateTransforms && !IsVisibleForCulling)
+            return;
         PrepareRootMotionPolicy();
         if (_graph.Root != null)
         {
             _namedRouter ??= Events.Invoke;
             PlayableEventQueue.Shared.NamedRouter = _namedRouter;
-            _graph.Evaluate(deltaTime);
+            _graph.Evaluate(scaledDelta);
             PlayableEventQueue.Shared.NamedRouter = null;
         }
         // The isolated preview path (Inspector FBX/model preview) advances the graph WITHOUT
@@ -1102,6 +1169,7 @@ public partial class Animator : MonoBehaviour
     /// </summary>
     public AnimatorControllerRuntime SetController(AnimatorControllerConstant constant)
     {
+        _boundControllerAuthor = null;
         BuildFromCompiled(constant);
         return _runtime!;
     }
@@ -1113,74 +1181,29 @@ public partial class Animator : MonoBehaviour
     /// </summary>
     public AnimatorControllerRuntime SetControllerAsset(AnimatorController author)
     {
-        // The compiler snapshots each state's Motion.Res into the constant — under async loading
-        // that is a transient null, and states compiled empty NEVER re-resolve (silent dead FSM).
-        // Block until every referenced clip is resident before compiling.
-        List<AssetRef<AnimationClip>> clipRefs = author.GetClipReferences();
-        for (int i = 0; i < clipRefs.Count; i++)
-            clipRefs[i].EnsureLoaded();
-        AnimatorControllerConstant constant = AnimatorControllerCompiler.Compile(author);
-        LockControllerMotionsToScene(clipRefs);
-        return SetController(constant);
+        var resources = AnimatorMotionResources.Collect(author, AnimatorMotionResources.Resolution.Blocking);
+        resources.IncludeAvatar(Avatar);
+        if (!resources.Complete)
+            throw new InvalidOperationException(resources.InvalidGraph ? "Invalid cyclic Animator motion graph." : "Animator motion references are unresolved.");
+        var constant = AnimatorControllerCompiler.Compile(author);
+        resources.LockToScene(GameObject.Scene);
+        var runtime = SetController(constant);
+        _boundControllerAuthor = resources.ResolvedAuthor;
+        return runtime;
     }
 
-    /// <summary>
-    /// Activates FSM mode ONLY when every referenced motion is actually resolvable: blocks on the
-    /// clip loads, verifies none is missing, and reports false (without compiling) otherwise so the
-    /// caller can retry later. A half-resolved compile is permanent — states would look alive
-    /// (name hashes present) while playing nothing.
-    /// </summary>
+    /// <summary>Non-blocking activation waits for the complete authored dependency graph,
+    /// including override bases and nested trees. An empty partial clip list is not ready.</summary>
     public bool TryActivateController(AnimatorController author)
     {
-        // Non-blocking activation: request every missing clip through the background streamer
-        // and activate only once ALL are resident. On a warm machine this is one pass (same as
-        // the old blocking loop); on a cold one (fresh clone — Library empty, import backlog
-        // running) the old `EnsureLoaded()` per clip blocked the whole play start for 9-18s per
-        // character while the import queue churned. LateUpdate retries this method until the
-        // streamer catches up, so the FSM activates a few frames late instead of freezing.
-        List<AssetRef<AnimationClip>> clipRefs = author.GetClipReferences();
-        int referenced = 0;
-        int resolved = 0;
-        for (int i = 0; i < clipRefs.Count; i++)
-        {
-            Guid id = clipRefs[i].AssetID;
-            if (id == System.Guid.Empty && clipRefs[i].ResWeak == null)
-                continue; // intentionally-empty state (e.g. leftovers filtered at generation)
-            referenced++;
-            if (clipRefs[i].Res != null)
-            {
-                resolved++;
-                continue;
-            }
-            if (id != System.Guid.Empty)
-                AssetLoader.Request(id); // idempotent — deduped by the loader queue
-        }
-        if (referenced != resolved)
-            return false;
-        AnimatorControllerConstant constant = AnimatorControllerCompiler.Compile(author);
-        LockControllerMotionsToScene(clipRefs);
+        var resources = AnimatorMotionResources.Collect(author, AnimatorMotionResources.Resolution.Request);
+        resources.IncludeAvatar(Avatar);
+        if (!resources.Complete) return false;
+        var constant = AnimatorControllerCompiler.Compile(author);
+        resources.LockToScene(GameObject.Scene);
         SetController(constant);
+        _boundControllerAuthor = resources.ResolvedAuthor;
         return true;
-    }
-
-    /// <summary>True when the motion ref resolves (or legitimately carries no asset id).</summary>
-    private static bool IsMotionResolvable(AssetRef<AnimationClip> r)
-        => r.AssetID == System.Guid.Empty ? r.ResWeak != null : r.Res != null;
-
-    /// <summary>
-    /// Pins every controller clip to the owning scene. The compiled runtime intentionally stores
-    /// raw clip pointers for allocation-free state changes; without a scene owner, an inactive
-    /// state can cross the asset backend's idle timeout and leave that pointer disposed. Scene
-    /// locking keeps all states switchable and releases the assets automatically on scene unload.
-    /// </summary>
-    private void LockControllerMotionsToScene(List<AssetRef<AnimationClip>> clipRefs)
-    {
-        var scene = GameObject.Scene;
-        if (scene == null)
-            return;
-
-        for (int i = 0; i < clipRefs.Count; i++)
-            clipRefs[i].LockToScene(scene);
     }
 
     /// <summary>
@@ -1190,10 +1213,10 @@ public partial class Animator : MonoBehaviour
     /// </summary>
     private AnimatorController? ResolveControllerNow()
     {
-        if (Controller.AssetID == System.Guid.Empty)
-            return Controller.Res;
-
-        return Controller.Res;
+        var controller = Controller.ResWeak ?? AssetDatabase.GetCached(Controller.AssetID) as AnimatorController;
+        if (controller is { IsDisposed: false }) return controller;
+        if (Controller.AssetID != Guid.Empty) AssetLoader.Request(Controller.AssetID);
+        return null;
     }
 
     /// <summary>Rebuilds <see cref="StateMachineBehaviour"/> instances after a script reload.</summary>
@@ -1210,24 +1233,27 @@ public partial class Animator : MonoBehaviour
     }
 
     /// <summary>
-    /// Pre-loads (requests background streaming for) every clip <paramref name="controller"/> can reach,
-    /// so that entering any state doesn't stall on a clip that's still streaming. Call ahead of playback
-    /// (e.g. on a loading screen). Clips already loaded are a no-op; clips with no GUID (in-memory) are
-    /// skipped. Backed by <see cref="AnimatorController.GetClipReferences"/>.
+    /// Requests one wave of the currently discoverable authored dependencies without blocking.
+    /// Call again on subsequent loading-screen frames to discover children of newly loaded trees
+    /// or override bases. Automatic controller binding also retries until the entire graph is ready.
     /// </summary>
     public void PrefetchController(AnimatorController controller)
     {
-        var refs = controller.GetClipReferences();
-        for (int i = 0; i < refs.Count; i++)
-        {
-            System.Guid id = refs[i].AssetID;
-            if (id != System.Guid.Empty)
-                AssetLoader.Request(id);
-        }
+        var resources = AnimatorMotionResources.Collect(controller, AnimatorMotionResources.Resolution.Request);
+        resources.IncludeAvatar(Avatar);
     }
 
     // ---- Parameter API (FSM mode) ----
     // Name-based overloads hash via AnimationNameHash; hash-based overloads skip the hashing.
+
+    private AnimatorParameterCurveTracker? _parameterCurves;
+
+    /// <summary>True when an actual state-curve write controls this parameter in the latest
+    /// controller evaluation. Does not change the explicit parameter setter APIs.</summary>
+    public bool IsParameterControlledByCurve(string name) => IsParameterControlledByCurve(AnimationNameHash.Hash(name));
+    public bool IsParameterControlledByCurve(int nameHash)
+        => _runtime != null && _parameterCurves != null
+            && _parameterCurves.IsControlled(_runtime.GetParameterIndex(nameHash));
 
     public void SetFloat(string name, float value) => SetFloat(AnimationNameHash.Hash(name), value);
     public void SetFloat(int nameHash, float value)
@@ -1338,7 +1364,7 @@ public partial class Animator : MonoBehaviour
     {
         EnsureGraph();
         AnimationClipPlayable state = GetOrCreateStateOnMixer(clip, mixer);
-        state.Speed = Speed;
+        state.Speed = 1f;
         state.Wrap = Wrap;
         state.Play();
         state.ResetPlaybackClock();
@@ -1480,6 +1506,8 @@ public partial class Animator : MonoBehaviour
         IsPlaying = false;
         _runtime = null;
         _layerRuntimes = null;
+        _boundControllerAuthor = null;
+        _parameterCurves = null;
         ResetRootBindSnapshot();
         SubscribeAssetPublication();
     }
@@ -1539,6 +1567,7 @@ public partial class Animator : MonoBehaviour
             };
         }
         _sharedParameters = shared;
+        _parameterCurves = new AnimatorParameterCurveTracker(parms.Length);
 
         _layerRuntimes = new AnimatorControllerRuntime[n];
         AnimationMixerPlayable? baseMixer = null;
@@ -1561,7 +1590,7 @@ public partial class Animator : MonoBehaviour
 
             float[]? boneWeights = mask?.BuildBoneWeights(_binding!);
             _layerMixer.AddLayer(mixer, weight, mode, boneWeights);
-            _layerRuntimes[i] = new AnimatorControllerRuntime(constant, this, i, shared, mixer);
+            _layerRuntimes[i] = new AnimatorControllerRuntime(constant, this, i, shared, mixer, _parameterCurves);
         }
 
         _layer = baseMixer!;
@@ -1574,6 +1603,7 @@ public partial class Animator : MonoBehaviour
 
     private void EvaluateRuntimes(float dt)
     {
+        _parameterCurves?.BeginEvaluation();
         AnimatorControllerRuntime[]? runtimes = _layerRuntimes;
         if (runtimes != null)
         {
@@ -1671,7 +1701,7 @@ public partial class Animator : MonoBehaviour
             return false;
 
         AnimationClipPlayable clone = AcquireWeightlessClone(clip);
-        clone.Speed = Speed;
+        clone.Speed = 1f;
         clone.Wrap = Wrap;
         clone.Play();
         clone.ResetPlaybackClock();

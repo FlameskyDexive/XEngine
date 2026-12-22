@@ -1,0 +1,29 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <XEngineEnableAnalyzers>false</XEngineEnableAnalyzers>
+    <Optimize>true</Optimize>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**;docs/**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\XEngine.Runtime\XEngine.Runtime.csproj" />
+    <ProjectReference Include="..\..\ThirdParty\DotRecast\DotRecast.Core\DotRecast.Core.csproj" />
+    <ProjectReference Include="..\..\ThirdParty\DotRecast\DotRecast.Recast\DotRecast.Recast.csproj" />
+    <ProjectReference Include="..\..\ThirdParty\DotRecast\DotRecast.Detour\DotRecast.Detour.csproj" />
+    <ProjectReference Include="..\..\ThirdParty\DotRecast\DotRecast.Detour.TileCache\DotRecast.Detour.TileCache.csproj" />
+    <ProjectReference Include="..\..\ThirdParty\DotRecast\DotRecast.Detour.Crowd\DotRecast.Detour.Crowd.csproj" />
+    <ProjectReference Include="..\..\ThirdParty\DotRecast\DotRecast.Detour.Dynamic\DotRecast.Detour.Dynamic.csproj" />
+    <Compile Include="..\..\Packages\com.xengine.ai.navigation\Runtime\**\*.cs" Link="NavigationPackage\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\Packages\com.xengine.nodeplay\Runtime\**\*.cs" Link="NodePlayPackage\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

@@ -2,14 +2,14 @@ using System;
 using System.IO;
 
 using XEngine.Async;
+using XEngine.Editor.Core;
 using XEngine.Editor.Core.BugReport;
 using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
 using XEngine.Rosetta;
-
-using Color = System.Drawing.Color;
+using XEngine.Vector;
 
 namespace XEngine.Editor.GUI.Popups;
 
@@ -23,10 +23,9 @@ public sealed class BugReportPrefill
 }
 
 /// <summary>
-/// Unity-style bug reporter modal (Help/Report a Bug). Collects a title, category,
-/// description and optional contact email, attaches recent logs plus a game-view screenshot,
-/// and mails the report via SMTP. A local copy is always written to Logs/BugReports/ first,
-/// so a failed send never loses the report. SMTP credentials live in EditorSettings.
+/// Unity-style Bug Reporter facade (Help/Report a Bug). Opens a non-blocking owned floating
+/// <see cref="BugReporterPanel"/> window instead of a full-window modal backdrop, so neither
+/// interactive editing nor AI/MCP popup workflows are ever blocked while inspecting or filing a bug.
 /// </summary>
 public static class BugReporterDialog
 {
@@ -36,52 +35,90 @@ public static class BugReporterDialog
     public const int CategoryFeature = 3;
     public const int CategoryOther = 4;
 
-    // Per-open state reset each time Open() is called
-    private static DialogModal? s_modal;
-    private static string s_title = "";
-    private static int s_category = CategoryBug;
-    private static string s_description = "";
-    private static string s_email = "";
-    private static bool s_attachLogs = true;
-    private static bool s_attachScreenshot = true;
-    private static string? s_crashFile;
-    private static bool s_sending;
-    private static string s_error = "";
-    private static string s_sysInfoPreview = "";
-
-    // Inline SMTP settings (persisted to EditorSettings on Save)
-    private static bool s_smtpExpanded;
-    private static string s_smtpHost = "";
-    private static string s_smtpPort = "587";
-    private static bool s_smtpSsl = true;
-    private static string s_smtpUser = "";
-    private static string s_smtpPass = "";
-    private static string s_smtpTo = "";
+    public static bool IsOpen =>
+        EditorApplication.Instance?.FindOpenPanel(typeof(BugReporterPanel)) != null;
 
     public static void Open(BugReportPrefill? prefill = null)
     {
-        s_title = prefill?.Title ?? "";
-        s_category = prefill?.CategoryIndex ?? CategoryBug;
-        s_description = prefill?.Description ?? "";
-        s_crashFile = prefill?.CrashFilePath;
-        s_email = EditorSettings.Instance.BugReportUserEmail;
-        s_attachLogs = true;
-        s_attachScreenshot = true;
-        s_sending = false;
-        s_error = "";
-        s_sysInfoPreview = BugReportBuilder.BuildSystemInfo();
+        prefill ??= CrashHandler.ConsumePendingCrashPrefill();
+        var app = EditorApplication.Instance;
+        if (app == null) return;
 
-        LoadSmtpEditState();
-        s_smtpExpanded = !BugReportMailer.IsConfigured(EditorSettings.Instance);
-
-        s_modal = new DialogModal
+        if (app.FindOpenPanel(typeof(BugReporterPanel)) is BugReporterPanel existing)
         {
-            Title = Loc.Get("bugreport.title"),
-            DrawContent = DrawContent,
-            Width = 560,
-            Icon = EditorIcons.Bug_I,
-        };
-        Modal.Push(s_modal);
+            if (prefill != null) existing.ApplyPrefill(prefill);
+            app.OpenPanel(typeof(BugReporterPanel));
+            return;
+        }
+
+        var panel = new BugReporterPanel();
+        panel.ApplyPrefill(prefill);
+        app.OpenPanelInstance(panel, width: 580f, height: 600f);
+    }
+
+    public static void Close()
+    {
+        var app = EditorApplication.Instance;
+        if (app?.FindOpenPanel(typeof(BugReporterPanel)) is BugReporterPanel existing)
+            app.ClosePanel(existing);
+    }
+}
+
+/// <summary>
+/// Non-blocking scrollable Bug Reporter panel (opened in an owned floating editor window).
+/// Collects a title, category, description, and optional contact email, attaches recent logs
+/// plus a game-view screenshot, and mails the report via SMTP after writing a local copy under
+/// <c>Logs/BugReports/</c>.
+/// </summary>
+public sealed class BugReporterPanel : DockPanel
+{
+    private const float FooterHeight = 44f;
+
+    private string _title = "";
+    private int _category = BugReporterDialog.CategoryBug;
+    private string _description = "";
+    private string _email = "";
+    private bool _attachLogs = true;
+    private bool _attachScreenshot = true;
+    private string? _crashFile;
+    private bool _sending;
+    private string _error = "";
+    private string _sysInfoPreview = "";
+
+    private bool _smtpExpanded;
+    private string _smtpHost = "";
+    private string _smtpPort = "587";
+    private bool _smtpSsl = true;
+    private string _smtpUser = "";
+    private string _smtpPass = "";
+    private string _smtpTo = "";
+    private bool _initialized;
+
+    public override string Title => Loc.Get("bugreport.title");
+    public override string Icon => EditorIcons.Bug;
+    public override Float2 MinimumSize => new(460f, 420f);
+
+    public void ApplyPrefill(BugReportPrefill? prefill)
+    {
+        _title = prefill?.Title ?? "";
+        _category = prefill?.CategoryIndex ?? BugReporterDialog.CategoryBug;
+        _description = prefill?.Description ?? "";
+        _crashFile = prefill?.CrashFilePath;
+        _email = EditorSettings.Instance.BugReportUserEmail;
+        _attachLogs = true;
+        _attachScreenshot = true;
+        _sending = false;
+        _error = "";
+        _sysInfoPreview = BugReportBuilder.BuildSystemInfo();
+        LoadSmtpEditState();
+        _smtpExpanded = false;
+        _initialized = true;
+    }
+
+    private void EnsureInitialized()
+    {
+        if (!_initialized)
+            ApplyPrefill(CrashHandler.ConsumePendingCrashPrefill());
     }
 
     private static string[] CategoryLabels() =>
@@ -93,112 +130,126 @@ public static class BugReporterDialog
         Loc.Get("bugreport.cat.other"),
     ];
 
-    // ── Form ─────────────────────────────────────────────────────────
-
-    private static void DrawContent(Paper paper)
+    public override void OnGUI(Paper paper, float width, float height)
     {
+        EnsureInitialized();
         var font = EditorTheme.DefaultFont;
+        float scrollH = MathF.Max(80f, height - FooterHeight);
 
-        using (paper.Column("bug_body").Width(UnitValue.Stretch()).Height(UnitValue.Auto)
-                   .Padding(14, 14, 4, 10).RowBetween(8).Enter())
+        using (paper.Column("bug_panel_root")
+                   .Width(width).Height(height)
+                   .BackgroundColor(EditorTheme.Neutral200)
+                   .Clip()
+                   .Enter())
         {
-            EditorGUI.Row(paper, "bug_title", Loc.Get("bugreport.title_field"), () =>
-                Origami.TextField(paper, "bug_title_f", s_title, v => s_title = v)
-                    .Placeholder(Loc.Get("bugreport.title_ph")).Width(UnitValue.Stretch()).Show());
-
-            EditorGUI.Row(paper, "bug_cat", Loc.Get("bugreport.category"), () =>
-                Origami.Dropdown(paper, "bug_cat_f", s_category, idx => s_category = idx, CategoryLabels())
-                    .Width(220).Show());
-
-            EditorGUI.Row(paper, "bug_email", Loc.Get("bugreport.email"), () =>
-                Origami.TextField(paper, "bug_email_f", s_email, v => s_email = v)
-                    .Placeholder(Loc.Get("bugreport.email_ph")).Width(UnitValue.Stretch()).Show());
-
-            Origami.TextArea(paper, "bug_desc", s_description, v => s_description = v, rows: 8)
-                .Placeholder(Loc.Get("bugreport.description_ph")).Width(UnitValue.Stretch()).Show();
-
-            // Attachment checkboxes; the crash record note appears when prefilled.
-            using (paper.Row("bug_attach").Width(UnitValue.Stretch()).Height(EditorTheme.RowHeight).RowBetween(18).Enter())
+            // Scrollable form body so expanding System Info / SMTP never clips Cancel / Send.
+            Origami.ScrollView(paper, "bug_scroll", width, scrollH).Body(() =>
             {
-                Origami.Checkbox(paper, "bug_logs", s_attachLogs, v => s_attachLogs = v)
-                    .LabelRight(Loc.Get("bugreport.attach_logs")).Show();
-                Origami.Checkbox(paper, "bug_shot", s_attachScreenshot, v => s_attachScreenshot = v)
-                    .LabelRight(Loc.Get("bugreport.attach_screenshot")).Show();
-            }
-
-            if (s_crashFile != null && font != null)
-            {
-                paper.Box("bug_crash")
-                    .Width(UnitValue.Stretch()).Height(18)
-                    .Text(Loc.Get("bugreport.attach_crash", new { file = Path.GetFileName(s_crashFile) }), font)
-                    .TextColor(EditorTheme.Amber400)
-                    .FontSize(EditorTheme.FontSizeSmall)
-                    .Alignment(TextAlignment.MiddleLeft);
-            }
-
-            // Read-only system info preview (what the report will contain).
-            Origami.Foldout(paper, "bug_sys", Loc.Get("bugreport.sysinfo"))
-                .Body(() =>
+                using (paper.Column("bug_body")
+                           .Width(UnitValue.Stretch()).Height(UnitValue.Auto)
+                           .Padding(14, 14, 10, 12).RowBetween(8).Enter())
                 {
-                    if (font != null)
-                        paper.Box("bug_sys_txt")
-                            .Width(UnitValue.Stretch()).Height(UnitValue.Auto).MinHeight(40)
-                            .Text(s_sysInfoPreview, font)
-                            .TextColor(EditorTheme.Ink300)
+                    EditorGUI.Row(paper, "bug_title", Loc.Get("bugreport.title_field"), () =>
+                        Origami.TextField(paper, "bug_title_f", _title, v => _title = v)
+                            .Placeholder(Loc.Get("bugreport.title_ph")).Width(UnitValue.Stretch()).Show());
+
+                    EditorGUI.Row(paper, "bug_cat", Loc.Get("bugreport.category"), () =>
+                        Origami.Dropdown(paper, "bug_cat_f", _category, idx => _category = idx, CategoryLabels())
+                            .Width(220).Show());
+
+                    EditorGUI.Row(paper, "bug_email", Loc.Get("bugreport.email"), () =>
+                        Origami.TextField(paper, "bug_email_f", _email, v => _email = v)
+                            .Placeholder(Loc.Get("bugreport.email_ph")).Width(UnitValue.Stretch()).Show());
+
+                    Origami.TextArea(paper, "bug_desc", _description, v => _description = v, rows: 8)
+                        .Placeholder(Loc.Get("bugreport.description_ph")).Width(UnitValue.Stretch()).Show();
+
+                    using (paper.Row("bug_attach").Width(UnitValue.Stretch()).Height(EditorTheme.RowHeight).RowBetween(18).Enter())
+                    {
+                        Origami.Checkbox(paper, "bug_logs", _attachLogs, v => _attachLogs = v)
+                            .LabelRight(Loc.Get("bugreport.attach_logs")).Show();
+                        Origami.Checkbox(paper, "bug_shot", _attachScreenshot, v => _attachScreenshot = v)
+                            .LabelRight(Loc.Get("bugreport.attach_screenshot")).Show();
+                    }
+
+                    if (_crashFile != null && font != null)
+                    {
+                        paper.Box("bug_crash")
+                            .Width(UnitValue.Stretch()).Height(18)
+                            .Text(Loc.Get("bugreport.attach_crash", new { file = Path.GetFileName(_crashFile) }), font)
+                            .TextColor(EditorTheme.Amber400)
+                            .FontSize(EditorTheme.FontSizeSmall)
+                            .Alignment(TextAlignment.MiddleLeft);
+                    }
+
+                    Origami.Foldout(paper, "bug_sys", Loc.Get("bugreport.sysinfo"))
+                        .Body(() =>
+                        {
+                            if (font != null)
+                                paper.Box("bug_sys_txt")
+                                    .Width(UnitValue.Stretch()).Height(UnitValue.Auto).MinHeight(40)
+                                    .Text(_sysInfoPreview, font)
+                                    .TextColor(EditorTheme.Ink300)
+                                    .FontSize(EditorTheme.FontSizeSmall)
+                                    .Alignment(TextAlignment.Left)
+                                    .Wrap(Scribe.TextWrapMode.Wrap);
+                        });
+
+                    DrawSmtpSection(paper, font);
+
+                    if (font != null && _error.Length > 0)
+                    {
+                        paper.Box("bug_err")
+                            .Width(UnitValue.Stretch()).Height(UnitValue.Auto).MinHeight(18)
+                            .Text(_error, font)
+                            .TextColor(EditorTheme.Red400)
                             .FontSize(EditorTheme.FontSizeSmall)
                             .Alignment(TextAlignment.Left)
                             .Wrap(Scribe.TextWrapMode.Wrap);
-                });
-
-            DrawSmtpSection(paper, font);
-
-            // Error / status hint. Always reserve the row so the layout doesn't jump.
-            if (font != null && s_error.Length > 0)
-            {
-                paper.Box("bug_err")
-                    .Width(UnitValue.Stretch()).Height(UnitValue.Auto).MinHeight(18)
-                    .Text(s_error, font)
-                    .TextColor(EditorTheme.Red400)
-                    .FontSize(EditorTheme.FontSizeSmall)
-                    .Alignment(TextAlignment.Left)
-                    .Wrap(Scribe.TextWrapMode.Wrap);
-            }
-        }
-
-        // Footer buttons right-aligned Cancel + Send. While sending, Send becomes a
-        // visually-disabled "Sending..." box so the click can't re-enter.
-        using (paper.Row("bug_btns").Height(EditorTheme.RowHeight)
-                   .ChildLeft(UnitValue.Stretch()).RowBetween(8).Enter())
-        {
-            Origami.Button(paper, "bug_cancel", Loc.Get("common.cancel"), () => Close()).Width(100).Show();
-
-            if (s_sending)
-            {
-                using (paper.Box("bug_send_busy")
-                           .Width(110).Height(EditorTheme.RowHeight).Rounded(3)
-                           .BackgroundColor(EditorTheme.Neutral200)
-                           .BorderWidth(1).BorderColor(EditorTheme.Neutral100).Enter())
-                {
-                    if (font != null)
-                        paper.Box("bug_send_busy_lbl")
-                            .Width(UnitValue.Stretch()).Height(EditorTheme.RowHeight)
-                            .Text(Loc.Get("bugreport.sending"), font)
-                            .TextColor(EditorTheme.Ink300)
-                            .FontSize(EditorTheme.FontSize)
-                            .Alignment(TextAlignment.MiddleCenter);
+                    }
                 }
-            }
-            else
+            });
+
+            // Pinned footer bar: always reachable regardless of scroll or foldout state.
+            paper.Box("bug_fdiv")
+                .Width(width).Height(1)
+                .BackgroundColor(EditorTheme.BorderSoft)
+                .IsNotInteractable();
+
+            using (paper.Row("bug_btns")
+                       .Width(width).Height(FooterHeight - 1f)
+                       .BackgroundColor(EditorTheme.Toolbar)
+                       .Padding(14, 14, 8, 8)
+                       .ChildLeft(UnitValue.Stretch()).RowBetween(8).Enter())
             {
-                Origami.Button(paper, "bug_send", Loc.Get("bugreport.send"), DoSend)
-                    .Primary().Width(110).Show();
+                Origami.Button(paper, "bug_cancel", Loc.Get("common.cancel"), CloseSelf).Width(100).Show();
+
+                if (_sending)
+                {
+                    using (paper.Box("bug_send_busy")
+                               .Width(110).Height(EditorTheme.RowHeight).Rounded(3)
+                               .BackgroundColor(EditorTheme.Neutral200)
+                               .BorderWidth(1).BorderColor(EditorTheme.Neutral100).Enter())
+                    {
+                        if (font != null)
+                            paper.Box("bug_send_busy_lbl")
+                                .Width(UnitValue.Stretch()).Height(EditorTheme.RowHeight)
+                                .Text(Loc.Get("bugreport.sending"), font)
+                                .TextColor(EditorTheme.Ink300)
+                                .FontSize(EditorTheme.FontSize)
+                                .Alignment(TextAlignment.MiddleCenter);
+                    }
+                }
+                else
+                {
+                    Origami.Button(paper, "bug_send", Loc.Get("bugreport.send"), DoSend)
+                        .Primary().Width(110).Show();
+                }
             }
         }
     }
 
-    // ── SMTP settings ────────────────────────────────────────────────
-
-    private static void DrawSmtpSection(Paper paper, Scribe.FontFile? font)
+    private void DrawSmtpSection(Paper paper, Scribe.FontFile? font)
     {
         bool configured = BugReportMailer.IsConfigured(EditorSettings.Instance);
         string header = configured
@@ -206,27 +257,27 @@ public static class BugReporterDialog
             : Loc.Get("bugreport.smtp.title") + " — " + Loc.Get("bugreport.smtp.unconfigured");
 
         Origami.Foldout(paper, "bug_smtp", header)
-            .DefaultExpanded(s_smtpExpanded)
+            .DefaultExpanded(_smtpExpanded)
             .Body(() =>
             {
                 using (paper.Column("bug_smtp_body").Width(UnitValue.Stretch()).RowBetween(6).Enter())
                 {
                     EditorGUI.Row(paper, "bug_smtp_host", Loc.Get("bugreport.smtp.host"), () =>
-                        Origami.TextField(paper, "bug_smtp_host_f", s_smtpHost, v => s_smtpHost = v)
+                        Origami.TextField(paper, "bug_smtp_host_f", _smtpHost, v => _smtpHost = v)
                             .Width(UnitValue.Stretch()).Show());
                     EditorGUI.Row(paper, "bug_smtp_port", Loc.Get("bugreport.smtp.port"), () =>
-                        Origami.TextField(paper, "bug_smtp_port_f", s_smtpPort, v => s_smtpPort = v)
+                        Origami.TextField(paper, "bug_smtp_port_f", _smtpPort, v => _smtpPort = v)
                             .Width(100).Show());
-                    Origami.Checkbox(paper, "bug_smtp_ssl", s_smtpSsl, v => s_smtpSsl = v)
+                    Origami.Checkbox(paper, "bug_smtp_ssl", _smtpSsl, v => _smtpSsl = v)
                         .LabelRight(Loc.Get("bugreport.smtp.ssl")).Show();
                     EditorGUI.Row(paper, "bug_smtp_user", Loc.Get("bugreport.smtp.user"), () =>
-                        Origami.TextField(paper, "bug_smtp_user_f", s_smtpUser, v => s_smtpUser = v)
+                        Origami.TextField(paper, "bug_smtp_user_f", _smtpUser, v => _smtpUser = v)
                             .Width(UnitValue.Stretch()).Show());
                     EditorGUI.Row(paper, "bug_smtp_pass", Loc.Get("bugreport.smtp.password"), () =>
-                        Origami.PasswordField(paper, "bug_smtp_pass_f", s_smtpPass, v => s_smtpPass = v)
+                        Origami.PasswordField(paper, "bug_smtp_pass_f", _smtpPass, v => _smtpPass = v)
                             .Width(UnitValue.Stretch()).Show());
                     EditorGUI.Row(paper, "bug_smtp_to", Loc.Get("bugreport.smtp.to"), () =>
-                        Origami.TextField(paper, "bug_smtp_to_f", s_smtpTo, v => s_smtpTo = v)
+                        Origami.TextField(paper, "bug_smtp_to_f", _smtpTo, v => _smtpTo = v)
                             .Width(UnitValue.Stretch()).Show());
 
                     Origami.Button(paper, "bug_smtp_save", Loc.Get("bugreport.smtp.save"), SaveSmtpSettings)
@@ -246,66 +297,64 @@ public static class BugReporterDialog
             });
     }
 
-    private static void LoadSmtpEditState()
+    private void LoadSmtpEditState()
     {
         var s = EditorSettings.Instance;
-        s_smtpHost = s.BugReportSmtpHost;
-        s_smtpPort = s.BugReportSmtpPort.ToString();
-        s_smtpSsl = s.BugReportSmtpEnableSsl;
-        s_smtpUser = s.BugReportSmtpUserName;
-        s_smtpPass = s.BugReportSmtpPassword;
-        s_smtpTo = s.BugReportToAddress;
+        _smtpHost = s.BugReportSmtpHost;
+        _smtpPort = s.BugReportSmtpPort.ToString();
+        _smtpSsl = s.BugReportSmtpEnableSsl;
+        _smtpUser = s.BugReportSmtpUserName;
+        _smtpPass = s.BugReportSmtpPassword;
+        _smtpTo = s.BugReportToAddress;
     }
 
-    private static void SaveSmtpSettings()
+    private void SaveSmtpSettings()
     {
         var s = EditorSettings.Instance;
-        s.BugReportSmtpHost = s_smtpHost.Trim();
-        s.BugReportSmtpPort = int.TryParse(s_smtpPort.Trim(), out int port) && port > 0 ? port : 587;
-        s.BugReportSmtpEnableSsl = s_smtpSsl;
-        s.BugReportSmtpUserName = s_smtpUser.Trim();
-        s.BugReportSmtpPassword = s_smtpPass;
-        if (!string.IsNullOrWhiteSpace(s_smtpTo.Trim()))
-            s.BugReportToAddress = s_smtpTo.Trim();
+        s.BugReportSmtpHost = _smtpHost.Trim();
+        s.BugReportSmtpPort = int.TryParse(_smtpPort.Trim(), out int port) && port > 0 ? port : 587;
+        s.BugReportSmtpEnableSsl = _smtpSsl;
+        s.BugReportSmtpUserName = _smtpUser.Trim();
+        s.BugReportSmtpPassword = _smtpPass;
+        if (!string.IsNullOrWhiteSpace(_smtpTo.Trim()))
+            s.BugReportToAddress = _smtpTo.Trim();
         s.Save();
-        s_error = "";
+        _error = "";
     }
 
-    // ── Send flow ────────────────────────────────────────────────────
-
-    private static void DoSend()
+    private void DoSend()
     {
-        if (s_sending) return;
+        if (_sending) return;
 
-        if (string.IsNullOrWhiteSpace(s_title) || string.IsNullOrWhiteSpace(s_description))
+        if (string.IsNullOrWhiteSpace(_title) || string.IsNullOrWhiteSpace(_description))
         {
-            s_error = Loc.Get("bugreport.err_required");
+            _error = Loc.Get("bugreport.err_required");
             return;
         }
 
         var settings = EditorSettings.Instance;
         if (!BugReportMailer.IsConfigured(settings))
         {
-            s_smtpExpanded = true;
-            s_error = Loc.Get("bugreport.err_smtp");
+            _smtpExpanded = true;
+            _error = Loc.Get("bugreport.err_smtp");
             return;
         }
 
-        s_sending = true;
-        s_error = "";
+        _sending = true;
+        _error = "";
 
-        settings.BugReportUserEmail = s_email.Trim();
+        settings.BugReportUserEmail = _email.Trim();
         settings.Save();
 
         var payload = new BugReportPayload
         {
-            Title = s_title.Trim(),
-            Category = CategoryLabels()[s_category],
-            Description = s_description.Trim(),
-            UserEmail = s_email.Trim(),
-            AttachLogs = s_attachLogs,
-            AttachScreenshot = s_attachScreenshot,
-            CrashFilePath = s_crashFile,
+            Title = _title.Trim(),
+            Category = CategoryLabels()[_category],
+            Description = _description.Trim(),
+            UserEmail = _email.Trim(),
+            AttachLogs = _attachLogs,
+            AttachScreenshot = _attachScreenshot,
+            CrashFilePath = _crashFile,
         };
 
         string bundleDir;
@@ -313,39 +362,37 @@ public static class BugReporterDialog
         string? screenshotPath;
         try
         {
-            // Main-thread capture (GPU readback) and the local copy that always survives.
             bundleDir = BugReportBuilder.WriteBundle(payload, out logsPath, out screenshotPath);
         }
         catch (Exception ex)
         {
-            s_sending = false;
-            s_error = Loc.Get("bugreport.bundle_failed", new { error = ex.Message });
+            _sending = false;
+            _error = Loc.Get("bugreport.bundle_failed", new { error = ex.Message });
             return;
         }
 
-        BugReportMailer.SendAsync(payload, bundleDir, logsPath, screenshotPath, (ok, message) => OnSendDone(ok, message, bundleDir))
+        BugReportMailer.SendAsync(payload, bundleDir, logsPath, screenshotPath,
+                (ok, message) => OnSendDone(ok, message, bundleDir))
             .Forget();
     }
 
-    private static void OnSendDone(bool ok, string message, string bundleDir)
+    private void OnSendDone(bool ok, string message, string bundleDir)
     {
-        s_sending = false;
+        _sending = false;
         if (ok)
         {
-            Close();
+            CloseSelf();
             Toasts.Success(Loc.Get("bugreport.sent"), Loc.Get("bugreport.sent_msg"));
             return;
         }
 
-        s_error = Loc.Get("bugreport.send_failed", new { error = message })
-                  + "\n" + Loc.Get("bugreport.saved_local", new { path = bundleDir });
+        _error = Loc.Get("bugreport.send_failed", new { error = message })
+                 + "\n" + Loc.Get("bugreport.saved_local", new { path = bundleDir });
         Toasts.Error(Loc.Get("bugreport.send_failed_title"), message);
     }
 
-    private static void Close()
+    private void CloseSelf()
     {
-        if (s_modal != null) Modal.Remove(s_modal);
-        else Modal.Pop();
-        s_modal = null;
+        EditorApplication.Instance?.ClosePanel(this);
     }
 }

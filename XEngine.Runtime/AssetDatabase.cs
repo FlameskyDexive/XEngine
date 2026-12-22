@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Threading;
 
 using XEngine.Runtime.Resources;
 
@@ -50,6 +51,19 @@ public static class AssetDatabase
     // replacement node - the single largest allocator in the lit render loop (per-draw
     // material/mesh/texture AssetRef resolution all touch their GUIDs).
     private static readonly ConcurrentDictionary<Guid, long> _lastTouched = new();
+    private static long _pausedIdleTicks;
+
+    internal static long EffectiveIdleClockTicks => DateTime.UtcNow.Ticks - Interlocked.Read(ref _pausedIdleTicks);
+
+    /// <summary>
+    /// Advances the idle-clock pause offset while the host is in on-demand skip-present idle so
+    /// assets visible on the retained surface do not age out and trigger a reload flash or disposal race.
+    /// </summary>
+    public static void AdvanceIdleClockPause(long elapsedTicks)
+    {
+        if (elapsedTicks > 0)
+            Interlocked.Add(ref _pausedIdleTicks, elapsedTicks);
+    }
 
     // Opt-in per GUID (see the Asset Database panel's "Track" action) - capturing a stack trace on
     // every touch of every asset would be far too expensive to do unconditionally.
@@ -68,7 +82,7 @@ public static class AssetDatabase
     {
         if (guid == Guid.Empty) return;
         guid = Resolve(guid);
-        long nowTicks = DateTime.UtcNow.Ticks;
+        long nowTicks = EffectiveIdleClockTicks;
         // Idle eviction works on a 60 s threshold; re-touching the same asset within 10 ms
         // (i.e. within a frame) carries no information, so skip the dictionary write and its
         // cross-core cache-line traffic.
@@ -102,7 +116,7 @@ public static class AssetDatabase
     internal static bool IsIdle(Guid guid, TimeSpan threshold)
     {
         guid = Resolve(guid);
-        return !_lastTouched.TryGetValue(guid, out long last) || DateTime.UtcNow.Ticks - last >= threshold.Ticks;
+        return !_lastTouched.TryGetValue(guid, out long last) || EffectiveIdleClockTicks - last >= threshold.Ticks;
     }
 
     internal static bool TryGetLastTouched(Guid guid, out DateTime lastTouched)

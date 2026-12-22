@@ -246,9 +246,16 @@ public static class CommandBufferDecoder
                 c.Label = $"SetGlobalBuffer {c.UniformName}";
                 break;
             case CommandOpcode.SetGlobalTexture3D:
+            case CommandOpcode.SetGlobalTexture2DArray:
             case CommandOpcode.SetGlobalTextureCube:
                 c.UniformName = (string?)objects[ReadU16(stream, ref pos)];
                 c.TextureLabel = DescribeTexture(objects[ReadU16(stream, ref pos)]);
+                c.Label = $"{op} {c.UniformName}";
+                break;
+            case CommandOpcode.SetGlobalFloatArray:
+            case CommandOpcode.SetGlobalVectorArray:
+                c.UniformName = (string?)objects[ReadU16(stream, ref pos)];
+                _ = ReadU16(stream, ref pos);
                 c.Label = $"{op} {c.UniformName}";
                 break;
             case CommandOpcode.ClearAllGlobals:
@@ -295,6 +302,7 @@ public static class CommandBufferDecoder
             case CommandOpcode.SetUniformTexture:
                 c.UniformName = (string?)objects[ReadU16(stream, ref pos)];
                 c.TextureLabel = DescribeTexture(objects[ReadU16(stream, ref pos)]);
+                _ = ReadU8(stream, ref pos); // Captured shader-side sRGB decode requirement.
                 c.Label = $"SetUniformTexture {c.UniformName}";
                 break;
             case CommandOpcode.SetUniformBuffer:
@@ -344,6 +352,7 @@ public static class CommandBufferDecoder
                 c.StartIndex = ReadU32(stream, ref pos);
                 c.BaseVertex = ReadI32(stream, ref pos);
                 c.Index32Bit = ReadU8(stream, ref pos) != 0;
+                _ = ReadU32(stream, ref pos); // firstInstance
                 c.VisibleKind = FrameEventKind.DrawInstanced;                c.Label = $"DrawInstanced {c.Topology} x{c.IndexCount} *{c.InstanceCount}";
                 break;
             }
@@ -473,6 +482,12 @@ public static class CommandBufferDecoder
                 _ = ReadU8(stream, ref pos);
                 _ = ReadU8(stream, ref pos);
                 break;
+            case CommandOpcode.SetTextureSamplerParametersOp:
+            {
+                _ = ReadU16(stream, ref pos);
+                pos += sizeof(float) + sizeof(int);
+                break;
+            }
             case CommandOpcode.SetTextureFiltersOp:
                 _ = ReadU16(stream, ref pos);
                 _ = ReadU8(stream, ref pos);

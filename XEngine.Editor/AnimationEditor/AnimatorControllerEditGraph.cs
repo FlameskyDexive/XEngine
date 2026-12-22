@@ -196,6 +196,16 @@ internal static partial class AnimatorControllerEditGraph
         if (layer <= 0 || layer >= controller.Layers.Count)
             return false;
         controller.Layers.RemoveAt(layer);
+        for (int i = 0; i < controller.Layers.Count; i++)
+        {
+            var remaining = controller.Layers[i];
+            if (remaining.SyncedLayerIndex == layer)
+            {
+                remaining.SyncedLayerIndex = -1;
+                remaining.SyncedLayerAffectsTiming = false;
+            }
+            else if (remaining.SyncedLayerIndex > layer) remaining.SyncedLayerIndex--;
+        }
         return true;
     }
 

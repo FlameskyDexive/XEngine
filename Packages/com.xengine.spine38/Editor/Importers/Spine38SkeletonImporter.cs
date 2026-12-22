@@ -86,12 +86,16 @@ public sealed class Spine38SkeletonImporter : AssetImporter
         for (int i = 0; i < data.Events.Count; i++)
             asset.EventNames.Add(data.Events.Items[i].Name);
 
-        string? atlasPath = SpineAssetPaths.FindSiblingAtlas(ctx.AbsolutePath);
-        if (atlasPath != null)
+        List<string> atlasPaths = SpineAssetPaths.FindSiblingAtlases(ctx.AbsolutePath);
+        for (int i = 0; i < atlasPaths.Count; i++)
         {
+            string atlasPath = atlasPaths[i];
             asset.AtlasFileNames.Add(Path.GetFileName(atlasPath));
-            if (Spine38AtlasImporter.TryAddMetaDependency(atlasPath, ctx, nameof(SpineAtlasAsset), out Guid atlasGuid))
+            if (Spine38AtlasImporter.TryAddMetaDependency(atlasPath, ctx, nameof(SpineAtlasAsset), out Guid atlasGuid)
+                || Spine38AtlasImporter.TryCreateAtlasMeta(atlasPath, ctx, out atlasGuid))
+            {
                 asset.AtlasAssets.Add(new AssetRef<SpineAtlasAsset>(atlasGuid));
+            }
         }
 
         ctx.SetMainAsset(asset);

@@ -99,7 +99,16 @@ public class GameObject : EngineObject, ISerializable
     public bool IsStatic
     {
         get => _static;
-        set => _static = value;
+        set
+        {
+            if (_static == value) return;
+            _static = value;
+            Scene? scene = Scene;
+            if (scene == null) return;
+            for (int i = 0; i < _components.Count; i++)
+                scene.ComponentRegistry.RefreshStaticRenderCollect(_components[i]);
+            scene.BumpStructureVersion(this);
+        }
     }
 
     /// <summary> The Identifier of this GameObject </summary>
@@ -350,6 +359,8 @@ public class GameObject : EngineObject, ISerializable
         uiOldCanvas?.MarkDirty(XEngine.Runtime.UI.UIDirtyFlags.Hierarchy);
         if (!ReferenceEquals(uiNewCanvas, uiOldCanvas))
             uiNewCanvas?.MarkDirty(XEngine.Runtime.UI.UIDirtyFlags.Hierarchy);
+        if (uiOldCanvas != null || uiNewCanvas != null || GetComponent<GameCanvas>() != null || GetComponent<XEngine.Runtime.UI.UIBehaviour>() != null)
+            XEngine.Runtime.UI.CanvasRegistry.BumpHierarchyVersion();
 
         return true;
     }
@@ -1127,6 +1138,7 @@ public class GameObject : EngineObject, ISerializable
         if (_enabledInHierarchy != newState)
         {
             _enabledInHierarchy = newState;
+            Scene?.BumpRenderStateVersion();
             foreach (MonoBehaviour component in GetComponents<MonoBehaviour>())
                 component.HierarchyStateChanged();
         }

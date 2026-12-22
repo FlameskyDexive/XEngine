@@ -63,15 +63,32 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
         BuildProgress? progress = null,
         CancellationToken cancellation = default)
     {
+        Project? project = Project.Current;
+        if (project == null)
+            return Failure("No project open.", TimeSpan.Zero);
+
+        return await BuildAsync(
+                BuildInvocationContext.FromActive(project, settings, outputDirectory),
+                progress,
+                cancellation)
+            .ConfigureAwait(false);
+    }
+
+    public override async Task<BuildResult> BuildAsync(
+        BuildInvocationContext context,
+        BuildProgress? progress = null,
+        CancellationToken cancellation = default)
+    {
         var stopwatch = Stopwatch.StartNew();
         string? stagingDirectory = null;
         try
         {
-            Project? project = Project.Current;
-            if (project == null)
-                return Failure("No project open.", stopwatch.Elapsed);
+            Project project = context.Project;
+            BuildSettings settings = context.Settings;
+            string projectPath = project.RootPath;
+            string? outputDirectory = context.OutputDirectoryOverride;
 
-            HarmonyOSBuildProfile profile = settings.GetProfile<HarmonyOSBuildProfile>(GetType());
+            HarmonyOSBuildProfile profile = context.GetPlatformProfile<HarmonyOSBuildProfile>(GetType());
             profile.ValidateForBuild();
             if (profile.TargetAbis.Count != 1)
             {
@@ -80,7 +97,7 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
                     stopwatch.Elapsed);
             }
 
-            ResolvedBuildOptions options = ResolvedBuildOptions.From(settings, outputDirectory);
+            ResolvedBuildOptions options = context.Options;
             string rawOutput = options.OutputDirectory;
             string rootForRelativeOutput = string.IsNullOrWhiteSpace(projectPath) ? project.RootPath : projectPath;
             string resolvedOutput = Path.IsPathRooted(rawOutput)
@@ -133,7 +150,7 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
                 if (options.Scenes[i].Enabled && options.Scenes[i].SceneGuid != Guid.Empty)
                     sceneGuids.Add(options.Scenes[i].SceneGuid);
             }
-            AssetCollector.CollectionResult assets = CollectAssets(settings, progress,
+            AssetCollector.CollectionResult assets = CollectAssets(context, progress,
                 assetBundleOnly: options.PackagingMode == AssetPackagingMode.AssetBundle);
             HarmonyOSManagedTypeRootCollection managedTypeRoots = HarmonyOSManagedTypeRootCollector.Collect(
                 assets,
@@ -163,9 +180,7 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
                 targetBackend: GraphicsBackend.Vulkan,
                 selections: null);
             (string assetPayloadDirectory, int assetCount) = await PrepareAssetPayloadAsync(
-                project,
-                settings,
-                options,
+                context,
                 assets,
                 sceneGuids.Count == 0 ? Guid.Empty : sceneGuids[0],
                 shaderPackage.DirectoryPath,
@@ -596,9 +611,7 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
     }
 
     private async Task<(string RootDirectory, int AssetCount)> PrepareAssetPayloadAsync(
-        Project project,
-        BuildSettings settings,
-        ResolvedBuildOptions options,
+        BuildInvocationContext context,
         AssetCollector.CollectionResult assets,
         Guid defaultSceneGuid,
         string shaderPackageDirectory,
@@ -606,25 +619,30 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
         BuildProgress? progress,
         CancellationToken cancellationToken)
     {
+        Project project = context.Project;
+        ResolvedBuildOptions options = context.Options;
         string root = Path.Combine(buildScratchRoot, "Assets");
         string content = Path.Combine(root, "Content");
         Directory.CreateDirectory(content);
         IReadOnlyDictionary<Guid, byte[]> textureOverrides = BuildTexturePayloadDowngrader.CreateOverrides(
             project,
             assets.AllAssets,
-            BuildTexturePayloadDowngrader.ResolveSettings(settings, BuildTarget.HarmonyOS));
+            BuildTexturePayloadDowngrader.ResolveSettings(context.Profile, BuildTarget.HarmonyOS),
+            context.CacheStore,
+            context.CacheSpec);
+        bool compressMeshes = context.CompressMeshVertexData;
         int assetCount = options.PackagingMode switch
         {
-            AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, content, progress, textureOverrides),
-            AssetPackagingMode.XEnginePak => PackAssets(assets.AllAssets, content, options.MaxPakSizeMB, progress, textureOverrides),
-            AssetPackagingMode.AssetBundle => PackAssetBundles(BuildTarget.HarmonyOS, content, progress, textureOverrides),
+            AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, content, progress, textureOverrides, compressMeshes),
+            AssetPackagingMode.XEnginePak => PackAssets(assets.AllAssets, content, options.MaxPakSizeMB, progress, textureOverrides, compressMeshes),
+            AssetPackagingMode.AssetBundle => PackAssetBundles(BuildTarget.HarmonyOS, content, progress, textureOverrides, packedAssetGuids: null, compressMeshes),
             _ => throw new InvalidOperationException("Unsupported HarmonyOS asset packaging mode."),
         };
         // Video source media ship as streaming payloads (Content/payload/{guid}{ext}), never
         // inside cache assets or paks — mirrors the desktop pipeline's N6 distribution layout.
         CopyVideoPayloads(assets.AllAssets, content, progress);
         GenerateManifest(Path.Combine(content, "asset_manifest.bin"), assets.AllAssets, assets.ResourcesMap, defaultSceneGuid);
-        ExportSettings(Path.Combine(root, "Settings"), progress);
+        ExportSettings(context, Path.Combine(root, "Settings"), progress);
         await HarmonyOSAssetPayloadFinalizer.FinalizeAsync(
                 root,
                 options.PackagingMode,
@@ -833,6 +851,11 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
     /// stay out of the repo. This is a debug-signing convenience for the local build loop; release
     /// signing remains a SigningReference-driven feature.
     /// </summary>
+    /// <remarks>
+    /// hvigor treats the passwords as DevEco ciphertext and decipheres them with the key material
+    /// DevEco keeps in a <c>material</c> folder beside the keystore (the <c>material</c> folder of
+    /// <c>%USERPROFILE%\.ohos\config</c>), so a staged signing directory must carry that folder too.
+    /// </remarks>
     /// <summary>
     /// Ensures the staged module declares <c>ohos.permission.INTERNET</c>. Player builds
     /// contact update endpoints (content hot-update); without the permission the OS
@@ -893,6 +916,13 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
         string? p7bPath = FindSigningFile(signingDirFull, ".p7b");
         if (cerPath == null || p12Path == null || p7bPath == null)
             return;
+        if (!Directory.Exists(Path.Combine(Path.GetDirectoryName(p12Path)!, "material")))
+        {
+            Runtime.Debug.LogWarning(
+                "[HarmonyOS] The signing directory has no 'material' folder beside the keystore. hvigor decipheres " +
+                "DevEco-encrypted passwords with the key material DevEco keeps there; copy the 'material' folder " +
+                "of %USERPROFILE%\\.ohos\\config next to the .cer/.p12/.p7b or SignHap fails with ENOENT.");
+        }
 
         string json = await File.ReadAllTextAsync(buildProfilePath, cancellationToken).ConfigureAwait(false);
         // The Stage template's signingConfigs entry has empty material paths; inject the real ones.

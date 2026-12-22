@@ -4,12 +4,16 @@
 using System;
 using System.Collections.Generic;
 using System.Net;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 using Echo.Logging;
 
 using XEngine.Async;
 using XEngine.Runtime.AssetBundles;
 using XEngine.Runtime.Audio;
+using XEngine.Runtime.Capture;
 
 using XEngine.PaperUI;
 using XEngine.Runtime.GUI;
@@ -51,6 +55,26 @@ public abstract class Game
 #endif
     }
 
+    /// <summary>
+    /// Converts <see cref="FrameClearColor"/> for hardware sRGB swapchains so clearing an sRGB
+    /// backbuffer produces the intended dark chrome #383838 (56/255) instead of hardware sRGB-encoding
+    /// linear 56/255 into bright #818181 (129/255).
+    /// </summary>
+    internal static Color FrameClearColorForSwapchain(bool isEditor, bool swapchainIsSrgb)
+    {
+        Color clear = FrameClearColor(isEditor);
+        if (!swapchainIsSrgb || !isEditor)
+            return clear;
+        return new Color(
+            SrgbToLinearChannel(clear.R),
+            SrgbToLinearChannel(clear.G),
+            SrgbToLinearChannel(clear.B),
+            clear.A);
+    }
+
+    private static float SrgbToLinearChannel(float c)
+        => c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
+
     private TimeData time = new();
     private float fixedTimeAccumulator = 0.0f;
 
@@ -59,6 +83,13 @@ public abstract class Game
     private int frameCounter;
     private bool _gpuFaulted;
     private ProfilerTelemetryPublisher? _profilerTelemetryPublisher;
+    private CaptureOptions? _captureOptions;
+    private RenderTexture? _captureTarget;
+    private InputReplay? _captureInputReplay;
+    private int _captureFrameIndex;
+    private long _captureSimulationFrame;
+    private readonly List<string> _captureFrameHashes = [];
+    private readonly List<double> _captureFrameTimes = [];
 
     public Paper PaperInstance => _paper;
     public PaperRenderer? PaperRenderer => _paperRenderer;
@@ -82,6 +113,25 @@ public abstract class Game
     {
         ConfigureLoop(title, width, height, initializeAudio: true);
         Window.Start();
+    }
+
+    /// <summary>Runs the windowed player with fixed-step input and writes deterministic PNG frames.</summary>
+    public void RunCapture(CaptureOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        _captureOptions = options;
+        _captureFrameIndex = 0;
+        _captureSimulationFrame = 0;
+        _captureFrameHashes.Clear();
+        _captureFrameTimes.Clear();
+        _captureInputReplay = options.InputScriptPath is null ? null : InputReplay.Load(options.InputScriptPath);
+        _captureInputReplay?.Reset();
+        if (options.Seed is int captureSeed)
+        {
+            XEngine.Vector.RNG.Shared.SetSeed(unchecked((ulong)(uint)captureSeed));
+            Environment.SetEnvironmentVariable("XENGINE_SEED", captureSeed.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        Run(options.Title, options.Width, options.Height);
     }
 
     /// <summary>
@@ -159,16 +209,21 @@ public abstract class Game
         {
             try
             {
+                long frameStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
                 UpdatePaperInput();
 
                 AudioContext.Update();
 
-                time.Update();
+                if (_captureOptions?.FixedDeltaSeconds > 0f)
+                    time.Update(_captureOptions.FixedDeltaSeconds);
+                else
+                    time.Update();
                 Time.TimeStack.Clear();
                 Time.TimeStack.Push(time);
 
                 // Input interaction timing (Hold/Tap/MultiTap windows) is real-world timing, so it uses
                 // UNSCALED delta
+                _captureInputReplay?.ApplyFrame(_captureSimulationFrame++);
                 Input.UpdateActions(Time.UnscaledDeltaTime);
 
                 BeginUpdate();
@@ -177,6 +232,9 @@ public abstract class Game
 
                 EndUpdate();
                 _profilerTelemetryPublisher?.TryPublish();
+
+                _captureFrameTimes.Add((System.Diagnostics.Stopwatch.GetTimestamp() - frameStartTicks)
+                    * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
 
                 if (frameCounter++ % 60 == 0)
                 {
@@ -217,12 +275,20 @@ public abstract class Game
         {
             Closing();
 
-            // Unload the current scene
+            // Unload the current scene so OnDisable/OnDestroy can write preferences before auto-save.
             Scene.Unload();
+            PlayerPrefs.SaveSilently();
 
             AudioContext.Deinitialize();
             _profilerTelemetryPublisher?.Dispose();
             _profilerTelemetryPublisher = null;
+
+            WriteCaptureManifest();
+            _captureTarget?.Dispose();
+            _captureTarget = null;
+            _captureOptions = null;
+            _captureInputReplay = null;
+            _captureFrameTimes.Clear();
 
             Debug.Log("Is terminating...");
         };
@@ -250,7 +316,9 @@ public abstract class Game
                 frameStart.SetRenderTarget(null);
                 frameStart.SetViewport(0, 0, (uint)Window.InternalWindow.FramebufferSize.X, (uint)Window.InternalWindow.FramebufferSize.Y);
                 frameStart.SetRasterState(new RasterizerState());
-                Color frameClear = FrameClearColor(Application.IsEditor);
+                Color frameClear = FrameClearColorForSwapchain(
+                    Application.IsEditor,
+                    Graphics.BackendDevice?.IsSwapchainSrgb ?? false);
                 frameStart.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth | ClearFlags.Stencil, frameClear);
                 Graphics.Submit(frameStart);
                 if (XEngine.Runtime.Rendering.FrameDebugger.IsCapturing)
@@ -259,6 +327,7 @@ public abstract class Game
 
             BeginRender();
             OnRender(currentScene);
+            CaptureFrame(currentScene);
             EndRender();
 
             {
@@ -323,6 +392,80 @@ public abstract class Game
 
     private volatile bool _headlessQuitRequested;
 
+    private void CaptureFrame(Scene? scene)
+    {
+        CaptureOptions? options = _captureOptions;
+        if (options is null || _captureFrameIndex >= options.Frames)
+            return;
+
+        _captureTarget ??= new RenderTexture(options.Width, options.Height, true, [TextureImageFormat.Color4b]);
+        if (scene is null || !scene.Render(_captureTarget))
+            return;
+
+        Graphics.FlushDeferredDisposes();
+        byte[] pixels = new byte[options.Width * options.Height * 4];
+        _captureTarget.MainTexture.GetData<byte>(pixels);
+        string directory = Path.GetFullPath(options.OutputDirectory);
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, $"frame-{_captureFrameIndex:000000}.png");
+        PngEncoder.Write(path, pixels, options.Width, options.Height);
+        _captureFrameHashes.Add(Convert.ToHexString(SHA256.HashData(pixels)).ToLowerInvariant());
+        _captureFrameIndex++;
+        if (_captureFrameIndex >= options.Frames)
+            Window.Stop();
+    }
+
+    private void WriteCaptureManifest()
+    {
+        CaptureOptions? options = _captureOptions;
+        if (options is null) return;
+        Directory.CreateDirectory(options.OutputDirectory);
+        string manifestPath = Path.Combine(options.OutputDirectory, "capture.json");
+        File.WriteAllText(manifestPath, JsonSerializer.Serialize(new
+        {
+            options.Width,
+            options.Height,
+            options.Fps,
+            requestedFrames = options.Frames,
+            capturedFrames = _captureFrameIndex,
+            frameHashes = _captureFrameHashes,
+            inputScript = options.InputScriptPath,
+            inputScriptHash = TryHashFile(options.InputScriptPath),
+            seed = options.Seed,
+            fixedDeltaSeconds = options.FixedDeltaSeconds,
+            engineVersion = typeof(Game).Assembly.GetName().Version?.ToString(),
+        }, new JsonSerializerOptions { WriteIndented = true }));
+        if (!string.IsNullOrWhiteSpace(options.TelemetryPath))
+        {
+            string telemetryPath = Path.GetFullPath(options.TelemetryPath);
+            string? telemetryDirectory = Path.GetDirectoryName(telemetryPath);
+            if (telemetryDirectory is not null) Directory.CreateDirectory(telemetryDirectory);
+            File.WriteAllText(telemetryPath, JsonSerializer.Serialize(new
+            {
+                frames = _captureFrameIndex,
+                fixedDeltaSeconds = options.FixedDeltaSeconds,
+                cpuFrameTimeP95Ms = Percentile(_captureFrameTimes, 0.95),
+                managedMemoryBytes = GC.GetTotalMemory(false),
+                processPrivateMemoryBytes = System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64,
+                backend = Graphics.Device?.Capabilities.BackendName ?? "unknown",
+                gpuFrameTimeMs = Graphics.LastGpuTimestampFrame?.DurationMs ?? 0,
+                drawCalls = RenderStats.Last.DrawCalls,
+                triangles = RenderStats.Last.Triangles,
+                width = options.Width,
+                height = options.Height,
+            }, new JsonSerializerOptions { WriteIndented = true }));
+        }
+    }
+
+    private static string? TryHashFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        string absolute = Path.GetFullPath(path);
+        return File.Exists(absolute)
+            ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(absolute))).ToLowerInvariant()
+            : null;
+    }
+
     /// <summary>
     /// Runs the game without a window, graphics device or audio - only the simulation loop
     /// (gameplay, physics, scripts). Intended for dedicated servers and for headless build
@@ -353,20 +496,41 @@ public abstract class Game
         ConsoleCancelEventHandler cancelHandler = (_, e) => { e.Cancel = true; _headlessQuitRequested = true; };
         try { Console.CancelKeyPress += cancelHandler; } catch { /* no console in some hosts */ }
 
+        InputReplay? inputReplay = options.InputScriptPath is null ? null : InputReplay.Load(options.InputScriptPath);
+        inputReplay?.Reset();
+        if (options.Seed is int seed)
+        {
+            XEngine.Vector.RNG.Shared.SetSeed(unchecked((ulong)(uint)seed));
+            Environment.SetEnvironmentVariable("XENGINE_SEED", seed.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        void StopOnError(string _, DebugStackTrace? __, LogSeverity severity)
+        {
+            if (options.StopOnError && severity is LogSeverity.Error or LogSeverity.Exception)
+                _headlessQuitRequested = true;
+        }
+        if (options.StopOnError) Debug.OnLog += StopOnError;
+
         float targetFrameTime = options.TargetFps > 0 ? 1.0f / options.TargetFps : 0.0f;
-        var runClock = System.Diagnostics.Stopwatch.StartNew();
+        var runClock = options.FixedDeltaSeconds > 0f ? null : System.Diagnostics.Stopwatch.StartNew();
+        var frameTimes = options.TelemetryPath is null ? null : new List<double>();
         long frame = 0;
 
         try
         {
             while (!_headlessQuitRequested)
             {
-                long frameStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                // Fixed-step simulation never derives its delta from this timestamp. When telemetry
+                // is requested we still sample CPU work independently of simulation time.
+                long frameStartTicks = frameTimes is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
 
-                time.Update();
+                if (options.FixedDeltaSeconds > 0f)
+                    time.Update(options.FixedDeltaSeconds);
+                else
+                    time.Update();
                 Time.TimeStack.Clear();
                 Time.TimeStack.Push(time);
 
+                inputReplay?.ApplyFrame(frame);
                 Input.UpdateActions(Time.UnscaledDeltaTime);
 
                 BeginUpdate();
@@ -374,13 +538,19 @@ public abstract class Game
                 EndUpdate();
                 _profilerTelemetryPublisher?.TryPublish();
 
+                if (frameTimes is not null)
+                    frameTimes.Add((System.Diagnostics.Stopwatch.GetTimestamp() - frameStartTicks)
+                        * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+
                 frame++;
                 if (options.MaxFrames > 0 && frame >= options.MaxFrames) break;
-                if (options.MaxSeconds > 0 && runClock.Elapsed.TotalSeconds >= options.MaxSeconds) break;
+                if (options.MaxSeconds > 0 && runClock is not null && runClock.Elapsed.TotalSeconds >= options.MaxSeconds) break;
 
                 // Throttle to the target tick rate so a server doesn't spin a core at 100%.
                 if (targetFrameTime > 0.0f)
                 {
+                    if (options.FixedDeltaSeconds > 0f)
+                        continue;
                     float elapsed = (float)((System.Diagnostics.Stopwatch.GetTimestamp() - frameStartTicks) / (double)System.Diagnostics.Stopwatch.Frequency);
                     int sleepMs = (int)((targetFrameTime - elapsed) * 1000.0f);
                     if (sleepMs > 0) System.Threading.Thread.Sleep(sleepMs);
@@ -390,11 +560,16 @@ public abstract class Game
         finally
         {
             try { Console.CancelKeyPress -= cancelHandler; } catch { }
+            if (options.StopOnError) Debug.OnLog -= StopOnError;
+            InputInjector.Reset();
             Closing();
             Scene.Unload();
+            PlayerPrefs.SaveSilently();
             _profilerTelemetryPublisher?.Dispose();
             _profilerTelemetryPublisher = null;
             Application.IsHeadless = false;
+            if (options.TelemetryPath is not null)
+                WriteHeadlessTelemetry(options, frame, frameTimes ?? []);
         }
     }
 
@@ -407,6 +582,38 @@ public abstract class Game
 
     /// <summary>Signals a running <see cref="RunHeadless"/> loop to exit after the current frame.</summary>
     public void RequestHeadlessQuit() => _headlessQuitRequested = true;
+
+    private static void WriteHeadlessTelemetry(HeadlessRunOptions options, long frames, IReadOnlyList<double> frameTimes)
+    {
+        string path = Path.GetFullPath(options.TelemetryPath!);
+        string? directory = Path.GetDirectoryName(path);
+        if (directory is not null) Directory.CreateDirectory(directory);
+        double p95 = frameTimes.Count == 0 ? 0 : Percentile(frameTimes, 0.95);
+        File.WriteAllText(path, JsonSerializer.Serialize(new
+        {
+            frames,
+            fixedDeltaSeconds = options.FixedDeltaSeconds,
+            inputScript = options.InputScriptPath,
+            inputScriptHash = TryHashFile(options.InputScriptPath),
+            seed = options.Seed,
+            cpuFrameTimeP95Ms = p95,
+            managedMemoryBytes = GC.GetTotalMemory(false),
+            processPrivateMemoryBytes = System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64,
+            backend = "headless",
+            gpuFrameTimeMs = 0,
+            drawCalls = 0,
+            triangles = 0,
+            engineVersion = typeof(Game).Assembly.GetName().Version?.ToString(),
+        }, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private static double Percentile(IReadOnlyList<double> values, double percentile)
+    {
+        var sorted = new List<double>(values);
+        sorted.Sort();
+        int index = Math.Clamp((int)Math.Ceiling(sorted.Count * percentile) - 1, 0, sorted.Count - 1);
+        return sorted[index];
+    }
 
     private void ConfigureProfilerTelemetryFromCommandLine()
     {
@@ -556,7 +763,11 @@ public abstract class Game
             var stats = RenderStats.Last;
 #if XENGINE_HARMONYOS
             if (Graphics.BackendDevice is Backends.Vulkan.VulkanGraphicsDevice vk)
+            {
                 Debug.Log($"[PlayerWaits] fenceMs={vk.LastFrameFenceWaitMs:F1} acquireMs={vk.LastSwapchainAcquireMs:F1}");
+                if (vk.TryGetCompletedGpuTimestampFrame(out var gpuFrame))
+                    Debug.Log($"[PlayerGpu] gpuFrameMs={gpuFrame.DurationMs:F1} pipelines={vk.PipelineCreateCount} hits={vk.PipelineCacheHitCount}");
+            }
             Debug.Log($"[PlayerPhases] updateMs={Window.LastUpdateMs:F1} renderMs={Window.LastRenderMs:F1} beginMs={Platforms.HarmonyOS.HarmonyOSPlatformHost.LastBeginFrameMs:F1} endMs={Platforms.HarmonyOS.HarmonyOSPlatformHost.LastEndFrameMs:F1}");
 #endif
             Debug.Log($"[PlayerFps] fps={fps} draw={stats.DrawCalls} triangles={stats.Triangles} frameMs={stats.FrameTimeMs:F1} colorMs={stats.ColorPassMs:F1} shadowMs={stats.ShadowPassMs:F1} postMs={stats.PostFxMs:F1} uiMs={stats.UIPassCpuMs:F1} managedMB={GC.GetTotalMemory(false) / 1048576}");
@@ -733,6 +944,7 @@ public abstract class Game
 
     public static void Quit()
     {
+        PlayerPrefs.SaveSilently();
         Window.Stop();
         Debug.Log("Is terminating...");
     }
@@ -751,6 +963,36 @@ public sealed class HeadlessRunOptions
 
     /// <summary>Tick rate to throttle the loop to. 0 = run as fast as possible.</summary>
     public int TargetFps = 60;
+
+    /// <summary>Explicit simulation delta in seconds. 0 = use wall-clock time.</summary>
+    public float FixedDeltaSeconds = 0f;
+
+    /// <summary>Optional JSON input replay script applied at deterministic frame boundaries.</summary>
+    public string? InputScriptPath;
+
+    /// <summary>Seed supplied to deterministic gameplay code through the process environment.</summary>
+    public int? Seed;
+
+    /// <summary>Optional JSON telemetry output path for acceptance evidence.</summary>
+    public string? TelemetryPath;
+
+    /// <summary>Stops the run after the first Error or Exception log.</summary>
+    public bool StopOnError;
+}
+
+/// <summary>Deterministic windowed capture settings for a built player.</summary>
+public sealed class CaptureOptions
+{
+    public string Title = "XEngine Capture";
+    public int Width = 1280;
+    public int Height = 720;
+    public int Fps = 30;
+    public int Frames = 90;
+    public string OutputDirectory = "capture";
+    public float FixedDeltaSeconds = 1f / 30f;
+    public string? InputScriptPath;
+    public int? Seed;
+    public string? TelemetryPath;
 }
 
 /// <summary>

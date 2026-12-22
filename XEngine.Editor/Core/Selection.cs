@@ -16,6 +16,60 @@ public static class Selection
     private static int _lastClickedIndex = -1;
     private static long _changeVersion;
 
+    // Unity 7 main toolbar Selection History (< / >)
+    private const int MaxHistory = 32;
+    private static readonly List<object> _history = new();
+    private static int _historyCursor = -1;
+    private static bool _navigatingHistory;
+
+    public static bool CanNavigateBack => _historyCursor > 0;
+    public static bool CanNavigateForward => _historyCursor >= 0 && _historyCursor < _history.Count - 1;
+
+    public static bool NavigateBack()
+    {
+        if (!CanNavigateBack) return false;
+        _navigatingHistory = true;
+        try
+        {
+            _historyCursor--;
+            Select(_history[_historyCursor]);
+            return true;
+        }
+        finally { _navigatingHistory = false; }
+    }
+
+    public static bool NavigateForward()
+    {
+        if (!CanNavigateForward) return false;
+        _navigatingHistory = true;
+        try
+        {
+            _historyCursor++;
+            Select(_history[_historyCursor]);
+            return true;
+        }
+        finally { _navigatingHistory = false; }
+    }
+
+    public static void ClearHistory()
+    {
+        _history.Clear();
+        _historyCursor = -1;
+    }
+
+    private static void RecordHistory(object? active)
+    {
+        if (_navigatingHistory || active == null) return;
+        if (_historyCursor >= 0 && _historyCursor < _history.Count && ReferenceEquals(_history[_historyCursor], active))
+            return;
+        if (_historyCursor + 1 < _history.Count)
+            _history.RemoveRange(_historyCursor + 1, _history.Count - (_historyCursor + 1));
+        _history.Add(active);
+        if (_history.Count > MaxHistory)
+            _history.RemoveAt(0);
+        _historyCursor = _history.Count - 1;
+    }
+
     /// <summary>Currently selected objects.</summary>
     public static IReadOnlyList<object> Selected => _selected;
 
@@ -42,7 +96,11 @@ public static class Selection
     public static event Action? OnSelectionChanged;
 
     [OnAssemblyUnload]
-    internal static void ClearEventsForReload() => OnSelectionChanged = null;
+    internal static void ClearEventsForReload()
+    {
+        OnSelectionChanged = null;
+        ClearHistory();
+    }
 
     /// <summary>Clear all selection.</summary>
     public static void Clear()
@@ -98,12 +156,17 @@ public static class Selection
     /// <param name="ctrl">Is Ctrl held?</param>
     /// <param name="shift">Is Shift held?</param>
     public static void HandleListClick(object clickedItem, IReadOnlyList<object> allItems, int clickedIndex, bool ctrl, bool shift)
+        => HandleListClick(clickedItem, allItems, clickedIndex, ctrl, shift, null);
+
+    /// <summary>Views with mutable row order can resolve their range anchor by stable identity.</summary>
+    public static void HandleListClick(object clickedItem, IReadOnlyList<object> allItems, int clickedIndex, bool ctrl, bool shift, int? rangeAnchorIndex)
     {
-        if (shift && _lastClickedIndex >= 0 && _lastClickedIndex < allItems.Count)
+        int anchor = rangeAnchorIndex ?? _lastClickedIndex;
+        if (shift && anchor >= 0 && anchor < allItems.Count)
         {
             // Shift+Click: select range from last clicked to current
-            int start = Math.Min(_lastClickedIndex, clickedIndex);
-            int end = Math.Max(_lastClickedIndex, clickedIndex);
+            int start = Math.Min(anchor, clickedIndex);
+            int end = Math.Max(anchor, clickedIndex);
 
             if (!ctrl)
                 _selected.Clear();
@@ -156,6 +219,7 @@ public static class Selection
 
     private static void NotifyChanged()
     {
+        RecordHistory(_activeObject);
         _changeVersion++;
         Undo.IgnoreInteractiveSnapshotForCurrentSelection();
         EditorApplication.Instance?.InvalidateSurface(EditorSurfaceDirtyReason.Selection);
@@ -166,6 +230,7 @@ public static class Selection
 
     /// <summary>The GUID currently being pinged (yellow highlight).</summary>
     public static Guid PingedGuid { get; private set; }
+    public static long PingVersion { get; private set; }
 
     /// <summary>Time remaining on the current ping highlight (seconds).</summary>
     public static float PingTimer { get; private set; }
@@ -181,6 +246,7 @@ public static class Selection
         if (guid == Guid.Empty) return;
         PingedGuid = guid;
         PingTimer = PingDuration;
+        unchecked { PingVersion++; }
     }
 
     /// <summary>Call once per frame to tick down the ping timer.</summary>

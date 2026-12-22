@@ -40,6 +40,7 @@ public sealed class RTHandle : IDisposable
 
     private RenderTex? _rt;
     private TextureImageFormat[]? _formats;
+    private TextureImageFormat _depthFormat = TextureImageFormat.Depth24f;
     private bool _pooled;
 
     public RTHandle(string name)
@@ -88,6 +89,9 @@ public sealed class RTHandle : IDisposable
     /// texture when the descriptor matches.
     /// </summary>
     public RenderTex Alloc(int width, int height, bool hasDepth, TextureImageFormat[] formats, int sampleCount = 1)
+        => Alloc(width, height, hasDepth, formats, sampleCount, TextureImageFormat.Depth24f);
+
+    internal RenderTex Alloc(int width, int height, bool hasDepth, TextureImageFormat[] formats, int sampleCount, TextureImageFormat depthFormat)
     {
         if (formats == null)
             throw new ArgumentNullException(nameof(formats));
@@ -95,20 +99,22 @@ public sealed class RTHandle : IDisposable
         if (height < 1) height = 1;
         if (sampleCount < 1) sampleCount = 1;
 
-        if (CanReuse(width, height, hasDepth, formats, sampleCount))
+        TextureImageFormat effectiveDepthFormat = hasDepth ? depthFormat : TextureImageFormat.Depth24f;
+        if (CanReuse(width, height, hasDepth, formats, sampleCount, effectiveDepthFormat))
         {
             RenderStats.RecordRTHandleReuse();
             return _rt!;
         }
 
         Release();
-        _rt = new RenderTex(width, height, hasDepth, formats, sampleCount);
+        _rt = new RenderTex(width, height, hasDepth, formats, sampleCount, effectiveDepthFormat);
         _rt.SetDebugName(Name);
         _pooled = false;
         Width = width;
         Height = height;
         HasDepth = hasDepth;
         SampleCount = sampleCount;
+        _depthFormat = effectiveDepthFormat;
         _formats = formats;
         RenderStats.RecordRTHandleAlloc();
         return _rt;
@@ -150,6 +156,9 @@ public sealed class RTHandle : IDisposable
         Height = rt.Height;
         HasDepth = rt.HasDepthAttachment;
         SampleCount = rt.SampleCount;
+        _depthFormat = rt.HasDepthAttachment && rt.InternalDepth != null
+            ? rt.InternalDepth.ImageFormat
+            : TextureImageFormat.Depth24f;
         _formats = rt.ColorFormats;
         if (pooled)
             RenderTex.ClaimTemporaryRT(rt);
@@ -199,11 +208,11 @@ public sealed class RTHandle : IDisposable
         }
     }
 
-    private bool CanReuse(int width, int height, bool hasDepth, TextureImageFormat[] formats, int sampleCount)
+    private bool CanReuse(int width, int height, bool hasDepth, TextureImageFormat[] formats, int sampleCount, TextureImageFormat depthFormat)
     {
         if (_rt == null || _rt.IsDisposed)
             return false;
-        if (Width != width || Height != height || HasDepth != hasDepth || SampleCount != sampleCount)
+        if (Width != width || Height != height || HasDepth != hasDepth || SampleCount != sampleCount || _depthFormat != depthFormat)
             return false;
         return FormatsMatch(_formats, formats);
     }

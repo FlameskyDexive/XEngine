@@ -8,8 +8,11 @@ namespace XEngine.Editor.Build.Profiles;
 /// <summary>Marks packaged meshes for compact GPU uploads without changing source assets or caches.</summary>
 internal static class BuildMeshVertexCompression
 {
-    internal static bool Enabled => BuildProfileRegistry.GetActive(EditorRegistries.GetSettings<BuildSettings>())
-        ?.Profile.AssetImportOverrides is { Enabled: true, CompressMeshVertexData: true };
+    internal static bool Enabled => IsEnabled(
+        BuildProfileRegistry.GetActive(EditorRegistries.GetSettings<BuildSettings>())?.Profile);
+
+    internal static bool IsEnabled(BuildProfile? profile)
+        => profile?.AssetImportOverrides is { Enabled: true, CompressMeshVertexData: true };
 
     internal static byte[] Transform(byte[] payload)
     {

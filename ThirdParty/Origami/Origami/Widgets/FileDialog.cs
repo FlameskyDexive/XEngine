@@ -50,7 +50,10 @@ public static class FileDialog
     private static EmbeddedState _overlayState = new();
     private static IModal? _modalHandle;
 
-    public static bool IsOpen => _isOpen;
+    public static bool IsOpen
+    {
+        get { if (_isOpen && _modalHandle != null && !Modal.Contains(_modalHandle)) Close(); return _isOpen; }
+    }
 
     // ── Nebula palette literals ──────────────────────────────
     // Frosted magenta-violet glass over a dark void. Ramps cover most of the surface;
@@ -65,8 +68,9 @@ public static class FileDialog
     /// <see cref="DrawEmbedded"/>, centred on screen over the modal-stack backdrop.</summary>
     public static void Open(FileDialogMode mode, Action<string?> onComplete,
         string? startPath = null, string[]? filters = null, string[]? filterLabels = null,
-        FileDialogConfig? config = null)
+        FileDialogConfig? config = null, Paper? owner = null, string? defaultFileName = null)
     {
+        if (_isOpen) Close();
         _isOpen = true;
         _onComplete = onComplete;
         _config = config;
@@ -76,14 +80,17 @@ public static class FileDialog
         string path = startPath ?? Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
         if (!Directory.Exists(path)) path = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
         EnsureInit(_overlayState, path);
+        if (mode == FileDialogMode.Save && !string.IsNullOrEmpty(defaultFileName))
+            _overlayState.FileName = Path.GetFileName(defaultFileName);
 
         _modalHandle = new CustomDrawModal((paper, layer, stackIndex) =>
-            RenderBrowser(paper, "__fd_overlay", 820f, 560f, _overlayState, _config, _overlayMode,
+            RenderBrowser(paper, "__fd_overlay", MathF.Min(820f, MathF.Max(1, paper.Width - 16)),
+                MathF.Min(560f, MathF.Max(1, paper.Height - 16)), _overlayState, _config, _overlayMode,
                 onChoose: p => Close(p),
                 onClose: () => Close(null),
                 floating: true, layer: layer))
-        { CloseOnEscape = true };
-        Modal.Push(_modalHandle);
+        { CloseOnEscape = true, OnDismissed = _ => Close() };
+        Modal.Push(_modalHandle, owner);
     }
 
     public static void Close(string? result = null)
@@ -93,6 +100,7 @@ public static class FileDialog
         if (result != null) _config?.OnFileOpened?.Invoke(result);
         var cb = _onComplete;
         _onComplete = null;
+        _config = null;
         cb?.Invoke(result);
     }
 
@@ -383,7 +391,8 @@ public static class FileDialog
         // Frosted glass to match the dock windows: blur the content behind the dialog and thin the
         // fill slightly so the frost reads through (kept dark, a deep glass rather than a light wash).
         float winBlur = m.WindowBackdropBlur;
-        Color winBg = winBlur > 0f ? Color.FromArgb(205, WindowBg.R, WindowBg.G, WindowBg.B) : WindowBg;
+        Color winBg = winBlur > 0f ? Color.FromArgb(205, WindowBg.R, WindowBg.G, WindowBg.B)
+            : Color.FromArgb(255, theme.Popover.R, theme.Popover.G, theme.Popover.B);
 
         var win = paper.Column($"{id}_win").Size(width, height)
             .BackgroundColor(winBg)

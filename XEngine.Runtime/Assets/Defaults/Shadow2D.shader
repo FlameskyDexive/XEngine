@@ -2,6 +2,7 @@ Shader "Default/Shadow2D"
 
 Variants
 {
+    Variant("HAS_UV")
 }
 
 Properties

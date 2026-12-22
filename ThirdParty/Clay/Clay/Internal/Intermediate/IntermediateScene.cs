@@ -23,7 +23,9 @@ internal sealed class IntermediateScene
     public List<IntermediateAnimation> Animations { get; } = new();
 
     public CoordinateSystem SourceCoordinateSystem { get; set; } = CoordinateSystem.RightHandedYUp;
+    internal XEngine.Clay.Formats.Fbx.FbxAxisBasis? FbxAxes { get; set; }
     public float SourceUnitToMeters { get; set; } = 1f;
+    public SourceUnitOrigin SourceUnitOrigin { get; set; } = SourceUnitOrigin.Unknown;
 
     public Dictionary<string, JsonElement> RawExtensions { get; } = new();
     public Dictionary<string, object?> Extras { get; } = new();

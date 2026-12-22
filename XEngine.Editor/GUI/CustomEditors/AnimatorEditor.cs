@@ -41,12 +41,12 @@ public class AnimatorEditor : CustomEditor
         EditorGUI.Row(paper, $"{id}_wrap", "Wrap", () =>
             Origami.EnumDropdown(paper, $"{id}_wrap_v", animator.Wrap, v => animator.Wrap = v).Show());
 
-        Origami.Button(paper, $"{id}_open", "Open Animator Window",
+        Origami.Button(paper, $"{id}_open", XEngine.Rosetta.Loc.Get("animator.open_window"),
             () => AnimationAssetEditorUtil.OpenAnimatorWindow(animator.AuthoringController)).Show();
 
         if (animator.Controller.Res == null)
         {
-            Origami.Button(paper, $"{id}_create", "Create Controller", () =>
+            Origami.Button(paper, $"{id}_create", XEngine.Rosetta.Loc.Get("animator.create_controller"), () =>
             {
                 Undo.Snapshot(animator);
                 AnimatorComponentSetup.CreateAndBindController(animator);
@@ -57,7 +57,7 @@ public class AnimatorEditor : CustomEditor
             return;
 
         Origami.Separator(paper, $"{id}_pm_sep").Show();
-        Origami.Header(paper, $"{id}_pm_h", "Play Mode").Underline().Show();
+        Origami.Header(paper, $"{id}_pm_h", XEngine.Rosetta.Loc.Get("animator.play_mode")).Underline().Show();
 
         using (Origami.BeginReadOnlyScope())
         {
@@ -95,7 +95,7 @@ public class AnimatorEditor : CustomEditor
         if (n == 0)
             return;
 
-        Origami.Header(paper, $"{id}_pm_p", "Parameters").Show();
+        Origami.Header(paper, $"{id}_pm_p", XEngine.Rosetta.Loc.Get("controller.parameters")).Show();
         for (int i = 0; i < n; i++)
         {
             AnimatorController.Parameter p = parameters[i];
@@ -123,7 +123,7 @@ public class AnimatorEditor : CustomEditor
                     break;
                 case AnimatorParameterType.Trigger:
                     EditorGUI.Row(paper, rowId, name, () =>
-                        Origami.Button(paper, $"{rowId}_v", "Set", () => animator.SetTrigger(name)).Show());
+                        Origami.Button(paper, $"{rowId}_v", XEngine.Rosetta.Loc.Get("animator.set_trigger"), () => animator.SetTrigger(name)).Show());
                     break;
             }
         }

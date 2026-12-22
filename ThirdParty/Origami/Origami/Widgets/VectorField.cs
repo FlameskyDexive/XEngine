@@ -82,6 +82,7 @@ public sealed class VectorField2Builder<T> where T : struct, INumber<T>
     private readonly OrigamiTheme _theme;
     private readonly T _x, _y;
     private readonly Action<T> _setX, _setY;
+    private SysColor? _axisLabelColor;
 
     private float _h = 24f;
 
@@ -95,9 +96,17 @@ public sealed class VectorField2Builder<T> where T : struct, INumber<T>
     /// <summary>Height of each component cell (default 30).</summary>
     public VectorField2Builder<T> Height(float h) { _h = MathF.Max(18f, h); return this; }
 
-    public void Show() => VectorFieldInternal.Draw2(_paper, _id, _theme,
-        "X", _x, VectorFieldInternal.XColor, _setX,
-        "Y", _y, VectorFieldInternal.YColor, _setY, _h);
+    /// <summary>Use one label color for both axes, preserving the default axis colors when unset.</summary>
+    public VectorField2Builder<T> AxisLabelColor(SysColor color) { _axisLabelColor = color; return this; }
+
+    public void Show()
+    {
+        var xColor = _axisLabelColor ?? VectorFieldInternal.XColor;
+        var yColor = _axisLabelColor ?? VectorFieldInternal.YColor;
+        VectorFieldInternal.Draw2(_paper, _id, _theme,
+            "X", _x, xColor, _setX,
+            "Y", _y, yColor, _setY, _h);
+    }
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -111,6 +120,7 @@ public sealed class VectorField3Builder<T> where T : struct, INumber<T>
     private readonly OrigamiTheme _theme;
     private readonly T _x, _y, _z;
     private readonly Action<T> _setX, _setY, _setZ;
+    private SysColor? _axisLabelColor;
 
     private float _h = 24f;
 
@@ -124,10 +134,19 @@ public sealed class VectorField3Builder<T> where T : struct, INumber<T>
     /// <summary>Height of each component cell (default 30).</summary>
     public VectorField3Builder<T> Height(float h) { _h = MathF.Max(18f, h); return this; }
 
-    public void Show() => VectorFieldInternal.Draw3(_paper, _id, _theme,
-        "X", _x, VectorFieldInternal.XColor, _setX,
-        "Y", _y, VectorFieldInternal.YColor, _setY,
-        "Z", _z, VectorFieldInternal.ZColor, _setZ, _h);
+    /// <summary>Use one label color for all three axes, preserving the default axis colors when unset.</summary>
+    public VectorField3Builder<T> AxisLabelColor(SysColor color) { _axisLabelColor = color; return this; }
+
+    public void Show()
+    {
+        var xColor = _axisLabelColor ?? VectorFieldInternal.XColor;
+        var yColor = _axisLabelColor ?? VectorFieldInternal.YColor;
+        var zColor = _axisLabelColor ?? VectorFieldInternal.ZColor;
+        VectorFieldInternal.Draw3(_paper, _id, _theme,
+            "X", _x, xColor, _setX,
+            "Y", _y, yColor, _setY,
+            "Z", _z, zColor, _setZ, _h);
+    }
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -141,6 +160,7 @@ public sealed class VectorField4Builder<T> where T : struct, INumber<T>
     private readonly OrigamiTheme _theme;
     private readonly T _x, _y, _z, _w;
     private readonly Action<T> _setX, _setY, _setZ, _setW;
+    private SysColor? _axisLabelColor;
 
     private float _h = 24f;
 
@@ -155,9 +175,19 @@ public sealed class VectorField4Builder<T> where T : struct, INumber<T>
     /// <summary>Height of each component cell (default 30).</summary>
     public VectorField4Builder<T> Height(float h) { _h = MathF.Max(18f, h); return this; }
 
-    public void Show() => VectorFieldInternal.Draw4(_paper, _id, _theme,
-        "X", _x, VectorFieldInternal.XColor, _setX,
-        "Y", _y, VectorFieldInternal.YColor, _setY,
-        "Z", _z, VectorFieldInternal.ZColor, _setZ,
-        "W", _w, VectorFieldInternal.WColor, _setW, _h);
+    /// <summary>Use one label color for all four axes, preserving the default axis colors when unset.</summary>
+    public VectorField4Builder<T> AxisLabelColor(SysColor color) { _axisLabelColor = color; return this; }
+
+    public void Show()
+    {
+        var xColor = _axisLabelColor ?? VectorFieldInternal.XColor;
+        var yColor = _axisLabelColor ?? VectorFieldInternal.YColor;
+        var zColor = _axisLabelColor ?? VectorFieldInternal.ZColor;
+        var wColor = _axisLabelColor ?? VectorFieldInternal.WColor;
+        VectorFieldInternal.Draw4(_paper, _id, _theme,
+            "X", _x, xColor, _setX,
+            "Y", _y, yColor, _setY,
+            "Z", _z, zColor, _setZ,
+            "W", _w, wColor, _setW, _h);
+    }
 }

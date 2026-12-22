@@ -1,7 +1,7 @@
 {
   "name": "com.xengine.2d.psdimporter",
   "version": "0.1.0",
-  "displayName": "2D PSD Importer",
+  "displayName": "PSD Importer",
   "description": "Adobe Photoshop PSD/PSB importer: the layer tree with names, rects, groups, and pixels, a flattened composite texture, and one sprite per layer. Parser is the MIT Paint.NET PSD plugin, ported to pure C#. Official optional package: listed in Package Manager, not mounted until installed.",
   "keywords": ["xengine"],
   "installByDefault": false,

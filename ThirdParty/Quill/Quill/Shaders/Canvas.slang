@@ -146,6 +146,15 @@ float4 Fragment(VertexOutput input) : SV_Target
         color = lerp(brushColor1, brushColor2, factor);
     }
 
+    // Direct pixel-grid coverage text mode: UV >= 4.0. The atlas stores analytical area coverage
+    // directly for small UI sizes (<= 28 physical px), snapped 1:1 to physical pixels.
+    if (input.fragTexCoord.x >= 4.0)
+    {
+        float2 uv = input.fragTexCoord - float2(4.0);
+        float coverage = fontTexture.Sample(uv).r;
+        return color * coverage * mask;
+    }
+
     // Text mode: UV >= 2.0. The glyph atlas holds a single-channel signed distance field (replicated
     // across RGB); reconstruct sharp coverage from it.
     if (input.fragTexCoord.x >= 2.0)

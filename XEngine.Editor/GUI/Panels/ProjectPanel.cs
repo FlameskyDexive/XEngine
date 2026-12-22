@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -24,11 +24,14 @@ using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Packages;
 using XEngine.Editor.UI;
 using XEngine.Editor.UI.Rendering;
+using Canvas = XEngine.Quill.Canvas;
 
 namespace XEngine.Editor.GUI.Panels;
 
-public class ProjectPanel : DockPanel, IScriptReloadCleanup
+public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
 {
+    public override Float2 MinimumSize => new(230, 250);
+
     [MenuItem("Window/General/Project", priority: 4)]
     static void Open() => EditorApplication.Instance?.OpenPanel(typeof(ProjectPanel));
 
@@ -64,6 +67,17 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
 
     public void OnScriptReloadCleanup()
     {
+        ClearTypeFilterToolbar();
+        ClearLabelFilterToolbar();
+        ClearImportLogToolbar();
+        CancelSavedSearchRename();
+        _selectedSavedSearchProject = null; _selectedSavedSearch = Guid.Empty;
+        _saveSearchToolbarHandle = default;
+        _savedSearchPaper = null;
+        _visibilityProject = null; _visibilityPackages = null; _packageVisibilityPaper = null;
+        _packageVisibilityHandle = default;
+        _optionalHiddenPackages.Clear(); _alwaysHiddenPackages.Clear();
+        CancelPendingAssetCreation?.Invoke();
         _treePaintRegion?.Dispose(); _treePaintRegion = null;
         _contentPaintRegion?.Dispose(); _contentPaintRegion = null;
         _paintRegionPaper = null;
@@ -71,15 +85,34 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
         _subObjectsCache.Clear();
         _gridRows.Reset(); _gridRowsBuilt = 0;
         _dragHoverFolder = null; _dragHoverFolderNext = null;
+        ClearFavoriteReorderState();
+        _folderTreeBackend = null; _folderTreeProject = null; _folderTreeStamp = long.MinValue;
+        _folderTreeNodeSet.Clear();
+        _emptyFolderTreePaths.Clear();
+        ClearFooterAssetCache();
+        _breadcrumbFolder = null;
+        _breadcrumbItems.Clear();
+        _visibleBreadcrumbs.Clear();
+        _breadcrumbLayout = default;
+        _footerLayout = default;
+        _footerText = "";
+        ClearOneColumnCache();
+        _createToolbarHandle = default;
+        _searchResultFocusRequested = false;
+        _toolbarSearchFocused = false;
+        _listNavigationEntries.Clear();
+        _gridCharacterEntries.Clear();
     }
 
     public override void OnClosed()
     {
+        if (ReferenceEquals(Instance, this)) Instance = null;
         OnScriptReloadCleanup();
         _paper = null;
         _cachedEntries.Clear(); _entriesStamp = long.MinValue;
         _folderTreeNodes.Clear(); _folderTreeItems.Clear(); _folderTreeStamp = long.MinValue;
-        _visibleRows.Clear(); _flatSelectionObjects.Clear();
+        _visibleRows.Clear(); _flatSelectionObjects.Clear(); _listNavigationEntries.Clear(); _gridCharacterEntries.Clear();
+        _folderSelectableItems.Clear(); _folderTreeBackend = null; _folderTreeProject = null;
     }
 
     /// <summary>Attach (creating on demand) one of the panel's paint regions to the current parent.
@@ -104,6 +137,10 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
     }
 
     public static ProjectPanel Instance;
+    internal void UpdateCommandTarget()
+    {
+        if (Instance == null || ReferenceEquals(DockSpace.FocusedPanel, this)) Instance = this;
+    }
     public override string Title => Loc.Get("panel.project");
     public override string Icon => EditorIcons.Folder;
 
@@ -148,14 +185,84 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
     private bool _contentSelectionFocused;
     // Rename state is managed by RenameOverlay
     private static readonly HashSet<Guid> _expandedAssets = new(); // files with sub-assets expanded
+    private static readonly List<string> _assetClipboard = new();
+    private static bool _assetClipboardCut;
     private static Guid _pendingPingNavigate; // Navigate to pinged asset's folder on next frame
     private static Guid _lastPingedGuid; // Track when a new ping starts
     private const float MinThumbSize = 20f;  // Below this = list mode
     private const float MaxThumbSize = 128f;
     private const float ListThreshold = 32f; // Below this = list view
 
-    private const float ToolbarHeight = EditorToolbar.Height;
-    private const float FooterHeight = 26;
+    private static void ToggleSubAssetExpansion(Guid assetGuid)
+        => ToggleSubAssetExpansion(_expandedAssets, assetGuid);
+
+    internal static void ToggleSubAssetExpansion(HashSet<Guid> expandedAssets, Guid assetGuid)
+    {
+        if (!expandedAssets.Remove(assetGuid)) expandedAssets.Add(assetGuid);
+    }
+
+    /// <summary>Returns true when a Project item is one of the assets currently cut to the
+    /// clipboard. Sub-assets inherit the state from their source file so both Project layouts stay
+    /// visually consistent with Unity's faded cut selection.</summary>
+    internal static bool IsClipboardCutItem(IReadOnlyList<string> clipboard, bool clipboardCut, ContentItem item)
+    {
+        if (!clipboardCut || clipboard.Count == 0 || item == null) return false;
+        string path = item.RelativePath.Replace('\\', '/');
+        int subSeparator = path.IndexOf('#');
+        if (subSeparator >= 0) path = path[..subSeparator];
+        path = path.TrimEnd('/');
+        for (int i = 0; i < clipboard.Count; i++)
+        {
+            string source = clipboard[i].Replace('\\', '/').TrimEnd('/');
+            if (source.Equals(path, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    private static bool IsClipboardCutItem(ContentItem item)
+        => IsClipboardCutItem(_assetClipboard, _assetClipboardCut, item);
+
+    /// <summary>ProjectBrowser ObjectListArea grid-cell treatment. The installed 7000.0.0a8
+    /// source uses a flat preview/label cell, a fixed label band, and a small blue image tint for
+    /// selected items. Its grid uses 12px minimum horizontal and 15px vertical spacing.</summary>
+    internal static class GridCellStyle
+    {
+        internal const float MinimumHorizontalSpacing = 12f;
+        internal const float VerticalSpacing = 15f;
+        // Unity 7000.0.0a8 Inspector and Scene built-in skins report
+        // ProjectBrowserGridLabel.fixedHeight=14, fontSize=10, MiddleCenter.
+        internal const float LabelHeight = 14f;
+
+        internal static Color32 ImageTint(bool selected)
+            => selected ? new Color32(217, 230, 255, 255) : new Color32(255, 255, 255, 255);
+
+        internal static Color32 ImageTint(bool selected, bool cut)
+        {
+            Color32 tint = ImageTint(selected);
+            return cut ? new Color32(tint.R, tint.G, tint.B, 145) : tint;
+        }
+
+        internal static Color AssetIconTint(Color color, bool selected)
+            => selected
+                ? Color.FromArgb(color.A, (int)MathF.Round(color.R * .85f),
+                    (int)MathF.Round(color.G * .9f), color.B)
+                : color;
+
+        internal static Color AssetIconTint(Color color, bool selected, bool cut)
+        {
+            Color tinted = AssetIconTint(color, selected);
+            return cut ? Color.FromArgb((byte)Math.Min((int)tinted.A, 150), tinted.R, tinted.G, tinted.B) : tinted;
+        }
+
+        internal static ulong ImagePaintVersion(bool selected)
+        {
+            var tint = ImageTint(selected);
+            return tint.R | ((ulong)tint.G << 8) | ((ulong)tint.B << 16) | ((ulong)tint.A << 24);
+        }
+    }
+
+    private float ContentHeaderHeight => EditorToolbar.Height * (HasSearch ? 2 : 1);
+    private const float FooterHeight = EditorToolbar.Height;
     private const float FolderTreeWidth = 172f; // default; the live width is draggable
     private const float TreeSplitterW = 4f;
     private float _treeWidth = FolderTreeWidth;
@@ -179,6 +286,10 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
 
     internal void NavigateTo(string folder)
     {
+        folder = RevealProjectPackageFolder(folder);
+        _searchText = "";
+        _selectedSavedSearch = Guid.Empty;
+        _selectedFavorite = Guid.Empty;
         if (folder == _currentFolder) return;
         _navBack.Push(_currentFolder);
         _navForward.Clear();
@@ -218,8 +329,8 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
         var font = EditorTheme.DefaultFont;
         if (font == null || Project.Current == null) return;
 
-        // Sets itself as instance on start
-        Instance ??= this;
+        // Drawing another visible Project must not redirect commands away from the focused one.
+        UpdateCommandTarget();
 
         // Detect new ping and navigate to the pinged asset's folder
         if (Selection.PingedGuid != Guid.Empty && Selection.PingedGuid != _lastPingedGuid)
@@ -242,7 +353,7 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                 {
                     // Navigate to the folder containing this asset
                     string folder = System.IO.Path.GetDirectoryName(path)?.Replace('\\', '/') ?? "";
-                    _currentFolder = folder;
+                    _currentFolder = RevealProjectPackageFolder(folder);
 
                     // Reset the content scroll so the pinged item lands in view stored scroll
                     // from a previous folder can otherwise leave the row off-screen.
@@ -264,6 +375,7 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
             _dragHoverFolderNext = null;
         }
         _contentBgHovered = false;
+        BeginFavoriteReorderFrame();
 
         // Drag-dwell auto-open: if hovering the same folder for DragDwellOpenDelay, navigate into it
         if (DragDrop.IsDragging && _dragHoverFolder != null)
@@ -274,6 +386,7 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                 if (_dragDwellTimer >= DragDwellOpenDelay)
                 {
                     _currentFolder = _dragDwellFolder;
+                    if (_layout == ProjectLayout.OneColumn && !HasSearch) ExpandOneColumnFolder(_dragDwellFolder);
                     _dragDwellFolder = null;
                     _dragDwellTimer = 0f;
                 }
@@ -293,43 +406,65 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
         var assetDb = EditorAssetBackend.Instance;
         var entries = assetDb != null ? GetContentEntries(assetDb) : new List<ContentItem>();
 
-        using (paper.Row("proj_root").Size(width, height).Enter())
-        {
-            DrawFolderTree(paper, font, height);
-
-            paper.Box("proj_tree_split").Width(TreeSplitterW).Height(height)
-                .BackgroundColor(EditorTheme.BorderSoft)
-                .Cursor(PaperCursor.ResizeHorizontal)
-                .OnDragging(e => _treeWidth = Math.Clamp(_treeWidth + (float)e.Delta.X, 120f, 400f));
-
-            float mainW = width - _treeWidth - TreeSplitterW;
-            using (paper.Column("proj_main").Width(mainW).Height(height).Enter())
-            {
-                DrawToolbar(paper, font, mainW);
-                DrawContent(paper, font, entries, mainW, height - ToolbarHeight - FooterHeight);
-                DrawFooter(paper, font, entries, mainW);
-            }
-            if (DragDrop.IsDragging && paper.IsParentHovered)
-            {
-                string target = _dragHoverFolder ?? _currentFolder;
-                DragDrop.SetVisualMode(paper, DragDrop.Payload switch
-                {
-                    AssetDragPayload => CanAcceptAssetDropInto(target) ? DragVisualMode.Move : DragVisualMode.Rejected,
-                    GameObjectDragPayload => IsPackagesTreePath(target) ? DragVisualMode.Rejected : DragVisualMode.Copy,
-                    _ => DragVisualMode.Rejected
-                });
-            }
-        }
+        DrawProjectLayout(paper, font, entries, width, height);
 
         // Process drops at the end of the frame after every OnHover callback from the
         // tree and content panels has fired. Uses the captured drop target (_dragHoverFolder)
         // or falls back to the currently-open folder when the drop lands on empty space in
         // the content area.
-        if (DragDrop.IsDropFrameFor(paper) && DragDrop.Payload != null)
+        if (!FinishFavoriteReorderDrop(paper) && DragDrop.IsDropFrameFor(paper) && DragDrop.Payload != null)
         {
             string? target = _dragHoverFolder;
             if (target == null && _contentBgHovered) target = _currentFolder;
             if (target != null) DispatchProjectDrop(target, DragDrop.Payload);
+        }
+    }
+
+    private void DrawProjectLayout(Paper paper, Scribe.FontFile font, List<ContentItem> entries, float width, float height)
+    {
+        ValidateSavedSearchProject();
+        using (paper.Column("proj_root").Size(width, height).Clip().Enter())
+        {
+            DrawToolbar(paper, font, width);
+            DrawNarrowSavedSearchRename(paper, width);
+            float bodyHeight = Math.Max(0, height - EditorToolbar.Height);
+            if (_layout == ProjectLayout.OneColumn)
+            {
+                DrawOneColumnLayout(paper, font, entries, width, bodyHeight);
+                return;
+            }
+            // Below two-pane minimum, breadcrumbs and their ancestor menu provide navigation.
+            // Keep the user's preferred tree width so enlarging restores the previous layout.
+            float treeWidth = width < 280 ? 0 : Math.Min(_treeWidth, width - 124);
+            float mainW = width - (treeWidth > 0 ? treeWidth + TreeSplitterW : 0);
+            using (paper.Row("proj_body").Size(width, bodyHeight).Enter())
+            {
+                if (treeWidth > 0)
+                {
+                    DrawFolderTree(paper, font, treeWidth, bodyHeight);
+                    paper.Box("proj_tree_split").Width(TreeSplitterW).Height(bodyHeight)
+                        .BackgroundColor(EditorTheme.BorderSoft)
+                        .Cursor(PaperCursor.ResizeHorizontal)
+                        .OnDragging(e => _treeWidth = Math.Clamp(treeWidth + (float)e.Delta.X, 120f, Math.Min(400f, width - 124)));
+                }
+
+                using (paper.Column("proj_main").Width(mainW).Height(bodyHeight).Clip().Enter())
+                {
+                    DrawContentHeader(paper, font, mainW);
+                    DrawContent(paper, font, entries, mainW, Math.Max(0, bodyHeight - ContentHeaderHeight - FooterHeight));
+                    DrawFooter(paper, font, entries, mainW);
+                }
+                if (DragDrop.IsDragging && paper.IsParentHovered)
+                {
+                    string target = _dragHoverFolder ?? _currentFolder;
+                    DragDrop.SetVisualMode(paper, DragDrop.Payload switch
+                    {
+                        AssetDragPayload => CanAcceptAssetDropInto(target) ? DragVisualMode.Move : DragVisualMode.Rejected,
+                        GameObjectDragPayload => IsPackagesTreePath(target) ? DragVisualMode.Rejected : DragVisualMode.Copy,
+                        _ => DragVisualMode.Rejected
+                    });
+                }
+            }
         }
     }
 
@@ -355,40 +490,84 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
 
     private void DrawToolbar(Paper paper, Scribe.FontFile font, float width)
     {
-        using (paper.Column("proj_toolbar_col").Height(ToolbarHeight).Enter())
+        // Unity7 keeps Create at the left and search/filter controls at the right.
+        // Retain an emergency fallback for docks narrower than the pending230px policy.
+        bool showPackageVisibility = width >= 230;
+        float searchWidth = Math.Clamp(width - (_layout == ProjectLayout.TwoColumns ? 136 : 110) - (showPackageVisibility ? 78 : 0),
+            _layout == ProjectLayout.TwoColumns ? 16 : 40, 300);
+        using (paper.Column("proj_toolbar_col").Height(EditorToolbar.Height).Enter())
         {
             using (paper.Row("proj_toolbar")
-                .Height(ToolbarHeight - 1)
+                .Height(EditorToolbar.Height - 1)
                 .ChildLeft(1).ChildRight(1).RowBetween(2)
                 .Enter())
             {
-                NavBtn(paper, font, "proj_back", EditorIcons.ChevronLeft, _navBack.Count > 0, NavBack);
-                NavBtn(paper, font, "proj_fwd", EditorIcons.ChevronRight, _navForward.Count > 0, NavForward);
-
-                DrawCrumbs(paper, font);
-
+                DrawCreateToolbarButton(paper);
                 paper.Box("proj_tb_spacer");
 
-                EditorToolbar.IconButton(paper, "proj_view", IsListView ? EditorIcons.TableCellsLarge_I : EditorIcons.List_I,
-                    () => _thumbnailSize = IsListView ? 64f : 24f).Show();
+                DrawToolbarSearch(paper, searchWidth);
 
-                using (paper.Row("proj_search_wrap").Width(150).Height(EditorToolbar.SearchHeight).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).Enter())
-                    EditorToolbar.Search(paper, "proj_search", _searchText, v => _searchText = v,
-                        150, Loc.Get("project.search")).Show();
+                DrawTypeFilterToolbar(paper);
+
+                DrawLabelFilterToolbar(paper);
+
+                if (showPackageVisibility) DrawImportLogToolbar(paper);
+                else HideImportLogToolbar();
+                DrawSaveSearchButton(paper);
+
+                if (showPackageVisibility) DrawPackageVisibilityButton(paper);
+                else _packageVisibilityHandle = default;
 
                 EditorToolbar.IconButton(paper, "proj_opts", EditorIcons.EllipsisVertical_I,
-                    () => Origami.ContextMenu((float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildOptionsMenu)).Show();
+                    () => Origami.ContextMenu((float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildOptionsMenu)).Rounding(0).Show();
             }
             paper.Box("proj_tb_div").Height(1).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
+        }
+    }
+
+    private void DrawContentHeader(Paper paper, Scribe.FontFile font, float width)
+    {
+        using (paper.Column("proj_content_header").Height(ContentHeaderHeight).Enter())
+        {
+            using (paper.Row("proj_path_row").Height(EditorToolbar.ButtonHeight).RowBetween(2).Enter())
+            {
+                DrawCrumbs(paper, font, width);
+                EditorToolbar.IconButton(paper, "proj_path_menu", EditorIcons.ChevronDown_I,
+                    () => Origami.ContextMenu((float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildBreadcrumbMenu))
+                    .Rounding(0).Tooltip(CurrentSearchFolderLabel()).Show();
+            }
+            if (HasSearch) DrawSearchScopeToolbar(paper, width);
+            paper.Box("proj_path_div").Height(1).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
+        }
+    }
+
+    private void BuildBreadcrumbMenu(ContextBuilder menu)
+    {
+        menu.Item("Assets", () => NavigateTo(""), on: _currentFolder.Length == 0);
+        menu.Item("Packages", () => NavigateTo("Packages"), on: _currentFolder == "Packages");
+        var items = BuildBreadcrumbItems();
+        if (items.Count <= 1) return;
+        menu.Separator();
+        for (int i = 1; i < items.Count; i++)
+        {
+            string path = (string)items[i].UserData!;
+            menu.Item(path, () => NavigateTo(path), on: path == _currentFolder);
         }
     }
 
     // View / sort / filter menu, built with Origami's ContextMenu so it uses the theme's default fonts.
     private void BuildOptionsMenu(ContextBuilder b)
     {
+        b.Item(Loc.Get("project.back"), NavBack, enabled: _navBack.Count > 0);
+        b.Item(Loc.Get("project.forward"), NavForward, enabled: _navForward.Count > 0);
+        b.Separator();
         b.Header(Loc.Get("project.menu_view"));
+        b.Item(Loc.Get("project.one_column"), () => SetLayout(ProjectLayout.OneColumn), on: _layout == ProjectLayout.OneColumn);
+        b.Item(Loc.Get("project.two_columns"), () => SetLayout(ProjectLayout.TwoColumns), on: _layout == ProjectLayout.TwoColumns);
+        b.Separator();
         b.Toggle(Loc.Get("project.show_extensions"), () => _showExtensions = !_showExtensions, () => _showExtensions);
-        b.Item(IsListView ? Loc.Get("project.grid_view") : Loc.Get("project.list_view"), () => _thumbnailSize = IsListView ? 64f : 24f);
+        if (ShowThumbnailSlider)
+            b.Item(IsListView ? Loc.Get("project.grid_view") : Loc.Get("project.list_view"), () => _thumbnailSize = IsListView ? 64f : 24f);
 
         b.Header(Loc.Get("project.sort_by"));
         foreach (SortMode s in Enum.GetValues<SortMode>())
@@ -398,22 +577,77 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
         }
 
         b.Header(Loc.Get("project.filter"));
+        if (!_importLogHandle.IsValid)
+        {
+            b.Item(Loc.Get("project.import_errors"), () => ToggleImportLogFilter(AssetImportLogFlags.Error, false),
+                on: (_importLogChecks & AssetImportLogFlags.Error) != 0);
+            b.Item(Loc.Get("project.import_warnings"), () => ToggleImportLogFilter(AssetImportLogFlags.Warning, false),
+                on: (_importLogChecks & AssetImportLogFlags.Warning) != 0);
+        }
         b.Toggle(Loc.Get("project.show_hidden"), () => _showHidden = !_showHidden, () => _showHidden);
+        b.Toggle(Loc.Get("project.hidden_packages"), () => SetSkipHiddenPackages(!_skipHiddenPackages), () => !_skipHiddenPackages);
         b.Toggle(Loc.Get("project.group_by_type"), () => _groupByType = !_groupByType, () => _groupByType);
     }
 
-    private void NavBtn(Paper p, Scribe.FontFile font, string id, string glyph, bool enabled, Action onClick)
+    private readonly List<BreadcrumbItem> _breadcrumbItems = new();
+    private readonly List<BreadcrumbItem> _visibleBreadcrumbs = new();
+    private string? _breadcrumbFolder;
+    private long _breadcrumbPackageRevision;
+    private (float Width, float Dpi, Scribe.FontFile? Font, float Size, float Padding, float Icon) _breadcrumbLayout;
+    private (string? Path, float Width, float Dpi, Scribe.FontFile? Font) _footerLayout;
+    private string _footerText = "";
+
+    private void DrawCrumbs(Paper paper, Scribe.FontFile font, float width)
     {
-        var b = p.Box(id).Width(24).Height(EditorToolbar.ButtonHeight).Rounded(EditorTheme.Roundness).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-            .Text(glyph, font).TextColor(enabled ? EditorTheme.Ink300 : EditorTheme.InkFaint).FontSize(13f).Alignment(TextAlignment.MiddleCenter);
-        if (enabled) { b.Hovered.BackgroundColor(EditorTheme.Hover).End(); b.OnClick(_ => onClick()); }
-        else b.IsNotInteractable();
+        // Leave room for the ancestor dropdown, its gap and the left inset.
+        var items = VisibleBreadcrumbs(paper, font, Math.Max(0, width - 28));
+        using (paper.Row("proj_crumbs").Width(UnitValue.StretchOne).Height(EditorToolbar.ButtonHeight)
+            .Clip().Margin(2, 0, UnitValue.StretchOne, UnitValue.StretchOne).Enter())
+        {
+            if (items.Count == 1 && _breadcrumbItems.Count > 1)
+                paper.Box("proj_current_folder").Width(UnitValue.StretchOne).Height(EditorToolbar.ButtonHeight)
+                    .Text(items[0].Label, font).FontSize(Origami.Current.Metrics.FontSize)
+                    .TextColor(Origami.Current.Primary.C700).Alignment(TextAlignment.MiddleLeft)
+                    .TextTruncate().Tooltip(_currentFolder).OnClick(_currentFolder, (folder, _) => NavigateTo(folder));
+            else
+                Origami.Breadcrumb(paper, "proj_crumbs_bc", items, it => NavigateTo((string)it.UserData!))
+                    .Width(UnitValue.Auto).Height(EditorToolbar.ButtonHeight).Show();
+        }
     }
 
-    // Breadcrumb trail (Origami widget). Packages/... uses a Packages root crumb (not Assets > Packages).
-    private void DrawCrumbs(Paper p, Scribe.FontFile font)
+    internal IReadOnlyList<BreadcrumbItem> VisibleBreadcrumbs(Paper paper, Scribe.FontFile font, float available)
     {
-        var items = new List<BreadcrumbItem>();
+        var items = BuildBreadcrumbItems();
+        var m = Origami.Current.Metrics;
+        var key = (available, paper.DpiScale, font, m.FontSize, m.PaddingSmall, m.IconWidth);
+        if (_breadcrumbLayout == key) return _visibleBreadcrumbs;
+        _breadcrumbLayout = key;
+        _visibleBreadcrumbs.Clear();
+        // Keep the largest fitting suffix. Hidden ancestors remain in BuildBreadcrumbMenu.
+        int first = items.Count;
+        while (first > 0)
+        {
+            var item = items[first - 1];
+            float size = MathF.Ceiling(paper.MeasureText(item.Label, m.FontSize, font).X)
+                + 2 * m.PaddingSmall + (item.IconDraw == null ? 0 : m.IconWidth)
+                + (first == items.Count ? 0 : 14);
+            if (first < items.Count && available < size) break;
+            available -= size;
+            first--;
+        }
+        for (int i = first; i < items.Count; i++) _visibleBreadcrumbs.Add(items[i]);
+        return _visibleBreadcrumbs;
+    }
+
+    private List<BreadcrumbItem> BuildBreadcrumbItems()
+    {
+        if (IsPackagesTreePath(_currentFolder)) RefreshPackageVisibility();
+        var items = _breadcrumbItems;
+        if (_breadcrumbFolder == _currentFolder && _breadcrumbPackageRevision == _packageVisibilityRevision) return items;
+        _breadcrumbFolder = _currentFolder;
+        _breadcrumbPackageRevision = _packageVisibilityRevision;
+        _breadcrumbLayout = default;
+        items.Clear();
         bool inPackages = IsPackagesTreePath(_currentFolder);
         if (inPackages)
         {
@@ -446,43 +680,61 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
             }
         }
 
-        using (p.Row("proj_crumbs").Width(UnitValue.Auto).Height(EditorToolbar.ButtonHeight).Clip().Margin(4, 0, UnitValue.StretchOne, UnitValue.StretchOne).Enter())
-            Origami.Breadcrumb(p, "proj_crumbs_bc", items, it => NavigateTo((string)it.UserData!))
-                .Width(UnitValue.Auto).Height(EditorToolbar.ButtonHeight).Show();
+        return items;
     }
 
     // ================================================================
-    //  Footer (count + thumbnail size slider)
+    //  Footer (selection path + thumbnail size slider)
     // ================================================================
+
+    internal string FooterText(Paper paper, Scribe.FontFile font, string path, float available)
+    {
+        var key = (path, available, paper.DpiScale, font);
+        if (_footerLayout == key) return _footerText;
+        _footerLayout = key;
+        _footerText = path;
+        if (paper.MeasureText(path, 11f, font).X > available)
+        {
+            string file = Path.GetFileName(path);
+            _footerText = path == file || paper.MeasureText("…/" + file, 11f, font).X > available
+                ? file : "…/" + file;
+        }
+        return _footerText;
+    }
 
     private void DrawFooter(Paper paper, Scribe.FontFile font, List<ContentItem> entries, float width)
     {
-        var mono = EditorTheme.FontMono ?? font;
-        int selCount = Selection.GetSelected<ContentItem>().Count();
+        var asset = GetFooterAsset();
+        bool showSlider = ShowThumbnailSlider;
 
         using (paper.Row("proj_footer").Height(FooterHeight)
-            .Padding(11, 11, 0, 0)
+            .Padding(2, showSlider ? 16 : 2, 0, 0)
             .BackgroundColor(Color.FromArgb(36, 0, 0, 0))
             .Enter())
         {
             paper.Box("proj_foot_div").PositionType(PositionType.SelfDirected).Position(0, 0).Size(width, 1)
                 .BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
 
-            paper.Box("proj_foot_count").Width(UnitValue.Auto).Height(FooterHeight).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-                .Text(Loc.Get("project.item_count", new { count = entries.Count }), mono).TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
-            if (selCount > 0)
-                paper.Box("proj_foot_sel").Width(UnitValue.Auto).Height(FooterHeight).Margin(6, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-                    .Text("- " + Loc.Get("project.selected_count", new { count = selCount }), mono).TextColor(EditorTheme.AccentText).FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
-
-            paper.Box("proj_foot_spacer");
-
-            paper.Box("proj_foot_ico1").Width(14).Height(FooterHeight).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                .Text(EditorIcons.Image, font).TextColor(EditorTheme.InkFaint).FontSize(11f).Alignment(TextAlignment.MiddleCenter);
-            using (paper.Row("proj_foot_sld_wrap").Width(90).Height(FooterHeight).ChildTop(UnitValue.StretchOne).ChildBottom(UnitValue.StretchOne).Margin(7, 0, UnitValue.StretchOne, UnitValue.StretchOne).Enter())
+            using (paper.Row("proj_foot_status").Width(UnitValue.StretchOne).Height(FooterHeight).RowBetween(2).Clip().Tooltip(asset.Path).Enter())
+            {
+                if (asset.Path.Length > 0)
+                {
+                    if (asset.Style.Icon != null)
+                        paper.Box("proj_foot_icon").Width(16).Height(FooterHeight).IsNotInteractable()
+                            .Icon(paper, asset.Style.Icon, asset.Style.IconColor, size: 16f);
+                    paper.Box("proj_foot_path").Width(UnitValue.StretchOne).Height(FooterHeight).IsNotInteractable()
+                        .Text(FooterText(paper, font, asset.Path, width - (showSlider ? 73 : 4)
+                            - (asset.Style.Icon != null ? 18 : 0)), font)
+                        .TextColor(EditorTheme.Ink300).FontSize(11f).Alignment(TextAlignment.MiddleLeft).TextTruncate();
+                }
+            }
+            // Unity7 BottomBar reserves a55px slider with16px right inset, without endpoint glyphs.
+            if (showSlider)
+            using (paper.Row("proj_foot_sld_wrap").Width(55).Height(FooterHeight).Enter())
+            using (paper.Column("proj_foot_sld_position").PositionType(PositionType.SelfDirected)
+                .Position(0, 1.5f).Width(55).Height(FooterHeight).Enter())
                 Origami.Slider(paper, "proj_thumb_slider", _thumbnailSize, v => _thumbnailSize = v, MinThumbSize, MaxThumbSize)
-                    .ShowValue(false).Width(90f).TrackThickness(4).ThumbSize(12).Height(18).Show();
-            paper.Box("proj_foot_ico2").Width(16).Height(FooterHeight).Margin(7, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                .Text(EditorIcons.Image, font).TextColor(EditorTheme.InkDim).FontSize(13f).Alignment(TextAlignment.MiddleCenter);
+                    .ShowValue(false).Width(55f).Height(FooterHeight).Skin(ProjectThumbnailSliderSkin.Instance).Show();
         }
     }
 
@@ -651,121 +903,90 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
     //  Folder Tree (left)
     // ================================================================
 
-    private void DrawFolderTree(Paper paper, Scribe.FontFile font, float height)
+    private void DrawFolderTree(Paper paper, Scribe.FontFile font, float width, float height)
     {
         using (paper.Box("proj_tree_bg")
-            .Size(_treeWidth, height)
+            .Size(width, height)
             .BackgroundColor(Color.FromArgb(26, 0, 0, 0))
             .OnClick(0, (_, _) => Selection.Clear())
             .Enter())
         {
             // Right-edge divider (a2 tree border-right).
-            paper.Box("proj_tree_div").PositionType(PositionType.SelfDirected).Position(_treeWidth - 1, 0)
+            paper.Box("proj_tree_div").PositionType(PositionType.SelfDirected).Position(width - 1, 0)
                 .Size(1, height).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
 
             // Right-click background show create/explorer menu
             BuildBackgroundContextMenu(paper, "proj_tree_bg_ctx");
 
-            // Build flat node list by walking directories recursively. The Assets/ tree is the primary
-            // root; a virtual "Packages" root is added beneath it whenever the PackageManager resolved
-            // one or more packages, exposing each package's assets as a read-only subfolder (Unity-style).
+            RebuildFolderTreeIfNeeded();
+            if (_pendingSavedSearch != null) Origami.ScrollTo("proj_tree_scroll", new Float2(0, 0));
             var nodes = _folderTreeNodes;
             var folderItems = _folderTreeItems;
-            long treeStamp = ComputeFolderTreeStamp();
-            if (treeStamp != _folderTreeStamp)
-            {
-                nodes.Clear();
-                folderItems.Clear();
-                BuildFolderNodes(nodes, "", "Assets", 0);
 
-                var project = Project.Current;
-                _packageTooltips.Clear();
-                if (project != null)
-                {
-                    // Peek only — Resolve hashes package contents and must not run during draw.
-                    var packages = PackageManager.PeekCached(project);
-                    if (packages is { Count: > 0 })
-                    {
-                        BuildFolderNodes(nodes, "Packages", "Packages", 0);
-                        foreach (var pkg in packages)
-                        {
-                            _packageTooltips[pkg.LogicalRoot] =
-                                $"{pkg.Name} / {pkg.Version} / {pkg.Source} / {pkg.ResolvedRoot}";
-                        }
-                    }
-                }
-
-                foreach (var n in nodes)
-                {
-                    string relPath = (string)n.UserData!;
-                    folderItems.Add(new ContentItem
-                    {
-                        Name = n.Label,
-                        RelativePath = relPath,
-                        IsFolder = true,
-                        Icon = FolderNodeIcon(relPath).Glyph,
-                        TypeLabel = IsPackageRoot(relPath) ? "Package" : "Folder"
-                    });
-                }
-                _folderTreeStamp = treeStamp;
-            }
-
-            using var treeBody = paper.Column("proj_tree_paint_body").Size(_treeWidth, height).Enter();
+            using var treeBody = paper.Column("proj_tree_paint_body").Size(width, height).Enter();
             bool treeFocused = EditorSelectionPresentation.IsFocused(paper);
             AttachPaintRegion(paper, ref _treePaintRegion);
-            Origami.Tree(paper, "proj_tree", _treeWidth, height)
+            Origami.Tree(paper, "proj_tree", width, height)
                 .Nodes(nodes)
+                .RowHeight(ProjectTreeStyle.RowHeight).BaseIndent(ProjectTreeStyle.BaseIndent)
+                .IndentSize(ProjectTreeStyle.Indent).ArrowWidth(ProjectTreeStyle.ArrowWidth)
+                .TopPadding(0).Padding(4).LeadingSpaceBefore("", ProjectTreeStyle.SectionGap)
+                .ThemeFoldoutIcons()
                 .MultiSelect()
                 .SelectionFocused(treeFocused)
-                .IsSelected(n =>
-                {
-                    string relPath = (string)n.UserData!;
-                    // Check if any selected ContentItem matches this folder
-                    foreach (var sel in Selection.GetSelected<ContentItem>())
-                        if (sel.IsFolder && sel.RelativePath == relPath) return true;
-                    return _currentFolder == relPath;
-                })
-                .OnSelectModified((e, ctrl, shift) =>
-                {
-                    NavigateTo((string)e.Node.UserData!);
-                    Selection.HandleListClick(folderItems[e.Index], (IReadOnlyList<object>)folderItems, e.Index, ctrl, shift);
-                })
+                .IsSelected(IsFolderNodeSelected)
+                .OnSelectModified((e, ctrl, shift) => SelectFolderNode(e.Node, e.Index, ctrl, shift))
                 .OnDoubleClick(e => { /* tree handles expand toggle internally */ })
+                .OnDragStart(StartFavoriteReorder)
                 .OnRightClick(e =>
                 {
-                    var item = (ContentItem)folderItems[e.Index];
-                    if (!Selection.IsSelected(item))
-                        Selection.Select(item);
+                    // Shortcut menus only remove the shortcut, including unavailable ones.
+                    if (e.Node.UserData is FavoriteNode or Projects.ProjectSavedSearches.Search) return;
+                    if (!TryResolveFolderNode(e.Node, out _) || folderItems[e.Index] is not ContentItem item) return;
+                    SelectContextTarget(item);
                 })
                 .OnHover((n, normY) =>
                 {
-                    if (DragDrop.IsDragging || DragDrop.IsDropFrame)
-                        _dragHoverFolderNext = (string)n.UserData!;
+                    HoverFavoriteReorder(paper, n, normY);
+                    if ((DragDrop.IsDragging || DragDrop.IsDropFrame)
+                        && DragDrop.Payload is not FavoriteReorderPayload
+                        && TryResolveFolderNode(n, out string path))
+                        _dragHoverFolderNext = path;
                 })
                 .CustomRowContent((p, node, isSel, isExp) =>
                 {
-                    string relativePath = (string)node.UserData!;
-                    var (glyph, iconColor) = FolderNodeIcon(relativePath);
-
-                    // Folder / package icon
+                    bool available = TryResolveFolderNode(node, out string relativePath);
+                    bool savedSearch = node.UserData is Projects.ProjectSavedSearches.Search;
+                    bool header = node.UserData == null;
+                    IOrigamiIcon icon = FolderTreeIcon(node, isExp) ?? (header ? EditorIcons.Star_I
+                        : IsPackagesTreePath(relativePath) ? (IsPackageRoot(relativePath) ? EditorIcons.Box_I : EditorIcons.BoxOpen_I)
+                        : EditorIcons.Folder_I);
+                    Color iconTint = FolderTreeIconTint(node, available);
                     p.Box(UiId.Cat("proj_fi_", node.Id.GetHashCode()))
-                        .Width(18).Height(22)
-                        .Text(glyph, font)
-                        .TextColor(iconColor)
-                        .FontSize(12f).Alignment(TextAlignment.MiddleCenter);
+                        .Width(16).Height(ProjectTreeStyle.RowHeight).Margin(ProjectTreeStyle.ContentInset, 0, 0, 0)
+                        .Icon(p, icon, iconTint, size: 16f);
 
                     // Name (inline rename or label)
-                    if (RenameOverlay.IsRenaming(UiId.Cat("proj_folder_", relativePath)))
+                    if (node.UserData is Projects.ProjectSavedSearches.Search search && _savedSearchRenameId != null
+                        && _savedSearchRenameId.EndsWith(search.Id.ToString("N"), StringComparison.Ordinal)
+                        && RenameOverlay.IsRenaming(_savedSearchRenameId))
+                    {
+                        using (p.Box(UiId.Cat("proj_saved_name_", node.Id.GetHashCode()))
+                            .Width(UnitValue.StretchOne).Height(ProjectTreeStyle.RowHeight)
+                            .Margin(ProjectTreeStyle.NameInset, 0, 0, 0).Enter())
+                            RenameOverlay.Draw(p, UiId.Cat("proj_ft_rename_", node.Id.GetHashCode()));
+                    }
+                    else if (node.UserData is string && RenameOverlay.IsRenaming(UiId.Cat("proj_folder_", relativePath)))
                     {
                         RenameOverlay.Draw(p, UiId.Cat("proj_ft_rename_", node.Id.GetHashCode()));
                     }
                     else
                     {
                         var label = p.Box(UiId.Cat("proj_fl_", node.Id.GetHashCode()))
-                            .Height(22)
-                            .Margin(4, 0, 0, 0)
-                            .Text(node.Label, font)
-                            .TextColor(isSel ? Origami.Current.SelectionText(treeFocused) : EditorTheme.Ink500)
+                            .Height(ProjectTreeStyle.RowHeight)
+                            .Margin(ProjectTreeStyle.NameInset, 0, 0, 0)
+                            .Text(node.Label, node.Depth == 0 ? EditorTheme.FontBold ?? font : font)
+                            .TextColor(isSel ? Origami.Current.SelectionText(treeFocused) : node.LabelColor ?? EditorTheme.Ink500)
                             .FontSize(EditorTheme.FontSize)
                             .Alignment(TextAlignment.MiddleLeft);
                         if (_packageTooltips.TryGetValue(relativePath, out string? tip))
@@ -773,10 +994,15 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                     }
 
                     // Right-click context menu on folder tree
-                    BuildFolderTreeContextMenu(p, UiId.Cat("proj_ft_ctx_", node.Id.GetHashCode()), relativePath);
+                    if (node.UserData is FavoriteNode favorite)
+                        FavoriteContextMenu(p, UiId.Cat("proj_ft_ctx_", node.Id.GetHashCode()), favorite);
+                    else if (node.UserData is Projects.ProjectSavedSearches.Search saved)
+                        SavedSearchContextMenu(p, UiId.Cat("proj_ft_ctx_", node.Id.GetHashCode()), saved);
+                    else if (node.UserData is string)
+                        BuildFolderTreeContextMenu(p, UiId.Cat("proj_ft_ctx_", node.Id.GetHashCode()), relativePath);
 
                     // Drop-target highlight
-                    if (_dragHoverFolder == relativePath
+                    if (available && _dragHoverFolder == relativePath
                         && (DragDrop.IsDraggingType<GameObjectDragPayload>()
                             || (DragDrop.IsDraggingType<AssetDragPayload>() && CanAcceptAssetDropInto(relativePath))))
                     {
@@ -789,17 +1015,19 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                     }
                 })
                 .Show();
+            _favoriteReorderTreeDrawnThisFrame = true;
         }
     }
 
-    private static void BuildFolderNodes(List<OrigamiUI.TreeNode> nodes, string relativePath, string displayName, int depth)
+    private void BuildFolderNodes(List<OrigamiUI.TreeNode> nodes, string relativePath, string displayName, int depth)
     {
         // Read the folder structure from the asset database's cached index instead of walking the
         // filesystem every frame.
         var db = EditorAssetBackend.Instance;
+        if (Project.Current == null || db?.IsForProject(Project.Current) != true) db = null;
         var subDirs = db != null
             ? db.GetSubFolders(relativePath)
-                .Where(f => !f.Name.StartsWith('.'))
+                .Where(f => !f.Name.StartsWith('.') && IsProjectPackagePathVisible(f.RelativePath))
                 .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
                 .ToList()
             : new List<EditorAssetBackend.FolderRecord>();
@@ -828,15 +1056,20 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
     private void DrawContent(Paper paper, Scribe.FontFile font, List<ContentItem> entries, float width, float height)
     {
         bool isList = IsListView;
+        var contentStyle = Origami.Current.ProjectContent;
         _gridCardsBuilt = 0;
         if (isList) _gridRowsBuilt = 0;
 
         // Transparent background so the dock panel's glass (over the nebula) shows through.
         using (paper.Box("proj_content_bg")
             .Size(width, height)
+            .BackgroundColor(contentStyle?.Background ?? Color.Transparent)
+            .TabIndex(0)
             .OnClick(0, (_, _) => Selection.Clear())
             .Enter())
         {
+            var navigationEntries = isList ? BuildListNavigationEntries(entries) : entries;
+            bool searchHandoff = AcceptSearchResultFocus(paper, navigationEntries);
             // Remember that the mouse is over the content background the central drop
             // dispatcher uses this as a fallback ("drop on empty content area" means drop
             // into the currently-open folder).
@@ -847,7 +1080,8 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
             BuildBackgroundContextMenu(paper, "proj_content_bg_ctx");
 
             // Project keyboard shortcuts
-            if (paper.IsParentHovered && !ShortcutManager.IsRebinding)
+            if (!searchHandoff && !paper.WantsCaptureKeyboard
+                && (paper.IsParentHovered || paper.IsParentFocusWithin) && !ShortcutManager.IsRebinding)
             {
                 if (ShortcutManager.IsPressed("Project/Delete"))
                     DeleteSelectedItems();
@@ -858,13 +1092,26 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                 }
                 else if (ShortcutManager.IsPressed("Project/Duplicate"))
                     DuplicateSelectedItems();
+                else if (ShortcutManager.IsPressed("Project/Cut"))
+                    CopySelectedItems(cut: true);
+                else if (ShortcutManager.IsPressed("Project/Copy"))
+                    CopySelectedItems(cut: false);
+                else if (ShortcutManager.IsPressed("Project/Paste"))
+                    PasteClipboard(_currentFolder);
                 else if (ShortcutManager.IsPressed("Project/SelectAll"))
                 {
                     Selection.Clear();
                     foreach (var it in entries) Selection.AddToSelection(it);
                 }
-                else if (!paper.WantsCaptureKeyboard)
-                    HandleArrowNavigation(paper, entries, width, isList);
+                else
+                {
+                    HandleArrowNavigation(paper, navigationEntries, width, isList);
+                    if (paper.InputString.Count > 0)
+                    {
+                        var characterEntries = isList ? navigationEntries : BuildGridCharacterEntries(entries);
+                        HandleCharacterOffsetSelection(paper, characterEntries, entries, width, isList);
+                    }
+                }
             }
 
             // While any drag is active, show a banner at the top of the content area
@@ -914,7 +1161,7 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                                 paper.Box("proj_empty")
                                     .Height(60)
                                     .Text(Loc.Get("project.folder_empty"), font)
-                                    .TextColor(EditorTheme.Ink300)
+                                    .TextColor(contentStyle?.EmptyText ?? EditorTheme.Ink300)
                                     .FontSize(EditorTheme.FontSizeSmall)
                                     .Alignment(TextAlignment.MiddleCenter);
                             }
@@ -976,22 +1223,11 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
             .IsSelected(i => Selection.IsSelected(visible[i].item))
             .SelectionFocused(_contentSelectionFocused)
             .OnSelectModified((i, ctrl, shift) => Selection.HandleListClick(visible[i].item, flatObjects, i, ctrl, shift))
-            .OnRowActivate(i =>
-            {
-                var it = visible[i].item;
-                if (it.IsFolder) NavigateTo(it.RelativePath);
-                else if (it.Subs.Count > 0)
-                {
-                    if (_expandedAssets.Contains(it.Guid)) _expandedAssets.Remove(it.Guid);
-                    else _expandedAssets.Add(it.Guid);
-                }
-                else if (!EditorSceneManager.HandleAssetDoubleClick(it.RelativePath, it.Guid))
-                    OpenWithSystem(it); // no registered handler: open with the OS association, like Unity
-            })
+            .OnRowActivate(i => OpenAsset(visible[i].item))
             .OnRowContext(i =>
             {
                 var it = visible[i].item;
-                if (!Selection.IsSelected(it)) Selection.AddToSelection(it);
+                SelectContextTarget(it);
                 Origami.ContextMenu((float)paper.PointerPos.X, (float)paper.PointerPos.Y, ItemContextMenu(it));
             })
             .OnRowDragStart(i =>
@@ -1044,12 +1280,8 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
             else if (hasSubs)
                 paper.Box(UiId.Underscore("proj_tccar", id)).Width(15).Height(TableRowH)
                     .StopEventPropagation()
-                    .OnClick(item.Guid, (g, _) =>
-                    {
-                        if (_expandedAssets.Contains(g)) _expandedAssets.Remove(g);
-                        else _expandedAssets.Add(g);
-                    })
-                    .Icon(paper, expanded ? EditorIcons.ChevronDown_I : EditorIcons.ChevronRight_I, EditorTheme.InkDim, size: 11f);
+                    .OnClick(item.Guid, (g, _) => ToggleSubAssetExpansion(g))
+                    .Icon(paper, ProjectSubAssetDisclosureIcons.Get(expanded, paper.DpiScale), Color.White, size: 16f);
             else
                 paper.Box(UiId.Underscore("proj_tcsp", id)).Width(15).Height(TableRowH).IsNotInteractable();
 
@@ -1102,6 +1334,23 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
         }
     }
 
+    internal static void SelectContextTarget(ContentItem item)
+    {
+        // Preserve an existing range only when the context target belongs to it.
+        if (!Selection.IsSelected(item)) Selection.Select(item);
+    }
+
+    internal static bool CanModifySelectedFiles()
+    {
+        var selected = Selection.Selected;
+        if (selected.Count == 0) return false;
+        for (int i = 0; i < selected.Count; i++)
+            if (selected[i] is not ContentItem { IsSubAsset: false } item
+                || string.IsNullOrEmpty(item.RelativePath) || IsPackagesTreePath(item.RelativePath))
+                return false;
+        return true;
+    }
+
     private void BuildItemContextMenu(Paper paper, string id, ContentItem item, bool inTree = false)
         => Origami.RightClickMenu(paper, id, ItemContextMenu(item, inTree));
 
@@ -1109,9 +1358,10 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
     // Origami.ContextMenu at a point - the table opens it from OnRowContext).
     private Action<ContextBuilder> ItemContextMenu(ContentItem item, bool inTree = false) => builder =>
         {
-            // Right-click should select the item if not already selected
-            if (!Selection.IsSelected(item))
-                Selection.AddToSelection(item);
+            Instance = this;
+            DockSpace.SetFocusedPanel(this);
+            SelectContextTarget(item);
+            bool canModify = CanModifySelectedFiles();
 
             bool isMulti = Selection.Count > 1;
             bool isRoot = string.IsNullOrEmpty(item.RelativePath);
@@ -1133,17 +1383,38 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                     builder.Item(sourceLine, () => { }, enabled: false);
             }
 
-            if (item.IsFolder)
-                builder.Item(Loc.Get("launcher.open"), () => NavigateTo(item.RelativePath), icon: EditorIcons.FolderOpen);
-            else
-                builder.Item(Loc.Get("launcher.open"), () => OpenWithSystem(item), icon: EditorIcons.FolderOpen);
+            builder.Item(Loc.Get("launcher.open"), () => OpenAsset(item), icon: EditorIcons.FolderOpen);
             builder.Item(Loc.Get("project.show_in_explorer"), () => ShowInExplorer(item), icon: EditorIcons.FolderTree);
             builder.Item(Loc.Get("context.properties"), () => Panels.PropertiesPanel.Open(item), icon: EditorIcons.Sliders);
 
             if (!isPkgTree)
             {
                 builder.Separator();
+                builder.Item("Cut", () => CopySelectedItems(cut: true), enabled: canModify, icon: EditorIcons.Scissors);
+                builder.Item("Copy", () => CopySelectedItems(cut: false), enabled: canModify, icon: EditorIcons.Copy);
+                builder.Item("Duplicate", DuplicateSelectedItems, enabled: !isRoot && canModify, icon: EditorIcons.Copy);
+                string pasteFolder = item.IsFolder
+                    ? item.RelativePath
+                    : Path.GetDirectoryName(item.RelativePath)?.Replace('\\', '/') ?? "";
+                builder.Item("Paste", () => PasteClipboard(pasteFolder), enabled: CanPasteClipboard(pasteFolder), icon: EditorIcons.Paste);
+            }
+
+            if (item.IsFolder && !isRoot && !isPkgTree)
+            {
+                var favoriteProject = Project.Current;
+                var guid = EditorAssetBackend.Instance?.GetEntry(item.RelativePath)?.Guid ?? Guid.Empty;
+                bool favorite = guid != Guid.Empty && Project.Current?.FolderFavorites.Contains(guid) == true;
+                builder.Item(Loc.Get(favorite ? "project.remove_favorite" : "project.add_favorite"),
+                    () => { if (ReferenceEquals(favoriteProject, Project.Current)) { if (favorite) RemoveFolderFavorite(guid); else AddFolderFavoriteByGuid(guid); } },
+                    enabled: favorite ? Project.Current?.FolderFavorites.CanWrite == true : CanAddFolderFavorite(item.RelativePath), icon: EditorIcons.Star);
+            }
+
+            if (!isPkgTree)
+            {
+                builder.Separator();
                 builder.Submenu(Loc.Get("project.create"), sub => MenuItemAttribute.BuildContextMenu(sub, "Assets/Create"), icon: EditorIcons.FileCirclePlus);
+                string importFolder = item.IsFolder ? item.RelativePath : Path.GetDirectoryName(item.RelativePath)?.Replace('\\', '/') ?? "";
+                builder.Item(Loc.Get("project.import_new_asset"), () => ImportNewAsset(importFolder), icon: EditorIcons.FileArrowUp);
             }
 
             builder.Separator();
@@ -1163,6 +1434,25 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                     foreach (var sel in Selection.GetSelected<ContentItem>())
                         if (sel.Guid != Guid.Empty) db.Reimport(sel.Guid);
                 }, icon: EditorIcons.ArrowsRotate);
+
+            if (!item.IsFolder && !item.IsSubAsset && EditorAssetBackend.Instance is { } materialDb)
+            {
+                var materialSources = SelectedMaterialSourceGuids(materialDb);
+                builder.Item("Extract Materials", () =>
+                {
+                    var extracted = ProjectAssetActions.ExtractMaterials(materialDb, materialSources);
+                    if (extracted.Count > 0)
+                        InvalidateContentCache();
+                }, enabled: materialSources.Count > 0, icon: EditorIcons.Palette);
+            }
+
+            if (!item.IsFolder && item.Guid != Guid.Empty)
+            {
+                var dependencyGuids = SelectDependencyGuids(EditorAssetBackend.Instance?.Dependencies,
+                    Selection.GetSelected<ContentItem>().Select(static selected => selected.Guid));
+                builder.Item("Select Dependencies", () => SelectDependencyItems(dependencyGuids),
+                    enabled: dependencyGuids.Count > 0, icon: EditorIcons.Link);
+            }
 
             if (!isPkgTree)
             {
@@ -1186,9 +1476,33 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                 }, icon: EditorIcons.FileZipper);
 
                 builder.Separator();
-                builder.Item(Loc.Get("project.delete"), () => DeleteSelectedItems(), enabled: !isRoot, danger: true, icon: EditorIcons.Trash);
+                builder.Item(Loc.Get("project.delete"), () => DeleteSelectedItems(), enabled: canModify, danger: true, icon: EditorIcons.Trash);
             }
         };
+
+    private List<Guid> SelectedMaterialSourceGuids(EditorAssetBackend db)
+    {
+        var result = new List<Guid>();
+        foreach (ContentItem selected in Selection.GetSelected<ContentItem>())
+        {
+            if (selected.IsFolder || selected.IsSubAsset || selected.Guid == Guid.Empty) continue;
+            if (ProjectAssetActions.HasExtractableMaterials(db, selected.Guid))
+                result.Add(selected.Guid);
+        }
+        return result;
+    }
+
+    private void InvalidateContentCache()
+    {
+        _entriesStamp = long.MinValue;
+        _gridItemObjectsStamp = long.MinValue;
+        _subObjectsCache.Clear();
+        _gridRows.Reset();
+        _visibleRows.Clear();
+        _flatSelectionObjects.Clear();
+        _listNavigationEntries.Clear();
+        _gridCharacterEntries.Clear();
+    }
 
     private void paper_SetClipboard(string text) => _paper?.SetClipboard(text);
 
@@ -1202,6 +1516,7 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                 : Path.GetFileName(relativePath),
             RelativePath = relativePath,
             IsFolder = true,
+            Guid = EditorAssetBackend.Instance?.PathToGuid(relativePath) ?? Guid.Empty,
             Icon = FolderNodeIcon(relativePath).Glyph,
             TypeLabel = IsPackageRoot(relativePath) ? "Package" : "Folder"
         };
@@ -1212,6 +1527,8 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
     {
         Origami.RightClickMenu(paper, id, builder =>
         {
+            Instance = this;
+            DockSpace.SetFocusedPanel(this);
             string folder = _currentFolder;
             bool inPackages = IsPackagesTreePath(folder);
 
@@ -1219,6 +1536,9 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
             {
                 builder.Submenu(Loc.Get("project.create"), sub => MenuItemAttribute.BuildContextMenu(sub, "Assets/Create"), icon: EditorIcons.FileCirclePlus);
                 builder.Separator();
+                builder.Item(Loc.Get("project.import_new_asset"), () => ImportNewAsset(folder), icon: EditorIcons.FileArrowUp);
+                builder.Separator();
+                builder.Item("Paste", () => PasteClipboard(folder), enabled: CanPasteClipboard(folder), icon: EditorIcons.Paste);
             }
 
             builder.Item(Loc.Get("project.show_in_explorer"), () =>
@@ -1238,6 +1558,21 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                 Runtime.Debug.Log("[AssetDatabase] Reimported all assets.");
             }, icon: EditorIcons.ArrowsRotate);
         });
+    }
+
+    private void ImportNewAsset(string destinationFolder)
+    {
+        if (Project.Current is not { } project || IsPackagesTreePath(destinationFolder)) return;
+
+        EditorApplication.OpenFileDialog(FileDialogMode.Open, sourcePath =>
+        {
+            if (string.IsNullOrWhiteSpace(sourcePath)) return;
+            if (AssetDropImporter.TryImport(project, destinationFolder, sourcePath, importImmediately: true) is not { } path) return;
+            InvalidateContentCache();
+            var guid = EditorAssetBackend.Instance!.PathToGuid(path);
+            Selection.Select(new ContentItem { Name = Path.GetFileName(path), RelativePath = path, Guid = guid });
+            Selection.Ping(guid);
+        }, project.AssetsPath);
     }
 
     private void OnCreated(string relativePath)
@@ -1274,11 +1609,10 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
         int cols = isList ? 1 : Math.Max(1, (int)((width - 18f) / (cellSize + 6f)));
         int step = dx != 0 ? dx : dy * cols;
 
-        var active = Selection.GetActiveAs<ContentItem>();
+        var active = Selection.ActiveObject;
         int idx = -1;
-        if (active != null)
-            for (int i = 0; i < entries.Count; i++)
-                if (entries[i].Equals(active)) { idx = i; break; }
+        for (int i = 0; i < entries.Count; i++)
+            if (IsActiveSearchResult(entries[i], active)) { idx = i; break; }
         int next = idx < 0 ? 0 : Math.Clamp(idx + step, 0, entries.Count - 1);
         if (next == idx) return;
 
@@ -1294,8 +1628,169 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
     }
 
     /// <summary>
-    /// Ctrl+D: copy each selected file/folder next to itself under a unique name. The .meta is NOT
-    /// copied, so the import mints a fresh GUID for the duplicate (folders copied recursively).
+    /// Unity ProjectBrowser's ObjectListArea selects the next visible asset whose name starts
+    /// with a typed character. The Paper queue belongs to this surface and is only consumed here
+    /// while the content collection owns keyboard input, so search/rename/text controls keep their
+    /// normal text handling.
+    /// </summary>
+    private readonly List<ContentItem> _gridCharacterEntries = new();
+
+    private List<ContentItem> BuildGridCharacterEntries(IReadOnlyList<ContentItem> entries)
+    {
+        _gridCharacterEntries.Clear();
+        for (int i = 0; i < entries.Count; i++)
+        {
+            ContentItem item = entries[i];
+            _gridCharacterEntries.Add(item);
+            if (item.Subs.Count > 0 && _expandedAssets.Contains(item.Guid))
+                _gridCharacterEntries.AddRange(item.Subs);
+        }
+        return _gridCharacterEntries;
+    }
+
+    private void HandleCharacterOffsetSelection(Paper paper, IReadOnlyList<ContentItem> entries,
+        IReadOnlyList<ContentItem> layoutEntries, float width, bool isList)
+    {
+        if (paper.InputString.Count == 0) return;
+
+        bool modified = paper.IsKeyDown(PaperKey.LeftControl) || paper.IsKeyDown(PaperKey.RightControl)
+            || paper.IsKeyDown(PaperKey.LeftAlt) || paper.IsKeyDown(PaperKey.RightAlt);
+        while (paper.InputString.Count > 0)
+        {
+            char character = paper.InputString.Dequeue();
+            if (modified || char.IsControl(character) || char.IsWhiteSpace(character)) continue;
+
+            int next = FindCharacterOffsetSelectionIndex(entries, Selection.ActiveObject, character, _showExtensions);
+            if (next < 0) continue;
+
+            Selection.Select(entries[next]);
+            RevealCharacterOffsetSelection(entries[next], next, layoutEntries, paper, width, isList);
+        }
+    }
+
+    /// <summary>Resolve one character against the supplied visible ordering. The active item is
+    /// skipped until the search wraps, matching Unity's repeat-to-cycle behavior.</summary>
+    internal static int FindCharacterOffsetSelectionIndex(IReadOnlyList<ContentItem> entries,
+        object? active, char character, bool showExtensions)
+    {
+        if (entries.Count == 0 || char.IsControl(character) || char.IsWhiteSpace(character)) return -1;
+
+        int activeIndex = -1;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (IsActiveSearchResult(entries[i], active))
+            {
+                activeIndex = i;
+                break;
+            }
+        }
+
+        string prefix = character.ToString();
+        for (int offset = 1; offset <= entries.Count; offset++)
+        {
+            int index = activeIndex < 0
+                ? offset - 1
+                : (activeIndex + offset) % entries.Count;
+            ContentItem item = entries[index];
+            string name = showExtensions || item.IsFolder || item.IsSubAsset
+                ? item.Name
+                : Path.GetFileNameWithoutExtension(item.Name);
+            if (name.StartsWith(prefix, StringComparison.CurrentCultureIgnoreCase))
+                return index;
+        }
+
+        return -1;
+    }
+
+    private void RevealCharacterOffsetSelection(ContentItem selected, int index,
+        IReadOnlyList<ContentItem> layoutEntries, Paper paper, float width, bool isList)
+    {
+        if (isList)
+        {
+            // TableBuilder hosts its fixed-row body in the `${id}_sv` scroll view.
+            float listRowTop = index * (TableRowH + 1f);
+            Origami.ScrollTo("proj_table_sv", new Float2(0, Math.Max(0, listRowTop)));
+            return;
+        }
+
+        int columns;
+        float rowTop;
+        float cellSize = _thumbnailSize + 8f;
+        var key = new ProjectGridRowTable.Key(_entriesStamp, cellSize, width,
+            paper.DisplayFramebufferScale.Y, _showExtensions);
+        bool hasExpandedDrawer = false;
+        for (int i = 0; i < layoutEntries.Count; i++)
+            if (layoutEntries[i].Subs.Count > 0 && _expandedAssets.Contains(layoutEntries[i].Guid))
+            {
+                hasExpandedDrawer = true;
+                break;
+            }
+
+        int gridIndex = -1;
+        for (int i = 0; i < layoutEntries.Count; i++)
+        {
+            bool matches = selected.IsSubAsset
+                ? layoutEntries[i].Guid == selected.ParentGuid
+                : layoutEntries[i].Equals(selected);
+            if (matches) { gridIndex = i; break; }
+        }
+        if (gridIndex < 0) return;
+
+        if (_gridRows.IsValidFor(key) && !hasExpandedDrawer)
+        {
+            columns = Math.Max(1, _gridRows.Columns);
+            rowTop = _gridRows.RowTop(gridIndex / columns);
+        }
+        else
+        {
+            columns = Math.Max(1, (int)MathF.Floor((width - 18f + GridGapX) / (cellSize + GridGapX)));
+            rowTop = hasExpandedDrawer
+                ? EstimateExpandedGridSelectionTop(layoutEntries, gridIndex, columns, cellSize, width, selected.IsSubAsset)
+                : (gridIndex / columns) * (cellSize + GridCellStyle.LabelHeight + 21f + GridGapY);
+        }
+
+        float targetY = GridContentOffset + rowTop;
+        Origami.ScrollTo("proj_content", new Float2(0, Math.Max(0, targetY)));
+    }
+
+    private float EstimateExpandedGridSelectionTop(IReadOnlyList<ContentItem> entries,
+        int targetIndex, int columns, float cellSize, float width, bool revealDrawer)
+    {
+        float cardHeight = cellSize + GridCellStyle.LabelHeight + 21f;
+        float y = 0f;
+        int cardsInRow = 0;
+        float target = 0f;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (cardsInRow == columns)
+            {
+                y += cardHeight + GridGapY;
+                cardsInRow = 0;
+            }
+
+            if (i == targetIndex) target = y;
+            cardsInRow++;
+
+            ContentItem item = entries[i];
+            if (item.Subs.Count == 0 || !_expandedAssets.Contains(item.Guid)) continue;
+
+            y += cardHeight + GridGapY;
+            if (i == targetIndex && revealDrawer) target = y;
+            cardsInRow = 0;
+
+            // Drawer cards are 62px wide with 12px horizontal margins; estimate the wrapped
+            // rows from the same grid viewport width used by the drawer's parent panel.
+            int subColumns = Math.Max(1, (int)MathF.Floor((width - 45f) / 74f));
+            int drawerRows = (item.Subs.Count + subColumns - 1) / subColumns;
+            y += 58f + drawerRows * 78f + GridGapY;
+        }
+        return target;
+    }
+
+    /// <summary>
+    /// Ctrl+D: copy each selected file/folder next to itself under a unique name. Main files
+    /// preserve their companion settings/labels with a new GUID. Folders use a staged tree copy
+    /// with new main/sub identities and schema-aware internal reference remapping.
     /// An imported AnimationClip sub-asset is extracted as a standalone .anim in its model's
     /// sibling Animations folder instead of copying the parent model.
     /// </summary>
@@ -1304,6 +1799,7 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
         var db = EditorAssetBackend.Instance;
         if (db == null || Project.Current == null) return;
         int copied = 0;
+        var newSelections = new List<ContentItem>();
         foreach (var sel in Selection.GetSelected<ContentItem>().ToList())
         {
             if (string.IsNullOrEmpty(sel.RelativePath)) continue;
@@ -1330,21 +1826,28 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
             }
 
             string srcAbs = Path.Combine(Project.Current.AssetsPath, sel.RelativePath);
-            string parentAbs = Path.GetDirectoryName(srcAbs)!;
             try
             {
                 if (sel.IsFolder && Directory.Exists(srcAbs))
                 {
-                    string unique = AssetCreateMenu.FindUniqueName(parentAbs, sel.Name, "");
-                    CopyDirectoryWithoutMeta(srcAbs, Path.Combine(parentAbs, unique));
-                    copied++;
+                    var result = db.DuplicateAssetDirectory(sel.RelativePath);
+                    if (result.SourceTreePublished)
+                    {
+                        copied++;
+                        newSelections.Add(new ContentItem { Name = Path.GetFileName(result.Path!), RelativePath = result.Path!,
+                            Guid = result.Guid, IsFolder = true, Icon = EditorIcons.Folder, TypeLabel = "Folder" });
+                    }
+                    if (result.Error != null)
+                        Runtime.Debug.LogWarning($"Duplicate {(result.SourceTreePublished ? "created but import failed" : "failed")} for '{sel.RelativePath}': {result.Error}");
                 }
                 else if (File.Exists(srcAbs))
                 {
-                    string unique = AssetCreateMenu.FindUniqueName(parentAbs,
-                        Path.GetFileNameWithoutExtension(sel.Name), Path.GetExtension(sel.Name));
-                    File.Copy(srcAbs, Path.Combine(parentAbs, unique));
-                    copied++;
+                    var result = db.DuplicateAssetFile(sel.RelativePath);
+                    if (result.Created) copied++;
+                    if (result.Created) newSelections.Add(new ContentItem { Name = Path.GetFileName(result.Path!), RelativePath = result.Path!,
+                        Guid = result.Guid, Icon = EditorIcons.File });
+                    if (result.Error != null)
+                        Runtime.Debug.LogWarning($"Duplicate {(result.Created ? "created but import failed" : "failed")} for '{sel.RelativePath}': {result.Error}");
                 }
             }
             catch (Exception ex)
@@ -1353,34 +1856,123 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
             }
         }
         if (copied > 0)
+        {
             db.InvalidateFolderIndex();
+            if (newSelections.Count > 0)
+            {
+                Selection.Select(newSelections[0]);
+                for (int i = 1; i < newSelections.Count; i++) Selection.AddToSelection(newSelections[i]);
+            }
+        }
     }
 
-    private static void CopyDirectoryWithoutMeta(string srcDir, string dstDir)
+    private void CopySelectedItems(bool cut)
     {
-        Directory.CreateDirectory(dstDir);
-        foreach (string file in Directory.GetFiles(srcDir))
+        if (!CanModifySelectedFiles()) return;
+        _assetClipboard.Clear();
+        foreach (var item in Selection.GetSelected<ContentItem>())
         {
-            if (file.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)) continue;
-            File.Copy(file, Path.Combine(dstDir, Path.GetFileName(file)));
+            if (item.IsSubAsset || string.IsNullOrEmpty(item.RelativePath)
+                || IsPackagesTreePath(item.RelativePath)) continue;
+            _assetClipboard.Add(item.RelativePath.Replace('\\', '/').TrimEnd('/'));
         }
-        foreach (string dir in Directory.GetDirectories(srcDir))
-            CopyDirectoryWithoutMeta(dir, Path.Combine(dstDir, Path.GetFileName(dir)));
+        _assetClipboardCut = cut && _assetClipboard.Count > 0;
+    }
+
+    private static bool CanPasteClipboard(string destinationFolder)
+    {
+        if (_assetClipboard.Count == 0 || IsPackagesTreePath(destinationFolder)) return false;
+        if (Project.Current == null) return false;
+        string destination = string.IsNullOrEmpty(destinationFolder)
+            ? Project.Current.AssetsPath
+            : Path.Combine(Project.Current.AssetsPath, destinationFolder);
+        return Directory.Exists(destination);
+    }
+
+    /// <summary>Paste Project assets into a folder. Copy creates a new asset family first;
+    /// cut moves the original through AssetUndo so both paths remain undoable.</summary>
+    private void PasteClipboard(string destinationFolder)
+    {
+        if (!CanPasteClipboard(destinationFolder)) return;
+        var db = EditorAssetBackend.Instance;
+        if (db == null || Project.Current == null) return;
+        destinationFolder = (destinationFolder ?? "").Replace('\\', '/').TrimEnd('/');
+        int changed = 0;
+        var pasted = new List<ContentItem>();
+        foreach (string source in _assetClipboard.ToArray())
+        {
+            if (IsPackagesTreePath(source)) continue;
+            string sourceAbs = Path.Combine(Project.Current.AssetsPath, source);
+            bool folder = Directory.Exists(sourceAbs) && !File.Exists(sourceAbs);
+            if (!folder && !File.Exists(sourceAbs)) continue;
+            string sourceName = Path.GetFileName(source);
+            string sourceDirectory = Path.GetDirectoryName(source)?.Replace('\\', '/') ?? "";
+            string destinationAbs = string.IsNullOrEmpty(destinationFolder)
+                ? Project.Current.AssetsPath
+                : Path.Combine(Project.Current.AssetsPath, destinationFolder);
+            if (_assetClipboardCut && sourceDirectory.Equals(destinationFolder, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            string destinationName = AssetCreateMenu.FindUniqueName(destinationAbs,
+                folder ? sourceName : Path.GetFileNameWithoutExtension(sourceName),
+                folder ? "" : Path.GetExtension(sourceName));
+            string destinationPath = string.IsNullOrEmpty(destinationFolder)
+                ? destinationName : destinationFolder + "/" + destinationName;
+
+            string? pastedPath = null;
+            if (_assetClipboardCut)
+            {
+                pastedPath = folder
+                    ? (AssetUndo.MoveFolder(source, destinationPath) ? destinationPath : null)
+                    : (AssetUndo.MoveAsset(source, destinationPath) ? destinationPath : null);
+            }
+            else
+            {
+                // Duplicate beside the source to reuse the backend's GUID/meta/reference-aware
+                // copy implementation, then move the new family to the requested destination.
+                if (folder)
+                {
+                    var result = db.DuplicateAssetDirectory(source);
+                    if (result.SourceTreePublished && result.Path != null
+                        && (result.Path.Equals(destinationPath, StringComparison.OrdinalIgnoreCase)
+                            || AssetUndo.MoveFolder(result.Path, destinationPath))) pastedPath = destinationPath;
+                }
+                else
+                {
+                    var result = db.DuplicateAssetFile(source);
+                    if (result.Created && result.Path != null
+                        && (result.Path.Equals(destinationPath, StringComparison.OrdinalIgnoreCase)
+                            || AssetUndo.MoveAsset(result.Path, destinationPath))) pastedPath = destinationPath;
+                }
+            }
+
+            if (pastedPath == null) continue;
+            changed++;
+            pasted.Add(new ContentItem { Name = Path.GetFileName(pastedPath), RelativePath = pastedPath,
+                IsFolder = folder, Icon = folder ? EditorIcons.Folder : EditorIcons.File });
+        }
+
+        if (_assetClipboardCut && changed > 0)
+        {
+            _assetClipboard.Clear();
+            _assetClipboardCut = false;
+        }
+        db.InvalidateFolderIndex();
+        if (pasted.Count > 0)
+            Selection.Select(pasted[0]);
     }
 
     private void DeleteSelectedItems()
     {
-        var selected = Selection.GetSelected<ContentItem>()
-            .Where(s => !string.IsNullOrEmpty(s.RelativePath) && !IsPackagesTreePath(s.RelativePath))
-            .ToList();
+        if (!CanModifySelectedFiles() || EditorAssetBackend.Instance is not { } db) return;
+        var selected = DeduplicateDeleteTargets(Selection.GetSelected<ContentItem>());
         if (selected.Count == 0) return;
 
         string names = selected.Count == 1 ? selected[0].Name : Loc.Get("project.item_count", new { count = selected.Count });
 
         Origami.Confirm(Loc.Get("dialog.delete_assets"), Loc.Get("project.delete_confirm_body", new { names = names }), () =>
         {
-            var db = EditorAssetBackend.Instance;
-            if (db == null) return;
+            if (!ReferenceEquals(db, EditorAssetBackend.Instance)) return;
             foreach (var sel in selected)
             {
                 if (string.IsNullOrEmpty(sel.RelativePath)) continue;
@@ -1419,15 +2011,120 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                     db.DeleteAsset(sel.RelativePath);
                 }
             }
+            db.InvalidateFolderIndex();
             Selection.Clear();
         });
+    }
+
+    internal static List<ContentItem> DeduplicateDeleteTargets(IEnumerable<ContentItem> items)
+    {
+        var list = new List<ContentItem>();
+        var folders = new List<string>();
+        foreach (var item in items)
+        {
+            if (string.IsNullOrEmpty(item.RelativePath) || item.IsSubAsset || IsPackagesTreePath(item.RelativePath))
+                continue;
+            list.Add(item);
+            if (item.IsFolder)
+                folders.Add(item.RelativePath.Replace('\\', '/').TrimEnd('/') + "/");
+        }
+        if (folders.Count == 0) return list;
+
+        var filtered = new List<ContentItem>(list.Count);
+        for (int i = 0; i < list.Count; i++)
+        {
+            string norm = list[i].RelativePath.Replace('\\', '/').TrimEnd('/');
+            bool coveredByParent = false;
+            for (int f = 0; f < folders.Count; f++)
+            {
+                if (norm.StartsWith(folders[f], StringComparison.OrdinalIgnoreCase))
+                {
+                    coveredByParent = true;
+                    break;
+                }
+            }
+            if (!coveredByParent) filtered.Add(list[i]);
+        }
+        return filtered;
+    }
+
+    internal static HashSet<Guid> SelectDependencyGuids(DependencyGraph? graph, IEnumerable<Guid> roots)
+    {
+        var rootSet = new HashSet<Guid>();
+        foreach (Guid root in roots)
+            if (root != Guid.Empty) rootSet.Add(root);
+        if (graph == null || rootSet.Count == 0) return new HashSet<Guid>();
+
+        var dependencies = graph.GetTransitiveDependencies(rootSet);
+        dependencies.ExceptWith(rootSet);
+        dependencies.Remove(Guid.Empty);
+        return dependencies;
+    }
+
+    private void SelectDependencyItems(IReadOnlyCollection<Guid> guids)
+    {
+        var db = EditorAssetBackend.Instance;
+        if (db == null || guids.Count == 0) return;
+
+        Selection.Clear();
+        Guid first = Guid.Empty;
+        foreach (Guid guid in guids)
+        {
+            ContentItem? item = CreateContentItemForGuid(db, guid);
+            if (item == null) continue;
+            if (first == Guid.Empty) first = guid;
+            Selection.AddToSelection(item);
+        }
+        if (first != Guid.Empty)
+            Selection.Ping(first);
+    }
+
+    private static ContentItem? CreateContentItemForGuid(EditorAssetBackend db, Guid guid)
+    {
+        AssetEntry? entry = db.GetEntry(guid);
+        if (entry != null)
+        {
+            string name = Path.GetFileName(entry.Path);
+            string ext = Path.GetExtension(name).ToLowerInvariant();
+            return new ContentItem
+            {
+                Name = name,
+                RelativePath = entry.Path,
+                Guid = entry.Guid,
+                Icon = GetFileIcon(ext),
+                TypeLabel = entry.MainAssetType?.Name ?? AssetTypeStyles.TypeNameForExtension(ext) ?? ext.TrimStart('.').ToUpperInvariant(),
+                IsFolder = entry.IsFolder,
+                Modified = new DateTime(entry.LastModifiedTicks, DateTimeKind.Utc),
+            };
+        }
+
+        if (!db.TryGetParentGuid(guid, out Guid parentGuid)) return null;
+        AssetEntry? parent = db.GetEntry(parentGuid);
+        if (parent?.SubAssets == null) return null;
+        foreach (SubAssetEntry sub in parent.SubAssets)
+        {
+            if (sub.Guid != guid) continue;
+            Type? type = sub.Type;
+            return new ContentItem
+            {
+                Name = sub.Name,
+                RelativePath = $"{parent.Path}#{sub.Name}",
+                Guid = sub.Guid,
+                ParentGuid = parent.Guid,
+                IsSubAsset = true,
+                Icon = GetSubAssetIcon(type),
+                TypeLabel = type?.Name ?? "Unknown",
+                Modified = new DateTime(parent.LastModifiedTicks, DateTimeKind.Utc),
+            };
+        }
+        return null;
     }
 
     // Renaming a .cs file only renames the file, not the class it declares, breaking the file-name =
     // class-name convention and every serialized reference to that component type. Disabled until proper
     // script renaming (rename the class + serialized type aliasing) is supported.
     private static bool CanRename(ContentItem item)
-        => !IsPackagesTreePath(item.RelativePath)
+        => !item.IsSubAsset && !IsPackagesTreePath(item.RelativePath)
            && (item.IsFolder || !string.Equals(Path.GetExtension(item.Name), ".cs", StringComparison.OrdinalIgnoreCase));
 
     private void StartRename(ContentItem item, bool inTree = false)
@@ -1540,14 +2237,64 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
         return null;
     }
 
-    private static void OpenWithSystem(ContentItem item)
+    // Registered editors own source/code formats. Only indexed media files can fall
+    // through to the desktop association. A sub-asset's display name is never a file path.
+    internal static bool TryGetExternalMediaPath(ContentItem item, out string path)
     {
-        if (!TryResolveAbsoluteItemPath(item.RelativePath, out string absPath)) return;
-        try
+        path = "";
+        if (item.IsFolder || item.IsSubAsset || item.Guid == Guid.Empty
+            || EditorAssetBackend.Instance is not { } db
+            || db.GuidToPath(item.Guid) != item.RelativePath
+            || !db.TryGetSourcePath(item.Guid, out var source)) return false;
+        switch (Path.GetExtension(source).ToLowerInvariant())
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(absPath) { UseShellExecute = true });
+            case ".png": case ".jpg": case ".jpeg": case ".tga": case ".bmp":
+            case ".gif": case ".tif": case ".tiff": case ".psd": case ".exr": case ".hdr":
+            case ".wav": case ".mp3": case ".ogg": case ".flac": case ".aif": case ".aiff":
+            case ".mp4": case ".mov": case ".webm":
+                path = source;
+                return true;
+            default: return false;
         }
-        catch { }
+    }
+
+    internal void OpenAsset(ContentItem item)
+    {
+        if (item.IsFolder)
+        {
+            if (!ToggleOneColumnItem(item)) NavigateTo(item.RelativePath);
+            return;
+        }
+
+        if (item.IsSubAsset)
+        {
+            // Resolve by GUID and type even when a mesh or material name ends in ".anim".
+            if (EditorAssetBackend.Instance is { } db)
+                foreach (var sub in db.GetSubAssets(item.ParentGuid))
+                    if (sub.Guid == item.Guid && sub.Type == typeof(AnimationClip)
+                        && EditorSceneManager.OpenAnimationClip(item.Guid)) return;
+        }
+        else
+        {
+            if (EditorSceneManager.HandleAssetDoubleClick(item.RelativePath, item.Guid)) return;
+            if (item.HasSubAssets || item.Subs.Count != 0)
+            {
+                if (!ToggleOneColumnItem(item)) ToggleSubAssetExpansion(item.Guid);
+                return;
+            }
+            if (TryGetExternalMediaPath(item, out string source))
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(source) { UseShellExecute = true });
+                    return;
+                }
+                catch (Exception ex) { Debug.LogWarning($"Could not open '{item.RelativePath}': {ex.Message}"); }
+            }
+        }
+
+        if (!Selection.IsSelected(item)) Selection.Select(item);
+        EditorApplication.Instance?.OpenPanel(typeof(InspectorPanel));
     }
 
     private static void ShowInExplorer(ContentItem item)
@@ -1573,23 +2320,171 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
         return _gridItemObjects;
     }
 
-    private const float GridGapX = 6f;
+    private const float GridGapX = GridCellStyle.MinimumHorizontalSpacing;
+    private const float GridGapY = GridCellStyle.VerticalSpacing;
+
+    // The expanded grid uses the same visual stream as Unity's ObjectListArea: main assets and
+    // their sub-assets are ordinary wrap cells, with a background band painted beneath each
+    // contiguous sub-asset run. These buffers are reused because the Project panel can redraw every
+    // frame while previews finish importing.
+    private readonly List<ContentItem> _gridVisualItems = new();
+    private readonly List<bool> _subAssetGridItemFlags = new();
+    private readonly List<Rect> _subAssetGridCellRects = new();
+    private readonly List<ProjectSubAssetGridBand> _subAssetGridBands = new();
+
+    internal readonly record struct ProjectSubAssetGridBand(
+        int FirstIndex, int LastIndex, Rect LeftCap, Rect Middle, Rect RightCap, bool Continued);
+
+    /// <summary>Builds Unity ObjectListArea's per-row left/middle/right sub-asset band geometry
+    /// from the actual laid-out cell rectangles. A row that reaches the next row with more
+    /// sub-assets uses the open-ended right cap; all other runs close.</summary>
+    internal static void BuildSubAssetGridBands(IReadOnlyList<bool> isSubAsset,
+        IReadOnlyList<Rect> cellRects, int columns, float horizontalSpacing,
+        List<ProjectSubAssetGridBand> output)
+    {
+        output.Clear();
+        if (columns <= 0 || isSubAsset.Count == 0 || isSubAsset.Count != cellRects.Count) return;
+
+        for (int rowStart = 0; rowStart < isSubAsset.Count; rowStart += columns)
+        {
+            int rowEnd = Math.Min(isSubAsset.Count, rowStart + columns) - 1;
+            int index = rowStart;
+            while (index <= rowEnd)
+            {
+                if (!isSubAsset[index]) { index++; continue; }
+                int first = index;
+                while (index < rowEnd && isSubAsset[index + 1]) index++;
+                int last = index;
+                bool continued = last == rowEnd && rowEnd + 1 < isSubAsset.Count && isSubAsset[rowEnd + 1];
+
+                Rect firstCell = cellRects[first], lastCell = cellRects[last];
+                float scale = (float)firstCell.Size.X / 128f;
+                float capWidth = 30f * scale;
+                float leftExtra = first % columns == 0 ? 18f * scale : horizontalSpacing + 10f * scale;
+                float leftX = (float)firstCell.Min.X - leftExtra;
+                float y = MathF.Round((float)firstCell.Min.Y + 4f);
+                float height = MathF.Ceiling((float)firstCell.Size.X - 8f + 9f * scale - 1f);
+                float rightExtra = continued || last % columns == columns - 1 ? 16f * scale : 8f * scale;
+                float rightX = (float)lastCell.Max.X - capWidth + rightExtra;
+                float middleX = leftX + capWidth;
+                float middleWidth = MathF.Max(0f, rightX - middleX);
+
+                output.Add(new ProjectSubAssetGridBand(first, last,
+                    new Rect(leftX, y, leftX + capWidth, y + height),
+                    new Rect(middleX, y, middleX + middleWidth, y + height),
+                    new Rect(rightX, y, rightX + capWidth, y + height), continued));
+                index++;
+            }
+        }
+    }
+
+    private void CaptureSubAssetGridBands(ElementHandle wrap)
+    {
+        _subAssetGridBands.Clear();
+        _subAssetGridItemFlags.Clear();
+        _subAssetGridCellRects.Clear();
+        var children = wrap.Data.ChildIndices;
+        if (children == null || children.Count != _gridVisualItems.Count) return;
+
+        float wrapX = (float)wrap.Data.X, wrapY = (float)wrap.Data.Y;
+        int columns = 0;
+        float firstRowY = 0f;
+        for (int i = 0; i < children.Count; i++)
+        {
+            ref var child = ref new ElementHandle(wrap.Owner, children[i]).Data;
+            float x = (float)child.X - wrapX, y = (float)child.Y - wrapY;
+            float width = (float)child.LayoutWidth, height = (float)child.LayoutHeight;
+            _subAssetGridCellRects.Add(new Rect(x, y, x + width, y + height));
+            _subAssetGridItemFlags.Add(_gridVisualItems[i].IsSubAsset);
+            if (i == 0) { firstRowY = y; columns = 1; }
+            else if (columns > 0 && MathF.Abs(y - firstRowY) < 0.5f) columns++;
+        }
+
+        BuildSubAssetGridBands(_subAssetGridItemFlags, _subAssetGridCellRects,
+            columns, GridGapX, _subAssetGridBands);
+    }
+
+    private static ulong SubAssetGridBandVersion(IReadOnlyList<ContentItem> visualItems,
+        float cellSize, float width, float scale)
+    {
+        unchecked
+        {
+            ulong hash = 14695981039346656037UL;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(cellSize)) * 1099511628211UL;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(width)) * 1099511628211UL;
+            hash = (hash ^ (uint)BitConverter.SingleToInt32Bits(scale)) * 1099511628211UL;
+            for (int i = 0; i < visualItems.Count; i++)
+            {
+                ContentItem item = visualItems[i];
+                hash = (hash ^ (uint)item.Guid.GetHashCode()) * 1099511628211UL;
+                hash = (hash ^ (item.IsSubAsset ? 1UL : 0UL)) * 1099511628211UL;
+            }
+            return hash;
+        }
+    }
+
+    private void DrawSubAssetGridBands(Canvas canvas, Rect wrapRect)
+    {
+        // IP-A3.5a: the grouping band is one procedural accent panel per run (theme blue, closed
+        // or open-ended), replacing the extracted cap/middle bitmap strips.
+        float originX = (float)wrapRect.Min.X;
+        float originY = (float)wrapRect.Min.Y;
+        for (int i = 0; i < _subAssetGridBands.Count; i++)
+        {
+            ProjectSubAssetGridBand band = _subAssetGridBands[i];
+            Rect run = new(band.LeftCap.Min.X, band.LeftCap.Min.Y, band.RightCap.Max.X, band.RightCap.Max.Y);
+            (band.Continued ? EditorSubAssetBandIcon.OpenEnded : EditorSubAssetBandIcon.Closed)
+                .Draw(canvas, OffsetSubAssetBandRect(run, originX, originY), Color.White);
+        }
+    }
+
+    internal static Rect OffsetSubAssetBandRect(Rect rect, float x, float y)
+        => new((float)rect.Min.X + x, (float)rect.Min.Y + y,
+            (float)rect.Max.X + x, (float)rect.Max.Y + y);
 
     private void DrawGridView(Paper paper, Scribe.FontFile font, List<ContentItem> entries, float width,
         Action<ElementHandle>? postLayout = null)
     {
         float cellSize = _thumbnailSize + 8f;
         var itemObjects = GridItemObjects(entries);
+        bool hasExpandedSubAssets = false;
+        for (int i = 0; i < entries.Count; i++)
+            if (entries[i].Subs.Count > 0 && _expandedAssets.Contains(entries[i].Guid))
+            { hasExpandedSubAssets = true; break; }
+
+        if (hasExpandedSubAssets)
+        {
+            _gridVisualItems.Clear();
+            for (int i = 0; i < entries.Count; i++)
+            {
+                ContentItem item = entries[i];
+                _gridVisualItems.Add(item);
+                if (item.Subs.Count == 0 || !_expandedAssets.Contains(item.Guid)) continue;
+                for (int sub = 0; sub < item.Subs.Count; sub++) _gridVisualItems.Add(item.Subs[sub]);
+            }
+        }
         _gridRowsBuilt = 0;
 
-        // Flex-wrap: cards flow left-to-right and wrap; each card auto-grows in height to fit its
-        // (wrapping) name. A full-width sub-asset drawer inserted after an expanded card forces a
-        // line break, so it lands on its own row (like the CSS grid's `grid-column: 1/-1`).
+        // Main assets and expanded sub-assets share this wrap flow, matching Unity's ObjectListArea.
         var wrap = paper.Row("proj_grid_wrap").Width(UnitValue.Stretch()).Height(UnitValue.Auto)
-            .WrapContent().RowBetween(GridGapX);
-        if (postLayout != null) wrap.OnPostLayout((handle, rect) => postLayout(handle));
+            .WrapContent().RowBetween(GridGapY).ColBetween(GridGapX);
+        if (hasExpandedSubAssets || postLayout != null)
+            wrap.OnPostLayout((handle, rect) =>
+            {
+                if (hasExpandedSubAssets) CaptureSubAssetGridBands(handle);
+                postLayout?.Invoke(handle);
+            });
         using (wrap.Enter())
         {
+            if (hasExpandedSubAssets)
+            {
+                ulong version = SubAssetGridBandVersion(_gridVisualItems, cellSize, width, paper.DisplayFramebufferScale.Y);
+                // Paper.Draw is the wrap's background render layer, so the Unity strip textures
+                // are painted before the thumbnail and label cells below.
+                paper.DrawVersioned("project.subasset-grid-bands", version,
+                    (canvas, rect) => DrawSubAssetGridBands(canvas, rect));
+            }
+
             for (int i = 0; i < entries.Count; i++)
             {
                 DrawGridItem(paper, font, UiId.Cat("proj_gc_", i), entries[i], i, itemObjects, cellSize);
@@ -1637,7 +2532,7 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
 
         _gridRowsBuilt = last >= first ? last - first + 1 : 0;
         using (paper.Row("proj_grid_wrap").Width(UnitValue.Stretch()).Height(UnitValue.Auto)
-            .WrapContent().RowBetween(GridGapX)
+            .WrapContent().RowBetween(GridGapY).ColBetween(GridGapX)
             .OnPostLayout((this, key, first), static (cap, handle, rect) => cap.Item1.VerifyGridRows(handle.Owner, handle, cap.key, cap.first))
             .Enter())
         {
@@ -1694,48 +2589,30 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
 
     private void DrawSubDrawer(Paper paper, Scribe.FontFile font, ContentItem parent, float width)
     {
-        using (paper.Column(UiId.Cat("proj_drawer_", parent.Guid)).Width(UnitValue.Percentage(100)).Height(UnitValue.Auto)
-            .Margin(0, 0, 3, 7).Padding(11, 11, 10, 10).Rounded(10)
-            .BackgroundColor(Color.FromArgb(61, 0, 0, 0)).BorderColor(EditorTheme.BorderSoft).BorderWidth(1)
-            .Enter())
+        if (!_subObjectsCache.TryGetValue(parent.Guid, out var subObjects) || subObjects.Count != parent.Subs.Count
+            || (subObjects.Count > 0 && !ReferenceEquals(subObjects[0], parent.Subs[0])))
         {
-            using (paper.Row(UiId.Cat("proj_drawerlbl_", parent.Guid)).Height(18).Margin(0, 0, 0, 9).Enter())
-            {
-                paper.Box(UiId.Cat("proj_drawerico_", parent.Guid)).Width(14).Height(18).Margin(0, 6, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                    .Icon(paper, EditorIcons.LayerGroup_I, EditorTheme.AccentText, size: 12f);
-                paper.Box(UiId.Cat("proj_drawernm_", parent.Guid)).Width(UnitValue.Auto).Height(18).Margin(0, 6, UnitValue.StretchOne, UnitValue.StretchOne)
-                    .Text(parent.Name, EditorTheme.FontSemiBold ?? font).TextColor(EditorTheme.AccentText)
-                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
-                paper.Box(UiId.Cat("proj_drawercnt_", parent.Guid)).Width(UnitValue.Auto).Height(18).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-                    .Text("- " + Loc.Get("project.sub_asset_count", new { count = parent.Subs.Count }), font).TextColor(EditorTheme.InkDim)
-                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
-            }
-
-            using (paper.Row(UiId.Cat("proj_drawerrow_", parent.Guid)).Width(UnitValue.Stretch()).Height(UnitValue.Auto).WrapContent().Enter())
-            {
-                if (!_subObjectsCache.TryGetValue(parent.Guid, out var subObjects) || subObjects.Count != parent.Subs.Count
-                    || (subObjects.Count > 0 && !ReferenceEquals(subObjects[0], parent.Subs[0])))
-                {
-                    subObjects = new List<object>(parent.Subs.Count);
-                    foreach (var s in parent.Subs) subObjects.Add(s);
-                    _subObjectsCache[parent.Guid] = subObjects;
-                }
-                for (int i = 0; i < parent.Subs.Count; i++)
-                    DrawSubThumb(paper, font, parent.Subs[i], i, subObjects);
-            }
+            subObjects = new List<object>(parent.Subs.Count);
+            foreach (var sub in parent.Subs) subObjects.Add(sub);
+            _subObjectsCache[parent.Guid] = subObjects;
         }
+
+        for (int i = 0; i < parent.Subs.Count; i++)
+            DrawSubThumb(paper, font, parent.Subs[i], i, subObjects);
     }
 
     private void DrawSubThumb(Paper paper, Scribe.FontFile font, ContentItem sub, int idx, List<object> subObjects)
     {
         var style = AssetTypeStyles.For(Path.GetExtension(sub.Name), sub.TypeLabel);
         bool isSelected = Selection.IsSelected(sub);
+        bool isCut = IsClipboardCutItem(sub);
         Color selectionFill = Origami.Current.SelectionBackground(_contentSelectionFocused);
+        var contentStyle = Origami.Current.ProjectContent;
+        float cellSize = _thumbnailSize + 8f;
+        float thumbSize = cellSize - 8f;
 
-        using (paper.Column(UiId.Cat("proj_sub_", sub.Guid)).Width(62).Height(UnitValue.Auto).Margin(0, 6, 0, 6)
-            .Padding(3, 3, 5, 5).Rounded(8).ColBetween(5)
-            .BackgroundColor(isSelected ? selectionFill : Color.Transparent)
-            .Hovered.BackgroundColor(isSelected ? selectionFill : EditorTheme.Hover).End()
+        using (paper.Column(UiId.Cat("proj_sub_", sub.Guid)).Width(cellSize).Height(UnitValue.Auto)
+            .BackgroundColor(contentStyle?.SubAssetBackground ?? Color.FromArgb(20, EditorTheme.Accent))
             .OnClick((sub, idx, subObjects), (cap, e) =>
             {
                 e.StopPropagation();
@@ -1743,32 +2620,55 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                 bool shift = _paper?.IsKeyDown(PaperKey.LeftShift) == true || _paper?.IsKeyDown(PaperKey.RightShift) == true;
                 Selection.HandleListClick(cap.Item1, (IReadOnlyList<object>)cap.Item3, cap.Item2, ctrl, shift);
             })
+            .OnDoubleClick(sub, (it, _) => OpenAsset(it))
             .OnDragStart(sub, (s, _) =>
             {
                 var db = EditorAssetBackend.Instance;
                 Type? subType = db?.GetSubAssets(s.ParentGuid).FirstOrDefault(x => x.Guid == s.Guid)?.Type;
                 DragDrop.StartDrag(new AssetDragPayload(s.Guid, s.Name, subType));
             })
-            .Tooltip(sub.Name)
             .Enter())
         {
             var thumbTex = EditorAssetBackend.Instance?.GetThumbnailTexture(sub.Guid);
             if (thumbTex != null)
             {
-                paper.Box(UiId.Cat("proj_subth_", sub.Guid)).Width(42).Height(42).Margin(UnitValue.StretchOne, UnitValue.StretchOne, 0, 0)
-                    .OnPostLayout((handle, rect) => DrawThumbnailTile(paper, ref handle, thumbTex, 8f));
+                var thumbnail = paper.Box(UiId.Cat("proj_subth_", sub.Guid))
+                    // Keep the expanded sub-asset thumbnail's retained draw identical to the
+                    // normal Unity grid path; the cut state is carried by its icon and label tint.
+                    .Margin(4, 4, 4, 0).OnPostLayout((handle, _) => DrawThumbnailTile(paper, ref handle, thumbTex, isSelected));
+                if (thumbSize == 42f) thumbnail.Width(42).Height(42);
+                else thumbnail.Width(thumbSize).Height(thumbSize);
             }
             else
             {
-                paper.Box(UiId.Cat("proj_subth_", sub.Guid)).Width(42).Height(42).Margin(UnitValue.StretchOne, UnitValue.StretchOne, 0, 0).Rounded(8)
-                    .BackgroundLinearGradient(0, 0, 1, 1, Color.FromArgb(58, style.Color), Color.FromArgb(16, style.Color))
-                    .BorderColor(Color.FromArgb(68, style.Color)).BorderWidth(1)
-                    .Icon(paper, style.Icon, style.IconColor, size: 20f);
+                var thumbnail = paper.Box(UiId.Cat("proj_subth_", sub.Guid)).Margin(4, 4, 4, 0);
+                if (thumbSize == 42f) thumbnail.Width(42).Height(42);
+                else thumbnail.Width(thumbSize).Height(thumbSize);
+                thumbnail.Margin(UnitValue.StretchOne, UnitValue.StretchOne, 0, 0)
+                    .Icon(paper, style.Icon, GridCellStyle.AssetIconTint(style.IconColor, isSelected, isCut), size: MathF.Min(20f, thumbSize * 0.5f));
             }
 
-            paper.Box(UiId.Cat("proj_subnm_", sub.Guid)).Width(UnitValue.Stretch()).Height(14).Clip()
-                .Text(sub.Name, font).TextColor(isSelected ? Origami.Current.SelectionText(_contentSelectionFocused) : EditorTheme.Ink300)
-                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter);
+            // Unity 7 draws the normal grid label with isHover:false. Selection highlights
+            // the label, while ordinary pointer hover stays visually neutral.
+            var label = paper.Box(UiId.Cat("proj_subnm_", sub.Guid))
+                .Width(UnitValue.Stretch()).Height(GridCellStyle.LabelHeight).Margin(3, 3, 4, 6).Clip().Tooltip(sub.Name);
+            if (isSelected)
+                label.BackgroundColor(contentStyle?.SelectionBackground ?? selectionFill);
+            label.Text(sub.Name, font).TextColor(isCut ? EditorTheme.WithAlpha(isSelected
+                    ? contentStyle?.SelectedText ?? Origami.Current.SelectionText(_contentSelectionFocused)
+                    : contentStyle?.SubAssetText ?? EditorTheme.AccentText, 150) : isSelected
+                    ? contentStyle?.SelectedText ?? Origami.Current.SelectionText(_contentSelectionFocused)
+                    : contentStyle?.SubAssetText ?? EditorTheme.AccentText)
+                .FontSize(10f).Alignment(TextAlignment.MiddleCenter).TextTruncate();
+
+            if (sub.Subs.Count > 0)
+            {
+                bool expanded = _expandedAssets.Contains(sub.Guid);
+                paper.Box(UiId.Cat("proj_sub_expand_", sub.Guid)).PositionType(PositionType.SelfDirected)
+                    .Position(cellSize - 22, 2).Size(16, 16).StopEventPropagation()
+                    .OnClick(sub.Guid, (guid, _) => ToggleSubAssetExpansion(guid))
+                    .Icon(paper, ProjectSubAssetDisclosureIcons.Get(expanded, paper.DpiScale), Color.White, size: 16f);
+            }
 
             BuildItemContextMenu(paper, UiId.Cat("proj_sub_ctx_", sub.Guid), sub);
         }
@@ -1776,26 +2676,21 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
 
     private static readonly object s_pingPaintSource = new();
 
-    /// <summary>Rounded thumbnail image plus a 1px soft border. Versioned on the texture identity
-    /// (thumbnail regeneration creates a new <see cref="Runtime.Resources.Texture2D"/>), the corner
-    /// radius and the border colour, so a compared paint region keeps the tile cached until one of
-    /// those inputs actually changes.</summary>
-    private static void DrawThumbnailTile(Paper paper, ref ElementHandle handle, Runtime.Resources.Texture2D thumbTex, float radius)
+    /// <summary>Unity's ProjectBrowser draws the preview square and applies its selection tint to
+    /// the image. Keep this as one versioned draw so thumbnail replacement or selection invalidates
+    /// the retained region without adding a rounded card/border around the preview.</summary>
+    private static void DrawThumbnailTile(Paper paper, ref ElementHandle handle, Runtime.Resources.Texture2D thumbTex, bool selected)
+        => DrawThumbnailTile(paper, ref handle, thumbTex, selected, cut: false);
+
+    private static void DrawThumbnailTile(Paper paper, ref ElementHandle handle, Runtime.Resources.Texture2D thumbTex,
+        bool selected, bool cut)
     {
-        var border = EditorTheme.BorderSoft;
-        ulong version = unchecked((uint)BitConverter.SingleToInt32Bits(radius)) | ((ulong)unchecked((uint)border.ToArgb()) << 32);
+        Color32 tint = GridCellStyle.ImageTint(selected, cut);
+        ulong version = GridCellStyle.ImagePaintVersion(selected) ^ (cut ? 0xC17UL : 0UL);
         paper.DrawVersioned(ref handle, "project.thumb", version, 0, thumbTex, null, (canvas, r) =>
         {
             float x = (float)r.Min.X, y = (float)r.Min.Y, w = (float)r.Size.X, h = (float)r.Size.Y;
-            canvas.DrawImageRounded(thumbTex, x, y, w, h, radius);
-            var bd = XEngine.Vector.Color32.FromArgb(border.A, border.R, border.G, border.B);
-            canvas.SaveState();
-            canvas.SetStrokeColor(bd);
-            canvas.SetStrokeWidth(1f);
-            canvas.BeginPath();
-            canvas.RoundedRect(x + 0.5f, y + 0.5f, w - 1f, h - 1f, radius);
-            canvas.Stroke();
-            canvas.RestoreState();
+            canvas.DrawImage(thumbTex, x, y, w, h, tint);
         });
     }
 
@@ -1803,17 +2698,24 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
         int idx, List<object> itemObjects, float cellSize)
     {
         bool isSelected = Selection.IsSelected(item);
+        bool isCut = IsClipboardCutItem(item);
         bool isSubAsset = item.IsSubAsset;
         bool isPinged = item.Guid != Guid.Empty && item.Guid == Selection.PingedGuid;
+        bool isFolderDropTarget = item.IsFolder && _dragHoverFolder == item.RelativePath
+            && (DragDrop.IsDraggingType<GameObjectDragPayload>()
+                || (DragDrop.IsDraggingType<AssetDragPayload>() && CanAcceptAssetDropInto(item.RelativePath)));
         Color selectionFill = Origami.Current.SelectionBackground(_contentSelectionFocused);
+        var contentStyle = Origami.Current.ProjectContent;
         _gridCardsBuilt++;
 
         using (paper.Column(id)
             .Width(cellSize).Height(UnitValue.Auto)
-            .BackgroundColor(isSelected ? selectionFill : (isSubAsset ? Color.FromArgb(20, EditorTheme.Accent) : Color.Transparent))
-            .BorderColor(isSelected ? Color.FromArgb(102, EditorTheme.Purple400) : Color.Transparent).BorderWidth(1)
-            .Hovered.BackgroundColor(isSelected ? selectionFill : EditorTheme.Hover).End()
-            .Rounded(9)
+            .BackgroundColor(isSubAsset
+                ? contentStyle?.SubAssetBackground ?? Color.FromArgb(20, EditorTheme.Accent)
+                : Color.Transparent)
+            .BorderColor(isSelected && _contentSelectionFocused
+                ? contentStyle?.FocusBorder ?? Color.Transparent : Color.Transparent)
+            .BorderWidth(isSelected && _contentSelectionFocused ? 1f : 0f)
             .OnClick((item, idx, itemObjects), (cap, e) =>
             {
                 e.StopPropagation();
@@ -1821,18 +2723,7 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                 bool shift = _paper?.IsKeyDown(PaperKey.LeftShift) == true || _paper?.IsKeyDown(PaperKey.RightShift) == true;
                 Selection.HandleListClick(cap.Item1, (IReadOnlyList<object>)cap.Item3, cap.Item2, ctrl, shift);
             })
-            .OnDoubleClick(item, (it, _) =>
-            {
-                if (it.IsFolder)
-                    NavigateTo(it.RelativePath);
-                else if (it.HasSubAssets)
-                {
-                    if (_expandedAssets.Contains(it.Guid)) _expandedAssets.Remove(it.Guid);
-                    else _expandedAssets.Add(it.Guid);
-                }
-                else if (!EditorSceneManager.HandleAssetDoubleClick(it.RelativePath, it.Guid))
-                    OpenWithSystem(it); // no registered handler: open with the OS association, like Unity
-            })
+            .OnDoubleClick(item, (it, _) => OpenAsset(it))
             .OnDragStart(item, (it, _) =>
             {
                 if (it.IsSubAsset && it.Guid != Guid.Empty)
@@ -1851,7 +2742,6 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                 if (!it.IsFolder) return;
                 if (DragDrop.IsDragging || DragDrop.IsDropFrame) _dragHoverFolderNext = it.RelativePath;
             })
-            .Tooltip(item.Name)
             .OnPostLayout((handle, rect) =>
             {
                 if (!isPinged) return;
@@ -1879,111 +2769,94 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
             .Enter())
         {
             bool hasSubs = item.Subs.Count > 0;
-
-            // Stacked "cards" peeking out behind the thumbnail signal that this asset has sub-assets.
-            if (hasSubs)
-            {
-                float ts = cellSize - 8;
-                paper.Box(UiId.Underscore(id, "stk2")).PositionType(PositionType.SelfDirected).Position(10, 10).Size(ts, ts)
-                    .Rounded(10).BackgroundColor(Color.FromArgb(130, 30, 24, 44)).BorderColor(EditorTheme.BorderSoft).BorderWidth(1).IsNotInteractable();
-                paper.Box(UiId.Underscore(id, "stk1")).PositionType(PositionType.SelfDirected).Position(7, 7).Size(ts, ts)
-                    .Rounded(10).BackgroundColor(Color.FromArgb(235, 30, 24, 44)).BorderColor(EditorTheme.BorderSoft).BorderWidth(1).IsNotInteractable();
-            }
+            var style = item.IsFolder
+                ? (IsPackageRoot(item.RelativePath) ? AssetTypeStyles.Package : AssetTypeStyles.Folder)
+                : ResolveAssetTypeStyle(item);
 
             // Thumbnail area
             var thumbTex = EditorAssetBackend.Instance?.GetThumbnailTexture(item.Guid);
             if (thumbTex != null)
             {
-                // Rounded image tile (texture-brushed rounded rect) + a matching rounded border.
                 paper.Box(UiId.Underscore(id, "t"))
                     .Width(cellSize - 8).Height(cellSize - 8)
                     .Margin(4, 4, 4, 0)
-                    .OnPostLayout((handle, rect) => DrawThumbnailTile(paper, ref handle, thumbTex, 10f));
+                    .BackgroundColor(contentStyle?.ThumbnailBackground ?? Color.Transparent)
+                    .OnPostLayout((handle, rect) => DrawThumbnailTile(paper, ref handle, thumbTex, isSelected, isCut));
             }
             else
             {
-                var style = item.IsFolder
-                    ? (IsPackageRoot(item.RelativePath) ? AssetTypeStyles.Package : AssetTypeStyles.Folder)
-                    : item.IsSubAsset ? AssetTypeStyles.SubAsset
-                    : AssetTypeStyles.For(Path.GetExtension(item.Name), item.TypeLabel);
-
                 float tileSz = cellSize - 8;
-                var tile = paper.Box(UiId.Underscore(id, "t")).Width(tileSz).Height(tileSz).Margin(4, 4, 4, 0).Rounded(10);
+                var tile = paper.Box(UiId.Underscore(id, "t")).Width(tileSz).Height(tileSz).Margin(4, 4, 4, 0);
 
                 if (style.Bare)
                 {
-                    // Folder: a bare icon, no tile.
-                    tile.Icon(paper, style.Icon, style.IconColor, size: tileSz * 0.62f);
+                    // Folders use the same unboxed object icon treatment as Unity's grid.
+                    tile.Icon(paper, style.Icon, GridCellStyle.AssetIconTint(style.IconColor, isSelected, isCut), size: tileSz * 0.62f);
+                }
+                else if (style.Badge != null)
+                {
+                    tile.Text(style.Badge, EditorTheme.FontMono ?? font).TextColor(GridCellStyle.AssetIconTint(style.Color, isSelected, isCut))
+                        .FontSize(tileSz * 0.4f).Alignment(TextAlignment.MiddleCenter);
                 }
                 else
-                {
-                    // Tinted gradient tile
-                    tile.BackgroundLinearGradient(0, 0, 1, 1, Color.FromArgb(58, style.Color), Color.FromArgb(16, style.Color))
-                        .BorderColor(Color.FromArgb(80, style.Color)).BorderWidth(1);
-                    if (style.Badge != null)
-                        tile.Text(style.Badge, EditorTheme.FontMono ?? font).TextColor(style.Color)
-                            .FontSize(tileSz * 0.4f).Alignment(TextAlignment.MiddleCenter);
-                    else
-                        tile.Icon(paper, style.Icon, style.IconColor, size: tileSz * 0.5f);
-                }
+                    tile.Icon(paper, style.Icon, GridCellStyle.AssetIconTint(style.IconColor, isSelected, isCut), size: tileSz * 0.5f);
             }
 
-            // Expand indicator for items with sub-assets
-            // Sub-asset count badge (top-right pill); clicking toggles the sub-asset drawer below the row.
+            // Sub-asset disclosure control: the small expand/collapse texture (14x16) is kept
+            // centered in the 16x16 hit target.
             if (hasSubs)
             {
                 bool expanded = _expandedAssets.Contains(item.Guid);
-                using (paper.Row(UiId.Underscore(id, "sb")).PositionType(PositionType.SelfDirected).Position(cellSize - 34, -2)
-                    .Width(UnitValue.Auto).Height(17).Rounded(9).Padding(6, 6, 0, 0).RowBetween(3)
-                    .BackgroundColor(EditorTheme.Accent).DropShadow(0, 2, 8, 0, Color.FromArgb(128, 0, 0, 0))
+                paper.Box(UiId.Underscore(id, "sb")).PositionType(PositionType.SelfDirected).Position(cellSize - 22, 2)
+                    .Size(16, 16)
                     .StopEventPropagation()
-                    .OnClick(item.Guid, (guid, _) =>
-                    {
-                        if (_expandedAssets.Contains(guid)) _expandedAssets.Remove(guid);
-                        else _expandedAssets.Add(guid);
-                    })
-                    .Enter())
-                {
-                    paper.Box(UiId.Underscore(id, "sbico")).Width(11).Height(17).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                        .Icon(paper, expanded ? EditorIcons.ChevronDown_I : EditorIcons.LayerGroup_I, Color.White, size: 10f);
-                    paper.Box(UiId.Underscore(id, "sbn")).Width(UnitValue.Auto).Height(17).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                        .Text(item.Subs.Count.ToString(), EditorTheme.FontBold ?? font).TextColor(Color.White)
-                        .FontSize(9.5f).Alignment(TextAlignment.MiddleCenter);
-                }
+                    .OnClick(item.Guid, (guid, _) => ToggleSubAssetExpansion(guid))
+                    .Icon(paper, ProjectSubAssetDisclosureIcons.Get(expanded, paper.DpiScale), Color.White, size: 16f);
             }
 
-            // Label - a flow child that WRAPS and grows the card's height (no clipping/truncation).
+            // Unity's ProjectBrowserGridLabel is a 14px, 10px-font, vertically centered band with
+            // ellipsis below the preview. Ordinary browsing paints only selection; valid folder
+            // drop targets use the active label fill rather than a full-cell border overlay.
             if (RenameOverlay.IsRenaming(UiId.Underscore("proj_asset", item.RelativePath)))
             {
                 RenameOverlay.Draw(paper, UiId.Underscore(id, "rename"), RenameOverlay.Position.Bottom);
             }
             else
             {
-                paper.Box(UiId.Underscore(id, "l"))
-                    .Width(UnitValue.Stretch()).Height(UnitValue.Auto)
-                    .Margin(3, 3, 4, 6)
-                    .Wrap(XEngine.Scribe.TextWrapMode.Wrap)
-                    .Text(DisplayName(item), EditorTheme.FontMedium ?? font)
-                    .TextColor(isSelected ? Origami.Current.SelectionText(_contentSelectionFocused)
-                        : isSubAsset ? EditorTheme.AccentText : EditorTheme.Ink400)
-                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.Center);
+                var label = paper.Box(UiId.Underscore(id, "l"))
+                    .Width(UnitValue.Stretch()).Height(GridCellStyle.LabelHeight)
+                    .Margin(3, 3, 4, 6).Tooltip(item.Name);
+                if (isSelected)
+                    label.BackgroundColor(contentStyle?.SelectionBackground ?? selectionFill);
+                else if (isFolderDropTarget)
+                    label.BackgroundColor(contentStyle?.DropTargetBackground ?? EditorTheme.Hover);
+
+                Color labelColor = isSelected
+                    ? contentStyle?.SelectedText ?? Origami.Current.SelectionText(_contentSelectionFocused)
+                    : isSubAsset ? contentStyle?.SubAssetText ?? EditorTheme.AccentText
+                    : contentStyle?.LabelText ?? EditorTheme.Ink400;
+                if (isCut) labelColor = EditorTheme.WithAlpha(labelColor, 150);
+                string displayName = DisplayName(item);
+                if (thumbTex != null && !item.IsFolder && style.TypeName != "Texture2D" && style.Icon != null)
+                {
+                    // Unity's ObjectListArea adds the asset type icon beside grid labels when a
+                    // preview exists, except for Texture2D assets.
+                    using (label.Enter())
+                    {
+                        Origami.Label(paper, UiId.Underscore(id, "label_content"), displayName)
+                            .Width(cellSize - 6f).Height(GridCellStyle.LabelHeight).FontSize(10f)
+                            .TextColor(labelColor).AlignCenter().Padding(0, 0).IconGap(2f).Ellipsis()
+                            .LeadingIcon(style.Icon, 12f).Show();
+                    }
+                }
+                else
+                {
+                    label.Text(displayName, EditorTheme.FontMedium ?? font)
+                        .TextColor(labelColor).FontSize(10f).Alignment(TextAlignment.MiddleCenter).TextTruncate();
+                }
             }
 
             BuildItemContextMenu(paper, UiId.Underscore(id, "ctx"), item);
-
-            // Folder grid items are drop targets highlight overlay painted when the cursor
-            // is over this item during a valid drag. Central dispatch in OnGUI.
-            if (item.IsFolder && _dragHoverFolder == item.RelativePath
-                && (DragDrop.IsDraggingType<GameObjectDragPayload>()
-                    || (DragDrop.IsDraggingType<AssetDragPayload>() && CanAcceptAssetDropInto(item.RelativePath))))
-            {
-                paper.Box(UiId.Underscore(id, "drop"))
-                    .PositionType(PositionType.SelfDirected)
-                    .Position(0, 0).Size(UnitValue.Stretch(), UnitValue.Stretch())
-                    .Rounded(4).IsNotInteractable()
-                    .BackgroundColor(Color.FromArgb(40, EditorTheme.Purple400))
-                    .BorderColor(EditorTheme.Purple400).BorderWidth(2);
-            }
         }
     }
 
@@ -1993,21 +2866,27 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
 
     internal long ComputeContentCacheStamp(EditorAssetBackend db)
         => ((long)db.FolderIndexVersion << 32)
+           ^ ((long)db.LabelIndexVersion * 0x9E3779B1L)
+           ^ ((long)db.ImportLogIndexVersion * 0x165667B1L)
            ^ (uint)_currentFolder.GetHashCode()
            ^ ((long)_searchText.GetHashCode() << 1)
            ^ ((long)_sortBy << 16)
            ^ (_showHidden ? 1L << 20 : 0)
+           ^ (_packageVisibilityRevision * 0xC2B2AE35L)
            ^ (_groupByType ? 1L << 21 : 0)
-           ^ ((long)VirtualContentItems.Count << 22);
+           ^ ((long)_searchScope << 60)
+           ^ ((long)VirtualContentItems.Count << 22)
+           ^ (AssetCreationVersion * 0x85EBCA77L);
 
     private long ComputeFolderTreeStamp()
     {
+        RefreshPackageVisibility();
         var db = EditorAssetBackend.Instance;
         int packages = 0;
         var project = Project.Current;
         if (project != null)
             packages = PackageManager.PeekCached(project)?.Count ?? 0;
-        return ((long)(db?.FolderIndexVersion ?? 0) << 32) ^ (uint)packages;
+        return ((long)(db?.FolderIndexVersion ?? 0) << 32) ^ (uint)packages ^ (_packageVisibilityRevision * 0xC2B2AE35L);
     }
 
     private IEnumerable<(ContentItem item, List<ContentItem> subs)> SortUnits(List<(ContentItem item, List<ContentItem> subs)> units)
@@ -2025,15 +2904,43 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
     }
 
     /// <summary>
-    /// Flat search over the entire asset index (t:Type / l:Label / name words). Modified comes
-    /// from the index; Size is a stat on matches only, so a broad query stays cheap.
+    /// Flat search over cached folders, main assets and independently matching sub-assets.
+    /// Each result retains its own identity; unmatched parents/siblings are not injected.
+    /// Rebuilt only when the content-cache inputs change, never by scanning disk per frame.
     /// </summary>
     private List<ContentItem> SearchAllAssets(EditorAssetBackend db, SearchQuery query)
     {
+        var items = new List<ContentItem>();
+        foreach (var folder in db.GetAllFolders())
+        {
+            if (!IsProjectPackagePathVisible(folder.RelativePath)) continue;
+            if (!IsInSearchScope(folder.RelativePath)) continue;
+            if (!_showHidden && folder.Name.StartsWith('.')) continue;
+            string typeLabel = IsPackageRoot(folder.RelativePath) ? "Package" : "Folder";
+            var folderEntry = db.GetEntry(folder.RelativePath);
+            if (!query.MatchesImportLog(folderEntry?.ImportLogFlags ?? AssetImportLogFlags.None)) continue;
+            if (!query.Matches(folder.Name, typeLabel, folderEntry?.Labels)) continue;
+            items.Add(new ContentItem
+            {
+                Name = folder.Name, RelativePath = folder.RelativePath, IsFolder = true,
+                Icon = FolderNodeIcon(folder.RelativePath).Glyph, TypeLabel = typeLabel,
+                Guid = folderEntry?.Guid ?? Guid.Empty,
+            });
+        }
+        items.Sort(static (a, b) =>
+        {
+            int name = StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+            return name != 0 ? name : StringComparer.OrdinalIgnoreCase.Compare(a.RelativePath, b.RelativePath);
+        });
+
         var units = new List<(ContentItem item, List<ContentItem> subs)>();
         foreach (var entry in db.GetAllEntries())
         {
+            if (!IsProjectPackagePathVisible(entry.Path)) continue;
+            if (entry.IsFolder) continue;
+            if (!query.MatchesImportLog(entry.ImportLogFlags)) continue;
             if (string.IsNullOrEmpty(entry.Path)) continue;
+            if (!IsInSearchScope(entry.Path)) continue;
             string fileName = Path.GetFileName(entry.Path);
             if (!_showHidden && fileName.StartsWith('.')) continue;
             string ext = Path.GetExtension(fileName).ToLowerInvariant();
@@ -2042,41 +2949,48 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
             string typeLabel = entry.MainAssetType?.Name
                 ?? AssetTypeStyles.TypeNameForExtension(ext)
                 ?? ext.TrimStart('.').ToUpperInvariant();
-            if (!query.Matches(fileName, typeLabel, entry.Labels)) continue;
-
-            bool hasSubAssets = entry.SubAssets != null && entry.SubAssets.Length > 0;
-            var item = new ContentItem
+            if (query.Matches(fileName, typeLabel, entry.Labels, ext, entry.MainAssetType))
             {
-                Name = fileName, RelativePath = entry.Path, IsFolder = false,
-                Icon = GetFileIcon(ext), TypeLabel = typeLabel,
-                Guid = entry.Guid, HasSubAssets = hasSubAssets,
-                Modified = new DateTime(entry.LastModifiedTicks, DateTimeKind.Utc),
-            };
-            try
-            {
-                if (TryResolveAbsoluteItemPath(entry.Path, out string abs) && File.Exists(abs))
-                    item.Size = new FileInfo(abs).Length;
+                var item = new ContentItem
+                {
+                    Name = fileName, RelativePath = entry.Path,
+                    Icon = GetFileIcon(ext), TypeLabel = typeLabel, Guid = entry.Guid,
+                    Modified = new DateTime(entry.LastModifiedTicks, DateTimeKind.Utc),
+                };
+                try
+                {
+                    if (TryResolveAbsoluteItemPath(entry.Path, out string abs) && File.Exists(abs))
+                        item.Size = new FileInfo(abs).Length;
+                }
+                catch { }
+                units.Add((item, item.Subs));
             }
-            catch { }
 
-            if (hasSubAssets)
+            if (entry.SubAssets != null)
                 foreach (var sub in entry.SubAssets)
-                    item.Subs.Add(new ContentItem
+                {
+                    Type? subType = sub.Type;
+                    string subTypeLabel = subType?.Name ?? "Unknown";
+                    if (!query.Matches(sub.Name, subTypeLabel, entry.Labels, assetType: subType)) continue;
+                    var item = new ContentItem
                     {
                         Name = sub.Name, RelativePath = $"{entry.Path}#{sub.Name}", IsFolder = false,
-                        IsSubAsset = true, Icon = GetSubAssetIcon(sub.Type),
-                        TypeLabel = sub.Type?.Name ?? "Unknown", Guid = sub.Guid, ParentGuid = entry.Guid,
-                    });
-            units.Add((item, item.Subs));
+                        IsSubAsset = true, Icon = GetSubAssetIcon(subType),
+                        TypeLabel = subTypeLabel, Guid = sub.Guid, ParentGuid = entry.Guid,
+                        Modified = new DateTime(entry.LastModifiedTicks, DateTimeKind.Utc),
+                    };
+                    units.Add((item, item.Subs));
+                }
         }
 
-        var items = new List<ContentItem>();
         foreach (var u in SortUnits(units)) items.Add(u.item);
         return items;
     }
 
     private List<ContentItem> GetContentEntries(EditorAssetBackend db)
     {
+        RefreshPackageVisibility();
+        EnsureVisiblePackageFolder();
         long stamp = ComputeContentCacheStamp(db);
         if (stamp == _entriesStamp)
             return _cachedEntries;
@@ -2087,7 +3001,7 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
         // re-runs only when the index or the folder changes. Package paths are exempt: the index
         // lists them only once the package manager has resolved, and that resolve can land later
         // than the first paint.
-        if (_currentFolder.Length > 0 && !IsPackagesTreePath(_currentFolder) && !db.FolderExists(_currentFolder))
+        if (!HasSearch && _currentFolder.Length > 0 && !IsPackagesTreePath(_currentFolder) && !db.FolderExists(_currentFolder))
         {
             _currentFolder = NearestExistingAncestor(db, _currentFolder);
             stamp = ComputeContentCacheStamp(db);
@@ -2110,6 +3024,7 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
         var folders = new List<ContentItem>();
         foreach (var sub in db.GetSubFolders(_currentFolder ?? ""))
         {
+            if (!IsProjectPackagePathVisible(sub.RelativePath)) continue;
             if (!_showHidden && sub.Name.StartsWith('.')) continue;
             bool pkgRoot = IsPackageRoot(sub.RelativePath);
             folders.Add(new ContentItem
@@ -2117,6 +3032,7 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
                 Name = sub.Name, RelativePath = sub.RelativePath, IsFolder = true,
                 Icon = FolderNodeIcon(sub.RelativePath).Glyph,
                 TypeLabel = pkgRoot ? "Package" : "Folder",
+                Guid = db.PathToGuid(sub.RelativePath),
             });
         }
         folders = folders.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToList();
@@ -2187,6 +3103,12 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
 
     private static string GetFileIcon(string ext) => EditorRegistries.GetFileIconForExtension(ext);
 
+    /// <summary>Resolve the visual type from the asset's concrete label as well as its extension.
+    /// Expanded model children have no useful extension, so their Mesh, Material and AnimationClip
+    /// labels must reach the same registry used by ordinary Project rows.</summary>
+    internal static AssetTypeStyle ResolveAssetTypeStyle(ContentItem item)
+        => AssetTypeStyles.For(Path.GetExtension(item.Name), item.TypeLabel);
+
     private static string GetSubAssetIcon(Type? type)
     {
         if (type == null) return EditorIcons.File;
@@ -2205,7 +3127,10 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
         state["sortBy"] = (int)_sortBy;
         state["showExtensions"] = _showExtensions;
         state["showHidden"] = _showHidden;
+        state["skipHiddenPackages"] = _skipHiddenPackages;
         state["groupByType"] = _groupByType;
+        state["searchScope"] = (int)_searchScope;
+        SaveOneColumnState(state);
         return true;
     }
 
@@ -2219,7 +3144,11 @@ public class ProjectPanel : DockPanel, IScriptReloadCleanup
             _sortBy = (SortMode)sort;
         _showExtensions = state["showExtensions"]?.GetValue<bool>() ?? _showExtensions;
         _showHidden = state["showHidden"]?.GetValue<bool>() ?? _showHidden;
+        SetSkipHiddenPackages(state["skipHiddenPackages"]?.GetValue<bool>() ?? _skipHiddenPackages);
         _groupByType = state["groupByType"]?.GetValue<bool>() ?? _groupByType;
+        if (state["searchScope"]?.GetValue<int>() is int scope && scope >= 0 && scope <= (int)ProjectSearchScope.CurrentFolder)
+            _searchScope = (ProjectSearchScope)scope;
+        RestoreOneColumnState(state);
     }
 }
 

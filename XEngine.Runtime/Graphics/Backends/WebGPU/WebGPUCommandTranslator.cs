@@ -179,6 +179,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         SetTextureWrap(texture, axis, wrap);
                         break;
                     }
+                    case CommandOpcode.SetTextureSamplerParametersOp:
+                    {
+                        _ = ReadU16(stream, ref pos);
+                        pos += sizeof(float) + sizeof(int);
+                        break;
+                    }
                     case CommandOpcode.SetTextureFiltersOp:
                     {
                         var texture = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
@@ -336,6 +342,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         string? name = objects[ReadU16(stream, ref pos)] as string;
                         var texture = objects[ReadU16(stream, ref pos)] as GraphicsTexture;
+                        _ = ReadU8(stream, ref pos); // Captured sampling metadata; consumed by GL/Vulkan/D3D12.
                         BindNamedTexture(name, texture);
                         break;
                     }
@@ -351,7 +358,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         else
                         {
                             _textures.Remove(name);
-                            Rendering.PropertyState.s_globalTextures.Remove(name);
+                            Rendering.PropertyState.s_globalTextures.TryRemove(name, out _);
                         }
                         break;
                     }
@@ -412,7 +419,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         uint startIndex = ReadU32(stream, ref pos);
                         int baseVertex = ReadI32(stream, ref pos);
                         bool index32Bit = ReadU8(stream, ref pos) != 0;
-                        Draw(vao, topology, indexed: true, index32Bit, indexCount, instanceCount, startIndex, baseVertex, firstVertex: 0);
+                        uint firstInstance = ReadU32(stream, ref pos);
+                        Draw(vao, topology, indexed: true, index32Bit, indexCount, instanceCount, startIndex, baseVertex, firstVertex: 0, firstInstance: firstInstance, isInstanced: true);
                         break;
                     }
                     case CommandOpcode.CompileShader:
@@ -452,8 +460,10 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         _textures.Remove(name);
-                        Rendering.PropertyState.s_globalTextures.Remove(name);
-                        Rendering.PropertyState.s_globalTexturesCube.Remove(name);
+                        Rendering.PropertyState.s_globalTextures.TryRemove(name, out _);
+                        Rendering.PropertyState.s_globalTextures3D.TryRemove(name, out _);
+                        Rendering.PropertyState.s_globalTextures2DArray.TryRemove(name, out _);
+                        Rendering.PropertyState.s_globalTexturesCube.TryRemove(name, out _);
                         break;
                     }
                     case CommandOpcode.SetMaterialProperties:
@@ -477,14 +487,42 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         else
                         {
                             _textures.Remove(cubeName);
-                            Rendering.PropertyState.s_globalTexturesCube.Remove(cubeName);
+                            Rendering.PropertyState.s_globalTexturesCube.TryRemove(cubeName, out _);
                         }
                         break;
                     }
                     case CommandOpcode.SetGlobalTexture3D:
-                        _ = objects[ReadU16(stream, ref pos)];
-                        _ = objects[ReadU16(stream, ref pos)];
+                    {
+                        string tex3DName = (string)objects[ReadU16(stream, ref pos)]!;
+                        var tex3D = objects[ReadU16(stream, ref pos)] as Resources.Texture3D;
+                        if (tex3D != null && tex3D.IsValid())
+                        {
+                            _textures[tex3DName] = tex3D.Handle;
+                            Rendering.PropertyState.s_globalTextures3D[tex3DName] = tex3D;
+                        }
+                        else
+                        {
+                            _textures.Remove(tex3DName);
+                            Rendering.PropertyState.s_globalTextures3D.TryRemove(tex3DName, out _);
+                        }
                         break;
+                    }
+                    case CommandOpcode.SetGlobalTexture2DArray:
+                    {
+                        string arrName = (string)objects[ReadU16(stream, ref pos)]!;
+                        var arrTex = objects[ReadU16(stream, ref pos)] as Resources.Texture2DArray;
+                        if (arrTex != null && arrTex.IsValid())
+                        {
+                            _textures[arrName] = arrTex.Handle;
+                            Rendering.PropertyState.s_globalTextures2DArray[arrName] = arrTex;
+                        }
+                        else
+                        {
+                            _textures.Remove(arrName);
+                            Rendering.PropertyState.s_globalTextures2DArray.TryRemove(arrName, out _);
+                        }
+                        break;
+                    }
                     case CommandOpcode.ClearProperties:
                         _materialProperties = null;
                         _materialShader = null;
@@ -507,12 +545,14 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         Rendering.PropertyState.ClearGlobalsInternal();
                         _textures.Clear();
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     case CommandOpcode.SetGlobalInt:
                     {
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         Rendering.PropertyState.s_globalInts[name] = ReadI32(stream, ref pos);
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalFloat:
@@ -520,6 +560,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         Rendering.PropertyState.s_globalFloats[name] = ReadF32(stream, ref pos);
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalVec2:
@@ -527,6 +568,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         Rendering.PropertyState.s_globalVectors2[name] = ReadStruct<Float2>(stream, ref pos);
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalVec3:
@@ -534,20 +576,23 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         Rendering.PropertyState.s_globalVectors3[name] = ReadStruct<Float3>(stream, ref pos);
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalVec4:
                     {
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
-                        Rendering.PropertyState.s_globalVectors4[name] = ReadStruct<Float4>(stream, ref pos);
+                        Rendering.PropertyState.SetGlobalVector4Internal(name, ReadStruct<Float4>(stream, ref pos));
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalColor:
                     {
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
-                        Rendering.PropertyState.s_globalColors[name] = ReadStruct<Color>(stream, ref pos);
+                        Rendering.PropertyState.SetGlobalColorInternal(name, ReadStruct<Color>(stream, ref pos));
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalMatrix:
@@ -555,6 +600,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         string name = (string)objects[ReadU16(stream, ref pos)]!;
                         Rendering.PropertyState.s_globalMatrices[name] = ReadStruct<Float4x4>(stream, ref pos);
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetGlobalMatrices:
@@ -563,6 +609,25 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         var values = (Float4x4[])objects[ReadU16(stream, ref pos)]!;
                         Rendering.PropertyState.SetGlobalMatricesInternal(name, values);
                         _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
+                        break;
+                    }
+                    case CommandOpcode.SetGlobalFloatArray:
+                    {
+                        string name = (string)objects[ReadU16(stream, ref pos)]!;
+                        var values = (float[]?)objects[ReadU16(stream, ref pos)];
+                        Rendering.PropertyState.SetGlobalFloatArrayInternal(name, values);
+                        _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
+                        break;
+                    }
+                    case CommandOpcode.SetGlobalVectorArray:
+                    {
+                        string name = (string)objects[ReadU16(stream, ref pos)]!;
+                        var values = (Float4[]?)objects[ReadU16(stream, ref pos)];
+                        Rendering.PropertyState.SetGlobalVectorArrayInternal(name, values);
+                        _standardLightingDirty = true;
+                        _materialUniformsDirty = true;
                         break;
                     }
                     case CommandOpcode.SetUniformFloat:
@@ -769,7 +834,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         }
 
         if ((uint)mip >= res.MipLevels)
-            throw new ArgumentOutOfRangeException(nameof(mip), "WebGPU cubemap mip chain growth is not implemented.");
+            GrowCubemapMipChain(res, tex.ImageFormat, (uint)mip + 1);
 
         if (WebGPUFormats.IsDepth(res.EngineFormat))
             return;
@@ -783,6 +848,29 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         int bpp = WebGPUFormats.BytesPerPixel(res.EngineFormat);
         byte[] zeros = new byte[checked((int)(size * size * (uint)bpp))];
         WriteTexture(res, (uint)mip, 0, 0, size, size, zeros, (uint)face);
+    }
+
+    // Prefiltered cubemaps (E1.2 GGX importer / ReflectionProbe) upload mips after mip 0. WebGPU
+    // textures have a fixed mip count, so grow to the full chain once and copy the mips already
+    // written (queue writes precede the encoder copy at submission, so mip 0 data is preserved).
+    private unsafe void GrowCubemapMipChain(WebGPUTextureResource res, TextureImageFormat engineFormat, uint requiredLevels)
+    {
+        uint fullChain = 1;
+        for (uint s = res.Width; s > 1; s >>= 1) fullChain++;
+        uint levels = Math.Max(requiredLevels, fullChain);
+        nint replacement = _device.CreateGpuTexture(res.Width, res.Height, levels, engineFormat, res.Format, arrayLayers: 6);
+        nint encoder = GetEncoder();
+        for (uint m = 0; m < res.MipLevels; m++)
+        {
+            uint mipSize = Math.Max(1u, res.Width >> (int)m);
+            WGPUTexelCopyTextureInfo src = new() { texture = res.Texture, mipLevel = m, aspect = WGPUTextureAspect.All };
+            WGPUTexelCopyTextureInfo dst = new() { texture = replacement, mipLevel = m, aspect = WGPUTextureAspect.All };
+            WGPUExtent3D extent = new() { width = mipSize, height = mipSize, depthOrArrayLayers = 6 };
+            WebGPUNative.wgpuCommandEncoderCopyTextureToTexture(encoder, &src, &dst, &extent);
+        }
+        _retiredTextures.Add(res.Texture);
+        res.Texture = replacement;
+        res.MipLevels = levels;
     }
 
     private void UpdateTexture2D(GraphicsTexture tex, int mip, int x, int y, uint width, uint height, ReadOnlySpan<byte> data)
@@ -1053,8 +1141,10 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             case CommandOpcode.SetRenderTargets:
             case CommandOpcode.SetGlobalTexture:
             case CommandOpcode.SetGlobalTexture3D:
+            case CommandOpcode.SetGlobalTexture2DArray:
             case CommandOpcode.SetGlobalTextureCube:
-            case CommandOpcode.SetUniformTexture:
+            case CommandOpcode.SetGlobalFloatArray:
+            case CommandOpcode.SetGlobalVectorArray:
             case CommandOpcode.SetMaterialProperties:
                 _ = objects[ReadU16(stream, ref pos)];
                 _ = objects[ReadU16(stream, ref pos)];
@@ -1163,6 +1253,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                 _ = ReadU32(stream, ref pos);
                 _ = ReadI32(stream, ref pos);
                 _ = ReadU8(stream, ref pos);
+                _ = ReadU32(stream, ref pos);
                 break;
             case CommandOpcode.DrawArrays:
                 _ = objects[ReadU16(stream, ref pos)];
@@ -1210,6 +1301,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                 _ = ReadBlob<byte>(stream, ref pos, store);
                 break;
             case CommandOpcode.SetTextureWrap:
+            case CommandOpcode.SetTextureSamplerParametersOp:
+            {
+                _ = ReadU16(stream, ref pos);
+                pos += sizeof(float) + sizeof(int);
+                break;
+            }
             case CommandOpcode.SetTextureFiltersOp:
                 _ = objects[ReadU16(stream, ref pos)];
                 _ = ReadU8(stream, ref pos);
@@ -1238,6 +1335,11 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             case CommandOpcode.ResolveTexture:
                 _ = objects[ReadU16(stream, ref pos)];
                 _ = objects[ReadU16(stream, ref pos)];
+                break;
+            case CommandOpcode.SetUniformTexture:
+                _ = objects[ReadU16(stream, ref pos)];
+                _ = objects[ReadU16(stream, ref pos)];
+                _ = ReadU8(stream, ref pos);
                 break;
             default:
                 if (ComputeCommandLayout.TrySkip(op, stream, ref pos, objects))

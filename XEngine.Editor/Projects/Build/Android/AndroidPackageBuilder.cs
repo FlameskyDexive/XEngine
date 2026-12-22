@@ -582,12 +582,148 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
         }
     }
 
+    internal static void VerifyNativeAotArchiveEntries(
+        IEnumerable<string> entries,
+        AndroidOutputMode outputMode,
+        string targetAbi)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetAbi);
+
+        bool isAab = outputMode == AndroidOutputMode.Aab;
+        string manifestPath = isAab ? "base/manifest/AndroidManifest.xml" : "AndroidManifest.xml";
+        string dexPath = isAab ? "base/dex/classes.dex" : "classes.dex";
+        string libPrefix = isAab ? "base/lib/" : "lib/";
+        string expectedPlayer = libPrefix + targetAbi + "/" + AndroidNativeAotProjectGenerator.PlayerLibraryFileName;
+        string expectedHost = libPrefix + targetAbi + "/" + AndroidNativeAotProjectGenerator.HostLibraryFileName;
+
+        bool hasManifest = false;
+        bool hasDex = false;
+        bool hasPlayer = false;
+        bool hasHost = false;
+
+        foreach (string raw in entries)
+        {
+            string name = raw.Replace('\\', '/');
+            if (string.Equals(name, manifestPath, StringComparison.Ordinal))
+                hasManifest = true;
+            if (string.Equals(name, dexPath, StringComparison.Ordinal))
+                hasDex = true;
+            if (string.Equals(name, expectedPlayer, StringComparison.Ordinal))
+                hasPlayer = true;
+            if (string.Equals(name, expectedHost, StringComparison.Ordinal))
+                hasHost = true;
+
+            if (name.EndsWith("/libcoreclr.so", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "libcoreclr.so", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException($"Android NativeAOT package must not contain CoreCLR runtime: {name}");
+            }
+            if (name.EndsWith("/libxamarin-app.so", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "libxamarin-app.so", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException($"Android NativeAOT package must not contain Xamarin assembly store: {name}");
+            }
+            if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException($"Android NativeAOT package must not contain managed IL DLLs: {name}");
+            }
+        }
+
+        if (!hasManifest)
+            throw new InvalidDataException($"Android NativeAOT package is missing {manifestPath}.");
+        if (!hasDex)
+            throw new InvalidDataException($"Android NativeAOT package is missing {dexPath}.");
+        if (!hasPlayer)
+            throw new InvalidDataException($"Android NativeAOT package is missing {expectedPlayer}.");
+        if (!hasHost)
+            throw new InvalidDataException($"Android NativeAOT package is missing {expectedHost}.");
+    }
+
+    internal static void VerifyNativeElfEntriesForNativeAot(
+        ZipArchive archive,
+        AndroidNativeAotProjectLayout layout,
+        AndroidToolchainSnapshot toolchain)
+    {
+        VerifyNativeElfEntriesCore(
+            archive,
+            layout.OutputMode,
+            [layout.Abi],
+            layout.MinSdkVersion,
+            layout.RootDirectory,
+            toolchain);
+    }
+
+    internal static void VerifyShaderEntriesPublic(ZipArchive archive, AndroidOutputMode outputMode) =>
+        VerifyShaderEntries(archive, outputMode);
+
+    internal static void VerifyAssetPayloadForNativeAot(
+        ZipArchive archive,
+        AndroidNativeAotProjectLayout layout)
+    {
+        string manifestPath = layout.AssetManifestPath ??
+            throw new InvalidDataException("Android layout is missing the asset descriptor path.");
+        if (!File.Exists(manifestPath))
+            throw new FileNotFoundException("Android asset descriptor is missing.", manifestPath);
+
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        if (document.RootElement.GetProperty("schemaVersion").GetInt32() != 1)
+            throw new InvalidDataException("Unsupported Android asset descriptor schema.");
+        JsonElement entries = document.RootElement.GetProperty("assets");
+        string strippingReportPath = document.RootElement.GetProperty("assetStrippingReport").GetString() ?? string.Empty;
+        if (!IsSafeAssetPath(strippingReportPath))
+            throw new InvalidDataException("Android asset descriptor has an invalid stripping report path.");
+        string prefix = layout.OutputMode == AndroidOutputMode.Aab
+            ? "base/assets/xengine/"
+            : "assets/xengine/";
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonElement descriptor in entries.EnumerateArray())
+        {
+            string path = descriptor.GetProperty("path").GetString() ?? string.Empty;
+            if (!IsSafeAssetPath(path) || !seen.Add(path))
+                throw new InvalidDataException($"Android asset descriptor contains invalid or duplicate path: {path}");
+            ZipArchiveEntry? packaged = archive.GetEntry(prefix + path);
+            if (packaged == null)
+                throw new InvalidDataException($"Android package is missing indexed asset: {path}");
+            long expectedBytes = descriptor.GetProperty("bytes").GetInt64();
+            if (packaged.Length != expectedBytes)
+                throw new InvalidDataException($"Android asset byte count mismatch for {path}: expected {expectedBytes}, got {packaged.Length}.");
+            string expectedHash = descriptor.GetProperty("sha256").GetString() ?? string.Empty;
+            using Stream input = packaged.Open();
+            string actualHash = Convert.ToHexString(SHA256.HashData(input));
+            if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Android asset SHA-256 mismatch: {path}");
+            bool requiresSeek = descriptor.GetProperty("requiresSeek").GetBoolean();
+            if (layout.OutputMode == AndroidOutputMode.Apk && requiresSeek && packaged.CompressedLength != packaged.Length)
+                throw new InvalidDataException($"Android seekable asset was compressed in the package: {path}");
+        }
+
+        if (archive.GetEntry(prefix + "android-assets.json") == null)
+            throw new InvalidDataException("Android package is missing android-assets.json.");
+        VerifyAssetStrippingReport(archive, prefix, strippingReportPath, layout.AssetPackagingMode);
+    }
+
     private static void VerifyNativeElfEntries(
         ZipArchive archive,
         AndroidPlayerProjectLayout layout,
+        AndroidToolchainSnapshot toolchain) =>
+        VerifyNativeElfEntriesCore(
+            archive,
+            layout.OutputMode,
+            layout.TargetAbis,
+            layout.MinSdkVersion,
+            layout.RootDirectory,
+            toolchain);
+
+    private static void VerifyNativeElfEntriesCore(
+        ZipArchive archive,
+        AndroidOutputMode outputMode,
+        IReadOnlyList<string> targetAbis,
+        int minSdkVersion,
+        string rootDirectory,
         AndroidToolchainSnapshot toolchain)
     {
-        string prefix = layout.OutputMode == AndroidOutputMode.Aab ? "base/lib/" : "lib/";
+        string prefix = outputMode == AndroidOutputMode.Aab ? "base/lib/" : "lib/";
         IReadOnlyDictionary<string, int> systemLibraries = ReadNdkSystemLibraries(toolchain.AndroidNdkRoot);
         var librariesByAbi = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var entries = new List<NativeElfPackageEntry>();
@@ -610,9 +746,9 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
             if (!IsNativeLibraryFileName(fileName))
                 throw new InvalidDataException($"Android native library has an invalid file name: {name}");
             bool targeted = false;
-            for (int targetIndex = 0; targetIndex < layout.TargetAbis.Count; targetIndex++)
+            for (int targetIndex = 0; targetIndex < targetAbis.Count; targetIndex++)
             {
-                if (string.Equals(layout.TargetAbis[targetIndex], abi, StringComparison.Ordinal))
+                if (string.Equals(targetAbis[targetIndex], abi, StringComparison.Ordinal))
                 {
                     targeted = true;
                     break;
@@ -653,16 +789,16 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
 
         if (verified == 0)
             throw new InvalidDataException("Android package contains no verifiable native ELF libraries.");
-        VerifyNativeDependencyClosure(entries, librariesByAbi, systemLibraries, layout.MinSdkVersion);
+        VerifyNativeDependencyClosure(entries, librariesByAbi, systemLibraries, minSdkVersion);
         AndroidNativeElfInventory.Write(
-            Path.Combine(layout.RootDirectory, "verification", AndroidNativeElfInventory.FileName),
+            Path.Combine(rootDirectory, "verification", AndroidNativeElfInventory.FileName),
             inventory);
         VerifyNativeMinimumApiSymbols(
             entries,
             systemLibraries,
             toolchain.AndroidNdkRoot,
-            layout.MinSdkVersion,
-            layout.RootDirectory);
+            minSdkVersion,
+            rootDirectory);
     }
 
     private static void VerifyNativeMinimumApiSymbols(
@@ -952,10 +1088,12 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
                 rawAssemblyNames.Add(assemblyName);
             }
 
+            // libassemblies.<abi>.blob.so is the long-standing Mono store name; Microsoft.Android 36
+            // Release builds ship the same store as libassembly-store.so instead.
             if (assemblyStore == null &&
                 name.StartsWith(prefix, StringComparison.Ordinal) &&
-                name.EndsWith("/libassemblies." + abi + ".blob.so",
-                    StringComparison.Ordinal))
+                (name.EndsWith("/libassemblies." + abi + ".blob.so", StringComparison.Ordinal) ||
+                 string.Equals(name, prefix + abi + "/libassembly-store.so", StringComparison.Ordinal)))
             {
                 assemblyStore = entry;
             }

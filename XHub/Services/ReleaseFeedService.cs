@@ -27,8 +27,8 @@ public sealed record ReleaseEntry(
 
 /// <summary>
 /// Fetches and caches the release feed (§5). Production reads GitHub Releases for
-/// <c>FlameskyDexive/XEngine</c> (the public releases-only mirror; source lives in the private
-/// <c>FlameskyDexive/XE</c>) and parses the <c>xengine-release.json</c> asset of each release;
+/// <c>FlameskyDexive/XEngine</c> (the public repository) and parses the
+/// <c>xengine-release.json</c> asset of each release;
 /// <c>--feed</c> (or the XHUB_FEED_URL env) points the service at a controlled test source
 /// serving the manifest directly. Entries are version-sorted semantically; unparsable or
 /// manifest-less releases are skipped.

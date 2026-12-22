@@ -31,6 +31,9 @@ public sealed class Slider : Selectable, IDragHandler, IBeginDragHandler
     [SerializeField] private float _value;
     public float Value { get => _value; set => SetValue(value, true); }
 
+    /// <summary>Updates the slider value and visuals without firing <see cref="OnValueChanged"/>.</summary>
+    public void SetValueWithoutNotify(float value) => SetValue(value, notify: false);
+
     public float NormalizedValue
     {
         get
@@ -121,13 +124,32 @@ public sealed class Slider : Selectable, IDragHandler, IBeginDragHandler
         if (rt == null) return;
         Rect rect = rt.ComputedRect;
         if (rect.Size.X <= 0f || rect.Size.Y <= 0f) return;
-        Float2 point = e.DesignPosition;
+
+        float nx;
+        float ny;
+        GameCanvas? canvas = e.HitCanvas ?? GetCanvas();
+        if (canvas != null)
+        {
+            // Transform design-space pointer into pivot-local space so rotated/scaled sliders map accurately.
+            Float4x4 inv = canvas.BuildRectModel(rt).Invert();
+            Float3 local = Float4x4.TransformPoint(new Float3(e.DesignPosition.X, e.DesignPosition.Y, 0f), inv);
+            Rect localRect = rt.LocalRect;
+            nx = (local.X - localRect.Min.X) / localRect.Size.X;
+            ny = (local.Y - localRect.Min.Y) / localRect.Size.Y;
+        }
+        else
+        {
+            Float2 point = e.DesignPosition;
+            nx = (point.X - rect.Min.X) / rect.Size.X;
+            ny = (point.Y - rect.Min.Y) / rect.Size.Y;
+        }
+
         float normalized = _direction switch
         {
-            SliderDirection.LeftToRight => (point.X - rect.Min.X) / rect.Size.X,
-            SliderDirection.RightToLeft => 1f - (point.X - rect.Min.X) / rect.Size.X,
-            SliderDirection.BottomToTop => (point.Y - rect.Min.Y) / rect.Size.Y,
-            SliderDirection.TopToBottom => 1f - (point.Y - rect.Min.Y) / rect.Size.Y,
+            SliderDirection.LeftToRight => nx,
+            SliderDirection.RightToLeft => 1f - nx,
+            SliderDirection.BottomToTop => ny,
+            SliderDirection.TopToBottom => 1f - ny,
             _ => 0f,
         };
         NormalizedValue = normalized;

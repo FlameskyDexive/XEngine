@@ -27,6 +27,15 @@ namespace XEngine.Editor.Inspector;
 [CustomAssetEditor(typeof(ScriptableObject))]
 public class ScriptableObjectAssetEditor : AssetImporterEditor
 {
+    public override AssetInspectorCapabilities Capabilities => new(
+        CanEdit: true,
+        HasImporterSettings: false,
+        SupportsSubAssets: false,
+        SupportsMultiEdit: false,
+        SupportsPreview: false,
+        PreviewKind: AssetPreviewKind.None,
+        ThumbnailKind: AssetPreviewKind.None);
+
     private Guid _currentGuid;
     private bool _dirty;
 

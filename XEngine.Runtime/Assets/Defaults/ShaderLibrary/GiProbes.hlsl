@@ -30,6 +30,12 @@
 #ifndef XENGINE_GI_PROBE_DATA_SAMPLER_REGISTER
 #define XENGINE_GI_PROBE_DATA_SAMPLER_REGISTER s34
 #endif
+#ifndef XENGINE_SCREEN_SPACE_IRRADIANCE_TEXTURE_REGISTER
+#define XENGINE_SCREEN_SPACE_IRRADIANCE_TEXTURE_REGISTER t35
+#endif
+#ifndef XENGINE_SCREEN_SPACE_IRRADIANCE_SAMPLER_REGISTER
+#define XENGINE_SCREEN_SPACE_IRRADIANCE_SAMPLER_REGISTER s35
+#endif
 
 Texture2D _GiIrradianceAtlas : register(XENGINE_GI_IRRADIANCE_ATLAS_TEXTURE_REGISTER);
 #ifndef XENGINE_METAL
@@ -46,6 +52,22 @@ Texture2D _GiProbeData : register(XENGINE_GI_PROBE_DATA_TEXTURE_REGISTER);
 #ifndef XENGINE_METAL
 SamplerState _GiProbeDataSampler : register(XENGINE_GI_PROBE_DATA_SAMPLER_REGISTER);
 #endif
+Texture2D _ScreenSpaceIrradianceTexture : register(XENGINE_SCREEN_SPACE_IRRADIANCE_TEXTURE_REGISTER);
+#ifndef XENGINE_METAL
+SamplerState _ScreenSpaceIrradianceTextureSampler : register(XENGINE_SCREEN_SPACE_IRRADIANCE_SAMPLER_REGISTER);
+#else
+#define _ScreenSpaceIrradianceTextureSampler _LightCookieAtlasSampler
+#endif
+
+// Inline SurfaceCache GI (1/4-res screen-space irradiance, pre-multiplied by intensity * 0.35).
+// Premultiplied coverage alpha prevents dark sky-halo bleeding across bilinear silhouette edges;
+// evaluates to zero when SurfaceCache is inactive (black dummy bound).
+float3 SampleScreenSpaceIrradiance(float2 screenPosition)
+{
+    float2 uv = screenPosition / max(_ScreenParams.xy, 1.0.xx);
+    float4 irr = _ScreenSpaceIrradianceTexture.SampleLevel(_ScreenSpaceIrradianceTextureSampler, uv, 0);
+    return irr.a > 0.001 ? (irr.rgb / irr.a) : 0.0.xxx;
+}
 
 // True while the dynamic irradiance volume is bound and sampling (data-texture flag).
 bool GiProbesActive()

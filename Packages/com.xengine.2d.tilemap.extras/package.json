@@ -1,7 +1,7 @@
 {
   "name": "com.xengine.2d.tilemap.extras",
   "version": "0.1.0",
-  "displayName": "2D Tilemap Extras",
+  "displayName": "2D Tilemap Addons",
   "description": "RuleTile, AnimatedTile, WeightedRandomTile, GameObjectTile, and extra brushes. Official optional package: listed in Package Manager, not mounted until installed.",
   "keywords": ["xengine"],
   "installByDefault": false,

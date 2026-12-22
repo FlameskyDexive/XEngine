@@ -76,7 +76,7 @@ public static class PackageTools
     [Description("Add or update a package dependency in Packages/manifest.json. specifier examples: '1.2.3' (embed pin), 'file:../path' (local), 'git@url#ref' (git), 'embed:name'. Returns the resulting manifest entry. The editor's manifest watcher picks up the change and triggers a recompile.")]
     public static PackageAddResult AddPackage(
         IServiceProvider services,
-        [Description("Reverse-domain package name (e.g. com.xengine.cinemachine).")] string name,
+        [Description("Reverse-domain package name (e.g. com.xengine.camerarig).")] string name,
         [Description("Source/version specifier (e.g. '1.2.3', 'file:../pkg', 'git@https://...#v1').")] string specifier,
         [Description("Dry-run: validate and return what would change without writing. Default false.")] bool dryRun = false)
     {

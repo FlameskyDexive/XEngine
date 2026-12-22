@@ -109,7 +109,8 @@ public class PaperRenderer : ICanvasRenderer
         _vertexBuffer?.Dispose();
         _elementBuffer?.Dispose();
         _vertexArrayObject?.Dispose();
-        _shaderProgram?.Dispose();
+        // Borrowed from ShaderPass's shared variant cache. Disposing a temporary renderer
+        // must not delete the program used by other renderers or the next panel capture.
         _defaultTexture?.Dispose();
         for (int i = 0; i < _brushPageBuffers.Count; i++)
             _brushPageBuffers[i]?.Dispose();
@@ -311,7 +312,7 @@ public class PaperRenderer : ICanvasRenderer
             if (!texturesBound || !ReferenceEquals(texture, boundTexture))
             {
                 cmd.SetTexture("texture0", texture);
-                cmd.SetFloat("texture0SrgbDecode", RequiresSrgbDecode(texture) ? 1f : 0f);
+                cmd.SetFloat("texture0SrgbDecode", (RequiresSrgbDecode(texture) ? 1f : 0f) + (texture.IgnoreAlphaInUi ? 2f : 0f));
                 boundTexture = texture;
             }
 

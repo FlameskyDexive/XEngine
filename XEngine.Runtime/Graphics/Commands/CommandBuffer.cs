@@ -81,6 +81,8 @@ public sealed class CommandBuffer : IDisposable
     /// buffer to another caller before our using-block fires.</summary>
     internal bool _ownerReleased;
 
+    internal int _ownerThreadId;
+
     internal bool _inPool;
 
     // Mutable frame globals must be captured at the submission boundary. Vulkan copies this value
@@ -95,14 +97,18 @@ public sealed class CommandBuffer : IDisposable
 
     // ─────────────────────── Pool lifecycle ───────────────────────
 
-    /// <summary>Pool calls this when handing the buffer back to a user.</summary>
-    internal void OnRent(string? name)
+    /// <summary>Pool calls this under its lock when handing the buffer back to a user.</summary>
+    internal void OnRent(string? name, int ownerThreadId = 0)
     {
         Name = name;
         _submitted = false;
         _inPool = false;
         _ownerReleased = false;
+        _ownerThreadId = ownerThreadId != 0 ? ownerThreadId : Environment.CurrentManagedThreadId;
         _hasGlobalUniformsSnapshot = false;
+        ForceWireframeFill = false;
+        ForceWireframeOverlay = false;
+        ForceAdditiveNoDepth = false;
         _fdScopeKind = FrameDebuggerScopeKind.None;
         PresentationSurface = default;
     }
@@ -122,6 +128,9 @@ public sealed class CommandBuffer : IDisposable
         CaptureGpuTiming = false;
         _submitted = false;
         _hasGlobalUniformsSnapshot = false;
+        ForceWireframeFill = false;
+        ForceWireframeOverlay = false;
+        ForceAdditiveNoDepth = false;
         _fdScopeKind = FrameDebuggerScopeKind.None;
         PresentationSurface = default;
     }
@@ -157,8 +166,7 @@ public sealed class CommandBuffer : IDisposable
     /// Returns to pool if the buffer was rented but never submitted.</summary>
     public void Dispose()
     {
-        if (_ownerReleased) return;
-        CommandBufferPool.Return(this);
+        CommandBufferPool.TryReturnFromOwner(this, Environment.CurrentManagedThreadId);
     }
 
     // ─────────────────────── Render target / viewport / clear ───────────────────────
@@ -268,6 +276,11 @@ public sealed class CommandBuffer : IDisposable
     /// grid/UI/post passes record with it off. Callers reset it after their draw block.</summary>
     public bool ForceWireframeFill;
 
+    /// <summary>While true, raster state is set up for the wire overlay used by the editor's
+    /// Shaded Wireframe view: wireframe fill, depth-tested without depth writes, and alpha blend.
+    /// Callers reset it after the scene-geometry draw block.</summary>
+    public bool ForceWireframeOverlay;
+
     /// <summary>★ M7 — While true, every raster state recorded via <see cref="SetRasterState"/> is
     /// forced to additive blending with depth test and depth write off: the Overdraw debug view, where
     /// each fragment layer adds one step of the ramp regardless of occlusion. Set alongside the
@@ -276,11 +289,22 @@ public sealed class CommandBuffer : IDisposable
 
     public void SetRasterState(in RasterizerState state)
     {
-        if (ForceWireframeFill || ForceAdditiveNoDepth)
+        if (ForceWireframeFill || ForceWireframeOverlay || ForceAdditiveNoDepth)
         {
             RasterizerState patched = state;
-            if (ForceWireframeFill)
+            if (ForceWireframeFill || ForceWireframeOverlay)
                 patched.FillMode = RasterizerState.FillModeKind.Wireframe;
+            if (ForceWireframeOverlay)
+            {
+                patched.DepthTest = true;
+                patched.DepthWrite = false;
+                patched.Depth = RasterizerState.DepthMode.Lequal;
+                patched.DoBlend = true;
+                patched.BlendSrc = RasterizerState.Blending.SrcAlpha;
+                patched.BlendDst = RasterizerState.Blending.OneMinusSrcAlpha;
+                patched.Blend = RasterizerState.BlendMode.Add;
+                patched.ClearSeparateAlphaBlend();
+            }
             if (ForceAdditiveNoDepth)
             {
                 patched.DepthTest = false;
@@ -289,6 +313,7 @@ public sealed class CommandBuffer : IDisposable
                 patched.BlendSrc = RasterizerState.Blending.One;
                 patched.BlendDst = RasterizerState.Blending.One;
                 patched.Blend = RasterizerState.BlendMode.Add;
+                patched.ClearSeparateAlphaBlend();
                 patched.CullFace = RasterizerState.PolyFace.None; // count back faces too
             }
             WriteHeader(CommandOpcode.SetRasterState);
@@ -331,14 +356,15 @@ public sealed class CommandBuffer : IDisposable
         Write(PushObject(snapshot));
     }
 
-    /// <summary>Bind a Material's properties plus its shader's defaults. The
-    /// material's properties are snapshotted at encode time so callers can mutate
-    /// the material between Blit calls without affecting earlier-encoded draws.</summary>
+    /// <summary>Bind a Material's properties plus its shader's defaults. Stable materials reuse a
+    /// version-cached immutable snapshot (zero dictionary copy, zero pool pressure); materials
+    /// mutated multiple times in one frame fall back to the snapshot pool.</summary>
     public void SetMaterialProperties(Material material)
     {
         Resources.Shader shader = material.Shader;
-        var snapshot = PropertyStatePool.RentMaterialSnapshot(material._properties, shader);
-        _rentedSnapshots.Add(snapshot);
+        PropertyState snapshot = material.GetOrRentRenderSnapshot(shader, out bool shouldReturn);
+        if (shouldReturn)
+            _rentedSnapshots.Add(snapshot);
 
         WriteHeader(CommandOpcode.SetMaterialProperties);
         Write(PushObject(snapshot));
@@ -352,11 +378,13 @@ public sealed class CommandBuffer : IDisposable
     }
 
     /// <summary>Per-instance PropertyState applied AFTER material properties so it
-    /// can override them. Snapshotted at encode time.</summary>
+    /// can override them. Stable states reuse a cached immutable snapshot; per-draw
+    /// mutated states rent from <see cref="PropertyStatePool"/>.</summary>
     public void SetInstanceProperties(PropertyState properties)
     {
-        var snapshot = PropertyStatePool.RentSnapshot(properties);
-        _rentedSnapshots.Add(snapshot);
+        PropertyState snapshot = properties.GetOrRentInstanceSnapshot(out bool shouldReturn);
+        if (shouldReturn)
+            _rentedSnapshots.Add(snapshot);
         WriteHeader(CommandOpcode.SetInstanceProperties);
         Write(PushObject(snapshot));
     }
@@ -458,6 +486,27 @@ public sealed class CommandBuffer : IDisposable
         Write(PushObject(tex));
     }
 
+    public void SetGlobalTexture2DArray(string name, Texture2DArray? tex)
+    {
+        WriteHeader(CommandOpcode.SetGlobalTexture2DArray);
+        Write(InternName(name));
+        Write(PushObject(tex));
+    }
+
+    public void SetGlobalFloatArray(string name, float[]? values)
+    {
+        WriteHeader(CommandOpcode.SetGlobalFloatArray);
+        Write(InternName(name));
+        Write(PushObject(values != null ? (float[])values.Clone() : null));
+    }
+
+    public void SetGlobalVectorArray(string name, Float4[]? values)
+    {
+        WriteHeader(CommandOpcode.SetGlobalVectorArray);
+        Write(InternName(name));
+        Write(PushObject(values != null ? (Float4[])values.Clone() : null));
+    }
+
     public void ClearAllGlobals()
     {
         WriteHeader(CommandOpcode.ClearAllGlobals);
@@ -526,6 +575,7 @@ public sealed class CommandBuffer : IDisposable
         WriteHeader(CommandOpcode.SetUniformTexture);
         Write(InternName(name));
         Write(PushObject(tex?.Handle));
+        Write((byte)TextureSamplingMetadata.GetDecode(tex));
     }
 
     public void SetTexture(string name, Texture3D? tex)
@@ -533,6 +583,7 @@ public sealed class CommandBuffer : IDisposable
         WriteHeader(CommandOpcode.SetUniformTexture);
         Write(InternName(name));
         Write(PushObject(tex?.Handle));
+        Write((byte)0);
     }
 
     public void SetTexture(string name, GraphicsTexture? tex)
@@ -540,6 +591,8 @@ public sealed class CommandBuffer : IDisposable
         WriteHeader(CommandOpcode.SetUniformTexture);
         Write(InternName(name));
         Write(PushObject(tex));
+        // Raw RHI textures carry linear samples; authored sRGB intent belongs to Texture2D.
+        Write((byte)0);
     }
 
     public void SetBuffer(string name, GraphicsBuffer buf, uint bindingPoint = 0)
@@ -607,7 +660,7 @@ public sealed class CommandBuffer : IDisposable
     public void DrawIndexedInstanced(GraphicsVertexArray vao, Topology topo,
                                       uint indexCount, uint instanceCount,
                                       uint startIndex = 0, int baseVertex = 0,
-                                      bool index32bit = false)
+                                      bool index32bit = false, uint firstInstance = 0)
     {
         WriteHeader(CommandOpcode.DrawIndexedInstanced);
         Write(PushObject(vao));
@@ -617,6 +670,7 @@ public sealed class CommandBuffer : IDisposable
         Write(startIndex);
         Write(baseVertex);
         Write(index32bit ? (byte)1 : (byte)0);
+        Write(firstInstance);
 
         RenderStats.RecordDraw(topo, indexCount, instanceCount);
     }
@@ -690,18 +744,22 @@ public sealed class CommandBuffer : IDisposable
         material.SetKeyword("HAS_TANGENTS", mesh.HasTangents);
         material.SetKeyword("HAS_UV", mesh.HasUV);
         material.SetKeyword("HAS_UV2", mesh.HasUV2);
+        material.SetKeyword("HAS_UV3", mesh.HasUV3);
+        material.SetKeyword("HAS_UV4", mesh.HasUV4);
         material.SetKeyword("HAS_COLORS", mesh.HasColors || mesh.HasColors32);
         material.SetKeyword("HAS_BONEINDICES", mesh.HasBoneIndices);
         material.SetKeyword("HAS_BONEWEIGHTS", mesh.HasBoneWeights);
         material.SetKeyword("SKINNED", mesh.HasBoneIndices && mesh.HasBoneWeights);
         material.SetKeyword("BLENDSHAPES", mesh.HasBlendShapes);
 
-        var pass = material.Shader.GetPass(passIndex);
+        Shader? shader = material.Shader;
+        if (shader == null) return;
+        var pass = shader.GetPass(passIndex);
         if (!pass.TryGetMaterialVariant(material, out ShaderVariant? variant) || variant == null)
             return;
 
         SetShader(variant);
-        SetRasterState(rasterOverride ?? pass.State);
+        SetRasterState(rasterOverride ?? pass.ResolveState(material));
         SetMaterialProperties(material);
 
         if (instanceProperties != null)
@@ -777,11 +835,10 @@ public sealed class CommandBuffer : IDisposable
             material.SetTexture("_MainTex", source.MainTexture);
             if (defaultBlit)
             {
-                // Vulkan's swapchain copy needs the presentation conversion. Applying that
-                // conversion to every intermediate copy makes output depend on pass count.
-                // Editor GameView targets keep their existing render-texture convention.
-                GraphicsBackend backend = Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null;
-                material.SetFloat("_FlipY", ResolveDefaultBlitFlipY(backend, destination == null));
+                // Match the fullscreen UV convention to this backend's rasterized rows.
+                // Camera-target presentation uses an explicit policy in the render pipeline.
+                material.SetFloat("_FlipY", ResolveDefaultBlitFlipY(
+                    Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null));
             }
         }
         else if (defaultBlit)
@@ -827,13 +884,20 @@ public sealed class CommandBuffer : IDisposable
         DrawMesh(Mesh.GetFullscreenQuad(), material, pass);
     }
 
-    /// <summary>Separate swapchain presentation from intermediate render-texture copies.</summary>
-    internal static float ResolveDefaultBlitFlipY(
-        GraphicsBackend backend,
-        bool presenting) =>
+    /// <summary>Preserve sampled row order with each backend's fullscreen-quad convention.</summary>
+    internal static float ResolveDefaultBlitFlipY(GraphicsBackend backend) =>
         backend switch
         {
-            GraphicsBackend.Vulkan => presenting ? 1f : 0f,
+            // OpenGL render targets and its framebuffer use the same lower-left
+            // origin. The fullscreen quad already pairs bottom vertices with UV.y=0;
+            // flipping each copy inverts cameras and makes orientation depend on pass count.
+            GraphicsBackend.OpenGL => 0f,
+            // The fullscreen quad lands its top vertices on the rows where a camera rasterizes
+            // the top of the scene, but the shared quad assigns UV.y=1 there. Convert the UVs so
+            // that a copy keeps the camera's rows. Desktop and mobile players, either
+            // viewport-height convention: a copy left at 0f (ScreenEffects, camera-target copies)
+            // inverts the scene next to the UI, which skips those copies.
+            GraphicsBackend.Vulkan => 1f,
             // Metal textures and CAMetalLayer drawables share the same top-left origin;
             // flipping either an intermediate copy or the final presentation turns the
             // Player image upside down relative to its GameView render target.
@@ -990,6 +1054,14 @@ public sealed class CommandBuffer : IDisposable
         Write(PushObject(tex));
         Write((byte)min);
         Write((byte)mag);
+    }
+
+    internal void EncodeSetTextureSamplerParameters(GraphicsTexture tex, float mipBias, int anisoLevel)
+    {
+        WriteHeader(CommandOpcode.SetTextureSamplerParametersOp);
+        Write(PushObject(tex));
+        Write(mipBias);
+        Write(anisoLevel);
     }
 
     internal void EncodeSetTextureCompareMode(GraphicsTexture tex, bool enabled)

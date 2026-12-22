@@ -23,6 +23,15 @@ namespace XEngine.Editor.Inspector;
 [CustomAssetEditor(typeof(Preset))]
 public class PresetAssetEditor : AssetImporterEditor
 {
+    public override AssetInspectorCapabilities Capabilities => new(
+        CanEdit: true,
+        HasImporterSettings: false,
+        SupportsSubAssets: false,
+        SupportsMultiEdit: false,
+        SupportsPreview: false,
+        PreviewKind: AssetPreviewKind.None,
+        ThumbnailKind: AssetPreviewKind.None);
+
     public override void OnGUI(Paper paper, string id, AssetEntry entry, EngineObject? asset)
     {
         id = $"{id}_{entry.Guid:N}";

@@ -17,6 +17,7 @@ internal sealed class ModelImportSettingsSession
     private readonly string _metaPath;
     private readonly Guid _guid;
     private readonly string _importer;
+    private readonly string _metaImporter;
     private byte[] _bytes;
     private EchoObject _document;
     private EchoObject? _displayBaseline;
@@ -28,6 +29,7 @@ internal sealed class ModelImportSettingsSession
         _metaPath = MetaFile.GetMetaPath(Path.Combine(assetsRoot, entry.Path));
         _guid = entry.Guid;
         _importer = entry.ImporterType;
+        _metaImporter = entry.SourceMetaImporterType ?? entry.ImporterType;
         _bytes = bytes;
         _document = document;
     }
@@ -37,6 +39,7 @@ internal sealed class ModelImportSettingsSession
 
     public bool Matches(string assetsRoot, AssetEntry entry)
         => _guid == entry.Guid && _relativePath == entry.Path && _importer == entry.ImporterType
+            && _metaImporter == (entry.SourceMetaImporterType ?? entry.ImporterType)
             && _assetsRoot == assetsRoot;
 
     public static ModelImportSettingsSession Load(string assetsRoot, AssetEntry entry)
@@ -50,9 +53,10 @@ internal sealed class ModelImportSettingsSession
         // StreamReader preserves the same BOM handling as MetaFile.Read.
         using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         EchoObject document = EchoObject.ReadFromString(reader.ReadToEnd());
+        string metaImporter = entry.SourceMetaImporterType ?? entry.ImporterType;
         if (document.TagType != EchoType.Compound
             || !document.TryGet("guid", out var guid) || !Guid.TryParse(guid.StringValue, out var parsed) || parsed != entry.Guid
-            || !document.TryGet("importer", out var importer) || importer.StringValue != entry.ImporterType)
+            || !document.TryGet("importer", out var importer) || importer.StringValue != metaImporter)
             throw new InvalidDataException("The meta GUID or importer does not match the selected model.");
         if (document.TryGet("settings", out var settings) && settings.TagType != EchoType.Compound)
             throw new InvalidDataException("Model settings must be a compound document.");
@@ -69,6 +73,7 @@ internal sealed class ModelImportSettingsSession
             throw new IOException("The model source is missing. Restore it before applying settings.");
         RequireUnchanged();
         if (!IsDirty(displayed)) return false;
+        byte[] sourceBytes = _bytes;
 
         EchoObject document = _document.Clone();
         EchoObject settings = Settings?.Clone() ?? EchoObject.NewCompound();
@@ -79,7 +84,10 @@ internal sealed class ModelImportSettingsSession
         try
         {
             File.WriteAllBytes(tempPath, savedBytes);
-            RequireUnchanged();
+            // The payload already contains the labels from sourceBytes. A later
+            // label-only rebase would accept newer labels without rebuilding it.
+            if (!sourceBytes.AsSpan().SequenceEqual(File.ReadAllBytes(_metaPath)))
+                throw new IOException("The meta changed while saving. Revert to reload it and retry.");
             File.Move(tempPath, _metaPath, overwrite: true);
         }
         finally
@@ -94,12 +102,28 @@ internal sealed class ModelImportSettingsSession
 
     public void RequireUnchanged()
     {
-        if (!_bytes.AsSpan().SequenceEqual(File.ReadAllBytes(_metaPath)))
+        byte[] currentBytes = File.ReadAllBytes(_metaPath);
+        if (_bytes.AsSpan().SequenceEqual(currentBytes)) return;
+        using var reader = new StreamReader(new MemoryStream(currentBytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        EchoObject current = EchoObject.ReadFromString(reader.ReadToEnd());
+        EchoObject before = _document.Clone();
+        EchoObject after = current.Clone();
+        before.Remove("labels");
+        after.Remove("labels");
+        if (!before.Equals(after))
             throw new IOException("The meta changed outside this Inspector. Revert to reload it before applying.");
+        // Labels have their own immediate transaction. Rebase only that field without
+        // resetting the displayed importer draft or overwriting the latest source labels.
+        _bytes = currentBytes;
+        _document = current;
     }
 
     private static void PatchChangedFields(EchoObject destination, EchoObject before, EchoObject after)
     {
+        // Only baseline fields belong to this draft. Omitted owned fields are
+        // removals; unknown keys in destination were never in before and survive.
+        foreach (var pair in before.Tags)
+            if (!after.TryGet(pair.Key, out _)) destination.Remove(pair.Key);
         foreach (var pair in after.Tags)
         {
             before.TryGet(pair.Key, out var old);

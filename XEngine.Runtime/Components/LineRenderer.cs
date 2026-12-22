@@ -24,8 +24,22 @@ public class LineRenderer : MonoBehaviour, IRenderable
     public float TextureTiling = 1.0f; // Controls UV tiling for Tile mode
     public bool RecalculateNormals = false;
 
+    public int SortingLayer;
+    public int SortingOrder;
+
+    public string SortingLayerName
+    {
+        get => Rendering.SortingLayer.IDToName(SortingLayer);
+        set => SortingLayer = Rendering.SortingLayer.NameToID(value);
+    }
+
+    public SpriteMaskInteraction MaskInteraction = SpriteMaskInteraction.None;
+
     /// <summary>Which rendering layers this renderer belongs to. Independent of <see cref="GameObject.LayerIndex"/>.</summary>
     public RenderingLayerMask RenderingLayers = RenderingLayerMask.Everything;
+
+    RenderableSortKey IRenderable.GetSortKey() => SpriteSorting.ResolveSortKey(this, SortingLayer, SortingOrder);
+    SpriteMaskInteraction IRenderable.MaskInteraction => MaskInteraction;
 
     private Mesh? _cachedMesh;
     private bool _isDirty = true;
@@ -176,9 +190,28 @@ public class LineRenderer : MonoBehaviour, IRenderable
 
     #region IRenderable Implementation
 
+    [System.NonSerialized] private PropertyState? _props;
+    [System.NonSerialized] private PropertyState? _propertyBlock;
+
+    public void SetPropertyBlock(MaterialPropertyBlock? properties)
+    {
+        _propertyBlock = properties == null || properties.IsEmpty
+            ? null
+            : MaterialPropertyBlock.CloneDeep(properties.State);
+    }
+
+    public void GetPropertyBlock(MaterialPropertyBlock properties)
+    {
+        System.ArgumentNullException.ThrowIfNull(properties);
+        properties.CopyFrom(_propertyBlock);
+    }
+
+    public bool HasPropertyBlock() => _propertyBlock != null && !_propertyBlock.IsEmpty;
+
     public Material GetMaterial() => Material.Res;
     public int GetLayer() => GameObject.LayerIndex;
     public uint GetRenderingLayerMask() => RenderingLayers.Mask;
+    public ShadowCastingMode ShadowCastingMode => ShadowCastingMode.Off;
     Float3 IRenderable.GetPosition() => Transform.Position;
 
     public void GetRenderingData(ViewerData viewer, out PropertyState properties, out Mesh drawData, out Float4x4 model, out InstanceData[]? instanceData)
@@ -194,11 +227,15 @@ public class LineRenderer : MonoBehaviour, IRenderable
 
         _isDirty = false;
 
-        // Setup properties
-        properties = new PropertyState();
-        properties.SetInt("_ObjectID", InstanceID);
-        properties.SetColor("_StartColor", StartColor);
-        properties.SetColor("_EndColor", EndColor);
+        // Setup properties (reused across frames to avoid per-frame allocation)
+        _props ??= new PropertyState();
+        _props.Clear();
+        _props.SetInt("_ObjectID", InstanceID);
+        _props.SetColor("_StartColor", StartColor);
+        _props.SetColor("_EndColor", EndColor);
+        if (_propertyBlock != null && !_propertyBlock.IsEmpty)
+            _props.ApplyOverride(_propertyBlock);
+        properties = _props;
 
         drawData = _cachedMesh!;
         model = Float4x4.Identity; // Vertices are already in world space

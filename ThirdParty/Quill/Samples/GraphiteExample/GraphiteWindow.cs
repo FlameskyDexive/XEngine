@@ -44,7 +44,7 @@ public class SilkWindow : IDisposable
     private TextureGraphite _whiteTexture;
     private TextureGraphite _demoTexture;
     private FontFile RobotoFont;
-    private FontFile AlamakFont;
+    private FontFile SpaceGroteskFont;
 
     // Input tracking
     private bool _isDragging = false;
@@ -115,12 +115,12 @@ public class SilkWindow : IDisposable
 
         // Load fonts
         RobotoFont = new FontFile(Path.Join(AppContext.BaseDirectory, "Fonts/Roboto.ttf"));
-        AlamakFont = new FontFile(Path.Join(AppContext.BaseDirectory, "Fonts/Alamak.ttf"));
+        SpaceGroteskFont = new FontFile(Path.Join(AppContext.BaseDirectory, "Fonts/SpaceGrotesk-Medium.ttf")); // Space Grotesk Medium (SIL OFL 1.1; licence text in Common/Fonts/LICENSE-SpaceGrotesk.txt and THIRD_PARTY_NOTICES.md) - replaces the unlicensed Alamak! demo font
 
         // Initialize demos
         _demos = new List<IDemo>
             {
-                new CanvasDemo(_canvas, _demoTexture, RobotoFont, AlamakFont),
+                new CanvasDemo(_canvas, _demoTexture, RobotoFont, SpaceGroteskFont),
                 new SVGDemo(_canvas),
                 new BenchmarkScene(_canvas, RobotoFont),
             };

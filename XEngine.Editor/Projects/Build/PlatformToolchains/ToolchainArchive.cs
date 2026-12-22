@@ -96,8 +96,11 @@ public static class ToolchainArchive
             }
             Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
             await using Stream source = entry.Open();
-            await using Stream target = File.Create(destinationPath);
-            await source.CopyToAsync(target, 81920, cancellation).ConfigureAwait(false);
+            await using (Stream target = File.Create(destinationPath))
+            {
+                await source.CopyToAsync(target, 81920, cancellation).ConfigureAwait(false);
+            }
+            RestoreUnixZipPermissions(entry, destinationPath);
             written += entry.Length;
             progress?.Report(written);
         }
@@ -134,6 +137,7 @@ public static class ToolchainArchive
                         if (entry.DataStream is not null)
                             await entry.DataStream.CopyToAsync(target, 81920, cancellation).ConfigureAwait(false);
                     }
+                    RestoreUnixTarPermissions(entry.Mode, destinationPath);
                     break;
                 default:
                     throw new ToolchainArchiveException(
@@ -161,6 +165,36 @@ public static class ToolchainArchive
             normalized = normalized[(slash + 1)..];
         }
         return normalized.TrimEnd('/');
+    }
+
+    internal static bool TryExtractZipUnixMode(int externalAttributes, out UnixFileMode mode)
+    {
+        int raw = (externalAttributes >> 16) & 0x1FF;
+        if (raw == 0)
+        {
+            mode = default;
+            return false;
+        }
+        mode = (UnixFileMode)raw;
+        return true;
+    }
+
+    private static void RestoreUnixZipPermissions(ZipArchiveEntry entry, string destinationPath)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        if (!TryExtractZipUnixMode(entry.ExternalAttributes, out UnixFileMode mode))
+            return;
+        try { File.SetUnixFileMode(destinationPath, mode); }
+        catch { /* best effort on filesystems without POSIX mode bits */ }
+    }
+
+    private static void RestoreUnixTarPermissions(UnixFileMode mode, string destinationPath)
+    {
+        if (OperatingSystem.IsWindows() || mode == UnixFileMode.None)
+            return;
+        try { File.SetUnixFileMode(destinationPath, mode); }
+        catch { /* best effort on filesystems without POSIX mode bits */ }
     }
 
     private static string SafeCombine(string destinationDir, string relative)

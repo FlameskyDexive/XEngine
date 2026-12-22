@@ -4,5 +4,5 @@ namespace XEngine.VoxelWorld;
 public static class VoxelWorldRuntime
 {
     public const string PackageName = "com.xengine.voxelworld";
-    public const string Version = "0.1.18";
+    public const string Version = "0.1.19";
 }

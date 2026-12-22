@@ -1,9 +1,11 @@
 using System;
 using XEngine.Editor.GUI.Popups;
+using XEngine.Editor.GUI.Registries;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
 using XEngine.OrigamiUI;
 using XEngine.Runtime;
+using XEngine.Runtime.Resources;
 
 using Color = System.Drawing.Color;
 using XEngine.Editor.Core;
@@ -23,7 +25,8 @@ public class AssetRefPropertyEditor : PropertyEditor
         => Draw(paper, id, label, value, onChange, PropertyGridRenderer.IsMixedField);
 
     internal ElementBuilder? Draw(Paper paper, string id, string label, object? value, Action<object?> onChange,
-        bool mixed = false, bool compact = false, Action? onLabelDragStart = null)
+        bool mixed = false, bool compact = false, Action? onLabelDragStart = null, bool headerControl = false, Func<bool>? canAssign = null,
+        float? rowHeight = null, bool unity7MaterialSlot = false)
     {
         var font = EditorTheme.DefaultFont;
         if (font == null) return null;
@@ -31,6 +34,14 @@ public class AssetRefPropertyEditor : PropertyEditor
         // Match the Origami PropertyGrid standard row (metrics, muted label, horizontal padding).
         var m = Origami.Current.Metrics;
         float rh = m.RowHeight;
+        bool unityInspector = EditorGUI.UsesCompactInspectorStyle;
+        float leftPadding = m.PaddingLarge + (unityInspector ? EditorGUI.CompactInspectorLeftGutterExtra : 0f);
+        float rightPadding = m.PaddingLarge + (unityInspector ? EditorGUI.CompactInspectorRightGutterExtra : 0f);
+        float labelWidth = EditorGUI.InspectorLabelWidth(m.LabelWidth);
+        if (headerControl) { leftPadding = rightPadding = 0; labelWidth = 44; rh = 18; }
+        if (rowHeight is { } height && float.IsFinite(height) && height > 0)
+        { rh = height; leftPadding = rightPadding = 0; }
+        bool readOnlyHeader = headerControl && Origami.IsReadOnly;
 
         var assetRef = value as IAssetRef;
         if (assetRef == null) return null;
@@ -41,18 +52,25 @@ public class AssetRefPropertyEditor : PropertyEditor
         bool isAsset = instance != null && instance.AssetID != Guid.Empty;
         bool isInstance = instance != null && instance.AssetID == Guid.Empty;
         string suffix = isAsset ? instance!.GetType().Name : isInstance ? "Instance" : fieldType.Name;
-        string displayName = mixed ? "—" : instance != null ? $"{instance.Name} ({suffix})"
+        bool plainMaterialName = unity7MaterialSlot && unityInspector && isAsset && instance is Material;
+        string displayName = mixed ? "—" : instance != null ? plainMaterialName ? instance.Name : $"{instance.Name} ({suffix})"
             : assetRef.AssetID != Guid.Empty ? $"Unresolved ({fieldType.Name})" : $"None ({fieldType.Name})";
         string icon = isAsset ? EditorIcons.Cube : isInstance ? EditorIcons.CircleDot : EditorIcons.Circle;
         var iconColor = isAsset ? EditorTheme.Purple400 : isInstance ? EditorTheme.Ink500 : EditorTheme.Ink300;
+        AssetTypeStyle materialStyle = AssetTypeStyles.For(".mat", "Material");
+        IOrigamiIcon? materialIcon = plainMaterialName ? materialStyle.Icon : null;
 
-        var row = paper.Row(id).Height(UnitValue.Auto).MinHeight(rh).Padding(m.PaddingLarge, m.PaddingLarge, 0, 0).RowBetween(m.Padding);
+        var row = paper.Row(id).Height(UnitValue.Auto).MinHeight(rh)
+            .Padding(leftPadding, rightPadding, 0, 0).RowBetween(m.Padding);
+        if (!headerControl && !rowHeight.HasValue)
+            row.Margin(0, 0, 0, m.Fields?.RowSpacing ?? m.SpacingLarge);
+        if (rowHeight.HasValue) row.Width(UnitValue.Stretch());
         using (row.Enter())
         {
             // Label
             if (onLabelDragStart != null && !string.IsNullOrEmpty(label))
             {
-                using (paper.Row($"{id}_label_area").Width(m.LabelWidth).Height(rh).RowBetween(4).Enter())
+                using (paper.Row($"{id}_label_area").Width(labelWidth).Height(rh).RowBetween(4).Enter())
                 {
                     var grip = paper.Box($"{id}_grip").Width(10).Height(rh)
                         .Text(EditorIcons.GripLines, font).TextColor(EditorTheme.Ink300)
@@ -66,10 +84,32 @@ public class AssetRefPropertyEditor : PropertyEditor
             }
             else if (!string.IsNullOrEmpty(label))
                 paper.Box($"{id}_lbl")
-                    .Width(m.LabelWidth).Height(rh).Margin(0, 0, UnitValue.Stretch(), UnitValue.Stretch())
+                    .Width(labelWidth).Height(rh).Margin(0, 0, UnitValue.Stretch(), UnitValue.Stretch())
                     .IsNotInteractable()
                     .Text(label, font).TextColor(Origami.Current.Ink.C300)
                     .FontSize(m.FontSize).Alignment(TextAlignment.MiddleLeft).TextTruncate();
+
+            if (headerControl)
+            {
+                // Material Shader header uses a MiniPulldown caption/arrow, with its existing
+                // chooser and assignment callbacks. Generic asset-reference fields stay unchanged.
+                var field = paper.Box($"{id}_header_field").Width(UnitValue.Stretch()).Height(rh);
+                bool allowed = !readOnlyHeader && canAssign?.Invoke() != false;
+                ShaderSelectionPopup.Observe(paper, field, allowed);
+                using (field.Enter())
+                {
+                    int triggerId = field._handle.Data.ID;
+                    var shader = instance as XEngine.Runtime.Resources.Shader;
+                    // Unity's ShaderPopup with EditorGUI.showMixedValue: materials that disagree on the
+                    // shader show a mixed value rather than the first one's shader or "none".
+                    string caption = mixed ? "—" : ShaderSelectionPopup.DisplayName(shader);
+                    Origami.PopupButton(paper, $"{id}_field", caption,
+                        () => ShaderSelectionPopup.Open(paper, triggerId, shader,
+                            asset => Assign(assetRef, asset, onChange), canAssign), rh);
+                    if (allowed) HandleDrops(paper, assetRef, fieldType, onChange);
+                }
+                return row;
+            }
 
             bool isDragTarget = EditorGUI.IsCompatibleDragTarget(fieldType);
 
@@ -84,7 +124,7 @@ public class AssetRefPropertyEditor : PropertyEditor
                     if (cap.instance != null)
                         Selection.Ping(cap.instance!.AssetID);
                 })
-                .OnDoubleClick((fieldType, assetRef, onChange, instance, isAsset, isInstance), (cap, _) =>
+                .OnDoubleClick((fieldType, assetRef, onChange, instance, isAsset, isInstance, readOnlyHeader), (cap, _) =>
                 {
                     if (cap.isAsset)
                     {
@@ -99,20 +139,28 @@ public class AssetRefPropertyEditor : PropertyEditor
                     else
                     {
                         // None -> open selector
-                        OpenAssetSelector(cap.fieldType, asset => Assign(cap.assetRef, asset, cap.onChange));
+                        if (!cap.readOnlyHeader)
+                            OpenAssetSelector(cap.fieldType, asset => Assign(cap.assetRef, asset, cap.onChange));
                     }
                 });
+            string fieldTooltip = assetRef.AssetID == Guid.Empty
+                ? displayName
+                : $"{displayName}\n{assetRef.AssetID:D}";
+            fieldEl.Tooltip(fieldTooltip);
 
             using (fieldEl.Enter())
             {
                 // Accept drops
-                HandleDrops(paper, assetRef, fieldType, onChange);
+                if (!readOnlyHeader) HandleDrops(paper, assetRef, fieldType, onChange);
 
                 // Leading type icon (no chip background)
-                paper.Box($"{id}_ico")
-                    .Width(compact ? 16 : UnitValue.Auto).Height(rh).IsNotInteractable()
-                    .Text(icon, font).TextColor(iconColor)
-                    .FontSize(11f).Alignment(TextAlignment.MiddleCenter);
+                var iconBox = paper.Box($"{id}_ico")
+                    .Width(compact ? 16 : UnitValue.Auto).Height(rh).IsNotInteractable();
+                if (materialIcon != null)
+                    iconBox.Icon(paper, materialIcon, materialStyle.IconColor, size: 14f);
+                else
+                    iconBox.Text(icon, font).TextColor(iconColor)
+                        .FontSize(11f).Alignment(TextAlignment.MiddleCenter);
 
                 // Name
                 paper.Box($"{id}_name")
@@ -120,7 +168,7 @@ public class AssetRefPropertyEditor : PropertyEditor
                     .IsNotInteractable()
                     .Text(displayName, font)
                     .TextColor(instance != null ? EditorTheme.Ink500 : EditorTheme.Ink200)
-                    .FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleLeft);
+                    .FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleLeft).TextTruncate();
 
                 // Picker button
                 paper.Box($"{id}_pick")
@@ -128,9 +176,10 @@ public class AssetRefPropertyEditor : PropertyEditor
                     .Text(EditorIcons.CircleDot, font).TextColor(EditorTheme.Ink200)
                     .FontSize(12f).Alignment(TextAlignment.MiddleCenter)
                     .Hovered.BackgroundColor(EditorTheme.Hover).End()
-                    .OnClick((fieldType, assetRef, onChange), (cap, e) =>
+                    .OnClick((fieldType, assetRef, onChange, readOnlyHeader), (cap, e) =>
                     {
                         e.StopPropagation();
+                        if (cap.readOnlyHeader) return;
                         OpenAssetSelector(cap.Item1, asset => Assign(cap.Item2, asset, cap.Item3));
                     });
             }

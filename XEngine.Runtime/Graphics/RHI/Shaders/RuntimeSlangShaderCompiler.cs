@@ -158,6 +158,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
             string preamble = CreatePreprocessorPreamble(request.Keywords, request.ExtraDefines);
             if (request.TargetBackend == GraphicsBackend.Metal)
                 preamble = "#define XENGINE_METAL 1\n" + preamble;
+            (uint threadsX, uint threadsY, uint threadsZ) = ParseComputeThreads(request.ComputeSource);
 
             SlangStageCompilation? logicalCompute = null;
             if (hasCompute)
@@ -220,6 +221,9 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
                     FragmentBytecode = [],
                     ComputeBytecode = computeOnlyBytecode,
                     BindingLayout = computeLayout,
+                    ComputeThreadsX = threadsX,
+                    ComputeThreadsY = threadsY,
+                    ComputeThreadsZ = threadsZ,
                 };
             }
 
@@ -377,6 +381,9 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
                 ComputeBytecode = computeBytecode,
                 BindingLayout = bindingLayout,
                 VertexInputLayout = vertexInput,
+                ComputeThreadsX = threadsX,
+                ComputeThreadsY = threadsY,
+                ComputeThreadsZ = threadsZ,
             };
         }
         catch (SlangStageCompilationException ex)
@@ -1039,6 +1046,32 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
         }
 
         return preamble.ToString();
+    }
+
+    private static (uint X, uint Y, uint Z) ParseComputeThreads(string? source)
+    {
+        if (string.IsNullOrEmpty(source))
+            return (8, 8, 1);
+        int marker = source.IndexOf("numthreads", StringComparison.OrdinalIgnoreCase);
+        if (marker < 0)
+            return (8, 8, 1);
+        int open = source.IndexOf('(', marker);
+        int close = open < 0 ? -1 : source.IndexOf(')', open + 1);
+        if (open < 0 || close < 0)
+            return (8, 8, 1);
+        ReadOnlySpan<char> args = source.AsSpan(open + 1, close - open - 1);
+        uint[] values = [8, 8, 1];
+        int valueIndex = 0, position = 0;
+        while (position < args.Length && valueIndex < 3)
+        {
+            while (position < args.Length && (args[position] == ' ' || args[position] == '\t' || args[position] == ',')) position++;
+            int start = position;
+            while (position < args.Length && args[position] >= '0' && args[position] <= '9') position++;
+            if (start == position) break;
+            if (uint.TryParse(args[start..position], out uint parsed) && parsed > 0) values[valueIndex++] = parsed;
+            else break;
+        }
+        return (values[0], values[1], values[2]);
     }
 
     private sealed class SlangStageCompilationException(string message, Exception innerException)

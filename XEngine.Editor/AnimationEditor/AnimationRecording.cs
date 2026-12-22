@@ -135,7 +135,8 @@ public sealed class AnimationRecording
                 continue;
             if (AnimationClipEditorModel.Near(live, g.Value, Epsilon))
                 continue;
-            WriteGeneric(_clip, g.Path, g.TypeName, g.Property, time, live);
+            var target = string.IsNullOrEmpty(g.Path) ? _root : _root.Transform.Find(g.Path)?.GameObject;
+            WriteGeneric(_clip, g.Path, g.TypeName, g.Property, time, live, AnimationScalarBinding.IsBoolean(target, g.TypeName, g.Property));
             g.Value = live;
             _generic[i] = g;
             any = true;
@@ -168,7 +169,7 @@ public sealed class AnimationRecording
         float value,
         string? typeName = null)
     {
-        if (clip == null || string.IsNullOrEmpty(channel))
+        if (clip == null || !float.IsFinite(time) || !float.IsFinite(value) || string.IsNullOrEmpty(channel))
             return false;
         if (time < 0f) time = 0f;
 
@@ -204,7 +205,8 @@ public sealed class AnimationRecording
         string tn = typeName ?? "";
         if (string.IsNullOrEmpty(tn))
             return false;
-        WriteGeneric(clip, path ?? "", tn, channel, time, value);
+        var scalarTarget = string.IsNullOrEmpty(path) ? root : root?.Transform.Find(path)?.GameObject;
+        WriteGeneric(clip, path ?? "", tn, channel, time, value, AnimationScalarBinding.IsBoolean(scalarTarget, tn, channel));
         Undo.Snapshot(clip);
         return true;
     }
@@ -352,7 +354,7 @@ public sealed class AnimationRecording
         ExpandDuration(clip, time);
     }
 
-    static void WriteGeneric(AnimationClip clip, string path, string typeName, string property, float time, float value)
+    static void WriteGeneric(AnimationClip clip, string path, string typeName, string property, float time, float value, bool boolean = false)
     {
         AnimationClip.GenericCurve? g = clip.FindGenericCurve(path, typeName, property);
         if (g == null)
@@ -368,13 +370,14 @@ public sealed class AnimationRecording
             clip.GenericCurves.Add(g);
         }
         g.Curve ??= new AnimationCurve();
-        WriteCurveKey(g.Curve, time, value);
+        WriteCurveKey(g.Curve, time, value, boolean);
         ExpandDuration(clip, time);
         Instance.KeysWritten++;
     }
 
-    static void WriteCurveKey(AnimationCurve curve, float time, float value)
+    static void WriteCurveKey(AnimationCurve curve, float time, float value, bool boolean = false)
     {
+        if (boolean) value = AnimationScalarBinding.KeyValue(value);
         int i = AnimationClipEditorModel.IndexOfKeyNear(curve, time);
         if (i >= 0)
         {
@@ -382,8 +385,8 @@ public sealed class AnimationRecording
             curve.RecalculateNonFreeTangents();
             return;
         }
-        curve.Keys.Add(new KeyFrame(time, value));
-        curve.SmoothTangents(CurveTangent.Smooth);
+        curve.Keys.Add(boolean ? AnimationScalarBinding.NewBooleanKey(time, value) : new KeyFrame(time, value));
+        if (boolean) curve.RecalculateNonFreeTangents(); else curve.SmoothTangents(CurveTangent.Smooth);
     }
 
     static AnimationClip.AnimBone GetOrAddBone(AnimationClip clip, string path)
@@ -423,40 +426,8 @@ public sealed class AnimationRecording
 
     static bool TryReadFloat(GameObject root, string path, string typeName, string property, out float value)
     {
-        value = 0f;
-        Transform? node = string.IsNullOrEmpty(path) ? root.Transform : root.Transform.Find(path);
-        if (node == null) return false;
-
-        foreach (MonoBehaviour comp in node.GameObject.GetComponents())
-        {
-            Type t = comp.GetType();
-            if (t.Name != typeName && t.FullName != typeName)
-                continue;
-            if (comp is Light light && property == "Intensity")
-            {
-                value = light.Intensity;
-                return true;
-            }
-            if (comp is Light light2 && property == "ShadowStrength")
-            {
-                value = light2.ShadowStrength;
-                return true;
-            }
-
-            PropertyInfo? p = t.GetProperty(property, BindingFlags.Instance | BindingFlags.Public);
-            if (p != null && p.PropertyType == typeof(float) && p.GetMethod != null)
-            {
-                value = (float)p.GetValue(comp)!;
-                return true;
-            }
-            FieldInfo? f = t.GetField(property, BindingFlags.Instance | BindingFlags.Public);
-            if (f != null && f.FieldType == typeof(float))
-            {
-                value = (float)f.GetValue(comp)!;
-                return true;
-            }
-        }
-        return false;
+        var target = string.IsNullOrEmpty(path) ? root : root.Transform.Find(path)?.GameObject;
+        return AnimationScalarBinding.TryRead(target, typeName, property, out value);
     }
 
     static bool Differs(Float3 a, Float3 b)

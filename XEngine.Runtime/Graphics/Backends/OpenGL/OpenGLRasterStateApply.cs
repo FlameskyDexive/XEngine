@@ -37,8 +37,10 @@ internal sealed class OpenGLRasterStateApply
         // Blend
         if (state.DoBlend) gl.Enable(EnableCap.Blend);
         else gl.Disable(EnableCap.Blend);
-        gl.BlendFunc(BlendOf(state.BlendSrc), BlendOf(state.BlendDst));
-        gl.BlendEquation(BlendModeOf(state.Blend));
+        // Separate RGB and alpha blend factors / equations.
+        gl.BlendFuncSeparate(BlendOf(state.BlendSrc), BlendOf(state.BlendDst),
+            BlendOf(state.BlendSrcAlpha), BlendOf(state.BlendDstAlpha));
+        gl.BlendEquationSeparate(BlendModeOf(state.Blend), BlendModeOf(state.BlendAlpha));
         ApplyColorMask(state.ColorMask);
 
         // Cull

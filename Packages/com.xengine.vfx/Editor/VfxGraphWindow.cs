@@ -20,12 +20,12 @@ using Color = System.Drawing.Color;
 namespace XEngine.VFX.Editor;
 
 /// <summary>
-/// Visual Effect Graph DockPanel: Origami NodeGraph (contexts, blocks, operators), blackboard,
+/// Effect Graph DockPanel: Origami NodeGraph (contexts, blocks, operators), blackboard,
 /// compile, and an embedded preview strip.
 /// </summary>
 public sealed class VfxGraphWindow : DockPanel, IScriptReloadCleanup
 {
-    public override string Title => "Visual Effect Graph";
+    public override string Title => "Effect Graph";
     public override string Icon => EditorIcons.WandMagicSparkles;
 
     private const float ToolbarHeight = 32f;
@@ -69,7 +69,7 @@ public sealed class VfxGraphWindow : DockPanel, IScriptReloadCleanup
         set => _previewWidth = Math.Clamp(value, MinPreview, MaxPreview);
     }
 
-    [MenuItem("Window/Effects/Visual Effect Graph", priority: 23)]
+    [MenuItem("Window/Effects/Effect Graph", priority: 23)]
     private static void Open() => EditorApplication.Instance?.OpenPanel(typeof(VfxGraphWindow));
 
     [AssetDoubleClickHandler(".vfx")]
@@ -380,7 +380,7 @@ public sealed class VfxGraphWindow : DockPanel, IScriptReloadCleanup
                 .TextColor(EditorTheme.Ink400)
                 .Alignment(XEngine.PaperUI.TextAlignment.MiddleCenter);
             if (font != null)
-                empty.Text("Select a Visual Effect Graph", font);
+                empty.Text("Select an Effect Graph", font);
             return;
         }
 

@@ -16,8 +16,8 @@ namespace XEngine.Runtime.Rendering;
 /// texture.
 ///
 /// <para>
-/// One directional light is treated specially: it never enters either BVH and is uploaded via
-/// the existing cascade-shadow uniform path on the render pipeline.
+/// Directional lights stay outside either BVH. The first uses the cascade-shadow uniform
+/// path; a second unshadowed forward-light slot supports preview fill lighting.
 /// </para>
 ///
 /// <para>
@@ -64,6 +64,7 @@ public sealed class SceneLightSystem : IDisposable
 
     // Per-frame results.
     private IRenderableLight _directional;
+    private IRenderableLight _secondaryDirectional;
     private readonly List<IRenderableLight> _shadowCasters = new();
     private readonly List<(IRenderableLight light, float distSq)> _localCandidates = new();
     private readonly List<IRenderableLight> _toRemove = new();
@@ -81,6 +82,9 @@ public sealed class SceneLightSystem : IDisposable
     /// <summary>The directional light selected this frame, or null. Render pipeline takes this
     /// for cascade shadows + the directional uniform slot.</summary>
     public IRenderableLight Directional => _directional;
+
+    /// <summary>Second directional in scene order, or null. Forward-only, without shadows/cookies.</summary>
+    public IRenderableLight SecondaryDirectional => _secondaryDirectional;
 
     /// <summary>Lights that won shadow atlas slots this frame, in order. The pipeline calls
     /// <c>RenderShadows</c> on each.</summary>
@@ -121,6 +125,7 @@ public sealed class SceneLightSystem : IDisposable
         _ = cullingMask; // see remark above
         _seenThisFrame.Clear();
         _directional = null;
+        _secondaryDirectional = null;
         _shadowCasters.Clear();
         _localCandidates.Clear();
         _toRemove.Clear();
@@ -140,7 +145,8 @@ public sealed class SceneLightSystem : IDisposable
 
             if (light.GetLightType() == LightType.Directional)
             {
-                bestDirectional ??= light;
+                if (bestDirectional == null) bestDirectional = light;
+                else _secondaryDirectional ??= light;
                 continue;
             }
 
@@ -387,6 +393,10 @@ public sealed class SceneLightSystem : IDisposable
 
     private void UploadDirectionalLight(CommandBuffer cmd)
     {
+        GetSecondaryDirectionalUniforms(out Float4 secondaryDirection, out Float4 secondaryColor);
+        // Write zeros too: lighting globals are shared across scene/camera submissions.
+        cmd.SetGlobalVector("_SecondaryDirectionalDirectionIntensity", secondaryDirection);
+        cmd.SetGlobalVector("_SecondaryDirectionalColorLayers", secondaryColor);
         // The shadow atlas is rasterized with a positive viewport height on Mali Vulkan but a
         // flipped viewport elsewhere. Keep the shader's projected Y convention in lockstep.
         cmd.SetGlobalFloat("_ShadowAtlasProjectedYScale", ShadowAtlas.GetProjectedYScale());
@@ -400,6 +410,11 @@ public sealed class SceneLightSystem : IDisposable
             cmd.SetGlobalInt("_DirectionalLightShadowEnabled", 0);
             cmd.SetGlobalInt("_DirectionalLightRenderingLayers", unchecked((int)RenderingLayerMask.Everything.Mask));
             cmd.SetGlobalInt("_RenderingLayerMask", unchecked((int)RenderingLayerMask.Everything.Mask));
+            cmd.SetGlobalFloat("_ReceiveShadows", 1.0f);
+            cmd.SetGlobalInt("_BakedLightingFlags", 0);
+            cmd.SetGlobalFloat("_LodFade", 0f);
+            cmd.SetGlobalFloat("_CascadeBlendWidth", 0f);
+            cmd.SetGlobalVector("_ShadowFadeParams", Float4.Zero);
             cmd.SetGlobalInt("_CascadeCount", 0);
             RenderStats.RecordShadowCascades(0);
             return;
@@ -419,6 +434,11 @@ public sealed class SceneLightSystem : IDisposable
         cmd.SetGlobalFloat("_DirectionalLightShadowQuality", data.ShadowQuality);
         cmd.SetGlobalInt("_DirectionalLightRenderingLayers", unchecked((int)_directional.GetRenderingLayerMask()));
         cmd.SetGlobalInt("_RenderingLayerMask", unchecked((int)RenderingLayerMask.Everything.Mask));
+        cmd.SetGlobalFloat("_ReceiveShadows", 1.0f);
+        cmd.SetGlobalInt("_BakedLightingFlags", 0);
+        cmd.SetGlobalFloat("_LodFade", 0f);
+        cmd.SetGlobalFloat("_CascadeBlendWidth", data.CascadeBlendWidth);
+        cmd.SetGlobalVector("_ShadowFadeParams", data.ShadowFadeParams);
 
         cmd.SetGlobalInt("_CascadeCount", data.ShadowEnabled ? data.CascadeCount : 0);
         RenderStats.RecordShadowCascades(data.ShadowEnabled ? data.CascadeCount : 0);
@@ -432,6 +452,17 @@ public sealed class SceneLightSystem : IDisposable
                     c < data.CascadeCount ? data.CascadeAtlasParams[c] : Float4.Zero);
             }
         }
+    }
+
+    internal void GetSecondaryDirectionalUniforms(out Float4 directionIntensity, out Float4 colorLayers)
+    {
+        directionIntensity = Float4.Zero;
+        colorLayers = Float4.Zero;
+        if (_secondaryDirectional == null) return;
+        var data = _secondaryDirectional.GetForwardLightData();
+        directionIntensity = new Float4(data.Direction.X, data.Direction.Y, data.Direction.Z, data.Intensity);
+        colorLayers = new Float4(data.Color.X, data.Color.Y, data.Color.Z,
+            _secondaryDirectional.GetRenderingLayerMask() & RenderingLayerMask.Everything.Mask);
     }
 
     // What occupied each shadow slot last frame (0 = empty, 1 = point, 2 = spot). Lets us clear
@@ -519,6 +550,7 @@ public sealed class SceneLightSystem : IDisposable
         _cookieLights.Clear();
         _cookieLightsLast.Clear();
         _directional = null;
+        _secondaryDirectional = null;
     }
 
     private void AssignLightCookies()

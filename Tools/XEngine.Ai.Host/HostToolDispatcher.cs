@@ -41,6 +41,54 @@ internal sealed class HostToolDispatcher : WorkflowToolDispatcher
                     GetString(arguments, "scene"),
                     GetInt(arguments, "maxFrames", 60),
                     GetInt(arguments, "maxSeconds", 0),
+                    GetDouble(arguments, "fixedDeltaSeconds"),
+                    GetString(arguments, "inputScript"),
+                    GetNullableInt(arguments, "seed"),
+                    GetBool(arguments, "stopOnError", false),
+                    GetString(arguments, "telemetryPath"),
+                    cancellationToken);
+
+            case "game_init":
+                return _services.GetRequiredService<GamePipelineService>().Init(
+                    RequireString(arguments, "brief"),
+                    GetString(arguments, "dimension"),
+                    GetString(arguments, "name"),
+                    GetString(arguments, "entryScene"),
+                    GetString(arguments, "controls"),
+                    GetString(arguments, "assets"),
+                    GetString(arguments, "idempotencyKey"),
+                    GetString(arguments, "inputScriptPath"));
+
+            case "game_inspect":
+                return _services.GetRequiredService<GamePipelineService>().Inspect();
+
+            case "game_assemble":
+                return _services.GetRequiredService<GamePipelineService>().Assemble();
+
+            case "game_verify":
+                return await _services.GetRequiredService<GamePipelineService>().VerifyAsync(
+                    GetString(arguments, "runId"), GetString(arguments, "evidenceDirectory"),
+                    GetString(arguments, "editorExe"), GetString(arguments, "playerExe"),
+                    GetString(arguments, "buildOutputDirectory"), GetBool(arguments, "runCapture", false),
+                    cancellationToken);
+
+            case "game_package":
+                return _services.GetRequiredService<GamePipelineService>().Package(
+                    RequireString(arguments, "outputPath"), GetString(arguments, "evidenceDirectory"));
+
+            case "game_capture":
+                return await BuildRunner.CaptureAsync(
+                    RequireString(arguments, "playerExe"),
+                    RequireString(arguments, "outputDirectory"),
+                    GetInt(arguments, "frames", 90),
+                    GetInt(arguments, "fps", 30),
+                    GetInt(arguments, "width", 1280),
+                    GetInt(arguments, "height", 720),
+                    GetString(arguments, "inputScript"),
+                    GetBool(arguments, "encodeVideo", false),
+                    GetBool(arguments, "requireVideo", false),
+                    GetNullableInt(arguments, "seed"),
+                    GetString(arguments, "telemetryPath"),
                     cancellationToken);
 
             case "code_symbols":
@@ -482,6 +530,9 @@ internal sealed class HostToolDispatcher : WorkflowToolDispatcher
 
     private static int GetInt(JsonElement o, string name, int def)
         => o.TryGetProperty(name, out JsonElement v) && v.TryGetInt32(out int i) ? i : def;
+
+    private static double? GetDouble(JsonElement o, string name)
+        => o.TryGetProperty(name, out JsonElement v) && v.TryGetDouble(out double value) ? value : null;
 
     private static bool GetBool(JsonElement o, string name, bool def)
         => o.TryGetProperty(name, out JsonElement v) && v.ValueKind == JsonValueKind.False ? false

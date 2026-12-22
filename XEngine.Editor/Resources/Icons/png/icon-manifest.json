@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "pipeline": "XEngine.IconPipeline",
+  "format": "png",
+  "sourcePolicy": "XEngine-owned procedural proxy atlas plus model-generated candidates; no third-party pixels",
+  "candidate": {
+    "modelProvider": "OpenAI",
+    "modelRequested": "GPT image 2.5",
+    "modelActual": null,
+    "modelVerification": "pending provider report; do not treat requested model as confirmed",
+    "generationMode": "semantic atlas constrained by reference proxy",
+    "background": "transparent",
+    "masterSize": 256,
+    "stateDerivation": "caller tint and opacity"
+  },
+  "icons": [
+    { "key": "DrawDebug", "family": "Chrome", "file": "Chrome/DrawDebug.png", "variants": [16,20,24,32], "semantic": "four-way debug transform arrows" },
+    { "key": "DrawUnlit", "family": "Chrome", "file": "Chrome/DrawUnlit.png", "variants": [16,20,24,32], "semantic": "slashed circle for unlit drawing" },
+    { "key": "Grid", "family": "Chrome", "file": "Chrome/Grid.png", "variants": [16,20,24,32], "semantic": "square grid" },
+    { "key": "HandleLocal", "family": "Chrome", "file": "Chrome/HandleLocal.png", "variants": [16,20,24,32], "semantic": "local three-axis handle" },
+    { "key": "MoveTool", "family": "Chrome", "file": "Chrome/MoveTool.png", "variants": [16,20,24,32], "semantic": "move arrow" },
+    { "key": "ScaleTool", "family": "Chrome", "file": "Chrome/ScaleTool.png", "variants": [16,20,24,32], "semantic": "scale frame with corner handles" },
+    { "key": "Animation", "family": "Types", "file": "Types/Animation.png", "variants": [16,20,24,32], "semantic": "film strip and play marker" },
+    { "key": "AnimatorController", "family": "Types", "file": "Types/AnimatorController.png", "variants": [16,20,24,32], "semantic": "connected controller nodes" },
+    { "key": "FolderEmpty", "family": "Types", "file": "Types/FolderEmpty.png", "variants": [16,20,24,32], "semantic": "empty folder" },
+    { "key": "PhysicMaterial", "family": "Types", "file": "Types/PhysicMaterial.png", "variants": [16,20,24,32], "semantic": "material sphere" },
+    { "key": "PhysicMaterial2D", "family": "Types", "file": "Types/PhysicMaterial2D.png", "variants": [16,20,24,32], "semantic": "2D material square" },
+    { "key": "PrefabModel", "family": "Types", "file": "Types/PrefabModel.png", "variants": [16,20,24,32], "semantic": "prefab house" }
+  ]
+}

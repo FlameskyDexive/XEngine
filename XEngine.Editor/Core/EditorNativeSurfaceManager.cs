@@ -18,7 +18,7 @@ using XEngine.Vector;
 namespace XEngine.Editor.Core;
 
 /// <summary>Creates and tears down native windows for workspace surface hosts.</summary>
-internal sealed class EditorNativeSurfaceManager : IDisposable
+internal sealed partial class EditorNativeSurfaceManager : IDisposable
 {
     private readonly EditorWorkspace _workspace;
     private readonly IWindow _mainWindow;
@@ -26,6 +26,7 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
     private readonly HashSet<int> _closingHosts = new();
     private readonly List<int> _pendingNativeCloses = new();
     private readonly List<EditorSurfaceHost> _pendingHosts = new();
+    private readonly List<EditorSurfaceHost> _pendingReleases = new();
     private readonly List<EditorSurfaceHost> _pumpHostsScratch = new();
     private readonly Dictionary<int, EditorSurfaceInput> _inputContexts = new();
     private EditorSurfaceHost? _externalDragSourceHost;
@@ -96,6 +97,7 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
             EditorWindowPlacement.Apply(host, _mainWindow);
             ConfigureDockDrag(host);
             TrackMainHost(host);
+            SynchronizeMinimumSize(host);
             return true;
         }
 
@@ -328,7 +330,7 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
         {
             window = Silk.NET.Windowing.Window.Create(CreateOptions(host));
             if (Graphics.Device is OpenGLGraphicsDevice openGlDevice)
-                openGlDevice.ExecuteWithContextReleased(window.Initialize);
+                openGlDevice.ExecuteWithContextReleased(() => SilkWindowSurface.InitializeWindow(window));
             else
                 window.Initialize();
             var surface = new SilkWindowSurface(window);
@@ -343,6 +345,7 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
             host.AttachNativeWindow(window, surface, presentationSurface);
             EditorWindowPlacement.Apply(host, window);
             EditorWindowChrome.Apply(window);
+            SynchronizeMinimumSize(host);
             // Owner must use GLFW HWNDs (GetOsWindowHandle), never DXGI/GL NativeHandle.
             // Assign while hidden, then again after show — GLFW can overwrite GWLP_HWNDPARENT.
             nint mainHwnd = GetOsWindowHandle(_mainWindow);
@@ -373,18 +376,29 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
     public void Release(EditorSurfaceHost host)
     {
         ArgumentNullException.ThrowIfNull(host);
+        if (host.Id != 0 && host.NativeWindow != null && host.PresentationSurface.IsValid
+            && Graphics.Device is { IsInitialized: true }
+            && !Graphics.TryDestroyPresentationSurface(host.PresentationSurface))
+        {
+            // A close initiated by this host's OnGUI can still be inside its frame.
+            // Keep its window/input/Paper alive until the backend acknowledges teardown.
+            if (!_pendingReleases.Contains(host)) _pendingReleases.Add(host);
+            return;
+        }
+        _pendingReleases.Remove(host);
         _pendingHosts.Remove(host);
         _focusedSecondaryHosts.Remove(host.Id);
+        _appliedMinimumSizes.Remove(host.Id);
         host.DockSpace.WindowChrome = null;
         if (_inputContexts.Remove(host.Id, out EditorSurfaceInput? input))
             input.Dispose();
         (IWindow? window, _, PresentationSurfaceId surface) = host.DetachNativeWindow();
+        if (host.Paper is { } paper)
+            OrigamiUI.TooltipSystem.ReleaseSurface(paper);
         host.ReleasePaper();
         if (host.Id == 0 || window == null)
             return;
 
-        if (surface.IsValid)
-            Graphics.TryDestroyPresentationSurface(surface);
         bool wasClosing = _closingHosts.Contains(host.Id);
         _closingHosts.Add(host.Id);
         try { window.Close(); } catch { }
@@ -419,6 +433,12 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
             if (host.Id != 0)
                 Release(host);
         }
+        for (int i = _pendingReleases.Count - 1; i >= 0; i--)
+            Release(_pendingReleases[i]);
+        if (_pendingReleases.Count != 0)
+            Runtime.Debug.LogError("Native window teardown was not acknowledged; keeping the windows alive.");
+        _appliedMinimumSizes.Clear();
+        _minimumSizeGlfw?.Dispose(); _minimumSizeGlfw = null;
     }
 
     public void InvalidateSecondary(EditorSurfaceDirtyReason reason)
@@ -435,8 +455,9 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
     private WindowOptions CreateOptions(EditorSurfaceHost host)
     {
         Rect bounds = host.ScreenBounds;
-        int width = Math.Max(150, (int)MathF.Round(bounds.Max.X - bounds.Min.X));
-        int height = Math.Max(80, (int)MathF.Round(bounds.Max.Y - bounds.Min.Y));
+        Vector2D<int> minimum = ComputeMinimumClientSize(host);
+        int width = Math.Max(minimum.X, (int)MathF.Round(bounds.Max.X - bounds.Min.X));
+        int height = Math.Max(minimum.Y, (int)MathF.Round(bounds.Max.Y - bounds.Min.Y));
         var options = WindowOptions.Default;
         options.Title = host.WindowTitle;
         options.Size = new Vector2D<int>(width, height);
@@ -459,7 +480,10 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
             _ => GraphicsAPI.None,
         };
         if (Graphics.Device?.Backend is GraphicsBackend.OpenGL or GraphicsBackend.WebGL2)
+        {
+            options.PreferredBitDepth = new Vector4D<int>(8, 8, 8, 8);
             options.SharedContext = _mainWindow.GLContext;
+        }
         return options;
     }
 
@@ -523,7 +547,16 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
         }
         _wasWindowGroupActive = focused;
         for (int i = 0; i < _workspace.Hosts.Count; i++)
-            _workspace.Hosts[i].FrameScheduler.SetFocused(focused);
+        {
+            EditorSurfaceHost host = _workspace.Hosts[i];
+            host.FrameScheduler.SetFocused(focused);
+            if (host.Paper is { } paper)
+            {
+                bool needsRepaint = OrigamiUI.TooltipSystem.SetSurfaceFocused(paper, focused);
+                if (needsRepaint)
+                    host.FrameScheduler.Invalidate(EditorSurfaceDirtyReason.Tooltip);
+            }
+        }
     }
 
     private static void NotifyWindowInteraction(EditorSurfaceHost host)
@@ -695,6 +728,12 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
 
     private void ProcessPendingHosts(float delta)
     {
+        for (int i = _pendingReleases.Count - 1; i >= 0; i--)
+        {
+            EditorSurfaceHost host = _pendingReleases[i];
+            _pendingReleases.RemoveAt(i);
+            Release(host);
+        }
         for (int i = _pendingHosts.Count - 1; i >= 0; i--)
         {
             EditorSurfaceHost host = _pendingHosts[i];
@@ -712,6 +751,7 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
         PumpSecondaryWindowEvents();
         ProcessPendingNativeCloses();
         PruneEmptySecondaryHosts();
+        for (int i = 0; i < _workspace.Hosts.Count; i++) SynchronizeMinimumSize(_workspace.Hosts[i]);
         UpdateWindowGroupFocus();
         PumpExternalDockDrag();
         RenderSecondaryHosts();
@@ -823,8 +863,14 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
             renderer.Initialize(framebuffer.X, framebuffer.Y);
             renderer.SetPresentationSurface(presentationSurface);
             var logical = window.Size;
-            var paper = new XEngine.PaperUI.Paper(renderer, logical.X, logical.Y, new XEngine.Quill.FontAtlasSettings());
+            var paper = new XEngine.PaperUI.Paper(renderer, logical.X, logical.Y, new XEngine.Quill.FontAtlasSettings
+            {
+                EnablePixelGridRasterization = EditorSettings.Instance.PixelGridFontRasterization
+            });
             if (Program.HierarchyPaintSharedAtlas) paper.Canvas.EnableFontAtlasRetirement();
+            // Each native host has its own atlas, but borrows the same immutable faces.
+            for (int i = 0; i < EditorTheme.FallbackFonts.Count; i++)
+                paper.AddFallbackFont(EditorTheme.FallbackFonts[i]);
             var input = new EditorSurfaceInput(window.CreateInput());
             paper.SetClipboardHandler(input);
             paper.OnCursorChange += input.SetCursor;
@@ -844,6 +890,8 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
         for (int i = 0; i < _workspace.Hosts.Count; i++)
         {
             EditorSurfaceHost host = _workspace.Hosts[i];
+            if (!host.IsVisible && host.Paper is { } hiddenPaper)
+                OrigamiUI.TooltipSystem.SetSurfaceFocused(hiddenPaper, false);
             if (host.Id == 0 || !host.IsVisible || host.NativeWindow == null || host.Paper == null
                 || host.PaperRenderer == null || !host.PresentationSurface.IsValid)
                 continue;
@@ -860,20 +908,30 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
             // Queue one repaint per drain pass without making this surface continuously active.
             if (interactiveSurface || input?.HasPendingInput == true)
                 host.FrameScheduler.Invalidate(EditorSurfaceDirtyReason.Input);
-            if (EditorShellIdleHosts.ShouldPumpHost(host))
+            bool pumpContinuously = EditorShellIdleHosts.ShouldPumpHost(host);
+            if (pumpContinuously)
                 host.FrameScheduler.Invalidate(EditorSurfaceDirtyReason.Animation);
             host.FrameScheduler.SetInteractiveActive(interactiveSurface);
+            if (OrigamiUI.TooltipSystem.TryRequestFrame(host.Paper))
+                host.FrameScheduler.Invalidate(EditorSurfaceDirtyReason.Tooltip);
             if (!host.FrameScheduler.ShouldRender(now))
                 continue;
 
             IWindow window = host.NativeWindow;
             var framebuffer = window.FramebufferSize;
             if (framebuffer.X <= 0 || framebuffer.Y <= 0)
+            {
+                OrigamiUI.TooltipSystem.NotifyPresentation(host.Paper, presented: false);
                 continue;
+            }
             if (!Graphics.TryBeginPresentationFrame(host.PresentationSurface))
+            {
+                OrigamiUI.TooltipSystem.NotifyPresentation(host.Paper, presented: false);
                 continue;
+            }
 
             bool paperFrameStarted = false;
+            bool presentationSucceeded = false;
             try
             {
                 using (var clear = Graphics.GetCommandBuffer("Editor Secondary Surface Clear"))
@@ -882,7 +940,7 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
                     clear.SetRenderTarget(null);
                     clear.SetViewport(0, 0, (uint)framebuffer.X, (uint)framebuffer.Y);
                     clear.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth | ClearFlags.Stencil,
-                        new Color(56f / 255f, 56f / 255f, 56f / 255f, 1f));
+                        Game.FrameClearColorForSwapchain(true, Graphics.BackendDevice?.IsSwapchainSrgb ?? false));
                     Graphics.Submit(clear);
                 }
 
@@ -890,6 +948,8 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
                 host.PaperRenderer.UpdateProjection(framebuffer.X, framebuffer.Y);
                 host.Paper.SetResolution(logicalWidth, logicalHeight);
                 host.Paper.DisplayFramebufferScale = new Float2(scale, scale);
+                if (_mainHost?.Paper is { } mainPaper)
+                    host.Paper.Canvas.SynchronizeFontFallbacks(mainPaper.Canvas);
                 host.Paper.BeginFrame((float)Time.UnscaledDeltaTime, -1f);
                 paperFrameStarted = true;
                 if (input != null)
@@ -917,15 +977,22 @@ internal sealed class EditorNativeSurfaceManager : IDisposable
                 if (paperFrameStarted)
                 {
                     host.Paper.EndFrame();
-                    if (host.Paper.NeedsFollowUpFrame)
+                    bool allowContentFollowUp = !interactiveSurface && !pumpContinuously
+                        && EditorFrameScheduler.HasExternalInvalidation(host.FrameScheduler.LastRenderReasons);
+                    bool needsFollowUp = OrigamiUI.TooltipSystem.CompletePaperFrame(
+                        host.Paper, allowContentFollowUp);
+                    if (needsFollowUp && !interactiveSurface)
+                        host.FrameScheduler.Invalidate(EditorSurfaceDirtyReason.Tooltip);
+                    if (EditorUiRenderGate.ShouldInvalidateForPaperFollowUp(host.Paper.NeedsFollowUpFrame))
                     {
-                        host.FrameScheduler.Invalidate(EditorSurfaceDirtyReason.Input);
-                        host.FrameScheduler.RegisterAnimation(
+                        host.FrameScheduler.Invalidate(EditorSurfaceDirtyReason.UiFollowUp);
+                        host.FrameScheduler.RegisterUiFollowUpAnimation(
                             now + EditorUiRenderGate.PaperClickFollowUpSeconds);
                     }
                 }
-                Graphics.TryEndPresentationFrame(host.PresentationSurface);
+                presentationSucceeded = Graphics.TryEndPresentationFrame(host.PresentationSurface);
                 host.RenderedFrameCount++;
+                OrigamiUI.TooltipSystem.NotifyPresentation(host.Paper, presentationSucceeded);
             }
         }
     }

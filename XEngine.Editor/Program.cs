@@ -95,47 +95,50 @@ public static class Program
 
     /// <summary>When set, seed the Hierarchy search box (supports <c>t:Type</c>).</summary>
     public static string? HierarchySearch { get; private set; }
-    public static bool IncrementalHierarchy { get; private set; }
-    public static bool HierarchyPaintReference { get; private set; }
+    public static bool IncrementalHierarchy { get; private set; } = true;
+    public static bool HierarchyPaintReference { get; private set; } = true;
     public static bool HierarchyPaintMatchAtlas { get; private set; }
-    public static bool HierarchyPaintSharedAtlas { get; private set; }
-    public static bool HierarchyPaintIncremental { get; private set; }
+    public static bool HierarchyPaintSharedAtlas { get; private set; } = true;
+    public static bool HierarchyPaintIncremental { get; private set; } = true;
     /// <summary>Project panel: folder tree and content area painted through visual-state compared
     /// subtree regions, versioned thumbnail draws, virtualized list rows and banded grid rows.</summary>
-    public static bool ProjectPaintIncremental { get; private set; }
+    public static bool ProjectPaintIncremental { get; private set; } = true;
     /// <summary>Console panel: message list and detail pane painted through visual-state compared
     /// subtree regions; the row painter declares an exact dependency key instead of an opaque draw.</summary>
-    public static bool ConsolePaintIncremental { get; private set; }
+    public static bool ConsolePaintIncremental { get; private set; } = true;
     /// <summary>Inspector panel: the property scroll body is painted through a visual-state compared
     /// subtree region. The preview bar stays on the host (it samples a live scene texture).</summary>
-    public static bool InspectorPaintIncremental { get; private set; }
+    public static bool InspectorPaintIncremental { get; private set; } = true;
     /// <summary>Main-window menu / toolbar / status bar painted through compared subtree regions,
-    /// and secondary hosts skip invalidations for panels they do not show. Default off: chrome
-    /// rebuilds every presented frame and every floater still receives the shared dirty reason.</summary>
-    public static bool ShellPaintIncremental { get; private set; }
+    /// and secondary hosts skip invalidations for panels they do not show.</summary>
+    public static bool ShellPaintIncremental { get; private set; } = true;
     /// <summary>Profiler panel: charts and the details scroll are painted through compared subtree
     /// regions; the toolbar stays on the host. A visible live Profiler also receives Animation so a
     /// detached host keeps presenting while other floaters stay idle.</summary>
-    public static bool ProfilerPaintIncremental { get; private set; }
+    public static bool ProfilerPaintIncremental { get; private set; } = true;
+    /// <summary>Settings &amp; auxiliary panels (Preferences, Project Settings, Frame Debugger,
+    /// Package Manager, Lighting, Build Settings): body subtrees painted through visual-state
+    /// compared regions.</summary>
+    public static bool SettingsPaintIncremental { get; private set; } = true;
     /// <summary>Scene view: the strip above the 3D viewport is a compared subtree; the viewport
     /// and overlays stay on the host.</summary>
-    public static bool ScenePaintIncremental { get; private set; }
+    public static bool ScenePaintIncremental { get; private set; } = true;
     /// <summary>Game view: the strip above the game image is a compared subtree; the viewport
     /// stays on the host.</summary>
-    public static bool GamePaintIncremental { get; private set; }
+    public static bool GamePaintIncremental { get; private set; } = true;
     /// <summary>Animation clip window: property list, ruler/events and dopesheet/curves are
     /// compared subtree regions with a visible-time key query. The toolbar stays on the host.
     /// A visible preview/recording session also receives Animation so a detached host keeps
     /// presenting.</summary>
-    public static bool AnimationPaintIncremental { get; private set; }
+    public static bool AnimationPaintIncremental { get; private set; } = true;
     /// <summary>Timeline window: track headers and ruler/sheet are compared subtree regions.
     /// The toolbar and clip inspector stay on the host. A visible playing director also
     /// receives Animation so a detached host keeps presenting.</summary>
-    public static bool TimelinePaintIncremental { get; private set; }
+    public static bool TimelinePaintIncremental { get; private set; } = true;
     /// <summary>Animator window: layers/parameters list and the graph canvas are compared
     /// subtree regions. Toolbar, tabs and inspector stay on the host. A visible play-link
     /// also receives Animation so a detached host keeps presenting.</summary>
-    public static bool AnimatorPaintIncremental { get; private set; }
+    public static bool AnimatorPaintIncremental { get; private set; } = true;
 
     /// <summary>When paired with <c>--buildmode</c>, deploys the completed Android package.</summary>
     public static bool BuildAndRun { get; private set; } = false;
@@ -298,6 +301,8 @@ public static class Program
             "Experimental editor chrome paint reuse: compared subtree regions for the menu bar, toolbar and status bar, and idle secondary hosts skip unrelated invalidations."),
         (["--profiler-paint-incremental"], (_) => ProfilerPaintIncremental = true, 0,
             "Experimental Profiler paint reuse: compared subtree regions for the chart strips and details scroll; toolbar stays on the host. Pair with --shell-paint-incremental so a detached live Profiler is the only floater that receives Animation."),
+        (["--settings-paint-incremental"], (_) => SettingsPaintIncremental = true, 0,
+            "Enable compared subtree paint reuse for Settings, Preferences, Frame Debugger, Package Manager, Lighting and Build Settings."),
         (["--scene-paint-incremental"], (_) => ScenePaintIncremental = true, 0,
             "Experimental Scene view chrome paint reuse: compared subtree region for the toolbar strip; the 3D viewport stays on the host."),
         (["--game-paint-incremental"], (_) => GamePaintIncremental = true, 0,
@@ -308,6 +313,26 @@ public static class Program
             "Experimental Timeline window paint reuse: compared subtree regions for the track headers and ruler/sheet; toolbar and inspector stay on the host. Pair with --shell-paint-incremental so a detached playing director is the only floater that receives Animation."),
         (["--animator-paint-incremental"], (_) => AnimatorPaintIncremental = true, 0,
             "Experimental Animator window paint reuse: compared subtree regions for the layers/parameters list and graph canvas; toolbar and inspector stay on the host. Pair with --shell-paint-incremental so a detached play-link is the only floater that receives Animation."),
+        (["--no-incremental-ui"], (_) =>
+            {
+                IncrementalHierarchy = false;
+                HierarchyPaintReference = false;
+                HierarchyPaintMatchAtlas = false;
+                HierarchyPaintSharedAtlas = false;
+                HierarchyPaintIncremental = false;
+                ProjectPaintIncremental = false;
+                ConsolePaintIncremental = false;
+                InspectorPaintIncremental = false;
+                ShellPaintIncremental = false;
+                ProfilerPaintIncremental = false;
+                SettingsPaintIncremental = false;
+                ScenePaintIncremental = false;
+                GamePaintIncremental = false;
+                AnimationPaintIncremental = false;
+                TimelinePaintIncremental = false;
+                AnimatorPaintIncremental = false;
+            }, 0,
+            "Disable all incremental UI subtree paint caching (diagnostic / A-B benchmark baseline)."),
 
         (["--restore-scene", "-restore", "-r"], (args) => RestoreScenePath = args[0], 1,
             "Loads the provided scene as the default scene to open instead of the last saved scene"),
@@ -332,7 +357,7 @@ public static class Program
 
 
         (["--import-android-toolchain"], (args) => AndroidToolchainImportSource = args[0], 1,
-            "Imports the whitelisted Unity AndroidPlayer toolchain into the XEngine cache"),
+            "Imports the Android build toolchain (OpenJDK, SDK, NDK) found in the given source folder — typically the AndroidPlayer folder of an existing Unity installation — into the XEngine cache"),
 
         (["--android-toolchain-cache"], (args) => AndroidToolchainImportDestination = args[0], 1,
             "Overrides the destination used by --import-android-toolchain"),
@@ -344,7 +369,7 @@ public static class Program
             "Revalidates every file referenced by an Android toolchain lock"),
 
         (["--android-imported-toolchain"], (args) => AndroidToolchainImportedRoot = args[0], 1,
-            "Selects a verified XEngine Unity AndroidPlayer import"),
+            "Selects a verified XEngine Android toolchain import"),
 
         (["--android-dotnet"], (args) => AndroidDotNetRoot = args[0], 1,
             "Overrides the .NET SDK root for Android toolchain resolution"),
@@ -938,6 +963,12 @@ public static class Program
             Build.ProjectBuilder.StartBuildAsync(BuildAndRun, BuildOutputPath);
             return;
         }
+
+        // Reserve stdout for MCP before window/project initialization can log. The SDK's stdio
+        // transport opens the OS standard streams directly; Console/Debug diagnostics belong on
+        // stderr. Keep this process-wide across server restarts, after the CLI stdout exits above.
+        if (Serve)
+            Console.SetOut(Console.Error);
 
         // Paper compiles its Metal UI shader before the first editor frame. Resolve the same
         // mounted Metal Toolchain that Player packaging uses and expose its bin directory to

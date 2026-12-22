@@ -25,7 +25,7 @@ namespace XEngine.Runtime.Backends.Vulkan;
 /// </summary>
 internal sealed unsafe class VulkanCommandTranslator
 {
-    private const ulong TransientUniformArenaSize = 64 * 1024;
+    private const ulong TransientUniformArenaSize = 2 * 1024 * 1024;
     // vkCmdUpdateBuffer records the bytes directly into the command buffer and accepts at most
     // 64 KiB per call. Keeping dynamic uploads in the command stream prevents the next frame
     // from overwriting host-visible destination memory while the GPU still reads the prior frame.
@@ -49,6 +49,8 @@ internal sealed unsafe class VulkanCommandTranslator
     private readonly Dictionary<string, GraphicsBuffer> _uniformBuffers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, VkTransientUniformBinding> _transientUniformBuffers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, GraphicsTexture> _textures = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, float> _textureDecodeOverrides = new(StringComparer.Ordinal);
+    private bool _usesTextureSampling;
     // Material texture slots are reused by each draw. Retain the resolved baseline separately so
     // an instance texture (UI text atlases, sprites, and lightmaps) can override one draw without
     // leaking into the next item in the batch.
@@ -80,8 +82,81 @@ internal sealed unsafe class VulkanCommandTranslator
     private readonly Rendering.PropertyState _mergedTextureProperties = new();
     private bool _materialUniformsDirty;
     private bool _standardLightingDirty;
+    private bool _standardShadowsDirty;
+    private bool _standardReflectionProbesDirty;
+    private bool _standardLightCookiesDirty;
+    private bool _hasDirectTextureOverrides;
     private DescriptorSet _currentDescriptorSet;
     private bool _descriptorDirty;
+    private bool _usingPersistentFrameArena;
+
+    // Per-frame SRP-Batcher Material CB cache keyed by immutable (SnapshotId, VariantId, BlockName).
+    private readonly Dictionary<(long SnapshotId, int VariantId, string BlockName), VkTransientUniformBinding> _frameMaterialCbCache = new(128);
+
+    // Per-frame O(1) DescriptorSet hash cache (zero heap alloc per draw): reuses already-written
+    // VkDescriptorSets across draws and passes when the exact layout + buffer/image/sampler tuple matches.
+    private struct CachedDescriptorSetEntry
+    {
+        public ulong Hash;
+        public int PoolOffset;
+        public int WordCount;
+        public DescriptorSet Set;
+        public int Next;
+    }
+
+    private ulong[] _descKeyPool = new ulong[16384];
+    private int _descKeyPoolCursor;
+    private readonly List<CachedDescriptorSetEntry> _descSetCache = new(256);
+    private readonly Dictionary<ulong, int> _descSetBuckets = new(256);
+    private VkImageResource[] _resolvedTexturesScratch = new VkImageResource[64];
+
+    // Command-buffer graphics state dedup (reset on new vkCmd, EndRenderPass, or frame start).
+    private VkCommandBuffer _lastVkCmd;
+    private Pipeline _lastBoundPipeline;
+    private DescriptorSet _lastBoundDescriptorSet;
+    private PipelineLayout _lastBoundDescriptorPipelineLayout;
+    private uint _lastBoundVaoHandle;
+    private bool _lastBoundVaoIncludeInstance;
+    private ulong _lastBoundIndexBufferHandle;
+    private IndexType _lastBoundIndexType;
+
+    private void ResetTrackedCommandState()
+    {
+        _lastBoundPipeline = default;
+        _lastBoundDescriptorSet = default;
+        _lastBoundDescriptorPipelineLayout = default;
+        _lastBoundVaoHandle = 0;
+        _lastBoundVaoIncludeInstance = false;
+        _lastBoundIndexBufferHandle = 0;
+        _lastBoundIndexType = default;
+    }
+
+    private void MarkGlobalsDirty()
+    {
+        _standardLightingDirty = true;
+        _standardShadowsDirty = true;
+        _standardReflectionProbesDirty = true;
+        _standardLightCookiesDirty = true;
+        _materialUniformsDirty = true;
+        _frameMaterialCbCache.Clear();
+    }
+
+    private void BindGraphicsPipelineTracked(VkCommandBuffer vkCmd, Pipeline pipeline)
+    {
+        if (_lastBoundPipeline.Handle == pipeline.Handle)
+            return;
+        _device.Vk.CmdBindPipeline(vkCmd, PipelineBindPoint.Graphics, pipeline);
+        _lastBoundPipeline = pipeline;
+    }
+
+    private void BindIndexBufferTracked(VkCommandBuffer vkCmd, VkBuffer indexBuffer, IndexType indexType)
+    {
+        if (_lastBoundIndexBufferHandle == indexBuffer.Handle && _lastBoundIndexType == indexType)
+            return;
+        _device.Vk.CmdBindIndexBuffer(vkCmd, indexBuffer, 0, indexType);
+        _lastBoundIndexBufferHandle = indexBuffer.Handle;
+        _lastBoundIndexType = indexType;
+    }
     // Descriptor sets allocated during this submission are owned by the per-frame descriptor pool
     // (reset atomically in BeginFrame via vkResetDescriptorPool). No per-set tracking is needed.
     private List<Sampler>? _submissionRetiredSamplers;
@@ -100,6 +175,7 @@ internal sealed unsafe class VulkanCommandTranslator
     // instead of crashing the draw with "Vulkan draw requires texture '<name>'".
     // Per-device instance, created by InitializeMissingBindingFallbacks during device init.
     private Resources.Texture2D? _whiteTextureFallbackRef;
+    private Resources.Texture2D? _blackTextureFallbackRef;
 
     public VulkanCommandTranslator(VulkanGraphicsDevice device)
     {
@@ -121,14 +197,25 @@ internal sealed unsafe class VulkanCommandTranslator
     /// </summary>
     internal void InitializeMissingBindingFallbacks()
     {
-        if (_whiteTextureFallbackRef is { IsDisposed: false } existing && existing.Handle.Handle != 0)
+        if (_whiteTextureFallbackRef is { IsDisposed: false } existing && existing.Handle.Handle != 0
+            && _blackTextureFallbackRef is { IsDisposed: false } existingBlack && existingBlack.Handle.Handle != 0)
             return;
 
-        _whiteTextureFallbackRef = new Resources.Texture2D(1, 1, false, TextureImageFormat.Color4b);
-        using CommandBuffer cmd = Graphics.GetCommandBuffer("WhiteFallback.Create");
-        cmd.EncodeCreateTexture(_whiteTextureFallbackRef.Handle);
-        cmd.EncodeAllocateTexture2D(_whiteTextureFallbackRef.Handle, 0, 1, 1, 0, [255, 255, 255, 255]);
-        cmd.EncodeSetTextureFilters(_whiteTextureFallbackRef.Handle, TextureMin.Nearest, TextureMag.Nearest);
+        using CommandBuffer cmd = Graphics.GetCommandBuffer("MissingBindingFallbacks.Create");
+        if (_whiteTextureFallbackRef is not { IsDisposed: false } w || w.Handle.Handle == 0)
+        {
+            _whiteTextureFallbackRef = new Resources.Texture2D(1, 1, false, TextureImageFormat.Color4b);
+            cmd.EncodeCreateTexture(_whiteTextureFallbackRef.Handle);
+            cmd.EncodeAllocateTexture2D(_whiteTextureFallbackRef.Handle, 0, 1, 1, 0, [255, 255, 255, 255]);
+            cmd.EncodeSetTextureFilters(_whiteTextureFallbackRef.Handle, TextureMin.Nearest, TextureMag.Nearest);
+        }
+        if (_blackTextureFallbackRef is not { IsDisposed: false } b || b.Handle.Handle == 0)
+        {
+            _blackTextureFallbackRef = new Resources.Texture2D(1, 1, false, TextureImageFormat.Color4b);
+            cmd.EncodeCreateTexture(_blackTextureFallbackRef.Handle);
+            cmd.EncodeAllocateTexture2D(_blackTextureFallbackRef.Handle, 0, 1, 1, 0, [0, 0, 0, 0]);
+            cmd.EncodeSetTextureFilters(_blackTextureFallbackRef.Handle, TextureMin.Nearest, TextureMag.Nearest);
+        }
         _device.Execute(cmd, wait: true);
     }
 
@@ -150,6 +237,7 @@ internal sealed unsafe class VulkanCommandTranslator
         _uniformBuffers.Clear();
         _transientUniformBuffers.Clear();
         _textures.Clear();
+        _textureDecodeOverrides.Clear();
         _objectUniforms = Rendering.ObjectUniformsData.Identity;
         _objectUniformsDirty = true;
         _uiVertexUniforms = default;
@@ -164,8 +252,12 @@ internal sealed unsafe class VulkanCommandTranslator
         _materialProperties = null;
         _materialShader = null;
         _instanceMaterialOverrides = null;
+        _hasDirectTextureOverrides = false;
         _materialUniformsDirty = true;
         _standardLightingDirty = true;
+        _standardShadowsDirty = true;
+        _standardReflectionProbesDirty = true;
+        _standardLightCookiesDirty = true;
         _currentShader = null;
         _currentComputeShader = null;
         GraphicsBuffer? globalUniforms = Rendering.GlobalUniforms.GetBuffer();
@@ -177,10 +269,14 @@ internal sealed unsafe class VulkanCommandTranslator
         _submissionTransientBuffers = transientBuffers;
         _submissionTransientImages = transientImages;
         _submissionTransientFramebuffers = transientFramebuffers;
+        if (_lastVkCmd.Handle != vkCmd.Handle)
+        {
+            _lastVkCmd = vkCmd;
+            ResetTrackedCommandState();
+        }
         if (!preserveUniformArena)
         {
-            _transientUniformArena = null;
-            _transientUniformArenaOffset = 0;
+            ResetTransientUniformArena();
         }
 
         while (pos < stream.Length)
@@ -318,7 +414,12 @@ internal sealed unsafe class VulkanCommandTranslator
                 }
                 case CommandOpcode.SetShader:
                 {
-                    _currentShader = objects[ReadU16(stream, ref pos)] as ShaderVariant;
+                    var nextShader = objects[ReadU16(stream, ref pos)] as ShaderVariant;
+                    if (ReferenceEquals(_currentShader, nextShader))
+                        break;
+                    _currentShader = nextShader;
+                    _usesTextureSampling = Rendering.TextureSamplingMetadata.HasUniforms(_currentShader?.Bytecode);
+                    _materialUniformsDirty = true;
                     _descriptorDirty = true;
                     if (_currentShader?.Bytecode?.Format != ShaderBytecodeFormat.SpirV)
                         WarnOnce(CommandOpcode.SetShader, "Vulkan shader bind skipped: expected a SPIR-V ShaderVariant.");
@@ -333,16 +434,14 @@ internal sealed unsafe class VulkanCommandTranslator
                 {
                     var properties = (Rendering.PropertyState?)objects[ReadU16(stream, ref pos)];
                     ApplyObjectProperties(properties);
-                    // Texture resolution must see the RAW instance state every draw (boneMatrixTexture
-                    // rides object-block-only states); material-uniform repacking stays gated below so
-                    // the common object-block-only batch case doesn't repack the cbuffer per draw.
-                    _instanceTextureState = properties;
-                    // Material-block keys in the instance state (per-draw _MainColor, clip
-                    // uniforms...) must override the packed material cbuffer. Repack only when
-                    // this draw carries such keys or the previous one did - the common 3D batch
-                    // case (object-block-only states) keeps the packed buffer untouched.
+                    bool nextHasTextures = properties != null &&
+                        (properties._textures.Count > 0 || properties._textures3D.Count > 0 ||
+                         properties._textures2DArray.Count > 0 || properties._texturesCube.Count > 0);
+                    bool prevHadTextures = _instanceTextureState != null;
+                    _instanceTextureState = nextHasTextures ? properties : null;
                     Rendering.PropertyState? overrides =
-                        properties != null && Rendering.MaterialUniformPacking.HasMaterialBlockOverrides(properties)
+                        properties != null && (Rendering.MaterialUniformPacking.HasMaterialBlockOverrides(properties)
+                            || (_usesTextureSampling && properties._textures.Count > 0))
                             ? properties
                             : null;
                     if (overrides != null || _instanceMaterialOverrides != null)
@@ -350,20 +449,29 @@ internal sealed unsafe class VulkanCommandTranslator
                         _instanceMaterialOverrides = overrides;
                         _materialUniformsDirty = true;
                     }
-                    // Instance state carries per-renderer TEXTURES (boneMatrixTexture, morph
-                    // textures). The stream binds the ShaderVariant BEFORE the instance
-                    // properties, so resolve the texture bindings NOW — waiting for the next
-                    // SetShader would leave this draw sampling stale/foreign textures.
-                    ApplyMaterialTextureBindings();
-                    _descriptorDirty = true;
+                    if (nextHasTextures || prevHadTextures)
+                    {
+                        ApplyMaterialTextureBindings();
+                        _descriptorDirty = true;
+                    }
                     break;
                 }
                 case CommandOpcode.SetProperties:
                 {
-                    _materialProperties = (Rendering.PropertyState?)objects[ReadU16(stream, ref pos)];
+                    var nextProps = (Rendering.PropertyState?)objects[ReadU16(stream, ref pos)];
+                    if (ReferenceEquals(_materialProperties, nextProps)
+                        && _materialShader == null
+                        && _instanceMaterialOverrides == null
+                        && _instanceTextureState == null
+                        && _objectTextureNames.Count == 0
+                        && !_hasDirectTextureOverrides
+                        && nextProps is { SnapshotId: > 0 })
+                        break;
+                    _materialProperties = nextProps;
                     _materialShader = null;
                     _instanceMaterialOverrides = null;
                     _instanceTextureState = null;
+                    _hasDirectTextureOverrides = false;
                     _materialUniformsDirty = true;
                     _descriptorDirty = true;
                     ApplyMaterialTextureBindings();
@@ -371,10 +479,21 @@ internal sealed unsafe class VulkanCommandTranslator
                 }
                 case CommandOpcode.SetMaterialProperties:
                 {
-                    _materialProperties = (Rendering.PropertyState?)objects[ReadU16(stream, ref pos)];
-                    _materialShader = (Resources.Shader?)objects[ReadU16(stream, ref pos)];
+                    var nextProps = (Rendering.PropertyState?)objects[ReadU16(stream, ref pos)];
+                    var nextShader = (Resources.Shader?)objects[ReadU16(stream, ref pos)];
+                    if (ReferenceEquals(_materialProperties, nextProps)
+                        && ReferenceEquals(_materialShader, nextShader)
+                        && _instanceMaterialOverrides == null
+                        && _instanceTextureState == null
+                        && _objectTextureNames.Count == 0
+                        && !_hasDirectTextureOverrides
+                        && nextProps is { SnapshotId: > 0 })
+                        break;
+                    _materialProperties = nextProps;
+                    _materialShader = nextShader;
                     _instanceMaterialOverrides = null;
                     _instanceTextureState = null;
+                    _hasDirectTextureOverrides = false;
                     _materialUniformsDirty = true;
                     _descriptorDirty = true;
                     ApplyMaterialTextureBindings();
@@ -391,12 +510,15 @@ internal sealed unsafe class VulkanCommandTranslator
                     ClearObjectTextureBindings();
                     Rendering.MaterialUniformPacking.ClearTextureBindings(_textures);
                     Rendering.MaterialUniformPacking.ClearTextureBindings(_materialTextures);
+                    _textureDecodeOverrides.Clear();
                     break;
                 }
                 case CommandOpcode.SetGlobalTexture:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Resources.Texture2D? texture = (Resources.Texture2D?)objects[ReadU16(stream, ref pos)];
+                    _textureDecodeOverrides[name] = Rendering.TextureSamplingMetadata.GetDecode(texture);
+                    if (_usesTextureSampling) { _materialUniformsDirty = true; _frameMaterialCbCache.Clear(); }
                     if (texture != null)
                     {
                         _textures[name] = texture.Handle;
@@ -405,7 +527,41 @@ internal sealed unsafe class VulkanCommandTranslator
                     else
                     {
                         _textures.Remove(name);
-                        Rendering.PropertyState.s_globalTextures.Remove(name);
+                        Rendering.PropertyState.s_globalTextures.TryRemove(name, out _);
+                    }
+                    _descriptorDirty = true;
+                    break;
+                }
+                case CommandOpcode.SetGlobalTexture3D:
+                {
+                    string tex3DName = (string)objects[ReadU16(stream, ref pos)]!;
+                    Resources.Texture3D? tex3D = (Resources.Texture3D?)objects[ReadU16(stream, ref pos)];
+                    if (tex3D != null && tex3D.IsValid())
+                    {
+                        _textures[tex3DName] = tex3D.Handle;
+                        Rendering.PropertyState.s_globalTextures3D[tex3DName] = tex3D;
+                    }
+                    else
+                    {
+                        _textures.Remove(tex3DName);
+                        Rendering.PropertyState.s_globalTextures3D.TryRemove(tex3DName, out _);
+                    }
+                    _descriptorDirty = true;
+                    break;
+                }
+                case CommandOpcode.SetGlobalTexture2DArray:
+                {
+                    string arrName = (string)objects[ReadU16(stream, ref pos)]!;
+                    Resources.Texture2DArray? arrTex = (Resources.Texture2DArray?)objects[ReadU16(stream, ref pos)];
+                    if (arrTex != null && arrTex.IsValid())
+                    {
+                        _textures[arrName] = arrTex.Handle;
+                        Rendering.PropertyState.s_globalTextures2DArray[arrName] = arrTex;
+                    }
+                    else
+                    {
+                        _textures.Remove(arrName);
+                        Rendering.PropertyState.s_globalTextures2DArray.TryRemove(arrName, out _);
                     }
                     _descriptorDirty = true;
                     break;
@@ -414,7 +570,7 @@ internal sealed unsafe class VulkanCommandTranslator
                 {
                     string cubeName = (string)objects[ReadU16(stream, ref pos)]!;
                     Resources.Cubemap? cube = (Resources.Cubemap?)objects[ReadU16(stream, ref pos)];
-                    if (cube != null)
+                    if (cube != null && cube.IsValid())
                     {
                         _textures[cubeName] = cube.Handle;
                         Rendering.PropertyState.s_globalTexturesCube[cubeName] = cube;
@@ -422,7 +578,7 @@ internal sealed unsafe class VulkanCommandTranslator
                     else
                     {
                         _textures.Remove(cubeName);
-                        Rendering.PropertyState.s_globalTexturesCube.Remove(cubeName);
+                        Rendering.PropertyState.s_globalTexturesCube.TryRemove(cubeName, out _);
                     }
                     _descriptorDirty = true;
                     break;
@@ -431,8 +587,12 @@ internal sealed unsafe class VulkanCommandTranslator
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     _textures.Remove(name);
-                    Rendering.PropertyState.s_globalTextures.Remove(name);
-                    Rendering.PropertyState.s_globalTexturesCube.Remove(name);
+                    _textureDecodeOverrides[name] = 0f; // Device-white fallback after this clear.
+                    if (_usesTextureSampling) { _materialUniformsDirty = true; _frameMaterialCbCache.Clear(); }
+                    Rendering.PropertyState.s_globalTextures.TryRemove(name, out _);
+                    Rendering.PropertyState.s_globalTextures3D.TryRemove(name, out _);
+                    Rendering.PropertyState.s_globalTextures2DArray.TryRemove(name, out _);
+                    Rendering.PropertyState.s_globalTexturesCube.TryRemove(name, out _);
                     _descriptorDirty = true;
                     break;
                 }
@@ -440,49 +600,49 @@ internal sealed unsafe class VulkanCommandTranslator
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Rendering.PropertyState.s_globalInts[name] = ReadI32(stream, ref pos);
-                    _standardLightingDirty = true;
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalFloat:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Rendering.PropertyState.s_globalFloats[name] = ReadF32(stream, ref pos);
-                    _standardLightingDirty = true;
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalVec2:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Rendering.PropertyState.s_globalVectors2[name] = ReadStruct<Vector.Float2>(stream, ref pos);
-                    _standardLightingDirty = true;
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalVec3:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Rendering.PropertyState.s_globalVectors3[name] = ReadStruct<Vector.Float3>(stream, ref pos);
-                    _standardLightingDirty = true;
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalVec4:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
-                    Rendering.PropertyState.s_globalVectors4[name] = ReadStruct<Vector.Float4>(stream, ref pos);
-                    _standardLightingDirty = true;
+                    Rendering.PropertyState.SetGlobalVector4Internal(name, ReadStruct<Vector.Float4>(stream, ref pos));
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalColor:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
-                    Rendering.PropertyState.s_globalColors[name] = ReadStruct<XEngine.Vector.Color>(stream, ref pos);
-                    _standardLightingDirty = true;
+                    Rendering.PropertyState.SetGlobalColorInternal(name, ReadStruct<XEngine.Vector.Color>(stream, ref pos));
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalMatrix:
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Rendering.PropertyState.s_globalMatrices[name] = ReadStruct<Vector.Float4x4>(stream, ref pos);
-                    _standardLightingDirty = true;
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.SetGlobalMatrices:
@@ -493,17 +653,44 @@ internal sealed unsafe class VulkanCommandTranslator
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Vector.Float4x4[] values = (Vector.Float4x4[])objects[ReadU16(stream, ref pos)]!;
                     Rendering.PropertyState.SetGlobalMatricesInternal(name, values);
-                    _standardLightingDirty = true;
+                    MarkGlobalsDirty();
+                    break;
+                }
+                case CommandOpcode.SetGlobalFloatArray:
+                {
+                    string name = (string)objects[ReadU16(stream, ref pos)]!;
+                    float[]? values = (float[]?)objects[ReadU16(stream, ref pos)];
+                    Rendering.PropertyState.SetGlobalFloatArrayInternal(name, values);
+                    MarkGlobalsDirty();
+                    break;
+                }
+                case CommandOpcode.SetGlobalVectorArray:
+                {
+                    string name = (string)objects[ReadU16(stream, ref pos)]!;
+                    Vector.Float4[]? values = (Vector.Float4[]?)objects[ReadU16(stream, ref pos)];
+                    Rendering.PropertyState.SetGlobalVectorArrayInternal(name, values);
+                    MarkGlobalsDirty();
                     break;
                 }
                 case CommandOpcode.ClearAllGlobals:
                     Rendering.PropertyState.ClearGlobalsInternal();
+                    // The sampler table is cleared too: material metadata must not
+                    // survive while its sampler reads the per-device white fallback.
+                    foreach (string name in _textures.Keys)
+                        _textureDecodeOverrides[name] = 0f;
                     _textures.Clear();
-                    _standardLightingDirty = true;
+                    MarkGlobalsDirty();
                     _descriptorDirty = true;
                     break;
                 case CommandOpcode.ClearInstanceProperties:
                 {
+                    ClearObjectTextureBindings();
+                    // An empty/object-only instance must not reset later direct bindings.
+                    bool hadInstanceTextures = _instanceTextureState != null &&
+                        (_instanceTextureState._textures.Count > 0 || _instanceTextureState._textures3D.Count > 0 ||
+                         _instanceTextureState._textures2DArray.Count > 0 || _instanceTextureState._texturesCube.Count > 0);
+                    _instanceTextureState = null;
+                    if (hadInstanceTextures) ApplyMaterialTextureBindings();
                     _objectUniforms = Rendering.ObjectUniformsData.Identity;
                     _objectUniformsDirty = true;
                     _descriptorDirty = true;
@@ -625,8 +812,14 @@ internal sealed unsafe class VulkanCommandTranslator
                 {
                     string? name = (string?)objects[ReadU16(stream, ref pos)];
                     GraphicsTexture? texture = objects[ReadU16(stream, ref pos)] as GraphicsTexture;
+                    float decode = ReadU8(stream, ref pos);
                     if (name != null && texture != null)
+                    {
                         _textures[name] = texture;
+                        _textureDecodeOverrides[name] = decode;
+                        _hasDirectTextureOverrides = true;
+                        if (_usesTextureSampling) _materialUniformsDirty = true;
+                    }
                     _descriptorDirty = true;
                     break;
                 }
@@ -656,8 +849,9 @@ internal sealed unsafe class VulkanCommandTranslator
                     uint startIndex = ReadU32(stream, ref pos);
                     int baseVertex = ReadI32(stream, ref pos);
                     bool index32Bit = ReadU8(stream, ref pos) != 0;
+                    uint firstInstance = ReadU32(stream, ref pos);
                     if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
-                    DrawIndexedInstanced(vkCmd, vao, topology, indexCount, instanceCount, startIndex, baseVertex, index32Bit);
+                    DrawIndexedInstanced(vkCmd, vao, topology, indexCount, instanceCount, startIndex, baseVertex, index32Bit, firstInstance);
                     break;
                 }
                 case CommandOpcode.DrawArrays:
@@ -871,6 +1065,14 @@ internal sealed unsafe class VulkanCommandTranslator
                     byte axis = ReadU8(stream, ref pos);
                     var wrap = (TextureWrap)ReadU8(stream, ref pos);
                     SetTextureWrap(texture, axis, wrap);
+                    break;
+                }
+                case CommandOpcode.SetTextureSamplerParametersOp:
+                {
+                    var texture = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
+                    float mipBias = ReadF32(stream, ref pos);
+                    int anisoLevel = ReadI32(stream, ref pos);
+                    SetTextureSamplerParameters(texture, mipBias, anisoLevel);
                     break;
                 }
                 case CommandOpcode.SetTextureFiltersOp:
@@ -1382,6 +1584,8 @@ internal sealed unsafe class VulkanCommandTranslator
         GetDepthLayoutSynchronization(sourceLayout, out AccessFlags sourceAccess, out PipelineStageFlags sourceStage);
         GetDepthLayoutSynchronization(destinationLayout, out AccessFlags destinationAccess, out PipelineStageFlags destinationStage);
 
+        ImageAspectFlags sourceBarrierAspect = VulkanFormats.AspectFor(sourceImage.EngineFormat);
+        ImageAspectFlags destinationBarrierAspect = VulkanFormats.AspectFor(destinationImage.EngineFormat);
         ImageMemoryBarrier* barriers = stackalloc ImageMemoryBarrier[2];
         barriers[0] = CreateMipBarrier(
             sourceImage.Image,
@@ -1391,7 +1595,7 @@ internal sealed unsafe class VulkanCommandTranslator
             ImageLayout.TransferSrcOptimal,
             sourceAccess,
             AccessFlags.TransferReadBit,
-            ImageAspectFlags.DepthBit);
+            sourceBarrierAspect);
         barriers[1] = CreateMipBarrier(
             destinationImage.Image,
             0,
@@ -1400,7 +1604,7 @@ internal sealed unsafe class VulkanCommandTranslator
             ImageLayout.TransferDstOptimal,
             destinationAccess,
             AccessFlags.TransferWriteBit,
-            ImageAspectFlags.DepthBit);
+            destinationBarrierAspect);
         _device.Vk.CmdPipelineBarrier(
             vkCmd,
             sourceStage | destinationStage,
@@ -1448,7 +1652,7 @@ internal sealed unsafe class VulkanCommandTranslator
             sourceLayout,
             AccessFlags.TransferReadBit,
             sourceAccess,
-            ImageAspectFlags.DepthBit);
+            sourceBarrierAspect);
         barriers[1] = CreateMipBarrier(
             destinationImage.Image,
             0,
@@ -1457,7 +1661,7 @@ internal sealed unsafe class VulkanCommandTranslator
             destinationLayout,
             AccessFlags.TransferWriteBit,
             destinationAccess,
-            ImageAspectFlags.DepthBit);
+            destinationBarrierAspect);
         _device.Vk.CmdPipelineBarrier(
             vkCmd,
             PipelineStageFlags.TransferBit,
@@ -1553,6 +1757,7 @@ internal sealed unsafe class VulkanCommandTranslator
             return;
         _device.Vk.CmdEndRenderPass(vkCmd);
         _inRenderPass = false;
+        ResetTrackedCommandState();
         // Custom-render-pass attachments end the pass in ShaderReadOnlyOptimal (their FinalLayout),
         // so update the CPU-side layout tracking to match. This lets the next framebuffer that owns
         // the same texture (the shadow atlas being re-rendered next frame, or a color/depth target
@@ -1877,32 +2082,47 @@ internal sealed unsafe class VulkanCommandTranslator
                 {
                     SrcSubpass = Vk.SubpassExternal,
                     DstSubpass = 0,
-                    SrcStageMask = PipelineStageFlags.VertexShaderBit | PipelineStageFlags.FragmentShaderBit,
+                    SrcStageMask = PipelineStageFlags.VertexShaderBit |
+                                   PipelineStageFlags.FragmentShaderBit |
+                                   PipelineStageFlags.ColorAttachmentOutputBit |
+                                   PipelineStageFlags.EarlyFragmentTestsBit |
+                                   PipelineStageFlags.LateFragmentTestsBit,
                     DstStageMask = PipelineStageFlags.ColorAttachmentOutputBit |
                                    PipelineStageFlags.EarlyFragmentTestsBit |
                                    PipelineStageFlags.LateFragmentTestsBit,
-                    SrcAccessMask = AccessFlags.ShaderReadBit,
-                    // ColorAttachmentReadBit keeps load-op LOAD passes (alpha-blended UI over the
-                    // swapchain) valid on tile-based implementations. Bit-identical to the
-                    // device's swapchain and pipeline render passes — RenderPass compatibility
-                    // compares each dependency's stage/access content, and any divergence makes
-                    // pipeline draws in these passes driver-undefined (VUID-02684 family).
-                    DstAccessMask = AccessFlags.ColorAttachmentReadBit |
+                    SrcAccessMask = AccessFlags.ShaderReadBit |
                                     AccessFlags.ColorAttachmentWriteBit |
                                     AccessFlags.DepthStencilAttachmentWriteBit,
-                    DependencyFlags = DependencyFlags.ByRegionBit,
+                    // Synchronizes both prior shader reads and prior render-pass color/depth writes
+                    // (e.g. Clear -> split UI render passes or multi-pass RT draws) so back-to-back
+                    // passes cannot overlap and flicker on out-of-order Vulkan GPUs (Intel Arc, etc.).
+                    // Bit-identical to VulkanGraphicsDevice's pipeline and swapchain render passes.
+                    DstAccessMask = AccessFlags.ColorAttachmentReadBit |
+                                    AccessFlags.ColorAttachmentWriteBit |
+                                    AccessFlags.DepthStencilAttachmentReadBit |
+                                    AccessFlags.DepthStencilAttachmentWriteBit,
+                    DependencyFlags = 0,
                 };
                 dependencies[1] = new SubpassDependency
                 {
                     SrcSubpass = 0,
                     DstSubpass = Vk.SubpassExternal,
                     SrcStageMask = PipelineStageFlags.ColorAttachmentOutputBit |
+                                   PipelineStageFlags.EarlyFragmentTestsBit |
                                    PipelineStageFlags.LateFragmentTestsBit,
-                    DstStageMask = PipelineStageFlags.VertexShaderBit | PipelineStageFlags.FragmentShaderBit,
+                    DstStageMask = PipelineStageFlags.VertexShaderBit |
+                                   PipelineStageFlags.FragmentShaderBit |
+                                   PipelineStageFlags.ColorAttachmentOutputBit |
+                                   PipelineStageFlags.EarlyFragmentTestsBit |
+                                   PipelineStageFlags.LateFragmentTestsBit,
                     SrcAccessMask = AccessFlags.ColorAttachmentWriteBit |
                                     AccessFlags.DepthStencilAttachmentWriteBit,
-                    DstAccessMask = AccessFlags.ShaderReadBit,
-                    DependencyFlags = DependencyFlags.ByRegionBit,
+                    DstAccessMask = AccessFlags.ShaderReadBit |
+                                    AccessFlags.ColorAttachmentReadBit |
+                                    AccessFlags.ColorAttachmentWriteBit |
+                                    AccessFlags.DepthStencilAttachmentReadBit |
+                                    AccessFlags.DepthStencilAttachmentWriteBit,
+                    DependencyFlags = 0,
                 };
                 var renderPassInfo = new RenderPassCreateInfo
                 {
@@ -2203,6 +2423,8 @@ internal sealed unsafe class VulkanCommandTranslator
             buffer.SizeInBytes = checked((uint)size);
             _submissionTransientBuffers!.Add(previous);
             _descriptorDirty = true;
+            _lastBoundVaoHandle = 0;
+            _lastBoundIndexBufferHandle = 0;
 
             vkBuffer = default;
             memory = default;
@@ -2314,7 +2536,11 @@ internal sealed unsafe class VulkanCommandTranslator
             _device.Vk.BindImageMemory(_device.Device, image, memory, 0),
             "vkBindImageMemory");
 
-        ImageAspectFlags aspect = VulkanFormats.AspectFor(tex.ImageFormat);
+        // res.View is bound for shader sampling (SRV); Vulkan forbids combining DepthBit | StencilBit
+        // on a sampled ImageView. Framebuffer attachments build their own view with VulkanFormats.AspectFor.
+        ImageAspectFlags aspect = VulkanFormats.IsDepth(tex.ImageFormat)
+            ? ImageAspectFlags.DepthBit
+            : ImageAspectFlags.ColorBit;
         var viewInfo = new ImageViewCreateInfo
         {
             SType = StructureType.ImageViewCreateInfo,
@@ -2804,6 +3030,8 @@ internal sealed unsafe class VulkanCommandTranslator
         resource.Width = width;
         resource.Height = height;
         resource.Depth = depth;
+        resource.MipLevels = 1;
+        resource.AvailableMipLevels = 1;
         resource.Layout = ImageLayout.Undefined;
         resource.Sampler = CreateSampler(resource);
 
@@ -2993,13 +3221,26 @@ internal sealed unsafe class VulkanCommandTranslator
         ReplaceSamplerIfAllocated(resource);
     }
 
+    private void SetTextureSamplerParameters(GraphicsTexture texture, float mipBias, int anisoLevel)
+    {
+        if (texture.Handle == 0 || !_device.Images.TryGetValue(texture.Handle, out VkImageResource? resource))
+            return;
+        if (resource.MipBias == mipBias && resource.AnisoLevel == anisoLevel)
+            return;
+
+        resource.MipBias = mipBias;
+        resource.AnisoLevel = anisoLevel;
+        ReplaceSamplerIfAllocated(resource);
+    }
+
     private void GenerateMipmaps(VkCommandBuffer vkCmd, GraphicsTexture texture)
     {
         if (texture.Handle == 0 || !_device.Images.TryGetValue(texture.Handle, out VkImageResource? resource))
             return;
-        if (resource.Type is not TextureType.Texture2D and not TextureType.TextureCubeMap)
-            throw new NotSupportedException("Vulkan mip generation supports 2D textures and cubemaps.");
+        if (resource.Type is not TextureType.Texture2D and not TextureType.TextureCubeMap and not TextureType.Texture2DArray)
+            throw new NotSupportedException("Vulkan mip generation supports 2D textures, 2D texture arrays, and cubemaps.");
         bool isCube = resource.Type == TextureType.TextureCubeMap;
+        bool isArray = resource.Type == TextureType.Texture2DArray;
         if (isCube && resource.CubeInitializedFaces != 0b0011_1111)
             throw new InvalidOperationException("Vulkan cubemap mip generation requires all base-level faces.");
         if (!isCube && resource.MipLevels == 1)
@@ -3008,13 +3249,13 @@ internal sealed unsafe class VulkanCommandTranslator
             return;
 
         ImageMemoryBarrier* barriers = stackalloc ImageMemoryBarrier[2];
+        uint layerCount = isCube ? 6u : isArray ? Math.Max(1u, resource.Depth) : 1u;
         for (uint mip = 1; mip < resource.MipLevels; mip++)
         {
             int sourceWidth = checked((int)Math.Max(1u, resource.Width >> checked((int)(mip - 1))));
             int sourceHeight = checked((int)Math.Max(1u, resource.Height >> checked((int)(mip - 1))));
             int destinationWidth = checked((int)Math.Max(1u, resource.Width >> checked((int)mip)));
             int destinationHeight = checked((int)Math.Max(1u, resource.Height >> checked((int)mip)));
-            uint layerCount = isCube ? 6u : 1u;
             for (uint face = 0; face < layerCount; face++)
             {
                 barriers[0] = CreateMipBarrier(
@@ -3123,6 +3364,9 @@ internal sealed unsafe class VulkanCommandTranslator
         if (resource.Layout != ImageLayout.ShaderReadOnlyOptimal)
             throw new InvalidOperationException($"Vulkan 2D mip rebuild requires shader-read layout, got {resource.Layout}.");
 
+        bool isArray = resource.Type == TextureType.Texture2DArray;
+        uint arrayLayers = isArray ? Math.Max(1u, resource.Depth) : 1u;
+
         var imageInfo = new ImageCreateInfo
         {
             SType = StructureType.ImageCreateInfo,
@@ -3130,7 +3374,7 @@ internal sealed unsafe class VulkanCommandTranslator
             Format = resource.Format,
             Extent = new Extent3D(resource.Width, resource.Height, 1),
             MipLevels = mipLevels,
-            ArrayLayers = 1,
+            ArrayLayers = arrayLayers,
             Samples = SampleCountFlags.Count1Bit,
             Tiling = ImageTiling.Optimal,
             Usage = ImageUsageFlags.ColorAttachmentBit | ImageUsageFlags.SampledBit |
@@ -3157,13 +3401,13 @@ internal sealed unsafe class VulkanCommandTranslator
         {
             SType = StructureType.ImageViewCreateInfo,
             Image = replacementImage,
-            ViewType = ImageViewType.Type2D,
+            ViewType = isArray ? ImageViewType.Type2DArray : ImageViewType.Type2D,
             Format = resource.Format,
             SubresourceRange = new ImageSubresourceRange
             {
                 AspectMask = ImageAspectFlags.ColorBit,
                 LevelCount = mipLevels,
-                LayerCount = 1,
+                LayerCount = arrayLayers,
             },
         };
         VulkanGraphicsDevice.Check(
@@ -3191,7 +3435,7 @@ internal sealed unsafe class VulkanCommandTranslator
             {
                 AspectMask = ImageAspectFlags.ColorBit,
                 LevelCount = mipLevels,
-                LayerCount = 1,
+                LayerCount = arrayLayers,
             },
         };
         _device.Vk.CmdPipelineBarrier(
@@ -3210,9 +3454,11 @@ internal sealed unsafe class VulkanCommandTranslator
         copyBarriers[0] = CreateMipBarrier(
             resource.Image, 0, 0, ImageLayout.ShaderReadOnlyOptimal, ImageLayout.TransferSrcOptimal,
             AccessFlags.ShaderReadBit, AccessFlags.TransferReadBit);
+        copyBarriers[0].SubresourceRange.LayerCount = arrayLayers;
         copyBarriers[1] = CreateMipBarrier(
             replacementImage, 0, 0, ImageLayout.ShaderReadOnlyOptimal, ImageLayout.TransferDstOptimal,
             AccessFlags.ShaderReadBit, AccessFlags.TransferWriteBit);
+        copyBarriers[1].SubresourceRange.LayerCount = arrayLayers;
         _device.Vk.CmdPipelineBarrier(
             vkCmd,
             PipelineStageFlags.FragmentShaderBit,
@@ -3227,8 +3473,8 @@ internal sealed unsafe class VulkanCommandTranslator
 
         var copy = new ImageCopy
         {
-            SrcSubresource = new ImageSubresourceLayers { AspectMask = ImageAspectFlags.ColorBit, LayerCount = 1 },
-            DstSubresource = new ImageSubresourceLayers { AspectMask = ImageAspectFlags.ColorBit, LayerCount = 1 },
+            SrcSubresource = new ImageSubresourceLayers { AspectMask = ImageAspectFlags.ColorBit, LayerCount = arrayLayers },
+            DstSubresource = new ImageSubresourceLayers { AspectMask = ImageAspectFlags.ColorBit, LayerCount = arrayLayers },
             Extent = new Extent3D(resource.Width, resource.Height, 1),
         };
         _device.Vk.CmdCopyImage(
@@ -3243,6 +3489,7 @@ internal sealed unsafe class VulkanCommandTranslator
         ImageMemoryBarrier ready = CreateMipBarrier(
             replacementImage, 0, 0, ImageLayout.TransferDstOptimal, ImageLayout.ShaderReadOnlyOptimal,
             AccessFlags.TransferWriteBit, AccessFlags.ShaderReadBit);
+        ready.SubresourceRange.LayerCount = arrayLayers;
         _device.Vk.CmdPipelineBarrier(
             vkCmd,
             PipelineStageFlags.TransferBit,
@@ -3328,22 +3575,31 @@ internal sealed unsafe class VulkanCommandTranslator
     {
         // Anisotropic filtering may ignore the nearest/linear filter choice. Preserve
         // point-sampled textures (depth, pixel art, neighborhood data) exactly.
-        bool useAnisotropy = _device.MaxSamplerAnisotropy > 1f
-            && VulkanFormats.ToFilter(resource.MinFilter) == Filter.Linear
-            && VulkanFormats.ToFilter(resource.MagFilter) == Filter.Linear;
+        var minFilter = resource.MinFilter;
+        float anisoLevel = 1f;
+        if (resource.MagFilter == TextureMag.Linear &&
+            minFilter is TextureMin.LinearMipmapNearest or TextureMin.LinearMipmapLinear)
+        {
+            anisoLevel = resource.AnisoLevel == 0
+                ? (minFilter == TextureMin.LinearMipmapLinear ? _device.MaxSamplerAnisotropy : 1f)
+                : Math.Min(resource.AnisoLevel, _device.MaxSupportedSamplerAnisotropy);
+        }
+        bool usesMipmaps = minFilter is not (TextureMin.Nearest or TextureMin.Linear);
         var samplerInfo = new SamplerCreateInfo
         {
             SType = StructureType.SamplerCreateInfo,
             MagFilter = VulkanFormats.ToFilter(resource.MagFilter),
             MinFilter = VulkanFormats.ToFilter(resource.MinFilter),
-            MipmapMode = SamplerMipmapMode.Linear,
+            MipmapMode = resource.MinFilter is TextureMin.NearestMipmapLinear or TextureMin.LinearMipmapLinear
+                ? SamplerMipmapMode.Linear : SamplerMipmapMode.Nearest,
             AddressModeU = VulkanFormats.ToAddressMode(resource.WrapS),
             AddressModeV = VulkanFormats.ToAddressMode(resource.WrapT),
             AddressModeW = VulkanFormats.ToAddressMode(resource.WrapR),
             MinLod = 0,
-            MaxLod = resource.AvailableMipLevels > 0 ? resource.AvailableMipLevels - 1 : 0,
-            AnisotropyEnable = useAnisotropy,
-            MaxAnisotropy = useAnisotropy ? _device.MaxSamplerAnisotropy : 1f,
+            MaxLod = usesMipmaps && resource.AvailableMipLevels > 0 ? resource.AvailableMipLevels - 1 : 0,
+            MipLodBias = usesMipmaps ? Math.Clamp(resource.MipBias, -_device.MaxSamplerLodBias, _device.MaxSamplerLodBias) : 0f,
+            AnisotropyEnable = anisoLevel > 1f,
+            MaxAnisotropy = anisoLevel,
         };
         VulkanGraphicsDevice.Check(
             _device.Vk.CreateSampler(_device.Device, &samplerInfo, null, out Sampler sampler),
@@ -3368,9 +3624,13 @@ internal sealed unsafe class VulkanCommandTranslator
     {
         uint handle = _device.AllocateHandle();
         vao.Handle = handle;
+        uint[] vertexBuffers = new uint[vao.VertexBuffers.Length];
+        for (int i = 0; i < vertexBuffers.Length; i++)
+            vertexBuffers[i] = vao.VertexBuffers[i].Handle;
         _device.VertexArrays[handle] = new VkVertexArrayResource
         {
-            VertexBuffer = vao.Vertices.Handle,
+            VertexBuffer = vertexBuffers[0],
+            VertexBuffers = vertexBuffers,
             IndexBuffer = vao.Indices?.Handle ?? 0,
             InstanceBuffer = vao.InstanceBuffer?.Handle ?? 0,
             Format = vao.Format,
@@ -3400,8 +3660,7 @@ internal sealed unsafe class VulkanCommandTranslator
             return;
         }
         if (!_device.VertexArrays.TryGetValue(vao.Handle, out VkVertexArrayResource? vertexArray) ||
-            !_device.Buffers.TryGetValue(vertexArray.VertexBuffer, out VkBufferResource? vertexBuffer) ||
-            vertexBuffer.Buffer.Handle == 0)
+            vertexArray.VertexBuffers.Length == 0)
         {
             WarnOnce(CommandOpcode.DrawArrays, "Vulkan DrawArrays skipped: vertex-array resources are incomplete.");
             return;
@@ -3413,11 +3672,9 @@ internal sealed unsafe class VulkanCommandTranslator
         Pipeline pipeline = _device.GetOrCreateGraphicsPipeline(key, _currentShader, GetCurrentTargetFormats());
         VkShaderLayoutResource layout = _device.GetOrCreateShaderLayout(_currentShader);
         EnsureDrawRenderPass(vkCmd);
-        _device.Vk.CmdBindPipeline(vkCmd, PipelineBindPoint.Graphics, pipeline);
+        BindGraphicsPipelineTracked(vkCmd, pipeline);
         BindDescriptorSetIfNeeded(vkCmd, layout, _currentShader, PipelineBindPoint.Graphics);
-        VkBuffer buffer = vertexBuffer.Buffer;
-        ulong offset = 0;
-        _device.Vk.CmdBindVertexBuffers(vkCmd, 0, 1, &buffer, &offset);
+        if (!BindVertexBuffers(vkCmd, vao.Handle, vertexArray, includeInstance: false, CommandOpcode.DrawArrays)) return;
         _device.Vk.CmdDraw(vkCmd, count, 1, checked((uint)first), 0);
         _ = layout;
     }
@@ -3437,9 +3694,8 @@ internal sealed unsafe class VulkanCommandTranslator
             return;
         }
         if (!_device.VertexArrays.TryGetValue(vao.Handle, out VkVertexArrayResource? vertexArray) ||
-            !_device.Buffers.TryGetValue(vertexArray.VertexBuffer, out VkBufferResource? vertexBuffer) ||
             !_device.Buffers.TryGetValue(vertexArray.IndexBuffer, out VkBufferResource? indexBuffer) ||
-            vertexBuffer.Buffer.Handle == 0 || indexBuffer.Buffer.Handle == 0)
+            vertexArray.VertexBuffers.Length == 0 || indexBuffer.Buffer.Handle == 0)
         {
             WarnOnce(CommandOpcode.DrawIndexed, "Vulkan DrawIndexed skipped: vertex-array resources are incomplete.");
             return;
@@ -3451,12 +3707,10 @@ internal sealed unsafe class VulkanCommandTranslator
         Pipeline pipeline = _device.GetOrCreateGraphicsPipeline(key, _currentShader, GetCurrentTargetFormats());
         VkShaderLayoutResource layout = _device.GetOrCreateShaderLayout(_currentShader);
         EnsureDrawRenderPass(vkCmd);
-        _device.Vk.CmdBindPipeline(vkCmd, PipelineBindPoint.Graphics, pipeline);
+        BindGraphicsPipelineTracked(vkCmd, pipeline);
         BindDescriptorSetIfNeeded(vkCmd, layout, _currentShader, PipelineBindPoint.Graphics);
-        VkBuffer buffer = vertexBuffer.Buffer;
-        ulong offset = 0;
-        _device.Vk.CmdBindVertexBuffers(vkCmd, 0, 1, &buffer, &offset);
-        _device.Vk.CmdBindIndexBuffer(vkCmd, indexBuffer.Buffer, 0, index32Bit ? IndexType.Uint32 : IndexType.Uint16);
+        if (!BindVertexBuffers(vkCmd, vao.Handle, vertexArray, includeInstance: false, CommandOpcode.DrawIndexed)) return;
+        BindIndexBufferTracked(vkCmd, indexBuffer.Buffer, index32Bit ? IndexType.Uint32 : IndexType.Uint16);
         _device.Vk.CmdDrawIndexed(vkCmd, indexCount, 1, startIndex, baseVertex, 0);
         _ = layout;
     }
@@ -3469,7 +3723,8 @@ internal sealed unsafe class VulkanCommandTranslator
         uint instanceCount,
         uint startIndex,
         int baseVertex,
-        bool index32Bit)
+        bool index32Bit,
+        uint firstInstance)
     {
         if (_currentShader?.Bytecode is not { Format: ShaderBytecodeFormat.SpirV, HasGraphics: true } || vao == null || vao.Handle == 0)
         {
@@ -3478,10 +3733,8 @@ internal sealed unsafe class VulkanCommandTranslator
         }
         if (!_device.VertexArrays.TryGetValue(vao.Handle, out VkVertexArrayResource? vertexArray) ||
             vertexArray.InstanceFormat == null ||
-            !_device.Buffers.TryGetValue(vertexArray.VertexBuffer, out VkBufferResource? vertexBuffer) ||
-            !_device.Buffers.TryGetValue(vertexArray.InstanceBuffer, out VkBufferResource? instanceBuffer) ||
             !_device.Buffers.TryGetValue(vertexArray.IndexBuffer, out VkBufferResource? indexBuffer) ||
-            vertexBuffer.Buffer.Handle == 0 || instanceBuffer.Buffer.Handle == 0 || indexBuffer.Buffer.Handle == 0)
+            vertexArray.VertexBuffers.Length == 0 || indexBuffer.Buffer.Handle == 0)
         {
             WarnOnce(CommandOpcode.DrawIndexedInstanced, "Vulkan DrawIndexedInstanced skipped: vertex-array resources are incomplete.");
             return;
@@ -3491,13 +3744,11 @@ internal sealed unsafe class VulkanCommandTranslator
         Pipeline pipeline = _device.GetOrCreateGraphicsPipeline(key, _currentShader, GetCurrentTargetFormats());
         VkShaderLayoutResource layout = _device.GetOrCreateShaderLayout(_currentShader);
         EnsureDrawRenderPass(vkCmd);
-        _device.Vk.CmdBindPipeline(vkCmd, PipelineBindPoint.Graphics, pipeline);
+        BindGraphicsPipelineTracked(vkCmd, pipeline);
         BindDescriptorSetIfNeeded(vkCmd, layout, _currentShader, PipelineBindPoint.Graphics);
-        VkBuffer* buffers = stackalloc VkBuffer[2] { vertexBuffer.Buffer, instanceBuffer.Buffer };
-        ulong* offsets = stackalloc ulong[2];
-        _device.Vk.CmdBindVertexBuffers(vkCmd, 0, 2, buffers, offsets);
-        _device.Vk.CmdBindIndexBuffer(vkCmd, indexBuffer.Buffer, 0, index32Bit ? IndexType.Uint32 : IndexType.Uint16);
-        _device.Vk.CmdDrawIndexed(vkCmd, indexCount, instanceCount, startIndex, baseVertex, 0);
+        if (!BindVertexBuffers(vkCmd, vao.Handle, vertexArray, includeInstance: true, CommandOpcode.DrawIndexedInstanced)) return;
+        BindIndexBufferTracked(vkCmd, indexBuffer.Buffer, index32Bit ? IndexType.Uint32 : IndexType.Uint16);
+        _device.Vk.CmdDrawIndexed(vkCmd, indexCount, instanceCount, startIndex, baseVertex, firstInstance);
         _ = layout;
     }
 
@@ -3506,6 +3757,50 @@ internal sealed unsafe class VulkanCommandTranslator
         if (!TryBindComputePipeline(vkCmd))
             return;
         _device.Vk.CmdDispatch(vkCmd, groupCountX, groupCountY, groupCountZ);
+    }
+
+    private bool BindVertexBuffers(
+        VkCommandBuffer vkCmd,
+        uint vaoHandle,
+        VkVertexArrayResource vertexArray,
+        bool includeInstance,
+        CommandOpcode opcode)
+    {
+        if (vaoHandle != 0 && _lastBoundVaoHandle == vaoHandle && _lastBoundVaoIncludeInstance == includeInstance)
+            return true;
+
+        int vertexCount = vertexArray.VertexBuffers.Length;
+        int bindingCount = vertexCount + (includeInstance ? 1 : 0);
+        VkBuffer* buffers = stackalloc VkBuffer[bindingCount];
+        ulong* offsets = stackalloc ulong[bindingCount];
+        for (int i = 0; i < vertexCount; i++)
+        {
+            if (!_device.Buffers.TryGetValue(vertexArray.VertexBuffers[i], out VkBufferResource? resource) || resource.Buffer.Handle == 0)
+            {
+                WarnOnce(opcode, "Vulkan draw skipped: a per-vertex stream buffer is missing.");
+                return false;
+            }
+            buffers[i] = resource.Buffer;
+            offsets[i] = 0;
+        }
+
+        if (includeInstance)
+        {
+            if (vertexArray.InstanceFormat == null ||
+                !_device.Buffers.TryGetValue(vertexArray.InstanceBuffer, out VkBufferResource? instanceResource) ||
+                instanceResource.Buffer.Handle == 0)
+            {
+                WarnOnce(opcode, "Vulkan instanced draw skipped: the instance stream buffer is missing.");
+                return false;
+            }
+            buffers[vertexCount] = instanceResource.Buffer;
+            offsets[vertexCount] = 0;
+        }
+
+        _device.Vk.CmdBindVertexBuffers(vkCmd, 0, (uint)bindingCount, buffers, offsets);
+        _lastBoundVaoHandle = vaoHandle;
+        _lastBoundVaoIncludeInstance = includeInstance;
+        return true;
     }
 
     private void DispatchIndirect(VkCommandBuffer vkCmd, GraphicsBuffer? args, uint offset)
@@ -3538,9 +3833,8 @@ internal sealed unsafe class VulkanCommandTranslator
             return;
         }
         if (!_device.VertexArrays.TryGetValue(vao.Handle, out VkVertexArrayResource? vertexArray) ||
-            !_device.Buffers.TryGetValue(vertexArray.VertexBuffer, out VkBufferResource? vertexBuffer) ||
             !_device.Buffers.TryGetValue(vertexArray.IndexBuffer, out VkBufferResource? indexBuffer) ||
-            vertexBuffer.Buffer.Handle == 0 || indexBuffer.Buffer.Handle == 0)
+            vertexArray.VertexBuffers.Length == 0 || indexBuffer.Buffer.Handle == 0)
         {
             WarnOnce(CommandOpcode.DrawIndexedIndirect, "Vulkan DrawIndexedIndirect skipped: vertex-array resources are incomplete.");
             return;
@@ -3557,12 +3851,10 @@ internal sealed unsafe class VulkanCommandTranslator
         Pipeline pipeline = _device.GetOrCreateGraphicsPipeline(key, _currentShader, GetCurrentTargetFormats());
         VkShaderLayoutResource layout = _device.GetOrCreateShaderLayout(_currentShader);
         EnsureDrawRenderPass(vkCmd);
-        _device.Vk.CmdBindPipeline(vkCmd, PipelineBindPoint.Graphics, pipeline);
+        BindGraphicsPipelineTracked(vkCmd, pipeline);
         BindDescriptorSetIfNeeded(vkCmd, layout, _currentShader, PipelineBindPoint.Graphics);
-        VkBuffer vb = vertexBuffer.Buffer;
-        ulong vbOffset = 0;
-        _device.Vk.CmdBindVertexBuffers(vkCmd, 0, 1, &vb, &vbOffset);
-        _device.Vk.CmdBindIndexBuffer(vkCmd, indexBuffer.Buffer, 0, index32Bit ? IndexType.Uint32 : IndexType.Uint16);
+        if (!BindVertexBuffers(vkCmd, vao.Handle, vertexArray, includeInstance: false, CommandOpcode.DrawIndexedIndirect)) return;
+        BindIndexBufferTracked(vkCmd, indexBuffer.Buffer, index32Bit ? IndexType.Uint32 : IndexType.Uint16);
         const uint indexedIndirectStride = 20;
         _device.Vk.CmdDrawIndexedIndirect(vkCmd, argsResource.Buffer, offset, 1, indexedIndirectStride);
     }
@@ -3664,14 +3956,25 @@ internal sealed unsafe class VulkanCommandTranslator
 
         if (_descriptorDirty)
         {
-            _currentDescriptorSet = _device.AllocateDescriptorSet(layout);
+            if (_resolvedTexturesScratch.Length < descriptorCount)
+                _resolvedTexturesScratch = new VkImageResource[Math.Max(descriptorCount, 64)];
+
             DescriptorBufferInfo* bufferInfos = stackalloc DescriptorBufferInfo[descriptorCount];
             DescriptorImageInfo* imageInfos = stackalloc DescriptorImageInfo[descriptorCount];
             WriteDescriptorSet* writes = stackalloc WriteDescriptorSet[descriptorCount];
+            // Key words: [0]=layoutHandle, then per binding: Buffer=(handle,offset,range), Texture=(view), Sampler=(sampler)
+            int maxWords = 1 + descriptorCount * 3;
+            ulong* keyWords = stackalloc ulong[maxWords];
+            int wordCount = 0;
+            keyWords[wordCount++] = layout.DescriptorSetLayout.Handle;
+
             int bufferInfoIndex = 0;
             int imageInfoIndex = 0;
             int writeIndex = 0;
-            for (int i = 0; i < layout.Plan.Bindings.Length; i++)
+            int[] samplerToTexBinding = layout.SamplerToTextureBindingIndex;
+            string[] samplerTexNames = layout.SamplerTextureNames;
+
+            for (int i = 0; i < descriptorCount; i++)
             {
                 ShaderDescriptorBinding descriptorBinding = layout.Plan.Bindings[i];
                 ShaderBindingSlot binding = descriptorBinding.Slot;
@@ -3693,11 +3996,6 @@ internal sealed unsafe class VulkanCommandTranslator
                         {
                             if (!_uniformBuffers.TryGetValue(binding.Name, out GraphicsBuffer? uniformBuffer) || uniformBuffer.Handle == 0)
                             {
-                                // Degrade instead of terminating: a missing cbuffer binds a zeroed
-                                // transient so the draw still submits (degenerate constants →
-                                // invisible output). Historically this threw, the render thread
-                                // captured it, and the next main-thread Submit rethrew — killing
-                                // the whole editor over one bad material. Logged once per name.
                                 LogDrawDegradationOnce($"uniform buffer '{binding.Name}'");
                                 VkTransientUniformBinding zeros = AllocateZeroedTransientUniform(binding.ByteSize);
                                 _transientUniformBuffers[binding.Name] = zeros;
@@ -3732,10 +4030,13 @@ internal sealed unsafe class VulkanCommandTranslator
                             }
                         }
 
+                        keyWords[wordCount++] = bufferInfo->Buffer.Handle;
+                        keyWords[wordCount++] = bufferInfo->Offset;
+                        keyWords[wordCount++] = bufferInfo->Range;
+
                         writes[writeIndex++] = new WriteDescriptorSet
                         {
                             SType = StructureType.WriteDescriptorSet,
-                            DstSet = _currentDescriptorSet,
                             DstBinding = checked((uint)descriptorBinding.PhysicalBinding),
                             DescriptorCount = 1,
                             DescriptorType = DescriptorType.UniformBuffer,
@@ -3746,16 +4047,17 @@ internal sealed unsafe class VulkanCommandTranslator
                     case ShaderBindingKind.Texture:
                     {
                         VkImageResource textureResource = GetTextureResource(binding.Name);
+                        _resolvedTexturesScratch[i] = textureResource;
                         DescriptorImageInfo* imageInfo = &imageInfos[imageInfoIndex++];
                         *imageInfo = new DescriptorImageInfo
                         {
                             ImageView = textureResource.View,
                             ImageLayout = ImageLayout.ShaderReadOnlyOptimal,
                         };
+                        keyWords[wordCount++] = textureResource.View.Handle;
                         writes[writeIndex++] = new WriteDescriptorSet
                         {
                             SType = StructureType.WriteDescriptorSet,
-                            DstSet = _currentDescriptorSet,
                             DstBinding = checked((uint)descriptorBinding.PhysicalBinding),
                             DescriptorCount = 1,
                             DescriptorType = DescriptorType.SampledImage,
@@ -3765,14 +4067,16 @@ internal sealed unsafe class VulkanCommandTranslator
                     }
                     case ShaderBindingKind.Sampler:
                     {
-                        string textureName = FindTextureNameForSampler(bindingLayout.Textures, binding.Slot);
-                        VkImageResource textureResource = GetTextureResource(textureName);
+                        int texBindingIdx = i < samplerToTexBinding.Length ? samplerToTexBinding[i] : -1;
+                        VkImageResource textureResource = (uint)texBindingIdx < (uint)i && _resolvedTexturesScratch[texBindingIdx] != null
+                            ? _resolvedTexturesScratch[texBindingIdx]
+                            : GetTextureResource(i < samplerTexNames.Length ? samplerTexNames[i] : FindTextureNameForSampler(bindingLayout.Textures, binding.Slot));
                         DescriptorImageInfo* imageInfo = &imageInfos[imageInfoIndex++];
                         *imageInfo = new DescriptorImageInfo { Sampler = textureResource.Sampler };
+                        keyWords[wordCount++] = textureResource.Sampler.Handle;
                         writes[writeIndex++] = new WriteDescriptorSet
                         {
                             SType = StructureType.WriteDescriptorSet,
-                            DstSet = _currentDescriptorSet,
                             DstBinding = checked((uint)descriptorBinding.PhysicalBinding),
                             DescriptorCount = 1,
                             DescriptorType = DescriptorType.Sampler,
@@ -3796,10 +4100,12 @@ internal sealed unsafe class VulkanCommandTranslator
                             Offset = 0,
                             Range = storageResource.Size,
                         };
+                        keyWords[wordCount++] = storageResource.Buffer.Handle;
+                        keyWords[wordCount++] = 0;
+                        keyWords[wordCount++] = storageResource.Size;
                         writes[writeIndex++] = new WriteDescriptorSet
                         {
                             SType = StructureType.WriteDescriptorSet,
-                            DstSet = _currentDescriptorSet,
                             DstBinding = checked((uint)descriptorBinding.PhysicalBinding),
                             DescriptorCount = 1,
                             DescriptorType = DescriptorType.StorageBuffer,
@@ -3811,11 +4117,76 @@ internal sealed unsafe class VulkanCommandTranslator
                         throw new NotSupportedException($"Vulkan descriptor writes do not support {binding.Kind} resources.");
                 }
             }
-            _device.Vk.UpdateDescriptorSets(_device.Device, checked((uint)writeIndex), writes, 0, null);
+
+            bool cacheEligible = _device.IsFrameRecordingActive;
+            bool cacheHit = false;
+            ulong hash = 0;
+            if (cacheEligible)
+            {
+                hash = 14695981039346656037UL ^ (ulong)(uint)wordCount;
+                for (int w = 0; w < wordCount; w++)
+                {
+                    hash ^= keyWords[w];
+                    hash *= 1099511628211UL;
+                }
+                if (_descSetBuckets.TryGetValue(hash, out int idx))
+                {
+                    var keySpan = new ReadOnlySpan<ulong>(keyWords, wordCount);
+                    while (idx >= 0)
+                    {
+                        CachedDescriptorSetEntry entry = _descSetCache[idx];
+                        if (entry.Hash == hash && entry.WordCount == wordCount
+                            && _descKeyPool.AsSpan(entry.PoolOffset, wordCount).SequenceEqual(keySpan))
+                        {
+                            _currentDescriptorSet = entry.Set;
+                            cacheHit = true;
+                            break;
+                        }
+                        idx = entry.Next;
+                    }
+                }
+            }
+
+            if (!cacheHit)
+            {
+                _currentDescriptorSet = _device.AllocateDescriptorSet(layout);
+                for (int w = 0; w < writeIndex; w++)
+                    writes[w].DstSet = _currentDescriptorSet;
+                _device.Vk.UpdateDescriptorSets(_device.Device, checked((uint)writeIndex), writes, 0, null);
+
+                if (cacheEligible)
+                {
+                    int poolOff = _descKeyPoolCursor;
+                    if (poolOff + wordCount > _descKeyPool.Length)
+                    {
+                        int newLen = Math.Max(_descKeyPool.Length * 2, poolOff + wordCount);
+                        Array.Resize(ref _descKeyPool, newLen);
+                    }
+                    new ReadOnlySpan<ulong>(keyWords, wordCount).CopyTo(_descKeyPool.AsSpan(poolOff, wordCount));
+                    _descKeyPoolCursor = poolOff + wordCount;
+
+                    int prevHead = _descSetBuckets.TryGetValue(hash, out int existingHead) ? existingHead : -1;
+                    int newIdx = _descSetCache.Count;
+                    _descSetCache.Add(new CachedDescriptorSetEntry
+                    {
+                        Hash = hash,
+                        PoolOffset = poolOff,
+                        WordCount = wordCount,
+                        Set = _currentDescriptorSet,
+                        Next = prevHead,
+                    });
+                    _descSetBuckets[hash] = newIdx;
+                }
+            }
             _descriptorDirty = false;
         }
 
         DescriptorSet descriptorSet = _currentDescriptorSet;
+        if (bindPoint == PipelineBindPoint.Graphics
+            && _lastBoundDescriptorSet.Handle == descriptorSet.Handle
+            && _lastBoundDescriptorPipelineLayout.Handle == layout.PipelineLayout.Handle)
+            return;
+
         _device.Vk.CmdBindDescriptorSets(
             vkCmd,
             bindPoint,
@@ -3825,6 +4196,11 @@ internal sealed unsafe class VulkanCommandTranslator
             &descriptorSet,
             0,
             null);
+        if (bindPoint == PipelineBindPoint.Graphics)
+        {
+            _lastBoundDescriptorSet = descriptorSet;
+            _lastBoundDescriptorPipelineLayout = layout.PipelineLayout;
+        }
     }
 
     private void EnsureGlobalUniformsBuffer(ShaderBindingSlot[] buffers)
@@ -3890,8 +4266,11 @@ internal sealed unsafe class VulkanCommandTranslator
 
     private void ApplyObjectProperties(Rendering.PropertyState? properties)
     {
+        Rendering.ObjectUniformsData previous = _objectUniforms;
         _objectUniforms = Rendering.ObjectUniformsData.Identity;
+        bool hadObjectTextures = _objectTextureNames.Count > 0;
         ClearObjectTextureBindings();
+        bool addedObjectTextures = false;
         if (properties != null)
         {
             if (properties._matrices.TryGetValue("xengine_ObjectToWorld", out Vector.Float4x4 objectToWorld))
@@ -3910,6 +4289,12 @@ internal sealed unsafe class VulkanCommandTranslator
                 _objectUniforms._LightmapUV = lightmapUV;
             if (properties._ints.TryGetValue("_RenderingLayerMask", out int renderingLayerMask))
                 _objectUniforms._RenderingLayerMask = renderingLayerMask;
+            if (properties._floats.TryGetValue("_ReceiveShadows", out float receiveShadows))
+                _objectUniforms._ReceiveShadows = receiveShadows;
+            if (properties._ints.TryGetValue("_BakedLightingFlags", out int bakedLightingFlags))
+                _objectUniforms._BakedLightingFlags = bakedLightingFlags;
+            if (properties._floats.TryGetValue("_LodFade", out float lodFade))
+                _objectUniforms._LodFade = lodFade;
             if (properties._vectors4.TryGetValue("_LightmapScaleOffset", out Vector.Float4 lightmapScaleOffset))
                 _objectUniforms._LightmapScaleOffset = lightmapScaleOffset;
             if (properties._vectors4.TryGetValue("xengine_SHAr", out Vector.Float4 shAr)) _objectUniforms.xengine_SHAr = shAr;
@@ -3921,16 +4306,31 @@ internal sealed unsafe class VulkanCommandTranslator
             if (properties._vectors4.TryGetValue("xengine_SHC", out Vector.Float4 shC)) _objectUniforms.xengine_SHC = shC;
             foreach (KeyValuePair<string, AssetRef<Resources.Texture2D>> entry in properties._textures)
             {
-                Resources.Texture2D? texture = entry.Value.Res;
-                if (!texture.IsValid())
+                GraphicsTexture? texture = properties.ResolveTextureHandle(
+                    properties._textures, TextureType.Texture2D, entry.Key);
+                if (texture == null)
                     continue;
 
-                _textures[entry.Key] = texture.Handle;
+                _textures[entry.Key] = texture;
+                if (_usesTextureSampling)
+                    _textureDecodeOverrides[entry.Key] = Rendering.TextureSamplingMetadata.ResolveBound(
+                        entry.Key, texture, _materialProperties, _materialShader, properties);
                 _objectTextureNames.Add(entry.Key);
+                addedObjectTextures = true;
             }
         }
-        _objectUniformsDirty = true;
-        _descriptorDirty = true;
+        bool objectChanged = !_transientUniformBuffers.ContainsKey("ObjectUniforms")
+            || !MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref previous, 1))
+                .SequenceEqual(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref _objectUniforms, 1)));
+        if (objectChanged)
+        {
+            _objectUniformsDirty = true;
+            _descriptorDirty = true;
+        }
+        else if (hadObjectTextures || addedObjectTextures)
+        {
+            _descriptorDirty = true;
+        }
     }
 
     private void EnsureStandardLightingBuffer(ShaderBindingSlot[] buffers)
@@ -3954,9 +4354,9 @@ internal sealed unsafe class VulkanCommandTranslator
 
     private void EnsureStandardShadowsBuffer(ShaderBindingSlot[] buffers)
     {
-        // The shadow block is repacked unconditionally when the shader declares it: it cannot share
-        // the StandardLighting dirty flag because EnsureStandardLightingBuffer clears that flag.
-        // The all-float4 StandardShadows cbuffer layout now matches the C# marshal exactly.
+        if (!_standardShadowsDirty)
+            return;
+
         for (int i = 0; i < buffers.Length; i++)
         {
             if (buffers[i].Name != "StandardShadows")
@@ -3965,6 +4365,7 @@ internal sealed unsafe class VulkanCommandTranslator
             Rendering.StandardShadowsUniformsData data = Rendering.MaterialUniformPacking.PackStandardShadows();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
             _transientUniformBuffers["StandardShadows"] = AllocateTransientUniform(bytes);
+            _standardShadowsDirty = false;
             _descriptorDirty = true;
             return;
         }
@@ -3972,6 +4373,9 @@ internal sealed unsafe class VulkanCommandTranslator
 
     private void EnsureStandardReflectionProbesBuffer(ShaderBindingSlot[] buffers)
     {
+        if (!_standardReflectionProbesDirty)
+            return;
+
         for (int i = 0; i < buffers.Length; i++)
         {
             if (buffers[i].Name != "StandardReflectionProbes")
@@ -3980,6 +4384,7 @@ internal sealed unsafe class VulkanCommandTranslator
             Rendering.StandardReflectionProbesUniformsData data = Rendering.MaterialUniformPacking.PackStandardReflectionProbes();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
             _transientUniformBuffers["StandardReflectionProbes"] = AllocateTransientUniform(bytes);
+            _standardReflectionProbesDirty = false;
             _descriptorDirty = true;
             return;
         }
@@ -3987,6 +4392,9 @@ internal sealed unsafe class VulkanCommandTranslator
 
     private void EnsureStandardLightCookiesBuffer(ShaderBindingSlot[] buffers)
     {
+        if (!_standardLightCookiesDirty)
+            return;
+
         for (int i = 0; i < buffers.Length; i++)
         {
             if (buffers[i].Name != "StandardLightCookies")
@@ -3995,6 +4403,7 @@ internal sealed unsafe class VulkanCommandTranslator
             Rendering.StandardLightCookiesUniformsData data = Rendering.MaterialUniformPacking.PackStandardLightCookies();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
             _transientUniformBuffers["StandardLightCookies"] = AllocateTransientUniform(bytes);
+            _standardLightCookiesDirty = false;
             _descriptorDirty = true;
             return;
         }
@@ -4042,15 +4451,67 @@ internal sealed unsafe class VulkanCommandTranslator
         }
     }
 
+    private static bool IsSystemUniformBlock(string name)
+        => name is "GlobalUniforms" or "ObjectUniforms" or "StandardLighting" or "StandardShadows"
+            or "StandardReflectionProbes" or "StandardLightCookies" or "UIVS" or "UIPS";
+
     private void EnsureMaterialUniformsBuffer(ShaderBindingSlot[] buffers)
     {
         if (!_materialUniformsDirty)
             return;
 
+        bool canCache = _materialProperties is { SnapshotId: > 0 }
+            && _instanceMaterialOverrides == null
+            && _instanceTextureState == null
+            && _objectTextureNames.Count == 0
+            && !_hasDirectTextureOverrides;
+        long snapshotId = canCache ? _materialProperties!.SnapshotId : 0;
+        int variantId = _currentShader?.Id ?? 0;
+
+        if (canCache)
+        {
+            bool allMaterialBlocksCached = true;
+            for (int i = 0; i < buffers.Length; i++)
+            {
+                if (buffers[i].Kind != ShaderBindingKind.Buffer)
+                    continue;
+                string blockName = buffers[i].Name;
+                if (IsSystemUniformBlock(blockName) || _uniformBuffers.ContainsKey(blockName))
+                    continue;
+                if (_frameMaterialCbCache.TryGetValue((snapshotId, variantId, blockName), out VkTransientUniformBinding cached))
+                {
+                    _transientUniformBuffers[blockName] = cached;
+                    _descriptorDirty = true;
+                }
+                else
+                {
+                    allMaterialBlocksCached = false;
+                    break;
+                }
+            }
+            if (allMaterialBlocksCached)
+            {
+                _materialUniformsDirty = false;
+                return;
+            }
+        }
+
+        if (_usesTextureSampling)
+            Rendering.TextureSamplingMetadata.RefreshModernAliases(_textures, _textureDecodeOverrides,
+                _materialProperties, _materialShader, _instanceTextureState);
         Rendering.PropertyState? materialProperties = EffectiveMaterialProperties;
         for (int i = 0; i < buffers.Length; i++)
         {
             string name = buffers[i].Name;
+            if (buffers[i].Kind != ShaderBindingKind.Buffer || IsSystemUniformBlock(name))
+                continue;
+            if (canCache && _frameMaterialCbCache.TryGetValue((snapshotId, variantId, name), out VkTransientUniformBinding cachedBlock))
+            {
+                _transientUniformBuffers[name] = cachedBlock;
+                _materialUniformsDirty = false;
+                _descriptorDirty = true;
+                continue;
+            }
             if (name == "BlitMaterial")
             {
                 Rendering.BlitMaterialUniformsData data = Rendering.MaterialUniformPacking.PackBlit(materialProperties, _materialShader);
@@ -4069,10 +4530,22 @@ internal sealed unsafe class VulkanCommandTranslator
                 _descriptorDirty = true;
                 continue;
             }
+            if (name == "UnlitSurfaceMaterial")
+            {
+                Rendering.UnlitSurfaceMaterialUniformsData data = Rendering.MaterialUniformPacking.PackUnlitSurface(materialProperties, _materialShader);
+                ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
+                _transientUniformBuffers[name] = AllocateTransientUniform(bytes);
+                _materialUniformsDirty = false;
+                _descriptorDirty = true;
+                continue;
+            }
             if (name == "ParticleMaterial")
             {
                 Rendering.ParticleMaterialUniformsData data = Rendering.MaterialUniformPacking.PackParticle(materialProperties, _materialShader);
                 ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
+                // A project shader may still declare the block without its last vector.
+                if (buffers[i].ByteSize > 0 && buffers[i].ByteSize < bytes.Length)
+                    bytes = bytes[..buffers[i].ByteSize];
                 _transientUniformBuffers[name] = AllocateTransientUniform(bytes);
                 _materialUniformsDirty = false;
                 _descriptorDirty = true;
@@ -4087,18 +4560,20 @@ internal sealed unsafe class VulkanCommandTranslator
                 _descriptorDirty = true;
                 continue;
             }
-            if (name == "DefaultUIMaterial")
+            if (name == "StandardMaterial")
             {
-                Rendering.DefaultUIMaterialUniformsData data = Rendering.MaterialUniformPacking.PackDefaultUI(materialProperties, _materialShader);
+                Rendering.StandardMaterialUniformsData data = Rendering.MaterialUniformPacking.PackStandard(materialProperties, _materialShader, _textureDecodeOverrides);
                 ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
+                if (buffers[i].ByteSize > 0 && buffers[i].ByteSize < bytes.Length)
+                    bytes = bytes[..buffers[i].ByteSize];
                 _transientUniformBuffers[name] = AllocateTransientUniform(bytes);
                 _materialUniformsDirty = false;
                 _descriptorDirty = true;
                 continue;
             }
-            if (name == "StandardMaterial")
+            if (name == "StandardSurfaceMaterial")
             {
-                Rendering.StandardMaterialUniformsData data = Rendering.MaterialUniformPacking.PackStandard(materialProperties, _materialShader);
+                Rendering.StandardSurfaceMaterialUniformsData data = Rendering.MaterialUniformPacking.PackStandardSurface(materialProperties, _materialShader, _textureDecodeOverrides);
                 ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
                 _transientUniformBuffers[name] = AllocateTransientUniform(bytes);
                 _materialUniformsDirty = false;
@@ -4488,13 +4963,27 @@ internal sealed unsafe class VulkanCommandTranslator
                     int byteSize = buffers[i].ByteSize;
                     if (byteSize > 0)
                     {
-                        byte[] scratch = GetPooledScratch(byteSize);
-                        Rendering.GenericMaterialUniformPacking.Pack(plan, materialProperties, _materialShader, scratch);
+                        Span<byte> scratch = GetPooledScratch(byteSize).AsSpan(0, byteSize);
+                        Rendering.GenericMaterialUniformPacking.Pack(plan, materialProperties, _materialShader, scratch, _textureDecodeOverrides);
                         _transientUniformBuffers[name] = AllocateTransientUniform(scratch);
                         _descriptorDirty = true;
                     }
                     continue;
                 }
+            }
+        }
+
+        if (canCache)
+        {
+            for (int i = 0; i < buffers.Length; i++)
+            {
+                if (buffers[i].Kind != ShaderBindingKind.Buffer)
+                    continue;
+                string blockName = buffers[i].Name;
+                if (IsSystemUniformBlock(blockName) || _uniformBuffers.ContainsKey(blockName))
+                    continue;
+                if (_transientUniformBuffers.TryGetValue(blockName, out VkTransientUniformBinding packed))
+                    _frameMaterialCbCache[(snapshotId, variantId, blockName)] = packed;
             }
         }
 
@@ -4541,7 +5030,10 @@ internal sealed unsafe class VulkanCommandTranslator
 
     private void ApplyMaterialTextureBindings()
     {
+        if (_usesTextureSampling && _textureDecodeOverrides.Count > 0) _materialUniformsDirty = true;
         ClearObjectTextureBindings();
+        // The following material/instance bind replaces those restored objects too.
+        _textureDecodeOverrides.Clear();
         ShaderBindingSlot[]? textureSlots = _currentShader?.Bytecode?.BindingLayout?.Textures;
         // EffectiveTextureProperties (material snapshot + raw instance state) — NOT just the
         // material-block overrides: SkinnedMeshRenderer sets boneMatrixTexture on an
@@ -4550,18 +5042,34 @@ internal sealed unsafe class VulkanCommandTranslator
         Rendering.PropertyState? effective = EffectiveTextureProperties;
         Rendering.MaterialUniformPacking.ApplyTextureBindings(_materialTextures, effective, _materialShader, textureSlots);
         Rendering.MaterialUniformPacking.ApplyTextureBindings(_textures, effective, _materialShader, textureSlots);
+        if (_usesTextureSampling && textureSlots != null)
+            for (int i = 0; i < textureSlots.Length; i++)
+            {
+                string name = textureSlots[i].Name;
+                TryGetBoundTexture(name, out GraphicsTexture bound);
+                _textureDecodeOverrides[name] = Rendering.TextureSamplingMetadata.ResolveBound(
+                    name, bound, _materialProperties, _materialShader, _instanceTextureState);
+            }
     }
 
     private void ClearObjectTextureBindings()
     {
         foreach (string name in _objectTextureNames)
         {
+            _textureDecodeOverrides.Remove(name);
             if (_materialTextures.TryGetValue(name, out GraphicsTexture materialTexture))
                 _textures[name] = materialTexture;
             else if (Rendering.PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture) && globalTexture.IsValid())
                 _textures[name] = globalTexture.Handle;
             else
                 _textures.Remove(name);
+            if (_usesTextureSampling)
+            {
+                TryGetBoundTexture(name, out GraphicsTexture restored);
+                _textureDecodeOverrides[name] = Rendering.TextureSamplingMetadata.ResolveBound(
+                    name, restored, _materialProperties, _materialShader);
+                _materialUniformsDirty = true;
+            }
         }
 
         _objectTextureNames.Clear();
@@ -4574,32 +5082,47 @@ internal sealed unsafe class VulkanCommandTranslator
     {
         _transientUniformArena = null;
         _transientUniformArenaOffset = 0;
+        _usingPersistentFrameArena = false;
+        _frameMaterialCbCache.Clear();
+        _descSetCache.Clear();
+        _descSetBuckets.Clear();
+        _descKeyPoolCursor = 0;
+        ResetTrackedCommandState();
     }
 
-    /// <summary>Ensures the persistently-mapped arena has room for <paramref name="alignedSize"/>
-    /// bytes. Previously every allocation mapped and unmapped the whole arena and every engine CB
-    /// recreated the buffer; the arena is now mapped once at creation and (within a frame
-    /// recording) grows in 64 KiB chunks across the whole frame.</summary>
     private void EnsureTransientUniformArena(ulong alignedSize)
     {
-        if (_transientUniformArena != null && _transientUniformArenaOffset + alignedSize <= TransientUniformArenaSize)
+        if (_transientUniformArena != null && _transientUniformArenaOffset + alignedSize <= _transientUniformArena.Size)
             return;
 
+        if (!_usingPersistentFrameArena && alignedSize <= VulkanGraphicsDevice.PersistentFrameUniformArenaSize)
+        {
+            VkBufferResource? frameArena = _device.GetOrCreateFrameUniformArena();
+            if (frameArena != null)
+            {
+                _transientUniformArena = frameArena;
+                _transientUniformArenaOffset = 0;
+                _usingPersistentFrameArena = true;
+                return;
+            }
+        }
+
+        ulong allocSize = Math.Max(TransientUniformArenaSize, alignedSize);
         _device.CreateBuffer(
-            TransientUniformArenaSize,
+            allocSize,
             BufferUsageFlags.UniformBufferBit,
             MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
             out VkBuffer buffer,
             out DeviceMemory memory);
         void* mapped;
         VulkanGraphicsDevice.Check(
-            _device.Vk.MapMemory(_device.Device, memory, 0, TransientUniformArenaSize, 0, &mapped),
+            _device.Vk.MapMemory(_device.Device, memory, 0, allocSize, 0, &mapped),
             "vkMapMemory(arena)");
         _transientUniformArena = new VkBufferResource
         {
             Buffer = buffer,
             Memory = memory,
-            Size = TransientUniformArenaSize,
+            Size = allocSize,
             Type = BufferType.UniformBuffer,
             Dynamic = true,
             Mapped = (IntPtr)mapped,
@@ -4669,6 +5192,29 @@ internal sealed unsafe class VulkanCommandTranslator
             && cube.IsValid() && cube.Handle.Handle != 0)
         {
             texture = cube.Handle;
+            return true;
+        }
+
+        if (Rendering.PropertyState.s_globalTextures3D.TryGetValue(name, out Resources.Texture3D globalTex3D)
+            && globalTex3D.IsValid() && globalTex3D.Handle.Handle != 0)
+        {
+            texture = globalTex3D.Handle;
+            return true;
+        }
+
+        if (Rendering.PropertyState.s_globalTextures2DArray.TryGetValue(name, out Resources.Texture2DArray globalTexArr)
+            && globalTexArr.IsValid() && globalTexArr.Handle.Handle != 0)
+        {
+            texture = globalTexArr.Handle;
+            return true;
+        }
+
+        // Additive / GI-overlay textures must sample zero when unbound so standalone shader draws
+        // outside URP do not receive +1.0 white irradiance from the generic white fallback.
+        if (name is "_ScreenSpaceIrradianceTexture" or "_GiProbeData" or "_GiIrradianceAtlas" or "_GiProbeMoments"
+            && _blackTextureFallbackRef is { IsDisposed: false } black && black.Handle.Handle != 0)
+        {
+            texture = black.Handle;
             return true;
         }
 
@@ -4756,7 +5302,10 @@ internal sealed unsafe class VulkanCommandTranslator
                 _ = objects[ReadU16(stream, ref pos)];
                 break;
             case CommandOpcode.SetGlobalTexture3D:
+            case CommandOpcode.SetGlobalTexture2DArray:
             case CommandOpcode.SetGlobalTextureCube:
+            case CommandOpcode.SetGlobalFloatArray:
+            case CommandOpcode.SetGlobalVectorArray:
                 _ = objects[ReadU16(stream, ref pos)];
                 _ = objects[ReadU16(stream, ref pos)];
                 break;

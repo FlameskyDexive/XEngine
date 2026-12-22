@@ -15,6 +15,7 @@ using XEngine.Vector;
 using XEngine.Runtime.Resources;
 
 using Shader = XEngine.Runtime.Resources.Shader;
+using Cubemap = XEngine.Runtime.Resources.Cubemap;
 using Texture2D = XEngine.Runtime.Resources.Texture2D;
 using Texture2DArray = XEngine.Runtime.Resources.Texture2DArray;
 using Texture3D = XEngine.Runtime.Resources.Texture3D;
@@ -164,11 +165,32 @@ public static class ShaderParser
         return new(
             input.AsMemory(),
             symbolHandlers,
-            "{}()=,".Contains,
+            "{}()=,[]".Contains,
             ShaderToken.Identifier,
             ShaderToken.None,
             HandleCommentWhitespace
         );
+    }
+
+    /// <summary>Read authoring identity without parsing passes, includes or creating a Shader.</summary>
+    internal static bool TryReadDeclaredName(string input, out string name)
+    {
+        name = string.Empty;
+        try
+        {
+            var tokenizer = CreateTokenizer(StripComments(RemoveBom(input)));
+            if (!tokenizer.MoveNext() || !tokenizer.Token.ToString().Equals("Shader", StringComparison.Ordinal))
+                return false;
+            if (!tokenizer.MoveNext()) return false;
+            name = tokenizer.ParseQuotedStringValue();
+            return !string.IsNullOrWhiteSpace(name);
+        }
+        catch (Exception)
+        {
+            // Bad/incomplete authoring files remain inspectable; do not trigger an import here.
+            name = string.Empty;
+            return false;
+        }
     }
 
     public static bool ParseShader(string sourceFilePath, string input, out Shader? shader) =>
@@ -293,6 +315,9 @@ public static class ShaderParser
                 hlslFragmentShader,
                 parsedPass.ModernSourceKind,
                 hlslComputeShader);
+
+            if (!BindStateProperties(passes[i], parsedPass, properties, sourceFilePath))
+                return false;
         }
 
         shader = new Shader(
@@ -453,6 +478,9 @@ public static class ShaderParser
                 // properties keep their inspector bounds.
                 def.Range = last.Range;
                 def.HasRange = last.HasRange;
+                def.ColorEncoding = last.ColorEncoding;
+                def.IsHdr = last.IsHdr;
+                def.Attributes = last.Attributes;
 
                 properties[^1] = def;
 
@@ -460,6 +488,33 @@ public static class ShaderParser
 
                 if (tokenizer.TokenType == ShaderToken.CloseCurlBrace)
                     break;
+            }
+
+            // Bracket attributes precede the declaration: [HDR] _EmissionColor (...) = (0,0,0).
+            // The raw text is kept so the inspector can apply Unity-compatible decorators and
+            // drawers; only the color-encoding attributes are interpreted here.
+            List<string> attributes = new();
+
+            bool srgbColor = false;
+            bool hdrColor = false;
+            while (tokenizer.TokenType == ShaderToken.OpenSquareBrace)
+            {
+                string attribute = ReadAttributeText(tokenizer);
+                attributes.Add(attribute);
+
+                string attributeName = AttributeName(attribute);
+                if (attributeName.Equals("SRGB", StringComparison.Ordinal) || attributeName.Equals("Gamma", StringComparison.Ordinal))
+                {
+                    if (srgbColor) throw new ParseException("property attribute", "[SRGB] may only appear once per property");
+                    srgbColor = true;
+                }
+                else if (attributeName.Equals("HDR", StringComparison.Ordinal))
+                {
+                    if (hdrColor) throw new ParseException("property attribute", "[HDR] may only appear once per property");
+                    hdrColor = true;
+                }
+
+                if (!tokenizer.MoveNext()) throw new ParseException("property", tokenizer, ShaderToken.Identifier);
             }
 
             string name = tokenizer.Token.ToString();
@@ -491,12 +546,19 @@ public static class ShaderParser
                 hasRange = true;
                 type = ShaderPropertyType.Float;
             }
+            else if (tokenizer.Token.ToString().Equals("Cube", StringComparison.OrdinalIgnoreCase))
+            {
+                type = ShaderPropertyType.TextureCube;
+            }
             else
             {
                 type = EnumParse<ShaderPropertyType>(tokenizer.Token.ToString(), "property type");
             }
 
             ExpectToken("property", tokenizer, ShaderToken.CloseParen);
+
+            if (srgbColor && type != ShaderPropertyType.Color)
+                throw new ParseException("property attribute", "[SRGB] requires a Color property");
 
             ShaderProperty property = type switch
             {
@@ -510,11 +572,17 @@ public static class ShaderParser
                 ShaderPropertyType.Texture2D => Texture2D.LoadDefault(DefaultTexture.White),
                 ShaderPropertyType.Texture3D => Texture3D.White,
                 ShaderPropertyType.Texture2DArray => Texture2DArray.White,
+                ShaderPropertyType.TextureCube => Cubemap.White,
                 _ => throw new Exception($"Invalid property type") // Should never execute unless EnumParse() breaks.
             };
 
             property.Name = name;
             property.DisplayName = displayName;
+            property.ColorEncoding = srgbColor ? ShaderColorEncoding.Srgb : ShaderColorEncoding.Linear;
+            property.IsHdr = hdrColor;
+            property.Attributes = attributes;
+            if (hdrColor && type != ShaderPropertyType.Color)
+                throw new ParseException("property attribute", "[HDR] requires a Color property");
             if (hasRange)
             {
                 property.Range = rangeBounds;
@@ -525,6 +593,45 @@ public static class ShaderParser
         }
 
         return properties;
+    }
+
+    /// <summary>Consumes the bracket attribute the tokenizer is positioned on (its token is the
+    /// opening '[') and returns the verbatim text between the brackets. The tokenizer is left on
+    /// the token following ']'; the caller still has to <see cref="Tokenizer.MoveNext"/> to it.</summary>
+    private static string ReadAttributeText(Tokenizer<ShaderToken> tokenizer)
+    {
+        ReadOnlySpan<char> input = tokenizer.Input.Span;
+        int start = tokenizer.InputPosition;
+        int depth = 0;
+        char quote = '\0';
+        int index = start;
+
+        for (; index < input.Length; index++)
+        {
+            char c = input[index];
+            if (quote != '\0')
+            {
+                if (c == quote) quote = '\0';
+                continue;
+            }
+
+            if (c is '"' or '\'') quote = c;
+            else if (c == '(') depth++;
+            else if (c == ')') depth--;
+            else if (c == ']' && depth == 0) break;
+        }
+
+        if (index >= input.Length)
+            throw new ParseException("property attribute", $"unclosed '[' on line {tokenizer.CurrentLine}");
+
+        tokenizer.IncrementInputPosition(index + 1 - start);
+        return input[start..index].Trim().ToString();
+    }
+
+    private static string AttributeName(string attribute)
+    {
+        int open = attribute.IndexOf('(');
+        return (open < 0 ? attribute : attribute[..open]).Trim();
     }
 
     private static (string[] Keys, string[] Keywords) ParseVariants(Tokenizer<ShaderToken> tokenizer)
@@ -633,6 +740,10 @@ public static class ShaderParser
             case ShaderPropertyType.Texture2DArray:
                 ExpectToken("property", tokenizer, ShaderToken.Identifier);
                 return Texture2DArrayParse(tokenizer.ParseQuotedStringValue());
+
+            case ShaderPropertyType.TextureCube:
+                ExpectToken("property", tokenizer, ShaderToken.Identifier);
+                return TextureCubeParse(tokenizer.ParseQuotedStringValue());
         }
 
         throw new Exception($"Invalid property type");
@@ -676,37 +787,46 @@ public static class ShaderParser
                     break;
 
                 case "Blend":
-                    ParseBlendState(tokenizer, ref pass.State);
+                    ParseBlendState(tokenizer, pass);
+                    break;
+
+                case "BlendOp":
+                    ParseBlendOp(tokenizer, pass);
                     break;
 
                 case "ColorMask":
-                    if (!tokenizer.MoveNext())
-                        throw new ParseException("color mask", "expected 0 or a combination of RGBA channels");
-                    string channels = tokenizer.Token.ToString();
-                    RasterizerState.ColorChannels colorMask = RasterizerState.ColorChannels.None;
-                    if (channels != "0")
+                    if (TryReadPropertyReference(tokenizer, out string colorMaskProperty)) pass.ColorMaskProperty = colorMaskProperty;
+                    else
                     {
-                        foreach (char channel in channels)
-                            colorMask |= char.ToUpperInvariant(channel) switch
-                            {
-                                'R' => RasterizerState.ColorChannels.Red,
-                                'G' => RasterizerState.ColorChannels.Green,
-                                'B' => RasterizerState.ColorChannels.Blue,
-                                'A' => RasterizerState.ColorChannels.Alpha,
-                                _ => throw new ParseException("color mask", $"invalid channel in '{channels}'"),
-                            };
+                        string channels = tokenizer.Token.ToString();
+                        RasterizerState.ColorChannels colorMask = RasterizerState.ColorChannels.None;
+                        if (channels != "0")
+                        {
+                            foreach (char channel in channels)
+                                colorMask |= char.ToUpperInvariant(channel) switch
+                                {
+                                    'R' => RasterizerState.ColorChannels.Red,
+                                    'G' => RasterizerState.ColorChannels.Green,
+                                    'B' => RasterizerState.ColorChannels.Blue,
+                                    'A' => RasterizerState.ColorChannels.Alpha,
+                                    _ => throw new ParseException("color mask", $"invalid channel in '{channels}'"),
+                                };
+                        }
+                        pass.State.ColorMask = colorMask;
                     }
-                    pass.State.ColorMask = colorMask;
                     break;
 
                 case "Cull":
-                    ExpectToken("cull", tokenizer, ShaderToken.Identifier);
-                    pass.State.CullFace = ParseCullMode(tokenizer.Token.ToString());
+                    if (TryReadPropertyReference(tokenizer, out string cullProperty)) pass.CullProperty = cullProperty;
+                    else pass.State.CullFace = ParseCullMode(tokenizer.Token.ToString());
                     break;
 
                 case "ZTest":
-                    ExpectToken("ztest", tokenizer, ShaderToken.Identifier);
-                    if (tokenizer.Token.ToString().Equals("Off", StringComparison.OrdinalIgnoreCase))
+                    if (TryReadPropertyReference(tokenizer, out string depthTestProperty))
+                    {
+                        pass.DepthTestProperty = depthTestProperty;
+                    }
+                    else if (tokenizer.Token.ToString().Equals("Off", StringComparison.OrdinalIgnoreCase))
                     {
                         pass.State.DepthTest = false;
                     }
@@ -718,8 +838,8 @@ public static class ShaderParser
                     break;
 
                 case "ZWrite":
-                    ExpectToken("zwrite", tokenizer, ShaderToken.Identifier);
-                    pass.State.DepthWrite = BoolParse(tokenizer.Token, "Z write");
+                    if (TryReadPropertyReference(tokenizer, out string depthWriteProperty)) pass.DepthWriteProperty = depthWriteProperty;
+                    else pass.State.DepthWrite = BoolParse(tokenizer.Token, "Z write");
                     break;
 
                 case "Winding":
@@ -728,7 +848,7 @@ public static class ShaderParser
                     break;
 
                 case "Stencil":
-                    ParseStencilState(tokenizer, ref pass.State);
+                    ParseStencilState(tokenizer, pass);
                     break;
 
                 case "GLSLPROGRAM":
@@ -824,76 +944,282 @@ public static class ShaderParser
         return (tags, tagSortOffsets);
     }
 
-    private static void ParseBlendState(Tokenizer<ShaderToken> tokenizer, ref RasterizerState state)
+    /// <summary>
+    /// Parses the blend state of a pass. Supports XEngine presets (<c>Blend Alpha</c>), block form
+    /// (<c>Blend { Src One Dst Zero SrcAlpha One DstAlpha One Mode Add ModeAlpha Max }</c>),
+    /// Unity's <c>Blend SrcFactor DstFactor</c>, and Unity's separate alpha syntax
+    /// <c>Blend SrcFactor DstFactor, SrcFactorA DstFactorA</c>, with literals or float property refs.
+    /// </summary>
+    private static void ParseBlendState(Tokenizer<ShaderToken> tokenizer, ParsedPass pass)
     {
+        ref RasterizerState state = ref pass.State;
+
         // Enable blending by default
         state.DoBlend = true;
 
-        if (tokenizer.MoveNext() && tokenizer.TokenType != ShaderToken.OpenCurlBrace)
+        if (!tokenizer.MoveNext() || tokenizer.TokenType == ShaderToken.OpenCurlBrace)
         {
-            string preset = tokenizer.Token.ToString();
+            while (tokenizer.MoveNext() && tokenizer.TokenType != ShaderToken.CloseCurlBrace)
+            {
+                string key = tokenizer.Token.ToString();
 
-            if (preset.Equals("Additive", StringComparison.OrdinalIgnoreCase))
-            {
-                state.BlendSrc = RasterizerState.Blending.One;
-                state.BlendDst = RasterizerState.Blending.One;
-                state.Blend = RasterizerState.BlendMode.Add;
+                switch (key)
+                {
+                    case "Src":
+                        ExpectToken("blend state", tokenizer, ShaderToken.Identifier);
+                        state.BlendSrc = EnumParse<RasterizerState.Blending>(tokenizer.Token.ToString(), "Src blend factor");
+                        break;
+
+                    case "Dst":
+                        ExpectToken("blend state", tokenizer, ShaderToken.Identifier);
+                        state.BlendDst = EnumParse<RasterizerState.Blending>(tokenizer.Token.ToString(), "Dst blend factor");
+                        break;
+
+                    case "SrcAlpha":
+                        ExpectToken("blend state", tokenizer, ShaderToken.Identifier);
+                        state.BlendSrcAlpha = EnumParse<RasterizerState.Blending>(tokenizer.Token.ToString(), "SrcAlpha blend factor");
+                        break;
+
+                    case "DstAlpha":
+                        ExpectToken("blend state", tokenizer, ShaderToken.Identifier);
+                        state.BlendDstAlpha = EnumParse<RasterizerState.Blending>(tokenizer.Token.ToString(), "DstAlpha blend factor");
+                        break;
+
+                    case "Mode":
+                        ExpectToken("blend state", tokenizer, ShaderToken.Identifier);
+                        state.Blend = ParseBlendMode(tokenizer.Token.ToString());
+                        break;
+
+                    case "ModeAlpha":
+                        ExpectToken("blend state", tokenizer, ShaderToken.Identifier);
+                        state.BlendAlpha = ParseBlendMode(tokenizer.Token.ToString());
+                        break;
+
+                    default:
+                        throw new ParseException("blend state", $"unknown blend key: {key}");
+                }
             }
-            else if (preset.Equals("Alpha", StringComparison.OrdinalIgnoreCase))
-            {
-                state.BlendSrc = RasterizerState.Blending.SrcAlpha;
-                state.BlendDst = RasterizerState.Blending.OneMinusSrcAlpha;
-                state.Blend = RasterizerState.BlendMode.Add;
-            }
-            else if (preset.Equals("Override", StringComparison.OrdinalIgnoreCase))
-            {
-                state.BlendSrc = RasterizerState.Blending.One;
-                state.BlendDst = RasterizerState.Blending.Zero;
-                state.Blend = RasterizerState.BlendMode.Add;
-            }
-            else if (preset.Equals("Off", StringComparison.OrdinalIgnoreCase))
-            {
-                state.DoBlend = false;
-            }
-            else
-                throw new ParseException("blend state", $"unknown blend preset '{preset}' (valid presets: Additive, Alpha, Override, Off)");
 
             return;
         }
 
-        while (tokenizer.MoveNext() && tokenizer.TokenType != ShaderToken.CloseCurlBrace)
+        string preset = tokenizer.Token.ToString();
+
+        if (preset.Equals("Additive", StringComparison.OrdinalIgnoreCase))
         {
-            string key = tokenizer.Token.ToString();
+            state.BlendSrc = RasterizerState.Blending.One;
+            state.BlendDst = RasterizerState.Blending.One;
+            state.Blend = RasterizerState.BlendMode.Add;
+            state.ClearSeparateAlphaBlend();
+            return;
+        }
 
-            switch (key)
+        if (preset.Equals("Alpha", StringComparison.OrdinalIgnoreCase))
+        {
+            // Standard Porter-Duff Over: blend RGB by SrcAlpha/OneMinusSrcAlpha while keeping
+            // destination alpha monotonically non-decreasing (One/OneMinusSrcAlpha) so semi-transparent
+            // edges never punch alpha holes into opaque render targets.
+            state.BlendSrc = RasterizerState.Blending.SrcAlpha;
+            state.BlendDst = RasterizerState.Blending.OneMinusSrcAlpha;
+            state.BlendSrcAlpha = RasterizerState.Blending.One;
+            state.BlendDstAlpha = RasterizerState.Blending.OneMinusSrcAlpha;
+            state.Blend = RasterizerState.BlendMode.Add;
+            state.BlendAlpha = RasterizerState.BlendMode.Add;
+            return;
+        }
+
+        if (preset.Equals("Override", StringComparison.OrdinalIgnoreCase))
+        {
+            state.BlendSrc = RasterizerState.Blending.One;
+            state.BlendDst = RasterizerState.Blending.Zero;
+            state.Blend = RasterizerState.BlendMode.Add;
+            state.ClearSeparateAlphaBlend();
+            return;
+        }
+
+        if (preset.Equals("Off", StringComparison.OrdinalIgnoreCase))
+        {
+            state.DoBlend = false;
+            state.ClearSeparateAlphaBlend();
+            return;
+        }
+
+        ReadBlendFactor(tokenizer, pass, source: true, alpha: false);
+        tokenizer.MoveNext();
+        ReadBlendFactor(tokenizer, pass, source: false, alpha: false);
+
+        if (TryConsumeComma(tokenizer))
+        {
+            tokenizer.MoveNext();
+            ReadBlendFactor(tokenizer, pass, source: true, alpha: true);
+            tokenizer.MoveNext();
+            ReadBlendFactor(tokenizer, pass, source: false, alpha: true);
+        }
+    }
+
+    /// <summary>Parses Unity's <c>BlendOp ColorOp</c> or <c>BlendOp ColorOp, AlphaOp</c> directive,
+    /// accepting standard/Unity names (<c>Add</c>, <c>Sub</c>/<c>Subtract</c>, <c>RevSub</c>/<c>ReverseSubtract</c>,
+    /// <c>Min</c>, <c>Max</c>) or material property references (<c>[_BlendOp]</c>).</summary>
+    private static void ParseBlendOp(Tokenizer<ShaderToken> tokenizer, ParsedPass pass)
+    {
+        tokenizer.MoveNext();
+        ReadBlendOp(tokenizer, pass, alpha: false);
+
+        if (TryConsumeComma(tokenizer))
+        {
+            tokenizer.MoveNext();
+            ReadBlendOp(tokenizer, pass, alpha: true);
+        }
+    }
+
+    private static void ReadBlendOp(Tokenizer<ShaderToken> tokenizer, ParsedPass pass, bool alpha)
+    {
+        if (tokenizer.TokenType == ShaderToken.OpenSquareBrace)
+        {
+            ExpectToken("blend op", tokenizer, ShaderToken.Identifier);
+            if (alpha) pass.BlendOpAlphaProperty = tokenizer.Token.ToString();
+            else pass.BlendOpProperty = tokenizer.Token.ToString();
+            ExpectToken("blend op", tokenizer, ShaderToken.CloseSquareBrace);
+            return;
+        }
+
+        RasterizerState.BlendMode op = ParseBlendMode(tokenizer.Token.ToString());
+        if (alpha) pass.State.BlendAlpha = op;
+        else pass.State.Blend = op;
+    }
+
+    private static RasterizerState.BlendMode ParseBlendMode(string raw)
+    {
+        if (raw.Equals("Sub", StringComparison.OrdinalIgnoreCase))
+            return RasterizerState.BlendMode.Subtract;
+        if (raw.Equals("RevSub", StringComparison.OrdinalIgnoreCase))
+            return RasterizerState.BlendMode.ReverseSubtract;
+        return EnumParse<RasterizerState.BlendMode>(raw, "blend mode");
+    }
+
+    /// <summary>Consumes a comma if the next non-whitespace character in the input stream is <c>,</c>
+    /// without disturbing the tokenizer when the next token belongs to another pass directive.</summary>
+    private static bool TryConsumeComma(Tokenizer<ShaderToken> tokenizer)
+    {
+        ReadOnlySpan<char> input = tokenizer.Input.Span;
+        int p = tokenizer.InputPosition;
+        while (p < input.Length && (input[p] == ' ' || input[p] == '\t' || input[p] == '\r' || input[p] == '\n'))
+            p++;
+        if (p < input.Length && input[p] == ',')
+        {
+            tokenizer.MoveNext();
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Reads one blend factor at the tokenizer's current token: a BlendMode name, or a material
+    /// property reference in square brackets that the pipeline reads from each material.</summary>
+    private static void ReadBlendFactor(Tokenizer<ShaderToken> tokenizer, ParsedPass pass, bool source, bool alpha)
+    {
+        if (tokenizer.TokenType == ShaderToken.OpenSquareBrace)
+        {
+            ExpectToken("blend factor", tokenizer, ShaderToken.Identifier);
+            string prop = tokenizer.Token.ToString();
+            if (alpha)
             {
-                case "Src":
-                    ExpectToken("blend state", tokenizer, ShaderToken.Identifier);
-                    state.BlendSrc = EnumParse<RasterizerState.Blending>(tokenizer.Token.ToString(), "Src blend factor");
-                    break;
-
-                case "Dst":
-                    ExpectToken("blend state", tokenizer, ShaderToken.Identifier);
-                    state.BlendDst = EnumParse<RasterizerState.Blending>(tokenizer.Token.ToString(), "Dst blend factor");
-                    break;
-
-                case "Mode":
-                    ExpectToken("blend state", tokenizer, ShaderToken.Identifier);
-                    state.Blend = EnumParse<RasterizerState.BlendMode>(tokenizer.Token.ToString(), "blend mode");
-                    break;
-
-                default:
-                    throw new ParseException("blend state", $"unknown blend key: {key}");
+                if (source) pass.BlendSrcAlphaProperty = prop;
+                else pass.BlendDstAlphaProperty = prop;
             }
+            else
+            {
+                if (source) pass.BlendSrcProperty = prop;
+                else pass.BlendDstProperty = prop;
+            }
+            ExpectToken("blend factor", tokenizer, ShaderToken.CloseSquareBrace);
+            return;
+        }
+
+        RasterizerState.Blending factor = EnumParse<RasterizerState.Blending>(tokenizer.Token.ToString(), "blend factor");
+        if (alpha)
+        {
+            if (source) pass.State.BlendSrcAlpha = factor;
+            else pass.State.BlendDstAlpha = factor;
+        }
+        else
+        {
+            if (source) pass.State.BlendSrc = factor;
+            else pass.State.BlendDst = factor;
+        }
+    }
+
+    /// <summary>Reads the value after a render-state key such as <c>Cull</c>. A bracket opens a material
+    /// property reference (<c>Cull [_Cull]</c>, Unity's property-bound render state) and yields the property
+    /// name; otherwise the tokenizer is left on the literal and this returns false.</summary>
+    private static bool TryReadPropertyReference(Tokenizer<ShaderToken> tokenizer, out string property)
+    {
+        property = "";
+        tokenizer.MoveNext();
+        if (tokenizer.TokenType != ShaderToken.OpenSquareBrace) return false;
+
+        ExpectToken("property reference", tokenizer, ShaderToken.Identifier);
+        property = tokenizer.Token.ToString();
+        ExpectToken("property reference", tokenizer, ShaderToken.CloseSquareBrace);
+        return true;
+    }
+
+    /// <summary>Matches the property references in a pass's render state with the shader's Properties block
+    /// and records each property's default. A reference to a property that is not a float fails the parse.</summary>
+    private static bool BindStateProperties(ShaderPass pass, ParsedPass parsed, List<ShaderProperty>? properties, string sourceFilePath)
+    {
+        return Bind(ShaderPassStateKey.Cull, parsed.CullProperty)
+            && Bind(ShaderPassStateKey.DepthWrite, parsed.DepthWriteProperty)
+            && Bind(ShaderPassStateKey.DepthTest, parsed.DepthTestProperty)
+            && Bind(ShaderPassStateKey.BlendSrc, parsed.BlendSrcProperty)
+            && Bind(ShaderPassStateKey.BlendDst, parsed.BlendDstProperty)
+            && Bind(ShaderPassStateKey.BlendSrcAlpha, parsed.BlendSrcAlphaProperty)
+            && Bind(ShaderPassStateKey.BlendDstAlpha, parsed.BlendDstAlphaProperty)
+            && Bind(ShaderPassStateKey.BlendOp, parsed.BlendOpProperty)
+            && Bind(ShaderPassStateKey.BlendOpAlpha, parsed.BlendOpAlphaProperty)
+            && Bind(ShaderPassStateKey.StencilRef, parsed.StencilRefProperty)
+            && Bind(ShaderPassStateKey.StencilComp, parsed.StencilCompProperty)
+            && Bind(ShaderPassStateKey.StencilPassOp, parsed.StencilPassOpProperty)
+            && Bind(ShaderPassStateKey.StencilFailOp, parsed.StencilFailOpProperty)
+            && Bind(ShaderPassStateKey.StencilZFailOp, parsed.StencilZFailOpProperty)
+            && Bind(ShaderPassStateKey.StencilReadMask, parsed.StencilReadMaskProperty)
+            && Bind(ShaderPassStateKey.StencilWriteMask, parsed.StencilWriteMaskProperty)
+            && Bind(ShaderPassStateKey.ColorMask, parsed.ColorMaskProperty);
+
+        bool Bind(ShaderPassStateKey key, string? name)
+        {
+            if (name == null) return true;
+
+            ShaderProperty? property = null;
+            if (properties != null)
+                for (int i = 0; i < properties.Count; i++)
+                    if (properties[i].Name == name)
+                    {
+                        property = properties[i];
+                        break;
+                    }
+
+            if (property == null || (property.PropertyType != ShaderPropertyType.Float && property.PropertyType != ShaderPropertyType.Int))
+            {
+                LogCompilationError(sourceFilePath,
+                    $"Pass '{parsed.Name}' binds its render state to '{name}', which is not a float or int property of this shader.",
+                    parsed.Line, 0);
+                return false;
+            }
+
+            pass.BindStateProperty(key, name,
+                property.PropertyType == ShaderPropertyType.Float ? (float)property : (int)property);
+            return true;
         }
     }
 
     /// <summary>
     /// Parses a Stencil block: <c>Stencil { Ref 1 Comp Equal Pass Replace Fail Keep ZFail Keep ReadMask 255 WriteMask 255 }</c>
-    /// All keys are optional; unspecified values keep their defaults.
+    /// All keys are optional; unspecified values keep their defaults. Any value may instead be a material
+    /// property reference (<c>Ref [_Stencil] Comp [_StencilComp]</c>), the way Unity binds UI mask state.
     /// </summary>
-    private static void ParseStencilState(Tokenizer<ShaderToken> tokenizer, ref RasterizerState state)
+    private static void ParseStencilState(Tokenizer<ShaderToken> tokenizer, ParsedPass pass)
     {
+        ref RasterizerState state = ref pass.State;
         state.StencilEnabled = true;
 
         // Expect opening brace
@@ -906,38 +1232,38 @@ public static class ShaderParser
             switch (key)
             {
                 case "Ref":
-                    ExpectToken("stencil", tokenizer, ShaderToken.Identifier);
-                    state.StencilRef = int.Parse(tokenizer.Token.ToString());
+                    if (TryReadPropertyReference(tokenizer, out string refProperty)) pass.StencilRefProperty = refProperty;
+                    else state.StencilRef = int.Parse(tokenizer.Token.ToString());
                     break;
 
                 case "Comp":
-                    ExpectToken("stencil", tokenizer, ShaderToken.Identifier);
-                    state.StencilFunc = EnumParse<RasterizerState.StencilFunction>(tokenizer.Token.ToString(), "stencil comparison");
+                    if (TryReadPropertyReference(tokenizer, out string compProperty)) pass.StencilCompProperty = compProperty;
+                    else state.StencilFunc = EnumParse<RasterizerState.StencilFunction>(tokenizer.Token.ToString(), "stencil comparison");
                     break;
 
                 case "Pass":
-                    ExpectToken("stencil", tokenizer, ShaderToken.Identifier);
-                    state.StencilPassOp = EnumParse<RasterizerState.StencilOp>(tokenizer.Token.ToString(), "stencil pass op");
+                    if (TryReadPropertyReference(tokenizer, out string passProperty)) pass.StencilPassOpProperty = passProperty;
+                    else state.StencilPassOp = EnumParse<RasterizerState.StencilOp>(tokenizer.Token.ToString(), "stencil pass op");
                     break;
 
                 case "Fail":
-                    ExpectToken("stencil", tokenizer, ShaderToken.Identifier);
-                    state.StencilFailOp = EnumParse<RasterizerState.StencilOp>(tokenizer.Token.ToString(), "stencil fail op");
+                    if (TryReadPropertyReference(tokenizer, out string failProperty)) pass.StencilFailOpProperty = failProperty;
+                    else state.StencilFailOp = EnumParse<RasterizerState.StencilOp>(tokenizer.Token.ToString(), "stencil fail op");
                     break;
 
                 case "ZFail":
-                    ExpectToken("stencil", tokenizer, ShaderToken.Identifier);
-                    state.StencilZFailOp = EnumParse<RasterizerState.StencilOp>(tokenizer.Token.ToString(), "stencil zfail op");
+                    if (TryReadPropertyReference(tokenizer, out string zFailProperty)) pass.StencilZFailOpProperty = zFailProperty;
+                    else state.StencilZFailOp = EnumParse<RasterizerState.StencilOp>(tokenizer.Token.ToString(), "stencil zfail op");
                     break;
 
                 case "ReadMask":
-                    ExpectToken("stencil", tokenizer, ShaderToken.Identifier);
-                    state.StencilReadMask = int.Parse(tokenizer.Token.ToString());
+                    if (TryReadPropertyReference(tokenizer, out string readMaskProperty)) pass.StencilReadMaskProperty = readMaskProperty;
+                    else state.StencilReadMask = int.Parse(tokenizer.Token.ToString());
                     break;
 
                 case "WriteMask":
-                    ExpectToken("stencil", tokenizer, ShaderToken.Identifier);
-                    state.StencilWriteMask = int.Parse(tokenizer.Token.ToString());
+                    if (TryReadPropertyReference(tokenizer, out string writeMaskProperty)) pass.StencilWriteMaskProperty = writeMaskProperty;
+                    else state.StencilWriteMask = int.Parse(tokenizer.Token.ToString());
                     break;
 
                 default:
@@ -1099,6 +1425,17 @@ public static class ShaderParser
         };
     }
 
+    private static Cubemap TextureCubeParse(string texture)
+    {
+        return texture.ToLowerInvariant() switch
+        {
+            "" or "white" => Cubemap.White,
+            "black" => Cubemap.Black,
+            "gray" or "grey" => Cubemap.Gray,
+            _ => throw new ParseException("texture cube", $"unknown cubemap default: {texture}")
+        };
+    }
+
     private static bool BoolParse(ReadOnlySpan<char> text, string fieldName)
     {
         text = text.Trim();
@@ -1120,6 +1457,25 @@ public static class ShaderParser
         public Dictionary<string, string>? Tags = null;
         public Dictionary<string, int>? TagSortOffsets = null;
         public RasterizerState State = new();
+
+        // Render-state keys bound to material properties (Cull [_Cull] and the like); null when literal.
+        public string? CullProperty;
+        public string? DepthWriteProperty;
+        public string? DepthTestProperty;
+        public string? BlendSrcProperty;
+        public string? BlendDstProperty;
+        public string? BlendSrcAlphaProperty;
+        public string? BlendDstAlphaProperty;
+        public string? BlendOpProperty;
+        public string? BlendOpAlphaProperty;
+        public string? StencilRefProperty;
+        public string? StencilCompProperty;
+        public string? StencilPassOpProperty;
+        public string? StencilFailOpProperty;
+        public string? StencilZFailOpProperty;
+        public string? StencilReadMaskProperty;
+        public string? StencilWriteMaskProperty;
+        public string? ColorMaskProperty;
 
         public int ProgramStartLine;
         public int ProgramLines;

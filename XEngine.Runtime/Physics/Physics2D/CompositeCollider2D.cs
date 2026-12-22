@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Collections.Generic;
 
 using Box2D.NET;
 
@@ -42,7 +43,7 @@ public sealed class CompositeCollider2D : Collider2D
     {
         _shapeCount = 0;
         GameObject? root = GameObject;
-        Transform? bodyTransform = Transform;
+        Transform? bodyTransform = GetBodyTransform();
         if (root == null || bodyTransform == null)
             return default;
 
@@ -51,13 +52,19 @@ public sealed class CompositeCollider2D : Collider2D
             if (collider == this || !collider.UsedByComposite)
                 continue;
 
-            B2ShapeId id = CreateChildShape(collider, bodyId, bodyTransform, ref def);
-            if (!B2Worlds.b2Shape_IsValid(id))
-                continue;
-
-            B2Shapes.b2Shape_EnableSensorEvents(id, true);
-            B2Shapes.b2Shape_EnableContactEvents(id, !IsTrigger);
-            AddShape(id);
+            if (collider is BoxCollider2D box)
+            {
+                B2ShapeId id = CreateBox(box, bodyId, bodyTransform, ref def);
+                if (B2Worlds.b2Shape_IsValid(id))
+                {
+                    ConfigureShapeEvents(id, def.enablePreSolveEvents);
+                    AddShape(id);
+                }
+            }
+            else if (collider is PolygonCollider2D polygon)
+            {
+                CreatePolygonShapes(polygon, bodyId, bodyTransform, ref def);
+            }
         }
 
         return _shapeCount > 0 ? _shapes[0] : default;
@@ -83,16 +90,6 @@ public sealed class CompositeCollider2D : Collider2D
         _shapes[_shapeCount++] = id;
     }
 
-    private static B2ShapeId CreateChildShape(Collider2D collider, B2BodyId bodyId, Transform bodyTransform, ref B2ShapeDef def)
-    {
-        return collider switch
-        {
-            BoxCollider2D box => CreateBox(box, bodyId, bodyTransform, ref def),
-            PolygonCollider2D polygon => CreatePolygon(polygon, bodyId, bodyTransform, ref def),
-            _ => default
-        };
-    }
-
     private static B2ShapeId CreateBox(BoxCollider2D box, B2BodyId bodyId, Transform bodyTransform, ref B2ShapeDef def)
     {
         Transform? child = box.Transform;
@@ -109,37 +106,58 @@ public sealed class CompositeCollider2D : Collider2D
         return B2Shapes.b2CreatePolygonShape(bodyId, ref def, ref polygon);
     }
 
-    private static B2ShapeId CreatePolygon(PolygonCollider2D polygon, B2BodyId bodyId, Transform bodyTransform, ref B2ShapeDef def)
+    private void CreatePolygonShapes(PolygonCollider2D polygon, B2BodyId bodyId, Transform bodyTransform, ref B2ShapeDef def)
     {
         Transform? child = polygon.Transform;
-        Float2[]? points = polygon.Points;
-        if (child == null || points == null)
-            return default;
+        int pathCount = polygon.PathCount;
+        if (child == null || pathCount <= 0)
+            return;
 
-        int count = Maths.Min(points.Length, 8);
-        if (count < 3)
-            return default;
+        var decomposed = new List<List<Float2>>(4);
+        Span<B2Vec2> verts = stackalloc B2Vec2[PolygonDecomposer2D.MaxConvexVertices];
 
-        Span<B2Vec2> verts = stackalloc B2Vec2[count];
-        for (int i = 0; i < count; i++)
+        for (int p = 0; p < pathCount; p++)
         {
-            Float2 local = ToBodyLocal(bodyTransform, child, points[i] + polygon.Offset);
-            verts[i] = new B2Vec2(local.X, local.Y);
+            Float2[] path = polygon.GetPath(p);
+            if (path == null || path.Length < 3)
+                continue;
+
+            var localPts = new Float2[path.Length];
+            for (int i = 0; i < path.Length; i++)
+                localPts[i] = ToBodyLocal(bodyTransform, child, path[i] + polygon.Offset);
+
+            decomposed.Clear();
+            PolygonDecomposer2D.Decompose(localPts, decomposed);
+
+            for (int h = 0; h < decomposed.Count; h++)
+            {
+                List<Float2> convex = decomposed[h];
+                int count = Maths.Min(convex.Count, PolygonDecomposer2D.MaxConvexVertices);
+                if (count < 3)
+                    continue;
+
+                for (int k = 0; k < count; k++)
+                    verts[k] = new B2Vec2(convex[k].X, convex[k].Y);
+
+                B2Hull hull = B2Hulls.b2ComputeHull(verts, count);
+                if (hull.count < 3)
+                    continue;
+
+                B2Polygon shape = B2Geometries.b2MakePolygon(ref hull, 0f);
+                B2ShapeId id = B2Shapes.b2CreatePolygonShape(bodyId, ref def, ref shape);
+                if (!B2Worlds.b2Shape_IsValid(id))
+                    continue;
+
+                ConfigureShapeEvents(id, def.enablePreSolveEvents);
+                AddShape(id);
+            }
         }
-
-        B2Hull hull = B2Hulls.b2ComputeHull(verts, count);
-        if (hull.count < 3)
-            return default;
-
-        B2Polygon shape = B2Geometries.b2MakePolygon(ref hull, 0f);
-        return B2Shapes.b2CreatePolygonShape(bodyId, ref def, ref shape);
     }
 
     private static Float2 ToBodyLocal(Transform body, Transform child, Float2 localPoint)
     {
         Float3 world = child.TransformPoint(new Float3(localPoint.X, localPoint.Y, 0f));
-        Float3 bodyLocal = body.InverseTransformPoint(world);
-        return new Float2(bodyLocal.X, bodyLocal.Y);
+        return WorldPointToBodyLocal(body, new Float2(world.X, world.Y));
     }
 
     private float SumChildArea()
@@ -170,22 +188,7 @@ public sealed class CompositeCollider2D : Collider2D
         }
 
         if (collider is PolygonCollider2D polygon)
-        {
-            Float2[]? points = polygon.Points;
-            if (points == null || points.Length < 3)
-                return 0f;
-
-            float area = 0f;
-            int n = Maths.Min(points.Length, 8);
-            for (int i = 0; i < n; i++)
-            {
-                Float2 a = points[i];
-                Float2 b = points[(i + 1) % n];
-                area += (a.X * scale.X) * (b.Y * scale.Y) - (b.X * scale.X) * (a.Y * scale.Y);
-            }
-
-            return Maths.Abs(area) * 0.5f;
-        }
+            return polygon.ComputeArea();
 
         return 0f;
     }

@@ -120,6 +120,7 @@ internal sealed class CapabilityCatalog
     private static readonly string[] RuntimeToolNames =
     {
         "runtime_state", "runtime_logs", "runtime_playmode", "runtime_live_scene",
+        "runtime_input", "runtime_wait", "runtime_assert", "runtime_capture",
         "runtime_screenshot", "runtime_stats", "runtime_render_debug", "runtime_frame_debug", "runtime_panel_screenshot",
         "runtime_selection", "runtime_menu", "runtime_eval",
         "runtime_refresh", "runtime_animation_bind", "runtime_animation_record_key",
@@ -149,6 +150,10 @@ internal sealed class CapabilityCatalog
     /// <summary>Group + risk classification by tool name prefix. New tools default to misc/ReadOnly.</summary>
     private static (string group, RiskLevel risk) MetadataFor(string name)
     {
+        if (name == "game_inspect") return ("game", RiskLevel.ReadOnly);
+        if (name == "game_init" || name == "game_assemble" || name == "game_verify" || name == "game_package")
+            return ("game", RiskLevel.SafeWrite);
+        if (name == "game_capture") return ("game", RiskLevel.ProcessControl);
         // ★ A2 — three.js authoring chain: validate/preview are read-only; export writes artifacts.
         if (name.StartsWith("three_", StringComparison.Ordinal))
         {

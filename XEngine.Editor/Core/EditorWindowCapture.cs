@@ -18,7 +18,7 @@ namespace XEngine.Editor.Core;
 /// missing from PrintWindow shots). Screen capture needs the window on-screen and unoccluded —
 /// foreground after a normal launch. Windows-only; returns null elsewhere or on failure. Main thread only.
 /// </summary>
-internal static class EditorWindowCapture
+public static class EditorWindowCapture
 {
     private const int SRCCOPY = 0x00CC0020;
     private const int CAPTUREBLT = 0x40000000;

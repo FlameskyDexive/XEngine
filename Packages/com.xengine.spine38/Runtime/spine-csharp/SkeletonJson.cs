@@ -99,10 +99,9 @@ namespace Spine {
 				var skeletonMap = (Dictionary<string, Object>)root["skeleton"];
 				skeletonData.hash = (string)skeletonMap["hash"];
 				skeletonData.version = (string)skeletonMap["spine"];
-				// LOCAL PATCH (IceyXEngine spine38 migration): upstream rejects 3.8.75 exports
-			// because of an editor binary-export bug. The SpineConverter2To3 pipeline
-			// QA-validates every converted skeleton (94/94 runtimeOk), so the rejection
-			// is lifted here. See VENDOR.md.
+				// LOCAL PATCH (spine38 compatibility): upstream rejects 3.8.75 exports
+			// because of an editor export bug. Validated converted skeletons
+			// are screened for empty frames and missing textures before load. See VENDOR.md.
 				skeletonData.x = GetFloat(skeletonMap, "x", 0);
 				skeletonData.y = GetFloat(skeletonMap, "y", 0);
 				skeletonData.width = GetFloat(skeletonMap, "width", 0);

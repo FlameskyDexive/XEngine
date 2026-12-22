@@ -56,11 +56,25 @@ public static class ShaderVariantSceneCollectors
 public sealed class ShaderVariantSceneSink
 {
     private readonly Action<Material?, Shader?, Guid, string, IReadOnlyDictionary<string, bool>> _addMaterialOrBuiltIn;
-    private readonly Action<Material?, Mesh, string> _addInstancedMesh;
+    private readonly Action<Material?, Mesh, string, bool, bool> _addInstancedMesh;
 
     internal ShaderVariantSceneSink(
         Action<Material?, Shader?, Guid, string, IReadOnlyDictionary<string, bool>> addMaterialOrBuiltIn,
         Action<Material?, Mesh, string> addInstancedMesh)
+        : this(addMaterialOrBuiltIn, (material, mesh, source, _, _) => addInstancedMesh(material, mesh, source))
+    {
+    }
+
+    internal ShaderVariantSceneSink(
+        Action<Material?, Shader?, Guid, string, IReadOnlyDictionary<string, bool>> addMaterialOrBuiltIn,
+        Action<Material?, Mesh, string, bool> addInstancedMesh)
+        : this(addMaterialOrBuiltIn, (material, mesh, source, skinning, _) => addInstancedMesh(material, mesh, source, skinning))
+    {
+    }
+
+    internal ShaderVariantSceneSink(
+        Action<Material?, Shader?, Guid, string, IReadOnlyDictionary<string, bool>> addMaterialOrBuiltIn,
+        Action<Material?, Mesh, string, bool, bool> addInstancedMesh)
     {
         _addMaterialOrBuiltIn = addMaterialOrBuiltIn;
         _addInstancedMesh = addInstancedMesh;
@@ -87,5 +101,11 @@ public sealed class ShaderVariantSceneSink
         _addMaterialOrBuiltIn(material, fallbackShader, fallbackGuid, source, keywords);
 
     public void AddInstancedMesh(Material? material, Mesh mesh, string source) =>
-        _addInstancedMesh(material, mesh, source);
+        _addInstancedMesh(material, mesh, source, true, true);
+
+    public void AddInstancedMesh(Material? material, Mesh mesh, string source, bool useMeshSkinning) =>
+        _addInstancedMesh(material, mesh, source, useMeshSkinning, true);
+
+    public void AddInstancedMesh(Material? material, Mesh mesh, string source, bool useMeshSkinning, bool useMeshBlendShapes) =>
+        _addInstancedMesh(material, mesh, source, useMeshSkinning, useMeshBlendShapes);
 }

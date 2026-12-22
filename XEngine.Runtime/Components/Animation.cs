@@ -5,12 +5,14 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
+using XEngine.Animation;
 using XEngine.Vector;
 
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Plays AnimationClips by driving bone Transforms in the hierarchy.
+/// Plays AnimationClips by driving bone Transforms, blend shapes, generic property curves,
+/// sprite frame tracks, and clip-authored events in the hierarchy.
 /// Simple legacy-style animation one clip at a time.
 /// Bones are found by path from the hierarchy root (e.g. "Armature/Hips/Spine").
 /// Paths match those stored in AnimationClip.AnimBone.BoneName.
@@ -50,6 +52,12 @@ public class AnimationComponent : MonoBehaviour
     // path of "" targets this root itself (e.g. a single-mesh model whose root is the mesh node).
     [System.NonSerialized] private Transform? _boneCacheRoot;
 
+    // Cold-bound slots for GenericCurves, SpriteTracks, and clip-authored Events (0 alloc per frame).
+    [System.NonSerialized] private AnimationClip? _boundClip;
+    [System.NonSerialized] private GenericCurveBinder.Slot[]? _genericSlots;
+    [System.NonSerialized] private GenericCurveBinder.SpriteSlot[]? _spriteSlots;
+    [System.NonSerialized] private AnimationClipEvent[]? _clipEvents;
+
     // Set when PlayAutomatically wanted to start but the clip was still streaming in (async
     // loading); Update starts it once the clip arrives.
     [System.NonSerialized] private bool _pendingAutoPlay;
@@ -58,6 +66,10 @@ public class AnimationComponent : MonoBehaviour
     {
         _boneCache = null; // Force rebuild on enable
         _blendShapeTargets = null;
+        _boundClip = null;
+        _genericSlots = null;
+        _spriteSlots = null;
+        _clipEvents = null;
 
         if (PlayAutomatically)
         {
@@ -95,10 +107,16 @@ public class AnimationComponent : MonoBehaviour
 
         if (!IsPlaying || CurrentClip == null) return;
 
-        Time += XEngine.Runtime.Time.DeltaTime * Speed;
         float duration = CurrentClip.Duration;
+        if (duration <= 0f)
+        {
+            ApplyPose(CurrentClip, 0f);
+            return;
+        }
 
-        if (duration <= 0f) return;
+        float prevTime = Time;
+        float unwrapped = prevTime + XEngine.Runtime.Time.DeltaTime * Speed;
+        Time = unwrapped;
 
         // Handle wrap mode
         switch (CurrentClip.Wrap)
@@ -109,23 +127,36 @@ public class AnimationComponent : MonoBehaviour
                     Time = duration;
                     IsPlaying = false;
                 }
+                else if (Time < 0f)
+                {
+                    Time = 0f;
+                    IsPlaying = false;
+                }
                 break;
             case AnimationWrapMode.Loop:
                 Time %= duration;
+                if (Time < 0f)
+                    Time += duration;
                 break;
             case AnimationWrapMode.PingPong:
-                float cycle = Time / duration;
+            {
+                float absT = MathF.Abs(Time);
+                float cycle = absT / duration;
                 int wholeCycles = (int)cycle;
                 float frac = cycle - wholeCycles;
                 Time = (wholeCycles % 2 == 0) ? frac * duration : (1f - frac) * duration;
                 break;
+            }
             case AnimationWrapMode.ClampForever:
                 if (Time >= duration)
                     Time = duration;
+                else if (Time < 0f)
+                    Time = 0f;
                 break;
         }
 
         ApplyPose(CurrentClip, Time);
+        FireEvents(CurrentClip, prevTime, Time, unwrapped, duration);
     }
 
     /// <summary>Play a specific animation clip from the beginning.</summary>
@@ -134,6 +165,8 @@ public class AnimationComponent : MonoBehaviour
         CurrentClip = clip;
         Time = 0f;
         IsPlaying = true;
+        if (!ReferenceEquals(_boundClip, clip))
+            InvalidateClipBindings();
     }
 
     /// <summary>Play a clip by name (searches the Clips list).</summary>
@@ -168,26 +201,99 @@ public class AnimationComponent : MonoBehaviour
     /// <summary>Resume playback from the current time.</summary>
     public void Resume() => IsPlaying = true;
 
+    /// <summary>Samples the active clip at <paramref name="time"/> immediately (bones, blend shapes, generic curves, sprites).</summary>
+    public void Sample(float time)
+    {
+        if (CurrentClip == null)
+            return;
+        Time = time;
+        ApplyPose(CurrentClip, time);
+    }
+
+    private void InvalidateClipBindings()
+    {
+        _boundClip = null;
+        _genericSlots = null;
+        _spriteSlots = null;
+        _clipEvents = null;
+    }
+
+    private void EnsureClipBindings(AnimationClip clip)
+    {
+        if (ReferenceEquals(_boundClip, clip))
+            return;
+
+        Transform root = Transform;
+        _boundClip = clip;
+        _genericSlots = GenericCurveBinder.Bind(clip, root);
+        _spriteSlots = GenericCurveBinder.BindSprites(clip, root);
+        _clipEvents = AnimationEventBinder.Bind(clip, root);
+    }
+
     private void ApplyPose(AnimationClip clip, float time)
     {
-        EnsureBoneCache();
-        if (_boneCache == null || _boneCache.Count == 0) return;
+        EnsureClipBindings(clip);
 
-        foreach (var animBone in clip.Bones)
+        if (clip.Bones.Count > 0 || clip.BlendShapes.Count > 0)
         {
-            if (!_boneCache.TryGetValue(animBone.BoneName, out Transform? bone)) continue;
-            if (bone == null) continue;
+            EnsureBoneCache();
+            if (_boneCache != null && _boneCache.Count > 0)
+            {
+                for (int i = 0; i < clip.Bones.Count; i++)
+                {
+                    AnimationClip.AnimBone animBone = clip.Bones[i];
+                    if (!_boneCache.TryGetValue(animBone.BoneName, out Transform? bone) || bone == null)
+                        continue;
 
-            Float3 pos = animBone.EvaluatePositionAt(time);
-            Quaternion rot = animBone.EvaluateRotationAt(time);
-            Float3 scale = animBone.EvaluateScaleAt(time);
+                    bone.LocalPosition = animBone.EvaluatePositionAt(time);
+                    bone.LocalRotation = animBone.EvaluateRotationAt(time);
+                    bone.LocalScale = animBone.EvaluateScaleAt(time);
+                }
+            }
 
-            bone.LocalPosition = pos;
-            bone.LocalRotation = rot;
-            bone.LocalScale = scale;
+            ApplyBlendShapes(clip, time);
         }
 
-        ApplyBlendShapes(clip, time);
+        GenericCurveBinder.Slot[]? gen = _genericSlots;
+        if (gen != null && gen.Length > 0)
+            GenericCurveBinder.Apply(gen, time);
+
+        GenericCurveBinder.SpriteSlot[]? sprites = _spriteSlots;
+        if (sprites != null && sprites.Length > 0)
+            GenericCurveBinder.ApplySprites(sprites, time);
+    }
+
+    private void FireEvents(AnimationClip clip, float prevTime, float curTime, float unwrappedTime, float duration)
+    {
+        AnimationClipEvent[]? events = _clipEvents;
+        if (events == null || events.Length == 0 || duration <= 0f)
+            return;
+
+        double prevNorm = prevTime / (double)duration;
+        double curNorm = curTime / (double)duration;
+
+        if (curNorm >= prevNorm)
+        {
+            FireInRange(events, prevNorm, curNorm);
+        }
+        else if (unwrappedTime >= prevTime && clip.Wrap == AnimationWrapMode.Loop)
+        {
+            FireInRange(events, prevNorm, 1.0);
+            FireInRange(events, 0.0, curNorm);
+        }
+    }
+
+    private static void FireInRange(AnimationClipEvent[] events, double fromNorm, double toNorm)
+    {
+        const double boundaryEpsilon = 1e-5;
+        int n = events.Length;
+        for (int i = 0; i < n; i++)
+        {
+            AnimationClipEvent e = events[i];
+            if (e.NormalizedTime > fromNorm + boundaryEpsilon
+                && e.NormalizedTime <= toNorm + boundaryEpsilon)
+                e.Callback?.Invoke();
+        }
     }
 
     private void ApplyBlendShapes(AnimationClip clip, float time)

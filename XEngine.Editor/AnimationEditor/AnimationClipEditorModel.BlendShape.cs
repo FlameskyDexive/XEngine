@@ -21,7 +21,7 @@ public partial class AnimationClipEditorModel
 
     public bool AddBlendShapeProperty(string path, string shapeName, float time)
     {
-        if (Clip == null || string.IsNullOrEmpty(shapeName)) return false;
+        if (Clip == null || ClipIsReadOnly || !float.IsFinite(time) || string.IsNullOrEmpty(shapeName)) return false;
         var track = Clip.FindBlendShapeTrack(path, shapeName);
         if (track == null)
         {
@@ -50,9 +50,11 @@ public partial class AnimationClipEditorModel
     {
         if (Clip == null) return;
         var tracks = Clip.BlendShapes;
+        bool changed = false;
         for (int i = 0; i < tracks.Count; i++)
         {
             var t = tracks[i];
+            changed |= Observe(_shapesObserved, i, t, t.Weight, t.Path, "SkinnedMeshRenderer", t.ShapeName);
             string loc = string.IsNullOrEmpty(t.Path) ? "(Root)" : t.Path;
             dest.Add(new PropertyRow
             {
@@ -68,5 +70,6 @@ public partial class AnimationClipEditorModel
                 Property = t.ShapeName,
             });
         }
+        FinishObserving(_shapesObserved, tracks.Count, changed);
     }
 }

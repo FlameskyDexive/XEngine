@@ -47,6 +47,8 @@ public sealed class XtsBuildPostProcessor : IBuildPostProcessor
     {
         var errors = new List<string>();
         var projectPath = context.ProjectPath;
+        if (string.IsNullOrWhiteSpace(projectPath) || !Directory.Exists(projectPath))
+            return errors;
         var output = context.OutputDirectory;
         var platform = context.Platform;
 

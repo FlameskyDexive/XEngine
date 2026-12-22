@@ -129,6 +129,18 @@ internal static class FbxMeshMapper
         }
         var unpackedColors = ReadLayerColor(node, "LayerElementColor", "Colors", "ColorIndex", polyIndices.Length, vertexCount, faceSizes, unpackedVertexIndices, ctx);
         var faceMaterialSlot = ReadMaterialIndices(node, faceSizes.Count, ctx);
+        var normalTopology = ctx.Settings.PreserveNormalTopology
+            ? FbxSmoothingTopology.Read(node, unpackedVertexIndices, faceSizes, vertexCount) : null;
+        if (normalTopology is not null && ctx.Settings.SourceBlendShapeNormals is { Mode: 0, BaseMode: 0 })
+        {
+            var polygons = new int[faceSizes.Count][]; int start = 0;
+            for (int p = 0; p < polygons.Length; p++)
+            {
+                polygons[p] = new int[faceSizes[p]];
+                Array.Copy(unpackedVertexIndices, start, polygons[p], 0, faceSizes[p]); start += faceSizes[p];
+            }
+            normalTopology.FbxPolygons = polygons;
+        }
 
         // Group faces by material slot. Build one IntermediateMesh per slot present.
         int maxSlot = 0;
@@ -168,12 +180,13 @@ internal static class FbxMeshMapper
                 Name = string.IsNullOrEmpty(geo.Name) ? $"Mesh_{geo.Id}_slot{slot}" : $"{geo.Name}/slot{slot}",
                 MaterialIndex = -1, // resolved later by the model mapper from connections
                 PrimitiveKinds = PrimitiveKind.Polygon,
+                NormalTopology = normalTopology,
+                SourceVertices = normalTopology is null ? null : new SourceVertexIdentity[slotPVCount[slot]],
             };
             // Set MaxInfluencesPerVertex later if skinning lands.
 
             // Per-polygon-vertex unpack: every entry in unpackedVertexIndices becomes its own mesh
             // vertex with the corresponding layered attributes. JoinIdenticalVertices later collapses.
-            var faceList = new List<int[]>(faceSizes.Count);
             int cursor = 0;
             for (int f = 0; f < faceSizes.Count; f++)
             {
@@ -199,6 +212,7 @@ internal static class FbxMeshMapper
                     }
 
                     mesh.Positions.Add((uint)fbxV < (uint)vertexCount ? sourceVertices[fbxV] : default);
+                    if (mesh.SourceVertices is { } sourceIds) sourceIds[meshVi] = new SourceVertexIdentity(fbxV, f);
                     if (unpackedNormals is not null)
                     {
                         mesh.Normals ??= new List<Float3>();
@@ -224,32 +238,28 @@ internal static class FbxMeshMapper
                     }
                     faceIndices[k] = meshVi;
                 }
-                faceList.Add(faceIndices);
+                var face = new IntermediateFace(faceIndices);
                 cursor += n;
-            }
-
-            foreach (var f in faceList)
-            {
-                if (f.Length == 3)
+                if (n == 3)
                 {
                     mesh.PrimitiveKinds |= PrimitiveKind.Triangle;
                     mesh.PrimitiveKinds &= ~PrimitiveKind.Polygon;
-                    mesh.Faces.Add(new IntermediateFace(f));
+                    mesh.Faces.Add(face);
                 }
-                else if (f.Length == 2)
+                else if (n == 2)
                 {
                     mesh.PrimitiveKinds |= PrimitiveKind.Line;
-                    mesh.Faces.Add(new IntermediateFace(f));
+                    mesh.Faces.Add(face);
                 }
-                else if (f.Length == 1)
+                else if (n == 1)
                 {
                     mesh.PrimitiveKinds |= PrimitiveKind.Point;
-                    mesh.Faces.Add(new IntermediateFace(f));
+                    mesh.Faces.Add(face);
                 }
                 else
                 {
                     mesh.PrimitiveKinds |= PrimitiveKind.Polygon;
-                    mesh.Faces.Add(new IntermediateFace(f));
+                    mesh.Faces.Add(face);
                 }
             }
 

@@ -41,6 +41,8 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
     [SerializeField]
     public string[]? BonePaths;
 
+    /// <summary>White inherits the material's Tint. Any other RGBA value is a raw linear
+    /// per-instance override; returning to White restores material inheritance.</summary>
     public Color MainColor = Color.White;
 
     /// <summary>Index into <c>Scene.BakedLighting.Lightmaps</c>, or -1 if not lightmapped. Assigned by the bake.</summary>
@@ -51,6 +53,12 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
 
     /// <summary>Which rendering layers this renderer belongs to. Independent of <see cref="GameObject.LayerIndex"/>.</summary>
     public RenderingLayerMask RenderingLayers = RenderingLayerMask.Everything;
+
+    /// <summary>Controls whether and how this renderer casts shadows into shadow maps.</summary>
+    [SerializeField] public ShadowCastingMode ShadowCastingMode = ShadowCastingMode.On;
+
+    /// <summary>When false, this renderer ignores real-time shadows cast onto it.</summary>
+    [SerializeField] public bool ReceiveShadows = true;
 
     // Resolved at runtime
     [System.NonSerialized] private Transform? _rootBone;
@@ -67,7 +75,10 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
     // static pose (skip the whole skin loop + texture upload). This also dedups redundant per-camera
     // OnRenderCollect calls in the same frame (nothing changed between cameras).
     [System.NonSerialized] private ulong _lastSkeletonVersion = ulong.MaxValue;
+    [System.NonSerialized] private ulong _cachedSkeletonVersion = ulong.MaxValue;
+    [System.NonSerialized] private uint _cachedMeshVersion;
     [System.NonSerialized] private AABB _cachedBounds;
+    [System.NonSerialized] private bool _hasCachedBounds;
     // Reused per-recompute memo so bones sharing ancestors don't re-walk the chain to root each:
     // O(bones + depth) world-matrix builds instead of O(bones * depth).
     [System.NonSerialized] private readonly Dictionary<Transform, Float4x4> _worldMemo = new();
@@ -117,7 +128,7 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
         int maxIndex = 0;
         if (mesh.HasBoneIndices && mesh.isReadable)
         {
-            Float4[] idx = mesh.BoneIndices;
+            Float4[] idx = mesh.BoneIndicesForEngine;
             for (int i = 0; i < idx.Length; i++)
             {
                 Float4 v = idx[i];
@@ -171,7 +182,51 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
     // Bone matrix texture each bone is 4 RGBA32F texels (one per matrix row)
     [System.NonSerialized] private Texture2D? _boneTexture;
     [System.NonSerialized] private int _boneTextureSize; // number of bones the texture was allocated for
+    [System.NonSerialized] private bool _boneTextureDirty = true;
     [System.NonSerialized] private PropertyState[]? _propCache; // reused per submesh (same pattern as MeshRenderer)
+    [System.NonSerialized] private PropertyState? _propertyBlock;
+    [System.NonSerialized] private Dictionary<int, PropertyState>? _submeshPropertyBlocks;
+
+    /// <summary>Assigns a per-renderer <see cref="MaterialPropertyBlock"/> snapshot (applied to all submeshes).</summary>
+    public void SetPropertyBlock(MaterialPropertyBlock? properties)
+        => _propertyBlock = properties == null || properties.IsEmpty
+            ? null
+            : MaterialPropertyBlock.CloneDeep(properties.State);
+
+    /// <summary>Assigns a per-submesh <see cref="MaterialPropertyBlock"/> snapshot.</summary>
+    public void SetPropertyBlock(MaterialPropertyBlock? properties, int materialIndex)
+    {
+        if (materialIndex < 0)
+            return;
+        if (properties == null || properties.IsEmpty)
+            _submeshPropertyBlocks?.Remove(materialIndex);
+        else
+        {
+            _submeshPropertyBlocks ??= new Dictionary<int, PropertyState>();
+            _submeshPropertyBlocks[materialIndex] = MaterialPropertyBlock.CloneDeep(properties.State);
+        }
+    }
+
+    public void GetPropertyBlock(MaterialPropertyBlock properties)
+    {
+        ArgumentNullException.ThrowIfNull(properties);
+        properties.CopyFrom(_propertyBlock);
+    }
+
+    public void GetPropertyBlock(MaterialPropertyBlock properties, int materialIndex)
+    {
+        ArgumentNullException.ThrowIfNull(properties);
+        if (_submeshPropertyBlocks != null && _submeshPropertyBlocks.TryGetValue(materialIndex, out PropertyState? sub))
+            properties.CopyFrom(sub);
+        else
+            properties.CopyFrom(_propertyBlock);
+    }
+
+    public bool HasPropertyBlock()
+        => (_propertyBlock != null && !_propertyBlock.IsEmpty)
+        || (_submeshPropertyBlocks != null && _submeshPropertyBlocks.Count > 0);
+
+    internal PropertyState GetOrCreatePropertyBlockState() => _propertyBlock ??= new PropertyState();
     // One cached renderable per submesh (see MeshRenderable.Reset for the lifetime contract).
     [System.NonSerialized] private SkinnedMeshRenderable[]? _renderableCache;
 
@@ -188,6 +243,7 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
     [System.NonSerialized] private int _morphWeightCapacity;
     [System.NonSerialized] private Float4[]? _morphWeightData; // reused upload buffer, sized to capacity
     [System.NonSerialized] private readonly List<Float4> _activeMorphLayers = new();
+    [System.NonSerialized] private ulong _morphVersion;
 
     /// <summary>Number of blend shapes on the shared mesh (0 if none).</summary>
     public int BlendShapeCount => SharedMesh.Res?.BlendShapeCount ?? 0;
@@ -269,6 +325,9 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
         _resolved = true;
         RememberResolvedMesh(SharedMesh.ResWeak);
         _lastSkeletonVersion = ulong.MaxValue;
+        _cachedSkeletonVersion = ulong.MaxValue;
+        _cachedMeshVersion = 0;
+        _hasCachedBounds = false;
     }
 
     /// <summary>
@@ -313,6 +372,9 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
         _resolved = true;
         RememberResolvedMesh(mesh);
         _lastSkeletonVersion = ulong.MaxValue;
+        _cachedSkeletonVersion = ulong.MaxValue;
+        _cachedMeshVersion = 0;
+        _hasCachedBounds = false;
         _skinMatrices = null;
 
         _rootBone = null;
@@ -373,6 +435,69 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
         _rootBone = null;
         _bones = null;
         _lastSkeletonVersion = ulong.MaxValue;
+        _cachedSkeletonVersion = ulong.MaxValue;
+        _cachedMeshVersion = 0;
+        _hasCachedBounds = false;
+    }
+
+    /// <summary>
+    /// Supplies the last pose's world-space bounds after the first successful collection. The
+    /// scene registry can reject off-screen skinned renderers before entering the bone/version
+    /// walk. Any mesh, skeleton, or transform invalidation clears this cache through the existing
+    /// resolve/version paths, so the first frame after a mutation still takes the full path.
+    /// </summary>
+    internal override bool CanCastShadows => ShadowCastingMode != ShadowCastingMode.Off;
+
+    internal override bool TryGetRenderBounds(out AABB bounds)
+    {
+        Mesh? mesh = SharedMesh.Res;
+        if (!_hasCachedBounds
+            || mesh == null
+            || !ReferenceEquals(mesh, _resolvedMesh)
+            || !ReferenceEquals(mesh.BoneNames, _resolvedMeshNames)
+            || !ReferenceEquals(mesh.BindPoses, _resolvedMeshBinds)
+            || !ReferenceEquals(BonePaths, _resolvedPaths)
+            || _bones is not { Length: > 0 })
+        {
+            bounds = default;
+            return false;
+        }
+
+        if (_cachedSkeletonVersion != ComputeSkeletonVersion())
+        {
+            bounds = default;
+            return false;
+        }
+        if (_cachedMeshVersion != mesh.Version)
+        {
+            bounds = default;
+            return false;
+        }
+
+        bounds = _cachedBounds;
+        return true;
+    }
+
+    private ulong ComputeSkeletonVersion()
+    {
+        ulong version = 0;
+        for (Transform? t = Transform; t != null; t = t.Parent)
+            version += t.Version;
+        if (_bones != null)
+            for (int i = 0; i < _bones.Length; i++)
+                if (_bones[i] != null)
+                    version += _bones[i]!.Version;
+        return version;
+    }
+
+    internal ulong GetSurfaceCachePoseVersion()
+    {
+        ulong skeletonVersion = ComputeSkeletonVersion();
+        ulong meshVersion = SharedMesh.Res?.Version ?? 0;
+        return ((ulong)Transform.WorldVersion + 1UL)
+            ^ (skeletonVersion * 1099511628211UL)
+            ^ (meshVersion * 0x517CC1B727220A95UL)
+            ^ (_morphVersion * 0x9E3779B97F4A7C15UL);
     }
 
     /// <summary>
@@ -421,8 +546,12 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
         {
             _cachedBounds = mesh.bounds.TransformBy(Transform.LocalToWorldMatrix);
         }
+        _hasCachedBounds = true;
+        _cachedMeshVersion = mesh.Version;
 
-        UploadBoneTexture(_skinMatrices!);
+        _boneTextureDirty = true;
+        if ((!RenderPipeline.EnableSkinnedPaletteAtlas || mesh.HasBlendShapes) && _skinMatrices is { Length: > 0 })
+            EnsureBoneTexture(_skinMatrices.Length);
 
         if (Environment.GetEnvironmentVariable("XENGINE_SKIN_DIAG") == "1"
             && _boneTexture != null && _diagLogged.Add(-InstanceID))
@@ -561,16 +690,48 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
         return world;
     }
 
-    public override void OnDisable()
+    public override void OnDisable() => ReleaseRenderResources();
+
+    // Editor preview ownership is independent of gameplay lifecycle callbacks.
+    // The preview owner must also retire these when discarding an edit-mode subject.
+    internal void ReleaseRenderResources()
     {
         if (_boneTexture != null) _boneTexture.Dispose();
         _boneTexture = null;
         _boneTextureSize = 0;
+        _boneTextureDirty = true;
 
         if (_morphWeightTexture != null) _morphWeightTexture.Dispose();
         _morphWeightTexture = null;
         _morphWeightCapacity = 0;
         _morphWeightData = null;
+        _morphWeightTextureDirty = false;
+    }
+
+    /// <summary>
+    /// Encodes pending standalone bone-palette and morph-weight texture updates into the active
+    /// frame <see cref="CommandBuffer"/> rather than issuing synchronous <c>SetDataPtr</c>
+    /// uploads during <see cref="OnRenderCollect"/> (which stalled Vulkan/D3D12 with per-submesh
+    /// <c>vkWaitForFences</c> drains). Idempotent within a frame: subsequent passes (e.g. shadow
+    /// then color) see the dirty flag already cleared and skip re-uploading.
+    /// </summary>
+    internal void EncodeStandaloneUploads(CommandBuffer cmd)
+    {
+        if (_boneTextureDirty && _boneTexture != null && _skinMatrices is { Length: > 0 } matrices)
+        {
+            long uploadStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            cmd.UpdateTexture<Float4x4>(_boneTexture, 0, 0, (uint)(matrices.Length * 4), 1, matrices);
+            _boneTextureDirty = false;
+            RenderStats.RecordBoneTextureUpload((float)((System.Diagnostics.Stopwatch.GetTimestamp() - uploadStart)
+                * 1000.0 / System.Diagnostics.Stopwatch.Frequency));
+        }
+
+        if (_morphWeightTextureDirty && _morphWeightTexture != null && _morphWeightData != null && _morphWeightCapacity > 0)
+        {
+            cmd.UpdateTexture<Float4>(_morphWeightTexture, 0, 0, (uint)_morphWeightCapacity, 1,
+                _morphWeightData.AsSpan(0, _morphWeightCapacity));
+            _morphWeightTextureDirty = false;
+        }
     }
 
     /// <summary>
@@ -591,26 +752,10 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
         Graphics.SetWrapS(_boneTexture.Handle, TextureWrap.ClampToEdge);
         Graphics.SetWrapT(_boneTexture.Handle, TextureWrap.ClampToEdge);
         _boneTextureSize = boneCount;
+        _boneTextureDirty = true;
     }
 
-    /// <summary>
-    /// Uploads bone matrices to the texture. Each mat4 is stored as 4 consecutive RGBA32F texels.
-    /// Layout: texel[bone*4+0] = column0 through texel[bone*4+3] = column3.
-    /// </summary>
-    private unsafe void UploadBoneTexture(Float4x4[] matrices)
-    {
-        int boneCount = matrices.Length;
-        EnsureBoneTexture(boneCount);
-
-        // Float4x4 is column-major (c0,c1,c2,c3). We store columns as texels.
-        // Shader reconstructs: mat4(col0, col1, col2, col3)
-        // Each Float4x4 is 4 Float4 columns laid out contiguously in memory (c0, c1, c2, c3)
-        // So we can upload the whole array directly 4 texels per matrix, boneCount*4 texels total
-        fixed (Float4x4* ptr = matrices)
-        {
-            _boneTexture!.SetDataPtr(ptr, 0, 0, (uint)(boneCount * 4), 1);
-        }
-    }
+    [System.NonSerialized] private bool _morphWeightTextureDirty;
 
     // Set by PrepareBlendShapes each frame; consumed by ApplyBlendShapeProps per submesh.
     [System.NonSerialized] private bool _morphReady;
@@ -646,7 +791,7 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
         // Resolve weights -> active (layer, weight) pairs, interpolating between frames by weight.
         // Pure math lives in MorphLayout (unit-testable without a GPU); the contract it must match
         // is documented there (single-frame scaling, frame clamping, between-frame interpolation).
-        MorphLayout.ResolveLayers(mesh.BlendShapes, _blendShapeWeights, mesh.MorphLayerOffsets, _activeMorphLayers);
+        MorphLayout.ResolveLayers(mesh.BlendShapesForEngine, _blendShapeWeights, mesh.MorphLayerOffsets, _activeMorphLayers);
 
         _morphActiveCount = _activeMorphLayers.Count;
 
@@ -715,10 +860,12 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
 
         // Pack into the reusable buffer (sized to the texture). The tail beyond the active count is
         // never sampled (the shader loops only over morphActiveCount), so stale tail data is fine.
+        // Upload is deferred onto the frame CommandBuffer (EncodeStandaloneUploads) so animated
+        // morph targets never stall the GPU queue with synchronous TexSubImage2D fences.
         var data = _morphWeightData!;
         for (int i = 0; i < _activeMorphLayers.Count; i++)
             data[i] = _activeMorphLayers[i];
-        _morphWeightTexture!.SetData<Float4>(data.AsMemory(0, _morphWeightCapacity), 0, 0, (uint)_morphWeightCapacity, 1);
+        _morphWeightTextureDirty = true;
     }
 
     public override void OnRenderCollect(Camera camera, List<IRenderable> renderables, List<IRenderableLight> lights)
@@ -741,16 +888,16 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
             // ancestor chain (so moving a shared character root, which bumps none of the bones, still
             // refreshes the world-space bounds used for culling). Unchanged sum => static pose, so the
             // cached skin matrices, bone texture and bounds from last frame are still valid.
-            ulong version = 0;
-            for (Transform? t = Transform; t != null; t = t.Parent)
-                version += t.Version;
-            for (int i = 0; i < _bones.Length; i++)
-                if (_bones[i] != null) version += _bones[i]!.Version;
+            ulong version = ComputeSkeletonVersion();
 
-            if (version != _lastSkeletonVersion || _boneTexture == null)
+            if (version != _lastSkeletonVersion || !_hasCachedBounds || mesh.Version != _cachedMeshVersion)
             {
                 _lastSkeletonVersion = version;
+                long skinStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 RecomputeSkinning(mesh);
+                _cachedSkeletonVersion = version;
+                RenderStats.RecordSkinningUpdate((float)((System.Diagnostics.Stopwatch.GetTimestamp() - skinStart)
+                    * 1000.0 / System.Diagnostics.Stopwatch.Frequency));
             }
 
             worldBounds = _cachedBounds;
@@ -777,7 +924,14 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
         }
 
         Float4x4 world = Transform.LocalToWorldMatrix;
+        if (_morphWeightTextureDirty)
+            _morphVersion++;
+        ulong shadowCasterVersion = ((ulong)Transform.WorldVersion + 1UL)
+            ^ (_lastSkeletonVersion * 1099511628211UL)
+            ^ (_morphVersion * 0x9E3779B97F4A7C15UL);
+        if (shadowCasterVersion == 0) shadowCasterVersion = 1;
         Float3 giAnchor = Float4x4.TransformPoint(mesh.bounds.Center, world);
+        bool canUseAtlas = RenderPipeline.EnableSkinnedPaletteAtlas && !mesh.HasBlendShapes;
         var materials = CollectionsMarshal.AsSpan(Materials);
         for (int s = 0; s < subCount; s++)
         {
@@ -792,25 +946,41 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
             PropertyState props = _propCache[s];
             props.Clear();
             props.SetInt("_ObjectID", InstanceID);
-            props.SetColor("_MainColor", MainColor);
+            if (_lodFade != 0f)
+                props.SetFloat("_LodFade", _lodFade);
+            // Leave the default to the material snapshot (including its color encoding).
+            // Clear above also removes a previous explicit override when reset to White.
+            if (MainColor != Color.White)
+                props.SetColor("_MainColor", MainColor);
             LightmapBinding.Fill(props, GameObject.Scene, LightmapIndex, LightmapScaleOffset, giAnchor, mesh.HasUV2);
-            if (_boneTexture != null)
+            bool needsStandaloneBone = _skinMatrices is { Length: > 0 } && (!canUseAtlas || !SkinnedPaletteAtlas.SupportsMaterial(mat));
+            if (needsStandaloneBone)
             {
-                props.SetTexture("boneMatrixTexture", _boneTexture);
-                props.SetInt("boneCount", _skinMatrices?.Length ?? 0);
+                EnsureBoneTexture(_skinMatrices!.Length);
+                props.SetTexture("boneMatrixTexture", _boneTexture!);
+                props.SetInt("boneCount", _skinMatrices.Length);
             }
 
             if (mesh.HasBlendShapes)
                 ApplyBlendShapeProps(mesh, props);
+            if (_propertyBlock != null)
+                props.ApplyOverride(_propertyBlock);
+            if (_submeshPropertyBlocks != null && _submeshPropertyBlocks.TryGetValue(s, out PropertyState? subBlock))
+                props.ApplyOverride(subBlock);
 
             SkinnedMeshRenderable renderable = _renderableCache![s] ??= new SkinnedMeshRenderable(
                 mesh, mat, world, GameObject.LayerIndex, worldBounds, props);
             renderable.Reset(
                 mesh, mat, world,
                 GameObject.LayerIndex, worldBounds, props, subMeshIndex: s,
-                renderingLayerMask: RenderingLayers.Mask);
+                renderingLayerMask: RenderingLayers.Mask,
+                shadowCastingMode: ShadowCastingMode,
+                receiveShadows: ReceiveShadows,
+                shadowCasterVersion: shadowCasterVersion);
             renderable.SetOwner(GameObject);
             renderable.SkinMatrices = _skinMatrices;
+            if (needsStandaloneBone || _morphWeightTextureDirty)
+                renderable.AssignStandaloneUploader(this);
             // ★ N7 — per-instance morph palette source for SkinnedInstanceBatch (same-frame data).
             renderable.MorphActiveLayers = _morphReady ? _activeMorphLayers : null;
             renderables.Add(renderable);

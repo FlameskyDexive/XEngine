@@ -31,10 +31,10 @@ public partial class TimelineWindow : DockPanel, IScriptReloadCleanup
 
     private PlayableDirector? _director;
     private TimelineAsset? _timelineAsset;
-    private const float RowHeight = AnimationEditorChrome.RowHeight;
+    private static readonly float RowHeight = AnimationEditorChrome.RowHeight;
     private const float TrackListWidth = 168f;
-    private const float ToolbarHeight = AnimationEditorChrome.ToolbarHeight;
-    private const float RulerHeight = AnimationEditorChrome.RulerHeight;
+    private static readonly float ToolbarHeight = AnimationEditorChrome.ToolbarHeight;
+    private static readonly float RulerHeight = AnimationEditorChrome.RulerHeight;
     private const float InspectorHeight = 78f;
     private FontFile? _font;
     private bool _subscribed;
@@ -164,25 +164,26 @@ public partial class TimelineWindow : DockPanel, IScriptReloadCleanup
 
     private void DrawToolbar(Paper paper, float width)
     {
+        float btnH = MathF.Max(16f, ToolbarHeight - 4f);
         using (paper.Row("tl_tb").Height(ToolbarHeight)
             .BackgroundColor(AnimationEditorChrome.Panel)
-            .Padding(6, 2, 2, 0).ColBetween(4).Enter())
+            .Padding(6, 6, 2, 2).RowBetween(4).Enter())
         {
             var ta = ActiveAsset;
-            Origami.Label(paper, "tl_name", ta?.Name ?? "(no timeline)").Show();
+            Origami.Label(paper, "tl_name", ta?.Name ?? "(no timeline)").Height(btnH).Show();
 
             bool hasDirector = _director is not null;
             using (Origami.BeginReadOnlyScope(!hasDirector))
             {
-                Origami.Button(paper, "tl_play", "▶ Play", () => _director?.Play()).Show();
-                Origami.Button(paper, "tl_pause", "❚❚ Pause", () => _director?.Pause()).Show();
-                Origami.Button(paper, "tl_stop", "■ Stop", () => _director?.Stop()).Show();
+                Origami.Button(paper, "tl_play", "▶ Play", () => _director?.Play()).Height(btnH).Show();
+                Origami.Button(paper, "tl_pause", "❚❚ Pause", () => _director?.Pause()).Height(btnH).Show();
+                Origami.Button(paper, "tl_stop", "■ Stop", () => _director?.Stop()).Height(btnH).Show();
             }
 
-            Origami.Label(paper, "tl_time", $"{PlayheadTime:F2}s").Show();
+            Origami.Label(paper, "tl_time", $"{PlayheadTime:F2}s").Height(btnH).Show();
 
             if (ta is not null)
-                Origami.Button(paper, "tl_save", "Save", SaveTimeline).Show();
+                Origami.Button(paper, "tl_save", "Save", SaveTimeline).Height(btnH).Show();
         }
     }
 

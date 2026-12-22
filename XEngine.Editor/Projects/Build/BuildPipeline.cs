@@ -61,6 +61,17 @@ public abstract class BuildPipeline
         BuildProgress? progress = null,
         CancellationToken cancellation = default);
 
+    /// <summary>
+    /// Executes a build using an explicit <see cref="BuildInvocationContext"/> without mutating
+    /// global active-profile state. Pipelines override this to honor the target profile and
+    /// multi-platform cache store directly.
+    /// </summary>
+    public virtual Task<BuildResult> BuildAsync(
+        BuildInvocationContext context,
+        BuildProgress? progress = null,
+        CancellationToken cancellation = default)
+        => BuildAsync(context.Project.RootPath, context.Settings, context.OutputDirectoryOverride, progress, cancellation);
+
     // ================================================================
     //  Shared utilities for all pipelines
     // ================================================================
@@ -76,10 +87,26 @@ public abstract class BuildPipeline
         BuildSettings settings,
         BuildProgress? progress,
         bool assetBundleOnly = false)
+        => CollectAssets(
+            ResolvedBuildOptions.From(settings),
+            BuildProfileRegistry.GetActive(settings)?.Profile,
+            progress,
+            assetBundleOnly);
+
+    protected AssetCollector.CollectionResult CollectAssets(
+        BuildInvocationContext context,
+        BuildProgress? progress,
+        bool assetBundleOnly = false)
+        => CollectAssets(context.Options, context.Profile, progress, assetBundleOnly);
+
+    private AssetCollector.CollectionResult CollectAssets(
+        ResolvedBuildOptions options,
+        BuildProfile? profile,
+        BuildProgress? progress,
+        bool assetBundleOnly)
     {
         progress?.Log("Collecting assets...", 0.1f);
 
-        ResolvedBuildOptions options = ResolvedBuildOptions.From(settings);
         var sceneGuids = options.Scenes
             .Where(s => s.Enabled)
             .Select(s => s.SceneGuid)
@@ -90,16 +117,15 @@ public abstract class BuildPipeline
             return CollectAssetBundleAssets(sceneGuids, progress);
 
         bool depsOnly = options.AssetMode == AssetExportMode.DependenciesOnly;
-        return AssetCollector.Collect(sceneGuids, depsOnly, CollectSettingsAssetRoots(settings));
+        return AssetCollector.Collect(sceneGuids, depsOnly, CollectSettingsAssetRoots(profile));
     }
 
-    // ExportSettings serializes these same live instances under the active profile overrides.
+    // ExportSettings serializes these same live instances under the target profile overrides.
     // Their AssetRefs are runtime entry points even when no scene refers to them (for example,
     // the default/quality render pipeline and its renderer). Keep the whole dependency closure.
-    private static List<Guid> CollectSettingsAssetRoots(BuildSettings settings)
+    private static List<Guid> CollectSettingsAssetRoots(BuildProfile? profile)
     {
-        using var overrides = ProfileSettingsOverrideScope.Apply(
-            BuildProfileRegistry.GetActive(settings)?.Profile);
+        using var overrides = ProfileSettingsOverrideScope.Apply(profile);
         var roots = new HashSet<Guid>();
         foreach (var entry in EditorRegistries.SettingsEntries)
         {
@@ -199,13 +225,14 @@ public abstract class BuildPipeline
         HashSet<Guid> assets,
         string outputAssetsDir,
         BuildProgress? progress,
-        IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null)
+        IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null,
+        bool? compressMeshesOverride = null)
     {
         var project = Project.Current!;
         Directory.CreateDirectory(outputAssetsDir);
         int count = 0;
 
-        bool compressMeshes = BuildMeshVertexCompression.Enabled;
+        bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
         foreach (var guid in assets)
         {
             string cachePath = Path.Combine(project.CachePath, $"{guid}.asset");
@@ -238,7 +265,8 @@ public abstract class BuildPipeline
         string outputAssetsDir,
         int maxSizeMB,
         BuildProgress? progress,
-        IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null)
+        IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null,
+        bool? compressMeshesOverride = null)
     {
         var project = Project.Current!;
         Directory.CreateDirectory(outputAssetsDir);
@@ -253,7 +281,7 @@ public abstract class BuildPipeline
         int count = 0;
 
         ZipArchive? currentPak = null;
-        bool compressMeshes = BuildMeshVertexCompression.Enabled;
+        bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
 
         try
         {
@@ -317,7 +345,8 @@ public abstract class BuildPipeline
         string outputAssetsDir,
         BuildProgress? progress,
         IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null,
-        ISet<Guid>? packedAssetGuids = null)
+        ISet<Guid>? packedAssetGuids = null,
+        bool? compressMeshesOverride = null)
     {
         var collector = EditorRegistries.GetSettings<XEngine.Editor.AssetBundles.Collector.AssetBundleCollectorSetting>();
         if (collector == null || collector.Packages.Count == 0)
@@ -327,7 +356,7 @@ public abstract class BuildPipeline
         }
 
         var abPlatform = XEngine.Editor.AssetBundles.PlatformVariants.PlatformVariantMapping.ToAssetBundlePlatform(target);
-        bool compressMeshes = BuildMeshVertexCompression.Enabled;
+        bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
         int total = 0;
         foreach (var package in collector.Packages)
         {
@@ -393,6 +422,19 @@ public abstract class BuildPipeline
         return string.Join(";", symbols.Where(s => !string.IsNullOrWhiteSpace(s)));
     }
 
+    internal static string FinalizeDefineString(BuildInvocationContext context, BuildPipeline pipeline)
+    {
+        var profile = context.GetOrCreatePlatformProfile(pipeline.GetType());
+        var symbols = new List<string>(profile.ScriptingDefineSymbols);
+
+        profile.ModifyDefines(symbols);
+
+        if (context.Options.Config == BuildConfiguration.Debug)
+            symbols.Add("XENGINE_PROFILING");
+
+        return string.Join(";", symbols.Where(s => !string.IsNullOrWhiteSpace(s)));
+    }
+
     /// <summary>Generate the asset manifest as Echo binary.</summary>
     protected void GenerateManifest(string outputPath, HashSet<Guid> assets,
         Dictionary<string, Guid> resourcesMap, Guid defaultSceneGuid)
@@ -415,15 +457,23 @@ public abstract class BuildPipeline
 
     /// <summary>Export only build-relevant project settings as Echo YAML files.</summary>
     protected void ExportSettings(string outputSettingsDir, BuildProgress? progress)
+        => ExportSettings(
+            BuildProfileRegistry.GetActive(EditorRegistries.GetSettings<BuildSettings>())?.Profile,
+            outputSettingsDir,
+            progress);
+
+    protected void ExportSettings(BuildInvocationContext context, string outputSettingsDir, BuildProgress? progress)
+        => ExportSettings(context.Profile, outputSettingsDir, progress);
+
+    private void ExportSettings(BuildProfile? targetProfile, string outputSettingsDir, BuildProgress? progress)
     {
         progress?.Log("Exporting settings...", 0.6f);
         Directory.CreateDirectory(outputSettingsDir);
 
-        // The active build profile may override individual Player Settings for this build only. The
+        // The target build profile may override individual Player Settings for this build only. The
         // scope mutates the live singletons that get serialized below and restores them afterwards,
         // so the editor's own settings are the same before and after a build.
-        using var overrides = ProfileSettingsOverrideScope.Apply(
-            BuildProfileRegistry.GetActive(EditorRegistries.GetSettings<BuildSettings>())?.Profile);
+        using var overrides = ProfileSettingsOverrideScope.Apply(targetProfile);
         overrides.LogSummary();
 
         // Serialize the live (in-memory) settings instances. The in-memory registry is the source

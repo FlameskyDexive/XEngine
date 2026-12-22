@@ -178,7 +178,7 @@ public sealed class VfxCompiledSettings
 }
 
 /// <summary>
-/// Lowers a Visual Effect Graph to <see cref="VfxCompiledSettings"/> and a compute/output
+/// Lowers an Effect Graph to <see cref="VfxCompiledSettings"/> and a compute/output
 /// Shader DSL string. Delegates graph walking to <see cref="VfxGraphSourceCompiler"/> so the
 /// AI Host can compile Echo <c>.vfx</c> without ScriptableObject / ShaderParser.
 /// </summary>

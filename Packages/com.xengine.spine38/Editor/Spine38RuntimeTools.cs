@@ -34,17 +34,36 @@ public static class Spine38RuntimeTools
                 return new SpineLiveStateResult(false, goName, null, null, 0f, null, null, null, err);
 
             SkeletonDataAsset? asset = anim.SkeletonDataAsset.ResWeak;
-            List<string> animations = asset != null ? [.. asset.AnimationNames] : [];
-            List<string> skins = asset != null ? [.. asset.SkinNames] : [];
+            var animSet = new HashSet<string>(StringComparer.Ordinal);
+            var skinSet = new HashSet<string>(StringComparer.Ordinal);
+            List<string> animations = [];
+            List<string> skins = [];
+            if (asset != null)
+            {
+                for (int i = 0; i < asset.AnimationNames.Count; i++)
+                    if (animSet.Add(asset.AnimationNames[i]))
+                        animations.Add(asset.AnimationNames[i]);
+                for (int i = 0; i < asset.SkinNames.Count; i++)
+                    if (skinSet.Add(asset.SkinNames[i]))
+                        skins.Add(asset.SkinNames[i]);
+            }
             Skeleton? skeleton = anim.Skeleton;
             if (skeleton != null)
             {
                 ExposedList<global::Spine.Animation> anims = skeleton.Data.Animations;
                 for (int i = 0; i < anims.Count; i++)
-                    animations.Add(anims.Items[i].Name);
+                {
+                    string name = anims.Items[i].Name;
+                    if (animSet.Add(name))
+                        animations.Add(name);
+                }
                 ExposedList<Skin> skinList = skeleton.Data.Skins;
                 for (int i = 0; i < skinList.Count; i++)
-                    skins.Add(skinList.Items[i].Name);
+                {
+                    string name = skinList.Items[i].Name;
+                    if (skinSet.Add(name))
+                        skins.Add(name);
+                }
             }
 
             List<SpineLiveTrack> tracks = [];

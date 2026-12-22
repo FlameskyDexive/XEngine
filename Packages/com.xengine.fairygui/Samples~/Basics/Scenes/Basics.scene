@@ -1,0 +1,116 @@
+{
+  "$id": 1,
+  "$type": "XEngine.Runtime.Resources.Scene, XEngine.Runtime, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+  "serializeObj": {
+    "$id": 2,
+    "$type": "XEngine.Runtime.GameObject[], XEngine.Runtime, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+    "array": [
+      {
+        "$id": 3,
+        "$type": "XEngine.Runtime.GameObject, XEngine.Runtime, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "Name": "Main Camera",
+        "AssetPath": "",
+        "Identifier": "10000001-f901-4a00-8000-000000000001",
+        "Static": 0B,
+        "Enabled": 1B,
+        "EnabledInHierarchy": 1B,
+        "TagIndex": 1,
+        "LayerIndex": 0,
+        "HideFlags": 0,
+        "Transform": {
+          "$id": 4,
+          "$type": "XEngine.Vector.Transform, XEngine.Runtime, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "_localPosition": { "X": 0F, "Y": 0F, "Z": -10F },
+          "_localScale": { "X": 1F, "Y": 1F, "Z": 1F },
+          "_localRotation": { "X": 0F, "Y": 0F, "Z": 0F, "W": 1F }
+        },
+        "Components": [
+          {
+            "$id": 5,
+            "$type": "XEngine.Runtime.Camera, XEngine.Runtime, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+            "Effects": { "$id": 6, "$values": [] },
+            "ClearFlags": 1L,
+            "ClearColor": { "R": 0.14F, "G": 0.16F, "B": 0.22F, "A": 1F },
+            "CullingMask": { "mask": 4294967295U },
+            "ProjectionMode": 0L,
+            "FieldOfView": 60F,
+            "OrthographicSize": 5F,
+            "NearClipPlane": 0.1F,
+            "FarClipPlane": 100F,
+            "Viewrect": { "Min": { "X": 0F, "Y": 0F }, "Max": { "X": 1F, "Y": 1F } },
+            "Depth": -1,
+            "TargetDisplay": 0,
+            "RenderType": 0L,
+            "CameraStack": { "$id": 7, "$values": [] },
+            "VolumeMask": { "$id": 8, "mask": 4294967295U }
+          }
+        ]
+      },
+      {
+        "$id": 9,
+        "$type": "XEngine.Runtime.GameObject, XEngine.Runtime, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "Name": "UIContentScaler",
+        "AssetPath": "",
+        "Identifier": "10000001-f901-4a00-8000-000000000003",
+        "Static": 0B,
+        "Enabled": 1B,
+        "EnabledInHierarchy": 1B,
+        "TagIndex": 0,
+        "LayerIndex": 0,
+        "HideFlags": 0,
+        "Transform": {
+          "$id": 10,
+          "$type": "XEngine.Vector.Transform, XEngine.Runtime, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "_localPosition": { "X": 0F, "Y": 0F, "Z": 0F },
+          "_localScale": { "X": 1F, "Y": 1F, "Z": 1F },
+          "_localRotation": { "X": 0F, "Y": 0F, "Z": 0F, "W": 1F }
+        },
+        "Components": [
+          {
+            "$id": 11,
+            "$type": "FairyGUI.UIContentScaler, XEngine.FairyGUI.Runtime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null",
+            "scaleMode": 1L,
+            "screenMatchMode": 0L,
+            "designResolutionX": 1136,
+            "designResolutionY": 640
+          }
+        ]
+      },
+      {
+        "$id": 12,
+        "$type": "XEngine.Runtime.GameObject, XEngine.Runtime, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "Name": "UIPanel (Basics)",
+        "AssetPath": "",
+        "Identifier": "10000001-f901-4a00-8000-000000000002",
+        "Static": 0B,
+        "Enabled": 1B,
+        "EnabledInHierarchy": 1B,
+        "TagIndex": 0,
+        "LayerIndex": 0,
+        "HideFlags": 0,
+        "Transform": {
+          "$id": 13,
+          "$type": "XEngine.Vector.Transform, XEngine.Runtime, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "_localPosition": { "X": 0F, "Y": 0F, "Z": 0F },
+          "_localScale": { "X": 1F, "Y": 1F, "Z": 1F },
+          "_localRotation": { "X": 0F, "Y": 0F, "Z": 0F, "W": 1F }
+        },
+        "Components": [
+          {
+            "$id": 14,
+            "$type": "FairyGUI.UIPanel, XEngine.FairyGUI.Runtime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null",
+            "packageName": "Basics",
+            "componentName": "Main",
+            "packagePath": "UI/Basics_fui.bytes",
+            "fitScreen": 1L,
+            "sortingOrder": 0,
+            "renderMode": 0L,
+            "position": { "X": 0F, "Y": 0F, "Z": 0F },
+            "scale": { "X": 1F, "Y": 1F, "Z": 1F },
+            "rotation": { "X": 0F, "Y": 0F, "Z": 0F }
+          }
+        ]
+      }
+    ]
+  }
+}

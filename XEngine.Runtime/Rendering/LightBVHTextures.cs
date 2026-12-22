@@ -2,7 +2,6 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
-using System.Runtime.CompilerServices;
 
 using XEngine.Runtime.Resources;
 
@@ -116,6 +115,32 @@ public sealed class LightBVHTextures : IDisposable
         RootNode = -1;
     }
 
+    // ─────────────────────── test hooks ───────────────────────
+
+    /// <summary>CPU-only pack for unit tests: fills the staging buffers without touching the GPU.</summary>
+    internal void PackForTest(LightBVH bvh)
+    {
+        int floats = InitialDimension * InitialDimension * 4;
+        if (_lightStaging.Length < floats) Array.Resize(ref _lightStaging, floats);
+        if (_nodeStaging.Length < floats) Array.Resize(ref _nodeStaging, floats);
+
+        var slots = bvh.Slots;
+        for (int s = 0; s < slots.Length; s++)
+            WriteSlotToStaging(s, slots[s]);
+
+        var nodes = bvh.Nodes;
+        for (int n = 0; n < nodes.Length; n++)
+            WriteNodeToStaging(n, nodes[n]);
+    }
+
+    /// <summary>Test hook: one staged component of a light's texels, as it will be uploaded.</summary>
+    internal float StagedLightValue(int slot, int component) =>
+        _lightStaging[slot * LightBVH.TexelsPerLight * 4 + component];
+
+    /// <summary>Test hook: one staged component of a node's two texels, as it will be uploaded.</summary>
+    internal float StagedNodeValue(int node, int component) =>
+        _nodeStaging[node * LightBVH.TexelsPerNode * 4 + component];
+
     // ─────────────────────── allocation ───────────────────────
 
     private bool EnsureLightCapacity(int texelsNeeded)
@@ -177,12 +202,14 @@ public sealed class LightBVHTextures : IDisposable
     //                                          bit 2: ShadowEnabled; bit 3: CookieEnabled;
     //                                          bits 8-15: RenderingLayerMask)
     //     +3 : SpotCos, InnerSpotCos, ShadowBias, ShadowNormalBias
-    //     +4 : ShadowStrength, ShadowQuality, ShadowSlotAsFloat, CookieIntensity
+    //     +4 : ShadowStrength, ShadowQuality, ShadowSlot, CookieIntensity
     //     +5 : CookieRect (atlas uv min.xy, size.zw) when CookieEnabled
     //
     //   Node n, linear texel base = n * 2:
-    //     +0 : Min.xyz, Hit (floatBitsToInt to recover signed int)
+    //     +0 : Min.xyz, Hit
     //     +1 : Max.xyz, Miss
+    //
+    // Every integer (TypeAndFlags, ShadowSlot, Hit, Miss) goes through LightDataEncoding.Encode.
 
     private void WriteSlotToStaging(int slot, in LightBVH.SlotInfo s)
     {
@@ -203,10 +230,10 @@ public sealed class LightBVHTextures : IDisposable
         _lightStaging[o + 8] = s.Direction.X;
         _lightStaging[o + 9] = s.Direction.Y;
         _lightStaging[o + 10] = s.Direction.Z;
-        // Pack type (low 2 bits) and shadow-enabled (bit 2) into texel 2.w. Store as raw int
-        // bits via floatBitsToInt round-trip the float-cast-and-int(x + 0.5) approach was
-        // miscompiling on Apple's GLSL->Metal layer for some values, causing point lights to
-        // read as Type == 2 (Spot) and fire the cone falloff over their sphere of influence.
+        // Pack type (low 2 bits) and shadow-enabled (bit 2) into texel 2.w and decode it by
+        // bits. A float-cast-and-int(x + 0.5) round-trip was miscompiling on Apple's
+        // GLSL->Metal layer for some values, causing point lights to read as Type == 2 (Spot)
+        // and fire the cone falloff over their sphere of influence.
         int typeBits = s.Type switch
         {
             LightType.Directional => 0,
@@ -217,7 +244,7 @@ public sealed class LightBVHTextures : IDisposable
         int flags = (s.ShadowEnabled ? 1 : 0) << 2;
         flags |= (s.CookieEnabled ? 1 : 0) << 3;
         flags |= (int)((s.RenderingLayerMask & 0xFFu) << 8);
-        _lightStaging[o + 11] = IntAsFloat(typeBits | flags);
+        _lightStaging[o + 11] = LightDataEncoding.Encode(typeBits | flags);
         // Texel 3 spot uses cosines so the GLSL inner-loop avoids cos() calls.
         float spotCos = s.Type == LightType.Spot ? MathF.Cos(s.SpotAngle * MathF.PI / 180f) : -1f;
         float innerCos = s.Type == LightType.Spot ? MathF.Cos(s.InnerSpotAngle * MathF.PI / 180f) : 1f;
@@ -229,7 +256,7 @@ public sealed class LightBVHTextures : IDisposable
         // so the shader can decide whether this texel is even worth fetching).
         _lightStaging[o + 16] = s.ShadowStrength;
         _lightStaging[o + 17] = s.ShadowQuality;
-        _lightStaging[o + 18] = IntAsFloat(s.ShadowSlot);
+        _lightStaging[o + 18] = LightDataEncoding.Encode(s.ShadowSlot);
         _lightStaging[o + 19] = s.CookieIntensity;
         // Texel 5: cookie atlas UV rect (fetched only when CookieEnabled).
         _lightStaging[o + 20] = s.CookieRect.X;
@@ -246,16 +273,13 @@ public sealed class LightBVHTextures : IDisposable
         _nodeStaging[o + 0] = n.Min.X;
         _nodeStaging[o + 1] = n.Min.Y;
         _nodeStaging[o + 2] = n.Min.Z;
-        _nodeStaging[o + 3] = IntAsFloat(n.Hit);
+        _nodeStaging[o + 3] = LightDataEncoding.Encode(n.Hit);
 
         _nodeStaging[o + 4] = n.Max.X;
         _nodeStaging[o + 5] = n.Max.Y;
         _nodeStaging[o + 6] = n.Max.Z;
-        _nodeStaging[o + 7] = IntAsFloat(n.Miss);
+        _nodeStaging[o + 7] = LightDataEncoding.Encode(n.Miss);
     }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe float IntAsFloat(int i) => *(float*)&i;
 
     // ─────────────────────── upload ───────────────────────
 

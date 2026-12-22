@@ -45,7 +45,11 @@ public sealed class EchoTextFormat : IFileFormat
         return Read(File.ReadAllText(file.FullName));
     }
 
-    public static EchoObject Read(string input)
+    public static EchoObject Read(string input) => Read(input, requireEndOfInput: false);
+
+    /// <summary>Optionally reject anything after the root. Transactional source transforms
+    /// must consume the complete document instead of silently discarding trailing data.</summary>
+    public static EchoObject Read(string input, bool requireEndOfInput)
     {
         StringTagTokenizer parser = new(input.ToCharArray());
 
@@ -54,7 +58,10 @@ public sealed class EchoTextFormat : IFileFormat
 
         try
         {
-            return ReadTag(parser);
+            var result = ReadTag(parser);
+            if (requireEndOfInput && parser.MoveNext())
+                throw new InvalidDataException("Unexpected content after Echo root");
+            return result;
         }
         catch (Exception e)
         {
@@ -330,16 +337,18 @@ public sealed class EchoTextFormat : IFileFormat
     {
         var startPosition = parser.TokenPosition;
 
-        byte[] arr = null;
+        byte[]? arr = null;
         while (parser.MoveNext())
         {
             switch (parser.TokenType)
             {
                 case TextTokenType.EndList:
-                    return new EchoObject(arr!);
+                    return new EchoObject(arr ?? Array.Empty<byte>());
                 case TextTokenType.Separator:
                     continue;
                 case TextTokenType.Value:
+                    if (arr != null)
+                        throw new InvalidDataException($"Multiple byte array payloads at position {parser.TokenPosition}");
                     arr = Convert.FromBase64String(parser.Token.ToString());
                     continue;
                 default:

@@ -5,9 +5,12 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
+using Process = System.Diagnostics.Process;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -141,6 +144,160 @@ public static partial class EditorRuntimeTools
             return new PlaymodeResult(true, Application.IsPlaying, null);
         });
 
+    [McpServerTool(Name = "runtime_input", UseStructuredContent = true)]
+    [Description("Inject deterministic keyboard, mouse or gamepad input into the live editor. action=press|release|tap|reset.")]
+    public static Task<RuntimeInputResult> Input(
+        MainThreadDispatcher dispatcher,
+        [Description("press | release | tap | reset")] string action,
+        [Description("KeyCode name, for example W or Space.")] string? key = null,
+        [Description("Mouse button index, 0 = left.")] int mouseButton = -1,
+        [Description("Gamepad button name.")] string? gamepadButton = null,
+        [Description("Gamepad index.")] int gamepadIndex = 0,
+        [Description("Axis index.")] int axis = -1,
+        [Description("Axis X value.")] float x = 0,
+        [Description("Axis Y value.")] float y = 0,
+        [Description("Trigger value.")] float value = 0,
+        // Nullable rather than float.NaN: a tool's default values go into its JSON schema, which cannot
+        // hold NaN, and the one tool that cannot be described keeps the whole server from starting.
+        [Description("Mouse X position for action=mouse.")] float? mouseX = null,
+        [Description("Mouse Y position for action=mouse.")] float? mouseY = null)
+        => dispatcher.InvokeOnMainThreadAsync(() =>
+        {
+            string normalized = (action ?? string.Empty).Trim().ToLowerInvariant();
+            if (normalized == "reset")
+            {
+                InputInjector.Reset();
+                return new RuntimeInputResult(true, normalized, null);
+            }
+
+            if (key is not null)
+            {
+                if (!Enum.TryParse(key, true, out KeyCode parsedKey))
+                    return new RuntimeInputResult(false, normalized, $"Unknown key '{key}'.");
+                if (normalized == "press") InputInjector.Press(parsedKey);
+                else if (normalized == "release") InputInjector.Release(parsedKey);
+                else if (normalized == "tap") InputInjector.Tap(parsedKey);
+                else return new RuntimeInputResult(false, normalized, "Keyboard action must be press, release or tap.");
+                return new RuntimeInputResult(true, normalized, null);
+            }
+
+            if (mouseButton >= 0 && normalized is "press" or "release")
+            {
+                InputInjector.SetMouseButton(mouseButton, normalized == "press");
+                return new RuntimeInputResult(true, normalized, null);
+            }
+
+            if (normalized is "mouse" or "mousemove" or "mouse-position"
+                && (mouseX is not null || mouseY is not null))
+            {
+                InputInjector.SetMousePosition(new Int2(
+                    (int)MathF.Round(mouseX ?? 0),
+                    (int)MathF.Round(mouseY ?? 0)));
+                return new RuntimeInputResult(true, normalized, null);
+            }
+
+            if (gamepadButton is not null && normalized is "press" or "release")
+            {
+                if (!Enum.TryParse(gamepadButton, true, out GamepadButton parsedButton))
+                    return new RuntimeInputResult(false, normalized, $"Unknown gamepad button '{gamepadButton}'.");
+                InputInjector.SetGamepadButton(gamepadIndex, parsedButton, normalized == "press");
+                return new RuntimeInputResult(true, normalized, null);
+            }
+
+            if (axis >= 0)
+            {
+                InputInjector.SetGamepadAxis(gamepadIndex, axis, new Float2(x, y));
+                if (value != 0) InputInjector.SetGamepadTrigger(gamepadIndex, axis, value);
+                return new RuntimeInputResult(true, normalized, null);
+            }
+
+            return new RuntimeInputResult(false, normalized, "Input event is missing a key, mouseButton, gamepadButton or axis.");
+        });
+
+    [McpServerTool(Name = "runtime_wait", UseStructuredContent = true)]
+    [Description("Wait for live editor frames or realtime seconds before the next runtime assertion or capture.")]
+    public static async Task<RuntimeWaitResult> Wait(
+        [Description("Number of Update frames to wait.")] int frames = 1,
+        [Description("Realtime seconds to wait.")] double seconds = 0)
+    {
+        int count = Math.Clamp(frames, 0, 10000);
+        for (int i = 0; i < count; i++)
+            await XTask.Yield(FrameTiming.Update);
+        if (seconds > 0)
+            await XTask.Delay(TimeSpan.FromSeconds(seconds), DelayType.Realtime);
+        return new RuntimeWaitResult(true, count, seconds, null);
+    }
+
+    [McpServerTool(Name = "runtime_assert", UseStructuredContent = true)]
+    [Description("Assert live runtime state. kind=playing|scene|object-count|no-errors|log-contains.")]
+    public static Task<RuntimeAssertionResult> Assert(
+        MainThreadDispatcher dispatcher,
+        [Description("playing | scene | object-count | no-errors | log-contains")] string kind,
+        [Description("Expected scene name/path or log text.")] string? expected = null,
+        [Description("Minimum object count for kind=object-count.")] int minimum = 0)
+        => dispatcher.InvokeOnMainThreadAsync(() =>
+        {
+            string normalized = (kind ?? string.Empty).Trim().ToLowerInvariant();
+            Scene? scene = Scene.Current;
+            switch (normalized)
+            {
+                case "playing":
+                    return new RuntimeAssertionResult(Application.IsPlaying == (expected is null || bool.Parse(expected)), normalized,
+                        Application.IsPlaying.ToString(), expected ?? "true", null);
+                case "scene":
+                    string actualScene = scene?.Name ?? "(none)";
+                    bool scenePass = expected is null || actualScene.Contains(expected, StringComparison.OrdinalIgnoreCase)
+                        || EditorSceneManager.CurrentScenePath.Contains(expected, StringComparison.OrdinalIgnoreCase);
+                    return new RuntimeAssertionResult(scenePass, normalized, actualScene, expected ?? "any", null);
+                case "object-count":
+                    int count = scene?.AllObjects.Count() ?? 0;
+                    return new RuntimeAssertionResult(count >= minimum, normalized, count.ToString(), $">={minimum}", null);
+                case "no-errors":
+                    var (_, _, entries) = Core.EditorLog.GetRecentEntries(200, "Error");
+                    var (_, _, exceptionEntries) = Core.EditorLog.GetRecentEntries(200, "Exception");
+                    int errors = entries.Length + exceptionEntries.Length;
+                    return new RuntimeAssertionResult(errors == 0, normalized, errors.ToString(), "0", null);
+                case "log-contains":
+                    if (string.IsNullOrWhiteSpace(expected))
+                        return new RuntimeAssertionResult(false, normalized, "", "text", "expected is required");
+                    var (_, _, recent) = Core.EditorLog.GetRecentEntries(200, null);
+                    bool found = recent.Any(e => e.Message.Contains(expected, StringComparison.OrdinalIgnoreCase));
+                    return new RuntimeAssertionResult(found, normalized, found ? "found" : "missing", expected, null);
+                default:
+                    return new RuntimeAssertionResult(false, normalized, "", "supported assertion", $"Unknown assertion kind '{kind}'.");
+            }
+        });
+
+    [McpServerTool(Name = "runtime_capture", UseStructuredContent = true)]
+    [Description("Capture a sequence of live GameView frames as PNGs. Use runtime_input and runtime_wait to drive the scene before capture.")]
+    public static async Task<RuntimeCaptureResult> Capture(
+        MainThreadDispatcher dispatcher,
+        [Description("Number of frames to capture.")] int frames = 1)
+    {
+        int count = Math.Clamp(frames, 1, 120);
+        var paths = new List<string>(count);
+        int width = 0;
+        int height = 0;
+        for (int i = 0; i < count; i++)
+        {
+            ScreenshotResult result = await Screenshot(dispatcher);
+            if (result.Error is not null)
+                return new RuntimeCaptureResult(false, paths, result.Error, paths.Count, width, height,
+                    paths.Count == 0 ? null : HashFile(paths[0]),
+                    paths.Count == 0 ? null : HashFile(paths[^1]));
+            if (result.Path is not null) paths.Add(result.Path);
+            width = result.Width;
+            height = result.Height;
+            if (i + 1 < count) await XTask.Yield(FrameTiming.Update);
+        }
+        return new RuntimeCaptureResult(true, paths, null, paths.Count, width, height,
+            paths.Count == 0 ? null : HashFile(paths[0]),
+            paths.Count == 0 ? null : HashFile(paths[^1]));
+    }
+
+    private static string HashFile(string path)
+        => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+
     [McpServerTool(Name = "runtime_live_scene", UseStructuredContent = true)]
     [Description("The live hierarchy of the currently-loaded scene (root objects + children), read from the running engine.")]
     public static Task<LiveScene> GetLiveScene(
@@ -166,6 +323,13 @@ public static partial class EditorRuntimeTools
             // Surface metrics are sampled through the same bounded profiler path used by the
             // Profiler panel, keeping MCP captures aligned with editor-visible diagnostics.
             EditorSurfaceSample surface = EditorProfiler.SampleNow().Surface;
+            XEngine.Editor.GUI.Panels.GameViewDisplayDiagnostics gameView =
+                XEngine.Editor.GUI.Panels.GameViewPanel.ActiveInstance?.GetDisplayDiagnostics()
+                ?? default;
+            long managedMemoryBytes = GC.GetTotalMemory(forceFullCollection: false);
+            long privateMemoryBytes;
+            using (Process process = Process.GetCurrentProcess())
+                privateMemoryBytes = process.PrivateMemorySize64;
             var history = RenderStats.FrameTimeHistory;
             // Copy the ring buffer in chronological order (oldest-first) for the agent.
             int idx = RenderStats.FrameTimeIndex;
@@ -174,6 +338,8 @@ public static partial class EditorRuntimeTools
             {
                 ordered[i] = history[(idx + i) % history.Length];
             }
+            double cpuP50 = Percentile(ordered, 0.50);
+            double cpuP95 = Percentile(ordered, 0.95);
 
             return new RenderStatsSnapshot(
                 FrameTimeMs: f.FrameTimeMs, ColorPassMs: f.ColorPassMs, ShadowPassMs: f.ShadowPassMs, PostFxMs: f.PostFxMs,
@@ -181,6 +347,7 @@ public static partial class EditorRuntimeTools
                 DrawCalls: f.DrawCalls, InstancedDrawCalls: f.InstancedDrawCalls, Batches: f.Batches,
                 Triangles: f.Triangles, Vertices: f.Vertices,
                 RenderablesCollected: f.RenderablesCollected, RenderablesCulled: f.RenderablesCulled, RenderablesDrawn: f.RenderablesDrawn,
+                LodRenderersHidden: f.LodRenderersHidden,
                 Cameras: f.Cameras,
                 Lights: f.Lights, DirectionalLights: f.DirectionalLights, PointLights: f.PointLights, SpotLights: f.SpotLights,
                 ShadowDrawCalls: f.ShadowDrawCalls, ShadowTriangles: f.ShadowTriangles, ShadowPasses: f.ShadowPasses, ShadowCasters: f.ShadowCasters,
@@ -214,15 +381,64 @@ public static partial class EditorRuntimeTools
                 PresentWaitMs: surface.PresentWaitMs,
                 PresentFps: surface.PresentFps,
                 SustainedFps: surface.SustainedFps,
-                CpuFrameMs: surface.CpuFrameMs);
+                CpuFrameMs: surface.CpuFrameMs,
+                ManagedMemoryBytes: managedMemoryBytes,
+                PrivateMemoryBytes: privateMemoryBytes,
+                ManagedAllocatedBytes: GC.GetAllocatedBytesForCurrentThread(),
+                CpuFrameTimeP50Ms: cpuP50,
+                CpuFrameTimeP95Ms: cpuP95,
+                StaticBatchGroups: f.StaticBatchGroups,
+                StaticBatchInstances: f.StaticBatchInstances,
+                DynamicBatchGroups: f.DynamicBatchGroups,
+                DynamicBatchInstances: f.DynamicBatchInstances,
+                StaticCollectionCacheHits: f.StaticCollectionCacheHits,
+                StaticCollectionCacheBuilds: f.StaticCollectionCacheBuilds,
+                StaticRegistryFullRebuilds: RenderStats.StaticRegistryFullRebuildsTotal,
+                StaticRegistryPartialRebuilds: RenderStats.StaticRegistryPartialRebuildsTotal,
+                StaticInstanceUploadBytes: RenderStats.StaticInstanceUploadBytesTotal,
+                DynamicCollectionCacheHits: f.DynamicCollectionCacheHits,
+                DynamicCollectionCacheBuilds: f.DynamicCollectionCacheBuilds,
+                RenderCollectMs: f.RenderCollectMs,
+                StaticRegistryMs: f.StaticRegistryMs,
+                ComponentCollectMs: f.ComponentCollectMs,
+                MeshRendererCollectMs: f.MeshRendererCollectMs,
+                SkinnedRendererCollectDetailedMs: f.SkinnedRendererCollectDetailedMs,
+                ParticleCollectDetailedMs: f.ParticleCollectDetailedMs,
+                OtherComponentCollectMs: f.OtherComponentCollectMs,
+                LodUpdateMs: f.LodUpdateMs,
+                SkinnedCollectMs: f.SkinnedCollectMs,
+                ParticleCollectMs: f.ParticleCollectMs,
+                SkinningUpdateMs: f.SkinningUpdateMs,
+                BoneTextureUploadMs: f.BoneTextureUploadMs,
+                SkinnedPaletteRows: f.SkinnedPaletteRows,
+                SkinnedPaletteUploads: f.SkinnedPaletteUploads,
+                ReflectionProbeCount: ReflectionProbeManager.Instance.PreparedCount,
+                AmbientReflectionFallback: ReflectionProbeManager.Instance.UsingAmbientFallback,
+                GameViewHasRenderTarget: gameView.HasRenderTarget,
+                GameViewRenderTargetWidth: gameView.RenderTargetWidth,
+                GameViewRenderTargetHeight: gameView.RenderTargetHeight,
+                GameViewDisplayWidth: gameView.DisplayWidth,
+                GameViewDisplayHeight: gameView.DisplayHeight,
+                GameViewDisplayScale: gameView.Scale,
+                GameViewMinFilter: gameView.MinFilter,
+                GameViewMagFilter: gameView.MagFilter);
         });
 
+    private static double Percentile(IReadOnlyList<float> values, double percentile)
+    {
+        if (values.Count == 0) return 0;
+        float[] sorted = values.ToArray();
+        Array.Sort(sorted);
+        int index = Math.Clamp((int)Math.Ceiling(sorted.Length * percentile) - 1, 0, sorted.Length - 1);
+        return sorted[index];
+    }
+
     [McpServerTool(Name = "runtime_render_debug", UseStructuredContent = true)]
-    [Description("Universal Rendering Debugger snapshot from the live pipeline: pass list, RendererFeatures, RTHandle sizes, lighting/cascade counts, CPU overdraw proxy, and Volume stack. Requires a running editor (--serve). Screenshot the panel with runtime_panel_screenshot panelType='XEngine.Editor.GUI.Panels.RenderingDebuggerPanel'.")]
+    [Description("Rendering Debugger snapshot from the live pipeline: pass list, RendererFeatures, RTHandle sizes, lighting/cascade counts, CPU overdraw proxy, and Volume stack. Requires a running editor (--serve). Screenshot the panel with runtime_panel_screenshot panelType='XEngine.Editor.GUI.Panels.RenderingDebuggerPanel'.")]
     public static Task<RenderDebugResult> GetRenderDebug(MainThreadDispatcher dispatcher)
         => dispatcher.InvokeOnMainThreadAsync(() =>
         {
-            RenderingDebugSnapshot snap = RenderingDebugger.Capture(UniversalRenderPipeline.Default);
+            RenderingDebugSnapshot snap = RenderingDebugger.Capture(StandardRenderPipeline.Default);
             var volumes = new RenderDebugVolume[snap.Volumes.Length];
             for (int i = 0; i < snap.Volumes.Length; i++)
             {
@@ -242,7 +458,7 @@ public static partial class EditorRuntimeTools
         });
 
     [McpServerTool(Name = "runtime_frame_debug", UseStructuredContent = true)]
-    [Description("Frame Debugger control + snapshot. action=status|enable|disable|refresh|select|set_scope. select requires eventIndex; set_scope requires scope=game|full (game = Unity-style game rendering only, full = whole frame incl. editor UI). Returns event tree summary and selected event GPU state. Requires --serve. Panel: XEngine.Editor.GUI.Panels.FrameDebuggerPanel.")]
+    [Description("Frame Debugger control + snapshot. action=status|enable|disable|refresh|select|set_scope. select requires eventIndex; set_scope requires scope=game|full (game = game-view rendering only, full = whole frame incl. editor UI). Returns event tree summary and selected event GPU state. Requires --serve. Panel: XEngine.Editor.GUI.Panels.FrameDebuggerPanel.")]
     public static Task<FrameDebugResult> FrameDebug(
         MainThreadDispatcher dispatcher,
         [Description("status | enable | disable | refresh | select | set_scope")] string action = "status",
@@ -431,6 +647,10 @@ public static partial class EditorRuntimeTools
     {
             try
             {
+                PaperRenderer? renderer = null;
+                Paper? paper = null;
+                try
+                {
                 string? page = null;
                 int colon = panelType.IndexOf(':');
                 if (colon >= 0)
@@ -456,12 +676,18 @@ public static partial class EditorRuntimeTools
                     return new ScreenshotResult(null, 0, 0, $"Settings page not found: {page}");
                 }
 
-                using var rt = new RenderTexture(width, height, true, new[] { TextureImageFormat.Color4b });
-                var renderer = new PaperRenderer();
+                // Paper/UI writes linear RGB for an sRGB presentation attachment. Match that
+                // contract here so PNG readback contains display bytes and alpha blends in linear.
+                using var rt = new RenderTexture(width, height, true, new[] { TextureImageFormat.Color4bSrgb });
+                renderer = new PaperRenderer();
                 renderer.Initialize(width, height);
                 renderer.SetRenderTarget(rt.frameBuffer);
 
-                var paper = new Paper(renderer, width, height, new FontAtlasSettings());
+                paper = new Paper(renderer, width, height, new FontAtlasSettings
+                {
+                    EnablePixelGridRasterization = Theming.EditorSettings.Instance.PixelGridFontRasterization
+                });
+                paper.Canvas.EnableFontAtlasRetirement();
                 // A fresh Paper has no fallback chain, so icon glyphs and CJK text would render blank.
                 foreach (Scribe.FontFile fallback in Theming.EditorTheme.FallbackFonts)
                     paper.AddFallbackFont(fallback);
@@ -506,8 +732,14 @@ public static partial class EditorRuntimeTools
                     clear.SetViewport(0, 0, (uint)width, (uint)height);
                     clear.DisableScissor();
                     var background = Theming.EditorTheme.BackgroundColorA;
+                    // Theme bytes are display-authored; clear values, like shader output, are linear.
+                    static float LinearChannel(byte value)
+                    {
+                        float c = value / 255f;
+                        return c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
+                    }
                     clear.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth | ClearFlags.Stencil,
-                        new XEngine.Vector.Color(background.R / 255f, background.G / 255f, background.B / 255f, 1f));
+                        new XEngine.Vector.Color(LinearChannel(background.R), LinearChannel(background.G), LinearChannel(background.B), 1f));
                     Graphics.Submit(clear);
                 }
 
@@ -528,13 +760,22 @@ public static partial class EditorRuntimeTools
                     ImageMagick.StorageType.Char, ImageMagick.PixelMapping.RGBA);
                 using var img = new ImageMagick.MagickImage();
                 img.ReadPixels(data, settings);
-                // No flip here, unlike runtime_screenshot: Paper renders with a top-left origin
-                // projection, so this readback already comes out the right way up. Flipping it
-                // produced upside-down panel captures.
+                // GL readback starts at the bottom row. Modern Paper capture targets already
+                // read back top-down; camera-target preview orientation is a separate contract.
+                if (Graphics.Device?.Backend == Runtime.RHI.GraphicsBackend.OpenGL)
+                    img.Flip();
                 img.Write(path, ImageMagick.MagickFormat.Png32);
 
-                renderer.Dispose();
                 return new ScreenshotResult(path, width, height, null);
+                }
+                finally
+                {
+                    // The capture owns its Canvas and font generations as well as the renderer.
+                    // Release on the main thread after readback, including PNG/output failures;
+                    // do not leave GPU atlas destruction to Texture's finalizer.
+                    if (paper != null) paper.Canvas.Dispose();
+                    else renderer?.Dispose();
+                }
             }
             catch (Exception ex)
             {
@@ -797,6 +1038,25 @@ public static partial class EditorRuntimeTools
         bool IsOpeningProject, bool IsCompiling, bool IsImporting,
         IReadOnlyList<RuntimeTaskView> RunningTasks);
     public sealed record PlaymodeResult(bool Succeeded, bool IsPlayingNow, string? Error);
+    public sealed record RuntimeInputResult(bool Succeeded, string Action, string? Error);
+    public sealed record RuntimeWaitResult(bool Succeeded, int Frames, double Seconds, string? Error);
+    public sealed record RuntimeAssertionResult(bool Passed, string Kind, string Actual, string Expected, string? Error)
+    {
+        /// <summary>Stable assertion identity for evidence and retries.</summary>
+        public string AssertionId => Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes($"{Kind}\n{Expected}")))[..16].ToLowerInvariant();
+
+        public string? FailureReason => Passed ? null : Error ?? $"Expected '{Expected}', actual '{Actual}'.";
+    }
+    public sealed record RuntimeCaptureResult(
+        bool Succeeded,
+        IReadOnlyList<string> Paths,
+        string? Error,
+        int CapturedFrames = 0,
+        int Width = 0,
+        int Height = 0,
+        string? FirstFrameHash = null,
+        string? LastFrameHash = null);
     public sealed record LiveScene(string Name, int TotalObjects, IReadOnlyList<LiveObject> Roots);
     public sealed record LiveObject(string Identifier, string Name, int ChildCount, string Tag, int Layer);
     /// <summary>★ runtime_stats — Live rendering/perf counters from RenderStats.Last + frame-time history.</summary>
@@ -832,7 +1092,53 @@ public static partial class EditorRuntimeTools
         float PresentWaitMs = 0f,
         double PresentFps = 0,
         double SustainedFps = 0,
-        double CpuFrameMs = 0);
+        double CpuFrameMs = 0,
+        long ManagedMemoryBytes = 0,
+        long PrivateMemoryBytes = 0,
+        long ManagedAllocatedBytes = 0,
+        double CpuFrameTimeP50Ms = 0,
+        double CpuFrameTimeP95Ms = 0,
+        /// <summary>Renderers LOD groups left hidden for the camera that collected last.</summary>
+        int LodRenderersHidden = 0,
+        int StaticBatchGroups = 0,
+        int StaticBatchInstances = 0,
+        int DynamicBatchGroups = 0,
+        int DynamicBatchInstances = 0,
+        int StaticCollectionCacheHits = 0,
+        int StaticCollectionCacheBuilds = 0,
+        int StaticRegistryFullRebuilds = 0,
+        int StaticRegistryPartialRebuilds = 0,
+        long StaticInstanceUploadBytes = 0,
+        int DynamicCollectionCacheHits = 0,
+        int DynamicCollectionCacheBuilds = 0,
+        double RenderCollectMs = 0,
+        double StaticRegistryMs = 0,
+        double ComponentCollectMs = 0,
+        double MeshRendererCollectMs = 0,
+        double SkinnedRendererCollectDetailedMs = 0,
+        double ParticleCollectDetailedMs = 0,
+        double OtherComponentCollectMs = 0,
+        double LodUpdateMs = 0,
+        double SkinnedCollectMs = 0,
+        double ParticleCollectMs = 0,
+        double SkinningUpdateMs = 0,
+        double BoneTextureUploadMs = 0,
+        int SkinnedPaletteRows = 0,
+        int SkinnedPaletteUploads = 0,
+        int ReflectionProbeCount = 0,
+        bool AmbientReflectionFallback = false,
+        /// <summary>Whether the active Game View has a live camera render target.</summary>
+        bool GameViewHasRenderTarget = false,
+        /// <summary>Camera image dimensions read from the active Game View render target.</summary>
+        int GameViewRenderTargetWidth = 0,
+        int GameViewRenderTargetHeight = 0,
+        /// <summary>Visible dock-preview rectangle in Paper points.</summary>
+        float GameViewDisplayWidth = 0f,
+        float GameViewDisplayHeight = 0f,
+        /// <summary>Game View scale in target pixels per Paper point.</summary>
+        float GameViewDisplayScale = 0f,
+        string GameViewMinFilter = "Linear",
+        string GameViewMagFilter = "Linear");
     /// <summary>★ runtime_screenshot — PNG capture result (path + dimensions, or error).</summary>
     public sealed record ScreenshotResult(string? Path, int Width, int Height, string? Error);
     /// <summary>★ runtime_selection — selected objects + active, or an error.</summary>
@@ -850,7 +1156,7 @@ public static partial class EditorRuntimeTools
     /// <summary>★ runtime_animation_record_key — stamp a key at playhead or an explicit time.</summary>
     public sealed record AnimationRecordKeyResult(bool Succeeded, float Time, string Path, string Channel, string? Error);
 
-    /// <summary>★ runtime_render_debug — Universal pipeline debugger snapshot.</summary>
+    /// <summary>★ runtime_render_debug — Standard pipeline debugger snapshot.</summary>
     public sealed record RenderDebugResult(
         int DrawCalls, int RenderablesDrawn, int OverdrawProxy,
         int Lights, int DirectionalLights, int PointLights, int SpotLights,

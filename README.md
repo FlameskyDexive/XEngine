@@ -4,42 +4,42 @@
 
 # XEngine
 
-**An AI-native, Unity-like game engine written in pure C# on .NET 10.**
+**An AI-native 2D/3D game engine written in pure C# on .NET 10.**
 
 **English** · [简体中文](README.zh-CN.md)
 
-[![Release](https://img.shields.io/badge/release-V1.0.0f1-blue?style=flat-square)](#-project-status)
+[![Release](https://img.shields.io/badge/release-V1.2.0f2-blue?style=flat-square)](#-project-status)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
 [![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-graphics--rendering)
 
-🎉 **V1.0.0f1 — officially open source under MIT.** First official release.
+🎉 **V1.2.0f2 — officially open source under MIT.** Second official release.
 
 </div>
 
 ---
 
-<img src="docs/readme/editor-overview.png" width="100%" alt="XEngine Editor — Vulkan backend, voxel world from the built-in com.xengine.voxelworld package" />
+<img src="docs/readme/editor-overview.gif" width="100%" alt="XEngine Editor V1.2.0f2 — Vulkan backend, 2D action project with Spine 3.8 skeletal animation and virtual controls" />
 
-<div align="center"><sub>XEngine Editor V1.0.0f1 · Vulkan backend · voxel world from the built-in com.xengine.voxelworld package</sub></div>
+<div align="center"><sub>XEngine Editor V1.2.0f2 · Vulkan backend · 2D action project with Spine 3.8 skeletal animation and virtual controls</sub></div>
 
 ---
 
 ## 🎮 What is XEngine
 
 XEngine is an **open source, MIT-licensed real-time 2D/3D engine** — runtime, editor and toolchain —
-written entirely in modern C# on .NET 10 / CoreCLR. It mirrors the Unity mental model
-(GameObject + MonoBehaviour, Scene/Hierarchy/Inspector/Project/Console/Game views, prefabs, `.meta`
-GUID assets) so Unity developers can move over without relearning the fundamentals — while staying
-small, readable, hackable and free of engine licensing fees.
+written entirely in modern C# on .NET 10 / CoreCLR. It uses a familiar component-based
+mental model (GameObject + MonoBehaviour, Scene/Hierarchy/Inspector/Project/Console/Game views,
+prefabs, `.meta` GUID assets) so developers with experience in component-based engines can get
+productive right away — while staying small, readable, hackable and free of engine licensing fees.
 
-Two things make it more than a Unity clone:
+Two core design choices define it:
 
 - **The engine is designed for AI agents as first-class users.** MCP is built into the kernel, not
   bolted on. An agent can read and edit scenes, assets, animation graphs, shaders and code, run the
   project, take screenshots and verify results — through a typed, risk-classified tool surface.
-- **Every source asset is human-readable text.** Scenes, prefabs, shader graphs, VFX graphs,
+- **Every source asset is human-readable text.** Scenes, prefabs, shader graphs, Effect Graphs,
   timelines and settings are text that `git diff` can show and an agent can safely edit.
 
 ```csharp
@@ -57,22 +57,22 @@ public class Spinner : MonoBehaviour
 }
 ```
 
-**Scale:** ≈680,000 lines of first-party C# across 3,000+ files, exercised by 6,000+ automated
-tests. Full module inventory: **[docs/features.md](docs/features.md)**.
+**Scale:** ≈630,000 lines of first-party C# (≈950,000 total including vendored `ThirdParty/`)
+across 4,200 C# files and 38 built-in packages. Full module inventory: **[docs/features.md](docs/features.md)**.
 
 ## ✨ Highlights
 
-- 🤖 **AI-native by design** — dual MCP channels: 120+ offline host tools (`xengine-cli`) plus 20+
-  in-editor runtime tools (`--serve`), with four-level `RiskLevel`, `dryRun` previews, hash
-  pre-checks, idempotency keys and a provenance journal. 40+ authoring skills in `cli/skills/`.
+- 🤖 **AI-native by design** — dual MCP channels: 127 offline host tools (125 in game-project edition,
+  `xengine-cli`) plus 20+ in-editor runtime tools (`--serve`), with four-level `RiskLevel`, `dryRun`
+  previews, hash pre-checks, idempotency keys and a provenance journal. 47 authoring skills in `cli/skills/`.
 - 📝 **Text-first assets** — `.scene`, `.prefab`, `.shadergraph`, `.vfx`, `.timeline`,
   `.volumeprofile` are all diffable text; merge conflicts are readable and agents can patch
   surgically.
 - 🎨 **One RHI, six backends** — D3D12 · Vulkan · OpenGL · Metal · WebGPU · WebGL2 behind a single
-  abstraction, with a URP-aligned pipeline (Forward+, STP, SSGI, DDGI realtime GI, Virtual
-  Geometry, Shader Graph).
-- ⚡ **Measured performance** — zero-allocation `XTask` async, Roslyn analyzers (PR0001–PR0007)
-  that make hot-path allocation a compile error, performance contract tests, byte-exact screenshot
+  abstraction, with the Standard Render Pipeline (Forward+, STP, SSGI, DDGI / SurfaceCache realtime GI,
+  Virtual Geometry, Shader Graph).
+- ⚡ **Measured performance** — zero-allocation `XTask` async, Roslyn analyzers (PR0001–PR0011)
+  that catch hot-path allocation and misuse at compile time, benchmark harnesses, byte-exact screenshot
   regression.
 - 🧱 **Self-contained third party** — companion libraries vendored as source in `ThirdParty/`;
   NuGet dependencies come from nuget.org only — no private feeds.
@@ -98,10 +98,10 @@ tests. Full module inventory: **[docs/features.md](docs/features.md)**.
 
 | Platform | Status | Notes |
 |---|---|---|
-| **Windows** | ✅ Shipping | Editor and player; D3D12 / Vulkan / OpenGL |
-| **Linux** | ✅ Shipping | Editor and player; Vulkan / OpenGL |
-| **macOS** | ✅ Shipping | Editor and player; Metal backend in bring-up |
-| **Android** | ✅ Shipping | APK / AAB build and `--build-and-run` deployment, Vulkan with realtime shadows |
+| **Windows** | ✅ Shipping | `.exe` installer and `.zip`; editor and player (D3D12 / Vulkan / OpenGL; `wgpu_native` ships on `win-x64`) |
+| **Linux** | ✅ Shipping | Editor `.zip` and player (Vulkan / OpenGL); `linux-arm64` omits FFmpeg |
+| **macOS** | ✅ Shipping | Editor `.app.zip` (unsigned — clear Gatekeeper quarantine on first launch); player & Metal backend in bring-up |
+| **Android** | ✅ Shipping | Prebuilt Runtime payloads ship with the editor (`ExportProject` + direct APK / AAB, CoreCLR & NativeAOT) and `--build-and-run` with Vulkan; macOS host APK pipeline implemented (device validation pending on Mac) |
 | **HarmonyOS** | 🔧 In progress | Vulkan RHI baseline, NAPI host, Hvigor project generation, HAP/APP packaging; compatibility acceptance ongoing |
 | **WeChat / Douyin mini games** | 🔧 In progress | Mini-game project generation, WASM loading ABI, subpackage CDN; renders in WeChat DevTools |
 | **iOS** | 🔧 In progress | Build pipeline skeleton in place; blocked on the Metal backend |
@@ -117,9 +117,10 @@ tests. Full module inventory: **[docs/features.md](docs/features.md)**.
 XEngine.sln                            # abbreviated — open it for the full project graph
 ├── XEngine.Runtime/                   # Runtime core — shippable standalone, zero editor dependencies
 ├── XEngine.Editor/ (+ .UI, .UI.Rendering)   # Editor executable and UI framework
-├── XEngine.Runtime.Test/ · XEngine.Editor.Test/ · XHub/ (+ Test)
+├── XHub/                              # Standalone project & version manager (Windows)
+├── Installer/                         # Windows installer scripts
 ├── Tools/                             # Analyzers · Ai.Host (MCP CLI) · Ai.Server · Ai.Gateway ·
-│                                      # Data.Provenance · PackageRegistry · platform toolchains
+│                                      # Data.Provenance · PackageRegistry · Benchmarks · ffmpeg · platform toolchains
 ├── Packages/                          # 38 first-party packages (com.xengine.*)
 ├── ThirdParty/                        # Vendored source: Echo · Vector · Paper/Origami · Quill/Scribe ·
 │                                      # Clay · Photonic/Unwrapper · Jitter2 · Slang · Rosetta · DotRecast
@@ -146,11 +147,13 @@ workflow. NuGet dependencies resolve from nuget.org; companion libraries are ven
 
 ## 📌 Project status
 
-**V1.0.0f1 — first official open source release.** Runtime, editor, renderer, physics, audio,
-animation, UI and asset pipeline are all rewritten and exercised by 6,000+ automated tests. APIs
-will still change, some subsystems (Metal, WebGPU/WebGL2, iOS, HarmonyOS acceptance) are in
-bring-up, and the ecosystem is young. It is meant for people who want to build with — or on — an
-engine they can read end to end.
+**V1.2.0f2 — second official open source release.** Runtime, editor, renderer, physics, audio,
+animation, UI, asset pipeline, standalone packaging, and AI tooling are open source (test suites are
+kept outside the public source snapshot). Release artifacts include Windows `.exe` installer / `.zip`,
+Linux `.zip`, and macOS `.app.zip` editor builds with prebuilt Android Runtime payloads. APIs may still
+evolve and some subsystems (Metal, WebGPU/WebGL2, iOS, HarmonyOS acceptance, macOS Android APK device
+validation) are still in progress. It is meant for people who want to build with — or on — an engine
+they can read end to end.
 
 ## 🧭 Roadmap
 
@@ -181,9 +184,9 @@ analyzer rule or widen an allow-list without benchmark evidence and matching tes
   Origami, Quill, Scribe, Clay, Vector, Photonic, Unwrapper, Rosetta and Slang are vendored as
   source under `ThirdParty/`.
 - **[Raylib](https://github.com/raysan5/raylib)** — Prowl's early foundation.
-- Design references: [YooAsset](https://github.com/tuyoogame/YooAsset) (Apache 2.0) and Unity
-  ScriptableBuildPipeline inspired the AssetBundle system's design (independently reimplemented
-  under MIT).
+- Design references: the AssetBundle system and asset management layer were independently
+  reimplemented under MIT with reference to the **design** (not the source or type names) of
+  [YooAsset](https://github.com/tuyoogame/YooAsset) (Apache 2.0).
 
 Key dependencies: Silk.NET, Vortice.Direct3D12, Jitter Physics 2, Box2D.NET, Magick.NET, Slang,
 K4os.Compression.LZ4, DotRecast, spine-csharp. Full notices:

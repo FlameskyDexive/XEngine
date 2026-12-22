@@ -81,14 +81,21 @@ public static class SpriteGeometry
         if (bt + bb > h && bt + bb > 0f) scale = MathF.Min(scale, h / (bt + bb));
         bl *= scale; bt *= scale; br *= scale; bb *= scale;
 
+        // Flipping a 9-slice swaps left/right (or top/bottom) border widths and reverses the UV grid
+        // across the whole 9-slice instead of mirroring each individual cell in place.
+        float leftW = request.FlipX ? br : bl;
+        float rightW = request.FlipX ? bl : br;
+        float bottomH = request.FlipY ? bt : bb;
+        float topH = request.FlipY ? bb : bt;
+
         float x0 = -request.Pivot.X * w;
         float y0 = -request.Pivot.Y * h;
         float x3 = x0 + w;
         float y3 = y0 + h;
-        float x1 = x0 + bl;
-        float x2 = x3 - br;
-        float y1 = y0 + bb;
-        float y2 = y3 - bt;
+        float x1 = x0 + leftW;
+        float x2 = x3 - rightW;
+        float y1 = y0 + bottomH;
+        float y2 = y3 - topH;
 
         float u0 = SpriteU0(request), u3 = SpriteU1(request);
         float v0 = SpriteV0(request), v3 = SpriteV1(request);
@@ -106,8 +113,8 @@ public static class SpriteGeometry
 
         ReadOnlySpan<float> xs = stackalloc[] { x0, x1, x2, x3 };
         ReadOnlySpan<float> ys = stackalloc[] { y0, y1, y2, y3 };
-        ReadOnlySpan<float> us = stackalloc[] { u0, u1, u2, u3 };
-        ReadOnlySpan<float> vs = stackalloc[] { v0, v1, v2, v3 };
+        ReadOnlySpan<float> us = request.FlipX ? stackalloc[] { u3, u2, u1, u0 } : stackalloc[] { u0, u1, u2, u3 };
+        ReadOnlySpan<float> vs = request.FlipY ? stackalloc[] { v3, v2, v1, v0 } : stackalloc[] { v0, v1, v2, v3 };
 
         int quad = 0;
         for (int row = 0; row < 3; row++)
@@ -117,7 +124,7 @@ public static class SpriteGeometry
                 EmitQuad(vertices, uvs, indices, quad * 4, quad * 6,
                     xs[col], ys[row], xs[col + 1], ys[row + 1],
                     us[col], vs[row], us[col + 1], vs[row + 1],
-                    request.FlipX, request.FlipY);
+                    flipX: false, flipY: false);
                 quad++;
             }
         }
@@ -125,10 +132,19 @@ public static class SpriteGeometry
 
     private static void BuildTiled(in SpriteGeometryRequest request, float w, float h, float tileW, float tileH, out Float3[] vertices, out Float2[] uvs, out ushort[] indices)
     {
+        const int MaxTiledQuads = 16383; // ushort index limit (16383 * 4 = 65532 < 65535)
         if (tileW <= 0f) tileW = w;
         if (tileH <= 0f) tileH = h;
         int tilesX = Math.Max(1, (int)MathF.Ceiling(w / tileW));
         int tilesY = Math.Max(1, (int)MathF.Ceiling(h / tileH));
+        if ((long)tilesX * tilesY > MaxTiledQuads)
+        {
+            float shrink = MathF.Sqrt(MaxTiledQuads / (float)((long)tilesX * tilesY));
+            tilesX = Math.Max(1, (int)(tilesX * shrink));
+            tilesY = Math.Max(1, (int)(tilesY * shrink));
+            tileW = w / tilesX;
+            tileH = h / tilesY;
+        }
         int quads = tilesX * tilesY;
         vertices = new Float3[quads * 4];
         uvs = new Float2[quads * 4];
@@ -145,15 +161,17 @@ public static class SpriteGeometry
             float y0 = originY + ty * tileH;
             float y1 = MathF.Min(y0 + tileH, originY + h);
             float vScale = tileH > 0f ? (y1 - y0) / tileH : 1f;
-            float tv1 = v0 + (v1 - v0) * vScale;
+            float tv0 = request.FlipY ? v1 : v0;
+            float tv1 = request.FlipY ? v1 - (v1 - v0) * vScale : v0 + (v1 - v0) * vScale;
             for (int tx = 0; tx < tilesX; tx++)
             {
                 float x0 = originX + tx * tileW;
                 float x1 = MathF.Min(x0 + tileW, originX + w);
                 float uScale = tileW > 0f ? (x1 - x0) / tileW : 1f;
-                float tu1 = u0 + (u1 - u0) * uScale;
+                float tu0 = request.FlipX ? u1 : u0;
+                float tu1 = request.FlipX ? u1 - (u1 - u0) * uScale : u0 + (u1 - u0) * uScale;
                 EmitQuad(vertices, uvs, indices, quad * 4, quad * 6,
-                    x0, y0, x1, y1, u0, v0, tu1, tv1, request.FlipX, request.FlipY);
+                    x0, y0, x1, y1, tu0, tv0, tu1, tv1, flipX: false, flipY: false);
                 quad++;
             }
         }

@@ -3,6 +3,8 @@
 
 using System;
 
+using XEngine.Echo;
+
 namespace XEngine.Runtime.Resources;
 
 /// <summary>
@@ -25,9 +27,16 @@ public abstract class Texture : EngineObject
     private TextureMin _minFilter;
     private TextureMag _magFilter;
     private TextureWrap _wrapMode;
+    private float _mipBias;
+    private int _anisoLevel;
+    private bool _hasAuthoredSampler;
     public TextureMin MinFilter { get { EnsureNotDisposed(); return _minFilter; } protected set => _minFilter = value; }
     public TextureMag MagFilter { get { EnsureNotDisposed(); return _magFilter; } protected set => _magFilter = value; }
     public TextureWrap WrapMode { get { EnsureNotDisposed(); return _wrapMode; } protected set => _wrapMode = value; }
+    /// <summary>Texture mip selection bias in mip levels. Unity's importer uses negative values to retain detail.</summary>
+    public float MipBias { get { EnsureNotDisposed(); return _mipBias; } private set => _mipBias = value; }
+    /// <summary>Requested anisotropic filtering level. Backends clamp to their supported limit.</summary>
+    public int AnisoLevel { get { EnsureNotDisposed(); return _anisoLevel; } private set => _anisoLevel = value; }
 
     private readonly TextureImageFormat _imageFormat;
     /// <summary>The format for this <see cref="Texture"/>'s image.</summary>
@@ -79,6 +88,8 @@ public abstract class Texture : EngineObject
         _minFilter = DefaultMinFilter;
         _magFilter = DefaultMagFilter;
         _wrapMode = TextureWrap.Repeat;
+        _mipBias = 0f;
+        _anisoLevel = 1;
     }
 
     /// <summary>
@@ -92,6 +103,38 @@ public abstract class Texture : EngineObject
         Graphics.SetTextureFilters(_handle, minFilter, magFilter);
         _minFilter = minFilter;
         _magFilter = magFilter;
+    }
+
+    /// <summary>Sets the importer-authored mip bias and anisotropic filtering request.</summary>
+    public void SetTextureSamplerParameters(float mipBias, int anisoLevel)
+    {
+        EnsureNotDisposed();
+        mipBias = float.IsFinite(mipBias) ? Math.Clamp(mipBias, -16f, 16f) : 0f;
+        anisoLevel = Math.Clamp(anisoLevel, 1, 16);
+        if (_hasAuthoredSampler && _mipBias == mipBias && _anisoLevel == anisoLevel)
+            return;
+
+        Graphics.SetTextureSamplerParameters(_handle, mipBias, anisoLevel);
+        _mipBias = mipBias;
+        _anisoLevel = anisoLevel;
+        _hasAuthoredSampler = true;
+    }
+
+    private protected void WriteSamplerParameters(EchoObject data)
+    {
+        if (!_hasAuthoredSampler)
+            return;
+
+        data.Add("MipBias", new EchoObject(_mipBias));
+        data.Add("AnisoLevel", new EchoObject(_anisoLevel));
+    }
+
+    private protected void ReadSamplerParameters(EchoObject data)
+    {
+        bool hasBias = data.TryGet("MipBias", out var mipBias);
+        bool hasAniso = data.TryGet("AnisoLevel", out var anisoLevel);
+        if (hasBias || hasAniso)
+            SetTextureSamplerParameters(hasBias ? mipBias!.FloatValue : 0f, hasAniso ? anisoLevel!.IntValue : 1);
     }
 
     /// <summary>
@@ -112,13 +155,14 @@ public abstract class Texture : EngineObject
 
     public override void OnDispose()
     {
-        _handle.Dispose();
+        _handle?.Dispose();
     }
 
     // Safety net: once nothing references this Texture, the idle-timeout sweep in
     // EditorAssetBackend/PlayerAssetBackend no longer keeps it alive either, so something must
-    // still free the GPU handle. Handle.Dispose() only enqueues a thread-safe render-thread command
-    // (see GraphicsTexture.Dispose), so calling it from the finalizer thread is safe.
+    // still free the GPU handle. Modern backends may execute submissions on their caller's
+    // thread, so a GPU-owned texture must retire on the engine's graphics drain, never here.
+    // Queue the Texture itself to preserve OnDispose and EngineObject's once-only semantics.
     //
     // Finalizers must never throw: an unhandled exception here tears down GC.RunFinalizers and
     // terminates the whole process (observed in the wild as "Object reference not set..." at
@@ -126,7 +170,11 @@ public abstract class Texture : EngineObject
     // handle leaking once at shutdown is harmless compared to killing the editor.
     ~Texture()
     {
-        try { Dispose(); }
+        try
+        {
+            if (Graphics.IsHeadless) Dispose();
+            else Graphics.DeferDispose(this);
+        }
         catch { /* GPU handle may leak once at shutdown; never crash the process from a finalizer. */ }
     }
 

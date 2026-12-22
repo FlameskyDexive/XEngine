@@ -31,8 +31,19 @@ public sealed class RenderContext : IDisposable
     public Texture2D GiAlbedoTexture { get; set; }
 
     public Camera Camera { get; set; }
+    /// <summary>Renderables and lights collected for this camera frame. Surface Cache uses these
+    /// lists to seed world-space patch updates without walking the scene a second time.</summary>
+    public IReadOnlyList<IRenderable>? Renderables { get; set; }
+    public IReadOnlyList<IRenderableLight>? Lights { get; set; }
     public int Width { get; set; }
     public int Height { get; set; }
+
+    /// <summary>Whether the camera target is the editor/player presentation surface. Post-process
+    /// row-origin handling differs for an offscreen capture target.</summary>
+    public bool PublishTargetColorEncoding { get; set; }
+
+    /// <summary>Whether post-processing preserves destination alpha instead of forcing opaque alpha = 1.</summary>
+    public bool AllowPostProcessAlphaOutput { get; set; }
 
     public RenderStage CurrentStage { get; set; }
 
@@ -40,15 +51,20 @@ public sealed class RenderContext : IDisposable
 
     /// <summary>
     /// Replaces the scene color buffer with a new one (e.g., for HDR to LDR conversion).
-    /// Only allowed during PostProcess stage.
+    /// Only allowed during PostProcess stage. Preserves incoming color encoding across pooled
+    /// buffers; an effect that encodes RGB must set the returned texture's Srgb flag afterwards.
     /// </summary>
     public RenderTexture ReplaceSceneColor(RenderTexture newBuffer)
     {
         if (CurrentStage != RenderStage.PostProcess)
             throw new InvalidOperationException("ReplaceSceneColor can only be called during PostProcess stage");
 
-        if (SceneColor != null && !_replacedRTs.Contains(SceneColor))
-            _replacedRTs.Add(SceneColor);
+        if (SceneColor != null)
+        {
+            newBuffer.MainTexture.Srgb = SceneColor.MainTexture.Srgb;
+            if (!_replacedRTs.Contains(SceneColor))
+                _replacedRTs.Add(SceneColor);
+        }
 
         SceneColor = newBuffer;
         return newBuffer;
@@ -64,7 +80,11 @@ public sealed class RenderContext : IDisposable
         SceneColor = null!;
         GiAlbedoTexture = null;
         Camera = null!;
+        Renderables = null;
+        Lights = null;
         Width = 0;
         Height = 0;
+        PublishTargetColorEncoding = false;
+        AllowPostProcessAlphaOutput = false;
     }
 }

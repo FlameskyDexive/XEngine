@@ -67,6 +67,7 @@ public static class AssetCollector
             // All assets
             foreach (var entry in db.GetAllEntries())
             {
+                if (entry.IsFolder) continue;
                 allAssets.Add(entry.Guid);
                 if (entry.SubAssets != null)
                     foreach (var sub in entry.SubAssets)
@@ -77,6 +78,7 @@ public static class AssetCollector
         // Always include Resources/ folder assets regardless of dependency mode
         foreach (var entry in db.GetAllEntries())
         {
+            if (entry.IsFolder) continue;
             if (IsResourcesAsset(entry.Path))
             {
                 allAssets.Add(entry.Guid);

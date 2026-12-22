@@ -11,6 +11,10 @@ namespace XEngine.Editor.Projects;
 public class Project
 {
     private ProjectDirectoryLease? _directoryLease;
+    private ProjectFolderFavorites? _folderFavorites;
+    internal ProjectFolderFavorites FolderFavorites => _folderFavorites ??= new(RootPath);
+    private ProjectSavedSearches? _savedSearches;
+    internal ProjectSavedSearches SavedSearches => _savedSearches ??= new(RootPath);
     public static Project? Current { get; private set; }
 
     public string Name { get; private set; }
@@ -20,6 +24,9 @@ public class Project
     public string AssetsPath => Path.Combine(RootPath, "Assets");
     public string LibraryPath => Path.Combine(RootPath, "Library");
     public string CachePath => Path.Combine(RootPath, "Library", "cache");
+    public string PlatformCachePath => Path.Combine(CachePath, "platforms");
+    public string PlatformCacheBlobsPath => Path.Combine(PlatformCachePath, "blobs");
+    public string PlatformCacheTargetsPath => Path.Combine(PlatformCachePath, "targets");
     public string ThumbnailsPath => Path.Combine(RootPath, "Library", "thumbnails");
     public string ProjectSettingsPath => Path.Combine(RootPath, "ProjectSettings");
     public string PackagesPath => Path.Combine(RootPath, "Packages");
@@ -63,7 +70,7 @@ public class Project
         {
             project.EnsureDirectories();
             project.WriteXEngineFile();
-            UniversalProjectTemplate.Seed(project);
+            StandardProjectTemplate.Seed(project);
 
             // Create a default .gitignore
             string gitignore = Path.Combine(rootPath, ".gitignore");
@@ -180,6 +187,9 @@ public class Project
     /// </param>
     public void SetActive(bool addToRecent = true)
     {
+        // Reopening/switching project instances must reload user settings saved since this
+        // instance last owned the editor. All visible browsers resolve the active Project.
+        if (!ReferenceEquals(Current, this)) { _folderFavorites = null; _savedSearches = null; }
         Current = this;
         if (addToRecent)
             RecentProjects.AddRecent(RootPath, Name);

@@ -1,6 +1,7 @@
 // This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
@@ -21,9 +22,6 @@ namespace XEngine.Runtime;
 [GenerateSerializer]
 public partial class SpriteRenderer : MonoBehaviour
 {
-    /// <summary>Sorting-order spacing along Z (world units) so higher orders sort in front for the transparent queue.</summary>
-    private const float SortBias = 0.0001f;
-
     public AssetRef<Sprite> Sprite;
 
     /// <summary>Tint multiplied into the sprite. Baked into vertex color.</summary>
@@ -41,17 +39,82 @@ public partial class SpriteRenderer : MonoBehaviour
     /// <summary>Optional material override. Defaults to the built-in unlit alpha-blended sprite material.</summary>
     public AssetRef<Material> Material;
 
-    /// <summary>Named sorting bucket. Combined with <see cref="SortingOrder"/> for transparent ordering.</summary>
+    /// <summary>Named sorting bucket ID. Combined with <see cref="SortingOrder"/> for transparent ordering.</summary>
     public int SortingLayer;
 
-    /// <summary>Higher values render in front of lower ones (applied as a small Z bias for the transparent queue).</summary>
+    /// <summary>Higher values render in front of lower ones within the same <see cref="SortingLayer"/>.</summary>
     public int SortingOrder;
+
+    /// <summary>Named sorting layer convenience accessor backed by <see cref="SortingLayer"/>.</summary>
+    public string SortingLayerName
+    {
+        get => Rendering.SortingLayer.IDToName(SortingLayer);
+        set => SortingLayer = Rendering.SortingLayer.NameToID(value);
+    }
+
+    /// <summary>Controls how this sprite interacts with active <see cref="SpriteMask"/> stencil regions.</summary>
+    public SpriteMaskInteraction MaskInteraction = SpriteMaskInteraction.None;
 
     /// <summary>Which rendering layers this renderer belongs to. Independent of <see cref="GameObject.LayerIndex"/>.</summary>
     public RenderingLayerMask RenderingLayers = RenderingLayerMask.Everything;
 
     [System.NonSerialized] private Mesh? _mesh;
     [System.NonSerialized] private PropertyState? _props;
+    [System.NonSerialized] private PropertyState? _propertyBlock;
+
+    /// <summary>Assigns a per-renderer <see cref="MaterialPropertyBlock"/> snapshot. Pass null or an empty block to clear.</summary>
+    public void SetPropertyBlock(MaterialPropertyBlock? properties)
+    {
+        _propertyBlock = properties == null || properties.IsEmpty
+            ? null
+            : MaterialPropertyBlock.CloneDeep(properties.State);
+    }
+
+    /// <summary>Copies the current renderer-level property block into <paramref name="properties"/>.</summary>
+    public void GetPropertyBlock(MaterialPropertyBlock properties)
+    {
+        ArgumentNullException.ThrowIfNull(properties);
+        properties.CopyFrom(_propertyBlock);
+    }
+
+    /// <summary>True when a non-empty <see cref="MaterialPropertyBlock"/> is active on this sprite renderer.</summary>
+    public bool HasPropertyBlock() => _propertyBlock != null && !_propertyBlock.IsEmpty;
+
+    internal PropertyState GetOrCreatePropertyBlockState() => _propertyBlock ??= new PropertyState();
+
+    /// <summary>World-space axis-aligned bounding box of this sprite (for ray/overlap checks such as foreground fade).</summary>
+    public AABB WorldBounds
+    {
+        get
+        {
+            Sprite? sprite = Sprite.Res;
+            if (sprite == null || sprite.Rect.Width <= 0 || sprite.Rect.Height <= 0)
+                return new AABB(Transform.Position, Transform.Position);
+
+            float ppu = sprite.PixelsPerUnit > 0f ? sprite.PixelsPerUnit : 100f;
+            float w = Size.X > 0f ? Size.X : sprite.Rect.Width / ppu;
+            float h = Size.Y > 0f ? Size.Y : sprite.Rect.Height / ppu;
+            Float2 pivot = sprite.Pivot;
+            float x0 = -pivot.X * w, y0 = -pivot.Y * h;
+            float x1 = (1f - pivot.X) * w, y1 = (1f - pivot.Y) * h;
+
+            Float4x4 world = Transform.LocalToWorldMatrix;
+            Float3 a = Float4x4.TransformPoint(new Float3(x0, y0, 0f), world);
+            Float3 b = Float4x4.TransformPoint(new Float3(x1, y0, 0f), world);
+            Float3 c = Float4x4.TransformPoint(new Float3(x1, y1, 0f), world);
+            Float3 d = Float4x4.TransformPoint(new Float3(x0, y1, 0f), world);
+
+            Float3 min = new(
+                Maths.Min(Maths.Min(a.X, b.X), Maths.Min(c.X, d.X)),
+                Maths.Min(Maths.Min(a.Y, b.Y), Maths.Min(c.Y, d.Y)),
+                Maths.Min(Maths.Min(a.Z, b.Z), Maths.Min(c.Z, d.Z)));
+            Float3 max = new(
+                Maths.Max(Maths.Max(a.X, b.X), Maths.Max(c.X, d.X)),
+                Maths.Max(Maths.Max(a.Y, b.Y), Maths.Max(c.Y, d.Y)),
+                Maths.Max(Maths.Max(a.Z, b.Z), Maths.Max(c.Z, d.Z)));
+            return new AABB(min, max);
+        }
+    }
 
     // Snapshot of the inputs the baked mesh was built from, so we only rebuild when something changes.
     [System.NonSerialized] private Sprite? _bakedSprite;
@@ -73,7 +136,7 @@ public partial class SpriteRenderer : MonoBehaviour
         s_defaultLitMaterial ??= new Material(Shader.LoadDefault(DefaultShader.SpriteLit));
 
     internal static Material ResolveDefaultMaterial()
-        => UniversalRenderPipeline.ActiveRendererKind == RendererKind.Renderer2D
+        => StandardRenderPipeline.ActiveRendererKind == RendererKind.Renderer2D
             ? DefaultSpriteLitMaterial
             : DefaultSpriteMaterial;
 
@@ -109,13 +172,16 @@ public partial class SpriteRenderer : MonoBehaviour
             }
         }
 
-        SpriteSorting.Resolve(this, out int layer, out int order);
+        if (_propertyBlock != null && !_propertyBlock.IsEmpty)
+            _props.ApplyOverride(_propertyBlock);
+
+        RenderableSortKey sortKey = SpriteSorting.ResolveSortKey(this, SortingLayer, SortingOrder);
         Float4x4 world = Transform.LocalToWorldMatrix;
-        if (layer != 0 || order != 0)
-            world *= Float4x4.CreateTranslation(new Float3(0, 0, (layer * 1000 + order) * SortBias));
 
         var spriteRenderable = new MeshRenderable(_mesh, mat, world, GameObject.LayerIndex, _props,
-            renderingLayerMask: RenderingLayers.Mask);
+            renderingLayerMask: RenderingLayers.Mask,
+            sortKey: sortKey,
+            maskInteraction: MaskInteraction);
         spriteRenderable.SetOwner(GameObject);
         renderables.Add(spriteRenderable);
     }
@@ -177,12 +243,22 @@ public partial class SpriteRenderer : MonoBehaviour
 
         _mesh ??= new Mesh();
         var colors = new Color32[verts.Length];
+        var normals = new Float3[verts.Length];
+        var tangents = new Float4[verts.Length];
         Color32 tint = (Color32)Color;
-        for (int i = 0; i < colors.Length; i++)
+        var defaultNormal = new Float3(0f, 0f, -1f);
+        var defaultTangent = new Float4(1f, 0f, 0f, 1f);
+        for (int i = 0; i < verts.Length; i++)
+        {
             colors[i] = tint;
+            normals[i] = defaultNormal;
+            tangents[i] = defaultTangent;
+        }
 
         _mesh.Vertices = verts;
         _mesh.UV = uvs;
+        _mesh.Normals = normals;
+        _mesh.Tangents = tangents;
         _mesh.Colors32 = colors;
         _mesh.Indices = idx;
         _mesh.RecalculateBounds();

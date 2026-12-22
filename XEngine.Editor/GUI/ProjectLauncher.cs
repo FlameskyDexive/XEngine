@@ -252,24 +252,24 @@ public static class ProjectLauncher
             })
             .ItemRender((i, ctx) =>
             {
-                LangChip(P, $"pl_lang_r{i}_tag", LocaleHelper.Tags[i], font);
+                LangChip(P, $"pl_lang_r{i}_tag", LocaleHelper.Tags[i], font, ctx.TextColor);
                 P.Box($"pl_lang_r{i}_nm").IsNotInteractable()
                     .Text(LocaleHelper.Names[i], font).FontSize(12.5f * TS)
-                    .TextColor(ctx.IsSelected ? EditorTheme.Ink500 : EditorTheme.Ink300).Alignment(TextAlignment.MiddleLeft);
+                    .TextColor(ctx.TextColor).Alignment(TextAlignment.MiddleLeft);
                 if (ctx.IsSelected)
                     P.Box($"pl_lang_r{i}_ck").Width(16).IsNotInteractable()
-                        .Icon(P, new EditorGlyphIcon(EditorIcons.Check, weight: GlyphWeight.Solid), EditorTheme.Accent, size: 11f);
+                        .Icon(P, new EditorGlyphIcon(EditorIcons.Check, weight: GlyphWeight.Solid), ctx.TextColor, size: 11f);
             })
             .Show();
     }
 
     // Small pill showing a language's region tag (e.g. "US"), sized to its text.
-    private static void LangChip(Paper P, string id, string text, Scribe.FontFile font)
+    private static void LangChip(Paper P, string id, string text, Scribe.FontFile font, Color? textColor = null)
     {
         P.Box(id).Width(UnitValue.Auto).Height(17).Rounded(5).Margin(5, 5, UnitValue.StretchOne, UnitValue.StretchOne).Padding(6, 6, 0, 0)
             .BackgroundColor(Col(255, 255, 255, 0.06f)).BorderColor(EditorTheme.BorderSoft).BorderWidth(1)
             .IsNotInteractable()
-            .Text(text, font).FontSize(9.5f * TS).TextColor(EditorTheme.Ink300).Alignment(TextAlignment.MiddleCenter);
+            .Text(text, font).FontSize(9.5f * TS).TextColor(textColor ?? EditorTheme.Ink300).Alignment(TextAlignment.MiddleCenter);
     }
 
     private static void TabChip(Paper P, string label, int index)

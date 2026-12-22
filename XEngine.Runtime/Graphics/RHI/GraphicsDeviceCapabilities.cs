@@ -17,6 +17,11 @@ public sealed class GraphicsDeviceCapabilities
     public bool SupportsCompute { get; init; }
     public bool SupportsGeometryShader { get; init; }
 
+    /// <summary>True when the backend can rasterize triangle fill as wireframe. Required by the
+    /// Scene view's Wireframe and Shaded Wireframe modes; unsupported backends must not silently
+    /// turn those modes into solid rendering.</summary>
+    public bool SupportsWireframeRasterization { get; init; }
+
     /// <summary>
     /// Multisample counts usable for color render targets, as a bitmask in which the bit whose
     /// value equals the sample count is set: 1 = 1×, 2 = 2×, 4 = 4×, 8 = 8×, 16 = 16×. This is the

@@ -19,7 +19,7 @@ namespace XEngine.Runtime.Backends.OpenGL;
 /// lifetime, and <see cref="OpenGLCommandExecutor"/>. Preserves the historical
 /// <c>Graphics</c> submit / frame-end semantics.
 /// </summary>
-public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentationSurfaceLifecycle
+public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPresentationSurfaceLifecycle
 {
     private readonly GraphicsDeviceOptions _options;
     private OpenGLCommandExecutor? _executor;
@@ -64,6 +64,7 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
     public GraphicsDeviceCapabilities Capabilities => _capabilities;
 
     public bool IsInitialized => _initialized;
+    public bool IsSwapchainSrgb => _surface != null;
 
     /// <summary>Time the main thread spent blocked in <see cref="EndFrame()"/> last frame.</summary>
     internal float LastFrameWaitMs => _lastFrameWaitMs;
@@ -113,28 +114,11 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
                 "OpenGLGraphicsDevice currently requires a SilkWindowSurface (Silk.NET IWindow).");
 
         _gl = GL.GetApi(silkWindow);
-        _executor = new OpenGLCommandExecutor(_gl);
+        _executor = new OpenGLCommandExecutor(_gl, DeleteFramebufferAcrossContexts,
+            DeleteVertexArrayAcrossContexts, _containerLifetime);
+        _contexts.Add(new ContextState(_surface, _executor));
 
-        bool debug = PendingDebug || _options.Debug || _options.EnableValidation;
-        if (debug && OperatingSystem.IsWindows())
-        {
-            _gl.DebugMessageCallback(DebugCallback, null);
-            _gl.Enable(EnableCap.DebugOutput);
-            _gl.Enable(EnableCap.DebugOutputSynchronous);
-        }
-
-        _gl.Enable(EnableCap.LineSmooth);
-
-        // Seamless cubemap filtering removes the visible face seams when sampling a
-        // cubemap with linear/trilinear filtering. Required for clean reflection-probe
-        // and prefiltered-environment sampling.
-        _gl.Enable(EnableCap.TextureCubeMapSeamless);
-
-        // Match Vulkan's sRGB swapchain: the Vulkan backend selects B8G8R8A8_SRGB which auto-encodes
-        // linear shader output to sRGB on present. Without this, OpenGL displays raw linear values,
-        // making midtones darker/desaturated (bluish cast) compared to Vulkan's correct sRGB curve.
-        // GL_FRAMEBUFFER_SRGB = 0x8DB9
-        _gl.Enable((EnableCap)0x8DB9);
+        InitializeContextPolicy();
 
         _capabilities = new GraphicsDeviceCapabilities
         {
@@ -145,6 +129,7 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
             MaxFramesInFlight = 1,
             SupportsCompute = false,
             SupportsGeometryShader = true,
+            SupportsWireframeRasterization = true,
             HardwareSupportsTimestampQueries = false,
             BackendName = "OpenGL 4.1",
         };
@@ -157,34 +142,44 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
 
     public void Shutdown()
     {
-        if (_shutdown)
-            return;
-        _shutdown = true;
-
-        // CompleteAdding makes the render thread's Take throw once the queue is
-        // drained, so it finishes any pending work and then exits cleanly.
-        try { _renderQueue.CompleteAdding(); } catch { /* already completed */ }
-        _renderThread?.Join();
-        _renderThread = null;
-        _threadStarted = false;
-
-        try { _surface?.MakeCurrent(); } catch { /* context may already be gone */ }
-
-        if (_gl != null && _timestampQueriesReady)
+        // Serialize terminal cleanup with surface unregister. Holding the registry
+        // lock through Join means a concurrent window owner cannot receive a false
+        // teardown acknowledgement and close a native context while the render
+        // thread is still disposing its context state.
+        lock (_presentationSurfaces)
         {
-            try { _gl.DeleteQueries(_timestampQueries.AsSpan()); } catch { /* context may already be gone */ }
+            if (_shutdown)
+                return;
+            _shutdown = true;
+
+            // CompleteAdding makes the render thread's Take throw once the queue is
+            // drained, so it finishes any pending work and then exits cleanly.
+            try { _renderQueue.CompleteAdding(); } catch { /* already completed */ }
+            _renderThread?.Join();
+            _renderThread = null;
+            _threadStarted = false;
+
+            // A started render thread performs terminal cleanup before releasing its context.
+            // Initialize-only callers have no FIFO and clean their root context here.
+            if (_contexts.Count != 0)
+            {
+                _surface?.MakeCurrent();
+                _renderSurface = _surface;
+                DisposeContexts();
+                _surface?.ClearCurrent();
+            }
+            _gl?.Dispose();
+            _gl = null;
+            _executor = null;
+            _initialized = false;
+            _presentationSurfaces.Clear();
+            _presentationSurfaceRegistry.Clear();
+            _activePresentationSurface = default;
+            _primaryPresentationSurface = default;
+            _frameBegun = false;
+            _timestampQueriesReady = false;
+            _frameDone.Set();
         }
-        _gl?.Dispose();
-        _gl = null;
-        _executor = null;
-        _initialized = false;
-        _presentationSurfaces.Clear();
-        _presentationSurfaceRegistry.Clear();
-        _activePresentationSurface = default;
-        _primaryPresentationSurface = default;
-        _frameBegun = false;
-        _timestampQueriesReady = false;
-        _frameDone.Set();
     }
 
     public bool TryGetPrimaryPresentationSurface(out PresentationSurfaceId surface)
@@ -203,6 +198,8 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
             throw new InvalidOperationException("OpenGL presentation surfaces require an initialized render thread.");
         lock (_presentationSurfaces)
         {
+            if (_shutdown || !_initialized || !_threadStarted)
+                throw new InvalidOperationException("OpenGL presentation surfaces require an initialized render thread.");
             if (_frameBegun)
                 throw new InvalidOperationException("Cannot create an OpenGL presentation surface during a frame.");
             ValidateSharedContext(surface);
@@ -230,6 +227,8 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
         {
             lock (_presentationSurfaces)
             {
+                if (_shutdown || !_initialized || !_threadStarted)
+                    throw new InvalidOperationException("OpenGL context release requires an initialized render thread.");
                 if (_frameBegun)
                     throw new InvalidOperationException("Cannot create a shared OpenGL window during a frame.");
 
@@ -254,10 +253,26 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
     {
         lock (_presentationSurfaces)
         {
-            if ((_frameBegun && _activePresentationSurface == surface)
-                || !_presentationSurfaces.Remove(surface)
-                || !_presentationSurfaceRegistry.Destroy(surface))
+            // A true shutdown keeps this lock until every context has been disposed;
+            // callers that arrive afterward can safely observe that ownership ended.
+            if (_shutdown)
                 return false;
+            if ((_frameBegun && _activePresentationSurface == surface)
+                || !_presentationSurfaces.TryGetValue(surface, out IWindowSurface? window))
+                return false;
+            // The window owner may Close/Reset immediately after this returns.
+            // Drain and release its native context before acknowledging unregister.
+            if (_threadStarted)
+            {
+                using var done = new ManualResetEventSlim(false);
+                var job = new CBJob { RetireSurface = window, Done = done };
+                _renderQueue.Add(job);
+                done.Wait();
+                job.Error?.Throw();
+            }
+            _presentationSurfaces.Remove(surface);
+            if (!_presentationSurfaceRegistry.Destroy(surface))
+                throw new InvalidOperationException("OpenGL surface registry teardown failed.");
             if (_primaryPresentationSurface == surface)
                 _primaryPresentationSurface = default;
             if (_activePresentationSurface == surface)
@@ -332,12 +347,17 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
         // sentinel is processed. The render thread is always draining, so there's
         // nothing to wake.
         _frameDone.Reset();
-        if (_timestampQueriesReady)
+        if (_timestampQueriesReady && _activePresentationSurface == _primaryPresentationSurface)
         {
             _timestampFrameSlot = (_timestampFrameSlot + 1) & 1;
             _timestampFrameRequested = !_timestampFrameSubmitted[_timestampFrameSlot];
             _timestampFrameStarted = false;
             _timestampFrameIds[_timestampFrameSlot] = ++_nextTimestampFrameId;
+        }
+        else
+        {
+            _timestampFrameRequested = false;
+            _timestampFrameStarted = false;
         }
     }
 
@@ -370,42 +390,41 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
         ArgumentNullException.ThrowIfNull(commandBuffer);
         if (commandBuffer._inPool)
             throw new InvalidOperationException("CommandBuffer has already been submitted (it's in the pool).");
-        if (_shutdown || !_threadStarted)
-            throw new InvalidOperationException("OpenGLGraphicsDevice render thread is not running.");
-
-        commandBuffer._submitted = true;
-        commandBuffer._ownerReleased = true;
-
-        IWindowSurface? presentationSurface = null;
-        lock (_presentationSurfaces)
-        {
-            if (commandBuffer.PresentationSurface.IsValid)
-            {
-                if (!_frameBegun || _activePresentationSurface != commandBuffer.PresentationSurface)
-                    throw new InvalidOperationException(
-                        "A command buffer presentation target must be the surface active in BeginFrame(surface).");
-                presentationSurface = _presentationSurfaces[_activePresentationSurface];
-            }
-            else if (_frameBegun && _presentationSurfaces.TryGetValue(_activePresentationSurface, out IWindowSurface? active))
-            {
-                presentationSurface = active;
-            }
-        }
-
-        if (!wait)
-        {
-            _renderQueue.Add(new CBJob { Cmd = commandBuffer, PresentationSurface = presentationSurface });
-            return;
-        }
 
         var job = new CBJob
         {
             Cmd = commandBuffer,
-            Done = new ManualResetEventSlim(false),
-            PresentationSurface = presentationSurface,
+            Done = wait ? new ManualResetEventSlim(false) : null,
         };
-        _renderQueue.Add(job);
-        job.Done.Wait();
+        try
+        {
+            lock (_presentationSurfaces)
+            {
+                if (_shutdown || !_threadStarted)
+                    throw new InvalidOperationException("OpenGLGraphicsDevice render thread is not running.");
+                IWindowSurface? presentationSurface = _surface;
+                if (commandBuffer.PresentationSurface.IsValid)
+                {
+                    if (!_frameBegun || _activePresentationSurface != commandBuffer.PresentationSurface)
+                        throw new InvalidOperationException(
+                            "A command buffer presentation target must be the surface active in BeginFrame(surface).");
+                    presentationSurface = _presentationSurfaces[_activePresentationSurface];
+                }
+                else if (_frameBegun && _presentationSurfaces.TryGetValue(_activePresentationSurface, out IWindowSurface? active))
+                {
+                    // Compatibility: untagged jobs within a frame inherit its surface.
+                    presentationSurface = active;
+                }
+                job.PresentationSurface = presentationSurface;
+                commandBuffer._submitted = true;
+                commandBuffer._ownerReleased = true;
+                // Keep capture + enqueue atomic with DestroyPresentationSurface's ack.
+                _renderQueue.Add(job);
+            }
+        }
+        catch { job.Done?.Dispose(); throw; }
+        if (!wait) return;
+        job.Done!.Wait();
         job.Done.Dispose();
         job.Error?.Throw();
         _fenceValue++;
@@ -413,13 +432,18 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
 
     public void WaitIdle()
     {
-        if (!_threadStarted || _shutdown)
-            return;
-
         var done = new ManualResetEventSlim(false);
-        _renderQueue.Add(new CBJob { Done = done });
-        done.Wait();
-        done.Dispose();
+        try
+        {
+            lock (_presentationSurfaces)
+            {
+                if (!_threadStarted || _shutdown)
+                    return;
+                _renderQueue.Add(new CBJob { Done = done });
+            }
+            done.Wait();
+        }
+        finally { done.Dispose(); }
     }
 
     public ulong GetFenceValue() => _fenceValue;
@@ -442,16 +466,9 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
 
     private void RenderThreadLoop()
     {
-        IWindowSurface? currentSurface = _surface;
-        if (currentSurface == null)
-        {
-            _frameDone.Set();
-            return;
-        }
-
-        // Take the GL context once and hold it for the entire run. The frame-end
-        // sentinel does SwapBuffers; the context never bounces back to main.
-        try { currentSurface.MakeCurrent(); }
+        _renderSurface = _surface;
+        if (_renderSurface == null) { _frameDone.Set(); return; }
+        try { _renderSurface.MakeCurrent(); }
         catch (Exception ex)
         {
             Debug.LogError($"Render thread MakeCurrent failed: {ex}");
@@ -459,80 +476,68 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
             return;
         }
 
-        TryInitializeTimestampQueries();
-
         try
         {
-            // Single continuous drain loop. Jobs execute in submit order as they
-            // arrive, so resource-creation and SubmitAndWait jobs enqueued between
-            // frames or from background threads are serviced without waiting for the
-            // next BeginFrame. SwapBuffers + frame-done signalling happen only on the
-            // frame-end sentinel pushed by EndFrame.
+            // One continuous FIFO also services resources/offscreen work between frames.
             while (true)
             {
                 CBJob job;
                 try { job = _renderQueue.Take(); }
-                catch (InvalidOperationException) { break; } // CompleteAdding + drained
+                catch (InvalidOperationException) { break; }
 
                 if (job.IsFrameEnd)
                 {
-                    if (job.PresentationSurface != null
-                        && !ReferenceEquals(currentSurface, job.PresentationSurface))
+                    try
                     {
-                        currentSurface.ClearCurrent();
-                        job.PresentationSurface.MakeCurrent();
-                        currentSurface = job.PresentationSurface;
+                        ActivateContext(job.PresentationSurface!);
+                        RecordFrameEndTimestamp();
+                        int desiredInterval = _renderSurface!.VSync ? 1 : 0;
+                        if (_renderSurface.SwapInterval != desiredInterval)
+                            _renderSurface.SwapInterval = desiredInterval;
+                        _renderSurface.SwapBuffers();
                     }
-                    RecordFrameEndTimestamp();
-                    try { currentSurface.SwapBuffers(); }
                     catch (Exception ex) { Debug.LogError($"SwapBuffers failed: {ex}"); }
                     finally { _frameDone.Set(); }
                     continue;
                 }
-
                 if (job.ContextReleaseLease is ContextReleaseLease lease)
                 {
+                    IWindowSurface restore = _renderSurface!;
                     try
                     {
-                        currentSurface.ClearCurrent();
+                        restore.ClearCurrent();
+                        _renderSurface = null;
                         lease.Released.Set();
                         lease.Resume.Wait();
-                        currentSurface.MakeCurrent();
+                        ActivateContext(restore);
                     }
                     catch (Exception ex)
                     {
+                        _renderSurface = null;
+                        _renderContext = null;
                         lease.Error = ExceptionDispatchInfo.Capture(ex);
                         lease.Released.Set();
                     }
-                    finally
-                    {
-                        lease.Resumed.Set();
-                    }
+                    finally { lease.Resumed.Set(); }
                     continue;
                 }
-
-                if (job.Cmd == null)
+                if (job.RetireSurface != null)
                 {
-                    // Idle / WaitIdle sentinel — no CB to execute.
-                    job.Done?.Set();
+                    try { RetireContext(job.RetireSurface); }
+                    catch (Exception ex) { job.Error = ExceptionDispatchInfo.Capture(ex); }
+                    finally { job.Done!.Set(); }
                     continue;
                 }
+                if (job.Cmd == null) { job.Done?.Set(); continue; }
 
                 var cmd = job.Cmd;
-                bool pushed = PushCBDebugGroup(cmd.Name);
+                bool pushed = false;
                 try
                 {
-                    if (job.PresentationSurface != null
-                        && !ReferenceEquals(currentSurface, job.PresentationSurface))
-                    {
-                        currentSurface.ClearCurrent();
-                        job.PresentationSurface.MakeCurrent();
-                        currentSurface = job.PresentationSurface;
-                    }
+                    ActivateContext(job.PresentationSurface!);
+                    pushed = PushCBDebugGroup(cmd.Name);
                     RecordFrameStartTimestamp();
-                    (_executor ?? throw new InvalidOperationException(
-                        "OpenGL command execution requires an initialized graphics device."))
-                        .Execute(cmd);
+                    _renderContext!.Executor.Execute(cmd);
                 }
                 catch (Exception ex)
                 {
@@ -550,7 +555,12 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
         }
         finally
         {
-            try { currentSurface.ClearCurrent(); } catch { /* ignore */ }
+            try { DisposeContexts(); }
+            finally
+            {
+                try { _renderSurface?.ClearCurrent(); } catch { /* native context unavailable */ }
+                _frameDone.Set();
+            }
         }
     }
 
@@ -607,6 +617,7 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
             MaxFramesInFlight = _capabilities.MaxFramesInFlight,
             SupportsCompute = _capabilities.SupportsCompute,
             SupportsGeometryShader = _capabilities.SupportsGeometryShader,
+            SupportsWireframeRasterization = _capabilities.SupportsWireframeRasterization,
             SupportsTimestampQueries = true,
             HardwareSupportsTimestampQueries = true,
             BackendName = _capabilities.BackendName,
@@ -709,6 +720,7 @@ public sealed unsafe class OpenGLGraphicsDevice : IGraphicsDevice, IPresentation
         public bool IsFrameEnd;
         public IWindowSurface? PresentationSurface;
         public ContextReleaseLease? ContextReleaseLease;
+        public IWindowSurface? RetireSurface;
     }
 
     private sealed class ContextReleaseLease : IDisposable

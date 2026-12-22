@@ -16,6 +16,8 @@ public enum EditorSurfaceDirtyReason
     Animation = 1 << 7,
     Theme = 1 << 8,
     ExplicitRepaint = 1 << 9,
+    Tooltip = 1 << 10,
+    UiFollowUp = 1 << 11,
 }
 
 public enum EditorSurfaceSchedulerState
@@ -33,14 +35,21 @@ public enum EditorSurfaceSchedulerState
 /// </summary>
 public sealed class EditorFrameScheduler
 {
+    private const EditorSurfaceDirtyReason InternalReasons =
+        EditorSurfaceDirtyReason.Tooltip | EditorSurfaceDirtyReason.UiFollowUp;
+
     private bool _focused = true;
     private bool _interactiveRequested;
     private bool _repaintQueued;
     private double _animationUntil;
+    private double _uiFollowUpUntil;
     private EditorSurfaceDirtyReason _queuedReasons;
 
     public EditorSurfaceSchedulerState State { get; private set; } = EditorSurfaceSchedulerState.Idle;
     public EditorSurfaceDirtyReason LastRenderReasons { get; private set; }
+
+    public static bool HasExternalInvalidation(EditorSurfaceDirtyReason reasons)
+        => (reasons & ~InternalReasons) != EditorSurfaceDirtyReason.None;
 
     public void SetFocused(bool focused)
     {
@@ -74,6 +83,12 @@ public sealed class EditorFrameScheduler
             _animationUntil = until;
     }
 
+    public void RegisterUiFollowUpAnimation(double until)
+    {
+        if (until > _uiFollowUpUntil)
+            _uiFollowUpUntil = until;
+    }
+
     public bool ShouldRender(double now)
     {
         if (!_focused)
@@ -85,16 +100,16 @@ public sealed class EditorFrameScheduler
         if (_interactiveRequested)
         {
             State = EditorSurfaceSchedulerState.Interactive;
-            LastRenderReasons = _queuedReasons;
+            LastRenderReasons = GetRenderReasons(now);
             _queuedReasons = EditorSurfaceDirtyReason.None;
             _repaintQueued = false;
             return true;
         }
 
-        if (now < _animationUntil)
+        if (now < _animationUntil || now < _uiFollowUpUntil)
         {
             State = EditorSurfaceSchedulerState.Animated;
-            LastRenderReasons = _queuedReasons | EditorSurfaceDirtyReason.Animation;
+            LastRenderReasons = GetRenderReasons(now);
             _queuedReasons = EditorSurfaceDirtyReason.None;
             _repaintQueued = false;
             return true;
@@ -111,5 +126,15 @@ public sealed class EditorFrameScheduler
         _queuedReasons = EditorSurfaceDirtyReason.None;
         _repaintQueued = false;
         return true;
+    }
+
+    private EditorSurfaceDirtyReason GetRenderReasons(double now)
+    {
+        var reasons = _queuedReasons;
+        if (now < _animationUntil)
+            reasons |= EditorSurfaceDirtyReason.Animation;
+        if (now < _uiFollowUpUntil)
+            reasons |= EditorSurfaceDirtyReason.UiFollowUp;
+        return reasons;
     }
 }

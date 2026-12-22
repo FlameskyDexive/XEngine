@@ -30,6 +30,7 @@ internal sealed class FlipWindingOrderStep : IPostProcess
                 }
             }
         }
+        SourceNormalTopology.FlipFbxPolygonWinding(scene);
         _ = context;
     }
 }

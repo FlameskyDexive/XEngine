@@ -122,6 +122,10 @@ public sealed class InputField : Selectable,
     public event Action<string>? OnEndEdit;
     public event Action<string>? OnSubmitted;
 
+    public delegate char OnValidateInputDelegate(string text, int charIndex, char addedChar);
+    /// <summary>Optional per-character filter mirroring Unity's <c>InputField.onValidateInput</c>. Return <c>'\0'</c> to reject.</summary>
+    public OnValidateInputDelegate? OnValidateInput { get; set; }
+
     [SerializeField] private XEngineAction _onValueChanged = new();
     public XEngineAction ValueChangedAction => _onValueChanged;
 
@@ -140,6 +144,8 @@ public sealed class InputField : Selectable,
     [SerializeIgnore] private float _repeatDelay;
     [SerializeIgnore] private bool _placeholderShown = true;
     [SerializeIgnore] private bool _displayDirty = true;
+    [SerializeIgnore] private bool _caretVisualDirty = true;
+    [SerializeIgnore] private float _lastCaretViewWidth = float.NaN;
     [SerializeIgnore] private string _displayText = string.Empty;
     [SerializeIgnore] private int _displayCaret;
     [SerializeIgnore] private int _displaySelectionStart;
@@ -160,7 +166,22 @@ public sealed class InputField : Selectable,
     public int SelectionLength => SelMax - SelMin;
     public string Composition => _composition;
     public bool IsComposing => _composition.Length != 0;
-    private bool IsFocused => ReferenceEquals(EventSystem.Current?.Selected, GameObject) && IsInteractable();
+    public bool IsFocused => ReferenceEquals(EventSystem.Current?.Selected, GameObject) && IsInteractable();
+
+    /// <summary>Programmatically focuses this InputField and activates platform text/IME input.</summary>
+    public void ActivateInputField()
+    {
+        if (!EnabledInHierarchy || !IsInteractable()) return;
+        EventSystem.ForScene(GameObject.Scene)?.SetSelected(GameObject);
+    }
+
+    /// <summary>Programmatically blurs this InputField if it currently holds focus.</summary>
+    public void DeactivateInputField()
+    {
+        EventSystem? es = EventSystem.ForScene(GameObject.Scene);
+        if (es != null && ReferenceEquals(es.Selected, GameObject))
+            es.SetSelected(null);
+    }
 
     public override void OnEnable()
     {
@@ -217,13 +238,29 @@ public sealed class InputField : Selectable,
         EventSystem.Current?.SetSelected(null);
     }
 
+    public override void OnMove(MoveDirection direction)
+    {
+        if (IsFocused)
+        {
+            // Left/Right move the text caret inside ProcessKeyboard; never steal focus to sibling
+            // Selectables while editing, and keep Up/Down trapped while an IME candidate is active.
+            if (direction is MoveDirection.Left or MoveDirection.Right || IsComposing)
+                return;
+        }
+        base.OnMove(direction);
+    }
+
     public void OnCancel()
     {
-        if (_composition.Length == 0) return;
-        _composition = string.Empty;
-        MarkDisplayDirty();
-        ResetBlink();
-        SyncTextInputState();
+        if (_composition.Length != 0)
+        {
+            _composition = string.Empty;
+            MarkDisplayDirty();
+            ResetBlink();
+            SyncTextInputState();
+            return;
+        }
+        EventSystem.ForScene(GameObject.Scene)?.SetSelected(null);
     }
 
     public override void OnPointerDown(PointerEventData e)
@@ -254,7 +291,7 @@ public sealed class InputField : Selectable,
         if (focused)
         {
             ProcessKeyboard();
-            _blinkTimer += Time.DeltaTime;
+            _blinkTimer += Time.UnscaledDeltaTime;
             if (_blinkTimer >= BlinkRate)
             {
                 _blinkTimer -= BlinkRate;
@@ -325,11 +362,13 @@ public sealed class InputField : Selectable,
                 return;
             }
             string sanitized = Sanitize(state.Text);
+            if (OnValidateInput != null)
+                sanitized = ApplyValidateInput(string.Empty, 0, sanitized);
             ReplaceCommittedText(sanitized, notify: true);
             int start = SnapToBoundary(state.SelectionStart, forward: false);
             int end = SnapToBoundary(state.SelectionStart + Math.Max(0, state.SelectionLength), forward: true);
-            _caretPos = start;
-            _selectionAnchor = end;
+            _selectionAnchor = start;
+            _caretPos = end;
             ClampCaret();
             MarkDisplayDirty();
             SyncTextInputState();
@@ -384,7 +423,7 @@ public sealed class InputField : Selectable,
         }
         if (_repeatKey == key && Input.GetKey(key))
         {
-            _repeatDelay -= Time.DeltaTime;
+            _repeatDelay -= Time.UnscaledDeltaTime;
             if (_repeatDelay <= 0f)
             {
                 _repeatDelay = RepeatInterval;
@@ -432,6 +471,11 @@ public sealed class InputField : Selectable,
         if (_readOnly || string.IsNullOrEmpty(value)) return;
         string sanitized = Sanitize(value, applyLimit: false);
         if (sanitized.Length == 0) return;
+        if (OnValidateInput != null)
+        {
+            sanitized = ApplyValidateInput(_text, SelMin, sanitized);
+            if (sanitized.Length == 0) return;
+        }
 
         int available = _characterLimit == 0
             ? int.MaxValue
@@ -601,7 +645,28 @@ public sealed class InputField : Selectable,
         return value.Substring(0, starts[maxCount]);
     }
 
-    private void MarkDisplayDirty() => _displayDirty = true;
+    private string ApplyValidateInput(string baseText, int insertIndex, string candidate)
+    {
+        if (OnValidateInput == null || candidate.Length == 0) return candidate;
+        var sb = new System.Text.StringBuilder(candidate.Length);
+        int idx = insertIndex;
+        for (int i = 0; i < candidate.Length; i++)
+        {
+            char accepted = OnValidateInput(baseText, idx, candidate[i]);
+            if (accepted != '\0')
+            {
+                sb.Append(accepted);
+                idx++;
+            }
+        }
+        return sb.ToString();
+    }
+
+    private void MarkDisplayDirty()
+    {
+        _displayDirty = true;
+        _caretVisualDirty = true;
+    }
 
     private void RebuildDisplayCache()
     {
@@ -675,10 +740,11 @@ public sealed class InputField : Selectable,
         float previous = 0f;
         for (int i = 0; i < visualBoundaries.Length; i++)
         {
-            int end = visualBoundaries[i];
+            int start = visualBoundaries[i];
+            int end = i + 1 < visualBoundaries.Length ? visualBoundaries[i + 1] : display.Length;
             float width = _textComponent.MeasureWidth(display.Substring(0, end));
             if (localX < (previous + width) * 0.5f)
-                return CommittedIndexFromDisplay(i == 0 ? 0 : visualBoundaries[i - 1]);
+                return CommittedIndexFromDisplay(start);
             previous = width;
         }
         return _text.Length;
@@ -702,10 +768,16 @@ public sealed class InputField : Selectable,
     private void UpdateCaretVisual()
     {
         if (_textComponent == null) return;
+        float viewW = Area.ComputedRect.Size.X;
+        if (!_caretVisualDirty && Maths.Abs(viewW - _lastCaretViewWidth) < 0.01f)
+            return;
+
+        _caretVisualDirty = false;
+        _lastCaretViewWidth = viewW;
+
         string display = DisplayText;
         int caret = Math.Clamp(_displayCaret, 0, display.Length);
         float caretX = _textComponent.MeasureWidth(display.Substring(0, caret));
-        float viewW = Area.ComputedRect.Size.X;
 
         if (caretX - _scrollX > viewW) _scrollX = caretX - viewW;
         if (caretX - _scrollX < 0f) _scrollX = caretX;

@@ -10,7 +10,7 @@ namespace XEngine.Runtime.Rendering;
 
 /// <summary>
 /// Per-camera frame state shared by <see cref="RenderPass"/> implementations.
-/// Owned and reused by <see cref="UniversalRenderPipeline"/>; do not allocate per frame.
+/// Owned and reused by <see cref="StandardRenderPipeline"/>; do not allocate per frame.
 /// </summary>
 public sealed class ScriptableRenderContext
 {
@@ -23,10 +23,14 @@ public sealed class ScriptableRenderContext
     public RenderTexture? OpaqueColor;
     public List<IRenderable> Renderables = null!;
     public List<IRenderableLight> Lights = null!;
+    // Resolve before editor object-light overrides so navigation cannot move the sun.
+    internal XEngine.Vector.Float3 SkyboxSunDirection;
     public bool[] CulledRenderableIndices = Array.Empty<bool>();
     public SceneLightSystem? LightSystem;
     public bool IsHdr;
     public RenderFeatureRequirements RequiredFeatures;
+    internal bool OpaqueCopyConditionalOnShader;
+    internal bool AnyVisibleRequiresOpaqueTexture;
 
     public void ClearFrameTargets()
     {
@@ -37,5 +41,7 @@ public sealed class ScriptableRenderContext
         LightSystem = null;
         Camera = null!;
         CulledRenderableIndices = Array.Empty<bool>();
+        OpaqueCopyConditionalOnShader = false;
+        AnyVisibleRequiresOpaqueTexture = false;
     }
 }

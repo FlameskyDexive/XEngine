@@ -22,6 +22,7 @@ public sealed partial class FrameDebuggerPanel
     {
         using (paper.Column("fd_left").Width(width).Height(height).Enter())
         {
+            AttachTreePaintRegion(paper);
             using (paper.Row("fd_search_row").Width(width).Height(SearchHeight + 8f).Padding(4, 4, 4, 4).Enter())
             {
                 Origami.SearchField(paper, "fd_search", _searchText, v => _searchText = v ?? "")

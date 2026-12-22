@@ -1,6 +1,7 @@
 // This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using XEngine.Echo;
 using XEngine.Runtime;
 using XEngine.Runtime.Resources;
 
@@ -72,6 +73,8 @@ public struct ConditionDef
 /// </summary>
 public struct TransitionDef
 {
+    /// <summary>Authored route before nested destinations are flattened; diagnostic only.</summary>
+    public AnimatorGraphTransitionKind GraphKind;
     /// <summary>Index into <see cref="AnimatorControllerConstant.States"/>.</summary>
     public int DestinationStateIndex;
     /// <summary>Crossfade duration in seconds.</summary>
@@ -184,6 +187,9 @@ public struct StateDef
 /// </summary>
 public sealed class AnimatorControllerConstant
 {
+    /// <summary>Optional load-time authoring identities, parallel to States. Runtime sampling
+    /// reads these without building paths or searching short names.</summary>
+    public AnimatorGraphStateSource[] GraphStateSources = System.Array.Empty<AnimatorGraphStateSource>();
     /// <summary>All parameters, indexed by <see cref="ParameterDef.NameHash"/> via <see cref="GetParameterIndex"/>.</summary>
     public ParameterDef[] Parameters = System.Array.Empty<ParameterDef>();
 
@@ -232,6 +238,8 @@ public sealed class AnimatorControllerConstant
     public string[] BehaviourTypeNames = System.Array.Empty<string>();
     /// <summary>Flat pool of indices into <see cref="BehaviourTypeNames"/>; each state owns a slice.</summary>
     public int[] BehaviourTypeIndices = System.Array.Empty<int>();
+    /// <summary>Serialized fields for each behaviour slot; index-aligned with <see cref="BehaviourTypeIndices"/>.</summary>
+    public EchoObject?[] BehaviourPayloads = System.Array.Empty<EchoObject?>();
 
     /// <summary>Linear scan for the parameter index whose name hashes to <paramref name="nameHash"/>. -1 if absent.</summary>
     public int GetParameterIndex(int nameHash)

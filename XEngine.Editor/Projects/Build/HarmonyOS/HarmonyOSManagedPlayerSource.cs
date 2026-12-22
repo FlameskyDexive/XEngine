@@ -36,13 +36,15 @@ internal static class HarmonyOSManagedPlayerSource
             using XEngine.Runtime.AssetStreaming;
             using XEngine.Runtime.Platforms.HarmonyOS;
             using XEngine.Runtime.RHI.Shaders;
+            using XEngine.Runtime.UI;
 
             namespace XEngine.Generated.HarmonyOS;
 
             internal static unsafe class HarmonyOSPlayerExports
             {
-                private const uint AbiVersion = 8;
+                private const uint AbiVersion = 9;
                 private const ulong MaximumContentRootBytes = 32 * 1024;
+                private const int MaximumTextInputBytes = 16 * 1024;
 
                 [StructLayout(LayoutKind.Sequential)]
                 internal struct PlayerCreateArgs
@@ -56,6 +58,7 @@ internal static class HarmonyOSManagedPlayerSource
                     internal delegate* unmanaged[Cdecl]<ulong, void*, void*, ulong> CreateVulkanSurface;
                     internal delegate* unmanaged[Cdecl]<int, void*, int> SetPreferredOrientation;
                     internal delegate* unmanaged[Cdecl]<int, void*, int> SetKeepScreenOn;
+                    internal delegate* unmanaged[Cdecl]<int, void*, int> SetSoftKeyboard;
                 }
 
                 [UnmanagedCallersOnly(EntryPoint = "xengine_player_abi_version", CallConvs = [typeof(CallConvCdecl)])]
@@ -72,9 +75,10 @@ internal static class HarmonyOSManagedPlayerSource
                         args->ContentRootLength == 0 ||
                         args->ContentRootLength > MaximumContentRootBytes ||
                         args->CreateVulkanSurface == null ||
-                        args->SetPreferredOrientation == null || args->SetKeepScreenOn == null)
+                        args->SetPreferredOrientation == null || args->SetKeepScreenOn == null ||
+                        args->SetSoftKeyboard == null)
                     {
-                        Report(args, 8, "HarmonyOS player create arguments do not match ABI v8.");
+                        Report(args, 8, "HarmonyOS player create arguments do not match ABI v9.");
                         return null;
                     }
 
@@ -256,6 +260,63 @@ internal static class HarmonyOSManagedPlayerSource
                     }
                 }
 
+                // Soft keyboard bridge (ABI v9). ArkTS owns a 1px TextInput that gives the system IME an
+                // editor; the engine keeps drawing its own field on the XComponent.
+                [UnmanagedCallersOnly(EntryPoint = "xengine_player_set_text_input", CallConvs = [typeof(CallConvCdecl)])]
+                internal static void SetTextInput(
+                    void* player,
+                    byte* utf8,
+                    int byteLength,
+                    int selectionStart,
+                    int selectionLength)
+                {
+                    if (!TryGetState(player, out PlayerState? state) || utf8 == null ||
+                        byteLength < 0 || byteLength > MaximumTextInputBytes)
+                        return;
+                    try
+                    {
+                        string text = Encoding.UTF8.GetString(new ReadOnlySpan<byte>(utf8, byteLength));
+                        state.Host.InputHandler.SetTextInputState(text, selectionStart, selectionLength);
+                    }
+                    catch (Exception exception) { state.ReportFailure("text input", exception); }
+                }
+
+                // Copies the engine field's UTF-8 text into the host buffer (NUL terminated) and returns
+                // the byte count; -1 when the buffer is too small or the player has no text input.
+                [UnmanagedCallersOnly(EntryPoint = "xengine_player_text_input_text", CallConvs = [typeof(CallConvCdecl)])]
+                internal static int TextInputText(void* player, byte* utf8, int capacity)
+                {
+                    if (!TryGetState(player, out PlayerState? state) || utf8 == null || capacity <= 0)
+                        return -1;
+                    try
+                    {
+                        string text = state.Host.InputHandler.TextInputState.Text ?? string.Empty;
+                        int length = Encoding.UTF8.GetByteCount(text);
+                        if (capacity < length + 1)
+                            return -1;
+                        if (length > 0)
+                            Encoding.UTF8.GetBytes(text, new Span<byte>(utf8, length));
+                        utf8[length] = 0;
+                        return length;
+                    }
+                    catch (Exception exception)
+                    {
+                        state.ReportFailure("text input text query", exception);
+                        return -1;
+                    }
+                }
+
+                // The user dismissed the system keyboard (back gesture): drop the engine-side selection
+                // so the next tap on the field starts text input — and the keyboard — again.
+                [UnmanagedCallersOnly(EntryPoint = "xengine_player_end_text_input", CallConvs = [typeof(CallConvCdecl)])]
+                internal static void EndTextInput(void* player)
+                {
+                    if (!TryGetState(player, out PlayerState? state))
+                        return;
+                    try { state.DismissTextInput(); }
+                    catch (Exception exception) { state.ReportFailure("text input dismissal", exception); }
+                }
+
                 [UnmanagedCallersOnly(EntryPoint = "xengine_player_destroy", CallConvs = [typeof(CallConvCdecl)])]
                 internal static void Destroy(void* player)
                 {
@@ -322,6 +383,7 @@ internal static class HarmonyOSManagedPlayerSource
                     private readonly delegate* unmanaged[Cdecl]<ulong, void*, void*, ulong> _createVulkanSurface;
                     private readonly delegate* unmanaged[Cdecl]<int, void*, int> _setPreferredOrientation;
                     private readonly delegate* unmanaged[Cdecl]<int, void*, int> _setKeepScreenOn;
+                    private readonly delegate* unmanaged[Cdecl]<int, void*, int> _setSoftKeyboard;
                     private ContentStreamProvider? _contentProvider;
                     private PlayerAssetBackendBase? _assetBackend;
                     private HarmonyOSPlatformHost? _host;
@@ -335,6 +397,7 @@ internal static class HarmonyOSManagedPlayerSource
                         _createVulkanSurface = args->CreateVulkanSurface;
                         _setPreferredOrientation = args->SetPreferredOrientation;
                         _setKeepScreenOn = args->SetKeepScreenOn;
+                        _setSoftKeyboard = args->SetSoftKeyboard;
                         try
                         {
                             // HarmonyOS ships no libcrypto; System.Security.Cryptography.SHA256
@@ -358,6 +421,7 @@ internal static class HarmonyOSManagedPlayerSource
                             _host = new HarmonyOSPlatformHost(
                                 new HarmonyOSGraphicsHost(),
                                 CreateVulkanSurface,
+                                softKeyboard: ShowSoftKeyboard,
                                 deferOwnerThreadBinding: true);
                             _platformServicesRegistration = ConfigurePlatformServices();
                             // Apply orientation before the first surface is attached. Settings live
@@ -422,6 +486,22 @@ internal static class HarmonyOSManagedPlayerSource
                             (void*)nativeWindow,
                             _context);
                         return (nint)(nuint)result;
+                    }
+
+                    // Show/hide requests go to an atomic mailbox in the native host that the ArkTS poller
+                    // drains (same path as orientation and keep-screen-on), so the player thread never
+                    // waits on the UI thread.
+                    private void ShowSoftKeyboard(bool show) => _setSoftKeyboard(show ? 1 : 0, _context);
+
+                    internal void DismissTextInput()
+                    {
+                        HarmonyOSInputHandler input = Host.InputHandler;
+                        if (!input.LastTextInputActive)
+                            return;
+                        input.SetTextInputEnabled(false);
+                        // Deselecting the engine field runs its normal end-edit path, so a later tap
+                        // re-enters text input and raises the keyboard again.
+                        EventSystem.Current?.SetSelected(null);
                     }
 
                     private void ForwardLog(string message, DebugStackTrace? _, LogSeverity severity) =>

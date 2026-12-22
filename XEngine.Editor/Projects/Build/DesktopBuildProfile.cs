@@ -57,39 +57,49 @@ public class DesktopBuildProfile : PlatformBuildProfile
     }
 
     public override void OnGUI(Paper paper)
+        => OnGUI(paper, onChanged: null);
+
+    /// <summary>Draw desktop profile settings; <paramref name="onChanged"/> persists the owning .buildprofile asset when hosted in the Build panel.</summary>
+    public void OnGUI(Paper paper, Action? onChanged)
     {
-        EditorGUI.SettingsRow(paper, "bld_platform", "Platform", () =>
+        void Persist()
+        {
+            if (onChanged != null) onChanged();
+            else EditorRegistries.SaveSettings();
+        }
+
+        EditorGUI.SettingsRow(paper, "bld_platform", XEngine.Rosetta.Loc.Get("build.platform"), () =>
             Origami.EnumDropdown(paper, "bld_platform_v", Platform,
                 v =>
                 {
                     Platform = v;
-                    EditorRegistries.SaveSettings();
+                    Persist();
                     ScriptAssemblyManager.RequestRecompile();
                 }).Show(), separator: false);
 
         if (Platform == BuildTarget.MacOS)
         {
-            EditorGUI.SettingsRow(paper, "bld_macos_arch", "Architecture", () =>
+            EditorGUI.SettingsRow(paper, "bld_macos_arch", XEngine.Rosetta.Loc.Get("build.architecture"), () =>
                 Origami.EnumDropdown(paper, "bld_macos_arch_v", MacOSArch,
-                    v => { MacOSArch = v; EditorRegistries.SaveSettings(); }).Show(), separator: false);
+                    v => { MacOSArch = v; Persist(); }).Show(), separator: false);
         }
 
-        EditorGUI.SettingsToggle(paper, "bld_selfcontained", "Self-Contained", SelfContained,
-            v => { SelfContained = v; EditorRegistries.SaveSettings(); }, separator: false);
+        EditorGUI.SettingsToggle(paper, "bld_selfcontained", XEngine.Rosetta.Loc.Get("build.self_contained"), SelfContained,
+            v => { SelfContained = v; Persist(); }, separator: false);
 
-        EditorGUI.SettingsToggle(paper, "bld_trimmed", "Publish Trimmed", PublishTrimmed,
-            v => { PublishTrimmed = v; EditorRegistries.SaveSettings(); }, separator: false);
+        EditorGUI.SettingsToggle(paper, "bld_trimmed", XEngine.Rosetta.Loc.Get("build.publish_trimmed"), PublishTrimmed,
+            v => { PublishTrimmed = v; Persist(); }, separator: false);
 
-        EditorGUI.SectionHeader(paper, "bld_window_h", "Window");
+        EditorGUI.SectionHeader(paper, "bld_window_h", XEngine.Rosetta.Loc.Get("build.window"));
 
-        EditorGUI.SettingsRow(paper, "bld_width", "Width", () =>
+        EditorGUI.SettingsRow(paper, "bld_width", XEngine.Rosetta.Loc.Get("build.width"), () =>
             Origami.NumericField<int>(paper, "bld_width_v", WindowWidth,
-                v => { WindowWidth = Math.Max(320, v); EditorRegistries.SaveSettings(); })
+                v => { WindowWidth = Math.Max(320, v); Persist(); })
                 .Min(320).Show(), separator: false);
 
-        EditorGUI.SettingsRow(paper, "bld_height", "Height", () =>
+        EditorGUI.SettingsRow(paper, "bld_height", XEngine.Rosetta.Loc.Get("build.height"), () =>
             Origami.NumericField<int>(paper, "bld_height_v", WindowHeight,
-                v => { WindowHeight = Math.Max(240, v); EditorRegistries.SaveSettings(); })
+                v => { WindowHeight = Math.Max(240, v); Persist(); })
                 .Min(240).Show(), separator: false);
     }
 

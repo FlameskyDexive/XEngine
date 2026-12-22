@@ -14,17 +14,39 @@ namespace XEngine.Runtime;
 /// Useful for drawing many copies of the same object efficiently (trees, grass, particles, etc.)
 /// Uses the mesh's cached instance VAO for optimal performance.
 /// </summary>
-public class InstancedMeshRenderable : IRenderable
+public class InstancedMeshRenderable : IRenderable, IRenderableDebugInfo
 {
-    private readonly Mesh _mesh;
-    private readonly Material _material;
-    private readonly int _layerIndex;
-    private readonly PropertyState _sharedProperties;
-    private readonly AABB _bounds;
-    private readonly InstanceData[] _instanceData;
-    private readonly Float3 _sortPosition;
-    private readonly int _subMeshIndex;
-    private readonly uint _renderingLayerMask;
+    /// <summary>Optional editor-facing source summary for Frame Debugger draw annotations.</summary>
+    public string? DebugName { get; internal set; }
+
+    private Mesh _mesh;
+    private Material _material;
+    private int _layerIndex;
+    private PropertyState _sharedProperties;
+    private AABB _bounds;
+    private InstanceData[] _instanceData;
+    private int _instanceCount;
+    private int _instanceDataOffset;
+    private Float3 _sortPosition;
+    private int _subMeshIndex;
+    private uint _renderingLayerMask;
+    private bool _staticForShadows;
+    private ulong _shadowCasterVersion;
+    private ShadowCastingMode _shadowCastingMode;
+    private bool _receiveShadows;
+    private RenderableSortKey _sortKey;
+    private SpriteMaskInteraction _maskInteraction;
+
+    // Optional persistent GPU-resident instance buffer slices populated by StaticBatchRegistry.
+    // When valid for the active Graphics.Device, DrawInstancedRenderablePass binds this buffer
+    // directly with firstInstance offsets (zero per-frame UpdateBuffer / barriers / render-pass splits).
+    private GraphicsBuffer? _residentInstanceBuffer;
+    private RHI.IGraphicsDevice? _residentInstanceDevice;
+    private int _residentNormalFirstInstance;
+    private int _residentNormalInstanceCount;
+    private int _residentFlippedFirstInstance;
+    private int _residentFlippedInstanceCount;
+    private bool _residentPrePartitioned;
 
     /// <param name="mesh">Source mesh whose vertex/index buffers are reused for every instance.</param>
     /// <param name="material">Material applied to all instances.</param>
@@ -43,7 +65,13 @@ public class InstancedMeshRenderable : IRenderable
         PropertyState? sharedProperties = null,
         AABB? bounds = null,
         int subMeshIndex = -1,
-        uint renderingLayerMask = 0xFFu)
+        uint renderingLayerMask = 0xFFu,
+        int instanceCount = -1,
+        int instanceDataOffset = 0,
+        bool staticForShadows = false,
+        ulong shadowCasterVersion = 0,
+        ShadowCastingMode shadowCastingMode = ShadowCastingMode.On,
+        bool receiveShadows = true)
     {
         _mesh = mesh;
         _material = material;
@@ -53,21 +81,33 @@ public class InstancedMeshRenderable : IRenderable
         _sortPosition = sortPosition;
         _subMeshIndex = subMeshIndex;
         _renderingLayerMask = renderingLayerMask;
+        _staticForShadows = staticForShadows;
+        _shadowCasterVersion = shadowCasterVersion;
+        _shadowCastingMode = shadowCastingMode;
+        _receiveShadows = receiveShadows;
+        _instanceCount = instanceData == null ? 0 : instanceCount < 0
+            ? instanceData.Length
+            : Maths.Min(instanceCount, instanceData.Length);
+        _instanceDataOffset = instanceData == null
+            ? 0
+            : Maths.Min(Maths.Max(0, instanceDataOffset), instanceData.Length);
+        _instanceCount = Maths.Min(_instanceCount, instanceData.Length - _instanceDataOffset);
 
         // Calculate bounds if not provided
         if (bounds.HasValue)
         {
             _bounds = bounds.Value;
         }
-        else if (instanceData.Length > 0 && mesh != null)
+        else if (_instanceCount > 0 && mesh != null)
         {
             // Calculate bounds from all instances
             AABB meshBounds = mesh.bounds;
             Float3 min = new Float3(float.MaxValue);
             Float3 max = new Float3(float.MinValue);
 
-            foreach (var instance in instanceData)
+            for (int i = 0; i < _instanceCount; i++)
             {
+                InstanceData instance = instanceData[i];
                 AABB instanceBounds = meshBounds.TransformBy((Float4x4)instance.GetMatrix());
                 min = new Float3(
                     Maths.Min(min.X, instanceBounds.Min.X),
@@ -89,10 +129,114 @@ public class InstancedMeshRenderable : IRenderable
         }
     }
 
+    /// <summary>Updates a component-owned instanced proxy without replacing the proxy object.</summary>
+    internal void ResetInstances(
+        Mesh mesh,
+        Material material,
+        InstanceData[] instanceData,
+        int instanceCount,
+        Float3 sortPosition,
+        int layerIndex,
+        PropertyState sharedProperties,
+        AABB bounds,
+        int subMeshIndex,
+        uint renderingLayerMask,
+        bool useMeshSkinning,
+        bool useMeshBlendShapes,
+        int instanceDataOffset = 0,
+        bool staticForShadows = false,
+        ulong shadowCasterVersion = 0,
+        ShadowCastingMode shadowCastingMode = ShadowCastingMode.On,
+        bool receiveShadows = true,
+        RenderableSortKey sortKey = default,
+        SpriteMaskInteraction maskInteraction = SpriteMaskInteraction.None)
+    {
+        _mesh = mesh;
+        _material = material;
+        _instanceData = instanceData;
+        _instanceDataOffset = Maths.Min(Maths.Max(0, instanceDataOffset), instanceData.Length);
+        _instanceCount = Maths.Min(Maths.Max(0, instanceCount), instanceData.Length - _instanceDataOffset);
+        _sortPosition = sortPosition;
+        _layerIndex = layerIndex;
+        _sharedProperties = sharedProperties;
+        _bounds = bounds;
+        _subMeshIndex = subMeshIndex;
+        _renderingLayerMask = renderingLayerMask;
+        _staticForShadows = staticForShadows;
+        _shadowCasterVersion = shadowCasterVersion;
+        _shadowCastingMode = shadowCastingMode;
+        _receiveShadows = receiveShadows;
+        _sortKey = sortKey;
+        _maskInteraction = maskInteraction;
+        UseMeshSkinning = useMeshSkinning;
+        UseMeshBlendShapes = useMeshBlendShapes;
+        ClearResidentInstanceBuffer();
+    }
+
+    internal GraphicsBuffer? ResidentInstanceBuffer => _residentInstanceBuffer;
+    internal RHI.IGraphicsDevice? ResidentInstanceDevice => _residentInstanceDevice;
+    internal int ResidentNormalFirstInstance => _residentNormalFirstInstance;
+    internal int ResidentNormalInstanceCount => _residentNormalInstanceCount;
+    internal int ResidentFlippedFirstInstance => _residentFlippedFirstInstance;
+    internal int ResidentFlippedInstanceCount => _residentFlippedInstanceCount;
+    internal bool ResidentPrePartitioned => _residentPrePartitioned;
+
+    internal void SetResidentInstanceSlices(
+        GraphicsBuffer buffer,
+        RHI.IGraphicsDevice? device,
+        int normalFirst,
+        int normalCount,
+        int flippedFirst,
+        int flippedCount,
+        bool prePartitioned)
+    {
+        _residentInstanceBuffer = buffer;
+        _residentInstanceDevice = device;
+        _residentNormalFirstInstance = normalFirst;
+        _residentNormalInstanceCount = normalCount;
+        _residentFlippedFirstInstance = flippedFirst;
+        _residentFlippedInstanceCount = flippedCount;
+        _residentPrePartitioned = prePartitioned;
+    }
+
+    internal void ClearResidentInstanceBuffer()
+    {
+        _residentInstanceBuffer = null;
+        _residentInstanceDevice = null;
+        _residentNormalFirstInstance = 0;
+        _residentNormalInstanceCount = 0;
+        _residentFlippedFirstInstance = 0;
+        _residentFlippedInstanceCount = 0;
+        _residentPrePartitioned = false;
+    }
+
     public Material GetMaterial() => _material;
+    /// <summary>Opt out when instances use bind-pose geometry without a skin palette.</summary>
+    public bool UseMeshSkinning { get; set; } = true;
+    /// <summary>Opt out when instance custom data does not describe a morph palette.</summary>
+    public bool UseMeshBlendShapes { get; set; } = true;
     public int GetLayer() => _layerIndex;
     public uint GetRenderingLayerMask() => _renderingLayerMask;
+    public ShadowCastingMode ShadowCastingMode => _shadowCastingMode;
+    public bool ReceiveShadows => _receiveShadows;
     public int GetSubMeshIndex() => _subMeshIndex;
+    public bool IsStaticForShadows => _staticForShadows;
+    public ulong ShadowCasterVersion => _shadowCasterVersion;
+    public RenderableSortKey GetSortKey() => _sortKey;
+    public SpriteMaskInteraction MaskInteraction => _maskInteraction;
+    public void SetSortKey(RenderableSortKey sortKey) => _sortKey = sortKey;
+    public void SetMaskInteraction(SpriteMaskInteraction maskInteraction) => _maskInteraction = maskInteraction;
+
+    /// <summary>Number of valid entries in the backing instance array.
+    /// The array may be rented with spare capacity by the render pipeline.</summary>
+    public int InstanceCount => _instanceCount;
+
+    /// <summary>Offset of this proxy's valid instances in the shared backing array.</summary>
+    public int InstanceDataOffset => _instanceDataOffset;
+
+    /// <summary>Backing storage used by the render pipeline for returning a rented buffer
+    /// after command encoding has copied the instance payload.</summary>
+    internal InstanceData[] InstanceDataBuffer => _instanceData;
 
     public Float3 GetPosition()
     {
@@ -110,7 +254,7 @@ public class InstancedMeshRenderable : IRenderable
 
     public void GetCullingData(out bool isRenderable, out AABB bounds)
     {
-        isRenderable = _instanceData.Length > 0 && _mesh != null && _material != null;
+        isRenderable = _instanceCount > 0 && _mesh != null && _material != null;
         bounds = _bounds;
     }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 using XEngine.Editor.GUI;
 using XEngine.Editor.Core;
@@ -7,6 +8,8 @@ using XEngine.OrigamiUI;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
 using XEngine.Rosetta;
+using XEngine.Runtime;
+using XEngine.Vector;
 
 using Color = System.Drawing.Color;
 
@@ -37,34 +40,110 @@ internal enum PlayFocusMode
 /// </summary>
 public partial class GameViewPanel
 {
-    /// <summary>
-    /// Consulted by <see cref="EditorApplication.EnterPlayMode"/>. Static because the setting belongs to
-    /// "playing", not to a particular Game view instance, and play mode can start with no view open.
-    /// </summary>
-    internal static PlayFocusMode PlayFocus { get; set; } = PlayFocusMode.Focused;
+    private const int PlayFocusStateVersion = 1;
+    private const string StatsShortcutId = "Game View/Toggle Stats";
+    private static readonly List<WeakReference<GameViewPanel>> s_openGameViews = new();
+    private PlayFocusMode _playFocus;
+    private bool _lowResolutionForAspectRatios;
+
+    /// <summary>Each Game view owns its own focus-on-play preference, as in Unity's Game window.</summary>
+    internal PlayFocusMode PlayFocus
+    {
+        get => _playFocus;
+        set => SetPlayFocus(value);
+    }
+
+    public GameViewPanel()
+    {
+        // Unity's GameViewShortcut for Stats has no default key; users can bind it in Shortcuts.
+        ShortcutManager.Register(StatsShortcutId, "Toggle Stats", KeyCode.Unknown);
+        PruneOpenGameViews();
+        _playFocus = s_openGameViews.Count == 0 ? PlayFocusMode.Focused : PlayFocusMode.Unfocused;
+        s_openGameViews.Add(new WeakReference<GameViewPanel>(this));
+    }
+
+    private void SetPlayFocus(PlayFocusMode value)
+    {
+        if (_playFocus == value) return;
+        if (value == PlayFocusMode.Maximized)
+        {
+            PruneOpenGameViews();
+            for (int i = 0; i < s_openGameViews.Count; i++)
+            {
+                if (!s_openGameViews[i].TryGetTarget(out GameViewPanel? other)
+                    || ReferenceEquals(other, this) || other._playFocus != PlayFocusMode.Maximized)
+                    continue;
+                // A later Maximized choice owns the single maximize-on-play slot.
+                other._playFocus = PlayFocusMode.Unfocused;
+            }
+        }
+        _playFocus = value;
+    }
+
+    private static void PruneOpenGameViews()
+    {
+        for (int i = s_openGameViews.Count - 1; i >= 0; i--)
+            if (!s_openGameViews[i].TryGetTarget(out _)) s_openGameViews.RemoveAt(i);
+    }
+
+    private static int RegistrationIndex(GameViewPanel panel)
+    {
+        PruneOpenGameViews();
+        for (int i = 0; i < s_openGameViews.Count; i++)
+            if (s_openGameViews[i].TryGetTarget(out GameViewPanel? view) && ReferenceEquals(view, panel))
+                return i;
+        return -1;
+    }
+
+    private void UnregisterOpenGameView()
+    {
+        for (int i = s_openGameViews.Count - 1; i >= 0; i--)
+            if (!s_openGameViews[i].TryGetTarget(out GameViewPanel? view) || ReferenceEquals(view, this))
+                s_openGameViews.RemoveAt(i);
+    }
 
     /// <summary>Unity allows several Game views side by side; the primary menu entry keeps
     /// focus-if-open semantics, this one always spawns another instance.</summary>
     [MenuItem("Window/General/New Game View", priority: 2)]
     static void OpenNewGameView() => EditorApplication.Instance?.OpenPanelInstance(new GameViewPanel());
 
-    private const float ControlHeight = 20f;
-    private const float MaxZoom = 5f;
-
-    private void DrawToolbar(Paper paper, Scribe.FontFile font, float height)
+    private static float ControlHeight => EditorTheme.GameViewChrome.ControlHeight;
+    private static OrigamiGameViewStyle Chrome => EditorTheme.GameViewChrome;
+    private const float UnityScaleSliderMaxWidth = 150f;
+    private const float UnityScaleSliderSnapThreshold = 4f;
+    private const float FrameDebuggerStatusWidth = 112f;
+    private const float FrameDebuggerLabelGap = 4f;
+    private void DrawToolbar(Paper paper, Scribe.FontFile font, float width, float height)
     {
+        HandleStatsShortcut();
         bool simulator = _viewMode == GameViewMode.Simulator;
+        bool frameDebuggerEnabled = XEngine.Runtime.Rendering.FrameDebugger.IsEnabled;
+        float frameDebuggerStatusWidth = frameDebuggerEnabled ? FrameDebuggerStatusWidth : 0f;
+        // Toolbar children use stretch margins for vertical centering; those suppress RowBetween,
+        // so the enabled state reserves explicit leading margins on the action controls.
+        float frameDebuggerActionGapWidth = frameDebuggerEnabled ? FrameDebuggerLabelGap * 5f : 0f;
+        float frameDebuggerGroupGapWidth = frameDebuggerEnabled ? FrameDebuggerLabelGap : 0f;
+        // Unity 7's installed GameView.DoToolbarGUI has no width-dependent overflow branch. Its
+        // behavior when this fixed toolbar is narrower than its controls was not observable, so
+        // this is an XEngine-only accessibility adaptation: preserve every action in a compact menu.
+        float fixedWidth = (simulator ? 771f : 693f) + frameDebuggerStatusWidth
+            + frameDebuggerActionGapWidth + frameDebuggerGroupGapWidth;
+        bool compact = width < fixedWidth + 30f;
+        float modeWidth = compact ? 54f : 90f;
+        float displayWidth = compact ? 42f : 80f;
+        float targetWidth = compact ? 100f : simulator ? 190f : 160f;
+        float chromeWidth = compact ? modeWidth + displayWidth + targetWidth
+            : simulator ? 408f : 330f;
 
-        using (paper.Row("gv_tb").Height(height).Padding(6, 6, 0, 0).RowBetween(3)
-            .BackgroundColor(EditorTheme.Neutral200).Clip().Enter())
+        using (paper.Row("gv_tb").Width(width).Height(height).RowBetween(0)
+            .BackgroundColor(Chrome.ToolbarBackground).Clip().Enter())
         {
-            using (paper.Row("gv_tb_chrome").Height(ControlHeight).RowBetween(3).Enter())
+            using (paper.Row("gv_tb_chrome").Width(chromeWidth).Height(ControlHeight).RowBetween(0).Enter())
             {
                 AttachPaintRegion(paper);
-            Menu(paper, font, "gv_tb_mode",
-                Loc.Get(simulator ? "game.simulator" : "panel.game"),
-                simulator ? EditorIcons.MobileScreen : EditorIcons.Gamepad,
-                86f, Loc.Get("game.view_mode_tooltip"), menu =>
+                string modeLabel = Loc.Get(simulator ? "game.simulator" : "panel.game");
+                Menu(paper, font, "gv_tb_mode", modeLabel,
+                    modeWidth, Loc.Get("game.view_mode_tooltip"), menu =>
                 {
                     menu.Header(Loc.Get("game.view_mode"));
                     menu.Item(Loc.Get("panel.game"), () => SetViewMode(GameViewMode.Game),
@@ -73,8 +152,9 @@ public partial class GameViewPanel
                         on: simulator, icon: EditorIcons.MobileScreen);
                 });
 
-            Menu(paper, font, "gv_tb_display", DisplayName(_displayIndex), EditorIcons.Display, 90f,
-                Loc.Get("game.display_tooltip"), menu =>
+                Menu(paper, font, "gv_tb_display",
+                    compact ? CompactDisplayLabels[_displayIndex] : DisplayName(_displayIndex), displayWidth,
+                    Loc.Get("game.display_tooltip"), menu =>
                 {
                     menu.Header(Loc.Get("game.display"));
                     for (int i = 0; i < MaxDisplays; i++)
@@ -91,7 +171,7 @@ public partial class GameViewPanel
             if (simulator)
             {
                 Menu(paper, font, "gv_tb_device", GameViewDevices.All[_deviceIndex].Name,
-                    EditorIcons.MobileScreen, 190f, Loc.Get("game.device_tooltip"), menu =>
+                    targetWidth, Loc.Get("game.device_tooltip"), menu =>
                     {
                         menu.Header(Loc.Get("game.device"));
                         for (int i = 0; i < GameViewDevices.All.Length; i++)
@@ -105,82 +185,233 @@ public partial class GameViewPanel
                         }
                     });
 
-                IconToggle(paper, font, "gv_tb_rotate", EditorIcons.RotateRight, _landscape,
-                    Loc.Get("game.rotate_tooltip"), () =>
-                    {
-                        _landscape = !_landscape;
-                        InvalidateRT();
-                    });
-                IconToggle(paper, font, "gv_tb_safe", EditorIcons.BorderAll, _showSafeArea,
-                    Loc.Get("game.safe_area_tooltip"), () => _showSafeArea = !_showSafeArea);
+                if (!compact)
+                {
+                    IconToggle(paper, font, "gv_tb_rotate", EditorIcons.RotateRight_I, _landscape,
+                        Loc.Get("game.rotate_tooltip"), () =>
+                        {
+                            _landscape = !_landscape;
+                            InvalidateRT();
+                        });
+                    IconToggle(paper, font, "gv_tb_safe", EditorIcons.BorderAll_I, _showSafeArea,
+                        Loc.Get("game.safe_area_tooltip"), () => _showSafeArea = !_showSafeArea);
+                }
             }
             else
             {
-                Menu(paper, font, "gv_tb_res", CurrentResolution.name, EditorIcons.Expand,
-                    170f, Loc.Get("game.resolution_tooltip"), BuildResolutionMenu);
+                Menu(paper, font, "gv_tb_res", CurrentResolution.name,
+                    targetWidth, Loc.Get("game.resolution_tooltip"), menu => BuildResolutionMenu(menu, paper.DpiScale));
             }
 
             }
-
-            Divider(paper, "gv_tb_d1");
 
             // Scale: the slider is a multiplier on top of "fit to panel", and the readout shows the
             // resulting pixel scale — so a 1920x1080 target in a small panel reads e.g. "0.45x".
-            paper.Box("gv_tb_scale_l").Width(34).Height(ControlHeight)
+            paper.Box("gv_tb_scale_l").Width(compact ? 30f : 34f).Height(ControlHeight)
                 .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
                 .Text(Loc.Get("game.scale"), font).TextColor(EditorTheme.Ink300)
-                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
+                .FontSize(12f).Alignment(TextAlignment.MiddleLeft);
 
-            using (paper.Box("gv_tb_scale_c").Width(UnitValue.Stretch()).Height(ControlHeight)
+            // Keep Unity's installed 30..150 slider range. The narrow XEngine adaptation moves
+            // only secondary actions to More; the scene target, scale slider and readout stay visible.
+            float sliderWidth = compact ? 30f : Math.Clamp(width - fixedWidth, 30f, 150f);
+            float scaleMinimum = MathF.Max(0.01f, _minimumScale);
+            float scaleMaximum = MathF.Max(scaleMinimum, _maximumScale);
+            float scaleValue = Math.Clamp(_zoom > 0f ? _zoom : _defaultScale, scaleMinimum, scaleMaximum);
+            using (paper.Box("gv_tb_scale_c").Width(sliderWidth).Height(ControlHeight)
                 .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
                 .Tooltip(Loc.Get("game.scale_tooltip")).Enter())
-                Origami.Slider(paper, "gv_tb_scale", _zoom, value =>
+                Origami.Slider(paper, "gv_tb_scale", MathF.Log10(scaleValue), value =>
                 {
-                    _zoom = value;
-                    _renderSchedule.Invalidate();
-                }, 0.25f, MaxZoom).Small().Width(UnitValue.Stretch()).ShowValue(false).Show();
+                    SetScaleFromSlider(SnapScaleSlider(MathF.Pow(10f, value), scaleMinimum, scaleMaximum));
+                }, MathF.Log10(scaleMinimum), MathF.Log10(scaleMaximum))
+                .Small().Width(UnitValue.Stretch()).ShowValue(false).Show();
 
             paper.Box("gv_tb_scale_v").Width(40).Height(ControlHeight)
                 .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                .Text($"{_effectiveScale:0.00}x", font).TextColor(EditorTheme.Ink400)
-                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleRight);
+                .Text(_effectiveScale.ToString("G2", System.Globalization.CultureInfo.InvariantCulture) + "x", font).TextColor(EditorTheme.Ink400)
+                .FontSize(12f).Alignment(TextAlignment.MiddleRight);
 
-            Divider(paper, "gv_tb_d2");
+            paper.Box("gv_tb_space").Width(UnitValue.Stretch())
+                .MinWidth(frameDebuggerEnabled ? FrameDebuggerLabelGap : 0f)
+                .Height(ControlHeight).IsNotInteractable();
 
-            using (paper.Row("gv_tb_actions").Height(ControlHeight).RowBetween(3).Enter())
+            if (compact)
             {
-            Menu(paper, font, "gv_tb_focus",
-                PlayFocus switch
-                {
-                    PlayFocusMode.Maximized => "Maximized",
-                    PlayFocusMode.Unfocused => Loc.Get("game.play_unfocused"),
-                    _ => Loc.Get("game.play_focused"),
-                },
-                EditorIcons.Play, 118f, Loc.Get("game.play_focus_tooltip"), menu =>
-                {
-                    menu.Header(Loc.Get("game.play_focus"));
-                    menu.Item(Loc.Get("game.play_focused"), () => PlayFocus = PlayFocusMode.Focused,
-                        on: PlayFocus == PlayFocusMode.Focused);
-                    menu.Item("Play Maximized", () => PlayFocus = PlayFocusMode.Maximized,
-                        on: PlayFocus == PlayFocusMode.Maximized);
-                    menu.Item(Loc.Get("game.play_unfocused"), () => PlayFocus = PlayFocusMode.Unfocused,
-                        on: PlayFocus == PlayFocusMode.Unfocused);
-                });
-
-            IconToggle(paper, font, "gv_tb_mute",
-                EditorAudio.GameViewMuted ? EditorIcons.VolumeXmark : EditorIcons.VolumeHigh,
-                EditorAudio.GameViewMuted, Loc.Get("game.mute_tooltip"), () =>
-                {
-                    EditorAudio.GameViewMuted = !EditorAudio.GameViewMuted;
-                    EditorAudio.Apply();
-                });
-
-            TextToggle(paper, font, "gv_tb_stats", Loc.Get("game.stats"), 42f, _showStats,
-                Loc.Get("game.stats_tooltip"), () => _showStats = !_showStats);
+                paper.Box("gv_tb_more").Width(24).Height(ControlHeight)
+                    .Hovered.BackgroundColor(Chrome.ToolbarHover).End()
+                    .Icon(paper, EditorIcons.EllipsisVertical_I, EditorTheme.Ink300, size: 14f)
+                    .Tooltip("XEngine compact layout: More Game View controls")
+                    .OnClick(this, (panel, _) => ((GameViewPanel)panel).OpenCompactToolbarMenu());
             }
+            else
+            {
+                using (paper.Row("gv_tb_actions")
+                    .Width(224f + frameDebuggerStatusWidth + frameDebuggerActionGapWidth)
+                    .Height(ControlHeight).RowBetween(0).Enter())
+                {
+                    if (frameDebuggerEnabled)
+                    {
+                        paper.Box("gv_tb_frame_debugger_status").Width(FrameDebuggerStatusWidth).Height(ControlHeight)
+                            .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
+                            .Text("Frame Debugger On", font).TextColor(EditorTheme.Ink400)
+                            .FontSize(12f).Alignment(TextAlignment.MiddleLeft);
+                    }
 
-            GizmoSplitButton(paper, font);
+                    Menu(paper, font, "gv_tb_focus",
+                        GetPlayFocusLabel(_playFocus),
+                        110f, Loc.Get("game.play_focus_tooltip"), BuildPlayFocusMenu,
+                        enabled: CanChangePlayFocus,
+                        leftMargin: frameDebuggerEnabled ? FrameDebuggerLabelGap : 0f);
+
+                    FrameDebuggerButton(paper,
+                        frameDebuggerEnabled ? FrameDebuggerLabelGap : 0f);
+
+                    IconToggle(paper, font, "gv_tb_mute",
+                        GameViewToolbarIcons.Get(EditorAudio.GameViewMuted ? 1 : 0, paper.DpiScale),
+                        EditorAudio.GameViewMuted, Loc.Get("game.mute_tooltip"), ToggleMute,
+                        frameDebuggerEnabled ? FrameDebuggerLabelGap : 0f);
+
+                    IconToggle(paper, font, "gv_tb_shortcuts",
+                        GameViewShortcutIcons.Get(ShortcutIntegration.ignoreWhenPlayModeFocused, paper.DpiScale),
+                        ShortcutIntegration.ignoreWhenPlayModeFocused, ShortcutIntegration.ToggleLabel,
+                        ShortcutIntegration.ToggleIgnoreWhenPlayModeFocused,
+                        frameDebuggerEnabled ? FrameDebuggerLabelGap : 0f);
+
+                    TextToggle(paper, font, "gv_tb_stats", Loc.Get("game.stats"), 42f, _showStats,
+                        GetStatsTooltip(), () => _showStats = !_showStats,
+                        frameDebuggerEnabled ? FrameDebuggerLabelGap : 0f);
+                }
+
+                GizmoSplitButton(paper, font);
+            }
         }
+    }
+
+    /// <summary>Matches Unity 7's GameView zoom-slider snap: snap to an integer zoom when it
+    /// lands within four pixels of that tick on the installed 150px slider range.</summary>
+    internal static float SnapScaleSlider(float scale, float minimum, float maximum)
+    {
+        if (!float.IsFinite(minimum) || minimum <= 0f) minimum = 0.01f;
+        if (!float.IsFinite(maximum) || maximum < minimum) maximum = minimum;
+        if (!float.IsFinite(scale)) return minimum;
+        scale = Math.Clamp(scale, minimum, maximum);
+        if (!(scale > minimum && scale < maximum)) return scale;
+
+        float logMinimum = MathF.Log10(minimum);
+        float logMaximum = MathF.Log10(maximum);
+        float logRange = logMaximum - logMinimum;
+        if (!float.IsFinite(logRange) || logRange <= 0f) return scale;
+
+        float nearest = scale;
+        float nearestDistance = UnityScaleSliderSnapThreshold;
+        float lowerTick = MathF.Floor(scale);
+        float upperTick = MathF.Ceiling(scale);
+        ConsiderTick(lowerTick);
+        if (upperTick != lowerTick) ConsiderTick(upperTick);
+        return nearest;
+
+        void ConsiderTick(float tick)
+        {
+            if (tick < 1f || tick < minimum || tick > maximum) return;
+            float distance = UnityScaleSliderMaxWidth
+                * MathF.Abs(MathF.Log10(scale) - MathF.Log10(tick)) / logRange;
+            if (distance < nearestDistance)
+            {
+                nearest = tick;
+                nearestDistance = distance;
+            }
+        }
+    }
+
+    private static bool CanChangePlayFocus => !XEngine.Runtime.Application.IsPlaying || XEngine.Runtime.Application.IsPaused;
+
+    private void HandleStatsShortcut()
+    {
+        if (DockSpace.FocusedPanel == this && ShortcutManager.IsPressed(StatsShortcutId))
+            _showStats = !_showStats;
+    }
+
+    internal static string GetStatsTooltip()
+    {
+        string tooltip = Loc.Get("game.stats_tooltip");
+        ShortcutBinding? binding = ShortcutManager.GetBinding(StatsShortcutId);
+        return binding == null || binding.Key == KeyCode.Unknown
+            ? tooltip
+            : $"{tooltip} ({ShortcutManager.GetDisplayString(binding)})";
+    }
+
+    internal static string GetPlayFocusLabel(PlayFocusMode mode) => mode switch
+    {
+        // Unity's EnterPlayModeBehavior enum member is PlayMaximized, displayed as "Play Maximized".
+        PlayFocusMode.Maximized => "Play Maximized",
+        PlayFocusMode.Unfocused => Loc.Get("game.play_unfocused"),
+        _ => Loc.Get("game.play_focused"),
+    };
+
+    private void BuildPlayFocusMenu(ContextBuilder menu)
+    {
+        menu.Header(Loc.Get("game.play_focus"));
+        menu.Item(Loc.Get("game.play_focused"), () => PlayFocus = PlayFocusMode.Focused,
+            on: _playFocus == PlayFocusMode.Focused);
+        menu.Item("Play Maximized", () => PlayFocus = PlayFocusMode.Maximized,
+            on: _playFocus == PlayFocusMode.Maximized);
+        menu.Item(Loc.Get("game.play_unfocused"), () => PlayFocus = PlayFocusMode.Unfocused,
+            on: _playFocus == PlayFocusMode.Unfocused);
+    }
+
+    private void OpenCompactToolbarMenu()
+        => Origami.ContextMenuAtPointer(BuildCompactToolbarMenu);
+
+    private void BuildCompactToolbarMenu(ContextBuilder menu)
+    {
+        menu.Submenu(Loc.Get("game.play_focus"), BuildPlayFocusMenu, enabled: CanChangePlayFocus)
+            .Separator()
+            .Toggle("Frame Debugger", OpenFrameDebuggerAndToggle,
+                () => XEngine.Runtime.Rendering.FrameDebugger.IsEnabled)
+            .Toggle("Mute", ToggleMute, () => EditorAudio.GameViewMuted)
+            .Toggle(ShortcutIntegration.ToggleLabel, ShortcutIntegration.ToggleIgnoreWhenPlayModeFocused,
+                () => ShortcutIntegration.ignoreWhenPlayModeFocused)
+            .Toggle(Loc.Get("game.stats"), () => _showStats = !_showStats, () => _showStats)
+            .Toggle(Loc.Get("game.gizmos"), ToggleGizmos, () => _showGizmos)
+            .Item(Loc.Get("scene.gizmos_menu_tooltip"), () => SceneView.GizmosWindow.Toggle(this));
+
+        if (_viewMode == GameViewMode.Simulator)
+        {
+            menu.Separator()
+                .Toggle(Loc.Get("game.rotate_tooltip"), () =>
+                {
+                    _landscape = !_landscape;
+                    InvalidateRT();
+                }, () => _landscape)
+                .Toggle(Loc.Get("game.safe_area_tooltip"), () => _showSafeArea = !_showSafeArea,
+                    () => _showSafeArea);
+        }
+    }
+
+    private static void OpenFrameDebuggerAndToggle()
+    {
+        EditorApplication? editor = EditorApplication.Instance;
+        editor?.OpenPanel(typeof(FrameDebuggerPanel));
+
+        ToggleFrameDebuggerCapture();
+    }
+
+    internal static void ToggleFrameDebuggerCapture()
+    {
+        if (XEngine.Runtime.Rendering.FrameDebugger.IsEnabled)
+            XEngine.Runtime.Rendering.FrameDebugger.Disable();
+        else
+            XEngine.Runtime.Rendering.FrameDebugger.Enable();
+
+        EditorApplication.Instance?.InvalidateSurface(
+            EditorSurfaceDirtyReason.GameView | EditorSurfaceDirtyReason.ExplicitRepaint);
+    }
+
+    private static void ToggleMute()
+    {
+        EditorAudio.GameViewMuted = !EditorAudio.GameViewMuted;
+        EditorAudio.Apply();
     }
 
     internal GameViewMode ViewMode
@@ -196,6 +427,8 @@ public partial class GameViewPanel
         InvalidateRT();
     }
 
+    private static readonly string[] CompactDisplayLabels = ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"];
+
     private static string DisplayName(int index) => Loc.Get("game.display_n", new { n = index + 1 });
 
     private void ToggleGizmos()
@@ -204,9 +437,49 @@ public partial class GameViewPanel
         _renderSchedule.Invalidate();
     }
 
-    private void BuildResolutionMenu(ContextBuilder menu)
+    private bool LowResolutionForCurrentScaleMinimum(float backingScale)
+    {
+        if (_viewMode != GameViewMode.Game) return false;
+        var (_, targetW, targetH) = CurrentResolution;
+        return GameViewViewportNavigation.UsesLowResolutionAspectRatioMinimum(
+            targetW, targetH, _lowResolutionForAspectRatios, backingScale);
+    }
+
+    private void SetLowResolutionAspectRatios(bool enabled, float backingScale)
+    {
+        bool forceLowResolution = GameViewViewportNavigation.ForceLowResolutionAspectRatios(backingScale);
+        bool next = forceLowResolution || enabled;
+        if (_lowResolutionForAspectRatios == next) return;
+        _lowResolutionForAspectRatios = next;
+
+        bool affectsCurrentSize = _viewMode == GameViewMode.Game
+            && GameViewViewportNavigation.IsAspectRatioResolution(CurrentResolution.w, CurrentResolution.h);
+        _wheelZoomSnap.Cancel();
+        if (affectsCurrentSize)
+        {
+            // Unity snaps to the new minScale when this option changes on an aspect size.
+            // Resetting to fit lets UpdateViewportScaleRange apply that same new minimum.
+            _zoom = 0f;
+            _viewPan = Float2.Zero;
+            _scaleFollowsDefault = true;
+            _scaleRangeInitialized = false;
+            InvalidateRT();
+        }
+        else
+        {
+            _renderSchedule.Invalidate();
+        }
+    }
+
+    private void BuildResolutionMenu(ContextBuilder menu, float backingScale)
     {
         menu.Header(Loc.Get("game.resolution"));
+        bool forced = GameViewViewportNavigation.ForceLowResolutionAspectRatios(backingScale);
+        menu.Toggle(Loc.Get("game.low_resolution_aspect_ratios"),
+            () => SetLowResolutionAspectRatios(!_lowResolutionForAspectRatios, backingScale),
+            () => forced || _lowResolutionForAspectRatios,
+            enabled: !forced);
+        menu.Separator();
         for (int i = 0; i < Resolutions.Length; i++)
         {
             int index = i;
@@ -289,30 +562,25 @@ public partial class GameViewPanel
     /// </summary>
     private void GizmoSplitButton(Paper paper, Scribe.FontFile font)
     {
-        using (paper.Row("gv_tb_gizmos").Height(ControlHeight).Rounded(5)
+        using (paper.Row("gv_tb_gizmos").Width(65).Height(ControlHeight)
             .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-            .BackgroundColor(EditorTheme.Glass)
-            .BorderColor(EditorTheme.BorderSoft).BorderWidth(1)
-            .Hovered.BorderColor(EditorTheme.BorderStrong).End()
             .Enter())
         {
-            paper.Box("gv_tb_gizmos_on").Width(62).Height(ControlHeight)
-                .BackgroundColor(_showGizmos ? EditorTheme.ToolbarActive : System.Drawing.Color.Transparent)
-                .Hovered.BackgroundColor(_showGizmos ? EditorTheme.ToolbarActive : EditorTheme.Hover).End()
+            paper.Box("gv_tb_gizmos_on").Width(46).Height(ControlHeight)
+                .BackgroundColor(_showGizmos ? Chrome.ToolbarChecked : Color.Transparent)
+                .Hovered.BackgroundColor(Chrome.ToolbarHover).End()
                 .Text(Loc.Get("game.gizmos"), font)
                 .TextColor(_showGizmos ? EditorTheme.Ink500 : EditorTheme.Ink400)
-                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter)
+                .FontSize(12f).Alignment(TextAlignment.MiddleCenter)
                 .Tooltip(Loc.Get("game.gizmos_tooltip"))
                 .OnClick(0, (_, _) => ToggleGizmos());
 
-            paper.Box("gv_tb_gizmos_div").Width(1).Height(12)
-                .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+            paper.Box("gv_tb_gizmos_div").Width(1).Height(ControlHeight)
                 .BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
 
             var caret = paper.Box("gv_tb_gizmos_dd").Width(18).Height(ControlHeight)
-                .Hovered.BackgroundColor(EditorTheme.Hover).End()
-                .Text(EditorIcons.CaretDown, font).TextColor(EditorTheme.InkDim)
-                .FontSize(8f).Alignment(TextAlignment.MiddleCenter)
+                .Hovered.BackgroundColor(Chrome.ToolbarHover).End()
+                .Icon(paper, GameViewToolbarIcons.Get(3, paper.DpiScale), EditorTheme.Ink300, size: 15f)
                 .Tooltip(Loc.Get("scene.gizmos_menu_tooltip"))
                 .OnClick(this, (p, _) => SceneView.GizmosWindow.Toggle(p));
 
@@ -329,55 +597,53 @@ public partial class GameViewPanel
     //  Toolbar primitives
     // ================================================================
 
-    private static void Divider(Paper paper, string id)
-        => paper.Box(id).Width(1).Height(14).Margin(3, 3, UnitValue.StretchOne, UnitValue.StretchOne)
-            .BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
+    private static void FrameDebuggerButton(Paper paper, float leftMargin = 0f)
+        => paper.Box("gv_tb_frame_debugger").Width(24).Height(ControlHeight)
+            .Margin(leftMargin, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+            .Hovered.BackgroundColor(Chrome.ToolbarHover).End()
+            .Icon(paper, EditorIcons.Bug_I, EditorTheme.Ink300, size: 16f)
+            .Tooltip("Opens the Frame Debugger")
+            .OnClick(_ => OpenFrameDebuggerAndToggle());
 
-    private static void IconToggle(Paper paper, Scribe.FontFile font, string id, string glyph,
-        bool active, string tooltip, Action onClick)
-        => paper.Box(id).Width(24).Height(ControlHeight).Rounded(5)
-            .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-            .BackgroundColor(active ? EditorTheme.ToolbarActive : Color.Transparent)
-            .Hovered.BackgroundColor(active ? EditorTheme.ToolbarActive : EditorTheme.Hover).End()
-            .Icon(paper, new EditorGlyphIcon(glyph, weight: GlyphWeight.Solid),
-                active ? EditorTheme.Ink500 : EditorTheme.Ink300, size: 12f)
+    private static void IconToggle(Paper paper, Scribe.FontFile font, string id, IOrigamiIcon icon,
+        bool active, string tooltip, Action onClick, float leftMargin = 0f)
+        => paper.Box(id).Width(24).Height(ControlHeight)
+            .Margin(leftMargin, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+            .BackgroundColor(active ? Chrome.ToolbarChecked : Color.Transparent)
+            .Hovered.BackgroundColor(Chrome.ToolbarHover).End()
+            .Icon(paper, icon, active ? EditorTheme.Ink500 : EditorTheme.Ink300, size: 16f)
             .Tooltip(tooltip)
             .OnClick(0, (_, _) => onClick());
 
     private static void TextToggle(Paper paper, Scribe.FontFile font, string id, string label,
-        float width, bool active, string tooltip, Action onClick)
-        => paper.Box(id).Width(width).Height(ControlHeight).Rounded(5)
-            .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-            .BackgroundColor(active ? EditorTheme.ToolbarActive : Color.Transparent)
-            .Hovered.BackgroundColor(active ? EditorTheme.ToolbarActive : EditorTheme.Hover).End()
+        float width, bool active, string tooltip, Action onClick, float leftMargin = 0f)
+        => paper.Box(id).Width(width).Height(ControlHeight)
+            .Margin(leftMargin, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+            .BackgroundColor(active ? Chrome.ToolbarChecked : Color.Transparent)
+            .Hovered.BackgroundColor(Chrome.ToolbarHover).End()
             .Text(label, font).TextColor(active ? EditorTheme.Ink500 : EditorTheme.Ink300)
-            .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter)
+            .FontSize(12f).Alignment(TextAlignment.MiddleCenter)
             .Tooltip(tooltip)
             .OnClick(0, (_, _) => onClick());
 
-    /// <summary>An icon + label + caret pill that opens a context menu, like Unity's toolbar pickers.</summary>
-    private static void Menu(Paper paper, Scribe.FontFile font, string id, string label, string icon,
-        float width, string tooltip, Action<ContextBuilder> build)
+    /// <summary>The installed toolbar popup uses a flat text label and a right-hand caret.</summary>
+    private static void Menu(Paper paper, Scribe.FontFile font, string id, string label,
+        float width, string tooltip, Action<ContextBuilder> build, bool enabled = true, float leftMargin = 0f)
     {
-        using (paper.Row(id).Width(width).Height(ControlHeight).Rounded(5).Padding(5, 4, 0, 0).RowBetween(3)
-            .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-            .BackgroundColor(EditorTheme.Glass)
-            .BorderColor(EditorTheme.BorderSoft).BorderWidth(1)
-            .Hovered.BorderColor(EditorTheme.BorderStrong).End()
+        using (paper.Row(id).Width(width).Height(ControlHeight).Padding(4, 3, 0, 0).RowBetween(0)
+            .Margin(leftMargin, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+            .Hovered.BackgroundColor(enabled ? Chrome.ToolbarHover : Color.Transparent).End()
             .Tooltip(tooltip)
-            .OnClick(0, (_, _) => Origami.ContextMenu(
-                (float)paper.PointerPos.X, (float)paper.PointerPos.Y, build))
+            .OnClick(0, (_, _) => { if (enabled) Origami.ContextMenu(
+                (float)paper.PointerPos.X, (float)paper.PointerPos.Y, build); })
             .Enter())
         {
-            paper.Box($"{id}_i").Width(12).Height(ControlHeight).IsNotInteractable()
-                .Text(icon, font).TextColor(EditorTheme.Ink300)
-                .FontSize(10f).Alignment(TextAlignment.MiddleCenter);
             paper.Box($"{id}_l").Width(UnitValue.Stretch()).Height(ControlHeight).IsNotInteractable()
-                .Text(label, font).TextColor(EditorTheme.Ink400)
-                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).TextTruncate();
-            paper.Box($"{id}_c").Width(8).Height(ControlHeight).IsNotInteractable()
-                .Text(EditorIcons.CaretDown, font).TextColor(EditorTheme.InkDim)
-                .FontSize(8f).Alignment(TextAlignment.MiddleCenter);
+                .Text(label, font).TextColor(enabled ? EditorTheme.Ink300 : EditorTheme.InkFaint)
+                .FontSize(12f).Alignment(TextAlignment.MiddleLeft).TextTruncate();
+            paper.Box($"{id}_c").Width(12).Height(ControlHeight).IsNotInteractable()
+                .Icon(paper, GameViewToolbarIcons.Get(2, paper.DpiScale),
+                    enabled ? EditorTheme.Ink300 : Color.FromArgb(100, 255, 255, 255), size: 12f);
         }
     }
 
@@ -387,16 +653,27 @@ public partial class GameViewPanel
 
     public override bool SerializeState(System.Text.Json.Nodes.JsonObject state)
     {
+        state["resolutionStateVersion"] = 1;
         state["mode"] = (int)_viewMode;
         state["display"] = _displayIndex;
         state["resolution"] = _resolutionIndex;
-        state["zoom"] = _zoom;
+        if (_legacyZoomMultiplier is float legacyZoom)
+            state["zoom"] = legacyZoom; // Preserve pre-scale-state layouts if saved before first view layout.
+        else
+            state["scale"] = _zoom;
+        state["scaleIsDefault"] = _scaleFollowsDefault;
+        state["panX"] = _viewPan.X;
+        state["panY"] = _viewPan.Y;
         state["stats"] = _showStats;
+        state["warnIfNoCameras"] = _warnIfNoCameras;
+        state["clearEveryFrameInEditMode"] = _clearEveryFrameInEditMode;
+        state["lowResolutionAspectRatios"] = _lowResolutionForAspectRatios;
         state["gizmos"] = _showGizmos;
         state["device"] = _deviceIndex;
         state["landscape"] = _landscape;
         state["safeArea"] = _showSafeArea;
-        state["playFocus"] = (int)PlayFocus;
+        state["playFocusVersion"] = PlayFocusStateVersion;
+        state["playFocus"] = (int)_playFocus;
         state["muted"] = EditorAudio.GameViewMuted;
 
         var customs = new System.Text.Json.Nodes.JsonArray();
@@ -427,17 +704,57 @@ public partial class GameViewPanel
                     _customResolutions.Add(($"{w}x{h}", w, h));
             }
         }
+        int resolutionStateVersion = state["resolutionStateVersion"]?.GetValue<int>() ?? 0;
         if (state["resolution"]?.GetValue<int>() is int resolution
             && resolution >= 0 && resolution < Resolutions.Length + _customResolutions.Count)
-            _resolutionIndex = resolution;
+            _resolutionIndex = resolution == 0 && resolutionStateVersion < 1
+                ? DefaultResolutionIndex
+                : resolution;
+        if (state["lowResolutionAspectRatios"]?.GetValue<bool>() is bool lowResolutionAspectRatios)
+            _lowResolutionForAspectRatios = lowResolutionAspectRatios;
         if (state["device"]?.GetValue<int>() is int device
             && device >= 0 && device < GameViewDevices.All.Length)
             _deviceIndex = device;
+        int registrationIndex = RegistrationIndex(this);
+        bool hasCurrentPlayFocusState = state["playFocusVersion"]?.GetValue<int>() is int version
+            && version >= PlayFocusStateVersion;
         if (state["playFocus"]?.GetValue<int>() is int focus && focus is 0 or 1 or 2)
-            PlayFocus = (PlayFocusMode)focus;
+        {
+            // Before version 1 XEngine serialized one global value into every Game view. Keep that
+            // value on the first view and migrate the remaining views to Unity's later-view default.
+            PlayFocus = hasCurrentPlayFocusState || registrationIndex <= 0
+                ? (PlayFocusMode)focus
+                : PlayFocusMode.Unfocused;
+        }
+        else if (!hasCurrentPlayFocusState && registrationIndex > 0)
+        {
+            PlayFocus = PlayFocusMode.Unfocused;
+        }
 
-        _zoom = Math.Clamp(state["zoom"]?.GetValue<float>() ?? _zoom, 0.25f, MaxZoom);
+        if (state["scale"]?.GetValue<float>() is float scale && float.IsFinite(scale) && scale > 0f)
+        {
+            _zoom = scale;
+            _scaleFollowsDefault = state["scaleIsDefault"]?.GetValue<bool>() ?? false;
+            _legacyZoomMultiplier = null;
+        }
+        else if (state["zoom"]?.GetValue<float>() is float legacyZoom && float.IsFinite(legacyZoom))
+        {
+            _zoom = 0f;
+            _legacyZoomMultiplier = Math.Clamp(legacyZoom, 0.25f, 5f);
+            _scaleFollowsDefault = MathF.Abs(legacyZoom - 1f) < 0.0001f;
+        }
+        else
+        {
+            _zoom = 0f;
+            _legacyZoomMultiplier = null;
+            _scaleFollowsDefault = true;
+        }
+        _scaleRangeInitialized = false;
+        _viewPan = new Float2(state["panX"]?.GetValue<float>() ?? _viewPan.X,
+            state["panY"]?.GetValue<float>() ?? _viewPan.Y);
         _showStats = state["stats"]?.GetValue<bool>() ?? _showStats;
+        _warnIfNoCameras = state["warnIfNoCameras"]?.GetValue<bool>() ?? true;
+        _clearEveryFrameInEditMode = state["clearEveryFrameInEditMode"]?.GetValue<bool>() ?? true;
         _showGizmos = state["gizmos"]?.GetValue<bool>() ?? _showGizmos;
         _landscape = state["landscape"]?.GetValue<bool>() ?? _landscape;
         _showSafeArea = state["safeArea"]?.GetValue<bool>() ?? _showSafeArea;

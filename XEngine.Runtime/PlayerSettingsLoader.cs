@@ -158,6 +158,9 @@ public static class PlayerSettingsLoader
                 scene.Physics.BounceThreshold = bounceThreshold;
                 scene.Physics.QueriesHitTriggers = queriesHitTriggers;
                 scene.Physics.DefaultMaterial = defaultMaterial;
+                scene.Physics2D.Gravity = new Vector.Float2(gx, gy);
+                scene.Physics2D.AutoSyncTransforms = sync;
+                scene.Physics2D.QueriesHitTriggers = queriesHitTriggers;
             }
 
             // Collision matrix (uint[] serializes as a compound holding an "array" list)
@@ -219,7 +222,7 @@ public static class PlayerSettingsLoader
             || tierGuid == Guid.Empty)
             return;
 
-        var overrideAsset = AssetDatabase.Get(tierGuid) as UniversalRenderPipelineAsset;
+        var overrideAsset = AssetDatabase.Get(tierGuid) as StandardRenderPipelineAsset;
         overrideAsset?.Renderer.EnsureLoaded();
         QualitySettings.SetPipelineOverride(tier, overrideAsset);
         if (overrideAsset == null)
@@ -238,6 +241,7 @@ public static class PlayerSettingsLoader
             int shadowAtlasSize = settings.TryGet("ShadowAtlasSize", out var sa) ? sa!.IntValue : 4096;
             bool imageEffects = !settings.TryGet("ImageEffectsEnabled", out var ie) || ie!.BoolValue;
             int antiAliasing = settings.TryGet("AntiAliasing", out var aa) ? aa!.IntValue : 0;
+            int colorSpace = settings.TryGet("ColorSpace", out var cs) ? cs!.IntValue : 0;
 
             QualitySettings.ShadowsEnabled = shadows;
             QualitySettings.ShadowDistance = shadowDistance;
@@ -246,31 +250,34 @@ public static class PlayerSettingsLoader
             QualitySettings.AntiAliasing = Enum.IsDefined((QualitySettings.AntiAliasingMode)antiAliasing)
                 ? (QualitySettings.AntiAliasingMode)antiAliasing
                 : QualitySettings.AntiAliasingMode.Disabled;
+            QualitySettings.ColorSpace = Enum.IsDefined((ColorSpace)colorSpace)
+                ? (ColorSpace)colorSpace
+                : ColorSpace.Linear;
 
             if (settings.TryGet("DefaultPipeline", out var pipelineProp)
                 && pipelineProp!.TryGet("AssetID", out var pipelineId)
                 && Guid.TryParse(pipelineId!.StringValue, out Guid pipelineGuid)
                 && pipelineGuid != Guid.Empty)
             {
-                var pipeline = AssetDatabase.Get(pipelineGuid) as UniversalRenderPipelineAsset;
+                var pipeline = AssetDatabase.Get(pipelineGuid) as StandardRenderPipelineAsset;
                 pipeline?.Renderer.EnsureLoaded();
-                UniversalPipelineAssignment.GraphicsDefault = pipeline;
+                StandardPipelineAssignment.GraphicsDefault = pipeline;
                 if (pipeline == null)
                     Debug.LogWarning($"[PlayerSettings] Default pipeline {pipelineGuid} is missing.");
             }
 
             // Unity 6.7 quality-level customRenderPipeline: a tier override set by Quality.yaml
             // (applied by ApplyQuality) wins over the graphics default once both are loaded.
-            UniversalPipelineAssignment.Apply();
+            StandardPipelineAssignment.Apply();
 
             if (settings.TryGet("PipelineGlobalSettings", out var globalProp)
                 && globalProp!.TryGet("AssetID", out var globalId)
                 && Guid.TryParse(globalId!.StringValue, out Guid globalGuid)
                 && globalGuid != Guid.Empty)
             {
-                UniversalRenderPipelineGlobalSettings.Active =
-                    AssetDatabase.Get(globalGuid) as UniversalRenderPipelineGlobalSettings;
-                if (UniversalRenderPipelineGlobalSettings.Active == null)
+                StandardRenderPipelineGlobalSettings.Active =
+                    AssetDatabase.Get(globalGuid) as StandardRenderPipelineGlobalSettings;
+                if (StandardRenderPipelineGlobalSettings.Active == null)
                     Debug.LogWarning($"[PlayerSettings] Pipeline global settings {globalGuid} is missing.");
             }
 
@@ -341,38 +348,108 @@ public static class PlayerSettingsLoader
     private static void ApplyTagsAndLayers(string dir)
     {
         var settings = Read(dir, "Tags & Layers");
-        if (settings == null) return;
-
-        try
+        if (settings != null)
         {
-            // Tags is a List<string> (serializes as a list directly).
-            if (settings.TryGet("Tags", out var tagsProp) && tagsProp!.TagType == EchoType.List)
+            try
             {
-                TagLayerManager.tags.Clear();
-                foreach (var tag in tagsProp.List)
-                    TagLayerManager.tags.Add(tag.StringValue);
-            }
-
-            // Layers is a string[] (serializes as a compound holding an "array" list).
-            if (settings.TryGet("Layers", out var layersProp) && layersProp!.TryGet("array", out var layers)
-                && layers!.TagType == EchoType.List)
-            {
-                int i = 0;
-                foreach (var layer in layers.List)
+                // Tags is a List<string> which Echo serializes either as a bare list or a Compound holding "$values" / "array".
+                if (settings.TryGet("Tags", out var tagsProp) && UnwrapList(tagsProp) is { } tagsList)
                 {
-                    if (i >= TagLayerManager.layers.Length) break;
-                    TagLayerManager.layers[i++] = layer.StringValue;
+                    TagLayerManager.tags.Clear();
+                    foreach (var tag in tagsList.List)
+                        TagLayerManager.tags.Add(tag.StringValue);
                 }
-            }
 
-            Debug.Log("[PlayerSettings] Tags & Layers applied.");
+                // Layers is a string[] (serializes as a compound holding "array" / "$values", or a bare list).
+                if (settings.TryGet("Layers", out var layersProp) && UnwrapList(layersProp) is { } layers)
+                {
+                    int i = 0;
+                    foreach (var layer in layers.List)
+                    {
+                        if (i >= TagLayerManager.layers.Length) break;
+                        TagLayerManager.layers[i++] = layer.StringValue;
+                    }
+                }
+
+                // Optional SortingLayers list (entries of { Id, Name, Order } or plain name strings).
+                if (settings.TryGet("SortingLayers", out var sortingProp) && sortingProp != null)
+                    ApplySortingLayersList(sortingProp);
+
+                Debug.Log("[PlayerSettings] Tags & Layers applied.");
+            }
+            catch (Exception ex) { Debug.LogWarning($"[PlayerSettings] Failed to apply tags/layers: {ex.Message}"); }
         }
-        catch (Exception ex) { Debug.LogWarning($"[PlayerSettings] Failed to apply tags/layers: {ex.Message}"); }
+
+        var dedicatedSorting = Read(dir, "SortingLayers");
+        if (dedicatedSorting != null)
+        {
+            try
+            {
+                if (dedicatedSorting.TryGet("SortingLayers", out var slProp) && slProp != null)
+                    ApplySortingLayersList(slProp);
+                else if (dedicatedSorting.TagType == EchoType.List)
+                    ApplySortingLayersList(dedicatedSorting);
+            }
+            catch (Exception ex) { Debug.LogWarning($"[PlayerSettings] Failed to apply sorting layers: {ex.Message}"); }
+        }
+    }
+
+    private static EchoObject? UnwrapList(EchoObject? prop)
+    {
+        if (prop == null)
+            return null;
+        if (prop.TagType == EchoType.List)
+            return prop;
+        if (prop.TryGet("$values", out var vals) && vals!.TagType == EchoType.List)
+            return vals;
+        if (prop.TryGet("array", out var arr) && arr!.TagType == EchoType.List)
+            return arr;
+        return null;
+    }
+
+    private static void ApplySortingLayersList(EchoObject listProp)
+    {
+        EchoObject? actualList = UnwrapList(listProp);
+        if (actualList == null)
+            return;
+
+        var entries = new System.Collections.Generic.List<SortingLayerEntry>();
+        int idx = 0;
+        foreach (var item in actualList.List)
+        {
+            if (item.TagType == EchoType.String)
+            {
+                string name = item.StringValue;
+                if (!string.IsNullOrWhiteSpace(name))
+                    entries.Add(new SortingLayerEntry(0, name, idx++));
+            }
+            else if (item.TagType == EchoType.Compound)
+            {
+                string name = item.TryGet("Name", out var n) ? n!.StringValue : string.Empty;
+                int id = item.TryGet("Id", out var idTag) ? idTag!.IntValue : 0;
+                int order = item.TryGet("Order", out var ordTag) ? ordTag!.IntValue : idx;
+                if (!string.IsNullOrWhiteSpace(name))
+                    entries.Add(new SortingLayerEntry(id, name, order));
+                idx++;
+            }
+        }
+        if (entries.Count > 0)
+            SortingLayer.SetLayers(entries);
     }
 
     private static void ApplyGeneral(string dir)
     {
-        // Informational only for now
+        var settings = Read(dir, "General");
+        if (settings == null) return;
+
+        try
+        {
+            if (settings.TryGet("CompanyName", out var company) && !string.IsNullOrWhiteSpace(company?.StringValue))
+                Application.CompanyName = company.StringValue;
+            if (settings.TryGet("ProductName", out var product) && !string.IsNullOrWhiteSpace(product?.StringValue))
+                Application.ProductName = product.StringValue;
+        }
+        catch (Exception ex) { Debug.LogWarning($"[PlayerSettings] Failed to apply general settings: {ex.Message}"); }
     }
 
     private static EchoObject? Read(string dir, string name)

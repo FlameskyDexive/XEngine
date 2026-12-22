@@ -86,6 +86,14 @@ public sealed class ContextBuilder
     internal Paper? BoundsPaper;
     internal MenuWidthCache? WidthCache;
     internal float? MeasuredWidth;
+    internal Action<Action?>? OwnedDispatch;
+
+    internal void SetOwnedDispatch(Action<Action?> dispatch)
+    {
+        OwnedDispatch = dispatch;
+        for (int i = 0; i < Items.Count; i++)
+            if (Items[i] is CtxSubmenu { Sub: { } sub }) sub.SetOwnedDispatch(dispatch);
+    }
 
     /// <summary>Add a clickable menu item.</summary>
     /// <param name="label">Row label.</param>
@@ -144,10 +152,14 @@ public sealed class ContextBuilder
 
     /// <summary>Add a submenu that expands on hover.</summary>
     public ContextBuilder Submenu(string label, Action<ContextBuilder> build, string icon = "")
+        => Submenu(label, build, enabled: true, icon: icon);
+
+    /// <summary>Add a submenu with explicit interaction availability.</summary>
+    public ContextBuilder Submenu(string label, Action<ContextBuilder> build, bool enabled, string icon = "")
     {
         var sub = new ContextBuilder();
         build(sub);
-        Items.Add(new CtxSubmenu { Label = label, Icon = icon, Sub = sub });
+        Items.Add(new CtxSubmenu { Label = label, Icon = icon, Sub = sub, Enabled = enabled });
         return this;
     }
 
@@ -215,7 +227,7 @@ public sealed class ContextBuilder
             else row.IsNotFocusable();
 
             if (Enabled)
-                row.OnClick(0, (_, _) => { if (theme.Menus.HasValue) { close(); OnClick?.Invoke(); } else { OnClick?.Invoke(); close(); } });
+                row.OnClick(0, (_, _) => { if (builder.OwnedDispatch != null) builder.OwnedDispatch(OnClick); else if (theme.Menus.HasValue) { close(); OnClick?.Invoke(); } else { OnClick?.Invoke(); close(); } });
 
             using (row.Enter())
             {
@@ -343,7 +355,7 @@ public sealed class ContextBuilder
             else row.IsNotFocusable();
 
             if (Enabled)
-                row.OnClick(0, (_, _) => { if (theme.Menus.HasValue) close(); OnClick?.Invoke(); });
+                row.OnClick(0, (_, _) => { if (builder.OwnedDispatch != null) builder.OwnedDispatch(OnClick); else { if (theme.Menus.HasValue) close(); OnClick?.Invoke(); } });
 
             using (row.Enter())
             {
@@ -394,6 +406,7 @@ public sealed class ContextBuilder
     {
         public string Label = "", Icon = "";
         public ContextBuilder? Sub;
+        public bool Enabled = true;
 
         public void Draw(Paper paper, string id, int index, Scribe.FontFile font, OrigamiTheme theme, Action close, int layer, ContextBuilder builder)
         {
@@ -407,14 +420,15 @@ public sealed class ContextBuilder
                 // Remember this row's on-screen rect so next frame the submenu can decide which side to
                 // open on (this frame's layout isn't available yet at build time).
                 .OnPostLayout((h, r) => paper.SetElementStorage(h, "srect", r));
-            if (builder.Navigation == null) rowBox.Hovered.BackgroundColor(RowHover(theme)).End();
+            if (!Enabled) rowBox.IsNotInteractable();
+            else if (builder.Navigation == null) rowBox.Hovered.BackgroundColor(RowHover(theme)).End();
             else rowBox.IsNotFocusable();
             using (rowBox.Enter())
             {
-                builder.Navigation?.Hover(paper, builder, builder.Depth, index);
-                bool hovered = builder.Navigation?.Selected(builder.Depth, index) ?? paper.IsParentHovered;
+                if (Enabled) builder.Navigation?.Hover(paper, builder, builder.Depth, index);
+                bool hovered = Enabled && (builder.Navigation?.Selected(builder.Depth, index) ?? paper.IsParentHovered);
                 if (builder.Navigation != null) rowBox.BackgroundColor(hovered ? RowHover(theme) : Color.Transparent);
-                Color txt = RowText(theme, true, hovered);
+                Color txt = RowText(theme, Enabled, hovered);
 
                 if (theme.Menus.HasValue)
                     DesktopLeading(paper, $"{id}_ico_{index}", font, theme, txt, false, Icon);
@@ -433,7 +447,7 @@ public sealed class ContextBuilder
                 using (paper.Box($"{id}_a_{index}").Width(12).Height(RowHeight).IsNotInteractable().Enter())
                     paper.Draw((canvas, rect) => ContextMenu.DrawChevron(canvas, rect, arrow));
 
-                if ((builder.Navigation?.Open(builder.Depth, index) ?? paper.IsParentHovered) && Sub != null)
+                if (Enabled && (builder.Navigation?.Open(builder.Depth, index) ?? paper.IsParentHovered) && Sub != null)
                 {
                     // The submenu is a self-directed child of this row, so its X is measured from the
                     // row's border box (offset by the row's left padding). It overlaps the row's edge by
@@ -491,6 +505,8 @@ public static class ContextMenu
     private static bool _openedThisDraw;
     private static IModal? _modalHandle;
     private static Paper? _ownerPaper;
+    private static object? _ownerToken;
+    private static object? _dispatchToken;
     private static MenuNavigation? _navigation;
 
     // Nebula .w2menu container literals.
@@ -512,10 +528,33 @@ public static class ContextMenu
     public static Func<Paper, bool>? PointerSurfaceFilter { get; set; }
 
     /// <summary>True while a menu is open and drawn on every Paper surface (not pinned to one window).</summary>
-    public static bool SpreadsToAllSurfaces => _isOpen && _modalHandle != null;
+    public static bool SpreadsToAllSurfaces => _isOpen && _modalHandle != null && _ownerToken == null;
+
+    /// <summary>Whether the current context menu belongs to this caller's lifetime.</summary>
+    public static bool IsOpenFor(object token) => token != null && _isOpen && ReferenceEquals(_ownerToken, token);
+
+    /// <summary>True only while an owned menu is synchronously dispatching its accepted action.</summary>
+    public static bool IsDispatchingFor(object token) => token != null && ReferenceEquals(_dispatchToken, token);
+
+    /// <summary>Whether this caller's menu currently owns input on its Paper.</summary>
+    public static bool IsTopmostFor(object token, Paper paper)
+        => IsOpenFor(token) && ReferenceEquals(_ownerPaper, paper) && _modalHandle != null && Modal.IsTopmost(_modalHandle, paper);
+
+    /// <summary>Dismiss only this caller's menu; a replacement owned by another caller stays open.</summary>
+    public static void CloseOwned(object token) { if (IsOpenFor(token)) Close(); }
+
+    /// <summary>Open a context menu confined to one Paper and a caller-owned lifetime token.</summary>
+    public static void ShowOwned(Paper paper, object token, float x, float y, Action<ContextBuilder> build)
+    {
+        ArgumentNullException.ThrowIfNull(paper); ArgumentNullException.ThrowIfNull(token);
+        ShowCore(x, y, build, paper, token);
+    }
 
     /// <summary>Open a context menu at the given screen position.</summary>
     public static void Show(float x, float y, Action<ContextBuilder> build)
+        => ShowCore(x, y, build, Origami.ActivePaper, null);
+
+    private static void ShowCore(float x, float y, Action<ContextBuilder> build, Paper? paperOwner, object? token)
     {
         Close(); // close any existing
         _openedThisDraw = true; // an explicit open counts as this frame's open (dedups with RightClickMenu)
@@ -523,21 +562,31 @@ public static class ContextMenu
         _x = x;
         _y = y;
         _buildMenu = build;
-        _ownerPaper = Origami.ActivePaper;
+        _ownerPaper = paperOwner; _ownerToken = token;
         _navigation = Origami.PopupTheme.Menus.HasValue ? new MenuNavigation() : null;
         _navigation?.RememberFocus(_ownerPaper);
 
-        _modalHandle = new CustomDrawModal((paper, layer, _) => DrawMenu(paper, layer))
+        CustomDrawModal? modal = null;
+        Action closeSession = () => { if (ReferenceEquals(_modalHandle, modal)) Close(); };
+        Action<Action?>? dispatch = token == null ? null : action =>
+        {
+            if (!ReferenceEquals(_modalHandle, modal) || paperOwner == null || !Modal.IsTopmost(modal!, paperOwner)) return;
+            var previous = _dispatchToken; _dispatchToken = token;
+            try { Close(); action?.Invoke(); }
+            finally { _dispatchToken = previous; }
+        };
+        modal = new CustomDrawModal((paper, layer, _) => { if (ReferenceEquals(_modalHandle, modal)) DrawMenu(paper, layer, closeSession, dispatch); })
         {
             CloseOnBackdrop = true,
             CloseOnEscape = _navigation == null,
             BackdropAlpha = 0,
             BackdropFocusable = _navigation == null,
-            Closed = Close,
+            Closed = closeSession,
         };
         // Unowned: each editor surface draws the menu in its own framebuffer. Native detached
         // windows sit above the main HWND, so pinning to the opener would leave the menu covered.
-        Modal.Push(_modalHandle);
+        _modalHandle = modal;
+        Modal.Push(modal, token == null ? null : paperOwner);
     }
 
     /// <summary>Open a context menu at the active paper's current pointer position.</summary>
@@ -551,16 +600,13 @@ public static class ContextMenu
     /// <summary>Close the current context menu.</summary>
     public static void Close()
     {
-        _navigation?.ReleaseFocus();
-        _navigation = null;
-        if (_modalHandle != null)
-        {
-            Modal.Remove(_modalHandle);
-            _modalHandle = null;
-        }
+        var navigation = _navigation; var modal = _modalHandle;
+        _navigation = null; _modalHandle = null;
         _isOpen = false;
         _buildMenu = null;
-        _ownerPaper = null;
+        _ownerPaper = null; _ownerToken = null;
+        if (modal != null) Modal.Remove(modal);
+        navigation?.ReleaseFocus();
     }
 
     /// <summary>
@@ -584,7 +630,7 @@ public static class ContextMenu
     }
 
     /// <summary>Called by the modal system via CustomDrawModal.</summary>
-    private static void DrawMenu(Paper paper, int layer)
+    private static void DrawMenu(Paper paper, int layer, Action close, Action<Action?>? dispatch)
     {
         if (!_isOpen || _buildMenu == null) return;
 
@@ -592,6 +638,7 @@ public static class ContextMenu
 
         var builder = new ContextBuilder();
         _buildMenu(builder);
+        if (dispatch != null) builder.SetOwnedDispatch(dispatch);
         builder.WidthCache = _navigation?.WidthAt(0);
 
         float x = _x, y = _y;
@@ -610,7 +657,7 @@ public static class ContextMenu
             (x, y) = MapPointBetweenPapers(_ownerPaper, paper, x, y);
         }
 
-        RenderMenu(paper, "octx", builder, x, y, Close, layer: layer, clampToScreen: !foreign,
+        RenderMenu(paper, "octx", builder, x, y, close, layer: layer, clampToScreen: !foreign,
             navigation: _navigation, boundsPaper: _ownerPaper);
     }
 

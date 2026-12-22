@@ -2,8 +2,10 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
@@ -29,6 +31,73 @@ public static class NumericSubmit
 }
 
 /// <summary>
+/// Per-thread direct-mapped formatted-string cache for <see cref="NumericFieldBuilder{T}"/>.
+/// Eliminates per-frame <see cref="IFormattable.ToString(string?, IFormatProvider?)"/> string
+/// allocations across steady-state Inspector / SceneView / PropertyGrid rendering.
+/// </summary>
+public static class NumericFormatCache
+{
+    private const int SlotCount = 256;
+    private const int SlotMask = SlotCount - 1;
+
+    private static class Store<T> where T : struct, INumber<T>
+    {
+        internal struct Entry
+        {
+            public bool Valid;
+            public bool Negative;
+            public T Value;
+            public string Format;
+            public CultureInfo Culture;
+            public string Text;
+        }
+
+        [ThreadStatic]
+        internal static Entry[]? Slots;
+    }
+
+    public static string Format<T>(T value, string format, CultureInfo culture) where T : struct, INumber<T>
+    {
+        var slots = Store<T>.Slots ??= new Store<T>.Entry[SlotCount];
+        bool negative = T.IsNegative(value);
+        int slot = HashCode.Combine(
+            EqualityComparer<T>.Default.GetHashCode(value),
+            negative,
+            format,
+            RuntimeHelpers.GetHashCode(culture)) & SlotMask;
+
+        ref var entry = ref slots[slot];
+        if (entry.Valid
+            && entry.Negative == negative
+            && EqualityComparer<T>.Default.Equals(entry.Value, value)
+            && ReferenceEquals(entry.Culture, culture)
+            && (ReferenceEquals(entry.Format, format) || string.Equals(entry.Format, format, StringComparison.Ordinal)))
+        {
+            return entry.Text;
+        }
+
+        string text;
+        try { text = value.ToString(format, culture); }
+        catch { text = value.ToString() ?? string.Empty; }
+
+        entry.Valid = true;
+        entry.Negative = negative;
+        entry.Value = value;
+        entry.Format = format;
+        entry.Culture = culture;
+        entry.Text = text;
+        return text;
+    }
+
+    /// <summary>Clear the calling thread's cache for <typeparamref name="T"/> (used by tests).</summary>
+    public static void Clear<T>() where T : struct, INumber<T>
+    {
+        var slots = Store<T>.Slots;
+        if (slots != null) Array.Clear(slots);
+    }
+}
+
+/// <summary>
 /// Generic numeric input field for any <see cref="INumber{T}"/> — float, double, decimal,
 /// int, uint, long, short, byte, sbyte, etc. Culture-aware (defaults to
 /// <see cref="CultureInfo.CurrentCulture"/>); supports min/max clamping, step quantisation,
@@ -51,6 +120,7 @@ public sealed class NumericFieldBuilder<T> where T : struct, INumber<T>
     private readonly Paper _paper;
     private readonly string _id;
     private readonly OrigamiTheme _theme;
+    private bool _disabled;
     private readonly T _value;
     private readonly Action<T> _setter;
 
@@ -58,6 +128,12 @@ public sealed class NumericFieldBuilder<T> where T : struct, INumber<T>
     private UnitValue _width = UnitValue.Stretch();
     private float _height = 24f;
     private bool _readOnly;
+    private bool _delayed;
+    private bool _ignoreTab;
+    private bool _toolbar;
+    private bool _mono;
+    private bool _toolbarStripEnd;
+    private float _toolbarFontSize = 12f;
     private string _placeholder = "";
     private bool _selectAllOnFocus;
     private bool _mixed;
@@ -103,8 +179,18 @@ public sealed class NumericFieldBuilder<T> where T : struct, INumber<T>
     public NumericFieldBuilder<T> Subtle() => Variant(OrigamiVariant.Subtle);
 
     public NumericFieldBuilder<T> Width(UnitValue width) { _width = width; return this; }
-    public NumericFieldBuilder<T> Height(float height) { _height = MathF.Max(_theme.Metrics.Fields?.MinimumHeight ?? 20, height); return this; }
+    public NumericFieldBuilder<T> Height(float height) { _height = MathF.Max(_toolbar ? 1 : _theme.Metrics.Fields?.MinimumHeight ?? 20, height); return this; }
     public NumericFieldBuilder<T> ReadOnly(bool readOnly = true) { _readOnly = readOnly; return this; }
+    public NumericFieldBuilder<T> Disabled(bool disabled = true) { _disabled = disabled; return this; }
+    /// <summary>Commit typed input on Enter or focus loss; Escape cancels the draft.</summary>
+    public NumericFieldBuilder<T> Delayed(bool delayed = true) { _delayed = delayed; return this; }
+    /// <summary>Prevent Tab from entering the text value when a containing editor owns Tab navigation.</summary>
+    public NumericFieldBuilder<T> IgnoreTab(bool ignore = true) { _ignoreTab = ignore; return this; }
+    /// <summary>Opt-in monospace digits (Unity 7 numeric fields use body Inter by default).</summary>
+    public NumericFieldBuilder<T> Mono(bool enabled = true) { _mono = enabled; return this; }
+    /// <summary>Use compact toolbar text/keyboard chrome without altering ordinary property fields.</summary>
+    public NumericFieldBuilder<T> Toolbar(float fontSize = 12f, bool stripEnd = false)
+    { _toolbar = true; _toolbarFontSize = fontSize; _toolbarStripEnd = stripEnd; return this; }
     public NumericFieldBuilder<T> Placeholder(string text) { _placeholder = text ?? string.Empty; return this; }
     public NumericFieldBuilder<T> SelectAllOnFocus(bool select = true) { _selectAllOnFocus = select; return this; }
     /// <summary>Show a dash for differing target values without changing the numeric scrub base.</summary>
@@ -171,14 +257,11 @@ public sealed class NumericFieldBuilder<T> where T : struct, INumber<T>
 
     public void Show()
     {
-        if (Origami.IsReadOnly) _readOnly = true;
-        // Format current value to a string for the underlying TextField. The text reflects
-        // the live value every frame, which means a parse failure (e.g. user typed a stray
-        // letter) gracefully reverts to the last good value as soon as we re-render.
-        string text;
-        try { text = _value.ToString(_format, _culture); }
-        catch { text = _value.ToString(); }
-        if (_mixed) text = "";
+        if (Origami.IsReadOnly || _disabled) _readOnly = true;
+        // Format current value to a string for the underlying TextField via the thread-static
+        // zero-alloc cache. The text still reflects the live value every frame, so a parse
+        // failure gracefully reverts to the last good value on re-render without per-frame GC.
+        string text = _mixed ? "" : NumericFormatCache.Format(_value, _format, _culture);
 
         // Translate validator on T into validator on string for the underlying TextField.
         Func<string, (bool, string?)>? stringValidator = null;
@@ -198,13 +281,17 @@ public sealed class NumericFieldBuilder<T> where T : struct, INumber<T>
             .Width(_width)
             .Height(_height)
             .ReadOnly(_readOnly)
+            .Disabled(_disabled)
+            .Delayed(_delayed)
+            .IgnoreTab(_ignoreTab)
             .Placeholder(_mixed ? "—" : _placeholder)
             .SelectAllOnFocus(_selectAllOnFocus)
             .SubmitOnEnter()
             .EditSession(NumericSubmit.EditSessionFactory)
-            .Mono()
             .CharFilter(NumericCharFilter);
+        if (_mono) tb.Mono();
 
+        if (_toolbar) tb.Toolbar(_height, _toolbarFontSize, _toolbarStripEnd);
         if (!string.IsNullOrEmpty(_leadingIconGlyph))
             tb.LeadingIcon(_leadingIconGlyph!);
         if (!string.IsNullOrEmpty(_trailingIconGlyph))
@@ -251,9 +338,9 @@ public sealed class NumericFieldBuilder<T> where T : struct, INumber<T>
         float r = MathF.Max(0f, _theme.Metrics.Rounding - 1f);
         var b = _paper.Box(bid).Width(22).Height(bh)
             .Rounded(0f, up ? r : 0f, up ? 0f : r, 0f)   // round the outer corner against the field
-            .Hovered.BackgroundColor(hover).End()
-            .OnClick(0, (_, _) => Increment(up ? 1 : -1))
-            .Cursor(PaperCursor.Pointer);
+            .Hovered.BackgroundColor(_readOnly ? Color.Transparent : hover).End();
+        if (_readOnly) b.IsNotInteractable();
+        else b.OnClick(0, (_, _) => Increment(up ? 1 : -1)).Cursor(PaperCursor.Pointer);
         ulong stepVersion = unchecked((uint)HashCode.Combine(up, icon.ToArgb()));
         b.OnPostLayout((hh, r) => _paper.DrawVersioned(ref hh, "origami.numeric.step", stepVersion, 0,
             s_stepPaintSource, null, (canvas, rr) =>

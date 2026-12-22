@@ -17,7 +17,7 @@ running with `--serve`.
 - `runtime_stats` — live rendering counters from RenderStats.Last: draw calls, triangles, pass
   timings (ms), lights, shadows, image effects, + 120-frame time history. Use for perf-regression
   gates after a change.
-- `runtime_render_debug` — Universal Rendering Debugger snapshot: pass list, Features, RTHandles,
+- `runtime_render_debug` — Rendering Debugger snapshot of the Common pipeline: pass list, Features, RTHandles,
   lighting/cascades, CPU overdraw proxy, Volume stack. See [inspect-render-debug](../inspect-render-debug/SKILL.md).
 - `runtime_frame_debug` — Frame Debugger: enable/refresh/select, per-draw event tree + selected
   RT/shader/texture summary. See [inspect-frame-debug](../inspect-frame-debug/SKILL.md).

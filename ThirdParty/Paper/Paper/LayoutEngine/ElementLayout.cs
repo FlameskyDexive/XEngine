@@ -1673,7 +1673,8 @@ namespace XEngine.PaperUI.LayoutEngine
                     var measure = settings;
                     measure.WrapMode = TextWrapMode.NoWrap;
                     measure.MaxWidth = 0f;
-                    float LogicalW(string s) => canvas.MeasureText(s, measure).X * invScale;
+                    // MeasureText already returns logical units; CreateLayout returns pixels.
+                    float LogicalW(string s) => canvas.MeasureText(s, measure).X;
 
                     if (LogicalW(text) > availableWidth)
                     {

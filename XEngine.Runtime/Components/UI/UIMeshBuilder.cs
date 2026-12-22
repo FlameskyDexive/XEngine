@@ -9,6 +9,21 @@ using XEngine.Runtime.Resources;
 
 namespace XEngine.Runtime.UI;
 
+/// <summary>UGUI-compatible mutable UI vertex value type.</summary>
+public struct UIVertex
+{
+    public Float3 Position;
+    public Float2 UV0;
+    public Color32 Color;
+
+    public UIVertex(Float3 position, Float2 uv0, Color32 color)
+    {
+        Position = position;
+        UV0 = uv0;
+        Color = color;
+    }
+}
+
 public sealed class UIMeshBuilder
 {
     // ---------- Storage ----------
@@ -97,24 +112,45 @@ public sealed class UIMeshBuilder
     /// <summary>Append one triangle index (already offset by <see cref="NextVertex"/> at append time).</summary>
     public void AddIndex(uint index) => _indices.Add(index);
 
-    /// <summary>Appends a translated copy of the current geometry using one flat color.</summary>
-    public void AddShadow(Float2 offset, Color color, bool useGraphicAlpha = true)
+    /// <summary>Reads a vertex at <paramref name="index"/>.</summary>
+    public UIVertex GetVertex(int index) => new(_verts[index], _uvs[index], _colors[index]);
+
+    /// <summary>Overwrites a vertex at <paramref name="index"/>.</summary>
+    public void SetVertex(int index, in UIVertex vertex)
     {
-        int vertexCount = _verts.Count;
-        int indexCount = _indices.Count;
-        AppendOffset(vertexCount, indexCount, offset, (Color32)color, useGraphicAlpha);
+        _verts[index] = vertex.Position;
+        _uvs[index] = vertex.UV0;
+        _colors[index] = vertex.Color;
     }
 
-    /// <summary>Appends four translated copies of the current geometry around its edges.</summary>
+    /// <summary>Overwrites only the vertex color at <paramref name="index"/>.</summary>
+    public void SetVertexColor(int index, Color32 color) => _colors[index] = color;
+
+    /// <summary>Reads the vertex position at <paramref name="index"/>.</summary>
+    public Float3 GetPosition(int index) => _verts[index];
+
+    /// <summary>Reads the vertex color at <paramref name="index"/>.</summary>
+    public Color32 GetColor(int index) => _colors[index];
+
+    /// <summary>Places a translated shadow copy BEHIND the current geometry using one flat color.</summary>
+    public void AddShadow(Float2 offset, Color color, bool useGraphicAlpha = true)
+    {
+        if (_verts.Count == 0 || _indices.Count == 0) return;
+        PrependOffsets(stackalloc Float2[] { offset }, (Color32)color, useGraphicAlpha);
+    }
+
+    /// <summary>Places four translated outline copies BEHIND the current geometry around its edges.</summary>
     public void AddOutline(Float2 distance, Color color, bool useGraphicAlpha = true)
     {
-        int vertexCount = _verts.Count;
-        int indexCount = _indices.Count;
-        Color32 outline = (Color32)color;
-        AppendOffset(vertexCount, indexCount, new Float2(-distance.X, -distance.Y), outline, useGraphicAlpha);
-        AppendOffset(vertexCount, indexCount, new Float2(-distance.X, distance.Y), outline, useGraphicAlpha);
-        AppendOffset(vertexCount, indexCount, new Float2(distance.X, -distance.Y), outline, useGraphicAlpha);
-        AppendOffset(vertexCount, indexCount, new Float2(distance.X, distance.Y), outline, useGraphicAlpha);
+        if (_verts.Count == 0 || _indices.Count == 0) return;
+        Span<Float2> offsets = stackalloc Float2[]
+        {
+            new Float2(-distance.X, -distance.Y),
+            new Float2(-distance.X,  distance.Y),
+            new Float2( distance.X, -distance.Y),
+            new Float2( distance.X,  distance.Y),
+        };
+        PrependOffsets(offsets, (Color32)color, useGraphicAlpha);
     }
 
     /// <summary>Stores local vertex positions in the mesh's secondary UV channel.</summary>
@@ -143,22 +179,59 @@ public sealed class UIMeshBuilder
         }
     }
 
-    private void AppendOffset(int sourceVertexCount, int sourceIndexCount, Float2 offset,
-        Color32 color, bool useGraphicAlpha)
+    private void PrependOffsets(ReadOnlySpan<Float2> offsets, Color32 color, bool useGraphicAlpha)
     {
-        uint baseIndex = (uint)_verts.Count;
-        for (int i = 0; i < sourceVertexCount; i++)
+        int srcVertCount = _verts.Count;
+        int srcIdxCount = _indices.Count;
+        int copyCount = offsets.Length;
+        if (srcVertCount == 0 || srcIdxCount == 0 || copyCount == 0) return;
+
+        // Snapshot original geometry into reusable scratch buffers (zero GC in steady state).
+        _clipSrcVerts.Clear();   _clipSrcVerts.AddRange(_verts);
+        _clipSrcUVs.Clear();     _clipSrcUVs.AddRange(_uvs);
+        _clipSrcColors.Clear();  _clipSrcColors.AddRange(_colors);
+        _clipSrcIndices.Clear(); _clipSrcIndices.AddRange(_indices);
+
+        _verts.Clear();
+        _uvs.Clear();
+        _colors.Clear();
+        _indices.Clear();
+
+        int totalVerts = srcVertCount * (copyCount + 1);
+        int totalIndices = srcIdxCount * (copyCount + 1);
+        if (_verts.Capacity < totalVerts) _verts.Capacity = totalVerts;
+        if (_uvs.Capacity < totalVerts) _uvs.Capacity = totalVerts;
+        if (_colors.Capacity < totalVerts) _colors.Capacity = totalVerts;
+        if (_indices.Capacity < totalIndices) _indices.Capacity = totalIndices;
+
+        // Emit offset copies FIRST so shadows and outlines render BEHIND the foreground mesh.
+        for (int c = 0; c < copyCount; c++)
         {
-            Float3 position = _verts[i];
-            _verts.Add(new Float3(position.X + offset.X, position.Y + offset.Y, position.Z));
-            _uvs.Add(_uvs[i]);
-            Color32 source = _colors[i];
-            byte alpha = useGraphicAlpha ? (byte)(color.A * source.A / 255) : color.A;
-            _colors.Add(new Color32(color.R, color.G, color.B, alpha));
+            Float2 offset = offsets[c];
+            uint baseIndex = (uint)_verts.Count;
+            for (int i = 0; i < srcVertCount; i++)
+            {
+                Float3 p = _clipSrcVerts[i];
+                _verts.Add(new Float3(p.X + offset.X, p.Y + offset.Y, p.Z));
+                _uvs.Add(_clipSrcUVs[i]);
+                Color32 src = _clipSrcColors[i];
+                byte alpha = useGraphicAlpha ? (byte)(color.A * src.A / 255) : color.A;
+                _colors.Add(new Color32(color.R, color.G, color.B, alpha));
+            }
+            for (int i = 0; i < srcIdxCount; i++)
+                _indices.Add(baseIndex + _clipSrcIndices[i]);
         }
 
-        for (int i = 0; i < sourceIndexCount; i++)
-            _indices.Add(baseIndex + _indices[i]);
+        // Re-append original foreground geometry LAST so it draws cleanly on top.
+        uint fgBase = (uint)_verts.Count;
+        for (int i = 0; i < srcVertCount; i++)
+        {
+            _verts.Add(_clipSrcVerts[i]);
+            _uvs.Add(_clipSrcUVs[i]);
+            _colors.Add(_clipSrcColors[i]);
+        }
+        for (int i = 0; i < srcIdxCount; i++)
+            _indices.Add(fgBase + _clipSrcIndices[i]);
     }
 
     /// <summary>
@@ -449,7 +522,7 @@ public sealed class UIMeshBuilder
     /// the source texture, with the same four borders given as normalized fractions
     /// in <paramref name="uvBorders"/>.
     /// </summary>
-    public void AddNineSlice(Rect outer, Float4 inner, Float4 uvBorders, Color tint)
+    public void AddNineSlice(Rect outer, Float4 inner, Float4 uvBorders, Color tint, bool fillCenter = true)
     {
         // Compute the 4 horizontal x-positions and 4 vertical y-positions.
         // inner / uvBorders are ordered (left, top, right, bottom). +Y is up, so the
@@ -464,8 +537,6 @@ public sealed class UIMeshBuilder
         float uy0 = 0,           uy3 = 1;
         float uy1 = uvBorders.W, uy2 = 1 - uvBorders.Y;
 
-        // Emit 9 quads via AddQuad (the redundant vertices cost ~36 floats per element;
-        // acceptable for current scale, and keeps this method trivial).
         ReadOnlySpan<float> xs = stackalloc[] { x0, x1, x2, x3 };
         ReadOnlySpan<float> ys = stackalloc[] { y0, y1, y2, y3 };
         ReadOnlySpan<float> us = stackalloc[] { ux0, ux1, ux2, ux3 };
@@ -473,11 +544,72 @@ public sealed class UIMeshBuilder
         for (int row = 0; row < 3; row++)
         for (int col = 0; col < 3; col++)
         {
+            if (!fillCenter && row == 1 && col == 1) continue;
+            if (xs[col + 1] <= xs[col] + 1e-5f || ys[row + 1] <= ys[row] + 1e-5f) continue;
             var sliceRect = new Rect(xs[col], ys[row], xs[col + 1], ys[row + 1]);
             AddQuad(sliceRect, tint,
                     new Float2(us[col],     vs[row]),
                     new Float2(us[col + 1], vs[row + 1]));
         }
+    }
+
+    /// <summary>
+    /// Adds a bordered tiled quad: corners are drawn unstretched, edges tile along their axis,
+    /// and the center tiles in both X and Y (skipped when <paramref name="fillCenter"/> is false).
+    /// </summary>
+    public void AddTiledNineSlice(Rect outer, Float4 inner, Float4 uvBorders, Float2 centerTileSize, Color tint, bool fillCenter = true)
+    {
+        float x0 = outer.Min.X, x3 = outer.Max.X;
+        float x1 = x0 + inner.X, x2 = x3 - inner.Z;
+        float y0 = outer.Min.Y, y3 = outer.Max.Y;
+        float y1 = y0 + inner.W, y2 = y3 - inner.Y;
+
+        float ux0 = 0,           ux3 = 1;
+        float ux1 = uvBorders.X, ux2 = 1 - uvBorders.Z;
+        float uy0 = 0,           uy3 = 1;
+        float uy1 = uvBorders.W, uy2 = 1 - uvBorders.Y;
+
+        float tileW = Maths.Max(centerTileSize.X, 1f);
+        float tileH = Maths.Max(centerTileSize.Y, 1f);
+
+        void EmitSubTiled(float minX, float minY, float maxX, float maxY, float uMin, float vMin, float uMax, float vMax, bool tileX, bool tileY)
+        {
+            if (maxX <= minX + 1e-5f || maxY <= minY + 1e-5f) return;
+            if (!tileX && !tileY)
+            {
+                AddQuad(new Rect(minX, minY, maxX, maxY), tint, new Float2(uMin, vMin), new Float2(uMax, vMax));
+                return;
+            }
+            int cx = tileX ? (int)MathF.Ceiling((maxX - minX) / tileW) : 1;
+            int cy = tileY ? (int)MathF.Ceiling((maxY - minY) / tileH) : 1;
+            for (int ty = 0; ty < cy; ty++)
+            {
+                float py0 = tileY ? minY + ty * tileH : minY;
+                float py1 = tileY ? MathF.Min(py0 + tileH, maxY) : maxY;
+                float tv1 = tileY ? vMin + (vMax - vMin) * ((py1 - py0) / tileH) : vMax;
+                for (int tx = 0; tx < cx; tx++)
+                {
+                    float px0 = tileX ? minX + tx * tileW : minX;
+                    float px1 = tileX ? MathF.Min(px0 + tileW, maxX) : maxX;
+                    float tu1 = tileX ? uMin + (uMax - uMin) * ((px1 - px0) / tileW) : uMax;
+                    AddQuad(new Rect(px0, py0, px1, py1), tint, new Float2(uMin, vMin), new Float2(tu1, tv1));
+                }
+            }
+        }
+
+        // Corners
+        EmitSubTiled(x0, y0, x1, y1, ux0, uy0, ux1, uy1, false, false);
+        EmitSubTiled(x2, y0, x3, y1, ux2, uy0, ux3, uy1, false, false);
+        EmitSubTiled(x0, y2, x1, y3, ux0, uy2, ux1, uy3, false, false);
+        EmitSubTiled(x2, y2, x3, y3, ux2, uy2, ux3, uy3, false, false);
+        // Edges
+        EmitSubTiled(x1, y0, x2, y1, ux1, uy0, ux2, uy1, true,  false);
+        EmitSubTiled(x1, y2, x2, y3, ux1, uy2, ux2, uy3, true,  false);
+        EmitSubTiled(x0, y1, x1, y2, ux0, uy1, ux1, uy2, false, true);
+        EmitSubTiled(x2, y1, x3, y2, ux2, uy1, ux3, uy2, false, true);
+        // Center
+        if (fillCenter)
+            EmitSubTiled(x1, y1, x2, y2, ux1, uy1, ux2, uy2, true, true);
     }
 
     // ---------- Rounded-corner clipping ----------

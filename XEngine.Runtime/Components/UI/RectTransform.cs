@@ -116,8 +116,157 @@ public sealed class RectTransform : MonoBehaviour
     // Rotation / scale / Z live on the GameObject's regular Transform; the RectTransform proxies them so
     // UI code (layout, gizmos, inspector) reads them through one place while anchors/pivot/size drive XY.
     public Quaternion LocalRotation { get => Transform.LocalRotation; set => Transform.LocalRotation = value; }
+    public Float3 LocalEulerAngles { get => Transform.LocalEulerAngles; set => Transform.LocalEulerAngles = value; }
     public Float3 LocalScale { get => Transform.LocalScale; set => Transform.LocalScale = value; }
     public Float3 LocalPosition { get => Transform.LocalPosition; set => Transform.LocalPosition = value; }
+
+    public enum Axis
+    {
+        Horizontal = 0,
+        Vertical = 1,
+    }
+
+    public enum Edge
+    {
+        Left = 0,
+        Right = 1,
+        Top = 2,
+        Bottom = 3,
+    }
+
+    /// <summary>UGUI-compatible 3D anchored position (XY = <see cref="AnchoredPosition"/>, Z = <see cref="LocalPosition"/>.Z).</summary>
+    public Float3 AnchoredPosition3D
+    {
+        get => new(_anchoredPosition.X, _anchoredPosition.Y, Transform.LocalPosition.Z);
+        set
+        {
+            AnchoredPosition = new Float2(value.X, value.Y);
+            Float3 lp = Transform.LocalPosition;
+            if (Maths.Abs(lp.Z - value.Z) > 1e-6f)
+            {
+                Transform.LocalPosition = new Float3(lp.X, lp.Y, value.Z);
+                TouchLayout();
+                MarkLayoutDirty();
+            }
+        }
+    }
+
+    /// <summary>Offset of the lower-left corner of the rectangle relative to the lower-left anchor.</summary>
+    public Float2 OffsetMin
+    {
+        get => new(_anchoredPosition.X - _sizeDelta.X * _pivot.X, _anchoredPosition.Y - _sizeDelta.Y * _pivot.Y);
+        set
+        {
+            Float2 offset = value - OffsetMin;
+            SizeDelta -= offset;
+            AnchoredPosition += new Float2(offset.X * (1f - _pivot.X), offset.Y * (1f - _pivot.Y));
+        }
+    }
+
+    /// <summary>Offset of the upper-right corner of the rectangle relative to the upper-right anchor.</summary>
+    public Float2 OffsetMax
+    {
+        get => new(_anchoredPosition.X + _sizeDelta.X * (1f - _pivot.X), _anchoredPosition.Y + _sizeDelta.Y * (1f - _pivot.Y));
+        set
+        {
+            Float2 offset = value - OffsetMax;
+            SizeDelta += offset;
+            AnchoredPosition += new Float2(offset.X * _pivot.X, offset.Y * _pivot.Y);
+        }
+    }
+
+    /// <summary>Pivot-centered local rectangle matching UGUI <c>RectTransform.rect</c>.</summary>
+    public Rect LocalRect
+    {
+        get
+        {
+            Float2 size = _computedRect.Size;
+            float minX = -_pivot.X * size.X;
+            float minY = -_pivot.Y * size.Y;
+            return new Rect(minX, minY, minX + size.X, minY + size.Y);
+        }
+    }
+
+    /// <summary>Fills 4 corners in pivot-centered local space: bottom-left, top-left, top-right, bottom-right.</summary>
+    public void GetLocalCorners(Float3[] fourCornersArray)
+    {
+        if (fourCornersArray == null || fourCornersArray.Length < 4) return;
+        Rect r = LocalRect;
+        fourCornersArray[0] = new Float3(r.Min.X, r.Min.Y, 0f);
+        fourCornersArray[1] = new Float3(r.Min.X, r.Max.Y, 0f);
+        fourCornersArray[2] = new Float3(r.Max.X, r.Max.Y, 0f);
+        fourCornersArray[3] = new Float3(r.Max.X, r.Min.Y, 0f);
+    }
+
+    /// <summary>Fills 4 corners in world space (canvas-to-world * element model): BL, TL, TR, BR.</summary>
+    public void GetWorldCorners(Float3[] fourCornersArray)
+    {
+        if (fourCornersArray == null || fourCornersArray.Length < 4) return;
+        GetLocalCorners(fourCornersArray);
+        GameCanvas? canvas = GameObject.GetComponentInParent<GameCanvas>(includeSelf: true);
+        Float4x4 matrix = canvas != null
+            ? canvas.CanvasToWorld * canvas.BuildRectModel(this)
+            : Transform.LocalToWorldMatrix;
+        for (int i = 0; i < 4; i++)
+            fourCornersArray[i] = Float4x4.TransformPoint(fourCornersArray[i], matrix);
+    }
+
+    /// <summary>Makes the RectTransform calculated rect have the specified size along <paramref name="axis"/>.</summary>
+    public void SetSizeWithCurrentAnchors(Axis axis, float size)
+    {
+        Rect parentRect = GetParentRectSizeFallback();
+        if (axis == Axis.Horizontal)
+        {
+            float parentSpan = parentRect.Size.X * (_anchorMax.X - _anchorMin.X);
+            SizeDelta = new Float2(size - parentSpan, _sizeDelta.Y);
+        }
+        else
+        {
+            float parentSpan = parentRect.Size.Y * (_anchorMax.Y - _anchorMin.Y);
+            SizeDelta = new Float2(_sizeDelta.X, size - parentSpan);
+        }
+    }
+
+    /// <summary>Sets anchors, size, and offset to place this rect <paramref name="inset"/> pixels from <paramref name="edge"/>.</summary>
+    public void SetInsetAndSizeFromParentEdge(Edge edge, float inset, float size)
+    {
+        switch (edge)
+        {
+            case Edge.Left:
+                AnchorMin = new Float2(0f, _anchorMin.Y);
+                AnchorMax = new Float2(0f, _anchorMax.Y);
+                SizeDelta = new Float2(size, _sizeDelta.Y);
+                AnchoredPosition = new Float2(inset + size * _pivot.X, _anchoredPosition.Y);
+                break;
+            case Edge.Right:
+                AnchorMin = new Float2(1f, _anchorMin.Y);
+                AnchorMax = new Float2(1f, _anchorMax.Y);
+                SizeDelta = new Float2(size, _sizeDelta.Y);
+                AnchoredPosition = new Float2(-inset - size * (1f - _pivot.X), _anchoredPosition.Y);
+                break;
+            case Edge.Bottom:
+                AnchorMin = new Float2(_anchorMin.X, 0f);
+                AnchorMax = new Float2(_anchorMax.X, 0f);
+                SizeDelta = new Float2(_sizeDelta.X, size);
+                AnchoredPosition = new Float2(_anchoredPosition.X, inset + size * _pivot.Y);
+                break;
+            case Edge.Top:
+                AnchorMin = new Float2(_anchorMin.X, 1f);
+                AnchorMax = new Float2(_anchorMax.X, 1f);
+                SizeDelta = new Float2(_sizeDelta.X, size);
+                AnchoredPosition = new Float2(_anchoredPosition.X, -inset - size * (1f - _pivot.Y));
+                break;
+        }
+    }
+
+    private Rect GetParentRectSizeFallback()
+    {
+        if (GameObject.Parent?.RectTransform is { } prt)
+            return prt.ComputedRect;
+        if (GameObject.GetComponentInParent<GameCanvas>(includeSelf: true) is { } canvas)
+            return canvas.RootRect;
+        return new Rect(0, 0, 0, 0);
+    }
 
 
     /// <summary>
@@ -159,7 +308,7 @@ public sealed class RectTransform : MonoBehaviour
     {
         foreach (UIBehaviour ui in GameObject.GetComponents<UIBehaviour>())
             ui.MarkDirty(UIDirtyFlags.Layout | UIDirtyFlags.Vertices);
-        GameObject.GetComponentInParent<GameCanvas>(includeSelf: true)?.MarkDirty(UIDirtyFlags.Layout);
+        GameObject.GetComponentInParent<GameCanvas>(includeSelf: true)?.MarkRectTransformLayoutDirty(GameObject);
     }
 
     /// <summary>

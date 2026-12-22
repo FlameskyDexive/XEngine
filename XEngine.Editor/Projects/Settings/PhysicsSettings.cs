@@ -91,6 +91,9 @@ public class PhysicsSettings : ProjectSettingsBase
         scene.Physics.BounceThreshold = BounceThreshold;
         scene.Physics.QueriesHitTriggers = QueriesHitTriggers;
         scene.Physics.DefaultMaterial = DefaultMaterial.Res;
+        scene.Physics2D.Gravity = new Float2(GravityX, GravityY);
+        scene.Physics2D.AutoSyncTransforms = AutoSyncTransforms;
+        scene.Physics2D.QueriesHitTriggers = QueriesHitTriggers;
     }
 
     public override void ResetToDefaults()
@@ -127,57 +130,57 @@ public class PhysicsSettings : ProjectSettingsBase
         if (font == null) return;
 
         // Gravity
-        Origami.Header(paper, "phys_h_grav", $"{EditorIcons.Atom}  Gravity").Underline().Show();
+        Origami.Header(paper, "phys_h_grav", $"{EditorIcons.Atom}  {XEngine.Rosetta.Loc.Get("settings.physics.gravity")}").Underline().Show();
 
-        EditorGUI.Row(paper, "phys_gravity", "Gravity", () =>
+        EditorGUI.Row(paper, "phys_gravity", XEngine.Rosetta.Loc.Get("settings.physics.gravity"), () =>
             Origami.Float3Field(paper, "phys_gravity_vf", new Float3(GravityX, GravityY, GravityZ),
                 v => { GravityX = v.X; GravityY = v.Y; GravityZ = v.Z; EditorRegistries.SaveSettings(); }).Show());
 
         paper.Box("phys_sp1").Height(8);
 
         // Solver
-        Origami.Header(paper, "phys_h_solver", "Solver").Underline().Show();
+        Origami.Header(paper, "phys_h_solver", XEngine.Rosetta.Loc.Get("settings.physics.solver")).Underline().Show();
 
-        EditorGUI.SettingsIntSlider(paper, "phys_solver_iter", "Solver Iterations", SolverIterations, 1, 32, v => SolverIterations = v);
-        EditorGUI.SettingsIntSlider(paper, "phys_relax_iter", "Relaxation Iterations", RelaxIterations, 1, 16, v => RelaxIterations = v);
-        EditorGUI.SettingsIntSlider(paper, "phys_substeps", "Sub-Steps", SubSteps, 1, 16, v => SubSteps = v);
+        EditorGUI.SettingsIntSlider(paper, "phys_solver_iter", XEngine.Rosetta.Loc.Get("settings.physics.solver_iterations"), SolverIterations, 1, 32, v => SolverIterations = v);
+        EditorGUI.SettingsIntSlider(paper, "phys_relax_iter", XEngine.Rosetta.Loc.Get("settings.physics.relax_iterations"), RelaxIterations, 1, 16, v => RelaxIterations = v);
+        EditorGUI.SettingsIntSlider(paper, "phys_substeps", XEngine.Rosetta.Loc.Get("settings.physics.sub_steps"), SubSteps, 1, 16, v => SubSteps = v);
 
         paper.Box("phys_sp2").Height(8);
 
         // Behavior
-        Origami.Header(paper, "phys_h_behavior", "Behavior").Underline().Show();
+        Origami.Header(paper, "phys_h_behavior", XEngine.Rosetta.Loc.Get("settings.physics.behavior")).Underline().Show();
 
-        EditorGUI.SettingsCheckbox(paper, "phys_sleep", "Allow Sleep", AllowSleep, v => AllowSleep = v);
-        EditorGUI.SettingsCheckbox(paper, "phys_mt", "Use Multithreading", UseMultithreading, v => UseMultithreading = v);
-        EditorGUI.SettingsCheckbox(paper, "phys_sync", "Auto Sync Transforms", AutoSyncTransforms, v => AutoSyncTransforms = v);
+        EditorGUI.SettingsCheckbox(paper, "phys_sleep", XEngine.Rosetta.Loc.Get("settings.physics.allow_sleep"), AllowSleep, v => AllowSleep = v);
+        EditorGUI.SettingsCheckbox(paper, "phys_mt", XEngine.Rosetta.Loc.Get("settings.physics.use_multithreading"), UseMultithreading, v => UseMultithreading = v);
+        EditorGUI.SettingsCheckbox(paper, "phys_sync", XEngine.Rosetta.Loc.Get("settings.physics.auto_sync_transforms"), AutoSyncTransforms, v => AutoSyncTransforms = v);
 
         paper.Box("phys_sp_mat").Height(8);
 
         // Materials and queries
-        Origami.Header(paper, "phys_h_mat", "Materials & Queries").Underline().Show();
+        Origami.Header(paper, "phys_h_mat", XEngine.Rosetta.Loc.Get("settings.physics.materials_queries")).Underline().Show();
 
         DrawDefaultMaterial(paper, font);
-        EditorGUI.SettingsSliderField(paper, "phys_bounce", "Bounce Threshold", BounceThreshold, 0f, 10f, v => BounceThreshold = v);
-        EditorGUI.SettingsCheckbox(paper, "phys_qtrig", "Queries Hit Triggers", QueriesHitTriggers, v => QueriesHitTriggers = v);
+        EditorGUI.SettingsSliderField(paper, "phys_bounce", XEngine.Rosetta.Loc.Get("settings.physics.bounce_threshold"), BounceThreshold, 0f, 10f, v => BounceThreshold = v);
+        EditorGUI.SettingsCheckbox(paper, "phys_qtrig", XEngine.Rosetta.Loc.Get("settings.physics.queries_hit_triggers"), QueriesHitTriggers, v => QueriesHitTriggers = v);
 
         paper.Box("phys_sp_adv").Height(8);
 
         // Advanced
-        Origami.Header(paper, "phys_h_adv", "Advanced").Underline().Show();
+        Origami.Header(paper, "phys_h_adv", XEngine.Rosetta.Loc.Get("settings.physics.advanced")).Underline().Show();
 
-        EditorGUI.SettingsCheckbox(paper, "phys_determ", "Enhanced Determinism", EnhancedDeterminism, v => EnhancedDeterminism = v);
-        EditorGUI.SettingsCheckbox(paper, "phys_thread", "Persistent Thread Model",
+        EditorGUI.SettingsCheckbox(paper, "phys_determ", XEngine.Rosetta.Loc.Get("settings.physics.enhanced_determinism"), EnhancedDeterminism, v => EnhancedDeterminism = v);
+        EditorGUI.SettingsCheckbox(paper, "phys_thread", XEngine.Rosetta.Loc.Get("settings.physics.persistent_thread_model"),
             ThreadModel == PhysicsThreadModel.Persistent,
             v => ThreadModel = v ? PhysicsThreadModel.Persistent : PhysicsThreadModel.Regular);
-        EditorGUI.SettingsCheckbox(paper, "phys_auxcp", "Auxiliary Contact Points", EnableAuxiliaryContactPoints, v => EnableAuxiliaryContactPoints = v);
-        EditorGUI.SettingsCheckbox(paper, "phys_persist", "Persistent Contact Manifold", PersistentContactManifold, v => PersistentContactManifold = v);
-        EditorGUI.SettingsSliderField(paper, "phys_specrelax", "Speculative Relaxation Factor", SpeculativeRelaxationFactor, 0f, 1f, v => SpeculativeRelaxationFactor = v);
-        EditorGUI.SettingsSliderField(paper, "phys_sweepvel", "Sweep Velocity Threshold", SweepVelocityThreshold, 0f, 100f, v => SweepVelocityThreshold = v);
+        EditorGUI.SettingsCheckbox(paper, "phys_auxcp", XEngine.Rosetta.Loc.Get("settings.physics.auxiliary_contact_points"), EnableAuxiliaryContactPoints, v => EnableAuxiliaryContactPoints = v);
+        EditorGUI.SettingsCheckbox(paper, "phys_persist", XEngine.Rosetta.Loc.Get("settings.physics.persistent_contact_manifold"), PersistentContactManifold, v => PersistentContactManifold = v);
+        EditorGUI.SettingsSliderField(paper, "phys_specrelax", XEngine.Rosetta.Loc.Get("settings.physics.speculative_relaxation_factor"), SpeculativeRelaxationFactor, 0f, 1f, v => SpeculativeRelaxationFactor = v);
+        EditorGUI.SettingsSliderField(paper, "phys_sweepvel", XEngine.Rosetta.Loc.Get("settings.physics.sweep_velocity_threshold"), SweepVelocityThreshold, 0f, 100f, v => SweepVelocityThreshold = v);
 
         paper.Box("phys_sp3").Height(8);
 
         // Collision Matrix
-        Origami.Header(paper, "phys_h_coll", "Layer Collision Matrix").Underline().Show();
+        Origami.Header(paper, "phys_h_coll", XEngine.Rosetta.Loc.Get("settings.physics.layer_collision_matrix")).Underline().Show();
 
         DrawCollisionMatrix(paper, font, width);
     }

@@ -2,12 +2,10 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 //
 // Programmable AssetBundle build pipeline - a composable task-graph framework for building bundles.
-// Inspired by Unity's ScriptableBuildPipeline (com.unity.scriptablebuildpipeline, Unity Companion
-// License) but independently implemented for XEngine under MIT. SBP's reflection-based
-// [InjectContext] field injection is replaced by explicit constructor injection here, which keeps the
-// task contracts compile-time checked and free of reflection overhead.
+// Implemented independently for XEngine under MIT. Explicit constructor injection keeps task
+// contracts compile-time checked and free of reflection overhead.
 //
-// Core design (mirrors SBP):
+// Core design:
 //   - IBuildTask: a single step (Version + BuildReturnCode Run()).
 //   - BuildContext: a typed bag of IBuildContextObject shared across tasks (parameters, content,
 //     dependency data, write data, results).

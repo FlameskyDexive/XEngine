@@ -155,6 +155,7 @@ public static class Handles
         g.IsShiftDown = Input.GetKey(KeyCode.ShiftLeft) || Input.GetKey(KeyCode.ShiftRight);
         g.IsMouseDown = Input.GetMouseButtonDown(0);
         g.IsMouseUp = Input.GetMouseButtonUp(0);
+        g.IsMouseHeld = Input.GetMouseButton(0);
         bool block = Input.GetMouseButton(1) || Input.GetMouseButton(2); // don't pick while flying the camera
 
         var result = g.Update(mouseRay, mousePos, block);
@@ -170,7 +171,14 @@ public static class Handles
             rotation = Quaternion.AxisAngle(r.RotationAxis.Value, r.RotationDelta.Value) * rotation;
             changed = true;
         }
-        if (r.ScaleDelta.HasValue) { scale *= r.ScaleDelta.Value; changed = true; }
+        if (ApplyScaleResult(ref scale, r)) changed = true;
         return changed;
+    }
+
+    internal static bool ApplyScaleResult(ref Float3 scale, Gizmo.GizmoResult result)
+    {
+        if (result.Scale is not { } multiplier || result.StartScale is not { } original) return false;
+        scale = original * multiplier;
+        return true;
     }
 }

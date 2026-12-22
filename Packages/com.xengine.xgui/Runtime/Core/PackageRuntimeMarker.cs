@@ -4,5 +4,5 @@ namespace XEngine.Runtime.UI;
 public static class XGUIRuntime
 {
     public const string PackageName = "com.xengine.xgui";
-    public const string Version = "0.1.0";
+    public const string Version = "0.2.0";
 }

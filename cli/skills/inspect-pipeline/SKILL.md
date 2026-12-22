@@ -1,36 +1,36 @@
 ---
 name: inspect-pipeline
-description: Read a Universal UniversalRenderPipelineAsset (.pipeline) or UniversalRenderData (.renderer) offline via asset_data_inspect. Echo text, journal-safe.
+description: Read a Standard Render Pipeline asset (`StandardRenderPipelineAsset`, .pipeline) or renderer (`StandardRenderData`, .renderer) offline via asset_data_inspect. Echo text, journal-safe.
 ---
 
 # inspect-pipeline
 
-Use when an AI needs to inspect URP pipeline defaults (HDR, render scale, shadows) or renderer data.
+Use when an AI needs to inspect Standard Render Pipeline defaults (HDR, render scale, shadows) or renderer data.
 
 These assets are Echo text. Do **not** read `Library/cache/`.
 
-A **new Blank project** already contains this layout (Unity 6.7 URP template naming):
+A **new Blank project** already contains this layout:
 
-- `Assets/Settings/Pipeline/New Universal Render Pipeline Asset.pipeline` — HDR pipeline asset (class `UniversalRenderPipelineAsset`)
-- `Assets/Settings/Pipeline/New Universal Render Pipeline Asset_Renderer.renderer` — Forward Universal renderer (class `UniversalRenderData`)
-- `Assets/UniversalRenderPipelineGlobalSettings.asset` — shader-variant stripping switches
+- `Assets/Settings/Pipeline/New Standard Render Pipeline Asset.pipeline` — HDR pipeline asset (class `StandardRenderPipelineAsset`)
+- `Assets/Settings/Pipeline/New Standard Render Pipeline Asset_Renderer.renderer` — Forward Standard renderer (class `StandardRenderData`)
+- `Assets/StandardRenderPipelineGlobalSettings.asset` — shader-variant stripping switches
 - `Assets/Settings/DefaultVolumeProfile.volumeprofile` — AgX tonemap
-- `Assets/Scenes/SampleScene.scene` — Main Camera (`UniversalAdditionalCameraData` + AudioListener), Directional Light (`UniversalAdditionalLightData`), Global Volume
+- `Assets/Scenes/SampleScene.scene` — Main Camera (`StandardAdditionalCameraData` + AudioListener), Directional Light (`StandardAdditionalLightData`), Global Volume
 - `ProjectSettings/Graphics.yaml` — `DefaultPipeline/AssetID` + `PipelineGlobalSettings/AssetID`
-- `ProjectSettings/Quality.yaml` — per-tier `PreviewPipeline` / `FullPipeline` overrides (Unity 6.7 customRenderPipeline per level)
+- `ProjectSettings/Quality.yaml` — per-tier `PreviewPipeline` / `FullPipeline` overrides (per-level custom render pipeline assignment)
 
-Effective pipeline = quality-tier override → Graphics default → engine built-in (resolved by `UniversalPipelineAssignment`; tier switches re-resolve immediately).
+Effective pipeline = quality-tier override → Graphics default → engine built-in (resolved by `StandardPipelineAssignment`; tier switches re-resolve immediately).
 
-Pre-rename files (`Settings/Universal.pipeline` / `$type ...Scriptable.PipelineAsset|RendererData`) still load — `UniversalPipelineTypeCompat` aliases the old Echo type names.
+Pre-rename files (`Settings/Universal.pipeline` / `$type ...Scriptable.PipelineAsset|RendererData`) still load, and so do files whose `$type` uses the former `Universal*` or `Common*` class names — `PipelineTypeCompat` aliases every former spelling.
 
 ## Inspect
 ```bash
-xengine-cli asset-data-inspect --project <root> --asset Assets/Settings/Universal.pipeline
+xengine-cli asset-data-inspect --project <root> --asset "Assets/Settings/Pipeline/New Standard Render Pipeline Asset.pipeline"
 ```
 
 Returns `{ $type, fields[], contentHash }`. Pass `contentHash` to `asset_data_patch`.
 
-### UniversalRenderPipelineAsset paths (.pipeline)
+### StandardRenderPipelineAsset paths (.pipeline)
 - `Hdr` — `true` / `false`
 - `RenderScale` — 0.1–2
 - `ShadowAtlasSize` — power of two 512–8192
@@ -43,22 +43,22 @@ Returns `{ $type, fields[], contentHash }`. Pass `contentHash` to `asset_data_pa
 - `AllowPostProcessAlphaOutput` — `true` / `false` (default false). When HDR is on, keep destination alpha through post.
 - `Renderer/AssetID` — GUID of a `.renderer` asset (may be empty)
 
-### UniversalRenderData paths (.renderer)
+### StandardRenderData paths (.renderer)
 - `DepthPriming` — `true` / `false` (reserved)
-- `RenderingPath` — `0` Forward (default) / `1` Deferred GBuffer / `2` ForwardPlus / `3` DeferredPlus. Overlay cameras are skipped when Deferred or DeferredPlus. Transparents stay Forward. LightBVH is the clustered additional-light loop on every Universal 3D path (including Forward and ForwardPlus). Ignored when `Kind` is Renderer2D.
-- `Kind` — `0` Universal 3D (default) / `1` Renderer2D. Renderer2D lights `SpriteRenderer`s with `Light2D` (point / global / sprite cookie) and `ShadowCaster2D`; it does **not** use LightBVH or the 3D shadow atlas. Overlay stacking stays enabled. Player builds strip `Default/SpriteLit`, `Default/Light2D`, and `Default/Shadow2D` unless `Kind` is Renderer2D.
+- `RenderingPath` — `0` Forward (default) / `1` Deferred GBuffer / `2` ForwardPlus / `3` DeferredPlus. Overlay cameras are skipped when Deferred or DeferredPlus. Transparents stay Forward. LightBVH is the clustered additional-light loop on every Standard 3D path (including Forward and ForwardPlus). Ignored when `Kind` is Renderer2D.
+- `Kind` — `0` Standard 3D (default) / `1` Renderer2D. Renderer2D lights `SpriteRenderer`s with `Light2D` (point / global / sprite cookie) and `ShadowCaster2D`; it does **not** use LightBVH or the 3D shadow atlas. Overlay stacking stays enabled. Player builds strip `Default/SpriteLit`, `Default/Light2D`, and `Default/Shadow2D` unless `Kind` is Renderer2D.
 - `LodCrossFade` — `0` None (default) / `1` Dither / `2` Stencil. Stencil uses bits 2–3 (`LodCrossFade.StencilMask`).
 
 ## GTAO / SSR / ScreenSpace Decal / ScreenSpace shadows RendererFeatures (runtime)
 
-Not serialized on `.renderer` yet. Registered engine-internally (`UniversalRenderPipeline.AddRendererFeature`, internal like Unity's pipeline internals; tests use the same surface):
+Not serialized on `.renderer` yet. Registered engine-internally (`StandardRenderPipeline.AddRendererFeature`; tests use the same surface):
 
 ```csharp
-UniversalRenderPipeline.Default.AddRendererFeature(new GTAORendererFeature());
-UniversalRenderPipeline.Default.AddRendererFeature(new ScreenSpaceReflectionRendererFeature());
-UniversalRenderPipeline.Default.AddRendererFeature(new ScreenSpaceGlobalIlluminationRendererFeature());
-UniversalRenderPipeline.Default.AddRendererFeature(new ScreenSpaceDecalRendererFeature());
-UniversalRenderPipeline.Default.AddRendererFeature(new ScreenSpaceShadowsRendererFeature());
+StandardRenderPipeline.Default.AddRendererFeature(new GTAORendererFeature());
+StandardRenderPipeline.Default.AddRendererFeature(new ScreenSpaceReflectionRendererFeature());
+StandardRenderPipeline.Default.AddRendererFeature(new ScreenSpaceGlobalIlluminationRendererFeature());
+StandardRenderPipeline.Default.AddRendererFeature(new ScreenSpaceDecalRendererFeature());
+StandardRenderPipeline.Default.AddRendererFeature(new ScreenSpaceShadowsRendererFeature());
 ```
 
 GTAO/SSR/SSGI: tune `feature.Effect` (Intensity, Radius, UseTemporal, …). An enabled Feature skips `Camera.Effects` of the same type (no double apply). Without the Feature, camera GTAO/SSR still run; SSGI is Feature-only. A disabled Feature does not request prepass or CopyDepth. An empty Feature still leaves 7 built-in passes on Forward (default). Enabled SSGI requests Color+Depth+Normal (and Motion when temporal) so CopyColor and CopyDepth stay live. Deferred (`RenderingPath` = 1) and DeferredPlus (`3`) enqueue 8 built-in passes (GBuffer + LightBVH lighting); Overlay cameras are skipped. ForwardPlus (`2`) stays at 7 built-in passes like Forward. Renderer2D (`Kind` = 1) stays at 7 built-in passes (setup, 2D shadows, 2D lights, after-opaques, sprites, post, final); Overlay cameras still render.
@@ -69,22 +69,22 @@ Screen-space shadows: optional directional contact shadows from camera depth. Do
 
 ## Shader variant stripping (player build)
 
-`ShaderVariantStripper` pre-filters keywords from enabled `RendererFeature`s at **player collect** time (`VulkanShaderVariantCollector.CollectForBuild`). Editor import still compiles every declared variant. `UniversalRenderPipelineGlobalSettings.asset` (Graphics.yaml `PipelineGlobalSettings`) gates the pass, Unity 6.7-style:
+`ShaderVariantStripper` pre-filters keywords from enabled `RendererFeature`s at **player collect** time (`VulkanShaderVariantCollector.CollectForBuild`). Editor import still compiles every declared variant. `StandardRenderPipelineGlobalSettings.asset` (Graphics.yaml `PipelineGlobalSettings`) gates the pass:
 
 - `ExportShaderVariants = false` → collection skipped entirely.
 - `StripUnusedVariants = false` → every shader/keyword kept.
-- `Strip2DUnusedVariants` (default **false**) → 2D shaders (`SpriteLit`/`Light2D`/`Shadow2D`) kept even without an active Renderer2D. With **no** settings asset assigned (legacy projects) the old feature-mask behavior applies (strip when `Kind` is Universal).
+- `Strip2DUnusedVariants` (default **false**) → 2D shaders (`SpriteLit`/`Light2D`/`Shadow2D`) kept even without an active Renderer2D. With **no** settings asset assigned (legacy projects) the old feature-mask behavior applies (strip when `Kind` is Standard).
 - `ShaderVariantLogLevel` 0–3 → per stripped shader / summary logging from the collector.
-- `StripDebugVariants` / `StripUnusedPostProcessingVariants` are serialized for Unity parity; XEngine debug views and post-processing are not variant-driven yet, so they have no branch.
+- `StripDebugVariants` / `StripUnusedPostProcessingVariants` are serialized for imported-project compatibility; XEngine debug views and post-processing are not variant-driven yet, so they have no branch.
 
 Feature-mask rules (unchanged):
 
 - No enabled `ScreenSpaceDecalRendererFeature` → player package omits `Default/ScreenSpaceDecal` and any `DECAL` keyword combination.
 - No enabled `ScreenSpaceShadowsRendererFeature` → omits `Default/ScreenSpaceShadows` and `SCREEN_SPACE_SHADOWS`.
-- `RenderingPath` is Forward or ForwardPlus (default Forward) → omits `Default/DeferredLighting`. Set `UniversalRenderData.RenderingPath` to Deferred (`1`) or DeferredPlus (`3`) to keep it.
-- `Kind` is Universal (default) and stripping of 2D is on → omits `Default/SpriteLit`, `Default/Light2D`, `Default/Shadow2D`. Set `UniversalRenderData.Kind` to Renderer2D (`1`) to keep them.
+- `RenderingPath` is Forward or ForwardPlus (default Forward) → omits `Default/DeferredLighting`. Set `StandardRenderData.RenderingPath` to Deferred (`1`) or DeferredPlus (`3`) to keep it.
+- `Kind` is Standard (default) and stripping of 2D is on → omits `Default/SpriteLit`, `Default/Light2D`, `Default/Shadow2D`. Set `StandardRenderData.Kind` to Renderer2D (`1`) to keep them.
 - GTAO / SSR stay (they also run from `Camera.Effects` without a Feature).
-- Pass `ShaderVariantStripper.Unfiltered` to collect every built-in (editor/debug). Default collect uses `UniversalRenderPipeline.Default`'s Feature list.
+- Pass `ShaderVariantStripper.Unfiltered` to collect every built-in (editor/debug). Default collect uses `StandardRenderPipeline.Default`'s Feature list.
 
 ## RenderGraph (execute-path DAG)
 

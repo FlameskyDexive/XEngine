@@ -25,6 +25,7 @@ public sealed class EditorSurfaceHost
         if (id < 0) throw new ArgumentOutOfRangeException(nameof(id));
         DockSpace = dockSpace ?? throw new ArgumentNullException(nameof(dockSpace));
         Id = id;
+        DockSpace.AllowMaximize = id == 0;
         ScreenBounds = screenBounds;
         // Native hosts already show the XEngine mark on the OS caption. In-client Paper
         // floaters still draw it via DockSpace when fw != null.
@@ -46,6 +47,7 @@ public sealed class EditorSurfaceHost
 
     internal bool IsPanelVisible(DockPanel panel)
     {
+        if (DockSpace.MaximizedPanel is { } maximized) return ReferenceEquals(maximized, panel);
         if (IsPanelVisible(DockSpace.Root, panel)) return true;
         for (int i = 0; i < DockSpace.FloatingWindows.Count; i++)
             if (IsPanelVisible(DockSpace.FloatingWindows[i].Node, panel)) return true;
@@ -56,6 +58,7 @@ public sealed class EditorSurfaceHost
     public bool HasVisiblePanel(Type panelType)
     {
         ArgumentNullException.ThrowIfNull(panelType);
+        if (DockSpace.MaximizedPanel is { } maximized) return panelType.IsInstanceOfType(maximized);
         if (HasVisiblePanel(DockSpace.Root, panelType)) return true;
         for (int i = 0; i < DockSpace.FloatingWindows.Count; i++)
             if (HasVisiblePanel(DockSpace.FloatingWindows[i].Node, panelType)) return true;
@@ -143,6 +146,8 @@ public sealed class EditorSurfaceHost
     {
         ArgumentNullException.ThrowIfNull(dockSpace);
         dockSpace.ShowTabBarLeadingMark = DockSpace.ShowTabBarLeadingMark;
+        DockSpace.RestoreMaximizedPanel();
+        dockSpace.AllowMaximize = Id == 0;
         DockSpace = dockSpace;
         FrameScheduler.Invalidate(EditorSurfaceDirtyReason.Layout);
     }

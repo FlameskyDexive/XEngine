@@ -28,6 +28,8 @@ public partial class AnimationClipEditorModel
             if (gens[i].Curve != null)
                 CollectCurveTimes(gens[i].Curve, dest);
         }
+        for (int i = 0; i < Clip.BlendShapes.Count; i++)
+            if (Clip.BlendShapes[i].Weight is { } curve) CollectCurveTimes(curve, dest);
     }
 
     public bool TryFindPrevKeyTime(float time, out float result)
@@ -64,12 +66,11 @@ public partial class AnimationClipEditorModel
         return true;
     }
 
-    public bool TrySetTicksPerSecond(float samples)
+    public bool TrySetFrameRate(float samples)
     {
         if (Clip == null || ClipIsReadOnly) return false;
-        if (samples < 1f) samples = 1f;
-        if (samples > 240f) samples = 240f;
-        Clip.TicksPerSecond = samples;
+        if (!float.IsFinite(samples) || samples <= 0f || samples == Clip.FrameRate) return false;
+        Clip.FrameRate = samples;
         BumpContent();
         return true;
     }
@@ -81,16 +82,13 @@ public partial class AnimationClipEditorModel
         time = SnapToFrame(time);
         if (SelectedChannel == Channel.Generic)
         {
-            string typeName = SelectedKeys.Count > 0 ? SelectedKeys[0].TypeName : "";
-            string property = SelectedKeys.Count > 0 ? SelectedKeys[0].Property : "";
-            if (!string.IsNullOrEmpty(property))
-                return AddGenericProperty(SelectedBonePath ?? "", typeName, property, time);
+            return !string.IsNullOrEmpty(SelectedProperty) && ResolveScalar(SelectedBonePath ?? "", SelectedChannel, SelectedTypeName, SelectedProperty) != null
+                && AddGenericProperty(SelectedBonePath ?? "", SelectedTypeName, SelectedProperty, time);
         }
         if (SelectedChannel == Channel.BlendShape)
         {
-            string shapeName = SelectedKeys.Count > 0 ? SelectedKeys[0].Property : "";
-            if (!string.IsNullOrEmpty(shapeName))
-                return AddBlendShapeProperty(SelectedBonePath ?? "", shapeName, time);
+            return !string.IsNullOrEmpty(SelectedProperty) && ResolveScalar(SelectedBonePath ?? "", SelectedChannel, SelectedTypeName, SelectedProperty) != null
+                && AddBlendShapeProperty(SelectedBonePath ?? "", SelectedProperty, time);
         }
         if (!string.IsNullOrEmpty(SelectedBonePath) && SelectedChannel != Channel.Generic && SelectedChannel != Channel.BlendShape)
             return AddKeyframe(SelectedBonePath, SelectedChannel, time);
@@ -100,6 +98,11 @@ public partial class AnimationClipEditorModel
         {
             var g = Clip.GenericCurves[0];
             return AddGenericProperty(g.Path, g.TypeName, g.Property, time);
+        }
+        if (Clip.BlendShapes.Count > 0)
+        {
+            var shape = Clip.BlendShapes[0];
+            return AddBlendShapeProperty(shape.Path, shape.ShapeName, time);
         }
         return false;
     }

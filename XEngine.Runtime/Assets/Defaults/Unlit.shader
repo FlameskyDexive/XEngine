@@ -1,21 +1,48 @@
 Shader "Default/Unlit"
 
+// The pipeline only keeps the per-mesh keywords this block names, so the skinning keywords have to be
+// declared for a skinned mesh to get a skinned variant (otherwise it is drawn in its bind pose).
 Variants
 {
+    Variant("HAS_UV")
+    Variant("SKINNED", "HAS_BONEINDICES", "HAS_BONEWEIGHTS")
+    Variant("SKINNED", "HAS_BONEINDICES", "HAS_BONEWEIGHTS", "HAS_UV")
 }
 
 Properties
 {
-    _MainTex ("Texture", Texture2D) = "white"
-    _MainColor ("Tint", Color) = (1.0, 1.0, 1.0, 1.0)
-    _Tiling ("Tiling", Vector2) = (1.0, 1.0)
-    _Offset ("Offset", Vector2) = (0.0, 0.0)
+    // Unity 7 surface options, the fields URP's BaseShaderGUI edits. The material Inspector shows them
+    // in its Surface Options block, so they stay out of the property list; the pass below binds its
+    // render state to them (Cull [_Cull], Blend [_SrcBlend] [_DstBlend], ...) and its fragment shader
+    // reads them packed as _SurfaceOptions. Defaults keep what this shader always did: opaque, front
+    // faces, no alpha clipping.
+    [HideInInspector] _Surface ("Surface Type", Float) = 0.0
+    [HideInInspector] _Cull ("Render Face", Float) = 2.0
+    [HideInInspector] _AlphaClip ("Alpha Clipping", Float) = 0.0
+    [HideInInspector] _Cutoff ("Alpha Clip Threshold", Range(0.0, 1.0)) = 0.5
+    [HideInInspector] _Blend ("Blending Mode", Float) = 0.0
+    [HideInInspector] _ZWriteControl ("Depth Write Control", Float) = 0.0
+    [HideInInspector] _ZWrite ("Depth Write", Float) = 1.0
+    [HideInInspector] _ZTest ("Depth Test", Float) = 4.0
+    [HideInInspector] _SrcBlend ("Src Blend", Float) = 1.0
+    [HideInInspector] _DstBlend ("Dst Blend", Float) = 0.0
+
+    [Foldout(Surface Inputs)]
+    [MainTexture] _MainTex ("Base Map", Texture2D) = "white"
+    // The base map's tiling and offset (Unity's _MainTex_ST): the Inspector edits them on the Base Map's
+    // own Tiling / Offset rows.
+    [HideInInspector] _Tiling ("Tiling", Vector2) = (1.0, 1.0)
+    [HideInInspector] _Offset ("Offset", Vector2) = (0.0, 0.0)
+    [MainColor] _MainColor ("Base Color", Color) = (1.0, 1.0, 1.0, 1.0)
 }
 
 Pass "Unlit"
 {
     Tags { "RenderOrder" = "Opaque" }
-    Cull Back
+    Cull [_Cull]
+    Blend [_SrcBlend] [_DstBlend]
+    ZWrite [_ZWrite]
+    ZTest [_ZTest]
 
 	GLSLPROGRAM
 		Vertex
@@ -52,11 +79,25 @@ Pass "Unlit"
 
 			uniform sampler2D _MainTex;
 			uniform vec4 _MainColor;
+			// Unity 7 surface options the fragment needs: alpha clipping and the blending mode.
+			uniform float _AlphaClip;
+			uniform float _Cutoff;
+			uniform float _Blend;
 
 			void main()
 			{
 				vec4 albedo = texture(_MainTex, texCoord0) * vColor * _MainColor;
-				vec3 baseColor = gammaToLinearSpace(albedo.rgb);
+				// Like Unity's unlit shaders: hard-edged holes where the alpha falls below the threshold
+				// while alpha clipping is on; premultiplied blending takes a linear colour already
+				// multiplied by the alpha, multiply blending one lerped towards white by it. The
+				// output keeps its own alpha.
+				if (_AlphaClip > 0.5 && albedo.a < _Cutoff)
+					discard;
+				vec3 baseColor = XEngineToWorkingSpace(albedo.rgb);
+				if (_Blend > 0.5 && _Blend < 1.5)
+					baseColor *= albedo.a;
+				else if (_Blend > 2.5)
+					baseColor = mix(vec3(1.0), baseColor, albedo.a);
 				baseColor = ApplyFog(baseColor, worldPos);
 				fragColor = vec4(baseColor, albedo.a);
 			}
@@ -68,17 +109,28 @@ Pass "Unlit"
 		{
 			#include "XEngineCG"
 
-			cbuffer UnlitMaterial : register(b2)
+			// _SurfaceOptions: y alpha clipping, z how the blending mode changes the colour (1
+			// premultiplied, 2 lerped towards white by the alpha), w the alpha clip threshold (x, the
+			// surface type, is the render state's business here). Packed CPU-side from the surface
+			// option properties.
+			cbuffer UnlitSurfaceMaterial : register(b2)
 			{
 				float2 _Tiling;
 				float2 _Offset;
 				float4 _MainColor;
+				float4 _SurfaceOptions;
 			};
 
 			struct VSInput
 			{
 				float3 vertexPosition : POSITION;
 				float2 vertexTexCoord0 : TEXCOORD0;
+#ifdef HAS_BONEINDICES
+				uint4 vertexBoneIndices : BLENDINDICES;
+#endif
+#ifdef HAS_BONEWEIGHTS
+				float4 vertexBoneWeights : BLENDWEIGHT;
+#endif
 			};
 
 			struct VSOutput
@@ -92,9 +144,14 @@ Pass "Unlit"
 			VSOutput main(VSInput input)
 			{
 				VSOutput o;
-				o.position = TransformClip(input.vertexPosition);
+				float3 objectPos = input.vertexPosition;
+				// Skinned in object space by the bone palette, as the GLSL TransformClip does.
+#if defined(SKINNED) && defined(HAS_BONEINDICES) && defined(HAS_BONEWEIGHTS)
+				objectPos = XSkinPosition(objectPos, input.vertexBoneIndices, input.vertexBoneWeights).xyz;
+#endif
+				o.position = TransformClip(objectPos);
 				o.texCoord0 = input.vertexTexCoord0 * _Tiling + _Offset;
-				o.worldPos = TransformPosition(input.vertexPosition);
+				o.worldPos = TransformPosition(objectPos);
 				o.vColor = GetInstanceColor();
 				return o;
 			}
@@ -104,11 +161,12 @@ Pass "Unlit"
 		{
 			#include "XEngineCG"
 
-			cbuffer UnlitMaterial : register(b2)
+			cbuffer UnlitSurfaceMaterial : register(b2)
 			{
 				float2 _Tiling;
 				float2 _Offset;
 				float4 _MainColor;
+				float4 _SurfaceOptions;
 			};
 
 			Texture2D _MainTex : register(t0);
@@ -125,7 +183,17 @@ Pass "Unlit"
 			float4 main(PSInput input) : SV_Target
 			{
 				float4 albedo = _MainTex.Sample(_MainTexSampler, input.texCoord0) * input.vColor * _MainColor;
-				float3 baseColor = gammaToLinearSpace(albedo.rgb);
+				// Like Unity's unlit shaders: hard-edged holes where the alpha falls below the threshold
+				// while alpha clipping is on; premultiplied blending takes a linear colour already
+				// multiplied by the alpha, multiply blending one lerped towards white by it. The
+				// output keeps its own alpha.
+				if (_SurfaceOptions.y > 0.5 && albedo.a < _SurfaceOptions.w)
+					discard;
+				float3 baseColor = XEngineToWorkingSpace(albedo.rgb);
+				if (_SurfaceOptions.z > 0.5 && _SurfaceOptions.z < 1.5)
+					baseColor *= albedo.a;
+				else if (_SurfaceOptions.z > 1.5)
+					baseColor = lerp(1.0.xxx, baseColor, albedo.a);
 				baseColor = ApplyFog(baseColor, input.worldPos);
 				return float4(baseColor, albedo.a);
 			}
@@ -136,7 +204,7 @@ Pass "Unlit"
 Pass "UnlitPrepass"
 {
     Tags { "LightMode" = "Prepass" }
-    Cull Back
+    Cull [_Cull]
     ZWrite On
 
 	GLSLPROGRAM
@@ -193,6 +261,12 @@ Pass "UnlitPrepass"
 			{
 				float3 vertexPosition : POSITION;
 				float3 vertexNormal : NORMAL;
+#ifdef HAS_BONEINDICES
+				uint4 vertexBoneIndices : BLENDINDICES;
+#endif
+#ifdef HAS_BONEWEIGHTS
+				float4 vertexBoneWeights : BLENDWEIGHT;
+#endif
 			};
 
 			struct VSOutput
@@ -206,11 +280,19 @@ Pass "UnlitPrepass"
 			VSOutput main(VSInput input)
 			{
 				VSOutput o;
-				o.position = TransformClip(input.vertexPosition);
-				o.vNormal = TransformDirection(input.vertexNormal);
-				float4 worldPos = mul(GetModelMatrix(), float4(input.vertexPosition, 1.0));
+				float3 objectPos = input.vertexPosition;
+				float3 objectNormal = input.vertexNormal;
+				// Skinned in object space by the bone palette (the GLSL path does the same inside its
+				// TransformClip / TransformDirection); motion vectors start from the skinned position too.
+#if defined(SKINNED) && defined(HAS_BONEINDICES) && defined(HAS_BONEWEIGHTS)
+				objectPos = XSkinPosition(objectPos, input.vertexBoneIndices, input.vertexBoneWeights).xyz;
+				objectNormal = XSkinNormal(objectNormal, input.vertexBoneIndices, input.vertexBoneWeights);
+#endif
+				o.position = TransformClip(objectPos);
+				o.vNormal = TransformDirection(objectNormal);
+				float4 worldPos = mul(GetModelMatrix(), float4(objectPos, 1.0));
 				o.vCurrClipNJ = mul(XENGINE_MATRIX_VP_NONJITTERED, worldPos);
-				float4 prevWorldPos = mul(XENGINE_MATRIX_M_PREVIOUS, float4(input.vertexPosition, 1.0));
+				float4 prevWorldPos = mul(XENGINE_MATRIX_M_PREVIOUS, float4(objectPos, 1.0));
 				o.vPrevClip = mul(XENGINE_MATRIX_VP_PREVIOUS, prevWorldPos);
 				return o;
 			}

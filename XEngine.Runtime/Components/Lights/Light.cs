@@ -47,6 +47,11 @@ public abstract class Light : MonoBehaviour, IRenderableLight
 
     public Color Color = Color.White;
     public float Intensity = 1.0f;
+    /// <summary>Photometric unit for <see cref="Intensity"/> (Unity 7000.0.0b1 / URP 17.7 parity).
+    /// Defaults to <see cref="LightUnit.Unitless"/> to preserve legacy scenes verbatim.</summary>
+    public LightUnit Unit = LightUnit.Unitless;
+    /// <summary>Reference distance in meters used when authoring a punctual light in <see cref="LightUnit.Lux"/>.</summary>
+    public float LuxAtDistance = 1.0f;
     public float ShadowStrength = 1.0f;
     public float ShadowBias = 0.001f;
     public float ShadowNormalBias = 0.0f;
@@ -95,6 +100,13 @@ public abstract class Light : MonoBehaviour, IRenderableLight
     public virtual Float3 GetLightPosition() => Transform.Position;
     public virtual Float3 GetLightDirection() => Transform.Forward;
     public virtual bool DoCastShadows() => CastShadows;
+
+    /// <summary>
+    /// Returns <see cref="Intensity"/> converted to the native physical unit for <see cref="GetLightType"/>,
+    /// or verbatim when <see cref="Unit"/> is <see cref="LightUnit.Unitless"/>.
+    /// </summary>
+    public float ResolvePhysicalIntensity(float outerSpotAngleDegrees = 45f, bool spotReflector = false)
+        => LightUnitUtils.ResolveRadiantIntensity(Intensity, Unit, GetLightType(), LuxAtDistance, outerSpotAngleDegrees, spotReflector);
 
     /// <summary>
     /// Renders this light's shadow map into the shadow atlas.

@@ -43,6 +43,9 @@ public abstract class Playable
     private FadeEasing _fadeEasing;
     private bool _skipNextFadeStep;
     private PlayableState _state;
+    // A controller diagnostic sample owns exactly the fade started by its entry. Raw clip
+    // APIs can reuse the same node; a version prevents reviving old authored provenance.
+    internal ulong FadeRevision { get; private set; }
 
     /// <summary>Local playback time in seconds.</summary>
     public double Time
@@ -60,6 +63,7 @@ public abstract class Playable
         get => _weight;
         set
         {
+            FadeRevision++;
             _weight = value;
             _targetWeight = value;
             _fadeDuration = 0f;
@@ -72,6 +76,17 @@ public abstract class Playable
 
     /// <summary>Whether a weight fade is in progress.</summary>
     public bool IsFading => _fadeDuration > 0f;
+
+    /// <summary>Reads the real linear fade clock, before easing or weight normalization.
+    /// Returns false when no fade is active; weight is not a substitute for this clock.</summary>
+    public bool TryGetFadeProgress(out float normalizedTime)
+    {
+        normalizedTime = 0f;
+        if (!(_fadeDuration > 0f) || !float.IsFinite(_fadeDuration) || !float.IsFinite(_fadeElapsed))
+            return false;
+        normalizedTime = Math.Clamp(_fadeElapsed / _fadeDuration, 0f, 1f);
+        return true;
+    }
 
     /// <summary>Playback rate multiplier applied to local time advancement. Defaults to 1.</summary>
     public float Speed { get; set; } = 1f;
@@ -114,6 +129,7 @@ public abstract class Playable
     /// <summary>Stops playback and resets local time to zero.</summary>
     public virtual void Stop()
     {
+        FadeRevision++;
         _state = PlayableState.Done;
         _time = 0d;
     }
@@ -142,6 +158,7 @@ public abstract class Playable
         FadeEasing easing = FadeEasing.Linear,
         bool skipFirstUpdate = false)
     {
+        FadeRevision++;
         float resolved = duration;
         if (mode is FadeMode.NormalizedFixedDuration or FadeMode.NormalizedFixedSpeed or FadeMode.NormalizedFromStart
             && Duration > 0d)

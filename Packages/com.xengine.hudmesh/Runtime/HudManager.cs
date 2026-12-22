@@ -46,6 +46,13 @@ public sealed class HudManager : MonoBehaviour
     /// <summary>Global toggle — hides every HUD without destroying them (cutscenes).</summary>
     public bool Active = true;
 
+    /// <summary>
+    /// Number of render frames between HUD mesh rebuilds. The default is 1 (every frame). A busy
+    /// battle scene may opt into 2 (30 Hz); cached renderable proxies are still submitted every
+    /// frame, while simulation and actor updates remain frame-rate driven.
+    /// </summary>
+    public int RenderFrameInterval = 1;
+
     /// <summary>Floating-number styles indexable by <see cref="Hud.PopNumber"/> (UnityHUD config.NumberTypes).</summary>
     public IReadOnlyList<HudNumberStyle> NumberStyles => Config.NumberStyles;
 
@@ -63,7 +70,14 @@ public sealed class HudManager : MonoBehaviour
     private readonly List<HudObject> _objects = new();
     private readonly List<HudObject> _sorted = new();
     private readonly List<HudMeshData?> _meshData = new(); // [0] = font (text milestone), [1..N] = textures
+    // Mesh/Material/PropertyState are retained by HudMeshData for the manager lifetime. Reuse
+    // the renderable proxy per material slot instead of allocating one on every camera collect;
+    // the command encoder snapshots the property state after SealAndUpload, so this is safe for
+    // the next frame and keeps HUD collection allocation-free in steady state.
+    private readonly List<MeshRenderable?> _renderableCache = new();
+    private readonly List<IRenderable> _cachedRenderables = new();
     private readonly Dictionary<Texture2D, int> _textureSlots = new();
+    private int _renderFrameCounter;
 
     public static HudManager Init(HudSpriteTable? sprites = null)
     {
@@ -176,21 +190,46 @@ public sealed class HudManager : MonoBehaviour
     {
         _lastCamera = camera;
         if (!Active || _objects.Count == 0)
+        {
+            _cachedRenderables.Clear();
+            _renderFrameCounter = 0;
             return;
+        }
+
+        int interval = Math.Max(1, RenderFrameInterval);
+        if (interval > 1 && _cachedRenderables.Count > 0
+            && (++_renderFrameCounter % interval) != 0)
+        {
+            for (int i = 0; i < _cachedRenderables.Count; i++)
+                renderables.Add(_cachedRenderables[i]);
+            return;
+        }
+        _renderFrameCounter = 0;
+
+        _lastCamera = camera;
 
         // Painter's sort, far → near, so overlapping quads inside one combined mesh layer correctly.
         Float3 cameraPosition = camera.Transform.Position;
+        Frustum cameraFrustum = Frustum.FromMatrix(camera.ProjectionMatrix * camera.ViewMatrix);
         _sorted.Clear();
         for (int i = 0; i < _objects.Count; i++)
         {
             HudObject obj = _objects[i];
+            Float3 rolePosition = obj.RolePos;
+            AABB hudBounds = new(rolePosition - new Float3(1f, 2f, 1f),
+                rolePosition + new Float3(1f, 2f, 1f));
+            if (!cameraFrustum.Intersects(hudBounds))
+                continue;
             Float3 delta = obj.RolePos - cameraPosition;
             obj.SortKey = delta.X * delta.X + delta.Y * delta.Y + delta.Z * delta.Z;
             if (obj.HasVisibleContent)
                 _sorted.Add(obj);
         }
         if (_sorted.Count == 0)
+        {
+            _cachedRenderables.Clear();
             return;
+        }
         _sorted.Sort(static (a, b) => b.SortKey.CompareTo(a.SortKey));
 
         float unit = 1f / float.Max(0.0001f, PixelsPerUnit);
@@ -200,6 +239,7 @@ public sealed class HudManager : MonoBehaviour
             UpStep = camera.Transform.Up * unit,
         };
 
+        int outputStart = renderables.Count;
         for (int i = 0; i < _meshData.Count; i++)
             _meshData[i]?.BeginFrame();
 
@@ -221,10 +261,23 @@ public sealed class HudManager : MonoBehaviour
             data.Props.SetInt("_ObjectID", 0);
             data.SealAndUpload();
 
-            MeshRenderable renderable = new(data.Mesh, data.Material, Float4x4.Identity, GameObject.LayerIndex, data.Props);
-            renderable.SetOwner(GameObject);
+            while (_renderableCache.Count <= i)
+                _renderableCache.Add(null);
+            MeshRenderable renderable = _renderableCache[i] ??= CreateCachedRenderable(data);
             renderables.Add(renderable);
         }
+
+        _cachedRenderables.Clear();
+        for (int i = outputStart; i < renderables.Count; i++)
+            _cachedRenderables.Add(renderables[i]);
+    }
+
+    private MeshRenderable CreateCachedRenderable(HudMeshData data)
+    {
+        MeshRenderable renderable = new(data.Mesh, data.Material!, Float4x4.Identity,
+            GameObject.LayerIndex, data.Props);
+        renderable.SetOwner(GameObject);
+        return renderable;
     }
 
     public override void OnDispose()
@@ -241,6 +294,8 @@ public sealed class HudManager : MonoBehaviour
         for (int i = 0; i < _meshData.Count; i++)
             _meshData[i]?.Dispose();
         _meshData.Clear();
+        _renderableCache.Clear();
+        _cachedRenderables.Clear();
         _textureSlots.Clear();
 
         if (Instance == this)

@@ -22,6 +22,10 @@ public readonly struct DropdownItemContext
     public readonly bool IsSelected;
     /// <summary>True when the keyboard cursor is parked on this item.</summary>
     public readonly bool IsHighlighted;
+    /// <summary>True when the enabled row is hovered, including its gutters.</summary>
+    public readonly bool IsHovered;
+    /// <summary>Resolved row ink for custom content, including hover and disabled state.</summary>
+    public readonly Color TextColor;
     /// <summary>True when the user has explicitly disabled this item via <c>IsItemEnabled</c>.</summary>
     public readonly bool IsDisabled;
     /// <summary>The configured row height. Custom renderers should respect this for layout consistency.</summary>
@@ -35,10 +39,19 @@ public readonly struct DropdownItemContext
 
     internal DropdownItemContext(int index, bool isSelected, bool isHighlighted, bool isDisabled,
         float rowHeight, OrigamiRamp surface, OrigamiRamp ink, OrigamiTheme theme)
+        : this(index, isSelected, isHighlighted, isDisabled, rowHeight, surface, ink, theme,
+            false, theme.PopupLists?.Text(isHighlighted, !isDisabled)
+                ?? (isDisabled ? ink.C300 : isSelected ? theme.Primary.C700 : ink.C400)) { }
+
+    internal DropdownItemContext(int index, bool isSelected, bool isHighlighted, bool isDisabled,
+        float rowHeight, OrigamiRamp surface, OrigamiRamp ink, OrigamiTheme theme,
+        bool isHovered, Color textColor)
     {
         Index = index;
         IsSelected = isSelected;
         IsHighlighted = isHighlighted;
+        IsHovered = isHovered;
+        TextColor = textColor;
         IsDisabled = isDisabled;
         RowHeight = rowHeight;
         Surface = surface;
@@ -93,6 +106,51 @@ internal static class DropdownInternal
     internal const string KeySearch = "drop_search";
     internal const string KeyHighlight = "drop_hl";
     internal const string KeyPage = "drop_page";
+    private const string KeyMeasuredWidth = "drop_layout_width";
+    private const string KeyMeasuredTop = "drop_layout_top";
+    private const string KeyMeasuredHeight = "drop_layout_height";
+
+    // Current elements have not been laid out during Show. Observe completed
+    // logical geometry on this Paper; no handles or host-global IDs survive a frame.
+    internal static void ObserveTriggerWidth(ElementBuilder trigger)
+    {
+        trigger.OnPostLayout(static (handle, rect) =>
+        {
+            var owner = handle.Owner;
+            float width = (float)rect.Size.X;
+            if (!float.IsFinite(width) || width < 0f) width = 0f;
+            // Element storage boxes floats. Retain the existing box while stable.
+            if (width != owner.GetElementStorage(handle, KeyMeasuredWidth, 0f))
+                owner.SetElementStorage(handle, KeyMeasuredWidth, width);
+
+            float top = (float)rect.Min.Y;
+            if (float.IsFinite(top) && top != owner.GetElementStorage(handle, KeyMeasuredTop, 0f))
+                owner.SetElementStorage(handle, KeyMeasuredTop, top);
+            float height = (float)rect.Size.Y;
+            if (float.IsFinite(height) && height >= 0f
+                && height != owner.GetElementStorage(handle, KeyMeasuredHeight, 0f))
+                owner.SetElementStorage(handle, KeyMeasuredHeight, height);
+        });
+    }
+
+    internal static float ResolveTriggerWidth(Paper paper, ElementHandle trigger, UnitValue declared)
+    {
+        float measured = paper.GetElementStorage(trigger, KeyMeasuredWidth, 0f);
+        if (float.IsFinite(measured) && measured > 0f) return measured;
+        return declared.IsPixels && float.IsFinite(declared.Px) && declared.Px > 0f ? declared.Px : 200f;
+    }
+
+    internal static float ResolveTriggerTop(Paper paper, ElementHandle trigger)
+    {
+        float top = paper.GetElementStorage(trigger, KeyMeasuredTop, 0f);
+        return float.IsFinite(top) ? top : 0f;
+    }
+
+    internal static float ResolveTriggerHeight(Paper paper, ElementHandle trigger, float fallback)
+    {
+        float height = paper.GetElementStorage(trigger, KeyMeasuredHeight, 0f);
+        return float.IsFinite(height) && height > 0f ? height : fallback;
+    }
 
     /// <summary>
     /// Handles Esc to close. Click-outside is handled separately by the modal backdrop
@@ -105,6 +163,7 @@ internal static class DropdownInternal
         if (paper.IsKeyPressed(PaperKey.Escape))
         {
             paper.SetElementStorage(trigHandle, KeyOpen, false);
+            Modal.ConsumeEscape(paper);
             return false;
         }
         return true;
@@ -123,13 +182,29 @@ internal static class DropdownInternal
             .PositionType(PositionType.SelfDirected)
             .Position(-9999, -9999)
             .Size(99999, 99999)
-            .Layer(Layer.Overlay)
+            .Layer(ResolveBackdropLayer(paper, trigHandle))
             .OnClick(_ => paper.SetElementStorage(capturedTrig, KeyOpen, false));
 
         if (dim)
             box.BackgroundColor(System.Drawing.Color.FromArgb(80, 0, 0, 0));
 
         box.StopEventPropagation();
+    }
+
+    // Layer.Topmost is below a modal. A nested dropdown must rise above its
+    // actual owner, including explicit layers on any ancestor of its trigger.
+    private static int ResolvePopoverLayer(Paper paper, ElementHandle trigger)
+    {
+        int layer = Layer.Topmost;
+        for (int i = trigger.Index; i >= 0; i = paper.GetElementData(i).ParentIndex)
+            layer = Math.Max(layer, paper.GetElementData(i).Layer + 2);
+        return layer;
+    }
+
+    private static int ResolveBackdropLayer(Paper paper, ElementHandle trigger)
+    {
+        int layer = ResolvePopoverLayer(paper, trigger);
+        return layer == Layer.Topmost ? Layer.Overlay : layer - 1;
     }
 
     /// <summary>
@@ -142,12 +217,14 @@ internal static class DropdownInternal
         public Paper Paper = null!;
         public string Id = null!;
         public OrigamiTheme Theme = null!;
+        public OrigamiPopupListStyle? ListStyleOverride;
         public OrigamiVariant Variant;
         public System.Collections.Generic.IReadOnlyList<T> Items = null!;
         public Func<T, string> Display = null!;
         public Func<T, string>? Icon;
         public Func<T, string>? Secondary;
         public Func<T, bool>? IsEnabled;
+        public Func<T, bool>? SeparatorBefore;
         public Func<T, bool> IsSelected = null!;
         public Action<int, T> OnItemClick = null!;
         public Action<T, DropdownItemContext>? CustomItemRender;
@@ -164,7 +241,131 @@ internal static class DropdownInternal
         public ElementHandle TriggerHandle;
         public float TriggerWidth;
         public float? PopoverWidth;
+        public float TriggerTop;
         public float TriggerHeight;
+    }
+
+    private readonly record struct PopoverLayoutBudget(
+        float Width,
+        float ListWidth,
+        float MaxListHeight,
+        float ItemHeight,
+        float PaddingX,
+        float PaddingY,
+        float SearchHeight,
+        float SearchGap,
+        float PaginationHeight,
+        float PaginationGap,
+        float ColumnSpacing)
+    {
+        public float ChromeHeight => PaddingY * 2f + SearchHeight + SearchGap
+            + PaginationHeight + PaginationGap;
+    }
+
+    private readonly record struct PopoverPlacement(float RelativeY, float ListHeight);
+
+    private const float PopupScreenMargin = 4f;
+
+    private static bool TryResolveLayoutBudget(
+        Paper paper,
+        float requestedWidth,
+        float requestedMaxHeight,
+        float requestedPaddingX,
+        float requestedPaddingY,
+        float itemHeight,
+        float searchHeight,
+        float searchGap,
+        float paginationHeight,
+        float paginationGap,
+        out PopoverLayoutBudget budget)
+    {
+        budget = default;
+
+        float availableWidth = paper.Width - PopupScreenMargin * 2f;
+        float availableHeight = paper.Height - PopupScreenMargin * 2f;
+        if (!float.IsFinite(availableWidth) || !float.IsFinite(availableHeight)
+            || availableWidth <= 0f || availableHeight <= 0f
+            || !float.IsFinite(requestedWidth) || requestedWidth <= 0f
+            || !float.IsFinite(itemHeight) || itemHeight <= 0f)
+            return false;
+
+        float width = MathF.Min(requestedWidth, availableWidth);
+        if (width <= 0f) return false;
+
+        float paddingX = float.IsFinite(requestedPaddingX) && requestedPaddingX > 0f
+            ? requestedPaddingX : 0f;
+        paddingX = MathF.Min(paddingX, width * 0.5f);
+        float listWidth = width - paddingX * 2f;
+        if (listWidth <= 0f) return false;
+
+        float maxHeight = float.IsPositiveInfinity(requestedMaxHeight)
+            ? availableHeight
+            : float.IsFinite(requestedMaxHeight) && requestedMaxHeight > 0f
+                ? requestedMaxHeight
+                : 0f;
+        float heightBudget = MathF.Min(maxHeight, availableHeight);
+        if (heightBudget <= 0f) return false;
+
+        float paddingY = float.IsFinite(requestedPaddingY) && requestedPaddingY > 0f
+            ? requestedPaddingY : 0f;
+        paddingY = MathF.Min(paddingY, heightBudget * 0.5f);
+        float chromeHeight = paddingY * 2f + searchHeight + searchGap
+            + paginationHeight + paginationGap;
+        float maxListHeight = heightBudget - chromeHeight;
+        if (!float.IsFinite(maxListHeight) || maxListHeight <= 0f)
+            return false;
+
+        budget = new PopoverLayoutBudget(
+            width,
+            listWidth,
+            maxListHeight,
+            itemHeight,
+            paddingX,
+            paddingY,
+            searchHeight,
+            searchGap,
+            paginationHeight,
+            paginationGap,
+            MathF.Max(searchGap, paginationGap));
+        return true;
+    }
+
+    private static bool HasVerticalChromeSpace(Paper paper, float triggerTop, float triggerHeight, float chromeHeight)
+    {
+        float safeBottom = paper.Height - PopupScreenMargin;
+        float anchorTop = float.IsFinite(triggerTop) ? triggerTop : 0f;
+        float anchorHeight = float.IsFinite(triggerHeight) && triggerHeight > 0f ? triggerHeight : 0f;
+        float availableAbove = MathF.Max(0f, anchorTop - PopupScreenMargin);
+        float availableBelow = MathF.Max(0f, safeBottom - (anchorTop + anchorHeight));
+        return MathF.Max(availableAbove, availableBelow) > chromeHeight;
+    }
+
+    private static bool TryResolveVerticalPlacement(
+        Paper paper,
+        float triggerTop,
+        float triggerHeight,
+        float chromeHeight,
+        float requestedListHeight,
+        out PopoverPlacement placement)
+    {
+        placement = default;
+        float safeBottom = paper.Height - PopupScreenMargin;
+        float anchorTop = float.IsFinite(triggerTop) ? triggerTop : 0f;
+        float anchorHeight = float.IsFinite(triggerHeight) && triggerHeight > 0f ? triggerHeight : 0f;
+        float availableAbove = MathF.Max(0f, anchorTop - PopupScreenMargin);
+        float availableBelow = MathF.Max(0f, safeBottom - (anchorTop + anchorHeight));
+        float desiredHeight = chromeHeight + requestedListHeight;
+
+        bool placeAbove = desiredHeight > availableBelow && availableAbove > availableBelow;
+        float sideHeight = placeAbove ? availableAbove : availableBelow;
+        float listHeight = MathF.Min(requestedListHeight, sideHeight - chromeHeight);
+        if (!float.IsFinite(listHeight) || listHeight <= 0f)
+            return false;
+
+        float popupHeight = chromeHeight + listHeight;
+        float relativeY = placeAbove ? 1f - popupHeight : anchorHeight - 1f;
+        placement = new PopoverPlacement(relativeY, listHeight);
+        return true;
     }
 
     /// <summary>Default "is this item visible for the current search text?" predicate.</summary>
@@ -183,10 +384,13 @@ internal static class DropdownInternal
     internal static void RenderPopover<T>(PopoverParams<T> p)
     {
         var paper = p.Paper;
+        int triggerId = p.TriggerHandle.Data.ID;
         var ramp = p.Theme.Get(p.Variant);
         var ink = p.Theme.Ink;
         var font = p.Theme.Font;
         var icons = p.Theme.Icons;
+        var listStyle = p.ListStyleOverride ?? p.Theme.PopupLists;
+        float rowFont = listStyle?.Menu.FontSize ?? p.Theme.Metrics.FontSize;
 
         // Resolve filtered list once per frame.
         string searchText = p.Searchable ? paper.GetElementStorage(p.TriggerHandle, KeySearch, string.Empty) : string.Empty;
@@ -208,23 +412,60 @@ internal static class DropdownInternal
         int pageStart = 0;
         int pageEnd = filtered.Count;
         int pageIdx = paper.GetElementStorage(p.TriggerHandle, KeyPage, 0);
-        if (p.PageSize > 0 && filtered.Count > p.PageSize)
+        if (p.PageSize > 0)
         {
-            pageCount = (filtered.Count + p.PageSize - 1) / p.PageSize;
-            if (pageIdx >= pageCount) pageIdx = pageCount - 1;
-            if (pageIdx < 0) pageIdx = 0;
+            pageCount = Math.Max(1, (filtered.Count + p.PageSize - 1) / p.PageSize);
+            pageIdx = Math.Clamp(pageIdx, 0, pageCount - 1);
             paper.SetElementStorage(p.TriggerHandle, KeyPage, pageIdx);
-            pageStart = pageIdx * p.PageSize;
-            pageEnd = Math.Min(filtered.Count, pageStart + p.PageSize);
+            if (pageCount > 1)
+            {
+                pageStart = pageIdx * p.PageSize;
+                pageEnd = Math.Min(filtered.Count, pageStart + p.PageSize);
+            }
         }
+
+        float searchH = p.Searchable && font != null ? 24f : 0f;
+        float searchGap = searchH > 0f ? 4f : 0f;
+        float paginationH = p.PageSize > 0 && pageCount > 1 ? 24f : 0f;
+        float paginationGap = paginationH > 0f ? 4f : 0f;
+        float itemHeight = float.IsFinite(p.ItemHeight) && p.ItemHeight > 0f ? p.ItemHeight : 1f;
+        if (!TryResolveLayoutBudget(paper, p.PopoverWidth ?? p.TriggerWidth, p.MaxHeight,
+                listStyle?.FramePaddingX ?? 5f, listStyle?.FramePaddingY ?? 5f,
+                itemHeight, searchH, searchGap, paginationH, paginationGap, out var budget))
+            return;
+        if (!HasVerticalChromeSpace(paper, p.TriggerTop, p.TriggerHeight, budget.ChromeHeight))
+            return;
 
         // Keyboard nav: highlight cursor (in filtered-list index space).
         int hl = paper.GetElementStorage(p.TriggerHandle, KeyHighlight, -1);
-        if (hl >= filtered.Count) hl = filtered.Count - 1;
+        if (hl < -1 || hl >= filtered.Count) hl = -1;
+        if (p.PageSize > 0 && hl >= 0)
+        {
+            int highlightPage = hl / p.PageSize;
+            if (highlightPage != pageIdx)
+            {
+                pageIdx = highlightPage;
+                pageStart = pageIdx * p.PageSize;
+                pageEnd = Math.Min(filtered.Count, pageStart + p.PageSize);
+                paper.SetElementStorage(p.TriggerHandle, KeyPage, pageIdx);
+            }
+        }
+        int submitRealIndex = -1;
+        bool submitRequested = false;
 
         if (paper.IsKeyPressedOrRepeating(PaperKey.Down))
         {
-            hl = filtered.Count == 0 ? -1 : (hl + 1) % filtered.Count;
+            int candidate = hl < 0 ? 0 : hl + 1;
+            while (candidate < filtered.Count)
+            {
+                int realIndex = filtered[candidate];
+                if (p.IsEnabled == null || p.IsEnabled(p.Items[realIndex]))
+                {
+                    hl = candidate;
+                    break;
+                }
+                candidate++;
+            }
             paper.SetElementStorage(p.TriggerHandle, KeyHighlight, hl);
             // Page-follow: jump to the page containing the highlighted item so it's visible.
             if (p.PageSize > 0 && hl >= 0)
@@ -241,7 +482,17 @@ internal static class DropdownInternal
         }
         else if (paper.IsKeyPressedOrRepeating(PaperKey.Up))
         {
-            hl = filtered.Count == 0 ? -1 : (hl <= 0 ? filtered.Count - 1 : hl - 1);
+            int candidate = hl < 0 ? filtered.Count - 1 : hl - 1;
+            while (candidate >= 0)
+            {
+                int realIndex = filtered[candidate];
+                if (p.IsEnabled == null || p.IsEnabled(p.Items[realIndex]))
+                {
+                    hl = candidate;
+                    break;
+                }
+                candidate--;
+            }
             paper.SetElementStorage(p.TriggerHandle, KeyHighlight, hl);
             if (p.PageSize > 0 && hl >= 0)
             {
@@ -255,56 +506,68 @@ internal static class DropdownInternal
                 }
             }
         }
-        else if (paper.IsKeyPressed(PaperKey.Enter) && hl >= 0 && hl < filtered.Count)
+        else if (paper.IsKeyPressed(PaperKey.Enter) && hl >= 0 && hl < filtered.Count
+            && hl >= pageStart && hl < pageEnd)
         {
-            int realIdx = filtered[hl];
-            bool enabled = p.IsEnabled == null || p.IsEnabled(p.Items[realIdx]);
-            if (enabled)
-            {
-                p.OnItemClick(realIdx, p.Items[realIdx]);
-                if (p.CloseOnSelect) paper.SetElementStorage(p.TriggerHandle, KeyOpen, false);
-            }
+            submitRequested = true;
         }
-
-        // Always render below the trigger; ClampToScreen on the popover handles edges.
-        float popY = p.TriggerHeight - 1f;
-        float popoverWidth = p.PopoverWidth ?? p.TriggerWidth;
-
-        // Layout sizing.
-        float padX = 5f;
-        float padY = 5f;
-        float searchH = p.Searchable ? 24f : 0f;
-        float searchGap = p.Searchable ? 4f : 0f;
-        float paginationH = p.PageSize > 0 && pageCount > 1 ? 24f : 0f;
-        float paginationGap = paginationH > 0f ? 4f : 0f;
 
         int visibleCount = pageEnd - pageStart;
         if (visibleCount == 0) visibleCount = 1; // reserve a row for the empty-state line
-        float listMax = MathF.Max(p.ItemHeight, p.MaxHeight - padY * 2 - searchH - searchGap - paginationH - paginationGap);
-        float listH = MathF.Min(listMax, visibleCount * p.ItemHeight);
-        float popH = padY * 2 + searchH + searchGap + listH + paginationH + paginationGap;
+        float listContentHeight = (float)Math.Min((double)visibleCount * budget.ItemHeight, float.MaxValue);
+        float highlightTop = (hl - pageStart) * budget.ItemHeight;
+        for (int li = pageStart; li < pageEnd; li++)
+        {
+            if (p.SeparatorBefore?.Invoke(p.Items[filtered[li]]) != true) continue;
+            listContentHeight += 8f;
+            if (li <= hl) highlightTop += 8f;
+        }
+        float desiredListHeight = MathF.Min(budget.MaxListHeight, listContentHeight);
+        if (!TryResolveVerticalPlacement(paper, p.TriggerTop, p.TriggerHeight,
+                budget.ChromeHeight, desiredListHeight, out var placement))
+            return;
+
+        if (submitRequested)
+        {
+            int realIdx = filtered[hl];
+            if (p.IsEnabled == null || p.IsEnabled(p.Items[realIdx]))
+                submitRealIndex = realIdx;
+        }
+
+        float listH = placement.ListHeight;
+        float popH = budget.ChromeHeight + listH;
+        float popY = placement.RelativeY;
+
+        if (submitRealIndex >= 0)
+        {
+            p.OnItemClick(submitRealIndex, p.Items[submitRealIndex]);
+            if (p.CloseOnSelect) paper.SetElementStorage(p.TriggerHandle, KeyOpen, false);
+        }
+
+        RenderBackdrop(paper, $"{p.Id}_bd", p.TriggerHandle, dim: false);
 
         // Solid menu surface (prototype .w2menu: rgba(24,20,36,0.98)) + a stronger purple rim.
-        Color popBg = p.Theme.Popover;
-        Color popBorder = p.Theme.BorderStrong;
+        Color popBg = listStyle?.Menu.Background ?? p.Theme.Popover;
+        Color popBorder = listStyle?.Menu.Border ?? p.Theme.BorderStrong;
         // StopEventPropagation: the popover is logically a child of the trigger element, so
         // without this any click inside (search bar, page button, item row) bubbles up to the
         // trigger and re-toggles the open state — closing the dropdown unintentionally.
         var popBuilder = paper.Column($"{p.Id}_pop")
             .PositionType(PositionType.SelfDirected)
             .Position(0, popY)
-            .Width(popoverWidth)
+            .Width(budget.Width)
             .Height(popH)
             .BackgroundColor(popBg)
-            .BorderColor(popBorder).BorderWidth(1)
-            .DropShadow(0, 14, 40, -6, p.Theme.Shadow)
-            .Rounded(9)
-            .Padding(padX, padX, padY, padY)
-            .ColBetween(searchGap)
+            .BorderColor(popBorder).BorderWidth(listStyle?.FrameBorderWidth ?? 1f)
+            .Rounded(listStyle?.Menu.Rounding ?? 9f)
+            .Padding(budget.PaddingX, budget.PaddingX, budget.PaddingY, budget.PaddingY)
+            .ColBetween(budget.ColumnSpacing)
             .HookToParent()
-            .Layer(Layer.Topmost)
+            .Layer(ResolvePopoverLayer(paper, p.TriggerHandle))
             .ClampToScreen()
             .StopEventPropagation();
+
+        if (!listStyle.HasValue) popBuilder.DropShadow(0, 14, 40, -6, p.Theme.Shadow);
 
         using (popBuilder.Enter())
         {
@@ -370,62 +633,95 @@ internal static class DropdownInternal
                 paper.Box($"{p.Id}_empty")
                     .Height(listH)
                     .Alignment(TextAlignment.MiddleCenter)
-                    .Text(p.EmptyText, font).TextColor(ink.C300).FontSize(p.Theme.Metrics.FontSize);
+                    .Text(p.EmptyText, font).TextColor(listStyle?.Menu.DisabledText ?? ink.C300).FontSize(p.Theme.Metrics.FontSize);
             }
             else
             {
                 // Use Origami.ScrollView so theme/transition behaviour is consistent.
-                Origami.ScrollView(paper, $"{p.Id}_list", popoverWidth - padX * 2, listH)
+                var list = Origami.ScrollView(paper, $"{p.Id}_list", budget.ListWidth, listH)
                     .Padding(0)
-                    .Body(() =>
+                    .ContentHeight(listContentHeight);
+                if (hl >= pageStart && hl < pageEnd)
+                    list.RevealVerticalRange(highlightTop, budget.ItemHeight);
+                list.Body(() =>
                     {
                         for (int li = pageStart; li < pageEnd; li++)
                         {
                             int realIdx = filtered[li];
                             T item = p.Items[realIdx];
+                            if (p.SeparatorBefore?.Invoke(item) == true)
+                            {
+                                using (paper.Box($"{p.Id}_sep_{realIdx}").Height(8).IsNotInteractable().Enter())
+                                    paper.Box($"{p.Id}_sep_{realIdx}_line").Height(1).Margin(0, 0, 4, 0)
+                                        .BackgroundColor(listStyle?.Menu.Border ?? p.Theme.BorderSoft).IsNotInteractable();
+                            }
                             bool selected = p.IsSelected(item);
                             bool highlighted = li == hl;
                             bool enabled = p.IsEnabled == null || p.IsEnabled(item);
 
-                            var rowCtx = new DropdownItemContext(li, selected, highlighted, !enabled,
-                                p.ItemHeight, ramp, ink, p.Theme);
-
                             // Selected + hovered rows both wash with the accent tint (prototype .w2mrow.on2 / :hover).
                             Color hoverTint = Color.FromArgb((int)(0.12f * 255), 168, 85, 247);
                             Color rowBg = (selected || highlighted) ? hoverTint : Color.Transparent;
+                            if (listStyle is { } presentation)
+                            {
+                                rowBg = presentation.Background(highlighted, enabled);
+                                hoverTint = presentation.Menu.HoverBackground;
+                            }
 
                             int capturedReal = realIdx;
                             T capturedItem = item;
                             var row = paper.Row($"{p.Id}_r_{realIdx}")
-                                .Height(p.ItemHeight)
+                                .Height(budget.ItemHeight)
                                 .BackgroundColor(rowBg)
                                 .Hovered.BackgroundColor(enabled ? hoverTint : rowBg).End()
-                                .Rounded(6)
-                                .ChildLeft(9).ChildRight(9)
-                                .RowBetween(9)
+                                .Rounded(listStyle?.RowCornerRadius ?? 6f)
+                                .ChildLeft(listStyle?.RowPaddingLeft ?? 9f).ChildRight(listStyle?.RowPaddingRight ?? 9f)
+                                .RowBetween(listStyle?.ContentGap ?? 9f)
                                 .OnClick(e =>
                                 {
                                     if (!enabled) return;
+                                    // Layout indices can move or disappear before a deferred
+                                    // callback. Resolve the stable trigger ID in this frame.
+                                    if (!paper.FindElementByID(triggerId).IsValid) return;
                                     p.OnItemClick(capturedReal, capturedItem);
-                                    if (p.CloseOnSelect) paper.SetElementStorage(p.TriggerHandle, KeyOpen, false);
+                                    var currentTrigger = paper.FindElementByID(triggerId);
+                                    if (p.CloseOnSelect && currentTrigger.IsValid)
+                                        paper.SetElementStorage(currentTrigger, KeyOpen, false);
                                 })
                                 .Cursor(enabled ? PaperCursor.Pointer : PaperCursor.NotAllowed);
 
                             using (row.Enter())
                             {
+                                // Row hover includes its check gutter and empty space. A label's
+                                // own hover would give the marker and text different states.
+                                bool hovered = enabled && paper.IsParentHovered;
+                                bool active = enabled && (highlighted || hovered);
+                                Color text = listStyle?.Text(active, enabled) ?? ink.C400;
                                 if (p.CustomItemRender != null)
                                 {
+                                    var rowCtx = new DropdownItemContext(li, selected, highlighted, !enabled,
+                                        budget.ItemHeight, ramp, ink, p.Theme, hovered,
+                                        listStyle.HasValue ? text : !enabled ? ink.C300 : selected ? p.Theme.Primary.C700 : ink.C400);
                                     p.CustomItemRender(item, rowCtx);
                                     continue;
                                 }
 
                                 // Default row layout: [check]? [icon]? label [right-check]? [secondary]?
-                                if (p.ShowCheckboxes)
+                                if (listStyle is { } styled)
+                                {
+                                    var check = paper.Box($"{p.Id}_r_{realIdx}_chk")
+                                        .Width(styled.CheckGutterWidth).Height(budget.ItemHeight)
+                                        .IsNotInteractable();
+                                    if (selected)
+                                        check.OnPostLayout((h2, r2) => paper.Draw(ref h2,
+                                            (canvas, rr) => DrawMenuCheck(canvas, rr, text, styled.CheckSize)));
+                                }
+                                else if (p.ShowCheckboxes)
                                 {
                                     bool chk = selected;
                                     var th = p.Theme;
                                     paper.Box($"{p.Id}_r_{realIdx}_chk")
-                                        .Width(16).Height(p.ItemHeight)
+                                        .Width(16).Height(budget.ItemHeight)
                                         .IsNotInteractable()
                                         .OnPostLayout((h2, r2) => paper.Draw(ref h2, (canvas, rr) => DrawMenuCheckbox(canvas, rr, chk, th)));
                                 }
@@ -436,28 +732,29 @@ internal static class DropdownInternal
                                     if (!string.IsNullOrEmpty(g))
                                     {
                                         paper.Box($"{p.Id}_r_{realIdx}_ic")
-                                            .Width(16)
+                                            .Width(listStyle?.IconSize ?? 16f)
                                             .Alignment(TextAlignment.MiddleCenter)
-                                            .Text(g, font).TextColor(ink.C400).FontSize(p.Theme.Metrics.FontSize);
+                                            .Text(g, font).TextColor(text).FontSize(rowFont);
                                     }
                                 }
 
                                 if (font != null)
                                 {
-                                    paper.Box($"{p.Id}_r_{realIdx}_lbl")
+                                    var label = paper.Box($"{p.Id}_r_{realIdx}_lbl")
                                         .Width(UnitValue.Stretch())
                                         .Alignment(TextAlignment.MiddleLeft)
                                         .Text(p.Display(item) ?? string.Empty, font)
-                                        .TextColor(enabled ? (selected ? p.Theme.Primary.C700 : ink.C400) : ink.C300)
-                                        .FontSize(p.Theme.Metrics.FontSize);
+                                        .TextColor(listStyle.HasValue ? text : enabled ? (selected ? p.Theme.Primary.C700 : ink.C400) : ink.C300)
+                                        .FontSize(rowFont);
+                                    if (listStyle.HasValue) label.Height(budget.ItemHeight).TextTruncate();
                                 }
 
                                 // Single-select tick on the right when selected (no checkbox column).
-                                if (!p.ShowCheckboxes && selected)
+                                if (!listStyle.HasValue && !p.ShowCheckboxes && selected)
                                 {
                                     var th = p.Theme;
                                     paper.Box($"{p.Id}_r_{realIdx}_ck")
-                                        .Width(16).Height(p.ItemHeight)
+                                        .Width(16).Height(budget.ItemHeight)
                                         .IsNotInteractable()
                                         .OnPostLayout((h2, r2) => paper.Draw(ref h2, (canvas, rr) => DrawMenuCheck(canvas, rr, th.Primary.C500)));
                                 }
@@ -469,7 +766,7 @@ internal static class DropdownInternal
                                     {
                                         paper.Box($"{p.Id}_r_{realIdx}_sec")
                                             .Alignment(TextAlignment.MiddleRight)
-                                            .Text(sec, font).TextColor(ink.C300).FontSize(p.Theme.Metrics.FontSize * 0.9f);
+                                            .Text(sec, font).TextColor(listStyle.HasValue ? text : ink.C300).FontSize(rowFont * 0.9f);
                                     }
                                 }
                             }
@@ -498,7 +795,9 @@ internal static class DropdownInternal
                         .OnClick(e =>
                         {
                             if (!canPrev) return;
-                            paper.SetElementStorage(p.TriggerHandle, KeyPage, capturedPage - 1);
+                            int newPage = capturedPage - 1;
+                            paper.SetElementStorage(p.TriggerHandle, KeyPage, newPage);
+                            paper.SetElementStorage(p.TriggerHandle, KeyHighlight, newPage * p.PageSize);
                         })
                         .Cursor(canPrev ? PaperCursor.Pointer : PaperCursor.NotAllowed);
 
@@ -506,7 +805,7 @@ internal static class DropdownInternal
                         .Width(UnitValue.Stretch()).Height(paginationH)
                         .Alignment(TextAlignment.MiddleCenter)
                         .Text($"{pageIdx + 1} / {pageCount}", font)
-                        .TextColor(ink.C400)
+                        .TextColor(listStyle?.Menu.Text ?? ink.C400)
                         .FontSize(p.Theme.Metrics.FontSize * 0.85f);
 
                     paper.Box($"{p.Id}_pg_next")
@@ -517,7 +816,9 @@ internal static class DropdownInternal
                         .OnClick(e =>
                         {
                             if (!canNext) return;
-                            paper.SetElementStorage(p.TriggerHandle, KeyPage, capturedPage + 1);
+                            int newPage = capturedPage + 1;
+                            paper.SetElementStorage(p.TriggerHandle, KeyPage, newPage);
+                            paper.SetElementStorage(p.TriggerHandle, KeyHighlight, newPage * p.PageSize);
                         })
                         .Cursor(canNext ? PaperCursor.Pointer : PaperCursor.NotAllowed);
                 }
@@ -543,15 +844,19 @@ internal static class DropdownInternal
 
     // Right-aligned tick for the selected single-select row (no icon font).
     internal static void DrawMenuCheck(XEngine.Quill.Canvas canvas, XEngine.Vector.Rect rect, Color color)
+        => DrawMenuCheck(canvas, rect, color, 12f);
+
+    internal static void DrawMenuCheck(XEngine.Quill.Canvas canvas, XEngine.Vector.Rect rect, Color color, float size)
     {
+        float scale = size / 12f;
         float cx = (float)(rect.Min.X + rect.Size.X / 2), cy = (float)(rect.Min.Y + rect.Size.Y / 2);
         canvas.SaveState();
         canvas.SetStrokeColor(color);
-        canvas.SetStrokeWidth(1.6f);
+        canvas.SetStrokeWidth(1.6f * scale);
         canvas.SetStrokeCap(EndCapStyle.Round);
         canvas.SetStrokeJoint(JointStyle.Round);
         canvas.BeginPath();
-        canvas.MoveTo(cx - 3.6f, cy); canvas.LineTo(cx - 1f, cy + 2.7f); canvas.LineTo(cx + 3.9f, cy - 2.9f);
+        canvas.MoveTo(cx - 3.6f * scale, cy); canvas.LineTo(cx - scale, cy + 2.7f * scale); canvas.LineTo(cx + 3.9f * scale, cy - 2.9f * scale);
         canvas.Stroke();
         canvas.RestoreState();
     }

@@ -13,6 +13,14 @@ public enum DefaultShader
     StandardAnisotropic,
     Unlit,
     Sprite,
+    SpriteMask,
+    SpriteDiffuse,
+    SpriteAdditive,
+    SpriteSoftAdditive,
+    SpriteMultiply,
+    SpritePMA,
+    SpriteDivide,
+    SpriteRefract2D,
     Line,
     Invalid,
     UI,
@@ -49,6 +57,7 @@ public enum DefaultShader
     Shadow2D,
     SSGI,
     VirtualGeometryCull,
+    SurfaceCacheCompute,
     FrameDebugPreview,
     /// <summary>★ M7 — Screen-space selection outline composite (reads a silhouette mask).</summary>
     SelectionOutline,
@@ -56,6 +65,18 @@ public enum DefaultShader
     /// (ZTest LEqual, ZWrite Off): the panel is occluded by scene geometry instead of always
     /// drawing on top. Same cbuffer/properties as DefaultUI so material packing is shared.</summary>
     DefaultUIWorld,
+    /// <summary>K3 — World-space SDF text variant of DefaultText with scene depth test (ZTest LEqual).</summary>
+    DefaultTextWorld,
+    /// <summary>K3 — Additive-blended UI shader (SrcAlpha One) with nested RectMask clip.</summary>
+    UIAdditive,
+    /// <summary>K3 — Grayscale UI shader (defaults _Grayscale=1) with nested RectMask clip.</summary>
+    UIGrayscale,
+    /// <summary>K3 — Premultiplied-alpha UI shader (One OneMinusSrcAlpha) with nested RectMask clip.</summary>
+    UIPMA,
+    /// <summary>E1.7 — strip color-grading LUT with A→B crossfade (jws2 Lut0..5 parity).</summary>
+    ColorGradingLut,
+    /// <summary>E1.7 — radial blur + hit flash / dark screen / grayscale / letterbox.</summary>
+    ScreenEffects,
 }
 
 /// <summary>

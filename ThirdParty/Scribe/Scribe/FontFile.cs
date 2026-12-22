@@ -50,8 +50,26 @@ namespace XEngine.Scribe
         /// <summary>Font design units per em (head.unitsPerEm); the scale denominator for em-relative sizing.</summary>
         public int UnitsPerEm { get; private set; } = 0;
 
-        public FontFile(FileInfo file)
+        /// <summary>Immutable size convention; font identity partitions layout and atlas caches.</summary>
+        public FontSizeMode SizeMode { get; }
+
+        private static FontSizeMode ValidateSizeMode(FontSizeMode mode)
         {
+            if (mode != FontSizeMode.PixelHeight && mode != FontSizeMode.Em)
+                throw new ArgumentOutOfRangeException(nameof(mode));
+            return mode;
+        }
+
+        public float ScaleForSize(float size)
+            => SizeMode == FontSizeMode.Em
+                ? ScaleForMappingEmToPixels(size)
+                : ScaleForPixelHeight(size);
+
+        public FontFile(FileInfo file) : this(file, FontSizeMode.PixelHeight) { }
+
+        public FontFile(FileInfo file, FontSizeMode sizeMode)
+        {
+            SizeMode = ValidateSizeMode(sizeMode);
             if(file.Exists == false)
                 throw new FileNotFoundException("Font file not found", file.FullName);
 
@@ -60,8 +78,11 @@ namespace XEngine.Scribe
                 throw new InvalidDataException("Failed to initialize font");
         }
 
-        public FontFile(string path)
+        public FontFile(string path) : this(path, FontSizeMode.PixelHeight) { }
+
+        public FontFile(string path, FontSizeMode sizeMode)
         {
+            SizeMode = ValidateSizeMode(sizeMode);
             var file = new FileInfo(path);
             if (file.Exists == false)
                 throw new FileNotFoundException("Font file not found", file.FullName);
@@ -71,8 +92,11 @@ namespace XEngine.Scribe
                 throw new InvalidDataException("Failed to initialize font");
         }
 
-        public FontFile(Stream stream)
+        public FontFile(Stream stream) : this(stream, FontSizeMode.PixelHeight) { }
+
+        public FontFile(Stream stream, FontSizeMode sizeMode)
         {
+            SizeMode = ValidateSizeMode(sizeMode);
             if (stream == null)
                 throw new ArgumentNullException(nameof(stream));
 
@@ -111,11 +135,7 @@ namespace XEngine.Scribe
             }
         }
 
-        public FontFile(byte[] data)
-        {
-            if (InitFont(data, GetFontOffsetForIndex(data, 0)) == 0)
-                throw new InvalidDataException("Failed to initialize font");
-        }
+        public FontFile(byte[] data) : this(data, 0, FontSizeMode.PixelHeight) { }
 
         /// <summary>
         /// Opens one face of a font container. Required for Windows system CJK fonts, which ship
@@ -123,7 +143,13 @@ namespace XEngine.Scribe
         /// single-face constructors above cannot see into the container and fail outright.
         /// </summary>
         public FontFile(byte[] data, int faceIndex)
+            : this(data, faceIndex, FontSizeMode.PixelHeight) { }
+
+        // Keep byte[]'s new mode entry point three-argument: a (byte[], FontSizeMode)
+        // overload would make existing new FontFile(bytes, default) ambiguous.
+        public FontFile(byte[] data, int faceIndex, FontSizeMode sizeMode)
         {
+            SizeMode = ValidateSizeMode(sizeMode);
             if (InitFont(data, GetFontOffsetForIndex(data, faceIndex)) == 0)
                 throw new InvalidDataException("Failed to initialize font");
         }
@@ -1004,7 +1030,7 @@ namespace XEngine.Scribe
             }
 
             if (fdselector == -1)
-                new Buf(FakePtr<byte>.Null, 0);
+                return new Buf(FakePtr<byte>.Null, 0);
             return Buf.stbtt__get_subrs(this.cff, fontdicts.stbtt__cff_index_get(fdselector));
         }
 

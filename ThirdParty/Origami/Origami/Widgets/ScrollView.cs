@@ -68,10 +68,14 @@ public sealed class ScrollViewBuilder
     private float _wheelStep = 30f;
     private bool _trapScroll = true;
     private bool _smoothScroll = true;
+    private bool _autoScrollOnDrag = true;
     private bool _overlayScrollbars = true;
     private bool _autoHideScrollbars = true;
     private float? _contentHeight;
     private float? _contentWidth;
+    private bool _hasVerticalReveal;
+    private float _verticalRevealTop;
+    private float _verticalRevealHeight;
 
     internal ScrollViewBuilder(Paper paper, string id, float width, float height, OrigamiTheme theme)
     {
@@ -146,6 +150,9 @@ public sealed class ScrollViewBuilder
     /// </summary>
     public ScrollViewBuilder SmoothScroll(bool smooth = true) { _smoothScroll = smooth; return this; }
 
+    /// <summary>Allow edge scrolling for the caller's accepted drag payload.</summary>
+    public ScrollViewBuilder AutoScrollOnDrag(bool enabled) { _autoScrollOnDrag = enabled; return this; }
+
     /// <summary>
     /// When true (default) the scrollbars float over the content and reserve no layout space, so the
     /// content keeps its full width/height whether or not it overflows. Turn OFF to carve an inline
@@ -166,6 +173,28 @@ public sealed class ScrollViewBuilder
         if (height.HasValue && (!float.IsFinite(height.Value) || height.Value < 0))
             throw new ArgumentOutOfRangeException(nameof(height));
         _contentHeight = height;
+        return this;
+    }
+
+    /// <summary>
+    /// Scrolls the vertical viewport only as far as needed to show a content range. Coordinates
+    /// are relative to the content callback's origin (after this view's padding). Unlike
+    /// <see cref="Origami.ScrollTo"/>, this request belongs to this builder and Paper instance.
+    /// </summary>
+    public ScrollViewBuilder RevealVerticalRange(float top, float height)
+    {
+        float bottom = top + height;
+        if (float.IsFinite(top) && float.IsFinite(height) && height > 0f && float.IsFinite(bottom))
+        {
+            float clampedTop = MathF.Max(0f, top);
+            float clampedHeight = bottom - clampedTop;
+            if (clampedHeight > 0f)
+            {
+                _hasVerticalReveal = true;
+                _verticalRevealTop = clampedTop;
+                _verticalRevealHeight = clampedHeight;
+            }
+        }
         return this;
     }
 
@@ -282,6 +311,23 @@ public sealed class ScrollViewBuilder
             float maxScrollX = MathF.Max(0f, contentW - _width);
             scrollY = Clamp(scrollY, 0f, maxScrollY);
             scrollX = Clamp(scrollX, 0f, maxScrollX);
+
+            if (_vertical && _hasVerticalReveal)
+            {
+                float viewportHeight = MathF.Max(0f, _height - _padTop - _padBottom - reserveH);
+                if (viewportHeight > 0f)
+                {
+                    float revealTarget = scrollY;
+                    float visibleBottom = scrollY + viewportHeight;
+                    float revealBottom = _verticalRevealTop + _verticalRevealHeight;
+                    if (_verticalRevealHeight >= viewportHeight || _verticalRevealTop < scrollY)
+                        revealTarget = _verticalRevealTop;
+                    else if (revealBottom > visibleBottom)
+                        revealTarget = revealBottom - viewportHeight;
+                    scrollY = Clamp(revealTarget, 0f, maxScrollY);
+                }
+            }
+
             _paper.SetElementStorage(outerHandle, "scrollY", scrollY);
             _paper.SetElementStorage(outerHandle, "scrollX", scrollX);
 
@@ -355,13 +401,16 @@ public sealed class ScrollViewBuilder
             // Auto-scroll when dragging near edges (DragDrop integration).
             // Runs inside OnPostLayout so it has the final screen rect and can
             // adjust scrollY directly - no cross-frame state needed.
-            if (_vertical && DragDrop.IsDragging)
+            if (_vertical && _autoScrollOnDrag && DragDrop.IsDragging)
             {
                 var capturedOuter2 = outerHandle;
                 float capturedHeight = _height;
                 string capturedId = _id;
                 outer.OnPostLayout((handle, rect) =>
                 {
+                    if (!DragDrop.IsDragging || !DragDrop.CanReceive(_paper)
+                        || !(DragDrop.ButtonDownProvider?.Invoke(_paper) ?? _paper.IsPointerDown(PaperMouseBtn.Left))
+                        || _paper.PointerPos.X < rect.Min.X || _paper.PointerPos.X >= rect.Max.X) return;
                     float top = (float)rect.Min.Y;
                     float bottom = top + capturedHeight;
                     float my = (float)_paper.PointerPos.Y;

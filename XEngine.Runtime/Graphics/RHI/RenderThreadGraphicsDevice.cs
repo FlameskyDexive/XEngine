@@ -188,6 +188,8 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
 
     public bool IsDeviceLost => _inner.IsDeviceLost;
 
+    public bool IsSwapchainSrgb => _inner.IsSwapchainSrgb;
+
     public ulong GetFenceValue() => _inner.GetFenceValue();
 
     public bool TryGetCompletedGpuTimestampFrame(out GpuTimestampFrame frame)
@@ -318,8 +320,7 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
 
         // Claim ownership on the calling thread so a `using var cmd = ...` scope closing before
         // the render thread drains the job cannot double-return the buffer to the pool.
-        commandBuffer._submitted = true;
-        commandBuffer._ownerReleased = true;
+        CommandBufferPool.ReleaseOwner(commandBuffer);
 
         if (_shutdown || _threadExited)
         {

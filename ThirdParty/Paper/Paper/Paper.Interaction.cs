@@ -223,9 +223,11 @@ namespace XEngine.PaperUI
         private Dictionary<int, bool> _wasHoveredState = new Dictionary<int, bool>();
         private Dictionary<int, Float2> _dragStartPos = new Dictionary<int, Float2>();
         private HashSet<int> _elementsInBubblePath = new HashSet<int>();
+        private HashSet<int> _elementIndicesInBubblePath = new HashSet<int>();
         private Dictionary<int, bool> _isDragging = new Dictionary<int, bool>();
         // Reused each frame by HandleHoverEvents so it doesn't allocate a HashSet every frame.
         private readonly HashSet<int> _leftElementsScratch = new HashSet<int>();
+        private readonly HashSet<int> _leftElementIndicesScratch = new HashSet<int>();
 
         // Layered elements collected after layout for independent hit testing.
         // Each entry stores the element handle and the accumulated parent transform
@@ -341,6 +343,7 @@ namespace XEngine.PaperUI
             }
             // Reset hover state
             _elementsInBubblePath.Clear();
+            _elementIndicesInBubblePath.Clear();
             int previousHoveredElementId = _theHoveredElementId;
             _theHoveredElementId = 0;
 
@@ -574,6 +577,7 @@ namespace XEngine.PaperUI
             {
                 ref ElementData data = ref current.Data;
                 _elementsInBubblePath.Add(data.ID);
+                _elementIndicesInBubblePath.Add(current.Index);
                 current = current.GetParentHandle();
             }
         }
@@ -711,7 +715,8 @@ namespace XEngine.PaperUI
         /// <summary>
         /// Propagates an event to immediate hooked children of an element.
         /// </summary>
-        private void PropagateEventToHookedChildren(in ElementHandle element, Action<ElementHandle> eventHandler)
+        private void PropagateEventToHookedChildren(in ElementHandle element, Action<ElementHandle> eventHandler,
+            HashSet<int>? alreadyOnEventPathIndices = null)
         {
             ref ElementData data = ref element.Data;
 
@@ -720,6 +725,17 @@ namespace XEngine.PaperUI
                 return;
 
             var childIndices = data.ChildIndices;
+            if (alreadyOnEventPathIndices == null || !data.HasMovedHookedChildToRoot)
+            {
+                foreach (int childIndex in childIndices)
+                {
+                    ElementHandle childElement = new ElementHandle(element.Owner, childIndex);
+                    if (childElement.IsValid && childElement.Data.IsHookedToParent)
+                        eventHandler(childElement);
+                }
+                return;
+            }
+
             foreach (int childIndex in childIndices)
             {
                 ElementHandle childElement = new ElementHandle(element.Owner, childIndex);
@@ -728,6 +744,8 @@ namespace XEngine.PaperUI
                     ref ElementData childData = ref childElement.Data;
                     if (childData.IsHookedToParent)
                     {
+                        if (childData.WasReparentedToRoot && alreadyOnEventPathIndices.Contains(childElement.Index))
+                            continue;
                         eventHandler(childElement);
                     }
                 }
@@ -749,6 +767,14 @@ namespace XEngine.PaperUI
             foreach (var k in _wasHoveredState.Keys) leftElements.Add(k);
             leftElements.ExceptWith(_elementsInBubblePath);
 
+            var leftElementIndices = _leftElementIndicesScratch;
+            leftElementIndices.Clear();
+            foreach (var leftElementId in leftElements)
+            {
+                ElementHandle leftElement = FindElementByID(leftElementId);
+                if (leftElement.IsValid) leftElementIndices.Add(leftElement.Index);
+            }
+
             // Trigger leave events
             foreach (var leftElementId in leftElements)
             {
@@ -765,7 +791,7 @@ namespace XEngine.PaperUI
                         {
                             ref ElementData childData = ref child.Data;
                             childData.OnLeave?.Invoke(new ElementEvent(child, childData.LayoutRect, PointerPos));
-                        });
+                        }, leftElementIndices);
                     }
                 }
                 _wasHoveredState.Remove(leftElementId);
@@ -790,18 +816,20 @@ namespace XEngine.PaperUI
                         {
                             ref ElementData childData = ref child.Data;
                             childData.OnEnter?.Invoke(new ElementEvent(child, childData.LayoutRect, PointerPos));
-                        });
+                        }, _elementIndicesInBubblePath);
                     }
 
                     // Always trigger hover event
                     data.OnHover?.Invoke(new ElementEvent(hoveredElement, data.LayoutRect, PointerPos));
+                    data.SfHover?.Invoke(new ElementEvent(hoveredElement, data.LayoutRect, PointerPos));
 
                     // Propagate hover event to hooked children
                     PropagateEventToHookedChildren(hoveredElement, child =>
                     {
                         ref ElementData childData = ref child.Data;
                         childData.OnHover?.Invoke(new ElementEvent(child, childData.LayoutRect, PointerPos));
-                    });
+                        childData.SfHover?.Invoke(new ElementEvent(child, childData.LayoutRect, PointerPos));
+                    }, _elementIndicesInBubblePath);
 
                     _wasHoveredState[hoveredId] = true;
                 }

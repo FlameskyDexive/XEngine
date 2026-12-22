@@ -109,6 +109,7 @@ public static class GiProbeVolume
         cmd.SetGlobalTexture("_GiIrradianceAtlas", _irradianceAtlas.MainTexture);
         cmd.SetGlobalTexture("_GiProbeMoments", _irradianceAtlas.MainTexture);
         cmd.SetGlobalTexture("_GiProbeData", _probeData);
+        cmd.SetGlobalTexture("_ScreenSpaceIrradianceTexture", Texture2D.LoadDefault(DefaultTexture.Emission));
     }
 
     private static void BindDisabled(CommandBuffer cmd)
@@ -118,6 +119,7 @@ public static class GiProbeVolume
         cmd.SetGlobalTexture("_GiIrradianceAtlas", white);
         cmd.SetGlobalTexture("_GiProbeMoments", white);
         cmd.SetGlobalTexture("_GiProbeData", black);
+        cmd.SetGlobalTexture("_ScreenSpaceIrradianceTexture", black);
     }
 
     /// <summary>

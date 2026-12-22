@@ -56,28 +56,28 @@ public sealed class PlayerSettings : ProjectSettingsBase
 
     public override void OnGUI(Paper paper, float width)
     {
-        EditorGUI.SettingsIntSlider(paper, "player_frame_limit", "Desktop FPS Limit (0 = Unlimited)", TargetFrameRate, 0, 240,
+        EditorGUI.SettingsIntSlider(paper, "player_frame_limit", XEngine.Rosetta.Loc.Get("settings.player.fps_limit"), TargetFrameRate, 0, 240,
             value => { TargetFrameRate = value; EditorRegistries.SaveSettings(); });
-        EditorGUI.SettingsToggle(paper, "player_keep_awake", "Keep Screen Awake", KeepScreenOn,
+        EditorGUI.SettingsToggle(paper, "player_keep_awake", XEngine.Rosetta.Loc.Get("settings.player.keep_screen_awake"), KeepScreenOn,
             value => { KeepScreenOn = value; Apply(); EditorRegistries.SaveSettings(); });
-        Origami.Header(paper, "player_h_orientation", $"{EditorIcons.Mobile}  Resolution").Underline().Show();
+        Origami.Header(paper, "player_h_orientation", $"{EditorIcons.Mobile}  {XEngine.Rosetta.Loc.Get("settings.player.resolution")}").Underline().Show();
 
-        EditorGUI.SettingsEnumDropdown(paper, "player_default_orientation", "Default Orientation", DefaultOrientation,
+        EditorGUI.SettingsEnumDropdown(paper, "player_default_orientation", XEngine.Rosetta.Loc.Get("settings.player.default_orientation"), DefaultOrientation,
             value => { DefaultOrientation = value; Apply(); EditorRegistries.SaveSettings(); });
 
         if (DefaultOrientation != ScreenOrientation.AutoRotation)
             return;
 
         paper.Box("player_sp_autorotate").Height(8);
-        Origami.Header(paper, "player_h_autorotate", $"{EditorIcons.ArrowsRotate}  Allowed Orientations For Auto Rotation").Underline().Show();
+        Origami.Header(paper, "player_h_autorotate", $"{EditorIcons.ArrowsRotate}  {XEngine.Rosetta.Loc.Get("settings.player.allowed_orientations")}").Underline().Show();
 
-        EditorGUI.SettingsToggle(paper, "player_auto_portrait", "Portrait", AutoRotateToPortrait,
+        EditorGUI.SettingsToggle(paper, "player_auto_portrait", XEngine.Rosetta.Loc.Get("settings.player.portrait"), AutoRotateToPortrait,
             value => { AutoRotateToPortrait = value; Apply(); EditorRegistries.SaveSettings(); });
-        EditorGUI.SettingsToggle(paper, "player_auto_portrait_down", "Portrait Upside Down", AutoRotateToPortraitUpsideDown,
+        EditorGUI.SettingsToggle(paper, "player_auto_portrait_down", XEngine.Rosetta.Loc.Get("settings.player.portrait_upside_down"), AutoRotateToPortraitUpsideDown,
             value => { AutoRotateToPortraitUpsideDown = value; Apply(); EditorRegistries.SaveSettings(); });
-        EditorGUI.SettingsToggle(paper, "player_auto_landscape_left", "Landscape Left", AutoRotateToLandscapeLeft,
+        EditorGUI.SettingsToggle(paper, "player_auto_landscape_left", XEngine.Rosetta.Loc.Get("settings.player.landscape_left"), AutoRotateToLandscapeLeft,
             value => { AutoRotateToLandscapeLeft = value; Apply(); EditorRegistries.SaveSettings(); });
-        EditorGUI.SettingsToggle(paper, "player_auto_landscape_right", "Landscape Right", AutoRotateToLandscapeRight,
+        EditorGUI.SettingsToggle(paper, "player_auto_landscape_right", XEngine.Rosetta.Loc.Get("settings.player.landscape_right"), AutoRotateToLandscapeRight,
             value => { AutoRotateToLandscapeRight = value; Apply(); EditorRegistries.SaveSettings(); });
     }
 }

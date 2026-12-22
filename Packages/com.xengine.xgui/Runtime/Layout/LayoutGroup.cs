@@ -26,6 +26,12 @@ public abstract class LayoutGroup : UIBehaviour, ILayoutElement, ILayoutGroup
     public TextAlignment ChildAlignment { get => _childAlignment; set => SetField(ref _childAlignment, value, UIDirtyFlags.Layout); }
     public bool IgnoreLayout => false;
 
+    public override void OnDirtyFlagsChanged(UIDirtyFlags flags)
+        => CanvasUpdateRegistry.Register(this, flags);
+
+    public override void OnCanvasRebuildCompleted(UIDirtyFlags processedFlags)
+        => CanvasUpdateRegistry.Unregister(this, processedFlags);
+
     public override void GenerateMesh(UIMeshBuilder builder, in UIContext context) { }
     public abstract void Arrange(Rect rect);
 
@@ -147,6 +153,7 @@ public abstract class HorizontalOrVerticalLayoutGroup : LayoutGroup
         float mainSize = IsVertical ? contentH : contentW;
         float crossSize = IsVertical ? contentW : contentH;
         bool forceExpandMain = IsVertical ? _childForceExpandHeight : _childForceExpandWidth;
+        bool controlMain = IsVertical ? _childControlHeight : _childControlWidth;
         bool controlCross = IsVertical ? _childControlWidth : _childControlHeight;
 
         EnsureBufferCapacity(n);
@@ -154,30 +161,63 @@ public abstract class HorizontalOrVerticalLayoutGroup : LayoutGroup
         float totalPref = _spacing * (n - 1), totalFlex = 0f, totalShrink = 0f;
         for (int i = 0; i < n; i++)
         {
-            pref[i] = AlongOf(XGuiLayoutUtility.GetPreferredSize(kids[i], ComponentScratch));
-            min[i] = AlongOf(XGuiLayoutUtility.GetMinSize(kids[i], ComponentScratch));
-            float f = AlongOf(XGuiLayoutUtility.GetFlexible(kids[i], ComponentScratch));
-            if (f <= 0f && forceExpandMain) f = 1f;
-            flex[i] = f;
+            if (controlMain)
+            {
+                pref[i] = AlongOf(XGuiLayoutUtility.GetPreferredSize(kids[i], ComponentScratch));
+                min[i] = AlongOf(XGuiLayoutUtility.GetMinSize(kids[i], ComponentScratch));
+                float f = AlongOf(XGuiLayoutUtility.GetFlexible(kids[i], ComponentScratch));
+                if (f <= 0f && forceExpandMain) f = 1f;
+                flex[i] = f;
+            }
+            else
+            {
+                RectTransform childRt = kids[i].RectTransform!;
+                Float2 own = childRt.ComputedRect.Size;
+                if (own.X <= 0f && own.Y <= 0f) own = childRt.SizeDelta;
+                float ownAlong = Maths.Max(0f, AlongOf(own));
+                pref[i] = ownAlong;
+                min[i] = ownAlong;
+                flex[i] = 0f;
+            }
             totalPref += pref[i];
-            totalFlex += f;
+            totalFlex += flex[i];
             totalShrink += Maths.Max(0f, pref[i] - min[i]);
         }
 
         float extra = mainSize - totalPref;
+        float totalUsed = _spacing * (n - 1);
         for (int i = 0; i < n; i++)
         {
-            if (extra > 0f && totalFlex > 0f)
+            if (!controlMain)
+                size[i] = pref[i];
+            else if (extra > 0f && totalFlex > 0f)
                 size[i] = pref[i] + extra * (flex[i] / totalFlex);
             else if (extra < 0f && totalShrink > 0f)
                 size[i] = Maths.Max(min[i], pref[i] + extra * (Maths.Max(0f, pref[i] - min[i]) / totalShrink));
             else size[i] = pref[i];
+            totalUsed += size[i];
         }
 
-        float pos = IsVertical ? content.Max.Y : content.Min.X;
+        float pos = IsVertical
+            ? AlignStart(content.Min.Y, contentH, totalUsed, VerticalFactor()) + totalUsed
+            : AlignStart(content.Min.X, contentW, totalUsed, HorizontalFactor());
         for (int i = 0; i < n; i++)
         {
-            float cross = controlCross ? crossSize : Maths.Min(CrossOf(XGuiLayoutUtility.GetPreferredSize(kids[i], ComponentScratch)), crossSize);
+            float cross;
+            if (controlCross)
+            {
+                cross = crossSize;
+            }
+            else
+            {
+                RectTransform childRt = kids[i].RectTransform!;
+                Float2 own = childRt.ComputedRect.Size;
+                if (own.X <= 0f && own.Y <= 0f) own = childRt.SizeDelta;
+                float ownCross = CrossOf(own);
+                cross = ownCross > 0f
+                    ? ownCross
+                    : Maths.Min(CrossOf(XGuiLayoutUtility.GetPreferredSize(kids[i], ComponentScratch)), crossSize);
+            }
             if (IsVertical)
             {
                 float x = AlignStart(content.Min.X, contentW, cross, HorizontalFactor());

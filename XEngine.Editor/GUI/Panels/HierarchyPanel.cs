@@ -34,11 +34,19 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     // don't pin the script AssemblyLoadContext. (Normally null outside an active drag.)
     public void OnScriptReloadCleanup()
     {
+        CloseColumnVisibilityMenu();
+        DetachSearchWindowOwner();
+        _assetStyles.Dispose();
         _pingedGameObjects.Clear();
         _lastHierarchyPingGuid = Guid.Empty;
         _dragHoverTarget = null;
         _dragHoverTargetNext = null;
+        _isolationRootId = Guid.Empty;
         ClearTreeCache();
+        _sceneMarkCacheScene = null;
+        _sceneMarkCacheStructureVersion = long.MinValue;
+        _sceneMarkCacheVisibilityVersion = int.MinValue;
+        _sceneMarkTraversal.Clear();
     }
 
     private void ClearTreeCache()
@@ -69,13 +77,23 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
 
     private string _searchText = "";
     private string? _parsedSearchText; // reference identity of the last parsed _searchText
+    private HierarchySearchMode _searchMode;
+    private HierarchySearchMode _parsedSearchMode;
     private HierarchySearchQuery _searchQuery;
+    private HierarchySearchWindow? _searchWindow;
     private readonly List<int> _visibleIndices = new();
     private bool _sceneExpanded = true;
     // Alphabetical display sort (Unity's optional hierarchy sort); off = transform sibling order.
     private bool _alphaSort;
+    // Unity's Hierarchy Isolation mode is scene-local: retain only the selected object and its
+    // descendants in the tree until the user exits the mode or the object disappears.
+    private Guid _isolationRootId;
+    private bool _visibilityColumnVisible = true;
+    private bool _pickingColumnVisible = true;
+    private object? _columnVisibilityMenuToken;
     private Paper? _paper;
     private readonly HierarchyHorizontalLayout _horizontalLayout = new();
+    private readonly HierarchyAssetStyleObserver _assetStyles = new();
     private TreeBuilder? _treeBuilder;
     private Paper? _treeBuilderPaper;
     private OrigamiTheme? _treeBuilderTheme;
@@ -121,10 +139,13 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     // Rename state is managed by RenameOverlay
 
     private const float ToolbarHeight = EditorToolbar.HierarchyHeight;
+    private float LeadingColumnWidth
+        => (_visibilityColumnVisible ? HierarchyTableLayout.ColumnWidth : 0)
+            + (_pickingColumnVisible ? HierarchyTableLayout.ColumnWidth : 0);
 
     // Drag-drop state
     private bool _assetDropTarget;
-    private enum DropPosition { Into, Above, Below }
+    internal enum DropPosition { Into, Above, Below }
     // Double-buffered drag hover state: deferred callbacks write to *Next,
     // promoted to current at frame start so layout reads the resolved value.
     private GameObject? _dragHoverTarget;
@@ -149,9 +170,15 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     private readonly Dictionary<string, bool> _expandStore = new();
     // Identity hash of the scene the expand store belongs to; a scene switch clears stale entries.
     private int _expandStoreSceneId;
+    private EditorThemeMode _cachedThemeMode = EditorTheme.Mode;
     // Set by RestoreState: the next scene to load adopts the restored expand entries instead of
     // clearing them (the runtime scene hash is never stable across sessions).
     private bool _adoptRestoredExpandStore;
+    private Scene? _sceneMarkCacheScene;
+    private long _sceneMarkCacheStructureVersion = long.MinValue;
+    private int _sceneMarkCacheVisibilityVersion = int.MinValue;
+    private HierarchySceneMarkState _sceneMarkCache;
+    private readonly List<GameObject> _sceneMarkTraversal = new();
     // Last Selection.ChangeVersion processed by reveal-on-selection.
     private long _lastSelectionVersion = long.MinValue;
     private readonly List<TreeNode> _treeNodes = new();
@@ -177,10 +204,11 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         if (font == null) return;
         if (!string.IsNullOrEmpty(Program.HierarchySearch) && _searchText.Length == 0)
             _searchText = Program.HierarchySearch;
-        if (!ReferenceEquals(_parsedSearchText, _searchText))
+        if (!ReferenceEquals(_parsedSearchText, _searchText) || _parsedSearchMode != _searchMode)
         {
-            _searchQuery = HierarchySearch.Parse(_searchText);
+            _searchQuery = HierarchySearch.Parse(_searchText, _searchMode);
             _parsedSearchText = _searchText;
+            _parsedSearchMode = _searchMode;
         }
 
         // Promote deferred hover state then clear the next slot. OnHover callbacks
@@ -201,6 +229,13 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         }
 
         var scene = Scene.Current;
+        _assetStyles.Bind(EditorAssetBackend.Instance);
+
+        if (_cachedThemeMode != EditorTheme.Mode)
+        {
+            _cachedThemeMode = EditorTheme.Mode;
+            ClearTreeCache();
+        }
 
         // A scene switch invalidates every stored expand flag (identifiers belong to the old scene).
         int sceneIdentity = scene != null ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(scene) : 0;
@@ -235,7 +270,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     paper.Box("hier_prefab_back")
                         .Width(UnitValue.Auto).Height(24)
                         .Text($"{EditorIcons.ArrowLeft}  {Loc.Get("hierarchy.back")}", font)
-                        .TextColor(EditorTheme.Purple400)
+                        .TextColor(EditorTheme.IsLight ? EditorTheme.Blue300 : EditorTheme.AccentText)
                         .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft)
                         .Hovered.TextColor(EditorTheme.Ink500).End()
                         .OnClick(0, (_, _) => PrefabEditingMode.Exit());
@@ -265,7 +300,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     paper.Box("hier_prefab_name")
                         .Width(UnitValue.Auto).Height(24)
                         .Text(prefabName, font)
-                        .TextColor(EditorTheme.Purple400)
+                        .TextColor(EditorTheme.IsLight ? EditorTheme.Blue300 : EditorTheme.AccentText)
                         .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
 
                     paper.Box("hier_prefab_spacer");
@@ -281,20 +316,25 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
             if (scene == null)
             {
                 EditorGUI.EmptyState(paper, "hier_empty", Loc.Get("hierarchy.no_scene_loaded"), font);
-                Origami.Button(paper, "hier_create_scene", $"{EditorIcons.Plus}  {Loc.Get("hierarchy.new_scene")}", () => SceneViewPanel.CreateAndLoadDefaultScene()).Width(120).Show();
+                Origami.Button(paper, "hier_create_scene", $"{EditorIcons.Plus}  {Loc.Get("hierarchy.new_scene")}", SceneFileCommands.New).Width(120).Show();
                 return;
             }
 
             // Scene section header (collapsible, open by default)
+            var sceneMarkState = GetSceneMarkState(scene);
             using (paper.Row("hier_scene_hdr")
                 .Height(HierarchyTableLayout.RowHeight)
-                .ChildLeft(HierarchyTableLayout.LeadingWidth + HierarchyTableLayout.SceneIndent)
-                .BackgroundColor(Origami.Current.RowAlt)
-                .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                .BackgroundColor(EditorHierarchyStyle.SceneRow).Rounded(0f).Margin(0)
+                .Hovered.BackgroundColor(EditorHierarchyStyle.HoverRow).End()
                 .StopEventPropagation()
                 .OnClick(0, (_, _) => _sceneExpanded = !_sceneExpanded)
                 .Enter())
             {
+                DrawSceneLeadingColumns(paper, scene, sceneMarkState);
+
+                paper.Box("hier_scene_indent")
+                    .Width(HierarchyTableLayout.SceneIndent).Height(HierarchyTableLayout.RowHeight).IsNotInteractable();
+
                 paper.Box("hier_scene_caret")
                     .Width(HierarchyTableLayout.CaretWidth).Height(HierarchyTableLayout.RowHeight).IsNotInteractable()
                     .Text(_sceneExpanded ? EditorIcons.ChevronDown : EditorIcons.ChevronRight, font)
@@ -303,7 +343,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
 
                 paper.Box("hier_scene_icon")
                     .Width(HierarchyTableLayout.IconWidth).Height(HierarchyTableLayout.RowHeight).IsNotInteractable()
-                    .Icon(paper, EditorIcons.Shapes_I, EditorTheme.Amber400, size: 14f);
+                    .Icon(paper, EditorHierarchyIcons.Instance.Scene, Color.White, size: 16f);
 
                 paper.Box("hier_scene_name_text")
                     .Width(UnitValue.StretchOne).Height(HierarchyTableLayout.RowHeight).ChildLeft(HierarchyTableLayout.NameInset)
@@ -311,6 +351,11 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     .TextColor(EditorTheme.Ink500)
                     .FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft);
+
+                // Unity exposes scene-level commands from the scene row itself. Keep this
+                // menu attached to the row so right-clicking the header does not fall through
+                // to the empty-space Create menu.
+                BuildSceneContextMenu(paper, scene, sceneMarkState);
             }
 
             if (!_sceneExpanded)
@@ -320,6 +365,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 GetTreeBuilder(paper, width, TreeViewportHeight(height))
                     .Nodes(_collapsedTreeNodes).RowIndex(null).ContentWidth(null)
                     .Padding(0).TopPadding(0).EmptyMessage(string.Empty)
+                    .StripeColors(EditorHierarchyStyle.FirstObjectRow, EditorHierarchyStyle.NextObjectRow)
                     .ZebraStripes(fillViewport: true).Show();
                 return;
             }
@@ -390,6 +436,13 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                         if (first != null)
                             StartRenameGO(first, Selection.GetSelected<GameObject>());
                     }
+                    else if (ShortcutManager.IsPressed("Hierarchy/ToggleActive"))
+                    {
+                        var selected = new List<GameObject>();
+                        foreach (var go in Selection.GetSelected<GameObject>()) selected.Add(go);
+                        if (selected.Count > 0)
+                            ToggleSelectedActiveState(selected);
+                    }
                 }
 
                 // Handle ping search for the pinged GUID among GameObjects and their component AssetRefs.
@@ -453,7 +506,10 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 // The whole-list tree reads selection while building rows, so its key must change
                 // with the selection; the indexed tree (and the overflow fallback below, one frame
                 // late) keys on topology only.
-                var treeKey = ComputeTreeKey(_searchText, _sceneExpanded, _alphaSort, selectionDependent: !Program.IncrementalHierarchy || _rowIndexOverflow);
+                var treeKey = ComputeTreeKey(_searchText, _sceneExpanded, _alphaSort,
+                    selectionDependent: !Program.IncrementalHierarchy || _rowIndexOverflow,
+                    assetSource: _assetStyles.Source, assetStyleRevision: _assetStyles.Revision,
+                    iconMode: (int)HierarchyGameObjectIconModeState.Current);
                 if (!_hasTreeCache || _treeCacheIndexed != Program.IncrementalHierarchy || !treeKey.Equals(_treeCacheKey))
                 {
                     var roots = GetDisplayRoots(scene);
@@ -484,7 +540,8 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     RefreshDropIndicators();
 
                 if (_rowIndex != null && font != null)
-                    _horizontalLayout.Update(paper.Canvas, font, EditorTheme.FontSizeSmall, treeNodes, TreeModelBuilds);
+                    _horizontalLayout.Update(paper.Canvas, font, EditorTheme.FontSizeSmall, treeNodes,
+                        TreeModelBuilds, LeadingColumnWidth, HierarchyTableLayout.NavigationWidth);
 
                 // Scroll-to-ping: when a newly-pinged GO lives in the scene, center its row in the
                 // scroll view so the yellow highlight is actually visible.
@@ -540,13 +597,14 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     .BaseIndent(HierarchyTableLayout.ObjectIndent)
                     .IndentSize(HierarchyTableLayout.IndentSize)
                     .Padding(0).TopPadding(0)
-                    .LeadingRowContent(HierarchyTableLayout.LeadingWidth, DrawLeadingColumns)
+                    .LeadingRowContent(LeadingColumnWidth, DrawLeadingColumns)
                     .ContentWidth(_rowIndex != null && font != null ? _horizontalLayout.ContentWidth : null)
                     .Nodes(treeNodes)
                     .RowIndex(_rowIndex)
                     .MultiSelect()
                     .SelectionFocused(selectionFocused)
                     .Reorderable()
+                    .StripeColors(EditorHierarchyStyle.FirstObjectRow, EditorHierarchyStyle.NextObjectRow)
                     .ZebraStripes(fillViewport: true)
                     .IsSelected(n => Selection.IsSelected((GameObject)n.UserData!))
                     .OnSelectModified((e, ctrl, shift) =>
@@ -590,20 +648,23 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                         if (font == null) return;
                         var go = (GameObject)node.UserData!;
                         string goId = node.Id;
+                        var iconMode = HierarchyGameObjectIconModeState.Current;
 
-                        // Icon (vector, chosen from the GameObject's first component + coloured),
-                        // or the user-assigned label/custom icon when one is set.
+                        // Authored Unity7 object/type image, or the user-assigned label/custom icon.
                         if (!_goStyles.TryGetValue(goId, out var style))
-                            style = GetGoStyle(go);
+                            style = GetGoStyle(go, iconMode);
                         var (goIcon, goColor) = style;
-                        if (!go.EnabledInHierarchy) goColor = Color.FromArgb(120, goColor);
-                        if (GUI.GameObjectIcons.HasIcon(go))
+                        if (!go.EnabledInHierarchy) goColor = Color.FromArgb(128, goColor);
+                        var prefabStyle = EditorHierarchyIcons.Instance.PrefabStyle(go);
+                        if (HierarchyGameObjectIconPolicy.For(iconMode).ShowUserDefinedIcons
+                            && prefabStyle.UseAssignedIcon && GUI.GameObjectIcons.HasIcon(go))
                             GUI.GameObjectIcons.Draw(paper, UiId.Cat("hier_lico_", goId), go, size: 12f,
-                                slot: HierarchyTableLayout.IconWidth, height: HierarchyTableLayout.RowHeight);
+                                slot: HierarchyTableLayout.IconWidth, height: HierarchyTableLayout.RowHeight,
+                                opacity: go.EnabledInHierarchy ? (byte)255 : (byte)128);
                         else
                             paper.Box(UiId.Cat("hier_ico_", goId))
                                 .Width(HierarchyTableLayout.IconWidth).Height(HierarchyTableLayout.RowHeight).IsNotInteractable()
-                                .Icon(paper, goIcon, goColor, size: 14f);
+                                .Icon(paper, goIcon, goColor, size: 16f);
 
                         // Name or rename field
                         if (RenameOverlay.IsRenaming(goId))
@@ -621,21 +682,24 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                                 .Alignment(TextAlignment.MiddleLeft);
                         }
 
-                        // Prefab instance roots get Unity's right-edge ">" arrow into prefab mode.
-                        if (go.IsPrefabInstance && Prefabs.PrefabUtility.IsInstanceRoot(go)
-                            && EditorAssetBackend.Instance?.GetEntry(go.PrefabAssetId) != null)
-                        {
-                            paper.Box(UiId.Cat("hier_pfopen_", goId))
-                                .Width(HierarchyTableLayout.NavigationWidth).Height(HierarchyTableLayout.RowHeight)
-                                .Text(EditorIcons.ChevronRight, font)
-                                .TextColor(EditorTheme.Blue400)
-                                .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
-                                .StopEventPropagation()
-                                .OnClick(go, (g, _) => PrefabEditingMode.Enter(g.PrefabAssetId));
-                        }
-
                         // Per-GameObject right-click menu
                         BuildGameObjectContextMenu(paper, UiId.Cat("hier_go_ctx_", goId));
+                    })
+                    .TrailingRowContent(HierarchyTableLayout.NavigationWidth, (paper, node, _, _, _) =>
+                    {
+                        var go = (GameObject)node.UserData!;
+                        var prefabStyle = EditorHierarchyIcons.Instance.PrefabStyle(go);
+                        // Prefab instance roots get Unity's right-edge ">" arrow into prefab mode.
+                        if (!prefabStyle.ShowNavigation) return;
+                        var font = EditorTheme.DefaultFont;
+                        if (font == null) return;
+                        paper.Box(UiId.Cat("hier_pfopen_", node.Id))
+                            .Width(HierarchyTableLayout.NavigationWidth).Height(HierarchyTableLayout.RowHeight)
+                            .Text(EditorIcons.ChevronRight, font)
+                            .TextColor(prefabStyle.TextColor(go.EnabledInHierarchy))
+                            .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
+                            .StopEventPropagation()
+                            .OnClick(go, (g, _) => PrefabEditingMode.Enter(g.PrefabAssetId));
                     })
                     .IsPinged(n => _pingedGameObjects.Contains((GameObject)n.UserData!) && Selection.PingedGuid != Guid.Empty)
                     .PingAlpha(() => Selection.GetPingAlpha())
@@ -649,9 +713,9 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
 
                 // --- All drop handling uses hier_bg (the stable outer background) ---
 
-                // Asset drops show visual indicator and spawn at root
+                // Asset drops show visual indicator and spawn at root (or attach Material/Script to hovered row)
                 if (DragDrop.IsDraggingType<AssetDragPayload>() && bgHovered
-                    && EditorDragFeedback.HierarchyAssetMode(((AssetDragPayload)DragDrop.Payload!).AssetType) != DragVisualMode.Rejected)
+                    && EditorDragFeedback.HierarchyRowAssetMode((AssetDragPayload)DragDrop.Payload!, _dragHoverTarget) != DragVisualMode.Rejected)
                 {
                     _assetDropTarget = true;
                     EditorGUI.DropBanner(paper, "hier_drop_zone", Loc.Get("hierarchy.drop_to_spawn"));
@@ -667,7 +731,17 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     {
                         var entry = EditorAssetBackend.Instance?.GetEntry(assetDrop.AssetGuid);
                         if (entry != null)
-                            EditorSceneManager.OpenScene(entry.Path);
+                            SceneFileCommands.Open(entry.Path);
+                    }
+                    else if (_dragHoverTarget != null && _dragHoverTarget.IsValid() && assetDrop.AssetType == typeof(Material)
+                        && Runtime.AssetDatabase.Get(assetDrop.AssetGuid) is Material droppedMat)
+                    {
+                        MaterialDropHandler.ApplyToGameObject(_dragHoverTarget, droppedMat);
+                    }
+                    else if (_dragHoverTarget != null && _dragHoverTarget.IsValid()
+                        && ScriptAssetDropHelper.IsScriptPayload(assetDrop))
+                    {
+                        ScriptAssetDropHelper.TryAttachToGameObject(_dragHoverTarget, assetDrop);
                     }
                     else
                     {
@@ -823,29 +897,148 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
 
     private static float TreeViewportHeight(float height)
     {
-        float usedHeight = ToolbarHeight + HierarchyTableLayout.HeaderHeight + HierarchyTableLayout.RowHeight;
+        float usedHeight = ToolbarHeight + HierarchyTableLayout.HeaderHeight
+            + HierarchyTableLayout.HeaderDividerHeight + HierarchyTableLayout.RowHeight;
         if (PrefabEditingMode.IsEditing) usedHeight += 28;
         return MathF.Max(0, height - usedHeight);
     }
 
-    private static void DrawColumnHeader(Paper paper, Scribe.FontFile font)
+    private void DrawSceneLeadingColumns(Paper paper, Scene scene, HierarchySceneMarkState state)
     {
-        using (paper.Row("hier_columns").Height(HierarchyTableLayout.HeaderHeight)
-            .BackgroundColor(Origami.Current.RowAlt).StopEventPropagation().Clip().Enter())
+        if (_visibilityColumnVisible)
         {
-            paper.Box("hier_column_visibility").Size(HierarchyTableLayout.ColumnWidth, HierarchyTableLayout.HeaderHeight)
-                .Text(EditorIcons.Eye, font).TextColor(EditorTheme.Ink300).FontSize(10)
-                .Alignment(TextAlignment.MiddleCenter).IsNotInteractable();
-            paper.Box("hier_column_picking").Size(HierarchyTableLayout.ColumnWidth, HierarchyTableLayout.HeaderHeight)
-                .Text(EditorIcons.Hand, font).TextColor(EditorTheme.Ink300).FontSize(10)
-                .Alignment(TextAlignment.MiddleCenter).IsNotInteractable();
-            paper.Box("hier_column_name").Height(HierarchyTableLayout.HeaderHeight).ChildLeft(4)
-                .Text(Loc.Get("inspector.name"), font).TextColor(EditorTheme.Ink400)
-                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
+            bool allVisible = state.Visibility == HierarchySceneMarkValue.AllEnabled;
+            bool allHidden = state.Visibility == HierarchySceneMarkValue.AllDisabled;
+            bool visibilityMixed = state.Visibility == HierarchySceneMarkValue.Mixed;
+            Color visibilityColor = allHidden || visibilityMixed ? EditorTheme.Ink300 : Color.Transparent;
+            var visibility = paper.Box("hier_scene_visibility")
+                .Size(HierarchyTableLayout.ColumnWidth, HierarchyTableLayout.RowHeight)
+                .TextColor(visibilityColor).Hovered.TextColor(EditorTheme.Ink500).End()
+                .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
+                .Tooltip(Loc.Get(allVisible ? "hierarchy.hide_in_scene" : "hierarchy.show_in_scene"))
+                .StopEventPropagation()
+                .OnClick((Scene: scene, State: state.Visibility), static (value, _) =>
+                    ToggleSceneVisibility(value.Scene, value.State));
+            visibility.Icon(paper, EditorHierarchyIcons.Instance.Visibility(allHidden,
+                paper.IsElementHovered(visibility._handle.Data.ID)),
+                visibilityMixed ? Color.FromArgb(160, 255, 255, 255) : Color.White, size: 16);
+        }
+
+        if (_pickingColumnVisible)
+        {
+            bool allPickable = state.Picking == HierarchySceneMarkValue.AllEnabled;
+            bool allUnpickable = state.Picking == HierarchySceneMarkValue.AllDisabled;
+            bool pickingMixed = state.Picking == HierarchySceneMarkValue.Mixed;
+            Color pickingColor = allUnpickable || pickingMixed ? EditorTheme.Ink300 : Color.Transparent;
+            var picking = paper.Box("hier_scene_picking")
+                .Size(HierarchyTableLayout.ColumnWidth, HierarchyTableLayout.RowHeight)
+                .TextColor(pickingColor).Hovered.TextColor(EditorTheme.Ink500).End()
+                .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
+                .Tooltip(Loc.Get(allPickable ? "hierarchy.disable_picking" : "hierarchy.enable_picking"))
+                .StopEventPropagation()
+                .OnClick((Scene: scene, State: state.Picking), static (value, _) =>
+                    ToggleScenePicking(value.Scene, value.State));
+            picking.Icon(paper, EditorHierarchyIcons.Instance.Picking(!allUnpickable,
+                paper.IsElementHovered(picking._handle.Data.ID)),
+                pickingMixed ? Color.FromArgb(160, 255, 255, 255) : Color.White, size: 16);
         }
     }
 
-    private static void DrawLeadingColumns(Paper paper, TreeNode node, bool selected, bool expanded, bool hovered)
+    private HierarchySceneMarkState GetSceneMarkState(Scene scene)
+    {
+        long structureVersion = scene.StructureVersion;
+        int visibilityVersion = SceneVisibilityManager.Version;
+        if (ReferenceEquals(_sceneMarkCacheScene, scene)
+            && _sceneMarkCacheStructureVersion == structureVersion
+            && _sceneMarkCacheVisibilityVersion == visibilityVersion)
+            return _sceneMarkCache;
+
+        _sceneMarkTraversal.Clear();
+        foreach (var root in scene.RootObjects)
+            if (root.IsValid()) _sceneMarkTraversal.Add(root);
+
+        int totalCount = 0;
+        int visibleCount = 0;
+        int pickableCount = 0;
+        for (int i = 0; i < _sceneMarkTraversal.Count; i++)
+        {
+            var go = _sceneMarkTraversal[i];
+            if (!go.IsValid()) continue;
+            totalCount++;
+            if (SceneVisibilityManager.IsVisibleInHierarchy(go)) visibleCount++;
+            // The Hand column edits the object's explicit picking mark independently from
+            // inherited visibility. Aggregating effective pickability here would pin the
+            // Scene row to "disabled" while a parent is hidden, making the Hand toggle a no-op.
+            if (SceneVisibilityManager.IsPickingEnabled(go)) pickableCount++;
+            foreach (var child in go.Children)
+                if (child.IsValid()) _sceneMarkTraversal.Add(child);
+        }
+
+        _sceneMarkCache = new HierarchySceneMarkState(
+            AggregateSceneMark(visibleCount, totalCount),
+            AggregateSceneMark(pickableCount, totalCount));
+        _sceneMarkTraversal.Clear();
+        _sceneMarkCacheScene = scene;
+        _sceneMarkCacheStructureVersion = structureVersion;
+        _sceneMarkCacheVisibilityVersion = visibilityVersion;
+        return _sceneMarkCache;
+    }
+
+    private static HierarchySceneMarkValue AggregateSceneMark(int enabledCount, int totalCount)
+        => totalCount == 0 || enabledCount == totalCount ? HierarchySceneMarkValue.AllEnabled
+            : enabledCount == 0 ? HierarchySceneMarkValue.AllDisabled
+            : HierarchySceneMarkValue.Mixed;
+
+    private static void ToggleSceneVisibility(Scene scene, HierarchySceneMarkValue state)
+    {
+        // Mixed scene visibility resolves to Show All; only an all-visible scene toggles hidden.
+        bool hide = state == HierarchySceneMarkValue.AllEnabled;
+        ApplySceneVisibilityState(scene.RootObjects.ToArray(), hidden: hide, includeDescendants: true);
+    }
+
+    private static void ToggleScenePicking(Scene scene, HierarchySceneMarkValue state)
+    {
+        // Mixed and all-disabled picking states resolve to Enable All.
+        bool enable = state != HierarchySceneMarkValue.AllEnabled;
+        ApplyScenePickingState(scene.RootObjects.ToArray(), enabled: enable, includeDescendants: true);
+    }
+
+    private enum HierarchySceneMarkValue { AllEnabled, AllDisabled, Mixed }
+    private readonly record struct HierarchySceneMarkState(
+        HierarchySceneMarkValue Visibility, HierarchySceneMarkValue Picking);
+
+    private void DrawColumnHeader(Paper paper, Scribe.FontFile font)
+    {
+        using (paper.Row("hier_columns").Height(HierarchyTableLayout.HeaderHeight)
+            .BackgroundColor(EditorHierarchyStyle.ColumnHeader).StopEventPropagation().Clip().Enter())
+        {
+            if (_visibilityColumnVisible)
+                paper.Box("hier_column_visibility").Size(HierarchyTableLayout.ColumnWidth, HierarchyTableLayout.HeaderHeight)
+                    .Icon(paper, EditorHierarchyIcons.Instance.Visibility(false, true), Color.White, size: 16)
+                    .IsNotInteractable();
+            if (_pickingColumnVisible)
+                paper.Box("hier_column_picking").Size(HierarchyTableLayout.ColumnWidth, HierarchyTableLayout.HeaderHeight)
+                    .Icon(paper, EditorHierarchyIcons.Instance.Picking(true, true), Color.White, size: 16)
+                    .IsNotInteractable();
+            paper.Box("hier_column_name").Width(UnitValue.StretchOne).Height(HierarchyTableLayout.HeaderHeight).ChildLeft(6)
+                .Text(Loc.Get("inspector.name"), font).TextColor(EditorTheme.Ink500)
+                .FontSize(12).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
+            var options = paper.Box("hier_column_options")
+                .Size(HierarchyTableLayout.HeaderOptionsWidth, HierarchyTableLayout.HeaderHeight)
+                .Margin(0, HierarchyTableLayout.HeaderOptionsRightInset, 0, 0)
+                .BackgroundColor(Color.Transparent)
+                .Tooltip(Loc.Get("hierarchy.column_visibility"))
+                .Hovered.BackgroundColor(EditorTheme.Hover).End();
+            options.OnClick(0, (_, _) => OpenColumnVisibilityMenu(paper, options._handle.Data));
+            // Unity 7's Hierarchy header uses a vertical three-dot menu; the gear artwork is
+            // reserved for settings panels and does not match this per-view column menu.
+            options.Icon(paper, EditorIcons.EllipsisVertical_I, EditorTheme.Ink500, size: 16);
+        }
+        paper.Box("hier_column_divider").Height(HierarchyTableLayout.HeaderDividerHeight)
+            .BackgroundColor(EditorHierarchyStyle.HeaderDivider).IsNotInteractable();
+    }
+
+    private void DrawLeadingColumns(Paper paper, TreeNode node, bool selected, bool expanded, bool hovered)
     {
         var go = (GameObject)node.UserData!;
         var font = EditorTheme.DefaultFont;
@@ -853,57 +1046,251 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         bool hidden = SceneVisibilityManager.IsHidden(go);
         bool visible = SceneVisibilityManager.IsVisibleInHierarchy(go);
         bool pickable = SceneVisibilityManager.IsPickingEnabled(go);
-        bool show = selected || hovered;
-        paper.Box(UiId.Cat("hier_vis_", node.Id))
-            .Size(HierarchyTableLayout.ColumnWidth, HierarchyTableLayout.RowHeight)
-            .Text(hidden ? EditorIcons.EyeSlash : EditorIcons.Eye, font)
-            .TextColor(hidden || !visible ? EditorTheme.Ink300 : show ? EditorTheme.Ink400 : Color.Transparent)
-            .Hovered.TextColor(EditorTheme.Ink500).End()
-            .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
-            .Tooltip(Loc.Get(hidden ? "hierarchy.show_in_scene" : "hierarchy.hide_in_scene"))
-            .StopEventPropagation().OnClick(go, static (g, _) => ToggleSceneVisibility(g));
-        paper.Box(UiId.Cat("hier_pick_", node.Id))
-            .Size(HierarchyTableLayout.ColumnWidth, HierarchyTableLayout.RowHeight)
-            .Text(pickable ? EditorIcons.Hand : EditorIcons.Ban, font)
-            .TextColor(!pickable ? EditorTheme.Ink300 : show ? EditorTheme.Ink400 : Color.Transparent)
-            .Hovered.TextColor(EditorTheme.Ink500).End()
-            .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
-            .Tooltip(Loc.Get(pickable ? "hierarchy.disable_picking" : "hierarchy.enable_picking"))
-            .StopEventPropagation().OnClick(go, static (g, _) => ToggleScenePicking(g));
+        // Unity shows the visibility / picking controls on row hover, even when the row remains
+        // selected after focus moves elsewhere. Keep disabled state indicators visible so users
+        // can still identify hidden or non-pickable objects without hovering.
+        bool show = hovered;
+        if (_visibilityColumnVisible)
+        {
+            var visibility = paper.Box(UiId.Cat("hier_vis_", node.Id))
+                .Size(HierarchyTableLayout.ColumnWidth, HierarchyTableLayout.RowHeight)
+                .TextColor(hidden || !visible ? EditorTheme.Ink300 : show ? EditorTheme.Ink400 : Color.Transparent)
+                .Hovered.TextColor(EditorTheme.Ink500).End()
+                .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
+                .Tooltip(Loc.Get(hidden ? "hierarchy.show_in_scene" : "hierarchy.hide_in_scene"))
+                .StopEventPropagation().OnClick(go, static (g, _) => ToggleSceneVisibility(g, Input.IsAltPressed));
+            visibility.Icon(paper, EditorHierarchyIcons.Instance.Visibility(hidden,
+                paper.IsElementHovered(visibility._handle.Data.ID)), hidden || !visible || show ? Color.White : Color.Transparent, size: 16);
+        }
+        if (_pickingColumnVisible)
+        {
+            var picking = paper.Box(UiId.Cat("hier_pick_", node.Id))
+                .Size(HierarchyTableLayout.ColumnWidth, HierarchyTableLayout.RowHeight)
+                .TextColor(!pickable ? EditorTheme.Ink300 : show ? EditorTheme.Ink400 : Color.Transparent)
+                .Hovered.TextColor(EditorTheme.Ink500).End()
+                .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
+                .Tooltip(Loc.Get(pickable ? "hierarchy.disable_picking" : "hierarchy.enable_picking"))
+                .StopEventPropagation().OnClick(go, static (g, _) => ToggleScenePicking(g, Input.IsAltPressed));
+            picking.Icon(paper, EditorHierarchyIcons.Instance.Picking(pickable,
+                paper.IsElementHovered(picking._handle.Data.ID)), !pickable || show ? Color.White : Color.Transparent, size: 16);
+        }
     }
 
-    private static void ToggleSceneVisibility(GameObject go)
+    private void OpenColumnVisibilityMenu(Paper paper, ElementData anchor)
+    {
+        if (_columnVisibilityMenuToken is { } current && ContextMenu.IsOpenFor(current))
+        {
+            CloseColumnVisibilityMenu();
+            return;
+        }
+
+        CloseColumnVisibilityMenu();
+        var token = new object();
+        _columnVisibilityMenuToken = token;
+        ContextMenu.ShowOwned(paper, token, anchor.X, anchor.Y + anchor.LayoutHeight,
+            menu => BuildColumnVisibilityMenu(menu, token));
+    }
+
+    private void BuildColumnVisibilityMenu(ContextBuilder menu, object token)
+    {
+        Action Guard(Action action) => () =>
+        {
+            if (!ReferenceEquals(_columnVisibilityMenuToken, token) || !ContextMenu.IsDispatchingFor(token)) return;
+            try { action(); }
+            finally
+            {
+                if (ReferenceEquals(_columnVisibilityMenuToken, token)) _columnVisibilityMenuToken = null;
+            }
+        };
+
+        // Name is the non-hideable primary column and stretches to fill the header.
+        // Unity enables Resize To Fit only if no visible stretchable column is in GrowAndFill.
+        menu.Item(Loc.Get("hierarchy.resize_to_fit"), static () => { },
+            enabled: IsResizeToFitEnabled(hasVisibleStretchableColumn: true, growAndFill: true));
+        menu.Toggle($"{Loc.Get("project.sort_by")} A→Z",
+            Guard(() => _alphaSort = !_alphaSort), () => _alphaSort);
+        menu.Separator();
+        menu.Toggle(Loc.Get("hierarchy.visibility"), Guard(() => _visibilityColumnVisible = !_visibilityColumnVisible),
+            () => _visibilityColumnVisible);
+        menu.Toggle(Loc.Get("hierarchy.picking"), Guard(() => _pickingColumnVisible = !_pickingColumnVisible),
+            () => _pickingColumnVisible);
+        menu.Toggle(Loc.Get("inspector.name"), static () => { }, static () => true, enabled: false);
+    }
+
+    private static bool IsResizeToFitEnabled(bool hasVisibleStretchableColumn, bool growAndFill)
+        => !hasVisibleStretchableColumn || !growAndFill;
+
+    private void CloseColumnVisibilityMenu()
+    {
+        if (_columnVisibilityMenuToken is { } token) ContextMenu.CloseOwned(token);
+        _columnVisibilityMenuToken = null;
+    }
+
+    private readonly record struct HierarchyMarkChange(Guid Id, bool Value);
+
+    private static void ToggleSceneVisibility(GameObject go, bool altOnlySelf)
     {
         if (!go.IsValid()) return;
-        bool next = !SceneVisibilityManager.IsHidden(go);
-        Guid id = go.Identifier;
+        var roots = GetSceneMarkRoots(go);
+        // Unity's value editor starts from the clicked row's value and applies that
+        // resulting value to the selected targets. A mixed multi-selection must not
+        // reverse the clicked row's direction.
+        ApplySceneVisibilityState(roots, hidden: !SceneVisibilityManager.IsHidden(go), includeDescendants: !altOnlySelf);
+    }
+
+    private static void ToggleScenePicking(GameObject go, bool altOnlySelf)
+    {
+        if (!go.IsValid()) return;
+        var roots = GetSceneMarkRoots(go);
+        ApplyScenePickingState(roots, enabled: !SceneVisibilityManager.IsPickingEnabled(go), includeDescendants: !altOnlySelf);
+    }
+
+    private static GameObject[] GetSceneMarkRoots(GameObject clicked)
+    {
+        if (!Selection.IsSelected(clicked)) return [clicked];
+        var selected = new List<GameObject>();
+        foreach (var go in Selection.GetSelected<GameObject>())
+            if (go.IsValid()) selected.Add(go);
+        return selected.Count > 0 ? selected.ToArray() : [clicked];
+    }
+
+    private static bool AreAllSceneRootsVisible(IReadOnlyList<GameObject> roots)
+    {
+        if (roots.Count == 0) return false;
+        for (int i = 0; i < roots.Count; i++)
+            if (SceneVisibilityManager.IsHidden(roots[i])) return false;
+        return true;
+    }
+
+    private static bool AreAllSceneRootsPickable(IReadOnlyList<GameObject> roots)
+    {
+        if (roots.Count == 0) return false;
+        for (int i = 0; i < roots.Count; i++)
+            if (!SceneVisibilityManager.IsPickingEnabled(roots[i])) return false;
+        return true;
+    }
+
+    private static GameObject[] CollectSceneMarkTargets(IReadOnlyList<GameObject> roots, bool includeDescendants)
+    {
+        var targets = new List<GameObject>(roots.Count);
+        var seen = new HashSet<Guid>();
+        if (!includeDescendants)
+        {
+            for (int i = 0; i < roots.Count; i++)
+            {
+                var root = roots[i];
+                if (root.IsValid() && seen.Add(root.Identifier)) targets.Add(root);
+            }
+            return targets.ToArray();
+        }
+
+        var pending = new Stack<GameObject>(roots.Count);
+        for (int i = roots.Count - 1; i >= 0; i--)
+            if (roots[i].IsValid()) pending.Push(roots[i]);
+        while (pending.Count > 0)
+        {
+            var current = pending.Pop();
+            if (!current.IsValid() || !seen.Add(current.Identifier)) continue;
+            targets.Add(current);
+            var children = current.Children;
+            for (int i = children.Count - 1; i >= 0; i--)
+                if (children[i].IsValid()) pending.Push(children[i]);
+        }
+        return targets.ToArray();
+    }
+
+    private static void ApplySceneVisibilityState(IReadOnlyList<GameObject> roots, bool hidden, bool includeDescendants)
+    {
+        var targets = CollectSceneMarkTargets(roots, includeDescendants);
+        if (targets.Length == 0) return;
+
+        var before = new HierarchyMarkChange[targets.Length];
+        var after = new HierarchyMarkChange[targets.Length];
+        var desired = new bool[targets.Length];
+        bool changed = false;
+        for (int i = 0; i < targets.Length; i++)
+        {
+            var target = targets[i];
+            bool previous = SceneVisibilityManager.IsHidden(target);
+            before[i] = new HierarchyMarkChange(target.Identifier, previous);
+            after[i] = new HierarchyMarkChange(target.Identifier, hidden);
+            desired[i] = hidden;
+            changed |= previous != hidden;
+        }
+        if (!changed) return;
+
         Undo.RegisterAction("Toggle Scene Visibility",
-            undo: () => { var g = Undo.FindGO(id); if (g != null) SceneVisibilityManager.SetHidden(g, !next); },
-            redo: () => { var g = Undo.FindGO(id); if (g != null) SceneVisibilityManager.SetHidden(g, next); });
-        SceneVisibilityManager.SetHidden(go, next);
+            undo: () => ApplySceneVisibilityChanges(before),
+            redo: () => ApplySceneVisibilityChanges(after));
+        SceneVisibilityManager.SetHidden(targets, desired);
     }
 
-    private static void ToggleScenePicking(GameObject go)
+    private static void ApplyScenePickingState(IReadOnlyList<GameObject> roots, bool enabled, bool includeDescendants)
     {
-        if (!go.IsValid()) return;
-        bool next = !SceneVisibilityManager.IsPickingEnabled(go);
-        Guid id = go.Identifier;
+        var targets = CollectSceneMarkTargets(roots, includeDescendants);
+        if (targets.Length == 0) return;
+
+        var before = new HierarchyMarkChange[targets.Length];
+        var after = new HierarchyMarkChange[targets.Length];
+        var desired = new bool[targets.Length];
+        bool changed = false;
+        for (int i = 0; i < targets.Length; i++)
+        {
+            var target = targets[i];
+            bool previous = SceneVisibilityManager.IsPickingEnabled(target);
+            before[i] = new HierarchyMarkChange(target.Identifier, previous);
+            after[i] = new HierarchyMarkChange(target.Identifier, enabled);
+            desired[i] = enabled;
+            changed |= previous != enabled;
+        }
+        if (!changed) return;
+
         Undo.RegisterAction("Toggle Scene Picking",
-            undo: () => { var g = Undo.FindGO(id); if (g != null) SceneVisibilityManager.SetPickingEnabled(g, !next); },
-            redo: () => { var g = Undo.FindGO(id); if (g != null) SceneVisibilityManager.SetPickingEnabled(g, next); });
-        SceneVisibilityManager.SetPickingEnabled(go, next);
+            undo: () => ApplyScenePickingChanges(before),
+            redo: () => ApplyScenePickingChanges(after));
+        SceneVisibilityManager.SetPickingEnabled(targets, desired);
+    }
+
+    private static void ApplySceneVisibilityChanges(IReadOnlyList<HierarchyMarkChange> changes)
+    {
+        var targets = new List<GameObject>(changes.Count);
+        var values = new List<bool>(changes.Count);
+        for (int i = 0; i < changes.Count; i++)
+        {
+            var change = changes[i];
+            if (Undo.FindGO(change.Id) is not { } go || !go.IsValid()) continue;
+            targets.Add(go);
+            values.Add(change.Value);
+        }
+        SceneVisibilityManager.SetHidden(targets, values);
+    }
+
+    private static void ApplyScenePickingChanges(IReadOnlyList<HierarchyMarkChange> changes)
+    {
+        var targets = new List<GameObject>(changes.Count);
+        var values = new List<bool>(changes.Count);
+        for (int i = 0; i < changes.Count; i++)
+        {
+            var change = changes[i];
+            if (Undo.FindGO(change.Id) is not { } go || !go.IsValid()) continue;
+            targets.Add(go);
+            values.Add(change.Value);
+        }
+        SceneVisibilityManager.SetPickingEnabled(targets, values);
     }
 
     private void DrawToolbar(Paper paper, Scribe.FontFile font, float width)
     {
         using (paper.Row("hier_toolbar")
             .Height(ToolbarHeight)
+            .BackgroundColor(EditorHierarchyStyle.ColumnHeader)
             .StopEventPropagation()
             .ChildLeft(1).ChildRight(1)
             .Enter())
         {
-            // Unity's "+" create dropdown, then search, then an A→Z sort toggle.
-            EditorToolbar.IconButton(paper, "hier_create_btn", EditorIcons.Plus_I, () =>
+            // Keep the create dropdown and query controls in Unity's toolbar order. The
+            // XEngine-only A→Z sort toggle lives in the pane-options menu to preserve search width.
+            EditorToolbar.IconButton(paper, "hier_create_btn", EditorHierarchyIcons.Instance.Create, () =>
                     Origami.ContextMenuAtPointer(b => BuildCreateMenu(b, null)),
                     height: EditorToolbar.HierarchyButtonHeight).Show();
 
@@ -912,12 +1299,101 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 .Margin(0, 2, UnitValue.StretchOne, UnitValue.StretchOne)
                 .Enter())
                 EditorToolbar.Search(paper, "hier_search", _searchText, v => _searchText = v,
-                    UnitValue.StretchOne, height: EditorToolbar.HierarchySearchHeight, fontSize: 12).Show();
+                    UnitValue.StretchOne, height: EditorToolbar.HierarchySearchHeight, fontSize: 12)
+                    .SearchIconClick(() => Origami.ContextMenuAtPointer(BuildSearchModeMenu))
+                    .Show();
 
-            EditorToolbar.IconButton(paper, "hier_sort_btn", EditorIcons.ArrowDownAZ_I,
-                () => _alphaSort = !_alphaSort, active: _alphaSort,
-                height: EditorToolbar.HierarchyButtonHeight).Show();
+            EditorToolbar.IconButton(paper, "hier_search_window_btn",
+                    HierarchySearchJumpIcons.Get(paper.DpiScale, EditorTheme.BackgroundColorA),
+                    OpenSearchWindow, height: EditorToolbar.HierarchyButtonHeight)
+                .Width(28).Tooltip("Open query in Search Window").Show();
+
+            if (_isolationRootId != Guid.Empty)
+            {
+                EditorToolbar.IconButton(paper, "hier_exit_isolation", EditorIcons.Bullseye_I,
+                        ExitIsolation, height: EditorToolbar.HierarchyButtonHeight)
+                    .Width(28).Tooltip("Exit Isolation Mode").Show();
+            }
         }
+    }
+
+    private void BuildSearchModeMenu(ContextBuilder menu)
+    {
+        foreach (HierarchySearchMode mode in Enum.GetValues<HierarchySearchMode>())
+        {
+            HierarchySearchMode selectedMode = mode;
+            string label = mode switch
+            {
+                HierarchySearchMode.Name => Loc.Get("inspector.name"),
+                HierarchySearchMode.Type => Loc.Get("inspector.type"),
+                _ => Loc.Get("project.scope_all"),
+            };
+            menu.Item(label, () => _searchMode = selectedMode, on: selectedMode == _searchMode);
+        }
+    }
+
+    private void OpenSearchWindow()
+    {
+        if (EditorApplication.Instance is not { } app) return;
+        EditorWorkspace workspace = app.Workspace;
+
+        if (_searchWindow is { } existing)
+        {
+            if (workspace.FindOwner(existing) is { } owner)
+            {
+                FocusSearchWindow(app, existing, owner);
+                return;
+            }
+
+            _searchWindow = null;
+            existing.DetachOwner();
+        }
+
+        var window = new HierarchySearchWindow(
+            () => _searchText,
+            value => _searchText = value,
+            OnSearchWindowClosed);
+        _searchWindow = window;
+        app.OpenPanelInstance(window, 420, 120);
+
+        if (workspace.FindOwner(window) is not { } host)
+        {
+            _searchWindow = null;
+            window.DetachOwner();
+            return;
+        }
+
+        window.RememberHost(host.Id);
+        FocusSearchWindow(app, window, host);
+    }
+
+    private void OnSearchWindowClosed(HierarchySearchWindow window)
+    {
+        if (ReferenceEquals(_searchWindow, window)) _searchWindow = null;
+    }
+
+    internal void DetachSearchWindowOwner()
+    {
+        HierarchySearchWindow? window = _searchWindow;
+        _searchWindow = null;
+        if (window == null) return;
+
+        // SearchJump opens an independent editor window. Preserve its query and host when its
+        // Hierarchy owner closes or reloads; only break the live link to this panel instance.
+        window.DetachOwner();
+    }
+
+    private static void FocusSearchWindow(EditorApplication app, HierarchySearchWindow window, EditorSurfaceHost host)
+    {
+        if (app.Workspace.FindPanelLeaf(window) is { Tabs: { } tabs } leaf)
+        {
+            for (int i = 0; i < tabs.Count; i++)
+                if (ReferenceEquals(tabs[i], window)) { leaf.ActiveTabIndex = i; break; }
+        }
+        DockSpace.SetFocusedPanel(window);
+        app.Workspace.BringToFront(host.Id);
+        host.FrameScheduler.Invalidate(EditorSurfaceDirtyReason.Layout);
+        app.InvalidateSurface(EditorSurfaceDirtyReason.Layout);
     }
 
     private void BuildNodeList(GameObject go, int depth, List<TreeNode> nodes, List<object> flatObjects)
@@ -946,14 +1422,13 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         node.Icon = GetGameObjectIcon(go);
         node.IconColor = go.EnabledInHierarchy ? null : EditorTheme.Ink300;
         node.LabelColor = GetPrefabTextColor(go);
+        node.CaretOpacity = go.EnabledInHierarchy ? 1f : 0.5f;
         node.HasChildren = hasVisibleChildren;
         node.Depth = depth;
         node.UserData = go;
-        node.TrailingIcon = SceneVisibilityManager.IsHidden(go) ? EditorIcons.EyeSlash : EditorIcons.Eye;
-        node.TrailingIconColor = SceneVisibilityManager.IsHidden(go) ? EditorTheme.Ink300 : EditorTheme.Ink400;
         node.DropIndicator = dropInd;
         node.OverrideExpanded = null;
-        _goStyles[goId] = GetGoStyle(go);
+        _goStyles[goId] = GetGoStyle(go, HierarchyGameObjectIconModeState.Current);
 
         // Force expand parents of pinged nodes and search ancestors. (Keyboard folds write the
         // panel-owned expand store directly - no per-node override needed.)
@@ -1089,10 +1564,11 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     private bool IsTargetExpanded(GameObject target, string targetId)
         => target.Children.Count > 0 && _expandState.TryGetValue(targetId, out var e) && e;
 
-    private void ProcessGODrop(GameObjectDragPayload goDrop, GameObject target, string targetId, DropPosition dropPos, int insertIndex = -1)
+    internal bool DropGameObjects(GameObjectDragPayload goDrop, GameObject target, DropPosition dropPos, int insertIndex = -1)
     {
         var targetParent = target.Parent;
         bool targetIsRoot = targetParent == null || !targetParent.IsValid();
+        var moves = new List<(Guid DraggedId, Guid OldParentId, int OldSiblingIdx, int OldRootIdx, Guid NewParentId, int NewSiblingIdx, int NewRootIdx)>();
 
         // A descendant dragged alongside its own ancestor moves implicitly with it; reparenting it
         // again here would yank it out from under the ancestor and flatten it as a sibling instead.
@@ -1164,55 +1640,72 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     break;
             }
 
-            // Register undo for reparent/reorder
             var newParentId = dragged.Parent?.Identifier ?? Guid.Empty;
             var newSiblingIdx = dragged.GetSiblingIndex() ?? -1;
             var newRootIdx = newParentId == Guid.Empty ? (Scene.Current?.GetRootIndex(dragged) ?? -1) : -1;
 
             bool changed = oldParentId != newParentId || oldSiblingIdx != newSiblingIdx
                 || (oldParentId == Guid.Empty && newParentId == Guid.Empty && oldRootIdx != newRootIdx);
-
             if (changed)
-            {
-                Undo.RegisterAction("Reparent",
-                    undo: () =>
-                    {
-                        var scene = Scene.Current;
-                        if (scene == null) return;
-                        var d = FindGOById(scene, draggedId);
-                        if (d == null) return;
-                        if (oldParentId == Guid.Empty)
-                        {
-                            d.SetParent(default);
-                            if (oldRootIdx >= 0) scene.SetRootIndex(d, oldRootIdx);
-                        }
-                        else
-                        {
-                            var p = FindGOById(scene, oldParentId);
-                            if (p != null) { d.SetParent(p); if (oldSiblingIdx >= 0) d.SetSiblingIndex(oldSiblingIdx); }
-                        }
-                    },
-                    redo: () =>
-                    {
-                        var scene = Scene.Current;
-                        if (scene == null) return;
-                        var d = FindGOById(scene, draggedId);
-                        if (d == null) return;
-                        if (newParentId == Guid.Empty)
-                        {
-                            d.SetParent(default);
-                            if (newRootIdx >= 0) scene.SetRootIndex(d, newRootIdx);
-                        }
-                        else
-                        {
-                            var p = FindGOById(scene, newParentId);
-                            if (p != null) { d.SetParent(p); if (newSiblingIdx >= 0) d.SetSiblingIndex(newSiblingIdx); }
-                        }
-                    });
-            }
+                moves.Add((draggedId, oldParentId, oldSiblingIdx, oldRootIdx, newParentId, newSiblingIdx, newRootIdx));
         }
 
-        EditorSceneManager.MarkDirty();
+        if (moves.Count > 0)
+        {
+            Undo.RegisterAction("Reparent",
+                undo: () =>
+                {
+                    var scene = Scene.Current;
+                    if (scene == null) return;
+                    for (int i = moves.Count - 1; i >= 0; i--)
+                    {
+                        var m = moves[i];
+                        var d = FindGOById(scene, m.DraggedId);
+                        if (d == null) continue;
+                        if (m.OldParentId == Guid.Empty)
+                        {
+                            d.SetParent(default);
+                            if (m.OldRootIdx >= 0) scene.SetRootIndex(d, m.OldRootIdx);
+                        }
+                        else
+                        {
+                            var p = FindGOById(scene, m.OldParentId);
+                            if (p != null) { d.SetParent(p); if (m.OldSiblingIdx >= 0) d.SetSiblingIndex(m.OldSiblingIdx); }
+                        }
+                    }
+                    EditorSceneManager.MarkDirty();
+                },
+                redo: () =>
+                {
+                    var scene = Scene.Current;
+                    if (scene == null) return;
+                    for (int i = 0; i < moves.Count; i++)
+                    {
+                        var m = moves[i];
+                        var d = FindGOById(scene, m.DraggedId);
+                        if (d == null) continue;
+                        if (m.NewParentId == Guid.Empty)
+                        {
+                            d.SetParent(default);
+                            if (m.NewRootIdx >= 0) scene.SetRootIndex(d, m.NewRootIdx);
+                        }
+                        else
+                        {
+                            var p = FindGOById(scene, m.NewParentId);
+                            if (p != null) { d.SetParent(p); if (m.NewSiblingIdx >= 0) d.SetSiblingIndex(m.NewSiblingIdx); }
+                        }
+                    }
+                    EditorSceneManager.MarkDirty();
+                });
+            EditorSceneManager.MarkDirty();
+        }
+
+        return moves.Count > 0;
+    }
+
+    private void ProcessGODrop(GameObjectDragPayload goDrop, GameObject target, string targetId, DropPosition dropPos, int insertIndex = -1)
+    {
+        DropGameObjects(goDrop, target, dropPos, insertIndex);
         DragDrop.EndDrag();
     }
 
@@ -1257,6 +1750,66 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     //  Context Menus
     // ================================================================
 
+    private void BuildSceneContextMenu(Paper paper, Scene scene, HierarchySceneMarkState state)
+    {
+        Origami.RightClickMenu(paper, "hier_scene_ctx", builder =>
+        {
+            builder.Title(scene.Name, iconDraw: EditorHierarchyIcons.Instance.Scene);
+
+            bool current = ReferenceEquals(scene, Scene.Current);
+            builder.Item(Loc.Get("menu.file.save_scene"), () => SceneFileCommands.Save(),
+                enabled: current && !Application.IsPlaying, icon: EditorIcons.FloppyDisk);
+            builder.Item(Loc.Get("menu.file.save_scene_as"), () => SceneFileCommands.Save(saveAs: true),
+                enabled: current && SceneFileCommands.CanSwitch, icon: EditorIcons.FloppyDisk);
+            builder.Item(Loc.Get("menu.file.new_scene"), SceneFileCommands.New,
+                enabled: SceneFileCommands.CanSwitch, icon: EditorIcons.Plus);
+
+            builder.Separator();
+
+            builder.Item(Loc.Get("hierarchy.select_all"), () =>
+            {
+                var allObjects = new List<GameObject>();
+                foreach (var root in scene.RootObjects)
+                    CollectHierarchyObjects(root, allObjects);
+                Selection.Clear();
+                foreach (var go in allObjects)
+                    if (go.IsValid()) Selection.AddToSelection(go);
+            }, enabled: SceneHasObjects(scene), icon: EditorIcons.ObjectGroup);
+
+            bool allVisible = state.Visibility == HierarchySceneMarkValue.AllEnabled;
+            builder.Item(Loc.Get(allVisible ? "hierarchy.hide_all" : "hierarchy.show_all"),
+                () => ToggleSceneVisibility(scene, state.Visibility),
+                enabled: SceneHasObjects(scene),
+                icon: allVisible ? EditorIcons.EyeSlash : EditorIcons.Eye);
+
+            bool allPickable = state.Picking == HierarchySceneMarkValue.AllEnabled;
+            builder.Item(Loc.Get(allPickable ? "hierarchy.disable_picking" : "hierarchy.enable_picking"),
+                () => ToggleScenePicking(scene, state.Picking),
+                enabled: SceneHasObjects(scene),
+                icon: allPickable ? EditorIcons.Ban : EditorIcons.Hand);
+
+            builder.Separator();
+            builder.Item(Loc.Get(_sceneExpanded ? "hierarchy.collapse_scene" : "hierarchy.expand_scene"),
+                () => _sceneExpanded = !_sceneExpanded,
+                icon: _sceneExpanded ? EditorIcons.ChevronDown : EditorIcons.ChevronRight);
+        });
+    }
+
+    private static void CollectHierarchyObjects(GameObject root, List<GameObject> destination)
+    {
+        if (!root.IsValid()) return;
+        destination.Add(root);
+        foreach (var child in root.Children)
+            CollectHierarchyObjects(child, destination);
+    }
+
+    private static bool SceneHasObjects(Scene scene)
+    {
+        foreach (var root in scene.RootObjects)
+            if (root.IsValid()) return true;
+        return false;
+    }
+
     private void BuildBackgroundContextMenu(Paper paper)
     {
         Origami.RightClickMenu(paper, "hier_bg_ctx", builder =>
@@ -1276,10 +1829,21 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
 
             bool multiSelect = selectedGOs.Count > 1;
 
-            builder.Title(multiSelect ? Loc.Get("project.item_count", new { count = Selection.Count }) : firstSelected.Name, iconDraw: GetGoStyle(firstSelected).icon);
+            builder.Title(multiSelect ? Loc.Get("project.item_count", new { count = Selection.Count }) : firstSelected.Name,
+                iconDraw: GetGoStyle(firstSelected, HierarchyGameObjectIconModeState.Current).icon);
 
             // Create parent to first selected
             builder.Submenu("Create", (b) => { BuildCreateMenu(b, firstSelected); }, EditorIcons.Plus);
+
+            if (!multiSelect)
+            {
+                bool isolated = _isolationRootId == firstSelected.Identifier;
+                builder.Item(isolated ? "Exit Isolation Mode" : "Isolate Selection", () =>
+                {
+                    if (isolated) ExitIsolation();
+                    else EnterIsolation(firstSelected);
+                }, icon: EditorIcons.Bullseye);
+            }
 
             builder.Separator();
 
@@ -1291,6 +1855,8 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 enabled: GameObjectClipboard.CanPaste, icon: EditorIcons.Paste);
             builder.Item("Paste As Child", () => PasteFromClipboard(firstSelected),
                 enabled: GameObjectClipboard.CanPaste, icon: EditorIcons.Paste);
+
+            BuildTagLayerStaticMenu(builder, selectedGOs);
 
             bool anyChildren = selectedGOs.Any(g => g.Children.Count > 0);
             builder.Item("Select Children", () =>
@@ -1319,23 +1885,23 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     StartRenameGO(firstSelected!, selectedGOs);
                 }, icon: EditorIcons.PenToSquare);
 
-                builder.Item($"{Loc.Get("hierarchy.delete")} ({selectedGOs.Count})", () =>
-                {
-                    foreach (var go in ExcludeNestedSelections(selectedGOs)) DeleteGameObject(go);
-                }, icon: EditorIcons.Trash);
-
                 builder.Separator();
 
                 bool anyEnabled = selectedGOs.Any(g => g.Enabled);
                 builder.Item(anyEnabled ? Loc.Get("hierarchy.disable_all") : Loc.Get("hierarchy.enable_all"), () =>
                 {
-                    bool newState = !anyEnabled;
-                    var oldStates = selectedGOs.Select(g => (g.Identifier, g.Enabled)).ToList();
-                    Undo.RegisterAction(newState ? "Enable All" : "Disable All",
-                        undo: () => { foreach (var (id, old) in oldStates) { var r = Undo.FindGO(id); if (r != null) r.Enabled = old; } },
-                        redo: () => { foreach (var (id, _) in oldStates) { var r = Undo.FindGO(id); if (r != null) r.Enabled = newState; } });
-                    foreach (var go in selectedGOs) go.Enabled = newState;
+                    ToggleSelectedActiveState(selectedGOs);
                 }, icon: anyEnabled ? EditorIcons.EyeSlash : EditorIcons.Eye);
+
+                bool allVisible = AreAllSceneRootsVisible(selectedGOs);
+                builder.Item(allVisible ? Loc.Get("hierarchy.hide_in_scene") : Loc.Get("hierarchy.show_in_scene"),
+                    () => ApplySceneVisibilityState(selectedGOs, hidden: allVisible, includeDescendants: true),
+                    icon: allVisible ? EditorIcons.EyeSlash : EditorIcons.Eye);
+
+                bool allPickable = AreAllSceneRootsPickable(selectedGOs);
+                builder.Item(allPickable ? Loc.Get("hierarchy.disable_picking") : Loc.Get("hierarchy.enable_picking"),
+                    () => ApplyScenePickingState(selectedGOs, enabled: !allPickable, includeDescendants: true),
+                    icon: allPickable ? EditorIcons.Ban : EditorIcons.Hand);
             }
             else
             {
@@ -1349,26 +1915,28 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                 {
                     StartRenameGO(go, [go]);
                 }, icon: EditorIcons.PenToSquare);
-                builder.Item(Loc.Get("hierarchy.delete"), () => DeleteGameObject(go), icon: EditorIcons.Trash);
                 builder.Separator();
                 builder.Item(go.Enabled ? Loc.Get("hierarchy.disable") : Loc.Get("hierarchy.enable"), () =>
                 {
-                    Undo.RecordGameObjectChange(go, "Toggle Enabled", go.Enabled, !go.Enabled, (g, e) => g.Enabled = e);
-                    go.Enabled = !go.Enabled;
+                    ToggleSelectedActiveState([go]);
                 }, icon: go.Enabled ? EditorIcons.EyeSlash : EditorIcons.Eye);
 
                 bool hidden = SceneVisibilityManager.IsHidden(go);
                 builder.Item(hidden ? Loc.Get("hierarchy.show_in_scene") : Loc.Get("hierarchy.hide_in_scene"), () =>
                 {
-                    SceneVisibilityManager.SetHidden(go, !hidden);
+                    ApplySceneVisibilityState([go], hidden: !hidden, includeDescendants: true);
                 }, icon: hidden ? EditorIcons.Eye : EditorIcons.EyeSlash);
 
                 bool pickable = SceneVisibilityManager.IsPickingEnabled(go);
                 builder.Item(pickable ? Loc.Get("hierarchy.disable_picking") : Loc.Get("hierarchy.enable_picking"), () =>
                 {
-                    SceneVisibilityManager.SetPickingEnabled(go, !pickable);
+                    ApplyScenePickingState([go], enabled: !pickable, includeDescendants: true);
                 }, icon: pickable ? EditorIcons.Ban : EditorIcons.Hand);
             }
+
+            // XEngine currently owns one active Scene at a time. Keep Unity's command discoverable
+            // without implying that a cross-scene move is implemented or silently dropping objects.
+            builder.Item("Move To Scene…", static () => { }, enabled: false, icon: EditorIcons.FolderTree);
 
             builder.Separator();
 
@@ -1456,6 +2024,112 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     // ================================================================
     //  Create Menu
     // ================================================================
+
+    internal static bool ToggleSelectedActiveState(IReadOnlyList<GameObject> selectedGOs)
+    {
+        if (selectedGOs == null || selectedGOs.Count == 0) return false;
+        bool anyEnabled = false;
+        for (int i = 0; i < selectedGOs.Count; i++)
+            if (selectedGOs[i].Enabled) { anyEnabled = true; break; }
+        bool newState = !anyEnabled;
+        var oldStates = new (Guid Id, bool Enabled)[selectedGOs.Count];
+        for (int i = 0; i < selectedGOs.Count; i++)
+            oldStates[i] = (selectedGOs[i].Identifier, selectedGOs[i].Enabled);
+        string actionName = selectedGOs.Count == 1
+            ? "Toggle Active State"
+            : (newState ? "Enable All" : "Disable All");
+        Undo.RegisterAction(actionName,
+            undo: () =>
+            {
+                for (int i = 0; i < oldStates.Length; i++)
+                    if (Undo.FindGO(oldStates[i].Id) is { } r) r.Enabled = oldStates[i].Enabled;
+                EditorSceneManager.MarkDirty();
+            },
+            redo: () =>
+            {
+                for (int i = 0; i < oldStates.Length; i++)
+                    if (Undo.FindGO(oldStates[i].Id) is { } r) r.Enabled = newState;
+                EditorSceneManager.MarkDirty();
+            });
+        for (int i = 0; i < selectedGOs.Count; i++)
+            selectedGOs[i].Enabled = newState;
+        EditorSceneManager.MarkDirty();
+        return true;
+    }
+
+    private static void BuildTagLayerStaticMenu(ContextBuilder builder, IReadOnlyList<GameObject> targets)
+    {
+        if (targets.Count == 0) return;
+
+        builder.Submenu("Tag", tags =>
+        {
+            for (int i = 0; i < TagLayerManager.tags.Count; i++)
+            {
+                int tagIndex = i;
+                string tag = TagLayerManager.tags[i];
+                bool current = targets.All(g => g.TagIndex == tagIndex);
+                tags.Item(tag, () => ApplyGameObjectIndexChange(targets, "Change Tag", tagIndex,
+                    static (go, value) => go.TagIndex = value,
+                    static go => go.TagIndex), on: current);
+            }
+        }, EditorIcons.Tags);
+
+        builder.Submenu("Layer", layers =>
+        {
+            for (int i = 0; i < TagLayerManager.layers.Length; i++)
+            {
+                if (string.IsNullOrWhiteSpace(TagLayerManager.layers[i])) continue;
+                int layerIndex = i;
+                string layer = TagLayerManager.layers[i];
+                bool current = targets.All(g => g.LayerIndex == layerIndex);
+                layers.Item(layer, () => ApplyGameObjectIndexChange(targets, "Change Layer", layerIndex,
+                    static (go, value) => go.LayerIndex = value,
+                    static go => go.LayerIndex), on: current);
+            }
+        }, EditorIcons.LayerGroup);
+
+        bool allStatic = targets.All(static go => go.IsStatic);
+        builder.Submenu("Static", statics =>
+        {
+            statics.Item("On", () => ApplyGameObjectBoolChange(targets, "Enable Static", true), on: allStatic);
+            statics.Item("Off", () => ApplyGameObjectBoolChange(targets, "Disable Static", false), on: !allStatic);
+        }, EditorIcons.Lock);
+    }
+
+    private static void ApplyGameObjectIndexChange(IReadOnlyList<GameObject> targets, string label, int value,
+        Action<GameObject, int> assign, Func<GameObject, int> read)
+    {
+        var before = new (Guid Id, int Value)[targets.Count];
+        bool changed = false;
+        for (int i = 0; i < targets.Count; i++)
+        {
+            before[i] = (targets[i].Identifier, read(targets[i]));
+            changed |= before[i].Value != value;
+        }
+        if (!changed) return;
+        Undo.RegisterAction(label,
+            undo: () => { for (int i = 0; i < before.Length; i++) if (Undo.FindGO(before[i].Id) is { } go) assign(go, before[i].Value); },
+            redo: () => { for (int i = 0; i < before.Length; i++) if (Undo.FindGO(before[i].Id) is { } go) assign(go, value); });
+        for (int i = 0; i < targets.Count; i++) assign(targets[i], value);
+        EditorSceneManager.MarkDirty(label, "editor");
+    }
+
+    private static void ApplyGameObjectBoolChange(IReadOnlyList<GameObject> targets, string label, bool value)
+    {
+        var before = new (Guid Id, bool Value)[targets.Count];
+        bool changed = false;
+        for (int i = 0; i < targets.Count; i++)
+        {
+            before[i] = (targets[i].Identifier, targets[i].IsStatic);
+            changed |= before[i].Value != value;
+        }
+        if (!changed) return;
+        Undo.RegisterAction(label,
+            undo: () => { for (int i = 0; i < before.Length; i++) if (Undo.FindGO(before[i].Id) is { } go) go.IsStatic = before[i].Value; },
+            redo: () => { for (int i = 0; i < before.Length; i++) if (Undo.FindGO(before[i].Id) is { } go) go.IsStatic = value; });
+        for (int i = 0; i < targets.Count; i++) targets[i].IsStatic = value;
+        EditorSceneManager.MarkDirty(label, "editor");
+    }
 
     private void BuildCreateMenu(ContextBuilder builder, GameObject? parent)
     {
@@ -1565,6 +2239,28 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     //  Helpers
     // ================================================================
 
+    /// <summary>Restrict the hierarchy to <paramref name="go"/> and its descendants.</summary>
+    internal void EnterIsolation(GameObject go)
+    {
+        if (!go.IsValid() || Scene.Current == null || go.Scene != Scene.Current) return;
+        _isolationRootId = go.Identifier;
+        _sceneExpanded = true;
+        _hasTreeCache = false;
+        Selection.Select(go);
+    }
+
+    /// <summary>Leave hierarchy isolation and restore the complete current scene tree.</summary>
+    internal void ExitIsolation()
+    {
+        if (_isolationRootId == Guid.Empty) return;
+        _isolationRootId = Guid.Empty;
+        _hasTreeCache = false;
+        _rowIndex = null;
+    }
+
+    internal bool IsIsolationActive => _isolationRootId != Guid.Empty;
+    internal Guid IsolationRootId => _isolationRootId;
+
     private static GameObject? FindGOById(Scene scene, Guid id)
     {
         foreach (var root in scene.RootObjects)
@@ -1578,6 +2274,19 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     private List<GameObject> GetDisplayRoots(Scene scene)
     {
         _displayRoots.Clear();
+        if (_isolationRootId != Guid.Empty)
+        {
+            var isolated = scene.AllObjects.FirstOrDefault(go => go.Identifier == _isolationRootId && go.IsValid());
+            if (isolated != null && !isolated.HideFlags.HasFlag(HideFlags.Hide)
+                && !isolated.HideFlags.HasFlag(HideFlags.HideAndDontSave))
+            {
+                _displayRoots.Add(isolated);
+                return _displayRoots;
+            }
+
+            // Do not leave a stale isolation mode showing a blank hierarchy after deletion.
+            _isolationRootId = Guid.Empty;
+        }
         foreach (var go in scene.RootObjects)
         {
             if (go.HideFlags.HasFlag(HideFlags.Hide) || go.HideFlags.HasFlag(HideFlags.HideAndDontSave))
@@ -1601,12 +2310,15 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         return false;
     }
 
-    internal static HierarchyTreeKey ComputeTreeKey(string searchText, bool sceneExpanded, bool alphaSort = false, bool selectionDependent = true)
+    internal static HierarchyTreeKey ComputeTreeKey(string searchText, bool sceneExpanded, bool alphaSort = false,
+        bool selectionDependent = true, object? assetSource = null, long assetStyleRevision = 0,
+        int iconMode = (int)HierarchyGameObjectIconMode.ComponentsAndGizmos, Guid isolationRoot = default)
     {
         var scene = Scene.Current;
         return new HierarchyTreeKey(scene, scene?.StructureVersion ?? 0, EditorSceneManager.ChangeVersion,
             selectionDependent ? Selection.ChangeVersion : 0, searchText, PrefabEditingMode.IsEditing, SceneVisibilityManager.Version,
-            Selection.PingedGuid, sceneExpanded, alphaSort, GameObjectClipboard.CutVersion);
+            Selection.PingedGuid, sceneExpanded, alphaSort, GameObjectClipboard.CutVersion, assetSource, assetStyleRevision, iconMode,
+            isolationRoot);
     }
 
     private TreeNode RentTreeNode()
@@ -1670,21 +2382,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
     }
 
     private static Color GetPrefabTextColor(GameObject go)
-    {
-        if (!go.IsPrefabInstance)
-            return go.EnabledInHierarchy ? EditorTheme.Ink500 : EditorTheme.Ink300;
-
-        // Check if the prefab asset still exists
-        var entry = EditorAssetBackend.Instance?.GetEntry(go.PrefabAssetId);
-        if (entry == null)
-        {
-            // Broken prefab link red text
-            return go.EnabledInHierarchy ? EditorTheme.Red400 : EditorTheme.Red300;
-        }
-
-        // Valid prefab: Unity's blue text
-        return go.EnabledInHierarchy ? EditorTheme.Blue400 : EditorTheme.Blue300;
-    }
+        => EditorHierarchyIcons.Instance.PrefabStyle(go).TextColor(go.EnabledInHierarchy);
 
     private static string GetGameObjectIcon(GameObject go)
     {
@@ -1695,20 +2393,9 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         return EditorIcons.Circle;
     }
 
-    // Vector icon + accent colour chosen from the GameObject's defining (first) component.
-    private static (IOrigamiIcon icon, Color color) GetGoStyle(GameObject go)
-    {
-        var first = go.GetComponents<MonoBehaviour>().FirstOrDefault();
-        if (first is Camera)               return (EditorIcons.Camera_I, EditorTheme.Blue400);    // blue
-        if (first is Light)                return (EditorIcons.Lightbulb_I, EditorTheme.Amber400);    // amber
-        if (first is SkinnedMeshRenderer)  return (EditorIcons.Cubes_I, EditorTheme.Purple400);    // purple
-        if (first is MeshRenderer)         return (EditorIcons.Cube_I, EditorTheme.Purple400);    // purple
-        if (first != null)                 return (EditorIcons.FileCode_I, EditorTheme.Green400);   // any other component = green script
-        // Empty GameObject: a group icon when it parents others, else a dim generic mark.
-        return go.Children.Count > 0
-            ? (EditorIcons.ObjectGroup_I, EditorTheme.Ink300)
-            : (EditorIcons.Cube_I, EditorTheme.InkDim);
-    }
+    // Unity7 uses the first component after Transform; explicit custom icons win above.
+    private static (IOrigamiIcon icon, Color color) GetGoStyle(GameObject go, HierarchyGameObjectIconMode mode)
+        => EditorHierarchyIcons.Instance.ForObject(go, mode);
 
     private GameObject? FindGOByIdentifier(string id)
     {
@@ -1805,6 +2492,31 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
             Selection.Select(go);
             Undo.RegisterCreatedObject(go, "Spawn Sprite");
         }
+        else if (asset is AudioClip audioClip)
+        {
+            var go = new GameObject(string.IsNullOrEmpty(audioClip.ClipName) ? name : audioClip.ClipName);
+            go.Transform.Position = position;
+            var source = go.AddComponent<AudioSource>();
+            source.Clip = audioClip;
+            scene.Add(go);
+            if (parent != null) go.SetParent(parent);
+            Selection.Select(go);
+            Undo.RegisterCreatedObject(go, "Spawn AudioSource");
+        }
+        else if (asset is Texture2D texture)
+        {
+            var go = new GameObject(string.IsNullOrEmpty(texture.Name) ? name : texture.Name);
+            go.Transform.Position = position;
+            var renderer = go.AddComponent<MeshRenderer>();
+            renderer.Mesh = new AssetRef<Mesh>(BuiltInAssets.GuidForMesh(DefaultModel.Plane));
+            var mat = new Material(Shader.LoadDefault(DefaultShader.Standard)) { Name = go.Name };
+            mat.SetTexture("_MainTex", texture);
+            renderer.Material = mat;
+            scene.Add(go);
+            if (parent != null) go.SetParent(parent);
+            Selection.Select(go);
+            Undo.RegisterCreatedObject(go, "Spawn Texture Quad");
+        }
         else if (asset is PrefabAsset)
         {
             var instance = Prefabs.PrefabUtility.InstantiatePrefab(payload.AssetGuid);
@@ -1823,11 +2535,28 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         }
     }
 
+    /// <summary>Unity turns a Material dropped on empty Scene space into a sphere primitive that
+    /// carries it, selected and undoable like any other spawned object.</summary>
+    public static void SpawnMaterialInScene(Scene scene, Material material, Float3 position)
+    {
+        ArgumentNullException.ThrowIfNull(material);
+        var go = new GameObject("Sphere");
+        go.Transform.Position = position;
+        var renderer = go.AddComponent<MeshRenderer>();
+        renderer.Mesh = new AssetRef<Mesh>(BuiltInAssets.GuidForMesh(DefaultModel.Sphere));
+        renderer.Material = material;
+        scene.Add(go);
+        Selection.Select(go);
+        Undo.RegisterCreatedObject(go, "Spawn Material");
+    }
+
     public override bool SerializeState(System.Text.Json.Nodes.JsonObject state)
     {
         state["search"] = _searchText;
         state["sceneExpanded"] = _sceneExpanded;
         state["alphaSort"] = _alphaSort;
+        state["visibilityColumn"] = _visibilityColumnVisible;
+        state["pickingColumn"] = _pickingColumnVisible;
         var expand = new System.Text.Json.Nodes.JsonObject();
         foreach (var kv in _expandStore)
             expand[kv.Key] = kv.Value;
@@ -1842,6 +2571,8 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         _searchText = state["search"]?.GetValue<string>() ?? _searchText;
         _sceneExpanded = state["sceneExpanded"]?.GetValue<bool>() ?? _sceneExpanded;
         _alphaSort = state["alphaSort"]?.GetValue<bool>() ?? _alphaSort;
+        _visibilityColumnVisible = state["visibilityColumn"]?.GetValue<bool>() ?? _visibilityColumnVisible;
+        _pickingColumnVisible = state["pickingColumn"]?.GetValue<bool>() ?? _pickingColumnVisible;
         if (state["expand"] is System.Text.Json.Nodes.JsonObject expand)
         {
             _expandStore.Clear();

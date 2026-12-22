@@ -20,13 +20,18 @@ internal static class EditorUiRenderGate
         bool pointerOverEditor)
         => modalOrMenuOpen || windowGroupActive || pointerOverEditor;
 
-    /// <summary>
-    /// Queue a repaint when a button edge is still unconsumed, or when the last Paper frame
-    /// already consumed a click whose widget mutation has not been laid out yet.
-    /// </summary>
-    public static bool ShouldInvalidateForPaperInput(bool hasPendingButtonEdge, bool needsFollowUpFrame)
-        => hasPendingButtonEdge || needsFollowUpFrame;
+    /// <summary>Queue a repaint for a button edge that has not yet been consumed by Paper.</summary>
+    public static bool ShouldInvalidateForPaperInput(bool hasPendingButtonEdge)
+        => hasPendingButtonEdge;
+
+    /// <summary>Queue one internal repaint after a Paper callback changed its laid-out state.</summary>
+    public static bool ShouldInvalidateForPaperFollowUp(bool needsFollowUpFrame)
+        => needsFollowUpFrame;
 
     public static bool ShouldRegisterClickFollowUpAnimation(bool needsFollowUpFrame)
         => needsFollowUpFrame;
+
+    /// <summary>Keep the main presentation alive while an Inspector asset animation is playing.</summary>
+    public static bool ShouldInvalidateForInspectorPreview(bool hasLiveAnimation)
+        => hasLiveAnimation;
 }

@@ -30,6 +30,8 @@ public partial class EditorModelImporter
             rootPath = root.StringValue ?? "";
         }
 
+        rootPath = RemapFlattenedRootPath(rootPath, data.FlattenedSourceRootPathPrefix);
+
         var avatar = Avatar.BuildGeneric(data.RootGO.Transform, rootPath,
             Path.GetFileNameWithoutExtension(ctx.AbsolutePath) + "Avatar");
         ctx.AddSubAsset(GenericAvatarStableId, avatar.Name, avatar);
@@ -44,6 +46,18 @@ public partial class EditorModelImporter
                 ? ClipRootMotionPolicy.Disabled : ClipRootMotionPolicy.ExplicitBone;
             data.Animations[i].RootBonePath = rootPath;
         }
+    }
+
+    private static string RemapFlattenedRootPath(string path, string? flattenedRootName)
+    {
+        if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(flattenedRootName)) return path;
+
+        string normalized = path.Replace('\\', '/');
+        if (string.Equals(normalized, flattenedRootName, StringComparison.Ordinal)) return ".";
+        string prefix = flattenedRootName + "/";
+        return normalized.StartsWith(prefix, StringComparison.Ordinal)
+            ? normalized[prefix.Length..]
+            : path;
     }
 
     private static void RemoveImportedAnimation(ModelImportResult data)

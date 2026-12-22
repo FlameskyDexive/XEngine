@@ -1,10 +1,26 @@
 Shader "Default/StandardTransparent"
 
+// The pipeline only keeps the per-mesh keywords this block names, so the skinning keywords have to be
+// declared for a skinned mesh to get a skinned variant (otherwise it is drawn in its bind pose).
 Variants
 {
     Variant("HAS_TANGENTS")
     Variant("BLENDSHAPES")
     Variant("BLENDSHAPES", "HAS_TANGENTS")
+    Variant("HAS_NORMALS")
+    Variant("HAS_UV")
+    Variant("HAS_NORMALS", "HAS_UV")
+    Variant("HAS_TANGENTS", "HAS_NORMALS")
+    Variant("HAS_TANGENTS", "HAS_UV")
+    Variant("HAS_TANGENTS", "HAS_NORMALS", "HAS_UV")
+    Variant("BLENDSHAPES", "HAS_NORMALS")
+    Variant("BLENDSHAPES", "HAS_UV")
+    Variant("BLENDSHAPES", "HAS_NORMALS", "HAS_UV")
+    Variant("BLENDSHAPES", "HAS_TANGENTS", "HAS_NORMALS")
+    Variant("BLENDSHAPES", "HAS_TANGENTS", "HAS_UV")
+    Variant("BLENDSHAPES", "HAS_TANGENTS", "HAS_NORMALS", "HAS_UV")
+    Variant("SKINNED", "HAS_BONEINDICES", "HAS_BONEWEIGHTS")
+    Variant("SKINNED", "HAS_BONEINDICES", "HAS_BONEWEIGHTS", "HAS_NORMALS", "HAS_UV", "HAS_TANGENTS")
 }
 
 Properties
@@ -132,9 +148,21 @@ Pass "StandardTransparent"
 			{
 				float3 vertexPosition : POSITION;
 				uint vertexId : SV_VertexID;
+#ifdef HAS_UV
 				float2 vertexTexCoord0 : TEXCOORD0;
+#endif
+#ifdef HAS_NORMALS
 				float3 vertexNormal : NORMAL;
+#endif
+#ifdef HAS_TANGENTS
 				float4 vertexTangent : TANGENT;
+#endif
+#ifdef HAS_BONEINDICES
+				uint4 vertexBoneIndices : BLENDINDICES;
+#endif
+#ifdef HAS_BONEWEIGHTS
+				float4 vertexBoneWeights : BLENDWEIGHT;
+#endif
 			};
 
 			struct VSOutput
@@ -151,13 +179,44 @@ Pass "StandardTransparent"
 			VSOutput main(VSInput input)
 			{
 				VSOutput o;
-				o.position = TransformClip(GetMorphedPosition(input.vertexPosition, input.vertexId));
+				// Morph the rest-pose vertex first (same order as the GLSL TransformClip / TransformDirection).
+				float3 objectPos = GetMorphedPosition(input.vertexPosition, input.vertexId);
+				float3 worldSource = input.vertexPosition;
+				float3 sourceNormal = float3(0.0, 1.0, 0.0);
+#ifdef HAS_NORMALS
+				sourceNormal = input.vertexNormal;
+#endif
+				sourceNormal = GetMorphedNormal(sourceNormal, input.vertexId);
+				float3 sourceTangent = float3(1.0, 0.0, 0.0);
+				float tangentSign = 1.0;
+#ifdef HAS_TANGENTS
+				sourceTangent = GetMorphedTangent(input.vertexTangent.xyz, input.vertexId);
+				tangentSign = input.vertexTangent.w;
+#endif
+				// Skinned in object space by the bone palette after morphing; the world position follows
+				// the skinned vertex. Without skinning everything below is the path this shader always took.
+#if defined(SKINNED) && defined(HAS_BONEINDICES) && defined(HAS_BONEWEIGHTS)
+				objectPos = XSkinPosition(objectPos, input.vertexBoneIndices, input.vertexBoneWeights).xyz;
+				worldSource = objectPos;
+				sourceNormal = XSkinNormal(sourceNormal, input.vertexBoneIndices, input.vertexBoneWeights);
+				sourceTangent = XSkinNormal(sourceTangent, input.vertexBoneIndices, input.vertexBoneWeights);
+#endif
+				o.position = TransformClip(objectPos);
+#ifdef HAS_UV
 				o.texCoord0 = input.vertexTexCoord0 * _Tiling + _Offset;
-				o.worldPos = TransformPosition(input.vertexPosition);
+#else
+				o.texCoord0 = _Offset;
+#endif
+				o.worldPos = TransformPosition(worldSource);
 				o.vColor = GetInstanceColor();
-				o.vNormal = TransformDirection(GetMorphedNormal(input.vertexNormal, input.vertexId));
-				o.vTangent = TransformDirection(GetMorphedTangent(input.vertexTangent.xyz, input.vertexId));
-				o.vBitangent = cross(o.vTangent, o.vNormal) * input.vertexTangent.w;
+				o.vNormal = TransformDirection(sourceNormal);
+#ifdef HAS_TANGENTS
+				o.vTangent = TransformDirection(sourceTangent);
+				o.vBitangent = cross(o.vTangent, o.vNormal) * tangentSign;
+#else
+				o.vTangent = float3(1.0, 0.0, 0.0);
+				o.vBitangent = float3(0.0, 1.0, 0.0);
+#endif
 				return o;
 			}
 		}

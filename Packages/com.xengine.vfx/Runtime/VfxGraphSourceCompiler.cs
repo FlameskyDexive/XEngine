@@ -7,7 +7,7 @@ using System.Text;
 namespace XEngine.VFX;
 
 /// <summary>
-/// Engine-agnostic Visual Effect Graph lowering: Echo POCOs + <c>VfxParticles.shader</c> template
+/// Engine-agnostic Effect Graph lowering: Echo POCOs + <c>VfxParticles.shader</c> template
 /// in, Shader DSL out. The Host links this file (no ScriptableObject / ShaderParser / Vector).
 /// </summary>
 public static class VfxGraphSourceCompiler
@@ -66,7 +66,7 @@ public static class VfxGraphSourceCompiler
         string withOutput = InsertAfterMarker(withUpdate, OutputMarker, state.EmitOutputHlsl());
         string withOutputPs = InsertAfterMarker(withOutput, OutputPsMarker, state.EmitOutputPsHlsl());
         var header = new StringBuilder(256);
-        header.Append("// Compiled from VFX Graph \"").Append(EscapeName(state.GraphName)).Append("\"\n");
+        header.Append("// Compiled from Effect Graph \"").Append(EscapeName(state.GraphName)).Append("\"\n");
         header.Append("// Template=").Append(template)
             .Append(" Capacity=").Append(settings.Capacity)
             .Append(" SpawnRate=").Append(Format(settings.SpawnRate))
@@ -1590,7 +1590,7 @@ public static class VfxGraphSourceCompiler
                 if (ctx.Type == type)
                     return;
             }
-            throw new VfxGraphCompileException("VFX graph is missing a " + type + " context.");
+            throw new VfxGraphCompileException("Effect graph is missing a " + type + " context.");
         }
 
         private void RequireOutputContext()
@@ -1601,7 +1601,7 @@ public static class VfxGraphSourceCompiler
                     return;
             }
             throw new VfxGraphCompileException(
-                "VFX graph is missing a " + VfxNodeLibrary.OutputParticleQuad
+                "Effect graph is missing a " + VfxNodeLibrary.OutputParticleQuad
                 + ", " + VfxNodeLibrary.OutputParticleMesh
                 + ", " + VfxNodeLibrary.OutputParticleStrip
                 + ", or " + VfxNodeLibrary.OutputParticleDecal + " context.");

@@ -45,4 +45,10 @@ public class LightModule : ParticleSystemModule
     /// end of its lifetime (<c>intensity *= 1 - normalizedLifetime</c>). When false, the
     /// intensity stays at <see cref="Intensity"/> for the particle's whole life.</summary>
     public bool FadeWithLifetime = true;
+
+    /// <summary>Maximum number of point lights this system may submit per frame (&lt;= 0 means unlimited).</summary>
+    public int MaxLights = 20;
+
+    /// <summary>Fraction of particles in [0, 1] that carry a point light (deterministic per particle seed).</summary>
+    public float Ratio = 1.0f;
 }

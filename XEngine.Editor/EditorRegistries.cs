@@ -87,6 +87,10 @@ public static class EditorRegistries
     private static readonly Dictionary<Type, string> _componentIcons = new();
 
     private static readonly Dictionary<Type, IThumbnailGenerator> _thumbnailGenerators = new();
+    private static readonly HashSet<string> _typeIconThumbnails = new(StringComparer.Ordinal);
+
+    internal static bool UsesTypeIcon(string? typeName)
+        => typeName != null && _typeIconThumbnails.Contains(typeName);
 
     private static readonly List<SceneViewEditorEntry> _sceneViewEditors = [];
     private static readonly Dictionary<Type, ISceneViewEditor> _sceneViewEditorInstances = [];
@@ -140,6 +144,7 @@ public static class EditorRegistries
 
         _componentIcons.Clear();
         _thumbnailGenerators.Clear();
+        _typeIconThumbnails.Clear();
 
         SceneViewPanel.DeactivateSceneViewEditor();
         _sceneViewEditors.Clear();
@@ -211,6 +216,12 @@ public static class EditorRegistries
                 Debug.LogWarning($"EditorRegistries: skipped scanning '{type.FullName}': {ex.Message}");
             }
         }
+
+        // Resolve once after all registrations, including project overrides. The Project grid
+        // already has assembly-qualified names and should never resolve a Type per visible row.
+        foreach (var (target, generator) in _thumbnailGenerators)
+            if (generator is TypeIconThumbnailGenerator && target.AssemblyQualifiedName is { } name)
+                _typeIconThumbnails.Add(name);
 
         _scriptTemplates.Sort((a, b) =>
         {
@@ -535,10 +546,15 @@ public static class EditorRegistries
     public static string GetComponentIcon(MonoBehaviour component) => GetComponentIcon(component.GetType());
 
     public static string GetComponentIcon(Type componentType)
+        => TryGetComponentIcon(componentType, out var icon) ? icon : EditorIcons.PuzzlePiece;
+
+    // Distinguish an explicit attribute (including an intentional PuzzlePiece) from the fallback.
+    internal static bool TryGetComponentIcon(Type componentType, out string icon)
     {
         for (var cur = componentType; cur != null && cur != typeof(object); cur = cur.BaseType)
-            if (_componentIcons.TryGetValue(cur, out var icon)) return icon;
-        return EditorIcons.PuzzlePiece;
+            if (_componentIcons.TryGetValue(cur, out icon!)) return true;
+        icon = EditorIcons.PuzzlePiece;
+        return false;
     }
 
     public static IThumbnailGenerator? GetThumbnailGenerator(Type type)

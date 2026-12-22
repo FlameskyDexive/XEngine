@@ -23,7 +23,7 @@ namespace XEngine.Clay.Formats.Wavefront;
 ///   <item>objects (<c>o</c>) and groups (<c>g</c>) - both start a new mesh group</item>
 ///   <item>material binding (<c>usemtl</c>) and MTL library refs (<c>mtllib</c>)</item>
 /// </list>
-/// Free-form geometry, vertex parameters, smoothing groups, and other rarely-used directives are
+/// Free-form geometry, vertex parameters, and other rarely-used directives are
 /// parsed-then-ignored so the file as a whole still loads.
 /// </remarks>
 internal sealed class ObjFormat : IModelFormat
@@ -158,6 +158,7 @@ internal sealed class ObjFormat : IModelFormat
         }
         if (keyword.SequenceEqual("g"))
         {
+            state.SetNormalGeometryGroup(tok.Rest());
             // OBJ groups can list multiple names; we use the first as the node name.
             var groupName = tok.NextToken();
             state.SetGroup(groupName.IsEmpty ? "default" : groupName.ToString());
@@ -212,6 +213,7 @@ internal sealed class ObjFormat : IModelFormat
         private readonly ImportContext _ctx;
         private readonly IntermediateScene _scene = new();
         private readonly MtlReader _mtl;
+        private readonly ObjNormalTopology? _normalTopology;
 
         // (objectName, materialName) -> IntermediateMesh
         private readonly Dictionary<(string Obj, string Mat), int> _meshByKey = new();
@@ -228,9 +230,11 @@ internal sealed class ObjFormat : IModelFormat
         public ParserState(ImportContext ctx)
         {
             _ctx = ctx;
+            _normalTopology = ctx.Settings.PreserveNormalTopology ? new ObjNormalTopology() : null;
             _scene.Format = ctx.Format;
             _scene.SourceCoordinateSystem = CoordinateSystem.RightHandedYUp;
             _scene.SourceUnitToMeters = 1f;
+            _scene.SourceUnitOrigin = SourceUnitOrigin.Assumed;
 
             // Pre-seed a "default" material so faces that come before any usemtl still have somewhere to go.
             _scene.Materials.Add(new IntermediateMaterial { Name = "default" });
@@ -261,6 +265,11 @@ internal sealed class ObjFormat : IModelFormat
             SetObject(name);
         }
 
+        public void SetNormalGeometryGroup(ReadOnlySpan<char> names)
+        {
+            if (_normalTopology is { } topology) topology.SetGeometryGroup(names.ToString());
+        }
+
         public void SetMaterial(string name)
         {
             _materialName = string.IsNullOrWhiteSpace(name) ? "default" : name.Trim();
@@ -277,6 +286,7 @@ internal sealed class ObjFormat : IModelFormat
         /// </remarks>
         public void SetSmoothingGroup(string argument)
         {
+            _normalTopology?.SetSmoothingGroup(argument);
             string value = argument.Trim();
             if (value.Length == 0 || value.Equals("off", StringComparison.OrdinalIgnoreCase))
             {
@@ -320,6 +330,7 @@ internal sealed class ObjFormat : IModelFormat
 
             var mesh = _scene.Meshes[meshIdx];
             var dedup = _meshVertexDedup[meshIdx];
+            int previousFaces = mesh.Faces.Count;
 
             var faceIndices = new List<int>(4);
             while (!tok.AtEnd)
@@ -341,6 +352,7 @@ internal sealed class ObjFormat : IModelFormat
                         return;
                     }
                     mesh.Positions.Add(Positions[posI]);
+                    _normalTopology?.AddVertex(meshIdx, posI);
 
                     if (_vertexColors is not null && posI < _vertexColors.Count)
                     {
@@ -412,6 +424,7 @@ internal sealed class ObjFormat : IModelFormat
                     }
                     break;
             }
+            _normalTopology?.AddFaces(meshIdx, mesh.Faces.Count - previousFaces, kind, faceIndices);
         }
 
         private List<Color> EnsureColorListFor(IntermediateMesh mesh)
@@ -512,11 +525,13 @@ internal sealed class ObjFormat : IModelFormat
             _scene.Meshes.Add(mesh);
             _meshByKey[key] = idx;
             _meshVertexDedup[idx] = new Dictionary<(int, int, int), int>();
+            _normalTopology?.AddMesh(idx, obj);
             return idx;
         }
 
         public IntermediateScene Build()
         {
+            _normalTopology?.Attach(_scene);
             // Build the node tree: one node per distinct object, with mesh-bearing child nodes
             // per material when multiple materials share an object.
             var root = new IntermediateNode { Name = "<RootNode>" };

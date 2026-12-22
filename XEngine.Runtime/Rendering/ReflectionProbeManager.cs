@@ -21,6 +21,13 @@ public sealed class ReflectionProbeManager
     private readonly List<ReflectionProbe> _probes = new();
     private Cubemap? _emptyCube;
     private IGraphicsDevice? _emptyCubeDevice;
+    private Cubemap? _ambientFallbackCube;
+    private IGraphicsDevice? _ambientFallbackDevice;
+    private Float3 _ambientFallbackPosition;
+    private float _ambientFallbackIntensity;
+    private Float3 _ambientFallbackSky;
+    private Float3 _ambientFallbackGround;
+    private bool _ambientFallbackPrepared;
 
     private ReflectionProbe? _probe0;
     private ReflectionProbe? _probe1;
@@ -28,6 +35,9 @@ public sealed class ReflectionProbeManager
     private float _weight1;
 
     public int PreparedCount { get; private set; }
+
+    /// <summary>True when the current camera uses the scene ambient fallback instead of an authored probe.</summary>
+    public bool UsingAmbientFallback => _ambientFallbackPrepared;
 
     public ReflectionProbe? GetPrepared(int index)
         => index == 0 ? _probe0 : index == 1 ? _probe1 : null;
@@ -62,6 +72,7 @@ public sealed class ReflectionProbeManager
 
     public void Prepare(Float3 worldPosition)
     {
+        _ambientFallbackPrepared = false;
         _probe0 = null;
         _probe1 = null;
         _weight0 = 0f;
@@ -84,7 +95,7 @@ public sealed class ReflectionProbeManager
     {
         EnsureEmptyCube();
         Cubemap dummy = _emptyCube!;
-        Cubemap cube0 = _probe0?.ResolvedTexture ?? dummy;
+        Cubemap cube0 = _probe0?.ResolvedTexture ?? (_ambientFallbackPrepared ? _ambientFallbackCube : null) ?? dummy;
         Cubemap cube1 = _probe1?.ResolvedTexture ?? dummy;
 
         using var cmd = Graphics.GetCommandBuffer("ReflectionProbes");
@@ -103,6 +114,28 @@ public sealed class ReflectionProbeManager
         UploadGlobals();
     }
 
+    /// <summary>Uses scene sky and ground colors as a temporary HDR environment when no authored probe applies.</summary>
+    public void PrepareAmbientFallback(Float3 worldPosition, Float3 skyColor, Float3 groundColor, float strength)
+    {
+        Prepare(worldPosition);
+        _ambientFallbackPrepared = false;
+        if (PreparedCount > 0 || strength <= 0f)
+            return;
+
+        EnsureAmbientFallbackCube(skyColor, groundColor, strength);
+        _ambientFallbackPosition = worldPosition;
+        _ambientFallbackIntensity = strength;
+        _ambientFallbackPrepared = true;
+        PreparedCount = 1;
+        _weight0 = 1f;
+    }
+
+    public void PrepareAndUpload(Float3 worldPosition, Float3 skyColor, Float3 groundColor, float strength)
+    {
+        PrepareAmbientFallback(worldPosition, skyColor, groundColor, strength);
+        UploadGlobals();
+    }
+
     public void ResetForTests()
     {
         _probes.Clear();
@@ -111,9 +144,17 @@ public sealed class ReflectionProbeManager
         _weight0 = 0f;
         _weight1 = 0f;
         PreparedCount = 0;
+        _ambientFallbackPrepared = false;
+        _ambientFallbackPosition = Float3.Zero;
+        _ambientFallbackIntensity = 0f;
+        _ambientFallbackSky = Float3.Zero;
+        _ambientFallbackGround = Float3.Zero;
+        _ambientFallbackDevice = null;
         _emptyCube?.Dispose();
         _emptyCube = null;
         _emptyCubeDevice = null;
+        _ambientFallbackCube?.Dispose();
+        _ambientFallbackCube = null;
     }
 
     private void Consider(ReflectionProbe probe, float weight)
@@ -151,11 +192,21 @@ public sealed class ReflectionProbeManager
         return candidateWeight > currentWeight;
     }
 
-    private static void UploadSlot(CommandBuffer cmd, int slot, ReflectionProbe? probe)
+    private void UploadSlot(CommandBuffer cmd, int slot, ReflectionProbe? probe)
     {
         string prefix = slot == 0 ? "_Probe0" : "_Probe1";
+        float globalRotDeg = PropertyState.s_globalFloats.TryGetValue("_RotateSceneCubeMap", out float rot) ? rot : 0f;
         if (probe == null)
         {
+            if (slot == 0 && _ambientFallbackPrepared && _ambientFallbackCube != null)
+            {
+                cmd.SetGlobalVector(prefix + "Position", _ambientFallbackPosition);
+                cmd.SetGlobalVector(prefix + "BoxMin", _ambientFallbackPosition - new Float3(100000f, 100000f, 100000f));
+                cmd.SetGlobalVector(prefix + "BoxMax", _ambientFallbackPosition + new Float3(100000f, 100000f, 100000f));
+                cmd.SetGlobalVector(prefix + "Params", new Float4(
+                    _ambientFallbackIntensity, 0f, _ambientFallbackCube.MipLevels, globalRotDeg * (MathF.PI / 180f)));
+                return;
+            }
             cmd.SetGlobalVector(prefix + "Position", Float3.Zero);
             cmd.SetGlobalVector(prefix + "BoxMin", Float3.Zero);
             cmd.SetGlobalVector(prefix + "BoxMax", Float3.Zero);
@@ -165,14 +216,50 @@ public sealed class ReflectionProbeManager
 
         probe.GetWorldBounds(out Float3 boxMin, out Float3 boxMax);
         Cubemap? cube = probe.ResolvedTexture;
+        float rotRad = (probe.RotationY + globalRotDeg) * (MathF.PI / 180f);
         cmd.SetGlobalVector(prefix + "Position", probe.Transform.Position);
         cmd.SetGlobalVector(prefix + "BoxMin", boxMin);
         cmd.SetGlobalVector(prefix + "BoxMax", boxMax);
         cmd.SetGlobalVector(prefix + "Params", new Float4(
-            probe.Intensity,
+            probe.Intensity * probe.HdrDecodeMultiplier,
             probe.BoxProjection ? 1f : 0f,
             cube != null ? cube.MipLevels : 1f,
-            0f));
+            rotRad));
+    }
+
+    private void EnsureAmbientFallbackCube(Float3 skyColor, Float3 groundColor, float strength)
+    {
+        if (_ambientFallbackCube != null && !_ambientFallbackCube.IsDisposed
+            && _ambientFallbackSky == skyColor && _ambientFallbackGround == groundColor
+            && MathF.Abs(_ambientFallbackIntensity - strength) < 0.0001f
+            && ReferenceEquals(_ambientFallbackDevice, Graphics.Device))
+            return;
+
+        _ambientFallbackCube?.Dispose();
+        _ambientFallbackCube = new Cubemap(4, mipChain: true);
+        _ambientFallbackDevice = Graphics.Device;
+        _ambientFallbackSky = skyColor;
+        _ambientFallbackGround = groundColor;
+        _ambientFallbackIntensity = strength;
+        for (int face = 0; face < 6; face++)
+        {
+            float up = face == 2 ? 1f : face == 3 ? -1f : 0f;
+            float t = up * 0.5f + 0.5f;
+            Float3 color = (groundColor * (1f - t) + skyColor * t) * strength;
+            for (int mip = 0; mip < _ambientFallbackCube.MipLevels; mip++)
+            {
+                int side = (int)_ambientFallbackCube.MipSize(mip);
+                Half[] pixels = new Half[side * side * 4];
+                for (int i = 0; i < pixels.Length; i += 4)
+                {
+                    pixels[i] = (Half)color.X;
+                    pixels[i + 1] = (Half)color.Y;
+                    pixels[i + 2] = (Half)color.Z;
+                    pixels[i + 3] = (Half)1f;
+                }
+                _ambientFallbackCube.SetFaceData(face, pixels.AsMemory(), mip);
+            }
+        }
     }
 
     private void EnsureEmptyCube()

@@ -89,6 +89,18 @@ public sealed class NavMeshCrowd
         return crowd.RequestMoveTarget(agent, polyRef, nearest);
     }
 
+    public void UpdateAgentParameters(DtCrowdAgent agent, NavMeshCrowdParams parameters)
+    {
+        if (_crowd == null || agent == null) return;
+        _crowd.UpdateAgentParameters(agent, ToDt(parameters));
+    }
+
+    public bool ResetMoveTarget(DtCrowdAgent agent)
+    {
+        if (_crowd == null || agent == null) return false;
+        return _crowd.ResetMoveTarget(agent);
+    }
+
     public void Update(float deltaTime)
     {
         if (_crowd == null) return;

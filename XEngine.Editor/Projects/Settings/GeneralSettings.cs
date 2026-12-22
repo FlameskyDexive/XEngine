@@ -10,6 +10,7 @@ using XEngine.Editor.Theming;
 using XEngine.Runtime;
 
 using XEngine.Editor.GUI;
+using XEngine.Rosetta;
 namespace XEngine.Editor.Projects.Settings;
 
 [ProjectSettings("General", EditorIcons.Gear, order: 0)]
@@ -27,14 +28,22 @@ public class GeneralSettings : ProjectSettingsBase
     // LastScene.txt handling), so it no longer dirties ProjectSettings/General.yaml on every
     // scene open/save nor risks being wiped by settings-save ordering issues.
 
+    public override void Apply()
+    {
+        if (!string.IsNullOrWhiteSpace(CompanyName))
+            Application.CompanyName = CompanyName;
+        if (!string.IsNullOrWhiteSpace(ProductName))
+            Application.ProductName = ProductName;
+    }
+
     public override void OnGUI(Paper paper, float width)
     {
-        Origami.Header(paper, "gen_header", $"{EditorIcons.Gear}  General").Underline().Show();
+        Origami.Header(paper, "gen_header", $"{EditorIcons.Gear}  {Loc.Get("settings.general.title")}").Underline().Show();
 
-        EditorGUI.SettingsTextField(paper, "gen_company", "Company Name", CompanyName, v => CompanyName = v);
-        EditorGUI.SettingsTextField(paper, "gen_product", "Product Name", ProductName, v => ProductName = v);
-        EditorGUI.SettingsTextField(paper, "gen_version", "Version", Version, v => Version = v);
-        EditorGUI.SettingsRow(paper, "gen_icon", "Application Icon", () =>
+        EditorGUI.SettingsTextField(paper, "gen_company", Loc.Get("settings.general.company_name"), CompanyName, v => CompanyName = v);
+        EditorGUI.SettingsTextField(paper, "gen_product", Loc.Get("settings.general.product_name"), ProductName, v => ProductName = v);
+        EditorGUI.SettingsTextField(paper, "gen_version", Loc.Get("settings.general.version"), Version, v => Version = v);
+        EditorGUI.SettingsRow(paper, "gen_icon", Loc.Get("settings.general.app_icon"), () =>
         {
             using (paper.Row("gen_icon_row").Height(28).RowBetween(6).Enter())
             {
@@ -45,7 +54,7 @@ public class GeneralSettings : ProjectSettingsBase
                         EditorRegistries.SaveSettings();
                     }).Show();
                 Origami.Button(paper, "gen_icon_browse", EditorIcons.FolderOpen, SelectApplicationIcon)
-                    .Width(32).Tooltip("Choose a PNG in this project").Show();
+                    .Width(32).Tooltip(Loc.Get("settings.general.app_icon_tooltip")).Show();
             }
         }, separator: false);
     }

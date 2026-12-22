@@ -59,11 +59,14 @@ public sealed class GraphNode
     public bool Pill;
     /// <summary>Normalized playback 0–1 drawn as a footer bar; negative hides the bar (M37 live link).</summary>
     public float Progress = -1f;
+    /// <summary>Optional host-specific face; does not change graph commands or input ownership.</summary>
+    public GraphNodeFace? Face;
 }
 
 /// <summary>A directed wire from an output port to an input port, referenced by id.</summary>
 public sealed class GraphConnection
 {
+    public GraphEdgeFace? Face;
     public string FromNode = "";
     public string FromPort = "";
     public string ToNode = "";
@@ -129,9 +132,11 @@ public readonly struct GraphSelection
     public readonly IReadOnlyList<GraphConnection> Edges;
     public readonly IReadOnlyList<GraphGroup> Groups;
     public readonly IReadOnlyList<GraphSticky> Stickies;
-    public GraphSelection(IReadOnlyList<GraphNode> nodes, IReadOnlyList<GraphConnection> edges, IReadOnlyList<GraphGroup> groups, IReadOnlyList<GraphSticky> stickies)
+    /// <summary>True when a host controller command synchronized selection, rather than a graph input event.</summary>
+    public readonly bool IsProgrammatic;
+    public GraphSelection(IReadOnlyList<GraphNode> nodes, IReadOnlyList<GraphConnection> edges, IReadOnlyList<GraphGroup> groups, IReadOnlyList<GraphSticky> stickies, bool isProgrammatic = false)
     {
-        Nodes = nodes; Edges = edges; Groups = groups; Stickies = stickies;
+        Nodes = nodes; Edges = edges; Groups = groups; Stickies = stickies; IsProgrammatic = isProgrammatic;
     }
     public bool IsEmpty => Nodes.Count == 0 && Edges.Count == 0 && Groups.Count == 0 && Stickies.Count == 0;
 }
@@ -149,15 +154,19 @@ public sealed class NodeGraphController
     public float Zoom { get; internal set; } = 1f;
     public Float2 Pan { get; internal set; }
     public IReadOnlyList<string> SelectedNodes { get; internal set; } = Array.Empty<string>();
+    public IReadOnlyList<string> SelectedEdges { get; internal set; } = Array.Empty<string>();
     public IReadOnlyList<string> SelectedGroups { get; internal set; } = Array.Empty<string>();
     public IReadOnlyList<string> SelectedStickies { get; internal set; } = Array.Empty<string>();
 
     // ── Pending commands (host sets; widget consumes) ──
     internal Float2? _setPan; internal float? _setZoom;
     internal Float2? _centerOn;
+    internal Float2? _ensurePosition;
+    internal Float2 _ensureSize;
     internal string? _focusNode;
     internal int _frame;                 // 0 none, 1 all, 2 selection
     internal List<string>? _selectNodes; internal bool _selectAdditive;
+    internal List<string>? _selectEdges; internal bool _selectEdgesAdditive;
     internal bool _clearSelect;
 
     /// <summary>Set pan (graph-space origin offset in px) and zoom directly.</summary>
@@ -165,6 +174,22 @@ public sealed class NodeGraphController
     public void SetZoom(float zoom) { _setZoom = zoom; }
     /// <summary>Pan so this graph-space point sits at the centre of the viewport.</summary>
     public void CenterOn(Float2 graphPoint) { _centerOn = graphPoint; }
+    /// <summary>Pan only enough to keep this graph-space rectangle visible, retaining zoom.
+    /// Oversized rectangles are centered on each overflowing axis.</summary>
+    public void EnsureVisibleRect(Float2 position, Float2 size) { _ensurePosition = position; _ensureSize = size; }
+    public void CancelEnsureVisibleRect() => _ensurePosition = null;
+    internal static Float2 VisibleRectPan(Float2 pan, float zoom, Float2 viewport, Float2 position, Float2 size)
+    {
+        float Axis(float offset, float extent, float start, float length)
+        {
+            start = start * zoom + offset; length *= zoom;
+            if (length > extent) return offset + extent * .5f - start - length * .5f;
+            if (start < 0) return offset - start;
+            if (start + length > extent) return offset + extent - start - length;
+            return offset;
+        }
+        return new(Axis(pan.X, viewport.X, position.X, size.X), Axis(pan.Y, viewport.Y, position.Y, size.Y));
+    }
     /// <summary>Centre + zoom so the given node fills the viewport (never zooms past 1x).</summary>
     public void FocusNode(string nodeId) { _focusNode = nodeId; }
     /// <summary>Fit all nodes/groups/stickies into the viewport.</summary>
@@ -173,6 +198,12 @@ public sealed class NodeGraphController
     public void FrameSelection() { _frame = 2; }
     /// <summary>Replace (or, additive, extend) the node selection.</summary>
     public void SelectNodes(IEnumerable<string> nodeIds, bool additive = false) { _selectNodes = nodeIds.ToList(); _selectAdditive = additive; }
+    /// <summary>Replace (or, additive, extend) the wire selection using the supplied current connections.</summary>
+    public void SelectEdges(IEnumerable<GraphConnection> connections, bool additive = false)
+    {
+        _selectEdges = connections.Select(NodeGraphBuilder.EdgeSelectionId).ToList();
+        _selectEdgesAdditive = additive;
+    }
     public void ClearSelection() { _clearSelect = true; }
 }
 
@@ -183,7 +214,7 @@ public sealed class NodeGraphController
 /// Paper elements; grid, wires and ports are drawn on the canvas from the same pan/zoom used to
 /// place the nodes, so everything stays frame-perfect.
 /// </summary>
-public sealed class NodeGraphBuilder
+public sealed partial class NodeGraphBuilder
 {
     // Cosmetic / interaction constants not worth a per-theme field.
     private const float BodyPadTop = 8f;
@@ -222,9 +253,11 @@ public sealed class NodeGraphBuilder
     private IReadOnlyList<GraphSticky> _stickies = Array.Empty<GraphSticky>();
     private bool _showGrid = true;
     private bool _readOnly;
+    private bool _keyboardEnabled = true;
     private Float2? _initPan;
     private float? _initZoom;
     private NodeGraphController? _controller;
+    private GraphEdgeFace? _connectionPreviewFace;
 
     private Action<GraphSelection>? _onSelectionChanged;
     private Action<IReadOnlyList<GraphNode>, Float2>? _onNodesMoved;
@@ -269,12 +302,15 @@ public sealed class NodeGraphBuilder
     /// <summary>Disable node/group/sticky/wire editing (move, resize, connect, delete, rename) while
     /// keeping pan, zoom, and selection active — a view-only inspection mode.</summary>
     public NodeGraphBuilder ReadOnly(bool readOnly = true) { _readOnly = readOnly; return this; }
+    /// <summary>Let a host sidebar own keyboard commands while graph pointer selection remains available.</summary>
+    public NodeGraphBuilder KeyboardEnabled(bool enabled) { _keyboardEnabled = enabled; return this; }
     /// <summary>Initial pan (graph-space origin offset, in pixels) and zoom, applied only on the first
     /// frame; the user's pan/zoom persists afterward. Use to frame the graph when it opens.</summary>
     public NodeGraphBuilder InitialView(Float2 pan, float zoom) { _initPan = pan; _initZoom = zoom; return this; }
     /// <summary>Bind a host-held <see cref="NodeGraphController"/> for programmatic view/selection control
     /// and to read the current pan/zoom/selection.</summary>
     public NodeGraphBuilder Controller(NodeGraphController controller) { _controller = controller; return this; }
+    public NodeGraphBuilder ConnectionPreviewFace(GraphEdgeFace face) { _connectionPreviewFace = face; return this; }
 
     /// <summary>Selection changed (nodes and/or wires). Host shows properties / highlights.</summary>
     public NodeGraphBuilder OnSelectionChanged(Action<GraphSelection> handler) { _onSelectionChanged = handler; return this; }
@@ -337,6 +373,7 @@ public sealed class NodeGraphBuilder
     {
         public float PanX, PanY, Zoom = 1f;
         public bool ViewInit;                          // first-frame InitialView applied
+        public bool SkipBackgroundClick;
         public float ScreenX, ScreenY;                 // container top-left, from OnPostLayout
         public readonly HashSet<string> SelNodes = new();
         public readonly HashSet<string> SelEdges = new();  // by EdgeKey
@@ -381,13 +418,18 @@ public sealed class NodeGraphBuilder
         public GraphNode Node;
         public Float2 Pos; public float W, H;
         public List<PortSlot> Ports;
+        public string? TitleSource, FittedTitle;
+        public FontFile? TitleFont;
+        public float TitleSize, TitleWidth;
     }
 
     // Include UserData so parallel wires that share ports (Animator multi-transition) stay distinct.
-    private static string EdgeKey(GraphConnection c)
+    internal static string EdgeSelectionId(GraphConnection c)
         => c.UserData is string ud && ud.Length > 0
             ? $"{c.FromNode}\x01{c.FromPort}\x01{c.ToNode}\x01{c.ToPort}\x01{ud}"
             : $"{c.FromNode}\x01{c.FromPort}\x01{c.ToNode}\x01{c.ToPort}";
+
+    private static string EdgeKey(GraphConnection c) => EdgeSelectionId(c);
 
     // ═══════════════════════════════════════════════════════════════════
     //  Show
@@ -464,7 +506,7 @@ public sealed class NodeGraphBuilder
             st.PanY += _paper.PointerDelta.Y;
         }
         if (editing) HandleTextEdit(st);
-        else if (overGraph && !_paper.WantsCaptureKeyboard) HandleKeyboard(st, st.ById);
+        else if (_keyboardEnabled && overGraph && !_paper.WantsCaptureKeyboard) HandleKeyboard(st, st.ById);
 
         if (_onExternalDrop != null && overGraph && DragDrop.IsDropFrame)
             _onExternalDrop(ScreenToGraph(st, _paper.PointerPos));
@@ -585,16 +627,28 @@ public sealed class NodeGraphBuilder
     private void ApplyController(GraphState st, Dictionary<string, NodeLayout> layouts, Dictionary<string, GraphNode> byId)
     {
         var c = _controller!;
-        if (c._clearSelect) { ClearSelection(st); FireSelection(st); c._clearSelect = false; }
+        if (c._clearSelect) { ClearSelection(st); FireSelection(st, true); c._clearSelect = false; }
         if (c._selectNodes != null)
         {
             if (!c._selectAdditive) ClearSelection(st);
             foreach (var id in c._selectNodes) if (byId.ContainsKey(id)) st.SelNodes.Add(id);
-            FireSelection(st); c._selectNodes = null;
+            FireSelection(st, true); c._selectNodes = null;
+        }
+        if (c._selectEdges != null)
+        {
+            if (!c._selectEdgesAdditive) ClearSelection(st);
+            foreach (var id in c._selectEdges) if (st.EdgeKeys.Contains(id)) st.SelEdges.Add(id);
+            FireSelection(st, true); c._selectEdges = null;
         }
         if (c._setZoom.HasValue) { st.Zoom = Math.Clamp(c._setZoom.Value, _minZoom, _maxZoom); c._setZoom = null; }
         if (c._setPan.HasValue) { st.PanX = c._setPan.Value.X; st.PanY = c._setPan.Value.Y; c._setPan = null; }
         if (c._centerOn.HasValue) { CenterGraphPoint(st, c._centerOn.Value); c._centerOn = null; }
+        if (c._ensurePosition.HasValue)
+        {
+            Float2 pan = NodeGraphController.VisibleRectPan(new(st.PanX, st.PanY), st.Zoom,
+                new(_width, _height), c._ensurePosition.Value, c._ensureSize);
+            st.PanX = pan.X; st.PanY = pan.Y; c._ensurePosition = null;
+        }
         if (c._focusNode != null) { if (layouts.TryGetValue(c._focusNode, out var l)) FrameRect(st, l.Pos, new Float2(l.W, l.H), capAtOne: true); c._focusNode = null; }
         if (c._frame != 0) { FrameContent(st, layouts, all: c._frame == 1); c._frame = 0; }
     }
@@ -604,6 +658,7 @@ public sealed class NodeGraphBuilder
         var c = _controller!;
         c.Zoom = st.Zoom; c.Pan = new Float2(st.PanX, st.PanY);
         if (!SameIds(c.SelectedNodes, st.SelNodes)) c.SelectedNodes = CopyIds(st.SelNodes);
+        if (!SameIds(c.SelectedEdges, st.SelEdges)) c.SelectedEdges = CopyIds(st.SelEdges);
         if (!SameIds(c.SelectedGroups, st.SelGroups)) c.SelectedGroups = CopyIds(st.SelGroups);
         if (!SameIds(c.SelectedStickies, st.SelStickies)) c.SelectedStickies = CopyIds(st.SelStickies);
     }
@@ -771,10 +826,10 @@ public sealed class NodeGraphBuilder
         List<PortSlot> ports = dest.Ports;
         ports.Clear();
 
-        if (n.Pill)
+        if (n.Pill || n.Face != null)
         {
             int lr = Math.Max(left.Count, right.Count);
-            float ph = Math.Max(PillH, lr * 16f + 6f);
+            float ph = n.Face?.Height ?? Math.Max(PillH, lr * 16f + 6f);
             int tbP = Math.Max(top.Count, bottom.Count);
             float pw = Math.Max(n.Width, Math.Max(44f, tbP > 0 ? tbP * TopBotSpacing + 16f : 44f));
             for (int i = 0; i < left.Count; i++) ports.Add(Slot(left[i], PortSide.Left, new Float2(pos.X, pos.Y + (i + 0.5f) / left.Count * ph)));
@@ -831,6 +886,8 @@ public sealed class NodeGraphBuilder
         float w = l.W * zoom, h = l.H * zoom;
         float headerH = _headerH * zoom;
         float rounding = _nodeRounding * zoom;
+
+        if (node.Face != null) { DrawSkinnedNode(l, st, node.Face, selected, sx, sy, w, h, font); return; }
 
         if (node.Pill) { DrawPill(l, st, node, accent, selected, sx, sy, w, h, titleCol, semi); return; }
 
@@ -1139,6 +1196,9 @@ public sealed class NodeGraphBuilder
             });
             pb.OnDragEnd(st, (state, e) => EndConnect(state, snap.Layouts));
 
+            // Keep edge drag-to-connect input, without exposing generic socket artwork.
+            if (l.Node.Face?.HidePortGlyphs == true) continue;
+
             bool hov = _paper.IsElementHovered(pb._handle.Data.ID);
             Color pc = s.Port.Color ?? snap.Accent;
             PortShape shape = s.Port.Shape;
@@ -1158,6 +1218,7 @@ public sealed class NodeGraphBuilder
     // A draggable dot per wire control point; right-click removes it.
     private void DrawControlPoints(GraphConnection c, GraphState st, Color accentDefault)
     {
+        if (c.Face != null) return;
         var cps = c.ControlPoints;
         if (cps.Count == 0) return;
         float zoom = st.Zoom, hit = Math.Max(7f, 6.5f * zoom);
@@ -1241,11 +1302,16 @@ public sealed class NodeGraphBuilder
 
     private void WireBackgroundEvents(ElementBuilder bg, GraphState st, Dictionary<string, NodeLayout> layouts)
     {
+        if (_connectionPreviewFace?.IgnoreAltAndDoubleClicks == true)
+        {
+            bg.OnPress(st, (state, e) => state.SkipBackgroundClick = Alt() || _paper.IsPointerDoubleClick(PaperMouseBtn.Left));
+            bg.OnDoubleClick(st, (state, e) => state.SkipBackgroundClick = true);
+        }
         bg.OnDragStart(st, (state, e) =>
         {
-            if (Alt()) return; // Alt+drag pans the canvas instead of marquee-selecting
+            if (Alt() || state.SkipBackgroundClick) return; // A rejected press cannot acquire marquee input later.
             state.Mode = DragMode.Marquee;
-            state.MarqueeStart = ScreenToGraph(state, e.PointerPosition);
+            state.MarqueeStart = ScreenToGraph(state, e.StartPosition);
         });
         bg.OnDragEnd(st, (state, e) =>
         {
@@ -1256,7 +1322,11 @@ public sealed class NodeGraphBuilder
             }
             state.Mode = DragMode.None;
         });
-        bg.OnClick(st, (state, e) => BackgroundClick(state, layouts, ScreenToGraph(state, e.PointerPosition), Additive()));
+        bg.OnClick(st, (state, e) =>
+        {
+            if (state.SkipBackgroundClick) { state.SkipBackgroundClick = false; return; }
+            BackgroundClick(state, layouts, ScreenToGraph(state, e.PointerPosition), Additive());
+        });
         bg.OnRightClick(st, (state, e) =>
         {
             Float2 gp = ScreenToGraph(state, e.PointerPosition);
@@ -1271,13 +1341,16 @@ public sealed class NodeGraphBuilder
     private bool HitTestWire(GraphState st, Dictionary<string, NodeLayout> layouts, Float2 graphPos, out GraphConnection? wire, out int seg)
     {
         wire = null; seg = 0;
-        float best = WireHitDist / Math.Max(st.Zoom, 0.001f);
+        float best = float.PositiveInfinity;
         foreach (var c in _connections)
         {
             if (!layouts.TryGetValue(c.FromNode, out var lf) || !layouts.TryGetValue(c.ToNode, out var lt)) continue;
             if (!TryAnchor(lf, c.FromPort, true, out var a) || !TryAnchor(lt, c.ToPort, false, out var b)) continue;
-            float d = WireDistGraph(st, a, EffectiveCPs(c, st), b, DirOf(lf, c.FromPort, true), DirOf(lt, c.ToPort, false), graphPos, out int s);
-            if (d < best) { best = d; wire = c; seg = s; }
+            int s = 0;
+            float d = c.Face != null ? c.Face.Distance(NodeCenter(lf), NodeCenter(lt), graphPos, st.Zoom)
+                : WireDistGraph(st, a, EffectiveCPs(c, st), b, DirOf(lf, c.FromPort, true), DirOf(lt, c.ToPort, false), graphPos, out s);
+            float threshold = c.Face?.HitDistance ?? WireHitDist / Math.Max(st.Zoom, 0.001f);
+            if (d < best && d < threshold) { best = d; wire = c; seg = s; }
         }
         return wire != null;
     }
@@ -1419,14 +1492,7 @@ public sealed class NodeGraphBuilder
     {
         MaybeCommitEdit(st);
         // Wire hit-test: nearest wire (through its control points) within threshold.
-        string? hitKey = null; float best = WireHitDist / Math.Max(st.Zoom, 0.001f);
-        foreach (var c in _connections)
-        {
-            if (!layouts.TryGetValue(c.FromNode, out var lf) || !layouts.TryGetValue(c.ToNode, out var lt)) continue;
-            if (!TryAnchor(lf, c.FromPort, true, out var a) || !TryAnchor(lt, c.ToPort, false, out var b)) continue;
-            float d = WireDistGraph(st, a, EffectiveCPs(c, st), b, DirOf(lf, c.FromPort, true), DirOf(lt, c.ToPort, false), graphPos, out _);
-            if (d < best) { best = d; hitKey = EdgeKey(c); }
-        }
+        string? hitKey = HitTestWire(st, layouts, graphPos, out var hitWire, out _) ? EdgeKey(hitWire!) : null;
 
         if (hitKey != null)
         {
@@ -1456,6 +1522,11 @@ public sealed class NodeGraphBuilder
         {
             if (!layouts.TryGetValue(c.FromNode, out var lf) || !layouts.TryGetValue(c.ToNode, out var lt)) continue;
             if (!TryAnchor(lf, c.FromPort, true, out var ga) || !TryAnchor(lt, c.ToPort, false, out var gb)) continue;
+            if (c.Face != null)
+            {
+                if (c.Face.Intersects(NodeCenter(lf), NodeCenter(lt), new Float2(minX, minY), new Float2(maxX, maxY), st.Zoom)) st.SelEdges.Add(EdgeKey(c));
+                continue;
+            }
             SampleWireGraph(ga, EffectiveCPs(c, st), gb, DirOf(lf, c.FromPort, true), DirOf(lt, c.ToPort, false), st.WireSamples, st.PolyScratch);
             for (int i = 0; i < st.WireSamples.Count; i++)
             {
@@ -1466,7 +1537,7 @@ public sealed class NodeGraphBuilder
         FireSelection(st);
     }
 
-    private GraphSelection BuildSelection(GraphState st)
+    private GraphSelection BuildSelection(GraphState st, bool isProgrammatic = false)
     {
         var nodes = new List<GraphNode>();
         for (int i = 0; i < _nodes.Count; i++)
@@ -1480,10 +1551,10 @@ public sealed class NodeGraphBuilder
         var stickies = new List<GraphSticky>();
         for (int i = 0; i < _stickies.Count; i++)
             if (st.SelStickies.Contains(_stickies[i].Id)) stickies.Add(_stickies[i]);
-        return new GraphSelection(nodes, conns, groups, stickies);
+        return new GraphSelection(nodes, conns, groups, stickies, isProgrammatic);
     }
 
-    private void FireSelection(GraphState st) => _onSelectionChanged?.Invoke(BuildSelection(st));
+    private void FireSelection(GraphState st, bool isProgrammatic = false) => _onSelectionChanged?.Invoke(BuildSelection(st, isProgrammatic));
 
     private static Float2 ScreenToGraphS(GraphState st, float sx, float sy)
         => new Float2((sx - st.ScreenX - st.PanX) / st.Zoom, (sy - st.ScreenY - st.PanY) / st.Zoom);
@@ -1507,6 +1578,8 @@ public sealed class NodeGraphBuilder
         public Color Accent;
     }
 
+    private static Float2 NodeCenter(NodeLayout layout) => layout.Pos + new Float2(layout.W * .5f, layout.H * .5f);
+
     private void PaintGridPass(Canvas canvas, Rect rect, in Snapshot s)
     {
         if (!s.ShowGrid) return;
@@ -1522,6 +1595,11 @@ public sealed class NodeGraphBuilder
             if (!TryAnchor(lf, c.FromPort, true, out var ga) || !TryAnchor(lt, c.ToPort, false, out var gb)) continue;
             Float2 a = ToScreen(ga, ox, oy, in s), b = ToScreen(gb, ox, oy, in s);
             bool sel = s.St.SelEdges.Contains(EdgeKey(c));
+            if (c.Face != null)
+            {
+                c.Face.Draw(canvas, ToScreen(NodeCenter(lf), ox, oy, in s), ToScreen(NodeCenter(lt), ox, oy, in s), s.Zoom, sel);
+                continue;
+            }
             bool hov = !sel && s.St.HoverEdge != null && s.St.HoverEdge == EdgeKey(c);
             int da = DirOf(lf, c.FromPort, true), db = DirOf(lt, c.ToPort, false);
             Color32 col = sel ? s.WireSelected
@@ -1572,6 +1650,13 @@ public sealed class NodeGraphBuilder
             Float2 b = new((float)_paper.PointerPos.X, (float)_paper.PointerPos.Y);
             var (tn, tp, to) = HitTestPort(st, _paper.PointerPos, s.Layouts);
             bool valid = tn != null && to != st.ConnFromOutput && tn != st.ConnNode && ValidateHit(st, tn, tp!, to);
+            if (_connectionPreviewFace != null)
+            {
+                a = ToScreen(NodeCenter(ln), ox, oy, in s);
+                if (valid && tn != null && s.Layouts.TryGetValue(tn, out var target)) b = ToScreen(NodeCenter(target), ox, oy, in s);
+                _connectionPreviewFace.Draw(canvas, a, b, s.Zoom, false, preview: true);
+                return;
+            }
             Color32 col = tn == null ? ToC32(s.Accent, 0.8f) : (valid ? ToC32(_theme.Green.C500, 1f) : ToC32(_theme.Red.C500, 1f));
             PortSide srcSide = SideOf(ln, st.ConnPort, st.ConnFromOutput);
             PaintWire(canvas, a, b, DirForSide(srcSide), st.ConnFromOutput ? -1 : 1, col, 2.5f);

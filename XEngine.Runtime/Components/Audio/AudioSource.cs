@@ -72,6 +72,9 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
 
     // Native handles
     private SourceInfo _mainSource;
+    private readonly List<IntPtr> _oneShotHandles = new(16);
+    private int _oneShotStealCursor;
+    public const int MaxOneShotVoices = 16;
     private ma_sound_group_ptr _soundGroup;
     private ma_effect_node_ptr _effectNode;
     private Float3 _previousPosition;
@@ -133,7 +136,7 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
     }
 
     /// <summary>
-    /// Volume of the audio source (0.0 to 1.0+).
+    /// Volume of the audio source (0.0 to 1.0+). Multiplied by the active AudioMixer group gain.
     /// </summary>
     public float Volume
     {
@@ -142,7 +145,29 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
         {
             _volume = value;
             if (_soundGroup.pointer != IntPtr.Zero)
-                MiniAudioNative.ma_sound_group_set_volume(_soundGroup, value);
+                MiniAudioNative.ma_sound_group_set_volume(_soundGroup, EffectiveVolume);
+        }
+    }
+
+    /// <summary>Effective linear gain after applying the active AudioMixer group bus gain.</summary>
+    public float EffectiveVolume => _volume * _mixerGroupGain;
+
+    /// <summary>Number of allocated overlapping one-shot voices in this source's voice pool.</summary>
+    public int OneShotPoolCount => _oneShotHandles.Count;
+
+    /// <summary>Number of one-shot voices currently playing.</summary>
+    public int ActiveOneShotCount
+    {
+        get
+        {
+            int active = 0;
+            for (int i = 0; i < _oneShotHandles.Count; i++)
+            {
+                IntPtr h = _oneShotHandles[i];
+                if (h != IntPtr.Zero && MiniAudioExNative.ma_ex_audio_source_get_is_playing(h) > 0)
+                    active++;
+            }
+            return active;
         }
     }
 
@@ -442,6 +467,19 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
             _mainSource = null;
         }
 
+        // Release pooled overlapping one-shot voices
+        for (int i = 0; i < _oneShotHandles.Count; i++)
+        {
+            IntPtr h = _oneShotHandles[i];
+            if (h != IntPtr.Zero)
+            {
+                MiniAudioExNative.ma_ex_audio_source_stop(h);
+                MiniAudioExNative.ma_ex_audio_source_uninit(h);
+            }
+        }
+        _oneShotHandles.Clear();
+        _oneShotStealCursor = 0;
+
         // Stop receiving mixer change notifications.
         UnregisterMixerInstance();
 
@@ -532,27 +570,61 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
     }
 
     /// <summary>
-    /// Plays the given clip as a one-shot (fire and forget).
-    /// Note: This uses the main source, so it will interrupt currently playing audio.
+    /// Plays the given clip as an overlapping one-shot (fire and forget) using a pooled native
+    /// voice attached to this source's sound group, without interrupting the primary clip or
+    /// previously triggered one-shots (up to <see cref="MaxOneShotVoices"/> concurrent voices).
     /// </summary>
-    public void PlayOneShot(AudioClip clip)
+    public void PlayOneShot(AudioClip clip) => PlayOneShot(clip, 1.0f, 1.0f);
+
+    /// <summary>
+    /// Plays an overlapping one-shot with per-voice linear <paramref name="volumeScale"/> and
+    /// <paramref name="pitchScale"/> randomization.
+    /// </summary>
+    public void PlayOneShot(AudioClip clip, float volumeScale, float pitchScale = 1.0f)
     {
         if (_soundGroup.pointer == IntPtr.Zero || clip == null) return;
-        if (_mainSource == null || _mainSource.handle == IntPtr.Zero) return;
+        IntPtr voice = AcquireOneShotVoice();
+        if (voice == IntPtr.Zero) return;
 
-        // Stop current playback and reset
-        if (IsPlaying)
-        {
-            MiniAudioExNative.ma_ex_audio_source_stop(_mainSource.handle);
-            MiniAudioExNative.ma_ex_audio_source_set_pcm_position(_mainSource.handle, 0);
-        }
-
-        _mainSource.atEnd = false;
+        MiniAudioExNative.ma_ex_audio_source_set_loop(voice, 0);
+        MiniAudioExNative.ma_ex_audio_source_set_volume(voice, MathF.Max(0f, volumeScale));
+        MiniAudioExNative.ma_ex_audio_source_set_pitch(voice, MathF.Max(0.05f, pitchScale));
 
         if (clip.Handle != IntPtr.Zero)
-            MiniAudioExNative.ma_ex_audio_source_play_from_memory(_mainSource.handle, clip.Handle, clip.DataSize);
+            MiniAudioExNative.ma_ex_audio_source_play_from_memory(voice, clip.Handle, clip.DataSize);
         else
-            MiniAudioExNative.ma_ex_audio_source_play_from_file(_mainSource.handle, clip.FilePath, clip.StreamFromDisk ? (uint)1 : 0);
+            MiniAudioExNative.ma_ex_audio_source_play_from_file(voice, clip.FilePath, clip.StreamFromDisk ? (uint)1 : 0);
+    }
+
+    private IntPtr AcquireOneShotVoice()
+    {
+        // Reuse any idle voice first.
+        for (int i = 0; i < _oneShotHandles.Count; i++)
+        {
+            IntPtr existing = _oneShotHandles[i];
+            if (existing != IntPtr.Zero && MiniAudioExNative.ma_ex_audio_source_get_is_playing(existing) == 0)
+                return existing;
+        }
+
+        // Grow the pool up to MaxOneShotVoices.
+        if (_oneShotHandles.Count < MaxOneShotVoices && AudioContext.NativeContext != IntPtr.Zero)
+        {
+            IntPtr created = MiniAudioExNative.ma_ex_audio_source_init(AudioContext.NativeContext);
+            if (created != IntPtr.Zero)
+            {
+                MiniAudioExNative.ma_ex_audio_source_set_group(created, _soundGroup.pointer);
+                _oneShotHandles.Add(created);
+                return created;
+            }
+        }
+
+        // Pool full: round-robin steal oldest voice.
+        if (_oneShotHandles.Count == 0) return IntPtr.Zero;
+        IntPtr stolen = _oneShotHandles[_oneShotStealCursor % _oneShotHandles.Count];
+        _oneShotStealCursor = (_oneShotStealCursor + 1) % _oneShotHandles.Count;
+        MiniAudioExNative.ma_ex_audio_source_stop(stolen);
+        MiniAudioExNative.ma_ex_audio_source_set_pcm_position(stolen, 0);
+        return stolen;
     }
 
     #endregion

@@ -5,12 +5,35 @@ using System.Text.Json;
 
 namespace XEngine.Clay;
 
+/// <summary>How the source-unit conversion was obtained, independently of whether conversion was enabled.</summary>
+public enum SourceUnitOrigin
+{
+    /// <summary>The format reader did not supply source-unit information.</summary>
+    Unknown = 0,
+    /// <summary>Explicitly authored by the source file.</summary>
+    Declared = 1,
+    /// <summary>Specified by the format rather than an individual file.</summary>
+    FormatDefined = 2,
+    /// <summary>No source unit exists in the format; the importer assumes one metre.</summary>
+    Assumed = 3,
+    /// <summary>A file-specific declaration was absent; the importer used its own default.</summary>
+    Defaulted = 4,
+    /// <summary>The supplied conversion cannot be expressed as a finite, positive float.</summary>
+    Invalid = 5,
+}
+
 /// <summary>
 /// File-level metadata captured from the source: format identification, generator strings,
 /// copyright, and any unmodeled root extensions (e.g. VRM JSON).
 /// </summary>
 public sealed class ModelMetadata
 {
+    /// <summary>Metres per source unit, or null when not known or not a finite positive value.</summary>
+    public float? SourceUnitToMeters { get; init; }
+
+    /// <summary>How <see cref="SourceUnitToMeters"/> was determined.</summary>
+    public SourceUnitOrigin SourceUnitOrigin { get; init; }
+
     /// <summary>Short format token, e.g. <c>"gltf"</c>, <c>"glb"</c>, <c>"obj"</c>, <c>"fbx"</c>, <c>"vrm"</c>.</summary>
     public required string Format { get; init; }
 

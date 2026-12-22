@@ -38,6 +38,8 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice
     private readonly Dictionary<MetalGraphicsPipelineKey, nint> _graphicsPipelines = new();
     private readonly Dictionary<(MTLCompareFunction CompareFunction, bool DepthWriteEnabled), nint> _depthStencilStates = new();
     private readonly Dictionary<int, (nint Vertex, nint Fragment)> _shaderFunctions = new();
+    private readonly Dictionary<int, nint> _computeFunctions = new();
+    private readonly Dictionary<int, nint> _computePipelines = new();
     private readonly Dictionary<(int VertexLayoutId, int InstanceLayoutId, int ShaderVariantId), nint> _vertexDescriptors = new();
     private int _pipelineCacheHitCount;
     private int _pipelineCreateCount;
@@ -466,6 +468,9 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice
             VertexArrays.Clear();
             Framebuffers.Clear();
             ReleasePipelines_NoLock();
+            foreach (nint pipeline in _computePipelines.Values)
+                MetalNative.Release(pipeline);
+            _computePipelines.Clear();
             ReleaseDepthStencilStates_NoLock();
             foreach ((nint vertex, nint fragment) in _shaderFunctions.Values)
             {
@@ -475,6 +480,12 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice
                     MetalNative.Release(fragment);
             }
             _shaderFunctions.Clear();
+            foreach (nint function in _computeFunctions.Values)
+            {
+                if (function != 0)
+                    MetalNative.Release(function);
+            }
+            _computeFunctions.Clear();
             foreach (nint descriptor in _vertexDescriptors.Values)
                 MetalNative.Release(descriptor);
             _vertexDescriptors.Clear();

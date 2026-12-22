@@ -7,5 +7,5 @@ namespace XEngine.PostProcessing;
 public static class PostProcessRuntime
 {
     public const string PackageName = "com.xengine.postprocessing";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.2";
 }

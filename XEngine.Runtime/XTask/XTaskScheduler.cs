@@ -10,13 +10,14 @@ namespace XEngine.Async;
 /// <summary>
 /// Routes unobserved XTask exceptions. Sources that capture an exception whose result is never
 /// fetched (never awaited, or pooled-and-recycled before observation) publish through here so the
-/// exception is not silently swallowed. The host should subscribe to surface these in its logger.
+/// exception is not silently swallowed. The default handler logs through <see cref="Debug"/>;
+/// a host that wants different routing reassigns <see cref="UnobservedTaskException"/>.
 /// </summary>
 public static class XTaskScheduler
 {
     /// <summary>
-    /// Invoked when an XTask exception goes unobserved. Default handler is a no-op; the host
-    /// application should reassign this to route to its logger.
+    /// Invoked when an XTask exception goes unobserved. The default handler logs it as an
+    /// exception; a host that wants different routing reassigns this.
     /// </summary>
     public static Action<Exception>? UnobservedTaskException;
 
@@ -25,10 +26,21 @@ public static class XTaskScheduler
         UnobservedTaskException = DefaultUnobservedTaskException;
     }
 
-    private static void DefaultUnobservedTaskException(Exception ex)
+    /// <summary>
+    /// A fire-and-forget coroutine (<c>async XTaskVoid</c> ... <c>.Forget()</c>) that throws must not
+    /// vanish. With no host subscribed, a game's scene transition died right after the scene switch
+    /// and the player showed a black screen with nothing in the log.
+    /// </summary>
+    internal static void DefaultUnobservedTaskException(Exception ex)
     {
-        // Intentionally a no-op. This layer keeps no hard dependency on a logging subsystem; the
-        // host reassigns UnobservedTaskException to route unobserved exceptions to its logger.
+        try
+        {
+            Debug.LogException(ex);
+        }
+        catch
+        {
+            // Logging must never be what takes the process down.
+        }
     }
 
     /// <summary>Internal: publish an unobserved exception to <see cref="UnobservedTaskException"/>.</summary>

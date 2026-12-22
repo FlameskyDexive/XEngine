@@ -5,8 +5,10 @@ using System;
 
 using Silk.NET.Core.Contexts;
 using Silk.NET.Core.Native;
+using Silk.NET.GLFW;
 using Silk.NET.Vulkan;
 using Silk.NET.Windowing;
+using Silk.NET.Windowing.Glfw;
 
 using XEngine.Runtime.RHI;
 
@@ -17,6 +19,24 @@ namespace XEngine.Runtime.Backends.OpenGL;
 /// </summary>
 public sealed class SilkWindowSurface : IWindowSurface
 {
+    /// <summary>Creates a desktop GL window with sRGB-capable output. Call on the window thread;
+    /// shared contexts still require OpenGLGraphicsDevice.ExecuteWithContextReleased.</summary>
+    public static void InitializeWindow(IWindow window)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        if (window.API.API != ContextAPI.OpenGL || !GlfwWindowing.IsViewGlfw(window))
+        {
+            window.Initialize();
+            return;
+        }
+        // Silk has no sRGB WindowOptions field and leaves this GLFW hint intact.
+        // Scope it to this creation; do not reset unrelated process-wide hints.
+        var glfw = GlfwWindowing.GetExistingApi(window);
+        glfw.WindowHint(WindowHintBool.SrgbCapable, true);
+        try { window.Initialize(); }
+        finally { glfw.WindowHint(WindowHintBool.SrgbCapable, false); }
+    }
+
     private readonly IWindow _window;
     private int _swapInterval;
 

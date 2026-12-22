@@ -67,6 +67,7 @@ internal sealed class WebGPUTextureResource
 internal sealed class WebGPUVertexArrayResource
 {
     public uint VertexBuffer;
+    public uint[] VertexBuffers = [];
     public uint IndexBuffer;
     public uint InstanceBuffer;
     public VertexFormat Format = null!;

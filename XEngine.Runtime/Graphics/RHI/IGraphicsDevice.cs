@@ -20,6 +20,12 @@ public interface IGraphicsDevice : IDisposable
     bool IsDeviceLost => false;
 
     /// <summary>
+    /// True when the active default swapchain uses a hardware sRGB format (auto-encodes linear shader
+    /// output to display sRGB). Used when presenting Gamma-space UNORM color targets directly to the swapchain.
+    /// </summary>
+    bool IsSwapchainSrgb => false;
+
+    /// <summary>
     /// Bind to an optional window surface and finish device setup.
     /// Pass <c>null</c> for headless / Null backends.
     /// </summary>

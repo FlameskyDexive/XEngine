@@ -5,13 +5,13 @@ description: Control the live Frame Debugger via runtime_frame_debug (in-process
 
 # inspect-frame-debug
 
-Use when an AI needs a **Unity Frame Debugger-style** view of the running GPU command stream:
+Use when an AI needs a **Frame Debugger** view of the running GPU command stream:
 per-draw events nested under Camera / Pass / CommandBuffer, with sticky render-target / shader /
 texture state for the selected event.
 
 Requires the editor with `--serve`. Offline Host does **not** implement this tool.
 
-**Capture is scoped to game rendering by default** (Unity parity): Game view cameras, pipeline
+**Capture is scoped to game rendering by default**: Game view cameras, pipeline
 passes, and game UI. The editor's own Paper UI never enters the tree and is never truncated.
 **A Game view panel must be open** or the capture will be empty — open it first with
 `runtime_menu --action invoke --path "Window/General/Game"`.
@@ -19,7 +19,7 @@ passes, and game UI. The editor's own Paper UI never enters the tree and is neve
 This is complementary to [inspect-render-debug](../inspect-render-debug/SKILL.md) (CPU pass list /
 Features / Volumes). Frame Debugger is the per-draw GPU event log.
 
-**Enabling pauses play mode** (Unity behavior): gameplay Update stops so the captured frame
+**Enabling pauses play mode**: gameplay Update stops so the captured frame
 stays frozen while stepping events; rendering keeps running. Disable does not resume — unpause
 via the editor toolbar (or `Application.IsPaused = false`).
 
@@ -35,7 +35,7 @@ runtime_frame_debug --action status
 runtime_frame_debug --action refresh
 
 # Select leaf event N (0-based) — the PANEL preview shows the frame state at that event;
-# the Game view keeps showing the capture frame's FINAL image (Unity behavior)
+# the Game view keeps showing the capture frame's FINAL image
 runtime_frame_debug --action select --eventIndex 12
 
 # Debug mode: capture the whole frame including the editor's own UI

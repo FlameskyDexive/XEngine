@@ -29,6 +29,12 @@ internal sealed class ConvertCoordinateSystemStep : IPostProcess
 
     public void Execute(IntermediateScene scene, ImportContext context)
     {
+        if (scene.FbxAxes is { } axes && context.Settings.BakeAxisConversion is { } bake)
+        {
+            FbxAxisConversion.Apply(scene, axes, bake);
+            scene.SourceCoordinateSystem = CoordinateSystem.LeftHandedYUp;
+            return;
+        }
         if (scene.SourceCoordinateSystem == CoordinateSystem.LeftHandedYUp)
             return; // already in target convention
 
@@ -115,6 +121,7 @@ internal sealed class ConvertCoordinateSystemStep : IPostProcess
                 ConvertBinding(binding);
         }
 
+        SourceNormalTopology.FlipFbxPolygonWinding(scene);
         // After this step, the scene is in the target system.
         scene.SourceCoordinateSystem = CoordinateSystem.LeftHandedYUp;
     }
@@ -238,6 +245,7 @@ internal sealed class ConvertCoordinateSystemStep : IPostProcess
             foreach (var binding in anim.Bindings)
                 ConvertBindingYZ(binding);
         }
+        SourceNormalTopology.FlipFbxPolygonWinding(scene);
     }
 
     private static void ConvertBindingYZ(IntermediateAnimationBinding b)

@@ -14,7 +14,7 @@ public partial class AnimationClipEditorModel
 
     public bool AddGenericProperty(string path, string typeName, string property, float time)
     {
-        if (Clip == null || string.IsNullOrEmpty(property)) return false;
+        if (Clip == null || ClipIsReadOnly || !float.IsFinite(time) || string.IsNullOrEmpty(property)) return false;
         var g = Clip.FindGenericCurve(path, typeName, property);
         if (g == null)
         {
@@ -31,8 +31,9 @@ public partial class AnimationClipEditorModel
         if (IndexOfKeyNear(g.Curve, time) < 0)
         {
             float value = g.Curve.Keys.Count > 0 ? g.Curve.Evaluate(time) : 0f;
-            g.Curve.Keys.Add(new KeyFrame(time, value));
-            g.Curve.SmoothTangents(CurveTangent.Smooth);
+            bool boolean = IsBooleanBinding(path, typeName, property);
+            g.Curve.Keys.Add(boolean ? AnimationScalarBinding.NewBooleanKey(time, value) : new KeyFrame(time, value));
+            if (boolean) g.Curve.RecalculateNonFreeTangents(); else g.Curve.SmoothTangents(CurveTangent.Smooth);
         }
         ExpandDuration(time);
         BumpContent();
@@ -44,9 +45,11 @@ public partial class AnimationClipEditorModel
     {
         if (Clip == null) return;
         var gens = Clip.GenericCurves;
+        bool changed = false;
         for (int i = 0; i < gens.Count; i++)
         {
             var g = gens[i];
+            changed |= Observe(_genericObserved, i, g, g.Curve, g.Path, g.TypeName, g.Property);
             string loc = string.IsNullOrEmpty(g.Path) ? "(Root)" : g.Path;
             dest.Add(new PropertyRow
             {
@@ -62,6 +65,7 @@ public partial class AnimationClipEditorModel
                 Property = g.Property,
             });
         }
+        FinishObserving(_genericObserved, gens.Count, changed);
     }
 
     static string ShortType(string typeName)

@@ -30,12 +30,5 @@ public sealed class AnimatorOverrideController : AnimatorController
 
     /// <inheritdoc />
     public override List<AssetRef<AnimationClip>> GetClipReferences()
-    {
-        AnimatorController? src = Base.Res;
-        var refs = src != null ? src.GetClipReferences() : base.GetClipReferences();
-        var list = Overrides;
-        for (int i = 0; i < list.Count; i++)
-            refs.Add(list[i].To);
-        return refs;
-    }
+        => base.GetClipReferences();
 }

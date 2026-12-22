@@ -47,7 +47,7 @@ internal static class SdfScanlineGenerator
         if (shape == null)
             return false;
 
-        double s = font.ScaleForPixelHeight(baseSize); // pixels per font unit
+        double s = font.ScaleForSize(baseSize); // pixels per font unit
         if (s <= 0)
             return false;
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.2] - 2026-12-21
+
+- Pipeline references follow the engine's Standard Render Pipeline class rename
+  (`CommonRenderPipeline` -> `StandardRenderPipeline`) in `SkeletonRenderer`; no API or
+  behaviour change, and serialized data keeps loading through the engine's type aliases.
+
+## [0.2.1] - 2026-12-18
+
+- Pipeline references follow the engine's Common Render Pipeline (CRP) class rename
+  (`UniversalRenderPipeline` -> `CommonRenderPipeline`) in the runtime docs; no API or
+  behaviour change, and serialized data keeps loading through the engine's type aliases.
+
 ## [0.2.0] - 2026-09-08
 
 - npm registry distribution: published as `@xengine/spine` on npm-protocol registries (official

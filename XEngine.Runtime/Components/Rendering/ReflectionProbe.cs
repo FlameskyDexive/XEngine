@@ -6,6 +6,7 @@ using System;
 using XEngine.Echo;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.RHI;
 using XEngine.Vector;
 
 namespace XEngine.Runtime;
@@ -42,6 +43,18 @@ public sealed class ReflectionProbe : MonoBehaviour
     /// <summary>Face edge length for realtime capture / allocated cubemap.</summary>
     [SerializeField] public int Resolution = 128;
 
+    /// <summary>Y-axis cubemap rotation in degrees (matches global environment sky rotation).</summary>
+    [SerializeField] public float RotationY = 0f;
+
+    /// <summary>Optional HDR decode multiplier applied alongside <see cref="Intensity"/>.</summary>
+    [SerializeField] public float HdrDecodeMultiplier = 1f;
+
+    /// <summary>Near clip plane used when capturing faces in <see cref="RenderProbe"/>.</summary>
+    [SerializeField] public float NearClipPlane = 0.1f;
+
+    /// <summary>Far clip plane used when capturing faces in <see cref="RenderProbe"/>.</summary>
+    [SerializeField] public float FarClipPlane = 1000f;
+
     /// <summary>Baked or captured environment cubemap. Realtime <see cref="RenderProbe"/> fills this.</summary>
     [SerializeField] public AssetRef<Cubemap> Texture;
 
@@ -55,6 +68,14 @@ public sealed class ReflectionProbe : MonoBehaviour
     {
         if (!float.IsFinite(Intensity) || Intensity < 0f)
             Intensity = 1f;
+        if (!float.IsFinite(HdrDecodeMultiplier) || HdrDecodeMultiplier < 0f)
+            HdrDecodeMultiplier = 1f;
+        if (!float.IsFinite(RotationY))
+            RotationY = 0f;
+        if (!float.IsFinite(NearClipPlane) || NearClipPlane <= 0.001f)
+            NearClipPlane = 0.1f;
+        if (!float.IsFinite(FarClipPlane) || FarClipPlane <= NearClipPlane + 0.1f)
+            FarClipPlane = MathF.Max(NearClipPlane + 10f, 1000f);
         if (!float.IsFinite(BlendDistance) || BlendDistance < 0f)
             BlendDistance = 0f;
         Size = new Float3(
@@ -102,16 +123,99 @@ public sealed class ReflectionProbe : MonoBehaviour
         return 1f - Maths.Clamp(distance / BlendDistance, 0f, 1f);
     }
 
-    /// <summary>Allocates a mip cubemap when missing. GPU face capture is skipped while headless.</summary>
-    public bool RenderProbe()
+    /// <summary>
+    /// Captures all 6 environment faces around this probe and builds a GGX-prefiltered mip chain
+    /// when a live GPU device and owning <see cref="Scene"/> are present; otherwise allocates a
+    /// valid initialized mip cubemap for headless/offline callers.
+    /// </summary>
+    public bool RenderProbe() => RenderProbe(forceRecapture: false);
+
+    public bool RenderProbe(bool forceRecapture)
     {
         OnValidate();
-        if (Texture.Res != null)
+        Cubemap? cube = Texture.Res;
+        bool hasLiveGpu = Graphics.Device != null && Graphics.Device.Backend != GraphicsBackend.Null;
+        Scene? scene = GameObject?.Scene;
+
+        if (cube != null && !cube.IsDisposed && !forceRecapture && Mode == ReflectionProbeMode.Baked)
             return true;
 
-        var cube = new Cubemap((uint)Resolution, mipChain: true);
-        Texture = new AssetRef<Cubemap>(cube);
+        if (cube == null || cube.IsDisposed || cube.Size != (uint)Resolution || cube.MipLevels <= 1)
+        {
+            cube = new Cubemap((uint)Resolution, mipChain: true, TextureImageFormat.Short4);
+            Texture = new AssetRef<Cubemap>(cube);
+        }
+
+        if (!hasLiveGpu || scene == null)
+        {
+            // Headless or scene-less allocation: initialize all 6 faces & mips so no backend sees uninitialized storage.
+            var emptyFaces = new Float3[6][];
+            int count = Resolution * Resolution;
+            for (int f = 0; f < 6; f++)
+                emptyFaces[f] = new Float3[count];
+            CubemapPrefilter.PopulateCubemapFromFaces(cube, emptyFaces, CubemapConvolutionMode.None);
+            return true;
+        }
+
+        CaptureSixFacesAndPrefilter(scene, cube);
         return true;
+    }
+
+    private void CaptureSixFacesAndPrefilter(Scene scene, Cubemap targetCube)
+    {
+        uint res = (uint)Resolution;
+        int texelCount = (int)(res * res);
+        var faceRgb = new Float3[6][];
+        Float3 origin = Transform.Position;
+
+        using var captureRt = new RenderTexture(Resolution, Resolution, true, [TextureImageFormat.Float4]);
+        var camObj = new GameObject("__ReflectionProbeCaptureCamera");
+        var cam = camObj.AddComponent<Camera>();
+        cam.Target = captureRt;
+        cam.FieldOfView = 90f;
+        cam.NearClipPlane = NearClipPlane;
+        cam.FarClipPlane = FarClipPlane;
+        cam.ClearFlags = CameraClearFlags.Skybox;
+        cam.Pipeline = new StandardRenderPipeline();
+        var camData = camObj.AddComponent<StandardAdditionalCameraData>();
+        camData.RenderPostProcessing = false;
+        camData.RenderShadows = false;
+        camObj.Transform.Position = origin;
+        scene.Add(camObj);
+
+        try
+        {
+            float[] rawPixels = new float[texelCount * 4];
+            for (int face = 0; face < 6; face++)
+            {
+                Float3 forward = FaceForward(face);
+                Float3 up = FaceUp(face);
+                camObj.Transform.Rotation = Quaternion.LookRotation(forward, up);
+
+                Graphics.BeginFrame();
+                cam.Pipeline!.Render(cam, new RenderingData { SkipUI = true });
+                Graphics.EndFrameAndWait();
+
+                captureRt.MainTexture.GetData<float>(rawPixels.AsMemory());
+                var rgb = new Float3[texelCount];
+                for (int i = 0; i < texelCount; i++)
+                {
+                    int o = i * 4;
+                    rgb[i] = new Float3(
+                        float.IsFinite(rawPixels[o + 0]) ? MathF.Max(0f, rawPixels[o + 0]) : 0f,
+                        float.IsFinite(rawPixels[o + 1]) ? MathF.Max(0f, rawPixels[o + 1]) : 0f,
+                        float.IsFinite(rawPixels[o + 2]) ? MathF.Max(0f, rawPixels[o + 2]) : 0f);
+                }
+                faceRgb[face] = rgb;
+            }
+        }
+        finally
+        {
+            scene.Remove(camObj);
+            camObj.Dispose();
+        }
+
+        CubemapPrefilter.PopulateCubemapFromFaces(targetCube, faceRgb, CubemapConvolutionMode.Specular);
     }
 
     public static Float3 FaceForward(int face) => face switch

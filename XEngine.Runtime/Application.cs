@@ -280,7 +280,7 @@ public static class Application
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             return Path.Combine(home, "Library", "Application Support", company, product);
         }
-        if (OperatingSystem.IsAndroid())
+        if (RuntimeUtils.IsAndroid())
         {
             // Android: the host sets DataPath to the app's files dir; per the Android platform plan,
             // persistent data lives under {files}/{ProductName}. The native host should override
@@ -323,16 +323,16 @@ public static class Application
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             return Path.Combine(home, "Library", "Caches", company, product);
         }
+        if (RuntimeUtils.IsAndroid())
+        {
+            return Path.Combine(DataPath, "cache", product);
+        }
         if (OperatingSystem.IsLinux() || OperatingSystem.IsFreeBSD())
         {
             string xdg = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
             if (!string.IsNullOrEmpty(xdg)) return Path.Combine(xdg, company, product);
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             return Path.Combine(home, ".cache", company, product);
-        }
-        if (OperatingSystem.IsAndroid())
-        {
-            return Path.Combine(DataPath, "cache", product);
         }
         return Path.Combine(Path.GetTempPath(), company, product);
     }
@@ -353,7 +353,7 @@ public static class Application
         // iOS (and iOS-on-Mac Catalyst when reported as iOS) must be classified before macOS.
         // OperatingSystem.IsMacOS() is true for Catalyst; checking Mac first would mis-report iOS.
         if (OperatingSystem.IsIOS()) return ApplicationRuntimePlatform.iOS;
-        if (OperatingSystem.IsAndroid()) return ApplicationRuntimePlatform.Android;
+        if (RuntimeUtils.IsAndroid()) return ApplicationRuntimePlatform.Android;
         if (OperatingSystem.IsWindows()) return ApplicationRuntimePlatform.Windows;
         if (OperatingSystem.IsMacOS() || OperatingSystem.IsMacCatalyst()) return ApplicationRuntimePlatform.MacOS;
         if (OperatingSystem.IsLinux() || OperatingSystem.IsFreeBSD()) return ApplicationRuntimePlatform.Linux;

@@ -11,10 +11,11 @@ namespace XEngine.Editor.GUI.Registries;
 
 /// <summary>
 /// Visual style for an asset/file type in the browser: either a vector <see cref="IOrigamiIcon"/> or a
-/// short text <see cref="Badge"/> (e.g. "C#"), plus an accent <see cref="Color"/> used for the tinted
-/// thumbnail tile. Folders are <see cref="Bare"/> (no tile, just the icon).
-/// Bitmap type icons from <c>Resources/Icons/Types</c> set <see cref="PreserveIconColor"/> so they
-/// are not re-tinted by the tile accent.
+/// short text <see cref="Badge"/> (e.g. "C#"), plus an accent <see cref="Color"/> the icon is painted
+/// with. Folders are <see cref="Bare"/> (no tile, just the icon).
+/// Type icons are the duotone vector sources under <c>Resources/Icons/svg/Types</c> painted through
+/// <see cref="EditorVectorIcon"/>'s role map; <see cref="PreserveIconColor"/> stays false so the
+/// accent drives the two tones, and the thumbnail tile is drawn neutral.
 /// </summary>
 public readonly struct AssetTypeStyle
 {
@@ -35,9 +36,10 @@ public readonly struct AssetTypeStyle
 }
 
 /// <summary>
-/// Maps file extensions and engine type names to a <see cref="AssetTypeStyle"/>. Prefers Unity 4.7
-/// type-icon PNGs (copied into <c>Resources/Icons/Types</c>) and falls back to Font Awesome glyphs.
-/// Extend via <see cref="Register"/>.
+/// Maps file extensions and engine type names to a <see cref="AssetTypeStyle"/>. Prefers the
+/// XEngine-owned duotone vector type icons (<c>Resources/Icons/svg/Types</c>, provenance in
+/// <c>Resources/Icons/OWNED.md</c>) and falls back to Font Awesome glyphs. Extend via
+/// <see cref="Register"/>.
 /// </summary>
 public static class AssetTypeStyles
 {
@@ -51,15 +53,17 @@ public static class AssetTypeStyles
     {
         ["PrefabAsset"] = "PrefabNormal",
         ["Prefab"] = "PrefabNormal",
+        ["Scene"] = "SceneAsset",
+        ["SceneAsset"] = "SceneAsset",
         ["Model"] = "Mesh",
         ["NavMeshData"] = "NavMesh",
         ["NavMeshSurface"] = "NavMesh",
-        ["PhysicsMaterial"] = "PhysicMaterial",
         ["TimelineAsset"] = "Animation",
         ["ShaderGraphAsset"] = "Shader",
+        ["Shader"] = "Shader",
         ["VfxGraphAsset"] = "ParticleSystem",
-        ["UniversalRenderPipelineAsset"] = "Shader",
-        ["UniversalRenderData"] = "Shader",
+        ["StandardRenderPipelineAsset"] = "Shader",
+        ["StandardRenderData"] = "Shader",
         ["VolumeProfile"] = "ScriptableObject",
         ["PostProcessProfile"] = "ScriptableObject",
         ["BuildProfile"] = "EditorSettings",
@@ -69,9 +73,24 @@ public static class AssetTypeStyles
         ["SpriteShapeProfile"] = "Sprite",
         ["AssemblyDefinition"] = "ScriptableObject",
         ["AudioClip"] = "AudioClip",
+        ["FontAsset"] = "Font",
+        ["SpriteAtlas"] = "SpriteAtlas",
+        ["AudioMixer"] = "AudioMixer",
+        ["PhysicsMaterial"] = "PhysicMaterial",
+        ["PhysicsMaterial2D"] = "PhysicMaterial2D",
+        ["Avatar"] = "Avatar",
+        ["AvatarMask"] = "AvatarMask",
+        ["BlendTree"] = "BlendTree",
+        ["AnimatorOverrideController"] = "AnimatorOverrideController",
+        ["TransitionAsset"] = "Animation",
+        ["TransitionLibraryAsset"] = "Animation",
+        ["Preset"] = "ScriptableObject",
     };
 
     public static AssetTypeStyle Folder => TypeIcon("Folder", EditorIcons.Folder_I, Amber, bare: true);
+    public static AssetTypeStyle FolderOpen => TypeIcon("FolderOpen", EditorIcons.Folder_I, Amber, bare: true);
+    public static AssetTypeStyle FolderEmpty => TypeIcon("FolderEmpty", EditorIcons.Folder_I, Amber, bare: true);
+    public static AssetTypeStyle FolderFavorite => TypeIcon("FolderFavorite", EditorIcons.Star_I, Amber, bare: true);
     public static AssetTypeStyle Package => TypeIcon("Package", EditorIcons.Box_I, Purple, bare: true);
     public static AssetTypeStyle SubAsset => TypeIcon("GameObject", EditorIcons.Cube_I, Purple);
 
@@ -89,8 +108,8 @@ public static class AssetTypeStyles
             [".glsl"] = TypeIcon("CGProgram", EditorIcons.Bolt_I, Pink),
             [".hlsl"] = TypeIcon("CGProgram", EditorIcons.Bolt_I, Pink),
             [".compute"] = TypeIcon("ComputeShader", EditorIcons.Bolt_I, Pink),
-            [".shadergraph"] = TypeIcon("Shader", EditorIcons.Bolt_I, Pink),
-            [".vfx"] = TypeIcon("ParticleSystem", EditorIcons.Bolt_I, Pink),
+            [".shadergraph"] = TypeIcon("Shader", EditorIcons.Bolt_I, Pink, typeName: "ShaderGraphAsset"),
+            [".vfx"] = TypeIcon("ParticleSystem", EditorIcons.Bolt_I, Pink, typeName: "VfxGraphAsset"),
             // Textures / images.
             [".png"] = TypeIcon("Texture2D", EditorIcons.Image_I, Blue),
             [".jpg"] = TypeIcon("Texture2D", EditorIcons.Image_I, Blue),
@@ -109,6 +128,7 @@ public static class AssetTypeStyles
             [".material"] = TypeIcon("Material", EditorIcons.Palette_I, Pink),
             [".physicmaterial"] = TypeIcon("PhysicMaterial", EditorIcons.Palette_I, Orange),
             [".physicmaterial2d"] = TypeIcon("PhysicsMaterial2D", EditorIcons.Palette_I, Orange),
+            [".audiomixer"] = TypeIcon("AudioMixer", EditorIcons.Music_I, Cyan),
             // Meshes / models.
             [".fbx"] = TypeIcon("PrefabModel", EditorIcons.Cubes_I, Purple),
             [".obj"] = TypeIcon("Mesh", EditorIcons.Cubes_I, Purple),
@@ -135,16 +155,20 @@ public static class AssetTypeStyles
             [".overridecontroller"] = TypeIcon("AnimatorOverrideController", EditorIcons.Film_I, Cyan),
             [".motion"] = TypeIcon("BlendTree", EditorIcons.Film_I, Cyan),
             [".mask"] = TypeIcon("AvatarMask", EditorIcons.Film_I, Cyan),
-            [".timeline"] = TypeIcon("Animation", EditorIcons.Film_I, Cyan),
+            [".avatar"] = TypeIcon("Avatar", EditorIcons.Film_I, Cyan),
+            [".transition"] = TypeIcon("Animation", EditorIcons.Film_I, Cyan, typeName: "TransitionAsset"),
+            [".transitionlibrary"] = TypeIcon("Animation", EditorIcons.Film_I, Cyan, typeName: "TransitionLibraryAsset"),
+            [".timeline"] = TypeIcon("Animation", EditorIcons.Film_I, Cyan, typeName: "TimelineAsset"),
             // Rendering / engine assets.
             [".asset"] = TypeIcon("ScriptableObject", EditorIcons.FileLines_I, Gray),
+            [".preset"] = TypeIcon("ScriptableObject", EditorIcons.Sliders_I, Amber, typeName: "Preset"),
             [".pipeline"] = TypeIcon("Shader", EditorIcons.Palette_I, Pink),
             [".renderer"] = TypeIcon("Shader", EditorIcons.Palette_I, Pink),
             [".volumeprofile"] = TypeIcon("ScriptableObject", EditorIcons.Palette_I, Pink),
             [".postprofile"] = TypeIcon("ScriptableObject", EditorIcons.Palette_I, Pink),
-            [".buildprofile"] = TypeIcon("EditorSettings", EditorIcons.Hammer_I, Orange),
+            [".buildprofile"] = TypeIcon("EditorSettings", EditorIcons.Hammer_I, Orange, typeName: "BuildProfile"),
             [".navmesh"] = TypeIcon("NavMesh", EditorIcons.Map_I, Green),
-            [".inputactions"] = TypeIcon("ScriptableObject", EditorIcons.Keyboard_I, Blue),
+            [".inputactions"] = TypeIcon("ScriptableObject", EditorIcons.Keyboard_I, Blue, typeName: "InputActionMap"),
             [".terraindata"] = TypeIcon("TerrainData", EditorIcons.Mountain_I, Green),
             [".terrainlayer"] = TypeIcon("Terrain", EditorIcons.Mountain_I, Green),
             // 2D.
@@ -156,6 +180,7 @@ public static class AssetTypeStyles
             [".tilepalette"] = TypeIcon("Sprite", EditorIcons.Image_I, Blue),
             [".spriteshape"] = TypeIcon("Sprite", EditorIcons.Image_I, Blue),
             [".spritelibrary"] = TypeIcon("Sprite", EditorIcons.Image_I, Blue),
+            [".spriteatlas"] = TypeIcon("SpriteAtlas", EditorIcons.Images_I, Blue),
             // Data / text.
             [".json"] = TypeIcon("TextAsset", EditorIcons.Code_I, Gray),
             [".txt"] = TypeIcon("TextAsset", EditorIcons.FileLines_I, Gray),
@@ -183,20 +208,64 @@ public static class AssetTypeStyles
 
     private static readonly AssetTypeStyle _default = TypeIcon("DefaultAsset", EditorIcons.FileLines_I, Gray);
 
-    /// <summary>Build a style that prefers an embedded Unity type PNG and falls back to <paramref name="glyph"/>.</summary>
+    /// <summary>Accent hue + fallback glyph per canonical engine type name. The primary icon is the
+    /// matching duotone vector source (<c>svg/Types/&lt;name&gt;.svg</c>); the glyph only shows when
+    /// a source is missing.</summary>
+    private static readonly Dictionary<string, (Color color, IOrigamiIcon glyph)> TypeStyles =
+        new(System.StringComparer.OrdinalIgnoreCase)
+        {
+            ["Shader"] = (Pink, EditorIcons.Bolt_I),
+            ["CGProgram"] = (Pink, EditorIcons.Bolt_I),
+            ["ComputeShader"] = (Pink, EditorIcons.Bolt_I),
+            ["ParticleSystem"] = (Pink, EditorIcons.Bolt_I),
+            ["Material"] = (Pink, EditorIcons.Palette_I),
+            ["PhysicMaterial"] = (Orange, EditorIcons.Palette_I),
+            ["PhysicMaterial2D"] = (Orange, EditorIcons.Palette_I),
+            ["AudioClip"] = (Cyan, EditorIcons.Music_I),
+            ["AudioMixer"] = (Cyan, EditorIcons.Music_I),
+            ["AnimationClip"] = (Cyan, EditorIcons.Film_I),
+            ["AnimatorController"] = (Cyan, EditorIcons.Film_I),
+            ["AnimatorOverrideController"] = (Cyan, EditorIcons.Film_I),
+            ["BlendTree"] = (Cyan, EditorIcons.Film_I),
+            ["Avatar"] = (Cyan, EditorIcons.Film_I),
+            ["AvatarMask"] = (Cyan, EditorIcons.Film_I),
+            ["Animation"] = (Cyan, EditorIcons.Film_I),
+            ["Font"] = (Amber, EditorIcons.Font_I),
+            ["SceneAsset"] = (Amber, EditorIcons.Shapes_I),
+            ["PrefabNormal"] = (Blue, EditorIcons.Cube_I),
+            ["Texture2D"] = (Blue, EditorIcons.Image_I),
+            ["Cubemap"] = (Blue, EditorIcons.Image_I),
+            ["Sprite"] = (Blue, EditorIcons.Image_I),
+            ["SpriteAtlas"] = (Blue, EditorIcons.Images_I),
+            ["PrefabModel"] = (Purple, EditorIcons.Cubes_I),
+            ["Mesh"] = (Purple, EditorIcons.Cubes_I),
+            ["GameObject"] = (Purple, EditorIcons.Cube_I),
+            ["NavMesh"] = (Green, EditorIcons.Map_I),
+            ["TerrainData"] = (Green, EditorIcons.Mountain_I),
+            ["Terrain"] = (Green, EditorIcons.Mountain_I),
+            ["ScriptableObject"] = (Gray, EditorIcons.FileLines_I),
+            ["TextAsset"] = (Gray, EditorIcons.FileLines_I),
+            ["MetaFile"] = (Gray, EditorIcons.FileLines_I),
+            ["DefaultAsset"] = (Gray, EditorIcons.FileLines_I),
+            ["EditorSettings"] = (Orange, EditorIcons.Hammer_I),
+            ["MovieTexture"] = (Red, EditorIcons.Image_I),
+        };
+
+    /// <summary>Build a style that prefers the embedded vector type icon and falls back to <paramref name="glyph"/>.</summary>
     public static AssetTypeStyle UnityType(string pngStem, IOrigamiIcon glyph, Color color, bool bare = false)
         => TypeIcon(pngStem, glyph, color, bare);
 
-    private static AssetTypeStyle TypeIcon(string pngStem, IOrigamiIcon glyph, Color color, bool bare = false)
+    private static AssetTypeStyle TypeIcon(string pngStem, IOrigamiIcon glyph, Color color,
+        bool bare = false, string? typeName = null)
     {
-        IOrigamiIcon? bmp = TryUnityPng(pngStem);
+        IOrigamiIcon? icon = TryVectorIcon(pngStem, color);
         return new AssetTypeStyle
         {
-            Icon = bmp ?? glyph,
+            Icon = icon ?? glyph,
             Color = color,
             Bare = bare,
-            PreserveIconColor = bmp != null,
-            TypeName = pngStem,
+            PreserveIconColor = false,
+            TypeName = typeName ?? pngStem,
         };
     }
 
@@ -205,11 +274,15 @@ public static class AssetTypeStyles
     public static string? TypeNameForExtension(string extension)
         => extension != null && _map.TryGetValue(extension, out var style) ? style.TypeName : null;
 
-    private static IOrigamiIcon? TryUnityPng(string? stem)
+    private static IOrigamiIcon? TryVectorIcon(string? stem, Color accent)
     {
         if (string.IsNullOrEmpty(stem)) return null;
         string key = stem.Replace(" ", "", System.StringComparison.Ordinal);
-        return EditorPngIcon.TryLoad("Types." + key + ".png");
+        IOrigamiIcon? icon = EditorVectorIcon.TryLoad("Types." + key, accent);
+        if (icon == null && TypePngAliases.TryGetValue(key, out string? alias)
+            && !alias.Equals(key, System.StringComparison.Ordinal))
+            icon = EditorVectorIcon.TryLoad("Types." + alias, accent);
+        return icon;
     }
 
     /// <summary>Register (or override) the style for an extension (leading dot, e.g. ".prefab").</summary>
@@ -225,8 +298,12 @@ public static class AssetTypeStyles
     {
         if (!string.IsNullOrEmpty(extension) && _map.TryGetValue(extension, out var s))
         {
-            // `.asset` is a grab-bag of ScriptableObjects — prefer the concrete type icon when we have one.
-            if (extension.Equals(".asset", System.StringComparison.OrdinalIgnoreCase)
+            // `.asset` is a grab-bag of ScriptableObjects. Model files are also containers: a
+            // Project row for an embedded Mesh/Material/Animation must use the sub-resource type,
+            // while the root Model keeps its PrefabModel icon. Prefer only concrete sub-resource
+            // labels here so an FBX root is not silently changed to a Mesh tile.
+            if ((extension.Equals(".asset", System.StringComparison.OrdinalIgnoreCase)
+                    || IsConcreteSubResourceType(typeLabel))
                 && TryStyleFromTypeName(typeLabel, out var specific))
                 return specific;
             return s;
@@ -256,6 +333,39 @@ public static class AssetTypeStyles
         return _default;
     }
 
+    private static bool IsConcreteSubResourceType(string? typeLabel)
+    {
+        if (string.IsNullOrWhiteSpace(typeLabel)) return false;
+        string name = typeLabel!;
+        int dot = name.LastIndexOf('.');
+        if (dot >= 0 && dot < name.Length - 1) name = name[(dot + 1)..];
+        return name.Equals("Mesh", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Material", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Texture2D", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Texture3D", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Texture2DArray", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Cubemap", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("RenderTexture", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Sprite", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("AnimationClip", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("AnimatorController", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("AnimatorOverrideController", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Avatar", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("AvatarMask", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("BlendTree", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("AudioClip", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Font", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("FontAsset", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Shader", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ShaderGraphAsset", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Scene", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("SceneAsset", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("SpriteAtlas", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("AudioMixer", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("PhysicsMaterial", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("PhysicsMaterial2D", System.StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool TryStyleFromTypeName(string? typeLabel, out AssetTypeStyle style)
     {
         style = default;
@@ -264,18 +374,13 @@ public static class AssetTypeStyles
         int dot = name.LastIndexOf('.');
         if (dot >= 0 && dot < name.Length - 1) name = name[(dot + 1)..];
 
-        if (TypePngAliases.TryGetValue(name, out string? alias) && TryUnityPng(alias) is { } aliased)
-        {
-            style = new AssetTypeStyle { Icon = aliased, Color = Gray, PreserveIconColor = true };
-            return true;
-        }
+        string canonical = TypePngAliases.TryGetValue(name, out string? alias) ? alias : name;
+        if (!TypeStyles.TryGetValue(canonical, out var entry)) return false;
 
-        if (TryUnityPng(name) is { } exact)
-        {
-            style = new AssetTypeStyle { Icon = exact, Color = Gray, PreserveIconColor = true };
-            return true;
-        }
-
-        return false;
+        // Keep the canonical type label even when the vector source is absent. This is
+        // important for .asset files: Project search and Inspector headers must agree on the type
+        // before an importer has produced a concrete asset instance.
+        style = TypeIcon(canonical, entry.glyph, entry.color);
+        return true;
     }
 }

@@ -107,7 +107,27 @@
     <Setter Property="Foreground" Value="#FFCC7F" />
   </Style>
 
-  <!-- Release channel chips -->
+  <!-- Release lifecycle chips -->
+  <Style Selector="Border.chipChannelAlpha">
+    <Setter Property="Background" Value="#3A2A4A" />
+  </Style>
+  <Style Selector="Border.chipChannelAlpha TextBlock">
+    <Setter Property="Foreground" Value="#CDA9FF" />
+  </Style>
+  <Style Selector="Border.chipChannelBeta">
+    <Setter Property="Background" Value="#4A3517" />
+  </Style>
+  <Style Selector="Border.chipChannelBeta TextBlock">
+    <Setter Property="Foreground" Value="#FFCC7F" />
+  </Style>
+  <Style Selector="Border.chipChannelRelease">
+    <Setter Property="Background" Value="#173A5E" />
+  </Style>
+  <Style Selector="Border.chipChannelRelease TextBlock">
+    <Setter Property="Foreground" Value="#7FC4FF" />
+  </Style>
+
+  <!-- Legacy aliases retained for old templates and records. -->
   <Style Selector="Border.chipChannelPreview">
     <Setter Property="Background" Value="#3A2A4A" />
   </Style>

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(XEngineTargetFrameworksCompat)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>XEngine.$(AssemblyName)</PackageId>
+    <Title>XEngine.Drift</Title>
+  </PropertyGroup>
+
+</Project>

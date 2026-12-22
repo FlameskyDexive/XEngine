@@ -44,7 +44,7 @@ public partial class App
 
         // Load fonts from embedded resources
         var robotoFont = LoadFontResource(asm, "Fonts.Roboto.ttf");
-        var alamakFont = LoadFontResource(asm, "Fonts.Alamak.ttf");
+        var spaceGroteskFont = LoadFontResource(asm, "Fonts.SpaceGrotesk-Medium.ttf"); // Space Grotesk Medium (SIL OFL 1.1; licence text in Common/Fonts/LICENSE-SpaceGrotesk.txt and THIRD_PARTY_NOTICES.md) - replaces the unlicensed Alamak! demo font
 
         // Load texture from embedded resource
         object? wallTexture = LoadTextureResource(asm, "Textures.wall.png");
@@ -55,7 +55,7 @@ public partial class App
 
         _demos = new List<IDemo>
         {
-            new CanvasDemo(_canvas, wallTexture!, robotoFont!, alamakFont!),
+            new CanvasDemo(_canvas, wallTexture!, robotoFont!, spaceGroteskFont!),
             new SVGDemo(_canvas),
             new BenchmarkScene(_canvas, robotoFont!),
         };

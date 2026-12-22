@@ -52,18 +52,48 @@ public class AndroidBuildPipeline : BuildPipeline
         BuildProgress? progress = null,
         CancellationToken cancellation = default)
     {
+        var project = Project.Current;
+        if (project == null)
+            return Failure("No project open.", TimeSpan.Zero);
+
+        return await BuildAsync(
+                BuildInvocationContext.FromActive(project, settings, outputDirectory),
+                progress,
+                cancellation)
+            .ConfigureAwait(false);
+    }
+
+    public override async Task<BuildResult> BuildAsync(
+        BuildInvocationContext context,
+        BuildProgress? progress = null,
+        CancellationToken cancellation = default)
+    {
         var stopwatch = Stopwatch.StartNew();
         string? stagingDirectory = null;
         string? resolvedOutput = null;
         try
         {
-            var project = Project.Current;
-            if (project == null)
-                return Failure("No project open.", stopwatch.Elapsed);
+            var project = context.Project;
+            var settings = context.Settings;
+            string projectPath = project.RootPath;
+            string? outputDirectory = context.OutputDirectoryOverride;
 
-            AndroidBuildProfile profile = settings.GetProfile<AndroidBuildProfile>(GetType());
-            AndroidTrimmingReport.ValidateRequestedMode(profile.ManagedStripping);
-            ResolvedBuildOptions options = ResolvedBuildOptions.From(settings, outputDirectory);
+            AndroidBuildProfile profile = context.GetPlatformProfile<AndroidBuildProfile>(GetType());
+            if (profile.RuntimeBackend == AndroidRuntimeBackend.NativeAOT)
+            {
+                IReadOnlyList<string> nativeAotAbis = AndroidAbiMapper.NormalizeForNativeAot(profile.TargetAbis);
+                if (nativeAotAbis.Count != 1)
+                {
+                    return Failure(
+                        "Android NativeAOT currently packages one ABI per build. Select arm64-v8a or x86_64.",
+                        stopwatch.Elapsed);
+                }
+            }
+            else
+            {
+                AndroidTrimmingReport.ValidateRequestedMode(profile.ManagedStripping);
+            }
+            ResolvedBuildOptions options = context.Options;
             string rawOutput = options.OutputDirectory;
             string resolvedOutputPath = Path.IsPathRooted(rawOutput)
                 ? Path.GetFullPath(rawOutput)
@@ -88,7 +118,9 @@ public class AndroidBuildPipeline : BuildPipeline
                     stopwatch.Elapsed);
             }
 
-            string runtimeIdentifier = AndroidAbiMapper.ToRuntimeIdentifier(profile.TargetAbis[0]);
+            string runtimeIdentifier = profile.RuntimeBackend == AndroidRuntimeBackend.NativeAOT
+                ? AndroidAbiMapper.ToNativeAotRuntimeIdentifier(profile.TargetAbis[0])
+                : AndroidAbiMapper.ToRuntimeIdentifier(profile.TargetAbis[0]);
             string runtimePayloadDirectory = Path.Combine(
                 project.BuildTempPath,
                 "AndroidRuntime",
@@ -104,7 +136,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 AndroidManagedDependencyCollector.Collect(runtimePayloadDirectory, project);
 
             AssetCollector.CollectionResult assets = CollectAssets(
-                settings,
+                context,
                 progress,
                 assetBundleOnly: options.PackagingMode == XEngine.Runtime.AssetPackagingMode.AssetBundle);
             if (options.PackagingMode == XEngine.Runtime.AssetPackagingMode.Embedded)
@@ -154,10 +186,8 @@ public class AndroidBuildPipeline : BuildPipeline
                 .FirstOrDefault();
             progress?.Log("Preparing Android asset payload...", 0.16f);
             AndroidAssetPayload assetPayload = PrepareAssetPayload(
-                project,
-                settings,
+                context,
                 profile,
-                options,
                 assets,
                 defaultSceneGuid,
                 progress);
@@ -171,48 +201,91 @@ public class AndroidBuildPipeline : BuildPipeline
                 parent,
                 "." + Path.GetFileName(resolvedOutputPath) + ".xengine-android-" + Guid.NewGuid().ToString("N") + ".staging");
 
+            var projectOptions = new AndroidPlayerProjectOptions
+            {
+                ProjectName = productName,
+                ApplicationId = profile.ApplicationId,
+                ApplicationLabel = productName,
+                ApplicationIconPath = general?.ResolveApplicationIconPath(project),
+                VersionCode = profile.VersionCode,
+                VersionName = versionName,
+                MinSdkVersion = profile.MinSdkVersion,
+                TargetSdkVersion = profile.TargetSdkVersion,
+                ScreenOrientation = profile.ScreenOrientation,
+                ResizableActivity = profile.ResizableActivity,
+                AdditionalPermissions = profile.AdditionalPermissions,
+                OutputMode = profile.OutputMode,
+                ManagedStripping = profile.ManagedStripping,
+                TargetAbis = profile.TargetAbis,
+                ToolchainFingerprint = toolchain.Fingerprint,
+                ToolchainLockPath = lockPath,
+                JavaSdkRoot = toolchain.JavaSdkRoot,
+                AndroidSdkRoot = toolchain.AndroidSdkRoot,
+                AndroidNdkRoot = toolchain.AndroidNdkRoot,
+                ShaderVariants = shaderVariants,
+                ApprovedShaderVariantTrace = approvedShaderTrace,
+                ShaderPackageDirectory = shaderPackage.DirectoryPath,
+                AssetPayloadDirectory = assetPayload.RootDirectory,
+                EnableDevelopmentShaderTrace = options.Config == BuildConfiguration.Debug,
+                DefaultSceneGuid = defaultSceneGuid,
+                AssetPackagingMode = options.PackagingMode,
+                TrimmingReport = trimmingReport,
+                ManagedDependencies = managedDependencies,
+                ManagedTypeRoots = managedTypeRoots,
+                NativeLibraryRoot = AndroidRuntimePayloadBuilder.ResolveNativeLibraryRoot(project.RootPath),
+                PackageSizeBudget = AndroidPackageSizeBudget.FromMebibytes(
+                    profile.MaxPackageSizeMiB,
+                    profile.MaxManagedSizeMiB,
+                    profile.MaxNativeSizeMiB,
+                    profile.MaxAssetSizeMiB,
+                    profile.MaxShaderSizeMiB),
+            };
+
+            if (profile.RuntimeBackend == AndroidRuntimeBackend.NativeAOT)
+            {
+                progress?.Log("[Android] Generating standalone NativeAOT Android project...", 0.2f);
+                AndroidNativeAotProjectLayout nativeAotLayout = await AndroidNativeAotProjectGenerator.GenerateAsync(
+                    stagingDirectory,
+                    projectOptions,
+                    cancellation).ConfigureAwait(false);
+
+                AndroidPackageBuildResult? nativeAotPackage = null;
+                if (profile.OutputMode != AndroidOutputMode.ExportProject)
+                {
+                    progress?.Log($"[Android] Building NativeAOT {profile.OutputMode}...", 0.45f);
+                    nativeAotPackage = await new AndroidNativeAotPackageBuilder().BuildAsync(
+                        nativeAotLayout,
+                        toolchain,
+                        options.Config.ToString(),
+                        TimeSpan.FromMinutes(15),
+                        cancellation).ConfigureAwait(false);
+                    progress?.Log(
+                        $"[Android] Built NativeAOT {Path.GetFileName(nativeAotPackage.ArtifactPath)} " +
+                        $"({nativeAotPackage.ArtifactBytes} bytes, {string.Join(", ", nativeAotPackage.Verification)}).",
+                        0.9f);
+                }
+
+                PublishStaging(stagingDirectory, resolvedOutputPath);
+                stagingDirectory = null;
+                stopwatch.Stop();
+                progress?.Log("[Android] NativeAOT build complete.", Runtime.LogSeverity.Success);
+                return new BuildResult
+                {
+                    Success = true,
+                    OutputPath = resolvedOutputPath,
+                    Log = (nativeAotPackage?.BuildOutput ?? "Generated standalone Android NativeAOT project.") +
+                        Environment.NewLine +
+                        $"Android Vulkan shader package: {shaderPackage.ArtifactCount} artifacts, " +
+                        $"{shaderPackage.ArtifactBytes} bytes.",
+                    Duration = stopwatch.Elapsed,
+                    AssetCount = assetPayload.AssetCount,
+                };
+            }
+
             progress?.Log("[Android] Generating standalone .NET Android project...", 0.2f);
             AndroidPlayerProjectLayout layout = await AndroidPlayerProjectGenerator.GenerateAsync(
                 stagingDirectory,
-                new AndroidPlayerProjectOptions
-                {
-                    ProjectName = productName,
-                    ApplicationId = profile.ApplicationId,
-                    ApplicationLabel = productName,
-                    ApplicationIconPath = general?.ResolveApplicationIconPath(project),
-                    VersionCode = profile.VersionCode,
-                    VersionName = versionName,
-                    MinSdkVersion = profile.MinSdkVersion,
-                    TargetSdkVersion = profile.TargetSdkVersion,
-                    ScreenOrientation = profile.ScreenOrientation,
-                    ResizableActivity = profile.ResizableActivity,
-                    AdditionalPermissions = profile.AdditionalPermissions,
-                    OutputMode = profile.OutputMode,
-                    ManagedStripping = profile.ManagedStripping,
-                    TargetAbis = profile.TargetAbis,
-                    ToolchainFingerprint = toolchain.Fingerprint,
-                    ToolchainLockPath = lockPath,
-                    ShaderVariants = shaderVariants,
-                    ApprovedShaderVariantTrace = approvedShaderTrace,
-                    ShaderPackageDirectory = shaderPackage.DirectoryPath,
-                    AssetPayloadDirectory = assetPayload.RootDirectory,
-                    EnableDevelopmentShaderTrace = options.Config == BuildConfiguration.Debug,
-                    DefaultSceneGuid = defaultSceneGuid,
-                    AssetPackagingMode = options.PackagingMode,
-                    TrimmingReport = trimmingReport,
-                    ManagedDependencies = managedDependencies,
-                    ManagedTypeRoots = managedTypeRoots,
-                    NativeLibraryRoot = Path.GetFullPath(Path.Combine(
-                        Path.GetDirectoryName(AndroidRuntimePayloadBuilder.FindRuntimeProject(project.RootPath))!,
-                        "..",
-                        "Libraries")),
-                    PackageSizeBudget = AndroidPackageSizeBudget.FromMebibytes(
-                        profile.MaxPackageSizeMiB,
-                        profile.MaxManagedSizeMiB,
-                        profile.MaxNativeSizeMiB,
-                        profile.MaxAssetSizeMiB,
-                        profile.MaxShaderSizeMiB),
-                },
+                projectOptions,
                 cancellation).ConfigureAwait(false);
 
             AndroidPackageBuildResult? package = null;
@@ -404,14 +477,14 @@ public class AndroidBuildPipeline : BuildPipeline
     };
 
     private AndroidAssetPayload PrepareAssetPayload(
-        Project project,
-        BuildSettings settings,
+        BuildInvocationContext context,
         AndroidBuildProfile profile,
-        ResolvedBuildOptions options,
         AssetCollector.CollectionResult assets,
         Guid defaultSceneGuid,
         BuildProgress? progress)
     {
+        Project project = context.Project;
+        ResolvedBuildOptions options = context.Options;
         string root = Path.Combine(
             project.BuildTempPath,
             "AndroidAssets-" + Guid.NewGuid().ToString("N"));
@@ -430,33 +503,42 @@ public class AndroidBuildPipeline : BuildPipeline
 
         // A build profile can downgrade textures for this build alone (iteration builds), without
         // touching the .meta files that would otherwise force a project-wide reimport.
-        textureSettings = BuildProfileRegistry.GetActive(settings)?.Profile.AssetImportOverrides
+        textureSettings = context.Profile?.AssetImportOverrides
             .ApplyTo(textureSettings) ?? textureSettings;
         AndroidTextureVariantBuildPlan texturePlan = AndroidTexturePayloadEncoder.CreatePlan(
             project,
             assets.AllAssets,
             textureSettings,
-            AndroidTextureCapabilities.Baseline);
+            AndroidTextureCapabilities.Baseline,
+            context.CacheStore,
+            context.CacheSpec);
         // ForceUncompressed (and any ASTC miss) leaves the Color4b cache in place; still honour
         // MaxTextureSize so an iteration profile actually shrinks those payloads.
         BuildTexturePayloadDowngrader.MergeMissing(
             texturePlan.PayloadOverrides,
-            BuildTexturePayloadDowngrader.CreateOverrides(project, assets.AllAssets, textureSettings));
+            BuildTexturePayloadDowngrader.CreateOverrides(project, assets.AllAssets, textureSettings, context.CacheStore, context.CacheSpec));
+        // The variants contract must describe the bytes that are actually packaged. Entries that
+        // were only resized by the downgrader (RGBA32 fallback) still carried the source hash.
+        texturePlan.ReconcileResizedFallbackEntries();
 
+        bool compressMeshes = context.CompressMeshVertexData;
         int assetCount = options.PackagingMode switch
         {
-            XEngine.Runtime.AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, content, progress, texturePlan.PayloadOverrides),
+            XEngine.Runtime.AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, content, progress, texturePlan.PayloadOverrides, compressMeshes),
             XEngine.Runtime.AssetPackagingMode.XEnginePak => PackAssets(
                 assets.AllAssets,
                 content,
                 options.MaxPakSizeMB,
                 progress,
-                texturePlan.PayloadOverrides),
+                texturePlan.PayloadOverrides,
+                compressMeshes),
             XEngine.Runtime.AssetPackagingMode.AssetBundle => PackAssetBundles(
                 BuildTarget.Android,
                 content,
                 progress,
-                texturePlan.PayloadOverrides),
+                texturePlan.PayloadOverrides,
+                packedAssetGuids: null,
+                compressMeshes),
             _ => throw new InvalidOperationException(
                 $"Unsupported Android asset packaging mode: {options.PackagingMode}"),
         };
@@ -466,7 +548,7 @@ public class AndroidBuildPipeline : BuildPipeline
             assets.AllAssets,
             assets.ResourcesMap,
             defaultSceneGuid);
-        ExportSettings(settingsDirectory, progress);
+        ExportSettings(context, settingsDirectory, progress);
 
         int textureCount = AndroidTextureVariantManifest.Write(
             Path.Combine(settingsDirectory, AndroidTextureVariantManifest.FileName),
@@ -483,6 +565,7 @@ public class AndroidBuildPipeline : BuildPipeline
         else if (texturePlan.Etc2Encoder != null)
             encoderStatus = $"{texturePlan.Etc2Encoder.Id} {texturePlan.Etc2Encoder.Version}";
         progress?.Log($"Prepared Android texture variant contract ({textureCount} texture(s), {encoderStatus}).", 0.18f);
+        WarnWhenTexturesFallBackUncompressed(texturePlan, progress);
 
         AndroidPhysicalAssetPayload physicalPayload = AndroidAssetPayloadInspector.Inspect(
             root,
@@ -499,6 +582,37 @@ public class AndroidBuildPipeline : BuildPipeline
         string manifestPath = Path.Combine(root, "android-assets.json");
         WriteAndroidAssetManifest(manifestPath, root, options.PackagingMode);
         return new AndroidAssetPayload(root, manifestPath, assetCount);
+    }
+
+    /// <summary>
+    /// An unreachable encoder is not a build error: every texture silently ships as uncompressed
+    /// RGBA32, which can multiply the package size. Say so next to the build log instead of leaving
+    /// "encoder unavailable" as the only trace.
+    /// </summary>
+    internal static void WarnWhenTexturesFallBackUncompressed(
+        AndroidTextureVariantBuildPlan texturePlan,
+        BuildProgress? progress)
+    {
+        long fallbackBytes = 0;
+        int fallbackCount = 0;
+        for (int i = 0; i < texturePlan.Entries.Count; i++)
+        {
+            AndroidTextureVariantBuildEntry entry = texturePlan.Entries[i];
+            if (entry.EncodedPayload || !entry.IsFallback)
+                continue;
+            fallbackCount++;
+            fallbackBytes += entry.PackagedPayload?.LongLength ?? entry.SourcePayloadBytes;
+        }
+
+        if (fallbackCount == 0)
+            return;
+        string message =
+            $"[Android] Texture encoder unavailable: {fallbackCount} texture(s) ({fallbackBytes / (1024 * 1024)} MiB) ship as " +
+            "uncompressed RGBA32. Point XENGINE_ANDROID_ETC2COMP / XENGINE_ANDROID_ASTCENC at etc2comp / astcenc " +
+            "to package ETC2/ASTC.";
+        // The build window shows the progress entry; the engine log carries it to headless builds too.
+        progress?.Log(message, Runtime.LogSeverity.Warning);
+        Runtime.Debug.LogWarning(message);
     }
 
     private static void WriteAndroidAssetManifest(

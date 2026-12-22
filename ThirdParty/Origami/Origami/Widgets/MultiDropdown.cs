@@ -37,7 +37,10 @@ public sealed class MultiDropdownBuilder<T>
 
     private OrigamiVariant _variant = OrigamiVariant.Default;
     private bool _disabled;
+    private bool _readOnly;
+    private bool _explicitHeight;
     private Func<T, string>? _display;
+    private string? _triggerTextOverride;
     private Func<T, string>? _icon;
     private Func<T, string>? _secondary;
     private Func<T, bool>? _isEnabled;
@@ -53,6 +56,8 @@ public sealed class MultiDropdownBuilder<T>
     private string _placeholder = "Select...";
     private string _emptyText = "No results";
     private float _itemHeight = 24f;
+    private bool _explicitItemHeight;
+    private OrigamiPopupListStyle? _listStyleOverride;
     private UnitValue _width = UnitValue.Stretch();
     private float _height = 32f;
     private int _summaryItemLimit = 2;
@@ -82,18 +87,24 @@ public sealed class MultiDropdownBuilder<T>
     public MultiDropdownBuilder<T> Danger() => Variant(OrigamiVariant.Danger);
     public MultiDropdownBuilder<T> Info() => Variant(OrigamiVariant.Info);
     public MultiDropdownBuilder<T> Subtle() => Variant(OrigamiVariant.Subtle);
+    public MultiDropdownBuilder<T> Disabled(bool disabled = true) { _disabled = disabled; return this; }
+    public MultiDropdownBuilder<T> ReadOnly(bool readOnly = true) { _readOnly = readOnly; return this; }
 
     // ── Sizing ─────────────────────────────────────────────────────────
 
     public MultiDropdownBuilder<T> Width(UnitValue width) { _width = width; return this; }
-    public MultiDropdownBuilder<T> Height(float height) { _height = MathF.Max(16, height); return this; }
-    public MultiDropdownBuilder<T> ItemHeight(float h) { _itemHeight = MathF.Max(16, h); return this; }
+    public MultiDropdownBuilder<T> Height(float height) { _height = MathF.Max(16, height); _explicitHeight = true; return this; }
+    public MultiDropdownBuilder<T> ItemHeight(float h) { _itemHeight = MathF.Max(16, h); _explicitItemHeight = true; return this; }
     public MultiDropdownBuilder<T> MaxHeight(float h) { _maxHeight = MathF.Max(64, h); return this; }
     public MultiDropdownBuilder<T> PopoverWidth(float w) { _popoverWidth = MathF.Max(80, w); return this; }
+    /// <summary>Override this dropdown's open-list presentation without changing its theme.</summary>
+    public MultiDropdownBuilder<T> PopupListStyle(OrigamiPopupListStyle style) { _listStyleOverride = style; return this; }
 
     // ── Item rendering ─────────────────────────────────────────────────
 
     public MultiDropdownBuilder<T> Display(Func<T, string> display) { _display = display; return this; }
+    /// <summary>Override only the closed trigger text; popover rows still use <see cref="Display"/>.</summary>
+    public MultiDropdownBuilder<T> TriggerText(string text) { _triggerTextOverride = text ?? string.Empty; return this; }
     public MultiDropdownBuilder<T> Icon(Func<T, string> icon) { _icon = icon; return this; }
     public MultiDropdownBuilder<T> Secondary(Func<T, string> secondary) { _secondary = secondary; return this; }
     public MultiDropdownBuilder<T> IsItemEnabled(Func<T, bool> isEnabled) { _isEnabled = isEnabled; return this; }
@@ -128,7 +139,8 @@ public sealed class MultiDropdownBuilder<T>
 
     public void Show()
     {
-        if (Origami.IsReadOnly) _disabled = true;
+        bool editable = !_disabled && !_readOnly && !Origami.IsReadOnly;
+        float height = PopupFieldInternal.ResolveHeight(_theme, _height, _explicitHeight);
         var ramp = _theme.Get(_variant);
         var ink = _theme.Ink;
         var font = _theme.Font;
@@ -136,39 +148,49 @@ public sealed class MultiDropdownBuilder<T>
         var disp = _display ?? (t => t?.ToString() ?? string.Empty);
 
         bool isEmpty = _selected.Count == 0;
-        string triggerText = BuildSummary(disp, isEmpty);
+        string triggerText = _triggerTextOverride ?? BuildSummary(disp, isEmpty);
 
         ElementHandle trigHandle = default;
+        PopupEditPermission permission = default;
 
         bool subtle = _variant == OrigamiVariant.Subtle;
         Color trigBg = subtle ? Color.Transparent : _theme.Field;
         Color trigBorder = subtle ? Color.Transparent : _theme.BorderSoft;
         Color trigBorderHover = _theme.BorderStrong;
-        // Flex-wrap field (prototype .w2field: height auto, minHeight 32, padding 4, gap 4).
         var trigger = _paper.Row(_id)
-            .Width(_width).Height(UnitValue.Auto).MinHeight(_height)
-            .WrapContent().RowBetween(4).Padding(4, 4, 4, 4)
-            .BackgroundColor(trigBg)
-            .BorderColor(trigBorder).BorderWidth(1)
-            .Hovered.BorderColor(trigBorderHover).End()
-            .Rounded(_theme.Metrics.Rounding)
             .OnClick(e =>
             {
-                bool cur = _paper.GetElementStorage(trigHandle, DropdownInternal.KeyOpen, false);
-                _paper.SetElementStorage(trigHandle, DropdownInternal.KeyOpen, !cur);
+                if (!permission.TryGetEditableTrigger(out var current)) return;
+                bool cur = _paper.GetElementStorage(current, DropdownInternal.KeyOpen, false);
+                _paper.SetElementStorage(current, DropdownInternal.KeyOpen, !cur);
             });
+        DropdownInternal.ObserveTriggerWidth(trigger);
+        if (_theme.PopupFields is { } frameStyle)
+            PopupFieldInternal.ConfigureFrame(trigger, _width, height, frameStyle);
+        else
+            trigger.Width(_width).Height(UnitValue.Auto).MinHeight(height)
+                .WrapContent().RowBetween(4).Padding(4, 4, 4, 4)
+                .BackgroundColor(trigBg).BorderColor(trigBorder).BorderWidth(1)
+                .Hovered.BorderColor(trigBorderHover).End().Rounded(_theme.Metrics.Rounding);
+        if (!editable) trigger.IsNotFocusable();
 
         using (trigger.Enter())
         {
             trigHandle = _paper.CurrentParent;
+            permission = PopupEditPermission.Capture(_paper, trigHandle, editable);
             bool isOpen = _paper.GetElementStorage(trigHandle, DropdownInternal.KeyOpen, false);
             isOpen = DropdownInternal.HandleCloseInteraction(_paper, trigHandle, isOpen);
+            if (_theme.PopupFields is { } stateStyle)
+                PopupFieldInternal.ApplyState(trigger, _paper, stateStyle, editable, subtle);
 
             if (_customTrigger != null)
             {
                 var ctx = new DropdownTriggerContext(isOpen, triggerText, isEmpty, ramp, ink, _theme);
+                using var readOnly = Origami.BeginReadOnlyScope(!editable);
                 _customTrigger(ctx);
             }
+            else if (_theme.PopupFields is { } bodyStyle)
+                PopupFieldInternal.DrawBody(_paper, _id, _theme, bodyStyle, triggerText, isEmpty, editable);
             else if (font != null)
             {
                 // Selected values render as removable chips (prototype .w2chip) that wrap onto new
@@ -179,7 +201,12 @@ public sealed class MultiDropdownBuilder<T>
                     foreach (var item in _selected)
                     {
                         var captured = item;
-                        MultiChip($"{_id}_chip_{ci}", disp(item), () => { _selected.Remove(captured); _setter(_selected.ToList()); });
+                        MultiChip($"{_id}_chip_{ci}", disp(item), () =>
+                        {
+                            if (!permission.TryGetEditableTrigger(out _)) return;
+                            _selected.Remove(captured);
+                            _setter(_selected.ToList());
+                        });
                         ci++;
                     }
                 }
@@ -198,13 +225,12 @@ public sealed class MultiDropdownBuilder<T>
 
             if (isOpen)
             {
-                DropdownInternal.RenderBackdrop(_paper, $"{_id}_bd", trigHandle, dim: false);
-
                 var p = new DropdownInternal.PopoverParams<T>
                 {
                     Paper = _paper,
                     Id = _id,
                     Theme = _theme,
+                    ListStyleOverride = _listStyleOverride,
                     Variant = _variant,
                     Items = _items,
                     Display = disp,
@@ -214,6 +240,7 @@ public sealed class MultiDropdownBuilder<T>
                     IsSelected = item => _selected.Contains(item),
                     OnItemClick = (idx, item) =>
                     {
+                        if (!permission.TryGetEditableTrigger(out _)) return;
                         if (_selected.Contains(item)) _selected.Remove(item);
                         else _selected.Add(item);
                         _setter(_selected.ToList());
@@ -226,14 +253,13 @@ public sealed class MultiDropdownBuilder<T>
                     SearchFilter = _searchFilter,
                     PageSize = _pageSize,
                     MaxHeight = _maxHeight,
-                    ItemHeight = _itemHeight,
+                    ItemHeight = (_listStyleOverride ?? _theme.PopupLists)?.ResolveItemHeight(_itemHeight, _explicitItemHeight) ?? _itemHeight,
                     EmptyText = _emptyText,
                     TriggerHandle = trigHandle,
-                    TriggerWidth = trigHandle.Data.LayoutRect.Size.X > 0
-                        ? (float)trigHandle.Data.LayoutRect.Size.X
-                        : 200f,
+                    TriggerWidth = DropdownInternal.ResolveTriggerWidth(_paper, trigHandle, _width),
                     PopoverWidth = _popoverWidth,
-                    TriggerHeight = _height,
+                    TriggerTop = DropdownInternal.ResolveTriggerTop(_paper, trigHandle),
+                    TriggerHeight = DropdownInternal.ResolveTriggerHeight(_paper, trigHandle, height),
                 };
                 DropdownInternal.RenderPopover(p);
             }

@@ -66,12 +66,43 @@ public sealed class OrigamiTheme
     /// standalone menu geometry, palette and persistent toggle behavior.</summary>
     public OrigamiMenuStyle? Menus;
 
+    /// <summary>Opt-in checkbox chrome and default boolean presentation for editor hosts.</summary>
+    public OrigamiCheckboxStyle? Checkboxes;
+    public IOrigamiCheckboxIcons? CheckboxIcons;
+    /// <summary>Optional host-supplied disclosure images for Foldout controls.</summary>
+    public IOrigamiFoldoutIcons? FoldoutIcons;
+    public OrigamiSegmentedTabStyle? SegmentedTabs;
+    /// <summary>Optional compact closed popup fields. Null preserves standalone triggers.</summary>
+    public OrigamiPopupFieldStyle? PopupFields;
+    public IOrigamiPopupIcons? PopupIcons;
+    /// <summary>Optional open dropdown list presentation. Null retains standalone rows.</summary>
+    public OrigamiPopupListStyle? PopupLists;
+
     /// <summary>Dock tab-bar strip and the shell toolbar band (near-black in Unity 6 dark; the active
     /// tab on it reads as the brightest surface).</summary>
     public Color TabStrip;
 
     /// <summary>Active dock tab fill — sits on <see cref="TabStrip"/> and reads lighter than it.</summary>
     public Color TabActive;
+    /// <summary>Optional host-owned Dock tab state colors. Null preserves standalone fallback behavior.</summary>
+    public OrigamiDockTabStyle? DockTabs;
+    public OrigamiDockTabScrollStyle? DockTabScroll;
+    /// <summary>Optional host-owned Project content grid/list state colors.</summary>
+    public OrigamiProjectContentStyle? ProjectContent;
+    /// <summary>Optional host-owned Hierarchy tree/chrome state colors.</summary>
+    public OrigamiHierarchyStyle? Hierarchy;
+    /// <summary>Optional host-owned Scene view toolbar/chrome style.</summary>
+    public OrigamiSceneViewStyle? SceneView;
+    /// <summary>Optional host-owned Game view toolbar/chrome style.</summary>
+    public OrigamiGameViewStyle? GameView;
+    /// <summary>Optional host-owned Console toolbar/list/detail chrome style.</summary>
+    public OrigamiConsoleStyle? Console;
+    /// <summary>Optional host-owned Animation/Animator/timeline and preview chrome style.</summary>
+    public OrigamiAnimationChromeStyle? AnimationChrome;
+    /// <summary>Optional host-owned asset Inspector section, preview and empty-state chrome.</summary>
+    public OrigamiAssetInspectorStyle? AssetInspector;
+    /// <summary>Optional host-owned Project Settings and Package Manager chrome.</summary>
+    public OrigamiSettingsChromeStyle? SettingsChrome;
 
     /// <summary>Soft hairline border / divider (very low alpha).</summary>
     public Color BorderSoft;
@@ -170,8 +201,25 @@ public sealed class OrigamiTheme
         Field = Field,
         Popover = Popover,
         Menus = Menus,
+        Checkboxes = Checkboxes,
+        CheckboxIcons = CheckboxIcons,
+        FoldoutIcons = FoldoutIcons,
+        SegmentedTabs = SegmentedTabs,
+        PopupFields = PopupFields,
+        PopupIcons = PopupIcons,
+        PopupLists = PopupLists,
         TabStrip = TabStrip,
         TabActive = TabActive,
+        DockTabs = DockTabs,
+        DockTabScroll = DockTabScroll,
+        ProjectContent = ProjectContent,
+        Hierarchy = Hierarchy,
+        SceneView = SceneView,
+        GameView = GameView,
+        Console = Console,
+        AnimationChrome = AnimationChrome,
+        AssetInspector = AssetInspector,
+        SettingsChrome = SettingsChrome,
         BorderSoft = BorderSoft,
         BorderStrong = BorderStrong,
         Shadow = Shadow,
@@ -208,8 +256,25 @@ public sealed class OrigamiTheme
         Field = OrigamiRamp.LerpColor(a.Field, b.Field, t),
         Popover = OrigamiRamp.LerpColor(a.Popover, b.Popover, t),
         Menus = OrigamiMenuStyle.Lerp(a.Menus, b.Menus, t),
+        Checkboxes = OrigamiCheckboxStyle.Lerp(a.Checkboxes, b.Checkboxes, t),
+        CheckboxIcons = b.CheckboxIcons,
+        FoldoutIcons = b.FoldoutIcons,
+        SegmentedTabs = b.SegmentedTabs,
+        PopupFields = OrigamiPopupFieldStyle.Lerp(a.PopupFields, b.PopupFields, t),
+        PopupIcons = t < .5f ? a.PopupIcons : b.PopupIcons,
+        PopupLists = OrigamiPopupListStyle.Lerp(a.PopupLists, b.PopupLists, t),
         TabStrip = OrigamiRamp.LerpColor(a.TabStrip, b.TabStrip, t),
         TabActive = OrigamiRamp.LerpColor(a.TabActive, b.TabActive, t),
+        DockTabs = OrigamiDockTabStyle.Lerp(a.DockTabs, b.DockTabs, t),
+        DockTabScroll = t < .5f ? a.DockTabScroll : b.DockTabScroll,
+        ProjectContent = OrigamiProjectContentStyle.Lerp(a.ProjectContent, b.ProjectContent, t),
+        Hierarchy = OrigamiHierarchyStyle.Lerp(a.Hierarchy, b.Hierarchy, t),
+        SceneView = OrigamiSceneViewStyle.Lerp(a.SceneView, b.SceneView, t),
+        GameView = OrigamiGameViewStyle.Lerp(a.GameView, b.GameView, t),
+        Console = OrigamiConsoleStyle.Lerp(a.Console, b.Console, t),
+        AnimationChrome = OrigamiAnimationChromeStyle.Lerp(a.AnimationChrome, b.AnimationChrome, t),
+        AssetInspector = OrigamiAssetInspectorStyle.Lerp(a.AssetInspector, b.AssetInspector, t),
+        SettingsChrome = OrigamiSettingsChromeStyle.Lerp(a.SettingsChrome, b.SettingsChrome, t),
         BorderSoft = OrigamiRamp.LerpColor(a.BorderSoft, b.BorderSoft, t),
         BorderStrong = OrigamiRamp.LerpColor(a.BorderStrong, b.BorderStrong, t),
         Shadow = OrigamiRamp.LerpColor(a.Shadow, b.Shadow, t),
@@ -229,39 +294,144 @@ public sealed class OrigamiTheme
     };
 
     /// <summary>
-    /// Standalone defaults — Unity 6 Professional Dark: opaque charcoal chrome, blue selection.
-    /// Used when no host has called <see cref="Origami.SetTheme"/>.
+    /// Standalone defaults — Unity 7.0 Beta (7000.0.0b1) DefaultCommonDark USS palette:
+    /// obsidian #141414 shell/tab-strip, #323232 panel bodies &amp; active tabs, #282828 zebra/secondary,
+    /// #232323 inputs, #505050 buttons, #0E548A selection blue, #191919 dark popups.
     /// </summary>
-    public static OrigamiTheme CreateDefaults() => new()
-    {
-        // Neutral: C100 void, C200 widget track, C300 tab/header #454545, C400 body #383838.
-        Neutral = Ramp("#1E1E1E", "#2A2A2A", "#454545", "#383838", "#3F3F3F", "#4A4A4A", "#565656"),
-        // Primary = Unity hierarchy selection blue (#2C5D87 at C500).
-        Primary = Ramp("#1A3348", "#1E3D54", "#244A66", "#285574", "#2C5D87", "#3A73A0", "#5A92B8"),
-        Blue = Ramp("#1A2A3D", "#1E3354", "#26487A", "#2F5C9D", "#3A71D1", "#5588DD", "#7BA8E6"),
-        Red = Ramp("#3A1818", "#5A2424", "#8C3434", "#B04444", "#E05555", "#E87878", "#F0A0A0"),
-        Green = Ramp("#0F1F15", "#162C20", "#1F4530", "#2D6446", "#4ADE80", "#78E6A0", "#AAF0C3"),
-        Amber = Ramp("#1F1808", "#3A2A10", "#5C4017", "#825C28", "#FBBF24", "#FCD060", "#FAE0A0"),
-        // Ink: C300 muted, C500 primary labels #D4D4D4. C300/C400 are brightness-tuned for
-        // SDF grayscale text on #383838 surfaces (2026-08 clarity pass): low-contrast gray
-        // body text was the dominant remaining "blurry" complaint after edge fixes.
-        Ink = Ramp("#5A5A5A", "#787878", "#A6A6A6", "#CACACA", "#D4D4D4", "#E8E8E8", "#FFFFFF"),
+    public static OrigamiTheme CreateDefaults() => CreateUnity7Dark();
 
-        Glass = Hex("#454545"),
-        Field = Hex("#282828"),
-        Popover = Hex("#3C3C3C"),
-        // Dock tab bars / shell toolbar strip and the active tab on them, sampled from
-        // Unity 6.7 (2026-09 parity pass): near-black strip, active tab as the brightest
-        // surface on it — the inverse of the old #454545-bar-with-darker-tab arrangement.
+    /// <summary>Unity 7.0 Beta (7000.0.0b1) DefaultCommonDark palette.</summary>
+    public static OrigamiTheme CreateUnity7Dark() => new()
+    {
+        // Neutral: C100 void/border #141414, C200 input/track #232323, C300 titlebar #3E3E3E,
+        // C400 body #323232, C500 raised/hover #3C3C3C, C600 button #505050, C700 button-hover #646464.
+        Neutral = Ramp("#141414", "#232323", "#3E3E3E", "#323232", "#3C3C3C", "#505050", "#646464"),
+        // Primary = Unity 7.0 Beta highlight blue (#0E548A at C500, focus border #68AEE2 at C700).
+        Primary = Ramp("#07243D", "#0A3354", "#0C436F", "#0D4C7D", "#0E548A", "#2C70A8", "#68AEE2"),
+        Blue = Ramp("#1A2A3D", "#1E3354", "#26487A", "#2F5C9D", "#3A71D1", "#5588DD", "#7DA0FF"),
+        Red = Ramp("#3A1414", "#5A1818", "#8C1E1E", "#B02020", "#D32222", "#E55353", "#F09090"),
+        Green = Ramp("#0F1F15", "#162C20", "#1F4530", "#2D6446", "#4ADE80", "#78E6A0", "#AAF0C3"),
+        Amber = Ramp("#1F1804", "#3A2A08", "#6E5208", "#B38A04", "#F4BC02", "#FCD040", "#FAE080"),
+        // Ink: C300 muted #A6A6A6, C400 window-text #BDBDBD, C500 default-text #D2D2D2, C600 button #DCDCDC.
+        Ink = Ramp("#5A5A5A", "#7A7A7A", "#A6A6A6", "#BDBDBD", "#D2D2D2", "#DCDCDC", "#FFFFFF"),
+
+        Glass = Hex("#3E3E3E"),
+        Field = Hex("#232323"),
+        Popover = Hex("#191919"),
         TabStrip = Hex("#141414"),
-        TabActive = Hex("#3C3C3C"),
-        BorderSoft = Hex("#191919"),
+        TabActive = Hex("#323232"),
+        DockTabs = new OrigamiDockTabStyle(
+            Hex("#3C3C3C"), Hex("#A6A6A6"), Hex("#DCDCDC"), Hex("#DCDCDC"),
+            Hex("#0E548A"), Hex("#141414"), Hex("#0E548A")),
+        ProjectContent = new OrigamiProjectContentStyle(
+            Hex("#323232"), Hex("#282828"), Hex("#3C3C3C"),
+            Color.FromArgb(15, 255, 255, 255), Color.FromArgb(24, 255, 255, 255),
+            Color.FromArgb(220, 14, 84, 138), Hex("#BDBDBD"), Hex("#FFFFFF"),
+            Hex("#7DA0FF"), Color.FromArgb(24, 14, 84, 138), Hex("#A6A6A6")),
+        Hierarchy = new OrigamiHierarchyStyle(
+            Hex("#323232"), Hex("#282828"), Hex("#232323"), Hex("#323232"),
+            Hex("#141414"), Color.FromArgb(15, 255, 255, 255), Hex("#7DA0FF"),
+            Hex("#FFBFBF")),
+        SceneView = new OrigamiSceneViewStyle(
+            Hex("#323232"), Hex("#505050"), Hex("#646464"), Hex("#0E548A"),
+            Hex("#2C70A8"), Color.FromArgb(90, 255, 255, 255), 20f, 6f, 3f),
+        GameView = new OrigamiGameViewStyle(
+            Hex("#323232"), Hex("#505050"), Hex("#646464"), 23f, 18f),
+        Console = new OrigamiConsoleStyle(
+            Hex("#323232"), Color.FromArgb(15, 255, 255, 255), Hex("#505050"), Hex("#141414"),
+            Hex("#282828"), Hex("#323232"), Hex("#0E548A"), Hex("#D2D2D2"), Hex("#FFFFFF"),
+            Hex("#505050"), Hex("#282828"), Hex("#D2D2D2"), Hex("#7DA0FF"), Hex("#A6A6A6"),
+            Hex("#141414"), Hex("#0E548A"), 23f, 18f, 1f, 1f, 11f, 12f, 12f, 20f, 3f,
+            16f, 32f, 4f, 8f, 24f, 40f, 5f, 16f, 10f, 6f, 5f, 2f, 14f, 4f, 60f, 60f,
+            54f, 16f, 420f, 60f, 300f, 10f, 115),
+        AnimationChrome = new OrigamiAnimationChromeStyle(
+            Hex("#323232"), Hex("#282828"), Hex("#323232"), Hex("#282828"),
+            Hex("#0E548A"), Hex("#9E2A2B"), Hex("#323232"), Hex("#141414"),
+            Hex("#C4C4C4"), Color.Black, Hex("#282828"), Hex("#141414"),
+            Hex("#0E548A"), Hex("#D2D2D2"), Hex("#DCDCDC"), Hex("#A6A6A6"),
+            23f, 18f, 16f, 64f, 18f, 190f, 140f, 12f, 11f),
+        AssetInspector = new OrigamiAssetInspectorStyle(
+            Hex("#3E3E3E"), Hex("#474747"), Hex("#DCDCDC"), Hex("#3C3C3C"),
+            Hex("#232323"), Hex("#505050"), Hex("#282828"), Hex("#A6A6A6"),
+            22f, 4f, 8f, 6f, 2f, 3f, 1f, 40f),
+        SettingsChrome = new OrigamiSettingsChromeStyle(
+            Hex("#323232"), Hex("#282828"), Hex("#323232"), Hex("#323232"),
+            Hex("#323232"), Hex("#0E548A"), Color.FromArgb(15, 255, 255, 255),
+            Hex("#141414"), Hex("#232323"), Hex("#505050"), Hex("#D2D2D2"),
+            Hex("#A6A6A6"), Hex("#282828"), Hex("#A6A6A6"),
+            34f, 172f, 8f, 28f, 24f, 700f),
+        BorderSoft = Hex("#141414"),
         BorderStrong = Hex("#0F0F0F"),
-        Shadow = Color.FromArgb(40, 0, 0, 0),
-        Hover = Color.FromArgb(28, 255, 255, 255),
-        Selected = Hex("#2C5D87"),
-        RowAlt = Hex("#3C3C3C"),
-        RowEven = Hex("#2A2A2A"),
+        Shadow = Color.FromArgb(48, 0, 0, 0),
+        Hover = Color.FromArgb(15, 255, 255, 255),
+        Selected = Hex("#0E548A"),
+        RowAlt = Hex("#323232"),
+        RowEven = Hex("#282828"),
+    };
+
+    /// <summary>Unity 7.0 Beta (7000.0.0b1) DefaultCommonLight USS palette.</summary>
+    public static OrigamiTheme CreateUnity7Light() => new()
+    {
+        Neutral = Ramp("#B4B4B4", "#F5F5F5", "#CBCBCB", "#D7D7D7", "#E1E1E1", "#F5F5F5", "#FFFFFF"),
+        Primary = Ramp("#2B6A9C", "#3A7FB4", "#438CC4", "#6AAAD8", "#A4CEEB", "#B8DAF0", "#CCE6F6"),
+        Blue = Ramp("#1E3A7A", "#2A4FA0", "#3C28D2", "#438CC4", "#2E75B6", "#5588DD", "#7DA0FF"),
+        Red = Ramp("#5A0000", "#7F0000", "#A61C1C", "#C62828", "#D32222", "#E55353", "#F09090"),
+        Green = Ramp("#1B4D2E", "#22663B", "#2B804A", "#349A59", "#3CB371", "#66C78F", "#90DBA9"),
+        Amber = Ramp("#333308", "#5C4D08", "#8A6D06", "#B38A04", "#D99F00", "#F4BC02", "#FCD040"),
+        Ink = Ramp("#999999", "#737373", "#555555", "#282828", "#090909", "#000000", "#000000"),
+
+        Glass = Hex("#CBCBCB"),
+        Field = Hex("#F5F5F5"),
+        Popover = Hex("#F2F2F2"),
+        TabStrip = Hex("#EBEBEB"),
+        TabActive = Hex("#D7D7D7"),
+        DockTabs = new OrigamiDockTabStyle(
+            Hex("#C8C8C8"), Hex("#737373"), Hex("#090909"), Hex("#282828"),
+            Hex("#438CC4"), Hex("#B4B4B4"), Hex("#438CC4")),
+        ProjectContent = new OrigamiProjectContentStyle(
+            Hex("#D7D7D7"), Hex("#C8C8C8"), Hex("#B4B4B4"),
+            Color.FromArgb(15, 0, 0, 0), Color.FromArgb(24, 0, 0, 0),
+            Color.FromArgb(220, 67, 140, 196), Hex("#090909"), Hex("#090909"),
+            Hex("#3C28D2"), Color.FromArgb(24, 67, 140, 196), Hex("#555555")),
+        Hierarchy = new OrigamiHierarchyStyle(
+            Hex("#D7D7D7"), Hex("#C8C8C8"), Hex("#E1E1E1"), Hex("#D7D7D7"),
+            Hex("#B4B4B4"), Color.FromArgb(15, 0, 0, 0), Hex("#1D4ED8"),
+            Hex("#B91C1C")),
+        SceneView = new OrigamiSceneViewStyle(
+            Hex("#D7D7D7"), Hex("#F5F5F5"), Hex("#FFFFFF"), Hex("#A4CEEB"),
+            Hex("#8EC0E4"), Color.FromArgb(90, 0, 0, 0), 20f, 6f, 3f),
+        GameView = new OrigamiGameViewStyle(
+            Hex("#D7D7D7"), Hex("#BEBEBE"), Hex("#B4B4B4"), 23f, 18f),
+        Console = new OrigamiConsoleStyle(
+            Hex("#D7D7D7"), Color.FromArgb(15, 0, 0, 0), Hex("#B4B4B4"), Hex("#B4B4B4"),
+            Hex("#C8C8C8"), Hex("#D7D7D7"), Hex("#A4CEEB"), Hex("#090909"), Hex("#090909"),
+            Hex("#B4B4B4"), Hex("#E1E1E1"), Hex("#090909"), Hex("#3C28D2"), Hex("#555555"),
+            Hex("#B4B4B4"), Hex("#438CC4"), 23f, 18f, 1f, 1f, 11f, 12f, 12f, 20f, 3f,
+            16f, 32f, 4f, 8f, 24f, 40f, 5f, 16f, 10f, 6f, 5f, 2f, 14f, 4f, 60f, 60f,
+            54f, 16f, 420f, 60f, 300f, 10f, 115),
+        AnimationChrome = new OrigamiAnimationChromeStyle(
+            Hex("#D7D7D7"), Hex("#C8C8C8"), Hex("#D7D7D7"), Hex("#C8C8C8"),
+            Hex("#438CC4"), Hex("#C62828"), Hex("#D7D7D7"), Hex("#B4B4B4"),
+            Hex("#555555"), Color.Black, Hex("#C8C8C8"), Hex("#B4B4B4"),
+            Hex("#A4CEEB"), Hex("#090909"), Hex("#090909"), Hex("#555555"),
+            23f, 18f, 16f, 64f, 18f, 190f, 140f, 12f, 11f),
+        AssetInspector = new OrigamiAssetInspectorStyle(
+            Hex("#CBCBCB"), Hex("#D6D6D6"), Hex("#090909"), Hex("#E1E1E1"),
+            Hex("#C8C8C8"), Hex("#B4B4B4"), Hex("#E1E1E1"), Hex("#555555"),
+            22f, 4f, 8f, 6f, 2f, 3f, 1f, 40f),
+        SettingsChrome = new OrigamiSettingsChromeStyle(
+            Hex("#D7D7D7"), Hex("#C8C8C8"), Hex("#D7D7D7"), Hex("#D7D7D7"),
+            Hex("#D7D7D7"), Hex("#A4CEEB"), Color.FromArgb(15, 0, 0, 0),
+            Hex("#B4B4B4"), Hex("#F5F5F5"), Hex("#B4B4B4"), Hex("#090909"),
+            Hex("#555555"), Hex("#C8C8C8"), Hex("#555555"),
+            34f, 172f, 8f, 28f, 24f, 700f),
+        BorderSoft = Hex("#B4B4B4"),
+        BorderStrong = Hex("#7F7F7F"),
+        Shadow = Color.FromArgb(32, 0, 0, 0),
+        Hover = Color.FromArgb(15, 0, 0, 0),
+        Selected = Hex("#A4CEEB"),
+        RowAlt = Hex("#D7D7D7"),
+        RowEven = Hex("#C8C8C8"),
     };
 
     private static Color Hex(string s) => ColorTranslator.FromHtml(s);

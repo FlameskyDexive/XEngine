@@ -795,6 +795,8 @@ namespace XEngine.PaperUI
             if (parent.IsValid)
             {
                 parent.Data.IsAHookedParent = true;
+                if (parent.Index == _paper.RootElement.Index && _handle.Data.WasReparentedToRoot)
+                    parent.Data.HasMovedHookedChildToRoot = true;
             }
 
             return this;
@@ -1475,6 +1477,12 @@ namespace XEngine.PaperUI
             /// <summary>Whether the input is read-only</summary>
             public bool ReadOnly;
 
+            /// <summary>Immutable plain-text links, used only by read-only unmasked fields.</summary>
+            public TextInputLinks? Links;
+
+            /// <summary>Hide the insertion caret while retaining selection and keyboard copy.</summary>
+            public bool HideCaret;
+
             /// <summary>Maximum number of characters allowed (0 = no limit)</summary>
             public int MaxLength;
 
@@ -1492,6 +1500,9 @@ namespace XEngine.PaperUI
 
             /// <summary>Single-line drafts commit on Enter/focus loss; Escape cancels without onChange.</summary>
             public bool Delayed;
+
+            /// <summary>Keep a locally handled Tab from being inserted into this input.</summary>
+            public bool IgnoreTab;
 
             /// <summary>Optional transaction for live input; Enter/blur commits and Escape cancels.</summary>
             public Func<ITextInputEditSession> EditSessionFactory;
@@ -2063,7 +2074,7 @@ namespace XEngine.PaperUI
                     break;
 
                 // Seems a bit buggy in scribe so ignoring this for the time being
-                case PaperKey.Tab:
+                case PaperKey.Tab when !settings.IgnoreTab:
                     if (state.HasSelection) state.DeleteSelection();
 
                     // Check max length
@@ -2229,6 +2240,18 @@ namespace XEngine.PaperUI
             // Initialize state (sync against the freshly-provided external value once per frame)
             var state = SyncTextInputState(value, isMultiLine, settings);
 
+            TextInputLinks? ActiveLinks(TextInputState input) => settings.ReadOnly && !settings.MaskChar.HasValue
+                && settings.Links != null && string.Equals(settings.Links.Text, input.Value, StringComparison.Ordinal)
+                    ? settings.Links : null;
+            int LinkAt(TextInputState input, float x, float y)
+            {
+                var links = ActiveLinks(input);
+                if (links == null) return -1;
+                var layout = _paper.CreateLayout(input.Value,
+                    CreateTextLayoutSettings(settings, isMultiLine, isMultiLine ? _handle.Data.LayoutWidth : float.MaxValue));
+                return links.HitTest(layout, new Float2(x + input.ScrollOffsetX, y + input.ScrollOffsetY) * _paper.Canvas.FramebufferScale);
+            }
+
             if (isMultiLine)
             {
                 ContentSizer((width, height) =>
@@ -2262,8 +2285,10 @@ namespace XEngine.PaperUI
                         currentState.SelectionEnd = currentState.Value.Length;
                         currentState.CursorPosition = currentState.Value.Length;
                     }
-                    else
+                    else if (!_paper.IsElementActive(_handle.Data.ID))
                     {
+                        // Mouse press sets the caret before focus is dispatched (also for hooked
+                        // children). Preserve that position; keyboard focus still starts at the end.
                         currentState.CursorPosition = currentState.Value.Length;
                         currentState.ClearSelection();
                     }
@@ -2293,6 +2318,9 @@ namespace XEngine.PaperUI
             OnPress((ClickEvent e) =>
             {
                 var currentState = LoadTextInputState(value, isMultiLine);
+                if (ActiveLinks(currentState) is { } links)
+                    _paper.SetElementStorage(_handle, "text-link-press",
+                        (links, LinkAt(currentState, e.RelativePosition.X, e.RelativePosition.Y)));
                 var clickPos = e.RelativePosition.X + currentState.ScrollOffsetX;
                 var clickPosY = isMultiLine ? e.RelativePosition.Y + currentState.ScrollOffsetY : 0;
                 var newPosition = Maths.Clamp(
@@ -2319,6 +2347,17 @@ namespace XEngine.PaperUI
 
                 EnsureCursorVisible(ref currentState, settings, isMultiLine);
                 SaveTextInputState(currentState);
+            });
+
+            if (ActiveLinks(state) != null) OnClick((ClickEvent e) =>
+            {
+                if (IsShiftPressed() || IsControlPressed()) return;
+                var currentState = LoadTextInputState(value, isMultiLine);
+                var pressed = _paper.GetElementStorage<(TextInputLinks?, int)>(_handle, "text-link-press", (null, -1));
+                var links = ActiveLinks(currentState);
+                if (links == null || !ReferenceEquals(links, pressed.Item1) || currentState.HasSelection) return;
+                int hit = LinkAt(currentState, e.RelativePosition.X, e.RelativePosition.Y);
+                if (hit >= 0 && hit == pressed.Item2) links.Activate(hit);
             });
 
             // Handle double-click for word selection
@@ -2351,8 +2390,10 @@ namespace XEngine.PaperUI
                 var dragPosY = isMultiLine ? e.RelativePosition.Y + currentState.ScrollOffsetY : 0;
                 var pos = Maths.Clamp(CalculateTextPosition(GetDisplayValue(currentState.Value, settings), settings, isMultiLine, dragPos, dragPosY), 0, currentState.Value.Length);
 
+                // The press already established the anchor. DragStart arrives after a movement
+                // threshold; replacing it with this later point would drop the first characters.
+                if (currentState.SelectionStart < 0) currentState.SelectionStart = currentState.CursorPosition;
                 currentState.CursorPosition = pos;
-                currentState.SelectionStart = pos;
                 currentState.SelectionEnd = pos;
                 EnsureCursorVisible(ref currentState, settings, isMultiLine);
                 SaveTextInputState(currentState);
@@ -2476,14 +2517,24 @@ namespace XEngine.PaperUI
                 // cached (reused) paint never runs it, and the focused field would lose its keys to
                 // shortcuts between caret flips. It is latched at the end of the frame, so here is fine.
                 if (keyState.IsFocused) _paper.CaptureKeyboard();
-                bool caretVisible = keyState.IsFocused && (int)(_paper.Time * 2) % 2 == 0;
+                bool caretVisible = keyState.IsFocused && !settings.HideCaret && (int)(_paper.Time * 2) % 2 == 0;
+                var activeLinks = ActiveLinks(keyState);
+                if (activeLinks != null && _paper.IsElementHovered(elHandle.Data.ID))
+                {
+                    var pointer = _paper.PointerPos - rect.Min;
+                    bool linkHover = pointer.X >= 0 && pointer.Y >= 0 && pointer.X < rect.Size.X && pointer.Y < rect.Size.Y
+                        && LinkAt(keyState, pointer.X, pointer.Y) >= 0;
+                    elHandle.Data.Cursor = linkHover ? PaperCursor.Pointer : PaperCursor.Text;
+                    if (elHandle.Data.IsHookedToParent) elHandle.GetParentHandle().Data.Cursor = elHandle.Data.Cursor;
+                }
                 ulong version = unchecked((uint)(keyState.Value?.GetHashCode() ?? 0))
                     | (ulong)unchecked((uint)HashCode.Combine(keyState.CursorPosition, keyState.SelectionStart, keyState.SelectionEnd,
                         keyState.IsFocused, caretVisible, keyState.ScrollOffsetX, keyState.ScrollOffsetY)) << 32;
                 ulong detail = unchecked((uint)HashCode.Combine(settings.TextColor, settings.PlaceholderColor, settings.Placeholder,
                         settings.MaskChar, settings.DoWrap, elHandle.Data._elementStyle.GetFontSize()))
                     | (ulong)unchecked((uint)HashCode.Combine(elHandle.Data._elementStyle.GetLetterSpacing(),
-                        elHandle.Data._elementStyle.GetTextQuality())) << 32;
+                        elHandle.Data._elementStyle.GetTextQuality(), settings.HideCaret,
+                        activeLinks == null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(activeLinks))) << 32;
                 _paper.DrawVersioned(ref elHandle, "paper.text-input", version, detail, s_textInputPaintSource, settings.Font, (canvas, r) =>
                 {
                     var renderState = LoadTextInputState(value, isMultiLine);
@@ -2498,118 +2549,48 @@ namespace XEngine.PaperUI
                     float invFb = 1.0f / canvas.FramebufferScale;
                     var fontSize = elHandle.Data._elementStyle.GetFontSize();
 
-                    // Draw text or placeholder. Mask the visible text when MaskChar is set; the
-                    // underlying renderState.Value stays untouched so cursor / selection /
-                    // clipboard logic operates on the real string.
                     var visibleValue = GetDisplayValue(renderState.Value, settings);
-                    if (string.IsNullOrEmpty(renderState.Value))
+                    var textLayout = _paper.CreateLayout(visibleValue, layoutSettings);
+                    // Selection follows the actual shaped lines, including font gap, wrapping and
+                    // DPI. Paint it behind the text so link colors retain their intended contrast.
+                    if (renderState.IsFocused && renderState.HasSelection)
                     {
-                        canvas.DrawText(settings.Placeholder, (float)(r.Min.X), (float)r.Min.Y, settings.PlaceholderColor, layoutSettings);
+                        int start = Maths.Min(renderState.SelectionStart, renderState.SelectionEnd);
+                        int end = Maths.Max(renderState.SelectionStart, renderState.SelectionEnd);
+                        for (int li = 0; li < textLayout.Lines.Count; li++)
+                        {
+                            var line = textLayout.Lines[li];
+                            int from = Math.Max(start, line.StartIndex), to = Math.Min(end, line.EndIndex);
+                            if (from >= to) continue;
+                            var a = textLayout.GetCursorPosition(from);
+                            var b = textLayout.GetCursorPosition(to);
+                            float x1 = from == line.StartIndex ? line.Position.X : a.X;
+                            float x2 = to == line.EndIndex ? line.Position.X + line.Width : b.X;
+                            float rectWidth = (x2 - x1) * invFb;
+                            if (rectWidth <= 0f) continue;
+                            canvas.RectFilled(r.Min.X + x1 * invFb, r.Min.Y + line.Position.Y * invFb,
+                                rectWidth, line.Height * invFb, Color32.FromArgb(100, 100, 150, 255));
+                        }
                     }
+                    if (string.IsNullOrEmpty(renderState.Value))
+                        canvas.DrawText(settings.Placeholder, r.Min.X, r.Min.Y, settings.PlaceholderColor, layoutSettings);
                     else
                     {
-                        canvas.DrawText(visibleValue, (float)(r.Min.X), (float)r.Min.Y, settings.TextColor, layoutSettings);
+                        var links = ActiveLinks(renderState);
+                        if (links == null) canvas.DrawLayout(textLayout, r.Min.X, r.Min.Y, settings.TextColor);
+                        else canvas.DrawLayout(textLayout, r.Min.X, r.Min.Y, settings.TextColor, links.Colors);
                     }
-
-                    // Draw selection and cursor if focused (keyboard capture happens at layout time above)
-                    if (renderState.IsFocused)
+                    if (renderState.IsFocused && !settings.HideCaret && (int)(_paper.Time * 2) % 2 == 0)
                     {
-                        // Draw selection background
-                        if (renderState.HasSelection)
-                        {
-                            int start = Maths.Min(renderState.SelectionStart, renderState.SelectionEnd);
-                            int end = Maths.Max(renderState.SelectionStart, renderState.SelectionEnd);
-
-                            var textLayout = _paper.CreateLayout(visibleValue, layoutSettings);
-                            var startPos = textLayout.GetCursorPosition(start) * invFb;
-                            var endPos = textLayout.GetCursorPosition(end) * invFb;
-
-                            canvas.SetFillColor(Color32.FromArgb(100, 100, 150, 255));
-
-                            if (isMultiLine && Maths.Abs(endPos.Y - startPos.Y) > fontSize / 2)
-                            {
-                                // Multi-line selection: Draw rectangles for each line
-                                float lineHeight = fontSize * layoutSettings.LineHeight;
-                                float currentY = startPos.Y;
-
-                                // Get line indices from Y positions
-                                int startLineIndex = (int)(startPos.Y / lineHeight);
-                                int endLineIndex = (int)(endPos.Y / lineHeight);
-
-                                // First line: from start position to end of line (line widths are
-                                // pixel-space on the layout; convert to logical).
-                                float firstLineWidth = startLineIndex < textLayout.Lines.Count ? textLayout.Lines[startLineIndex].Width * invFb : 0;
-
-                                canvas.BeginPath();
-                                canvas.RoundedRect(
-                                    r.Min.X + startPos.X,
-                                    r.Min.Y + currentY,
-                                    firstLineWidth - startPos.X,
-                                    lineHeight,
-                                    2, 2, 2, 2);
-                                canvas.Fill();
-
-                                // Middle lines: use actual line widths from textLayout
-                                currentY += lineHeight;
-                                int currentLineIndex = startLineIndex + 1;
-                                while (currentY < endPos.Y && currentLineIndex < textLayout.Lines.Count)
-                                {
-                                    float lineWidth = textLayout.Lines[currentLineIndex].Width * invFb;
-
-                                    canvas.BeginPath();
-                                    canvas.RoundedRect(
-                                        r.Min.X,
-                                        r.Min.Y + currentY,
-                                        lineWidth,
-                                        lineHeight,
-                                        2, 2, 2, 2);
-                                    canvas.Fill();
-                                    currentY += lineHeight;
-                                    currentLineIndex++;
-                                }
-
-                                // Last line: from start of line to end position
-                                if (endPos.X > 0)
-                                {
-                                    canvas.BeginPath();
-                                    canvas.RoundedRect(
-                                        r.Min.X,
-                                        r.Min.Y + endPos.Y,
-                                        endPos.X,
-                                        lineHeight,
-                                        2, 2, 2, 2);
-                                    canvas.Fill();
-                                }
-                            }
-                            else
-                            {
-                                // Single-line selection: Draw one rectangle
-                                canvas.BeginPath();
-                                canvas.RoundedRect(
-                                    r.Min.X + startPos.X,
-                                    r.Min.Y + startPos.Y,
-                                    endPos.X - startPos.X,
-                                    fontSize,
-                                    2, 2, 2, 2);
-                                canvas.Fill();
-                            }
-                        }
-
-                        // Draw blinking cursor
-                        if ((int)(_paper.Time * 2) % 2 == 0)
-                        {
-                            var textLayout = _paper.CreateLayout(visibleValue, layoutSettings);
-                            var cursorPos = textLayout.GetCursorPosition(renderState.CursorPosition);
-                            float cursorX = r.Min.X + (float)cursorPos.X / canvas.FramebufferScale;
-                            float cursorY = r.Min.Y + (float)cursorPos.Y / canvas.FramebufferScale;
-
-                            canvas.BeginPath();
-                            canvas.MoveTo(cursorX, cursorY);
-                            canvas.LineTo(cursorX, cursorY + fontSize);
-                            canvas.SetStrokeColor(settings.TextColor);
-                            canvas.SetStrokeWidth(1);
-                            canvas.Stroke();
-                        }
+                        var cursorPos = textLayout.GetCursorPosition(renderState.CursorPosition);
+                        float cursorX = r.Min.X + cursorPos.X * invFb;
+                        float cursorY = r.Min.Y + cursorPos.Y * invFb;
+                        canvas.BeginPath();
+                        canvas.MoveTo(cursorX, cursorY);
+                        canvas.LineTo(cursorX, cursorY + fontSize);
+                        canvas.SetStrokeColor(settings.TextColor);
+                        canvas.SetStrokeWidth(1);
+                        canvas.Stroke();
                     }
 
                     canvas.RestoreState();

@@ -83,19 +83,19 @@ public static class AiPrompts
         """;
 
     [McpServerPrompt(Name = "edit_pipeline_safely")]
-    [Description("Read-check-write loop for Universal UniversalRenderPipelineAsset / UniversalRenderData Echo files: inspect hash, patch with expectedBeforeHash, apply quality.")]
+    [Description("Read-check-write loop for StandardRenderPipelineAsset / StandardRenderData Echo files: inspect hash, patch with expectedBeforeHash, apply quality.")]
     public static string EditPipelineSafely() => EditPipelineText;
 
     private const string EditPipelineText = """
-        To edit a Universal pipeline or renderer asset safely:
+        To edit a Standard pipeline or renderer asset safely:
         1. Call `asset_data_inspect` on a `.pipeline` or `.renderer` path (Echo text under Assets/,
            never Library/cache). Note `contentHash`.
         2. Patch with `asset_data_patch`, passing that hash as `expectedBeforeHash` and a stable
            `idempotencyKey`. Typical paths: RenderScale, Hdr, ShadowsEnabled, ShadowAtlasSize,
            SoftShadowQuality (0/1/2), Antialiasing (0 None / 1 MSAA / 2 TAA), MsaaSamples,
-           Renderer/AssetID, RenderingPath (0 Forward / 1 Deferred / 2 ForwardPlus / 3 DeferredPlus), Kind (0 Universal / 1 Renderer2D).
-        3. After a live editor picks up the file (`runtime_refresh`), call `UniversalRenderPipelineAsset.ApplyQuality()`
-           (or re-apply Graphics settings so UniversalPipelineAssignment re-resolves the chain
+           Renderer/AssetID, RenderingPath (0 Forward / 1 Deferred / 2 ForwardPlus / 3 DeferredPlus), Kind (0 Standard / 1 Renderer2D).
+        3. After a live editor picks up the file (`runtime_refresh`), call `StandardRenderPipelineAsset.ApplyQuality()`
+           (or re-apply Graphics settings so StandardPipelineAssignment re-resolves the chain
            quality-tier override → Graphics default) so shadow knobs hit QualitySettings.
         4. Do not replace LightBVH with a per-object additional-light cap. GTAO/SSR/Decal/SS-shadows
            are runtime RendererFeatures, not `.renderer` fields — see inspect-pipeline.
@@ -121,11 +121,11 @@ public static class AiPrompts
         """;
 
     [McpServerPrompt(Name = "compile_vfxgraph")]
-    [Description("Inspect, optionally patch, then compile an Echo .vfx Visual Effect Graph to compute + output Shader DSL.")]
+    [Description("Inspect, optionally patch, then compile an Echo .vfx Effect Graph to compute + output Shader DSL.")]
     public static string CompileVfxGraph() => CompileVfxGraphText;
 
     private const string CompileVfxGraphText = """
-        To compile a Visual Effect Graph:
+        To compile an Effect Graph:
         1. Call `vfxgraph_nodes` if you need the context/block/operator catalog.
         2. `vfxgraph_create` with template Empty/Loop/Burst/Trail/Mesh/Subgraph/Decal into Assets/ if the .vfx does not exist yet.
         3. Call `vfxgraph_inspect` on the `.vfx` path. Note `contentHash`, GraphName, Template, Capacity.

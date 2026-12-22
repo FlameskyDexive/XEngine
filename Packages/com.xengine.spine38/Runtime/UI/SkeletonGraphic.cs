@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 using Spine;
 
@@ -10,7 +11,10 @@ using XEngine.Vector;
 
 namespace XEngine.Spine38;
 
-/// <summary>xgui <see cref="Graphic"/> that poses a Spine 3.8 skeleton into the Canvas mesh.</summary>
+/// <summary>
+/// xgui <see cref="MaskableGraphic"/> that poses a Spine 3.8 skeleton into the Canvas mesh
+/// using the PMA <c>Spine/SkeletonUI</c> shader (with RectMask &amp; Stencil support and single-pass color tint).
+/// </summary>
 [AddComponentMenu("Spine 3.8/Skeleton Graphic (UI)")]
 public class SkeletonGraphic : MaskableGraphic
 {
@@ -21,6 +25,10 @@ public class SkeletonGraphic : MaskableGraphic
     public bool UnscaledTime;
     public string InitialSkinName = "";
     public float MeshScale = 1f;
+    public bool Freeze;
+    public bool PmaVertexColors = true;
+    public bool FlipX;
+    public bool FlipY;
 
     [NonSerialized] private Skeleton? _skeleton;
     [NonSerialized] private AnimationState? _state;
@@ -28,6 +36,7 @@ public class SkeletonGraphic : MaskableGraphic
     [NonSerialized] private bool _initialized;
     [NonSerialized] private Texture2D? _mainTex;
     [NonSerialized] private DateTime _lastEditTickUtc;
+    [NonSerialized] private Float2 _lastPivotOffset;
 
     public Skeleton? Skeleton
     {
@@ -47,7 +56,38 @@ public class SkeletonGraphic : MaskableGraphic
         }
     }
 
+    public int BatchCount => _generator.BatchCount;
+
+    public Texture2D? GetBatchTexture(int index)
+        => index >= 0 && index < _generator.BatchCount ? _generator.GetBatch(index).Texture : null;
+
+    internal Float2 LastPivotOffset => _lastPivotOffset;
+
     public event AnimationState.TrackEntryEventDelegate? AnimationEvent;
+    public event AnimationState.TrackEntryDelegate? AnimationComplete;
+    public event Action<SkeletonGraphic>? UpdateLocal;
+    public event Action<SkeletonGraphic>? UpdateWorld;
+    public event Action<SkeletonGraphic>? UpdateComplete;
+
+    public override Material GetMaterial()
+    {
+        if (Material.Res != null)
+            return base.GetMaterial();
+
+        Material mat = PmaVertexColors
+            ? SpineShaderLibrary.ResolveUIMaterial()
+            : SpineShaderLibrary.ResolveStraightAlphaMaterial();
+
+        if (GameObject != null)
+        {
+            foreach (MonoBehaviour comp in GameObject.GetComponents())
+            {
+                if (comp is IMaterialModifier mod)
+                    mat = mod.GetModifiedMaterial(mat) ?? mat;
+            }
+        }
+        return mat;
+    }
 
     public void Initialize(bool overwrite)
     {
@@ -64,11 +104,22 @@ public class SkeletonGraphic : MaskableGraphic
         }
 
         _skeleton = new Skeleton(asset.GetSkeletonData());
-        if (!string.IsNullOrEmpty(InitialSkinName))
-            _skeleton.SetSkin(InitialSkinName);
         _skeleton.SetToSetupPose();
+        if (!string.IsNullOrEmpty(InitialSkinName))
+        {
+            Skin? skin = _skeleton.Data.FindSkin(InitialSkinName);
+            if (skin != null)
+            {
+                _skeleton.SetSkin(skin);
+                _skeleton.SetSlotsToSetupPose();
+            }
+        }
+        ApplyFlip(_skeleton);
+        _skeleton.UpdateWorldTransform();
+
         _state = new AnimationState(asset.GetAnimationStateData());
         _state.Event += OnSpineEvent;
+        _state.Complete += OnSpineComplete;
         if (!string.IsNullOrEmpty(AnimationName))
         {
             global::Spine.Animation? animation = _skeleton.Data.FindAnimation(AnimationName);
@@ -86,6 +137,7 @@ public class SkeletonGraphic : MaskableGraphic
         _skeleton = skeleton;
         _state = new AnimationState(new AnimationStateData(skeleton.Data));
         _state.Event += OnSpineEvent;
+        _state.Complete += OnSpineComplete;
         _initialized = true;
         SetVerticesDirty();
     }
@@ -110,7 +162,11 @@ public class SkeletonGraphic : MaskableGraphic
     }
 
     public override void LateUpdate()
-        => UpdateAnimation(UnscaledTime ? Time.UnscaledDeltaTime : Time.DeltaTime);
+    {
+        if (Freeze)
+            return;
+        UpdateAnimation(UnscaledTime ? Time.UnscaledDeltaTime : Time.DeltaTime);
+    }
 
     public void UpdateAnimation(float deltaTime)
     {
@@ -122,20 +178,34 @@ public class SkeletonGraphic : MaskableGraphic
         _state.Update(scaled);
         _state.Apply(_skeleton);
         _skeleton.Update(scaled);
+        ApplyFlip(_skeleton);
+        UpdateLocal?.Invoke(this);
         _skeleton.UpdateWorldTransform();
+        UpdateWorld?.Invoke(this);
         SetVerticesDirty();
+        UpdateComplete?.Invoke(this);
     }
 
     protected override void OnPopulateMesh(VertexHelper vh)
     {
         if (_skeleton == null)
             Initialize(overwrite: false);
-        if (!Application.IsPlaying)
+        if (!Application.IsPlaying && !Freeze)
             UpdateAnimation(EditModeDeltaTime());
         if (_skeleton == null)
             return;
 
-        _generator.Build(_skeleton, Color);
+        // Pass Color.White here: Graphic.PopulateProperties supplies `_MainColor = Color * CanvasGroup.Alpha`
+        // once in the shader, preventing Color^2 double-tinting and Alpha^2 halo darkening!
+        var settings = new SpineMeshGeneratorSettings
+        {
+            PmaVertexColors = PmaVertexColors,
+            TintBlack = false,
+            AddNormals = false,
+            ZSpacing = 0f,
+        };
+        _generator.Build(_skeleton, Color.White, in settings);
+
         Float2 offset = Float2.Zero;
         RectTransform? rt = GameObject.RectTransform;
         if (rt != null)
@@ -143,6 +213,7 @@ public class SkeletonGraphic : MaskableGraphic
             Float2 size = rt.ComputedRect.Size;
             offset = new Float2((0.5f - rt.Pivot.X) * size.X, (0.5f - rt.Pivot.Y) * size.Y);
         }
+        _lastPivotOffset = offset;
 
         SpineUiMeshWriter.Write(vh.Builder, _generator, MeshScale, offset);
         if (_generator.BatchCount > 0)
@@ -153,6 +224,16 @@ public class SkeletonGraphic : MaskableGraphic
     {
         base.PopulateProperties(props, context);
         props.SetTexture("_MainTex", _mainTex ?? Texture2D.LoadDefault(DefaultTexture.White));
+    }
+
+    private void ApplyFlip(Skeleton skeleton)
+    {
+        float absX = MathF.Abs(skeleton.ScaleX);
+        float absY = MathF.Abs(skeleton.ScaleY);
+        if (absX < 1e-6f) absX = 1f;
+        if (absY < 1e-6f) absY = 1f;
+        skeleton.ScaleX = FlipX ? -absX : absX;
+        skeleton.ScaleY = FlipY ? -absY : absY;
     }
 
     private float EditModeDeltaTime()
@@ -175,14 +256,15 @@ public class SkeletonGraphic : MaskableGraphic
         base.OnDispose();
     }
 
-    private void OnSpineEvent(TrackEntry entry, Event e)
-        => AnimationEvent?.Invoke(entry, e);
+    private void OnSpineEvent(TrackEntry entry, Event e) => AnimationEvent?.Invoke(entry, e);
+    private void OnSpineComplete(TrackEntry entry) => AnimationComplete?.Invoke(entry);
 
     private void DetachState()
     {
         if (_state == null)
             return;
         _state.Event -= OnSpineEvent;
+        _state.Complete -= OnSpineComplete;
         _state = null;
     }
 }

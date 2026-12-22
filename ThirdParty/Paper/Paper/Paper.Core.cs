@@ -177,6 +177,15 @@ namespace XEngine.PaperUI
         /// Gets the current parent element in the element hierarchy.
         /// </summary>
         public ElementHandle CurrentParent => _elementStack.Peek();
+        public int ElementStackDepth => _elementStack.Count;
+
+        /// <summary>Restores the element stack to a previously captured depth (e.g. after a panel OnGUI exception).</summary>
+        public void UnwindElementStackTo(int targetDepth)
+        {
+            int floor = Math.Max(1, targetDepth);
+            while (_elementStack.Count > floor)
+                _elementStack.Pop();
+        }
 
         #endregion
 
@@ -224,6 +233,8 @@ namespace XEngine.PaperUI
         public void AddFallbackFont(FontFile font) => _canvas.AddFallbackFont(font);
 
         public IEnumerable<FontFile> EnumerateSystemFonts() => _canvas.EnumerateSystemFonts();
+
+        public IEnumerable<FontFile> EnumerateSystemFonts(FontSizeMode sizeMode) => _canvas.EnumerateSystemFonts(sizeMode);
 
         /// <summary> Measures the rendered width and height of the given text at the specified pixel size, font, and letter spacing. </summary>
         public Float2 MeasureText(string text, float pixelSize, FontFile font, float letterSpacing = 0.0f) => _canvas.MeasureText(text, (float)pixelSize, font, (float)letterSpacing);
@@ -641,7 +652,9 @@ namespace XEngine.PaperUI
             if (!string.IsNullOrEmpty(data.Paragraph))
             {
                 _canvas.SaveState();
-                DrawText(handle, rect.Min.X, rect.Min.Y, (float)rect.Size.X, (float)rect.Size.Y);
+                // Preserve the layout budget: subtracting absolute float endpoints can shrink it
+                // enough to incorrectly ellipsize an auto-sized label far from the origin.
+                DrawText(handle, data.X, data.Y, data.LayoutWidth, data.LayoutHeight);
                 _canvas.RestoreState();
             }
 
@@ -961,11 +974,23 @@ namespace XEngine.PaperUI
             if (CurrentParent.IsValid == false)
                 throw new Exception("Not currently inside an Element.");
 
+            if (CurrentParent.Index == RootElement.Index)
+                return;
+
             var parentHandle = CurrentParent.GetParentHandle();
+            if (parentHandle.IsValid && parentHandle.Index != RootElement.Index)
+            {
+                CurrentParent.Data.WasReparentedToRoot = true;
+                if (CurrentParent.Data.IsHookedToParent)
+                    RootElement.Data.HasMovedHookedChildToRoot = true;
+            }
             if (parentHandle.IsValid)
                 parentHandle.Data.ChildIndices.Remove(CurrentParent.Index);
 
             RootElement.Data.ChildIndices.Add(CurrentParent.Index);
+            CurrentParent.Data.ParentIndex = RootElement.Index;
+            if (CurrentParent.Data.IsHookedToParent)
+                RootElement.Data.IsAHookedParent = true;
         }
 
         /// <summary>

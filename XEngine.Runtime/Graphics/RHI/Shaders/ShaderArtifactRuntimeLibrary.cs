@@ -223,11 +223,16 @@ public static class ShaderArtifactRuntimeLibrary
                     entry.PassStableId,
                     entry.Backend,
                     entry.CanonicalKeywordSet);
-                if (!locators.TryAdd(identity, new ShaderArtifactLocator(entry)))
+                if (locators.TryGetValue(identity, out ShaderArtifactLocator? existing))
+                {
+                    if (existing.Entry.ArtifactKey == entry.ArtifactKey)
+                        continue;
                     throw new InvalidDataException(
                         $"Shader package contains duplicate artifacts for " +
                         $"{entry.ShaderName}/{entry.PassStableId} " +
                         $"[{entry.Backend}, variant={DisplayVariant(entry.CanonicalKeywordSet)}].");
+                }
+                locators.Add(identity, new ShaderArtifactLocator(entry));
             }
             package = new LoadedPackage(
                 locators,

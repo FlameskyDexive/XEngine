@@ -36,25 +36,37 @@ public class TransformPropertyEditor : PropertyEditor
         string displayName = mixed ? "—" : hasValue ? $"{go!.Name} (Transform)" : "None (Transform)";
         string icon = hasValue ? EditorIcons.ArrowsUpDownLeftRight : EditorIcons.Circle;
 
+        // Match AssetRefPropertyEditor / Unity 7 Inspector row metrics, gutters, and label column.
+        var m = Origami.Current.Metrics;
+        float rh = m.RowHeight;
+        bool unityInspector = EditorGUI.UsesCompactInspectorStyle;
+        float leftPadding = m.PaddingLarge + (unityInspector ? EditorGUI.CompactInspectorLeftGutterExtra : 0f);
+        float rightPadding = m.PaddingLarge + (unityInspector ? EditorGUI.CompactInspectorRightGutterExtra : 0f);
+        float labelWidth = EditorGUI.InspectorLabelWidth(m.LabelWidth);
+        float rowGap = m.Fields?.RowSpacing ?? m.SpacingLarge;
+
         // Check if a compatible payload is being dragged over this field
         bool isDragTarget = DragDrop.IsDragging && DragDrop.Payload is GameObjectDragPayload;
 
-        using (paper.Row(id).Height(EditorTheme.RowHeight).RowBetween(4).Enter())
+        using (paper.Row(id).Height(UnitValue.Auto).MinHeight(rh)
+            .Padding(leftPadding, rightPadding, 0, 0).RowBetween(m.Padding)
+            .Margin(0, 0, 0, rowGap).Enter())
         {
             // Label
             if (!string.IsNullOrEmpty(label))
                 paper.Box($"{id}_lbl")
-                    .Width(EditorTheme.LabelWidth).Height(EditorTheme.RowHeight).ChildLeft(4)
-                    .Text(label, font).TextColor(EditorTheme.Ink500)
-                    .FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleLeft);
+                    .Width(labelWidth).Height(rh).Margin(0, 0, UnitValue.Stretch(), UnitValue.Stretch())
+                    .IsNotInteractable()
+                    .Text(label, font).TextColor(Origami.Current.Ink.C300)
+                    .FontSize(m.Fields?.FontSize ?? m.FontSize).Alignment(TextAlignment.MiddleLeft).TextTruncate();
 
             // Field row
             var fieldEl = paper.Row($"{id}_field")
-                .Height(EditorTheme.RowHeight)
-                .BackgroundColor(isDragTarget ? Color.FromArgb(60, EditorTheme.Purple400) : EditorTheme.Neutral300)
-                .Hovered.BackgroundColor(EditorTheme.Ink200).End()
-                .Rounded(3).ChildLeft(4).ChildRight(2).RowBetween(2)
-                .BorderColor(isDragTarget ? EditorTheme.Purple400 : EditorTheme.Ink200).BorderWidth(1)
+                .Height(rh)
+                .BackgroundColor(isDragTarget ? Color.FromArgb(60, EditorTheme.Purple400) : EditorTheme.Glass)
+                .Hovered.BorderColor(EditorTheme.BorderStrong).End()
+                .Rounded(3).Padding(3, 2, 0, 0).RowBetween(2)
+                .BorderColor(isDragTarget ? EditorTheme.Purple400 : EditorTheme.BorderSoft).BorderWidth(1)
                 .OnClick(go, (g, e) =>
                 {
                     if (g.IsValid())
@@ -82,28 +94,27 @@ public class TransformPropertyEditor : PropertyEditor
 
                 // Icon
                 paper.Box($"{id}_ico")
-                    .Width(16).Height(EditorTheme.RowHeight)
+                    .Width(16).Height(rh)
                     .IsNotInteractable()
                     .Text(icon, font)
                     .TextColor(hasValue ? EditorTheme.Purple400 : EditorTheme.Ink300)
-                    .FontSize(10f).Alignment(TextAlignment.MiddleCenter);
+                    .FontSize(11f).Alignment(TextAlignment.MiddleCenter);
 
                 // Name
                 paper.Box($"{id}_name")
-                    .Width(UnitValue.Stretch()).Height(EditorTheme.RowHeight).Clip()
+                    .Width(UnitValue.Stretch()).Height(rh).Clip()
                     .IsNotInteractable()
                     .Text(displayName, font)
-                    .TextColor(hasValue ? EditorTheme.Ink500 : EditorTheme.Ink300)
-                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
+                    .TextColor(hasValue ? EditorTheme.Ink500 : EditorTheme.Ink200)
+                    .FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleLeft).TextTruncate();
 
                 // Picker button
                 paper.Box($"{id}_pick")
-                    .Width(20).Height(EditorTheme.RowHeight)
+                    .Width(20).Height(rh).Rounded(4)
                     .StopEventPropagation()
-                    .Text(EditorIcons.CircleDot, font).TextColor(EditorTheme.Ink400)
+                    .Text(EditorIcons.CircleDot, font).TextColor(EditorTheme.Ink200)
                     .FontSize(12f).Alignment(TextAlignment.MiddleCenter)
-                    .Hovered.BackgroundColor(EditorTheme.Purple400).End()
-                    .Rounded(3)
+                    .Hovered.BackgroundColor(EditorTheme.Hover).End()
                     .OnClick(onChange, (cb, _) =>
                         SelectorModal.Open("Select Transform", typeof(Transform), SelectorTabs.Scene, cb));
             }

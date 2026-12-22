@@ -1,0 +1,23 @@
+<Project>
+
+  <!--
+    XEngine.Wicked post-build IL weaver.
+    This target runs automatically after build for any project that references
+    the XEngine.Wicked NuGet package (directly or transitively via buildTransitive).
+    It rewrites RPC/Command methods using Mono.Cecil.
+  -->
+
+  <PropertyGroup>
+    <!-- Resolve the weaver executable from the package tools folder -->
+    <_XEngineWickedWeaverDir>$(MSBuildThisFileDirectory)..\tools\net8.0\any\</_XEngineWickedWeaverDir>
+    <_XEngineWickedWeaverExe>$(_XEngineWickedWeaverDir)XEngine.Wicked.Weaver.dll</_XEngineWickedWeaverExe>
+    <!-- Allow projects to opt out of weaving -->
+    <XEngineWickedWeave Condition="'$(XEngineWickedWeave)' == ''">true</XEngineWickedWeave>
+  </PropertyGroup>
+
+  <Target Name="XEngineWickedWeave" AfterTargets="Build" Condition="'$(XEngineWickedWeave)' == 'true'">
+    <Message Importance="high" Text="XEngine.Wicked: Weaving $(TargetFileName)..." />
+    <Exec Command="dotnet &quot;$(_XEngineWickedWeaverExe)&quot; &quot;$(TargetPath)&quot;" />
+  </Target>
+
+</Project>

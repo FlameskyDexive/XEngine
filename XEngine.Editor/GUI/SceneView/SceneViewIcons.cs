@@ -6,32 +6,36 @@ using XEngine.OrigamiUI;
 
 namespace XEngine.Editor.GUI.SceneView;
 
-/// <summary>Scene-view chrome icons: Unity bitmap dumps when present, Font Awesome otherwise.</summary>
+/// <summary>Scene-view chrome icons: original duotone/monochrome vector glyphs
+/// (Resources/Icons/svg/Chrome), Font Awesome glyphs for text-style fallbacks.</summary>
 internal static class SceneViewIcons
 {
-    public static IOrigamiIcon Pivot => BitmapOrGlyph("d_ToolHandleCenter.png", EditorIcons.Crosshairs);
-    public static IOrigamiIcon Local => BitmapOrGlyph("d_ToolHandleLocal.png", EditorIcons.Cube);
-    public static IOrigamiIcon Global => BitmapOrGlyph("d_ToolHandleGlobal.png", EditorIcons.Globe);
-    public static IOrigamiIcon Grid =>
-        EditorPngIcon.TryLoad("SceneView.d_GridAndSnap.png")
-        ?? new SvgIcon("M1.5 1.5h13v13h-13z M1.5 6h13 M1.5 10.5h13 M6 1.5v13 M10.5 1.5v13", fill: false, scale: 0.9f);
-    public static IOrigamiIcon Snap => BitmapOrGlyph("d_SceneViewSnap.png", EditorIcons.Magnet);
-    public static IOrigamiIcon Audio => BitmapOrGlyph("d_SceneViewAudio.png", EditorIcons.VolumeHigh);
-    public static IOrigamiIcon Overlays => BitmapOrGlyph("d_SettingsIcon.png", EditorIcons.LayerGroup);
-    public static IOrigamiIcon Caret => BitmapOrGlyph("d_icon_dropdown.png", EditorIcons.CaretDown);
-    public static IOrigamiIcon Move => BitmapOrGlyph("d_MoveTool.png", EditorIcons.ArrowsUpDownLeftRight);
-    public static IOrigamiIcon Rotate => BitmapOrGlyph("d_RotateTool.png", EditorIcons.ArrowsRotate);
-    public static IOrigamiIcon Scale => BitmapOrGlyph("d_ScaleTool.png", EditorIcons.Maximize);
-    public static IOrigamiIcon Universal => BitmapOrGlyph("d_ViewToolMove.png", EditorIcons.Expand);
-    public static IOrigamiIcon Camera => BitmapOrGlyph("d_SceneViewCamera.png", EditorIcons.Camera);
-    public static IOrigamiIcon Fx => BitmapOrGlyph("d_SceneViewFx.png", EditorIcons.WandMagicSparkles);
+    private const string Chrome = "Chrome.";
+
+    public static IOrigamiIcon Pivot => Vector("HandlePivot");
+    public static IOrigamiIcon Local => Vector("HandleLocal");
+    public static IOrigamiIcon Global => Vector("HandleGlobal");
+    public static IOrigamiIcon Grid => Vector("Grid");
+    public static IOrigamiIcon Snap => Vector("Snap");
+    public static IOrigamiIcon Audio => Vector("AudioOn");
+    public static IOrigamiIcon Overlays => Vector("Sliders");
+    public static IOrigamiIcon Caret => Vector("Caret");
+    public static IOrigamiIcon Move => Vector("MoveTool");
+    public static IOrigamiIcon Rotate => Vector("RotateTool");
+    public static IOrigamiIcon Scale => Vector("ScaleTool");
+    internal static string UniversalResourceName(bool active, float dpi)
+        => SceneTransformToolIcons.ResourceName(SceneTransformToolIcon.Transform, active, dpi);
+    public static IOrigamiIcon Universal(bool active, float dpi)
+        => SceneTransformToolIcons.Get(SceneTransformToolIcon.Transform, active, dpi);
+    public static IOrigamiIcon Camera => Vector("Camera");
+    public static IOrigamiIcon Fx => Vector("Effects");
     public static IOrigamiIcon Ellipsis => Glyph(EditorIcons.EllipsisVertical);
-    public static IOrigamiIcon Grip => Glyph(EditorIcons.GripLines);
+    public static IOrigamiIcon Grip => Vector("Grip");
     public static IOrigamiIcon ChevronUp => Glyph(EditorIcons.ChevronUp);
     public static IOrigamiIcon ChevronDown => Glyph(EditorIcons.ChevronDown);
 
-    public static IOrigamiIcon Glyph(string glyph) => new EditorGlyphIcon(glyph, weight: GlyphWeight.Solid);
+    private static IOrigamiIcon Vector(string name)
+        => EditorVectorIcon.TryLoad(Chrome + name, EditorTheme.Ink400) ?? Glyph(EditorIcons.Cube);
 
-    public static IOrigamiIcon BitmapOrGlyph(string fileName, string glyph)
-        => EditorPngIcon.TryLoad("SceneView." + fileName) ?? Glyph(glyph);
+    public static IOrigamiIcon Glyph(string glyph) => new EditorGlyphIcon(glyph, weight: GlyphWeight.Solid);
 }

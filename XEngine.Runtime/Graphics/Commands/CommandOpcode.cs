@@ -98,6 +98,7 @@ internal enum CommandOpcode : ushort
     UpdateTexture3D,
     SetTextureWrap,
     SetTextureFiltersOp,
+    SetTextureSamplerParametersOp,
     SetTextureCompareMode,
     GetTextureData,
     GetTextureDataPtr,
@@ -127,4 +128,9 @@ internal enum CommandOpcode : ushort
     /// only: never renumber, every backend's skip table knows the operand size (8 bytes).</summary>
     BeginOcclusionQuery,
     EndOcclusionQuery,
+
+    // E1.1 — global Texture2DArray & scalar/vector array uniforms (append-only).
+    SetGlobalTexture2DArray,
+    SetGlobalFloatArray,
+    SetGlobalVectorArray,
 }

@@ -1,0 +1,58 @@
+{
+  "name": "com.xengine.fairygui",
+  "version": "0.1.0",
+  "displayName": "FairyGUI",
+  "description": "FairyGUI runtime for XEngine: the FairyGUI Editor workflow and C# API (UIPackage, GComponent, GList, GTree, Controller, Transition, GTween, masks, filters, rich text) ported from fairygui/FairyGUI-unity. Official optional package: listed in Package Manager, not mounted until installed.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Official",
+  "documentationUrl": "Documentation~/index.md",
+  "changelogUrl": "CHANGELOG.md",
+  "licensesUrl": "LICENSE.md",
+  "supportedPlatforms": [
+    "Windows",
+    "Linux",
+    "MacOS",
+    "Android",
+    "iOS",
+    "HarmonyOS"
+  ],
+  "license": "MIT",
+  "keywords": ["xengine", "fairygui", "ui", "gui"],
+  "dependencies": {
+    "com.xengine.xgui": "0.1.0"
+  },
+  "samples": [
+    {
+      "displayName": "Basics",
+      "description": "Full FairyGUI widget gallery: Buttons, Labels, RichText, ProgressBar, Slider, ComboBox, List, Graph, Window, PopupMenu, and Masks.",
+      "path": "Samples~/Basics"
+    },
+    {
+      "displayName": "Bag",
+      "description": "Game inventory window with paged GList, selection preview, and custom item rendering.",
+      "path": "Samples~/Bag"
+    },
+    {
+      "displayName": "Transition",
+      "description": "Keyframed Transition timelines (BOSS, BOSS_SKILL, TRAP, GoodHit, PowerUp, PathDemo) with hooks and audio cues.",
+      "path": "Samples~/Transition"
+    },
+    {
+      "displayName": "ScrollPane",
+      "description": "1,000-item virtualized GList with nested swipe-to-reveal ScrollPane items and LongPressGesture.",
+      "path": "Samples~/ScrollPane"
+    },
+    {
+      "displayName": "TreeView",
+      "description": "Hierarchical collapsible GTree / GTreeNode viewer with custom folder and file node rendering.",
+      "path": "Samples~/TreeView"
+    },
+    {
+      "displayName": "ModalWaiting",
+      "description": "Global and window-scoped modal waiting overlays driven asynchronously with XEngine XTask.",
+      "path": "Samples~/ModalWaiting"
+    }
+  ]
+}

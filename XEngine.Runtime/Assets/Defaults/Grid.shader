@@ -7,8 +7,10 @@ Variants
 Properties
 {
     _GridColor ("Grid Color", Color) = (0.5, 0.5, 0.5, 0.3)
-    _PrimaryGridSize ("Primary Grid Size", Float) = 1.0
-    _SecondaryGridSize ("Secondary Grid Size", Float) = 0.25
+    _PrimaryGridSize ("Primary Grid Size", Vector2) = (1.0, 1.0)
+    _SecondaryGridSize ("Secondary Grid Size", Vector2) = (0.25, 0.25)
+    _GridOpacity ("Grid Opacity", Float) = 0.5
+    _GridUVData ("Grid UV Data", Vector4) = (1.0, 0.0, 0.0, 0.0)
     _LineWidth ("Line Width", Float) = 0.02
     _Falloff ("Falloff", Float) = 1.5
     _MaxDist ("Max Distance", Float) = 500.0
@@ -38,7 +40,9 @@ Pass "Grid"
                 vec4 wp = XENGINE_MATRIX_M * vec4(vertexPosition, 1.0);
                 worldPos = wp.xyz;
                 viewPos = (XENGINE_MATRIX_V * wp).xyz;
-                uv = wp.xz;
+                // Pass coordinates in the mesh's local XZ basis. The fragment stage scales
+                // and offsets them with the per-view grid parameters.
+                uv = vertexPosition.xz;
                 clipPos = XENGINE_MATRIX_MVP * vec4(vertexPosition, 1.0);
                 gl_Position = clipPos;
             }
@@ -56,11 +60,13 @@ Pass "Grid"
             in vec4 clipPos;
 
             uniform vec4 _GridColor;
-            uniform float _PrimaryGridSize;
-            uniform float _SecondaryGridSize;
+            uniform vec2 _PrimaryGridSize;
+            uniform vec2 _SecondaryGridSize;
             uniform float _LineWidth;
             uniform float _Falloff;
             uniform float _MaxDist;
+            uniform float _GridOpacity;
+            uniform vec4 _GridUVData;
 
             uniform sampler2D _CameraDepthTexture;
 
@@ -112,21 +118,22 @@ Pass "Grid"
                     discard;
 
                 // Primary (small) and secondary (large) grids
-                float sg = pristineGrid(uv * _PrimaryGridSize, vec2(_LineWidth));
-                float bg = pristineGrid(uv * _SecondaryGridSize, vec2(_LineWidth));
+                vec2 gridUV = uv * _GridUVData.x + _GridUVData.yz;
+                float sg = pristineGrid(gridUV * _PrimaryGridSize, vec2(_LineWidth));
+                float bg = pristineGrid(gridUV * _SecondaryGridSize, vec2(_LineWidth));
 
                 float gridAlpha = max(sg, bg);
 
                 // Axis highlights constant screen-width lines
                 vec3 color = _GridColor.rgb;
 
-                float dzPerPx = length(vec2(dFdx(uv.y), dFdy(uv.y)));
-                float dxPerPx = length(vec2(dFdx(uv.x), dFdy(uv.x)));
+                float dzPerPx = length(vec2(dFdx(gridUV.y), dFdy(gridUV.y)));
+                float dxPerPx = length(vec2(dFdx(gridUV.x), dFdy(gridUV.x)));
 
                 // X axis (red, runs along X where Z ~= 0)
-                float xAxis = 1.0 - smoothstep(0.0, dzPerPx * 1.5, abs(uv.y));
+                float xAxis = 1.0 - smoothstep(0.0, dzPerPx * 1.5, abs(gridUV.y));
                 // Z axis (blue, runs along Z where X ~= 0)
-                float zAxis = 1.0 - smoothstep(0.0, dxPerPx * 1.5, abs(uv.x));
+                float zAxis = 1.0 - smoothstep(0.0, dxPerPx * 1.5, abs(gridUV.x));
 
                 color = mix(color, vec3(0.9, 0.2, 0.2), xAxis);
                 gridAlpha = max(gridAlpha, xAxis * 0.9);
@@ -137,7 +144,7 @@ Pass "Grid"
                 float dist = length(viewPos);
                 float fade = 1.0 - pow(clamp(dist / _MaxDist, 0.0, 1.0), _Falloff);
 
-                FragColor = vec4(color, gridAlpha * _GridColor.a * fade);
+                FragColor = vec4(color, gridAlpha * _GridColor.a * _GridOpacity * fade);
             }
         }
     ENDGLSL
@@ -166,7 +173,7 @@ Pass "Grid"
                 float4 wp = mul(XENGINE_MATRIX_M, float4(input.vertexPosition, 1.0));
                 o.worldPos = wp.xyz;
                 o.viewPos = mul(XENGINE_MATRIX_V, wp).xyz;
-                o.uv = wp.xz;
+                o.uv = input.vertexPosition.xz;
                 o.position = mul(XENGINE_MATRIX_VP, wp);
                 return o;
             }
@@ -179,11 +186,13 @@ Pass "Grid"
             cbuffer GridPS : register(b2)
             {
                 float4 _GridColor;
-                float _PrimaryGridSize;
-                float _SecondaryGridSize;
+                float2 _PrimaryGridSize;
+                float2 _SecondaryGridSize;
                 float _LineWidth;
                 float _Falloff;
                 float _MaxDist;
+                float _GridOpacity;
+                float4 _GridUVData;
             };
 
             Texture2D _CameraDepthTexture : register(t0);
@@ -229,15 +238,16 @@ Pass "Grid"
                 if (depthDiff < threshold)
                     discard;
 
-                float sg = pristineGrid(input.uv * _PrimaryGridSize, _LineWidth.xx);
-                float bg = pristineGrid(input.uv * _SecondaryGridSize, _LineWidth.xx);
+                float2 gridUV = input.uv * _GridUVData.x + _GridUVData.yz;
+                float sg = pristineGrid(gridUV * _PrimaryGridSize, _LineWidth.xx);
+                float bg = pristineGrid(gridUV * _SecondaryGridSize, _LineWidth.xx);
                 float gridAlpha = max(sg, bg);
                 float3 color = _GridColor.rgb;
 
-                float dzPerPx = length(float2(ddx(input.uv.y), ddy(input.uv.y)));
-                float dxPerPx = length(float2(ddx(input.uv.x), ddy(input.uv.x)));
-                float xAxis = 1.0 - smoothstep(0.0, dzPerPx * 1.5, abs(input.uv.y));
-                float zAxis = 1.0 - smoothstep(0.0, dxPerPx * 1.5, abs(input.uv.x));
+                float dzPerPx = length(float2(ddx(gridUV.y), ddy(gridUV.y)));
+                float dxPerPx = length(float2(ddx(gridUV.x), ddy(gridUV.x)));
+                float xAxis = 1.0 - smoothstep(0.0, dzPerPx * 1.5, abs(gridUV.y));
+                float zAxis = 1.0 - smoothstep(0.0, dxPerPx * 1.5, abs(gridUV.x));
                 color = lerp(color, float3(0.9, 0.2, 0.2), xAxis);
                 gridAlpha = max(gridAlpha, xAxis * 0.9);
                 color = lerp(color, float3(0.2, 0.4, 0.9), zAxis);
@@ -245,7 +255,7 @@ Pass "Grid"
 
                 float dist = length(input.viewPos);
                 float fade = 1.0 - pow(saturate(dist / _MaxDist), _Falloff);
-                return float4(color, gridAlpha * _GridColor.a * fade);
+                return float4(color, gridAlpha * _GridColor.a * _GridOpacity * fade);
             }
         }
     ENDSLANG

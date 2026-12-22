@@ -63,6 +63,36 @@ internal static class ClayBackedImporter
 
     private static ClaySettings MapSettings(ModelImporterSettings s, string fileExt)
     {
+        if (s.TangentImportMode is not (null or ModelTangentImportMode.Import or ModelTangentImportMode.None
+            or ModelTangentImportMode.CalculateMikk))
+            throw new ArgumentOutOfRangeException(nameof(s.TangentImportMode), s.TangentImportMode,
+                "Tangent import supports Import (0), None (2), or Calculate MikkTSpace (3). Legacy algorithms (1 and 4) are unavailable.");
+        ModelNormalWeights.ValidateMode(s.NormalCalculationMode);
+        if (s.BlendShapeNormalImportMode is not (null or ModelBlendShapeNormalImportMode.Legacy
+            or ModelBlendShapeNormalImportMode.Import or ModelBlendShapeNormalImportMode.Calculate or ModelBlendShapeNormalImportMode.None))
+            throw new ArgumentOutOfRangeException(nameof(s.BlendShapeNormalImportMode));
+        bool shapeNormals = HasExplicitBlendShapeNormals(s);
+        if (shapeNormals && fileExt != ".fbx")
+            throw new NotSupportedException("Explicit blend-shape normal policies currently require FBX source topology.");
+        bool smoothing = s.NormalSmoothingSource.HasValue || s.NormalSmoothingAngle.HasValue || shapeNormals;
+        if (s.NormalSmoothingSource is { } source && (int)source is < 0 or > 3)
+            throw new ArgumentOutOfRangeException(nameof(s.NormalSmoothingSource));
+        if (s.NormalSmoothingAngle is { } angle && (!float.IsFinite(angle) || angle is < 0 or > 180))
+            throw new ArgumentOutOfRangeException(nameof(s.NormalSmoothingAngle));
+        if (smoothing && fileExt is not (".fbx" or ".obj"))
+            throw new NotSupportedException("Explicit source-aware normal smoothing currently requires FBX or OBJ topology.");
+        if (s.NormalImportMode is not (null or ModelNormalImportMode.Legacy or ModelNormalImportMode.Import
+            or ModelNormalImportMode.Calculate or ModelNormalImportMode.None))
+            throw new ArgumentOutOfRangeException(nameof(s.NormalImportMode), s.NormalImportMode, "Unsupported normal import mode.");
+        if (s.MeshOptimization is { } meshOptimization
+            && meshOptimization != ModelMeshOptimizationOptions.Everything
+            && ((int)meshOptimization & ~3) != 0)
+            throw new ArgumentOutOfRangeException(nameof(s.MeshOptimization), s.MeshOptimization,
+                "Mesh optimization supports only the Unity PolygonOrder and VertexOrder flags, Everything, or Nothing.");
+        int shapeBaseMode = s.NormalImportMode == ModelNormalImportMode.None ? 2
+            : s.NormalImportMode == ModelNormalImportMode.Calculate
+                || (s.NormalImportMode is null or ModelNormalImportMode.Legacy && s.RecalculateNormals) ? 1 : 0;
+
         // Start from Clay's GameQuality preset (triangulate, dedup, tangents, bone-weight limit,
         // populate skeletons, bounds, RH->LH coord convert, sort by topology, etc.) then layer the
         // XEngine-specific toggles on top.
@@ -75,6 +105,8 @@ internal static class ClayBackedImporter
         flags &= ~PostProcessFlags.CalcTangentSpace;
         flags &= ~PostProcessFlags.GenerateSmoothNormals;
         flags &= ~PostProcessFlags.GenerateNormals;
+
+        if (!s.WeldVertices) flags &= ~PostProcessFlags.JoinIdenticalVertices;
 
         // FlipUVs: glTF stores UVs with V=0 at the top of the texture (top-left origin convention).
         // FBX and OBJ store V=0 at the bottom (OpenGL convention) which is what XEngine's shaders
@@ -89,12 +121,29 @@ internal static class ClayBackedImporter
         // at 1 here and multiply by UnitScale on the baked meshes/nodes/clips.
         return new ClaySettings
         {
+            ImportBlendShapes = s.ImportBlendShapes ?? true,
+            ImportBlendShapeDeformPercent = s.ImportBlendShapeDeformPercent ?? true,
+            BakeAxisConversion = fileExt == ".fbx" ? s.BakeAxisConversion : null,
+            PreserveNormalTopology = smoothing,
+            SourceNormalGeneration = smoothing ? new(
+                (int)(s.NormalSmoothingSource ?? ModelNormalSmoothingSource.PreferSmoothingGroups),
+                s.NormalSmoothingAngle ?? 60, (int)(s.NormalCalculationMode ?? ModelNormalCalculationMode.AreaAndAngleWeighted),
+                s.NormalImportMode == ModelNormalImportMode.Calculate
+                    || (s.NormalImportMode is null or ModelNormalImportMode.Legacy && s.RecalculateNormals),
+                s.NormalImportMode == ModelNormalImportMode.Import
+                    || (s.NormalImportMode is null or ModelNormalImportMode.Legacy && s.GenerateNormals)) : null,
+            SourceBlendShapeNormals = shapeNormals ? new((int)s.BlendShapeNormalImportMode!.Value,
+                shapeBaseMode, s.CalculateBlendShapeNormalsDeltaFromImportedNormals ?? false) : null,
             PostProcess = flags,
             GlobalScale = 1f,
             ConvertFileUnits = s.ConvertFileUnits,
             BoneWeightLimit = s.SkinBoneCount is 1 or 2 or 4 ? s.SkinBoneCount : 4,
         };
     }
+
+    private static bool HasExplicitBlendShapeNormals(ModelImporterSettings settings)
+        => settings.BlendShapeNormalImportMode is ModelBlendShapeNormalImportMode.Import
+            or ModelBlendShapeNormalImportMode.Calculate or ModelBlendShapeNormalImportMode.None;
 
     // ----------------------------------------------------------------------------------------
     // Bake: Clay model -> XEngine ModelImportResult
@@ -132,6 +181,10 @@ internal static class ClayBackedImporter
         for (int i = 0; i < clayModel.Meshes.Count; i++)
         {
             (PMesh pmesh, int[] submeshMatIndices) = BuildMesh(clayModel.Meshes[i], settings);
+            // Clay exposes each source geometry as one Mesh object. Unity's Mesh Inspector reads
+            // Mesh.lodCount (not the number of sibling renderers in an LODGroup), so each emitted
+            // Mesh starts with one geometry level until the importer supports multi-level objects.
+            pmesh.SetImportedLodLevelCount(1);
             meshes.Add(pmesh);
             meshSubmeshMaterials.Add(submeshMatIndices);
         }
@@ -147,16 +200,41 @@ internal static class ClayBackedImporter
             go.Transform.LocalRotation = n.LocalRotation;
             go.Transform.LocalScale = n.LocalScale;
         }
-        // Parenting pass (after all GOs exist so SetParent can find the parent).
-        for (int i = 0; i < clayModel.Nodes.Count; i++)
+        // Parenting pass (after all GOs exist so SetParent can find the parent). Keep the Clay
+        // node array/indexes intact: skin, camera and animation bindings all refer to those indexes.
+        if (settings.SortHierarchyByName)
         {
-            var parent = clayModel.Nodes[i].Parent;
-            if (parent is null) continue;
-            nodeGOs[i].SetParent(nodeGOs[parent.Index], worldPositionStays: false);
+            for (int i = 0; i < clayModel.Nodes.Count; i++)
+                ParentChildrenByName(clayModel.Nodes[i], nodeGOs);
         }
-        // Rename the model root.
-        nodeGOs[clayModel.Root.Index].Name = string.IsNullOrEmpty(modelName) ? "Model" : modelName;
-        var rootGO = nodeGOs[clayModel.Root.Index];
+        else
+        {
+            for (int i = 0; i < clayModel.Nodes.Count; i++)
+            {
+                var parent = clayModel.Nodes[i].Parent;
+                if (parent is null) continue;
+                nodeGOs[i].SetParent(nodeGOs[parent.Index], worldPositionStays: false);
+            }
+        }
+        // Unity reuses the only source root as the prefab root unless Preserve Hierarchy is on.
+        // Clay's model root is synthetic; detach and promote its sole child so the serialized
+        // prefab has the same root shape. Multi-root models still need the synthetic container.
+        GameObject? discardedSyntheticRoot = null;
+        string? flattenedRootPathPrefix = null;
+        GameObject rootGO;
+        if (!settings.PreserveHierarchy && clayModel.Root.Children.Count == 1)
+        {
+            Clay.ModelNode sourceRoot = clayModel.Root.Children[0];
+            rootGO = nodeGOs[sourceRoot.Index];
+            flattenedRootPathPrefix = rootGO.Name;
+            rootGO.SetParent(null, worldPositionStays: false);
+            discardedSyntheticRoot = nodeGOs[clayModel.Root.Index];
+        }
+        else
+        {
+            nodeGOs[clayModel.Root.Index].Name = string.IsNullOrEmpty(modelName) ? "Model" : modelName;
+            rootGO = nodeGOs[clayModel.Root.Index];
+        }
 
         // Clay often leaves mesh names empty, so EngineObject defaults them to "NewMesh".
         // Unity ripped prefabs name each SkinnedMeshRenderer GameObject after its mesh
@@ -204,11 +282,16 @@ internal static class ClayBackedImporter
                 // Nostradamus bodies) render at their raw import placement and tear into strips
                 // the moment animation moves any bone, while packed-vertex meshes (Claymore)
                 // happen to work — which is why only some characters were affected.
-                Float4x4 rendererW2L = go.Transform.WorldToLocalMatrix;
-                var bindPoseList = new List<Float4x4>(boneTransforms.Length);
-                foreach (var bone in boneTransforms)
-                    bindPoseList.Add((rendererW2L * bone.LocalToWorldMatrix).Invert());
-                mesh.BindPoses = bindPoseList.ToArray();
+                if (settings.BakeAxisConversion.HasValue && clayModel.Metadata.Format == "fbx")
+                    mesh.BindPoses = (Float4x4[])clayskin.InverseBindPoses.Clone();
+                else
+                {
+                    Float4x4 rendererW2L = go.Transform.WorldToLocalMatrix;
+                    var bindPoseList = new List<Float4x4>(boneTransforms.Length);
+                    foreach (var bone in boneTransforms)
+                        bindPoseList.Add((rendererW2L * bone.LocalToWorldMatrix).Invert());
+                    mesh.BindPoses = bindPoseList.ToArray();
+                }
 
                 var smr = go.AddComponent<SkinnedMeshRenderer>();
                 smr.SharedMesh = new AssetRef<PMesh>(mesh);
@@ -217,6 +300,7 @@ internal static class ClayBackedImporter
                     ? nodeGOs[clayskin.RootNodeIndex].Transform
                     : (boneTransforms.Length > 0 ? boneTransforms[0] : null);
                 smr.SetBones(boneTransforms, rootBoneTransform);
+                InitializeBlendShapeWeights(smr, clayModel.Meshes[n.MeshIndex]);
             }
             else if (mesh.HasBlendShapes)
             {
@@ -225,31 +309,168 @@ internal static class ClayBackedImporter
                 var smr = go.AddComponent<SkinnedMeshRenderer>();
                 smr.SharedMesh = new AssetRef<PMesh>(mesh);
                 smr.Materials = matRefs;
+                InitializeBlendShapeWeights(smr, clayModel.Meshes[n.MeshIndex]);
             }
             else
             {
                 var mr = go.AddComponent<MeshRenderer>();
-                mr.Mesh = new AssetRef<PMesh>(mesh);
+                var meshRef = new AssetRef<PMesh>(mesh);
+                mr.Mesh = meshRef;
                 mr.Materials = matRefs;
+                if (settings.GenerateColliders)
+                {
+                    var collider = go.AddComponent<MeshCollider>();
+                    collider.Mesh = meshRef;
+                }
             }
         }
 
-        // 6. Animations.
+        // 6. Cameras are lenses attached to their source node, independent of mesh presence.
+        if (settings.ImportCameras)
+        {
+            float lensScale = settings.UnitScale;
+            if (settings.ConvertFileUnits && clayModel.Metadata.SourceUnitToMeters is float metersPerSourceUnit
+                && metersPerSourceUnit > 0f)
+                lensScale *= metersPerSourceUnit;
+            for (int i = 0; i < clayModel.Nodes.Count; i++)
+            {
+                var node = clayModel.Nodes[i];
+                if ((uint)node.CameraIndex >= (uint)clayModel.Cameras.Count) continue;
+
+                var sourceCamera = clayModel.Cameras[node.CameraIndex];
+                var camera = nodeGOs[i].AddComponent<Camera>();
+                camera.ProjectionMode = sourceCamera.Projection == Clay.CameraProjection.Orthographic
+                    ? Camera.ProjectionType.Orthographic : Camera.ProjectionType.Perspective;
+                camera.NearClipPlane = sourceCamera.NearPlane * lensScale;
+                camera.FarClipPlane = (sourceCamera.FarPlane ?? camera.FarClipPlane) * lensScale;
+
+                if (sourceCamera.Projection == Clay.CameraProjection.Orthographic)
+                {
+                    camera.OrthographicSize = sourceCamera.OrthographicHalfHeight * 2f * lensScale;
+                    if (sourceCamera.OrthographicHalfHeight > 0f)
+                        camera.Aspect = sourceCamera.OrthographicHalfWidth / sourceCamera.OrthographicHalfHeight;
+                }
+                else
+                {
+                    camera.FieldOfView = sourceCamera.VerticalFovRadians * (180f / MathF.PI);
+                    if (sourceCamera.AspectRatio is float aspect && aspect > 0f)
+                        camera.Aspect = aspect;
+                }
+            }
+        }
+
+        // 7. Punctual lights live on the source transform node just like cameras. Spot-angle
+        // fields in Clay/XEngine are half-cone angles, already normalized by the format mapper.
+        if (settings.ImportLights)
+        {
+            for (int i = 0; i < clayModel.Nodes.Count; i++)
+            {
+                var node = clayModel.Nodes[i];
+                if ((uint)node.LightIndex >= (uint)clayModel.Lights.Count) continue;
+
+                var sourceLight = clayModel.Lights[node.LightIndex];
+                switch (sourceLight.Type)
+                {
+                    case Clay.LightType.Directional:
+                    {
+                        var light = nodeGOs[i].AddComponent<DirectionalLight>();
+                        CopyLightProperties(light, sourceLight);
+                        break;
+                    }
+                    case Clay.LightType.Point:
+                    {
+                        var light = nodeGOs[i].AddComponent<PointLight>();
+                        CopyLightProperties(light, sourceLight);
+                        light.Range = (sourceLight.Range ?? 10f) * settings.UnitScale;
+                        break;
+                    }
+                    case Clay.LightType.Spot:
+                    {
+                        var light = nodeGOs[i].AddComponent<SpotLight>();
+                        CopyLightProperties(light, sourceLight);
+                        light.Range = (sourceLight.Range ?? 10f) * settings.UnitScale;
+                        light.SpotAngle = sourceLight.OuterConeAngleRadians * (180f / MathF.PI);
+                        light.InnerSpotAngle = sourceLight.InnerConeAngleRadians * (180f / MathF.PI);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 8. Animations.
         var animations = new List<PAnim>(clayModel.AnimationClips.Count);
         foreach (var clip in clayModel.AnimationClips)
-            animations.Add(BuildAnimationClip(clip, clayModel, nodeGOs, rootGO));
+            animations.Add(BuildAnimationClip(clip, clayModel, nodeGOs, rootGO, settings));
 
         ModelRigBinding.Attach(rootGO, animations, settings.AnimationType);
 
         var result = new ModelImportResult
         {
+            SourceUnitToMeters = clayModel.Metadata.SourceUnitToMeters,
+            SourceUnitOrigin = clayModel.Metadata.SourceUnitOrigin,
             RootGO = rootGO,
+            FlattenedSourceRootPathPrefix = flattenedRootPathPrefix,
             Meshes = meshes,
             Materials = materials,
             Animations = animations,
         };
         if (settings.StripBones) ModelSkinPalette.StripUnused(result);
+        discardedSyntheticRoot?.Dispose();
         return result;
+    }
+
+    private static void InitializeBlendShapeWeights(SkinnedMeshRenderer renderer, Clay.Mesh source)
+    {
+        for (int i = 0; i < source.BlendShapes.Length; i++)
+        {
+            float weight = source.BlendShapes[i].DefaultWeight;
+            if (weight != 0f) renderer.SetBlendShapeWeight(i, weight);
+        }
+    }
+
+    private static void CopyLightProperties(XEngine.Runtime.Light target, Clay.Light source)
+    {
+        target.Color = source.Color;
+        target.Intensity = source.Intensity;
+        // Unity's FBX importer creates imported lights with shadows disabled, even when an FBX
+        // attribute carries CastShadows. Keep source shadow flags out of this importer contract.
+        target.CastShadows = false;
+    }
+
+    private static void ParentChildrenByName(Clay.ModelNode parent, GameObject[] nodeGOs)
+    {
+        var sourceChildren = parent.Children;
+        if (sourceChildren.Count == 0) return;
+        if (sourceChildren.Count == 1)
+        {
+            Clay.ModelNode onlyChild = sourceChildren[0];
+            nodeGOs[onlyChild.Index].SetParent(nodeGOs[parent.Index], worldPositionStays: false);
+            return;
+        }
+
+        var orderedChildren = new Clay.ModelNode[sourceChildren.Count];
+        for (int i = 0; i < sourceChildren.Count; i++)
+            orderedChildren[i] = sourceChildren[i];
+
+        // Insertion sort is stable, so duplicate names keep their source sibling order.
+        for (int i = 1; i < orderedChildren.Length; i++)
+        {
+            Clay.ModelNode child = orderedChildren[i];
+            string childName = nodeGOs[child.Index].Name;
+            int j = i - 1;
+            while (j >= 0 && string.CompareOrdinal(nodeGOs[orderedChildren[j].Index].Name, childName) > 0)
+            {
+                orderedChildren[j + 1] = orderedChildren[j];
+                j--;
+            }
+            orderedChildren[j + 1] = child;
+        }
+
+        for (int i = 0; i < orderedChildren.Length; i++)
+        {
+            Clay.ModelNode child = orderedChildren[i];
+            nodeGOs[child.Index].SetParent(nodeGOs[parent.Index], worldPositionStays: false);
+        }
     }
 
     private static bool IsGenericMeshName(string? name)
@@ -278,6 +499,26 @@ internal static class ClayBackedImporter
     // Mesh bake
     // ----------------------------------------------------------------------------------------
 
+    internal static IndexFormat ResolveIndexFormat(
+        ModelImportIndexFormat? requested, int vertexCount, bool sourceHas32BitIndices)
+    {
+        if (vertexCount < 0) throw new ArgumentOutOfRangeException(nameof(vertexCount));
+        if (requested == null)
+            return sourceHas32BitIndices ? IndexFormat.UInt32 : IndexFormat.UInt16;
+
+        return requested.Value switch
+        {
+            ModelImportIndexFormat.Auto => vertexCount > ushort.MaxValue + 1
+                ? IndexFormat.UInt32 : IndexFormat.UInt16,
+            ModelImportIndexFormat.UInt16 when vertexCount <= ushort.MaxValue + 1 => IndexFormat.UInt16,
+            ModelImportIndexFormat.UInt16 => throw new InvalidDataException(
+                "Index Format UInt16 cannot represent meshes with more than 65,536 vertices; choose Auto or UInt32."),
+            ModelImportIndexFormat.UInt32 => IndexFormat.UInt32,
+            _ => throw new ArgumentOutOfRangeException(nameof(requested), requested,
+                "Index Format must be Auto, UInt16, or UInt32."),
+        };
+    }
+
     private static (PMesh mesh, int[] submeshMaterials) BuildMesh(ClayMesh src, ModelImporterSettings settings)
     {
         var dst = new PMesh
@@ -287,18 +528,32 @@ internal static class ClayBackedImporter
             // IndexFormat must be assigned BEFORE Indices below: XEngine's IndexFormat setter wipes
             // the index buffer as a side effect, so setting it after Indices would leave us with
             // a mesh that fails Upload() with "Mesh has no indices".
-            IndexFormat = src.Has32BitIndices ? IndexFormat.UInt32 : IndexFormat.UInt16,
+            IndexFormat = ResolveIndexFormat(settings.IndexFormat, src.VertexCount, src.Has32BitIndices),
         };
 
         if (src.VertexCount == 0)
             return (dst, Array.Empty<int>());
 
         dst.Vertices = src.Vertices;
-        if (src.Normals is not null) dst.Normals = src.Normals;
-        if (src.Tangents is not null) dst.Tangents = src.Tangents;
+        var normalMode = settings.NormalImportMode ?? ModelNormalImportMode.Legacy;
+        var tangentMode = settings.TangentImportMode;
+        if (tangentMode == ModelTangentImportMode.Import
+            && (normalMode == ModelNormalImportMode.Calculate
+                || (normalMode == ModelNormalImportMode.Legacy && settings.RecalculateNormals)))
+            tangentMode = ModelTangentImportMode.CalculateMikk;
+        // None omits both streams while baking the new mesh. Mesh's public setters
+        // require full-length attributes; changing procedural Mesh APIs is unnecessary.
+        if (normalMode != ModelNormalImportMode.None)
+        {
+            if (src.Normals is not null) dst.Normals = src.Normals;
+            if (src.Tangents is not null && tangentMode is null or ModelTangentImportMode.Import)
+                dst.Tangents = src.Tangents;
+        }
         if (src.Colors is not null) dst.Colors = src.Colors;
         if (src.UVs.Length > 0 && src.UVs[0] is not null) dst.UV = src.UVs[0];
         if (src.UVs.Length > 1 && src.UVs[1] is not null) dst.UV2 = src.UVs[1];
+        if (src.UVs.Length > 2 && src.UVs[2] is not null) dst.UV3 = src.UVs[2];
+        if (src.UVs.Length > 3 && src.UVs[3] is not null) dst.UV4 = src.UVs[3];
 
         // Clay's BoneWeight (struct with 4 indices + 4 weights) -> XEngine's parallel Float4 arrays.
         // XEngine's skinning shader uses 1-based bone indices with 0 reserved as "no bone": every
@@ -363,21 +618,33 @@ internal static class ClayBackedImporter
         }
         else if (src.SubMeshes.Length == 1)
         {
+            var sm = src.SubMeshes[0];
+            dst.SetSubMesh(0, new SubMeshDescriptor(sm.IndexStart, sm.IndexCount, MapTopology(sm.Topology)));
             submeshMatIndices[0] = src.SubMeshes[0].MaterialIndex;
         }
 
-        // Normal / tangent recalculation pass (matching the existing importers' policy).
-        bool hadNormals = dst.HasNormals;
-        if (settings.RecalculateNormals || (!hadNormals && settings.GenerateNormals))
+        // Explicit modes override compatibility flags without rewriting them. Keep the
+        // procedural Mesh calculation unchanged; weighted/smoothing policies are separate.
+        bool smoothing = settings.NormalSmoothingSource.HasValue || settings.NormalSmoothingAngle.HasValue
+            || HasExplicitBlendShapeNormals(settings);
+        if (!smoothing && (normalMode == ModelNormalImportMode.Calculate
+            || (normalMode == ModelNormalImportMode.Import && !dst.HasNormals))
+            )
         {
-            if (settings.GenerateSmoothNormals || settings.RecalculateNormals)
-                dst.RecalculateNormals();
-            else
-                GenerateFlatNormals(dst);
+            if (settings.NormalCalculationMode is { } weight) ModelNormalWeights.Generate(dst, weight);
+            else dst.RecalculateNormals();
+        }
+        else if (!smoothing && normalMode == ModelNormalImportMode.Legacy
+            && (settings.RecalculateNormals || (!dst.HasNormals && settings.GenerateNormals)))
+        {
+            if (settings.NormalCalculationMode is { } weight) ModelNormalWeights.Generate(dst, weight);
+            else if (settings.GenerateSmoothNormals || settings.RecalculateNormals) dst.RecalculateNormals();
+            else GenerateFlatNormals(dst);
         }
 
-        if (settings.CalculateTangentSpace && dst.HasNormals && dst.HasUV)
-            dst.RecalculateTangents();
+        if ((tangentMode == ModelTangentImportMode.CalculateMikk
+                || (tangentMode == null && settings.CalculateTangentSpace)) && dst.HasNormals && dst.HasUV)
+            ModelTangentSpace.Generate(dst);
 
         dst.RecalculateBounds();
         return (dst, submeshMatIndices);
@@ -473,7 +740,8 @@ internal static class ClayBackedImporter
     // Animation bake
     // ----------------------------------------------------------------------------------------
 
-    private static PAnim BuildAnimationClip(ClayAnim src, Clay.Model clayModel, GameObject[] nodeGOs, GameObject rootGO)
+    private static PAnim BuildAnimationClip(
+        ClayAnim src, Clay.Model clayModel, GameObject[] nodeGOs, GameObject rootGO, ModelImporterSettings settings)
     {
         var clip = new PAnim
         {
@@ -481,6 +749,7 @@ internal static class ClayBackedImporter
             Duration = src.Duration,
             DurationInTicks = src.Duration,
             TicksPerSecond = 1f,
+            FrameRate = src.FrameRate,
             Wrap = AnimationWrapMode.Loop,
         };
 
@@ -494,6 +763,13 @@ internal static class ClayBackedImporter
             if (b.Property == AnimatedProperty.BlendShapeWeight)
             {
                 ApplyBlendShapeBinding(b, clayModel, nodeGOs, rootGO, clip);
+                continue;
+            }
+
+            if (b.Property == AnimatedProperty.Visibility)
+            {
+                if (settings.ImportVisibility)
+                    ApplyVisibilityBinding(b, nodeGOs, rootGO, clip);
                 continue;
             }
 
@@ -576,8 +852,7 @@ internal static class ClayBackedImporter
                 bone.ScaleY = SampleComponent(curve, component: 1);
                 bone.ScaleZ = SampleComponent(curve, component: 2);
                 break;
-            // Visibility: not handled by XEngine yet. BlendShapeWeight is handled separately
-            // (see ApplyBlendShapeBinding) since it targets a renderer + named shape, not a bone.
+            // BlendShapeWeight and Visibility are handled before this transform-only binding path.
         }
     }
 
@@ -602,6 +877,22 @@ internal static class ClayBackedImporter
             Path = path,
             ShapeName = shapeName,
             Weight = SampleComponent(binding.Curve, 0),
+        });
+    }
+
+    private static void ApplyVisibilityBinding(ClayBinding binding, GameObject[] nodeGOs, GameObject rootGO, PAnim clip)
+    {
+        GameObject target = nodeGOs[binding.NodeIndex];
+        MonoBehaviour? renderer = target.GetComponent<MeshRenderer>();
+        renderer ??= target.GetComponent<SkinnedMeshRenderer>();
+        if (renderer is null) return;
+
+        clip.GenericCurves.Add(new PAnim.GenericCurve
+        {
+            Path = Transform.GetRelativePath(target.Transform, rootGO.Transform),
+            TypeName = renderer.GetType().FullName!,
+            Property = nameof(MonoBehaviour.Enabled),
+            Curve = SampleComponent(binding.Curve, component: 0),
         });
     }
 

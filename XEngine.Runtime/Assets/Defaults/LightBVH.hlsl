@@ -32,6 +32,13 @@ int2 FogBvhCoord(int linearIndex, int dimension, int shift)
     return int2(linearIndex & mask, linearIndex >> shift);
 }
 
+// Reads back an integer packed by LightDataEncoding.Encode: (value + 2^22) in the mantissa of a
+// normal float, so GPUs that flush denormals to zero on load never see a small integer become 0.
+int LBVH_DecodeInt(float stored)
+{
+    return (asint(stored) & 0x007FFFFF) - 4194304;
+}
+
 FogLightSample FogBvhFetchLight(Texture2D lightTexture, int dimension, int shift, int slot)
 {
     int baseIndex = slot * LBVH_TEXELS_PER_LIGHT;
@@ -39,7 +46,7 @@ FogLightSample FogBvhFetchLight(Texture2D lightTexture, int dimension, int shift
     float4 t1 = lightTexture.Load(int3(FogBvhCoord(baseIndex + 1, dimension, shift), 0));
     float4 t2 = lightTexture.Load(int3(FogBvhCoord(baseIndex + 2, dimension, shift), 0));
 
-    int typeAndFlags = asint(t2.w);
+    int typeAndFlags = LBVH_DecodeInt(t2.w);
     int type = typeAndFlags & 3;
     int shadowEnabled = (typeAndFlags >> 2) & 1;
 
@@ -73,7 +80,7 @@ FogLightSample FogBvhFetchLight(Texture2D lightTexture, int dimension, int shift
         float4 t4 = lightTexture.Load(int3(FogBvhCoord(baseIndex + 4, dimension, shift), 0));
         light.ShadowStrength = t4.x;
         light.ShadowQuality = t4.y;
-        light.ShadowSlot = asint(t4.z);
+        light.ShadowSlot = LBVH_DecodeInt(t4.z);
     }
 
     return light;
@@ -98,8 +105,8 @@ int FogBvhNext(
         int baseIndex = iterator.Current * 2;
         float4 lo = nodeTexture.Load(int3(FogBvhCoord(baseIndex + 0, dimension, shift), 0));
         float4 hi = nodeTexture.Load(int3(FogBvhCoord(baseIndex + 1, dimension, shift), 0));
-        int hitNext = asint(lo.w);
-        int missNext = asint(hi.w);
+        int hitNext = LBVH_DecodeInt(lo.w);
+        int missNext = LBVH_DecodeInt(hi.w);
 
         if (hitNext < 0)
         {

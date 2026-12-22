@@ -519,6 +519,7 @@ public sealed class BrowserPlatformHost : IDisposable
             return;
         _disposed = true;
         BrowserAudioRuntime.Handler.Suspend();
+        PlayerPrefs.SaveSilently();
         if (_surface != null)
             DetachCanvas();
         Window.NotifyClosing();

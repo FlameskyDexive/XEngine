@@ -5,8 +5,10 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Text.Json.Nodes;
 
 using XEngine.Editor.Build;
+using XEngine.Editor.Build.PlatformCache;
 using XEngine.Editor.Build.Profiles;
 using XEngine.Editor.GUI.Popups;
 using XEngine.Editor.GUI.SceneView;
@@ -20,16 +22,54 @@ using XEngine.Runtime;
 using XEngine.Scribe;
 using XEngine.Editor.Projects.Settings;
 using XEngine.Editor.Projects.Scripting;
+using XEngine.Editor.Core;
 using XEngine.Editor.Theming;
+using XEngine.Editor.UI;
+using XEngine.Editor.UI.Rendering;
 
 using TextAlignment = XEngine.PaperUI.TextAlignment;
 
 namespace XEngine.Editor.GUI.Panels;
 
-public class BuildSettingsPanel : DockPanel
+public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
 {
+    private UiPaperSubtreeRegion? _bodyPaintRegion;
+    private Paper? _paintRegionPaper;
+    private readonly UiMemoryBudget _paintGeometryBudget = new(4 * 1024 * 1024);
+    private readonly UiMemoryBudget _paintAtlasBudget = new(8 * 1024 * 1024);
+
+    public void OnScriptReloadCleanup()
+    {
+        _bodyPaintRegion?.Dispose();
+        _bodyPaintRegion = null;
+        _paintRegionPaper = null;
+    }
+
+    public override void OnClosed() => OnScriptReloadCleanup();
+
+    private void AttachPaintRegion(Paper paper)
+    {
+        if (!Program.SettingsPaintIncremental || !paper.Renderer.SupportsRenderLayers) return;
+        if (!ReferenceEquals(_paintRegionPaper, paper))
+        {
+            _bodyPaintRegion?.Dispose();
+            _bodyPaintRegion = null;
+            _paintRegionPaper = paper;
+        }
+        if (_bodyPaintRegion == null)
+        {
+            paper.StabilizeFontAtlasBeforeRender = true;
+            paper.Canvas.EnableFontAtlasRetirement();
+            _bodyPaintRegion = new UiPaperSubtreeRegion(paper, _paintGeometryBudget, _paintAtlasBudget, 512,
+                shareHostFonts: true, compareVisualState: true);
+        }
+        _bodyPaintRegion.Attach(paper.CurrentParent);
+    }
 
     public static BuildSettingsPanel Instance { get; set; }
+
+    // Unity 7000 BuildProfileWindow.ShowBuildProfileWindow sets minSize to 725x400.
+    public override XEngine.Vector.Float2 MinimumSize => new(725f, 400f);
 
     public class BuildStatusReport
     {
@@ -67,6 +107,7 @@ public class BuildSettingsPanel : DockPanel
     private static BuildProgress _activeProgress;
 
     private List<BuildPipelineInfo> _buildPlatforms;
+    private Guid _restoredActiveProfile;
 
     private const float HeaderH = 44f;
     private const float FooterH = 56f;
@@ -80,6 +121,8 @@ public class BuildSettingsPanel : DockPanel
         _buildSettings ??= EditorRegistries.GetSettings<BuildSettings>();
         _buildPlatforms ??= GetBuildPlatforms();
         Instance ??= this;
+        if (_restoredActiveProfile != Guid.Empty && _buildSettings.ActiveProfileGuid != _restoredActiveProfile)
+            BuildProfileRegistry.SetActive(_buildSettings, _restoredActiveProfile, requestRecompile: false);
 
         if (_activeProgress != null)
         {
@@ -103,20 +146,50 @@ public class BuildSettingsPanel : DockPanel
             BuildState = Loc.Get("editor.status_ready");
         }
 
-        float bodyH = height - FooterH;
+        float bodyH = Math.Max(120f, height - FooterH);
+        bool compact = width < PlatformW + 300f;
         float scenesW = Math.Max(width - PlatformW - 1, 200);
 
         using (paper.Column("bp_root").Size(width, height).Clip().Enter())
         {
-            using (paper.Row("bp_body").Width(width).Height(bodyH).Clip().Enter())
+            AttachPaintRegion(paper);
+            if (compact)
             {
-                DrawScenesColumn(paper, font, scenesW, bodyH);
-                paper.Box("bp_vdiv").Width(1).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
-                DrawPlatformColumn(paper, font, PlatformW, bodyH);
+                float scenesH = Math.Clamp(bodyH * 0.46f, 170f, Math.Max(170f, bodyH - 180f));
+                using (paper.Column("bp_body_compact").Width(width).Height(bodyH).Clip().Enter())
+                {
+                    DrawScenesColumn(paper, font, width, scenesH);
+                    paper.Box("bp_hdiv_compact").Width(width).Height(1).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
+                    DrawPlatformColumn(paper, font, width, Math.Max(160f, bodyH - scenesH - 1));
+                }
+            }
+            else
+            {
+                using (paper.Row("bp_body").Width(width).Height(bodyH).Clip().Enter())
+                {
+                    DrawScenesColumn(paper, font, scenesW, bodyH);
+                    paper.Box("bp_vdiv").Width(1).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
+                    DrawPlatformColumn(paper, font, PlatformW, bodyH);
+                }
             }
 
             DrawFooter(paper, font, width);
         }
+    }
+
+    public override bool SerializeState(JsonObject state)
+    {
+        state["activeProfileGuid"] = _buildSettings?.ActiveProfileGuid.ToString("D") ?? Guid.Empty.ToString("D");
+        state["compactThreshold"] = PlatformW + 300f;
+        return true;
+    }
+
+    public override void RestoreState(JsonObject state)
+    {
+        if (state["activeProfileGuid"] is JsonValue value
+            && value.TryGetValue<string>(out string? text)
+            && Guid.TryParse(text, out Guid guid))
+            _restoredActiveProfile = guid;
     }
 
     // ---------------------------------------------------------------------
@@ -291,6 +364,24 @@ public class BuildSettingsPanel : DockPanel
         _activeProgress = ProjectBuilder.StartBuildAsync(andRun, null);
     }
 
+    private void TryStartBuildForProfile(BuildProfileHandle handle, bool andRun)
+    {
+        if (IsBuildRunning)
+        {
+            Toasts.Warning(Loc.Get("build.toast_build_running"), Loc.Get("build.toast_build_running_msg"));
+            return;
+        }
+
+        ResolvedBuildOptions options = ResolvedBuildOptions.From(_buildSettings, handle.Profile);
+        if (options.Scenes.Count(s => s.Enabled && s.SceneGuid != Guid.Empty) == 0)
+        {
+            Toasts.Warning(Loc.Get("build.toast_no_scenes"), Loc.Get("build.toast_no_scenes_msg"));
+            return;
+        }
+
+        _activeProgress = ProjectBuilder.StartBuildAsync(handle, andRun, outputPath: null);
+    }
+
     // ---------------------------------------------------------------------
     //  RIGHT COLUMN Platform + build configuration
     // ---------------------------------------------------------------------
@@ -333,6 +424,8 @@ public class BuildSettingsPanel : DockPanel
                             v => { _buildSettings.MaxPakSizeMB = v; EditorRegistries.SaveSettings(); },
                             256, 4096).Show(), separator: false);
 
+                DrawPlatformCacheSection(paper, font);
+
                 paper.Box("bp_plat_pad").Height(12);
             });
         }
@@ -365,17 +458,36 @@ public class BuildSettingsPanel : DockPanel
     private void DrawProfileRow(Paper paper, FontFile font, BuildProfileHandle handle)
     {
         bool active = _buildSettings.ActiveProfileGuid == handle.Guid;
+        bool cacheChecked = _buildSettings.PlatformCache.IsProfileCached(handle.Guid);
         string key = handle.Guid.ToString("N");
         string platform = BuildProfileRegistry.ResolvePipelineDisplayName(handle.Profile.PipelineId);
+        PlatformCacheTargetStatus? cacheStatus = cacheChecked
+            ? ResolveCacheStatusForProfile(handle)
+            : null;
 
-        using (paper.Row($"bp_prof_{key}").Height(38).Rounded(8).Padding(10, 8, 0, 0).RowBetween(8)
+        using (paper.Row($"bp_prof_{key}").Height(38).Rounded(8).Padding(8, 8, 0, 0).RowBetween(6)
             .BackgroundColor(active ? EditorTheme.Selected : EditorTheme.Glass)
             .BorderColor(active ? EditorTheme.Accent : EditorTheme.BorderSoft).BorderWidth(1)
             .Hovered.BorderColor(active ? EditorTheme.Accent : EditorTheme.BorderStrong).End()
             .OnClick(handle.Guid, (g, _) => BuildProfileRegistry.SetActive(_buildSettings, g))
             .Enter())
         {
-            paper.Box($"bp_prof_{key}_ic").Width(18).IsNotInteractable()
+            paper.Box($"bp_prof_{key}_chk").Width(16).Height(16).Rounded(4)
+                .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+                .BackgroundColor(cacheChecked ? EditorTheme.Accent : Color.Transparent)
+                .BorderColor(cacheChecked ? EditorTheme.Accent : EditorTheme.BorderStrong).BorderWidth(1)
+                .Tooltip(Loc.Get("buildcache.profile_toggle_tip"))
+                .Text(cacheChecked ? EditorIcons.Check : string.Empty, font)
+                .TextColor(EditorTheme.AccentText)
+                .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
+                .OnClick(handle.Guid, (g, _) =>
+                {
+                    bool next = !_buildSettings.PlatformCache.IsProfileCached(g);
+                    if (_buildSettings.PlatformCache.SetProfileCached(g, next))
+                        EditorRegistries.SaveSettings();
+                });
+
+            paper.Box($"bp_prof_{key}_ic").Width(16).IsNotInteractable()
                 .Text(ResolveProfileIcon(handle.Profile.PipelineId), font)
                 .TextColor(active ? EditorTheme.Ink500 : EditorTheme.Ink400)
                 .FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleCenter);
@@ -393,14 +505,35 @@ public class BuildSettingsPanel : DockPanel
                     .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).TextTruncate();
             }
 
+            if (cacheStatus != null)
+            {
+                (string badgeText, Color badgeBg, Color badgeFg) = FormatCacheBadge(cacheStatus);
+                paper.Box($"bp_prof_{key}_cbadge").Width(UnitValue.Auto).Height(18).Rounded(9)
+                    .Padding(6, 6, 0, 0)
+                    .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+                    .BackgroundColor(badgeBg).IsNotInteractable()
+                    .Tooltip(string.IsNullOrEmpty(cacheStatus.Message) ? badgeText : cacheStatus.Message)
+                    .Text(badgeText, font).TextColor(badgeFg)
+                    .FontSize(EditorTheme.FontSizeSmall - 1).Alignment(TextAlignment.MiddleCenter);
+            }
+
             if (active)
-                paper.Box($"bp_prof_{key}_badge").Width(52).Height(18).Rounded(9)
+                paper.Box($"bp_prof_{key}_badge").Width(50).Height(18).Rounded(9)
                     .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
                     .BackgroundColor(EditorTheme.Accent).IsNotInteractable()
                     .Text(Loc.Get("buildprofile.active"), font).TextColor(EditorTheme.AccentText)
                     .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter);
 
-            paper.Box($"bp_prof_{key}_rm").Width(24).Height(24).Rounded(6)
+            paper.Box($"bp_prof_{key}_bld").Width(24).Height(24).Rounded(6)
+                .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+                .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                .Tooltip(Loc.Get("buildcache.direct_build_tip"))
+                .Text(EditorIcons.Hammer, font).TextColor(EditorTheme.Ink400)
+                .Hovered.TextColor(EditorTheme.Accent).End()
+                .FontSize(10f).Alignment(TextAlignment.MiddleCenter)
+                .OnClick(handle, (h, _) => TryStartBuildForProfile(h, andRun: false));
+
+            paper.Box($"bp_prof_{key}_rm").Width(22).Height(24).Rounded(6)
                 .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
                 .Hovered.BackgroundColor(EditorTheme.Hover).End()
                 .Text(EditorIcons.Xmark, font).TextColor(EditorTheme.Ink300)
@@ -408,6 +541,120 @@ public class BuildSettingsPanel : DockPanel
                 .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
                 .OnClick(handle, (h, _) => DeleteProfile(h));
         }
+    }
+
+    private void DrawPlatformCacheSection(Paper paper, FontFile font)
+    {
+        PlatformCacheSettings cacheSettings = _buildSettings.PlatformCache;
+        PlatformCacheManager? manager = PlatformCacheManager.Current;
+        bool caching = manager?.IsRunning == true;
+        int checkedCount = cacheSettings.CachedProfileGuids.Count + cacheSettings.CachedTargets.Count;
+        long totalBytes = manager?.Store.GetTotalDiskUsageBytes() ?? 0;
+
+        EditorGUI.SectionHeader(paper, "bp_cache_h", Loc.Get("buildcache.header"));
+
+        EditorGUI.SettingsToggle(paper, "bp_cache_auto", Loc.Get("buildcache.auto_update"),
+            cacheSettings.AutoUpdateOnImport,
+            v => { cacheSettings.AutoUpdateOnImport = v; EditorRegistries.SaveSettings(); }, separator: false);
+
+        EditorGUI.SettingsToggle(paper, "bp_cache_shd", Loc.Get("buildcache.precache_shaders"),
+            cacheSettings.PrecacheShaders,
+            v => { cacheSettings.PrecacheShaders = v; EditorRegistries.SaveSettings(); }, separator: false);
+
+        using (paper.Row("bp_cache_sum").Height(22).Padding(12, 12, 0, 0).RowBetween(8).Enter())
+        {
+            string summary = Loc.Get("buildcache.summary", new
+            {
+                count = checkedCount,
+                size = FormatByteSize(totalBytes),
+            });
+            paper.Box("bp_cache_sum_t").IsNotInteractable()
+                .Text(summary, font).TextColor(EditorTheme.Ink300)
+                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
+
+            EditorGUI.Chip(paper, "bp_cache_all", Loc.Get("buildcache.select_all"), () =>
+            {
+                List<BuildProfileHandle> all = BuildProfileRegistry.LoadAll();
+                bool changed = false;
+                for (int i = 0; i < all.Count; i++)
+                    changed |= cacheSettings.SetProfileCached(all[i].Guid, true);
+                if (changed) EditorRegistries.SaveSettings();
+            });
+
+            EditorGUI.Chip(paper, "bp_cache_none", Loc.Get("buildcache.select_none"), () =>
+            {
+                if (cacheSettings.CachedProfileGuids.Count == 0 && cacheSettings.CachedTargets.Count == 0) return;
+                cacheSettings.CachedProfileGuids.Clear();
+                cacheSettings.CachedTargets.Clear();
+                EditorRegistries.SaveSettings();
+            });
+        }
+
+        if (caching && manager != null)
+        {
+            using (paper.Row("bp_cache_progw").Height(20).Padding(12, 12, 2, 2).Enter())
+                Origami.ProgressBar(paper, "bp_cache_bar", manager.OverallProgress).Thickness(6).ShowPercent("F0").Show();
+        }
+
+        using (paper.Row("bp_cache_act").Height(32).Padding(12, 12, 4, 2).RowBetween(8).Enter())
+        {
+            if (caching)
+            {
+                EditorGUI.Chip(paper, "bp_cache_cancel", $"{EditorIcons.Xmark}  {Loc.Get("buildcache.cancel")}",
+                    () => PlatformCacheManager.Current?.CancelAll());
+            }
+            else
+            {
+                EditorGUI.Chip(paper, "bp_cache_run", $"{EditorIcons.Download}  {Loc.Get("buildcache.precache_selected")}", () =>
+                {
+                    PlatformCacheManager mgr = PlatformCacheManager.EnsureForCurrentProject();
+                    _ = mgr.PrecacheEnabledAsync(_buildSettings);
+                });
+            }
+
+            EditorGUI.Chip(paper, "bp_cache_clean", $"{EditorIcons.Trash}  {Loc.Get("buildcache.clean_unused")}", () =>
+            {
+                PlatformCacheManager mgr = PlatformCacheManager.EnsureForCurrentProject();
+                PlatformCacheGcReport report = mgr.CleanUnused(_buildSettings);
+                Toasts.Info(
+                    Loc.Get("buildcache.clean_done_title"),
+                    Loc.Get("buildcache.clean_done_msg", new
+                    {
+                        blobs = report.RemovedBlobs,
+                        size = FormatByteSize(report.FreedBytes),
+                    }));
+            });
+        }
+    }
+
+    private PlatformCacheTargetStatus? ResolveCacheStatusForProfile(BuildProfileHandle handle)
+    {
+        PlatformCacheManager? manager = PlatformCacheManager.Current;
+        if (manager == null) return null;
+        PlatformCacheTargetSpec spec = PlatformCacheTargetSpec.FromProfile(handle, _buildSettings);
+        return manager.GetStatus(spec.TargetKey);
+    }
+
+    private static (string Text, Color Bg, Color Fg) FormatCacheBadge(PlatformCacheTargetStatus status)
+        => status.State switch
+        {
+            PlatformCacheState.Cached => (Loc.Get("buildcache.status_cached"), EditorTheme.Selected, EditorTheme.Ink500),
+            PlatformCacheState.Running or PlatformCacheState.Queued => (
+                Loc.Get("buildcache.status_caching", new { pct = (int)(status.Progress * 100f) }),
+                EditorTheme.Selected, EditorTheme.Accent),
+            PlatformCacheState.Stale => (Loc.Get("buildcache.status_stale"), EditorTheme.Glass, EditorTheme.Ink400),
+            PlatformCacheState.Partial => (Loc.Get("buildcache.status_partial"), EditorTheme.Glass, EditorTheme.Ink400),
+            PlatformCacheState.MissingTool => (Loc.Get("buildcache.status_missing_tool"), EditorTheme.Glass, EditorTheme.Red400),
+            PlatformCacheState.Error => (Loc.Get("buildcache.status_error"), EditorTheme.Glass, EditorTheme.Red400),
+            _ => (Loc.Get("buildcache.status_none"), EditorTheme.Glass, EditorTheme.Ink300),
+        };
+
+    private static string FormatByteSize(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
+        if (bytes < 1024L * 1024 * 1024) return $"{bytes / (1024.0 * 1024.0):F1} MB";
+        return $"{bytes / (1024.0 * 1024.0 * 1024.0):F2} GB";
     }
 
     private static string ResolveProfileIcon(string pipelineId)
@@ -440,7 +687,10 @@ public class BuildSettingsPanel : DockPanel
         {
             EditorGUI.SectionHeader(paper, "bp_prof_h",
                 BuildProfileRegistry.ResolvePipelineDisplayName(profile.PipelineId), first: true);
-            profile.PlatformSettings.OnGUI(paper);
+            if (profile.PlatformSettings is DesktopBuildProfile desktop)
+                desktop.OnGUI(paper, SaveActiveProfile);
+            else
+                profile.PlatformSettings.OnGUI(paper);
         }
 
         EditorGUI.SectionHeader(paper, "bp_prof_ovr_h", Loc.Get("buildprofile.overrides"));
@@ -471,7 +721,7 @@ public class BuildSettingsPanel : DockPanel
 
         if (profile.AssetImportOverrides.Enabled)
         {
-            EditorGUI.SettingsToggle(paper, "bp_prof_mesh_compress", "Mesh Vertex Compression",
+            EditorGUI.SettingsToggle(paper, "bp_prof_mesh_compress", Loc.Get("buildprofile.mesh_vertex_compression"),
                 profile.AssetImportOverrides.CompressMeshVertexData,
                 v => { profile.AssetImportOverrides.CompressMeshVertexData = v; SaveActiveProfile(); }, separator: false);
             EditorGUI.SettingsRow(paper, "bp_prof_imp_max", Loc.Get("buildprofile.import_max_texture"), () =>

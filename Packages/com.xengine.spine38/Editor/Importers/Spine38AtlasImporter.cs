@@ -79,6 +79,30 @@ public sealed class Spine38AtlasImporter : AssetImporter
         return true;
     }
 
+    internal static bool TryCreateAtlasMeta(string assetPath, ImportContext ctx, out Guid guid)
+    {
+        guid = Guid.Empty;
+        if (!File.Exists(assetPath))
+            return false;
+
+        string metaPath = MetaFile.GetMetaPath(assetPath);
+        if (File.Exists(metaPath))
+            return TryAddMetaDependency(assetPath, ctx, nameof(SpineAtlasAsset), out guid);
+
+        try
+        {
+            MetaFileData meta = MetaFile.CreateNew(nameof(Spine38AtlasImporter), 2);
+            MetaFile.Write(metaPath, meta);
+            guid = meta.Guid;
+            ctx.AddDependency(guid, nameof(SpineAtlasAsset));
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     internal static bool TryCreateTextureMeta(string assetPath, ImportContext ctx, out Guid guid)
     {
         guid = Guid.Empty;

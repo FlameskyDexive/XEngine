@@ -60,6 +60,7 @@ public sealed class EditorWorkspace
 
         for (int i = 0; i < panels.Count; i++) _ownedPanels.Add(panels[i]);
         _hosts.Add(host);
+        ConfigureTabMenu(host);
         return true;
     }
 
@@ -70,6 +71,7 @@ public sealed class EditorWorkspace
             if (_hosts[i].Id != id) continue;
             EditorSurfaceHost host = _hosts[i];
             _hosts.RemoveAt(i);
+            host.DockSpace.RestoreMaximizedPanel();
             RebuildOwnership();
             ReleaseHost?.Invoke(host);
             return true;
@@ -96,6 +98,7 @@ public sealed class EditorWorkspace
         }
 
         host.ReplaceDockSpace(dockSpace);
+        ConfigureTabMenu(host);
         RebuildOwnership();
         return true;
     }
@@ -164,6 +167,21 @@ public sealed class EditorWorkspace
         return true;
     }
 
+    /// <summary>Removes a single panel from whichever host owns it and invokes <see cref="DockPanel.OnClosed"/>.
+    /// Empty detached hosts are subsequently reclaimed by <see cref="EditorNativeSurfaceManager"/>.</summary>
+    public bool TryClosePanel(DockPanel panel)
+    {
+        ArgumentNullException.ThrowIfNull(panel);
+        EditorSurfaceHost? owner = FindOwner(panel);
+        if (owner == null) return false;
+        if (!RemovePanel(owner.DockSpace, panel)) return false;
+        if (ReferenceEquals(owner.DockSpace.MaximizedPanel, panel))
+            owner.DockSpace.RestoreMaximizedPanel();
+        panel.OnClosed();
+        RebuildOwnership();
+        return true;
+    }
+
     public EditorSurfaceHost? FindHost(int id)
     {
         for (int i = 0; i < _hosts.Count; i++)
@@ -187,6 +205,8 @@ public sealed class EditorWorkspace
             EditorSurfaceHost host = _hosts[i];
             Rect hostBounds = host.DockingScreenBounds;
             if (!host.IsVisible || !Contains(hostBounds, screenPosition)) continue;
+            // A maximized view has no exposed structural docking targets.
+            if (host.DockSpace.MaximizedPanel != null) return DockDropCandidate.None;
             float scale = Math.Max(0.01f, host.DpiScale * EditorTheme.UserScale);
             var localPosition = new Float2(
                 (screenPosition.X - hostBounds.Min.X) / scale,
@@ -284,6 +304,59 @@ public sealed class EditorWorkspace
         return migrated;
     }
 
+    private void ConfigureTabMenu(EditorSurfaceHost host)
+    {
+        DockSpace dock = host.DockSpace;
+        dock.ExtendTabMenuAtLeaf = (menu, target, leaf) =>
+        {
+            bool enabled = CanAddTab(host, dock, leaf, target);
+            menu.Separator().Submenu("Add Tab", sub =>
+            {
+                var entries = EditorDockTabCatalog.BuiltIns;
+                for (int i = 0; i < entries.Length; i++)
+                {
+                    Type type = entries[i].PanelType;
+                    sub.Item(entries[i].Label, () => TryAddTab(host, dock, leaf, target, type, out _), enabled);
+                }
+            }, enabled: enabled);
+        };
+    }
+
+    private bool CanAddTab(EditorSurfaceHost host, DockSpace dock, DockNode leaf, DockPanel target)
+        => ReferenceEquals(FindHost(host.Id), host) && ReferenceEquals(host.DockSpace, dock)
+            && dock.MaximizedPanel == null && ReferenceEquals(FindPanelLeaf(target), leaf)
+            && ReferenceEquals(FindOwner(target), host);
+
+    /// <summary>Creates a fresh panel at the exact menu leaf; never focuses an existing instance.</summary>
+    internal bool TryAddTab(EditorSurfaceHost host, DockSpace dock, DockNode leaf, DockPanel target,
+        Type panelType, out DockPanel? added)
+    {
+        added = null;
+        if (!CanAddTab(host, dock, leaf, target) || panelType.IsAbstract || panelType.ContainsGenericParameters
+            || !typeof(DockPanel).IsAssignableFrom(panelType) || panelType.GetConstructor(Type.EmptyTypes) == null)
+            return false;
+
+        DockPanel panel;
+        try { panel = (DockPanel)Activator.CreateInstance(panelType)!; }
+        catch (Exception ex)
+        {
+            Runtime.Debug.LogWarning($"Add Tab could not create {panelType.Name}: {ex.GetBaseException().Message}");
+            return false;
+        }
+        // Constructors may run editor callbacks. Recheck the original destination before ownership changes.
+        if (!CanAddTab(host, dock, leaf, target) || FindOwner(panel) != null)
+        {
+            if (FindOwner(panel) == null) panel.OnClosed();
+            return false;
+        }
+        leaf.InsertTab(panel);
+        RebuildOwnership();
+        host.FrameScheduler.Invalidate(EditorSurfaceDirtyReason.Layout);
+        BringToFront(host.Id);
+        added = panel;
+        return true;
+    }
+
     /// <summary>Adds a newly created panel to an existing host when native detachment is unavailable.</summary>
     public bool TryAddPanelToHost(DockPanel panel, int hostId)
     {
@@ -292,6 +365,7 @@ public sealed class EditorWorkspace
         EditorSurfaceHost? host = FindHost(hostId);
         if (host == null) return false;
 
+        host.DockSpace.RestoreMaximizedPanel();
         DockNode? target = FindFirstLeaf(host.DockSpace.Root);
         if (target == null)
         {
@@ -344,6 +418,7 @@ public sealed class EditorWorkspace
         EditorSurfaceHost? sourceHost = FindOwner(panel);
         EditorSurfaceHost? targetHost = FindHost(candidate.HostId);
         if (sourceHost == null || targetHost == null) return false;
+        if (targetHost.DockSpace.MaximizedPanel != null) return false;
         if (!RemovePanel(sourceHost.DockSpace, panel)) return false;
 
         DockNode target = candidate.TargetLeaf != null

@@ -1,4 +1,4 @@
-﻿#ifndef SHADER_SHADERVARIABLES
+#ifndef SHADER_SHADERVARIABLES
 #define SHADER_SHADERVARIABLES
 
 // Global Uniform Buffer containing per-frame shared rendering data
@@ -35,6 +35,14 @@ layout(std140) uniform GlobalUniforms
     vec4 _SinTime;
     vec4 _CosTime;
     vec4 xengine_DeltaTime;
+
+    // Color space parameters: x = 1 in Gamma color space (0 in Linear), y = 1 - x
+    vec4 _ColorSpaceParams;
+
+    // Global distance fog parameters (mirrors _FogColor/_FogParams/_FogStates)
+    vec4 _GlobalFogColor;
+    vec4 _GlobalFogParams;
+    vec4 _GlobalFogStates;
 };
 
 // Per-object uniforms (set per draw call)
@@ -43,6 +51,9 @@ uniform mat4 xengine_WorldToObject;
 uniform mat4 xengine_PrevObjectToWorld;
 uniform int _ObjectID;
 uniform int _RenderingLayerMask;
+uniform float _ReceiveShadows;
+uniform int _BakedLightingFlags;
+uniform float _LodFade;
 
 #define XENGINE_MATRIX_V xengine_MatV
 #define XENGINE_MATRIX_VP_PREVIOUS xengine_PrevViewProj

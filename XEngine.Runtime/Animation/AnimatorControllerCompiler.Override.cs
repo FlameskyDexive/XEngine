@@ -23,7 +23,7 @@ public static partial class AnimatorControllerCompiler
         for (int i = 0; i < trees.Length; i++)
         {
             if (trees[i] != null)
-                trees[i] = CloneAndRemap(trees[i]!, ov);
+                trees[i] = CloneAndRemap(trees[i]!, ov, new System.Collections.Generic.HashSet<BlendTree>(System.Collections.Generic.ReferenceEqualityComparer.Instance));
         }
     }
 
@@ -33,18 +33,17 @@ public static partial class AnimatorControllerCompiler
         var list = ov.Overrides;
         for (int i = 0; i < list.Count; i++)
         {
-            AnimationClip? from = list[i].From.Res;
-            if (from == null) continue;
-            bool match = ReferenceEquals(from, clip)
-                || (from.AssetID != Guid.Empty && from.AssetID == clip.AssetID);
+            var from = list[i].From;
+            bool match = from.AssetID != Guid.Empty ? from.AssetID == clip.AssetID : ReferenceEquals(from.ResWeak, clip);
             if (!match) continue;
-            return list[i].To.Res ?? clip;
+            return list[i].To.IsExplicitNull ? clip : list[i].To.Res;
         }
         return clip;
     }
 
-    static BlendTree CloneAndRemap(BlendTree src, AnimatorOverrideController ov)
+    static BlendTree CloneAndRemap(BlendTree src, AnimatorOverrideController ov, System.Collections.Generic.HashSet<BlendTree> path)
     {
+        if (!path.Add(src)) throw new InvalidOperationException("Cyclic BlendTree override graph.");
         var dst = new BlendTree
         {
             Name = src.Name,
@@ -60,15 +59,19 @@ public static partial class AnimatorControllerCompiler
             BlendTree? nested = c.Tree.Res;
             dst.Children.Add(new BlendTree.Child
             {
-                Clip = new AssetRef<AnimationClip>(RemapClip(c.Clip.Res, ov)),
+                Clip = c.Tree.IsExplicitNull ? new AssetRef<AnimationClip>(RemapClip(c.Clip.Res, ov)) : c.Clip,
                 Tree = nested != null
-                    ? new AssetRef<BlendTree>(CloneAndRemap(nested, ov))
-                    : default,
+                    ? new AssetRef<BlendTree>(CloneAndRemap(nested, ov, path))
+                    : c.Tree,
                 Threshold = c.Threshold,
                 Position = c.Position,
                 DirectParameterName = c.DirectParameterName,
+                Speed = c.Speed,
+                TimeSync = c.TimeSync,
+                Phase = c.Phase,
             });
         }
+        path.Remove(src);
         return dst;
     }
 }

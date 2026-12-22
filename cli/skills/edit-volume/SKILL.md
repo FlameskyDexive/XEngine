@@ -1,6 +1,6 @@
 ---
 name: edit-volume
-description: Patch a Universal VolumeProfile (.volumeprofile) via volume_patch, or a scene Volume component via scene_component_patch. Journaled, Echo text.
+description: Patch a VolumeProfile (.volumeprofile) via volume_patch, or a scene Volume component via scene_component_patch. Journaled, Echo text.
 ---
 
 # edit-volume

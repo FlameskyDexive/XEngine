@@ -6,10 +6,10 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>1.0.0-f1</Version>
+    <Version>1.2.0-f2</Version>
     <!-- Displayed by the editor (title / launcher) via AssemblyInformationalVersionAttribute;
-         free-form because NuGet would reject the Unity-style "f1" prerelease without a hyphen. -->
-    <InformationalVersion>V1.0.0f1</InformationalVersion>
+         free-form because NuGet rejects the compact "a1" prerelease form without a hyphen. -->
+    <InformationalVersion>V1.2.0f2</InformationalVersion>
     <NoWarn>8600;8601;8618;8602;8603;8604;8625</NoWarn>
     <ApplicationIcon>xengine.ico</ApplicationIcon>
     <!--
@@ -110,6 +110,8 @@
           Link="dxcompiler.dll" CopyToPublishDirectory="PreserveNewest" Visible="false" />
     <None Include="..\ThirdParty\DXC\windows-x64\bin\x64\dxil.dll"
           Link="dxil.dll" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <None Include="..\ThirdParty\DXC\windows-x64\LICENSE-*.txt"
+          Link="licenses\dxc\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
     <None Include="..\ThirdParty\wgpu-native\runtimes\win-x64\native\wgpu_native.dll"
           Link="wgpu_native.dll" CopyToPublishDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
@@ -196,13 +198,40 @@
     <EmbeddedResource Include="..\XEngine.Runtime\Platforms\HarmonyOS\Native\xengine_player_abi.h"
                       Link="Resources\HarmonyOS\Native\xengine_player_abi.h"
                       LogicalName="XEngine.HarmonyOS.Native.xengine_player_abi.h" />
+    <EmbeddedResource Include="..\XEngine.Runtime\Platforms\Android\Native\xengine_android_player_abi.h"
+                      Link="Resources\Android\Native\xengine_android_player_abi.h"
+                      LogicalName="XEngine.Android.Native.xengine_android_player_abi.h" />
+    <EmbeddedResource Include="..\XEngine.Runtime\Platforms\Android\Native\xengine_android_host_jni.cpp"
+                      Link="Resources\Android\Native\xengine_android_host_jni.cpp"
+                      LogicalName="XEngine.Android.Native.xengine_android_host_jni.cpp" />
+    <EmbeddedResource Include="..\XEngine.Runtime\Platforms\Android\Native\XEngineNativeBridge.java"
+                      Link="Resources\Android\Native\XEngineNativeBridge.java"
+                      LogicalName="XEngine.Android.Native.XEngineNativeBridge.java" />
+    <EmbeddedResource Include="..\XEngine.Runtime\Platforms\Android\Native\MainActivity.java"
+                      Link="Resources\Android\Native\MainActivity.java"
+                      LogicalName="XEngine.Android.Native.MainActivity.java" />
+  </ItemGroup>
+
+  <!-- Ship project license and third-party notices with every Editor build and release archive. -->
+  <ItemGroup>
+    <None Include="..\LICENSE" Link="LICENSE"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\THIRD_PARTY_NOTICES.md" Link="THIRD_PARTY_NOTICES.md"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Resources\LICENSE-*.txt" Link="licenses\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <None Include="Resources\Inter-LICENSE.txt" Link="licenses\Inter-LICENSE.txt"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <None Include="Resources\ConsoleRobotoMono-LICENSE.txt" Link="licenses\ConsoleRobotoMono-LICENSE.txt"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
 
   <!-- First-party packages are part of the Editor distribution, not project dependencies.
-       The glob covers every com.xengine.* package, so adding a new built-in package needs no
-       csproj edit — just drop it under Packages/com.xengine.<name>/. -->
+       Explicitly exclude private/unaudited commercial-port packages (see
+       skills/ip-hygiene-and-public-sync/SKILL.md) so they never enter Editor installers or zips. -->
   <ItemGroup>
     <None Include="..\Packages\com.xengine.*\**\*"
+          Exclude="..\Packages\com.xengine.rpgvfx\**\*;..\Packages\com.xengine.*\Tests~\**\*;..\Packages\com.xengine.*\Build~\**\*;..\Packages\com.xengine.*\**\obj\**\*;..\Packages\com.xengine.*\**\bin\**\*;..\Packages\com.xengine.*\Documentation~\evidence\**\*"
           Link="Packages\%(RecursiveDir)%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
@@ -264,6 +293,16 @@
            Text="The Editor distribution is missing the official optional Spine Documentation~ index." />
     <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.spine\CHANGELOG.md')"
            Text="The Editor distribution is missing the official optional Spine changelog." />
+    <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.fairygui\package.json')"
+           Text="The Editor distribution is missing the official optional FairyGUI package manifest." />
+    <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.fairygui\Runtime\XEngine.FairyGUI.Runtime.asmdef')"
+           Text="The Editor distribution is missing the official optional FairyGUI Runtime assembly definition." />
+    <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.fairygui\Editor\XEngine.FairyGUI.Editor.asmdef')"
+           Text="The Editor distribution is missing the official optional FairyGUI Editor assembly definition." />
+    <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.fairygui\Documentation~\index.md')"
+           Text="The Editor distribution is missing the official optional FairyGUI Documentation~ index." />
+    <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.fairygui\CHANGELOG.md')"
+           Text="The Editor distribution is missing the official optional FairyGUI changelog." />
     <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.nodeplay\package.json')"
            Text="The Editor distribution is missing the official optional NodePlay package manifest." />
     <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.nodeplay\Runtime\XEngine.NodePlay.Runtime.asmdef')"
@@ -274,16 +313,6 @@
            Text="The Editor distribution is missing the official optional NodePlay Documentation~ index." />
     <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.nodeplay\CHANGELOG.md')"
            Text="The Editor distribution is missing the official optional NodePlay changelog." />
-    <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.genshin\package.json')"
-           Text="The Editor distribution is missing the official optional Genshin package manifest." />
-    <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.genshin\Runtime\XEngine.Genshin.Runtime.asmdef')"
-           Text="The Editor distribution is missing the official optional Genshin Runtime assembly definition." />
-    <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.genshin\Editor\XEngine.Genshin.Editor.asmdef')"
-           Text="The Editor distribution is missing the official optional Genshin Editor assembly definition." />
-    <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.genshin\Documentation~\index.md')"
-           Text="The Editor distribution is missing the official optional Genshin Documentation~ index." />
-    <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.genshin\CHANGELOG.md')"
-           Text="The Editor distribution is missing the official optional Genshin changelog." />
     <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.unityimporter\package.json')"
            Text="The Editor distribution is missing the official optional Unity Importer package manifest." />
     <Error Condition="!Exists('$(TargetDir)Packages\com.xengine.unityimporter\Runtime\XEngine.UnityImporter.Runtime.asmdef')"
@@ -322,4 +351,8 @@
     <PackageReference Include="System.Reflection.MetadataLoadContext" Version="9.0.0" />
   </ItemGroup>
 
+  <!-- Isolated editor snapshots under Build/ are output, never compile input. -->
+  <ItemGroup>
+    <Compile Remove="Build/**/*.cs" />
+  </ItemGroup>
 </Project>

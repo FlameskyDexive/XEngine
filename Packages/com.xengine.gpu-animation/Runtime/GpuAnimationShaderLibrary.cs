@@ -17,12 +17,15 @@ public static class GpuAnimationShaderLibrary
 {
     public const string UnlitShaderAssetName = "GpuAnimUnlit.shader";
     public const string LitShaderAssetName = "GpuAnimLit.shader";
+    public const string BoneSkinningLitShaderAssetName = "GpuBoneSkinningLit.shader";
 
     public const string UnlitShaderPath = "$Default:Shader/GpuAnimUnlit";
     public const string LitShaderPath = "$Default:Shader/GpuAnimLit";
+    public const string BoneSkinningLitShaderPath = "$Default:Shader/GpuBoneSkinningLit";
 
     public static Guid UnlitShaderGuid { get; } = BuiltInAssets.DeterministicGuid(UnlitShaderPath);
     public static Guid LitShaderGuid { get; } = BuiltInAssets.DeterministicGuid(LitShaderPath);
+    public static Guid BoneSkinningLitShaderGuid { get; } = BuiltInAssets.DeterministicGuid(BoneSkinningLitShaderPath);
 
     [ModuleInitializer]
     [OnAssemblyLoad(Order = -900)]
@@ -30,11 +33,14 @@ public static class GpuAnimationShaderLibrary
     {
         BuiltInAssets.Register(UnlitShaderPath, "GpuAnimUnlit", typeof(Shader), ParseUnlitShader, "com.xengine.gpu-animation");
         BuiltInAssets.Register(LitShaderPath, "GpuAnimLit", typeof(Shader), ParseLitShader, "com.xengine.gpu-animation");
+        BuiltInAssets.Register(BoneSkinningLitShaderPath, "GpuBoneSkinningLit", typeof(Shader), ParseBoneSkinningLitShader, "com.xengine.gpu-animation");
     }
 
     public static Shader LoadUnlitShader() => (Shader)BuiltInAssets.Get(UnlitShaderGuid)!;
 
     public static Shader LoadLitShader() => (Shader)BuiltInAssets.Get(LitShaderGuid)!;
+
+    public static Shader LoadBoneSkinningLitShader() => (Shader)BuiltInAssets.Get(BoneSkinningLitShaderGuid)!;
 
     public static string ReadShaderSource(string assetName)
     {
@@ -86,6 +92,8 @@ public static class GpuAnimationShaderLibrary
     private static EngineObject ParseUnlitShader() => ParseShader(UnlitShaderAssetName);
 
     private static EngineObject ParseLitShader() => ParseShader(LitShaderAssetName);
+
+    private static EngineObject ParseBoneSkinningLitShader() => ParseShader(BoneSkinningLitShaderAssetName);
 
     private static Shader ParseShader(string assetName)
     {

@@ -53,7 +53,11 @@ internal static class FbxAnimationMapper
         FbxModelMapper.ModelMapping modelMapping,
         Dictionary<long, FbxBlendShapeMapper.ChannelTarget> blendShapeChannels, ImportContext ctx)
     {
-        var clip = new IntermediateAnimation { Name = string.IsNullOrEmpty(stack.Name) ? $"Take_{stack.Id}" : stack.Name };
+        var clip = new IntermediateAnimation
+        {
+            Name = string.IsNullOrEmpty(stack.Name) ? $"Take_{stack.Id}" : stack.Name,
+            FrameRate = FbxFrameRate.Read(doc.GlobalSettings),
+        };
         var transformCurves = new Dictionary<long, TransformCurveSet>();
 
         // Stack -> Layers (Layer is a destination of an OO connection from the Stack).
@@ -144,6 +148,15 @@ internal static class FbxAnimationMapper
 
         if (targetNode is null || property.Length == 0) return;
 
+        if (property == "Visibility")
+        {
+            ScalarCurve? visibility = ResolveScalarCurve(curveNode, doc, "d|Visibility")
+                ?? ResolveFirstScalarCurve(curveNode, doc);
+            if (visibility is not null)
+                EmitVisibilityBinding(targetNode, visibility, clip);
+            return;
+        }
+
         if (property != "Lcl Translation" && property != "Lcl Rotation" && property != "Lcl Scaling")
             return; // unsupported Model property
 
@@ -168,6 +181,31 @@ internal static class FbxAnimationMapper
             curveY,
             curveZ,
             ReadCurveNodeDefaults(curveNode, curves.DefaultFor(property)));
+    }
+
+    private static void EmitVisibilityBinding(
+        IntermediateNode target,
+        ScalarCurve curve,
+        IntermediateAnimation clip)
+    {
+        if (curve.Times.Length == 0) return;
+
+        // Unity treats visibility as a discrete Renderer enable property even
+        // when the source FBX declares linear or cubic interpolation. Retain
+        // authored scalar values and hold each until the following key.
+        var binding = new IntermediateAnimationBinding
+        {
+            TargetNode = target,
+            Property = AnimatedProperty.Visibility,
+            Interpolation = CurveInterpolation.Step,
+            Dimension = 1,
+        };
+        for (int i = 0; i < curve.Times.Length; i++)
+        {
+            binding.Times.Add(curve.Times[i]);
+            binding.Values.Add(curve.Values[i]);
+        }
+        clip.Bindings.Add(binding);
     }
 
     private static void EmitTransformBindings(TransformCurveSet curves, IntermediateAnimation clip)
@@ -399,7 +437,7 @@ internal static class FbxAnimationMapper
                 scale,
                 out Float3 position,
                 out Quaternion localRotation,
-                out Float3 localScale);
+                out Float3 localScale, animationSample: true);
             positionBinding.Values.Add(position.X);
             positionBinding.Values.Add(position.Y);
             positionBinding.Values.Add(position.Z);

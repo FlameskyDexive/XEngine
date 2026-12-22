@@ -71,6 +71,7 @@ public static class SpriteAtlasPacker
     {
         int maxSize = settings.MaxSize > 0 ? settings.MaxSize : 2048;
         int padding = Math.Max(0, settings.Padding);
+        int extrude = Math.Max(0, settings.Extrude);
         if (sources.Length == 0)
             return new SpriteAtlasPackResult { Width = 0, Height = 0, Rects = Array.Empty<SpriteAtlasPackedRect>() };
 
@@ -81,10 +82,10 @@ public static class SpriteAtlasPacker
             if (src.Width <= 0 || src.Height <= 0)
                 throw new InvalidOperationException($"Sprite '{src.SourceId}' has a non-positive size.");
 
-            int packedW = src.Width + padding;
-            int packedH = src.Height + padding;
+            int packedW = src.Width + padding + extrude * 2;
+            int packedH = src.Height + padding + extrude * 2;
             if (packedW > maxSize || packedH > maxSize)
-                throw new InvalidOperationException($"Sprite '{src.SourceId}' ({packedW}x{packedH} with padding) exceeds atlas MaxSize {maxSize}.");
+                throw new InvalidOperationException($"Sprite '{src.SourceId}' ({packedW}x{packedH} with padding/extrude) exceeds atlas MaxSize {maxSize}.");
 
             working[i] = new PackingRectangle
             {
@@ -119,8 +120,8 @@ public static class SpriteAtlasPacker
             rects[id] = new SpriteAtlasPackedRect
             {
                 SourceId = src.SourceId,
-                X = (int)working[i].X,
-                Y = (int)working[i].Y,
+                X = (int)working[i].X + extrude,
+                Y = (int)working[i].Y + extrude,
                 Width = src.Width,
                 Height = src.Height,
                 Rotated = false,

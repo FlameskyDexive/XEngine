@@ -29,12 +29,18 @@ public class EditorSettings
     public bool AutoSaveLayout { get; set; } = true;
     public bool ReimportOnFocusOnly { get; set; } = true;
     public int ThumbnailSize { get; set; } = 32;
+    /// <summary>Unity-compatible Hierarchy icon mode, stored by enum name for forward compatibility.</summary>
+    public string HierarchyGameObjectIconMode { get; set; } = "ComponentsAndGizmos";
 
     /// <summary>Editor on-demand rendering: present only when a dirty reason (input, scene,
-    /// selection, camera…) invalidates the frame. Off (default) = classic behavior — every
-    /// frame renders and presents, so live content changes (e.g. Inspector transform edits)
-    /// are always visible immediately.</summary>
-    public bool OnDemandRendering { get; set; }
+    /// selection, camera, asset import, or focused Scene View Always Refresh) invalidates the frame.
+    /// On (default) matches Unity 7 idle behavior so idle Edit Mode uses ~0% CPU/GPU.</summary>
+    public bool OnDemandRendering { get; set; } = true;
+
+    /// <summary>Schema version for one-time migration of legacy <c>EditorSettings.json</c> files
+    /// written before <see cref="OnDemandRendering"/> defaulted to <c>true</c>. Explicit user
+    /// toggles saved under version 1+ are preserved permanently.</summary>
+    public int? OnDemandRenderingVersion { get; set; }
 
     /// <summary>Per-frame time budget in ms for asset work slices: the frame-sliced project-open
     /// import pass and the watcher's file-change batch each process assets until the budget is
@@ -55,6 +61,15 @@ public class EditorSettings
     public string AndroidToolchainResolvedPath { get; set; } = string.Empty;
 
     public string AndroidDotNetRoot { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Optional .NET SDK root used only by the Android NativeAOT player publish. The bionic
+    /// NativeAOT runtime-pack publish (<c>PublishAotUsingRuntimePack</c>) needs an SDK that keeps
+    /// targeting-pack compile references (SDK &gt;= 10.0.400); older SDKs switch compile references
+    /// to the runtime pack's type-forwarder assemblies and fail with CS0246. Empty falls back to
+    /// a machine-wide dotnet 10.0.400+, then to the locked Android toolchain SDK.
+    /// </summary>
+    public string AndroidNativeAotDotNetRoot { get; set; } = string.Empty;
 
     public string AndroidJavaSdkRoot { get; set; } = string.Empty;
 
@@ -109,6 +124,9 @@ public class EditorSettings
     // Shortcuts only user-overridden bindings are stored
     public Dictionary<string, ShortcutBinding> ShortcutOverrides { get; set; } = new();
 
+    /// <summary>Ignore editor shortcuts while a Game view is focused during Play mode.</summary>
+    public bool IgnoreShortcutsWhenGameViewFocused { get; set; }
+
     // IDs of interactive guides/tutorials the user has already completed or skipped.
     public List<string> SeenGuides { get; set; } = new();
 
@@ -116,7 +134,8 @@ public class EditorSettings
     public string LastAnimationPreviewAvatarGuid { get; set; } = "";
 
     /// <summary>Animator window left-sidebar width (M27, persisted across sessions).</summary>
-    public float AnimatorSidebarWidth { get; set; } = 190f;
+    public float AnimatorSidebarWidth { get; set; } = 153f;
+    public bool AnimatorSidebarCollapsed { get; set; }
 
     /// <summary>Animator window bottom-inspector height (M27, persisted across sessions).</summary>
     public float AnimatorInspectorHeight { get; set; } = 140f;
@@ -138,12 +157,57 @@ public class EditorSettings
     public string BugReportUserEmail { get; set; } = "";
 
     /// <summary>Animation window property-list width (M28).</summary>
-    public float AnimationSidebarWidth { get; set; } = 190f;
+    public float AnimationSidebarWidth { get; set; } = 250f;
 
     /// <summary>When the Animation window shows curves, fraction of the sheet given to the dopesheet strip (M28).</summary>
     public float AnimationCurveSplit { get; set; } = 0.35f;
 
-    // Theme
+    /// <summary>Global Animation window preference, matching Unity's initially hidden Samples group.</summary>
+    public bool AnimationShowSampleRate { get; set; }
+
+    private bool _animationEnableQueryBuilder = true;
+    public bool AnimationEnableQueryBuilder
+    {
+        get => _animationEnableQueryBuilder;
+        set { if (_animationEnableQueryBuilder == value) return; _animationEnableQueryBuilder = value; AnimationQueryBuilderRevision++; }
+    }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal int AnimationQueryBuilderRevision { get; private set; }
+
+    private bool _animationShowReadOnlyProperties;
+    /// <summary>Global Animation preference; showing imported curves never makes them editable.</summary>
+    public bool AnimationShowReadOnlyProperties
+    {
+        get => _animationShowReadOnlyProperties;
+        set
+        {
+            if (_animationShowReadOnlyProperties == value) return;
+            _animationShowReadOnlyProperties = value; AnimationReadOnlyVisibilityRevision++;
+        }
+    }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal int AnimationReadOnlyVisibilityRevision { get; private set; }
+
+    private XEngine.Editor.AnimationEditor.AnimationTimeFormat _animationTimeFormat;
+    public XEngine.Editor.AnimationEditor.AnimationTimeFormat AnimationTimeFormat
+    {
+        get => _animationTimeFormat;
+        set
+        {
+            if (_animationTimeFormat == value) return;
+            _animationTimeFormat = value; AnimationTimeFormatRevision++;
+        }
+    }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal int AnimationTimeFormatRevision { get; private set; }
+
+    // Theme & Typography
+    public EditorThemeMode ThemeMode { get; set; } = EditorThemeMode.Dark;
+    /// <summary>Pixel-grid analytical coverage rasterization for small UI sizes (&lt;= 28 physical px)
+    /// vs pure SDF. PixelGrid matches Unity 7 Beta / native FreeType sharpness.</summary>
+    public bool PixelGridFontRasterization { get; set; } = true;
+    /// <summary>Show compact FPS / frame-time readout at the right end of the bottom status bar.</summary>
+    public bool ShowStatusBarPerf { get; set; } = true;
     public EditorThemeData Theme { get; set; } = EditorThemeData.CreateDefault();
 
     // Added after the original theme schema. Null means this file predates the explicit policy;
@@ -156,10 +220,11 @@ public class EditorSettings
     public EditorPerformanceSettings EnsurePerformance()
         => Performance ??= EditorPerformanceSettings.FromLegacy(Theme);
 
-    /// <summary>Apply locked Unity Dark chrome. Visual customization is no longer user-editable.</summary>
+    /// <summary>Apply Unity 7.0 Beta Dark/Light chrome tokens to Origami and native Win32 caption.</summary>
     public void ApplyTheme()
     {
         Theme = EditorThemeData.CreateDefault();
+        EditorTheme.Mode = ThemeMode;
 
         // User interface scale rides on top of the locked chrome density and applies live
         // (PreparePaperFrame re-reads EditorTheme.UserScale every render frame).
@@ -170,6 +235,7 @@ public class EditorSettings
         performance.AnimatedBackground = false;
         performance.DropShadows = false;
 
+        bool light = ThemeMode == EditorThemeMode.Light;
         EditorTheme.PerformanceProfile = performance.Profile;
         EditorTheme.BackdropBlurMode = BackdropBlurMode.Off;
         EditorTheme.BlurAmount = 0f;
@@ -179,20 +245,24 @@ public class EditorSettings
         EditorTheme.AnimatedBackground = false;
         EditorTheme.BackgroundSpeed = 1f;
         EditorTheme.BackgroundStyle = EditorBackgroundStyle.Color;
-        EditorTheme.BackgroundColorA = ColorRamp.ParseHex("#383838");
-        EditorTheme.BackgroundColorB = ColorRamp.ParseHex("#383838");
+        EditorTheme.BackgroundColorA = ColorRamp.ParseHex(light ? "#D7D7D7" : "#323232");
+        EditorTheme.BackgroundColorB = ColorRamp.ParseHex(light ? "#D7D7D7" : "#323232");
         EditorTheme.BgShowGradients = false;
         EditorTheme.BgShowStars = false;
         EditorTheme.BgShowComets = false;
-        EditorTheme.BackgroundVoidColor = ColorRamp.ParseHex("#191919");
+        EditorTheme.BackgroundVoidColor = ColorRamp.ParseHex(light ? "#EBEBEB" : "#141414");
 
         EditorTheme.SyncOrigami(0f);
+        if (Window.InternalWindow != null)
+            EditorWindowChrome.ApplyCaption(Window.InternalWindow, light);
+        EditorApplication.Instance?.ApplyFontRenderMode(PixelGridFontRasterization);
     }
 
-    public void Save()
+    public virtual void Save()
     {
         try
         {
+            OnDemandRenderingVersion ??= 1;
             string dir = Path.GetDirectoryName(_filePath)!;
             Directory.CreateDirectory(dir);
             var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
@@ -214,8 +284,14 @@ public class EditorSettings
                 var settings = JsonSerializer.Deserialize<EditorSettings>(json);
                 if (settings != null)
                 {
+                    if (settings.OnDemandRenderingVersion is null)
+                    {
+                        settings.OnDemandRendering = true;
+                        settings.OnDemandRenderingVersion = 1;
+                    }
                     settings.Theme.InitRamps();
                     settings.ApplyTheme();
+                    HierarchyGameObjectIconModeState.LoadFrom(settings);
                     return settings;
                 }
             }
@@ -225,8 +301,9 @@ public class EditorSettings
             Debug.LogWarning($"Failed to load editor settings: {ex.Message}");
         }
 
-        var def = new EditorSettings();
+        var def = new EditorSettings { OnDemandRenderingVersion = 1 };
         def.ApplyTheme();
+        HierarchyGameObjectIconModeState.LoadFrom(def);
         return def;
     }
 

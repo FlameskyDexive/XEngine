@@ -41,6 +41,10 @@ internal static class GenericMaterialUniformPacking
         Vec3,
         Vec4,
         Matrix44,
+        TextureSrgbDecode,
+        FloatArray,
+        Vec4Array,
+        Matrix44Array,
     }
 
     /// <summary>
@@ -55,14 +59,22 @@ internal static class GenericMaterialUniformPacking
         public readonly GenericUniformOpKind Kind;
         public readonly Float4 DefaultValue;
         public readonly Float4x4 DefaultMatrix;
+        public readonly string? TextureName;
+        public readonly int ElementCount;
+        public readonly int ArrayStride;
 
-        public GenericUniformOp(string name, int offset, GenericUniformOpKind kind, Float4 defaultValue, Float4x4 defaultMatrix)
+        public GenericUniformOp(string name, int offset, GenericUniformOpKind kind, Float4 defaultValue, Float4x4 defaultMatrix,
+            int elementCount = 1, int arrayStride = 0)
         {
             Name = name;
             Offset = offset;
             Kind = kind;
             DefaultValue = defaultValue;
             DefaultMatrix = defaultMatrix;
+            ElementCount = elementCount;
+            ArrayStride = arrayStride;
+            TextureName = kind == GenericUniformOpKind.TextureSrgbDecode &&
+                TextureSamplingMetadata.TryGetTextureName(name, out string textureName) ? textureName : null;
         }
     }
 
@@ -157,11 +169,25 @@ internal static class GenericMaterialUniformPacking
             return new GenericUniformOp(field.Name, field.Offset, GenericUniformOpKind.Skip, default, default);
 
         // Value arrays (ElementCount > 1) are reflected as a single field spanning the
-        // full array footprint. PropertyState has no array-of-scalar bucket; keep zero.
+        // full array footprint. Support float[], float4[], and float4x4[] arrays with
+        // reflected ArrayStride (std140/cbuffer layout).
         if (field.ElementCount > 1)
+        {
+            if (field.Rows > 1 && field.Columns > 1)
+                return new GenericUniformOp(field.Name, field.Offset, GenericUniformOpKind.Matrix44Array, default, default,
+                    field.ElementCount, field.ArrayStride > 0 ? field.ArrayStride : 64);
+            if (!IsIntScalar(field.ScalarType) && field.Columns == 1)
+                return new GenericUniformOp(field.Name, field.Offset, GenericUniformOpKind.FloatArray, default, default,
+                    field.ElementCount, field.ArrayStride > 0 ? field.ArrayStride : 16);
+            if (!IsIntScalar(field.ScalarType) && field.Columns == 4)
+                return new GenericUniformOp(field.Name, field.Offset, GenericUniformOpKind.Vec4Array, default, default,
+                    field.ElementCount, field.ArrayStride > 0 ? field.ArrayStride : 16);
             return new GenericUniformOp(field.Name, field.Offset, GenericUniformOpKind.Skip, default, default);
+        }
 
         GenericUniformOpKind kind = ClassifyField(field);
+        if (kind == GenericUniformOpKind.Float && TextureSamplingMetadata.IsCompanion(field))
+            kind = GenericUniformOpKind.TextureSrgbDecode;
         return new GenericUniformOp(field.Name, field.Offset, kind, default, default);
     }
 
@@ -209,7 +235,8 @@ internal static class GenericMaterialUniformPacking
     /// then shader Properties defaults fill the gaps.
     /// </summary>
     [HotPath]
-    internal static unsafe void Pack(GenericUniformOp[] plan, PropertyState? properties, Shader? shader, Span<byte> destination)
+    internal static unsafe void Pack(GenericUniformOp[] plan, PropertyState? properties, Shader? shader, Span<byte> destination,
+        Dictionary<string, float>? textureDecodeOverrides = null)
     {
         // Zero the buffer first so implicit padding (not reflected as fields) and Skip ops stay zero.
         destination.Clear();
@@ -228,11 +255,17 @@ internal static class GenericMaterialUniformPacking
                 byte* ptr = dst + op.Offset;
                 switch (op.Kind)
                 {
+                    case GenericUniformOpKind.TextureSrgbDecode:
+                        Unsafe.WriteUnaligned(ref ptr[0], TextureSamplingMetadata.Resolve(op.TextureName!, properties, shader,
+                            direct: textureDecodeOverrides));
+                        break;
                     case GenericUniformOpKind.Float:
                         {
                             float value = op.DefaultValue.X;
                             if (properties != null && properties._floats.TryGetValue(op.Name, out float f))
                                 value = f;
+                            else if (PropertyState.s_globalFloats.TryGetValue(op.Name, out float gf))
+                                value = gf;
                             else if (shader != null && TryGetShaderDefaultFloat(shader, op.Name, out float d))
                                 value = d;
                             Unsafe.WriteUnaligned(ref ptr[0], value);
@@ -243,6 +276,8 @@ internal static class GenericMaterialUniformPacking
                             int value = (int)op.DefaultValue.X;
                             if (properties != null && properties._ints.TryGetValue(op.Name, out int v))
                                 value = v;
+                            else if (PropertyState.s_globalInts.TryGetValue(op.Name, out int gv))
+                                value = gv;
                             else if (shader != null && TryGetShaderDefaultInt(shader, op.Name, out int d))
                                 value = d;
                             Unsafe.WriteUnaligned(ref ptr[0], value);
@@ -251,13 +286,10 @@ internal static class GenericMaterialUniformPacking
                     case GenericUniformOpKind.Vec2:
                         {
                             Float2 value = new(op.DefaultValue.X, op.DefaultValue.Y);
-                            if (properties != null)
-                            {
-                                if (properties._vectors2.TryGetValue(op.Name, out Float2 v2))
-                                    value = v2;
-                                else if (TryGetShaderDefaultVec2(shader, op.Name, out Float2 d2))
-                                    value = d2;
-                            }
+                            if (properties != null && properties._vectors2.TryGetValue(op.Name, out Float2 v2))
+                                value = v2;
+                            else if (PropertyState.s_globalVectors2.TryGetValue(op.Name, out Float2 gv2))
+                                value = gv2;
                             else if (TryGetShaderDefaultVec2(shader, op.Name, out Float2 d2))
                                 value = d2;
                             Unsafe.WriteUnaligned(ref ptr[0], value.X);
@@ -267,13 +299,10 @@ internal static class GenericMaterialUniformPacking
                     case GenericUniformOpKind.Vec3:
                         {
                             Float3 value = new(op.DefaultValue.X, op.DefaultValue.Y, op.DefaultValue.Z);
-                            if (properties != null)
-                            {
-                                if (properties._vectors3.TryGetValue(op.Name, out Float3 v3))
-                                    value = v3;
-                                else if (TryGetShaderDefaultVec3(shader, op.Name, out Float3 d3))
-                                    value = d3;
-                            }
+                            if (properties != null && properties._vectors3.TryGetValue(op.Name, out Float3 v3))
+                                value = v3;
+                            else if (PropertyState.s_globalVectors3.TryGetValue(op.Name, out Float3 gv3))
+                                value = gv3;
                             else if (TryGetShaderDefaultVec3(shader, op.Name, out Float3 d3))
                                 value = d3;
                             Unsafe.WriteUnaligned(ref ptr[0], value.X);
@@ -284,15 +313,14 @@ internal static class GenericMaterialUniformPacking
                     case GenericUniformOpKind.Vec4:
                         {
                             Float4 value = op.DefaultValue;
-                            if (properties != null)
-                            {
-                                if (properties._vectors4.TryGetValue(op.Name, out Float4 v4))
-                                    value = v4;
-                                else if (properties._colors.TryGetValue(op.Name, out Color c))
-                                    value = new Float4(c.R, c.G, c.B, c.A);
-                                else if (TryGetShaderDefaultVec4(shader, op.Name, out Float4 d4))
-                                    value = d4;
-                            }
+                            if (properties != null && properties._vectors4.TryGetValue(op.Name, out Float4 v4))
+                                value = v4;
+                            else if (properties != null && properties._colors.TryGetValue(op.Name, out Color c))
+                                value = new Float4(c.R, c.G, c.B, c.A);
+                            else if (PropertyState.s_globalVectors4.TryGetValue(op.Name, out Float4 gv4))
+                                value = gv4;
+                            else if (PropertyState.s_globalColors.TryGetValue(op.Name, out Color gc))
+                                value = new Float4(gc.R, gc.G, gc.B, gc.A);
                             else if (TryGetShaderDefaultVec4(shader, op.Name, out Float4 d4))
                                 value = d4;
                             WriteFloat4(ptr, value);
@@ -303,9 +331,82 @@ internal static class GenericMaterialUniformPacking
                             Float4x4 value = op.DefaultMatrix;
                             if (properties != null && properties._matrices.TryGetValue(op.Name, out Float4x4 m))
                                 value = m;
+                            else if (PropertyState.s_globalMatrices.TryGetValue(op.Name, out Float4x4 gm))
+                                value = gm;
                             else if (shader != null && TryGetShaderDefaultMatrix(shader, op.Name, out Float4x4 dm))
                                 value = dm;
                             WriteMatrix(ptr, value);
+                        }
+                        break;
+                    case GenericUniformOpKind.FloatArray:
+                        {
+                            float[]? arr = null;
+                            if (properties != null && properties._floatArr.TryGetValue(op.Name, out float[]? localArr))
+                                arr = localArr;
+                            else if (PropertyState.s_globalFloatArr.TryGetValue(op.Name, out float[]? globalArr))
+                                arr = globalArr;
+
+                            if (arr != null)
+                            {
+                                int count = arr.Length < op.ElementCount ? arr.Length : op.ElementCount;
+                                int stride = op.ArrayStride > 0 ? op.ArrayStride : 16;
+                                for (int idx = 0; idx < count; idx++)
+                                {
+                                    int elemOffset = op.Offset + idx * stride;
+                                    if (elemOffset + 4 > destination.Length)
+                                        break;
+                                    Unsafe.WriteUnaligned(ref dst[elemOffset], arr[idx]);
+                                }
+                            }
+                        }
+                        break;
+                    case GenericUniformOpKind.Vec4Array:
+                        {
+                            Float4[]? arr = null;
+                            if (properties != null && properties._vector4Arr.TryGetValue(op.Name, out Float4[]? localArr))
+                                arr = localArr;
+                            else if (PropertyState.s_globalVector4Arr.TryGetValue(op.Name, out Float4[]? globalArr))
+                                arr = globalArr;
+
+                            if (arr != null)
+                            {
+                                int count = arr.Length < op.ElementCount ? arr.Length : op.ElementCount;
+                                int stride = op.ArrayStride > 0 ? op.ArrayStride : 16;
+                                for (int idx = 0; idx < count; idx++)
+                                {
+                                    int elemOffset = op.Offset + idx * stride;
+                                    if (elemOffset + 16 > destination.Length)
+                                        break;
+                                    WriteFloat4(dst + elemOffset, arr[idx]);
+                                }
+                            }
+                        }
+                        break;
+                    case GenericUniformOpKind.Matrix44Array:
+                        {
+                            int stride = op.ArrayStride > 0 ? op.ArrayStride : 64;
+                            if (properties != null && properties._matrixArr.TryGetValue(op.Name, out Float4x4[]? localArr) && localArr != null)
+                            {
+                                int count = localArr.Length < op.ElementCount ? localArr.Length : op.ElementCount;
+                                for (int idx = 0; idx < count; idx++)
+                                {
+                                    int elemOffset = op.Offset + idx * stride;
+                                    if (elemOffset + 64 > destination.Length)
+                                        break;
+                                    WriteMatrix(dst + elemOffset, localArr[idx]);
+                                }
+                            }
+                            else if (PropertyState.s_globalMatrixArr.TryGetValue(op.Name, out System.Numerics.Matrix4x4[]? globalArr) && globalArr != null)
+                            {
+                                int count = globalArr.Length < op.ElementCount ? globalArr.Length : op.ElementCount;
+                                for (int idx = 0; idx < count; idx++)
+                                {
+                                    int elemOffset = op.Offset + idx * stride;
+                                    if (elemOffset + 64 > destination.Length)
+                                        break;
+                                    WriteMatrix(dst + elemOffset, (Float4x4)globalArr[idx]);
+                                }
+                            }
                         }
                         break;
                 }

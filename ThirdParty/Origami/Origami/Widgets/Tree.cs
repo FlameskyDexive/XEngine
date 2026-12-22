@@ -61,6 +61,9 @@ public sealed class TreeNode
     /// <summary>Whether this node is a leaf that cannot be expanded (no arrow shown regardless of HasChildren).</summary>
     public bool IsLeaf;
 
+    /// <summary>Opacity multiplier for this node's disclosure caret. Defaults to fully opaque.</summary>
+    public float CaretOpacity = 1f;
+
     /// <summary>Depth in the tree (0 = root). Set by the caller; controls indentation.</summary>
     public int Depth;
 
@@ -158,7 +161,12 @@ public sealed class TreeBuilder : IDisposable
     private float? _topPadding;
     private float? _contentWidth;
     private float _scrollX;
+    private float _viewportWidth;
     private float _leadingWidth;
+    private float _trailingWidth;
+    private string? _spaceBeforeNode;
+    private float _spaceBeforeHeight;
+    private bool _themeFoldoutIcons;
 
     // Features
     private bool _checkboxes;
@@ -166,6 +174,9 @@ public sealed class TreeBuilder : IDisposable
     private bool _reorderable; // show above/below drop indicators
     private bool _zebraStripes;
     private bool _fillViewportStripes;
+    private Color? _rowEvenOverride, _rowAltOverride;
+    private Color RowEven => _rowEvenOverride ?? _theme.RowEven;
+    private Color RowAlt => _rowAltOverride ?? _theme.RowAlt;
     private ScrollViewport _stripeViewport;
     private float _stripeRowHeight;
     private Color _stripeEven, _stripeAlt;
@@ -209,6 +220,7 @@ public sealed class TreeBuilder : IDisposable
     // Custom row rendering
     private Action<Paper, TreeNode, bool, bool>? _customRowContent; // (paper, node, isSelected, isExpanded)
     private Action<Paper, TreeNode, bool, bool, bool>? _leadingRowContent;
+    private Action<Paper, TreeNode, bool, bool, bool>? _trailingRowContent;
 
     // Ping highlight
     private Func<TreeNode, bool>? _isPinged;
@@ -224,11 +236,16 @@ public sealed class TreeBuilder : IDisposable
     // element storage for any element not created that frame.
     private Dictionary<string, bool>? _expandStateStore;
     private ITreeRowIndex? _rowIndex;
+    private int _revealVisibleRank = -1;
     /// <summary>Opt-in fixed-height virtualization: only rows intersecting the viewport (plus a
     /// two-row overscan) are built. The most recent fold animates its child block exactly like the
     /// unvirtualized wrapper path (0.15s linear height lerp, clipped); a newer fold or a rebuilt
     /// index snaps the previous transition. Child blocks taller than four viewports snap.</summary>
     public TreeBuilder RowIndex(ITreeRowIndex? index) { _rowIndex = index; return this; }
+
+    /// <summary>Reveal one visible fixed-height row on the next Show. The request belongs to
+    /// this builder/Paper and does not persist after painting. Requires a RowIndex.</summary>
+    public TreeBuilder RevealVisibleRow(int visibleRank) { _revealVisibleRank = visibleRank; return this; }
 
     // ── Indexed fold transition (single active fold, bounded work) ─────
     private const float FoldDuration = 0.15f;
@@ -271,7 +288,7 @@ public sealed class TreeBuilder : IDisposable
         // A programmatic ScrollTo on this tree (reveal-on-selection, ping) addresses the settled
         // layout; the scroll view would clamp it against the shrunken content mid-animation, so the
         // fold snaps instead. Interactive toggles never enqueue a ScrollTo and keep animating.
-        if (ScrollViewBuilder.s_pendingScrollTo.ContainsKey(_scrollId)) { _foldNode = -1; return; }
+        if (_revealVisibleRank >= 0 || ScrollViewBuilder.s_pendingScrollTo.ContainsKey(_scrollId)) { _foldNode = -1; return; }
         float step = _paper.DeltaTime > 0f ? _paper.DeltaTime / FoldDuration : 0f;
         _foldProgress = _foldExpanding ? MathF.Min(1f, _foldProgress + step) : MathF.Max(0f, _foldProgress - step);
         if (_foldExpanding ? _foldProgress >= 1f - float.Epsilon : _foldProgress <= float.Epsilon) { _foldNode = -1; return; }
@@ -328,8 +345,9 @@ public sealed class TreeBuilder : IDisposable
         _onExpandChanged = null; _onCheckedChanged = null; _onDoubleClick = null;
         _onRightClick = null; _onTrailingIconClick = null; _onContextMenu = null;
         _canDrag = null; _onDragStart = null; _canDrop = null; _onDrop = null;
-        _onHover = null; _onRenamed = null; _customRowContent = null; _leadingRowContent = null;
+        _onHover = null; _onRenamed = null; _customRowContent = null; _leadingRowContent = null; _trailingRowContent = null;
         _isPinged = null; _pingAlpha = null;
+        _spaceBeforeNode = null;
     }
 
     internal TreeBuilder(Paper paper, string id, OrigamiTheme theme)
@@ -366,6 +384,20 @@ public sealed class TreeBuilder : IDisposable
     /// <summary>Override the default top gap without changing other trees' padding.</summary>
     public TreeBuilder TopPadding(float p) { _topPadding = MathF.Max(0, p); return this; }
 
+    /// <summary>Insert a noninteractive section gap before one node. Variable gaps cannot be
+    /// combined with a fixed-height RowIndex. Passing null clears the gap.</summary>
+    public TreeBuilder LeadingSpaceBefore(string? nodeId, float height)
+    {
+        if (!float.IsFinite(height) || height < 0) throw new ArgumentOutOfRangeException(nameof(height));
+        _spaceBeforeNode = nodeId; _spaceBeforeHeight = height;
+        return this;
+    }
+
+    /// <summary>Use the theme's DPI-aware disclosure images. Other trees keep vector carets.</summary>
+    private bool _themeFoldoutKeyboard = true;
+    public TreeBuilder ThemeFoldoutIcons(bool enabled = true, bool keyboard = true)
+    { _themeFoldoutIcons = enabled; _themeFoldoutKeyboard = keyboard; return this; }
+
     /// <summary>Opt into horizontal scrolling with a caller-owned content extent. The caller
     /// can cache measurements independently of which virtual rows are currently built.</summary>
     public TreeBuilder ContentWidth(float? width)
@@ -391,6 +423,11 @@ public sealed class TreeBuilder : IDisposable
     public TreeBuilder ZebraStripes(bool enable = true, bool fillViewport = false)
     { _zebraStripes = enable; _fillViewportStripes = fillViewport; return this; }
 
+    /// <summary>Panel-local stripe colors, including empty viewport and frozen columns.
+    /// Null restores the theme color. Does not change selection, hover or drop fills.</summary>
+    public TreeBuilder StripeColors(Color? even, Color? alternate)
+    { _rowEvenOverride = even; _rowAltOverride = alternate; return this; }
+
     /// <summary>Resolve the idle row fill. Drop-into tint wins; zebra uses opaque even/odd fills.</summary>
     public static Color ResolveRowBackground(bool zebraStripes, int paintedRow, bool isDropInto, Color dropTint, Color rowAlt, Color rowEven)
     {
@@ -398,6 +435,12 @@ public sealed class TreeBuilder : IDisposable
         if (!zebraStripes) return Color.Transparent;
         return (paintedRow & 1) == 1 ? rowAlt : rowEven;
     }
+
+    private static float NormalizeCaretOpacity(float opacity)
+        => float.IsNaN(opacity) ? 1f : Math.Clamp(opacity, 0f, 1f);
+
+    private static Color ApplyCaretOpacity(Color color, float opacity)
+        => Color.FromArgb((int)MathF.Round(color.A * opacity), color);
 
     // ── Selection ─────────────────────────────────────────────────────
 
@@ -471,6 +514,17 @@ public sealed class TreeBuilder : IDisposable
         return this;
     }
 
+    /// <summary>Opt into fixed columns at the right edge of the viewport. The renderer draws inside
+    /// a clipped, fixed-width row scope and receives selected, expanded and whole-row-hovered state.
+    /// The column stays at the viewport edge while names scroll horizontally. Null removes it.</summary>
+    public TreeBuilder TrailingRowContent(float width, Action<Paper, TreeNode, bool, bool, bool>? renderer)
+    {
+        if (!float.IsFinite(width) || width < 0) throw new ArgumentOutOfRangeException(nameof(width));
+        _trailingWidth = renderer == null ? 0 : width;
+        _trailingRowContent = renderer;
+        return this;
+    }
+
     // ── Ping ──────────────────────────────────────────────────────────
 
     /// <summary>Predicate to determine if a node should show a ping highlight.</summary>
@@ -501,7 +555,11 @@ public sealed class TreeBuilder : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var nodes = _nodes;
-        if (nodes == null) return;
+        if (nodes == null) { _revealVisibleRank = -1; return; }
+        if (_revealVisibleRank >= 0 && _rowIndex == null)
+            throw new InvalidOperationException("Visible-row reveal requires a fixed-height RowIndex.");
+        if (_rowIndex != null && _spaceBeforeNode != null && _spaceBeforeHeight > 0)
+            throw new InvalidOperationException("Section gaps require the non-indexed tree layout.");
 
         // Recycle last frame's row bindings before renting fresh ones: the elements they were
         // attached to are dead (Paper rebuilds the tree in place), so their delegates are stale.
@@ -532,7 +590,7 @@ public sealed class TreeBuilder : IDisposable
 
         if (_rowIndex != null) UpdateFoldTransition(nodes);
         try { ShowScrollBody(nodes, font, ink, metrics, rounding, stateHandle, expandPrefix); }
-        finally { EndFoldTransient(); }
+        finally { EndFoldTransient(); _revealVisibleRank = -1; }
     }
 
     private void ShowScrollBody(List<TreeNode> nodes, XEngine.Scribe.FontFile? font, OrigamiRamp ink,
@@ -543,22 +601,25 @@ public sealed class TreeBuilder : IDisposable
 
         // Full-width rows (no side inset) with a small top gap so the first row's selection doesn't
         // butt up against the tab bar / container edge above it.
-        Origami.ScrollView(_paper, _scrollId, _width, _height)
+        var scroll = Origami.ScrollView(_paper, _scrollId, _width, _height)
             .Horizontal(_contentWidth.HasValue)
             .ContentWidth(_contentWidth)
             .Padding(0f, 0f, _topPadding ?? MathF.Max(6f, _padding), _padding)
-            .ContentHeight(_rowIndex == null ? null : MathF.Max(0f, _rowIndex.Count * _rowHeight - foldShrink))
-            .Body(viewport =>
+            .ContentHeight(_rowIndex == null ? null : MathF.Max(0f, _rowIndex.Count * _rowHeight - foldShrink));
+        if (_revealVisibleRank >= 0 && _rowIndex is { Count: > 0 })
+            scroll.SmoothScroll(false).RevealVerticalRange(Math.Min(_revealVisibleRank, _rowIndex.Count - 1) * _rowHeight, _rowHeight);
+        scroll.Body(viewport =>
             {
                 _scrollX = viewport.ScrollX;
+                _viewportWidth = viewport.Width;
                 if (_zebraStripes && _fillViewportStripes)
                 {
                     if (viewport.ScrollX != _stripeViewport.ScrollX || viewport.ScrollY != _stripeViewport.ScrollY
                         || viewport.Width != _stripeViewport.Width || viewport.Height != _stripeViewport.Height
-                        || _rowHeight != _stripeRowHeight || _theme.RowEven != _stripeEven || _theme.RowAlt != _stripeAlt)
+                        || _rowHeight != _stripeRowHeight || RowEven != _stripeEven || RowAlt != _stripeAlt)
                     {
                         _stripeViewport = viewport; _stripeRowHeight = _rowHeight;
-                        _stripeEven = _theme.RowEven; _stripeAlt = _theme.RowAlt; _stripeRevision++;
+                        _stripeEven = RowEven; _stripeAlt = RowAlt; _stripeRevision++;
                     }
                     _paper.DrawVersioned("tree.viewport-stripes", _stripeRevision,
                         _drawViewportStripes ??= DrawViewportStripes);
@@ -643,6 +704,9 @@ public sealed class TreeBuilder : IDisposable
                         var (_, scope) = wrapperStack.Pop();
                         scope.Dispose();
                     }
+
+                    if (node.Id == _spaceBeforeNode && _spaceBeforeHeight > 0)
+                        _paper.Box($"{_id}_section_gap").Height(_spaceBeforeHeight).IsNotInteractable();
 
                     bool isExpandable = node.HasChildren && !node.IsLeaf;
                     string expKey = expandPrefix + node.Id;
@@ -750,7 +814,7 @@ public sealed class TreeBuilder : IDisposable
 
         bool isDropInto = node.DropIndicator == TreeDropPosition.Into;
         Color dropTint = Color.FromArgb(60, accentColor.R, accentColor.G, accentColor.B);
-        Color rowBg = ResolveRowBackground(_zebraStripes, paintedRow, isDropInto, dropTint, _theme.RowAlt, _theme.RowEven);
+        Color rowBg = ResolveRowBackground(_zebraStripes, paintedRow, isDropInto, dropTint, RowAlt, RowEven);
 
         // Build the row element
         var row = _paper.Row(ids.Row)
@@ -827,29 +891,51 @@ public sealed class TreeBuilder : IDisposable
             }
 
             // ---- Caret ----
-            // 12px slot. Expandable nodes draw a vector chevron that rotates from
-            // pointing-right (collapsed) to pointing-down (expanded). Leaves reserve the gap.
+            // Leaves reserve the same configurable slot as expandable rows.
             if (isExpandable)
             {
                 float caretT = _paper.AnimateBool(isExpanded, 0.15f, id: $"{ids.Row}_caret");
-                Color caretCol = isSelected ? _theme.SelectionText(_selectionFocused) : ink.C200;
+                float caretOpacity = NormalizeCaretOpacity(node.CaretOpacity);
+                Color caretCol = ApplyCaretOpacity(isSelected ? _theme.SelectionText(_selectionFocused) : ink.C200,
+                    caretOpacity);
                 b.CaretT = caretT;
                 b.CaretColor = caretCol;
+                b.CaretOpacity = caretOpacity;
 
                 var caret = _paper.Box($"{ids.Row}_arr")
-                    .Width(12).Height(_rowHeight)
+                    .Width(_arrowWidth).Height(_rowHeight)
                     .OnPress(b.CaretPress)
                     .OnClick(b.SwallowClick);
 
                 caret.Cursor(PaperCursor.Pointer);
+                if (_themeFoldoutIcons && _themeFoldoutKeyboard) caret.TabIndex(0);
 
                 using (caret.Enter())
-                    _paper.DrawVersioned("tree.caret", ((ulong)unchecked((uint)BitConverter.SingleToInt32Bits(caretT)) << 32)
+                {
+                    var handle = _paper.CurrentParent;
+                    bool pressed = _paper.IsElementHovered(handle.Data.ID) && _paper.IsPointerDown(PaperMouseBtn.Left);
+                    bool focused = _paper.IsElementFocused(handle.Data.ID);
+                    if (_themeFoldoutIcons && _themeFoldoutKeyboard && focused
+                        && (_paper.IsKeyPressed(PaperKey.Space) || _paper.IsKeyPressed(PaperKey.Enter)
+                            || _paper.IsKeyPressed(PaperKey.KeypadEnter)))
+                        b.ToggleExpanded();
+                    var icons = _themeFoldoutIcons ? _theme.FoldoutIcons : null;
+                    b.CaretIcon = icons is IOrigamiDpiAwareFoldoutIcons dpiAware
+                        ? dpiAware.GetIcon(isExpanded, pressed, focused, _paper.DisplayFramebufferScale.X)
+                        : icons?.GetIcon(isExpanded, pressed, focused);
+                    if (b.CaretIcon is IStableOrigamiIcon stable)
+                        _paper.DrawVersioned(ref handle, "tree.disclosure", (isExpanded ? 1UL : 0UL)
+                            | (pressed ? 2UL : 0UL) | (focused ? 4UL : 0UL)
+                                | ((ulong)unchecked((uint)BitConverter.SingleToInt32Bits(caretOpacity)) << 8), 0,
+                            stable, stable.PaintDependency, b.CaretDraw);
+                    else if (b.CaretIcon != null) _paper.Draw(b.CaretDraw);
+                    else _paper.DrawVersioned("tree.caret", ((ulong)unchecked((uint)BitConverter.SingleToInt32Bits(caretT)) << 32)
                         | unchecked((uint)caretCol.ToArgb()), b.CaretDraw);
+                }
             }
             else
             {
-                _paper.Box($"{ids.Row}_arr").Width(12).Height(_rowHeight);
+                _paper.Box($"{ids.Row}_arr").Width(_arrowWidth).Height(_rowHeight);
             }
 
             // ---- Checkbox ----
@@ -877,11 +963,25 @@ public sealed class TreeBuilder : IDisposable
             if (_leadingRowContent != null && _leadingWidth > 0)
             {
                 bool hovered = _paper.IsParentHovered;
-                Color leadingBg = isSelected ? selFill : rowBg.A == 0 ? _theme.RowEven : rowBg;
+                Color leadingBg = isSelected ? selFill : rowBg.A == 0 ? RowEven : rowBg;
                 using (_paper.Row($"{ids.Row}_leading")
                     .PositionType(PositionType.SelfDirected).Position(_scrollX, 0)
                     .Size(_leadingWidth, _rowHeight).BackgroundColor(leadingBg).Clip().Enter())
                     _leadingRowContent(_paper, node, isSelected, isExpanded, hovered);
+            }
+
+            // Paint the optional right-side frozen column last so horizontally scrolled
+            // labels, badges, and row content cannot overlap it. Offset by the current
+            // horizontal scroll, then align the column to the actual scroll viewport width.
+            if (_trailingRowContent != null && _trailingWidth > 0)
+            {
+                bool hovered = _paper.IsParentHovered;
+                Color trailingBg = isSelected ? selFill : rowBg.A == 0 ? RowEven : rowBg;
+                using (_paper.Row(ids.FrozenTrailing)
+                    .PositionType(PositionType.SelfDirected)
+                    .Position(_scrollX + _viewportWidth - _trailingWidth, 0)
+                    .Size(_trailingWidth, _rowHeight).BackgroundColor(trailingBg).Clip().Enter())
+                    _trailingRowContent(_paper, node, isSelected, isExpanded, hovered);
             }
         }
 
@@ -946,6 +1046,7 @@ public sealed class TreeBuilder : IDisposable
         public string Lbl = "";
         public string Badge = "";
         public string Trail = "";
+        public string FrozenTrailing = "";
     }
 
     private CachedRowIds GetRowIds(TreeNode node)
@@ -966,6 +1067,7 @@ public sealed class TreeBuilder : IDisposable
             ids.Lbl = $"{ids.Row}_lbl";
             ids.Badge = $"{ids.Row}_badge";
             ids.Trail = $"{ids.Row}_trail";
+            ids.FrozenTrailing = $"{ids.Row}_frozen_trailing";
             _rowIdCache[node.Id] = ids;
             _rowIdOrder.Enqueue(node.Id);
         }
@@ -1004,6 +1106,8 @@ public sealed class TreeBuilder : IDisposable
         public bool Expanded;
         public float CaretT;
         public Color CaretColor;
+        public float CaretOpacity = 1f;
+        public IOrigamiIcon? CaretIcon;
         public float IndentForDrop;
         public TreeDropPosition DropPos;
         public float PingAlpha;
@@ -1012,6 +1116,7 @@ public sealed class TreeBuilder : IDisposable
         {
             Owner = null!; Node = null!; AllNodes = null!;
             StateHandle = default; ExpandPrefix = "";
+            CaretIcon = null;
         }
 
         private Action<ClickEvent>? _selectModifiedClick;
@@ -1130,6 +1235,12 @@ public sealed class TreeBuilder : IDisposable
             // Stop per-event (not blanket .StopEventPropagation()) so wheel scroll still
             // bubbles to a parent ScrollView while the pointer is parked over the caret.
             e.StopPropagation();
+            ToggleExpanded();
+        };
+
+        public void ToggleExpanded()
+        {
+            if (Owner == null) return;
             var o = Owner;
             bool newState = !Expanded;
             bool alt = o._paper.IsKeyDown(PaperKey.LeftAlt) || o._paper.IsKeyDown(PaperKey.RightAlt);
@@ -1154,7 +1265,7 @@ public sealed class TreeBuilder : IDisposable
                     }
                 }
             }
-        };
+        }
 
         /// <summary>Shared by every caret of every tree: press already toggled expand.</summary>
         public static readonly Action<ClickEvent> SwallowClickStatic = static e => e.StopPropagation();
@@ -1164,7 +1275,17 @@ public sealed class TreeBuilder : IDisposable
         public Action<Canvas, Rect> CaretDraw => _caretDraw ??= (canvas, r) =>
         {
             if (Owner == null) return;
-            TreeBuilder.DrawCaret(canvas, r, CaretT, CaretColor);
+            if (CaretIcon is { } image)
+            {
+                const float size = 13f;
+                float x = (float)(r.Min.X + (r.Size.X - size) * 0.5f);
+                float y = (float)(r.Min.Y + (r.Size.Y - size) * 0.5f);
+                float canvasAlpha = canvas.GetLayerContext().GlobalAlpha;
+                canvas.SetGlobalAlpha(canvasAlpha * CaretOpacity);
+                try { image.Draw(canvas, new Rect(x, y, x + size, y + size), Color.White); }
+                finally { canvas.SetGlobalAlpha(canvasAlpha); }
+            }
+            else TreeBuilder.DrawCaret(canvas, r, CaretT, CaretColor);
         };
 
         public Action<bool> CheckedChanged => _checkedChanged ??= v =>

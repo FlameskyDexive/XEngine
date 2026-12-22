@@ -4,5 +4,5 @@ namespace XEngine.Hudmesh;
 public static class HudmeshRuntime
 {
     public const string PackageName = "com.xengine.hudmesh";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.2";
 }

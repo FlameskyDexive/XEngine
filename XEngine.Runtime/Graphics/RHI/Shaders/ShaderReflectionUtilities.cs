@@ -20,6 +20,12 @@ internal static class ShaderReflectionUtilities
             case "TEXCOORD" when index == 1:
                 semantic = (uint)VertexFormat.VertexSemantic.TexCoord1;
                 return true;
+            case "TEXCOORD" when index == 2:
+                semantic = (uint)VertexFormat.VertexSemantic.TexCoord2;
+                return true;
+            case "TEXCOORD" when index == 3:
+                semantic = (uint)VertexFormat.VertexSemantic.TexCoord3;
+                return true;
             case "TEXCOORD" when index >= 8:
                 semantic = index;
                 return true;

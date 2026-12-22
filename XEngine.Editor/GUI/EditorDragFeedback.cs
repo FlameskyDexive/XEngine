@@ -11,7 +11,22 @@ namespace XEngine.Editor.GUI;
 internal static class EditorDragFeedback
 {
     internal static DragVisualMode HierarchyAssetMode(Type? type) => type == typeof(Scene) ? DragVisualMode.Link
-        : type == typeof(Mesh) || type == typeof(Sprite) || type == typeof(PrefabAsset) ? DragVisualMode.Copy : DragVisualMode.Rejected;
+        : type == typeof(Mesh) || type == typeof(Sprite) || type == typeof(PrefabAsset)
+            || type == typeof(AudioClip) || type == typeof(Texture2D)
+            ? DragVisualMode.Copy : DragVisualMode.Rejected;
+
+    internal static DragVisualMode HierarchyRowAssetMode(AssetDragPayload payload, GameObject? rowTarget)
+    {
+        if (rowTarget != null && rowTarget.IsValid())
+        {
+            if (payload.AssetType == typeof(Material)
+                && (rowTarget.GetComponent<MeshRenderer>() != null || rowTarget.GetComponent<SkinnedMeshRenderer>() != null))
+                return DragVisualMode.Link;
+            if (SceneView.ScriptAssetDropHelper.ResolveMonoBehaviourType(payload) != null)
+                return DragVisualMode.Link;
+        }
+        return HierarchyAssetMode(payload.AssetType);
+    }
 
     internal static void Reference(Paper paper, Type fieldType)
     {

@@ -251,6 +251,7 @@ internal static class AndroidToolchainCacheVerifier
 
                 string relativePath = NormalizeRelativePath(Path.GetRelativePath(cachePath, entry));
                 if (!string.Equals(relativePath, AndroidToolchainBootstrapper.ManifestFileName, StringComparison.OrdinalIgnoreCase) &&
+                    !IsAllowedSdkLicenseMetadata(relativePath) &&
                     !expectedPaths.Contains(relativePath))
                 {
                     throw new InvalidDataException($"Android toolchain cache contains an undeclared file: {relativePath}");
@@ -258,6 +259,12 @@ internal static class AndroidToolchainCacheVerifier
             }
         }
     }
+
+    private static bool IsAllowedSdkLicenseMetadata(string relativePath) =>
+        string.Equals(relativePath, "SDK/.knownPackages", StringComparison.OrdinalIgnoreCase) ||
+        relativePath.StartsWith("SDK/licenses/", StringComparison.OrdinalIgnoreCase) ||
+        (relativePath.StartsWith("SDK/", StringComparison.OrdinalIgnoreCase) &&
+            relativePath.EndsWith("/package.xml", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsWithinComponent(string filePath, string componentPath) =>
         string.Equals(filePath, componentPath, StringComparison.Ordinal) ||

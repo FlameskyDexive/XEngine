@@ -53,7 +53,7 @@ public class CameraEditor : CustomEditor
         DrawDefaultInspector(paper, id, camera);
 
         Origami.Separator(paper, id + "_cam_sep").Show();
-        Origami.Header(paper, id + "_cam_hdr", "Frustum").Underline().Show();
+        Origami.Header(paper, id + "_cam_hdr", XEngine.Rosetta.Loc.Get("inspector.camera.frustum")).Underline().Show();
 
         string projection = camera.ProjectionMode == Camera.ProjectionType.Orthographic
             ? "Orthographic — height " + (camera.OrthographicSize * 2f).ToString("F2")
@@ -69,8 +69,8 @@ public class CameraEditor : CustomEditor
 
         if (HasInvalidClipPlanes(camera))
         {
-            Origami.Label(paper, id + "_cam_warn", "Invalid clip planes: near must be > 0 and less than far.").Show();
-            Origami.Button(paper, id + "_cam_fix", "Fix Clip Planes", () =>
+            Origami.Label(paper, id + "_cam_warn", XEngine.Rosetta.Loc.Get("inspector.camera.invalid_clip_planes")).Show();
+            Origami.Button(paper, id + "_cam_fix", XEngine.Rosetta.Loc.Get("inspector.camera.fix_clip_planes"), () =>
             {
                 Undo.Snapshot(camera);
                 FixClipPlanes(camera);
@@ -104,8 +104,8 @@ public class LightEditor : CustomEditor
             case SpotLight spot:
                 if (spot.InnerSpotAngle > spot.SpotAngle)
                 {
-                    Origami.Label(paper, id + "_light_warn", "Inner cone is wider than the outer cone.").Show();
-                    Origami.Button(paper, id + "_light_fix", "Clamp Inner Angle", () =>
+                    Origami.Label(paper, id + "_light_warn", XEngine.Rosetta.Loc.Get("inspector.light.inner_cone_warn")).Show();
+                    Origami.Button(paper, id + "_light_fix", XEngine.Rosetta.Loc.Get("inspector.light.clamp_inner_angle"), () =>
                     {
                         Undo.Snapshot(spot);
                         ClampSpotAngles(spot);
@@ -175,7 +175,7 @@ public class ColliderEditor : CustomEditor
         bool hasMesh = collider.GameObject?.GetComponent<MeshRenderer>()?.Mesh.Res != null;
         if (fittable)
         {
-            Origami.Button(paper, id + "_col_fit", "Fit to Mesh", () =>
+            Origami.Button(paper, id + "_col_fit", XEngine.Rosetta.Loc.Get("inspector.collider.fit_to_mesh"), () =>
             {
                 Undo.Snapshot(collider);
                 FitToMesh(collider);
@@ -224,12 +224,12 @@ public class MeshRendererEditor : CustomEditor
         DrawDefaultInspector(paper, id, renderer);
 
         Origami.Separator(paper, id + "_mr_sep").Show();
-        Origami.Header(paper, id + "_mr_hdr", "Mesh").Underline().Show();
+        Origami.Header(paper, id + "_mr_hdr", XEngine.Rosetta.Loc.Get("inspector.mesh.title")).Underline().Show();
 
         var mesh = renderer.Mesh.Res;
         if (mesh == null)
         {
-            Origami.Label(paper, id + "_mr_nomesh", "No mesh assigned.").Show();
+            Origami.Label(paper, id + "_mr_nomesh", XEngine.Rosetta.Loc.Get("inspector.mesh.none_assigned")).Show();
             return;
         }
 
@@ -247,7 +247,7 @@ public class MeshRendererEditor : CustomEditor
                 renderer.Materials.Count < submeshes
                     ? "Fewer materials than submeshes — the extra submeshes fall back to the first material."
                     : "More materials than submeshes — the extra slots are unused.").Show();
-            Origami.Button(paper, id + "_mr_match", "Match Submesh Count", () =>
+            Origami.Button(paper, id + "_mr_match", XEngine.Rosetta.Loc.Get("inspector.mesh.match_submesh_count"), () =>
             {
                 Undo.Snapshot(renderer);
                 MatchSubmeshCount(renderer);

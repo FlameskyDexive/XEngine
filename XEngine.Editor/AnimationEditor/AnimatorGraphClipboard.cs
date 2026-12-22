@@ -171,6 +171,9 @@ internal static class AnimatorGraphClipboard
             src.PosX += d.X;
             src.PosY += d.Y;
             RemapBlendTreeParameter(src, destParams);
+            for (int behaviourIndex = 0; behaviourIndex < src.Behaviours.Count; behaviourIndex++)
+                if (src.Behaviours[behaviourIndex] is { } behaviour)
+                    behaviour.Id = Guid.NewGuid().ToString("N");
             src.TransitionNames.Clear();
             states.Add(src);
             nameMap[oldName] = src.Name;

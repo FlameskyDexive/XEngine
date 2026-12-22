@@ -8,6 +8,13 @@ using XEngine.OrigamiUI;
 
 namespace XEngine.Editor.Theming;
 
+/// <summary>Unity 7.0 Beta appearance polarity.</summary>
+public enum EditorThemeMode
+{
+    Dark = 0,
+    Light = 1,
+}
+
 /// <summary>Static editor-background style used when the animated background is off.</summary>
 public enum EditorBackgroundStyle { Nebula, Gradient, Color }
 
@@ -86,29 +93,27 @@ public class ColorRamp
 /// </summary>
 public class EditorThemeData
 {
-    public string Name { get; set; } = "Unity Dark";
+    public string Name { get; set; } = "XEngine Dark";
 
-    // Color ramps — flat charcoal greys for Neutral (no purple tint), Unity blue accent.
-    // OverrideAll=true bypasses the offset-from-default computation so stops are pure grey.
+    // Color ramps — Unity 7.0 Beta (7000.0.0b1) DefaultCommonDark USS tokens.
     public ColorRamp Neutral { get; set; } = new() {
-        Primary = "#383838", OverrideAll = true,
-        Overrides = new[] { "#1E1E1E", "#2A2A2A", "#454545", "#383838", "#3F3F3F", "#4A4A4A", "#565656" } };
+        Primary = "#323232", OverrideAll = true,
+        Overrides = new[] { "#141414", "#232323", "#3E3E3E", "#323232", "#3C3C3C", "#505050", "#646464" } };
     public ColorRamp Purple { get; set; } = new() {
-        Primary = "#2C5D87", OverrideAll = true,
-        Overrides = new[] { "#1A3348", "#1E3D54", "#244A66", "#285574", "#2C5D87", "#3A73A0", "#5A92B8" } };
+        Primary = "#0E548A", OverrideAll = true,
+        Overrides = new[] { "#07243D", "#0A3354", "#0C436F", "#0D4C7D", "#0E548A", "#2C70A8", "#68AEE2" } };
     public ColorRamp Blue { get; set; } = new() { Primary = "#3A71D1" };
-    public ColorRamp Red { get; set; } = new() { Primary = "#E05555" };
+    public ColorRamp Red { get; set; } = new() { Primary = "#D32222" };
     public ColorRamp Green { get; set; } = new() { Primary = "#4ADE80" };
-    public ColorRamp Amber { get; set; } = new() { Primary = "#FBBF24" };
+    public ColorRamp Amber { get; set; } = new() { Primary = "#F4BC02" };
     public ColorRamp Ink { get; set; } = new() {
-        // C300/C400 brightness-tuned for SDF text clarity (mirror of OrigamiTheme.CreateDefaults).
-        Primary = "#D4D4D4", OverrideAll = true,
-        Overrides = new[] { "#5A5A5A", "#787878", "#A6A6A6", "#CACACA", "#D4D4D4", "#E8E8E8", "#FFFFFF" } };
+        Primary = "#D2D2D2", OverrideAll = true,
+        Overrides = new[] { "#5A5A5A", "#7A7A7A", "#A6A6A6", "#BDBDBD", "#D2D2D2", "#DCDCDC", "#FFFFFF" } };
 
     // Font
-    public string DefaultFontName { get; set; } = "Geist";
+    public string DefaultFontName { get; set; } = "Inter";
 
-    public string DefaultBoldFontName { get; set; } = "Geist";
+    public string DefaultBoldFontName { get; set; } = "Inter";
 
     public float UserScale { get; set; } = 1f;
 
@@ -116,15 +121,15 @@ public class EditorThemeData
     public float MenuBarHeight { get; set; } = 22f;
     public float StatusBarHeight { get; set; } = 20f;
     public float RowHeight { get; set; } = 18f;
-    public float FontSize { get; set; } = 13f;
+    public float FontSize { get; set; } = 12f;
     public float LabelWidth { get; set; } = 140f;
     public float Spacing { get; set; } = 3f;
     public float Padding { get; set; } = 4f;
     // Single knob driving both the dock gutter padding and the splitter thickness.
     public float DockSpacing { get; set; } = 1f;
-    public float TabBarHeight { get; set; } = 22f;
+    public float TabBarHeight { get; set; } = 24f;
     public float TabPadding { get; set; } = 8f;
-    public float Roundness { get; set; } = 2f;
+    public float Roundness { get; set; } = 4f;
 
     // Effects
     // Legacy effect fields remain for v1 settings migration. New settings use Performance.
@@ -138,23 +143,23 @@ public class EditorThemeData
     public bool AnimatedBackground { get; set; } = false;
     public float BackgroundSpeed { get; set; } = 1f;
     public EditorBackgroundStyle BackgroundStyle { get; set; } = EditorBackgroundStyle.Color;
-    public string BackgroundColorA { get; set; } = "#383838";
-    public string BackgroundColorB { get; set; } = "#383838";
+    public string BackgroundColorA { get; set; } = "#323232";
+    public string BackgroundColorB { get; set; } = "#323232";
 
     // Nebula layer toggles + the raw void colour behind everything.
     public bool BgShowGradients { get; set; } = true;
     public bool BgShowStars { get; set; } = true;
     public bool BgShowComets { get; set; } = true;
-    public string BackgroundVoidColor { get; set; } = "#1E1E1E";
+    public string BackgroundVoidColor { get; set; } = "#141414";
 
-    // Default ramp stops match OrigamiTheme.CreateDefaults (Unity Dark).
-    private static readonly Color[] DefaultNeutral = [H("#1E1E1E"), H("#2A2A2A"), H("#454545"), H("#383838"), H("#3F3F3F"), H("#4A4A4A"), H("#565656")];
-    private static readonly Color[] DefaultPurple  = [H("#1A3348"), H("#1E3D54"), H("#244A66"), H("#285574"), H("#2C5D87"), H("#3A73A0"), H("#5A92B8")];
-    private static readonly Color[] DefaultBlue    = [H("#1A2A3D"), H("#1E3354"), H("#26487A"), H("#2F5C9D"), H("#3A71D1"), H("#5588DD"), H("#7BA8E6")];
-    private static readonly Color[] DefaultRed     = [H("#3A1818"), H("#5A2424"), H("#8C3434"), H("#B04444"), H("#E05555"), H("#E87878"), H("#F0A0A0")];
+    // Default ramp stops match OrigamiTheme.CreateUnity7Dark (Unity 7.0 Beta DefaultCommonDark).
+    private static readonly Color[] DefaultNeutral = [H("#141414"), H("#232323"), H("#3E3E3E"), H("#323232"), H("#3C3C3C"), H("#505050"), H("#646464")];
+    private static readonly Color[] DefaultPurple  = [H("#07243D"), H("#0A3354"), H("#0C436F"), H("#0D4C7D"), H("#0E548A"), H("#2C70A8"), H("#68AEE2")];
+    private static readonly Color[] DefaultBlue    = [H("#1A2A3D"), H("#1E3354"), H("#26487A"), H("#2F5C9D"), H("#3A71D1"), H("#5588DD"), H("#7DA0FF")];
+    private static readonly Color[] DefaultRed     = [H("#3A1414"), H("#5A1818"), H("#8C1E1E"), H("#B02020"), H("#D32222"), H("#E55353"), H("#F09090")];
     private static readonly Color[] DefaultGreen   = [H("#0F1F15"), H("#162C20"), H("#1F4530"), H("#2D6446"), H("#4ADE80"), H("#78E6A0"), H("#AAF0C3")];
-    private static readonly Color[] DefaultAmber   = [H("#1F1808"), H("#3A2A10"), H("#5C4017"), H("#825C28"), H("#FBBF24"), H("#FCD060"), H("#FAE0A0")];
-    private static readonly Color[] DefaultInk     = [H("#5A5A5A"), H("#787878"), H("#9A9A9A"), H("#B8B8B8"), H("#D4D4D4"), H("#E8E8E8"), H("#FFFFFF")];
+    private static readonly Color[] DefaultAmber   = [H("#1F1804"), H("#3A2A08"), H("#6E5208"), H("#B38A04"), H("#F4BC02"), H("#FCD040"), H("#FAE080")];
+    private static readonly Color[] DefaultInk     = [H("#5A5A5A"), H("#7A7A7A"), H("#A6A6A6"), H("#BDBDBD"), H("#D2D2D2"), H("#DCDCDC"), H("#FFFFFF")];
 
     private static Color H(string hex) => ColorTranslator.FromHtml(hex);
 
@@ -181,16 +186,16 @@ public class EditorThemeData
         ApplyRamp(t.Amber, Amber);
         ApplyRamp(t.Ink, Ink);
 
-        t.Glass = Color.FromArgb(255, 69, 69, 69);
-        t.Field = Color.FromArgb(255, 40, 40, 40);
-        t.Popover = Color.FromArgb(255, 60, 60, 60);
-        t.BorderSoft = Color.FromArgb(255, 25, 25, 25);
+        t.Glass = Color.FromArgb(255, 62, 62, 62);
+        t.Field = Color.FromArgb(255, 35, 35, 35);
+        t.Popover = Color.FromArgb(255, 25, 25, 25);
+        t.BorderSoft = Color.FromArgb(255, 20, 20, 20);
         t.BorderStrong = Color.FromArgb(255, 15, 15, 15);
-        t.Shadow = Color.FromArgb(40, 0, 0, 0);
-        t.Hover = Color.FromArgb(28, 255, 255, 255);
-        t.Selected = Color.FromArgb(255, 44, 93, 135);
-        t.RowAlt = Color.FromArgb(255, 66, 66, 66);
-        t.RowEven = Color.FromArgb(255, 104, 104, 104);
+        t.Shadow = Color.FromArgb(48, 0, 0, 0);
+        t.Hover = Color.FromArgb(15, 255, 255, 255);
+        t.Selected = Color.FromArgb(255, 14, 84, 138);
+        t.RowAlt = Color.FromArgb(255, 50, 50, 50);
+        t.RowEven = Color.FromArgb(255, 40, 40, 40);
     }
 
     private static void ApplyRamp(OrigamiRamp dst, ColorRamp src)

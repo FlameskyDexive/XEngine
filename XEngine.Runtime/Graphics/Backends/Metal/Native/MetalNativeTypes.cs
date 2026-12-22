@@ -21,6 +21,14 @@ internal static class MetalSelectorNames
     internal const string NewDepthStencilStateWithDescriptor = "newDepthStencilStateWithDescriptor:";
     internal const string CommandBuffer = "commandBuffer";
     internal const string RenderCommandEncoderWithDescriptor = "renderCommandEncoderWithDescriptor:";
+    internal const string ComputeCommandEncoder = "computeCommandEncoder";
+    internal const string NewComputePipelineStateWithFunctionError = "newComputePipelineStateWithFunction:error:";
+    internal const string SetComputePipelineState = "setComputePipelineState:";
+    internal const string SetComputeBufferOffsetAtIndex = "setBuffer:offset:atIndex:";
+    internal const string SetComputeBytesLengthAtIndex = "setBytes:length:atIndex:";
+    internal const string SetComputeTextureAtIndex = "setTexture:atIndex:";
+    internal const string SetComputeSamplerStateAtIndex = "setSamplerState:atIndex:";
+    internal const string DispatchThreadgroupsThreadsPerThreadgroup = "dispatchThreadgroups:threadsPerThreadgroup:";
     internal const string BlitCommandEncoder = "blitCommandEncoder";
     internal const string PresentDrawable = "presentDrawable:";
     internal const string Commit = "commit";
@@ -310,6 +318,10 @@ internal enum MTLVertexFormat : ulong
     Int = 32,
     Int2 = 33,
     Int4 = 35,
+    UInt = 36,
+    UInt2 = 37,
+    UInt3 = 38,
+    UInt4 = 39,
 }
 
 [Flags]

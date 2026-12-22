@@ -1,8 +1,8 @@
 {
   "name": "com.xengine.postprocessing",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "displayName": "Post Processing",
-  "description": "Unity Post-processing Stack v2 style layer, volume, and profile. Official optional package: listed in Package Manager, not mounted until installed. Drives the engine ImageEffects (Bloom, tonemap, DoF, GTAO, SSR, cinematic).",
+  "description": "Layer-volume-profile post processing: PostProcessLayer, volumes, and profiles that drive the engine ImageEffects (Bloom, tonemap, DoF, GTAO, SSR, cinematic). Official optional package: listed in Package Manager, not mounted until installed.",
   "installByDefault": false,
   "xengine": "0.1.0",
   "type": "package",

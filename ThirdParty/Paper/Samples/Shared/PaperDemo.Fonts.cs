@@ -7,22 +7,14 @@ namespace Shared
 {
     public static class Fonts
     {
-        public static FontFile arial;
-        public static FontFile arialb;
-        public static FontFile ariali;
-        public static FontFile arialbi;
-
-        public static FontFile consola;
+        // Geist Regular (SIL OFL 1.1, licence text embedded next to the font in
+        // this folder and registered in THIRD_PARTY_NOTICES.md). Replaces the
+        // Microsoft-supplied Arial/Consolas files that were previously vendored here.
+        public static FontFile sans;
 
         public static void Initialize(Paper gui)
         {
-            // Load fonts with different sizes
-            arial = LoadEmbeddedFont("arial");
-            arialb = LoadEmbeddedFont("arialb");
-            ariali = LoadEmbeddedFont("ariali");
-            arialbi = LoadEmbeddedFont("arialbi");
-
-            consola = LoadEmbeddedFont("consola");
+            sans = LoadEmbeddedFont("Geist-Regular");
 
             // Add FontAwesome as a Fallback font
             var faReg = LoadEmbeddedFont("fa-regular-400");

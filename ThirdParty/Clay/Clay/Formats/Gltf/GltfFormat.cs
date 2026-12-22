@@ -79,6 +79,7 @@ internal sealed class GltfFormat : IModelFormat
             Copyright = dom.Asset.Copyright,
             SourceCoordinateSystem = CoordinateSystem.RightHandedYUp,
             SourceUnitToMeters = 1f,
+            SourceUnitOrigin = SourceUnitOrigin.FormatDefined,
         };
 
         if (dom.Extensions is not null)

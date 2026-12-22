@@ -17,9 +17,9 @@
     <Border Classes="hubCard">
       <StackPanel Spacing="4">
         <TextBlock FontWeight="Medium"
-                   Text="{ReflectionBinding [template.universal3d.name], Source={x:Static loc:Loc.Instance}}" />
+                   Text="{ReflectionBinding [template.standard3d.name], Source={x:Static loc:Loc.Instance}}" />
         <TextBlock Classes="settingHint" TextWrapping="Wrap"
-                   Text="{ReflectionBinding [template.universal3d.description], Source={x:Static loc:Loc.Instance}}" />
+                   Text="{ReflectionBinding [template.standard3d.description], Source={x:Static loc:Loc.Instance}}" />
       </StackPanel>
     </Border>
 

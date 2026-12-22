@@ -124,6 +124,10 @@ internal static class D3D12Formats
             (VertexFormat.VertexType.Int, 1, _) => Format.R32_SInt,
             (VertexFormat.VertexType.Int, 2, _) => Format.R32G32_SInt,
             (VertexFormat.VertexType.Int, 4, _) => Format.R32G32B32A32_SInt,
+            (VertexFormat.VertexType.UnsignedInt, 1, _) => Format.R32_UInt,
+            (VertexFormat.VertexType.UnsignedInt, 2, _) => Format.R32G32_UInt,
+            (VertexFormat.VertexType.UnsignedInt, 3, _) => Format.R32G32B32_UInt,
+            (VertexFormat.VertexType.UnsignedInt, 4, _) => Format.R32G32B32A32_UInt,
             _ => Format.R32G32B32A32_Float,
         };
     }
@@ -185,6 +189,14 @@ internal static class D3D12Formats
             case VertexFormat.VertexSemantic.TexCoord1:
                 name = "TEXCOORD";
                 index = 1;
+                return;
+            case VertexFormat.VertexSemantic.TexCoord2:
+                name = "TEXCOORD";
+                index = 2;
+                return;
+            case VertexFormat.VertexSemantic.TexCoord3:
+                name = "TEXCOORD";
+                index = 3;
                 return;
             case VertexFormat.VertexSemantic.Normal:
                 name = "NORMAL";
@@ -255,13 +267,27 @@ internal static class D3D12Formats
         _ => BlendOperation.Add,
     };
 
-    public static Filter ToFilter(TextureMin min, TextureMag mag)
+    /// <summary>
+    /// Maximum anisotropy used by the engine's high-quality trilinear texture path.
+    /// Keep this in sync with Vulkan's sampler clamp so both backends expose the same
+    /// material filtering contract.
+    /// </summary>
+    public const uint MaxSamplerAnisotropy = 8;
+
+    public static bool UsesAnisotropy(TextureMin min, TextureMag mag)
+        => min == TextureMin.LinearMipmapLinear && mag == TextureMag.Linear;
+
+    public static Filter ToFilter(TextureMin min, TextureMag mag, bool anisotropic = false)
     {
-        bool nearestMin = min is TextureMin.Nearest or TextureMin.NearestMipmapNearest or TextureMin.NearestMipmapLinear;
-        bool nearestMag = mag == TextureMag.Nearest;
-        if (nearestMin && nearestMag) return Filter.MinMagMipPoint;
-        if (!nearestMin && !nearestMag) return Filter.MinMagMipLinear;
-        return Filter.MinMagMipLinear;
+        if (anisotropic)
+            return Filter.Anisotropic;
+
+        // D3D12_FILTER has independent min (0x10), mag (0x04), and mip (0x01)
+        // linear-interpolation bits. Bilinear must not silently become Trilinear.
+        int minBit = min is TextureMin.Linear or TextureMin.LinearMipmapNearest or TextureMin.LinearMipmapLinear ? 0x10 : 0;
+        int magBit = mag == TextureMag.Linear ? 0x04 : 0;
+        int mipBit = min is TextureMin.NearestMipmapLinear or TextureMin.LinearMipmapLinear ? 0x01 : 0;
+        return (Filter)(minBit | magBit | mipBit);
     }
 
     public static TextureAddressMode ToAddressMode(TextureWrap wrap) => wrap switch

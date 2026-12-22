@@ -27,20 +27,35 @@ internal sealed class SkinnedInstanceBatch : IDisposable
     private Float4[] _morphTexels = [];
     private int _morphMaxActive;
 
+    internal static bool IsAllowedLightProbeShKey(string key) =>
+        key is "_SHAr" or "_SHAg" or "_SHAb" or "_SHBr" or "_SHBg" or "_SHBb" or "_SHC";
+
     internal static bool SupportsProperties(PropertyState p)
     {
-        if (p.GetInt("_GIMode") is not (0 or 3) || p._colors.Count != 1 || !p.HasColor("_MainColor") ||
-            p._vectors2.Count != 0 || p._vectors3.Count != 0 || p._vectors4.Count != 0 ||
-            p._floats.Count != 0 || p._matrices.Count != 0 || p._matrixArr.Count != 0 ||
+        int giMode = p.GetInt("_GIMode");
+        if (giMode is not (0 or 2 or 3) ||
+            p._colors.Count > 1 || (p._colors.Count == 1 && !p.HasColor("_MainColor")) ||
+            p._vectors2.Count != 0 || p._vectors3.Count != 0 ||
+            (p._floats.Count > 1 || (p._floats.Count == 1 && !p._floats.ContainsKey("_ReceiveShadows"))) ||
+            p._matrices.Count != 0 || p._matrixArr.Count != 0 ||
+            p._floatArr.Count != 0 || p._vector4Arr.Count != 0 ||
             p._buffers.Count != 0 || p._bufferBindings.Count != 0 ||
             p._textures3D.Count != 0 || p._textures2DArray.Count != 0 || p._texturesCube.Count != 0)
             return false;
+        if (p._vectors4.Count != 0)
+        {
+            if (giMode != 2)
+                return false;
+            foreach (var entry in p._vectors4)
+                if (!IsAllowedLightProbeShKey(entry.Key)) return false;
+        }
         // ★ N7 — morph textures ride the batch (the palette itself is replaced per batch).
         foreach (var entry in p._textures)
             if (entry.Key is not ("boneMatrixTexture" or "morphPositionTexture" or "morphNormalTexture"
                 or "morphTangentTexture" or "morphWeightTexture")) return false;
         foreach (var entry in p._ints)
             if (entry.Key is not ("_ObjectID" or "_GIMode" or "boneCount" or "_RenderingLayerMask"
+                or "_BakedLightingFlags"
                 or "morphActiveCount" or "morphTexWidth" or "morphVertexCount"
                 or "morphHasNormals" or "morphHasTangents")) return false;
         return true;
@@ -51,7 +66,7 @@ internal sealed class SkinnedInstanceBatch : IDisposable
     {
         if (indices.Count < 2 || indices.Count > 256) return false;
         if (!mesh.HasBoneIndices || !mesh.HasBoneWeights) return false;
-        if (material.Shader != Shader.LoadDefault(DefaultShader.Standard)) return false;
+        if (!SkinnedPaletteAtlas.SupportsMaterial(material)) return false;
         if (renderables[indices[0]] is not SkinnedMeshRenderable first || first.SkinMatrices is not { Length: > 0 } bones)
             return false;
         int boneCount = bones.Length;
@@ -59,14 +74,21 @@ internal sealed class SkinnedInstanceBatch : IDisposable
         bool morph = mesh.HasBlendShapes;
         first.GetRenderingData(viewer, out var firstProps, out _, out _, out _);
         if (!SupportsProperties(firstProps)) return false;
+        bool explicitColor = firstProps.HasColor("_MainColor");
         int subMesh = first.GetSubMeshIndex();
         for (int i = 0; i < indices.Count; i++)
         {
             if (renderables[indices[i]] is not SkinnedMeshRenderable skin ||
                 skin.SkinMatrices?.Length != boneCount || skin.GetSubMeshIndex() != subMesh ||
-                skin.GetRenderingLayerMask() != first.GetRenderingLayerMask()) return false;
+                skin.GetRenderingLayerMask() != first.GetRenderingLayerMask() ||
+                skin.ShadowCastingMode != first.ShadowCastingMode ||
+                skin.ReceiveShadows != first.ReceiveShadows) return false;
             skin.GetRenderingData(viewer, out var props, out _, out _, out _);
             if (!SupportsProperties(props) || props.GetInt("_GIMode") != firstProps.GetInt("_GIMode")) return false;
+            // Inherited groups keep the material multiplier; explicit groups carry raw
+            // colors in instance data with a white multiplier. Mixed groups need ordinary
+            // draws to preserve those semantics across color, shadow and picking passes.
+            if (props.HasColor("_MainColor") != explicitColor) return false;
             // Every batched instance must expose its CPU-side active morph layers so the batch
             // can pack the shared palette; a missing list takes the ordinary draw path.
             if (morph && skin.MorphActiveLayers == null) return false;
@@ -85,7 +107,10 @@ internal sealed class SkinnedInstanceBatch : IDisposable
         }
 
         // ★ N7 — pack the per-instance morph weight palette (row per instance).
+        // Pack rows tightly with stride = uploadWidth so UpdateTexture(width=uploadWidth) matches
+        // the exact row stride even when _morphPalette was previously grown to a larger width.
         int morphMaxActive = 0;
+        int morphUploadWidth = 1;
         if (morph)
         {
             for (int i = 0; i < count; i++)
@@ -94,16 +119,18 @@ internal sealed class SkinnedInstanceBatch : IDisposable
                 if (skin.MorphActiveLayers!.Count > morphMaxActive)
                     morphMaxActive = skin.MorphActiveLayers.Count;
             }
-            if (_morphPalette == null || _morphPalette.Width < morphMaxActive || _morphPalette.Height < count)
+            morphUploadWidth = Math.Max(1, morphMaxActive);
+            if (_morphPalette == null || _morphPalette.Width < morphUploadWidth || _morphPalette.Height < count)
             {
-                uint width = Math.Max(_morphPalette?.Width ?? 0, (uint)Math.Max(1, morphMaxActive));
+                uint width = Math.Max(_morphPalette?.Width ?? 0, (uint)morphUploadWidth);
                 uint height = Math.Max(_morphPalette?.Height ?? 0, (uint)count);
                 if (_morphPalette != null) _retiredMorphPalettes.Add(_morphPalette);
                 _morphPalette = new Texture2D(width, height, false, TextureImageFormat.Float4);
                 _morphPalette.SetTextureFilters(TextureMin.Nearest, TextureMag.Nearest);
             }
-            if (_morphTexels.Length < _morphPalette.Width * count)
-                _morphTexels = new Float4[_morphPalette.Width * count];
+            int neededTexels = count * morphUploadWidth;
+            if (_morphTexels.Length < neededTexels)
+                _morphTexels = new Float4[neededTexels];
         }
 
         for (int i = 0; i < count; i++)
@@ -114,8 +141,7 @@ internal sealed class SkinnedInstanceBatch : IDisposable
             if (morph)
             {
                 var layers = skin.MorphActiveLayers!;
-                for (int k = 0; k < layers.Count; k++)
-                    _morphTexels[i * _morphPalette!.Width + k] = layers[k];
+                PackMorphRow(_morphTexels, i, morphUploadWidth, layers);
                 _instances[i] = new InstanceData(model, props.GetColor("_MainColor"), new Float4(i, i, layers.Count, 0));
             }
             else
@@ -125,7 +151,8 @@ internal sealed class SkinnedInstanceBatch : IDisposable
         }
         _properties.Clear();
         _properties.ApplyOverride(firstProps);
-        _properties.SetColor("_MainColor", Color.White);
+        if (explicitColor)
+            _properties.SetColor("_MainColor", Color.White);
         _properties.SetTexture("boneMatrixTexture", _palette);
         _properties.SetInt("_ObjectID", 0);
         cmd.UpdateTexture<Float4x4>(_palette, 0, 0, (uint)(boneCount * 4), (uint)count, _matrices.AsSpan(0, count * boneCount));
@@ -142,13 +169,23 @@ internal sealed class SkinnedInstanceBatch : IDisposable
             _properties.SetInt("morphHasNormals", mesh.MorphHasNormals ? 1 : 0);
             _properties.SetInt("morphHasTangents", mesh.MorphHasTangents ? 1 : 0);
             _properties.SetInt("morphActiveCount", morphMaxActive);
-            cmd.UpdateTexture<Float4>(_morphPalette!, 0, 0, (uint)Math.Max(1, morphMaxActive), (uint)count,
-                _morphTexels.AsSpan(0, (int)(count * _morphPalette!.Width)));
+            cmd.UpdateTexture<Float4>(_morphPalette!, 0, 0, (uint)morphUploadWidth, (uint)count,
+                _morphTexels.AsSpan(0, count * morphUploadWidth));
         }
         _renderable.First = first;
         _renderable.Properties = _properties;
         _renderable.Instances = _instances;
         return true;
+    }
+
+    internal static void PackMorphRow(Float4[] dst, int rowIndex, int uploadWidth, IReadOnlyList<Float4> layers)
+    {
+        int rowBase = rowIndex * uploadWidth;
+        int copyCount = Math.Min(layers.Count, uploadWidth);
+        for (int k = 0; k < copyCount; k++)
+            dst[rowBase + k] = layers[k];
+        for (int k = copyCount; k < uploadWidth; k++)
+            dst[rowBase + k] = Float4.Zero;
     }
 
     public void Dispose()
@@ -187,6 +224,8 @@ internal sealed class SkinnedInstanceBatch : IDisposable
         public Material GetMaterial() => First!.GetMaterial();
         public int GetLayer() => First!.GetLayer();
         public uint GetRenderingLayerMask() => First!.GetRenderingLayerMask();
+        public ShadowCastingMode ShadowCastingMode => First!.ShadowCastingMode;
+        public bool ReceiveShadows => First!.ReceiveShadows;
         public GameObject? GetOwner() => First!.GetOwner();
         public Float3 GetPosition() => First!.GetPosition();
         public int GetSubMeshIndex() => First!.GetSubMeshIndex();

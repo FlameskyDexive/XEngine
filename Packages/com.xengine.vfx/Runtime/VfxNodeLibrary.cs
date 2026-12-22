@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace XEngine.VFX;
 
 /// <summary>
-/// Visual Effect Graph node catalog. Compiler and editor share these type names.
+/// Effect Graph node catalog. Compiler and editor share these type names.
 /// Contexts stack blocks; operators feed block ports over <see cref="VfxEdge"/>.
 /// </summary>
 public static class VfxNodeLibrary

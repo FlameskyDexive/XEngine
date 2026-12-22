@@ -1,4 +1,5 @@
-﻿using XEngine.Scribe.Internal;
+﻿using XEngine.Scribe.Bitmap;
+using XEngine.Scribe.Internal;
 using XEngine.Scribe.Sdf;
 using System;
 using System.Collections.Generic;
@@ -11,8 +12,8 @@ using System.Text;
 namespace XEngine.Scribe
 {
     /// <summary>
-    /// Atlas rasterization quality. The value is the per-glyph em pixel height the distance field is
-    /// generated at; the shader scales it to any display size, so higher mainly helps very small text
+    /// Atlas rasterization quality. The value is the per-glyph size in the font face's selected
+    /// size convention (legacy hhea-height or em) at which the distance field is generated; the shader scales it to any display size, so higher mainly helps very small text
     /// and very sharp corners, at the cost of atlas memory and one-time generation time.
     /// </summary>
     public enum FontQuality
@@ -79,6 +80,45 @@ namespace XEngine.Scribe
         /// uses for its screen-pixel-range calculation. Larger ranges allow softer/larger effects.
         /// </summary>
         public float DistanceRange { get; set; } = 4f;
+
+        /// <summary>
+        /// When enabled, glyphs at or below <see cref="MaxPixelGridFontSize"/> physical pixels are
+        /// rasterized into the shared atlas as pixel-grid-aligned analytical coverage bitmaps and
+        /// emitted with UV + (2, 2) so dual-mode UI shaders sample coverage directly 1:1 without
+        /// SDF downsampling blur. Defaults to false for SDF-only renderers; Quill enables it.
+        /// </summary>
+        public bool EnablePixelGridRasterization { get; set; } = false;
+
+        /// <summary>
+        /// Maximum physical pixel size (inclusive) that uses direct pixel-grid coverage bitmaps
+        /// when <see cref="EnablePixelGridRasterization"/> is true. Larger sizes use SDF.
+        /// </summary>
+        public float MaxPixelGridFontSize { get; set; } = 28f;
+
+        /// <summary>
+        /// Switches pixel-grid coverage rasterization at runtime and invalidates cached layouts
+        /// and glyphs so the change takes effect immediately on the next frame.
+        /// </summary>
+        public void SetPixelGridRasterization(bool enabled, float maxPixelSize = 28f)
+        {
+            if (EnablePixelGridRasterization == enabled && MathF.Abs(MaxPixelGridFontSize - maxPixelSize) < 0.01f)
+                return;
+            EnablePixelGridRasterization = enabled;
+            MaxPixelGridFontSize = maxPixelSize;
+            glyphCache.Clear();
+            layoutCache.Clear();
+            binPacker.Clear(atlasWidth, atlasHeight);
+            AtlasVersion++;
+            if (useWhiteRect)
+                AddWhiteRect();
+        }
+
+        internal int ResolveRasterHalfPixels(float pixelSize)
+        {
+            if (!EnablePixelGridRasterization || pixelSize <= 0f || pixelSize > MaxPixelGridFontSize)
+                return 0;
+            return Math.Clamp((int)MathF.Round(pixelSize * 2f), 10, 64);
+        }
 
 
         int _maxLayout = 256;
@@ -197,14 +237,19 @@ namespace XEngine.Scribe
         }
 
         public IEnumerable<FontFile> EnumerateSystemFonts()
+            => EnumerateSystemFonts(FontSizeMode.PixelHeight);
+
+        public IEnumerable<FontFile> EnumerateSystemFonts(FontSizeMode sizeMode)
         {
+            if (sizeMode != FontSizeMode.PixelHeight && sizeMode != FontSizeMode.Em)
+                throw new ArgumentOutOfRangeException(nameof(sizeMode));
             var paths = GetSystemFontPaths();
             foreach (var path in paths)
             {
                 FontFile font = null;
                 try
                 {
-                    font = new FontFile(path);
+                    font = new FontFile(path, sizeMode);
                 }
                 catch
                 {
@@ -301,6 +346,12 @@ namespace XEngine.Scribe
         }
 
         public AtlasGlyph GetOrCreateGlyph(int codepoint, FontFile font, FontQuality quality)
+            => GetOrCreateGlyphInternal(codepoint, font, quality, 0);
+
+        public AtlasGlyph GetOrCreateGlyphForSize(int codepoint, FontFile font, FontQuality quality, float pixelSize)
+            => GetOrCreateGlyphInternal(codepoint, font, quality, ResolveRasterHalfPixels(pixelSize));
+
+        private AtlasGlyph GetOrCreateGlyphInternal(int codepoint, FontFile font, FontQuality quality, int rasterHalfPixels)
         {
             if(font == null) throw new ArgumentNullException(nameof(font));
 
@@ -310,16 +361,16 @@ namespace XEngine.Scribe
 
             int gi = font.FindGlyphIndex(codepoint);
             if (gi > 0)
-                return GetOrAddGlyph(font, gi, quality);
+                return GetOrAddGlyph(font, gi, quality, rasterHalfPixels);
 
             // Check fallback fonts (must match the requested style).
             foreach (var f in fallbackFonts)
             {
-                if (f == font) continue;
+                if (f == font || f.SizeMode != font.SizeMode) continue;
                 if (f.Style != font.Style) continue;
                 int fgi = f.FindGlyphIndex(codepoint);
                 if (fgi > 0)
-                    return GetOrAddGlyph(f, fgi, quality);
+                    return GetOrAddGlyph(f, fgi, quality, rasterHalfPixels);
             }
 
             // Coverage takes precedence over weight/style when no matching face exists.
@@ -327,10 +378,10 @@ namespace XEngine.Scribe
             // render readable characters instead of .notdef boxes.
             foreach (var f in fallbackFonts)
             {
-                if (f == font || f.Style == font.Style) continue;
+                if (f == font || f.SizeMode != font.SizeMode || f.Style == font.Style) continue;
                 int fgi = f.FindGlyphIndex(codepoint);
                 if (fgi > 0)
-                    return GetOrAddGlyph(f, fgi, quality);
+                    return GetOrAddGlyph(f, fgi, quality, rasterHalfPixels);
             }
 
             return null; // Glyph not found in any font
@@ -345,12 +396,18 @@ namespace XEngine.Scribe
         /// invisible by design.
         /// </summary>
         public AtlasGlyph GetOrCreateGlyphOrNotdef(int codepoint, FontFile font, FontQuality quality)
+            => GetOrCreateGlyphOrNotdefInternal(codepoint, font, quality, 0);
+
+        public AtlasGlyph GetOrCreateGlyphOrNotdefForSize(int codepoint, FontFile font, FontQuality quality, float pixelSize)
+            => GetOrCreateGlyphOrNotdefInternal(codepoint, font, quality, ResolveRasterHalfPixels(pixelSize));
+
+        private AtlasGlyph GetOrCreateGlyphOrNotdefInternal(int codepoint, FontFile font, FontQuality quality, int rasterHalfPixels)
         {
-            var glyph = GetOrCreateGlyph(codepoint, font, quality);
+            var glyph = GetOrCreateGlyphInternal(codepoint, font, quality, rasterHalfPixels);
             if (glyph != null) return glyph;
             if (font == null || IsDefaultIgnorable(codepoint)) return null;
             if ((int)quality <= 0) quality = FontQuality.Normal;
-            return GetOrAddGlyph(font, 0, quality);
+            return GetOrAddGlyph(font, 0, quality, rasterHalfPixels);
         }
 
         /// <summary>Codepoints that are invisible by design (Default_Ignorable_Code_Point) and
@@ -374,20 +431,26 @@ namespace XEngine.Scribe
         /// Index 0 is the font's .notdef ("tofu") and is a valid, renderable glyph.
         /// </summary>
         public AtlasGlyph GetOrCreateGlyphByIndex(int glyphIndex, FontFile font, FontQuality quality)
+            => GetOrCreateGlyphByIndexInternal(glyphIndex, font, quality, 0);
+
+        public AtlasGlyph GetOrCreateGlyphByIndexForSize(int glyphIndex, FontFile font, FontQuality quality, float pixelSize)
+            => GetOrCreateGlyphByIndexInternal(glyphIndex, font, quality, ResolveRasterHalfPixels(pixelSize));
+
+        private AtlasGlyph GetOrCreateGlyphByIndexInternal(int glyphIndex, FontFile font, FontQuality quality, int rasterHalfPixels)
         {
             if (font == null) throw new ArgumentNullException(nameof(font));
             if ((int)quality <= 0) quality = FontQuality.Normal;
             if (glyphIndex < 0) return null;
-            return GetOrAddGlyph(font, glyphIndex, quality);
+            return GetOrAddGlyph(font, glyphIndex, quality, rasterHalfPixels);
         }
 
-        private AtlasGlyph GetOrAddGlyph(FontFile font, int glyphIndex, FontQuality quality)
+        private AtlasGlyph GetOrAddGlyph(FontFile font, int glyphIndex, FontQuality quality, int rasterHalfPixels = 0)
         {
-            var key = new AtlasGlyph.CacheKey(glyphIndex, quality, font);
+            var key = new AtlasGlyph.CacheKey(glyphIndex, quality, font, rasterHalfPixels);
             if (glyphCache.TryGetValue(key, out var cachedGlyph))
                 return cachedGlyph;
 
-            var glyph = AtlasGlyph.FromGlyphIndex(font, glyphIndex, quality);
+            var glyph = AtlasGlyph.FromGlyphIndex(font, glyphIndex, quality, rasterHalfPixels);
 
             if (TryAddGlyphToAtlas(glyph))
             {
@@ -405,22 +468,48 @@ namespace XEngine.Scribe
             return glyph;
         }
 
-        // Rasterizes a glyph's distance field into the atlas once per quality. The field is
-        // resolution independent, so the single entry serves every requested display size.
+        // Rasterizes a glyph into the atlas (either as an analytical pixel-grid coverage bitmap
+        // for small UI sizes or as a resolution-independent SDF for large/scaled text).
         private bool TryAddGlyphToAtlas(AtlasGlyph glyph)
         {
-            if (!SdfScanlineGenerator.TryGenerate(glyph.Font, glyph.GlyphIndex, (int)glyph.Quality, DistanceRange, out var result))
-                return true; // Empty glyph (e.g. space), nothing to pack
+            byte[] rgba;
+            int width;
+            int height;
+            double rx0, ry0, rx1, ry1;
+            int bitmapOffsetX = 0, bitmapOffsetY = 0;
 
-            int packWidth = result.Width + Padding * 2;
-            int packHeight = result.Height + Padding * 2;
+            if (glyph.IsPixelCoverage)
+            {
+                if (!CoverageScanlineRasterizer.TryGenerate(glyph.Font, glyph.GlyphIndex, glyph.RasterHalfPixels * 0.5f, out var cov))
+                    return true; // Empty glyph (e.g. space), nothing to pack
+                rgba = cov.Rgba;
+                width = cov.Width;
+                height = cov.Height;
+                rx0 = cov.Rx0; ry0 = cov.Ry0; rx1 = cov.Rx1; ry1 = cov.Ry1;
+                bitmapOffsetX = cov.OffsetX;
+                bitmapOffsetY = cov.OffsetY;
+            }
+            else
+            {
+                if (!SdfScanlineGenerator.TryGenerate(glyph.Font, glyph.GlyphIndex, (int)glyph.Quality, DistanceRange, out var result))
+                    return true; // Empty glyph (e.g. space), nothing to pack
+                rgba = result.Rgba;
+                width = result.Width;
+                height = result.Height;
+                rx0 = result.Rx0; ry0 = result.Ry0; rx1 = result.Rx1; ry1 = result.Ry1;
+            }
+
+            int packWidth = width + Padding * 2;
+            int packHeight = height + Padding * 2;
 
             if (binPacker.TryPack(packWidth, packHeight, out int x, out int y))
             {
                 glyph.AtlasX = x + Padding;
                 glyph.AtlasY = y + Padding;
-                glyph.AtlasWidth = result.Width;
-                glyph.AtlasHeight = result.Height;
+                glyph.AtlasWidth = width;
+                glyph.AtlasHeight = height;
+                glyph.BitmapOffsetX = bitmapOffsetX;
+                glyph.BitmapOffsetY = bitmapOffsetY;
 
                 // Calculate texture coordinates
                 glyph.U0 = (float)glyph.AtlasX / atlasWidth;
@@ -429,15 +518,15 @@ namespace XEngine.Scribe
                 glyph.V1 = (float)(glyph.AtlasY + glyph.AtlasHeight) / atlasHeight;
 
                 // Padded glyph region in font units (Y up) - scaled per display size at draw time.
-                glyph.RegionX0 = result.Rx0;
-                glyph.RegionY0 = result.Ry0;
-                glyph.RegionX1 = result.Rx1;
-                glyph.RegionY1 = result.Ry1;
+                glyph.RegionX0 = rx0;
+                glyph.RegionY0 = ry0;
+                glyph.RegionX1 = rx1;
+                glyph.RegionY1 = ry1;
 
-                // Upload distance field to atlas
+                // Upload rasterized glyph to atlas
                 renderer.UpdateTextureRegion(atlasTexture,
                     new AtlasRect(glyph.AtlasX, glyph.AtlasY, glyph.AtlasWidth, glyph.AtlasHeight),
-                    result.Rgba);
+                    rgba);
 
                 return true;
             }
@@ -447,11 +536,24 @@ namespace XEngine.Scribe
 
         private bool TryExpandAtlas(AtlasGlyph glyph)
         {
-            if (!SdfScanlineGenerator.TryGenerate(glyph.Font, glyph.GlyphIndex, (int)glyph.Quality, DistanceRange, out var result))
-                return true;
+            int width, height;
+            if (glyph.IsPixelCoverage)
+            {
+                if (!CoverageScanlineRasterizer.TryGenerate(glyph.Font, glyph.GlyphIndex, glyph.RasterHalfPixels * 0.5f, out var cov))
+                    return true;
+                width = cov.Width;
+                height = cov.Height;
+            }
+            else
+            {
+                if (!SdfScanlineGenerator.TryGenerate(glyph.Font, glyph.GlyphIndex, (int)glyph.Quality, DistanceRange, out var result))
+                    return true;
+                width = result.Width;
+                height = result.Height;
+            }
 
-            int requiredWidth = result.Width + Padding * 2;
-            int requiredHeight = result.Height + Padding * 2;
+            int requiredWidth = width + Padding * 2;
+            int requiredHeight = height + Padding * 2;
 
             int newWidth = Math.Max(atlasWidth, (int)(atlasWidth * ExpansionFactor));
             int newHeight = Math.Max(atlasHeight, (int)(atlasHeight * ExpansionFactor));
@@ -526,7 +628,7 @@ namespace XEngine.Scribe
         {
             if (glyphIndex < 0) return null;
 
-            float scale = fontInfo.ScaleForPixelHeight(pixelSize);
+            float scale = fontInfo.ScaleForSize(pixelSize);
 
             // Get advance and bearing
             int advance = 0, leftSideBearing = 0;
@@ -548,7 +650,7 @@ namespace XEngine.Scribe
 
         public void GetScaledVMetrics(FontFile font, float pixelSize, out float ascent, out float descent, out float lineGap)
         {
-            float s = font.ScaleForPixelHeight(pixelSize);
+            float s = font.ScaleForSize(pixelSize);
             ascent = font.Ascent * s;
             descent = font.Descent * s; // stb returns negative descent; caller may convert to positive if desired
             lineGap = font.Linegap * s;
@@ -564,7 +666,7 @@ namespace XEngine.Scribe
 
         public float GetKerningByGlyph(FontFile fontInfo, int leftGlyph, int rightGlyph, float pixelSize)
         {
-            float scale = fontInfo.ScaleForPixelHeight(pixelSize);
+            float scale = fontInfo.ScaleForSize(pixelSize);
             int kernAdvance = fontInfo.GetGlyphKerningAdvance(leftGlyph, rightGlyph);
 
             return kernAdvance * scale;
@@ -607,7 +709,7 @@ namespace XEngine.Scribe
                 FontFile reqFont = selector != null ? (selector(i) ?? requestedFont) : requestedFont;
                 // Missing in every font renders the requested font's .notdef (tofu) instead of
                 // silently vanishing; only default-ignorable codepoints resolve to null here.
-                var ag = reqFont != null ? GetOrCreateGlyphOrNotdef(codepoint, reqFont, quality) : null;
+                var ag = reqFont != null ? GetOrCreateGlyphOrNotdefForSize(codepoint, reqFont, quality, pixelSize) : null;
 
                 if (ag == null)
                 {
@@ -640,12 +742,12 @@ namespace XEngine.Scribe
                 return;
 
             font.ApplyGsub(buf);
-            float scale = font.ScaleForPixelHeight(pixelSize);
+            float scale = font.ScaleForSize(pixelSize);
 
             for (int k = 0; k < buf.Count; k++)
             {
                 var gg = buf[k];
-                var atlas = GetOrCreateGlyphByIndex(gg.Glyph, font, quality);
+                var atlas = GetOrCreateGlyphByIndexForSize(gg.Glyph, font, quality, pixelSize);
 
                 int adv = 0, lsb = 0;
                 font.GetGlyphHorizontalMetrics(gg.Glyph, ref adv, ref lsb);
@@ -753,6 +855,12 @@ namespace XEngine.Scribe
         /// drawing is not thread-safe or reentrant. This does not pin an atlas across growth.
         /// </summary>
         public void DrawLayout(TextLayout layout, Float2 position, FontColor color, IFontRenderer destination)
+            => DrawLayout(layout, position, color, destination, ReadOnlySpan<FontColorRange>.Empty);
+
+        /// <summary>Draws the original shaped quads once, with sorted non-overlapping source colors.
+        /// The borrowed range span is consumed synchronously and is not retained.</summary>
+        public void DrawLayout(TextLayout layout, Float2 position, FontColor color, IFontRenderer destination,
+            ReadOnlySpan<FontColorRange> ranges)
         {
             if (destination == null) throw new ArgumentNullException(nameof(destination));
             if (layout.Lines.Count == 0) return;
@@ -780,13 +888,25 @@ namespace XEngine.Scribe
             for (int i = 0; i < quads.Count; i++)
             {
                 var q = quads[i];
-                float x0 = position.X + q.X0, y0 = position.Y + q.Y0;
-                float x1 = position.X + q.X1, y1 = position.Y + q.Y1;
+                var glyphColor = color;
+                int lo = 0, hi = ranges.Length - 1;
+                while (lo <= hi)
+                {
+                    int mid = lo + (hi - lo) / 2;
+                    var range = ranges[mid];
+                    if (q.CharIndex < range.Start) hi = mid - 1;
+                    else if (q.CharIndex >= range.End) lo = mid + 1;
+                    else { glyphColor = range.Color; break; }
+                }
+                float baseX = q.IsPixelCoverage ? MathF.Round(position.X) : position.X;
+                float baseY = q.IsPixelCoverage ? MathF.Round(position.Y) : position.Y;
+                float x0 = baseX + q.X0, y0 = baseY + q.Y0;
+                float x1 = baseX + q.X1, y1 = baseY + q.Y1;
 
-                vertices.Add(new IFontRenderer.Vertex(new Float3(x0, y0, 0), color, new Float2(q.U0, q.V0)));
-                vertices.Add(new IFontRenderer.Vertex(new Float3(x1, y0, 0), color, new Float2(q.U1, q.V0)));
-                vertices.Add(new IFontRenderer.Vertex(new Float3(x0, y1, 0), color, new Float2(q.U0, q.V1)));
-                vertices.Add(new IFontRenderer.Vertex(new Float3(x1, y1, 0), color, new Float2(q.U1, q.V1)));
+                vertices.Add(new IFontRenderer.Vertex(new Float3(x0, y0, 0), glyphColor, new Float2(q.U0, q.V0)));
+                vertices.Add(new IFontRenderer.Vertex(new Float3(x1, y0, 0), glyphColor, new Float2(q.U1, q.V0)));
+                vertices.Add(new IFontRenderer.Vertex(new Float3(x0, y1, 0), glyphColor, new Float2(q.U0, q.V1)));
+                vertices.Add(new IFontRenderer.Vertex(new Float3(x1, y1, 0), glyphColor, new Float2(q.U1, q.V1)));
 
                 // Six Add calls - no per-quad array allocation.
                 indices.Add(vertexCount);
@@ -833,19 +953,40 @@ namespace XEngine.Scribe
                     // is in font units; scale it to this instance's pixel size.
                     float ps = glyphInstance.PixelSize;
                     var gm = GetGlyphMetricsByIndex(glyph.Font, glyph.GlyphIndex, ps) ?? default;
-                    float sc = glyph.Font.ScaleForPixelHeight(ps);
+                    float sc = glyph.Font.ScaleForSize(ps);
 
                     float penX = line.Position.X + glyphInstance.Position.X - gm.OffsetX;
                     float baselineY = line.Position.Y + glyphInstance.Position.Y - gm.OffsetY;
 
-                    quads.Add(new TextLayout.DrawQuad
+                    if (glyph.IsPixelCoverage)
                     {
-                        X0 = penX + (float)(glyph.RegionX0 * sc),
-                        Y0 = baselineY + (float)(-glyph.RegionY1 * sc),
-                        X1 = penX + (float)(glyph.RegionX1 * sc),
-                        Y1 = baselineY + (float)(-glyph.RegionY0 * sc),
-                        U0 = glyph.U0, V0 = glyph.V0, U1 = glyph.U1, V1 = glyph.V1,
-                    });
+                        float snappedPenX = MathF.Round(penX);
+                        float snappedBaseY = MathF.Round(baselineY);
+                        quads.Add(new TextLayout.DrawQuad
+                        {
+                            CharIndex = glyphInstance.CharIndex,
+                            X0 = snappedPenX + glyph.BitmapOffsetX,
+                            Y0 = snappedBaseY + glyph.BitmapOffsetY,
+                            X1 = snappedPenX + glyph.BitmapOffsetX + glyph.AtlasWidth,
+                            Y1 = snappedBaseY + glyph.BitmapOffsetY + glyph.AtlasHeight,
+                            U0 = glyph.U0 + 2.0f, V0 = glyph.V0 + 2.0f,
+                            U1 = glyph.U1 + 2.0f, V1 = glyph.V1 + 2.0f,
+                            IsPixelCoverage = true,
+                        });
+                    }
+                    else
+                    {
+                        quads.Add(new TextLayout.DrawQuad
+                        {
+                            CharIndex = glyphInstance.CharIndex,
+                            X0 = penX + (float)(glyph.RegionX0 * sc),
+                            Y0 = baselineY + (float)(-glyph.RegionY1 * sc),
+                            X1 = penX + (float)(glyph.RegionX1 * sc),
+                            Y1 = baselineY + (float)(-glyph.RegionY0 * sc),
+                            U0 = glyph.U0, V0 = glyph.V0, U1 = glyph.U1, V1 = glyph.V1,
+                            IsPixelCoverage = false,
+                        });
+                    }
                 }
             }
 

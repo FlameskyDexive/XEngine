@@ -24,7 +24,9 @@ public class ShaderImporter : AssetImporter
 
     // Reimport source shaders when embedded HLSL includes change, so cached ShaderPass sources
     // carry the current Metal-specific resource declarations into target artifact builds.
-    public override int Version => 5;
+    // 6: ShaderProperty now carries its raw bracket attributes.
+    // 7: ShaderPass records the material properties its render state is bound to (Cull [_Cull] and the like).
+    public override int Version => 7;
 
     public override bool Import(ImportContext ctx)
     {

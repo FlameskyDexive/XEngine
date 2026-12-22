@@ -9,6 +9,28 @@ namespace XEngine.Clay.Importer;
 /// </summary>
 public sealed record ModelImporterSettings
 {
+    /// <summary>Import source morph targets and their weight animation. Disabling
+    /// skips FBX target mapping and glTF/GLB/VRM target accessor decoding;
+    /// transforms and skin remain.</summary>
+    public bool ImportBlendShapes { get; init; } = true;
+
+    /// <summary>
+    /// Import FBX BlendShapeChannel DeformPercent as the initial renderer weight.
+    /// When disabled, initial weights are zero. Animation curves and mesh frames
+    /// remain unchanged.
+    /// </summary>
+    public bool ImportBlendShapeDeformPercent { get; init; } = true;
+
+    /// <summary>FBX axis policy. False retains a root compensation; true bakes
+    /// declared axes into source data. Null preserves pre-policy imports.</summary>
+    public bool? BakeAxisConversion { get; init; }
+
+    // Internal opt-in for the explicit source-aware normal generation policy. The
+    // compatibility path never allocates these import-local topology payloads.
+    internal bool PreserveNormalTopology { get; init; }
+    internal SourceNormalGenerationSettings? SourceNormalGeneration { get; init; }
+    internal SourceBlendShapeNormalSettings? SourceBlendShapeNormals { get; init; }
+
     /// <summary>Bit mask of post-process steps to run.</summary>
     public PostProcessFlags PostProcess { get; init; } = PostProcessPresets.GameQuality;
 

@@ -147,7 +147,7 @@ public class SkeletonRenderer : MonoBehaviour
             return Material.Res;
         if (blend == BlendMode.Additive)
             return SpineShaderLibrary.ResolveAdditiveMaterial();
-        return UniversalRenderPipeline.ActiveRendererKind == RendererKind.Renderer2D
+        return StandardRenderPipeline.ActiveRendererKind == RendererKind.Renderer2D
             ? SpineShaderLibrary.ResolveLitMaterial()
             : SpineShaderLibrary.ResolveSkeletonMaterial();
     }

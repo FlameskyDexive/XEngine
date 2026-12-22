@@ -26,6 +26,7 @@ public static partial class Undo
 
     private abstract class UndoRecord
     {
+        public virtual bool AffectsScene => true;
         public abstract void PerformUndo();
         public abstract void PerformRedo();
     }
@@ -93,11 +94,14 @@ public static partial class Undo
     {
         public Action UndoAction;
         public Action RedoAction;
+        private readonly bool _affectsScene;
+        public override bool AffectsScene => _affectsScene;
 
-        public ActionRecord(Action undo, Action redo)
+        public ActionRecord(Action undo, Action redo, bool affectsScene = true)
         {
             UndoAction = undo;
             RedoAction = redo;
+            _affectsScene = affectsScene;
         }
 
         public override void PerformUndo() => UndoAction();
@@ -170,6 +174,7 @@ public static partial class Undo
     [OnAssemblyUnload]
     internal static void ClearUndoEventsForReload()
     {
+        CompleteAssetEdits(cancel: true);
         OnUndoRedo = null;
         _onPropertyChanged = null;
         _onPropertyChangedHasSubscribers = false;
@@ -352,6 +357,11 @@ public static partial class Undo
     /// </summary>
     public static void SnapshotIfInteracting(object target, Paper? paper)
     {
+        // Asset-modal gestures own their own field transaction. Serializing a background
+        // renderer would capture its inline runtime Material and duplicate the color edit.
+        if (paper != null && HasAssetModalInput(paper)) return;
+        // The same holds for a material field gesture on an inline material: the renderer is not snapshotted.
+        if (s_assetFieldOwners.Count > 0 && AssetFieldOwns(target)) return;
         UpdateSelectionSnapshotSuppression();
         if (!(paper == null ? IsInteractiveEdit : HasInspectorInput(paper))) return;
         if (s_ignoreInteractiveSnapshotAtVersion == Selection.ChangeVersion) return;
@@ -381,6 +391,14 @@ public static partial class Undo
         if (Application.IsPlaying) return;
 
         _pendingActions.Add((description, new ActionRecord(undo, redo)));
+    }
+
+    /// <summary>A source-asset transaction shares the Undo stack. One on an asset a scene holds inline
+    /// (<paramref name="affectsScene"/>) is an edit to the scene, which is dirtied again when it is undone or redone.</summary>
+    internal static void RegisterAssetAction(string description, Action undo, Action redo, bool affectsScene = false)
+    {
+        if (Application.IsPlaying) return;
+        _pendingActions.Add((description, new ActionRecord(undo, redo, affectsScene)));
     }
 
     /// <summary>
@@ -777,7 +795,7 @@ public static partial class Undo
         _redoStack.Add(step);
         TrimStack(_redoStack);
 
-        EditorSceneManager.MarkDirty();
+        MarkStepSceneDirty(step);
         OnUndoRedo?.Invoke();
     }
 
@@ -811,8 +829,14 @@ public static partial class Undo
         _undoStack.Add(step);
         TrimStack(_undoStack);
 
-        EditorSceneManager.MarkDirty();
+        MarkStepSceneDirty(step);
         OnUndoRedo?.Invoke();
+    }
+
+    private static void MarkStepSceneDirty(UndoStep step)
+    {
+        for (int i = 0; i < step.Records.Count; i++)
+            if (step.Records[i].AffectsScene) { EditorSceneManager.MarkDirty(); return; }
     }
 
     // ================================================================
@@ -836,6 +860,7 @@ public static partial class Undo
     /// </summary>
     public static void Clear()
     {
+        CompleteAssetEdits(cancel: true);
         AbandonNumericEdits();
         _undoStack.Clear();
         _redoStack.Clear();
@@ -946,6 +971,8 @@ public static partial class Undo
             foreach (var (target, before) in _pendingSnapshots)
             {
                 if (target is EngineObject eo && eo.IsDisposed) continue;
+                // A gesture that opened after this snapshot was taken owns the change: it records the step itself.
+                if (s_assetFieldOwners.Count > 0 && AssetFieldOwns(target)) continue;
 
                 try
                 {

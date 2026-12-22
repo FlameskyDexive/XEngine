@@ -1,15 +1,278 @@
 // This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Xml.Linq;
+
 using XEngine.Echo;
 using XEngine.Scribe;
 
 namespace XEngine.Runtime.Resources;
 
+/// <summary>Single glyph entry in an AngelCode BMFont or custom sprite bitmap font.</summary>
+public readonly struct BitmapGlyph
+{
+    public readonly int Id;
+    public readonly float X;
+    public readonly float Y;
+    public readonly float Width;
+    public readonly float Height;
+    public readonly float XOffset;
+    public readonly float YOffset;
+    public readonly float XAdvance;
+    public readonly int Page;
+
+    public BitmapGlyph(int id, float x, float y, float width, float height,
+        float xOffset, float yOffset, float xAdvance, int page = 0)
+    {
+        Id = id;
+        X = x;
+        Y = y;
+        Width = width;
+        Height = height;
+        XOffset = xOffset;
+        YOffset = yOffset;
+        XAdvance = xAdvance;
+        Page = page;
+    }
+}
+
 /// <summary>
-/// A font asset that wraps a TrueType/OpenType font file for use in UI text rendering.
-/// Stores the raw TTF/OTF bytes so the font can be reconstructed at runtime.
-/// The actual glyph atlas is managed per-Canvas by Scribe's FontSystem at runtime.
+/// Parsed bitmap font metrics, glyph map, and kerning table supporting AngelCode BMFont
+/// (text and XML <c>.fnt</c>) and programmatic sprite-font tables (e.g. NGUI bitmap fonts).
+/// </summary>
+public sealed class BitmapFontData
+{
+    public string FaceName = string.Empty;
+    public float Size = 32f;
+    public float LineHeight = 32f;
+    public float Base = 26f;
+    public float ScaleW = 256f;
+    public float ScaleH = 256f;
+    public readonly Dictionary<int, BitmapGlyph> Glyphs = new();
+    public readonly Dictionary<long, float> Kernings = new();
+    public readonly List<string> PageFiles = new();
+
+    public bool TryGetGlyph(int codepoint, out BitmapGlyph glyph)
+        => Glyphs.TryGetValue(codepoint, out glyph);
+
+    public float GetKerning(int first, int second)
+    {
+        long key = ((long)first << 32) | (uint)second;
+        return Kernings.TryGetValue(key, out float amount) ? amount : 0f;
+    }
+
+    public void AddKerning(int first, int second, float amount)
+    {
+        long key = ((long)first << 32) | (uint)second;
+        Kernings[key] = amount;
+    }
+
+    /// <summary>Parses an AngelCode BMFont text or XML <c>.fnt</c> payload.</summary>
+    public static BitmapFontData Parse(string content)
+    {
+        var data = new BitmapFontData();
+        if (string.IsNullOrWhiteSpace(content))
+            return data;
+
+        ReadOnlySpan<char> trimmed = content.AsSpan().TrimStart();
+        if (trimmed.Length > 0 && trimmed[0] == '<')
+        {
+            ParseXml(content, data);
+            return data;
+        }
+
+        ParseText(content, data);
+        return data;
+    }
+
+    private static void ParseXml(string xml, BitmapFontData data)
+    {
+        XDocument doc = XDocument.Parse(xml);
+        XElement? root = doc.Root;
+        if (root == null) return;
+
+        XElement? info = root.Element("info");
+        if (info != null)
+        {
+            data.FaceName = info.Attribute("face")?.Value ?? string.Empty;
+            data.Size = MathF.Abs(ParseFloat(info.Attribute("size")?.Value, data.Size));
+        }
+
+        XElement? common = root.Element("common");
+        if (common != null)
+        {
+            data.LineHeight = ParseFloat(common.Attribute("lineHeight")?.Value, data.Size);
+            data.Base = ParseFloat(common.Attribute("base")?.Value, data.LineHeight * 0.8f);
+            data.ScaleW = MathF.Max(1f, ParseFloat(common.Attribute("scaleW")?.Value, 256f));
+            data.ScaleH = MathF.Max(1f, ParseFloat(common.Attribute("scaleH")?.Value, 256f));
+        }
+
+        XElement? pages = root.Element("pages");
+        if (pages != null)
+        {
+            foreach (XElement page in pages.Elements("page"))
+            {
+                string? file = page.Attribute("file")?.Value;
+                if (!string.IsNullOrEmpty(file))
+                    data.PageFiles.Add(file);
+            }
+        }
+
+        XElement? chars = root.Element("chars");
+        if (chars != null)
+        {
+            foreach (XElement ch in chars.Elements("char"))
+            {
+                int id = ParseInt(ch.Attribute("id")?.Value, -1);
+                if (id < 0) continue;
+                var glyph = new BitmapGlyph(
+                    id,
+                    ParseFloat(ch.Attribute("x")?.Value, 0f),
+                    ParseFloat(ch.Attribute("y")?.Value, 0f),
+                    ParseFloat(ch.Attribute("width")?.Value, 0f),
+                    ParseFloat(ch.Attribute("height")?.Value, 0f),
+                    ParseFloat(ch.Attribute("xoffset")?.Value, 0f),
+                    ParseFloat(ch.Attribute("yoffset")?.Value, 0f),
+                    ParseFloat(ch.Attribute("xadvance")?.Value, 0f),
+                    ParseInt(ch.Attribute("page")?.Value, 0));
+                data.Glyphs[id] = glyph;
+            }
+        }
+
+        XElement? kernings = root.Element("kernings");
+        if (kernings != null)
+        {
+            foreach (XElement k in kernings.Elements("kerning"))
+            {
+                int first = ParseInt(k.Attribute("first")?.Value, -1);
+                int second = ParseInt(k.Attribute("second")?.Value, -1);
+                float amount = ParseFloat(k.Attribute("amount")?.Value, 0f);
+                if (first >= 0 && second >= 0)
+                    data.AddKerning(first, second, amount);
+            }
+        }
+
+        if (data.Size <= 0f)
+            data.Size = data.LineHeight > 0f ? data.LineHeight : 32f;
+    }
+
+    private static void ParseText(string text, BitmapFontData data)
+    {
+        var kv = new Dictionary<string, string>(16, StringComparer.OrdinalIgnoreCase);
+        int pos = 0;
+        while (pos < text.Length)
+        {
+            int lineEnd = text.IndexOf('\n', pos);
+            string line = lineEnd < 0 ? text.Substring(pos) : text.Substring(pos, lineEnd - pos);
+            pos = lineEnd < 0 ? text.Length : lineEnd + 1;
+
+            line = line.Trim();
+            if (line.Length == 0) continue;
+
+            int firstSpace = line.IndexOf(' ');
+            if (firstSpace <= 0) continue;
+            string tag = line.Substring(0, firstSpace);
+
+            kv.Clear();
+            ParseKeyValues(line.AsSpan(firstSpace + 1), kv);
+
+            if (tag.Equals("info", StringComparison.OrdinalIgnoreCase))
+            {
+                if (kv.TryGetValue("face", out string? face)) data.FaceName = face;
+                if (kv.TryGetValue("size", out string? sizeStr)) data.Size = MathF.Abs(ParseFloat(sizeStr, data.Size));
+            }
+            else if (tag.Equals("common", StringComparison.OrdinalIgnoreCase))
+            {
+                if (kv.TryGetValue("lineHeight", out string? lh)) data.LineHeight = ParseFloat(lh, data.Size);
+                if (kv.TryGetValue("base", out string? b)) data.Base = ParseFloat(b, data.LineHeight * 0.8f);
+                if (kv.TryGetValue("scaleW", out string? sw)) data.ScaleW = MathF.Max(1f, ParseFloat(sw, 256f));
+                if (kv.TryGetValue("scaleH", out string? sh)) data.ScaleH = MathF.Max(1f, ParseFloat(sh, 256f));
+            }
+            else if (tag.Equals("page", StringComparison.OrdinalIgnoreCase))
+            {
+                if (kv.TryGetValue("file", out string? file) && !string.IsNullOrEmpty(file))
+                    data.PageFiles.Add(file);
+            }
+            else if (tag.Equals("char", StringComparison.OrdinalIgnoreCase))
+            {
+                int id = kv.TryGetValue("id", out string? idStr) ? ParseInt(idStr, -1) : -1;
+                if (id < 0) continue;
+                var glyph = new BitmapGlyph(
+                    id,
+                    kv.TryGetValue("x", out string? x) ? ParseFloat(x, 0f) : 0f,
+                    kv.TryGetValue("y", out string? y) ? ParseFloat(y, 0f) : 0f,
+                    kv.TryGetValue("width", out string? w) ? ParseFloat(w, 0f) : 0f,
+                    kv.TryGetValue("height", out string? h) ? ParseFloat(h, 0f) : 0f,
+                    kv.TryGetValue("xoffset", out string? xo) ? ParseFloat(xo, 0f) : 0f,
+                    kv.TryGetValue("yoffset", out string? yo) ? ParseFloat(yo, 0f) : 0f,
+                    kv.TryGetValue("xadvance", out string? xa) ? ParseFloat(xa, 0f) : 0f,
+                    kv.TryGetValue("page", out string? pg) ? ParseInt(pg, 0) : 0);
+                data.Glyphs[id] = glyph;
+            }
+            else if (tag.Equals("kerning", StringComparison.OrdinalIgnoreCase))
+            {
+                int first = kv.TryGetValue("first", out string? f) ? ParseInt(f, -1) : -1;
+                int second = kv.TryGetValue("second", out string? s) ? ParseInt(s, -1) : -1;
+                float amount = kv.TryGetValue("amount", out string? a) ? ParseFloat(a, 0f) : 0f;
+                if (first >= 0 && second >= 0)
+                    data.AddKerning(first, second, amount);
+            }
+        }
+
+        if (data.Size <= 0f)
+            data.Size = data.LineHeight > 0f ? data.LineHeight : 32f;
+    }
+
+    private static void ParseKeyValues(ReadOnlySpan<char> span, Dictionary<string, string> dst)
+    {
+        int i = 0;
+        while (i < span.Length)
+        {
+            while (i < span.Length && char.IsWhiteSpace(span[i])) i++;
+            if (i >= span.Length) break;
+
+            int keyStart = i;
+            while (i < span.Length && span[i] != '=' && !char.IsWhiteSpace(span[i])) i++;
+            if (i >= span.Length || span[i] != '=')
+            {
+                while (i < span.Length && !char.IsWhiteSpace(span[i])) i++;
+                continue;
+            }
+            string key = span.Slice(keyStart, i - keyStart).ToString();
+            i++; // skip '='
+
+            string value;
+            if (i < span.Length && span[i] == '"')
+            {
+                i++;
+                int valStart = i;
+                while (i < span.Length && span[i] != '"') i++;
+                value = span.Slice(valStart, i - valStart).ToString();
+                if (i < span.Length) i++;
+            }
+            else
+            {
+                int valStart = i;
+                while (i < span.Length && !char.IsWhiteSpace(span[i])) i++;
+                value = span.Slice(valStart, i - valStart).ToString();
+            }
+            dst[key] = value;
+        }
+    }
+
+    private static float ParseFloat(string? s, float fallback)
+        => float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out float v) ? v : fallback;
+
+    private static int ParseInt(string? s, int fallback)
+        => int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : fallback;
+}
+
+/// <summary>
+/// A font asset wrapping either a TrueType/OpenType font (Scribe SDF) or a Bitmap Font
+/// (AngelCode BMFont <c>.fnt</c> / custom sprite-font atlas).
 /// </summary>
 public sealed class FontAsset : EngineObject
 {
@@ -17,10 +280,50 @@ public sealed class FontAsset : EngineObject
     [SerializeField]
     private byte[] _fontData = [];
 
+    /// <summary>Optional BMFont text/XML descriptor for bitmap fonts.</summary>
+    [SerializeField]
+    private string _bitmapFontText = string.Empty;
+
+    /// <summary>Atlas page texture references for bitmap fonts.</summary>
+    [SerializeField]
+    private AssetRef<Texture2D>[] _bitmapPages = [];
+
     [SerializeIgnore]
     private FontFile? _fontFile;
 
-    /// <summary>The Scribe FontFile instance. Lazily created from the raw bytes.</summary>
+    [SerializeIgnore]
+    private BitmapFontData? _bitmapFont;
+
+    [SerializeIgnore]
+    private Texture2D?[]? _runtimeBitmapPages;
+
+    /// <summary>True when this asset represents a bitmap/sprite font rather than a TTF/OTF SDF font.</summary>
+    public bool IsBitmapFont => _bitmapFont != null || !string.IsNullOrEmpty(_bitmapFontText);
+
+    /// <summary>Parsed bitmap font metrics and glyph table (null for TTF/OTF fonts).</summary>
+    public BitmapFontData? BitmapData
+    {
+        get
+        {
+            EnsureNotDisposed();
+            if (_bitmapFont == null && !string.IsNullOrEmpty(_bitmapFontText))
+                _bitmapFont = BitmapFontData.Parse(_bitmapFontText);
+            return _bitmapFont;
+        }
+    }
+
+    /// <summary>Resolves a bitmap font atlas page texture (runtime or asset-referenced).</summary>
+    public Texture2D? GetBitmapPage(int pageIndex = 0)
+    {
+        if (pageIndex < 0) return null;
+        if (_runtimeBitmapPages != null && pageIndex < _runtimeBitmapPages.Length && _runtimeBitmapPages[pageIndex] != null)
+            return _runtimeBitmapPages[pageIndex];
+        if (pageIndex < _bitmapPages.Length)
+            return _bitmapPages[pageIndex].ResWeak ?? _bitmapPages[pageIndex].Res;
+        return null;
+    }
+
+    /// <summary>The Scribe FontFile instance. Lazily created from raw TTF/OTF bytes (null for pure bitmap fonts).</summary>
     public FontFile FontFile
     {
         get
@@ -32,11 +335,13 @@ public sealed class FontAsset : EngineObject
         }
     }
 
-    /// <summary>Font family name (e.g. "Roboto", "Arial").</summary>
-    public string FamilyName => FontFile?.FamilyName ?? "Unknown";
+    /// <summary>Font family name (e.g. "Roboto", "Arial", or bitmap face name).</summary>
+    public string FamilyName => IsBitmapFont
+        ? (BitmapData?.FaceName is { Length: > 0 } face ? face : Name)
+        : (FontFile?.FamilyName ?? "Unknown");
 
     /// <summary>Font style (Regular, Bold, Italic, etc.).</summary>
-    public FontStyle Style => FontFile?.Style ?? FontStyle.Regular;
+    public FontStyle Style => IsBitmapFont ? FontStyle.Regular : (FontFile?.Style ?? FontStyle.Regular);
 
     public FontAsset() : base("Font") { }
 
@@ -52,6 +357,44 @@ public sealed class FontAsset : EngineObject
         _fontFile = new FontFile(fontData);
     }
 
+    /// <summary>Creates a runtime/serializable bitmap <see cref="FontAsset"/> from BMFont <c>.fnt</c> text/XML and page textures.</summary>
+    public static FontAsset CreateBitmapFont(string name, string fntContent, Texture2D page0, params Texture2D[] extraPages)
+    {
+        var asset = new FontAsset { Name = string.IsNullOrEmpty(name) ? "BitmapFont" : name };
+        asset._bitmapFontText = fntContent ?? string.Empty;
+        asset._bitmapFont = BitmapFontData.Parse(asset._bitmapFontText);
+        var pages = new Texture2D?[1 + (extraPages?.Length ?? 0)];
+        var refs = new AssetRef<Texture2D>[pages.Length];
+        pages[0] = page0;
+        refs[0] = new AssetRef<Texture2D>(page0);
+        if (extraPages != null)
+        {
+            for (int i = 0; i < extraPages.Length; i++)
+            {
+                pages[i + 1] = extraPages[i];
+                refs[i + 1] = new AssetRef<Texture2D>(extraPages[i]);
+            }
+        }
+        asset._runtimeBitmapPages = pages;
+        asset._bitmapPages = refs;
+        return asset;
+    }
+
+    /// <summary>Creates a programmatic bitmap <see cref="FontAsset"/> directly from a <see cref="BitmapFontData"/> table and atlas page(s).</summary>
+    public static FontAsset CreateBitmapFont(string name, BitmapFontData data, params Texture2D[] pages)
+    {
+        var asset = new FontAsset { Name = string.IsNullOrEmpty(name) ? "BitmapFont" : name };
+        asset._bitmapFont = data ?? throw new ArgumentNullException(nameof(data));
+        asset._runtimeBitmapPages = pages != null ? (Texture2D?[])pages.Clone() : [];
+        if (pages != null && pages.Length > 0)
+        {
+            asset._bitmapPages = new AssetRef<Texture2D>[pages.Length];
+            for (int i = 0; i < pages.Length; i++)
+                asset._bitmapPages[i] = new AssetRef<Texture2D>(pages[i]);
+        }
+        return asset;
+    }
+
     /// <summary>
     /// Get the shared instance of a default embedded font. Returns the same asset across the whole
     /// app. Used as the fallback font for UI text that has no font assigned.
@@ -63,10 +406,6 @@ public sealed class FontAsset : EngineObject
         return ParseDefault(font);
     }
 
-    /// <summary>
-    /// Raw load of a default embedded font, invoked by <see cref="BuiltInAssets"/> on first cache
-    /// miss. Public callers should use <see cref="LoadDefault"/>.
-    /// </summary>
     internal static FontAsset ParseDefault(DefaultFont font)
     {
         string fileName = font switch
@@ -79,6 +418,100 @@ public sealed class FontAsset : EngineObject
         using var ms = new System.IO.MemoryStream();
         stream.CopyTo(ms);
         return new FontAsset(font.ToString(), ms.ToArray());
-        // AssetID/AssetPath/Name are finalized by BuiltInAssets.Get after this returns.
+    }
+
+    private static FontAsset? s_systemCjkFallback;
+    private static bool s_systemCjkProbed;
+
+    public static FontAsset? TryLoadSystemCjkFallback()
+    {
+        if (s_systemCjkProbed)
+            return s_systemCjkFallback;
+        s_systemCjkProbed = true;
+
+        foreach (string path in EnumerateSystemCjkFontPaths())
+        {
+            if (string.IsNullOrEmpty(path) || !System.IO.File.Exists(path))
+                continue;
+            try
+            {
+                byte[] bytes = System.IO.File.ReadAllBytes(path);
+                if (bytes.Length < 64) continue;
+                var asset = new FontAsset(System.IO.Path.GetFileNameWithoutExtension(path), bytes);
+                if (asset.FontFile.FindGlyphIndex('中') > 0)
+                {
+                    s_systemCjkFallback = asset;
+                    return asset;
+                }
+            }
+            catch
+            {
+                // Skip unreadable or unsupported system font files.
+            }
+        }
+
+        return null;
+    }
+
+    private static System.Collections.Generic.IEnumerable<string> EnumerateSystemCjkFontPaths() =>
+        SystemCjkFontPaths(
+            System.OperatingSystem.IsWindows(),
+            System.OperatingSystem.IsMacOS(),
+            System.OperatingSystem.IsAndroid(),
+            RuntimeUtils.IsHarmonyOS());
+
+    /// <summary>
+    /// Candidate system CJK faces per platform, best first. <paramref name="android"/> and
+    /// <paramref name="harmonyOS"/> are checked before the desktop Linux layout they would
+    /// otherwise fall into (HarmonyOS runs on a Linux-compatible runtime identifier).
+    /// </summary>
+    internal static System.Collections.Generic.IEnumerable<string> SystemCjkFontPaths(bool windows, bool macOS, bool android, bool harmonyOS = false)
+    {
+        if (windows)
+        {
+            string fontsDir = System.Environment.GetFolderPath(System.Environment.SpecialFolder.Fonts);
+            if (string.IsNullOrEmpty(fontsDir))
+                fontsDir = @"C:\Windows\Fonts";
+            yield return System.IO.Path.Combine(fontsDir, "msyh.ttc");
+            yield return System.IO.Path.Combine(fontsDir, "msyh.ttf");
+            yield return System.IO.Path.Combine(fontsDir, "simhei.ttf");
+            yield return System.IO.Path.Combine(fontsDir, "Deng.ttf");
+            yield return System.IO.Path.Combine(fontsDir, "simsun.ttc");
+            yield return System.IO.Path.Combine(fontsDir, "simkai.ttf");
+        }
+        else if (macOS)
+        {
+            yield return "/System/Library/Fonts/PingFang.ttc";
+            yield return "/System/Library/Fonts/STHeiti Medium.ttc";
+            yield return "/System/Library/Fonts/STHeiti Light.ttc";
+            yield return "/System/Library/Fonts/Hiragino Sans GB.ttc";
+        }
+        else if (android)
+        {
+            // /system/fonts is world readable and Noto Sans CJK has shipped there since Android 5.
+            // Recent releases swap it for a CFF2 variable face that Scribe cannot open; the probe
+            // then moves on, and a game that needs CJK on those devices has to bring its own font.
+            yield return "/system/fonts/NotoSansCJK-Regular.ttc";
+            yield return "/system/fonts/NotoSerifCJK-Regular.ttc";
+            yield return "/system/fonts/DroidSansFallbackFull.ttf";
+            yield return "/system/fonts/DroidSansFallback.ttf";
+        }
+        else if (harmonyOS)
+        {
+            // HarmonyOS Sans ships with the system under /system/fonts. The SC/TC faces are TrueType
+            // (glyf outlines) on HarmonyOS 5-7; Noto Sans CJK is kept as a second choice.
+            yield return "/system/fonts/HarmonyOS_Sans_SC.ttf";
+            yield return "/system/fonts/HarmonyOS_Sans_TC.ttf";
+            yield return "/system/fonts/HarmonyOS_Sans.ttf";
+            yield return "/system/fonts/NotoSansCJK-Regular.ttc";
+        }
+        else
+        {
+            yield return "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
+            yield return "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc";
+            yield return "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc";
+            yield return "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc";
+            yield return "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf";
+        }
     }
 }

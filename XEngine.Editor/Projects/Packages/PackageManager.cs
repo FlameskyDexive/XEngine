@@ -75,6 +75,16 @@ public static class PackageManager
             return s_cached;
         }
 
+        return ResolveAndPublish(project, manifestPath);
+    }
+
+    // Structural edits to package.json do not necessarily change the cheap input stamp.
+    // Publish the new roots only after resolution so the Project trees keep a usable snapshot.
+    internal static void RefreshMounts(Project project)
+        => ResolveAndPublish(project, Path.Combine(project.PackagesPath, "manifest.json"));
+
+    private static List<ResolvedPackage> ResolveAndPublish(Project project, string manifestPath)
+    {
         var result = ResolveUncached(project, manifestPath);
         s_cached = result;
         s_cachedRoot = project.RootPath;
@@ -716,6 +726,8 @@ public static class PackageManager
                 ContentHash = ComputeContentStamp(physicalRoot),
             },
             DisplayName = display,
+            HideInEditor = pj?.HideInEditor ?? true,
+            PackageType = pj?.PackageType,
             SourceSpecifier = sourceSpecifier,
             GitUrl = gitUrl,
             GitRef = gitRef,

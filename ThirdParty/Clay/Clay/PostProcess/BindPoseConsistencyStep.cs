@@ -32,6 +32,9 @@ internal sealed class BindPoseConsistencyStep : IPostProcess
     public void Execute(IntermediateScene scene, ImportContext context)
     {
         if (scene.Skins.Count == 0) return;
+        // The explicit FBX policy preserves authored bind offsets. Rebuilding them
+        // from the current node pose would discard the source's reference pose.
+        if (scene.FbxAxes.HasValue) return;
 
         // Node → world matrix, computed lazily from the (already coordinate-converted) chain.
         var worldOf = new Dictionary<IntermediateNode, Float4x4>();

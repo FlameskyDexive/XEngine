@@ -1,7 +1,9 @@
 // This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
 using System.Collections.Generic;
+using System.Reflection;
 
 using XEngine.Echo;
 using XEngine.PostProcessing.Effects;
@@ -13,7 +15,8 @@ namespace XEngine.PostProcessing;
 
 /// <summary>
 /// Camera component that blends <see cref="PostProcessVolume"/> profiles and injects the
-/// matching engine <see cref="ImageEffect"/> instances into <see cref="UniversalRenderPipeline"/>.
+/// matching engine <see cref="ImageEffect"/> instances (plus custom <see cref="PostProcessEffectRenderer"/>
+/// bridges ordered by <see cref="PostProcessEvent"/>) into <see cref="StandardRenderPipeline"/>.
 /// </summary>
 [AddComponentMenu("Rendering/Post-process Layer")]
 [ExecuteAlways]
@@ -46,12 +49,19 @@ public sealed class PostProcessLayer : MonoBehaviour, ICameraImageEffectSource
     private readonly BokehDepthOfFieldEffect _dof = new() { Enabled = false, UseVolumeOverrides = false };
     private readonly MotionBlurEffect _motionBlur = new() { Enabled = false, UseVolumeOverrides = false };
     private readonly CinematicEffects _cinematic = new() { Enabled = false, UseVolumeOverrides = false };
+    private readonly ScreenEffectsEffect _screenEffects = new() { Enabled = false, UseVolumeOverrides = false };
     private readonly AutoExposureEffect _autoExposure = new() { Enabled = false, UseVolumeOverrides = false };
     private readonly GTAOEffect _ao = new() { Enabled = false, UseVolumeOverrides = false };
     private readonly ScreenSpaceReflectionEffect _ssr = new() { Enabled = false, UseVolumeOverrides = false };
     private readonly FXAAEffect _fxaa = new() { Enabled = false, UseVolumeOverrides = false };
     private readonly SMAAEffect _smaa = new() { Enabled = false, UseVolumeOverrides = false };
     private readonly TAAEffect _taa = new() { Enabled = false, UseVolumeOverrides = false };
+
+    private readonly Dictionary<Type, CustomEffectBridge> _customRenderers = new();
+    private readonly List<PostProcessEffectSettings> _activeSettingsScratch = new(8);
+    private readonly List<CustomEffectBridge> _beforeTransparentCustom = new(4);
+    private readonly List<CustomEffectBridge> _beforeStackCustom = new(4);
+    private readonly List<CustomEffectBridge> _afterStackCustom = new(4);
 
     public void Prepare(Camera camera)
     {
@@ -64,6 +74,7 @@ public sealed class PostProcessLayer : MonoBehaviour, ICameraImageEffectSource
         Transform trigger = volumeTrigger != null ? volumeTrigger : camera.Transform;
         PostProcessManager.instance.Update(trigger.Position, volumeLayer);
         ApplyStack();
+        PrepareCustomRenderers();
     }
 
     public void CollectImageEffects(List<ImageEffect> destination)
@@ -71,8 +82,15 @@ public sealed class PostProcessLayer : MonoBehaviour, ICameraImageEffectSource
         if (!Enabled)
             return;
 
+        for (int i = 0; i < _beforeTransparentCustom.Count; i++)
+            AddIfEnabled(destination, _beforeTransparentCustom[i]);
+
         AddIfEnabled(destination, _ao);
         AddIfEnabled(destination, _ssr);
+
+        for (int i = 0; i < _beforeStackCustom.Count; i++)
+            AddIfEnabled(destination, _beforeStackCustom[i]);
+
         AddIfEnabled(destination, _autoExposure);
         AddIfEnabled(destination, _dof);
         AddIfEnabled(destination, _motionBlur);
@@ -80,6 +98,11 @@ public sealed class PostProcessLayer : MonoBehaviour, ICameraImageEffectSource
         AddIfEnabled(destination, _cinematic);
         if (!breakBeforeColorGrading)
             AddIfEnabled(destination, _tonemap);
+        AddIfEnabled(destination, _screenEffects);
+
+        for (int i = 0; i < _afterStackCustom.Count; i++)
+            AddIfEnabled(destination, _afterStackCustom[i]);
+
         switch (antialiasingMode)
         {
             case Antialiasing.FastApproximateAntialiasing:
@@ -105,12 +128,16 @@ public sealed class PostProcessLayer : MonoBehaviour, ICameraImageEffectSource
         _dof.OnDisable();
         _motionBlur.OnDisable();
         _cinematic.OnDisable();
+        _screenEffects.OnDisable();
         _autoExposure.OnDisable();
         _ao.OnDisable();
         _ssr.OnDisable();
         _fxaa.OnDisable();
         _smaa.OnDisable();
         _taa.OnDisable();
+        foreach (CustomEffectBridge bridge in _customRenderers.Values)
+            bridge.OnDisable();
+        _customRenderers.Clear();
     }
 
     private void ApplyStack()
@@ -123,6 +150,12 @@ public sealed class PostProcessLayer : MonoBehaviour, ICameraImageEffectSource
         {
             _bloom.Intensity = bloom.intensity.value;
             _bloom.Threshold = bloom.threshold.value;
+            _bloom.SoftKnee = bloom.softKnee.value;
+            _bloom.Clamp = bloom.clamp.value;
+            _bloom.Tint = bloom.color.value;
+            _bloom.CompositePower = bloom.compositePower.value;
+            _bloom.HighQualityDownsample = bloom.highQualityDownsample.value;
+            _bloom.Diffusion = bloom.diffusion.overrideState ? bloom.diffusion.value : 0f;
             _bloom.Iterations = Maths.Clamp((int)MathF.Round(bloom.diffusion.value), 1, 8);
         }
 
@@ -162,6 +195,34 @@ public sealed class PostProcessLayer : MonoBehaviour, ICameraImageEffectSource
         _cinematic.Lift = grading.lift.value;
         _cinematic.Gamma = grading.gamma.value;
         _cinematic.Gain = grading.gain.value;
+
+        CameraFilter filter = manager.Get<CameraFilter>();
+        _screenEffects.Enabled = filter.IsEnabledAndSupported();
+        if (_screenEffects.Enabled)
+        {
+            _screenEffects.Brightness = filter.brightness.value;
+            _screenEffects.Contrast = filter.contrast.value;
+            _screenEffects.Gamma = filter.gamma.value;
+            _screenEffects.ApplyToneInGammaSpace = filter.applyToneInGammaSpace.value;
+            _screenEffects.PhotoFilterColor = filter.photoFilterColor.value;
+            _screenEffects.PhotoFilterDensity = filter.photoFilterDensity.value;
+            _screenEffects.GlitchIntensity = filter.glitchIntensity.value;
+            Float4 disp = filter.glitchDisplace.value;
+            _screenEffects.GlitchDisplace = new Float3(disp.X, disp.Y, disp.Z);
+            _screenEffects.GlitchTime = filter.glitchTime.value;
+            _screenEffects.GlitchScanlineDensity = filter.glitchScanlineDensity.value;
+            _screenEffects.TwirlCenter = filter.twirlCenter.value;
+            _screenEffects.TwirlRadius = filter.twirlRadius.value;
+            _screenEffects.TwirlAngle = filter.twirlAngle.value;
+            _screenEffects.RadialBlurStrength = filter.radialBlurStrength.value;
+            _screenEffects.RadialBlurCenter = filter.radialBlurCenter.value;
+            _screenEffects.RadialBlurSampleDistance = filter.radialBlurSampleDistance.value;
+            _screenEffects.FlashColor = filter.flashColor.value;
+            _screenEffects.FlashAmount = filter.flashAmount.value;
+            _screenEffects.Darkness = filter.darkness.value;
+            _screenEffects.Grayscale = filter.grayscale.value;
+            _screenEffects.Letterbox = filter.letterbox.value;
+        }
 
         DepthOfField dof = manager.Get<DepthOfField>();
         _dof.Enabled = dof.IsEnabledAndSupported();
@@ -218,6 +279,50 @@ public sealed class PostProcessLayer : MonoBehaviour, ICameraImageEffectSource
         _taa.Enabled = false;
     }
 
+    private void PrepareCustomRenderers()
+    {
+        _beforeTransparentCustom.Clear();
+        _beforeStackCustom.Clear();
+        _afterStackCustom.Clear();
+        foreach (CustomEffectBridge bridge in _customRenderers.Values)
+            bridge.Enabled = false;
+
+        PostProcessManager.instance.CopyActiveSettings(_activeSettingsScratch);
+        for (int i = 0; i < _activeSettingsScratch.Count; i++)
+        {
+            PostProcessEffectSettings settings = _activeSettingsScratch[i];
+            Type settingsType = settings.GetType();
+            PostProcessAttribute? attr = settingsType.GetCustomAttribute<PostProcessAttribute>();
+            if (attr == null || attr.BuiltinEffect || attr.Renderer == null)
+                continue;
+
+            if (!_customRenderers.TryGetValue(settingsType, out CustomEffectBridge? bridge))
+            {
+                if (!typeof(PostProcessEffectRenderer).IsAssignableFrom(attr.Renderer) || attr.Renderer.IsAbstract)
+                    continue;
+                if (Activator.CreateInstance(attr.Renderer) is not PostProcessEffectRenderer renderer)
+                    continue;
+                bridge = new CustomEffectBridge(renderer, attr.EventType);
+                _customRenderers[settingsType] = bridge;
+            }
+
+            bridge.Bind(settings);
+            bridge.Enabled = true;
+            switch (attr.EventType)
+            {
+                case PostProcessEvent.BeforeTransparent:
+                    _beforeTransparentCustom.Add(bridge);
+                    break;
+                case PostProcessEvent.BeforeStack:
+                    _beforeStackCustom.Add(bridge);
+                    break;
+                case PostProcessEvent.AfterStack:
+                    _afterStackCustom.Add(bridge);
+                    break;
+            }
+        }
+    }
+
     private void DisableOwnedEffects()
     {
         _bloom.Enabled = false;
@@ -225,12 +330,18 @@ public sealed class PostProcessLayer : MonoBehaviour, ICameraImageEffectSource
         _dof.Enabled = false;
         _motionBlur.Enabled = false;
         _cinematic.Enabled = false;
+        _screenEffects.Enabled = false;
         _autoExposure.Enabled = false;
         _ao.Enabled = false;
         _ssr.Enabled = false;
         _fxaa.Enabled = false;
         _smaa.Enabled = false;
         _taa.Enabled = false;
+        _beforeTransparentCustom.Clear();
+        _beforeStackCustom.Clear();
+        _afterStackCustom.Clear();
+        foreach (CustomEffectBridge bridge in _customRenderers.Values)
+            bridge.Enabled = false;
     }
 
     private static void AddIfEnabled(List<ImageEffect> destination, ImageEffect effect)
@@ -245,4 +356,52 @@ public sealed class PostProcessLayer : MonoBehaviour, ICameraImageEffectSource
         ColorGradingTonemapper.Neutral => TonemapperType.ReinhardLuma,
         _ => TonemapperType.AgX,
     };
+
+    private sealed class CustomEffectBridge : ImageEffect
+    {
+        private readonly PostProcessEffectRenderer _renderer;
+        private readonly PostProcessEvent _eventType;
+        private readonly PostProcessRenderContext _renderContext = new();
+        private bool _initialized;
+
+        public CustomEffectBridge(PostProcessEffectRenderer renderer, PostProcessEvent eventType)
+        {
+            _renderer = renderer;
+            _eventType = eventType;
+            UseVolumeOverrides = false;
+            Enabled = false;
+        }
+
+        public override RenderStage Stage => _eventType == PostProcessEvent.BeforeTransparent
+            ? RenderStage.AfterOpaques
+            : RenderStage.PostProcess;
+
+        public void Bind(PostProcessEffectSettings settings)
+        {
+            _renderer.SetSettings(settings);
+            if (!_initialized)
+            {
+                _renderer.Init();
+                _initialized = true;
+            }
+        }
+
+        public override void OnRenderEffect(RenderContext context)
+        {
+            _renderContext.Camera = context.Camera;
+            _renderContext.RenderContext = context;
+            _renderContext.Width = context.Width;
+            _renderContext.Height = context.Height;
+            _renderer.Render(_renderContext);
+        }
+
+        public override void OnDisable()
+        {
+            if (_initialized)
+            {
+                _renderer.Release();
+                _initialized = false;
+            }
+        }
+    }
 }

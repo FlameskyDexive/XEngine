@@ -30,6 +30,13 @@ public sealed class ShaderGraphProperty
     public string DisplayName = "";
     public ShaderGraphValueType Type;
     public string DefaultValue = "";
+
+    /// <summary>Bracket attributes written before the declaration, e.g. "HDR" or "Toggle(_FEATURE_ON)".</summary>
+    public List<string> Attributes = new();
+
+    /// <summary>Foldout group this property belongs to; consecutive properties with the same
+    /// group are emitted under one <c>[Foldout]</c> header, like a Shader Graph category.</summary>
+    public string Group = "";
 }
 
 public sealed class ShaderGraphNodeField

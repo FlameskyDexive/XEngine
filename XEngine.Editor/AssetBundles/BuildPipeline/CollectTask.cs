@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 
 using XEngine.Editor.AssetBundles.Collector;
+using XEngine.Editor.Importers;
 
 using EditorAssetBackend = XEngine.Editor.EditorAssetBackend;
 using AssetEntry = XEngine.Editor.AssetEntry;
@@ -87,11 +88,15 @@ public sealed class CollectTask : IBuildTask
         if (string.IsNullOrEmpty(collector.CollectPath)) return;
 
         var collected = new List<(Guid guid, AssetEntry entry, SubAssetEntry? sub)>();
+        int trackedWithoutAsset = 0;
         foreach (var entry in db.GetAllEntries())
         {
-            if (!PathMatches(entry.Path, collector.CollectPath)) continue;
-            if (IsIgnoredExtension(package, entry.Path)) continue;
-            if (!TypeFilterMatches(entry, collector.AssetTypeFilter)) continue;
+            if (!IsInCollectorScope(entry, collector, package)) continue;
+            if (IsTrackedWithoutAsset(entry))
+            {
+                trackedWithoutAsset++;
+                continue;
+            }
 
             if (collector.FilterRule == CollectorFilterRule.MainAssets || collector.FilterRule == CollectorFilterRule.IncludeSubAssets)
                 collected.Add((entry.Guid, entry, null));
@@ -101,6 +106,12 @@ public sealed class CollectTask : IBuildTask
                     foreach (var sub in entry.SubAssets)
                         collected.Add((sub.Guid, entry, sub));
             }
+        }
+        if (trackedWithoutAsset > 0)
+        {
+            Runtime.Debug.LogWarning(
+                $"[CollectTask] Skipped {trackedWithoutAsset} file(s) under '{collector.CollectPath}' tracked by " +
+                $"{nameof(DefaultImporter)}: they produce no importable asset, so there is nothing to bundle.");
         }
         if (collected.Count == 0) return;
 
@@ -266,6 +277,26 @@ public sealed class CollectTask : IBuildTask
         if (string.IsNullOrEmpty(typeFilter)) return true;
         return string.Equals(entry.ImporterType, typeFilter, StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// Whether a database entry lies in a collector's scope: a non-folder file under
+    /// <see cref="AssetBundleCollector.CollectPath"/>, with a bundled extension and a matching type filter.
+    /// </summary>
+    internal static bool IsInCollectorScope(AssetEntry entry, AssetBundleCollector collector, AssetBundleCollectorPackage package)
+    {
+        if (entry.IsFolder) return false;
+        if (!PathMatches(entry.Path, collector.CollectPath)) return false;
+        if (IsIgnoredExtension(package, entry.Path)) return false;
+        return TypeFilterMatches(entry, collector.AssetTypeFilter);
+    }
+
+    /// <summary>
+    /// An in-scope file that <see cref="DefaultImporter"/> tracked. That importer never produces an
+    /// importable asset, so no cache exists for it and WriteBundles would fail the whole build on a
+    /// bare GUID; it is skipped with a warning instead of being selected as a root.
+    /// </summary>
+    internal static bool IsTrackedWithoutAsset(AssetEntry entry) =>
+        string.Equals(entry.ImporterType, nameof(DefaultImporter), StringComparison.Ordinal);
 
     private static string MakeName(string packageName, string groupName, string path)
     {

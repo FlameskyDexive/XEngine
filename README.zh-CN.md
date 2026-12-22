@@ -4,40 +4,40 @@
 
 # XEngine
 
-**AI 原生、类 Unity 的纯 C# / .NET 10 游戏引擎。**
+**用纯 C# / .NET 10 打造的 AI 原生 2D/3D 游戏引擎。**
 
 [English](README.md) · **简体中文**
 
-[![Release](https://img.shields.io/badge/release-V1.0.0f1-blue?style=flat-square)](#-项目状态)
+[![Release](https://img.shields.io/badge/release-V1.2.0f2-blue?style=flat-square)](#-项目状态)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
 [![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-图形与渲染)
 
-🎉 **V1.0.0f1 —— MIT 协议正式开源，首个正式版本。**
+🎉 **V1.2.0f2 —— MIT 协议正式开源，第二个正式版本。**
 
 </div>
 
 ---
 
-<img src="docs/readme/editor-overview.png" width="100%" alt="XEngine 编辑器 —— Vulkan 后端、内置 com.xengine.voxelworld 包生成的体素世界" />
+<img src="docs/readme/editor-overview.gif" width="100%" alt="XEngine 编辑器 V1.2.0f2 —— Vulkan 后端、基于 Spine 3.8 骨骼动画与虚拟手柄的 2D 动作示例工程" />
 
-<div align="center"><sub>XEngine 编辑器 V1.0.0f1 · Vulkan 后端 · 内置 com.xengine.voxelworld 包生成的体素世界</sub></div>
+<div align="center"><sub>XEngine 编辑器 V1.2.0f2 · Vulkan 后端 · 基于 Spine 3.8 骨骼动画与虚拟手柄的 2D 动作示例工程</sub></div>
 
 ---
 
 ## 🎮 XEngine 是什么
 
 XEngine 是一个**开源（MIT 协议）的实时 2D/3D 引擎** —— 运行时、编辑器与工具链 —— 全部以现代 C#
-编写，运行于 .NET 10 / CoreCLR。它刻意对齐 Unity 的心智模型（GameObject + MonoBehaviour、
-Scene/Hierarchy/Inspector/Project/Console/Game 视图、预制体、`.meta` GUID 资产），让 Unity 开发者
-无需重学基础即可迁移 —— 同时保持小巧、可读、可魔改，且没有引擎授权费。
+编写，运行于 .NET 10 / CoreCLR。它采用开发者熟悉的组件化心智模型（GameObject + MonoBehaviour、
+Scene/Hierarchy/Inspector/Project/Console/Game 视图、预制体、`.meta` GUID 资产），让熟悉组件式引擎的
+开发者无需重学基础即可上手 —— 同时保持小巧、可读、可魔改，且没有引擎授权费。
 
-两件事让它不止是一个 Unity 复制品：
+两点核心设计决定了它的定位：
 
 - **引擎把 AI Agent 当作一等公民设计。** MCP 内建于内核而非外挂插件。Agent 可以读取和编辑场景、
   资产、动画图、着色器与代码，运行工程、截图并验证结果 —— 全程经过类型化、风险分级的工具面。
-- **所有源资产都是人类可读的文本。** 场景、预制体、Shader Graph、VFX Graph、Timeline 与设置都是
+- **所有源资产都是人类可读的文本。** 场景、预制体、Shader Graph、Effect Graph、Timeline 与设置都是
   `git diff` 可显示、Agent 可安全编辑的文本。
 
 ```csharp
@@ -55,20 +55,20 @@ public class Spinner : MonoBehaviour
 }
 ```
 
-**规模：** 约 68 万行第一方 C#、3,000+ 个文件，由 6,000+ 项自动化测试覆盖。
+**规模：** 约 63 万行第一方 C#（含内置 `ThirdParty/` 共约 95 万行）、4,200 个 C# 文件与 38 个内置包。
 完整模块清单见 **[docs/features.zh-CN.md](docs/features.zh-CN.md)**。
 
 ## ✨ 核心亮点
 
-- 🤖 **AI 原生设计** —— 双 MCP 通道：120+ 个离线 Host 工具（`xengine-cli`）加 20+ 个编辑器内运行时
-  工具（`--serve`），带四级 `RiskLevel`、`dryRun` 预演、哈希预检、幂等键与过程感知日志；
-  `cli/skills/` 内置 40+ 份创作技能文档。
+- 🤖 **AI 原生设计** —— 双 MCP 通道：127 个离线 Host 工具（游戏工程版 125 个，`xengine-cli`）加 20+
+  个编辑器内运行时工具（`--serve`），带四级 `RiskLevel`、`dryRun` 预演、哈希预检、幂等键与过程感知日志；
+  `cli/skills/` 内置 47 份创作技能文档。
 - 📝 **文本优先的资产** —— `.scene`、`.prefab`、`.shadergraph`、`.vfx`、`.timeline`、
   `.volumeprofile` 全部是可 diff 的文本；合并冲突可读，Agent 可精准打补丁。
 - 🎨 **一套 RHI，六个后端** —— D3D12 · Vulkan · OpenGL · Metal · WebGPU · WebGL2 共享同一抽象层，
-  配套对齐 URP 的管线（Forward+、STP、SSGI、DDGI 实时 GI、Virtual Geometry、Shader Graph）。
-- ⚡ **实测驱动的性能** —— 零分配 `XTask` 异步、让热路径分配变成编译错误的 Roslyn 分析器
-  （PR0001–PR0007）、性能契约测试、字节级截图回归。
+  配套 Standard Render Pipeline（Forward+、STP、SSGI、DDGI / SurfaceCache 实时 GI、Virtual Geometry、Shader Graph）。
+- ⚡ **实测驱动的性能** —— 零分配 `XTask` 异步、在编译期捕获热路径分配与误用的 Roslyn 分析器
+  （PR0001–PR0011）、性能基准工程、字节级截图回归。
 - 🧱 **自包含的第三方依赖** —— 配套库以源码内置 `ThirdParty/`；NuGet 依赖仅来自
   nuget.org，无私有包源。
 
@@ -93,10 +93,10 @@ public class Spinner : MonoBehaviour
 
 | 平台 | 状态 | 说明 |
 |---|---|---|
-| **Windows** | ✅ 已发布 | 编辑器与播放器；D3D12 / Vulkan / OpenGL |
-| **Linux** | ✅ 已发布 | 编辑器与播放器；Vulkan / OpenGL |
-| **macOS** | ✅ 已发布 | 编辑器与播放器；Metal 后端接入中 |
-| **Android** | ✅ 已发布 | APK / AAB 构建与 `--build-and-run` 部署，Vulkan 实时阴影 |
+| **Windows** | ✅ 已发布 | `.exe` 安装包与 `.zip`；编辑器与播放器（D3D12 / Vulkan / OpenGL；`wgpu_native` 仅含 `win-x64`） |
+| **Linux** | ✅ 已发布 | 编辑器 `.zip` 与播放器（Vulkan / OpenGL）；`linux-arm64` 暂缺 FFmpeg |
+| **macOS** | ✅ 已发布 | 编辑器 `.app.zip`（未签名，首次运行需解除 Gatekeeper 隔离属性）；播放器与 Metal 后端接入中 |
+| **Android** | ✅ 已发布 | 编辑器内置预构建 Runtime 载荷（支持 `ExportProject` 与直出 APK / AAB，CoreCLR & NativeAOT）及 `--build-and-run`（Vulkan）；macOS 宿主打包 APK 链路已实现（待 Mac 真机验证） |
 | **鸿蒙 HarmonyOS** | 🔧 进行中 | Vulkan RHI 基线、NAPI 宿主、Hvigor 工程生成、HAP/APP 打包；兼容性验收进行中 |
 | **微信 / 抖音小游戏** | 🔧 进行中 | 小游戏工程生成、WASM 加载 ABI、分包 CDN；微信开发者工具中已可渲染 |
 | **iOS** | 🔧 进行中 | 构建管线骨架就绪；等待 Metal 后端 |
@@ -112,9 +112,10 @@ public class Spinner : MonoBehaviour
 XEngine.sln                            # 缩略图 —— 打开可见完整工程图
 ├── XEngine.Runtime/                   # 运行时核心 —— 可独立发布，零编辑器依赖
 ├── XEngine.Editor/ (+ .UI, .UI.Rendering)   # 编辑器可执行程序与 UI 框架
-├── XEngine.Runtime.Test/ · XEngine.Editor.Test/ · XHub/ (+ Test)
+├── XHub/                              # 独立工程与版本管理器（Windows）
+├── Installer/                         # Windows 安装器脚本
 ├── Tools/                             # Analyzers · Ai.Host (MCP CLI) · Ai.Server · Ai.Gateway ·
-│                                      # Data.Provenance · PackageRegistry · 平台工具链
+│                                      # Data.Provenance · PackageRegistry · Benchmarks · ffmpeg · 平台工具链
 ├── Packages/                          # 38 个第一方包（com.xengine.*）
 ├── ThirdParty/                        # 内置源码：Echo · Vector · Paper/Origami · Quill/Scribe ·
 │                                      # Clay · Photonic/Unwrapper · Jitter2 · Slang · Rosetta · DotRecast
@@ -140,10 +141,11 @@ dotnet run --project XEngine.Editor                 # 或：--graphics=vulkan|d3
 
 ## 📌 项目状态
 
-**V1.0.0f1 —— 首个正式开源版本。** 运行时、编辑器、渲染器、物理、音频、动画、UI 与资产管线均已
-完整重写，由 6,000+ 项自动化测试覆盖。API 仍会变化，部分子系统（Metal、WebGPU/WebGL2、iOS、鸿蒙
-兼容性验收）仍在接入中，生态还很年轻。它面向愿意用一个自己能从头读到尾的引擎去做游戏 —— 或者去改
-引擎本身 —— 的人。
+**V1.2.0f2 —— 第二个正式开源版本。** 运行时、编辑器、渲染器、物理、音频、动画、UI、资产管线、
+独立打包与 AI 工具链均已开源（测试工程暂不随公开源码快照分发）。发行物覆盖 Windows `.exe` 安装包 / `.zip`、
+Linux `.zip` 与 macOS `.app.zip` 编辑器，并内置 Android 预构建 Runtime 载荷。API 仍会演进，
+部分子系统（Metal、WebGPU/WebGL2、iOS、鸿蒙兼容性验收及 macOS 宿主 Android APK 真机验证）仍在推进中。
+它面向愿意用一个自己能从头读到尾的引擎去做游戏 —— 或者去改引擎本身 —— 的人。
 
 ## 🧭 路线图
 
@@ -174,8 +176,8 @@ dotnet run --project XEngine.Editor                 # 或：--graphics=vulkan|d3
   Origami、Quill、Scribe、Clay、Vector、Photonic、Unwrapper、Rosetta、Slang 以源码形式内置
   `ThirdParty/`。
 - **[Raylib](https://github.com/raysan5/raylib)** —— Prowl 早期的基础。
-- 设计参考：[YooAsset](https://github.com/tuyoogame/YooAsset)（Apache 2.0）与 Unity
-  ScriptableBuildPipeline 启发了 AssetBundle 系统的设计（MIT 下独立重实现）。
+- 设计参考：XEngine 的 AssetBundle 系统与资源管理层参考了以下项目的**设计**（非源码或类型命名），
+  并依据 MIT 协议独立重新实现：[YooAsset](https://github.com/tuyoogame/YooAsset)（Apache 2.0）。
 
 主要依赖：Silk.NET、Vortice.Direct3D12、Jitter Physics 2、Box2D.NET、Magick.NET、Slang、
 K4os.Compression.LZ4、DotRecast、spine-csharp。完整声明见

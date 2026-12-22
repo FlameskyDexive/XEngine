@@ -29,12 +29,25 @@ namespace XEngine.Editor.Inspector;
 /// </summary>
 public static class GameObjectInspector
 {
+    // Removed tags retain empty slots because scenes and prefabs persist numeric TagIndex.
+    internal static string[] GetTagChoices(out int[] slots)
+    {
+        var tags = TagLayerManager.tags;
+        int count = 0;
+        for (int i = 0; i < tags.Count; i++) if (!string.IsNullOrEmpty(tags[i])) count++;
+        var result = new string[count];
+        slots = new int[count];
+        for (int i = 0, j = 0; i < tags.Count; i++)
+            if (!string.IsNullOrEmpty(tags[i])) { slots[j] = i; result[j++] = tags[i]; }
+        return result;
+    }
+
     public static void Draw(Paper paper, XEngine.Scribe.FontFile font, GameObject go, bool debug = false)
     {
         s_detectPrefabOverridesThisDraw = BeginPrefabOverrideDetect();
 
-        // Prefab header bar (if this GO is a prefab instance)
-        if (go.IsPrefabInstance)
+        // Unity shows prefab controls for the instance root, not every child in that instance.
+        if (go.IsPrefabInstance && PrefabUtility.IsInstanceRoot(go))
             DrawPrefabHeader(paper, font, go);
 
         DrawHeader(paper, font, go);
@@ -65,23 +78,45 @@ public static class GameObjectInspector
     }
 
     /// <summary>
+    /// Draws a Prefab Asset's root Transform and Components in-place inside <see cref="PrefabAssetEditor"/>
+    /// without treating the temporary root as a scene prefab instance or triggering override detection.
+    /// </summary>
+    internal static void DrawPrefabAssetRoot(Paper paper, XEngine.Scribe.FontFile font, GameObject root, bool readOnly, bool debug = false)
+    {
+        s_detectPrefabOverridesThisDraw = false;
+        using (Origami.BeginReadOnlyScope(readOnly))
+        {
+            if (root.RectTransform != null)
+                DrawRectTransform(paper, font, root);
+            else
+                DrawTransform(paper, font, root);
+
+            EditorGUI.Divider(paper, "gi_prefab_sep_transform", 6f);
+            DrawComponents(paper, font, root, debug);
+
+            if (!readOnly && !Application.IsPlaying)
+                DrawAddComponentButton(paper, font, root);
+        }
+    }
+
+    /// <summary>
     /// Unity URP inspector-open behavior: cameras and lights pick up additional data the first
     /// time they are inspected in edit mode.
     /// </summary>
-    private static void EnsureUniversalAdditionalData(GameObject go)
+    private static void EnsureStandardAdditionalData(GameObject go)
     {
         Camera? camera = go.GetComponent<Camera>();
-        if (camera != null && UniversalAdditionalCameraData.Find(camera) == null)
+        if (camera != null && StandardAdditionalCameraData.Find(camera) == null)
         {
-            UniversalAdditionalCameraData.GetOrAdd(camera);
-            EditorSceneManager.MarkDirty("URP additional camera data", "editor");
+            StandardAdditionalCameraData.GetOrAdd(camera);
+            EditorSceneManager.MarkDirty("Standard additional camera data", "editor");
         }
 
         Light? light = go.GetComponent<Light>();
-        if (light != null && UniversalAdditionalLightData.Find(light) == null)
+        if (light != null && StandardAdditionalLightData.Find(light) == null)
         {
-            UniversalAdditionalLightData.GetOrAdd(light);
-            EditorSceneManager.MarkDirty("URP additional light data", "editor");
+            StandardAdditionalLightData.GetOrAdd(light);
+            EditorSceneManager.MarkDirty("Standard additional light data", "editor");
         }
     }
 
@@ -114,26 +149,69 @@ public static class GameObjectInspector
 
     private static bool SectionHeader(Paper paper, XEngine.Scribe.FontFile font, string id,
         string glyph, string title, Color titleColor, Action? trailing = null, Action? onDragStart = null,
-        Action? enabledControl = null)
+        Action? enabledControl = null, Type? iconType = null, Texture2D? thumbnail = null,
+        GameObject? reorderGo = null, int reorderVisibleIdx = -1, MonoBehaviour? reorderSelf = null)
     {
         bool expanded = IsExpanded(id);
-        var semi = EditorTheme.FontSemiBold ?? font;
-        using (paper.Row(UiId.Underscore(id, "head")).Height(22).Padding(4, 2, 0, 0).RowBetween(2).Enter())
+        bool unityInspector = EditorGUI.UsesCompactInspectorStyle;
+        // Component headers sit a couple of pixels deeper than property labels so the
+        // disclosure, type icon and enable toggle form a clear nested hierarchy.
+        float leftPadding = 4f + (unityInspector ? EditorGUI.CompactInspectorLeftGutterExtra + 2f : 0f);
+        float rightPadding = 2f + (unityInspector ? EditorGUI.CompactInspectorRightGutterExtra : 0f);
+        var semi = (unityInspector ? EditorTheme.FontBold : EditorTheme.FontSemiBold) ?? font;
+        var headRow = paper.Row(UiId.Underscore(id, "head")).Height(22)
+            .Padding(leftPadding, rightPadding, 0, 0).RowBetween(2);
+        using (headRow.Enter())
         {
+            // INSP-08: Allow dropping a dragged sibling component directly onto another component's
+            // header (upper half inserts before, lower half inserts after), matching Unity 7 UX.
+            if (reorderGo != null && reorderVisibleIdx >= 0
+                && (DragDrop.IsDragging || DragDrop.IsDropFrame)
+                && DragDrop.GetPayload<ComponentDragPayload>() is { } dp
+                && dp.GameObject == reorderGo && dp.Component != reorderSelf)
+            {
+                bool headHovered = paper.IsParentHovered;
+                if (headHovered)
+                {
+                    var headRect = headRow._handle.Data.LayoutRect;
+                    bool insertBefore = headRect.Size.Y <= 0 || paper.PointerPos.Y < headRect.Min.Y + headRect.Size.Y * 0.5f;
+                    DragDrop.SetVisualMode(paper, DragVisualMode.Move);
+                    paper.Box(UiId.Underscore(id, "reord_hl"))
+                        .PositionType(PositionType.SelfDirected)
+                        .Position(0, insertBefore ? 0 : Math.Max(0f, (float)headRect.Size.Y - 2f))
+                        .Size(UnitValue.Stretch(), 2)
+                        .BackgroundColor(EditorTheme.Purple400)
+                        .IsNotInteractable();
+                    var dropped = DragDrop.AcceptDrop<ComponentDragPayload>(true);
+                    if (dropped != null && dropped.GameObject == reorderGo)
+                        MoveComponentTo(reorderGo, dropped.Component, insertBefore ? reorderVisibleIdx : reorderVisibleIdx + 1);
+                }
+            }
             var clickRow = paper.Row(UiId.Underscore(id, "hclick")).Width(UnitValue.Stretch()).Height(22).RowBetween(2)
-                .Hovered.BackgroundColor(Color.FromArgb(13, EditorTheme.Purple400)).End()
                 .OnClick(id, (i, _) => ToggleSection(i));
+            if (!unityInspector)
+                clickRow.Hovered.BackgroundColor(Color.FromArgb(13, EditorTheme.Purple400)).End();
             if (onDragStart != null)
                 clickRow.OnDragStart(0, (_, _) => onDragStart());
 
             using (clickRow.Enter())
             {
-                paper.Box(UiId.Underscore(id, "chev")).Width(11).Height(22).IsNotInteractable()
-                    .Text(expanded ? EditorIcons.ChevronDown : EditorIcons.ChevronRight, font)
+                int headerId = clickRow._handle.Data.ID;
+                bool focused = paper.IsElementFocused(headerId);
+                var arrow = paper.Box(UiId.Underscore(id, "chev")).Width(11).Height(22).IsNotInteractable();
+                if (unityInspector)
+                    arrow.Icon(paper, EditorFoldoutIcons.Instance.GetIcon(expanded,
+                        paper.IsElementHovered(headerId) && paper.IsPointerDown(PaperMouseBtn.Left), focused,
+                        paper.DisplayFramebufferScale.X), EditorTheme.IsLight ? EditorTheme.Ink500 : Color.White, size: 13);
+                else arrow.Text(expanded ? EditorIcons.ChevronDown : EditorIcons.ChevronRight, font)
                     .TextColor(EditorTheme.Ink300).FontSize(10f).Alignment(TextAlignment.MiddleCenter);
 
-                paper.Box(UiId.Underscore(id, "ico")).Width(16).Height(22).IsNotInteractable()
-                    .Text(glyph, font).TextColor(EditorTheme.AccentText).FontSize(14f).Alignment(TextAlignment.MiddleCenter);
+                var typeIcon = paper.Box(UiId.Underscore(id, "ico")).Width(16).Height(22).IsNotInteractable();
+                if (unityInspector && thumbnail is { IsDisposed: false })
+                    typeIcon.OnPostLayout((handle, _) => DrawMaterialTitleThumbnail(paper, ref handle, thumbnail));
+                else if (unityInspector && ComponentTitleIcon(iconType) is { } image)
+                    typeIcon.Icon(paper, image, Color.White, size: 16);
+                else typeIcon.Text(glyph, font).TextColor(EditorTheme.AccentText).FontSize(14f).Alignment(TextAlignment.MiddleCenter);
 
                 if (enabledControl != null)
                     using (paper.Box(UiId.Underscore(id, "en_wrap")).Width(UnitValue.Auto).Height(UnitValue.Auto)
@@ -141,28 +219,68 @@ public static class GameObjectInspector
                         enabledControl();
 
                 paper.Box(UiId.Underscore(id, "title")).Width(UnitValue.Stretch()).Height(22).Clip().IsNotInteractable()
-                    .Text(title, semi).TextColor(titleColor)
+                    .Text(title, semi).TextColor(unityInspector
+                        ? focused
+                            ? (EditorTheme.IsLight ? Color.FromArgb(18, 92, 178) : Color.FromArgb(129, 180, 255))
+                            : (EditorTheme.IsLight ? EditorTheme.Ink500 : Color.FromArgb(210, 210, 210))
+                        : titleColor)
                     .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
             }
-            trailing?.Invoke();
+            if (trailing != null)
+            {
+                using (paper.Row(UiId.Underscore(id, "actions")).Width(UnitValue.Auto).Height(22)
+                    .Enter())
+                    trailing();
+            }
         }
         return expanded;
     }
 
-    private static void ComponentHeaderButton(Paper paper, string id, string icon, Action onClick)
+    internal static void DrawMaterialTitleThumbnail(Paper paper, ref ElementHandle handle, Texture2D texture, float size = 16f)
+    {
+        // Borrow the database thumbnail. Exact identity invalidates retained paint after regeneration.
+        paper.DrawVersioned(ref handle, "inspector.materialTitle", (ulong)size, 0, texture, null, (canvas, rect) =>
+        {
+            if (texture.IsDisposed) return;
+            float x = (float)rect.Min.X, y = (float)rect.Min.Y + ((float)rect.Size.Y - size) * .5f;
+            canvas.DrawImage(texture, x, y, size, size, Color32.FromArgb(255, 255, 255, 255));
+        });
+    }
+
+    internal static IOrigamiIcon? ComponentTitleIcon(Type? type)
+        => HierarchyGlyphIcons.ComponentTitleIcon(type);
+
+    private static void ComponentHeaderButton(Paper paper, string id, string icon, Action onClick,
+        float leftSpacing = 0, string? unityIcon = null)
     {
         var font = EditorTheme.DefaultFont;
-        if (font == null) return;
-        paper.Box(id).Size(20, 22)
-            .Hovered.BackgroundColor(EditorTheme.Hover).End()
-            .Text(icon, font).TextColor(EditorTheme.Ink300).FontSize(11f)
-            .Alignment(TextAlignment.MiddleCenter).OnClick(_ => onClick());
+        var button = paper.Box(id).Size(16, 16).Margin(leftSpacing, UnitValue.Auto,
+            UnitValue.StretchOne, UnitValue.StretchOne)
+            .Hovered.BackgroundColor(EditorTheme.Hover).End();
+        IOrigamiIcon? bitmap = null;
+        if (EditorGUI.UsesCompactInspectorStyle && unityIcon != null)
+            bitmap = EditorComponentHeaderIcons.For(unityIcon);
+        if (bitmap != null)
+            button.Icon(paper, bitmap, EditorTheme.Ink300, size: 16);
+        else if (font != null)
+            button.Text(icon, font).TextColor(EditorTheme.Ink300).FontSize(11f)
+                .Alignment(TextAlignment.MiddleCenter);
+        button.OnClick(_ => onClick());
     }
 
 
     private static void SelDropdown(Paper paper, XEngine.Scribe.FontFile font, string id,
-        string? label, string value, string[] options, int current, Action<int> onSelect, bool chevron, UnitValue width)
+        string? label, string value, string[] options, int current, Action<int> onSelect, bool chevron, UnitValue width,
+        string owner, IReadOnlyList<int>? optionValues = null, bool tagSlots = false)
     {
+        if (EditorGUI.UsesCompactInspectorStyle)
+        {
+            InspectorHeaderDropdown.Draw(paper, font, id, owner, label, value, options, current, onSelect, width, optionValues,
+                optionValues == null || tagSlots ? "Add Tag..." : "Add Layer...",
+                optionValues == null || tagSlots ? ProjectSettingsPanel.OpenTagsAndLayers : ProjectSettingsPanel.OpenLayers,
+                numberOptions: !tagSlots);
+            return;
+        }
         using (paper.Row(id).Width(width).Height(20).Rounded(2).Padding(3, 3, 0, 0).RowBetween(2)
             .BackgroundColor(EditorTheme.Glass)
             .BorderColor(EditorTheme.BorderSoft).BorderWidth(1)
@@ -229,7 +347,7 @@ public static class GameObjectInspector
             allEnabled &= go.Enabled; anyEnabled |= go.Enabled;
             allStatic &= go.IsStatic; anyStatic |= go.IsStatic;
             nameMixed |= go.Name != gos[0].Name;
-            tagMixed |= go.Tag != gos[0].Tag;
+            tagMixed |= go.TagIndex != gos[0].TagIndex;
             layerMixed |= go.LayerIndex != gos[0].LayerIndex;
         }
         using (paper.Row("gim_header").Height(42).Margin(0, 0, 4, 2)
@@ -260,14 +378,14 @@ public static class GameObjectInspector
                 }
                 using (paper.Row("gim_tag_layer").Height(20).Margin(0, 0, 2, 0).RowBetween(4).Enter())
                 {
-                    var tagNames = TagLayerManager.tags.ToArray();
-                    int tagIndex = tagMixed ? -1 : TagLayerManager.tags.IndexOf(targets[0].Tag);
+                    var tagNames = GetTagChoices(out var tagSlots);
+                    int tagIndex = tagMixed ? -1 : Array.IndexOf(tagSlots, targets[0].TagIndex);
                     SelDropdown(paper, font, "gim_tag", Loc.Get("inspector.tag"), tagMixed ? "—" : targets[0].Tag,
                         tagNames, tagIndex, v =>
                         {
                             if ((uint)v < (uint)tagNames.Length)
-                                ApplyMultiHeaderChange(targets, "Change Tag", static g => g.Tag, static (g, x) => g.Tag = x, tagNames[v]);
-                        }, chevron: false, width: UnitValue.Stretch());
+                                ApplyMultiHeaderChange(targets, "Change Tag", static g => g.TagIndex, static (g, x) => g.TagIndex = x, tagSlots[v]);
+                        }, chevron: false, width: UnitValue.Stretch(), owner: identity.ToString(), optionValues: tagSlots, tagSlots: true);
 
                     var allLayers = TagLayerManager.layers;
                     var layerNames = new List<string>();
@@ -281,7 +399,7 @@ public static class GameObjectInspector
                         {
                             if ((uint)v < (uint)layerIndices.Count)
                                 ApplyMultiHeaderChange(targets, "Change Layer", static g => g.LayerIndex, static (g, x) => g.LayerIndex = x, layerIndices[v]);
-                        }, chevron: false, width: UnitValue.Stretch());
+                        }, chevron: false, width: UnitValue.Stretch(), owner: identity.ToString(), optionValues: layerIndices);
                 }
             }
         }
@@ -352,8 +470,7 @@ public static class GameObjectInspector
                     for (int i = 1; i < targets.Count; i++)
                         mixed |= !value.Equals(MultiTransformAxis(targets[i], property, axis));
                     string axisLabel = axis == 0 ? "X" : axis == 1 ? "Y" : "Z";
-                    var color = axis == 0 ? Color.FromArgb(255, 251, 113, 133)
-                        : axis == 1 ? Color.FromArgb(255, 74, 222, 128) : Color.FromArgb(255, 96, 165, 250);
+                    var color = TransformAxisLabelColor(axis);
                     Origami.NumericField(paper, $"{id}_{identity}_{axis}", value,
                         v => ApplyMultiTransformAxis(targets, property, capturedAxis, v))
                         .MixedValue(mixed).DraggableLabel(axisLabel, color, compact: true)
@@ -361,6 +478,26 @@ public static class GameObjectInspector
                 }
             }
         });
+    }
+
+    internal static Color TransformAxisLabelColor(int axis)
+    {
+        if (EditorGUI.UsesCompactInspectorStyle) return EditorTheme.Ink400;
+        return axis switch
+        {
+            0 => Color.FromArgb(255, 251, 113, 133),
+            1 => Color.FromArgb(255, 74, 222, 128),
+            2 => Color.FromArgb(255, 96, 165, 250),
+            _ => throw new ArgumentOutOfRangeException(nameof(axis)),
+        };
+    }
+
+    private static void DrawTransformVectorField(Paper paper, string id, Float3 value, Action<Float3> onChange)
+    {
+        var field = Origami.Float3Field(paper, id, value, onChange);
+        if (EditorGUI.UsesCompactInspectorStyle)
+            field.AxisLabelColor(TransformAxisLabelColor(0));
+        field.Show();
     }
 
     private static void ApplyMultiTransformAxis(IReadOnlyList<GameObject> targets, int property, int axis, float value)
@@ -435,7 +572,7 @@ public static class GameObjectInspector
                         }
                         Undo.RegisterActionGroup("Toggle Component", actions);
                     })
-                    .Small().Indeterminate(anyEn != allEn).NoLabel().Show());
+                    .Small().Indeterminate(anyEn != allEn).NoLabel().Show(), iconType: type);
 
             // Reflection-based multi grid (custom single-target editors are bypassed in multi mode).
             if (expanded)
@@ -463,7 +600,7 @@ public static class GameObjectInspector
         var goId = go.Identifier;
 
         using (paper.Row("gi_header")
-            .Height(42)
+            .Height(46)
             .Margin(0, 0, 4, 2)
             .Padding(6, 6, 0, 0)
             .RowBetween(4)
@@ -481,13 +618,13 @@ public static class GameObjectInspector
                     GameObjectIcons.Draw(paper, "gi_icon", go, size: 16f, slot: 24);
                 else
                     paper.Box("gi_icon_none").Width(24).Height(24).IsNotInteractable()
-                        .Text(EditorIcons.Circle, font).TextColor(EditorTheme.Ink300)
-                        .FontSize(9f).Alignment(TextAlignment.MiddleCenter);
+                        .Text(EditorIcons.Cube, font).TextColor(EditorTheme.Ink300)
+                        .FontSize(14f).Alignment(TextAlignment.MiddleCenter);
             }
 
-            using (paper.Column("gi_header_fields").Width(UnitValue.Stretch()).Height(42).Enter())
+            using (paper.Column("gi_header_fields").Width(UnitValue.Stretch()).Height(46).Enter())
             {
-                using (paper.Row("gi_name_row").Height(20).RowBetween(4).Enter())
+                using (paper.Row("gi_name_row").Height(22).RowBetween(4).Enter())
                 {
                     Origami.Checkbox(paper, "gi_enabled", go.Enabled,
                         v => { Undo.RecordGameObjectChange(go, "Toggle Enabled", go.Enabled, v, (g, x) => g.Enabled = x); go.Enabled = v; EditorSceneManager.MarkDirty(); })
@@ -503,7 +640,7 @@ public static class GameObjectInspector
                                 EditorSceneManager.MarkDirty("Change Name");
                             }
                         })
-                        .Width(UnitValue.Stretch()).Height(20).Delayed().SelectAllOnFocus()
+                        .Width(UnitValue.Stretch()).Height(22).Delayed().SelectAllOnFocus()
                         .Show();
 
                     Origami.Checkbox(paper, "gi_static", go.IsStatic,
@@ -528,20 +665,19 @@ public static class GameObjectInspector
                     .RowBetween(4)
                     .Enter())
                 {
-                    var tagNames = TagLayerManager.tags.ToArray();
-                    int tagIdx = TagLayerManager.tags.IndexOf(go.Tag);
-                    if (tagIdx < 0) tagIdx = 0;
+                    var tagNames = GetTagChoices(out var tagSlots);
+                    int tagIdx = Array.IndexOf(tagSlots, go.TagIndex);
                     SelDropdown(paper, font, "gi_tag", Loc.Get("inspector.tag"), go.Tag, tagNames, tagIdx,
                         v =>
                         {
-                            if (v >= 0 && v < tagNames.Length && tagNames[v] != go.Tag)
+                            if (v >= 0 && v < tagNames.Length && tagSlots[v] != go.TagIndex)
                             {
-                                var newTag = tagNames[v];
-                                Undo.RecordGameObjectChange(go, "Change Tag", go.Tag, newTag, (g, x) => g.Tag = x);
-                                go.Tag = newTag;
+                                var newTag = tagSlots[v];
+                                Undo.RecordGameObjectChange(go, "Change Tag", go.TagIndex, newTag, (g, x) => g.TagIndex = x);
+                                go.TagIndex = newTag;
                                 EditorSceneManager.MarkDirty();
                             }
-                        }, chevron: false, width: UnitValue.Stretch());
+                        }, chevron: false, width: UnitValue.Stretch(), owner: UiId.Cat("go_", go.InstanceID), optionValues: tagSlots, tagSlots: true);
 
                     var allLayers = TagLayerManager.layers;
                     var layerNames = new List<string>();
@@ -562,7 +698,7 @@ public static class GameObjectInspector
                                 go.LayerIndex = newIdx;
                                 EditorSceneManager.MarkDirty();
                             }
-                        }, chevron: false, width: UnitValue.Stretch());
+                        }, chevron: false, width: UnitValue.Stretch(), owner: UiId.Cat("go_", go.InstanceID), optionValues: layerIndices);
                 }
             }
         }
@@ -656,27 +792,29 @@ public static class GameObjectInspector
         bool expanded = SectionHeader(paper, font, "gi_transform", EditorIcons.ArrowsUpDownLeftRight,
             Loc.Get("inspector.transform"), EditorTheme.Ink500, () =>
             {
-                ComponentHeaderButton(paper, "gi_tf_reset", EditorIcons.ArrowRotateRight, () => ResetTransform(go));
+                if (!EditorGUI.UsesCompactInspectorStyle)
+                    ComponentHeaderButton(paper, "gi_tf_reset", EditorIcons.ArrowRotateRight, () => ResetTransform(go));
                 ComponentHeaderButton(paper, "gi_tf_dots", EditorIcons.EllipsisVertical, () =>
                     Origami.ContextMenu((float)paper.PointerPos.X, (float)paper.PointerPos.Y, b =>
-                        b.Item(Loc.Get("inspector.reset"), () => ResetTransform(go), icon: EditorIcons.ArrowRotateRight)));
-            });
+                        b.Item(Loc.Get("inspector.reset"), () => ResetTransform(go), icon: EditorIcons.ArrowRotateRight)),
+                    unityIcon: "Popup");
+            }, iconType: typeof(Transform));
         if (!expanded) return;
 
         // Position
         var pos = t.LocalPosition;
-        EditorGUI.Row(paper, "gi_pos", Loc.Get("inspector.position"), () =>
-            Origami.Float3Field(paper, UiId.Underscore("gi_pos_vf", numeric.Identity), pos, v => { Undo.RecordGameObjectChange(go, "Change Position", t.LocalPosition, v, (g, x) => g.Transform.LocalPosition = x, coalesce: true, get: static g => g.Transform.LocalPosition); t.LocalPosition = v; }).Show());
+        EditorGUI.TransformVectorRow(paper, "gi_pos", Loc.Get("inspector.position"), () =>
+            DrawTransformVectorField(paper, UiId.Underscore("gi_pos_vf", numeric.Identity), pos, v => { Undo.RecordGameObjectChange(go, "Change Position", t.LocalPosition, v, (g, x) => g.Transform.LocalPosition = x, coalesce: true, get: static g => g.Transform.LocalPosition); t.LocalPosition = v; }));
 
         // Rotation (as euler)
         var euler = t.LocalEulerAngles;
-        EditorGUI.Row(paper, "gi_rot", Loc.Get("inspector.rotation"), () =>
-            Origami.Float3Field(paper, UiId.Underscore("gi_rot_vf", numeric.Identity), euler, v => { Undo.RecordGameObjectChange(go, "Change Rotation", t.LocalEulerAngles, v, (g, x) => g.Transform.LocalEulerAngles = x, coalesce: true, get: static g => g.Transform.LocalEulerAngles); t.LocalEulerAngles = v; }).Show());
+        EditorGUI.TransformVectorRow(paper, "gi_rot", Loc.Get("inspector.rotation"), () =>
+            DrawTransformVectorField(paper, UiId.Underscore("gi_rot_vf", numeric.Identity), euler, v => { Undo.RecordGameObjectChange(go, "Change Rotation", t.LocalEulerAngles, v, (g, x) => g.Transform.LocalEulerAngles = x, coalesce: true, get: static g => g.Transform.LocalEulerAngles); t.LocalEulerAngles = v; }));
 
         // Scale
         var scale = t.LocalScale;
-        EditorGUI.Row(paper, "gi_scale", Loc.Get("inspector.scale"), () =>
-            Origami.Float3Field(paper, UiId.Underscore("gi_scale_vf", numeric.Identity), scale, v => { Undo.RecordGameObjectChange(go, "Change Scale", t.LocalScale, v, (g, x) => g.Transform.LocalScale = x, coalesce: true, get: static g => g.Transform.LocalScale); t.LocalScale = v; }).Show());
+        EditorGUI.TransformVectorRow(paper, "gi_scale", Loc.Get("inspector.scale"), () =>
+            DrawTransformVectorField(paper, UiId.Underscore("gi_scale_vf", numeric.Identity), scale, v => { Undo.RecordGameObjectChange(go, "Change Scale", t.LocalScale, v, (g, x) => g.Transform.LocalScale = x, coalesce: true, get: static g => g.Transform.LocalScale); t.LocalScale = v; }));
     }
 
     private static void ResetTransform(GameObject go)
@@ -712,10 +850,19 @@ public static class GameObjectInspector
         var rt = go.RectTransform!;
         var t = go.Transform;
 
-        paper.Box("gi_rt_header").Height(22).ChildLeft(8)
-            .Text($"{EditorIcons.VectorSquare}  Rect Transform", font)
-            .TextColor(EditorTheme.Ink500)
-            .FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleLeft);
+        if (EditorGUI.UsesCompactInspectorStyle)
+        {
+            if (!SectionHeader(paper, font, "gi_rect_transform", EditorIcons.VectorSquare,
+                "Rect Transform", EditorTheme.Ink500, iconType: typeof(RectTransform)))
+                return;
+        }
+        else
+        {
+            paper.Box("gi_rt_header").Height(22).ChildLeft(8)
+                .Text($"{EditorIcons.VectorSquare}  Rect Transform", font)
+                .TextColor(EditorTheme.Ink500)
+                .FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleLeft);
+        }
 
         // Top block: 4x4 anchor preset grid on the left, position + size fields filling the rest.
         using (paper.Row("gi_rt_top").Height(UnitValue.Auto).RowBetween(8).Margin(4, 4, 2, 2).Enter())
@@ -754,7 +901,7 @@ public static class GameObjectInspector
         var euler = t.LocalEulerAngles;
         EditorGUI.Row(paper, "gi_rt_rot", "Rotation", () =>
         {
-            Origami.Float3Field(paper, "gi_rt_rot_vf", euler, v =>
+            DrawTransformVectorField(paper, "gi_rt_rot_vf", euler, v =>
             {
                 Undo.RecordGameObjectChange(go, "Change Rotation", t.LocalEulerAngles, v,
                     (g, x) =>
@@ -764,13 +911,13 @@ public static class GameObjectInspector
                     }, coalesce: true);
                 t.LocalEulerAngles = v;
                 rt.MarkLayoutDirty();
-            }).Show();
+            });
         });
 
         var scale = t.LocalScale;
         EditorGUI.Row(paper, "gi_rt_scale", "Scale", () =>
         {
-            Origami.Float3Field(paper, "gi_rt_scale_vf", scale, v =>
+            DrawTransformVectorField(paper, "gi_rt_scale_vf", scale, v =>
             {
                 Undo.RecordGameObjectChange(go, "Change Scale", t.LocalScale, v, (g, x) =>
                     {
@@ -780,7 +927,7 @@ public static class GameObjectInspector
                     coalesce: true);
                 t.LocalScale = v;
                 rt.MarkLayoutDirty();
-            }).Show();
+            });
         });
     }
 
@@ -1080,7 +1227,7 @@ public static class GameObjectInspector
     private static void DrawComponents(Paper paper, XEngine.Scribe.FontFile font, GameObject go, bool debug = false)
     {
         if (!Application.IsPlaying)
-            EnsureUniversalAdditionalData(go);
+            EnsureStandardAdditionalData(go);
 
         go.GetComponents(s_drawComponents);
 
@@ -1112,16 +1259,18 @@ public static class GameObjectInspector
                     // Presets: apply an existing preset or capture the current values as a new one.
                     var presetComp = comp;
                     ComponentHeaderButton(paper, UiId.Underscore(compId, "preset"), EditorIcons.Sliders, () =>
-                        BuildPresetMenu(paper, presetComp));
+                        BuildPresetMenu(paper, presetComp), unityIcon: "Preset");
 
                     ComponentHeaderButton(paper, UiId.Underscore(compId, "gear"), EditorIcons.EllipsisVertical, () =>
                         Origami.ContextMenu((float)paper.PointerPos.X, (float)paper.PointerPos.Y, b =>
-                            BuildComponentContextMenu(b, go, comp, capturedI)));
+                            BuildComponentContextMenu(b, go, comp, capturedI)),
+                        EditorGUI.UsesCompactInspectorStyle ? 4 : 0, unityIcon: "Popup");
                 },
                 onDragStart: () => DragDrop.StartDrag(new ComponentDragPayload(go, comp)),
                 enabledControl: () => Origami.Checkbox(paper, UiId.Underscore(compId, "en"), comp.Enabled,
                     v => { var old = comp.Enabled; var cId = comp.Identifier; Undo.RegisterAction("Toggle Component", () => { var c = Undo.FindComponent(cId); if (c != null) { c.Enabled = old; c.OnValidate(); } }, () => { var c = Undo.FindComponent(cId); if (c != null) { c.Enabled = v; c.OnValidate(); } }); comp.Enabled = v; comp.OnValidate(); })
-                    .Small().NoLabel().Show());
+                    .Small().NoLabel().Show(), iconType: comp.GetType(),
+                reorderGo: reorderZones ? go : null, reorderVisibleIdx: visibleIdx, reorderSelf: comp);
 
             if (expanded)
             {
@@ -1202,6 +1351,7 @@ public static class GameObjectInspector
             .Enter())
         {
             bool hovered = paper.IsParentHovered;
+            if (hovered) DragDrop.SetVisualMode(paper, DragVisualMode.Move);
             paper.Box(UiId.Underscore(UiId.Cat("gi_reorder_", insertIndex), "ln"))
                 .Width(UnitValue.Stretch()).Height(2)
                 .Margin(0, 0, 5, 5)
@@ -1216,11 +1366,13 @@ public static class GameObjectInspector
 
     /// <summary>
     /// Move <paramref name="comp"/> so it sits at <paramref name="insertBeforeVisible"/> among the
-    /// visible (non-hidden, non-RectTransform) components; Transform stays pinned at index 0.
-    /// Undoable.
+    /// visible (non-hidden, non-RectTransform) components. <see cref="GameObject._components"/>
+    /// does not contain <see cref="GameObject.Transform"/> (which is a separate field), so index 0
+    /// is valid unless a <see cref="RectTransform"/> occupies slot 0. Undoable.
     /// </summary>
-    private static void MoveComponentTo(GameObject go, MonoBehaviour comp, int insertBeforeVisible)
+    internal static bool MoveComponentTo(GameObject go, MonoBehaviour comp, int insertBeforeVisible)
     {
+        if (go == null || comp == null || comp is RectTransform) return false;
         var visible = new List<MonoBehaviour>();
         go.GetComponents(visible);
         for (int i = visible.Count - 1; i >= 0; i--)
@@ -1229,22 +1381,26 @@ public static class GameObjectInspector
                 visible.RemoveAt(i);
         }
 
-        int desired = insertBeforeVisible >= visible.Count
+        int clampedVisible = Math.Clamp(insertBeforeVisible, 0, visible.Count);
+        int desired = clampedVisible >= visible.Count
             ? go._components.Count
-            : go._components.IndexOf(visible[insertBeforeVisible]);
+            : go._components.IndexOf(visible[clampedVisible]);
         int oldIdx = go._components.IndexOf(comp);
-        if (desired < 0 || oldIdx < 0 || ReferenceEquals(comp, go.Transform)) return;
+        if (desired < 0 || oldIdx < 0) return false;
 
-        // Insertion positions above the dragged component land one slot earlier after removal.
+        // Insertion positions after the dragged component shift down one slot once it is removed.
+        int minIdx = go._components.Count > 0 && go._components[0] is RectTransform ? 1 : 0;
         int newIdx = oldIdx < desired ? desired - 1 : desired;
-        if (newIdx < 1) newIdx = 1;
-        if (newIdx == oldIdx) return;
+        newIdx = Math.Clamp(newIdx, minIdx, go._components.Count - 1);
+        if (newIdx == oldIdx) return false;
 
         var compId = comp.Identifier;
         Undo.RegisterAction("Move Component",
-            () => { var c = Undo.FindComponent(compId); c?.SetSiblingIndex(oldIdx); },
-            () => { var c = Undo.FindComponent(compId); c?.SetSiblingIndex(newIdx); });
+            () => { var c = Undo.FindComponent(compId); if (c != null) { c.SetSiblingIndex(oldIdx); EditorSceneManager.MarkDirty(); } },
+            () => { var c = Undo.FindComponent(compId); if (c != null) { c.SetSiblingIndex(newIdx); EditorSceneManager.MarkDirty(); } });
         comp.SetSiblingIndex(newIdx);
+        EditorSceneManager.MarkDirty();
+        return true;
     }
 
     private static void BuildComponentContextMenu(ContextBuilder builder, GameObject go, MonoBehaviour comp, int index)
@@ -1311,26 +1467,32 @@ public static class GameObjectInspector
         builder.Separator();
 
         var moveCompId = comp.Identifier;
+        int minMoveIdx = go._components.Count > 0 && go._components[0] is RectTransform ? 1 : 0;
         builder.Item(Loc.Get("inspector.move_up"), () =>
         {
-            if (index > 0)
+            if (index > minMoveIdx)
             {
                 var oldIdx = index; var newIdx = index - 1;
                 Undo.RegisterAction("Move Component Up",
-                    () => { var c = Undo.FindComponent(moveCompId); c?.SetSiblingIndex(oldIdx); },
-                    () => { var c = Undo.FindComponent(moveCompId); c?.SetSiblingIndex(newIdx); });
+                    () => { var c = Undo.FindComponent(moveCompId); if (c != null) { c.SetSiblingIndex(oldIdx); EditorSceneManager.MarkDirty(); } },
+                    () => { var c = Undo.FindComponent(moveCompId); if (c != null) { c.SetSiblingIndex(newIdx); EditorSceneManager.MarkDirty(); } });
                 comp.SetSiblingIndex(newIdx);
+                EditorSceneManager.MarkDirty();
             }
-        }, icon: EditorIcons.ArrowUp, enabled: index > 0);
+        }, icon: EditorIcons.ArrowUp, enabled: index > minMoveIdx);
 
         builder.Item(Loc.Get("inspector.move_down"), () =>
         {
-            var oldIdx = index; var newIdx = index + 1;
-            Undo.RegisterAction("Move Component Down",
-                () => { var c = Undo.FindComponent(moveCompId); c?.SetSiblingIndex(oldIdx); },
-                () => { var c = Undo.FindComponent(moveCompId); c?.SetSiblingIndex(newIdx); });
-            comp.SetSiblingIndex(newIdx);
-        }, icon: EditorIcons.ArrowDown);
+            if (index < go._components.Count - 1)
+            {
+                var oldIdx = index; var newIdx = index + 1;
+                Undo.RegisterAction("Move Component Down",
+                    () => { var c = Undo.FindComponent(moveCompId); if (c != null) { c.SetSiblingIndex(oldIdx); EditorSceneManager.MarkDirty(); } },
+                    () => { var c = Undo.FindComponent(moveCompId); if (c != null) { c.SetSiblingIndex(newIdx); EditorSceneManager.MarkDirty(); } });
+                comp.SetSiblingIndex(newIdx);
+                EditorSceneManager.MarkDirty();
+            }
+        }, icon: EditorIcons.ArrowDown, enabled: index < go._components.Count - 1);
 
         builder.Separator();
 
@@ -1433,23 +1595,85 @@ public static class GameObjectInspector
         }
     }
 
+    private static bool MaterialHeader(Paper paper, XEngine.Scribe.FontFile font, string id,
+        string title, Material material, Texture2D? thumbnail)
+    {
+        bool expanded = IsExpanded(id);
+        // Unity's IN BigTitle: 6px top + 21px title spacing + 18px controls + 5px bottom.
+        // The 32px preview spans both lines; the 10px inline margin precedes its 6px inset.
+        using (paper.Row(UiId.Underscore(id, "head")).Height(50).Margin(0, 0, 6, 4)
+            .Padding(16, 6, 6, 5).RowBetween(6)
+            .BackgroundColor(EditorTheme.IsLight ? EditorTheme.Neutral300 : Color.FromArgb(62, 62, 62)).Enter())
+        {
+            var icon = paper.Box(UiId.Underscore(id, "ico")).Size(32, 32)
+                .OnClick(id, (i, _) => ToggleSection(i));
+            if (thumbnail is { IsDisposed: false })
+                icon.OnPostLayout((handle, _) => DrawMaterialTitleThumbnail(paper, ref handle, thumbnail, 32));
+            else
+                icon.Text(EditorIcons.Palette, font).TextColor(EditorTheme.AccentText)
+                    .FontSize(24).Alignment(TextAlignment.MiddleCenter);
+            bool focused;
+            using (paper.Column(UiId.Underscore(id, "content")).Width(UnitValue.Stretch()).Height(39).Enter())
+            {
+                var click = paper.Row(UiId.Underscore(id, "hclick")).Height(18)
+                    .OnClick(id, (i, _) => ToggleSection(i));
+                focused = paper.IsElementFocused(click._handle.Data.ID);
+                using (click.Enter())
+                    paper.Box(UiId.Underscore(id, "title")).Width(UnitValue.Stretch()).Height(18).Clip().IsNotInteractable()
+                        .Text(title, font).FontSize(12)
+                        .TextColor(focused
+                            ? (EditorTheme.IsLight ? Color.FromArgb(18, 92, 178) : Color.FromArgb(129, 180, 255))
+                            : (EditorTheme.IsLight ? EditorTheme.Ink500 : Color.FromArgb(210, 210, 210)))
+                        .Alignment(TextAlignment.MiddleLeft);
+                paper.Box(UiId.Underscore(id, "gap")).Height(3).IsNotInteractable();
+                using (paper.Row(UiId.Underscore(id, "controls")).Height(18).StopEventPropagation().Enter())
+                    MaterialEditorGUI.DrawShader(paper, id, material, headerControl: true);
+            }
+            // Paper offsets SelfDirected children by parent Padding (16, 6), so (-14, 10) places
+            // the 13x18 disclosure caret cleanly in the left gutter beside the 32x32 thumbnail.
+            var fold = paper.Box(UiId.Underscore(id, "chev")).PositionType(PositionType.SelfDirected)
+                .Position(-14, 10).Size(13, 18).OnClick(id, (i, _) => ToggleSection(i));
+            int foldId = fold._handle.Data.ID;
+            fold.Icon(paper, EditorFoldoutIcons.Instance.GetIcon(expanded,
+                paper.IsElementHovered(foldId) && paper.IsPointerDown(PaperMouseBtn.Left),
+                focused || paper.IsElementFocused(foldId), paper.DisplayFramebufferScale.X),
+                EditorTheme.IsLight ? EditorTheme.Ink500 : Color.White, size: 13);
+        }
+        return expanded;
+    }
+
     private static void DrawEmbeddedMaterials(Paper paper, XEngine.Scribe.FontFile font, GameObject go)
     {
         CollectRendererMaterials(go, s_embeddedMaterials);
         if (s_embeddedMaterials.Count == 0) return;
+        MaterialEditorGUI.FlushDueSaves();
 
         EditorGUI.Divider(paper, "gi_sep_mats", 6f);
         for (int i = 0; i < s_embeddedMaterials.Count; i++)
         {
             Material mat = s_embeddedMaterials[i];
             string shaderName = mat.Shader != null ? mat.Shader.Name : "None";
-            string title = string.IsNullOrEmpty(mat.Name) ? shaderName : $"{mat.Name}  ({shaderName})";
+            bool unityInspector = EditorGUI.UsesCompactInspectorStyle;
+            string title = unityInspector
+                ? $"{(string.IsNullOrEmpty(mat.Name) ? "Material" : mat.Name)} (Material)"
+                : string.IsNullOrEmpty(mat.Name) ? shaderName : $"{mat.Name}  ({shaderName})";
             string sid = $"gi_mat_{go.Identifier}_{i}_{mat.AssetID:N}";
-            if (!SectionHeader(paper, font, sid, EditorIcons.Palette, title, EditorTheme.Ink500))
+            var thumbnail = unityInspector ? EditorAssetBackend.Instance?.GetThumbnailTexture(mat.AssetID) : null;
+            bool expanded = unityInspector ? MaterialHeader(paper, font, sid, title, mat, thumbnail)
+                : SectionHeader(paper, font, sid, EditorIcons.Palette, title, EditorTheme.Ink500);
+            if (!expanded)
                 continue;
 
-            using (paper.Column(UiId.Underscore(sid, "body")).Padding(8, 8, 4, 4).Enter())
-                MaterialEditorGUI.Draw(paper, sid, mat);
+            // Height(Auto) is mandatory inside ScrollView's Auto-height content column; default Stretch
+            // collapses the body to 0px and prevents scrolling to overflowing material properties.
+            using (paper.Column(UiId.Underscore(sid, "body"))
+                .Height(UnitValue.Auto)
+                .Padding(unityInspector ? 0f : 8f, unityInspector ? 0f : 8f, unityInspector ? 2f : 4f, 4f)
+                .Enter())
+            {
+                if (unityInspector) MaterialEditorGUI.DrawProperties(paper, sid, mat, showHeading: false);
+                else MaterialEditorGUI.Draw(paper, sid, mat);
+            }
         }
     }
 
@@ -1512,7 +1736,7 @@ public static class GameObjectInspector
 
         var barColor = isMissing ? Color.FromArgb(40, EditorTheme.Red300) : Color.FromArgb(40, EditorTheme.Purple400);
         var borderColor = isMissing ? EditorTheme.Red300 : EditorTheme.Purple300;
-        var textColor = isMissing ? EditorTheme.Red300 : EditorTheme.Purple400;
+        var textColor = isMissing ? EditorTheme.Red300 : (EditorTheme.IsLight ? EditorTheme.Blue300 : EditorTheme.AccentText);
 
         // Entire prefab section in a purple-tinted container
         using (paper.Column("gi_prefab_section")
@@ -1700,6 +1924,10 @@ public static class GameObjectInspector
     private static string _addComponentSearch = "";
     private static List<string> _addComponentNavStack = [];
     private static List<ComponentEntry>? _cachedComponents;
+    private static readonly List<ComponentEntry> _addComponentFiltered = new();
+    private static readonly List<ComponentEntry> _addComponentLeaves = new();
+    private static readonly HashSet<string> _addComponentSubfolderSet = new(StringComparer.Ordinal);
+    private static readonly List<string> _addComponentSubfolders = new();
 
     // Matches Origami's DropdownBuilder default popover cap (Widgets/Dropdown.cs), so the Add
     // Component popover scrolls the same way any other dropdown in the editor does.
@@ -1717,6 +1945,10 @@ public static class GameObjectInspector
         _cachedComponents = null;
         _addComponentTarget = null;
         _addComponentNavStack = [];
+        _addComponentFiltered.Clear();
+        _addComponentLeaves.Clear();
+        _addComponentSubfolderSet.Clear();
+        _addComponentSubfolders.Clear();
         // Hot-reload: the per-frame draw scratch list is only cleared at the start of the next
         // Draw call, but the reload GC loop runs before that - drop the last frame's live user
         // MonoBehaviours so they cannot pin the collectible ALC.
@@ -1781,7 +2013,7 @@ public static class GameObjectInspector
             .BackgroundColor(EditorTheme.Popover)
             .BorderColor(EditorTheme.BorderStrong).BorderWidth(1)
             .DropShadow(0, 14, 40, -6, EditorTheme.Shadow)
-            .Rounded(EditorTheme.Roundness + 2f)
+            .Rounded(EditorTheme.Roundness)
             .Padding(padX, padX, padY, padY)
             .ColBetween(searchGap)
             .HookToParent()
@@ -1812,12 +2044,18 @@ public static class GameObjectInspector
     // Flat, globally-filtered list shown while the search box has text (ignores current folder).
     private static void DrawAddComponentSearchResults(Paper paper, XEngine.Scribe.FontFile font, List<ComponentEntry> components)
     {
-        var filtered = components.Where(c =>
-            c.Name.Contains(_addComponentSearch, StringComparison.OrdinalIgnoreCase) ||
-            c.Path.Contains(_addComponentSearch, StringComparison.OrdinalIgnoreCase))
-            .ToList();
+        _addComponentFiltered.Clear();
+        for (int i = 0; i < components.Count; i++)
+        {
+            var c = components[i];
+            if (c.Name.Contains(_addComponentSearch, StringComparison.OrdinalIgnoreCase) ||
+                c.Path.Contains(_addComponentSearch, StringComparison.OrdinalIgnoreCase))
+            {
+                _addComponentFiltered.Add(c);
+            }
+        }
 
-        if (filtered.Count == 0)
+        if (_addComponentFiltered.Count == 0)
         {
             paper.Box("acp_empty").Height(40)
                 .Text(Loc.Get("popup.no_components"), font)
@@ -1826,8 +2064,8 @@ public static class GameObjectInspector
             return;
         }
 
-        for (int i = 0; i < filtered.Count; i++)
-            DrawComponentItem(paper, font, UiId.Cat("acp_item_", i), filtered[i]);
+        for (int i = 0; i < _addComponentFiltered.Count; i++)
+            DrawComponentItem(paper, font, UiId.Cat("acp_item_", i), _addComponentFiltered[i]);
     }
 
     // Unity-style click-to-navigate browser: the current folder's subfolders and components,
@@ -1843,7 +2081,7 @@ public static class GameObjectInspector
             using (paper.Row("acp_back")
                 .Height(EditorTheme.RowHeight)
                 .Hovered.BackgroundColor(EditorTheme.Hover).End()
-                .Rounded(6).ChildLeft(9).ChildRight(9).RowBetween(9)
+                .Rounded(EditorTheme.Roundness).ChildLeft(9).ChildRight(9).RowBetween(9)
                 .OnClick(0, (_, _) => _addComponentNavStack.RemoveAt(_addComponentNavStack.Count - 1))
                 .Enter())
             {
@@ -1864,7 +2102,7 @@ public static class GameObjectInspector
             using (paper.Row(UiId.Cat("acp_folder_", folder))
                 .Height(EditorTheme.RowHeight)
                 .Hovered.BackgroundColor(EditorTheme.Hover).End()
-                .Rounded(6).ChildLeft(9).ChildRight(9).RowBetween(9)
+                .Rounded(EditorTheme.Roundness).ChildLeft(9).ChildRight(9).RowBetween(9)
                 .OnClick(0, (_, _) => _addComponentNavStack.Add(captured))
                 .Enter())
             {
@@ -1903,14 +2141,16 @@ public static class GameObjectInspector
     // at a time regardless of how deep the full category path goes.
     private static (List<ComponentEntry> Leaves, List<string> Subfolders) SplitComponentLevel(List<ComponentEntry> components, string prefix)
     {
-        var leaves = new List<ComponentEntry>();
-        var subfolders = new HashSet<string>(StringComparer.Ordinal);
+        _addComponentLeaves.Clear();
+        _addComponentSubfolderSet.Clear();
+        _addComponentSubfolders.Clear();
 
-        foreach (var c in components)
+        for (int i = 0; i < components.Count; i++)
         {
+            var c = components[i];
             if (c.Category == prefix)
             {
-                leaves.Add(c);
+                _addComponentLeaves.Add(c);
                 continue;
             }
 
@@ -1919,13 +2159,14 @@ public static class GameObjectInspector
 
             string rel = prefix.Length > 0 ? c.Category[(prefix.Length + 1)..] : c.Category;
             int slash = rel.IndexOf('/');
-            subfolders.Add(slash < 0 ? rel : rel[..slash]);
+            string folder = slash < 0 ? rel : rel[..slash];
+            if (_addComponentSubfolderSet.Add(folder))
+                _addComponentSubfolders.Add(folder);
         }
 
-        var sortedSubfolders = subfolders.ToList();
-        sortedSubfolders.Sort(StringComparer.OrdinalIgnoreCase);
-        leaves.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-        return (leaves, sortedSubfolders);
+        _addComponentSubfolders.Sort(StringComparer.OrdinalIgnoreCase);
+        _addComponentLeaves.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+        return (_addComponentLeaves, _addComponentSubfolders);
     }
 
     private static void DrawComponentItem(Paper paper, XEngine.Scribe.FontFile font, string id, ComponentEntry comp)
@@ -1933,7 +2174,7 @@ public static class GameObjectInspector
         using (paper.Row(id)
             .Height(EditorTheme.RowHeight)
             .Hovered.BackgroundColor(EditorTheme.Hover).End()
-            .Rounded(6).ChildLeft(9).ChildRight(9).RowBetween(9)
+            .Rounded(EditorTheme.Roundness).ChildLeft(9).ChildRight(9).RowBetween(9)
             .OnClick(comp.Type, (type, _) =>
             {
                 if (_addComponentTarget != null)
@@ -1966,9 +2207,9 @@ public static class GameObjectInspector
         if (addedComp != null)
         {
             if (addedComp is Camera addedCamera)
-                UniversalAdditionalCameraData.GetOrAdd(addedCamera);
+                StandardAdditionalCameraData.GetOrAdd(addedCamera);
             else if (addedComp is Light addedLight)
-                UniversalAdditionalLightData.GetOrAdd(addedLight);
+                StandardAdditionalLightData.GetOrAdd(addedLight);
 
             // Preset Manager: newly added components pick up their type's default preset, if set.
             Presets.PresetUtility.ApplyDefaultTo(addedComp);
@@ -1993,9 +2234,9 @@ public static class GameObjectInspector
         go.AddComponent(instance);
 
         if (instance is Camera addedCamera)
-            UniversalAdditionalCameraData.GetOrAdd(addedCamera);
+            StandardAdditionalCameraData.GetOrAdd(addedCamera);
         else if (instance is Light addedLight)
-            UniversalAdditionalLightData.GetOrAdd(addedLight);
+            StandardAdditionalLightData.GetOrAdd(addedLight);
 
         var compId = instance.Identifier;
         var goId = go.Identifier;
@@ -2005,6 +2246,22 @@ public static class GameObjectInspector
             undo: () => { var g = Undo.FindGO(goId); if (g == null) return; var c = g.GetComponentByIdentifier(compId); if (c != null) g.RemoveComponent(c); },
             redo: () => { var g = Undo.FindGO(goId); if (g == null) return; var c = Echo.Serializer.Deserialize(serialized, compType) as MonoBehaviour; if (c != null) { c.Identifier = compId; g.AddComponent(c); } });
         return instance;
+    }
+
+    /// <summary>
+    /// Exposes the sorted [AddComponentMenu] catalog so the top-level Component menu shares the
+    /// exact same discovery, icons, and legacy-UI visibility filtering as the Inspector popup.
+    /// </summary>
+    internal static IReadOnlyList<(string Path, string Icon, Type Type)> GetAvailableComponentMenuEntries()
+    {
+        _cachedComponents ??= GatherComponents();
+        var list = new List<(string Path, string Icon, Type Type)>(_cachedComponents.Count);
+        for (int i = 0; i < _cachedComponents.Count; i++)
+        {
+            var c = _cachedComponents[i];
+            list.Add((c.Path, c.Icon, c.Type));
+        }
+        return list;
     }
 
     private static List<ComponentEntry> GatherComponents()

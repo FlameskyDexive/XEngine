@@ -35,6 +35,7 @@ internal static class FbxBlendShapeMapper
     {
         // channelId -> (geometry, index of this channel's blend shape within the geometry).
         var channelTargets = new Dictionary<long, ChannelTarget>();
+        if (!ctx.Settings.ImportBlendShapes) return channelTargets;
         var perGeometryCount = new Dictionary<long, int>();
 
         foreach (var bs in doc.Objects.Values)
@@ -100,11 +101,16 @@ internal static class FbxBlendShapeMapper
 
         // Create one IntermediateBlendShape per affected IntermediateMesh.
         var blendShapes = new IntermediateBlendShape[geoMapping.MeshCount];
+        // Unity reads the channel property, not the legacy DeformPercent child node.
+        // This is the renderer's rest pose; animated weight curves remain independent.
+        float defaultWeight = ctx.Settings.ImportBlendShapeDeformPercent
+            ? (float)channel.Properties.GetDoubleOr("DeformPercent", 0d) : 0f;
         for (int m = 0; m < geoMapping.MeshCount; m++)
         {
             blendShapes[m] = new IntermediateBlendShape
             {
                 Name = string.IsNullOrEmpty(channel.Name) ? $"BlendShape_{channel.Id}" : channel.Name,
+                DefaultWeight = defaultWeight,
             };
         }
 
@@ -136,6 +142,13 @@ internal static class FbxBlendShapeMapper
             var meshNormalDeltas = hasNormalDeltas
                 ? Enumerable.Range(0, geoMapping.MeshCount).Select(m => new Float3[scene.Meshes[geoMapping.FirstMeshIndex + m].Positions.Count]).ToArray()
                 : null;
+            bool[][]? normalTargets = null;
+            if (ctx.Settings.SourceBlendShapeNormals is { Mode: 0, BaseMode: 0 })
+            {
+                normalTargets = new bool[geoMapping.MeshCount][];
+                for (int m = 0; m < normalTargets.Length; m++)
+                    normalTargets[m] = new bool[scene.Meshes[geoMapping.FirstMeshIndex + m].Positions.Count];
+            }
 
             for (int i = 0; i < sparseIndexes.Length; i++)
             {
@@ -156,6 +169,7 @@ internal static class FbxBlendShapeMapper
                     if ((uint)localMesh >= (uint)geoMapping.MeshCount) continue;
                     meshDeltas[localMesh][vIdx] = d;
                     if (meshNormalDeltas is not null) meshNormalDeltas[localMesh][vIdx] = dn;
+                    if (normalTargets is not null) normalTargets[localMesh][vIdx] = true;
                 }
             }
 
@@ -167,6 +181,7 @@ internal static class FbxBlendShapeMapper
                     Weight = weight,
                     DeltaPositions = meshDeltas[m],
                     DeltaNormals = meshNormalDeltas?[m],
+                    NormalTargets = normalTargets?[m],
                 });
             }
         }

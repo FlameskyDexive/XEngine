@@ -164,16 +164,26 @@ public class GpuAnimatedCrowd : MonoBehaviour
         }
         _properties.SetTexture("_ClipTex", _clipTable);
 
-        if (_whiteTexture == null)
+        bool hasAuthoredMainTex = target != null
+            && target._properties._textures.TryGetValue("_MainTex", out AssetRef<Texture2D> mainTexRef)
+            && mainTexRef.Res != null;
+        if (!hasAuthoredMainTex)
         {
-            _whiteTexture = new Texture2D(1, 1, false, TextureImageFormat.Color4b);
-            _whiteTexture.SetTextureFilters(TextureMin.Nearest, TextureMag.Nearest);
-            Graphics.SetWrapS(_whiteTexture.Handle, TextureWrap.ClampToEdge);
-            Graphics.SetWrapT(_whiteTexture.Handle, TextureWrap.ClampToEdge);
-            var white = new byte[] { 255, 255, 255, 255 };
-            unsafe { fixed (byte* ptr = white) _whiteTexture.SetDataPtr(ptr, 0, 0, 1, 1); }
+            if (_whiteTexture == null)
+            {
+                _whiteTexture = new Texture2D(1, 1, false, TextureImageFormat.Color4b);
+                _whiteTexture.SetTextureFilters(TextureMin.Nearest, TextureMag.Nearest);
+                Graphics.SetWrapS(_whiteTexture.Handle, TextureWrap.ClampToEdge);
+                Graphics.SetWrapT(_whiteTexture.Handle, TextureWrap.ClampToEdge);
+                var white = new byte[] { 255, 255, 255, 255 };
+                unsafe { fixed (byte* ptr = white) _whiteTexture.SetDataPtr(ptr, 0, 0, 1, 1); }
+            }
+            _properties.SetTexture("_MainTex", _whiteTexture);
         }
-        _properties.SetTexture("_MainTex", _whiteTexture);
+        else
+        {
+            _properties._textures.Remove("_MainTex");
+        }
     }
 
     private void RebuildInstances(BakedGpuAnimation asset)

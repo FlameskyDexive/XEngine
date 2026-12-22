@@ -25,7 +25,14 @@ public class SkinnedMeshRenderable : IRenderable
     private AABB _worldBounds;
     private Float4x4? _worldToObject;
     private uint _renderingLayerMask;
+    private ShadowCastingMode _shadowCastingMode;
+    private bool _receiveShadows;
+    private ulong _shadowCasterVersion;
     internal Float4x4[]? SkinMatrices { get; set; }
+    private InstanceData[]? _paletteInstanceData;
+    private bool _hasPaletteInstanceData;
+    private SkinnedPaletteAtlas? _paletteAtlas;
+    private SkinnedMeshRenderer? _standaloneUploader;
 
     /// <summary>★ N7 — Active morph layers (layerIndex, weight) resolved by the owning SMR this
     /// frame; consumed by <see cref="SkinnedInstanceBatch"/> to build the per-instance morph
@@ -33,7 +40,7 @@ public class SkinnedMeshRenderable : IRenderable
     /// same frame's batch/draw. Null when the mesh has no active morphs.</summary>
     internal List<Float4>? MorphActiveLayers { get; set; }
 
-    public SkinnedMeshRenderable(Mesh mesh, Material material, Float4x4 matrix, int layerIndex, AABB worldBounds, PropertyState? propertyBlock = null, int subMeshIndex = -1, uint renderingLayerMask = 0xFFu)
+    public SkinnedMeshRenderable(Mesh mesh, Material material, Float4x4 matrix, int layerIndex, AABB worldBounds, PropertyState? propertyBlock = null, int subMeshIndex = -1, uint renderingLayerMask = 0xFFu, ShadowCastingMode shadowCastingMode = ShadowCastingMode.On, bool receiveShadows = true)
     {
         _mesh = mesh;
         _material = material;
@@ -43,12 +50,16 @@ public class SkinnedMeshRenderable : IRenderable
         _properties = propertyBlock ?? new();
         _subMeshIndex = subMeshIndex;
         _renderingLayerMask = renderingLayerMask;
+        _shadowCastingMode = shadowCastingMode;
+        _receiveShadows = receiveShadows;
     }
 
     /// <summary>Re-arms a cached instance for this frame's collect (see
     /// <see cref="MeshRenderable.Reset"/> for the lifetime contract).</summary>
     internal void Reset(Mesh mesh, Material material, in Float4x4 matrix, int layerIndex, in AABB worldBounds,
-        PropertyState properties, int subMeshIndex, uint renderingLayerMask)
+        PropertyState properties, int subMeshIndex, uint renderingLayerMask,
+        ShadowCastingMode shadowCastingMode = ShadowCastingMode.On, bool receiveShadows = true,
+        ulong shadowCasterVersion = 0)
     {
         _mesh = mesh;
         _material = material;
@@ -59,11 +70,38 @@ public class SkinnedMeshRenderable : IRenderable
         _subMeshIndex = subMeshIndex;
         _worldToObject = null;
         _renderingLayerMask = renderingLayerMask;
+        _shadowCastingMode = shadowCastingMode;
+        _receiveShadows = receiveShadows;
+        _shadowCasterVersion = shadowCasterVersion;
+        _hasPaletteInstanceData = false;
+        _paletteAtlas = null;
+        _standaloneUploader = null;
+    }
+
+    internal void AssignPalette(Texture2D texture, int row, int boneCount, SkinnedPaletteAtlas atlas)
+    {
+        _paletteAtlas = atlas;
+        _paletteInstanceData ??= new InstanceData[1];
+        _paletteInstanceData[0] = new InstanceData(_transform, Color.White, new Float4(row, 0, 0, 0));
+        _hasPaletteInstanceData = true;
+        _properties.SetTexture("boneMatrixTexture", texture);
+        _properties.SetInt("boneCount", boneCount);
+    }
+
+    internal void AssignStandaloneUploader(SkinnedMeshRenderer uploader) => _standaloneUploader = uploader;
+
+    internal void EncodePaletteUpload(CommandBuffer cmd)
+    {
+        _paletteAtlas?.EncodeUpload(cmd);
+        _standaloneUploader?.EncodeStandaloneUploads(cmd);
     }
 
     public Material GetMaterial() => _material;
     public int GetLayer() => _layerIndex;
     public uint GetRenderingLayerMask() => _renderingLayerMask;
+    public ShadowCastingMode ShadowCastingMode => _shadowCastingMode;
+    public bool ReceiveShadows => _receiveShadows;
+    public ulong ShadowCasterVersion => _shadowCasterVersion;
     public GameObject? GetOwner() => _owner;
 
     /// <summary>★ M7 — Records the scene object this proxy draws for (selection outline, editor tooling).</summary>
@@ -81,7 +119,7 @@ public class SkinnedMeshRenderable : IRenderable
         mesh = _mesh;
         properties = _properties;
         model = _transform;
-        instanceData = null;
+        instanceData = _hasPaletteInstanceData ? _paletteInstanceData : null;
     }
 
     public int GetSubMeshIndex() => _subMeshIndex;

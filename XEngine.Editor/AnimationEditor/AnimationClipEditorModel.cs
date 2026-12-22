@@ -39,7 +39,7 @@ public partial class AnimationClipEditorModel
     public readonly List<AnimationClip> AvailableClips = new();
 
     /// <summary>True when the open clip is a model sub-asset (edit via Duplicate to edit).</summary>
-    public bool ClipIsReadOnly { get; private set; }
+    public bool ClipIsReadOnly => Clip is { } clip && (clip.IsDisposed || AnimationWindowBinding.IsReadOnlyClip(clip));
 
     /// <summary>Root is selected but has no Animator/AnimationComponent and no clip — show Create.</summary>
     public bool NeedsCreatePrompt =>
@@ -75,17 +75,25 @@ public partial class AnimationClipEditorModel
     /// <summary>Visible time range (seconds). Defaults to [0, clip duration].</summary>
     public float ViewStartTime;
     public float ViewEndTime = 1f;
+    // The window uses shownAreaInsideMargins, while model-only callers retain zero inset.
+    internal float TimeViewMargin;
+    internal int FramingRevision { get; private set; }
+    internal bool FrameOnlySelected { get; private set; }
+    internal float TimeInset(float width) => Math.Min(TimeViewMargin, Math.Max(0, (width - 1) * .5f));
+    internal float TimePixelSpan(float width) => Math.Max(1, width - TimeInset(width) * 2);
 
     public bool HasKeyframeSelection => SelectedKeys.Count > 0 || !float.IsNaN(SelectedKeyframeTime);
 
-    /// <summary>Clip ticks-per-second, or 30 when unset.</summary>
-    public float FrameRate => Clip != null && Clip.TicksPerSecond > 0f ? Clip.TicksPerSecond : 30f;
+    /// <summary>Nominal source rate, or the explicit 30 FPS editor convention when unknown.</summary>
+    public float FrameRate => AnimationFrameTime.Rate(Clip);
 
     public void SetClip(AnimationClip? clip)
     {
+        FramingRevision++; FrameOnlySelected = false;
         Clip = clip;
-        ClipIsReadOnly = AnimationWindowBinding.IsReadOnlyClip(clip);
         SelectedBonePath = null;
+        SelectedTypeName = SelectedProperty = "";
+        _genericObserved.Clear(); _shapesObserved.Clear(); ScalarStructureRevision++;
         SelectedChannel = Channel.Position;
         SelectedKeyframeIndex = -1;
         SelectedKeyframeTime = float.NaN;
@@ -132,20 +140,21 @@ public partial class AnimationClipEditorModel
     /// <summary>Time → screen X in [0, width]. Clamped to the view range; out-of-range times map outside [0,width].</summary>
     public float TimeToScreenX(float time, float width)
     {
-        float span = ViewEndTime - ViewStartTime;
-        if (span <= 0f) return 0f;
-        return (time - ViewStartTime) / span * width;
+        double span = (double)ViewEndTime - ViewStartTime;
+        if (!double.IsFinite(span) || span <= 0) return 0f;
+        return TimeInset(width) + (float)(((double)time - ViewStartTime) / span * TimePixelSpan(width));
     }
 
     /// <summary>Screen X → time.</summary>
     public float ScreenXToTime(float x, float width)
     {
         if (width <= 0f) return ViewStartTime;
-        return ViewStartTime + x / width * (ViewEndTime - ViewStartTime);
+        return (float)(ViewStartTime + (double)(x - TimeInset(width)) / TimePixelSpan(width) * ((double)ViewEndTime - ViewStartTime));
     }
 
     public void FrameAll()
     {
+        FramingRevision++; FrameOnlySelected = false;
         ViewStartTime = 0f;
         ViewEndTime = Clip != null && Clip.Duration > 0f ? Clip.Duration : 1f;
         BumpVisual();
@@ -154,36 +163,32 @@ public partial class AnimationClipEditorModel
     /// <summary>Zoom the view around <paramref name="anchorTime"/>. Factor &gt; 1 zooms out.</summary>
     public void ZoomView(float factor, float anchorTime)
     {
-        float span = ViewEndTime - ViewStartTime;
-        if (span <= 0f) span = 1f;
-        if (factor <= 0f) return;
-        float newSpan = span * factor;
-        if (newSpan < MinViewSpan) newSpan = MinViewSpan;
-        if (newSpan > MaxViewSpan) newSpan = MaxViewSpan;
-        float t = (anchorTime - ViewStartTime) / span;
-        if (t < 0f) t = 0f;
-        else if (t > 1f) t = 1f;
-        ViewStartTime = anchorTime - t * newSpan;
-        ViewEndTime = ViewStartTime + newSpan;
+        double span = (double)ViewEndTime - ViewStartTime;
+        if (!double.IsFinite(span) || span <= 0 || !float.IsFinite(factor) || factor <= 0 || !float.IsFinite(anchorTime)) return;
+        double newSpan = Math.Clamp(span * factor, MinViewSpan, MaxViewSpan);
+        double t = Math.Clamp(((double)anchorTime - ViewStartTime) / span, 0, 1);
+        float start = (float)Math.Clamp(anchorTime - t * newSpan, -float.MaxValue, (double)float.MaxValue - newSpan);
+        float end = (float)(start + newSpan);
+        if (start >= end) return;
+        ViewStartTime = start; ViewEndTime = end;
         BumpVisual();
     }
 
     public void PanView(float deltaTime)
     {
-        ViewStartTime += deltaTime;
-        ViewEndTime += deltaTime;
+        double span = (double)ViewEndTime - ViewStartTime;
+        if (!double.IsFinite(span) || span <= 0 || !float.IsFinite(deltaTime)) return;
+        double low = Math.Clamp((double)ViewStartTime + deltaTime, -float.MaxValue, (double)float.MaxValue - span);
+        float start = (float)low, end = (float)(low + span);
+        if (start >= end) return;
+        ViewStartTime = start; ViewEndTime = end;
         BumpVisual();
     }
 
     /// <summary>Step <paramref name="time"/> by whole frames. Direction is -1 / 0 / +1.</summary>
     public float StepFrame(float time, int direction)
     {
-        float fps = FrameRate;
-        float frame = MathF.Round(time * fps) + direction;
-        if (frame < 0f) frame = 0f;
-        float max = Clip != null && Clip.Duration > 0f ? Clip.Duration * fps : frame;
-        if (frame > max) frame = max;
-        return frame / fps;
+        return AnimationFrameTime.Step(time, direction, FrameRate, Clip?.Duration ?? 0f);
     }
 
     public static int ComponentCount(Channel channel) => channel switch
@@ -293,16 +298,18 @@ public partial class AnimationClipEditorModel
     }
 
     /// <summary>Hit-test across every component of the channel. <paramref name="index"/> is on the first curve when it has a matching key.</summary>
-    public bool TryHitKeyframe(string bonePath, Channel channel, float time, float radius, out int index, out float keyTime)
+    public bool TryHitKeyframe(string bonePath, Channel channel, float time, float radius, out int index, out float keyTime, string typeName = "", string property = "")
     {
         index = -1;
         keyTime = float.NaN;
         if (Clip == null) return false;
-        if (channel == Channel.BlendShape)
+        if (channel is Channel.Generic or Channel.BlendShape)
         {
-            // Blend-shape tracks have no AnimBone; their key ops carry the shape name in
-            // Property and route through AddBlendShapeProperty / the blendshape branches below.
-            return false;
+            var scalar = ResolveScalar(bonePath, channel, typeName, property); if (scalar == null) return false;
+            float scalarBestDistance = radius;
+            for (int i = 0; i < scalar.Keys.Count; i++)
+            { float distance = MathF.Abs(scalar.Keys[i].Position - time); if (distance < scalarBestDistance) { scalarBestDistance = distance; index = i; keyTime = scalar.Keys[i].Position; } }
+            return index >= 0;
         }
         var bone = Clip.GetBone(bonePath);
         if (bone == null) return false;
@@ -351,6 +358,7 @@ public partial class AnimationClipEditorModel
             SelectedKeys.Add(key);
 
         SelectedBonePath = bonePath;
+        SelectedTypeName = typeName ?? ""; SelectedProperty = property ?? "";
         SelectedChannel = channel;
         SelectedKeyframeIndex = index;
         SelectedKeyframeTime = time;
@@ -370,12 +378,13 @@ public partial class AnimationClipEditorModel
         BumpVisual();
     }
 
-    public bool IsKeySelected(string bonePath, Channel channel, float time)
+    public bool IsKeySelected(string bonePath, Channel channel, float time, string typeName = "", string property = "")
     {
         for (int i = 0; i < SelectedKeys.Count; i++)
         {
             KeyRef k = SelectedKeys[i];
-            if (k.Channel == channel && Near(k.Time, time) && k.BonePath == bonePath)
+            if (k.Channel == channel && Near(k.Time, time) && k.BonePath == bonePath
+                && (channel is not (Channel.Generic or Channel.BlendShape) || (k.TypeName == typeName && k.Property == property)))
                 return true;
         }
         return false;
@@ -396,9 +405,7 @@ public partial class AnimationClipEditorModel
     /// <summary>Round <paramref name="time"/> to the nearest whole frame.</summary>
     public float SnapToFrame(float time)
     {
-        if (time < 0f) time = 0f;
-        float fps = FrameRate;
-        return MathF.Round(time * fps) / fps;
+        return AnimationFrameTime.Snap(time, FrameRate);
     }
 
     public static string BoneCollapseId(string bonePath) => "b:" + bonePath;
@@ -454,7 +461,7 @@ public partial class AnimationClipEditorModel
                 BonePath = path,
                 Channel = Channel.Position,
                 Component = -1,
-                Label = path,
+                Label = string.IsNullOrEmpty(path) ? "(Root)" : path,
                 Depth = 0,
                 HasChildren = true,
                 Expanded = boneOpen,
@@ -622,6 +629,7 @@ public partial class AnimationClipEditorModel
         {
             KeyRef last = SelectedKeys[SelectedKeys.Count - 1];
             SelectedBonePath = last.BonePath;
+            SelectedTypeName = last.TypeName; SelectedProperty = last.Property;
             SelectedChannel = last.Channel;
             SelectedKeyframeTime = last.Time;
             SelectedKeyframeIndex = 0;
@@ -652,10 +660,10 @@ public partial class AnimationClipEditorModel
             float t = k.Time + deltaTime;
             if (snap) t = SnapToFrame(t);
             if (t < 0f) t = 0f;
-            if (MoveKeyframe(k.BonePath, k.Channel, k.Time, t, updateSelection: false))
+            if (MoveKeyframe(k.BonePath, k.Channel, k.Time, t, updateSelection: false, k.TypeName, k.Property))
             {
                 any = true;
-                moved.Add(new KeyRef(k.BonePath, k.Channel, t));
+                moved.Add(new KeyRef(k.BonePath, k.Channel, t, k.TypeName, k.Property));
             }
             else
                 moved.Add(k);
@@ -670,6 +678,7 @@ public partial class AnimationClipEditorModel
         {
             KeyRef last = SelectedKeys[SelectedKeys.Count - 1];
             SelectedBonePath = last.BonePath;
+            SelectedTypeName = last.TypeName; SelectedProperty = last.Property;
             SelectedChannel = last.Channel;
             SelectedKeyframeTime = last.Time;
         }
@@ -735,13 +744,12 @@ public partial class AnimationClipEditorModel
         if (Clip == null || SelectedBonePath == null || !HasKeyframeSelection)
             return false;
         return RemoveKeyframe(SelectedBonePath, SelectedChannel, SelectedKeyframeTime,
-            SelectedKeys.Count > 0 ? SelectedKeys[0].TypeName : "",
-            SelectedKeys.Count > 0 ? SelectedKeys[0].Property : "");
+            SelectedTypeName, SelectedProperty);
     }
 
     public bool RemoveKeyframe(string bonePath, Channel channel, float time, string typeName = "", string property = "")
     {
-        if (Clip == null) return false;
+        if (Clip == null || ClipIsReadOnly || !float.IsFinite(time)) return false;
         if (channel == Channel.BlendShape)
         {
             var t = Clip.FindBlendShapeTrack(bonePath, property);
@@ -749,7 +757,7 @@ public partial class AnimationClipEditorModel
             int bsIdx = IndexOfKeyNear(t.Weight, time);
             if (bsIdx < 0) return false;
             t.Weight.Keys.RemoveAt(bsIdx);
-            if (SelectedChannel == Channel.BlendShape && Near(SelectedKeyframeTime, time))
+            if (SelectedBonePath == bonePath && SelectedChannel == Channel.BlendShape && SelectedProperty == property && Near(SelectedKeyframeTime, time))
                 ClearKeyframeSelection();
             BumpContent();
             return true;
@@ -761,7 +769,7 @@ public partial class AnimationClipEditorModel
             int idx = IndexOfKeyNear(g.Curve, time);
             if (idx < 0) return false;
             g.Curve.Keys.RemoveAt(idx);
-            if (SelectedChannel == Channel.Generic && Near(SelectedKeyframeTime, time))
+            if (SelectedBonePath == bonePath && SelectedChannel == Channel.Generic && SelectedTypeName == typeName && SelectedProperty == property && Near(SelectedKeyframeTime, time))
                 ClearKeyframeSelection();
             BumpContent();
             return true;
@@ -792,9 +800,21 @@ public partial class AnimationClipEditorModel
     }
 
     /// <summary>Moves every component key at <paramref name="fromTime"/> to <paramref name="toTime"/>.</summary>
-    public bool MoveKeyframe(string bonePath, Channel channel, float fromTime, float toTime, bool updateSelection = true)
+    public bool MoveKeyframe(string bonePath, Channel channel, float fromTime, float toTime, bool updateSelection = true, string typeName = "", string property = "")
     {
-        if (Clip == null) return false;
+        if (Clip == null || ClipIsReadOnly || !float.IsFinite(fromTime) || !float.IsFinite(toTime)) return false;
+        if (channel is Channel.Generic or Channel.BlendShape)
+        {
+            var scalar = ResolveScalar(bonePath, channel, typeName, property);
+            int index = IndexOfKeyNear(scalar, fromTime); if (index < 0) return false;
+            toTime = MathF.Max(0, toTime);
+            var movedKey = scalar!.Keys[index].WithPosition(toTime);
+            if (channel == Channel.Generic && IsBooleanBinding(bonePath, typeName, property)) movedKey.Value = AnimationScalarBinding.KeyValue(movedKey.Value);
+            scalar.Keys[index] = movedKey; scalar.RecalculateNonFreeTangents();
+            ExpandDuration(toTime); BumpContent();
+            if (updateSelection) SelectKeyframe(bonePath, channel, IndexOfKeyNear(scalar, toTime), toTime, 0, false, typeName, property);
+            return true;
+        }
         var bone = Clip.GetBone(bonePath);
         if (bone == null) return false;
         if (toTime < 0f) toTime = 0f;
@@ -823,9 +843,16 @@ public partial class AnimationClipEditorModel
         return true;
     }
 
-    public bool SetKeyframeValue(string bonePath, Channel channel, float time, int component, float value)
+    public bool SetKeyframeValue(string bonePath, Channel channel, float time, int component, float value, string typeName = "", string property = "")
     {
-        if (Clip == null) return false;
+        if (Clip == null || ClipIsReadOnly || !float.IsFinite(value)) return false;
+        if (channel is Channel.Generic or Channel.BlendShape)
+        {
+            var scalar = ResolveScalar(bonePath, channel, typeName, property);
+            int index = IndexOfKeyNear(scalar, time); if (index < 0 || component != 0) return false;
+            scalar!.Keys[index].Value = channel == Channel.Generic && IsBooleanBinding(bonePath, typeName, property) ? AnimationScalarBinding.KeyValue(value) : value;
+            scalar.RecalculateNonFreeTangents(); BumpContent(); return true;
+        }
         var bone = Clip.GetBone(bonePath);
         if (bone == null) return false;
         var tmp = new AnimationCurve?[4];
@@ -841,10 +868,16 @@ public partial class AnimationClipEditorModel
         return true;
     }
 
-    public bool TryGetKeyframeValue(string bonePath, Channel channel, float time, int component, out float value)
+    public bool TryGetKeyframeValue(string bonePath, Channel channel, float time, int component, out float value, string typeName = "", string property = "")
     {
         value = 0f;
         if (Clip == null) return false;
+        if (channel is Channel.Generic or Channel.BlendShape)
+        {
+            var scalar = ResolveScalar(bonePath, channel, typeName, property);
+            int index = IndexOfKeyNear(scalar, time); if (index < 0 || component != 0) return false;
+            value = scalar!.Keys[index].Value; return true;
+        }
         var bone = Clip.GetBone(bonePath);
         if (bone == null) return false;
         var tmp = new AnimationCurve?[4];
@@ -861,7 +894,7 @@ public partial class AnimationClipEditorModel
     /// <summary>Creates missing TRS curves on an existing bone and keys them at <paramref name="time"/>.</summary>
     public bool AddProperty(string bonePath, Channel channel, float time)
     {
-        if (Clip == null) return false;
+        if (Clip is not { IsDisposed: false } || ClipIsReadOnly || !float.IsFinite(time)) return false;
         var bone = Clip.GetBone(bonePath);
         if (bone == null) return false;
         EnsureCurves(bone, channel);

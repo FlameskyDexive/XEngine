@@ -24,6 +24,15 @@ namespace XEngine.Editor.Inspector;
 [CustomAssetEditor(typeof(PluginAsset))]
 public class PluginAssetEditor : AssetImporterEditor
 {
+    public override AssetInspectorCapabilities Capabilities => new(
+        CanEdit: true,
+        HasImporterSettings: true,
+        SupportsSubAssets: false,
+        SupportsMultiEdit: false,
+        SupportsPreview: false,
+        PreviewKind: AssetPreviewKind.None,
+        ThumbnailKind: AssetPreviewKind.None);
+
     private enum PluginCpu { AnyCPU, x64, arm64 }
 
     private EchoObject? _settings;

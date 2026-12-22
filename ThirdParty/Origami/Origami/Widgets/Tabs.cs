@@ -20,6 +20,8 @@ public enum TabsStyle
     Underline,
     /// <summary>Rounded pills inside a padded track (prototype <c>.w2tabpills</c>).</summary>
     Pills,
+    /// <summary>Joined compact rectangular segments, as used by editor importer toolbars.</summary>
+    Segmented,
 }
 
 /// <summary>
@@ -28,7 +30,7 @@ public enum TabsStyle
 /// Construct via <c>Origami.Tabs</c>; add tabs with <see cref="Tab(string)"/> overloads; call
 /// <see cref="Show"/>.
 /// </summary>
-public sealed class TabsBuilder
+public sealed partial class TabsBuilder
 {
     private readonly Paper _paper;
     private readonly string _id;
@@ -61,6 +63,7 @@ public sealed class TabsBuilder
     public TabsBuilder Style(TabsStyle s) { _style = s; return this; }
     public TabsBuilder Underline() { _style = TabsStyle.Underline; return this; }
     public TabsBuilder Pills() { _style = TabsStyle.Pills; return this; }
+    public TabsBuilder Segmented() { _style = TabsStyle.Segmented; return this; }
     public TabsBuilder Height(float h) { _height = MathF.Max(20, h); return this; }
     public TabsBuilder Width(UnitValue w) { _width = w; return this; }
 
@@ -85,6 +88,11 @@ public sealed class TabsBuilder
     {
         if (_items.Count == 0) return;
         var metrics = _theme.Metrics;
+        if (_style == TabsStyle.Segmented)
+        {
+            ShowSegmented();
+            return;
+        }
         var font = _theme.Font;
         bool isDefault = _variant == OrigamiVariant.Default;
         bool isSubtle = _variant == OrigamiVariant.Subtle;

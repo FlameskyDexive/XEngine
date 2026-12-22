@@ -11,15 +11,42 @@ namespace XEngine.Editor.Build.Android;
 
 internal static class AndroidRuntimePayloadBuilder
 {
+    private const string PrebuiltPayloadSubdir = "payloads";
+    private const string AndroidPayloadSubdir = "android";
+
     internal static async Task<string> BuildAsync(
         string searchRoot,
         string outputDirectory,
         string runtimeIdentifier,
         AndroidToolchainSnapshot toolchain,
         CancellationToken cancellationToken = default)
+        => await BuildAsync(
+            searchRoot,
+            outputDirectory,
+            runtimeIdentifier,
+            toolchain,
+            editorDirectory: Path.GetDirectoryName(typeof(AndroidRuntimePayloadBuilder).Assembly.Location),
+            cancellationToken).ConfigureAwait(false);
+
+    internal static async Task<string> BuildAsync(
+        string searchRoot,
+        string outputDirectory,
+        string runtimeIdentifier,
+        AndroidToolchainSnapshot toolchain,
+        string? editorDirectory,
+        CancellationToken cancellationToken = default)
     {
-        string projectPath = FindRuntimeProject(searchRoot);
         Directory.CreateDirectory(outputDirectory);
+        string? prebuiltDirectory = ResolvePrebuiltPayloadDirectory(editorDirectory, runtimeIdentifier);
+        if (prebuiltDirectory != null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CopyDirectory(prebuiltDirectory, outputDirectory);
+            EnsurePayloadComplete(outputDirectory);
+            return outputDirectory;
+        }
+
+        string projectPath = FindRuntimeProject(searchRoot, editorDirectory);
         var runner = new AndroidToolchainProcessRunner();
         string[] arguments =
         [
@@ -49,17 +76,84 @@ internal static class AndroidRuntimePayloadBuilder
             throw new InvalidOperationException(
                 "Android-target XEngine.Runtime build failed:" + Environment.NewLine + output);
         }
-        if (!File.Exists(Path.Combine(outputDirectory, "XEngine.Runtime.dll")) ||
-            !File.Exists(Path.Combine(outputDirectory, "XEngine.Runtime.deps.json")))
-        {
-            throw new InvalidDataException("Android Runtime build completed without its managed payload.");
-        }
+        EnsurePayloadComplete(outputDirectory);
         return outputDirectory;
     }
 
-    internal static string FindRuntimeProject(string searchRoot)
+    internal static string? ResolvePrebuiltPayloadDirectory(string? editorDirectory, string runtimeIdentifier)
     {
-        string? directory = Path.GetFullPath(searchRoot);
+        if (string.IsNullOrWhiteSpace(editorDirectory) || string.IsNullOrWhiteSpace(runtimeIdentifier))
+            return null;
+
+        string fullEditorDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(editorDirectory));
+        string direct = Path.Combine(fullEditorDir, PrebuiltPayloadSubdir, AndroidPayloadSubdir, runtimeIdentifier);
+        if (HasPayloadFiles(direct))
+            return direct;
+
+        // Inside a macOS .app bundle, non-code payload data lives under Contents/Resources/ so
+        // codesign --deep does not misclassify versioned directories as nested code bundles.
+        if (string.Equals(Path.GetFileName(fullEditorDir), "MacOS", StringComparison.Ordinal) &&
+            Path.GetDirectoryName(fullEditorDir) is { } contentsDir &&
+            string.Equals(Path.GetFileName(contentsDir), "Contents", StringComparison.Ordinal))
+        {
+            string resources = Path.Combine(contentsDir, "Resources", PrebuiltPayloadSubdir, AndroidPayloadSubdir, runtimeIdentifier);
+            if (HasPayloadFiles(resources))
+                return resources;
+        }
+
+        return null;
+    }
+
+    internal static string? ResolveNativeLibraryRoot(string searchRoot) =>
+        ResolveNativeLibraryRoot(searchRoot, Path.GetDirectoryName(typeof(AndroidRuntimePayloadBuilder).Assembly.Location));
+
+    internal static string? ResolveNativeLibraryRoot(string searchRoot, string? editorDirectory)
+    {
+        if (!string.IsNullOrWhiteSpace(editorDirectory))
+        {
+            string fullEditorDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(editorDirectory));
+            string directRuntimes = Path.Combine(fullEditorDir, "runtimes");
+            if (HasAndroidAudioLibrary(directRuntimes))
+                return directRuntimes;
+
+            if (string.Equals(Path.GetFileName(fullEditorDir), "MacOS", StringComparison.Ordinal) &&
+                Path.GetDirectoryName(fullEditorDir) is { } contentsDir &&
+                string.Equals(Path.GetFileName(contentsDir), "Contents", StringComparison.Ordinal))
+            {
+                string resourcesRuntimes = Path.Combine(contentsDir, "Resources", "runtimes");
+                if (HasAndroidAudioLibrary(resourcesRuntimes))
+                    return resourcesRuntimes;
+            }
+        }
+
+        string? runtimeProject = FindAbove(searchRoot) ?? FindAbove(editorDirectory);
+        if (runtimeProject != null)
+        {
+            string repoLibraries = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(runtimeProject)!, "..", "Libraries"));
+            if (Directory.Exists(repoLibraries))
+                return repoLibraries;
+        }
+        return null;
+    }
+
+    internal static string FindRuntimeProject(string searchRoot) =>
+        FindRuntimeProject(searchRoot, Path.GetDirectoryName(typeof(AndroidRuntimePayloadBuilder).Assembly.Location));
+
+    internal static string FindRuntimeProject(string searchRoot, string? editorDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(searchRoot);
+        string? project = FindAbove(searchRoot) ?? FindAbove(editorDirectory);
+        if (project != null)
+            return project;
+        throw new FileNotFoundException(
+            "XEngine.Runtime.csproj was not found above the project or the Editor. The Editor distribution must provide a prebuilt Android Runtime payload.");
+    }
+
+    private static string? FindAbove(string? start)
+    {
+        if (string.IsNullOrWhiteSpace(start))
+            return null;
+        string? directory = Path.GetFullPath(start);
         if (File.Exists(directory))
             directory = Path.GetDirectoryName(directory);
         while (directory != null)
@@ -69,8 +163,33 @@ internal static class AndroidRuntimePayloadBuilder
                 return candidate;
             directory = Path.GetDirectoryName(directory);
         }
-        throw new FileNotFoundException(
-            "XEngine.Runtime.csproj was not found. The Editor distribution must provide a prebuilt Android Runtime payload.");
+        return null;
+    }
+
+    private static bool HasPayloadFiles(string directory) =>
+        File.Exists(Path.Combine(directory, "XEngine.Runtime.dll")) &&
+        File.Exists(Path.Combine(directory, "XEngine.Runtime.deps.json"));
+
+    private static void EnsurePayloadComplete(string outputDirectory)
+    {
+        if (!HasPayloadFiles(outputDirectory))
+            throw new InvalidDataException("Android Runtime build completed without its managed payload.");
+    }
+
+    private static bool HasAndroidAudioLibrary(string root) =>
+        File.Exists(Path.Combine(root, "android-arm64", "native", "libminiaudioex.so")) ||
+        File.Exists(Path.Combine(root, "android-x64", "native", "libminiaudioex.so")) ||
+        File.Exists(Path.Combine(root, "android-arm", "native", "libminiaudioex.so"));
+
+    private static void CopyDirectory(string sourceDirectory, string destinationDirectory)
+    {
+        foreach (string file in Directory.EnumerateFiles(sourceDirectory, "*", SearchOption.AllDirectories))
+        {
+            string relative = Path.GetRelativePath(sourceDirectory, file);
+            string destination = Path.Combine(destinationDirectory, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.Copy(file, destination, overwrite: true);
+        }
     }
 
     private static IReadOnlyDictionary<string, string> CreateEnvironment(AndroidToolchainSnapshot toolchain)

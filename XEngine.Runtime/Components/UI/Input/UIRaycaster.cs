@@ -10,6 +10,24 @@ using XEngine.Vector.Geometry;
 
 namespace XEngine.Runtime.UI;
 
+/// <summary>Blocking collider categories for a canvas raycaster (mirrors UGUI GraphicRaycaster.BlockingObjects).</summary>
+public enum GraphicBlockingObjects
+{
+    None = 0,
+    TwoD = 1,
+    ThreeD = 2,
+    All = 3,
+}
+
+/// <summary>Runtime-neutral contract implemented by package-owned <c>GraphicRaycaster</c> components.</summary>
+public interface IUICanvasRaycaster
+{
+    bool EnabledInHierarchy { get; }
+    bool IgnoreReversedGraphics { get; }
+    GraphicBlockingObjects BlockingObjects { get; }
+    int BlockingMask { get; }
+}
+
 public static class UIRaycaster
 {
     /// <summary>Result of a successful pointer hit.</summary>
@@ -47,6 +65,7 @@ public static class UIRaycaster
             // in TryPickWorld below, and only when nothing screen-space is hit (overlay UI composites
             // on top of the 3D scene, so it wins the pointer).
             if (canvas.RenderMode == RenderMode.WorldSpace) continue;
+            if (!TryResolveCanvasRaycaster(canvas, out bool ignoreReversed)) continue;
 
             canvas.RebuildIfDirty();
 
@@ -57,7 +76,7 @@ public static class UIRaycaster
             Float3 rayD = new Float3(0f, 0f, -1f);
             GameObject? localHit = null;
             long localSortKey = long.MinValue;
-            TryPickRegistered(canvas, designPt, rayO, rayD, ref localHit, ref localSortKey);
+            TryPickRegistered(canvas, designPt, rayO, rayD, ignoreReversed, ref localHit, ref localSortKey);
             if (localHit == null) continue;
 
             // Higher SortOrder wins; ties resolved by deeper DFS index (drawn on top).
@@ -104,6 +123,7 @@ public static class UIRaycaster
         {
             if (!canvas.EnabledInHierarchy) continue;
             if (canvas.RenderMode != RenderMode.WorldSpace) continue;
+            if (!TryResolveCanvasRaycaster(canvas, out bool ignoreReversed)) continue;
 
             canvas.RebuildIfDirty();
 
@@ -117,7 +137,7 @@ public static class UIRaycaster
             Float3 rayD = Float4x4.TransformPoint(ray.Origin + ray.Direction, w2d) - rayO;
             long localSortKey = long.MinValue;
             GameObject? localHit = null;
-            TryPickRegistered(canvas, designPt, rayO, rayD, ref localHit, ref localSortKey);
+            TryPickRegistered(canvas, designPt, rayO, rayD, ignoreReversed, ref localHit, ref localSortKey);
             if (localHit == null) continue;
 
             bestT = t;
@@ -127,8 +147,24 @@ public static class UIRaycaster
         }
     }
 
+    private static bool TryResolveCanvasRaycaster(GameCanvas canvas, out bool ignoreReversed)
+    {
+        bool foundAny = false;
+        ignoreReversed = false;
+        foreach (MonoBehaviour comp in canvas.GameObject.GetComponents<MonoBehaviour>())
+        {
+            if (comp is not IUICanvasRaycaster rc) continue;
+            foundAny = true;
+            if (!rc.EnabledInHierarchy) continue;
+            ignoreReversed = rc.IgnoreReversedGraphics;
+            return true;
+        }
+        // Canvases without an explicit GraphicRaycaster remain raycastable by default.
+        return !foundAny;
+    }
+
     private static void TryPickRegistered(GameCanvas canvas, Float2 designPoint, Float3 rayOrigin,
-        Float3 rayDirection, ref GameObject? best, ref long bestSortKey)
+        Float3 rayDirection, bool ignoreReversed, ref GameObject? best, ref long bestSortKey)
     {
         IReadOnlyList<UIBehaviour> candidates = UIRaycastRegistry.GetCandidates(canvas);
         // Candidates are kept in render order (back to front). The first eligible hit walking
@@ -143,9 +179,12 @@ public static class UIRaycaster
                 out bool blocksRaycasts, out Rect? raycastRect)
                 || !blocksRaycasts)
                 continue;
-            if (!RayHitsRect(canvas.BuildRectModel(rt), rt, owner.RaycastPadding, rayOrigin, rayDirection, out _)) continue;
+            if (!RayHitsRect(canvas.BuildRectModel(rt), rt, owner.RaycastPadding, rayOrigin, rayDirection,
+                ignoreReversed, out _, out Float2 localHit))
+                continue;
             if (raycastRect is { } coarse && !RectContainsPoint(coarse, designPoint)) continue;
             if (!PointInsideClip(canvas, clip, designPoint)) continue;
+            if (!owner.IsRaycastLocationValid(localHit)) continue;
             best = owner.GameObject;
             bestSortKey = sortKey;
             return;
@@ -154,10 +193,9 @@ public static class UIRaycaster
 
     private static bool PointInsideClip(GameCanvas canvas, CanvasClipState clip, Float2 designPoint)
     {
-        if (!clip.HasRect) return true;
+        if (!clip.HasRect && !clip.HasRect2) return true;
         Float3 worldPoint = Float4x4.TransformPoint(new Float3(designPoint.X, designPoint.Y, 0f), canvas.CanvasToWorld);
-        Float3 local = Float4x4.TransformPoint(worldPoint, clip.ClipToLocal);
-        return clip.ContainsLocalPoint(new Float2(local.X, local.Y));
+        return clip.ContainsWorldPoint(worldPoint);
     }
 
     private static bool RectContainsPoint(Rect rect, Float2 point)
@@ -246,8 +284,13 @@ public static class UIRaycaster
         => RayHitsRect(model, rt, ResolvePadding(rt), rayOrigin, rayDir, out t);
 
     public static bool RayHitsRect(Float4x4 model, RectTransform rt, Float4 padding, Float3 rayOrigin, Float3 rayDir, out float t)
+        => RayHitsRect(model, rt, padding, rayOrigin, rayDir, ignoreReversed: false, out t, out _);
+
+    public static bool RayHitsRect(Float4x4 model, RectTransform rt, Float4 padding, Float3 rayOrigin, Float3 rayDir,
+        bool ignoreReversed, out float t, out Float2 localHit)
     {
         t = 0f;
+        localHit = Float2.Zero;
         Rect cr = rt.ComputedRect;
         if (cr.Size.X <= 0 || cr.Size.Y <= 0) return false;
 
@@ -255,12 +298,15 @@ public static class UIRaycaster
         Float3 lo = Float4x4.TransformPoint(rayOrigin, inv);
         Float3 ld = Float4x4.TransformPoint(rayOrigin + rayDir, inv) - lo;
         if (Maths.Abs(ld.Z) < 1e-9f) return false;
+        // Front face normal points along +Z in canvas-local space, so front-facing rays have ld.Z < 0.
+        if (ignoreReversed && ld.Z > 0f) return false;
 
         t = -lo.Z / ld.Z;
         if (t < 0f) return false;
 
         Float3 lh = lo + ld * t;
-        return GraphicRaycastPadding.ContainsLocalPoint(cr.Size, rt.Pivot, padding, new Float2(lh.X, lh.Y));
+        localHit = new Float2(lh.X, lh.Y);
+        return GraphicRaycastPadding.ContainsLocalPoint(cr.Size, rt.Pivot, padding, localHit);
     }
 
     private static Float4 ResolvePadding(RectTransform rt)

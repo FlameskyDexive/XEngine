@@ -37,63 +37,14 @@ public static class AssetDropImporter
 
         // Gate on the pointer being over the Project panel so drops on Scene/Hierarchy/empty space
         // do nothing, matching the expectation of "drag into the Project view to import".
-        if (EditorApplication.Instance?.IsMouseOverPanel(typeof(ProjectPanel)) != true) return;
+        if (EditorApplication.Instance?.FindPanelAtPointer(typeof(ProjectPanel)) is not ProjectPanel targetPanel) return;
 
         // Resolve the target folder from the Project panel's current location (empty = Assets root).
-        string relativeTarget = ProjectPanel.Instance?.CurrentFolder ?? "";
-        string assetsRoot = Path.GetFullPath(project.AssetsPath);
-        string targetDir = string.IsNullOrEmpty(relativeTarget)
-            ? assetsRoot
-            : Path.Combine(assetsRoot, relativeTarget);
-        Directory.CreateDirectory(targetDir);
-
+        string relativeTarget = targetPanel.CurrentFolder;
         int imported = 0;
         foreach (string source in files)
-        {
-            if (string.IsNullOrWhiteSpace(source)) continue;
-
-            string fullSource;
-            try { fullSource = Path.GetFullPath(source); }
-            catch (Exception ex)
-            {
-                Debug.LogError($"Invalid dropped path '{source}': {ex.Message}");
-                continue;
-            }
-
-            // We mint our own .meta sidecars per-asset - never copy external ones in.
-            if (fullSource.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)) continue;
-
-            // If the file is already inside Assets/ it's already part of the project; the watcher
-            // handles any reimport. Don't copy it over itself.
-            if (IsInsideAssets(fullSource, assetsRoot)) continue;
-
-            try
-            {
-                if (File.Exists(fullSource))
-                {
-                    string destName = UniqueNames.ForFile(targetDir,
-                        Path.GetFileNameWithoutExtension(fullSource), Path.GetExtension(fullSource));
-                    File.Copy(fullSource, Path.Combine(targetDir, destName), overwrite: false);
-                    imported++;
-                }
-                else if (Directory.Exists(fullSource))
-                {
-                    string folderName = Path.GetFileName(fullSource.TrimEnd(
-                        Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                    string destName = UniqueNames.ForFile(targetDir, folderName, "");
-                    CopyDirectory(fullSource, Path.Combine(targetDir, destName));
-                    imported++;
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.LogError($"Failed to import dropped file '{fullSource}': {ex.Message}");
-            }
-        }
-
-        // Refresh the folder index now so the panel reflects the new files immediately, without
-        // waiting on the watcher's debounce. The watcher + ProcessFileChanges handle the import.
-        EditorAssetBackend.Instance?.InvalidateFolderIndex();
+            if (TryImport(project, relativeTarget, source, importImmediately: false) != null)
+                imported++;
 
         if (imported > 0)
         {
@@ -102,24 +53,77 @@ public static class AssetDropImporter
         }
     }
 
-    /// <summary>True when <paramref name="fullPath"/> is already located inside Assets/.</summary>
-    private static bool IsInsideAssets(string fullPath, string assetsRoot)
+    // The file picker may return after a project switch. Drops use the watcher for batched
+    // imports, while the picker needs the new asset to be available for selection immediately.
+    internal static string? TryImport(Project project, string folder, string source, bool importImmediately)
     {
-        string root = assetsRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                    + Path.DirectorySeparatorChar;
-        return fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        if (!ReferenceEquals(project, Project.Current) || EditorAssetBackend.Instance is not { } db
+            || !db.IsForProject(project) || string.IsNullOrWhiteSpace(source)) return null;
+        try
+        {
+            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.AssetsPath));
+            string target = root;
+            if (Path.IsPathRooted(folder) || folder.Contains('\\') || ProjectPanel.IsPackagesTreePath(folder)
+                || IsLink(root)) return null;
+            if (folder.Length != 0)
+            {
+                foreach (string part in folder.Split('/'))
+                {
+                    if (part is "" or "." or ".." || Path.IsPathRooted(part)) return null;
+                    target = Path.Combine(target, part);
+                    if (!Directory.Exists(target) || IsLink(target)) return null;
+                }
+            }
+
+            string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
+            string name = Path.GetFileName(full);
+            if (name.Length == 0 || name.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)
+                || IsSameOrBelow(full, root) || !Path.Exists(full) || IsLink(full)) return null;
+            bool directory = Directory.Exists(full);
+            if (directory && (importImmediately || IsSameOrBelow(root, full))) return null;
+
+            string ext = directory ? "" : Path.GetExtension(name);
+            string stem = name[..(name.Length - ext.Length)];
+            string unique = UniqueNames.MakeUnique(stem, candidate =>
+            {
+                string path = Path.Combine(target, candidate + ext);
+                return Path.Exists(path) || Path.Exists(path + ".meta");
+            }, openSeparator: " ", closeSeparator: "", stripExistingSuffix: false) + ext;
+
+            string destination = Path.Combine(target, unique);
+            if (directory) CopyDirectory(full, destination);
+            else File.Copy(full, destination, overwrite: false);
+            db.InvalidateFolderIndex();
+            string relative = folder.Length == 0 ? unique : folder + "/" + unique;
+            if (importImmediately && db.ImportFile(relative) == Guid.Empty)
+            {
+                Debug.LogWarning($"Copied '{relative}' but could not register it in the asset database.");
+                return null;
+            }
+            return relative;
+        }
+        catch (Exception ex)
+        {
+            Debug.LogError($"Failed to import '{source}': {ex.Message}");
+            return null;
+        }
     }
 
-    /// <summary>Recursively copy a directory tree, skipping <c>.meta</c> sidecars we own.</summary>
+    private static bool IsLink(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+
+    private static bool IsSameOrBelow(string path, string root)
+        => path.Equals(root, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
     private static void CopyDirectory(string sourceDir, string destDir)
     {
         Directory.CreateDirectory(destDir);
-        foreach (string file in Directory.EnumerateFiles(sourceDir))
+        foreach (string entry in Directory.EnumerateFileSystemEntries(sourceDir))
         {
-            if (file.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)) continue;
-            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: false);
+            if (entry.EndsWith(".meta", StringComparison.OrdinalIgnoreCase) || IsLink(entry)) continue;
+            string destination = Path.Combine(destDir, Path.GetFileName(entry));
+            if (Directory.Exists(entry)) CopyDirectory(entry, destination);
+            else File.Copy(entry, destination, overwrite: false);
         }
-        foreach (string sub in Directory.EnumerateDirectories(sourceDir))
-            CopyDirectory(sub, Path.Combine(destDir, Path.GetFileName(sub)));
     }
 }

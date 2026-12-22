@@ -6,6 +6,8 @@ using System.Collections.Generic;
 
 using XEngine.Editor.Core;
 using XEngine.Editor.Theming;
+using XEngine.Editor.UI;
+using XEngine.Editor.UI.Rendering;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
@@ -28,8 +30,39 @@ namespace XEngine.Editor.GUI.Panels;
 /// details block + property foldouts. Capture and truncated replay run in the runtime
 /// FrameDebugger; the panel is a pure view over <see cref="FrameDebugger.LastCapture"/>.
 /// </summary>
-public sealed partial class FrameDebuggerPanel : DockPanel
+public sealed partial class FrameDebuggerPanel : DockPanel, IScriptReloadCleanup
 {
+    private UiPaperSubtreeRegion? _treePaintRegion;
+    private Paper? _paintRegionPaper;
+    private readonly UiMemoryBudget _paintGeometryBudget = new(4 * 1024 * 1024);
+    private readonly UiMemoryBudget _paintAtlasBudget = new(8 * 1024 * 1024);
+
+    public void OnScriptReloadCleanup() => DisposePaintRegions();
+
+    private void DisposePaintRegions()
+    {
+        _treePaintRegion?.Dispose();
+        _treePaintRegion = null;
+        _paintRegionPaper = null;
+    }
+
+    private void AttachTreePaintRegion(Paper paper)
+    {
+        if (!Program.SettingsPaintIncremental || !paper.Renderer.SupportsRenderLayers) return;
+        if (!ReferenceEquals(_paintRegionPaper, paper))
+        {
+            DisposePaintRegions();
+            _paintRegionPaper = paper;
+        }
+        if (_treePaintRegion == null)
+        {
+            paper.StabilizeFontAtlasBeforeRender = true;
+            paper.Canvas.EnableFontAtlasRetirement();
+            _treePaintRegion = new UiPaperSubtreeRegion(paper, _paintGeometryBudget, _paintAtlasBudget, 512,
+                shareHostFonts: true, compareVisualState: true);
+        }
+        _treePaintRegion.Attach(paper.CurrentParent);
+    }
     private const float ToolbarHeight = 32f;
     private const float StatusHeight = 20f;
     private const float SplitterSize = 4f;
@@ -75,12 +108,17 @@ public sealed partial class FrameDebuggerPanel : DockPanel
     // Details
     private int _rowOrdinal;
     private readonly Dictionary<string, bool> _foldStates = new();
+    private Action<bool>? _setEnabledHandler;
 
     [MenuItem("Window/Analysis/Frame Debugger", priority: 22)]
     private static void Open() => EditorApplication.Instance?.OpenPanel(typeof(FrameDebuggerPanel));
 
     public override string Title => "Frame Debugger";
     public override string Icon => EditorIcons.Bug;
+    // Unity 7 keeps the event tree, preview and details panes usable in a floating window.
+    // Reserve the same practical extent so the toolbar and split panes do not collapse into
+    // overlapping controls when a dock is resized.
+    public override Float2 MinimumSize => new(920f, 420f);
     public override float HeaderWidth => 34f;
 
     public override void OnHeaderContent(Paper paper, float width, float height)
@@ -126,8 +164,14 @@ public sealed partial class FrameDebuggerPanel : DockPanel
 
     private void ToggleEnabled()
     {
-        if (FrameDebugger.IsEnabled) FrameDebugger.Disable();
-        else FrameDebugger.Enable();
+        SetFrameDebuggerEnabled(!FrameDebugger.IsEnabled);
+    }
+
+    private void SetFrameDebuggerEnabled(bool enabled)
+    {
+        if (FrameDebugger.IsEnabled == enabled) return;
+        if (enabled) FrameDebugger.Enable();
+        else FrameDebugger.Disable();
         InvalidateSnapshot();
         RepaintViews();
     }
@@ -274,6 +318,10 @@ public sealed partial class FrameDebuggerPanel : DockPanel
 
     public override bool SerializeState(System.Text.Json.Nodes.JsonObject state)
     {
+        state["search"] = _searchText;
+        state["treeShowState"] = _showStateEvents;
+        state["selectedLeaf"] = _selectedLeaf;
+        state["selectedGroup"] = _selectedGroupId;
         state["sidebar"] = _sidebarWidth;
         state["previewH"] = _previewHeight;
         state["channel"] = _channelIndex;
@@ -283,6 +331,10 @@ public sealed partial class FrameDebuggerPanel : DockPanel
         state["showState"] = _showStateEvents;
         state["showRaster"] = _showRasterSection;
         state["fullFrame"] = FrameDebugger.CaptureScope == FrameDebuggerCaptureScope.FullFrame;
+        var expands = new System.Text.Json.Nodes.JsonObject();
+        foreach (KeyValuePair<string, bool> kv in _expandStates)
+            expands[kv.Key] = kv.Value;
+        state["expands"] = expands;
         var folds = new System.Text.Json.Nodes.JsonObject();
         foreach (KeyValuePair<string, bool> kv in _foldStates)
             folds[kv.Key] = kv.Value;
@@ -292,6 +344,12 @@ public sealed partial class FrameDebuggerPanel : DockPanel
 
     public override void RestoreState(System.Text.Json.Nodes.JsonObject state)
     {
+        _searchText = state["search"]?.GetValue<string>() ?? _searchText;
+        _treeFilterText = string.Empty;
+        _treeCapture = null;
+        _showStateEvents = state["treeShowState"]?.GetValue<bool>() ?? _showStateEvents;
+        _selectedLeaf = state["selectedLeaf"]?.GetValue<int>() ?? _selectedLeaf;
+        _selectedGroupId = state["selectedGroup"]?.GetValue<string>();
         _sidebarWidth = Math.Clamp(state["sidebar"]?.GetValue<float>() ?? _sidebarWidth, MinSidebar, MaxSidebar);
         _previewHeight = Math.Clamp(state["previewH"]?.GetValue<float>() ?? _previewHeight, PreviewMinHeight, 700f);
         if (state["channel"]?.GetValue<int>() is int ch && ch is >= 0 and <= 4)
@@ -306,6 +364,15 @@ public sealed partial class FrameDebuggerPanel : DockPanel
             FrameDebugger.CaptureScope = full
                 ? FrameDebuggerCaptureScope.FullFrame
                 : FrameDebuggerCaptureScope.GameRendering;
+        if (state["expands"] is System.Text.Json.Nodes.JsonObject expands)
+        {
+            _expandStates.Clear();
+            foreach (KeyValuePair<string, System.Text.Json.Nodes.JsonNode?> kv in expands)
+            {
+                if (kv.Value?.GetValue<bool>() is bool v)
+                    _expandStates[kv.Key] = v;
+            }
+        }
         if (state["folds"] is System.Text.Json.Nodes.JsonObject folds)
         {
             foreach (KeyValuePair<string, System.Text.Json.Nodes.JsonNode?> kv in folds)

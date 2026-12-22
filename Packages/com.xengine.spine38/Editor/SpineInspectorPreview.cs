@@ -23,6 +23,9 @@ internal sealed class SpineInspectorPreview : IDisposable
     private Guid _assetId;
     private string _animationName = "";
     private string _skinName = "";
+    private bool _disposed;
+
+    ~SpineInspectorPreview() => Dispose();
 
     public void Draw(Paper paper, string id, SkeletonDataAsset? asset, string? animationName, string? skinName,
         float width = 0f, float height = DefaultHeight)
@@ -84,9 +87,13 @@ internal sealed class SpineInspectorPreview : IDisposable
 
     public void Dispose()
     {
+        if (_disposed)
+            return;
+        _disposed = true;
         _preview?.Dispose();
         _preview = null;
         _assetId = Guid.Empty;
+        GC.SuppressFinalize(this);
     }
 
     private static float EditDelta()

@@ -24,9 +24,9 @@ public class AudioSettings : ProjectSettingsBase
 
     public override void OnGUI(Paper paper, float width)
     {
-        Origami.Header(paper, "audio_hdr", $"{EditorIcons.VolumeHigh}  Audio").Underline().Show();
+        Origami.Header(paper, "audio_hdr", $"{EditorIcons.VolumeHigh}  {XEngine.Rosetta.Loc.Get("settings.audio.title")}").Underline().Show();
 
-        EditorGUI.SettingsSliderField(paper, "audio_vol", "Global Volume", GlobalVolume, 0f, 1f,
+        EditorGUI.SettingsSliderField(paper, "audio_vol", XEngine.Rosetta.Loc.Get("settings.audio.global_volume"), GlobalVolume, 0f, 1f,
             v => { GlobalVolume = v; Apply(); });
     }
 }

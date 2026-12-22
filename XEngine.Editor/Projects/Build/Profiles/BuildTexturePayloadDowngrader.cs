@@ -10,6 +10,7 @@ using ImageMagick;
 
 using XEngine.Echo;
 using XEngine.Editor.AssetBundles.PlatformVariants;
+using XEngine.Editor.Build.PlatformCache;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Settings;
 using XEngine.Runtime;
@@ -28,12 +29,27 @@ namespace XEngine.Editor.Build.Profiles;
 /// </remarks>
 public static class BuildTexturePayloadDowngrader
 {
+    public const string EncoderIdentity = "downgrader:v1";
+
     /// <summary>
     /// Fold the active profile's Asset Import Overrides over a platform baseline. A null baseline
     /// means "no platform limit" so the profile clamp is the only budget.
     /// </summary>
     public static TexturePlatformSettings ResolveSettings(
         BuildSettings settings,
+        BuildTarget target,
+        TexturePlatformSettings? platformBaseline = null)
+        => ResolveSettings(
+            BuildProfileRegistry.GetActive(settings)?.Profile,
+            target,
+            platformBaseline);
+
+    /// <summary>
+    /// Fold an explicit profile's Asset Import Overrides over a platform baseline without touching
+    /// global active-profile state.
+    /// </summary>
+    public static TexturePlatformSettings ResolveSettings(
+        BuildProfile? profile,
         BuildTarget target,
         TexturePlatformSettings? platformBaseline = null)
     {
@@ -45,8 +61,7 @@ public static class BuildTexturePayloadDowngrader
             Format = TextureVariantFormat.Automatic,
         };
 
-        ProfileAssetImportOverrides? overrides =
-            BuildProfileRegistry.GetActive(settings)?.Profile.AssetImportOverrides;
+        ProfileAssetImportOverrides? overrides = profile?.AssetImportOverrides;
         return overrides?.ApplyTo(baseline) ?? baseline;
     }
 
@@ -57,6 +72,19 @@ public static class BuildTexturePayloadDowngrader
         Project project,
         IReadOnlyCollection<Guid> assets,
         TexturePlatformSettings settings)
+        => CreateOverrides(project, assets, settings, cacheStore: null, cacheSpec: null);
+
+    /// <summary>
+    /// Payload replacements keyed by asset GUID, backed by <paramref name="cacheStore"/> when
+    /// supplied. Cache hits return stored blobs directly; misses compute via <see cref="TryRewrite"/>
+    /// and publish back to the store.
+    /// </summary>
+    public static Dictionary<Guid, byte[]> CreateOverrides(
+        Project project,
+        IReadOnlyCollection<Guid> assets,
+        TexturePlatformSettings settings,
+        PlatformArtifactStore? cacheStore,
+        PlatformCacheTargetSpec? cacheSpec)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(assets);
@@ -70,6 +98,7 @@ public static class BuildTexturePayloadDowngrader
         if (database == null)
             return overrides;
 
+        bool wroteCache = false;
         foreach (Guid guid in assets)
         {
             AssetEntry? asset = database.GetEntry(guid);
@@ -80,12 +109,47 @@ public static class BuildTexturePayloadDowngrader
             if (!File.Exists(cachePath))
                 continue;
 
+            PlatformVariantKey variantKey = default;
+            if (cacheStore != null && cacheSpec != null)
+            {
+                string sourceSha = PlatformVariantKey.ComputeFileSha256(cachePath);
+                variantKey = PlatformVariantKey.Create(
+                    guid,
+                    PlatformAssetKind.Texture,
+                    sourceSha,
+                    asset.MetaFingerprint ?? string.Empty,
+                    cacheSpec.TargetPlatform,
+                    cacheSpec.EffectiveSettingsHash,
+                    EncoderIdentity);
+                if (cacheStore.TryGetPayload(cacheSpec.TargetKey, guid, variantKey, out byte[]? cached, out bool passThrough))
+                {
+                    if (!passThrough && cached != null)
+                        overrides[guid] = cached;
+                    continue;
+                }
+            }
+
             byte[] source = File.ReadAllBytes(cachePath);
             if (!TryRewrite(source, settings, out byte[] rewritten))
+            {
+                if (cacheStore != null && cacheSpec != null && variantKey.IsValid)
+                {
+                    cacheStore.PutPassThrough(cacheSpec.TargetKey, guid, PlatformAssetKind.Texture, variantKey);
+                    wroteCache = true;
+                }
                 continue;
+            }
 
+            if (cacheStore != null && cacheSpec != null && variantKey.IsValid)
+            {
+                cacheStore.PutBlob(cacheSpec.TargetKey, guid, PlatformAssetKind.Texture, variantKey, rewritten);
+                wroteCache = true;
+            }
             overrides[guid] = rewritten;
         }
+
+        if (wroteCache && cacheStore != null && cacheSpec != null)
+            cacheStore.FlushIndex(cacheSpec.TargetKey);
 
         return overrides;
     }

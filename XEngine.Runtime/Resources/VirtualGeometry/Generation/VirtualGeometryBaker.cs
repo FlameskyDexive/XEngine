@@ -79,8 +79,8 @@ public static class VirtualGeometryBaker
         if (mesh.MeshTopology != Topology.Triangles)
             throw new InvalidOperationException($"Virtual geometry requires triangle-list meshes, {mesh.Name ?? "mesh"} uses {mesh.MeshTopology}.");
 
-        Float3[] srcPositions = mesh.Vertices;
-        uint[] srcIndices = mesh.Indices;
+        Float3[] srcPositions = mesh.VerticesForEngine;
+        uint[] srcIndices = mesh.IndicesForEngine;
         int subMeshCount = mesh.SubMeshCount;
 
         if (srcPositions.Length == 0 || srcIndices.Length == 0)
@@ -368,15 +368,15 @@ public static class VirtualGeometryBaker
         var positions = new List<Float3>();
         var indices = new List<uint>();
 
-        Float3[]? srcNormals = mesh.HasNormals ? mesh.Normals : null;
-        Float4[]? srcTangents = mesh.HasTangents ? mesh.Tangents : null;
-        Float2[]? srcUv = mesh.HasUV ? mesh.UV : null;
-        Float2[]? srcUv2 = mesh.HasUV2 ? mesh.UV2 : null;
+        Float3[]? srcNormals = mesh.HasNormals ? mesh.NormalsForEngine : null;
+        Float4[]? srcTangents = mesh.HasTangents ? mesh.TangentsForEngine : null;
+        Float2[]? srcUv = mesh.HasUV ? mesh.UVForEngine : null;
+        Float2[]? srcUv2 = mesh.HasUV2 ? mesh.UV2ForEngine : null;
         Color[]? srcColors = null;
-        if (mesh.HasColors) srcColors = mesh.Colors;
+        if (mesh.HasColors) srcColors = mesh.ColorsForEngine;
         else if (mesh.HasColors32)
         {
-            Color32[] c32 = mesh.Colors32;
+            Color32[] c32 = mesh.Colors32ForEngine;
             srcColors = new Color[c32.Length];
             for (int i = 0; i < c32.Length; i++) srcColors[i] = c32[i];
         }

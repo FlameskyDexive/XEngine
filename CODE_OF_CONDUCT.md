@@ -60,7 +60,7 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement by opening a
-**private** [GitHub issue](https://github.com/FlameskyDexive/XE/issues) marked
+**private** [GitHub issue](https://github.com/FlameskyDexive/XEngine/issues) marked
 as a Code of Conduct report, or by emailing the project maintainer directly.
 All complaints will be reviewed and investigated promptly and fairly.
 

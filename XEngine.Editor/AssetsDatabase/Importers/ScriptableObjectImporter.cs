@@ -12,7 +12,7 @@ namespace XEngine.Editor.Importers;
 /// <summary>
 /// Imports Echo-serialized text assets: <c>.asset</c> (ScriptableObject / EngineObject), <c>.controller</c>
 /// (AnimatorController), <c>.overridecontroller</c> (AnimatorOverrideController), <c>.anim</c> (AnimationClip), <c>.motion</c> (BlendTree), <c>.mask</c>
-/// (AvatarMask), <c>.avatar</c> (Avatar), <c>.transition</c> (TransitionAsset), <c>.pipeline</c> (UniversalRenderPipelineAsset), <c>.renderer</c> (UniversalRenderData),
+/// (AvatarMask), <c>.avatar</c> (Avatar), <c>.transition</c> (TransitionAsset), <c>.pipeline</c> (StandardRenderPipelineAsset), <c>.renderer</c> (StandardRenderData),
 /// <c>.volumeprofile</c> (VolumeProfile), <c>.postprofile</c> (PostProcessProfile),
 /// <c>.shadergraph</c> (ShaderGraphAsset),
 /// <c>.vfx</c> (VfxGraphAsset),
@@ -22,7 +22,7 @@ namespace XEngine.Editor.Importers;
 /// Files are written in Echo text format with a full <c>$type</c> envelope, so the
 /// concrete runtime type is recovered from the data itself rather than known ahead of time.
 /// </summary>
-[ImporterFor(".asset", ".controller", ".overridecontroller", ".anim", ".motion", ".mask", ".avatar", ".transition", ".transitionlibrary", ".timeline", ".pipeline", ".renderer", ".volumeprofile", ".postprofile", ".shadergraph", ".vfx", ".nodeplay", ".buildprofile", ".navmesh", ".physicmaterial", ".physicmaterial2d", ".preset")]
+[ImporterFor(".asset", ".controller", ".overridecontroller", ".anim", ".motion", ".mask", ".avatar", ".transition", ".transitionlibrary", ".timeline", ".pipeline", ".renderer", ".volumeprofile", ".postprofile", ".shadergraph", ".vfx", ".nodeplay", ".buildprofile", ".navmesh", ".physicmaterial", ".physicmaterial2d", ".spriteatlas", ".preset")]
 public sealed class ScriptableObjectImporter : AssetImporter
 {
     public override int Version => 1;

@@ -38,6 +38,10 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
     public override string Title => "Profiler";
     public override string Icon => EditorIcons.ChartLine;
 
+    // Unity 7000.0.0a8 ProfilerWindow.Initialize sets minSize to 900x216.
+    // Keep docked and floating Profiler hosts within the same supported workspace extent.
+    public override Float2 MinimumSize => new(900f, 216f);
+
     // ── Incremental paint (Program.ProfilerPaintIncremental) ─────────────────────────────
     // Two compared subtree regions sharing one geometry/atlas budget pair: the three chart
     // strips (already one custom-painted box; the painter now declares an exact key) and the
@@ -822,6 +826,8 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
     {
         state["listenPort"] = _listenPort;
         state["clearOnPlay"] = _clearOnPlay;
+        state["recording"] = _recording;
+        state["scopeView"] = _scopeView;
         return true;
     }
 
@@ -829,5 +835,8 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
     {
         _listenPort = state["listenPort"]?.GetValue<string>() ?? _listenPort;
         _clearOnPlay = state["clearOnPlay"]?.GetValue<bool>() ?? _clearOnPlay;
+        _recording = state["recording"]?.GetValue<bool>() ?? _recording;
+        if (state["scopeView"]?.GetValue<int>() is int scope && scope is >= 0 and <= 2)
+            _scopeView = scope;
     }
 }

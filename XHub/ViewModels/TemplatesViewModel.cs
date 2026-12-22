@@ -30,7 +30,7 @@ public sealed class TemplateItemViewModel : ViewModelBase
 }
 
 /// <summary>
-/// Templates page (§3.2). The first version ships the existing Universal 3D template, reused
+/// Templates page (§3.2). The first version ships the existing Standard 3D template, reused
 /// through the editor's own seeding; the wizard collects engine version / name / parent.
 /// </summary>
 public partial class TemplatesViewModel : ViewModelBase

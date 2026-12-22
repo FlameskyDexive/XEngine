@@ -32,7 +32,25 @@ namespace XEngine.Runtime.UI;
 internal sealed class UIFontSystem : IFontRenderer
 {
     private static UIFontSystem? s_default;
-    public static UIFontSystem Default => s_default ??= new UIFontSystem();
+    private readonly RHI.IGraphicsDevice? _device;
+
+    public static UIFontSystem Default
+    {
+        get
+        {
+            RHI.IGraphicsDevice? current = Graphics.Device;
+            if (s_default == null || (current != null && !ReferenceEquals(s_default._device, current)))
+                s_default = new UIFontSystem();
+            return s_default;
+        }
+    }
+
+    /// <summary>Resets the shared SDF glyph atlas after GPU device loss or backend recreation.</summary>
+    public static void Reset() => s_default = null;
+
+    /// <summary>Maximum physical pixel size (inclusive) routed to pixel-grid coverage rasterization
+    /// for screen-space XGUI <see cref="TextComponent"/> elements. Larger sizes use SDF.</summary>
+    internal const float PixelGridMaxSize = 32f;
 
     /// <summary>The Scribe font system.</summary>
     public FontSystem System { get; }
@@ -45,9 +63,23 @@ internal sealed class UIFontSystem : IFontRenderer
 
     private UIFontSystem(int initialWidth = 2048, int initialHeight = 2048)
     {
+        _device = Graphics.Device;
         // FontSystem will call back into our IFontRenderer.CreateTexture during construction
         // (because includeWhiteRect: true forces an immediate atlas allocation + write).
         System = new FontSystem(this, initialWidth, initialHeight, includeWhiteRect: true);
+
+        // Register an OS CJK fallback font automatically so Chinese/Japanese/Korean strings
+        // render real glyphs instead of tofu boxes even when a TextComponent uses the default Latin font.
+        FontAsset? cjkFallback = FontAsset.TryLoadSystemCjkFallback();
+        if (cjkFallback != null)
+            System.AddFallbackFont(cjkFallback.FontFile);
+    }
+
+    /// <summary>Registers an additional runtime fallback font on the shared UI FontSystem.</summary>
+    public static void RegisterFallbackFont(FontAsset? font)
+    {
+        if (font?.FontFile != null)
+            Default.System.AddFallbackFont(font.FontFile);
     }
 
     // ============================================================
@@ -90,6 +122,8 @@ internal sealed class UIFontSystem : IFontRenderer
     private float _originX;
     private float _baseY;
     private float _scale = 1f;
+    private float _localOffsetX;
+    private float _localOffsetY;
     private float _clipMinX;
     private float _clipMaxX;
     private float _clipMinY;
@@ -100,20 +134,24 @@ internal sealed class UIFontSystem : IFontRenderer
     /// <summary>
     /// Route the next <see cref="System"/>.<c>DrawLayout</c> / rich-text draw into <paramref name="builder"/>,
     /// mapping Scribe's +Y-down layout space (origin passed as (0,0)) into element-local +Y-up space:
-    /// <c>x -> (originX + x) * scale</c>, <c>y -> (baseY - y) * scale</c>. UI text uses the default
-    /// unit scale; the 3D <c>TextMeshComponent</c> passes a world-units-per-pixel scale so the same
-    /// pixel-space layout bakes into a world-space mesh. Always pair with <see cref="EndCapture"/>.
+    /// <c>x -> (originX + x) * scale + localOffsetX</c>, <c>y -> (baseY - y) * scale + localOffsetY</c>.
+    /// UI text uses the default unit scale (or <c>1 / pixelScale</c> with physical-pixel origin snapping);
+    /// the 3D <c>TextMeshComponent</c> passes a world-units-per-pixel scale so the same pixel-space layout
+    /// bakes into a world-space mesh. Always pair with <see cref="EndCapture"/>.
     /// </summary>
     public void BeginCapture(UIMeshBuilder builder, float originX, float baseY, float scale = 1f)
         => BeginCapture(builder, originX, baseY, scale, 0f, 0f, 0f, 0f, clipX: false, clipY: false);
 
     public void BeginCapture(UIMeshBuilder builder, float originX, float baseY, float scale,
-        float clipMinX, float clipMaxX, float clipMinY, float clipMaxY, bool clipX, bool clipY)
+        float clipMinX, float clipMaxX, float clipMinY, float clipMaxY, bool clipX, bool clipY,
+        float localOffsetX = 0f, float localOffsetY = 0f)
     {
         _target = builder;
         _originX = originX;
         _baseY = baseY;
         _scale = scale;
+        _localOffsetX = localOffsetX;
+        _localOffsetY = localOffsetY;
         _clipMinX = clipMinX;
         _clipMaxX = clipMaxX;
         _clipMinY = clipMinY;
@@ -126,6 +164,8 @@ internal sealed class UIFontSystem : IFontRenderer
     {
         _target = null;
         _scale = 1f;
+        _localOffsetX = 0f;
+        _localOffsetY = 0f;
         _clipX = false;
         _clipY = false;
     }
@@ -167,7 +207,7 @@ internal sealed class UIFontSystem : IFontRenderer
     }
 
     private Float2 MapCaptured(Float3 position)
-        => new((_originX + position.X) * _scale, (_baseY - position.Y) * _scale);
+        => new((_originX + position.X) * _scale + _localOffsetX, (_baseY - position.Y) * _scale + _localOffsetY);
 
     private bool IsOutside(Float2 position)
         => (_clipX && (position.X < _clipMinX || position.X > _clipMaxX))

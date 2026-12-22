@@ -13,6 +13,17 @@
 uniform sampler2D _GiIrradianceAtlas;
 uniform sampler2D _GiProbeMoments;
 uniform sampler2D _GiProbeData;
+uniform sampler2D _ScreenSpaceIrradianceTexture;
+
+// Inline SurfaceCache GI (1/4-res screen-space irradiance, pre-multiplied by intensity * 0.35).
+// Premultiplied coverage alpha prevents dark sky-halo bleeding across bilinear silhouette edges;
+// evaluates to zero when SurfaceCache is inactive (black dummy bound).
+vec3 SampleScreenSpaceIrradiance(vec2 screenPosition)
+{
+    vec2 uv = screenPosition / max(_ScreenParams.xy, vec2(1.0));
+    vec4 irr = texture(_ScreenSpaceIrradianceTexture, uv);
+    return irr.a > 0.001 ? (irr.rgb / irr.a) : vec3(0.0);
+}
 
 // True while the dynamic irradiance volume is bound and sampling (data-texture flag).
 bool GiProbesActive()

@@ -34,10 +34,14 @@ public sealed class DropdownBuilder<T>
 
     private OrigamiVariant _variant = OrigamiVariant.Default;
     private bool _disabled;
+    private bool _readOnly;
+    private bool _explicitHeight;
     private Func<T, string>? _display;
+    private string? _triggerTextOverride;
     private Func<T, string>? _icon;
     private Func<T, string>? _secondary;
     private Func<T, bool>? _isEnabled;
+    private Func<T, bool>? _separatorBefore;
     private Action<T, DropdownItemContext>? _itemRender;
     private Action<DropdownTriggerContext>? _customTrigger;
     private IEqualityComparer<T> _comparer = EqualityComparer<T>.Default;
@@ -51,6 +55,8 @@ public sealed class DropdownBuilder<T>
     private string _placeholder = "Select...";
     private string _emptyText = "No results";
     private float _itemHeight = 24f;
+    private bool _explicitItemHeight;
+    private OrigamiPopupListStyle? _listStyleOverride;
     private UnitValue _width = UnitValue.Stretch();
     private float _height = 24f;
     private string? _prefixLabel;
@@ -77,30 +83,38 @@ public sealed class DropdownBuilder<T>
     public DropdownBuilder<T> Danger() => Variant(OrigamiVariant.Danger);
     public DropdownBuilder<T> Info() => Variant(OrigamiVariant.Info);
     public DropdownBuilder<T> Subtle() => Variant(OrigamiVariant.Subtle);
+    public DropdownBuilder<T> Disabled(bool disabled = true) { _disabled = disabled; return this; }
+    public DropdownBuilder<T> ReadOnly(bool readOnly = true) { _readOnly = readOnly; return this; }
 
     // ── Sizing ─────────────────────────────────────────────────────────
 
     /// <summary>Trigger width (default <see cref="UnitValue.Stretch()"/>).</summary>
     public DropdownBuilder<T> Width(UnitValue width) { _width = width; return this; }
     /// <summary>Trigger height in pixels (default 24).</summary>
-    public DropdownBuilder<T> Height(float height) { _height = MathF.Max(16, height); return this; }
-    /// <summary>Per-row height inside the popover (default 24).</summary>
-    public DropdownBuilder<T> ItemHeight(float h) { _itemHeight = MathF.Max(16, h); return this; }
+    public DropdownBuilder<T> Height(float height) { _height = MathF.Max(16, height); _explicitHeight = true; return this; }
+    /// <summary>Per-row height, overriding the optional list profile (standalone default 24).</summary>
+    public DropdownBuilder<T> ItemHeight(float h) { _itemHeight = MathF.Max(16, h); _explicitItemHeight = true; return this; }
     /// <summary>Maximum popover height — the list scrolls if it would exceed this.</summary>
     public DropdownBuilder<T> MaxHeight(float h) { _maxHeight = MathF.Max(64, h); return this; }
     /// <summary>Override popover width — by default the popover matches the trigger.</summary>
     public DropdownBuilder<T> PopoverWidth(float w) { _popoverWidth = MathF.Max(80, w); return this; }
+    /// <summary>Override this dropdown's open-list presentation without changing its theme.</summary>
+    public DropdownBuilder<T> PopupListStyle(OrigamiPopupListStyle style) { _listStyleOverride = style; return this; }
 
     // ── Item rendering ─────────────────────────────────────────────────
 
     /// <summary>How to render an item as a string for the trigger and default row label. Defaults to <c>ToString()</c>.</summary>
     public DropdownBuilder<T> Display(Func<T, string> display) { _display = display; return this; }
+    /// <summary>Override only the closed trigger text; popover rows still use <see cref="Display"/>.</summary>
+    public DropdownBuilder<T> TriggerText(string text) { _triggerTextOverride = text ?? string.Empty; return this; }
     /// <summary>Optional leading glyph for each row.</summary>
     public DropdownBuilder<T> Icon(Func<T, string> icon) { _icon = icon; return this; }
     /// <summary>Optional trailing muted text for each row.</summary>
     public DropdownBuilder<T> Secondary(Func<T, string> secondary) { _secondary = secondary; return this; }
     /// <summary>Per-item enable predicate. Disabled items are dimmed and not selectable.</summary>
     public DropdownBuilder<T> IsItemEnabled(Func<T, bool> isEnabled) { _isEnabled = isEnabled; return this; }
+    /// <summary>Add a noninteractive 8px divider before matching items. Keyboard indices still refer to items.</summary>
+    public DropdownBuilder<T> SeparatorBefore(Func<T, bool> predicate) { _separatorBefore = predicate; return this; }
     /// <summary>Replace the entire row body. The row's click handling is still owned by Origami.</summary>
     public DropdownBuilder<T> ItemRender(Action<T, DropdownItemContext> render) { _itemRender = render; return this; }
     /// <summary>Replace the trigger contents. Origami still owns the trigger box (background, click).</summary>
@@ -151,7 +165,8 @@ public sealed class DropdownBuilder<T>
     /// <summary>Render the dropdown.</summary>
     public void Show()
     {
-        if (Origami.IsReadOnly) _disabled = true;
+        bool editable = !_disabled && !_readOnly && !Origami.IsReadOnly;
+        float height = PopupFieldInternal.ResolveHeight(_theme, _height, _explicitHeight);
         var ramp = _theme.Get(_variant);
         var ink = _theme.Ink;
         var font = _theme.Font;
@@ -165,9 +180,10 @@ public sealed class DropdownBuilder<T>
             if (_comparer.Equals(_items[i], _value)) { selectedIdx = i; break; }
         }
         bool isEmpty = selectedIdx < 0;
-        string triggerText = isEmpty ? _placeholder : disp(_items[selectedIdx]);
+        string triggerText = _triggerTextOverride ?? (isEmpty ? _placeholder : disp(_items[selectedIdx]));
 
         ElementHandle trigHandle = default;
+        PopupEditPermission permission = default;
 
         bool subtle = _variant == OrigamiVariant.Subtle;
         Color trigBg = subtle ? Color.Transparent : _theme.Field;
@@ -179,32 +195,70 @@ public sealed class DropdownBuilder<T>
         // Use Row so children flow left-to-right; per-child Margin (not ChildLeft/Right)
         // gives reliable label-stretches-chevron-on-right layout.
         var trigger = _paper.Row(_id)
-            .Width(_width).Height(_height)
-            .BackgroundColor(trigBg)
-            .BorderColor(trigBorder).BorderWidth(1)
-            .Hovered.BorderColor(trigBorderHover).End()
-            .Rounded(_theme.Metrics.Rounding)
+            .Width(_width).Height(height)
             .OnClick(e =>
             {
-                if (_disabled) return;
-                bool cur = _paper.GetElementStorage(trigHandle, DropdownInternal.KeyOpen, false);
-                _paper.SetElementStorage(trigHandle, DropdownInternal.KeyOpen, !cur);
-                _paper.SetElementStorage(trigHandle, DropdownInternal.KeyHighlight, selectedIdx);
+                if (!permission.TryGetEditableTrigger(out var current)) return;
+                bool cur = _paper.GetElementStorage(current, DropdownInternal.KeyOpen, false);
+                _paper.SetElementStorage(current, DropdownInternal.KeyOpen, !cur);
+                if (!cur)
+                {
+                    int highlight = selectedIdx;
+                    string search = _searchable
+                        ? _paper.GetElementStorage(current, DropdownInternal.KeySearch, string.Empty)
+                        : string.Empty;
+                    if (selectedIdx >= 0 && !string.IsNullOrEmpty(search))
+                    {
+                        highlight = -1;
+                        int filteredIndex = 0;
+                        for (int i = 0; i < _items.Count; i++)
+                        {
+                            bool matches = _searchFilter != null
+                                ? _searchFilter(_items[i], search)
+                                : DropdownInternal.DefaultMatch(_items[i], search, disp);
+                            if (!matches) continue;
+                            if (i == selectedIdx)
+                            {
+                                highlight = filteredIndex;
+                                break;
+                            }
+                            filteredIndex++;
+                        }
+                    }
+
+                    _paper.SetElementStorage(current, DropdownInternal.KeyHighlight, highlight);
+                    _paper.SetElementStorage(current, DropdownInternal.KeyPage,
+                        _pageSize > 0 && highlight >= 0 ? highlight / _pageSize : 0);
+                }
             })
-            .Cursor(_disabled ? PaperCursor.NotAllowed : PaperCursor.Pointer);
+            .Cursor(editable ? PaperCursor.Pointer : PaperCursor.NotAllowed);
+        DropdownInternal.ObserveTriggerWidth(trigger);
+        if (_theme.PopupFields is { } frameStyle)
+            PopupFieldInternal.ConfigureFrame(trigger, _width, height, frameStyle);
+        else
+            trigger.BackgroundColor(trigBg).BorderColor(trigBorder).BorderWidth(1)
+                .Hovered.BorderColor(trigBorderHover).End().Rounded(_theme.Metrics.Rounding);
+        if (!editable) trigger.IsNotFocusable();
 
         using (trigger.Enter())
         {
             trigHandle = _paper.CurrentParent;
+            permission = PopupEditPermission.Capture(_paper, trigHandle, editable);
             bool isOpen = _paper.GetElementStorage(trigHandle, DropdownInternal.KeyOpen, false);
             isOpen = DropdownInternal.HandleCloseInteraction(_paper, trigHandle, isOpen);
+            if (_theme.PopupFields is { } stateStyle)
+                PopupFieldInternal.ApplyState(trigger, _paper, stateStyle, editable, subtle);
 
             // Trigger contents
             if (_customTrigger != null)
             {
                 var ctx = new DropdownTriggerContext(isOpen, triggerText, isEmpty, ramp, ink, _theme);
+                using var readOnly = Origami.BeginReadOnlyScope(!editable);
                 _customTrigger(ctx);
             }
+            else if (_theme.PopupFields is { } bodyStyle)
+                PopupFieldInternal.DrawBody(_paper, _id, _theme, bodyStyle, triggerText, isEmpty,
+                    editable, _prefixLabel, _hideChevron);
             else
             {
                 if (font != null)
@@ -252,22 +306,24 @@ public sealed class DropdownBuilder<T>
 
             if (isOpen)
             {
-                // Modal backdrop dims everything behind the popover and catches outside clicks.
-                DropdownInternal.RenderBackdrop(_paper, $"{_id}_bd", trigHandle, dim: false);
-
                 var p = new DropdownInternal.PopoverParams<T>
                 {
                     Paper = _paper,
                     Id = _id,
                     Theme = _theme,
+                    ListStyleOverride = _listStyleOverride,
                     Variant = _variant,
                     Items = _items,
                     Display = disp,
                     Icon = _icon,
                     Secondary = _secondary,
                     IsEnabled = _isEnabled,
+                    SeparatorBefore = _separatorBefore,
                     IsSelected = item => _comparer.Equals(item, _value),
-                    OnItemClick = (idx, item) => _setter(item),
+                    OnItemClick = (idx, item) =>
+                    {
+                        if (permission.TryGetEditableTrigger(out _)) _setter(item);
+                    },
                     CustomItemRender = _itemRender,
                     ShowCheckboxes = false,
                     CloseOnSelect = true,
@@ -276,14 +332,13 @@ public sealed class DropdownBuilder<T>
                     SearchFilter = _searchFilter,
                     PageSize = _pageSize,
                     MaxHeight = _maxHeight,
-                    ItemHeight = _itemHeight,
+                    ItemHeight = (_listStyleOverride ?? _theme.PopupLists)?.ResolveItemHeight(_itemHeight, _explicitItemHeight) ?? _itemHeight,
                     EmptyText = _emptyText,
                     TriggerHandle = trigHandle,
-                    TriggerWidth = trigHandle.Data.LayoutRect.Size.X > 0
-                        ? (float)trigHandle.Data.LayoutRect.Size.X
-                        : 200f,
+                    TriggerWidth = DropdownInternal.ResolveTriggerWidth(_paper, trigHandle, _width),
                     PopoverWidth = _popoverWidth,
-                    TriggerHeight = _height,
+                    TriggerTop = DropdownInternal.ResolveTriggerTop(_paper, trigHandle),
+                    TriggerHeight = DropdownInternal.ResolveTriggerHeight(_paper, trigHandle, height),
                 };
                 DropdownInternal.RenderPopover(p);
             }

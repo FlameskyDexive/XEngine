@@ -1,6 +1,7 @@
 // This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
 using System.Runtime.InteropServices;
 
 using XEngine.Runtime.Resources;
@@ -42,13 +43,43 @@ public static class LightmapBinding
             if (lightmap.Res.IsValid())
             {
                 props.SetInt("_GIMode", 1);
-                props.SetInt("_LightmapUV", meshHasUV2 ? 1 : 0);
+                // Preserve the existing UV selector while using the sign bit to tell the shader
+                // whether the imported page is linear HDR (EXR/float) or Unity-style RGBM PNG.
+                // 桃园's baked pages are EXR; decoding them as RGBM multiplies irradiance by alpha*8.
+                int uvMode = meshHasUV2 ? 1 : 0;
+                if (IsLinearHdr(lightmap.Res.ImageFormat)
+                    || lightmap.Res.AssetPath.EndsWith(".exr", StringComparison.OrdinalIgnoreCase)
+                    || lightmap.Res.AssetPath.EndsWith(".hdr", StringComparison.OrdinalIgnoreCase))
+                    uvMode = -(uvMode + 1);
+                props.SetInt("_LightmapUV", uvMode);
                 props.SetVector("_LightmapScaleOffset", scaleOffset);
                 props.SetTexture("_Lightmap", lightmap);
+
+                int bakedFlags = ((int)scene.BakedLighting.MixedLightingMode & 3) << 2;
+                if (lightmapIndex < scene.BakedLighting.DirectionalLightmaps.Count)
+                {
+                    ref var dirMap = ref CollectionsMarshal.AsSpan(scene.BakedLighting.DirectionalLightmaps)[lightmapIndex];
+                    if (dirMap.Res.IsValid())
+                    {
+                        props.SetTexture("_LightmapDir", dirMap);
+                        bakedFlags |= 1;
+                    }
+                }
+                if (lightmapIndex < scene.BakedLighting.ShadowMasks.Count)
+                {
+                    ref var shadowMask = ref CollectionsMarshal.AsSpan(scene.BakedLighting.ShadowMasks)[lightmapIndex];
+                    if (shadowMask.Res.IsValid())
+                    {
+                        props.SetTexture("_ShadowMask", shadowMask);
+                        bakedFlags |= 2;
+                    }
+                }
+                props.SetInt("_BakedLightingFlags", bakedFlags);
             }
             else
             {
                 props.SetInt("_GIMode", 0);
+                props.SetInt("_BakedLightingFlags", 0);
             }
             return;
         }
@@ -59,6 +90,7 @@ public static class LightmapBinding
         if (GiProbeVolume.Active)
         {
             props.SetInt("_GIMode", 3);
+            props.SetInt("_BakedLightingFlags", 0);
             return;
         }
 
@@ -69,6 +101,7 @@ public static class LightmapBinding
         {
             var p = vol.SampleSH(worldPos).ToShaderCoefficients();
             props.SetInt("_GIMode", 2);
+            props.SetInt("_BakedLightingFlags", 0);
             props.SetVector("xengine_SHAr", p.SHAr);
             props.SetVector("xengine_SHAg", p.SHAg);
             props.SetVector("xengine_SHAb", p.SHAb);
@@ -81,5 +114,10 @@ public static class LightmapBinding
 
         // 4) No baked data: realtime ambient (unchanged behavior).
         props.SetInt("_GIMode", 0);
+        props.SetInt("_BakedLightingFlags", 0);
     }
+
+    private static bool IsLinearHdr(TextureImageFormat format)
+        => format is TextureImageFormat.Float or TextureImageFormat.Float2 or TextureImageFormat.Float3
+            or TextureImageFormat.Float4;
 }

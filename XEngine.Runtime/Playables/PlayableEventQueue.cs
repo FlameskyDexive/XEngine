@@ -23,12 +23,46 @@ public sealed class PlayableEventQueue
         public int NameHash;
     }
 
-    private readonly List<Pending> _pending = new();
+    private List<Pending> _pending = new();
 
     private PlayableEventQueue() { }
 
     /// <summary>The shared queue every playable evaluation enqueues into.</summary>
     public static readonly PlayableEventQueue Shared = new();
+
+    /// <summary>
+    /// A retained event buffer for manual editor sampling. Enter only for synchronous graph
+    /// evaluation/teardown on the engine thread; other graphs' pending events and router survive.
+    /// </summary>
+    internal sealed class Isolation
+    {
+        private readonly List<Pending> _buffer = new();
+        private List<Pending>? _previous;
+        private Action<int>? _router;
+
+        internal Scope Enter()
+        {
+            if (_previous != null) throw new InvalidOperationException("Event isolation is already active.");
+            _previous = Shared._pending; _router = Shared.NamedRouter;
+            Shared._pending = _buffer; Shared.NamedRouter = null;
+            return new Scope(this);
+        }
+
+        private void Exit()
+        {
+            if (_previous == null) return;
+            _buffer.Clear();
+            Shared._pending = _previous; Shared.NamedRouter = _router;
+            _previous = null; _router = null;
+        }
+
+        internal readonly struct Scope : IDisposable
+        {
+            private readonly Isolation _owner;
+            internal Scope(Isolation owner) => _owner = owner;
+            public void Dispose() => _owner.Exit();
+        }
+    }
 
     /// <summary>
     /// Named-event router active for the current evaluation (set by the owning Animator around its

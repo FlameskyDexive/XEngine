@@ -2,9 +2,9 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Rendering.Shaders;
@@ -123,9 +123,12 @@ internal sealed class OpenGLPropertyApply
         WalkColors(PropertyState.s_globalColors, p);
         WalkMatrices(PropertyState.s_globalMatrices, p);
         WalkMatrixArraysNumeric(PropertyState.s_globalMatrixArr, p);
+        WalkFloatArrays(PropertyState.s_globalFloatArr, p);
+        WalkVec4Arrays(PropertyState.s_globalVector4Arr, p);
         WalkBuffers(PropertyState.s_globalBuffers, PropertyState.s_globalBufferBindings, p);
         WalkGlobalTextures(PropertyState.s_globalTextures, p, exec);
         WalkGlobalTextures3D(PropertyState.s_globalTextures3D, p, exec);
+        WalkGlobalTextures2DArray(PropertyState.s_globalTextures2DArray, p, exec);
         WalkGlobalTexturesCube(PropertyState.s_globalTexturesCube, p, exec);
     }
 
@@ -139,17 +142,38 @@ internal sealed class OpenGLPropertyApply
         WalkColors(state._colors, p);
         WalkMatrices(state._matrices, p);
         WalkMatrixArrays(state._matrixArr, p);
+        WalkFloatArrays(state._floatArr, p);
+        WalkVec4Arrays(state._vector4Arr, p);
         WalkBuffers(state._buffers, state._bufferBindings, p);
-        WalkAssetTextures(state._textures, p, exec);
-        WalkAssetTextures3D(state._textures3D, p, exec);
-        WalkAssetTextures2DArray(state._textures2DArray, p, exec);
-        WalkAssetTexturesCube(state._texturesCube, p, exec);
+        WalkAssetTextures(state, state._textures, TextureType.Texture2D, p, exec, fallbackWhite: true);
+        WalkAssetTextures(state, state._textures3D, TextureType.Texture3D, p, exec);
+        WalkAssetTextures(state, state._textures2DArray, TextureType.Texture2DArray, p, exec);
+        WalkAssetTextures(state, state._texturesCube, TextureType.TextureCubeMap, p, exec);
     }
 
     public void ApplyInstance(PropertyState state, GraphicsProgram p, OpenGLCommandExecutor exec)
     {
         // Same walk; instance just runs AFTER material so it overrides.
         ApplyMaterial(state, p, exec);
+    }
+
+    public void ApplyTextureSampling(GraphicsProgram program, PropertyState? properties, Resources.Shader? shader,
+        PropertyState? instance, List<(string name, GraphicsTexture tex, float decode)> direct)
+    {
+        var uniforms = program.textureSamplingUniforms;
+        for (int i = 0; i < uniforms.Length; i++)
+        {
+            var uniform = uniforms[i];
+            float decode = TextureSamplingMetadata.Resolve(uniform.Texture, properties, shader, instance);
+            // Direct commands bind after globals/material/instance; last assignment wins.
+            for (int j = direct.Count - 1; j >= 0; j--)
+                if (direct[j].name == uniform.Texture)
+                {
+                    decode = direct[j].decode;
+                    break;
+                }
+            SetFloatCached(program, uniform.Uniform, decode);
+        }
     }
 
     /// <summary>For every property the shader declares but <paramref name="overrides"/>
@@ -191,24 +215,31 @@ internal sealed class OpenGLPropertyApply
                     }
                     break;
                 case ShaderPropertyType.Texture2D:
-                    if (overrides == null || !overrides._textures.ContainsKey(name))
+                    if ((overrides == null || !overrides._textures.ContainsKey(name)) && !PropertyState.s_globalTextures.ContainsKey(name))
                     {
                         if (prop.Texture2DValue.IsValid())
                             BindTexUniform(p, name, prop.Texture2DValue.Handle, exec);
                     }
                     break;
                 case ShaderPropertyType.Texture3D:
-                    if (overrides == null || !overrides._textures3D.ContainsKey(name))
+                    if ((overrides == null || !overrides._textures3D.ContainsKey(name)) && !PropertyState.s_globalTextures3D.ContainsKey(name))
                     {
                         if (prop.Texture3DValue.IsValid())
                             BindTexUniform(p, name, prop.Texture3DValue.Handle, exec);
                     }
                     break;
                 case ShaderPropertyType.Texture2DArray:
-                    if (overrides == null || !overrides._textures2DArray.ContainsKey(name))
+                    if ((overrides == null || !overrides._textures2DArray.ContainsKey(name)) && !PropertyState.s_globalTextures2DArray.ContainsKey(name))
                     {
                         if (prop.Texture2DArrayValue.IsValid())
                             BindTexUniform(p, name, prop.Texture2DArrayValue.Handle, exec);
+                    }
+                    break;
+                case ShaderPropertyType.TextureCube:
+                    if ((overrides == null || !overrides._texturesCube.ContainsKey(name)) && !PropertyState.s_globalTexturesCube.ContainsKey(name))
+                    {
+                        if (prop.TextureCubeValue.IsValid())
+                            BindTexUniform(p, name, prop.TextureCubeValue.Handle, exec);
                     }
                     break;
             }
@@ -222,8 +253,20 @@ internal sealed class OpenGLPropertyApply
         foreach (var kv in d) SetFloatCached(p, kv.Key, kv.Value);
     }
 
+    private void WalkFloats(ConcurrentDictionary<string, float> d, GraphicsProgram p)
+    {
+        if (d.IsEmpty) return;
+        foreach (var kv in d) SetFloatCached(p, kv.Key, kv.Value);
+    }
+
     private void WalkInts(Dictionary<string, int> d, GraphicsProgram p)
     {
+        foreach (var kv in d) SetIntCached(p, kv.Key, kv.Value);
+    }
+
+    private void WalkInts(ConcurrentDictionary<string, int> d, GraphicsProgram p)
+    {
+        if (d.IsEmpty) return;
         foreach (var kv in d) SetIntCached(p, kv.Key, kv.Value);
     }
 
@@ -232,13 +275,31 @@ internal sealed class OpenGLPropertyApply
         foreach (var kv in d) SetVec2Cached(p, kv.Key, kv.Value);
     }
 
+    private void WalkVec2(ConcurrentDictionary<string, Float2> d, GraphicsProgram p)
+    {
+        if (d.IsEmpty) return;
+        foreach (var kv in d) SetVec2Cached(p, kv.Key, kv.Value);
+    }
+
     private void WalkVec3(Dictionary<string, Float3> d, GraphicsProgram p)
     {
         foreach (var kv in d) SetVec3Cached(p, kv.Key, kv.Value);
     }
 
+    private void WalkVec3(ConcurrentDictionary<string, Float3> d, GraphicsProgram p)
+    {
+        if (d.IsEmpty) return;
+        foreach (var kv in d) SetVec3Cached(p, kv.Key, kv.Value);
+    }
+
     private void WalkVec4(Dictionary<string, Float4> d, GraphicsProgram p)
     {
+        foreach (var kv in d) SetVec4Cached(p, kv.Key, kv.Value);
+    }
+
+    private void WalkVec4(ConcurrentDictionary<string, Float4> d, GraphicsProgram p)
+    {
+        if (d.IsEmpty) return;
         foreach (var kv in d) SetVec4Cached(p, kv.Key, kv.Value);
     }
 
@@ -251,8 +312,24 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
+    private void WalkColors(ConcurrentDictionary<string, Color> d, GraphicsProgram p)
+    {
+        if (d.IsEmpty) return;
+        foreach (var kv in d)
+        {
+            Float4 v = new((float)kv.Value.R, (float)kv.Value.G, (float)kv.Value.B, (float)kv.Value.A);
+            SetVec4Cached(p, kv.Key, v);
+        }
+    }
+
     private void WalkMatrices(Dictionary<string, Float4x4> d, GraphicsProgram p)
     {
+        foreach (var kv in d) { var v = kv.Value; SetMatrixCached(p, kv.Key, in v); }
+    }
+
+    private void WalkMatrices(ConcurrentDictionary<string, Float4x4> d, GraphicsProgram p)
+    {
+        if (d.IsEmpty) return;
         foreach (var kv in d) { var v = kv.Value; SetMatrixCached(p, kv.Key, in v); }
     }
 
@@ -267,8 +344,9 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
-    private void WalkMatrixArraysNumeric(Dictionary<string, System.Numerics.Matrix4x4[]> d, GraphicsProgram p)
+    private void WalkMatrixArraysNumeric(ConcurrentDictionary<string, System.Numerics.Matrix4x4[]> d, GraphicsProgram p)
     {
+        if (d.IsEmpty) return;
         foreach (var kv in d)
         {
             if (kv.Value == null || kv.Value.Length == 0) continue;
@@ -278,73 +356,151 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
+    private void WalkFloatArrays(Dictionary<string, float[]> d, GraphicsProgram p)
+    {
+        foreach (var kv in d)
+        {
+            if (kv.Value == null || kv.Value.Length == 0) continue;
+            int loc = LocationOf(p, kv.Key);
+            if (loc < 0) continue;
+            _gl.Uniform1(loc, (uint)kv.Value.Length, in kv.Value[0]);
+        }
+    }
+
+    private void WalkFloatArrays(ConcurrentDictionary<string, float[]> d, GraphicsProgram p)
+    {
+        if (d.IsEmpty) return;
+        foreach (var kv in d)
+        {
+            if (kv.Value == null || kv.Value.Length == 0) continue;
+            int loc = LocationOf(p, kv.Key);
+            if (loc < 0) continue;
+            _gl.Uniform1(loc, (uint)kv.Value.Length, in kv.Value[0]);
+        }
+    }
+
+    private void WalkVec4Arrays(Dictionary<string, Float4[]> d, GraphicsProgram p)
+    {
+        foreach (var kv in d)
+        {
+            if (kv.Value == null || kv.Value.Length == 0) continue;
+            int loc = LocationOf(p, kv.Key);
+            if (loc < 0) continue;
+            _gl.Uniform4(loc, (uint)kv.Value.Length, in kv.Value[0].X);
+        }
+    }
+
+    private void WalkVec4Arrays(ConcurrentDictionary<string, Float4[]> d, GraphicsProgram p)
+    {
+        if (d.IsEmpty) return;
+        foreach (var kv in d)
+        {
+            if (kv.Value == null || kv.Value.Length == 0) continue;
+            int loc = LocationOf(p, kv.Key);
+            if (loc < 0) continue;
+            _gl.Uniform4(loc, (uint)kv.Value.Length, in kv.Value[0].X);
+        }
+    }
+
     private void WalkBuffers(Dictionary<string, GraphicsBuffer> d, Dictionary<string, uint> bindings, GraphicsProgram p)
     {
-        var cache = p.uniformCache;
+        // Indexed buffer bindings belong to the context, not the shared program.
+        // Rebind just as GlobalUniforms does; a program value cache cannot dedupe this.
         foreach (var kv in d)
         {
-            if (cache.buffers.TryGetValue(kv.Key, out var cached) && ReferenceEquals(cached, kv.Value)) continue;
             uint bp = bindings.TryGetValue(kv.Key, out uint b) ? b : 0u;
             BindUniformBuffer(p, kv.Key, kv.Value, bp);
-            cache.buffers[kv.Key] = kv.Value;
         }
     }
 
-    // Streaming fallback: a material texture override that hasn't loaded yet binds the
-    // built-in white texture this frame (rather than leaving a stale slot) and the access to
-    // .Res above queues the real texture for background load. Cached to avoid a lookup per draw.
-    private static Texture2D? s_whiteFallback;
-
-    private void WalkAssetTextures(Dictionary<string, AssetRef<Texture2D>> d, GraphicsProgram p, OpenGLCommandExecutor exec)
+    private void WalkBuffers(ConcurrentDictionary<string, GraphicsBuffer> d, ConcurrentDictionary<string, uint> bindings, GraphicsProgram p)
     {
-        // CollectionsMarshal.GetValueRefOrNullRef: a foreach's KeyValuePair.Value is a copy of the
-        // AssetRef, so .Res on it would cache into a throwaway struct instead of the dictionary slot.
-        foreach (var key in d.Keys)
+        if (d.IsEmpty) return;
+        foreach (var kv in d)
         {
-            var tex = CollectionsMarshal.GetValueRefOrNullRef(d, key).Res;
-            if (!tex.IsValid())
-            {
-                // Asset is still streaming in (.Res above queued the load). Bind white so the
-                // sampler reads something sane until the real texture arrives.
-                tex = s_whiteFallback ??= Texture2D.LoadDefault(DefaultTexture.White);
-                if (!tex.IsValid()) continue;
-            }
-            BindTexUniform(p, key, tex.Handle, exec);
+            uint bp = bindings.TryGetValue(kv.Key, out uint b) ? b : 0u;
+            BindUniformBuffer(p, kv.Key, kv.Value, bp);
         }
     }
 
-    private void WalkAssetTextures3D(Dictionary<string, AssetRef<Texture3D>> d, GraphicsProgram p, OpenGLCommandExecutor exec)
+    // Device-owned streaming fallback. Loading a high-level default texture here would
+    // enqueue an upload and wait on this same render thread's FIFO.
+    private uint _whiteFallbackTexture;
+
+    private void WalkAssetTextures<T>(PropertyState state, Dictionary<string, AssetRef<T>> textures,
+        TextureType type, GraphicsProgram p, OpenGLCommandExecutor exec, bool fallbackWhite = false) where T : Resources.Texture
     {
-        foreach (var key in d.Keys)
+        foreach (string name in textures.Keys)
         {
-            var tex = CollectionsMarshal.GetValueRefOrNullRef(d, key).Res;
-            if (!tex.IsValid()) continue;
-            BindTexUniform(p, key, tex.Handle, exec);
+            GraphicsTexture? handle = state.ResolveTextureHandle(textures, type, name);
+            if (handle != null)
+                BindTexUniform(p, name, handle, exec);
+            else if (fallbackWhite)
+                BindWhiteFallback(p, name, exec);
         }
     }
 
-    private void WalkAssetTextures2DArray(Dictionary<string, AssetRef<Texture2DArray>> d, GraphicsProgram p, OpenGLCommandExecutor exec)
+    private void BindWhiteFallback(GraphicsProgram p, string name, OpenGLCommandExecutor exec)
     {
-        foreach (var key in d.Keys)
+        int slot = exec.AllocateTextureSlot();
+        // Select the new unit before creating/binding, preserving earlier sampler slots.
+        _gl.ActiveTexture((TextureUnit)((uint)TextureUnit.Texture0 + slot));
+        if (_whiteFallbackTexture == 0)
+            CreateWhiteFallback();
+        else
+            _gl.BindTexture(TextureTarget.Texture2D, _whiteFallbackTexture);
+        int loc = LocationOf(p, name);
+        if (loc >= 0) _gl.Uniform1(loc, slot);
+    }
+
+    private unsafe void CreateWhiteFallback()
+    {
+        int unpackBuffer = _gl.GetInteger(GLEnum.PixelUnpackBufferBinding);
+        int alignment = _gl.GetInteger(GLEnum.UnpackAlignment);
+        int rowLength = _gl.GetInteger(GLEnum.UnpackRowLength);
+        int skipRows = _gl.GetInteger(GLEnum.UnpackSkipRows);
+        int skipPixels = _gl.GetInteger(GLEnum.UnpackSkipPixels);
+        uint texture = _gl.GenTexture();
+        try
         {
-            var tex = CollectionsMarshal.GetValueRefOrNullRef(d, key).Res;
-            if (!tex.IsValid()) continue;
-            BindTexUniform(p, key, tex.Handle, exec);
+            _gl.BindTexture(TextureTarget.Texture2D, texture);
+            _gl.BindBuffer(BufferTargetARB.PixelUnpackBuffer, 0);
+            _gl.PixelStore(PixelStoreParameter.UnpackAlignment, 1);
+            _gl.PixelStore(PixelStoreParameter.UnpackRowLength, 0);
+            _gl.PixelStore(PixelStoreParameter.UnpackSkipRows, 0);
+            _gl.PixelStore(PixelStoreParameter.UnpackSkipPixels, 0);
+            uint white = 0xFFFFFFFF;
+            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba8,
+                1, 1, 0, PixelFormat.Rgba, PixelType.UnsignedByte, &white);
+            _gl.TexParameter(TextureTarget.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
+            _gl.TexParameter(TextureTarget.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
+            _gl.TexParameter(TextureTarget.Texture2D, GLEnum.TextureWrapS, (int)GLEnum.ClampToEdge);
+            _gl.TexParameter(TextureTarget.Texture2D, GLEnum.TextureWrapT, (int)GLEnum.ClampToEdge);
+            _gl.TexParameter(TextureTarget.Texture2D, GLEnum.TextureMaxLevel, 0);
+            _whiteFallbackTexture = texture;
         }
-    }
-
-    private void WalkAssetTexturesCube(Dictionary<string, AssetRef<Cubemap>> d, GraphicsProgram p, OpenGLCommandExecutor exec)
-    {
-        foreach (var key in d.Keys)
+        finally
         {
-            var tex = CollectionsMarshal.GetValueRefOrNullRef(d, key).Res;
-            if (!tex.IsValid()) continue;
-            BindTexUniform(p, key, tex.Handle, exec);
+            _gl.BindBuffer(BufferTargetARB.PixelUnpackBuffer, (uint)unpackBuffer);
+            _gl.PixelStore(PixelStoreParameter.UnpackAlignment, alignment);
+            _gl.PixelStore(PixelStoreParameter.UnpackRowLength, rowLength);
+            _gl.PixelStore(PixelStoreParameter.UnpackSkipRows, skipRows);
+            _gl.PixelStore(PixelStoreParameter.UnpackSkipPixels, skipPixels);
+            if (_whiteFallbackTexture == 0) _gl.DeleteTexture(texture);
         }
     }
 
-    private void WalkGlobalTexturesCube(Dictionary<string, Cubemap> d, GraphicsProgram p, OpenGLCommandExecutor exec)
+    // Called by device shutdown after the FIFO drains and its context is made current.
+    public void Dispose()
     {
+        uint texture = _whiteFallbackTexture;
+        _whiteFallbackTexture = 0;
+        if (texture != 0) _gl.DeleteTexture(texture);
+    }
+
+    private void WalkGlobalTexturesCube(ConcurrentDictionary<string, Cubemap> d, GraphicsProgram p, OpenGLCommandExecutor exec)
+    {
+        if (d.IsEmpty) return;
         foreach (var kv in d)
         {
             var tex = kv.Value;
@@ -353,8 +509,9 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
-    private void WalkGlobalTextures(Dictionary<string, Texture2D> d, GraphicsProgram p, OpenGLCommandExecutor exec)
+    private void WalkGlobalTextures(ConcurrentDictionary<string, Texture2D> d, GraphicsProgram p, OpenGLCommandExecutor exec)
     {
+        if (d.IsEmpty) return;
         foreach (var kv in d)
         {
             var tex = kv.Value;
@@ -363,8 +520,20 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
-    private void WalkGlobalTextures3D(Dictionary<string, Texture3D> d, GraphicsProgram p, OpenGLCommandExecutor exec)
+    private void WalkGlobalTextures3D(ConcurrentDictionary<string, Texture3D> d, GraphicsProgram p, OpenGLCommandExecutor exec)
     {
+        if (d.IsEmpty) return;
+        foreach (var kv in d)
+        {
+            var tex = kv.Value;
+            if (!tex.IsValid()) continue;
+            BindTexUniform(p, kv.Key, tex.Handle, exec);
+        }
+    }
+
+    private void WalkGlobalTextures2DArray(ConcurrentDictionary<string, Texture2DArray> d, GraphicsProgram p, OpenGLCommandExecutor exec)
+    {
+        if (d.IsEmpty) return;
         foreach (var kv in d)
         {
             var tex = kv.Value;
@@ -377,6 +546,11 @@ internal sealed class OpenGLPropertyApply
     {
         int slot = exec.AllocateTextureSlot();
         exec.BindTextureToUnit(slot, tex);
+        SetSamplerSlot(p, name, slot);
+    }
+
+    internal void SetSamplerSlot(GraphicsProgram p, string name, int slot)
+    {
         // Sampler slot uniforms cannot use the int cache: PrepareDraw resets the
         // slot counter every draw, so the same uniform may legitimately need a
         // different slot value next time. A cache hit would skip the Uniform1
@@ -385,6 +559,7 @@ internal sealed class OpenGLPropertyApply
         int loc = LocationOf(p, name);
         if (loc < 0) return;
         _gl.Uniform1(loc, slot);
+        p.uniformCache.ints.Remove(name);
     }
 
     // ─────────────────────── Uniform location / block index ───────────────────────

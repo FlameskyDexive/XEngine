@@ -12,6 +12,10 @@
     <PackageTags>serialization;serializer;source-generator;high-performance;gamedev;game-engine;xengine;dotnet;csharp;binary-serialization;text-serialization;object-graph</PackageTags>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Echo.Tests" />
+    <InternalsVisibleTo Include="XEngine.Runtime.Test" />
+  </ItemGroup>
   <!-- 'dynamic' needs Microsoft.CSharp on netstandard2.1; it is in-box on net8+. -->
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.1'">
     <PackageReference Include="Microsoft.CSharp" Version="4.7.0" />

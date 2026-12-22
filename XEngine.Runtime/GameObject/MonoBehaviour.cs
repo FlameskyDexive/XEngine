@@ -49,6 +49,18 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
     [SerializeIgnore]
     internal bool _updateRegistered;
 
+    /// <summary>Set on the renderers of the LOD levels a <see cref="LODGroup"/> is not showing, so
+    /// render collection skips them. Independent of <c>Enabled</c>: the group's choice never
+    /// overrides whether the game switched the component on.</summary>
+    [SerializeIgnore]
+    internal bool _lodHidden;
+
+    /// <summary>Signed LOD dither cross-fade written by <see cref="LODGroup"/> (0 = not fading).
+    /// Positive f keeps pixels whose 4×4 Bayer threshold is below f (outgoing level); negative -f
+    /// keeps the complementary pixels (incoming level), so the two levels never overlap.</summary>
+    [SerializeIgnore]
+    internal float _lodFade;
+
     /// <summary>
     /// Whether this component's gameplay methods should execute.
     /// True when in play mode, or when the component has [ExecuteAlways].
@@ -264,6 +276,7 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
 
             // Only call OnEnable/OnDisable if we're in an active Scene
             Scene? scene = _go.Scene;
+            scene?.BumpRenderStateVersion();
             if (scene.IsValid() && scene.IsActive)
             {
                 if (newState)
@@ -347,6 +360,22 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
     /// Camera is provided for LOD and distance-based decisions.
     /// </summary>
     public virtual void OnRenderCollect(Camera camera, List<IRenderable> renderables, List<IRenderableLight> lights) { }
+
+    /// <summary>
+    /// Supplies a cached world-space render bound for component-level culling. Components that
+    /// cannot prove a stable bound return false and keep the existing collect-then-cull path.
+    /// </summary>
+    internal virtual bool TryGetRenderBounds(out AABB bounds)
+    {
+        bounds = default;
+        return false;
+    }
+
+    /// <summary>
+    /// True when this component may emit shadow-casting renderables. Used by scene render collection
+    /// to retain off-frustum shadow casters within directional shadow distance.
+    /// </summary>
+    internal virtual bool CanCastShadows => true;
 
     /// <summary>
     /// Called for rendering and handling GUI gizmos.

@@ -27,11 +27,13 @@ public sealed class CanvasRenderer : MonoBehaviour
     [SerializeIgnore] private long _sortKey;
     [SerializeIgnore] private bool _hasSortKey;
     [SerializeIgnore] private readonly CanvasRenderNode _node = new();
+    [SerializeIgnore] private readonly CanvasRenderNode _secondaryNode = new();
     [SerializeIgnore] private readonly CanvasRenderNode _unwindNode = new();
     [SerializeIgnore] private CanvasClipState _unwindClipState;
     [SerializeIgnore] private long _unwindSortKey;
     [SerializeIgnore] private bool _hasStencilUnwind;
     [SerializeIgnore] private readonly PropertyState _properties = new();
+    [SerializeIgnore] private readonly PropertyState _secondaryProperties = new();
     [SerializeIgnore] private UIBehaviour? _owner;
     [SerializeIgnore] private UIContext _renderContext = UIContext.Default;
 
@@ -39,6 +41,7 @@ public sealed class CanvasRenderer : MonoBehaviour
     public Material? Material => _material;
     public CanvasDirtyFlags DirtyFlags => _dirtyFlags;
     public CanvasRenderNode RenderNode => _node;
+    internal CanvasRenderNode SecondaryNode => _secondaryNode;
     internal CanvasRenderNode UnwindNode => _unwindNode;
     /// <summary>Current render-order key used by the host raycaster and package diagnostics.</summary>
     public long RaycastSortKey => _hasSortKey ? _sortKey : _node.SortKey;
@@ -92,17 +95,7 @@ public sealed class CanvasRenderer : MonoBehaviour
     }
 
     private static bool ClipEquals(in CanvasClipState a, in CanvasClipState b)
-        => a.Enabled == b.Enabled
-        && a.HasRect == b.HasRect
-        && a.UsesStencil == b.UsesStencil
-        && a.IsStencilWrite == b.IsStencilWrite
-        && a.SuppressStencilWriterColor == b.SuppressStencilWriterColor
-        && a.StencilDepth == b.StencilDepth
-        && a.StencilReference == b.StencilReference
-        && a.ClipToLocal.Equals(b.ClipToLocal)
-        && a.ClipRect.Equals(b.ClipRect)
-        && a.CornerRadius.Equals(b.CornerRadius)
-        && a.Softness.Equals(b.Softness);
+        => a.Equals(b);
 
     internal void SetHierarchySortKey(long sortKey)
     {
@@ -162,6 +155,7 @@ public sealed class CanvasRenderer : MonoBehaviour
             _mesh = null;
             _material = null;
             _node.Detach();
+            _secondaryNode.Detach();
             ClearStencilUnwind();
             return;
         }
@@ -181,18 +175,34 @@ public sealed class CanvasRenderer : MonoBehaviour
             _mesh = null;
             _material = null;
             _node.Detach();
+            _secondaryNode.Detach();
             ClearStencilUnwind();
             return;
         }
 
-        long canvasDisc = canvas.InstanceID & 0x1FFFFF;
-        long dfs = (uint)rendererIndex & 0x1FFFFF;
-        long sortKey = _hasSortKey ? _sortKey : ((long)canvas.SortOrder << 42) + (canvasDisc << 21) + dfs;
-        _node.ConfigureStandalone(_mesh, _material, canvas.BuildItemModel(owner), sortKey,
-            UIRenderTree.ToSurface(canvas.RenderMode), _clipState, _properties);
+        long sortKey = _hasSortKey ? _sortKey : canvas.BuildSortKey(rendererIndex);
+        Float4x4 itemModel = canvas.BuildItemModel(owner);
+        UISurface surface = UIRenderTree.ToSurface(canvas.RenderMode);
+        _node.ConfigureStandalone(_mesh, _material, itemModel, sortKey,
+            surface, _clipState, _properties);
+
+        Mesh? secondaryMesh = owner.CachedSecondaryMesh;
+        Material? secondaryMaterial = secondaryMesh != null ? owner.GetSecondaryMaterial() : null;
+        if (secondaryMesh != null && secondaryMaterial != null)
+        {
+            _secondaryProperties.Clear();
+            owner.PopulateSecondaryProperties(_secondaryProperties, _renderContext);
+            _secondaryNode.ConfigureStandalone(secondaryMesh, secondaryMaterial, itemModel, sortKey + 1,
+                surface, _clipState, _secondaryProperties);
+        }
+        else
+        {
+            _secondaryNode.Detach();
+        }
+
         if (_hasStencilUnwind)
-            _unwindNode.ConfigureStandalone(_mesh, _material, canvas.BuildItemModel(owner), _unwindSortKey,
-                UIRenderTree.ToSurface(canvas.RenderMode), _unwindClipState, _properties);
+            _unwindNode.ConfigureStandalone(_mesh, _material, itemModel, _unwindSortKey,
+                surface, _unwindClipState, _properties);
         _dirtyFlags = CanvasDirtyFlags.None;
         owner.OnCanvasRebuildCompleted(UIDirtyFlags.Material | UIDirtyFlags.Hierarchy | UIDirtyFlags.Clip);
     }

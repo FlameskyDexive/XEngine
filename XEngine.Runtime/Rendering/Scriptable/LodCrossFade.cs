@@ -1,6 +1,8 @@
 // This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
+
 namespace XEngine.Runtime.Rendering;
 
 /// <summary>LOD cross-fade (U17-M8). Stencil bits match URP 17 CrossFadeStencilRef (bits 2–3).</summary>
@@ -37,21 +39,31 @@ public static class LodCrossFade
         return (normalizedDistance - start) / width;
     }
 
-    /// <summary>4×4 Bayer dither threshold in 0–1. Reject the pixel when fade is below the threshold.</summary>
+    private static readonly int[] s_bayer =
+    [
+        0, 8, 2, 10,
+        12, 4, 14, 6,
+        3, 11, 1, 9,
+        15, 7, 13, 5,
+    ];
+
+    /// <summary>4×4 Bayer dither threshold in 0–1 (matches XEngineBayer4x4 in XEngineCG).</summary>
     public static float DitherThreshold(int x, int y)
-    {
-        int ix = x & 3;
-        int iy = y & 3;
-        int[] bayer =
-        [
-            0, 8, 2, 10,
-            12, 4, 14, 6,
-            3, 11, 1, 9,
-            15, 7, 13, 5,
-        ];
-        return (bayer[iy * 4 + ix] + 0.5f) / 16f;
-    }
+        => (s_bayer[(y & 3) * 4 + (x & 3)] + 0.5f) / 16f;
 
     public static bool DitherVisible(float fade, int x, int y)
         => fade >= DitherThreshold(x, y);
+
+    /// <summary>
+    /// CPU mirror of the shader-side signed LOD fade test (XEngineLodDitherVisible): 0 = visible,
+    /// +f keeps pixels with threshold &lt; f, -f keeps the complementary pixels.
+    /// </summary>
+    public static bool SignedFadeVisible(float lodFade, int x, int y)
+    {
+        if (lodFade == 0f)
+            return true;
+        float threshold = DitherThreshold(x, y);
+        float f = MathF.Abs(lodFade);
+        return lodFade > 0f ? threshold < f : threshold >= 1f - f;
+    }
 }

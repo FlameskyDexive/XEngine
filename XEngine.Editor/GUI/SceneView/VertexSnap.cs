@@ -45,7 +45,7 @@ internal static class VertexSnap
             if (!CursorNearProjectedBounds(wb.Min, wb.Max, viewport, vp, cursor, maxScreenDist))
                 continue;
 
-            var verts = mesh.Vertices;
+            var verts = mesh.VerticesForEngine;
             var l2w = go.Transform.LocalToWorldMatrix;
             int step = Math.Max(1, verts.Length / MaxSampledVertices);
             for (int i = 0; i < verts.Length; i += step)

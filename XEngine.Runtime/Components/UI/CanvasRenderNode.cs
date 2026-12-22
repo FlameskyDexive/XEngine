@@ -108,6 +108,7 @@ public sealed class CanvasRenderNode : IRenderable
 
     public Material GetMaterial() => _payload?.GetMaterial() ?? Material!;
     public int GetLayer() => _payload?.GetLayer() ?? 0;
+    public ShadowCastingMode ShadowCastingMode => ShadowCastingMode.Off;
     public Float3 GetPosition() => _payload?.GetPosition() ?? Float4x4.TransformPoint(Float3.Zero, Model);
     public int GetSubMeshIndex() => _payload?.GetSubMeshIndex() ?? -1;
 
@@ -144,6 +145,28 @@ public sealed class CanvasRenderNode : IRenderable
         else
         {
             properties.SetFloat("_ClipEnable", 0f);
+        }
+
+        if (Clip.HasRect2)
+        {
+            properties.SetFloat("_ClipEnable2", 1f);
+            properties.SetMatrix("_ClipToLocal2", Clip.ClipToLocal2);
+            properties.SetVector("_ClipRect2", Clip.ClipRect2);
+            properties.SetFloat("_ClipRadius2", Clip.CornerRadius2);
+            properties.SetFloat("_ClipSoftness2", Clip.Softness2);
+        }
+        else
+        {
+            properties.SetFloat("_ClipEnable2", 0f);
+        }
+
+        // Stencil mask writers and unwind draws must discard transparent sprite pixels so
+        // circular and irregular sprites mask to their actual alpha silhouette.
+        if (Clip.IsStencilWrite || Clip.IsStencilUnwind)
+        {
+            float existing = properties.GetFloat("_AlphaClip");
+            if (existing < 0.001f)
+                properties.SetFloat("_AlphaClip", 0.001f);
         }
     }
 

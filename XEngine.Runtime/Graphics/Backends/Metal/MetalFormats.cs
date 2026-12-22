@@ -252,6 +252,10 @@ internal static class MetalFormats
             (VertexFormat.VertexType.Int, 1, _) => MTLVertexFormat.Int,
             (VertexFormat.VertexType.Int, 2, _) => MTLVertexFormat.Int2,
             (VertexFormat.VertexType.Int, 4, _) => MTLVertexFormat.Int4,
+            (VertexFormat.VertexType.UnsignedInt, 1, _) => MTLVertexFormat.UInt,
+            (VertexFormat.VertexType.UnsignedInt, 2, _) => MTLVertexFormat.UInt2,
+            (VertexFormat.VertexType.UnsignedInt, 3, _) => MTLVertexFormat.UInt3,
+            (VertexFormat.VertexType.UnsignedInt, 4, _) => MTLVertexFormat.UInt4,
             _ => MTLVertexFormat.Float4,
         };
 

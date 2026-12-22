@@ -44,6 +44,10 @@ public static class GameObjectIcons
     /// <paramref name="slot"/>-wide box; call instead of the default hierarchy icon.
     /// </summary>
     public static void Draw(Paper paper, string id, GameObject go, float size, float slot = 18f, float? height = null)
+        => Draw(paper, id, go, size, slot, height, 255);
+
+    // Keep the existing public signature for compiled editor extensions.
+    internal static void Draw(Paper paper, string id, GameObject go, float size, float slot, float? height, byte opacity)
     {
         float rowHeight = height ?? slot;
         float padY = (rowHeight - size) * 0.5f;
@@ -57,7 +61,7 @@ public static class GameObjectIcons
                     .OnPostLayout((handle, rect) => paper.Draw(ref handle, (canvas, r) =>
                         canvas.DrawImage(tex,
                             (float)r.Min.X + pad, (float)r.Min.Y + padY,
-                            size, size)));
+                            size, size, XEngine.Vector.Color32.FromArgb(opacity, 255, 255, 255))));
                 return;
             }
             // Broken custom icon reference falls through to the label color (if any).
@@ -71,7 +75,7 @@ public static class GameObjectIcons
                 .OnPostLayout((handle, rect) => paper.Draw(ref handle, (canvas, r) =>
                 {
                     float radius = size * 0.5f;
-                    canvas.SetFillColor(LabelColors[idx]);
+                    canvas.SetFillColor(Color.FromArgb(opacity, LabelColors[idx]));
                     canvas.BeginPath();
                     canvas.RoundedRect((float)r.Min.X + pad, (float)r.Min.Y + padY, size, size,
                         radius, radius, radius, radius);

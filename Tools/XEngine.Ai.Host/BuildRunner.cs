@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.ComponentModel;
+using System.Security.Cryptography;
+using System.Text.Json;
 using XEngine.Ai.Protocol;
 
 namespace XEngine.Ai.Host;
@@ -56,14 +59,120 @@ internal static class BuildRunner
         string? scene,
         int maxFrames,
         int maxSeconds,
+        double? fixedDeltaSeconds = null,
+        string? inputScript = null,
+        int? seed = null,
+        bool stopOnError = false,
+        string? telemetryPath = null,
         CancellationToken cancellationToken = default)
     {
         var argParts = new List<string> { "--headless" };
         if (scene is not null) argParts.Add($"--scene \"{scene}\"");
         if (maxFrames > 0) argParts.Add($"--max-frames {maxFrames}");
         if (maxSeconds > 0) argParts.Add($"--max-seconds {maxSeconds}");
+        if (fixedDeltaSeconds is > 0) argParts.Add($"--fixed-delta {fixedDeltaSeconds.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+        if (!string.IsNullOrWhiteSpace(inputScript)) argParts.Add($"--input-script \"{inputScript}\"");
+        if (seed.HasValue) argParts.Add($"--seed {seed.Value}");
+        if (stopOnError) argParts.Add("--stop-on-error");
+        if (!string.IsNullOrWhiteSpace(telemetryPath)) argParts.Add($"--telemetry \"{telemetryPath}\"");
         return await RunAsync(playerExe, string.Join(' ', argParts), "headless-run", null, cancellationToken);
     }
+
+    public static async Task<CaptureResult> CaptureAsync(
+        string playerExe,
+        string outputDirectory,
+        int frames,
+        int fps,
+        int width,
+        int height,
+        string? inputScript,
+        bool encodeVideo,
+        bool requireVideo,
+        int? seed = null,
+        string? telemetryPath = null,
+        CancellationToken cancellationToken = default)
+    {
+        string directory = Path.GetFullPath(outputDirectory);
+        Directory.CreateDirectory(directory);
+        int requestedFrames = Math.Max(1, frames);
+        int captureFps = Math.Max(1, fps);
+        int captureWidth = Math.Max(1, width);
+        int captureHeight = Math.Max(1, height);
+        var args = new List<string>
+        {
+            "--headless", "--capture-dir", $"\"{directory}\"",
+            "--capture-frames", requestedFrames.ToString(),
+            "--capture-fps", captureFps.ToString(),
+            "--capture-width", captureWidth.ToString(),
+            "--capture-height", captureHeight.ToString(),
+        };
+        if (!string.IsNullOrWhiteSpace(inputScript)) args.AddRange(["--input-script", $"\"{inputScript}\""]);
+        if (seed.HasValue) args.AddRange(["--seed", seed.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+        if (!string.IsNullOrWhiteSpace(telemetryPath)) args.AddRange(["--telemetry", $"\"{telemetryPath}\""]);
+        ProcessRunResult run = await RunAsync(playerExe, string.Join(' ', args), "capture", directory, cancellationToken);
+
+        string[] framePaths = Directory.Exists(directory)
+            ? Directory.GetFiles(directory, "frame-*.png").OrderBy(static p => p, StringComparer.Ordinal).ToArray()
+            : [];
+        string? videoPath = null;
+        string videoStatus = "disabled";
+        string? error = run.Succeeded ? null : run.OutputTail;
+        if (encodeVideo || requireVideo)
+        {
+            videoStatus = "unavailable";
+            string candidate = Path.Combine(directory, "capture.mp4");
+            try
+            {
+                var ffmpeg = new ProcessStartInfo
+                {
+                    FileName = "ffmpeg",
+                    Arguments = $"-y -framerate {captureFps} -i \"{Path.Combine(directory, "frame-%06d.png")}\" -c:v libx264 -pix_fmt yuv420p \"{candidate}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                using var process = Process.Start(ffmpeg);
+                if (process is not null)
+                {
+                    await process.WaitForExitAsync(cancellationToken);
+                    if (process.ExitCode == 0 && File.Exists(candidate))
+                    {
+                        videoPath = candidate;
+                        videoStatus = "encoded";
+                    }
+                    else if (requireVideo)
+                    {
+                        error = "ffmpeg failed to encode capture.mp4.";
+                        videoStatus = "failed";
+                    }
+                    else
+                    {
+                        videoStatus = "failed";
+                    }
+                }
+                else if (requireVideo)
+                {
+                    error = "ffmpeg could not be started.";
+                    videoStatus = "failed";
+                }
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+            {
+                if (requireVideo) error = "ffmpeg is required but was not available: " + ex.Message;
+                videoStatus = "unavailable";
+            }
+        }
+
+        bool succeeded = run.Succeeded && framePaths.Length == requestedFrames && (error is null || !requireVideo);
+        string? firstHash = framePaths.Length == 0 ? null : HashFile(framePaths[0]);
+        string? lastHash = framePaths.Length == 0 ? null : HashFile(framePaths[^1]);
+        return new CaptureResult(succeeded, directory, requestedFrames, framePaths.Length, captureWidth, captureHeight, captureFps,
+            videoPath, videoStatus, framePaths, error, firstHash, lastHash);
+    }
+
+    private static string HashFile(string path)
+        => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
 
     private static async Task<ProcessRunResult> RunAsync(
         string exe, string args, string label, string? outputPath, CancellationToken cancellationToken)

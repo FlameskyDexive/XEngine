@@ -33,7 +33,7 @@ public partial class Transform
             if (!_localPosition.Equals(newPosition))
             {
                 _localPosition = MakeSafe(newPosition);
-                _version++;
+                MarkLocalChanged();
             }
         }
     }
@@ -46,7 +46,7 @@ public partial class Transform
             if (!_localPosition.Equals(value))
             {
                 _localPosition = MakeSafe(value);
-                _version++;
+                MarkLocalChanged();
             }
         }
     }
@@ -89,7 +89,7 @@ public partial class Transform
             if (_localRotation != value)
             {
                 _localRotation = MakeSafe(value);
-                _version++;
+                MarkLocalChanged();
             }
         }
     }
@@ -109,7 +109,7 @@ public partial class Transform
         set
         {
             _localRotation = MakeSafe(Quaternion.FromEuler(value));
-            _version++;
+            MarkLocalChanged();
         }
     }
     #endregion
@@ -124,7 +124,7 @@ public partial class Transform
             if (!_localScale.Equals(value))
             {
                 _localScale = MakeSafe(value);
-                _version++;
+                MarkLocalChanged();
             }
         }
     }
@@ -268,6 +268,16 @@ public partial class Transform
         set => _version = value;
     }
 
+    /// <summary>Monotonic world-matrix version (refreshes when this transform or any ancestor moves).</summary>
+    internal uint WorldVersion
+    {
+        get
+        {
+            _ = LocalToWorldMatrix;
+            return _worldVersion;
+        }
+    }
+
     public Transform Root => Parent == null ? this : Parent.Root;
 
 
@@ -304,14 +314,31 @@ public partial class Transform
         _localPosition = position;
         _localRotation = rotation;
         _localScale = scale;
-        _version++;
+        MarkLocalChanged();
     }
 
     /// <summary>
     /// Bump <see cref="Version"/> to signal the world transform changed for a reason other than a
     /// local setter (e.g. reparenting under a new parent while keeping local values).
     /// </summary>
-    public void MarkChanged() => _version++;
+    public void MarkChanged() => MarkLocalChanged();
+
+    /// <summary>
+    /// Records a local transform mutation and invalidates the scene-owned static registry only
+    /// for static objects. Dynamic objects still use their per-renderer version checks and must
+    /// not force a full static-batch rebuild every frame.
+    /// </summary>
+    private void MarkLocalChanged()
+    {
+        _version++;
+        var scene = GameObject?.Scene;
+        if (scene != null)
+        {
+            scene.BumpRenderStateVersion();
+            if (GameObject!.IsStatic)
+                scene.BumpStructureVersion(GameObject);
+        }
+    }
 
     private float MakeSafe(float v) => float.IsNaN(v) ? 0 : v;
     private Float3 MakeSafe(Float3 v) => new(MakeSafe(v.X), MakeSafe(v.Y), MakeSafe(v.Z));
@@ -435,7 +462,7 @@ public partial class Transform
             localAxis = Float3.Normalize(localAxis);
             Quaternion q = Quaternion.AxisAngle(localAxis, rad);
             _localRotation = Quaternion.NormalizeSafe(_localRotation * q);
-            _version++;
+            MarkLocalChanged();
         }
     }
 
@@ -548,7 +575,7 @@ public partial class Transform
             _localPosition = MakeSafe(position);
             _localRotation = MakeSafe(Quaternion.NormalizeSafe(rotation));
         }
-        _version++;
+        MarkLocalChanged();
     }
 
     /// <summary>Local-space counterpart to <see cref="SetPositionAndRotation"/>.</summary>
@@ -556,7 +583,7 @@ public partial class Transform
     {
         _localPosition = MakeSafe(localPosition);
         _localRotation = MakeSafe(Quaternion.NormalizeSafe(localRotation));
-        _version++;
+        MarkLocalChanged();
     }
 
     /// <summary>
@@ -581,7 +608,7 @@ public partial class Transform
             _localRotation = MakeSafe(Quaternion.NormalizeSafe(rotation));
             _localScale = MakeSafe(scale);
         }
-        _version++;
+        MarkLocalChanged();
     }
 
     #endregion

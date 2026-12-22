@@ -15,6 +15,9 @@ public class SubAssetEntry
 {
     [SerializeField] public Guid Guid;
     [SerializeField] public string Name = "";
+    // Exact importer-provided identity, independent of the display name. Empty means an old
+    // index has not captured it yet; only a normal successful import may fill it in.
+    [SerializeField] public string StableSourceId = "";
     [SerializeField] public string TypeName = "";  // Assembly-qualified type name
     [SerializeField] public Guid[] Dependencies = Array.Empty<Guid>();
 
@@ -48,6 +51,22 @@ public class AssetEntry
     [SerializeField] public Guid[] Dependencies = Array.Empty<Guid>();
     [SerializeField] public string[] Labels = Array.Empty<string>();
     [SerializeField] public SubAssetEntry[] SubAssets = Array.Empty<SubAssetEntry>();
+    [SerializeField] public AssetImportDiagnostic[] ImportDiagnostics = Array.Empty<AssetImportDiagnostic>();
+
+    [SerializeIgnore] internal long ImportRevision;
+    // The source may retain a valid legacy importer while the registry dispatches a newer one.
+    // Rebuilt by trusted scans on every open; watcher events must never establish this baseline.
+    [SerializeIgnore] internal string? SourceMetaImporterType;
+
+    public AssetImportLogFlags ImportLogFlags
+    {
+        get
+        {
+            var flags = AssetImportLogFlags.None;
+            foreach (var diagnostic in ImportDiagnostics) flags |= diagnostic.Severity;
+            return flags;
+        }
+    }
 
     /// <summary>
     /// ★ Layer 0 (A1) — Structured edit provenance for the asset. Replaces nothing (kept alongside
@@ -59,6 +78,9 @@ public class AssetEntry
     [SerializeField] public AssetProvenance Provenance = new();
 
     [SerializeIgnore] public bool NeedsReimport;
+    // Derived from the source scan before publishing the index; not an imported runtime asset.
+    // Rebuilt on every open, including legacy metadata caches, without changing the cache format.
+    [SerializeIgnore] public bool IsFolder;
 
     public Type? MainAssetType
     {
@@ -67,8 +89,8 @@ public class AssetEntry
     }
 
     /// <summary>
-    /// Generate a deterministic GUID for a sub-asset based on parent GUID + name.
-    /// Stable across reimports as long as parent GUID and sub-asset name don't change.
+    /// Generate a deterministic GUID from parent GUID + the importer's stable source id.
+    /// Display names and enumeration order do not participate in the identity.
     /// </summary>
     public static Guid DeriveSubAssetGuid(Guid parentGuid, string subAssetName)
     {

@@ -3,15 +3,17 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 using XEngine.PaperUI;
+using XEngine.Runtime.UI;
 using XEngine.Vector;
 
 using Silk.NET.Input;
 
 namespace XEngine.Runtime;
 
-public class DefaultInputHandler : IInputHandler, IDisposable
+public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
 {
     public IInputContext Context { get; internal set; }
 
@@ -107,6 +109,16 @@ public class DefaultInputHandler : IInputHandler, IDisposable
     // any number of consumers - Paper, GameObject UI, user UI - can all see the same input each frame.
     private string _inputString = string.Empty;
 
+    // Desktop ITextInputService state (supports Latin + Windows/CJK IME composition & commit).
+    private TextInputState _textInputState = new(string.Empty, string.Empty, 0, 0, false);
+    private char _pendingHighSurrogate;
+    private bool _imeSecure;
+    private TouchScreenKeyboardType _imeKeyboardType = TouchScreenKeyboardType.Default;
+
+    public TextInputState TextInputState => _textInputState;
+    public bool IsTextInputSupported => true;
+    public event Action<TextInputState>? OnTextInput;
+
     public event Action<KeyCode, bool> OnKeyEvent;
     public event Action<MouseButton, float, float, bool, bool> OnMouseEvent;
 
@@ -120,6 +132,7 @@ public class DefaultInputHandler : IInputHandler, IDisposable
     {
         OnKeyEvent = (Action<KeyCode, bool>?)RemoveCollectibleBound(OnKeyEvent);
         OnMouseEvent = (Action<MouseButton, float, float, bool, bool>?)RemoveCollectibleBound(OnMouseEvent);
+        OnTextInput = (Action<TextInputState>?)RemoveCollectibleBound(OnTextInput);
     }
 
     private static Delegate? RemoveCollectibleBound(Delegate? multicast)
@@ -216,7 +229,120 @@ public class DefaultInputHandler : IInputHandler, IDisposable
     {
         pressedChars.Enqueue(c);
         _inputString += c;
+        HandleDesktopTextChar(c);
     }
+
+    public void SetTextInputEnabled(bool enabled)
+    {
+        _pendingHighSurrogate = '\0';
+        string nextComp = enabled ? _textInputState.Composition : string.Empty;
+        if (_textInputState.IsActive == enabled && _textInputState.Composition == nextComp)
+            return;
+        _textInputState = _textInputState with { IsActive = enabled, Composition = nextComp };
+        OnTextInput?.Invoke(_textInputState);
+    }
+
+    public void SetTextInputState(string text, int selectionStart, int selectionLength)
+    {
+        text ??= string.Empty;
+        int start = Math.Clamp(selectionStart, 0, text.Length);
+        int end = Math.Clamp(start + Math.Max(0, selectionLength), start, text.Length);
+        _textInputState = new TextInputState(text, string.Empty, start, end - start, _textInputState.IsActive);
+    }
+
+    public void SetTextInputOptions(TouchScreenKeyboardType keyboardType, bool secure)
+    {
+        _imeKeyboardType = keyboardType;
+        _imeSecure = secure;
+    }
+
+    /// <summary>Commits committed Unicode text (including CJK IME commits) into the active text session.</summary>
+    public void CommitText(string text)
+    {
+        if (string.IsNullOrEmpty(text) || !_textInputState.IsActive) return;
+        string current = _textInputState.Text ?? string.Empty;
+        int start = Math.Clamp(_textInputState.SelectionStart, 0, current.Length);
+        int length = Math.Clamp(_textInputState.SelectionLength, 0, current.Length - start);
+        string updated = current.Remove(start, length).Insert(start, text);
+        int caret = start + text.Length;
+        _textInputState = new TextInputState(updated, string.Empty, caret, 0, IsActive: true);
+        OnTextInput?.Invoke(_textInputState);
+    }
+
+    /// <summary>Updates the pre-commit IME composition string for the active desktop text session.</summary>
+    public void SetComposition(string? composition)
+    {
+        if (!_textInputState.IsActive) return;
+        string next = composition ?? string.Empty;
+        if (string.Equals(_textInputState.Composition, next, StringComparison.Ordinal)) return;
+        _textInputState = _textInputState with { Composition = next };
+        OnTextInput?.Invoke(_textInputState);
+    }
+
+    private void HandleDesktopTextChar(char c)
+    {
+        if (!_textInputState.IsActive || char.IsControl(c))
+            return;
+
+        if (char.IsHighSurrogate(c))
+        {
+            _pendingHighSurrogate = c;
+            return;
+        }
+
+        if (char.IsLowSurrogate(c) && _pendingHighSurrogate != '\0')
+        {
+            string pair = new string([_pendingHighSurrogate, c]);
+            _pendingHighSurrogate = '\0';
+            CommitText(pair);
+            return;
+        }
+
+        _pendingHighSurrogate = '\0';
+        CommitText(c.ToString());
+    }
+
+    private void PollWindowsImeComposition()
+    {
+        if (!_textInputState.IsActive || _imeSecure || !OperatingSystem.IsWindows())
+            return;
+        if (Window.InternalWindow?.Native?.Win32 is not { Hwnd: nint hwnd } || hwnd == 0)
+            return;
+
+        nint hImc = ImmGetContext(hwnd);
+        if (hImc == 0) return;
+        try
+        {
+            int byteLen = ImmGetCompositionStringW(hImc, GcsCompStr, null, 0);
+            if (byteLen <= 0)
+            {
+                if (_textInputState.Composition.Length != 0)
+                    SetComposition(string.Empty);
+                return;
+            }
+            int charLen = byteLen / 2;
+            char[] buffer = charLen <= 64 ? _imeBuffer : new char[charLen];
+            int readBytes = ImmGetCompositionStringW(hImc, GcsCompStr, buffer, byteLen);
+            if (readBytes > 0)
+                SetComposition(new string(buffer, 0, readBytes / 2));
+        }
+        finally
+        {
+            ImmReleaseContext(hwnd, hImc);
+        }
+    }
+
+    private const uint GcsCompStr = 0x0008;
+    private readonly char[] _imeBuffer = new char[64];
+
+    [DllImport("imm32.dll")]
+    private static extern nint ImmGetContext(nint hWnd);
+
+    [DllImport("imm32.dll")]
+    private static extern bool ImmReleaseContext(nint hWnd, nint hImc);
+
+    [DllImport("imm32.dll", CharSet = CharSet.Unicode)]
+    private static extern int ImmGetCompositionStringW(nint hImc, uint dwIndex, [Out] char[]? lpBuf, int dwBufLen);
 
     private void RecordDeviceKeyTransition(IKeyboard keyboard, Silk.NET.Input.Key key, bool pressed)
     {
@@ -358,6 +484,7 @@ public class DefaultInputHandler : IInputHandler, IDisposable
                 OnMouseEvent?.Invoke(MouseButton.Unknown, MousePosition.X, MousePosition.Y, false, true);
         }
         UpdateKeyStates();
+        PollWindowsImeComposition();
     }
 
     // Update the state of each key

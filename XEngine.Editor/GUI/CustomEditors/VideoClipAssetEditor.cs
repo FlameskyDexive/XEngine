@@ -25,6 +25,15 @@ namespace XEngine.Editor.GUI;
 [CustomAssetEditor(typeof(VideoClip))]
 public class VideoClipAssetEditor : AssetImporterEditor
 {
+    public override AssetInspectorCapabilities Capabilities => new(
+        CanEdit: false,
+        HasImporterSettings: false,
+        SupportsSubAssets: false,
+        SupportsMultiEdit: false,
+        SupportsPreview: true,
+        PreviewKind: AssetPreviewKind.Video,
+        ThumbnailKind: AssetPreviewKind.Video);
+
     private Guid _currentGuid = Guid.Empty;
     private VideoPreviewSession? _preview;
     private bool _playing;

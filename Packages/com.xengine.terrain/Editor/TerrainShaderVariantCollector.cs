@@ -87,7 +87,8 @@ public sealed class TerrainShaderVariantCollector : IShaderVariantSceneCollector
                 sink.AddInstancedMesh(
                     detailMaterial,
                     mesh,
-                    prototypeSource + ":mesh-submesh-" + subMeshIndex.ToString(CultureInfo.InvariantCulture));
+                    prototypeSource + ":mesh-submesh-" + subMeshIndex.ToString(CultureInfo.InvariantCulture),
+                    useMeshSkinning: false, useMeshBlendShapes: false);
             }
         }
     }
@@ -113,7 +114,8 @@ public sealed class TerrainShaderVariantCollector : IShaderVariantSceneCollector
                 sink.AddInstancedMesh(
                     treeMaterial,
                     mesh,
-                    prototypeSource + ":submesh-" + subMeshIndex.ToString(CultureInfo.InvariantCulture));
+                    prototypeSource + ":submesh-" + subMeshIndex.ToString(CultureInfo.InvariantCulture),
+                    useMeshSkinning: false, useMeshBlendShapes: false);
             }
         }
     }

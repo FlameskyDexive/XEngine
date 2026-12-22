@@ -1,0 +1,20 @@
+<Project>
+
+  <!--
+    XEngine.Wicked post-build IL weaver (transitive).
+    Imported automatically for projects that transitively reference XEngine.Wicked.
+    e.g. Game.Core -> Game.Common -> XEngine.Wicked: both Game.Common AND Game.Core get weaved.
+  -->
+
+  <PropertyGroup>
+    <_XEngineWickedWeaverDir>$(MSBuildThisFileDirectory)..\tools\net8.0\any\</_XEngineWickedWeaverDir>
+    <_XEngineWickedWeaverExe>$(_XEngineWickedWeaverDir)XEngine.Wicked.Weaver.dll</_XEngineWickedWeaverExe>
+    <XEngineWickedWeave Condition="'$(XEngineWickedWeave)' == ''">true</XEngineWickedWeave>
+  </PropertyGroup>
+
+  <Target Name="XEngineWickedWeave" AfterTargets="Build" Condition="'$(XEngineWickedWeave)' == 'true'">
+    <Message Importance="high" Text="XEngine.Wicked: Weaving $(TargetFileName)..." />
+    <Exec Command="dotnet &quot;$(_XEngineWickedWeaverExe)&quot; &quot;$(TargetPath)&quot;" />
+  </Target>
+
+</Project>

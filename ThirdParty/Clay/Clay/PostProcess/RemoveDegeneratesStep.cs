@@ -40,11 +40,17 @@ internal sealed class RemoveDegeneratesStep : IPostProcess
                     continue;
                 }
                 if (kept != i)
+                {
                     mesh.Faces[kept] = mesh.Faces[i];
+                    if (mesh.SourcePolygons is { } polygons) polygons[kept] = polygons[i];
+                }
                 kept++;
             }
             if (kept < mesh.Faces.Count)
+            {
                 mesh.Faces.RemoveRange(kept, mesh.Faces.Count - kept);
+                if (mesh.SourcePolygons is { } polygons) mesh.SourcePolygons = polygons[..kept];
+            }
         }
 
         if (removedTotal > 0)

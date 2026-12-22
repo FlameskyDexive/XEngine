@@ -34,13 +34,13 @@ public class AssetSettings : ProjectSettingsBase
 
     public override void OnGUI(Paper paper, float width)
     {
-        Origami.Header(paper, "assets_h_load", $"{EditorIcons.Cubes}  Loading").Underline().Show();
+        Origami.Header(paper, "assets_h_load", $"{EditorIcons.Cubes}  {XEngine.Rosetta.Loc.Get("settings.assets.loading")}").Underline().Show();
 
         Origami.Checkbox(paper, "assets_async", AsyncAssetLoading,
                 v => { AsyncAssetLoading = v; AssetLoadingConfig.AsyncEnabled = v; EditorRegistries.SaveSettings(); })
-            .LabelRight("Async Asset Loading").Show();
+            .LabelRight(XEngine.Rosetta.Loc.Get("settings.assets.async_loading")).Show();
         Origami.Checkbox(paper, "assets_bundle_simulate", EditorSimulateAssetBundles,
                 v => { EditorSimulateAssetBundles = v; EditorRegistries.SaveSettings(); })
-            .LabelRight("AssetBundle EditorSimulate (collector assets only)").Show();
+            .LabelRight(XEngine.Rosetta.Loc.Get("settings.assets.bundle_simulate")).Show();
     }
 }

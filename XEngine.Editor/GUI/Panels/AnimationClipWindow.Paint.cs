@@ -123,7 +123,8 @@ public partial class AnimationClipWindow
             return;
         }
         ulong version = PackViewAndPlay();
-        ulong detail = (uint)BitConverter.SingleToInt32Bits(_drawRulerWidth);
+        ulong detail = ((ulong)(uint)HashCode.Combine(_model.FrameRate, TimeFormat) << 32)
+            | (uint)BitConverter.SingleToInt32Bits(_drawRulerWidth);
         paper.DrawVersioned(ref handle, "animation.ruler", version, detail,
             s_rulerPaintSource, _font ?? EditorTheme.DefaultFont, _drawRulerAction);
     }
@@ -165,6 +166,7 @@ public partial class AnimationClipWindow
 
     private void PaintCurves(Paper paper, ref ElementHandle handle)
     {
+        EnsureCurveBindings();
         if (!Program.AnimationPaintIncremental)
         {
             paper.Draw(ref handle, _drawCurvesAction);
@@ -173,7 +175,9 @@ public partial class AnimationClipWindow
         ulong version = PackSheetVersion();
         ulong detail = PackSheetDetail()
             ^ ((ulong)(uint)(_curveOverlayAll ? 1 : 0) << 48)
-            ^ ((ulong)(uint)BitConverter.SingleToInt32Bits(_drawCurveHeight) << 16);
+            ^ ((ulong)(uint)BitConverter.SingleToInt32Bits(_drawCurveHeight) << 16)
+            ^ (uint)BitConverter.SingleToInt32Bits(_model.FrameRate)
+            ^ (uint)CurveContextRevision;
         paper.DrawVersioned(ref handle, "animation.curves", version, detail,
             s_curvesPaintSource, EditorTheme.DefaultFont, _drawCurvesAction);
     }

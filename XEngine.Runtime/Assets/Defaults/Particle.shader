@@ -8,8 +8,18 @@ Variants
 
 Properties
 {
-    _MainTex ("Particle Texture", Texture2D) = "white"
-    _MainColor ("Tint", Color) = (1.0, 1.0, 1.0, 1.0)
+    // Unity 7 surface options, shown in the material Inspector's Surface Options block. This shader is
+    // always transparent and casts no shadows, so it takes the render face and alpha clipping; its
+    // two passes (alpha, then additive) are its blending modes. Defaults keep what it always did.
+    [HideInInspector] _Cull ("Render Face", Float) = 0.0
+    [HideInInspector] _AlphaClip ("Alpha Clipping", Float) = 0.0
+    [HideInInspector] _Cutoff ("Alpha Clip Threshold", Range(0.0, 1.0)) = 0.5
+    
+    [Foldout(Surface Inputs)]
+    [MainTexture][NoScaleOffset] _MainTex ("Base Map", Texture2D) = "white"
+    [MainColor] _MainColor ("Base Color", Color) = (1.0, 1.0, 1.0, 1.0)
+    
+    [Foldout(XEngine Options)]
     _SoftParticlesFactor ("Soft Particles Factor", Float) = 1.0
     _VelocityScale ("Stretched Billboard Velocity Scale", Float) = 1.0
     _LengthScale ("Stretched Billboard Length Scale", Float) = 1.0
@@ -17,10 +27,10 @@ Properties
 
 Pass "Particle"
 {
-    Tags { "RenderOrder" = "Transparent" }
+    Tags { "RenderOrder" = "Transparent", "PreviewType" = "Plane" }
 
     // Particle settings
-    Cull Off
+    Cull [_Cull]
     ZWrite Off
     Blend Alpha
 
@@ -158,6 +168,8 @@ Pass "Particle"
 			uniform sampler2D _MainTex;
 			uniform vec4 _MainColor;
             uniform float _SoftParticlesFactor;
+            uniform float _AlphaClip;
+            uniform float _Cutoff;
 
 			float LinearEyeDepth(float rawDepth)
             {
@@ -172,6 +184,9 @@ Pass "Particle"
 			{
 				vec4 albedo = texture(_MainTex, texCoord0) * vColor * _MainColor;
                 float alpha = albedo.a;
+                // Unity's alpha clipping: hard-edged holes where the alpha is below the threshold.
+                if (_AlphaClip > 0.5 && alpha < _Cutoff)
+                    discard;
 
                 // Soft-particle depth fade over the factor distance.
                 if (_SoftParticlesFactor > 0.001 && vEyeDepth > 0.0)
@@ -184,7 +199,7 @@ Pass "Particle"
                 if (alpha < 0.01)
                     discard;
 
-                vec3 baseColor = gammaToLinearSpace(albedo.rgb);
+                vec3 baseColor = XEngineToWorkingSpace(albedo.rgb);
 				fragColor = vec4(baseColor, alpha);
 			}
 		}
@@ -203,13 +218,25 @@ Pass "Particle"
 				float _VelocityScale;
 				float _LengthScale;
 				float _ParticlePadding;
+				float4 _SurfaceOptions;
 			};
 
+			#ifndef GPU_INSTANCING
+				// A mesh drawn without instancing may carry no colour stream (the material Inspector's preview
+				// sphere): then it is white, as the engine's other shaders take a mesh without colours.
+			#ifdef HAS_COLORS
+				#define MESH_COLOR input.vertexColor
+			#else
+				static float4 vertexColor = float4(1.0, 1.0, 1.0, 1.0);
+				#define MESH_COLOR vertexColor
+			#endif
+			#endif
+			
 			struct VSInput
 			{
 				float3 vertexPosition : POSITION;
 				float2 vertexTexCoord0 : TEXCOORD0;
-#ifndef GPU_INSTANCING
+#if !defined(GPU_INSTANCING) && defined(HAS_COLORS)
 				float4 vertexColor : COLOR;
 #endif
 #ifdef GPU_INSTANCING
@@ -283,7 +310,7 @@ Pass "Particle"
 				o.position = mul(XENGINE_MATRIX_VP, mul(XENGINE_MATRIX_M, float4(input.vertexPosition, 1.0)));
 				o.texCoord0 = input.vertexTexCoord0;
 				o.worldPos = mul(XENGINE_MATRIX_M, float4(input.vertexPosition, 1.0)).xyz;
-				o.vColor = input.vertexColor;
+				o.vColor = MESH_COLOR;
 				o.vLifetime = 0.0;
 				o.vEyeDepth = 0.0;
 #endif
@@ -304,6 +331,7 @@ Pass "Particle"
 				float _VelocityScale;
 				float _LengthScale;
 				float _ParticlePadding;
+				float4 _SurfaceOptions;
 			};
 
 			Texture2D _MainTex : register(t0);
@@ -334,6 +362,9 @@ Pass "Particle"
 			{
 				float4 albedo = _MainTex.Sample(_MainTexSampler, input.texCoord0) * input.vColor * _MainColor;
 				float alpha = albedo.a;
+				// Unity's alpha clipping: hard-edged holes where the alpha is below the threshold.
+				if (_SurfaceOptions.y > 0.5 && alpha < _SurfaceOptions.w)
+					discard;
 				if (_SoftParticlesFactor > 0.001 && input.vEyeDepth > 0.0)
 				{
 					float2 screenUV = input.position.xy / max(_ScreenParams.xy, 1.0.xx);
@@ -342,7 +373,7 @@ Pass "Particle"
 				}
 				if (alpha < 0.01)
 					discard;
-				float3 baseColor = gammaToLinearSpace(albedo.rgb);
+				float3 baseColor = XEngineToWorkingSpace(albedo.rgb);
 				return float4(baseColor, alpha);
 			}
 		}
@@ -351,8 +382,8 @@ Pass "Particle"
 
 Pass "ParticleAdditive"
 {
-    Tags { "RenderOrder" = "Transparent" }
-    Cull Off
+    Tags { "RenderOrder" = "Transparent", "PreviewType" = "Plane" }
+    Cull [_Cull]
     ZWrite Off
     Blend Additive
 
@@ -444,6 +475,8 @@ Pass "ParticleAdditive"
 			uniform sampler2D _MainTex;
 			uniform vec4 _MainColor;
             uniform float _SoftParticlesFactor;
+            uniform float _AlphaClip;
+            uniform float _Cutoff;
             uniform sampler2D _CameraDepthTexture;
 
             float LinearEyeDepth(float rawDepth)
@@ -458,6 +491,9 @@ Pass "ParticleAdditive"
 			{
 				vec4 albedo = texture(_MainTex, texCoord0) * vColor * _MainColor;
                 float alpha = albedo.a;
+                // Unity's alpha clipping: hard-edged holes where the alpha is below the threshold.
+                if (_AlphaClip > 0.5 && alpha < _Cutoff)
+                    discard;
                 if (_SoftParticlesFactor > 0.001 && vEyeDepth > 0.0)
                 {
                     vec2 screenUV = gl_FragCoord.xy / _ScreenParams.xy;
@@ -467,7 +503,7 @@ Pass "ParticleAdditive"
                 if (alpha < 0.01)
                     discard;
                 // Additive: color scales by alpha; dst alpha keeps its own value.
-				fragColor = vec4(gammaToLinearSpace(albedo.rgb) * alpha, 0.0);
+				fragColor = vec4(XEngineToWorkingSpace(albedo.rgb) * alpha, 0.0);
 			}
 		}
 	ENDGLSL
@@ -476,11 +512,22 @@ Pass "ParticleAdditive"
 		{
 			#include "XEngineCG"
 
+			#ifndef GPU_INSTANCING
+				// A mesh drawn without instancing may carry no colour stream (the material Inspector's preview
+				// sphere): then it is white, as the engine's other shaders take a mesh without colours.
+			#ifdef HAS_COLORS
+				#define MESH_COLOR input.vertexColor
+			#else
+				static float4 vertexColor = float4(1.0, 1.0, 1.0, 1.0);
+				#define MESH_COLOR vertexColor
+			#endif
+			#endif
+			
 			struct VSInput
 			{
 				float3 vertexPosition : POSITION;
 				float2 vertexTexCoord0 : TEXCOORD0;
-#ifndef GPU_INSTANCING
+#if !defined(GPU_INSTANCING) && defined(HAS_COLORS)
 				float4 vertexColor : COLOR;
 #endif
 #ifdef GPU_INSTANCING
@@ -500,6 +547,7 @@ Pass "ParticleAdditive"
 				float _VelocityScale;
 				float _LengthScale;
 				float _ParticlePadding;
+				float4 _SurfaceOptions;
 			};
 
 			struct VSOutput
@@ -562,7 +610,7 @@ Pass "ParticleAdditive"
 				o.position = mul(XENGINE_MATRIX_VP, mul(XENGINE_MATRIX_M, float4(input.vertexPosition, 1.0)));
 				o.texCoord0 = input.vertexTexCoord0;
 				o.worldPos = mul(XENGINE_MATRIX_M, float4(input.vertexPosition, 1.0)).xyz;
-				o.vColor = input.vertexColor;
+				o.vColor = MESH_COLOR;
 				o.vLifetime = 0.0;
 				o.vEyeDepth = 0.0;
 #endif
@@ -581,6 +629,7 @@ Pass "ParticleAdditive"
 				float _VelocityScale;
 				float _LengthScale;
 				float _ParticlePadding;
+				float4 _SurfaceOptions;
 			};
 
 			Texture2D _MainTex : register(t0);
@@ -611,6 +660,9 @@ Pass "ParticleAdditive"
 			{
 				float4 albedo = _MainTex.Sample(_MainTexSampler, input.texCoord0) * input.vColor * _MainColor;
 				float alpha = albedo.a;
+				// Unity's alpha clipping: hard-edged holes where the alpha is below the threshold.
+				if (_SurfaceOptions.y > 0.5 && alpha < _SurfaceOptions.w)
+					discard;
 				if (_SoftParticlesFactor > 0.001 && input.vEyeDepth > 0.0)
 				{
 					float2 screenUV = input.position.xy / max(_ScreenParams.xy, 1.0.xx);
@@ -620,7 +672,7 @@ Pass "ParticleAdditive"
 				if (alpha < 0.01)
 					discard;
 				// Additive: color scales by alpha; dst alpha keeps its own value.
-				float3 baseColor = gammaToLinearSpace(albedo.rgb);
+				float3 baseColor = XEngineToWorkingSpace(albedo.rgb);
 				return float4(baseColor * alpha, 0.0);
 			}
 		}

@@ -219,7 +219,7 @@ internal class TerrainGrassRenderer
                             s_emptyProps,
                             cached.Bounds,
                             subMeshIndex: subMeshCount > 1 ? sub : -1,
-                            renderingLayerMask: terrain.RenderingLayers.Mask));
+                            renderingLayerMask: terrain.RenderingLayers.Mask) { UseMeshSkinning = false, UseMeshBlendShapes = false });
                     }
                 }
             }

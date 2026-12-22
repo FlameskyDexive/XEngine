@@ -3,6 +3,8 @@ using System.Collections.Generic;
 
 using XEngine.Clay;
 using XEngine.Clay.Importer;
+using XEngine.Echo;
+using XEngine.Runtime.AssetImporting;
 
 using ClayModelImporter = XEngine.Clay.Importer.ModelImporter;
 
@@ -21,12 +23,16 @@ internal static class ModelImportReplay
         ".gltf", ".glb", ".obj", ".fbx",
     };
 
-    public static Model Load(string absolutePath, string extension, float unitScale, bool flipUVs)
+    public static Model Load(string absolutePath, string extension, float unitScale, bool flipUVs, EchoObject? metadataSettings)
     {
         PostProcessFlags flags = PostProcessPresets.GameQuality;
         flags &= ~PostProcessFlags.CalcTangentSpace;
         flags &= ~PostProcessFlags.GenerateSmoothNormals;
         flags &= ~PostProcessFlags.GenerateNormals;
+        // These consumers return source-derived IDs and mesh statistics, not an index order.
+        // Validate the policy but do not reorder here: the editor applies ordering only after
+        // Runtime normal/tangent and optional lightmap UV generation, which this Host does not run.
+        _ = ModelMeshOptimizationPolicy.Read(metadataSettings);
 
         bool sourceNeedsFlip = extension.Equals(".gltf", StringComparison.OrdinalIgnoreCase)
             || extension.Equals(".glb", StringComparison.OrdinalIgnoreCase);

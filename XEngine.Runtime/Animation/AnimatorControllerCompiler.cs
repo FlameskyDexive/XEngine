@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 
+using XEngine.Echo;
 using XEngine.Runtime;
 
 namespace XEngine.Animation;
@@ -25,9 +26,19 @@ public static partial class AnimatorControllerCompiler
     /// </summary>
     public static AnimatorControllerConstant Compile(AnimatorController author)
     {
-        if (author is AnimatorOverrideController ov && ov.Base.Res != null)
+        if (AnimatorMotionResources.Collect(author, AnimatorMotionResources.Resolution.Default).InvalidGraph)
+            throw new InvalidOperationException("Cyclic Animator motion dependency graph.");
+        return Compile(author, new HashSet<AnimatorController>(ReferenceEqualityComparer.Instance));
+    }
+
+    private static AnimatorControllerConstant Compile(AnimatorController author, HashSet<AnimatorController> path)
+    {
+        if (!path.Add(author)) throw new InvalidOperationException("Cyclic Animator override controller base graph.");
+        if (author is AnimatorOverrideController ov && !ov.Base.IsExplicitNull)
         {
-            AnimatorControllerConstant compiled = Compile(ov.Base.Res);
+            var parent = ov.Base.Res;
+            if (parent == null) return new AnimatorControllerConstant();
+            AnimatorControllerConstant compiled = Compile(parent, path);
             ApplyOverrides(compiled, ov);
             return compiled;
         }
@@ -178,9 +189,11 @@ public static partial class AnimatorControllerCompiler
         c.Layers = layerDefs;
         c.BehaviourTypeNames = behaviours.Types.ToArray();
         c.BehaviourTypeIndices = behaviours.Slots.ToArray();
+        c.BehaviourPayloads = behaviours.Payloads.ToArray();
         c.DefaultStateIndex = layerDefs[0].DefaultStateIndex;
         c.AnyStateTransitionsStart = layerDefs[0].AnyStateTransitionsStart;
         c.AnyStateTransitionsCount = layerDefs[0].AnyStateTransitionsCount;
+        c.GraphStateSources = CompileGraphStateSources(author, c);
         return c;
     }
 
@@ -212,12 +225,12 @@ public static partial class AnimatorControllerCompiler
             behaviours.Bind(states, globalIndex, s);
 
             BlendTree? bt = s.BlendTree?.Res;
-            if (bt != null)
+            if (AnimatorMotionResources.HasTree(s))
             {
                 motionKind.Add(1); // BlendTree.
                 motionClips.Add(null);
                 motionBlendTrees.Add(bt);
-                motionBlendTreeParamIndex.Add(string.IsNullOrEmpty(bt.ParameterName)
+                motionBlendTreeParamIndex.Add(bt == null || string.IsNullOrEmpty(bt.ParameterName)
                     ? -1
                     : author.GetParameterIndex(bt.ParameterName));
             }
@@ -321,6 +334,7 @@ public static partial class AnimatorControllerCompiler
 
         outTransitions.Add(new TransitionDef
         {
+            GraphKind = GraphRoute(t.DestinationStateName),
             DestinationStateIndex = dest,
             Duration = t.Duration,
             Offset = t.Offset,
@@ -350,10 +364,10 @@ public static partial class AnimatorControllerCompiler
             Mirror = s.Mirror,
             CycleOffset = s.CycleOffset,
             IKOnFeet = s.IKOnFeet,
-            SpeedMultiplierParameterIndex = ParamIndex(author, s.SpeedMultiplierParameter),
-            MirrorParameterIndex = ParamIndex(author, s.MirrorParameter),
-            CycleOffsetParameterIndex = ParamIndex(author, s.CycleOffsetParameter),
-            TimeParameterIndex = ParamIndex(author, s.TimeParameter),
+            SpeedMultiplierParameterIndex = s.SpeedParameterActive == false ? -1 : ParamIndex(author, s.SpeedMultiplierParameter),
+            MirrorParameterIndex = s.MirrorParameterActive == false ? -1 : ParamIndex(author, s.MirrorParameter),
+            CycleOffsetParameterIndex = s.CycleOffsetParameterActive == false ? -1 : ParamIndex(author, s.CycleOffsetParameter),
+            TimeParameterIndex = s.TimeParameterActive == false ? -1 : ParamIndex(author, s.TimeParameter),
         };
 
         // M61 — parameter curves resolved into parallel index/value arrays.
@@ -378,10 +392,8 @@ public static partial class AnimatorControllerCompiler
 
     internal static AnimationClip? ResolveStateClip(AnimatorController.State s)
     {
-        AnimationClip? clip = s.Motion.Res;
-        if (clip != null) return clip;
-        var extra = s.Motions;
-        return extra.Count > 0 ? extra[0].Res : null;
+        if (AnimatorMotionResources.HasTree(s)) return null;
+        return AnimatorMotionResources.SelectedClip(s).Res;
     }
 
     private static int ParamIndex(AnimatorController author, string name)
@@ -393,14 +405,17 @@ public static partial class AnimatorControllerCompiler
         public readonly List<string> Types = new();
         public readonly Dictionary<string, int> Index = new(StringComparer.Ordinal);
         public readonly List<int> Slots = new();
+        public readonly List<EchoObject?> Payloads = new();
 
         public void Bind(List<StateDef> states, int globalIndex, AnimatorController.State s)
         {
             int start = Slots.Count;
-            List<string> list = s.Behaviours;
+            List<StateMachineBehaviourSlot> list = s.Behaviours;
             for (int i = 0; i < list.Count; i++)
             {
-                string name = list[i];
+                StateMachineBehaviourSlot? slot = list[i];
+                if (slot == null) continue;
+                string name = slot.TypeName;
                 if (string.IsNullOrEmpty(name)) continue;
                 if (!Index.TryGetValue(name, out int ti))
                 {
@@ -409,6 +424,7 @@ public static partial class AnimatorControllerCompiler
                     Index[name] = ti;
                 }
                 Slots.Add(ti);
+                Payloads.Add(slot.Fields?.Clone());
             }
             StateDef def = states[globalIndex];
             def.BehavioursStart = start;

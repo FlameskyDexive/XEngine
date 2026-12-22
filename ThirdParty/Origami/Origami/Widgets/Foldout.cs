@@ -31,9 +31,11 @@ public sealed class FoldoutBuilder
     private readonly string _id;
     private readonly string _label;
     private readonly OrigamiTheme _theme;
+    private readonly OrigamiFoldoutStyle _style;
 
     private OrigamiVariant _variant = OrigamiVariant.Default;
     private bool _defaultExpanded;
+    private bool _animateExpansion = true;
     private bool? _expandedOverride;
     private Action<bool>? _onExpandChanged;
     private bool? _toggleValue;
@@ -46,12 +48,13 @@ public sealed class FoldoutBuilder
     private bool _bodyOutlined;
     private float? _roundingOverride;
 
-    internal FoldoutBuilder(Paper paper, string id, string label, OrigamiTheme theme)
+    internal FoldoutBuilder(Paper paper, string id, string label, OrigamiTheme theme, OrigamiFoldoutStyle style)
     {
         _paper = paper ?? throw new ArgumentNullException(nameof(paper));
         _id = id ?? throw new ArgumentNullException(nameof(id));
         _label = label ?? string.Empty;
         _theme = theme ?? throw new ArgumentNullException(nameof(theme));
+        _style = style;
     }
 
     // ── Variant ────────────────────────────────────────────────────────
@@ -68,6 +71,9 @@ public sealed class FoldoutBuilder
 
     /// <summary>First-time expansion state. After the first frame, user expand state persists in element storage.</summary>
     public FoldoutBuilder DefaultExpanded(bool expanded = true) { _defaultExpanded = expanded; return this; }
+
+    /// <summary>Disable the height transition for settings lists that must open completely on one redraw.</summary>
+    public FoldoutBuilder AnimateExpansion(bool animate = true) { _animateExpansion = animate; return this; }
 
     /// <summary>
     /// Controlled expansion: the caller owns the open state. Overrides the internal storage so the
@@ -118,7 +124,8 @@ public sealed class FoldoutBuilder
 
         var ink = _theme.Ink;
         var metrics = _theme.Metrics;
-        float rounding = _roundingOverride ?? 9f;
+        bool inspectorStyle = _style == OrigamiFoldoutStyle.UnityInspector;
+        float rounding = _roundingOverride ?? (inspectorStyle ? 0f : 9f);
 
         // Nebula "w2fold" tokens.
         Color bdSoft = _theme.BorderSoft;   // --bd-soft
@@ -132,74 +139,124 @@ public sealed class FoldoutBuilder
         bool hasToggle = _toggleValue.HasValue;
         bool isEnabled = _toggleValue ?? true;
 
-        // Subtle suppresses the idle glass fill; everything else uses glass-in unless overridden.
+        // Subtle and Inspector foldouts suppress the idle glass fill; everything else uses glass-in unless overridden.
         Color headerBg = _headerBgOverride
-            ?? (_variant == OrigamiVariant.Subtle ? Color.Transparent : glassIn);
+            ?? (inspectorStyle || _variant == OrigamiVariant.Subtle ? Color.Transparent : glassIn);
 
-        float headH = metrics.FontSize + 18f;   // ~9px vertical padding around the label
-        const float padX = 11f;                  // header horizontal padding
-        const float gap = 8f;                   // flex gap between header children
+        float headH = inspectorStyle ? MathF.Max(16f, metrics.HeaderHeight) : metrics.FontSize + 18f;
+        float padX = inspectorStyle ? 4f : 11f;
+        float gap = inspectorStyle ? 6f : 8f;
 
-        // Outer card: 1px bd-soft border, radius 9, overflow hidden.
+        // Standalone Origami keeps its bordered card. The Inspector profile uses a flat header/body
+        // separator like Unity's component groups.
         var container = _paper.Column($"{_id}")
             .Width(UnitValue.Stretch())
-            .Height(UnitValue.Auto)
-            .Rounded(rounding)
-            .BorderColor(bdSoft)
-            .BorderWidth(1f)
-            .Clip();
+            .Height(UnitValue.Auto);
+        if (inspectorStyle)
+            container.Rounded(rounding).BorderColor(Color.Transparent).BorderWidth(0f).Clip();
+        else
+            container.Rounded(rounding).BorderColor(bdSoft).BorderWidth(1f).Clip();
 
         using (container.Enter())
         {
             var header = _paper.Row($"{_id}_header")
                 .Width(UnitValue.Stretch())
                 .Height(headH);
+            if (inspectorStyle)
+                header.TabIndex(0);
 
             bool expanded = _expandedOverride ?? _paper.GetElementStorage(header._handle, "exp", _defaultExpanded);
+            Action<bool>? onExpandChanged = _onExpandChanged;
+            void ToggleExpanded()
+            {
+                if (inspectorStyle)
+                    _paper.SetFocus(header._handle);
+                if (onExpandChanged != null)
+                    onExpandChanged(!expanded);
+                else
+                    _paper.SetElementStorage(header._handle, "exp", !expanded);
+            }
 
             // Grab the open/close animation value up front so we can skip the body when fully closed.
             float anim;
             using (header.Enter())
-                anim = _paper.AnimateBool(expanded, 0.2f);
+                anim = _animateExpansion ? _paper.AnimateBool(expanded, 0.2f) : expanded ? 1f : 0f;
 
             if (headerBg.A > 0)
                 header.BackgroundColor(headerBg);
-            header.Hovered.BackgroundColor(hoverPurple).End();
+            if (!inspectorStyle)
+                header.Hovered.BackgroundColor(hoverPurple).End();
             // Round the header fill to match the clipped rounded container (a rectangular clip alone
             // leaves square top corners poking over the border): top-only when a body follows, else all.
             if (expanded || anim > float.Epsilon)
                 header.RoundedTop(rounding);
             else
                 header.Rounded(rounding);
-            if (_onExpandChanged != null)
-                header.OnClick(_ => _onExpandChanged(!expanded));
-            else
-                header.OnClick(_ => _paper.SetElementStorage(header._handle, "exp", !expanded));
+            header.OnClick(_ => ToggleExpanded());
             header.Cursor(PaperCursor.Pointer);
 
             using (header.Enter())
             {
+                var headerHandle = _paper.CurrentParent;
+                // Inspector header text is an interactable child whose click bubbles to this row,
+                // so the active element is often the label rather than the header itself.
+                bool pressed = inspectorStyle
+                    ? _paper.IsElementHovered(headerHandle.Data.ID) && _paper.IsPointerDown(PaperMouseBtn.Left)
+                    : _paper.IsParentActive;
+                bool focused = _paper.IsElementFocused(headerHandle.Data.ID);
+                if (inspectorStyle && focused
+                    && (_paper.IsKeyPressed(PaperKey.Space)
+                        || _paper.IsKeyPressed(PaperKey.Enter)
+                        || _paper.IsKeyPressed(PaperKey.KeypadEnter)))
+                {
+                    ToggleExpanded();
+                }
+
                 float leftPad = padX;
 
-                // Disclosure caret — vector (the glyph font is empty). Points right when collapsed
-                // and rotates to point down as the foldout opens, driven by `anim`.
+                // Inspector foldouts use the installed Unity IMGUI state images. Standalone Origami
+                // cards retain their animated vector disclosure and never depend on editor art.
+                float arrowSize = inspectorStyle ? 13f : 14f;
                 using (_paper.Box($"{_id}_arrow")
-                    .Width(14f).Height(headH)
+                    .Width(arrowSize).Height(headH)
                     .Margin(leftPad, gap, 0, 0)
                     .IsNotInteractable()
                     .Enter())
                 {
-                    float a = anim;
-                    ulong caretVersion = unchecked((uint)BitConverter.SingleToInt32Bits(a))
-                        | (ulong)unchecked((uint)caretCol.ToArgb()) << 32;
                     var caretHandle = _paper.CurrentParent;
-                    _paper.DrawVersioned(ref caretHandle, "origami.foldout.caret", caretVersion, 0,
-                        s_foldoutPaintSource, null, (canvas, rr) =>
+                    IOrigamiIcon? disclosure = null;
+                    if (inspectorStyle && _theme.FoldoutIcons is { } foldoutIcons)
                     {
-                        float cx = (float)(rr.Min.X + rr.Size.X * 0.5f);
-                        float cy = (float)(rr.Min.Y + rr.Size.Y * 0.5f);
-                        DrawCaret(canvas, cx, cy, a, caretCol);
-                    });
+                        disclosure = foldoutIcons is IOrigamiDpiAwareFoldoutIcons dpiAware
+                            ? dpiAware.GetIcon(expanded, pressed, focused, _paper.DisplayFramebufferScale.X)
+                            : foldoutIcons.GetIcon(expanded, pressed, focused);
+                    }
+
+                    if (disclosure is { } image)
+                    {
+                        if (image is IStableOrigamiIcon stable)
+                        {
+                            ulong iconVersion = (expanded ? 1UL : 0UL) | (pressed ? 2UL : 0UL) | (focused ? 4UL : 0UL);
+                            _paper.DrawVersioned(ref caretHandle, "origami.foldout.disclosure", iconVersion, 0,
+                                stable, stable.PaintDependency, (canvas, rr) => DrawDisclosure(image, canvas, rr));
+                        }
+                        else
+                            _paper.Draw((canvas, rr) => DrawDisclosure(image, canvas, rr));
+                    }
+                    else
+                    {
+                        // The glyph font is empty. The vector fallback keeps custom themes usable.
+                        float a = anim;
+                        ulong caretVersion = unchecked((uint)BitConverter.SingleToInt32Bits(a))
+                            | (ulong)unchecked((uint)caretCol.ToArgb()) << 32;
+                        _paper.DrawVersioned(ref caretHandle, "origami.foldout.caret", caretVersion, 0,
+                            s_foldoutPaintSource, null, (canvas, rr) =>
+                        {
+                            float cx = (float)(rr.Min.X + rr.Size.X * 0.5f);
+                            float cy = (float)(rr.Min.Y + rr.Size.Y * 0.5f);
+                            DrawCaret(canvas, cx, cy, a, caretCol);
+                        });
+                    }
                 }
                 leftPad = 0f;
 
@@ -250,18 +307,37 @@ public sealed class FoldoutBuilder
                     if (hasToggle)
                     {
                         var setter = _toggleSetter!;
-                        _paper.Box($"{_id}_chk")
-                            .Width(metrics.IconWidth).Height(headH)
-                            .Margin(0, gap, 0, 0)
-                            .Alignment(TextAlignment.MiddleCenter)
-                            .OnClick(0, (_, e) => { e.StopPropagation(); setter(!isEnabled); });
+                        if (inspectorStyle)
+                        {
+                            using (_paper.Box($"{_id}_chk_host")
+                                .Width(_theme.Checkboxes?.Size ?? 14f).Height(headH)
+                                .Margin(0, gap, 0, 0)
+                                .IsNotInteractable()
+                                .Enter())
+                            {
+                                Origami.Checkbox(_paper, $"{_id}_chk", isEnabled, setter)
+                                    .Style(ToggleStyle.Checkbox)
+                                    .Size(_theme.Checkboxes?.Size ?? 14f)
+                                    .NoLabel()
+                                    .StopPropagationOnClick()
+                                    .Show();
+                            }
+                        }
+                        else
+                        {
+                            _paper.Box($"{_id}_chk")
+                                .Width(metrics.IconWidth).Height(headH)
+                                .Margin(0, gap, 0, 0)
+                                .Alignment(TextAlignment.MiddleCenter)
+                                .OnClick(0, (_, e) => { e.StopPropagation(); setter(!isEnabled); });
+                        }
                     }
 
                     // Label — fills the remaining width; carries the right edge padding when no badge follows.
                     _paper.Box($"{_id}_lbl")
                         .Width(UnitValue.Stretch())
                         .Margin(leftPad, drawBadge ? 0 : padX, 0, 0)
-                        .Text(_label, _theme.SemiBold ?? _theme.Font)
+                        .Text(_label, inspectorStyle ? _theme.Font : _theme.SemiBold ?? _theme.Font)
                         .TextColor(hasToggle && !isEnabled ? ink.C300 : labelCol)
                         .Alignment(TextAlignment.MiddleLeft)
                         .FontSize(metrics.FontSize);
@@ -303,13 +379,17 @@ public sealed class FoldoutBuilder
                     .BackgroundColor(bdSoft)
                     .IsNotInteractable();
 
+                float contentLeft = inspectorStyle ? 0f : 12f;
+                float contentRight = inspectorStyle ? 0f : 12f;
+                float contentTop = inspectorStyle ? 2f : 10f;
+                float contentBottom = inspectorStyle ? 2f : 10f;
                 var content = _paper.Box($"{_id}_inner")
                     .Width(UnitValue.Stretch())
                     .Height(UnitValue.Auto)
-                    .Padding(12f, 12f, 10f, 10f)
+                    .Padding(contentLeft, contentRight, contentTop, contentBottom)
                     .TextColor(ink.C300)                 // --t-mid body text
                     .FontSize(metrics.FontSize);
-                if (_bodyOutlined)
+                if (_bodyOutlined && !inspectorStyle)
                     content.BorderColor(bdSoft).BorderWidth(1f);
 
                 using (content.Enter())
@@ -343,5 +423,13 @@ public sealed class FoldoutBuilder
         canvas.LineTo(dx, dy);
         canvas.Stroke();
         canvas.RestoreState();
+    }
+
+    private static void DrawDisclosure(IOrigamiIcon image, Canvas canvas, XEngine.Vector.Rect bounds)
+    {
+        const float size = 13f;
+        float x = (float)(bounds.Min.X + (bounds.Size.X - size) * 0.5f);
+        float y = (float)(bounds.Min.Y + (bounds.Size.Y - size) * 0.5f);
+        image.Draw(canvas, new XEngine.Vector.Rect(x, y, x + size, y + size), Color.White);
     }
 }

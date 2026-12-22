@@ -66,6 +66,7 @@ internal sealed class MetalTextureResource
 internal sealed class MetalVertexArrayResource
 {
     public uint VertexBuffer;
+    public uint[] VertexBuffers = [];
     public uint InstanceBuffer;
     public uint IndexBuffer;
     public VertexFormat Format = null!;

@@ -105,7 +105,7 @@ public partial class AnimationClipEditorModel
     /// </summary>
     public int PasteKeys(float atTime, bool snap = true)
     {
-        if (Clip == null || _keyClipboard.Count == 0) return 0;
+        if (Clip == null || ClipIsReadOnly || !float.IsFinite(atTime) || _keyClipboard.Count == 0) return 0;
         if (atTime < 0f) atTime = 0f;
 
         var tmp = new AnimationCurve?[4];
@@ -135,7 +135,10 @@ public partial class AnimationClipEditorModel
                     Clip.GenericCurves.Add(g);
                 }
                 g.Curve ??= CreateEmptyCurve();
-                InsertOrReplaceKey(g.Curve, entry.Components[0]!, t);
+                var scalarKey = entry.Components[0]!;
+                if (IsBooleanBinding(entry.BonePath, entry.TypeName, entry.Property))
+                { scalarKey = scalarKey.WithPosition(scalarKey.Position); scalarKey.Value = AnimationScalarBinding.KeyValue(scalarKey.Value); }
+                InsertOrReplaceKey(g.Curve, scalarKey, t);
                 wrote = true;
             }
             else
@@ -184,6 +187,7 @@ public partial class AnimationClipEditorModel
             KeyRef last = SelectedKeys[SelectedKeys.Count - 1];
             SelectedBonePath = last.BonePath;
             SelectedChannel = last.Channel;
+            SelectedTypeName = last.TypeName; SelectedProperty = last.Property;
             SelectedKeyframeTime = last.Time;
             SelectedKeyframeIndex = 0;
             SelectedComponentIndex = -1;
@@ -234,6 +238,7 @@ public partial class AnimationClipEditorModel
         float margin = span * 0.1f;
         ViewStartTime = min - margin;
         ViewEndTime = max + margin;
+        FramingRevision++; FrameOnlySelected = true;
         BumpVisual();
         return true;
     }

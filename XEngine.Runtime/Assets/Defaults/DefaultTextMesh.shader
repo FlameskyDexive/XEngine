@@ -2,6 +2,9 @@ Shader "Default/DefaultTextMesh"
 
 Variants
 {
+    Variant("HAS_UV")
+    Variant("HAS_COLORS")
+    Variant("HAS_UV", "HAS_COLORS")
 }
 
 Properties
@@ -19,7 +22,13 @@ Pass "DefaultTextMesh"
 {
     Tags { "RenderOrder" = "Transparent" }
 
-    Blend Alpha
+    Blend {
+        Src SrcAlpha
+        Dst OneMinusSrcAlpha
+        SrcAlpha One
+        DstAlpha OneMinusSrcAlpha
+        Mode Add
+    }
     ZWrite Off
     Cull Off
 
@@ -63,7 +72,7 @@ Pass "DefaultTextMesh"
 			const float sdfPxRange = 4.0;
 			float sdfScreenPxRange(vec2 uv) {
 				vec2 unitRange = vec2(sdfPxRange) / vec2(textureSize(_MainTex, 0));
-				vec2 screenTexSize = vec2(1.0) / fwidth(uv);
+				vec2 screenTexSize = vec2(1.0) / max(fwidth(uv), vec2(1e-6));
 				return max(0.5 * dot(unitRange, screenTexSize), 1.0);
 			}
 
@@ -72,7 +81,8 @@ Pass "DefaultTextMesh"
 				float sd = texture(_MainTex, texCoord0).r;
 				float screenPxDistance = sdfScreenPxRange(texCoord0) * (sd - 0.5);
 				float coverage = clamp(screenPxDistance + 0.5, 0.0, 1.0);
-				fragColor = vColor * _MainColor * coverage;
+				vec4 raw = vColor * _MainColor;
+				fragColor = vec4(XEngineToWorkingSpace(raw.rgb), raw.a * coverage);
 			}
 		}
 	ENDGLSL
@@ -93,6 +103,7 @@ Pass "DefaultTextMesh"
 			{
 				float3 vertexPosition : POSITION;
 				float2 vertexTexCoord0 : TEXCOORD0;
+				float4 vertexColor : COLOR0;
 			};
 
 			struct VSOutput
@@ -107,7 +118,7 @@ Pass "DefaultTextMesh"
 				VSOutput o;
 				o.position = TransformClip(input.vertexPosition);
 				o.texCoord0 = input.vertexTexCoord0 * _Tiling + _Offset;
-				o.vColor = GetInstanceColor();
+				o.vColor = input.vertexColor;
 				return o;
 			}
 		}
@@ -140,7 +151,7 @@ Pass "DefaultTextMesh"
 				uint height;
 				_MainTex.GetDimensions(width, height);
 				float2 unitRange = float2(sdfPxRange, sdfPxRange) / float2(width, height);
-				float2 uvWidth = abs(ddx(uv)) + abs(ddy(uv));
+				float2 uvWidth = max(abs(ddx(uv)) + abs(ddy(uv)), float2(1e-6, 1e-6));
 				float2 screenTexSize = float2(1.0, 1.0) / uvWidth;
 				return max(0.5 * dot(unitRange, screenTexSize), 1.0);
 			}
@@ -150,7 +161,8 @@ Pass "DefaultTextMesh"
 				float sd = _MainTex.Sample(_MainTexSampler, input.texCoord0).r;
 				float screenPxDistance = sdfScreenPxRange(input.texCoord0) * (sd - 0.5);
 				float coverage = saturate(screenPxDistance + 0.5);
-				return input.vColor * _MainColor * coverage;
+				float4 raw = input.vColor * _MainColor;
+				return float4(XEngineToWorkingSpace(raw.rgb), raw.a * coverage);
 			}
 		}
 	ENDSLANG

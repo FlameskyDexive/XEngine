@@ -43,6 +43,17 @@ internal static class Program
                 builder.Logging.SetMinimumLevel(LogLevel.Warning);
             }
 
+            if (command == HostCommand.GameInit
+                && GetFlag(args, "--create-project")
+                && (!Directory.Exists(options.ProjectRoot)
+                    || !Directory.Exists(Path.Combine(options.ProjectRoot, "Assets"))))
+            {
+                string editor = GetOptional(args, "--editor")
+                    ?? throw new ArgumentException("game-init --create-project requires --editor <XEngine.Editor executable>.");
+                string createdRoot = ProjectCreationRunner.Create(editor, options.ProjectRoot);
+                options = options with { ProjectRoot = createdRoot };
+            }
+
             ProjectDescriptor project = ProjectIdentity.Inspect(options.ProjectRoot);
 
             // Edition: explicit --edition flag wins; otherwise auto-detect from the project layout
@@ -62,6 +73,7 @@ internal static class Program
             builder.Services.AddSingleton<HostToolDispatcher>();
             builder.Services.AddSingleton<WorkflowToolDispatcher>(sp => sp.GetRequiredService<HostToolDispatcher>());
             builder.Services.AddSingleton<WorkflowRunner>();
+            builder.Services.AddSingleton<GamePipelineService>();
 
             // ★ Layer 0 (A2) journal, owned by the Host. scene-write tools (B2) emit provenance-bearing
             // changes here — the SAME journal the editor's ChangeJournalService writes.
@@ -167,6 +179,18 @@ internal static class Program
             NotImplementedException => AiError.Codes.ToolNotFound,
             _ => AiError.Codes.InternalError,
         };
+    }
+
+    private static bool GetFlag(IReadOnlyList<string> args, string name)
+        => args.Any(value => string.Equals(value, name, StringComparison.OrdinalIgnoreCase));
+
+    private static string? GetOptional(IReadOnlyList<string> args, string name)
+    {
+        for (int i = 0; i + 1 < args.Count; i++)
+            if (string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase)
+                && !args[i + 1].StartsWith("-", StringComparison.Ordinal))
+                return args[i + 1];
+        return null;
     }
 
     /// <summary>Structured CLI-mode error envelope on stderr (stdout stays clean for JSON results).</summary>

@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 using XEngine.Runtime.Jobs;
 using XEngine.Runtime.RHI.Shaders;
@@ -14,8 +15,13 @@ using XEngine.Vector;
 
 namespace XEngine.Runtime.Rendering;
 
-/// <summary>Editor scene-view draw mode: scene geometry rasterizes solid (default) or as wireframe.
-/// Grid, gizmos, skybox and UI always draw solid.</summary>
+internal interface IRenderableDebugInfo
+{
+    string? DebugName { get; }
+}
+
+/// <summary>Editor scene-view draw mode: shaded, wireframe, shaded wireframe, or a diagnostic view.
+/// Grid, gizmos, skybox and UI always draw outside the scene-geometry mode override.</summary>
 public enum DebugViewMode
 {
     Shaded = 0,
@@ -25,11 +31,12 @@ public enum DebugViewMode
     Overdraw = 2,
 
     /// <summary>
-    /// Scene lighting off (Unity's scene-view light-bulb toggle): the frame's light list is dropped
-    /// before culling, so geometry shades from ambient / GI only and albedo stays readable. No shader
-    /// variant is involved — the lights simply are not there.
+    /// Diagnostic mode that drops direct lights. Independent of the Scene lighting toggle.
     /// </summary>
     Unlit = 3,
+
+    /// <summary>Shaded scene geometry with depth-tested wire edges overlaid (editor Scene view).</summary>
+    ShadedWireframe = 4,
 }
 
 public struct RenderingData
@@ -40,11 +47,22 @@ public struct RenderingData
     /// <summary>Whether to draw the editor grid.</summary>
     public bool DisplayGrid;
 
+    /// <summary>Grid spacing for this invocation; ignored when <see cref="DisplayGrid"/> is false.</summary>
+    public EditorGridParameters EditorGrid;
+
     /// <summary>Whether the render is happening from the Scene View.</summary>
     public bool IsSceneView;
 
+    // Viewport consumers opt in to the completed camera output's actual encoding. Legacy
+    // preview/thumbnail callers retain their explicit display policy until migrated separately.
+    internal bool PublishTargetColorEncoding;
+
     /// <summary>Scene-view draw mode (see <see cref="DebugViewMode"/>).</summary>
     public DebugViewMode DebugView;
+
+    // Transient editor-view lighting. Game renders ignore these even if passed accidentally.
+    internal IReadOnlyList<IRenderableLight>? SceneViewLights;
+    internal Scene.AmbientLightParams? SceneViewAmbient;
 
     /// <summary>
     /// ★ M7 — GameObjects to ring with the selection outline (editor scene view). Null or empty
@@ -58,8 +76,43 @@ public struct RenderingData
     public bool SkipUI;
     /// <summary>Overlay camera in a stack: reuse the Base color target (do not wipe it).</summary>
     public bool StackShareColor;
+    /// <summary>The owning Base camera whose <see cref="RTHandleSystem"/> this Overlay camera shares.</summary>
+    public Camera? StackBaseCamera;
     /// <summary>More cameras in this stack will present; skip the backbuffer blit.</summary>
     public bool StackSkipFinalBlit;
+
+    /// <summary>When true, disables post-processing, Volume effects, and camera image effects (e.g. Scene View FX toggle off).</summary>
+    public bool DisablePostProcessing;
+
+    /// <summary>When true, disables realtime global illumination (SSGI / SurfaceCache GI, e.g. Scene View Lighting or FX off).</summary>
+    public bool DisableGlobalIllumination;
+
+    /// <summary>Inverse convenience wrapper over <see cref="DisablePostProcessing"/> (defaults to true on <c>default(RenderingData)</c>).</summary>
+    public bool AllowPostProcessing
+    {
+        readonly get => !DisablePostProcessing;
+        set => DisablePostProcessing = !value;
+    }
+
+    /// <summary>Inverse convenience wrapper over <see cref="DisableGlobalIllumination"/> (defaults to true on <c>default(RenderingData)</c>).</summary>
+    public bool AllowGlobalIllumination
+    {
+        readonly get => !DisableGlobalIllumination;
+        set => DisableGlobalIllumination = !value;
+    }
+}
+
+/// <summary>Unity-compatible per-renderer shadow casting policy.</summary>
+public enum ShadowCastingMode
+{
+    /// <summary>Never cast shadows.</summary>
+    Off = 0,
+    /// <summary>Cast shadows using the material's cull mode.</summary>
+    On = 1,
+    /// <summary>Cast shadows from both front and back faces (disables culling in ShadowCaster passes).</summary>
+    TwoSided = 2,
+    /// <summary>Cast shadows only; hidden from color, prepass, and G-buffer passes.</summary>
+    ShadowsOnly = 3,
 }
 
 /// <summary>
@@ -71,8 +124,24 @@ public interface IRenderable
     public Material GetMaterial();
     public int GetLayer();
 
+    /// <summary>
+    /// Whether bone attributes on this mesh should be used for skinning. The default preserves
+    /// the historical mesh-attribute inference for custom renderables; static renderers opt out.
+    /// </summary>
+    public bool UseMeshSkinning => true;
+
+    /// <summary>Whether an instanced draw should evaluate mesh blend shapes. The default
+    /// preserves the historical mesh-attribute inference for custom renderables.</summary>
+    public bool UseMeshBlendShapes => true;
+
     /// <summary>Which rendering layers this renderer belongs to. Independent of <see cref="GetLayer"/>.</summary>
     public uint GetRenderingLayerMask() => RenderingLayerMask.Everything.Mask;
+
+    /// <summary>Per-renderer shadow casting mode. Default <see cref="ShadowCastingMode.On"/>.</summary>
+    public ShadowCastingMode ShadowCastingMode => ShadowCastingMode.On;
+
+    /// <summary>When false, this renderable ignores real-time shadows cast onto it. Default true.</summary>
+    public bool ReceiveShadows => true;
 
     /// <summary>
     /// ★ M7 — The scene object this renderable was submitted for, when there is one. Renderers hand the
@@ -124,6 +193,18 @@ public interface IRenderable
     /// Used by GPU particle systems that write instance counts from compute.
     /// </summary>
     public GraphicsBuffer? GetIndirectDrawArgs() => null;
+
+    /// <summary>Explicit 2D/transparent sorting metadata (SortingLayer, SortingOrder, SortingGroup, Mask bias).</summary>
+    public RenderableSortKey GetSortKey() => default;
+
+    /// <summary>Stencil mask interaction mode for 2D renderers (<see cref="SpriteMask"/>).</summary>
+    public SpriteMaskInteraction MaskInteraction => SpriteMaskInteraction.None;
+
+    /// <summary>True when this renderable overrides pass rasterizer state (e.g., <see cref="SpriteMask"/> stencil writers).</summary>
+    public bool HasRasterStateOverride => false;
+
+    /// <summary>Applies per-renderable rasterizer state modifications (only invoked when <see cref="HasRasterStateOverride"/> is true).</summary>
+    public void ApplyRasterStateOverride(ref RasterizerState state) { }
 }
 
 public enum LightType
@@ -161,6 +242,8 @@ public struct ForwardLightData
     public int CascadeCount;
     public Float4x4[] CascadeShadowMatrices; // [4]
     public Float4[] CascadeAtlasParams;      // [4]
+    public float CascadeBlendWidth;
+    public Float4 ShadowFadeParams;          // x=shadowDistance, y=fadeStart, z=invFadeRange, w=0
 
     // Point shadow data (6 faces)
     public Float4x4[] PointShadowMatrices; // [6]
@@ -196,11 +279,25 @@ public abstract class RenderPipeline : EngineObject
 {
     /// <summary>Diagnostic A/B switch for compatible Standard skinned instance draws.</summary>
     public static bool EnableSkinnedInstancing { get; set; } = true;
+    /// <summary>
+    /// Packs eligible skinned palettes into one per-scene texture atlas and selects the row through
+    /// the existing GPU-instancing custom-data channel. Kept opt-in until every backend's
+    /// instanced skinned variant has passed visual acceptance.
+    /// </summary>
+    public static bool EnableSkinnedPaletteAtlas { get; set; } = true;
     private readonly SkinnedInstanceBatch _skinnedInstanceBatch = new();
 
     public override void OnDispose()
     {
         _skinnedInstanceBatch.Dispose();
+        if (_dynamicInstanceBuffer != null)
+        {
+            Graphics.DeferDispose(_dynamicInstanceBuffer);
+            _dynamicInstanceBuffer = null;
+        }
+        _dynamicInstanceDevice = null;
+        _dynamicInstanceCapacity = 0;
+        _dynamicInstanceCursor = 0;
         base.OnDispose();
     }
     private static Shader? s_blitShader;
@@ -214,6 +311,7 @@ public abstract class RenderPipeline : EngineObject
             s_blitShader = Shader.LoadDefault(DefaultShader.Blit);
         if (s_blitMaterial.IsNotValid())
             s_blitMaterial = new Material(s_blitShader);
+        s_blitMaterial!.SetFloat("_DecodeSrgb", 0f);
         return s_blitMaterial!;
     }
 
@@ -222,6 +320,7 @@ public abstract class RenderPipeline : EngineObject
         s_blitMaterial?.Dispose();
         s_blitMaterial = null;
         s_blitShader = null;
+        SpriteMask.DisposeSharedResources();
     }
 
     public struct CameraSnapshot(Camera camera, Plane[]? frustumPlanes = null)
@@ -232,6 +331,9 @@ public abstract class RenderPipeline : EngineObject
         public Float3 CameraRight = camera.Transform.Right;
         public Float3 CameraUp = camera.Transform.Up;
         public Float3 CameraForward = camera.Transform.Forward;
+        public bool IsOrthographic = camera.IsOrthographic;
+        public Camera.TransparencySortMode TransparencySort = camera.TransparencySort;
+        public Float3 TransparencySortAxis = camera.TransparencySortAxis;
         public LayerMask CullingMask = camera.CullingMask;
         public CameraClearFlags ClearFlags = camera.ClearFlags;
         public float NearClipPlane = camera.NearClipPlane;
@@ -376,6 +478,12 @@ public abstract class RenderPipeline : EngineObject
         try { Render(camera, data); }
         finally { camera.RenderSceneOverride = previous; }
     }
+
+    /// <summary>Retire resources owned by a camera when it is explicitly destroyed.</summary>
+    internal virtual void ReleaseCameraResources(Camera camera) { }
+
+    /// <summary>Retire an auxiliary view without releasing its source camera's primary targets.</summary>
+    internal virtual void ReleaseCameraViewResources(CameraRenderView view) { }
 
     internal virtual void Render(Camera camera, in RenderingData data)
     {
@@ -533,20 +641,89 @@ public abstract class RenderPipeline : EngineObject
     /// FrontToBack: Nearest objects first (optimal for opaque objects - early Z rejection)
     /// BackToFront: Farthest objects first (required for transparent objects - correct alpha blending)
     /// </summary>
+    private readonly struct SortEntry(
+        IRenderable renderable,
+        RenderableSortKey sortKey,
+        float primaryKey,
+        float localPrimaryKey,
+        float secondaryKey,
+        int originalIndex)
+    {
+        public readonly IRenderable Renderable = renderable;
+        public readonly RenderableSortKey SortKey = sortKey;
+        public readonly float PrimaryKey = primaryKey;
+        public readonly float LocalPrimaryKey = localPrimaryKey;
+        public readonly float SecondaryKey = secondaryKey;
+        public readonly int OriginalIndex = originalIndex;
+    }
+
     // Cached comparators so the per-comparison branch and the per-sort delegate allocation are
     // paid once at startup instead of every SortRenderables call.
-    private static readonly Comparison<(IRenderable renderable, float distSq)> s_frontToBack =
-        (a, b) => a.distSq.CompareTo(b.distSq);
-    private static readonly Comparison<(IRenderable renderable, float distSq)> s_backToFront =
-        (a, b) => b.distSq.CompareTo(a.distSq);
+    private static readonly Comparison<SortEntry> s_frontToBack =
+        static (a, b) =>
+        {
+            int cmp = a.PrimaryKey.CompareTo(b.PrimaryKey);
+            if (cmp != 0) return cmp;
+            cmp = a.SecondaryKey.CompareTo(b.SecondaryKey);
+            return cmp != 0 ? cmp : a.OriginalIndex.CompareTo(b.OriginalIndex);
+        };
+    private static readonly Comparison<SortEntry> s_backToFront =
+        static (a, b) =>
+        {
+            // 1. Sorting layer order (ascending: lower layer behind, higher layer in front)
+            int cmp = a.SortKey.SortingLayerOrder.CompareTo(b.SortKey.SortingLayerOrder);
+            if (cmp != 0) return cmp;
+            // 2. Sorting order (ascending: lower order behind, higher order in front)
+            cmp = a.SortKey.SortingOrder.CompareTo(b.SortKey.SortingOrder);
+            if (cmp != 0) return cmp;
+            // 3. Stencil mask boundary bias (-1 global enter < 0 normal < +1 custom enter < +2 custom exit)
+            cmp = a.SortKey.MaskSortBias.CompareTo(b.SortKey.MaskSortBias);
+            if (cmp != 0) return cmp;
+            // 4. Camera-axis / distance depth (descending: farthest first for painter's order)
+            cmp = b.PrimaryKey.CompareTo(a.PrimaryKey);
+            if (cmp != 0) return cmp;
+            // 5. Keep members of the same SortingGroup contiguous
+            cmp = a.SortKey.SortingGroupId.CompareTo(b.SortKey.SortingGroupId);
+            if (cmp != 0) return cmp;
+            if (a.SortKey.SortingGroupId != 0)
+            {
+                // 6. Preserve relative child layer/order/depth inside a SortingGroup
+                cmp = a.SortKey.LocalSortingLayerOrder.CompareTo(b.SortKey.LocalSortingLayerOrder);
+                if (cmp != 0) return cmp;
+                cmp = a.SortKey.LocalSortingOrder.CompareTo(b.SortKey.LocalSortingOrder);
+                if (cmp != 0) return cmp;
+                cmp = b.LocalPrimaryKey.CompareTo(a.LocalPrimaryKey);
+                if (cmp != 0) return cmp;
+            }
+            cmp = b.SecondaryKey.CompareTo(a.SecondaryKey);
+            return cmp != 0 ? cmp : a.OriginalIndex.CompareTo(b.OriginalIndex);
+        };
 
     // Reused across frames; only one sort is in flight at a time (sequential encode).
-    private readonly List<(IRenderable renderable, float distSq)> _sortPairs = new();
+    private readonly List<SortEntry> _sortPairs = new();
     private readonly List<IRenderable> _sortResult = new();
 
     // DrawRenderables scratch, reused across passes (encode is sequential, never re-entrant).
     private readonly List<RenderBatch> _batches = new();
-    private readonly Dictionary<(ulong, int, Mesh), int> _batchLookup = new();
+    private readonly Dictionary<(ulong MaterialHash, ulong PropertyHash, int Pass, Mesh Mesh, bool Skinned), int> _batchLookup = new();
+
+    // Pre-pass dynamic instance ring buffer: all non-static instanced batches in a pass pack their
+    // InstanceData here and emit AT MOST ONE cmd.UpdateBuffer BEFORE Phase 2 draw calls begin,
+    // eliminating mid-pass RenderPass splits and per-draw resource barriers.
+    private struct PrepackedInstanceRun
+    {
+        public uint FirstInstance;
+        public uint Count;
+        public bool ModelFlipped;
+    }
+
+    private GraphicsBuffer? _dynamicInstanceBuffer;
+    private RHI.IGraphicsDevice? _dynamicInstanceDevice;
+    private int _dynamicInstanceCapacity;
+    private int _dynamicInstanceCursor;
+    private long _dynamicInstanceFrameIndex = -1;
+    private InstanceData[] _dynamicInstanceScratch = Array.Empty<InstanceData>();
+    private readonly List<PrepackedInstanceRun> _prepackedRuns = new();
 
     /// <summary>Virtual-geometry batches collected alongside <see cref="_batches"/>; drawn
     /// after the regular batches within the same pass (depth-tested, order-insensitive).</summary>
@@ -556,6 +733,7 @@ public abstract class RenderPipeline : EngineObject
         public int PassIndex;
         public int SortKey;
         public int RenderIndex;
+        public bool ForceTwoSidedCull;
     }
 
     private readonly List<VgBatch> _vgBatches = new();
@@ -637,12 +815,29 @@ public abstract class RenderPipeline : EngineObject
         int count = renderables.Count;
         for (int i = 0; i < count; i++)
         {
-            if (culledRenderableIndices[i] && renderables[i].IsStaticForShadows != wantStatic)
-                culledRenderableIndices[i] = false;
+            // CullRenderables uses true == culled. Shadow subset filtering must therefore hide
+            // the opposite caster set; the old condition accidentally un-culled mismatched
+            // objects and made every cascade submit most of the scene again.
+            if (!culledRenderableIndices[i] && renderables[i].IsStaticForShadows != wantStatic)
+                culledRenderableIndices[i] = true;
         }
     }
 
     internal List<IRenderable> SortRenderables(IReadOnlyList<IRenderable> renderables, bool[] culledRenderableIndices, Float3 cameraPosition, SortMode mode)
+        => SortRenderables(renderables, culledRenderableIndices, cameraPosition, Float3.UnitZ, isOrthographic: false, Camera.TransparencySortMode.Perspective, Float3.UnitZ, mode);
+
+    internal List<IRenderable> SortRenderables(IReadOnlyList<IRenderable> renderables, bool[] culledRenderableIndices, in CameraSnapshot css, SortMode mode)
+        => SortRenderables(renderables, culledRenderableIndices, css.CameraPosition, css.CameraForward, css.IsOrthographic, css.TransparencySort, css.TransparencySortAxis, mode);
+
+    internal List<IRenderable> SortRenderables(
+        IReadOnlyList<IRenderable> renderables,
+        bool[] culledRenderableIndices,
+        Float3 cameraPosition,
+        Float3 cameraForward,
+        bool isOrthographic,
+        Camera.TransparencySortMode sortMode,
+        Float3 customSortAxis,
+        SortMode mode)
     {
         _sortResult.Clear();
         int count = renderables?.Count ?? 0;
@@ -651,29 +846,53 @@ public abstract class RenderPipeline : EngineObject
 
         _sortPairs.Clear();
 
-        // Collect only non-culled renderables
+        Camera.TransparencySortMode effectiveMode = sortMode == Camera.TransparencySortMode.Default
+            ? (isOrthographic ? Camera.TransparencySortMode.Orthographic : Camera.TransparencySortMode.Perspective)
+            : sortMode;
+
+        // Collect only non-culled renderables.
+        // Perspective 3D cameras sort purely by 3D distance squared so arbitrary 360-degree camera
+        // orientations always sort near/far accurately. Orthographic and CustomAxis modes project
+        // onto the view/layer axis with 3D distance squared as a deterministic tie-breaker.
         for (int i = 0; i < count; i++)
         {
             if (culledRenderableIndices != null && culledRenderableIndices[i])
                 continue;
 
             var renderable = renderables[i];
-            // Depth-layer-aware sort key: in side-scrolling scenes every sprite spans the XY
-            // plane and the camera looks down -Z, so the object's Z is its intended layer.
-            // A plain 3D distance lets a wide background (origin far away in XY) interleave
-            // with near foreground sprites as the camera pans — the classic cross-blending
-            // artifact. Z dominates the key; in-plane distance only breaks ties.
-            Float3 p = renderable.GetPosition();
-            float distSq = Float3.DistanceSquared(p, cameraPosition);
-            float key = p.Z * 1_000_000f + (mode == SortMode.BackToFront ? distSq : -distSq);
-            _sortPairs.Add((renderable, key));
+            RenderableSortKey sortKey = renderable.GetSortKey();
+            Float3 ownPos = renderable.GetPosition();
+            Float3 sortPos = sortKey.UseGroupSortPosition ? sortKey.GroupSortPosition : ownPos;
+            float distSq = Float3.DistanceSquared(sortPos, cameraPosition);
+            float primary;
+            float localPrimary;
+            float secondary;
+            switch (effectiveMode)
+            {
+                case Camera.TransparencySortMode.Orthographic:
+                    primary = Float3.Dot(sortPos - cameraPosition, cameraForward);
+                    localPrimary = sortKey.UseGroupSortPosition ? Float3.Dot(ownPos - cameraPosition, cameraForward) : primary;
+                    secondary = distSq;
+                    break;
+                case Camera.TransparencySortMode.CustomAxis:
+                    primary = Float3.Dot(sortPos, customSortAxis);
+                    localPrimary = sortKey.UseGroupSortPosition ? Float3.Dot(ownPos, customSortAxis) : primary;
+                    secondary = distSq;
+                    break;
+                default:
+                    primary = distSq;
+                    localPrimary = sortKey.UseGroupSortPosition ? Float3.DistanceSquared(ownPos, cameraPosition) : primary;
+                    secondary = 0f;
+                    break;
+            }
+            _sortPairs.Add(new SortEntry(renderable, sortKey, primary, localPrimary, secondary, i));
         }
 
-        // Sort by the layered key (avoid sqrt)
+        // Sort by layer/order/mask-bias + primary key + group-local keys + tie-breaker (avoid sqrt).
         _sortPairs.Sort(mode == SortMode.BackToFront ? s_backToFront : s_frontToBack);
 
         for (int i = 0; i < _sortPairs.Count; i++)
-            _sortResult.Add(_sortPairs[i].renderable);
+            _sortResult.Add(_sortPairs[i].Renderable);
 
         return _sortResult;
     }
@@ -701,6 +920,9 @@ public abstract class RenderPipeline : EngineObject
         GlobalUniforms.SetSinTime(new Float4(Maths.Sin(Time.TimeSinceStartup / 8), Maths.Sin(Time.TimeSinceStartup / 4), Maths.Sin(Time.TimeSinceStartup / 2), Maths.Sin(Time.TimeSinceStartup)));
         GlobalUniforms.SetCosTime(new Float4(Maths.Cos(Time.TimeSinceStartup / 8), Maths.Cos(Time.TimeSinceStartup / 4), Maths.Cos(Time.TimeSinceStartup / 2), Maths.Cos(Time.TimeSinceStartup)));
         GlobalUniforms.SetDeltaTime(new Float4(Time.DeltaTime, 1.0f / Time.DeltaTime, Time.SmoothDeltaTime, 1.0f / Time.SmoothDeltaTime));
+        GlobalUniforms.SetColorSpace(QualitySettings.ColorSpace);
+        if (css.Scene != null)
+            GlobalUniforms.SetFog(in css.Scene.Fog);
 
         // Upload the global uniform buffer
         GlobalUniforms.Upload();
@@ -736,13 +958,92 @@ public abstract class RenderPipeline : EngineObject
     {
         public Material Material;      // Shared material for all objects in this batch
         public Mesh Mesh;              // Shared mesh for all objects in this batch
+        public int ShaderId;           // Material.Shader.InstanceID for coherent state sorting
         public int PassIndex;          // Shader pass index
         public ulong MaterialHash;     // Hash of material uniforms (for sorting/grouping)
         public int SortKey;            // Sort order based on tag value + offset
+        public int Order;              // Original order for stable transparent pass sorting
+        public int DepthBucket;        // Quantized front-to-back distance bucket for opaque early-Z sorting
+        public float MinDistanceSq;    // Nearest renderable distance^2 from viewer (for opaque bucket update)
         public List<int> RenderableIndices;  // Indices of objects in this batch
         public bool IsInstanced;       // True if this batch uses GPU instancing
         public bool IsIndirect;        // True if this batch uses DrawIndexedIndirect
+        public bool IsSkinned;         // Shader skinning mode shared by this batch
         public int InstancedRenderableIndex;  // Index of the instanced/indirect renderable
+        public InstancedMeshRenderable? InstancedRenderable;
+        public bool IsStaticBatch;
+        public bool IsDynamicBatch;
+        public bool OwnsRentedInstanceData;
+        public bool ForceTwoSidedCull;
+        public SpriteMaskInteraction MaskInteraction;
+        public bool HasRasterStateOverride;
+        public int PrepackedRunStart;
+        public int PrepackedRunCount;
+    }
+
+    internal static void ApplySpriteMaskInteraction(SpriteMaskInteraction interaction, ref RasterizerState state)
+    {
+        if (interaction == SpriteMaskInteraction.None)
+            return;
+
+        state.StencilEnabled = true;
+        state.StencilReadMask = byte.MaxValue;
+        state.StencilWriteMask = 0;
+        state.StencilRef = 0;
+        state.StencilFunc = interaction == SpriteMaskInteraction.VisibleInsideMask
+            ? RasterizerState.StencilFunction.Notequal
+            : RasterizerState.StencilFunction.Equal;
+        state.StencilPassOp = RasterizerState.StencilOp.Keep;
+        state.StencilFailOp = RasterizerState.StencilOp.Keep;
+        state.StencilZFailOp = RasterizerState.StencilOp.Keep;
+    }
+
+    internal static int ComputeOpaqueDepthBucket(float distanceSq)
+    {
+        if (distanceSq <= 0f || !float.IsFinite(distanceSq))
+            return 0;
+        // 4 coarse distance bands (<8m / <32m / <128m / >=128m): preserves near-to-far Early-Z
+        // rejection while keeping identical materials contiguous within each band (branchless, no sqrt).
+        if (distanceSq < 64f) return 0;
+        if (distanceSq < 1024f) return 1;
+        if (distanceSq < 16384f) return 2;
+        return 3;
+    }
+
+    private static bool IsCommutativeAdditivePass(ShaderPass pass, Material material)
+    {
+        if (!pass.SupportsGpuInstancing)
+            return false;
+        RasterizerState state = pass.ResolveState(material);
+        return state.DoBlend
+            && !state.DepthWrite
+            && state.Blend == RasterizerState.BlendMode.Add
+            && state.BlendDst == RasterizerState.Blending.One
+            && (state.BlendSrc == RasterizerState.Blending.One || state.BlendSrc == RasterizerState.Blending.SrcAlpha);
+    }
+
+    internal static int ComputeBatchSortKey(
+        Material material,
+        ShaderPass pass,
+        string shaderTag,
+        string tagValue,
+        bool hasRenderOrder,
+        Material? overrideMaterial)
+    {
+        if (overrideMaterial != null || !hasRenderOrder)
+            return 0;
+
+        int key = pass.GetTagSortOffset(shaderTag);
+        if (shaderTag == "RenderOrder")
+        {
+            int customQueue = material.RenderQueue;
+            if (customQueue >= 0)
+            {
+                int bucketDefaultQueue = tagValue == "Transparent" ? 3000 : 2000;
+                key += customQueue - bucketDefaultQueue;
+            }
+        }
+        return key;
     }
 
     internal static bool IsModelWindingFlipped(in Float4x4 model)
@@ -772,7 +1073,7 @@ public abstract class RenderPipeline : EngineObject
         ResolveRasterStateForWinding(state, projectionFlipsWinding, IsModelWindingFlipped(model));
 
     /// <summary>
-    /// Renders all given objects with optimized batching. Objects are grouped by (material, mesh, pass)
+    /// Renders all given objects with optimized batching. Objects are grouped by (material, mesh, pass, skinning mode)
     /// to minimize GPU state changes. This achieves:
     /// - Material uniforms bound once per batch (instead of per object)
     /// - Mesh data uploaded once per batch
@@ -789,14 +1090,15 @@ public abstract class RenderPipeline : EngineObject
     /// pass in this batch will request a grab texture.</param>
     /// <param name="skipGBufferMaterials">When true, skip shaders that already wrote a GBuffer pass
     /// (Deferred hybrid: Lit deferred, Unlit/Terrain stay Forward).</param>
-    internal void DrawRenderables(CommandBuffer cmd, IReadOnlyList<IRenderable> renderables, string shaderTag, string tagValue, ViewerData viewer, bool[] culledRenderableIndices, bool updatePreviousMatrices, RenderTexture? currentRT = null, bool skipGBufferMaterials = false, Material? overrideMaterial = null)
+    internal void DrawRenderables(CommandBuffer cmd, IReadOnlyList<IRenderable> renderables, string shaderTag, string tagValue, ViewerData viewer, bool[] culledRenderableIndices, bool updatePreviousMatrices, RenderTexture? currentRT = null, bool skipGBufferMaterials = false, Material? overrideMaterial = null, bool depthPriming = false)
     {
         bool hasRenderOrder = !string.IsNullOrWhiteSpace(shaderTag);
         bool hasSortOffsets = false;
 
         // The depth-only shadow-caster pass never samples the inverse model matrix, so skip inverting
         // and encoding xengine_WorldToObject per object per cascade.
-        bool needsWorldToObject = tagValue != "ShadowCaster";
+        bool isShadowCasterPass = tagValue == "ShadowCaster";
+        bool needsWorldToObject = !isShadowCasterPass;
 
         // ★ M7 — Material override channel. When set, every renderable draws with this one material
         // (Overdraw accumulation, flat/unlit debug views, a selection mask) instead of its own: the
@@ -811,11 +1113,11 @@ public abstract class RenderPipeline : EngineObject
         }
 
         // ========== PHASE 1: Build Batches ==========
-        // Group renderables by (material hash, shader pass, mesh). These two containers plus the
+        // Group renderables by (material hash, shader pass, mesh, skinning mode). These two containers plus the
         // per-batch index lists are reused across calls (encode is sequential, never re-entrant)
         // so a multi-pass frame doesn't allocate a fresh dictionary + lists for every pass.
         List<RenderBatch> batches = _batches;
-        Dictionary<(ulong, int, Mesh), int> batchLookup = _batchLookup;
+        Dictionary<(ulong MaterialHash, ulong PropertyHash, int Pass, Mesh Mesh, bool Skinned), int> batchLookup = _batchLookup;
         batches.Clear();
         batchLookup.Clear();
         _vgBatches.Clear();
@@ -829,10 +1131,23 @@ public abstract class RenderPipeline : EngineObject
 
             IRenderable renderable = renderables[renderIndex];
 
+            ShadowCastingMode shadowMode = renderable.ShadowCastingMode;
+            if (isShadowCasterPass)
+            {
+                if (shadowMode == ShadowCastingMode.Off) continue;
+            }
+            else if (shadowMode == ShadowCastingMode.ShadowsOnly)
+            {
+                continue;
+            }
+            bool twoSidedShadow = isShadowCasterPass && shadowMode == ShadowCastingMode.TwoSided;
+
             Material material = overrideMaterial ?? renderable.GetMaterial();
             // Skip until the material AND its shader have streamed in (async loading). Accessing
             // material.Shader (=_shader.Res) queues the shader load; the object pops in once ready.
             if (material == null || material.Shader.IsNotValid()) continue;
+            // A material can turn its own shadow casting off (Unity's "Cast Shadows" surface option).
+            if (isShadowCasterPass && !material.CastShadows) continue;
             // The GBuffer split is a property of the object's own shader; an override draws everything.
             if (overrideMaterial == null && skipGBufferMaterials && material.Shader.HasGBufferPass)
                 continue;
@@ -851,19 +1166,37 @@ public abstract class RenderPipeline : EngineObject
                     {
                         if (vgPassIndex != overridePassIndex) continue;
                     }
-                    else if (hasRenderOrder && !pass.HasTag(shaderTag, tagValue))
+                    else if (!pass.IsDrawnFor(material, shaderTag, tagValue, hasRenderOrder))
                         continue;
 
-                    int sortKey = overrideMaterial == null && hasRenderOrder ? vgPassIndex + pass.GetTagSortOffset(shaderTag) : vgPassIndex;
-                    hasSortOffsets |= sortKey != vgPassIndex;
-                    _vgBatches.Add(new VgBatch { Material = material, PassIndex = vgPassIndex, SortKey = sortKey, RenderIndex = renderIndex });
+                    int sortKey = ComputeBatchSortKey(material, pass, shaderTag, tagValue, hasRenderOrder, overrideMaterial);
+                    hasSortOffsets |= sortKey != 0;
+                    _vgBatches.Add(new VgBatch
+                    {
+                        Material = material,
+                        PassIndex = vgPassIndex,
+                        SortKey = sortKey,
+                        RenderIndex = renderIndex,
+                        ForceTwoSidedCull = twoSidedShadow,
+                    });
                 }
                 continue;
             }
 
             // Get rendering data to determine if this is instanced or single-instance rendering
-            renderable.GetRenderingData(viewer, out PropertyState _, out Mesh mesh, out Float4x4 _, out InstanceData[]? instanceData);
+            renderable.GetRenderingData(viewer, out PropertyState renderProperties, out Mesh mesh, out Float4x4 model, out InstanceData[]? instanceData);
             if (mesh == null || mesh.VertexCount <= 0) continue;
+            bool isSkinned = renderable.UseMeshSkinning && mesh.HasBoneIndices && mesh.HasBoneWeights;
+            GameObject? owner = renderable.GetOwner();
+            bool baseBatchCandidate = !isSkinned && instanceData == null
+                && owner != null && !renderable.HasRasterStateOverride
+                && renderable.MaskInteraction == SpriteMaskInteraction.None;
+            bool meshBatchCandidate = tagValue != "Transparent" && baseBatchCandidate;
+            bool staticCandidate = meshBatchCandidate && owner!.IsStatic;
+            bool dynamicCandidate = meshBatchCandidate && !staticCandidate;
+            ulong propertyHash = baseBatchCandidate ? renderProperties.ComputeBatchHash() : 0UL;
+            if (twoSidedShadow) propertyHash ^= 0x9E3779B97F4A7C15UL;
+            if (!renderable.ReceiveShadows) propertyHash ^= 0x517CC1B727220A95UL;
 
             GraphicsBuffer? indirectArgs = renderable.GetIndirectDrawArgs();
             if (indirectArgs != null)
@@ -881,11 +1214,11 @@ public abstract class RenderPipeline : EngineObject
                     {
                         if (indirectPassIndex != overridePassIndex) continue;
                     }
-                    else if (hasRenderOrder && !pass.HasTag(shaderTag, tagValue))
+                    else if (!pass.IsDrawnFor(material, shaderTag, tagValue, hasRenderOrder))
                         continue;
 
-                    int sortKey = overrideMaterial == null && hasRenderOrder ? indirectPassIndex + pass.GetTagSortOffset(shaderTag) : indirectPassIndex;
-                    hasSortOffsets |= sortKey != indirectPassIndex;
+                    int sortKey = ComputeBatchSortKey(material, pass, shaderTag, tagValue, hasRenderOrder, overrideMaterial);
+                    hasSortOffsets |= sortKey != 0;
 
                     batches.Add(new RenderBatch
                     {
@@ -894,9 +1227,11 @@ public abstract class RenderPipeline : EngineObject
                         PassIndex = indirectPassIndex,
                         MaterialHash = indirectMaterialHash,
                         SortKey = sortKey,
+                        Order = batches.Count,
                         IsIndirect = true,
                         InstancedRenderableIndex = renderIndex,
-                        RenderableIndices = null
+                        RenderableIndices = null,
+                        ForceTwoSidedCull = twoSidedShadow
                     });
                 }
                 continue;
@@ -907,6 +1242,8 @@ public abstract class RenderPipeline : EngineObject
             {
                 // Get material hash for batching
                 ulong instancedMaterialHash = material.GetStateHash();
+                if (StaticBatchRegistry.IsRegistryBatch(renderable))
+                    RenderStats.AddStaticBatch(instanceData.Length);
 
                 // Find ALL shader passes matching the requested tag and add to batches
                 int instancedPassIndex = -1;
@@ -918,25 +1255,35 @@ public abstract class RenderPipeline : EngineObject
                     {
                         if (instancedPassIndex != overridePassIndex) continue;
                     }
-                    else if (hasRenderOrder && !pass.HasTag(shaderTag, tagValue))
+                    else if (!pass.IsDrawnFor(material, shaderTag, tagValue, hasRenderOrder))
                         continue;
 
-                    // Compute sort key for this pass (same as non-instanced)
-                    int sortKey = overrideMaterial == null && hasRenderOrder ? instancedPassIndex + pass.GetTagSortOffset(shaderTag) : instancedPassIndex;
-                    hasSortOffsets |= sortKey != instancedPassIndex;
+                    // Compute sort key from render queue + tag sort offset (never passIndex, so multi-pass
+                    // transparent objects keep per-object back-to-front ordering via Order).
+                    int sortKey = ComputeBatchSortKey(material, pass, shaderTag, tagValue, hasRenderOrder, overrideMaterial);
+                    hasSortOffsets |= sortKey != 0;
 
                     // Create batch for instanced renderable
                     // Each instanced renderable gets its own batch since it draws all instances in one call
+                    bool wantsDepthBucket = tagValue == "Opaque" || tagValue == "Prepass";
+                    float instDistSq = wantsDepthBucket
+                        ? Float3.LengthSquared(renderable.GetPosition() - viewer.Position)
+                        : 0f;
                     RenderBatch newBatch = new()
                     {
                         Material = material,
                         Mesh = mesh,
+                        ShaderId = material.Shader.InstanceID,
                         PassIndex = instancedPassIndex,
                         MaterialHash = instancedMaterialHash,
                         SortKey = sortKey,
+                        Order = batches.Count,
+                        DepthBucket = wantsDepthBucket ? ComputeOpaqueDepthBucket(instDistSq) : 0,
+                        MinDistanceSq = instDistSq,
                         IsInstanced = true,
                         InstancedRenderableIndex = renderIndex,
-                        RenderableIndices = null  // Not used for instanced batches
+                        RenderableIndices = null,  // Not used for instanced batches
+                        ForceTwoSidedCull = twoSidedShadow
                     };
                     batches.Add(newBatch);
                 }
@@ -957,23 +1304,59 @@ public abstract class RenderPipeline : EngineObject
                 {
                     if (passIndex != overridePassIndex) continue;
                 }
-                else if (hasRenderOrder && !pass.HasTag(shaderTag, tagValue))
+                else if (!pass.IsDrawnFor(material, shaderTag, tagValue, hasRenderOrder))
                     continue;
 
 
                 // Found matching pass - add to appropriate batch
-                // Batch key: (material hash, pass index, mesh) ensures each pass gets its own batch
-                var batchKey = (materialHash, passIndex, mesh);
-                if (batchLookup.TryGetValue(batchKey, out int batchIndex))
+                // Each pass and skinning mode gets its own batch.
+                var batchKey = (materialHash, propertyHash, passIndex, mesh, isSkinned);
+                // Transparent renderables are already depth-sorted; only adjacent compatible
+                // batches may merge unless the pass is strictly commutative additive (SrcAlpha/One + One,
+                // ZWrite Off, GPU_INSTANCING-capable), which is order-independent and safely batches.
+                bool transparent = tagValue == "Transparent";
+                bool commutativeAdditive = transparent && overrideMaterial == null && baseBatchCandidate
+                    && IsCommutativeAdditivePass(pass, material);
+                int batchIndex = -1;
+                bool found;
+                if (transparent && !commutativeAdditive)
                 {
-                    // Batch already exists - add this object to it
-                    batches[batchIndex].RenderableIndices.Add(renderIndex);
+                    batchIndex = batches.Count - 1;
+                    found = batchIndex >= 0 && !batches[batchIndex].IsInstanced && !batches[batchIndex].IsIndirect
+                        && batches[batchIndex].MaterialHash == materialHash && batches[batchIndex].PassIndex == passIndex
+                        && ReferenceEquals(batches[batchIndex].Mesh, mesh) && batches[batchIndex].IsSkinned == isSkinned
+                        && !batches[batchIndex].HasRasterStateOverride && !renderable.HasRasterStateOverride
+                        && batches[batchIndex].MaskInteraction == renderable.MaskInteraction;
+                }
+                else found = !renderable.HasRasterStateOverride
+                    && renderable.MaskInteraction == SpriteMaskInteraction.None
+                    && batchLookup.TryGetValue(batchKey, out batchIndex);
+                if (found)
+                {
+                    // Batch already exists - add this object to it and tighten opaque/prepass front-to-back bucket
+                    RenderBatch existing = batches[batchIndex];
+                    existing.RenderableIndices.Add(renderIndex);
+                    if (tagValue == "Opaque" || tagValue == "Prepass")
+                    {
+                        float dSq = Float3.LengthSquared(renderable.GetPosition() - viewer.Position);
+                        if (dSq < existing.MinDistanceSq)
+                        {
+                            existing.MinDistanceSq = dSq;
+                            existing.DepthBucket = ComputeOpaqueDepthBucket(dSq);
+                            batches[batchIndex] = existing;
+                        }
+                    }
                 }
                 else
                 {
-                    // Compute sort key for this pass
-                    int sortKey = overrideMaterial == null && hasRenderOrder ? passIndex + pass.GetTagSortOffset(shaderTag) : passIndex;
-                    hasSortOffsets |= sortKey != passIndex;
+                    // Compute sort key from render queue + tag sort offset (never passIndex, so multi-pass
+                    // transparent objects preserve per-object back-to-front Order with Pass 1 -> Pass 2 per object).
+                    int sortKey = ComputeBatchSortKey(material, pass, shaderTag, tagValue, hasRenderOrder, overrideMaterial);
+                    hasSortOffsets |= sortKey != 0;
+                    bool wantsDepthBucket = tagValue == "Opaque" || tagValue == "Prepass";
+                    float distSq = wantsDepthBucket
+                        ? Float3.LengthSquared(renderable.GetPosition() - viewer.Position)
+                        : 0f;
 
                     // Create new batch for this unique material+pass+mesh combination
                     List<int> indices = RentIndexList();
@@ -982,12 +1365,23 @@ public abstract class RenderPipeline : EngineObject
                     {
                         Material = material,
                         Mesh = mesh,
+                        ShaderId = material.Shader.InstanceID,
                         PassIndex = passIndex,
                         MaterialHash = materialHash,
                         SortKey = sortKey,
-                        RenderableIndices = indices
+                        Order = batches.Count,
+                        DepthBucket = wantsDepthBucket ? ComputeOpaqueDepthBucket(distSq) : 0,
+                        MinDistanceSq = distSq,
+                        IsSkinned = isSkinned,
+                        RenderableIndices = indices,
+                        IsStaticBatch = staticCandidate || (commutativeAdditive && owner!.IsStatic),
+                        IsDynamicBatch = dynamicCandidate || (commutativeAdditive && !owner!.IsStatic),
+                        ForceTwoSidedCull = twoSidedShadow,
+                        MaskInteraction = overrideMaterial == null ? renderable.MaskInteraction : SpriteMaskInteraction.None,
+                        HasRasterStateOverride = overrideMaterial == null && renderable.HasRasterStateOverride
                     };
-                    batchLookup[batchKey] = batches.Count;
+                    if ((!transparent || commutativeAdditive) && !renderable.HasRasterStateOverride && renderable.MaskInteraction == SpriteMaskInteraction.None)
+                        batchLookup[batchKey] = batches.Count;
                     batches.Add(newBatch);
                 }
 
@@ -996,33 +1390,354 @@ public abstract class RenderPipeline : EngineObject
             }
         }
 
-        // Sort batches by their sort key (respects tag offsets like "Transparent+1000").
-        // Static lambda: an instance lambda here allocated a fresh Comparison<T> per call.
-        if (hasSortOffsets)
+        // Promote compatible static renderables to one GPU instance draw. This is deliberately
+        // done after culling and material grouping, so the instance list contains only objects
+        // visible to this camera/pass and every instance shares the same shader property state.
+        for (int batchIndex = 0; batchIndex < batches.Count; batchIndex++)
         {
-            batches.Sort(static (a, b) => a.SortKey.CompareTo(b.SortKey));
+            RenderBatch batch = batches[batchIndex];
+            if ((!batch.IsStaticBatch && !batch.IsDynamicBatch)
+                || batch.RenderableIndices == null || batch.RenderableIndices.Count < 2)
+                continue;
+
+            int firstIndex = batch.RenderableIndices[0];
+            IRenderable first = renderables[firstIndex];
+            first.GetRenderingData(viewer, out PropertyState sharedProperties, out Mesh mesh,
+                out _, out _);
+            int count = batch.RenderableIndices.Count;
+            InstanceData[] instances = ArrayPool<InstanceData>.Shared.Rent(count);
+            for (int instanceIndex = 0; instanceIndex < count; instanceIndex++)
+            {
+                IRenderable source = renderables[batch.RenderableIndices[instanceIndex]];
+                source.GetRenderingData(viewer, out PropertyState sourceProperties, out _,
+                    out Float4x4 instanceModel, out _);
+                // Lightmap ST varies per renderer even when the lightmap page and material
+                // state are shared. Carry it in the instance stream so dynamic batching keeps
+                // the baked result instead of forcing a separate draw for every object.
+                Float4 lightmapScaleOffset = sourceProperties.GetInt("_GIMode") == 1
+                    ? sourceProperties.GetVector4("_LightmapScaleOffset")
+                    : Float4.Zero;
+                instances[instanceIndex] = new InstanceData(instanceModel, Color.White,
+                    lightmapScaleOffset);
+            }
+
+            InstancedMeshRenderable instanced = new(
+                mesh,
+                batch.Material,
+                instances,
+                first.GetPosition(),
+                first.GetLayer(),
+                sharedProperties,
+                subMeshIndex: first.GetSubMeshIndex(),
+                renderingLayerMask: first.GetRenderingLayerMask(),
+                instanceCount: count,
+                shadowCastingMode: first.ShadowCastingMode,
+                receiveShadows: first.ReceiveShadows)
+            {
+                UseMeshSkinning = false,
+                UseMeshBlendShapes = first.UseMeshBlendShapes,
+            };
+
+            batch.IsInstanced = true;
+            batch.InstancedRenderable = instanced;
+            batch.OwnsRentedInstanceData = true;
+            batch.RenderableIndices = null;
+            batches[batchIndex] = batch;
+            if (batch.IsStaticBatch) RenderStats.AddStaticBatch(count);
+            else RenderStats.AddDynamicBatch(count);
+        }
+
+        // Sort batches for minimum GPU state churn:
+        // - Opaque with DepthPriming (depth already populated by Prepass) & ShadowCaster: sort purely
+        //   by (SortKey, ShaderId, PassIndex, MaterialHash) so every matching material is contiguous.
+        // - Opaque without DepthPriming & Prepass: sort by (SortKey, Coarse4DepthBucket, ShaderId,
+        //   PassIndex, MaterialHash) for Early-Z rejection with minimal state switches inside each band.
+        // - Transparent: preserve strict back-to-front Order within SortKey.
+        if (batches.Count > 1)
+        {
+            if ((tagValue == "Opaque" && depthPriming) || tagValue == "ShadowCaster")
+            {
+                batches.Sort(static (a, b) =>
+                {
+                    int cmp = a.SortKey.CompareTo(b.SortKey);
+                    if (cmp != 0) return cmp;
+                    cmp = a.ShaderId.CompareTo(b.ShaderId);
+                    if (cmp != 0) return cmp;
+                    cmp = a.PassIndex.CompareTo(b.PassIndex);
+                    if (cmp != 0) return cmp;
+                    cmp = a.MaterialHash.CompareTo(b.MaterialHash);
+                    return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
+                });
+            }
+            else if (tagValue == "Opaque" || tagValue == "Prepass")
+            {
+                batches.Sort(static (a, b) =>
+                {
+                    int cmp = a.SortKey.CompareTo(b.SortKey);
+                    if (cmp != 0) return cmp;
+                    cmp = a.DepthBucket.CompareTo(b.DepthBucket);
+                    if (cmp != 0) return cmp;
+                    cmp = a.ShaderId.CompareTo(b.ShaderId);
+                    if (cmp != 0) return cmp;
+                    cmp = a.PassIndex.CompareTo(b.PassIndex);
+                    if (cmp != 0) return cmp;
+                    cmp = a.MaterialHash.CompareTo(b.MaterialHash);
+                    return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
+                });
+            }
+            else if (hasSortOffsets)
+            {
+                batches.Sort(static (a, b) => a.SortKey != b.SortKey
+                    ? a.SortKey.CompareTo(b.SortKey) : a.Order.CompareTo(b.Order));
+            }
         }
 
         for (int i = 0; i < batches.Count; i++)
             RenderStats.AddBatch();
 
+        // Pre-pass: encode all pending skinned bone-palette and morph-weight texture updates AND
+        // pack all dynamic (non-static-resident) instanced batch payloads into a single contiguous
+        // ring-buffer UpdateBuffer BEFORE any DrawIndexed begins. Static batches already live in
+        // StaticBatchRegistry's persistent VRAM buffer (zero per-frame uploads). On Vulkan/D3D12
+        // this keeps every DMA copy outside the render pass (zero render-pass splits, zero
+        // per-draw resource barriers).
+        bool preserveTransparentOrder = tagValue == "Transparent";
+        bool isOverrideMat = overrideMaterial != null;
+        _prepackedRuns.Clear();
+        int totalDynamicInstances = 0;
+        RHI.IGraphicsDevice? activeDevice = Graphics.Device;
+        Span<RenderBatch> batchSpan = CollectionsMarshal.AsSpan(batches);
+
+        for (int batchIndex = 0; batchIndex < batchSpan.Length; batchIndex++)
+        {
+            ref RenderBatch batch = ref batchSpan[batchIndex];
+            batch.PrepackedRunStart = 0;
+            batch.PrepackedRunCount = 0;
+            if (batch.IsInstanced)
+            {
+                IRenderable instancedRenderable = batch.InstancedRenderable ?? renderables[batch.InstancedRenderableIndex];
+                if (instancedRenderable is SkinnedMeshRenderable skinned)
+                    skinned.EncodePaletteUpload(cmd);
+
+                if (activeDevice == null)
+                    continue;
+
+                // Resident static batches already live in persistent VRAM; skip CPU packing & UpdateBuffer.
+                if (TryGetResidentInstanceSlices(instancedRenderable, activeDevice, preserveTransparentOrder,
+                        out _, out _, out _, out _, out _))
+                    continue;
+
+                instancedRenderable.GetRenderingData(viewer, out _, out _, out _, out InstanceData[]? instanceData);
+                int instanceCount = instancedRenderable is InstancedMeshRenderable instanced
+                    ? instanced.InstanceCount
+                    : instancedRenderable is SpriteBatchRenderable spriteBatch
+                        ? spriteBatch.InstanceCount
+                        : instanceData?.Length ?? 0;
+                int instanceDataOffset = instancedRenderable is InstancedMeshRenderable offsetInstanced
+                    ? offsetInstanced.InstanceDataOffset
+                    : 0;
+                if (instanceData == null || instanceCount <= 0 || instanceDataOffset < 0
+                    || instanceDataOffset > instanceData.Length - instanceCount)
+                    continue;
+
+                Shaders.ShaderPass pass = batch.Material.Shader.GetPass(batch.PassIndex);
+                RasterizerState passState = pass.ResolveState(batch.Material);
+                if (batch.ForceTwoSidedCull)
+                    passState.CullFace = RasterizerState.PolyFace.None;
+                if (!isOverrideMat)
+                {
+                    ApplySpriteMaskInteraction(instancedRenderable.MaskInteraction, ref passState);
+                    if (instancedRenderable.HasRasterStateOverride)
+                        instancedRenderable.ApplyRasterStateOverride(ref passState);
+                }
+
+                bool needsWindingSplit = passState.CullFace is not RasterizerState.PolyFace.None
+                    and not RasterizerState.PolyFace.FrontAndBack;
+
+                if (_dynamicInstanceScratch.Length < totalDynamicInstances + instanceCount)
+                {
+                    int newLen = Math.Max(Math.Max(_dynamicInstanceScratch.Length * 2, 256), totalDynamicInstances + instanceCount);
+                    Array.Resize(ref _dynamicInstanceScratch, newLen);
+                }
+
+                int runStartIdx = _prepackedRuns.Count;
+                bool firstFlipped = false;
+                bool mixedWinding = false;
+                if (needsWindingSplit)
+                {
+                    firstFlipped = IsInstanceWindingFlipped(in instanceData[instanceDataOffset]);
+                    for (int k = 1; k < instanceCount; k++)
+                    {
+                        if (IsInstanceWindingFlipped(in instanceData[instanceDataOffset + k]) != firstFlipped)
+                        {
+                            mixedWinding = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!mixedWinding)
+                {
+                    Array.Copy(instanceData, instanceDataOffset, _dynamicInstanceScratch, totalDynamicInstances, instanceCount);
+                    _prepackedRuns.Add(new PrepackedInstanceRun
+                    {
+                        FirstInstance = (uint)totalDynamicInstances,
+                        Count = (uint)instanceCount,
+                        ModelFlipped = firstFlipped,
+                    });
+                    totalDynamicInstances += instanceCount;
+                }
+                else if (preserveTransparentOrder)
+                {
+                    int runStart = 0;
+                    bool runFlipped = firstFlipped;
+                    for (int k = 1; k <= instanceCount; k++)
+                    {
+                        bool ended = k == instanceCount
+                            || IsInstanceWindingFlipped(in instanceData[instanceDataOffset + k]) != runFlipped;
+                        if (!ended) continue;
+                        int runLen = k - runStart;
+                        Array.Copy(instanceData, instanceDataOffset + runStart, _dynamicInstanceScratch, totalDynamicInstances, runLen);
+                        _prepackedRuns.Add(new PrepackedInstanceRun
+                        {
+                            FirstInstance = (uint)totalDynamicInstances,
+                            Count = (uint)runLen,
+                            ModelFlipped = runFlipped,
+                        });
+                        totalDynamicInstances += runLen;
+                        if (k < instanceCount)
+                        {
+                            runStart = k;
+                            runFlipped = IsInstanceWindingFlipped(in instanceData[instanceDataOffset + k]);
+                        }
+                    }
+                }
+                else
+                {
+                    int normStart = totalDynamicInstances;
+                    int normCount = 0;
+                    for (int k = 0; k < instanceCount; k++)
+                    {
+                        if (!IsInstanceWindingFlipped(in instanceData[instanceDataOffset + k]))
+                        {
+                            _dynamicInstanceScratch[totalDynamicInstances++] = instanceData[instanceDataOffset + k];
+                            normCount++;
+                        }
+                    }
+                    if (normCount > 0)
+                    {
+                        _prepackedRuns.Add(new PrepackedInstanceRun
+                        {
+                            FirstInstance = (uint)normStart,
+                            Count = (uint)normCount,
+                            ModelFlipped = false,
+                        });
+                    }
+                    int flipStart = totalDynamicInstances;
+                    int flipCount = 0;
+                    for (int k = 0; k < instanceCount; k++)
+                    {
+                        if (IsInstanceWindingFlipped(in instanceData[instanceDataOffset + k]))
+                        {
+                            _dynamicInstanceScratch[totalDynamicInstances++] = instanceData[instanceDataOffset + k];
+                            flipCount++;
+                        }
+                    }
+                    if (flipCount > 0)
+                    {
+                        _prepackedRuns.Add(new PrepackedInstanceRun
+                        {
+                            FirstInstance = (uint)flipStart,
+                            Count = (uint)flipCount,
+                            ModelFlipped = true,
+                        });
+                    }
+                }
+
+                batch.PrepackedRunStart = runStartIdx;
+                batch.PrepackedRunCount = _prepackedRuns.Count - runStartIdx;
+            }
+            else if (batch.RenderableIndices != null)
+            {
+                List<int> indices = batch.RenderableIndices;
+                for (int k = 0; k < indices.Count; k++)
+                {
+                    if (renderables[indices[k]] is SkinnedMeshRenderable skinned)
+                        skinned.EncodePaletteUpload(cmd);
+                }
+            }
+        }
+
+        if (totalDynamicInstances > 0 && activeDevice != null)
+        {
+            long frameIndex = RenderStats.FrameIndex;
+            if (!ReferenceEquals(_dynamicInstanceDevice, activeDevice))
+            {
+                if (_dynamicInstanceBuffer != null) Graphics.DeferDispose(_dynamicInstanceBuffer);
+                _dynamicInstanceBuffer = null;
+                _dynamicInstanceCapacity = 0;
+                _dynamicInstanceCursor = 0;
+                _dynamicInstanceDevice = activeDevice;
+                _dynamicInstanceFrameIndex = frameIndex;
+            }
+            else if (_dynamicInstanceFrameIndex != frameIndex)
+            {
+                _dynamicInstanceCursor = 0;
+                _dynamicInstanceFrameIndex = frameIndex;
+            }
+
+            if (_dynamicInstanceBuffer == null || _dynamicInstanceCursor + totalDynamicInstances > _dynamicInstanceCapacity)
+            {
+                int newCap = Math.Max(Math.Max(_dynamicInstanceCapacity * 2, 4096), totalDynamicInstances * 2);
+                if (_dynamicInstanceBuffer != null) Graphics.DeferDispose(_dynamicInstanceBuffer);
+                var placeholder = new InstanceData[newCap];
+                _dynamicInstanceBuffer = Graphics.CreateBuffer(BufferType.VertexBuffer, placeholder, dynamic: true);
+                _dynamicInstanceCapacity = newCap;
+                _dynamicInstanceCursor = 0;
+            }
+
+            uint sliceBase = (uint)_dynamicInstanceCursor;
+            _dynamicInstanceCursor += totalDynamicInstances;
+            Span<PrepackedInstanceRun> runSpan = CollectionsMarshal.AsSpan(_prepackedRuns);
+            for (int r = 0; r < runSpan.Length; r++)
+                runSpan[r].FirstInstance += sliceBase;
+
+            cmd.UpdateBuffer<InstanceData>(
+                _dynamicInstanceBuffer,
+                _dynamicInstanceScratch.AsSpan(0, totalDynamicInstances),
+                sliceBase * (uint)InstanceData.SizeInBytes);
+        }
+
         // ========== PHASE 2: Draw Batches ==========
-        // For each batch, bind state once then draw all objects in that batch
+        // Track last bound shader variant & material across consecutive batches to avoid emitting
+        // redundant SetShader / SetMaterialProperties opcodes when material-sorted batches match.
+        ShaderVariant? lastBoundVariant = null;
+        Material? lastBoundMaterial = null;
+        long lastBoundMaterialVersion = -1;
+
         foreach (RenderBatch batch in batches)
         {
             if (batch.IsIndirect)
             {
                 IRenderable indirectRenderable = renderables[batch.InstancedRenderableIndex];
-                DrawIndirectRenderablePass(cmd, indirectRenderable, batch.Material, batch.Mesh, batch.PassIndex, viewer, currentRT);
+                DrawIndirectRenderablePass(cmd, indirectRenderable, batch.Material, batch.Mesh, batch.PassIndex, viewer, currentRT, batch.ForceTwoSidedCull);
+                lastBoundVariant = null;
+                lastBoundMaterial = null;
                 continue;
             }
 
             // Handle instanced batches separately
             if (batch.IsInstanced)
             {
-                IRenderable instancedRenderable = renderables[batch.InstancedRenderableIndex];
+                IRenderable instancedRenderable = batch.InstancedRenderable ?? renderables[batch.InstancedRenderableIndex];
+                if (instancedRenderable is SkinnedMeshRenderable skinned)
+                    skinned.EncodePaletteUpload(cmd);
                 DrawInstancedRenderablePass(cmd, instancedRenderable, batch.Material, batch.Mesh, batch.PassIndex,
-                    viewer, currentRT, tagValue == "Transparent");
+                    viewer, currentRT, tagValue == "Transparent", batch.ForceTwoSidedCull, overrideMaterial != null,
+                    batch.PrepackedRunStart, batch.PrepackedRunCount, depthPriming,
+                    ref lastBoundVariant, ref lastBoundMaterial, ref lastBoundMaterialVersion);
+                if (batch.OwnsRentedInstanceData && instancedRenderable is InstancedMeshRenderable owned)
+                    ArrayPool<InstanceData>.Shared.Return(owned.InstanceDataBuffer);
                 continue;
             }
 
@@ -1036,7 +1751,8 @@ public abstract class RenderPipeline : EngineObject
                 _skinnedInstanceBatch.TryPrepare(cmd, renderables, batch.RenderableIndices, material, mesh, viewer))
             {
                 DrawInstancedRenderablePass(cmd, _skinnedInstanceBatch.Renderable, material, mesh, passIndex,
-                    viewer, currentRT, tagValue == "Transparent");
+                    viewer, currentRT, tagValue == "Transparent", batch.ForceTwoSidedCull, false, 0, 0, depthPriming,
+                    ref lastBoundVariant, ref lastBoundMaterial, ref lastBoundMaterialVersion);
                 _skinnedInstanceBatch.ReleaseDrawReferences();
                 if (updatePreviousMatrices)
                     foreach (int index in batch.RenderableIndices)
@@ -1049,23 +1765,27 @@ public abstract class RenderPipeline : EngineObject
             }
             RenderTexture grabRT = null;
 
-            // Configure shader keywords based on mesh attributes. Once per batch since
-            // all objects in this batch share the same mesh.
-            material.SetKeyword("HAS_NORMALS", mesh.HasNormals);
-            material.SetKeyword("HAS_TANGENTS", mesh.HasTangents);
-            material.SetKeyword("HAS_UV", mesh.HasUV);
-            material.SetKeyword("HAS_UV2", mesh.HasUV2);
-            material.SetKeyword("HAS_COLORS", mesh.HasColors || mesh.HasColors32);
-            material.SetKeyword("HAS_BONEINDICES", mesh.HasBoneIndices);
-            material.SetKeyword("HAS_BONEWEIGHTS", mesh.HasBoneWeights);
-            material.SetKeyword("SKINNED", mesh.HasBoneIndices && mesh.HasBoneWeights);
-            material.SetKeyword("BLENDSHAPES", mesh.HasBlendShapes);
+            // Configure shader keywords based on mesh attributes via bitmask-cached fast path.
+            material.ApplyMeshKeywords(mesh, batch.IsSkinned, mesh.HasBlendShapes, gpuInstancing: false);
 
             ShaderPass pass = material.Shader.GetPass(passIndex);
             if (!pass.TryGetMaterialVariant(material, out ShaderVariant? variantNullable) || variantNullable == null)
                 continue;
 
             ShaderVariant variant = variantNullable;
+            // Render-state keys bound to material properties resolve once per batch, like the uniforms.
+            RasterizerState passState = pass.ResolveState(material);
+            if (batch.ForceTwoSidedCull)
+                passState.CullFace = RasterizerState.PolyFace.None;
+            if (overrideMaterial == null)
+            {
+                if (batch.MaskInteraction != SpriteMaskInteraction.None)
+                    ApplySpriteMaskInteraction(batch.MaskInteraction, ref passState);
+                if (batch.HasRasterStateOverride && batch.RenderableIndices.Count > 0)
+                    renderables[batch.RenderableIndices[0]].ApplyRasterStateOverride(ref passState);
+                if (depthPriming)
+                    ApplyDepthPriming(material, ref passState);
+            }
 
             // Ensure GPU buffers exist before touching grab textures or encoding draws. Upload no longer
             // throws on invalid geometry (it leaves the VAO null), so skip the batch when that happens
@@ -1075,16 +1795,26 @@ public abstract class RenderPipeline : EngineObject
                 continue;
 
             grabRT = BeginGrabTexture(cmd, pass, currentRT);
+            if (grabRT != null)
+            {
+                lastBoundVariant = null;
+                lastBoundMaterial = null;
+            }
 
-            // Bind state for the batch. Globals UBO + material uniforms (with shader
-            // defaults filled in) apply once; per-object only sets instance uniforms
-            // and transforms.
-            cmd.SetShader(variant);
+            // Bind state for the batch, skipping redundant opcodes when consecutive batches match.
+            if (!ReferenceEquals(lastBoundVariant, variant))
+            {
+                cmd.SetShader(variant);
+                lastBoundVariant = variant;
+            }
 
-            // GlobalUniforms UBO is bound automatically by the executor's PrepareDraw
-            // for every draw no explicit cmd.SetBuffer needed here.
-
-            cmd.SetMaterialProperties(material);
+            long matVersion = material.PropertyMutationVersion;
+            if (!ReferenceEquals(lastBoundMaterial, material) || lastBoundMaterialVersion != matVersion)
+            {
+                cmd.SetMaterialProperties(material);
+                lastBoundMaterial = material;
+                lastBoundMaterialVersion = matVersion;
+            }
 
             // ========== PHASE 3: Draw Objects in Batch ==========
             bool hasRasterState = false;
@@ -1096,7 +1826,7 @@ public abstract class RenderPipeline : EngineObject
                 renderable.GetRenderingData(viewer, out PropertyState properties, out Mesh _, out Float4x4 model, out InstanceData[]? _);
 
                 RasterizerState rasterState = ResolveRasterStateForModel(
-                    pass.State, viewer.ProjectionFlipsWinding, in model);
+                    passState, viewer.ProjectionFlipsWinding, in model);
                 if (!hasRasterState || previousRasterState.Winding != rasterState.Winding)
                 {
                     cmd.SetRasterState(in rasterState);
@@ -1105,6 +1835,7 @@ public abstract class RenderPipeline : EngineObject
                 }
 
                 properties.SetInt("_RenderingLayerMask", unchecked((int)renderable.GetRenderingLayerMask()));
+                properties.SetFloat("_ReceiveShadows", renderable.ReceiveShadows ? 1.0f : 0.0f);
 
                 int instanceId = properties.GetInt("_ObjectID");
                 Float4x4 prevModel = model;
@@ -1157,7 +1888,7 @@ public abstract class RenderPipeline : EngineObject
             {
                 VgBatch batch = _vgBatches[i];
                 DrawVirtualGeometryBatch(cmd, renderables[batch.RenderIndex], batch.Material, batch.PassIndex,
-                    viewer, needsWorldToObject, updatePreviousMatrices, tagValue);
+                    viewer, needsWorldToObject, updatePreviousMatrices, tagValue, batch.ForceTwoSidedCull);
             }
         }
     }
@@ -1184,7 +1915,8 @@ public abstract class RenderPipeline : EngineObject
             TextureImageFormat[] grabFormats = currentRT.ColorFormats.Length > 0
                 ? [currentRT.ColorFormats[0]]
                 : [TextureImageFormat.Color4b];
-            grabRT = RenderTexture.GetTemporaryRT(fbWidth, fbHeight, wantDepth, grabFormats);
+            TextureImageFormat depthFormat = currentRT.InternalDepth?.ImageFormat ?? TextureImageFormat.Depth24f;
+            grabRT = RenderTexture.GetTemporaryRT(fbWidth, fbHeight, wantDepth, grabFormats, depthFormat);
 
             if (multisampledSource)
             {
@@ -1258,7 +1990,7 @@ public abstract class RenderPipeline : EngineObject
     /// buffer. Existing materials and shaders render unchanged.
     /// </summary>
     private void DrawVirtualGeometryBatch(CommandBuffer cmd, IRenderable renderable, Material material, int passIndex,
-        ViewerData viewer, bool needsWorldToObject, bool updatePreviousMatrices, string? tagValue)
+        ViewerData viewer, bool needsWorldToObject, bool updatePreviousMatrices, string? tagValue, bool forceTwoSidedCull = false)
     {
         var vg = (VirtualGeometryRenderable)renderable;
         VirtualGeometryRenderer owner = vg.Owner;
@@ -1271,6 +2003,8 @@ public abstract class RenderPipeline : EngineObject
         material.SetKeyword("HAS_TANGENTS", resources.HasTangents);
         material.SetKeyword("HAS_UV", resources.HasUV);
         material.SetKeyword("HAS_UV2", resources.HasUV2);
+        material.SetKeyword("HAS_UV3", false);
+        material.SetKeyword("HAS_UV4", false);
         material.SetKeyword("HAS_COLORS", resources.HasColors);
         material.SetKeyword("HAS_BONEINDICES", false);
         material.SetKeyword("HAS_BONEWEIGHTS", false);
@@ -1286,6 +2020,7 @@ public abstract class RenderPipeline : EngineObject
 
         renderable.GetRenderingData(viewer, out PropertyState properties, out Mesh _, out Float4x4 model, out InstanceData[]? _);
         properties.SetInt("_RenderingLayerMask", unchecked((int)renderable.GetRenderingLayerMask()));
+        properties.SetFloat("_ReceiveShadows", renderable.ReceiveShadows ? 1.0f : 0.0f);
 
         // GPU path: three-pass compute cull writes the visible indices and the indirect
         // args on the GPU; the draw reads them without a CPU round-trip.
@@ -1306,8 +2041,11 @@ public abstract class RenderPipeline : EngineObject
         }
 
         cmd.SetShader(variantNullable);
+        RasterizerState vgPassState = pass.ResolveState(material);
+        if (forceTwoSidedCull)
+            vgPassState.CullFace = RasterizerState.PolyFace.None;
         RasterizerState rasterState = ResolveRasterStateForModel(
-            pass.State, viewer.ProjectionFlipsWinding, in model);
+            vgPassState, viewer.ProjectionFlipsWinding, in model);
         cmd.SetRasterState(in rasterState);
         cmd.SetMaterialProperties(material);
 
@@ -1351,42 +2089,108 @@ public abstract class RenderPipeline : EngineObject
     /// Uses DrawIndexedInstanced to draw multiple instances in a single draw call.
     /// The mesh's cached VAO system is used for optimal performance.
     /// </summary>
+    private static bool TryGetResidentInstanceSlices(
+        IRenderable renderable,
+        RHI.IGraphicsDevice? activeDevice,
+        bool preserveInstanceOrder,
+        out GraphicsBuffer buffer,
+        out int normalFirst,
+        out int normalCount,
+        out int flippedFirst,
+        out int flippedCount)
+    {
+        InstancedMeshRenderable? inst = StaticBatchRegistry.TryUnwrapInstanced(renderable);
+        if (inst != null
+            && inst.ResidentInstanceBuffer != null
+            && activeDevice != null
+            && ReferenceEquals(inst.ResidentInstanceDevice, activeDevice)
+            && inst.ResidentPrePartitioned
+            && (!preserveInstanceOrder || inst.ResidentNormalInstanceCount == 0 || inst.ResidentFlippedInstanceCount == 0))
+        {
+            buffer = inst.ResidentInstanceBuffer;
+            normalFirst = inst.ResidentNormalFirstInstance;
+            normalCount = inst.ResidentNormalInstanceCount;
+            flippedFirst = inst.ResidentFlippedFirstInstance;
+            flippedCount = inst.ResidentFlippedInstanceCount;
+            return (normalCount + flippedCount) > 0;
+        }
+
+        buffer = null!;
+        normalFirst = 0;
+        normalCount = 0;
+        flippedFirst = 0;
+        flippedCount = 0;
+        return false;
+    }
+
+    private static void ApplyDepthPriming(Material material, ref RasterizerState state)
+    {
+        if (material.Shader.IsValid()
+            && material.Shader.HasPrepassPass
+            && state.DepthTest
+            && state.DepthWrite
+            && (state.Depth == RasterizerState.DepthMode.Less || state.Depth == RasterizerState.DepthMode.Lequal))
+        {
+            // Keep Lequal while disabling DepthWrite: prepass depth is already populated at the
+            // frontmost surface, so Lequal preserves hardware Early-Z rejection of occluded
+            // fragments and eliminates depth-write bandwidth while remaining immune to 1-ULP
+            // clip-Z differences between Prepass and Forward vertex shaders on OpenGL.
+            state.Depth = RasterizerState.DepthMode.Lequal;
+            state.DepthWrite = false;
+        }
+    }
+
     private void DrawInstancedRenderablePass(CommandBuffer cmd, IRenderable renderable, Material material,
-        Mesh mesh, int passIndex, ViewerData viewer, RenderTexture? currentRT, bool preserveInstanceOrder)
+        Mesh mesh, int passIndex, ViewerData viewer, RenderTexture? currentRT, bool preserveInstanceOrder,
+        bool forceTwoSidedCull, bool isOverrideMaterial,
+        int prepackedRunStart, int prepackedRunCount, bool depthPriming,
+        ref ShaderVariant? lastBoundVariant, ref Material? lastBoundMaterial, ref long lastBoundMaterialVersion)
     {
         renderable.GetRenderingData(viewer, out PropertyState sharedProperties, out Mesh _, out Float4x4 __, out InstanceData[]? instanceData);
 
-        if (instanceData == null || instanceData.Length == 0)
+        int instanceCount = renderable is InstancedMeshRenderable instanced
+            ? instanced.InstanceCount
+            : renderable is SpriteBatchRenderable spriteBatch
+                ? spriteBatch.InstanceCount
+            : instanceData?.Length ?? 0;
+        int instanceDataOffset = renderable is InstancedMeshRenderable offsetInstanced
+            ? offsetInstanced.InstanceDataOffset
+            : 0;
+        if (instanceData == null || instanceCount <= 0 || instanceDataOffset < 0
+            || instanceDataOffset > instanceData.Length - instanceCount)
             return;
 
         sharedProperties.SetInt("_RenderingLayerMask", unchecked((int)renderable.GetRenderingLayerMask()));
+        sharedProperties.SetFloat("_ReceiveShadows", renderable.ReceiveShadows ? 1.0f : 0.0f);
 
-        // Ensure the shared instance VAO + buffer exist. The actual data upload is
-        // encoded into the SAME CommandBuffer as the draw below this matters when
-        // multiple instanced batches share the same mesh (e.g. all grass patches of
-        // one prototype). Each batch's UpdateBuffer + DrawIndexedInstanced is a pair
-        // in the stream, so the executor uploads each batch's data immediately before
-        // its draw and they don't clobber each other.
-        GraphicsVertexArray vao = mesh.EnsureInstanceVAO(instanceData.Length, out GraphicsBuffer instanceBuf);
+        RHI.IGraphicsDevice? activeDevice = Graphics.Device;
+        bool useResidentStatic = TryGetResidentInstanceSlices(
+            renderable, activeDevice, preserveInstanceOrder,
+            out GraphicsBuffer residentBuf,
+            out int residentNormFirst, out int residentNormCount,
+            out int residentFlipFirst, out int residentFlipCount);
+        bool usePrepackedDynamic = !useResidentStatic
+            && prepackedRunCount > 0
+            && _dynamicInstanceBuffer != null
+            && ReferenceEquals(_dynamicInstanceDevice, activeDevice);
+
+        GraphicsVertexArray? vao;
+        GraphicsBuffer? fallbackInstanceBuf = null;
+        if (useResidentStatic)
+            vao = mesh.EnsureInstanceVAOForBuffer(residentBuf);
+        else if (usePrepackedDynamic)
+            vao = mesh.EnsureInstanceVAOForBuffer(_dynamicInstanceBuffer!);
+        else
+            vao = mesh.EnsureInstanceVAO(instanceCount, out fallbackInstanceBuf);
         if (vao == null) return;
 
-        int instanceCount = instanceData.Length;
-        int indexCount = mesh.IndexCount;
         bool useIndex32 = mesh.IndexFormat == IndexFormat.UInt32;
 
-        material.SetKeyword("HAS_NORMALS", mesh.HasNormals);
-        material.SetKeyword("HAS_TANGENTS", mesh.HasTangents);
-        material.SetKeyword("HAS_UV", mesh.HasUV);
-        material.SetKeyword("HAS_UV2", mesh.HasUV2);
-        material.SetKeyword("HAS_COLORS", mesh.HasColors || mesh.HasColors32);
-        material.SetKeyword("HAS_BONEINDICES", mesh.HasBoneIndices);
-        material.SetKeyword("HAS_BONEWEIGHTS", mesh.HasBoneWeights);
-        material.SetKeyword("SKINNED", mesh.HasBoneIndices && mesh.HasBoneWeights);
-        // ★ N7 — morph meshes draw instanced through the skinned batch: each instance's
-        // CustomData carries (skinRow, morphRow, activeCount) and the shader fetches its
-        // weight texels from the batch's per-instance morph palette row.
-        material.SetKeyword("BLENDSHAPES", mesh.HasBlendShapes);
-        material.SetKeyword("GPU_INSTANCING", true);
+        material.ApplyMeshKeywords(
+            mesh,
+            isSkinned: renderable.UseMeshSkinning && mesh.HasBoneIndices && mesh.HasBoneWeights,
+            hasBlendShapes: renderable.UseMeshBlendShapes && mesh.HasBlendShapes,
+            gpuInstancing: true);
 
         Shaders.ShaderPass pass = material.Shader.GetPass(passIndex);
         if (!pass.TryGetMaterialVariant(material, out ShaderVariant? variantNullable) || variantNullable == null)
@@ -1398,89 +2202,182 @@ public abstract class RenderPipeline : EngineObject
         ShaderVariant variant = variantNullable;
 
         RenderTexture? grabRT = BeginGrabTexture(cmd, pass, currentRT);
-        cmd.SetShader(variant);
+        if (grabRT != null)
+        {
+            lastBoundVariant = null;
+            lastBoundMaterial = null;
+        }
+        if (!ReferenceEquals(lastBoundVariant, variant))
+        {
+            cmd.SetShader(variant);
+            lastBoundVariant = variant;
+        }
 
         // GlobalUniforms UBO bound by PrepareDraw automatically.
-
-        cmd.SetMaterialProperties(material);
+        long matVersion = material.PropertyMutationVersion;
+        if (!ReferenceEquals(lastBoundMaterial, material) || lastBoundMaterialVersion != matVersion)
+        {
+            cmd.SetMaterialProperties(material);
+            lastBoundMaterial = material;
+            lastBoundMaterialVersion = matVersion;
+        }
 
         if (sharedProperties != null)
             cmd.SetInstanceProperties(sharedProperties);
 
         int subIdx = renderable.GetSubMeshIndex();
-        RasterizerState passState = pass.State;
-        bool needsWindingSplit = passState.CullFace is not RasterizerState.PolyFace.None and not RasterizerState.PolyFace.FrontAndBack;
-        bool firstModelFlipped = false;
-        bool mixedModelWinding = false;
-        if (needsWindingSplit)
+        RasterizerState passState = pass.ResolveState(material);
+        if (forceTwoSidedCull)
+            passState.CullFace = RasterizerState.PolyFace.None;
+        if (!isOverrideMaterial)
         {
-            firstModelFlipped = IsInstanceWindingFlipped(in instanceData[0]);
-            for (int i = 1; i < instanceCount; i++)
+            ApplySpriteMaskInteraction(renderable.MaskInteraction, ref passState);
+            if (renderable.HasRasterStateOverride)
+                renderable.ApplyRasterStateOverride(ref passState);
+            if (depthPriming)
+                ApplyDepthPriming(material, ref passState);
+        }
+        bool needsWindingSplit = passState.CullFace is not RasterizerState.PolyFace.None and not RasterizerState.PolyFace.FrontAndBack;
+
+        if (useResidentStatic)
+        {
+            if (!needsWindingSplit)
             {
-                if (IsInstanceWindingFlipped(in instanceData[i]) == firstModelFlipped)
-                    continue;
-                mixedModelWinding = true;
-                break;
+                DrawInstancedRange(cmd, vao, mesh, material, subIdx, useIndex32, in passState,
+                    viewer.ProjectionFlipsWinding, modelFlipsWinding: false,
+                    (uint)residentNormFirst, (uint)(residentNormCount + residentFlipCount), renderable, passIndex);
+            }
+            else
+            {
+                if (residentNormCount > 0)
+                {
+                    DrawInstancedRange(cmd, vao, mesh, material, subIdx, useIndex32, in passState,
+                        viewer.ProjectionFlipsWinding, modelFlipsWinding: false,
+                        (uint)residentNormFirst, (uint)residentNormCount, renderable, passIndex);
+                }
+                if (residentFlipCount > 0)
+                {
+                    DrawInstancedRange(cmd, vao, mesh, material, subIdx, useIndex32, in passState,
+                        viewer.ProjectionFlipsWinding, modelFlipsWinding: true,
+                        (uint)residentFlipFirst, (uint)residentFlipCount, renderable, passIndex);
+                }
             }
         }
-
-        if (!mixedModelWinding)
+        else if (usePrepackedDynamic)
         {
-            DrawInstancedSubset(cmd, vao, instanceBuf, mesh, material, subIdx, useIndex32, passState,
-                viewer.ProjectionFlipsWinding, firstModelFlipped,
-                new ReadOnlySpan<InstanceData>(instanceData, 0, instanceCount), renderable, passIndex);
-        }
-        else if (preserveInstanceOrder)
-        {
-            int runStart = 0;
-            bool runModelFlipped = firstModelFlipped;
-            for (int i = 1; i <= instanceCount; i++)
+            for (int r = 0; r < prepackedRunCount; r++)
             {
-                bool runEnded = i == instanceCount ||
-                    IsInstanceWindingFlipped(in instanceData[i]) != runModelFlipped;
-                if (!runEnded)
-                    continue;
-
-                DrawInstancedSubset(cmd, vao, instanceBuf, mesh, material, subIdx, useIndex32, passState,
-                    viewer.ProjectionFlipsWinding, runModelFlipped,
-                    instanceData.AsSpan(runStart, i - runStart), renderable, passIndex);
-                if (i < instanceCount)
-                {
-                    runStart = i;
-                    runModelFlipped = IsInstanceWindingFlipped(in instanceData[i]);
-                }
+                PrepackedInstanceRun run = _prepackedRuns[prepackedRunStart + r];
+                DrawInstancedRange(cmd, vao, mesh, material, subIdx, useIndex32, in passState,
+                    viewer.ProjectionFlipsWinding, run.ModelFlipped,
+                    run.FirstInstance, run.Count, renderable, passIndex);
             }
         }
         else
         {
-            InstanceData[] scratch = ArrayPool<InstanceData>.Shared.Rent(instanceCount);
-            try
+            bool firstModelFlipped = false;
+            bool mixedModelWinding = false;
+            if (needsWindingSplit)
             {
-                for (int windingGroup = 0; windingGroup < 2; windingGroup++)
+                firstModelFlipped = IsInstanceWindingFlipped(in instanceData[instanceDataOffset]);
+                for (int i = 1; i < instanceCount; i++)
                 {
-                    bool modelFlipped = windingGroup != 0;
-                    int count = 0;
-                    for (int i = 0; i < instanceCount; i++)
-                    {
-                        if (IsInstanceWindingFlipped(in instanceData[i]) == modelFlipped)
-                            scratch[count++] = instanceData[i];
-                    }
-                    if (count == 0)
+                    if (IsInstanceWindingFlipped(in instanceData[instanceDataOffset + i]) == firstModelFlipped)
                         continue;
-
-                    DrawInstancedSubset(cmd, vao, instanceBuf, mesh, material, subIdx, useIndex32, passState,
-                        viewer.ProjectionFlipsWinding, modelFlipped,
-                        scratch.AsSpan(0, count), renderable, passIndex);
+                    mixedModelWinding = true;
+                    break;
                 }
             }
-            finally
+
+            if (!mixedModelWinding)
             {
-                ArrayPool<InstanceData>.Shared.Return(scratch);
+                DrawInstancedSubset(cmd, vao, fallbackInstanceBuf!, mesh, material, subIdx, useIndex32, passState,
+                    viewer.ProjectionFlipsWinding, firstModelFlipped,
+                    new ReadOnlySpan<InstanceData>(instanceData, instanceDataOffset, instanceCount), renderable, passIndex);
+            }
+            else if (preserveInstanceOrder)
+            {
+                int runStart = 0;
+                bool runModelFlipped = firstModelFlipped;
+                for (int i = 1; i <= instanceCount; i++)
+                {
+                    bool runEnded = i == instanceCount ||
+                        IsInstanceWindingFlipped(in instanceData[instanceDataOffset + i]) != runModelFlipped;
+                    if (!runEnded)
+                        continue;
+
+                    DrawInstancedSubset(cmd, vao, fallbackInstanceBuf!, mesh, material, subIdx, useIndex32, passState,
+                        viewer.ProjectionFlipsWinding, runModelFlipped,
+                        instanceData.AsSpan(instanceDataOffset + runStart, i - runStart), renderable, passIndex);
+                    if (i < instanceCount)
+                    {
+                        runStart = i;
+                        runModelFlipped = IsInstanceWindingFlipped(in instanceData[instanceDataOffset + i]);
+                    }
+                }
+            }
+            else
+            {
+                InstanceData[] scratch = ArrayPool<InstanceData>.Shared.Rent(instanceCount);
+                try
+                {
+                    for (int windingGroup = 0; windingGroup < 2; windingGroup++)
+                    {
+                        bool modelFlipped = windingGroup != 0;
+                        int count = 0;
+                        for (int i = 0; i < instanceCount; i++)
+                        {
+                            if (IsInstanceWindingFlipped(in instanceData[instanceDataOffset + i]) == modelFlipped)
+                                scratch[count++] = instanceData[instanceDataOffset + i];
+                        }
+                        if (count == 0)
+                            continue;
+
+                        DrawInstancedSubset(cmd, vao, fallbackInstanceBuf!, mesh, material, subIdx, useIndex32, passState,
+                            viewer.ProjectionFlipsWinding, modelFlipped,
+                            scratch.AsSpan(0, count), renderable, passIndex);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<InstanceData>.Shared.Return(scratch);
+                }
             }
         }
 
         EndGrabTexture(cmd, pass, grabRT);
-        material.SetKeyword("GPU_INSTANCING", false);
+        if (grabRT != null)
+            lastBoundMaterial = null;
+        material.SetGpuInstancingKeyword(false);
+    }
+
+    private static void DrawInstancedRange(CommandBuffer cmd, GraphicsVertexArray vao,
+        Mesh mesh, Material material, int subMeshIndex, bool useIndex32,
+        in RasterizerState passState, bool projectionFlipsWinding, bool modelFlipsWinding,
+        uint firstInstance, uint instanceCount, IRenderable renderable, int passIndex)
+    {
+        if (instanceCount == 0)
+            return;
+
+        RasterizerState rasterState = ResolveRasterStateForWinding(
+            passState, projectionFlipsWinding, modelFlipsWinding);
+        cmd.SetRasterState(in rasterState);
+
+        if (FrameDebugger.IsCapturing)
+            FrameDebugger.RecordDrawAnnotation(cmd, mesh, material, passIndex,
+                DescribeRenderableForDebug(renderable));
+
+        if (subMeshIndex >= 0 && subMeshIndex < mesh.SubMeshCount)
+        {
+            var sub = mesh.GetSubMesh(subMeshIndex);
+            cmd.DrawIndexedInstanced(vao, sub.Topology, (uint)sub.IndexCount, instanceCount,
+                (uint)sub.IndexStart, 0, useIndex32, firstInstance);
+        }
+        else
+        {
+            cmd.DrawIndexedInstanced(vao, Topology.Triangles, (uint)mesh.IndexCount,
+                instanceCount, 0, 0, useIndex32, firstInstance);
+        }
     }
 
     private static bool IsInstanceWindingFlipped(in InstanceData instance)
@@ -1526,7 +2423,7 @@ public abstract class RenderPipeline : EngineObject
     /// Draws a GPU-driven mesh using <see cref="CommandBuffer.DrawIndexedIndirect"/>.
     /// Particle SoA / live-list buffers are bound from the renderable's property state.
     /// </summary>
-    private void DrawIndirectRenderablePass(CommandBuffer cmd, IRenderable renderable, Material material, Mesh mesh, int passIndex, ViewerData viewer, RenderTexture? currentRT)
+    private void DrawIndirectRenderablePass(CommandBuffer cmd, IRenderable renderable, Material material, Mesh mesh, int passIndex, ViewerData viewer, RenderTexture? currentRT, bool forceTwoSidedCull = false)
     {
         GraphicsBuffer? args = renderable.GetIndirectDrawArgs();
         if (args == null)
@@ -1535,11 +2432,14 @@ public abstract class RenderPipeline : EngineObject
         renderable.GetRenderingData(viewer, out PropertyState properties, out Mesh _, out Float4x4 model, out InstanceData[]? _);
 
         properties.SetInt("_RenderingLayerMask", unchecked((int)renderable.GetRenderingLayerMask()));
+        properties.SetFloat("_ReceiveShadows", renderable.ReceiveShadows ? 1.0f : 0.0f);
 
         material.SetKeyword("HAS_NORMALS", mesh.HasNormals);
         material.SetKeyword("HAS_TANGENTS", mesh.HasTangents);
         material.SetKeyword("HAS_UV", mesh.HasUV);
         material.SetKeyword("HAS_UV2", mesh.HasUV2);
+        material.SetKeyword("HAS_UV3", mesh.HasUV3);
+        material.SetKeyword("HAS_UV4", mesh.HasUV4);
         material.SetKeyword("HAS_COLORS", mesh.HasColors || mesh.HasColors32);
         material.SetKeyword("HAS_BONEINDICES", mesh.HasBoneIndices);
         material.SetKeyword("HAS_BONEWEIGHTS", mesh.HasBoneWeights);
@@ -1557,8 +2457,11 @@ public abstract class RenderPipeline : EngineObject
 
         RenderTexture? grabRT = BeginGrabTexture(cmd, pass, currentRT);
         cmd.SetShader(variantNullable);
+        RasterizerState indirectPassState = pass.ResolveState(material);
+        if (forceTwoSidedCull)
+            indirectPassState.CullFace = RasterizerState.PolyFace.None;
         RasterizerState rasterState = ResolveRasterStateForModel(
-            pass.State, viewer.ProjectionFlipsWinding, in model);
+            indirectPassState, viewer.ProjectionFlipsWinding, in model);
         cmd.SetRasterState(in rasterState);
         cmd.SetMaterialProperties(material);
         cmd.SetInstanceProperties(properties);
@@ -1583,5 +2486,7 @@ public abstract class RenderPipeline : EngineObject
 
     /// <summary>Owning GameObject name for Frame Debugger draw annotations (capture frame only).</summary>
     private static string? DescribeRenderableForDebug(IRenderable renderable) =>
-        renderable is MonoBehaviour mb && mb.GameObject != null ? mb.GameObject.Name : null;
+        renderable is IRenderableDebugInfo debugInfo && !string.IsNullOrEmpty(debugInfo.DebugName)
+            ? debugInfo.DebugName
+            : renderable is MonoBehaviour mb && mb.GameObject != null ? mb.GameObject.Name : null;
 }

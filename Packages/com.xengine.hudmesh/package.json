@@ -1,6 +1,6 @@
 {
   "name": "com.xengine.hudmesh",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "displayName": "Hudmesh",
   "description": "World-space overhead HUD mesh system ported from UnityHUD: stacked nameplates (health bar, name, title, guild name, guild icon), floating damage numbers (SDF text or digit-atlas styles), and chat bubbles. All HUD quads are combined into one dynamic mesh per material and billboarded to the camera. Official optional package: listed in Package Manager, not mounted until installed.",
   "installByDefault": false,

@@ -1,4 +1,4 @@
-# Visual Effect Graph
+# Effect Graph
 
 Node-based GPU particles for XEngine. This package is **optional**: it ships with the Editor but is not mounted until you install it from Package Manager (`Window / Package Management / Package Manager`).
 
@@ -20,7 +20,7 @@ Assign a `.vfx` to `VisualEffect.Graph` and call `ApplyGraph()` (or rely on OnVa
 
 ## Authoring
 
-`.vfx` files are Echo text: flat `Contexts` / `Blocks` / `Operators` / `Edges`. Create one from **Assets / Create / Effects / Visual Effect Graph**, start from a template, or import a sample.
+`.vfx` files are Echo text: flat `Contexts` / `Blocks` / `Operators` / `Edges`. Create one from **Assets / Create / Effects / Effect Graph**, start from a template, or import a sample.
 
 | Template | Spawn | Notes |
 |----------|-------|--------|
@@ -32,7 +32,7 @@ Assign a `.vfx` to `VisualEffect.Graph` and call `ApplyGraph()` (or rely on OnVa
 | Subgraph | Loop host | `Subgraph` operator `Path=Trail` inlines the child's Update fade |
 | Decal | `ConstantSpawnRate` | `OutputParticleDecal` quads projected onto `CollisionPlane` |
 
-`Window / Effects / Visual Effect Graph` opens `VfxGraphWindow`: Origami node canvas, blackboard, compile, GPU preview RT. Double-click a `.vfx` asset.
+`Window / Effects / Effect Graph` opens `VfxGraphWindow`: Origami node canvas, blackboard, compile, GPU preview RT. Double-click a `.vfx` asset.
 
 ## AI CLI
 

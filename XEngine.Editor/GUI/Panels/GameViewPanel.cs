@@ -44,6 +44,35 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     /// <summary>Current Game View color target (Frame Debugger preview).</summary>
     internal RenderTexture? RenderTarget => _rt;
 
+    /// <summary>
+    /// Returns the dimensions and sampling mode used by the visible Game View preview.
+    /// <para>
+    /// <see cref="TryCapture"/> reads the render target directly, so its dimensions describe the
+    /// camera image and not the possibly scaled image shown inside the dock.  Keeping both values
+    /// available lets runtime diagnostics distinguish a low resolution camera target from an
+    /// auto-fit preview (the latter is expected to use linear filtering below 1x, just like Unity).
+    /// </para>
+    /// </summary>
+    public GameViewDisplayDiagnostics GetDisplayDiagnostics()
+    {
+        RenderTexture? target = _rt;
+        bool hasTarget = target is { IsDisposed: false };
+        (TextureMin min, TextureMag mag) = hasTarget
+            ? DisplayTextureSampling(_zoom)
+            : (TextureMin.Linear, TextureMag.Linear);
+        float displayWidth = hasTarget ? (float)_displayAbsRect.Size.X : 0f;
+        float displayHeight = hasTarget ? (float)_displayAbsRect.Size.Y : 0f;
+        return new GameViewDisplayDiagnostics(
+            HasRenderTarget: hasTarget,
+            RenderTargetWidth: hasTarget ? (int)target!.Width : 0,
+            RenderTargetHeight: hasTarget ? (int)target!.Height : 0,
+            DisplayWidth: MathF.Max(0f, displayWidth),
+            DisplayHeight: MathF.Max(0f, displayHeight),
+            Scale: hasTarget && float.IsFinite(_zoom) ? _zoom : 0f,
+            MinFilter: min.ToString(),
+            MagFilter: mag.ToString());
+    }
+
     public override string Title => Loc.Get("panel.game");
     public override string Icon => EditorIcons.Gamepad;
 
@@ -63,22 +92,42 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     private int _pendingRtWidth;
     private int _pendingRtHeight;
     private double _pendingRtSince;
-    private int _resolutionIndex = 0;
+    // Free Aspect follows the dock's logical panel size. On a scaled desktop that can create a
+    // 1091x549 render target even while the host surface is 1920x1080, then enlarge it again for
+    // display. Keep a fixed HD target for a predictable sharpness/performance baseline in Play.
+    private const int DefaultResolutionIndex = 9; // HD (1280x720)
+    private int _resolutionIndex = DefaultResolutionIndex;
     private bool _showStats;
+    private bool _warnIfNoCameras = true;
+    private bool _clearEveryFrameInEditMode = true;
+    private bool _targetContainsFrame;
+    private bool _hadCameras;
+    private string? _noCameraDisplayName;
+    private string? _noCameraWarning;
+    private string? _noCameraText;
     private RenderStats.Frame _gameStats; // snapshot from last game render (persists when paused)
     private bool _gpuFaulted;
     private string? _gpuFaultMessage;
-    private Rect _displayAbsRect; // game-view rect in paper coords, cached for routing UI input next frame
+    private Rect _displayAbsRect; // rendered game-image rect in paper coords
+    private Rect _gameAreaAbsRect; // full Game View drawing area, cached for zoom/pan input routing
+
+    // Fixed Game resolutions are the editor's visual acceptance surface. Prefer 1:1 pixels
+    // there so a small host dock does not silently turn the whole frame into a Linear preview.
+    // Free/aspect and simulator modes retain their fit behavior.
+    private bool PreferNativePreviewScale
+        => _viewMode == GameViewMode.Game
+            && !GameViewViewportNavigation.IsAspectBasedResolution(CurrentResolution.w, CurrentResolution.h);
 
     // Toolbar state (see GameViewPanel.Toolbar.cs).
     private GameViewMode _viewMode = GameViewMode.Game;
     private int _displayIndex;          // 0-based; matches Camera.TargetDisplay
-    private float _zoom = 1f;           // scale multiplier on top of "fit to panel"
+    private float _zoom;               // Unity Game View scale in target pixels per point
+    private Float2 _viewPan;            // panel-local viewport offset; zero keeps the image centered
     private bool _showGizmos;
     private int _deviceIndex;           // index into GameViewDevices.All
     private bool _landscape;
     private bool _showSafeArea = true;
-    private float _effectiveScale = 1f; // fit * zoom, shown next to the Scale slider
+    private float _effectiveScale = 1f; // absolute Game View scale shown beside the slider
 
     private readonly GameViewRenderSchedule _renderSchedule = new();
     private readonly GameViewCaptureRequestQueue<(byte[] rgba, int width, int height)?> _captureRequests = new();
@@ -100,7 +149,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     /// <summary>Highest <see cref="Camera.TargetDisplay"/> the display picker offers.</summary>
     private const int MaxDisplays = 8;
 
-    private const float ToolbarHeight = 24f;
+    private static float ToolbarHeight => EditorTheme.GameViewChrome.ToolbarHeight;
     private UiPaperSubtreeRegion? _toolbarPaint;
     private Paper? _paintRegionPaper;
     private readonly UiMemoryBudget _paintGeometryBudget = new(4 * 1024 * 1024);
@@ -144,6 +193,19 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
         var font = EditorTheme.DefaultFont;
         if (font == null) return;
 
+        if (GameViewViewportNavigation.ForceLowResolutionAspectRatios(paper.DpiScale)
+            && !_lowResolutionForAspectRatios)
+        {
+            _lowResolutionForAspectRatios = true;
+            if (_viewMode == GameViewMode.Game
+                && GameViewViewportNavigation.IsAspectBasedResolution(CurrentResolution.w, CurrentResolution.h))
+                InvalidateRT();
+        }
+
+        float viewHeight = MathF.Max(1f, height - ToolbarHeight);
+        Float2 scaleTargetPixels = CurrentScaleTargetPixels(width, viewHeight, paper.DpiScale);
+        UpdateViewportScaleRange(scaleTargetPixels, new Float2(width, viewHeight), paper.DpiScale);
+
         using (paper.Column("gv_root").Size(width, height).Enter())
         {
             if (_gpuFaulted)
@@ -157,8 +219,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             }
 
             using (EditorProfiler.BeginCpuScope("GameChrome"))
-                DrawToolbar(paper, font, ToolbarHeight);
-            float viewHeight = MathF.Max(1f, height - ToolbarHeight);
+                DrawToolbar(paper, font, width, ToolbarHeight);
 
             try
             {
@@ -175,6 +236,16 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
         }
     }
 
+    private Float2 CurrentScaleTargetPixels(float width, float height, float backingScale)
+    {
+        if (_viewMode == GameViewMode.Simulator)
+            return GameViewDevices.All[_deviceIndex].BodySize(_landscape);
+        if (_rt is { IsDisposed: false })
+            return new Float2(_rt.Width, _rt.Height);
+        (int renderWidth, int renderHeight) = ResolveGameRenderSize(width, height, backingScale);
+        return new Float2(renderWidth, renderHeight);
+    }
+
     public override float HeaderWidth => 28f;
     public override void OnHeaderContent(Paper paper, float width, float height)
     {
@@ -182,15 +253,23 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             Origami.ContextMenu((float)paper.PointerPos.X, (float)paper.PointerPos.Y, b =>
             {
                 b.Header(Loc.Get("panel.game"));
-                b.Submenu(Loc.Get("game.resolution"), BuildResolutionMenu, EditorIcons.Expand);
+                b.Submenu(Loc.Get("game.resolution"), menu => BuildResolutionMenu(menu, paper.DpiScale), EditorIcons.Expand);
                 b.Toggle(Loc.Get("game.show_stats"), () => _showStats = !_showStats, () => _showStats);
                 b.Toggle(Loc.Get("game.gizmos"), ToggleGizmos, () => _showGizmos);
+                b.Toggle(Loc.Get("game.warn_no_cameras"), () => _warnIfNoCameras = !_warnIfNoCameras, () => _warnIfNoCameras);
+                b.Toggle(Loc.Get("game.clear_edit_mode"), () => _clearEveryFrameInEditMode = !_clearEveryFrameInEditMode, () => _clearEveryFrameInEditMode);
                 b.Separator();
                 b.Item(Loc.Get("game.reset_view"), () =>
                 {
-                    _zoom = 1f;
+                    _wheelZoomSnap.Cancel();
+                    _zoom = 0f; // auto-fit to the current Game View size
+                    _viewPan = Float2.Zero;
+                    _viewportGesture = ViewportGesture.None;
+                    _scaleFollowsDefault = true;
+                    _scaleRangeInitialized = false;
+                    _legacyZoomMultiplier = null;
                     _viewMode = GameViewMode.Game;
-                    _resolutionIndex = 0;
+                    _resolutionIndex = DefaultResolutionIndex;
                     InvalidateRT();
                 }, icon: EditorIcons.RotateLeft);
             }));
@@ -198,7 +277,10 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
 
     private void DrawGameView(Paper paper, Scribe.FontFile font, float width, float height)
     {
-        using (paper.Box("gv_game").Size(width, height).Clip().Enter())
+        using (paper.Box("gv_game").Size(width, height).Clip()
+            .OnScroll(e => HandleViewportWheel(paper, e, width, height))
+            .OnPostLayout((_, rect) => _gameAreaAbsRect = rect)
+            .Enter())
         {
             var scene = Scene.Current;
             if (scene == null)
@@ -206,10 +288,8 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                 _captureRequests.Complete(null);
                 paper.Box("gv_no_scene")
                     .Size(width, height)
-                    .BackgroundColor(EditorTheme.Neutral100)
-                    .Text(Loc.Get("panel.game") + " - " + Loc.Get("selector.no_scene"), font)
-                    .TextColor(EditorTheme.Ink300)
-                    .FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleCenter);
+                    .BackgroundColor(Color.Black);
+                DrawNoCamerasNotice(paper, font, width, height);
                 return;
             }
 
@@ -217,7 +297,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             // resolution picker (free / fixed aspect / fixed size).
             var (rtW, rtH) = _viewMode == GameViewMode.Simulator
                 ? GameViewDevices.All[_deviceIndex].RenderSize(_landscape)
-                : ResolveGameRenderSize(width, height);
+                : ResolveGameRenderSize(width, height, paper.DpiScale);
 
             // A transient zero-sized panel (play-mode layout reflow, collapsed dock leaf) must
             // not reach EnsureRT: a 0-sized RenderTexture crashes the Vulkan image allocation
@@ -243,6 +323,11 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             // appears the moment the last camera for this display goes away.
             List<Camera> cameras = CollectGameViewCameras(scene);
             bool hasCameras = cameras.Count > 0;
+            if (hasCameras != _hadCameras)
+            {
+                _hadCameras = hasCameras;
+                _renderSchedule.Invalidate();
+            }
             if (!hasCameras)
                 _captureRequests.Complete(null);
 
@@ -263,6 +348,9 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                 height: rtH,
                 scheduled: scheduled);
 
+            if (!playing && _clearEveryFrameInEditMode && (dueForRender || (!hasCameras && _targetContainsFrame)))
+                ClearGameTarget();
+
             if (dueForRender)
             {
                 using var profilerScope = EditorProfiler.BeginCpuScope("GameView");
@@ -271,9 +359,12 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                 FrameDebugger.BeginTargetScope(FrameDebuggerScopeKind.GameView);
                 try
                 {
+                    Camera? currentBaseCamera = null;
                     for (int i = 0; i < cameras.Count; i++)
                     {
                         Camera cam = cameras[i];
+                        if (cam.RenderType == CameraRenderType.Base)
+                            currentBaseCamera = cam;
                         RenderTexture? originalTarget = cam.Target;
                         try
                         {
@@ -282,15 +373,18 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
 
                             // Stacked overlays draw onto the Base camera's color target, so only the
                             // last camera of a stack blits to this view's render texture.
+                            bool shareColor = cam.RenderType == CameraRenderType.Overlay && currentBaseCamera != null;
                             var renderData = new RenderingData
                             {
                                 DisplayGizmos = _showGizmos,
-                                StackShareColor = cam.RenderType == CameraRenderType.Overlay,
+                                PublishTargetColorEncoding = true,
+                                StackShareColor = shareColor,
+                                StackBaseCamera = shareColor ? currentBaseCamera : null,
                                 StackSkipFinalBlit = i + 1 < cameras.Count
                                     && cameras[i + 1].RenderType == CameraRenderType.Overlay,
                             };
 
-                            var pipeline = cam.Pipeline ?? UniversalRenderPipeline.Default;
+                            var pipeline = cam.Pipeline ?? StandardRenderPipeline.Default;
                             pipeline.Render(cam, renderData);
                         }
                         finally
@@ -305,6 +399,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                     RenderStats.EndFrame();
                 }
                 _gameStats = RenderStats.Last; // snapshot for stats overlay (persists when paused/stepped)
+                _targetContainsFrame = true;
             }
 
             // Render game UI into the RT
@@ -336,7 +431,10 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                     finally
                     {
                         if (paperFrameStarted)
+                        {
                             _gamePaper!.EndFrame();
+                            _targetContainsFrame = true;
+                        }
 
                         using var unbind = Graphics.GetCommandBuffer("GameViewPanel.GUI Unbind");
                         unbind.SetRenderTarget(null);
@@ -356,7 +454,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             // image. The capture frame executes every op, so its end-of-frame content IS the
             // final image — snapshot it; replay frames (whose FinalBlit may be truncated away)
             // restore it. Submissions are scope-None, so never captured or truncated.
-            if (_rt != null && FrameDebugger.IsEnabled
+            if (_rt != null && hasCameras && FrameDebugger.IsEnabled
                 && FrameDebugger.CaptureScope == FrameDebuggerCaptureScope.GameRendering)
             {
                 if (FrameDebugger.IsCapturing)
@@ -365,12 +463,14 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                     using var snapshot = Graphics.GetCommandBuffer("FrameDebugger.FinalFrameSnapshot");
                     snapshot.Blit(_rt, _fdFinalFrame);
                     Graphics.Submit(snapshot);
+                    _fdFinalFrame!.MainTexture.Srgb = _rt.MainTexture.Srgb;
                 }
                 else if (FrameDebugger.LastCapture != null && _fdFinalFrame is { IsDisposed: false })
                 {
                     using var restore = Graphics.GetCommandBuffer("FrameDebugger.FinalFrameRestore");
                     restore.Blit(_fdFinalFrame, _rt);
                     Graphics.Submit(restore);
+                    _rt.MainTexture.Srgb = _fdFinalFrame.MainTexture.Srgb;
                 }
             }
             else if (_fdFinalFrame != null)
@@ -381,13 +481,16 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             if (dueForRender)
             {
                 RenderedFrameCount++;
-                _captureRequests.Complete(TryCapture());
+                if (_captureRequests.HasPending)
+                    _captureRequests.Complete(TryCapture());
             }
 
             // Display with letterboxing
             Texture2D? displayTexture = GetDisplayTexture(_rt);
             if (displayTexture != null)
             {
+                ApplyDisplayTextureSampling(displayTexture, _zoom);
+
                 // XENGINE_PLAY_CAPTURE_DIR: periodic GameView PNG dump while playing. Lets an
                 // agent analyze a LIVE play session (animation motion, etc.) without focus or
                 // MCP: every 600ms the GPU readback is written as PNG to the given directory.
@@ -422,16 +525,20 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                 // (screen plus bezel) in simulator mode. `fit` is the scale that just fills the panel
                 // and the Scale slider multiplies it, so the readout matches Unity's "0.45x".
                 Float2 content = device?.BodySize(_landscape) ?? new Float2(rtW, rtH);
-                float fit = MathF.Min(width / content.X, height / content.Y);
-                float scale = fit * _zoom;
-                _effectiveScale = scale;
+                float bezelUnits = device?.Bezel ?? 0f;
+                UpdateViewportScaleRange(content, new Float2(width, height), paper.DpiScale);
+                UpdateViewportNavigation(paper, width, height, content, paper.DpiScale, bezelUnits);
+                float scale = _zoom / MathF.Max(0.01f, paper.DpiScale);
+                _effectiveScale = _zoom;
 
                 float bodyW = content.X * scale;
                 float bodyH = content.Y * scale;
-                float bodyX = (width - bodyW) * 0.5f;
-                float bodyY = (height - bodyH) * 0.5f;
+                _viewPan = GameViewViewportNavigation.ClampPan(_viewPan,
+                    new Float2(width, height), new Float2(bodyW, bodyH));
+                float bodyX = (width - bodyW) * 0.5f + _viewPan.X;
+                float bodyY = (height - bodyH) * 0.5f + _viewPan.Y;
 
-                float bezel = (device?.Bezel ?? 0f) * scale;
+                float bezel = bezelUnits * scale;
                 float displayW = bodyW - bezel * 2f;
                 float displayH = bodyH - bezel * 2f;
                 float offsetX = bodyX + bezel;
@@ -528,7 +635,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
 
                 // Stats overlay (clamped to the panel so it stays reachable when zoomed past the edge)
                 if (_showStats)
-                    DrawStats(paper, font, MathF.Min(offsetX + displayW, width), MathF.Max(offsetY, 0f), displayW);
+                    DrawStats(paper, font, MathF.Min(offsetX + displayW, width), MathF.Max(offsetY, 0f), displayW, height);
             }
             else
             {
@@ -543,219 +650,48 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     }
 
     /// <summary>
-    /// Unity's "Display N — No cameras rendering" notice, shown when no enabled camera targets the
-    /// selected display. Drawn over the (stale or black) image rather than replacing the view so the
-    /// simulator chrome and toolbar stay put.
+    /// Content-sized notification over the last image, using the installed 16px sliced background.
+    /// The serialized warning switch affects presentation only, never camera collection/rendering.
     /// </summary>
     private void DrawNoCamerasNotice(Paper paper, Scribe.FontFile font, float width, float height)
-        => paper.Box("gv_no_cams")
-            .PositionType(PositionType.SelfDirected).Position(0, 0).Size(width, height)
-            .BackgroundColor(Color.Black).IsNotInteractable()
-            .Text($"{DisplayName(_displayIndex)}\n{Loc.Get("game.no_cameras")}", font)
-            .TextColor(EditorTheme.Ink300)
-            .FontSize(EditorTheme.FontSize + 4f).Alignment(TextAlignment.MiddleCenter);
-
-    private void DrawStats(Paper paper, Scribe.FontFile font, float rightEdge, float top, float displayW)
     {
-        const float panelW = 220f;
-        const float graphH = 50f;
-        const float rowH = 13f;
-        float pad = 7f;
-        float x = rightEdge - panelW - 6;
-        float y = top + 6;
-        float fs = EditorTheme.FontSizeSmall;
-
-        var s = _gameStats;
-        float fps = s.FrameTimeMs > 0 ? 1000f / s.FrameTimeMs : 0;
-
-        using (paper.Column("gv_stats")
-            .PositionType(PositionType.SelfDirected)
-            .Position(x, y)
-            .Width(panelW).Height(UnitValue.Auto)
-            .BackgroundColor(EditorTheme.Neutral200)
-            .Rounded(5).Padding(pad, pad, pad, pad).ColBetween(1)
+        if (!_warnIfNoCameras) return;
+        string display = DisplayName(_displayIndex), warning = Loc.Get("game.no_cameras");
+        if (_noCameraText == null || _noCameraDisplayName != display || _noCameraWarning != warning)
+        {
+            _noCameraDisplayName = display; _noCameraWarning = warning;
+            _noCameraText = display + "\n" + warning;
+        }
+        const float fontSize = 24f, padding = 40f, horizontalMargin = 60f;
+        var measured = paper.MeasureText(_noCameraText, fontSize, font);
+        float noticeWidth = MathF.Ceiling(measured.X) + padding * 2 + horizontalMargin;
+        float noticeHeight = MathF.Ceiling(measured.Y) + padding * 2;
+        float x = MathF.Max((width - noticeWidth) * .5f, 0);
+        // GetWarningPosition is expressed in window coordinates, including the toolbar.
+        float y = MathF.Max((height - noticeHeight) * .5f, ToolbarHeight) - ToolbarHeight;
+        var background = EditorNotificationPanel.Instance;
+        using (paper.Box("gv_no_cams").PositionType(PositionType.SelfDirected).Position(x, y)
+            .Size(noticeWidth, noticeHeight).IsNotInteractable()
+            .OnPostLayout((handle, rect) => paper.Draw(ref handle, (canvas, r) => background.Draw(canvas, r, Color.White)))
             .Enter())
         {
-            // FPS + frame time
-            using (paper.Row("gv_st_fps").Height(16).Enter())
+            // UpperCenter, padding40 and margin30 match NotificationText's installed style.
+            float textWidth = noticeWidth - padding * 2, textHeight = noticeHeight - padding * 2;
+            for (int ring = 1; ring <= 2; ring++)
+            for (int side = 0; side < 4; side++)
             {
-                paper.Box("gv_st_fps_v")
-                    .Text($"{fps:F0} FPS", font).TextColor(FpsColor(fps))
-                    .FontSize(fs + 3).Alignment(TextAlignment.MiddleLeft);
-                paper.Box("gv_st_fps_ms")
-                    .Text(FormatMs(s.FrameTimeMs), font).TextColor(Dim)
-                    .FontSize(fs).Alignment(TextAlignment.MiddleRight);
+                float dx = side == 2 ? -ring : side == 3 ? ring : 0;
+                float dy = 1 + (side == 0 ? -ring : side == 1 ? ring : 0);
+                paper.Box("gv_no_cams_shadow_" + ring + "_" + side)
+                    .PositionType(PositionType.SelfDirected).Position(padding + dx, padding + dy)
+                    .Size(textWidth, textHeight).IsNotInteractable().Text(_noCameraText, font)
+                    .TextColor(Color.FromArgb(ring == 1 ? 77 : 32, 0, 0, 0)).FontSize(fontSize).Alignment(TextAlignment.Center);
             }
-
-            // Graph
-            paper.Box("gv_st_graph")
-                .Width(UnitValue.Stretch()).Height(graphH)
-                .IsNotInteractable()
-                .OnPostLayout((handle, rect) => paper.Draw(ref handle, (canvas, r) =>
-                    DrawFrameTimeGraph(canvas, r, font)));
-
-            // General info
-            if (_rt != null)
-                Row(paper, font, "gv_r", $"{_rt.Width}x{_rt.Height}", $"{s.Cameras} cam", fs, rowH);
-
-            int atlasSize = s.ShadowAtlasSize > 0 ? s.ShadowAtlasSize : QualitySettings.ShadowAtlasSize;
-            Row(paper, font, "gv_quality", "Quality", s.QualityTier.ToString(), fs, rowH);
-            Row(paper, font, "gv_atlas", $"Atlas {atlasSize}px",
-                $"{s.ShadowAtlasClears} clear / {s.ShadowPassesSkipped} skip", fs, rowH);
-            Row(paper, font, "gv_fx_mode", "Image FX",
-                s.ImageEffectsEnabled ? "enabled" : $"preview skip ({s.ImageEffectsSkipped})", fs, rowH);
-
-            // Target (color pass)
-            int cullPct = s.RenderablesCollected > 0 ? (int)(s.RenderablesCulled * 100f / s.RenderablesCollected) : 0;
-            long colorTris = s.Triangles - s.ShadowTriangles;
-            long colorVerts = s.Vertices - s.ShadowVertices;
-
-            Section(paper, font, "gv_ht", Loc.Get("gameview.sec_target"), FormatMainThread(s.ColorPassMs), fs);
-            Row(paper, font, "gv_tdc", Loc.Get("gameview.draws"), $"{s.DrawCalls} ({s.InstancedDrawCalls} inst)", fs, rowH,
-                "Individual GPU draw commands issued this frame. Each draw sends geometry to the GPU. Instanced draws render multiple copies in a single call.");
-            Row(paper, font, "gv_tba", Loc.Get("gameview.batches"), s.Batches.ToString(), fs, rowH,
-                "Groups of draw calls sharing the same material and render state. Fewer batches means less CPU overhead from state changes between draws.");
-            Row(paper, font, "gv_ttr", Loc.Get("gameview.tris_verts"), $"{FormatCount(colorTris)} / {FormatCount(colorVerts)}", fs, rowH,
-                "Total triangles and vertices submitted to the GPU for the color pass. High counts impact GPU fill rate and vertex processing.");
-            Row(paper, font, "gv_tcu", Loc.Get("gameview.culled"), $"{s.RenderablesCulled}/{s.RenderablesCollected} ({cullPct}%)", fs, rowH,
-                "Objects removed by frustum culling before rendering. Higher percentage means more objects are outside the camera view and skipped.");
-            Row(paper, font, "gv_tlt", Loc.Get("gameview.lights"), $"D:{s.DirectionalLights} P:{s.PointLights} S:{s.SpotLights}", fs, rowH,
-                "Active lights this frame. D = Directional (sun), P = Point (omni), S = Spot. Each light adds a lighting pass over affected geometry.");
-            Row(paper, font, "gv_twa", Loc.Get("gameview.waited"), FormatMs(Graphics.LastFrameWaitMs), fs, rowH,
-                "Time the main thread spent blocked at end of frame waiting for the render thread to finish executing this frame's command buffers. " +
-                "High values mean the render thread is the bottleneck (GPU work or CB execution dominates the frame). " +
-                "Near-zero values mean the main thread (update + encoding) takes longer than rendering, so the render thread was already idle when we asked.");
-
-            // Shadows
-            if (s.ShadowPasses > 0 || s.ShadowCasters > 0)
-            {
-                int shCullPct = s.ShadowRenderablesCollected > 0
-                    ? (int)(s.ShadowRenderablesCulled * 100f / s.ShadowRenderablesCollected) : 0;
-
-                Section(paper, font, "gv_hs", Loc.Get("gameview.sec_shadows"), FormatMainThread(s.ShadowPassMs), fs);
-                Row(paper, font, "gv_sdc", Loc.Get("gameview.draws"), $"{s.ShadowDrawCalls} ({s.ShadowInstancedDrawCalls} inst)", fs, rowH,
-                    "Draw calls for shadow map rendering. Each shadow-casting light renders the scene from its perspective to build depth maps.");
-                Row(paper, font, "gv_spa", Loc.Get("gameview.passes"), s.ShadowPasses.ToString(), fs, rowH,
-                    "Number of shadow map renders. Directional lights use cascaded shadow maps (multiple passes per light). Point lights use 6 passes (cube map).");
-                Row(paper, font, "gv_str", Loc.Get("gameview.tris_verts"), $"{FormatCount(s.ShadowTriangles)} / {FormatCount(s.ShadowVertices)}", fs, rowH,
-                    "Geometry rendered into shadow maps. This is additional to the color pass geometry and can be a major cost with many shadow casters.");
-                Row(paper, font, "gv_scu", Loc.Get("gameview.culled"), $"{s.ShadowRenderablesCulled}/{s.ShadowRenderablesCollected} ({shCullPct}%)", fs, rowH,
-                    "Objects culled from shadow map rendering. Each shadow pass has its own frustum so culling rates differ from the camera.");
-                Row(paper, font, "gv_sca", Loc.Get("gameview.casters"), s.ShadowCasters.ToString(), fs, rowH,
-                    "Lights with shadow mapping enabled. Each shadow caster adds one or more shadow passes to the frame.");
-            }
-
-            // Post FX (only when active)
-            if (s.ImageEffects > 0)
-            {
-                Section(paper, font, "gv_hf", Loc.Get("gameview.sec_postfx"), FormatMainThread(s.PostFxMs), fs);
-                Row(paper, font, "gv_fx", $"{s.ImageEffects} effects", $"{s.ImageEffectPasses} passes", fs, rowH,
-                    "Post-processing effects applied after rendering (bloom, tone mapping, SSAO, etc). Each effect may use multiple full-screen passes.");
-            }
+            paper.Box("gv_no_cams_text").PositionType(PositionType.SelfDirected).Position(padding, padding)
+                .Size(textWidth, textHeight).IsNotInteractable().Text(_noCameraText, font)
+                .TextColor(Color.White).FontSize(fontSize).Alignment(TextAlignment.Center);
         }
     }
-
-    private static Color Dim => EditorTheme.Ink300;
-    private static Color Val => EditorTheme.Ink500;
-    private static Color Hdr => EditorTheme.Purple400;
-
-    private static void DrawFrameTimeGraph(Quill.Canvas canvas, Rect r, Scribe.FontFile? font)
-    {
-        float x = (float)r.Min.X, y = (float)r.Min.Y;
-        float w = (float)r.Size.X, h = (float)r.Size.Y;
-        var history = RenderStats.FrameTimeHistory;
-        int head = RenderStats.FrameTimeIndex;
-        int len = history.Length;
-
-        canvas.RoundedRectFilled(x, y, w, h, 3, 3, 3, 3,
-            XEngine.Vector.Color32.FromArgb(255, 10, 10, 14));
-
-        float maxMs = 8f;
-        for (int i = 0; i < len; i++)
-            if (history[i] > maxMs) maxMs = history[i];
-        maxMs = MathF.Ceiling(maxMs / 8f) * 8f;
-
-        float gx = x + 1, gy = y + 1, gw = w - 2, gh = h - 2;
-
-        // Target lines
-        DrawTargetLine(canvas, font, gx, gy, gw, gh, maxMs, 16.67f, "60",
-            XEngine.Vector.Color32.FromArgb(35, 80, 200, 100));
-        DrawTargetLine(canvas, font, gx, gy, gw, gh, maxMs, 33.33f, "30",
-            XEngine.Vector.Color32.FromArgb(35, 220, 180, 50));
-
-        // Bars
-        float barW = gw / len;
-        for (int i = 0; i < len; i++)
-        {
-            float ms = history[(head + i) % len];
-            if (ms <= 0) continue;
-            float barH = MathF.Min((ms / maxMs) * gh, gh);
-            var col = ms < 16.67f ? XEngine.Vector.Color32.FromArgb(200, 70, 190, 110)
-                : ms < 33.33f ? XEngine.Vector.Color32.FromArgb(200, 210, 170, 50)
-                : XEngine.Vector.Color32.FromArgb(200, 210, 55, 55);
-            canvas.RectFilled(gx + i * barW, gy + gh - barH, MathF.Max(1, barW - 0.5f), barH, col);
-        }
-    }
-
-    private static void DrawTargetLine(Quill.Canvas canvas, Scribe.FontFile? font,
-        float gx, float gy, float gw, float gh, float maxMs, float targetMs, string label,
-        Color32 color)
-    {
-        float ly = gy + gh - (targetMs / maxMs) * gh;
-        if (ly <= gy || ly >= gy + gh) return;
-        canvas.SetStrokeColor(color); canvas.SetStrokeWidth(0.5f);
-        canvas.BeginPath(); canvas.MoveTo(gx, ly); canvas.LineTo(gx + gw, ly); canvas.Stroke();
-        if (font != null)
-            canvas.DrawText(label, gx + 1, ly - 8, color, 7, font, 0);
-    }
-
-    private static void Section(Paper paper, Scribe.FontFile font, string id, string label, float fs)
-        => Section(paper, font, id, label, null, fs);
-
-    private static void Section(Paper paper, Scribe.FontFile font, string id, string label, string? timing, float fs)
-    {
-        paper.Box($"{id}_s").Height(2);
-        if (timing != null)
-        {
-            using (paper.Row(id).Height(11).Enter())
-            {
-                paper.Box($"{id}_l").Text(label, font).TextColor(Hdr)
-                    .FontSize(fs - 1).Alignment(TextAlignment.MiddleLeft);
-                paper.Box($"{id}_t").Text(timing, font).TextColor(Dim)
-                    .FontSize(fs - 1).Alignment(TextAlignment.MiddleRight);
-            }
-        }
-        else
-        {
-            paper.Box(id).Height(11).Text(label, font).TextColor(Hdr)
-                .FontSize(fs - 1).Alignment(TextAlignment.MiddleLeft);
-        }
-    }
-
-    private static void Row(Paper paper, Scribe.FontFile font, string id,
-        string left, string right, float fs, float h, string? tooltip = null)
-    {
-        using (paper.Row(id).Height(h).Enter())
-        {
-            var lbl = paper.Box($"{id}_l").Text(left, font).TextColor(Dim).FontSize(fs).Alignment(TextAlignment.MiddleLeft);
-            if (tooltip != null) lbl.Tooltip(tooltip);
-            paper.Box($"{id}_r").Text(right, font).TextColor(Val).FontSize(fs).Alignment(TextAlignment.MiddleRight);
-        }
-    }
-
-    // Fixed-width "XX.XXms" so changing values don't reflow the row.
-    private static string FormatMs(float ms) => $"{ms,5:0.00}ms";
-    private static string FormatMainThread(float ms) => $"{Loc.Get("gameview.main_thread")} {ms,5:0.00}ms";
-
-    private static Color FpsColor(float fps) =>
-        fps >= 55 ? EditorTheme.Green400 :
-        fps >= 28 ? EditorTheme.Amber400 :
-        EditorTheme.Red400;
-
-    private static string FormatCount(long n) =>
-        n >= 1_000_000 ? $"{n / 1_000_000.0:F1}M" :
-        n >= 1_000 ? $"{n / 1_000.0:F1}K" :
-        n.ToString();
 
     private void EnsureGamePaper(int w, int h)
     {
@@ -797,7 +733,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
 
             // Only cameras aimed at the display this view is showing. Overlays stay in the list —
             // BuildRenderOrder places each one right after the Base camera that stacks it.
-            if (cam.TargetDisplay == _displayIndex)
+            if (cam.TargetDisplay == _displayIndex && cam.Target == null)
                 _gameViewCameras.Add(cam);
         }
 
@@ -806,22 +742,39 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     }
 
     /// <summary>Render-target size for Game mode: panel-sized when free, else the picked aspect/resolution.</summary>
-    private (int width, int height) ResolveGameRenderSize(float panelWidth, float panelHeight)
+    private (int width, int height) ResolveGameRenderSize(float panelWidth, float panelHeight, float backingScale = 1f)
     {
         var (_, targetW, targetH) = CurrentResolution;
+        backingScale = float.IsFinite(backingScale) ? MathF.Max(0.01f, backingScale) : 1f;
+        bool lowResolutionAspectRatios = _viewMode == GameViewMode.Game
+            && GameViewViewportNavigation.UsesLowResolutionAspectRatios(
+                targetW, targetH, _lowResolutionForAspectRatios, backingScale);
+        return ResolveGameRenderSize(panelWidth, panelHeight, targetW, targetH, backingScale, lowResolutionAspectRatios);
+    }
+
+    internal static (int width, int height) ResolveGameRenderSize(
+        float panelWidth, float panelHeight, int targetW, int targetH, float backingScale,
+        bool lowResolutionAspectRatios)
+    {
+        backingScale = float.IsFinite(backingScale) ? MathF.Max(0.01f, backingScale) : 1f;
+        float aspectPixelsPerPoint = GameViewViewportNavigation.RenderTargetPixelsPerPoint(
+            GameViewViewportNavigation.IsAspectBasedResolution(targetW, targetH), lowResolutionAspectRatios, backingScale);
 
         // Free aspect — match the panel 1:1.
         if (targetW == 0 && targetH == 0)
-            return ((int)MathF.Max(1, panelWidth), (int)MathF.Max(1, panelHeight));
+            return ((int)MathF.Max(1, panelWidth * aspectPixelsPerPoint),
+                (int)MathF.Max(1, panelHeight * aspectPixelsPerPoint));
 
         // Fixed aspect — largest box of that ratio that fits the panel.
         if (targetW < 0 && targetH < 0)
         {
             float aspect = (float)(-targetW) / (-targetH);
-            float panelAspect = panelWidth / MathF.Max(1f, panelHeight);
+            float pixelWidth = panelWidth * aspectPixelsPerPoint;
+            float pixelHeight = panelHeight * aspectPixelsPerPoint;
+            float panelAspect = pixelWidth / MathF.Max(1f, pixelHeight);
             return aspect > panelAspect
-                ? ((int)MathF.Max(1, panelWidth), (int)MathF.Max(1, panelWidth / aspect))
-                : ((int)MathF.Max(1, panelHeight * aspect), (int)MathF.Max(1, panelHeight));
+                ? ((int)MathF.Max(1, pixelWidth), (int)MathF.Max(1, pixelWidth / aspect))
+                : ((int)MathF.Max(1, pixelHeight * aspect), (int)MathF.Max(1, pixelHeight));
         }
 
         return (targetW, targetH);
@@ -876,9 +829,24 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             Graphics.DeferDispose(_rt);
         _rt = new RenderTexture(w, h, true, new[] { TextureImageFormat.Color4b });
         _rt.SetDebugName("Game view");
+        // A newly allocated target must never expose undefined GPU contents, even with clearing off.
+        ClearGameTarget();
         _pendingRtWidth = 0;
         _pendingRtHeight = 0;
         _renderSchedule.Invalidate();
+    }
+
+    private void ClearGameTarget()
+    {
+        if (_rt == null) return;
+        using var commands = Graphics.GetCommandBuffer("GameView.Clear");
+        commands.SetRenderTarget(_rt.frameBuffer);
+        commands.SetViewport(0, 0, (uint)_rt.Width, (uint)_rt.Height);
+        commands.DisableScissor();
+        commands.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth, new XEngine.Vector.Color(0, 0, 0, 1));
+        Graphics.Submit(commands);
+        _rt.MainTexture.Srgb = false;
+        _targetContainsFrame = false;
     }
 
     internal static Texture2D? GetDisplayTexture(RenderTexture? renderTexture)
@@ -890,8 +858,23 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
         return texture.IsDisposed ? null : texture;
     }
 
+    /// <summary>Unity 7 uses bilinear sampling below 1x and point sampling at or above 1x.</summary>
+    internal static (TextureMin Min, TextureMag Mag) DisplayTextureSampling(float scale)
+        => scale < 1f
+            ? (TextureMin.Linear, TextureMag.Linear)
+            : (TextureMin.Nearest, TextureMag.Nearest);
+
+    private static void ApplyDisplayTextureSampling(Texture2D texture, float scale)
+    {
+        (TextureMin min, TextureMag mag) = DisplayTextureSampling(scale);
+        if (texture.MinFilter == min && texture.MagFilter == mag) return;
+        texture.SetTextureFilters(min, mag);
+    }
+
     /// <summary>★ runtime_screenshot — capture the current GameView frame as RGBA bytes (synchronous GPU
-    /// readback via Graphics.GetTexImage). Returns null if no render target is active/disposed.</summary>
+    /// readback via Graphics.GetTexImage). Returns display RGB, encoding linear output once.
+    /// Raw diagnostic consumers should read the target texture directly.
+    /// Returns null if no render target is active/disposed.</summary>
     public (byte[] rgba, int width, int height)? TryCapture()
     {
         Texture2D? tex = GetDisplayTexture(_rt);
@@ -905,6 +888,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                 tex.GetDataPtr(ptr);
             }
         }
+        GameViewScreenshotColorSpace.PrepareCapturedRgbInPlace(data, tex.Srgb);
         return (data, (int)tex.Width, (int)tex.Height);
     }
 
@@ -928,6 +912,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     {
         _captureRequests.Complete(null);
         InvalidateRT();
+        UnregisterOpenGameView();
         if (ReferenceEquals(ActiveInstance, this)) ActiveInstance = null; // ★ runtime_screenshot
         _gamePaperRenderer?.Dispose();
         _gamePaperRenderer = null;
@@ -981,10 +966,21 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
         key = key * 397 ^ (_showSafeArea ? 1u : 0u);
         key = key * 397 ^ (uint)BitConverter.SingleToInt32Bits(_zoom);
         key = key * 397 ^ (uint)Math.Clamp((int)MathF.Round(_effectiveScale * 100f), 0, 100000);
-        key = key * 397 ^ (uint)(int)PlayFocus;
+        key = key * 397 ^ (uint)(int)_playFocus;
         key = key * 397 ^ (EditorAudio.GameViewMuted ? 1u : 0u);
         key = key * 397 ^ (_showStats ? 1u : 0u);
         key = key * 397 ^ (_showGizmos ? 1u : 0u);
         return key;
     }
 }
+
+/// <summary>Machine-readable distinction between a Game View render target and its dock preview.</summary>
+public readonly record struct GameViewDisplayDiagnostics(
+    bool HasRenderTarget,
+    int RenderTargetWidth,
+    int RenderTargetHeight,
+    float DisplayWidth,
+    float DisplayHeight,
+    float Scale,
+    string MinFilter,
+    string MagFilter);

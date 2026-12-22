@@ -38,12 +38,13 @@ internal static class WebGPUBindGroupLayouts
             case ShaderBindingKind.Texture:
                 entry.texture = new WGPUTextureBindingLayout
                 {
-                    // Unfilterable-float accepts both filterable and non-filterable float views
-                    // (wgpu binding validation), which the engine needs: Load()-fetched data
-                    // textures like morph deltas and the bone matrix texture are RGBA32F
-                    // (non-filterable) while material textures are filterable — one layout per
-                    // shader must bind both.
-                    sampleType = WGPUTextureSampleType.UnfilterableFloat,
+                    // Load()-fetched RGBA32F data textures (skinning, morphs, LightBVH, clusters,
+                    // GI probe metadata) are non-filterable in WebGPU without float32-filterable.
+                    // Normal Sample()-fetched textures must stay Float so wgpu validates them
+                    // against filtering samplers.
+                    sampleType = IsUnfilterableDataTexture(slot.Name)
+                        ? WGPUTextureSampleType.UnfilterableFloat
+                        : WGPUTextureSampleType.Float,
                     viewDimension = ToViewDimension(slot.ResourceShape),
                     multisampled = IsMultisampled(slot.ResourceShape) ? 1u : 0u,
                 };
@@ -128,6 +129,19 @@ internal static class WebGPUBindGroupLayouts
             ? WGPUShaderStage.Vertex | WGPUShaderStage.Fragment
             : visibility;
     }
+
+    private static bool IsUnfilterableDataTexture(string? name) => name is
+        "boneMatrixTexture"
+        or "morphPositionTexture"
+        or "morphNormalTexture"
+        or "morphTangentTexture"
+        or "morphWeightTexture"
+        or "_StaticLightData"
+        or "_StaticLightNodes"
+        or "_DynamicLightData"
+        or "_DynamicLightNodes"
+        or "_ClusterLightList"
+        or "_GiProbeData";
 
     private static bool IsMultisampled(ShaderResourceShape shape) =>
         shape is ShaderResourceShape.Texture2DMultisample or ShaderResourceShape.Texture2DMultisampleArray;

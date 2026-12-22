@@ -62,6 +62,8 @@
          .scene/.prefab/.asset files directly from their on-disk tag trees WITHOUT depending on the
          engine — keeping the CLI Host engine-agnostic. -->
     <ProjectReference Include="..\..\ThirdParty\Echo\Echo\Echo.csproj" />
+    <!-- Shared pure Echo metadata contract; no XEngine.Runtime assembly dependency. -->
+    <Compile Include="..\..\XEngine.Runtime\AssetImporting\ModelMeshOptimizationPolicy.cs" Link="ModelMeshOptimizationPolicy.cs" />
     <!-- Provenance layer (engine-agnostic, depends only on Echo): the scene-write tools (B2) emit
          provenance-bearing deltas to the same on-disk journal the editor writes. -->
     <ProjectReference Include="..\XEngine.Data.Provenance\XEngine.Data.Provenance.csproj" />

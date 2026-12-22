@@ -218,7 +218,7 @@ internal static unsafe class OpenGLTextureOperations
         {
             TextureImageFormat.Color4b or TextureImageFormat.Color4bSrgb or TextureImageFormat.Byte => PixelType.UnsignedByte,
             TextureImageFormat.Float or TextureImageFormat.Float2 or TextureImageFormat.Float3 or TextureImageFormat.Float4 => PixelType.Float,
-            TextureImageFormat.Short or TextureImageFormat.Short2 or TextureImageFormat.Short3 or TextureImageFormat.Short4 => PixelType.Short,
+            TextureImageFormat.Short or TextureImageFormat.Short2 or TextureImageFormat.Short3 or TextureImageFormat.Short4 => PixelType.HalfFloat,
             TextureImageFormat.Int or TextureImageFormat.Int2 or TextureImageFormat.Int3 or TextureImageFormat.Int4 => PixelType.Int,
             TextureImageFormat.UnsignedShort or TextureImageFormat.UnsignedShort2 or TextureImageFormat.UnsignedShort3 or TextureImageFormat.UnsignedShort4 => PixelType.UnsignedShort,
             TextureImageFormat.UnsignedInt or TextureImageFormat.UnsignedInt2 or TextureImageFormat.UnsignedInt3 or TextureImageFormat.UnsignedInt4 => PixelType.UnsignedInt,

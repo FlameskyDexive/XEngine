@@ -216,6 +216,13 @@ public static class Window
     /// <summary>Raised when the usable framebuffer rectangle changes because of resize or platform insets.</summary>
     public static event Action<WindowSafeArea>? SafeAreaChanged;
     public static event Action? Closing;
+    /// <summary>
+    /// The user asked the system to go back (Android or HarmonyOS back key and gesture, browser
+    /// history navigation). Those hosts exit the player when nothing subscribes, so a game that
+    /// handles the request has to subscribe. Every platform's <see cref="Window"/> facade declares
+    /// it because game scripts compile against the desktop runtime; desktop never raises it.
+    /// </summary>
+    public static event Action? BackRequested;
 
     public static event Action<Vector2D<int>>? Move;
     public static event Action<WindowState>? StateChanged;
@@ -308,6 +315,13 @@ public static class Window
         set { InternalWindow.Size = value; }
     }
 
+    /// <summary>
+    /// Framebuffer size in pixels. Portable counterpart of
+    /// <see cref="InternalWindow"/>.FramebufferSize: that property's type differs per platform, so
+    /// game code compiled against the desktop runtime cannot touch it in a mobile player.
+    /// </summary>
+    public static Vector2D<int> FramebufferSize => InternalWindow.FramebufferSize;
+
     public static bool IsVisible
     {
         get { return InternalWindow.IsVisible; }
@@ -347,6 +361,10 @@ public static class Window
         options.WindowState = startState;
         options.VSync = VSync;
         options.API = ResolveGraphicsAPI();
+        // RGB precision participates in GLFW's format scoring before sRGB. An
+        // unspecified precision can select a linear format on Intel WGL drivers.
+        if (options.API.API == ContextAPI.OpenGL)
+            options.PreferredBitDepth = new Vector4D<int>(8, 8, 8, 8);
         // Update / Render are driven manually from MainLoop SwapBuffers happens
         // on the render thread.
         options.ShouldSwapAutomatically = false;
@@ -418,7 +436,7 @@ public static class Window
         // Load event runs Graphics.Initialize (which creates the device). --render-thread=off
         // restores the historical synchronous path for A/B measurement and bisecting.
         Graphics.UseDedicatedRenderThread = Graphics.ResolveRenderThreadPreference(fallback: true);
-        InternalWindow.Initialize();
+        Backends.OpenGL.SilkWindowSurface.InitializeWindow(InternalWindow);
         // Silk.NET's automatic Render path (which would apply options.VSync) doesn't
         // run under our manual loop, so apply the swap interval directly.
         InternalWindow.GLContext?.SwapInterval(InternalWindow.VSync ? 1 : 0);
@@ -457,20 +475,35 @@ public static class Window
             {
                 long frameStartTick = System.Diagnostics.Stopwatch.GetTimestamp();
                 Graphics.BeginFrame();
-                Render?.Invoke(delta);
-                PostRender?.Invoke(delta);
-
-                // SwapBuffers runs on the render thread as part of the frame-end
-                // sentinel no context handoff per frame.
-                long encodeDoneTick = System.Diagnostics.Stopwatch.GetTimestamp();
-                Graphics.EndFrameAndWait();
-                PresentCount++;
-                double stopFreq = System.Diagnostics.Stopwatch.Frequency;
-                PresentStats.Record(System.Diagnostics.Stopwatch.GetTimestamp(), stopFreq,
-                    (encodeDoneTick - frameStartTick) * 1000.0 / stopFreq);
+                bool rendered = false;
+                try
+                {
+                    Render?.Invoke(delta);
+                    PostRender?.Invoke(delta);
+                    rendered = true;
+                }
+                finally
+                {
+                    // Always balance BeginFrame/EndFrame even if Render throws, so Vulkan/D3D12
+                    // never stay stuck with _frameBegun=true during shutdown/teardown.
+                    long encodeDoneTick = System.Diagnostics.Stopwatch.GetTimestamp();
+                    try { Graphics.EndFrameAndWait(); }
+                    catch when (!rendered) { /* preserve the original render exception */ }
+                    if (rendered)
+                    {
+                        PresentCount++;
+                        double stopFreq = System.Diagnostics.Stopwatch.Frequency;
+                        PresentStats.Record(System.Diagnostics.Stopwatch.GetTimestamp(), stopFreq,
+                            (encodeDoneTick - frameStartTick) * 1000.0 / stopFreq);
+                    }
+                }
             }
             else
             {
+                // Updates/imports and finalizers can retire resources while the surface is
+                // retained. No frame is being recorded here; enqueue deletes after prior
+                // submissions without forcing a present or waiting for the GPU.
+                Graphics.FlushDeferredDisposes();
                 // Skip-present used to busy-spin Update+DoEvents at tens of kHz. Unity
                 // waits on the message pump; we cap idle ticks so the editor does not
                 // cook the CPU (and hitch) with a handful of dock panels open.
@@ -650,14 +683,23 @@ public static class Window
 
     private static Silk.NET.Core.RawImage[]? s_editorIcons;
 
+    /// <summary>
+    /// The editor embeds the pack as "XEngine.Editor.Resources.xengine-icon.rgba"; the generated
+    /// player project gives its copy the bare logical name "xengine-icon.rgba".
+    /// </summary>
+    internal static bool IsWindowIconResourceName(string resourceName)
+    {
+        return resourceName == "xengine-icon.rgba"
+            || resourceName.EndsWith(".xengine-icon.rgba", StringComparison.Ordinal);
+    }
+
     private static Silk.NET.Core.RawImage[]? LoadEditorIcons()
     {
         if (s_editorIcons != null) return s_editorIcons;
         try
         {
             var asm = System.Reflection.Assembly.GetEntryAssembly();
-            string? name = System.Array.Find(asm?.GetManifestResourceNames() ?? System.Array.Empty<string>(),
-                n => n.EndsWith(".xengine-icon.rgba", StringComparison.Ordinal));
+            string? name = System.Array.Find(asm?.GetManifestResourceNames() ?? System.Array.Empty<string>(), IsWindowIconResourceName);
             if (name == null) return null;
 
             using var stream = asm!.GetManifestResourceStream(name);

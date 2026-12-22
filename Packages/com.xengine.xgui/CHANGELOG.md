@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## [0.2.0] - 2026-12-17
+
+- Added `GraphicRaycaster` (`IUICanvasRaycaster` host contract with `IgnoreReversedGraphics` and `BlockingObjects`), `InputSystemUIInputModule`, and `UITween` (zero-allocation `XTask`-based UI animation helpers on `Time.UnscaledDeltaTime`).
+- Fixed `EventSystem` click/drag/selection semantics: common `IPointerClickHandler` ancestor matching, drag gated on actual `IBeginDragHandler`/`IDragHandler` presence, click-empty-space deselect, `IsPointerOverGameObject`, `FirstSelectedGameObject`, and `UIRaycaster` wiring of 2-level nested `RectMask` clip hit-testing and `UIBehaviour.IsRaycastLocationValid` (`Image.AlphaHitTestMinimumThreshold`).
+- Fixed `GraphicRegistry.RemoveFromCanvas` host-candidate memory leak, split separate sort dirty sets, and replaced per-call O(N) ownership scans with O(1) `CanvasRegistry.HierarchyVersion` tracking.
+- Fixed pause-safe UI (`Time.TimeScale == 0`): `Selectable`, `InputField`, `ScrollRect`, `EventSystem`, `PointerInputModule`, `StandaloneInputModule`, and `XuiAnimationTicker` now advance on `Time.UnscaledDeltaTime` / `Time.UnscaledTotalTime`.
+- Fixed `Selectable` (`Transition.None` preserves custom colors; auto-resolves any sibling `ISelectableGraphic`; same-canvas and `Navigation.Mode.None` filtering in automatic navigation), `CanvasGroup.IgnoreParentGroups` descendant refresh, and `GameCanvas` partial layout rebuild coverage for non-Graphic `RectTransform` containers.
+- Upgraded `InputField` (swallow Left/Right `OnMove`, Esc `OnCancel` deselect, off-by-one `IndexFromLocalX` fix, zero-GC cached caret layout, `ActivateInputField`/`DeactivateInputField`/`OnValidateInput`, plus desktop Windows IMM32 IME `ITextInputService`), `Toggle`/`ToggleGroup` (checkmark `Graphic`, `SetIsOnWithoutNotify`, `ActiveToggles`/`GetFirstActiveToggle`/`SetAllTogglesOff`/`EnsureValidState`), `Slider`/`Scrollbar` (`SetValueWithoutNotify`, rotated local-space pointer mapping), `ScrollRect` (no unconditional viewport anchor clobbering, smoothed inertia velocity), `Dropdown` (anchor-based `PositionPopup` surviving rebuilds, touch outside-click close, Button `NormalColor` sync), `LayoutGroup` (main-axis `ChildControlWidth/Height` + `ChildAlignment`), `GridLayoutGroup` (`StartCorner` + `StartAxis`), and stretched-anchor support in `ContentSizeFitter`/`AspectRatioFitter`.
+- Upgraded K3 UI rendering/text: built-in UI shaders (`DefaultUI`, `DefaultUIWorld`, `DefaultText`, `DefaultTextWorld`, `DefaultTextMesh`, `UIAdditive`, `UIGrayscale`, `UIPMA`) with ColorSpace awareness, Porter-Duff separate alpha blend, 2-level nested `RectMask`, `ScreenSpaceCamera`, AngelCode `BitmapFont`, `BaseMeshEffect`/`Gradient`, behind-foreground `Shadow`/`Outline`, `Image` (`FillCenter`, `OverrideSprite`, `AlphaHitTestMinimumThreshold`, bordered `Tiled`), and `RectTransform` (`OffsetMin/Max`, `LocalRect`, corners, `SetSizeWithCurrentAnchors`).
+
+## [0.1.1] - Unreleased
 
 - Renamed the Runtime layout compatibility classes to the `UI` prefix every other compatibility type already used (`UILayoutGroup`, `UIHorizontalOrVerticalLayoutGroup`, `UIHorizontalLayoutGroup`, `UIVerticalLayoutGroup`, `UIGridLayoutGroup`, `UIContentSizeFitter`, `UILayoutElement`, `IUILayoutElement`, `UILayoutUtility`). `XEngine.Runtime` and `XEngine.XGUI.Runtime` previously declared all nine under the same names in `XEngine.Runtime.UI`, so any assembly referencing both — the normal shape for a package — hit `CS0433` on first use. Old serialized names redirect to the package components as before.
 

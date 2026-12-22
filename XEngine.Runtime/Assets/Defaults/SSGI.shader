@@ -675,3 +675,614 @@ Pass "ProbeUpdate"
     }
     ENDSLANG
 }
+
+//------------------------------------------------------------------------------------------------
+// World-space Surface Cache GI screen-resolve & albedo-modulated composite (Unity 7000.0.0b1 parity).
+// Reconstructs world position and world normal from the unified depth/normal prepass, gathers
+// normal-and-distance-weighted irradiance from the resident Surface Cache patch table
+// (_SurfaceCachePatchTex, 3 RGBA32F texels per patch: pos+radius, normal+confidence, irradiance),
+// and adds diffuse indirect bounce light onto the opaque scene colour.
+Pass "SurfaceCacheComposite"
+{
+    Tags { "RenderOrder" = "Opaque" }
+    Blend Off ZTest Off ZWrite Off Cull Off
+
+    GLSLPROGRAM
+
+    Vertex
+    {
+        layout (location = 0) in vec3 vertexPosition;
+        layout (location = 1) in vec2 vertexTexCoord;
+        out vec2 TexCoords;
+        void main() { gl_Position = vec4(vertexPosition, 1.0); TexCoords = vertexTexCoord; }
+    }
+
+    Fragment
+    {
+        #include "XEngineCG"
+
+        uniform sampler2D _MainTex;
+        uniform sampler2D _CameraDepthTexture;
+        uniform sampler2D _CameraNormalsTexture;
+        uniform sampler2D _GiAlbedoTexture;
+        uniform sampler2D _SurfaceCachePatchTex;
+        uniform sampler2D _SurfaceCacheGridTex;
+        uniform mat4 _SurfaceCacheInvView;
+        uniform vec4 _SurfaceCacheGridMin;
+        uniform vec4 _SurfaceCacheGridInvCellSize;
+        uniform vec4 _SurfaceCacheFallbackIrr;
+        uniform float _Intensity;
+        uniform int _SurfaceCachePatchCount;
+        uniform int _GiDebugView;
+        uniform float _SurfaceCacheRadius;
+        uniform int _SurfaceCacheGridEnabled;
+
+        in vec2 TexCoords;
+        layout(location = 0) out vec4 fragColor;
+
+        void AccumulatePatch(int idx, vec3 worldPos, vec3 worldNormal, float invRadiusSq,
+            inout vec3 irrSum, inout float weightSum, inout vec3 fallbackSum, inout float fallbackWeight)
+        {
+            if (idx < 0 || idx >= _SurfaceCachePatchCount) return;
+            vec4 pPos = texelFetch(_SurfaceCachePatchTex, ivec2(idx * 3 + 0, 0), 0);
+            vec4 pNrm = texelFetch(_SurfaceCachePatchTex, ivec2(idx * 3 + 1, 0), 0);
+            vec4 pIrr = texelFetch(_SurfaceCachePatchTex, ivec2(idx * 3 + 2, 0), 0);
+
+            vec3 delta = worldPos - pPos.xyz;
+            float distSq = dot(delta, delta);
+            float nMatch = max(dot(worldNormal, normalize(pNrm.xyz + vec3(0.0, 1e-6, 0.0))), 0.0);
+            float conf = max(pNrm.w, 0.05);
+
+            float spatial = exp(-distSq * invRadiusSq);
+            float w = spatial * (0.15 + 0.85 * nMatch * nMatch) * conf;
+            irrSum += pIrr.rgb * w;
+            weightSum += w;
+
+            float fw = (0.2 + 0.8 * nMatch) * conf / (1.0 + distSq * 0.05);
+            fallbackSum += pIrr.rgb * fw;
+            fallbackWeight += fw;
+        }
+
+        void main()
+        {
+            vec4 sceneColor = texture(_MainTex, TexCoords);
+            float depth = texture(_CameraDepthTexture, TexCoords).r;
+            vec4 albedo = texture(_GiAlbedoTexture, TexCoords);
+
+            if (depth >= 1.0 || _SurfaceCachePatchCount <= 0)
+            {
+                if (_GiDebugView == 1 || _GiDebugView == 3) { fragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+                if (_GiDebugView == 2) { fragColor = vec4(albedo.rgb, 1.0); return; }
+                fragColor = sceneColor;
+                return;
+            }
+
+            vec3 viewNormal = normalize(texture(_CameraNormalsTexture, TexCoords).xyz * 2.0 - 1.0);
+            vec3 viewPos = getViewPos(TexCoords, depth);
+            vec3 worldPos = (_SurfaceCacheInvView * vec4(viewPos, 1.0)).xyz;
+            vec3 worldNormal = normalize(mat3(_SurfaceCacheInvView) * viewNormal);
+
+            float invRadiusSq = 1.0 / max(_SurfaceCacheRadius * _SurfaceCacheRadius, 0.25);
+            vec3 irrSum = vec3(0.0);
+            float weightSum = 0.0;
+            vec3 fallbackSum = vec3(0.0);
+            float fallbackWeight = 0.0;
+
+            if (_SurfaceCacheGridEnabled != 0)
+            {
+                int dim = max(int(_SurfaceCacheGridInvCellSize.w + 0.5), 1);
+                ivec3 cell = clamp(ivec3(floor((worldPos - _SurfaceCacheGridMin.xyz) * _SurfaceCacheGridInvCellSize.xyz)),
+                    ivec3(0), ivec3(dim - 1));
+                vec4 indices = texelFetch(_SurfaceCacheGridTex, ivec2(cell.x + cell.z * dim, cell.y), 0);
+                AccumulatePatch(int(indices.x + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+                AccumulatePatch(int(indices.y + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+                AccumulatePatch(int(indices.z + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+                AccumulatePatch(int(indices.w + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+            }
+            else
+            {
+                int count = min(_SurfaceCachePatchCount, 16);
+                for (int i = 0; i < count; i++)
+                    AccumulatePatch(i, worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+            }
+
+            vec3 irradiance;
+            if (_SurfaceCacheGridEnabled != 0)
+            {
+                vec3 localIrr = weightSum > 1e-4 ? (irrSum / weightSum) : _SurfaceCacheFallbackIrr.rgb;
+                float localBlend = weightSum / (weightSum + 0.15);
+                irradiance = mix(_SurfaceCacheFallbackIrr.rgb, localIrr, localBlend);
+            }
+            else
+            {
+                irradiance = weightSum > 1e-4
+                    ? (irrSum / weightSum)
+                    : (fallbackWeight > 1e-4 ? (fallbackSum / fallbackWeight) : _SurfaceCacheFallbackIrr.rgb);
+            }
+            float coverage = clamp(weightSum, 0.0, 1.0);
+
+            if (_GiDebugView == 1) { fragColor = vec4(irradiance, 1.0); return; }
+            if (_GiDebugView == 2) { fragColor = vec4(albedo.rgb, 1.0); return; }
+            if (_GiDebugView == 3) { fragColor = vec4(albedo.a, coverage, 0.0, 1.0); return; }
+
+            // When a custom shader does not write the GiAlbedo pass (albedo.a == 0), estimate
+            // surface chroma from sceneColor rather than a flat grey constant so dark surfaces
+            // never pick up a desaturated wash.
+            vec3 surfAlbedo = albedo.a > 0.001
+                ? (albedo.rgb * albedo.a)
+                : clamp(sceneColor.rgb, vec3(0.0), vec3(0.35)) * 0.45;
+            vec3 bounce = irradiance * surfAlbedo * (_Intensity * 0.35);
+            fragColor = vec4(sceneColor.rgb + bounce, sceneColor.a);
+        }
+    }
+    ENDGLSL
+
+    SLANGPROGRAM
+    Vertex
+    {
+        struct VSInput { float3 vertexPosition : POSITION; float2 vertexTexCoord : TEXCOORD0; };
+        struct VSOutput { float4 position : SV_Position; float2 TexCoords : TEXCOORD0; };
+        VSOutput main(VSInput input)
+        {
+            VSOutput output;
+            output.TexCoords = input.vertexTexCoord;
+            output.position = float4(input.vertexPosition, 1.0);
+            return output;
+        }
+    }
+    Fragment
+    {
+        #include "XEngineCG"
+        struct PSInput { float4 position : SV_Position; float2 TexCoords : TEXCOORD0; };
+        struct SurfaceCachePatchGpu
+        {
+            float4 position;
+            float4 normal;
+            float4 irradianceConfidence;
+        };
+        cbuffer SurfaceCacheCompositePS : register(b2)
+        {
+            float4x4 _SurfaceCacheInvView;
+            float4 _SurfaceCacheGridMin;
+            float4 _SurfaceCacheGridInvCellSize;
+            float4 _SurfaceCacheFallbackIrr;
+            float _Intensity;
+            int _SurfaceCachePatchCount;
+            int _GiDebugView;
+            float _SurfaceCacheRadius;
+            int _SurfaceCacheGridEnabled;
+            int _SurfaceCacheUseGpuBuffer;
+        };
+        Texture2D _MainTex : register(t0); SamplerState _MainTexSampler : register(s0);
+        Texture2D _CameraDepthTexture : register(t1); SamplerState _CameraDepthSampler : register(s1);
+        Texture2D _CameraNormalsTexture : register(t2); SamplerState _CameraNormalsSampler : register(s2);
+        Texture2D _GiAlbedoTexture : register(t3); SamplerState _GiAlbedoSampler : register(s3);
+        Texture2D _SurfaceCachePatchTex : register(t4); SamplerState _SurfaceCachePatchTexSampler : register(s4);
+        Texture2D _SurfaceCacheGridTex : register(t5); SamplerState _SurfaceCacheGridTexSampler : register(s5);
+        StructuredBuffer<SurfaceCachePatchGpu> _SurfaceCachePatchBuf : register(t6);
+
+        float3 GetViewPos(float2 uv, float depth)
+        {
+            float4 view = mul(xengine_MatIP, float4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0));
+            return view.xyz / view.w;
+        }
+
+        void AccumulatePatch(int idx, float3 worldPos, float3 worldNormal, float invRadiusSq,
+            inout float3 irrSum, inout float weightSum, inout float3 fallbackSum, inout float fallbackWeight)
+        {
+            if (idx < 0 || idx >= _SurfaceCachePatchCount) return;
+            float4 pPos;
+            float4 pNrm;
+            float4 pIrr;
+            if (_SurfaceCacheUseGpuBuffer != 0)
+            {
+                SurfaceCachePatchGpu gp = _SurfaceCachePatchBuf[idx];
+                pPos = gp.position;
+                pNrm = float4(gp.normal.xyz, gp.irradianceConfidence.w);
+                pIrr = float4(gp.irradianceConfidence.xyz, 1.0);
+            }
+            else
+            {
+                pPos = _SurfaceCachePatchTex.Load(int3(idx * 3 + 0, 0, 0));
+                pNrm = _SurfaceCachePatchTex.Load(int3(idx * 3 + 1, 0, 0));
+                pIrr = _SurfaceCachePatchTex.Load(int3(idx * 3 + 2, 0, 0));
+            }
+
+            float3 delta = worldPos - pPos.xyz;
+            float distSq = dot(delta, delta);
+            float nMatch = max(dot(worldNormal, normalize(pNrm.xyz + float3(0.0, 1e-6, 0.0))), 0.0);
+            float conf = max(pNrm.w, 0.05);
+
+            float spatial = exp(-distSq * invRadiusSq);
+            float w = spatial * (0.15 + 0.85 * nMatch * nMatch) * conf;
+            irrSum += pIrr.rgb * w;
+            weightSum += w;
+
+            float fw = (0.2 + 0.8 * nMatch) * conf / (1.0 + distSq * 0.05);
+            fallbackSum += pIrr.rgb * fw;
+            fallbackWeight += fw;
+        }
+
+        float4 main(PSInput input) : SV_Target
+        {
+            uint texW, texH;
+            _MainTex.GetDimensions(texW, texH);
+            float2 sampleUV = input.position.xy / max(float2(texW, texH), float2(1.0, 1.0));
+            float4 sceneColor = _MainTex.Sample(_MainTexSampler, sampleUV);
+            float depth = _CameraDepthTexture.Sample(_CameraDepthSampler, sampleUV).r;
+            float4 albedo = _GiAlbedoTexture.Sample(_GiAlbedoSampler, sampleUV);
+
+            if (depth >= 1.0 || _SurfaceCachePatchCount <= 0)
+            {
+                if (_GiDebugView == 1 || _GiDebugView == 3) return float4(0.0, 0.0, 0.0, 1.0);
+                if (_GiDebugView == 2) return float4(albedo.rgb, 1.0);
+                return sceneColor;
+            }
+
+            float3 viewNormal = normalize(_CameraNormalsTexture.Sample(_CameraNormalsSampler, sampleUV).xyz * 2.0 - 1.0);
+            float2 ndcUV = float2(sampleUV.x, 1.0 - sampleUV.y);
+            float3 viewPos = GetViewPos(ndcUV, depth);
+            float3 worldPos = mul(_SurfaceCacheInvView, float4(viewPos, 1.0)).xyz;
+            float3 worldNormal = normalize(mul((float3x3)_SurfaceCacheInvView, viewNormal));
+
+            float invRadiusSq = 1.0 / max(_SurfaceCacheRadius * _SurfaceCacheRadius, 0.25);
+            float3 irrSum = 0.0.xxx;
+            float weightSum = 0.0;
+            float3 fallbackSum = 0.0.xxx;
+            float fallbackWeight = 0.0;
+
+            if (_SurfaceCacheGridEnabled != 0)
+            {
+                int dim = max((int)(_SurfaceCacheGridInvCellSize.w + 0.5), 1);
+                int3 cell = clamp((int3)floor((worldPos - _SurfaceCacheGridMin.xyz) * _SurfaceCacheGridInvCellSize.xyz),
+                    int3(0, 0, 0), int3(dim - 1, dim - 1, dim - 1));
+                float4 indices = _SurfaceCacheGridTex.Load(int3(cell.x + cell.z * dim, cell.y, 0));
+                AccumulatePatch((int)floor(indices.x + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+                AccumulatePatch((int)floor(indices.y + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+                AccumulatePatch((int)floor(indices.z + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+                AccumulatePatch((int)floor(indices.w + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+            }
+            else
+            {
+                int count = min(_SurfaceCachePatchCount, 16);
+                [loop]
+                for (int i = 0; i < count; i++)
+                    AccumulatePatch(i, worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+            }
+
+            float3 irradiance;
+            if (_SurfaceCacheGridEnabled != 0)
+            {
+                float3 localIrr = weightSum > 1e-4 ? (irrSum / weightSum) : _SurfaceCacheFallbackIrr.rgb;
+                float localBlend = weightSum / (weightSum + 0.15);
+                irradiance = lerp(_SurfaceCacheFallbackIrr.rgb, localIrr, localBlend);
+            }
+            else
+            {
+                irradiance = weightSum > 1e-4
+                    ? (irrSum / weightSum)
+                    : (fallbackWeight > 1e-4 ? (fallbackSum / fallbackWeight) : _SurfaceCacheFallbackIrr.rgb);
+            }
+            float coverage = saturate(weightSum);
+
+            if (_GiDebugView == 1) return float4(irradiance, 1.0);
+            if (_GiDebugView == 2) return float4(albedo.rgb, 1.0);
+            if (_GiDebugView == 3) return float4(albedo.a, coverage, 0.0, 1.0);
+
+            // When a custom shader does not write the GiAlbedo pass (albedo.a == 0), estimate
+            // surface chroma from sceneColor rather than a flat grey constant so dark surfaces
+            // never pick up a desaturated wash.
+            float3 surfAlbedo = albedo.a > 0.001
+                ? (albedo.rgb * albedo.a)
+                : clamp(sceneColor.rgb, 0.0.xxx, float3(0.35, 0.35, 0.35)) * 0.45;
+            float3 bounce = irradiance * surfAlbedo * (_Intensity * 0.35);
+            return float4(sceneColor.rgb + bounce, sceneColor.a);
+        }
+    }
+    ENDSLANG
+}
+
+// Pre-opaque 1/4-res world-space Surface Cache GI irradiance resolve (Unity 7000.0.0b1 parity).
+// Evaluates world-space irradiance directly from prepass depth/normals + spatial patch grid without
+// requiring a full-scene GiAlbedo geometry pass or full-res scene-color copy. Writes premultiplied
+// coverage (rgb = irradiance * intensity * 0.35, a = 1 on geometry, 0 on sky) so lit shaders can
+// sample _ScreenSpaceIrradianceTexture inline with clean bilinear silhouette reconstruction.
+Pass "SurfaceCacheIrradiance"
+{
+    Tags { "RenderOrder" = "Opaque" }
+    Blend Off ZTest Off ZWrite Off Cull Off
+
+    GLSLPROGRAM
+
+    Vertex
+    {
+        layout (location = 0) in vec3 vertexPosition;
+        layout (location = 1) in vec2 vertexTexCoord;
+        out vec2 TexCoords;
+        void main() { gl_Position = vec4(vertexPosition, 1.0); TexCoords = vertexTexCoord; }
+    }
+
+    Fragment
+    {
+        #include "XEngineCG"
+
+        uniform sampler2D _CameraDepthTexture;
+        uniform sampler2D _CameraNormalsTexture;
+        uniform sampler2D _SurfaceCachePatchTex;
+        uniform sampler2D _SurfaceCacheGridTex;
+        uniform mat4 _SurfaceCacheInvView;
+        uniform vec4 _SurfaceCacheGridMin;
+        uniform vec4 _SurfaceCacheGridInvCellSize;
+        uniform vec4 _SurfaceCacheFallbackIrr;
+        uniform vec4 _SurfaceCacheTargetSize; // xy = irrW, irrH; zw = 1/fullW, 1/fullH
+        uniform float _Intensity;
+        uniform int _SurfaceCachePatchCount;
+        uniform float _SurfaceCacheRadius;
+        uniform int _SurfaceCacheGridEnabled;
+
+        in vec2 TexCoords;
+        layout(location = 0) out vec4 fragColor;
+
+        void AccumulatePatch(int idx, vec3 worldPos, vec3 worldNormal, float invRadiusSq,
+            inout vec3 irrSum, inout float weightSum, inout vec3 fallbackSum, inout float fallbackWeight)
+        {
+            if (idx < 0 || idx >= _SurfaceCachePatchCount) return;
+            vec4 pPos = texelFetch(_SurfaceCachePatchTex, ivec2(idx * 3 + 0, 0), 0);
+            vec4 pNrm = texelFetch(_SurfaceCachePatchTex, ivec2(idx * 3 + 1, 0), 0);
+            vec4 pIrr = texelFetch(_SurfaceCachePatchTex, ivec2(idx * 3 + 2, 0), 0);
+
+            vec3 delta = worldPos - pPos.xyz;
+            float distSq = dot(delta, delta);
+            float nMatch = max(dot(worldNormal, normalize(pNrm.xyz + vec3(0.0, 1e-6, 0.0))), 0.0);
+            float conf = max(pNrm.w, 0.05);
+
+            float spatial = exp(-distSq * invRadiusSq);
+            float w = spatial * (0.15 + 0.85 * nMatch * nMatch) * conf;
+            irrSum += pIrr.rgb * w;
+            weightSum += w;
+
+            float fw = (0.2 + 0.8 * nMatch) * conf / (1.0 + distSq * 0.05);
+            fallbackSum += pIrr.rgb * fw;
+            fallbackWeight += fw;
+        }
+
+        void main()
+        {
+            if (_SurfaceCachePatchCount <= 0 || _Intensity <= 0.0)
+            {
+                fragColor = vec4(0.0);
+                return;
+            }
+
+            vec2 uv = TexCoords;
+            float depth = texture(_CameraDepthTexture, uv).r;
+            if (depth >= 1.0)
+            {
+                vec2 stepUV = _SurfaceCacheTargetSize.zw * 1.5;
+                vec2 o0 = clamp(uv + vec2(-stepUV.x, -stepUV.y), vec2(0.0), vec2(1.0));
+                vec2 o1 = clamp(uv + vec2( stepUV.x, -stepUV.y), vec2(0.0), vec2(1.0));
+                vec2 o2 = clamp(uv + vec2(-stepUV.x,  stepUV.y), vec2(0.0), vec2(1.0));
+                vec2 o3 = clamp(uv + vec2( stepUV.x,  stepUV.y), vec2(0.0), vec2(1.0));
+                float d0 = texture(_CameraDepthTexture, o0).r;
+                if (d0 < depth) { depth = d0; uv = o0; }
+                float d1 = texture(_CameraDepthTexture, o1).r;
+                if (d1 < depth) { depth = d1; uv = o1; }
+                float d2 = texture(_CameraDepthTexture, o2).r;
+                if (d2 < depth) { depth = d2; uv = o2; }
+                float d3 = texture(_CameraDepthTexture, o3).r;
+                if (d3 < depth) { depth = d3; uv = o3; }
+                if (depth >= 1.0)
+                {
+                    fragColor = vec4(0.0);
+                    return;
+                }
+            }
+
+            vec3 viewNormal = normalize(texture(_CameraNormalsTexture, uv).xyz * 2.0 - 1.0);
+            vec3 viewPos = getViewPos(uv, depth);
+            vec3 worldPos = (_SurfaceCacheInvView * vec4(viewPos, 1.0)).xyz;
+            vec3 worldNormal = normalize(mat3(_SurfaceCacheInvView) * viewNormal);
+
+            float invRadiusSq = 1.0 / max(_SurfaceCacheRadius * _SurfaceCacheRadius, 0.25);
+            vec3 irrSum = vec3(0.0);
+            float weightSum = 0.0;
+            vec3 fallbackSum = vec3(0.0);
+            float fallbackWeight = 0.0;
+
+            if (_SurfaceCacheGridEnabled != 0)
+            {
+                int dim = max(int(_SurfaceCacheGridInvCellSize.w + 0.5), 1);
+                ivec3 cell = clamp(ivec3(floor((worldPos - _SurfaceCacheGridMin.xyz) * _SurfaceCacheGridInvCellSize.xyz)),
+                    ivec3(0), ivec3(dim - 1));
+                vec4 indices = texelFetch(_SurfaceCacheGridTex, ivec2(cell.x + cell.z * dim, cell.y), 0);
+                AccumulatePatch(int(indices.x + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+                AccumulatePatch(int(indices.y + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+                AccumulatePatch(int(indices.z + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+                AccumulatePatch(int(indices.w + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+            }
+            else
+            {
+                int count = min(_SurfaceCachePatchCount, 16);
+                for (int i = 0; i < count; i++)
+                    AccumulatePatch(i, worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+            }
+
+            vec3 irradiance;
+            if (_SurfaceCacheGridEnabled != 0)
+            {
+                vec3 localIrr = weightSum > 1e-4 ? (irrSum / weightSum) : _SurfaceCacheFallbackIrr.rgb;
+                float localBlend = weightSum / (weightSum + 0.15);
+                irradiance = mix(_SurfaceCacheFallbackIrr.rgb, localIrr, localBlend);
+            }
+            else
+            {
+                irradiance = weightSum > 1e-4
+                    ? (irrSum / weightSum)
+                    : (fallbackWeight > 1e-4 ? (fallbackSum / fallbackWeight) : _SurfaceCacheFallbackIrr.rgb);
+            }
+
+            fragColor = vec4(irradiance * (_Intensity * 0.35), 1.0);
+        }
+    }
+    ENDGLSL
+
+    SLANGPROGRAM
+    Vertex
+    {
+        struct VSInput { float3 vertexPosition : POSITION; float2 vertexTexCoord : TEXCOORD0; };
+        struct VSOutput { float4 position : SV_Position; float2 TexCoords : TEXCOORD0; };
+        VSOutput main(VSInput input)
+        {
+            VSOutput output;
+            output.TexCoords = input.vertexTexCoord;
+            output.position = float4(input.vertexPosition, 1.0);
+            return output;
+        }
+    }
+    Fragment
+    {
+        #include "XEngineCG"
+        struct PSInput { float4 position : SV_Position; float2 TexCoords : TEXCOORD0; };
+        struct SurfaceCachePatchGpu
+        {
+            float4 position;
+            float4 normal;
+            float4 irradianceConfidence;
+        };
+        cbuffer SurfaceCacheIrradiancePS : register(b2)
+        {
+            float4x4 _SurfaceCacheInvView;
+            float4 _SurfaceCacheGridMin;
+            float4 _SurfaceCacheGridInvCellSize;
+            float4 _SurfaceCacheFallbackIrr;
+            float4 _SurfaceCacheTargetSize; // xy = irrW, irrH; zw = 1/fullW, 1/fullH
+            float _Intensity;
+            int _SurfaceCachePatchCount;
+            float _SurfaceCacheRadius;
+            int _SurfaceCacheGridEnabled;
+            int _SurfaceCacheUseGpuBuffer;
+        };
+        Texture2D _CameraDepthTexture : register(t0); SamplerState _CameraDepthSampler : register(s0);
+        Texture2D _CameraNormalsTexture : register(t1); SamplerState _CameraNormalsSampler : register(s1);
+        Texture2D _SurfaceCachePatchTex : register(t2); SamplerState _SurfaceCachePatchTexSampler : register(s2);
+        Texture2D _SurfaceCacheGridTex : register(t3); SamplerState _SurfaceCacheGridTexSampler : register(s3);
+        StructuredBuffer<SurfaceCachePatchGpu> _SurfaceCachePatchBuf : register(t4);
+
+        float3 GetViewPos(float2 uv, float depth)
+        {
+            float4 view = mul(xengine_MatIP, float4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0));
+            return view.xyz / view.w;
+        }
+
+        void AccumulatePatch(int idx, float3 worldPos, float3 worldNormal, float invRadiusSq,
+            inout float3 irrSum, inout float weightSum, inout float3 fallbackSum, inout float fallbackWeight)
+        {
+            if (idx < 0 || idx >= _SurfaceCachePatchCount) return;
+            float4 pPos;
+            float4 pNrm;
+            float4 pIrr;
+            if (_SurfaceCacheUseGpuBuffer != 0)
+            {
+                SurfaceCachePatchGpu gp = _SurfaceCachePatchBuf[idx];
+                pPos = gp.position;
+                pNrm = float4(gp.normal.xyz, gp.irradianceConfidence.w);
+                pIrr = float4(gp.irradianceConfidence.xyz, 1.0);
+            }
+            else
+            {
+                pPos = _SurfaceCachePatchTex.Load(int3(idx * 3 + 0, 0, 0));
+                pNrm = _SurfaceCachePatchTex.Load(int3(idx * 3 + 1, 0, 0));
+                pIrr = _SurfaceCachePatchTex.Load(int3(idx * 3 + 2, 0, 0));
+            }
+
+            float3 delta = worldPos - pPos.xyz;
+            float distSq = dot(delta, delta);
+            float nMatch = max(dot(worldNormal, normalize(pNrm.xyz + float3(0.0, 1e-6, 0.0))), 0.0);
+            float conf = max(pNrm.w, 0.05);
+
+            float spatial = exp(-distSq * invRadiusSq);
+            float w = spatial * (0.15 + 0.85 * nMatch * nMatch) * conf;
+            irrSum += pIrr.rgb * w;
+            weightSum += w;
+
+            float fw = (0.2 + 0.8 * nMatch) * conf / (1.0 + distSq * 0.05);
+            fallbackSum += pIrr.rgb * fw;
+            fallbackWeight += fw;
+        }
+
+        float4 main(PSInput input) : SV_Target
+        {
+            if (_SurfaceCachePatchCount <= 0 || _Intensity <= 0.0)
+                return 0.0.xxxx;
+
+            float2 sampleUV = input.position.xy / max(_SurfaceCacheTargetSize.xy, float2(1.0, 1.0));
+            float depth = _CameraDepthTexture.Sample(_CameraDepthSampler, sampleUV).r;
+            if (depth >= 1.0)
+            {
+                float2 stepUV = _SurfaceCacheTargetSize.zw * 1.5;
+                float2 o0 = saturate(sampleUV + float2(-stepUV.x, -stepUV.y));
+                float2 o1 = saturate(sampleUV + float2( stepUV.x, -stepUV.y));
+                float2 o2 = saturate(sampleUV + float2(-stepUV.x,  stepUV.y));
+                float2 o3 = saturate(sampleUV + float2( stepUV.x,  stepUV.y));
+                float d0 = _CameraDepthTexture.Sample(_CameraDepthSampler, o0).r;
+                if (d0 < depth) { depth = d0; sampleUV = o0; }
+                float d1 = _CameraDepthTexture.Sample(_CameraDepthSampler, o1).r;
+                if (d1 < depth) { depth = d1; sampleUV = o1; }
+                float d2 = _CameraDepthTexture.Sample(_CameraDepthSampler, o2).r;
+                if (d2 < depth) { depth = d2; sampleUV = o2; }
+                float d3 = _CameraDepthTexture.Sample(_CameraDepthSampler, o3).r;
+                if (d3 < depth) { depth = d3; sampleUV = o3; }
+                if (depth >= 1.0)
+                    return 0.0.xxxx;
+            }
+
+            float3 viewNormal = normalize(_CameraNormalsTexture.Sample(_CameraNormalsSampler, sampleUV).xyz * 2.0 - 1.0);
+            float2 ndcUV = float2(sampleUV.x, 1.0 - sampleUV.y);
+            float3 viewPos = GetViewPos(ndcUV, depth);
+            float3 worldPos = mul(_SurfaceCacheInvView, float4(viewPos, 1.0)).xyz;
+            float3 worldNormal = normalize(mul((float3x3)_SurfaceCacheInvView, viewNormal));
+
+            float invRadiusSq = 1.0 / max(_SurfaceCacheRadius * _SurfaceCacheRadius, 0.25);
+            float3 irrSum = 0.0.xxx;
+            float weightSum = 0.0;
+            float3 fallbackSum = 0.0.xxx;
+            float fallbackWeight = 0.0;
+
+            if (_SurfaceCacheGridEnabled != 0)
+            {
+                int dim = max((int)(_SurfaceCacheGridInvCellSize.w + 0.5), 1);
+                int3 cell = clamp((int3)floor((worldPos - _SurfaceCacheGridMin.xyz) * _SurfaceCacheGridInvCellSize.xyz),
+                    int3(0, 0, 0), int3(dim - 1, dim - 1, dim - 1));
+                float4 indices = _SurfaceCacheGridTex.Load(int3(cell.x + cell.z * dim, cell.y, 0));
+                AccumulatePatch((int)floor(indices.x + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+                AccumulatePatch((int)floor(indices.y + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+                AccumulatePatch((int)floor(indices.z + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+                AccumulatePatch((int)floor(indices.w + 0.5), worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+            }
+            else
+            {
+                int count = min(_SurfaceCachePatchCount, 16);
+                [loop]
+                for (int i = 0; i < count; i++)
+                    AccumulatePatch(i, worldPos, worldNormal, invRadiusSq, irrSum, weightSum, fallbackSum, fallbackWeight);
+            }
+
+            float3 irradiance;
+            if (_SurfaceCacheGridEnabled != 0)
+            {
+                float3 localIrr = weightSum > 1e-4 ? (irrSum / weightSum) : _SurfaceCacheFallbackIrr.rgb;
+                float localBlend = weightSum / (weightSum + 0.15);
+                irradiance = lerp(_SurfaceCacheFallbackIrr.rgb, localIrr, localBlend);
+            }
+            else
+            {
+                irradiance = weightSum > 1e-4
+                    ? (irrSum / weightSum)
+                    : (fallbackWeight > 1e-4 ? (fallbackSum / fallbackWeight) : _SurfaceCacheFallbackIrr.rgb);
+            }
+
+            return float4(irradiance * (_Intensity * 0.35), 1.0);
+        }
+    }
+    ENDSLANG
+}

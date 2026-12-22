@@ -1,0 +1,10 @@
+{
+    "name": "XEngine.GeometryBuilder.Runtime",
+    "rootNamespace": "XEngine.GeometryBuilder",
+    "references": [ "XEngine.Runtime" ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "noEngineReferences": false
+}

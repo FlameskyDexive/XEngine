@@ -1,9 +1,8 @@
 # com.xengine.unityimporter — Documentation
 
-Shared Unity-asset direct-import layer for XEngine. Extracted from `com.xengine.genshin`
+Shared Unity-asset direct-import layer for XEngine. Extracted from the demo packages
 (M0 of the zonezero plan: `docs/superpowers/specs/2026-08-21-zonezero-combat-demo.md`)
-so every demo package (genshin, zonezero, ...) builds on the same converters instead of
-copying them.
+so every demo package builds on the same converters instead of copying them.
 
 ## Package layout
 
@@ -32,6 +31,5 @@ in one project.
 
 ## Consumers
 
-- `com.xengine.genshin` — FernNPR → GenshinToon demo (original home of this code).
 - `com.xengine.zonezero` — YSA Toon combat demo (FBX sub-asset resolution, .FBX.meta
   animation events, Unity .controller parsing are layered there and contributed back).

@@ -25,6 +25,13 @@ public enum AndroidOutputMode
     Aab,
 }
 
+/// <summary>Managed runtime packaging backend for Android builds.</summary>
+public enum AndroidRuntimeBackend
+{
+    CoreCLR,
+    NativeAOT,
+}
+
 /// <summary>Supported Android Activity screen-orientation policies for generated Players.</summary>
 public enum AndroidScreenOrientation
 {
@@ -47,12 +54,28 @@ internal static class AndroidAbiMapper
             ["x86_64"] = "android-x64",
         };
 
+    private static readonly IReadOnlyDictionary<string, string> s_abiToNativeAotRid =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["arm64-v8a"] = "linux-bionic-arm64",
+            ["x86_64"] = "linux-bionic-x64",
+        };
+
     internal static string ToRuntimeIdentifier(string abi)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(abi);
         return s_abiToRid.TryGetValue(abi, out string? rid)
             ? rid
             : throw new ArgumentOutOfRangeException(nameof(abi), abi, "Unsupported Android ABI.");
+    }
+
+    internal static string ToNativeAotRuntimeIdentifier(string abi)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(abi);
+        return s_abiToNativeAotRid.TryGetValue(abi, out string? rid)
+            ? rid
+            : throw new NotSupportedException(
+                $"Android NativeAOT does not support ABI '{abi}'. Supported ABIs: arm64-v8a, x86_64.");
     }
 
     internal static string ToAbi(string runtimeIdentifier)
@@ -63,8 +86,21 @@ internal static class AndroidAbiMapper
             if (string.Equals(pair.Value, runtimeIdentifier, StringComparison.Ordinal))
                 return pair.Key;
         }
+        foreach (KeyValuePair<string, string> pair in s_abiToNativeAotRid)
+        {
+            if (string.Equals(pair.Value, runtimeIdentifier, StringComparison.Ordinal))
+                return pair.Key;
+        }
         throw new ArgumentOutOfRangeException(
             nameof(runtimeIdentifier), runtimeIdentifier, "Unsupported Android runtime identifier.");
+    }
+
+    internal static IReadOnlyList<string> NormalizeForNativeAot(IEnumerable<string> abis)
+    {
+        IReadOnlyList<string> normalized = Normalize(abis);
+        for (int i = 0; i < normalized.Count; i++)
+            _ = ToNativeAotRuntimeIdentifier(normalized[i]);
+        return normalized;
     }
 
     internal static IReadOnlyList<string> Normalize(IEnumerable<string> abis)
@@ -103,6 +139,14 @@ internal sealed class AndroidPlayerProjectOptions
     public IReadOnlyList<string> TargetAbis { get; init; } = ["arm64-v8a"];
     public string ToolchainFingerprint { get; init; } = string.Empty;
     public string? ToolchainLockPath { get; init; }
+    /// <summary>
+    /// JDK, Android SDK and Android NDK roots of the locked toolchain. They are wired into the generated
+    /// project through <c>toolchain/android-toolchain.props</c> so the README build command works without
+    /// the <c>-p:</c> overrides the package builder passes.
+    /// </summary>
+    public string? JavaSdkRoot { get; init; }
+    public string? AndroidSdkRoot { get; init; }
+    public string? AndroidNdkRoot { get; init; }
     public AndroidShaderVariantCollection? ShaderVariants { get; init; }
     public AndroidShaderVariantTraceCollection? ApprovedShaderVariantTrace { get; init; }
     public string? ShaderPackageDirectory { get; init; }
@@ -136,11 +180,15 @@ internal sealed record AndroidPlayerProjectLayout(
     bool IncludesAssetPayload,
     string? AssetManifestPath,
     XEngine.Runtime.AssetPackagingMode AssetPackagingMode,
-    AndroidPackageSizeBudget PackageSizeBudget);
+    AndroidPackageSizeBudget PackageSizeBudget,
+    string? ToolchainPropsPath = null);
 
 internal static partial class AndroidPlayerProjectGenerator
 {
     private const int OwnershipSchemaVersion = 1;
+    /// <summary>Project-relative path of the generated toolchain directory import.</summary>
+    internal const string ToolchainPropsRelativePath = "toolchain/" + ToolchainPropsFileName;
+    private const string ToolchainPropsFileName = "android-toolchain.props";
     private static readonly string[] s_requiredPermissions =
     [
         "android.permission.ACCESS_NETWORK_STATE",
@@ -185,6 +233,7 @@ internal static partial class AndroidPlayerProjectGenerator
         string globalJsonPath = Path.Combine(root, "global.json");
         string readmePath = Path.Combine(root, "README.md");
         string? copiedLockPath = null;
+        string? toolchainPropsPath = null;
         IReadOnlyList<string> managedAssemblyNames = GetManagedAssemblyNames(options.ManagedDependencies);
         IReadOnlyList<string> nativeAudioAbis = GetNativeAudioAbis(options.NativeLibraryRoot, abis);
         bool includesAssetPayload = !string.IsNullOrWhiteSpace(options.AssetPayloadDirectory);
@@ -271,6 +320,12 @@ internal static partial class AndroidPlayerProjectGenerator
                 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
             await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
         }
+        string toolchainProps = CreateToolchainProps(options);
+        if (toolchainProps.Length > 0)
+        {
+            toolchainPropsPath = Path.Combine(root, "toolchain", ToolchainPropsFileName);
+            await WriteTextAsync(toolchainPropsPath, toolchainProps, cancellationToken).ConfigureAwait(false);
+        }
 
         string ownershipPath = Path.Combine(root, "xengine-android-project.json");
         var generatedFiles = new List<object>();
@@ -333,7 +388,8 @@ internal static partial class AndroidPlayerProjectGenerator
             includesAssetPayload,
             includesAssetPayload ? Path.Combine(root, "Assets", "xengine", "android-assets.json") : null,
             options.AssetPackagingMode,
-            options.PackageSizeBudget);
+            options.PackageSizeBudget,
+            toolchainPropsPath);
     }
 
     private static void ValidateOptions(AndroidPlayerProjectOptions options)
@@ -358,6 +414,13 @@ internal static partial class AndroidPlayerProjectGenerator
             throw new ArgumentOutOfRangeException(nameof(options), "Unsupported Android screen orientation.");
         options.PackageSizeBudget.Validate();
         _ = AndroidAbiMapper.Normalize(options.TargetAbis);
+        if (ContainsSingleQuote(options.JavaSdkRoot) || ContainsSingleQuote(options.AndroidSdkRoot) ||
+            ContainsSingleQuote(options.AndroidNdkRoot))
+        {
+            throw new ArgumentException(
+                "Android toolchain directories cannot contain a single quote.",
+                nameof(options));
+        }
         if (!string.IsNullOrWhiteSpace(options.ShaderPackageDirectory) &&
             !Directory.Exists(options.ShaderPackageDirectory))
         {
@@ -457,6 +520,7 @@ internal static partial class AndroidPlayerProjectGenerator
                 {CreateNativeAudioItems(nativeAudioAbis)}
               </ItemGroup>
               {CreateManagedReferences(options.ManagedDependencies)}
+              <Import Project="{ToolchainPropsRelativePath}" Condition="Exists('{ToolchainPropsRelativePath}')" />
             </Project>
             """;
     }
@@ -594,7 +658,6 @@ internal static partial class AndroidPlayerProjectGenerator
                 ISurfaceHolderCallback,
                 Choreographer.IFrameCallback,
                 AudioManager.IOnAudioFocusChangeListener,
-                IOnBackInvokedCallback,
                 InputManager.IInputDeviceListener
             {
                 private static readonly string[] s_declaredPermissions = {{declaredPermissions}};
@@ -604,7 +667,8 @@ internal static partial class AndroidPlayerProjectGenerator
                 private nint _nativeWindow;
                 private bool _resumed;
                 private bool _framePosted;
-                private bool _backCallbackRegistered;
+                // A PredictiveBackCallback once registered (API 33+), else null.
+                private global::Java.Lang.Object? _backCallback;
                 private AudioManager? _audioManager;
                 private InputManager? _inputManager;
                 private AudioFocusRequestClass? _audioFocusRequest;
@@ -617,9 +681,14 @@ internal static partial class AndroidPlayerProjectGenerator
                 private const int PlatformPermissionRequestCode = 0x5845;
                 private const string PermissionPreferencesName = "xengine.permissions";
                 private const string BuildIdIntentExtra = "xengine.build-id";
+                private const string VerifyTextureVariantsIntentExtra = "xengine.verifyTextureVariants";
+                private const string TextureVariantsVerifiedMarkerFile = "texture-variants.verified";
+                // Development players verify bundle-backed texture payloads after launch; release
+                // players only when started with that intent extra.
+                private const bool VerifyBundleTextureVariantsByDefault = {{(options.EnableDevelopmentShaderTrace ? "true" : "false")}};
                 {{(string.IsNullOrWhiteSpace(options.AssetPayloadDirectory)
                     ? string.Empty
-                    : "private AssetVirtualFileSystem? _assetVfs;\n                private MaterializingAssetStreamProvider? _assetProvider;\n                private PlayerAssetBackendBase? _assetBackend;")}}
+                    : "private AssetVirtualFileSystem? _assetVfs;\n                private MaterializingAssetStreamProvider? _assetProvider;\n                private PlayerAssetBackendBase? _assetBackend;\n                private CancellationTokenSource? _textureVariantVerification;")}}
                 {{(options.EnableDevelopmentShaderTrace
                     ? "private IDisposable? _shaderUsageTrace;\n"
                     : string.Empty)}}
@@ -673,6 +742,12 @@ internal static partial class AndroidPlayerProjectGenerator
                             HandleSystemBack();
                         return true;
                     }
+                    // Text fields take printable keys from a hardware keyboard as text, the way the
+                    // soft keyboard commits them; the game still sees every edit and navigation key.
+                    if (e != null &&
+                        (e.Action == KeyEventActions.Down || e.Action == KeyEventActions.Up) &&
+                        _host?.TypeHardwareKey(e.UnicodeChar, e.Action == KeyEventActions.Down) == true)
+                        return true;
                     if (e != null &&
                         IsGamepadSource((int)e.Source) &&
                         (e.Action == KeyEventActions.Down || e.Action == KeyEventActions.Up) &&
@@ -702,11 +777,6 @@ internal static partial class AndroidPlayerProjectGenerator
                             AxisValue(e, 16)) == true)
                         return true;
                     return base.DispatchGenericMotionEvent(e);
-                }
-
-                public void OnBackInvoked()
-                {
-                    HandleSystemBack();
                 }
 
                 public override void OnRequestPermissionsResult(
@@ -883,18 +953,48 @@ internal static partial class AndroidPlayerProjectGenerator
                 {
                     if (!OperatingSystem.IsAndroidVersionAtLeast(33))
                         return;
-                    OnBackInvokedDispatcher.RegisterOnBackInvokedCallback(
-                        IOnBackInvokedDispatcher.PriorityDefault,
-                        this);
-                    _backCallbackRegistered = true;
+                    _backCallback = PredictiveBackCallback.Register(this);
                 }
 
                 private void UnregisterBackCallback()
                 {
-                    if (!_backCallbackRegistered || !OperatingSystem.IsAndroidVersionAtLeast(33))
+                    if (_backCallback is not PredictiveBackCallback callback)
                         return;
-                    OnBackInvokedDispatcher.UnregisterOnBackInvokedCallback(this);
-                    _backCallbackRegistered = false;
+                    callback.Unregister(this);
+                    _backCallback = null;
+                }
+
+                // android.window.OnBackInvokedCallback exists from API 33. MainActivity must not name
+                // it in its own interface list: the activity class then fails to link on Android 12L
+                // and older (NoClassDefFoundError while loading MainActivity) and the player cannot
+                // start there. The nested class is only loaded once the version check above passes.
+                private sealed class PredictiveBackCallback : global::Java.Lang.Object, IOnBackInvokedCallback
+                {
+                    private readonly MainActivity _activity;
+
+                    private PredictiveBackCallback(MainActivity activity)
+                    {
+                        _activity = activity;
+                    }
+
+                    public static PredictiveBackCallback Register(MainActivity activity)
+                    {
+                        var callback = new PredictiveBackCallback(activity);
+                        activity.OnBackInvokedDispatcher.RegisterOnBackInvokedCallback(
+                            IOnBackInvokedDispatcher.PriorityDefault,
+                            callback);
+                        return callback;
+                    }
+
+                    public void OnBackInvoked()
+                    {
+                        _activity.HandleSystemBack();
+                    }
+
+                    public void Unregister(MainActivity activity)
+                    {
+                        activity.OnBackInvokedDispatcher.UnregisterOnBackInvokedCallback(this);
+                    }
                 }
 
                 private string ReadClipboard()
@@ -1757,7 +1857,7 @@ internal static partial class AndroidPlayerProjectGenerator
         {
           "sdk": {
             "version": "10.0.300",
-            "rollForward": "disable",
+            "rollForward": "latestFeature",
             "allowPrerelease": false
           }
         }
@@ -1799,9 +1899,60 @@ internal static partial class AndroidPlayerProjectGenerator
         }
         """;
 
+    private static bool ContainsSingleQuote(string? value) =>
+        !string.IsNullOrEmpty(value) && value.IndexOf('\'') >= 0;
+
+    /// <summary>
+    /// Wires the exporting machine's JDK, Android SDK and NDK roots into the project. Without it the README
+    /// build command fails with XA5300 (SDK not found) or runs the Android tooling on whatever JDK
+    /// <c>JAVA_HOME</c> happens to point at, because the package builder passes these roots only as
+    /// <c>-p:</c> command-line properties.
+    /// </summary>
+    private static string CreateToolchainProps(AndroidPlayerProjectOptions options)
+    {
+        string java = CreateToolchainDirectoryProperty("JavaSdkDirectory", options.JavaSdkRoot);
+        string sdk = CreateToolchainDirectoryProperty("AndroidSdkDirectory", options.AndroidSdkRoot);
+        string ndk = CreateToolchainDirectoryProperty("AndroidNdkDirectory", options.AndroidNdkRoot);
+        if (java.Length == 0 && sdk.Length == 0 && ndk.Length == 0)
+            return string.Empty;
+        return $"""
+            <Project>
+              <!-- Generated by XEngine: toolchain directories of the exporting machine. Each property applies only
+                   while that directory still exists, so the .NET Android lookup takes over on any other machine.
+                   Override with -p:Property=value, or delete this file to fall back entirely. -->
+              <PropertyGroup>
+                {java}
+                {sdk}
+                {ndk}
+              </PropertyGroup>
+            </Project>
+            """;
+    }
+
+    private static string CreateToolchainDirectoryProperty(string name, string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+            return string.Empty;
+        string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        return $"<{name} Condition=\"'$({name})' == '' and Exists('{Xml(path)}')\">{Xml(path)}</{name}>";
+    }
+
+    private static bool HasToolchainDirectories(AndroidPlayerProjectOptions options) =>
+        CreateToolchainProps(options).Length > 0;
+
     private static string CreateReadme(AndroidPlayerProjectOptions options, string assemblyName)
     {
         string extension = options.OutputMode == AndroidOutputMode.Aab ? "aab" : "apk";
+        string toolchainNote = HasToolchainDirectories(options)
+            ? $"""
+               The JDK, Android SDK and NDK directories of the exporting machine are wired in
+               `{ToolchainPropsRelativePath}` (JDK 17 or newer is required). Each one applies only while that
+               directory still exists; on another machine install the SDK, NDK and JDK 17+ and pass
+               `-p:JavaSdkDirectory=... -p:AndroidSdkDirectory=... -p:AndroidNdkDirectory=...`.
+
+
+               """
+            : string.Empty;
         return $"""
             # XEngine Android Export
 
@@ -1815,7 +1966,7 @@ internal static partial class AndroidPlayerProjectGenerator
             dotnet build {assemblyName}.csproj -c Release
             ```
 
-            The configured package format is `{extension}`. Generated-file ownership and hashes are
+            {toolchainNote}The configured package format is `{extension}`. Generated-file ownership and hashes are
             recorded in `xengine-android-project.json`.
             """;
     }
@@ -1895,6 +2046,7 @@ internal static partial class AndroidPlayerProjectGenerator
                         });
 
                     var descriptors = new List<PackagedAssetDescriptor>();
+                    var packagedAssets = new Dictionary<string, long>(StringComparer.Ordinal);
                     {{bundleRootDeclaration}}
                     using (global::System.IO.Stream descriptorStream = source.OpenRead("android-assets.json") ??
                         throw new InvalidDataException("Android asset descriptor is missing."))
@@ -1904,17 +2056,20 @@ internal static partial class AndroidPlayerProjectGenerator
                         foreach (JsonElement entry in entries.EnumerateArray())
                         {
                             string descriptorPath = entry.GetProperty("path").GetString()!;
+                            long descriptorBytes = entry.GetProperty("bytes").GetInt64();
                             descriptors.Add(new PackagedAssetDescriptor(
                                 descriptorPath,
                                 entry.GetProperty("sha256").GetString()!,
-                                entry.GetProperty("bytes").GetInt64(),
+                                descriptorBytes,
                                 entry.GetProperty("requiresSeek").GetBoolean()));
+                            packagedAssets[descriptorPath] = descriptorBytes;
                             {{bundleRootCollection}}
                         }
                     }
                     {{bundleRootSort}}
 
-                    VerifyTextureVariantContract(source, {{(mode == "AssetBundle" ? "bundlePackageRoots" : "Array.Empty<string>()")}});
+                    TextureVariantContract textureContract = VerifyTextureVariantContract(
+                        source, packagedAssets, {{(mode == "AssetBundle" ? "bundlePackageRoots" : "Array.Empty<string>()")}});
 
                     _assetProvider = new MaterializingAssetStreamProvider(
                         source,
@@ -1929,6 +2084,9 @@ internal static partial class AndroidPlayerProjectGenerator
                     _assetVfs.MountProvider("NoBackup", new DirectoryAssetStreamProvider(noBackupPath), ownsProvider: true);
 
                     {{backendInitialization}}
+                    DeferBundleTextureVariantVerification(
+                        source, packagedAssets, {{(mode == "AssetBundle" ? "bundlePackageRoots" : "Array.Empty<string>()")}},
+                        textureContract, noBackupPath);
                     global::Android.Util.Log.Info(
                         "XEngine",
                         "asset mounts Assets=" + (!_assetVfs.IsWritableMount("Assets")) +
@@ -1938,26 +2096,33 @@ internal static partial class AndroidPlayerProjectGenerator
                         " packaging={{mode}}");
                 }
 
-                private static void VerifyTextureVariantContract(
+                // Hashes the directly readable texture payloads against the packaged-payload hashes of
+                // the texture variants contract. Bundle-backed payloads are returned pending.
+                private static TextureVariantContract VerifyTextureVariantContract(
                     IAssetStreamProvider source,
+                    IReadOnlyDictionary<string, long> packagedAssets,
                     IReadOnlyList<string> bundlePackageRoots)
                 {
+                    var contract = new TextureVariantContract();
                     using global::System.IO.Stream? manifest = source.OpenRead("Settings/android-texture-variants.json");
                     if (manifest == null)
                     {
                         global::Android.Util.Log.Warn("XEngine", "texture variants contract missing");
-                        return;
+                        return contract;
                     }
 
-                    using JsonDocument document = JsonDocument.Parse(manifest);
+                    // One in-memory copy: hashed for the once-per-install marker, then parsed.
+                    using var manifestBytes = new global::System.IO.MemoryStream();
+                    manifest.CopyTo(manifestBytes);
+                    byte[] manifestData = manifestBytes.ToArray();
+                    contract.ManifestSha256 = Convert.ToHexString(SHA256.HashData(manifestData));
+                    using JsonDocument document = JsonDocument.Parse(manifestData);
                     if (!document.RootElement.TryGetProperty("textures", out JsonElement textures) ||
                         textures.ValueKind != JsonValueKind.Array)
                     {
                         throw new InvalidDataException("Android texture variants contract has no textures array.");
                     }
 
-                    int verified = 0;
-                    int skipped = 0;
                     foreach (JsonElement texture in textures.EnumerateArray())
                     {
                         string payloadPath = texture.GetProperty("payloadPath").GetString() ?? string.Empty;
@@ -1966,27 +2131,34 @@ internal static partial class AndroidPlayerProjectGenerator
                             : texture.GetProperty("sourcePayloadSha256").GetString() ?? string.Empty;
                         if (payloadPath.Length == 0 || expectedHash.Length == 0)
                         {
-                            skipped++;
+                            contract.Skipped++;
                             continue;
                         }
 
-                        global::System.IO.Stream? payload = source.OpenRead("Content/" + payloadPath);
-                        if (payload == null && bundlePackageRoots.Count > 0 &&
-                            Guid.TryParse(texture.GetProperty("guid").GetString(), out Guid textureGuid))
-                        {
-                            payload = TryReadBundlePayload(source, bundlePackageRoots, textureGuid);
-                        }
-                        if (payload == null)
+                        string contentPath = "Content/" + payloadPath;
+                        if (!packagedAssets.ContainsKey(contentPath))
                         {
                             // AssetBundle payloads are addressed through their package manifest rather
-                            // than a top-level {guid}.asset file. Bundle-level verification remains in
-                            // the package/hash gate; this host check only covers directly readable files.
-                            skipped++;
+                            // than a top-level {guid}.asset file.
+                            if (bundlePackageRoots.Count > 0 &&
+                                Guid.TryParse(texture.GetProperty("guid").GetString(), out Guid textureGuid))
+                            {
+                                contract.Pending.Add(new TextureVariantContractEntry(textureGuid, payloadPath, expectedHash));
+                            }
+                            else
+                            {
+                                contract.Skipped++;
+                            }
                             continue;
                         }
 
-                        using (payload)
+                        using (global::System.IO.Stream? payload = source.OpenRead(contentPath))
                         {
+                            if (payload == null)
+                            {
+                                contract.Skipped++;
+                                continue;
+                            }
                             using SHA256 sha = SHA256.Create();
                             string actualHash = Convert.ToHexString(sha.ComputeHash(payload));
                             if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
@@ -1996,45 +2168,203 @@ internal static partial class AndroidPlayerProjectGenerator
                                     ": expected " + expectedHash + ", got " + actualHash + ".");
                             }
                         }
-                        verified++;
+                        contract.Verified++;
                     }
 
                     global::Android.Util.Log.Info(
                         "XEngine",
-                        "texture variants contract verified=" + verified + " skipped=" + skipped);
+                        contract.Pending.Count == 0
+                            ? "texture variants contract verified=" + contract.Verified + " skipped=" + contract.Skipped
+                            : "texture variants contract verified=" + contract.Verified + " deferred=" + contract.Pending.Count +
+                            " skipped=" + contract.Skipped);
+                    return contract;
                 }
 
-                private static global::System.IO.Stream? TryReadBundlePayload(
+                // Bundle payloads used to be looked up by loading every bundle again for each texture,
+                // which is quadratic in the texture count: a real project (931 textures over 871
+                // bundles) never left OnCreate and was killed for the ANR. The bundle half of the
+                // contract now runs as one linear pass over the bundles, off the UI thread, once the
+                // host is mounted. Development players run it by default, once per install: a marker
+                // in no-backup records the manifest and package the pass verified, so later launches
+                // of the same package skip it. A release player runs it when started with
+                // --ez xengine.verifyTextureVariants true, which also forces a repeat.
+                private void DeferBundleTextureVariantVerification(
                     IAssetStreamProvider source,
+                    IReadOnlyDictionary<string, long> packagedAssets,
                     IReadOnlyList<string> bundlePackageRoots,
-                    Guid textureGuid)
+                    TextureVariantContract contract,
+                    string noBackupPath)
                 {
-                    for (int rootIndex = 0; rootIndex < bundlePackageRoots.Count; rootIndex++)
+                    if (contract.Pending.Count == 0 || bundlePackageRoots.Count == 0)
+                        return;
+                    bool requested = Intent?.GetBooleanExtra(VerifyTextureVariantsIntentExtra, false) ?? false;
+                    string markerPath = global::System.IO.Path.Combine(noBackupPath, TextureVariantsVerifiedMarkerFile);
+                    string stamp = contract.ManifestSha256 + "|" + ReadPackageStamp().ToString(
+                        global::System.Globalization.CultureInfo.InvariantCulture);
+                    if (!requested && ReadVerifiedStamp(markerPath) == stamp)
                     {
-                        IReadOnlyList<string> files = source.GetFiles(bundlePackageRoots[rootIndex], ".bundle");
-                        for (int fileIndex = 0; fileIndex < files.Count; fileIndex++)
-                        {
-                            using global::System.IO.Stream? bundleStream = source.OpenRead(files[fileIndex]);
-                            if (bundleStream == null)
-                                continue;
-                            using var buffer = new global::System.IO.MemoryStream();
-                            bundleStream.CopyTo(buffer);
-                            using var bundle = global::XEngine.Runtime.AssetBundles.AssetBundle.LoadFromMemory(buffer.ToArray());
-                            if (!bundle.TryReadAssetPayload(textureGuid, out byte[] payload))
-                                continue;
-                            return new global::System.IO.MemoryStream(payload, writable: false);
-                        }
+                        global::Android.Util.Log.Info(
+                            "XEngine",
+                            "texture variants contract verified earlier for this package; deferred=" + contract.Pending.Count +
+                            " skipped=" + contract.Skipped);
+                        return;
                     }
-                    return null;
+                    if (!VerifyBundleTextureVariantsByDefault && !requested)
+                    {
+                        global::Android.Util.Log.Info(
+                            "XEngine",
+                            "texture variants contract deferred=" + contract.Pending.Count +
+                            " skipped=" + contract.Skipped + " (bundle verification is off; start with --ez " +
+                            VerifyTextureVariantsIntentExtra + " true to verify)");
+                        return;
+                    }
+
+                    var cancellation = new CancellationTokenSource();
+                    _textureVariantVerification = cancellation;
+                    Task.Run(() => VerifyBundleTextureVariants(
+                        source, packagedAssets, bundlePackageRoots, contract, markerPath, stamp, cancellation.Token));
                 }
+
+                private void VerifyBundleTextureVariants(
+                    IAssetStreamProvider source,
+                    IReadOnlyDictionary<string, long> packagedAssets,
+                    IReadOnlyList<string> bundlePackageRoots,
+                    TextureVariantContract contract,
+                    string markerPath,
+                    string stamp,
+                    CancellationToken cancellationToken)
+                {
+                    var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                    int bundles = 0;
+                    try
+                    {
+                        using SHA256 sha = SHA256.Create();
+                        for (int rootIndex = 0; rootIndex < bundlePackageRoots.Count && contract.Pending.Count > 0; rootIndex++)
+                        {
+                            IReadOnlyList<string> files = source.GetFiles(bundlePackageRoots[rootIndex], ".bundle");
+                            for (int fileIndex = 0; fileIndex < files.Count && contract.Pending.Count > 0; fileIndex++)
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                using global::XEngine.Runtime.AssetBundles.AssetBundle? bundle =
+                                    LoadBundleForVerification(source, files[fileIndex], packagedAssets);
+                                if (bundle == null)
+                                    continue;
+                                bundles++;
+                                for (int entryIndex = contract.Pending.Count - 1; entryIndex >= 0; entryIndex--)
+                                {
+                                    TextureVariantContractEntry entry = contract.Pending[entryIndex];
+                                    if (!bundle.TryReadAssetPayload(entry.Guid, out byte[] payload))
+                                        continue;
+                                    string actualHash = Convert.ToHexString(sha.ComputeHash(payload));
+                                    if (!string.Equals(actualHash, entry.ExpectedHash, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        throw new InvalidDataException(
+                                            "Android texture payload hash mismatch for " + entry.PayloadPath +
+                                            ": expected " + entry.ExpectedHash + ", got " + actualHash + ".");
+                                    }
+                                    contract.Verified++;
+                                    contract.Pending.RemoveAt(entryIndex);
+                                }
+                            }
+                        }
+
+                        TryWriteVerifiedStamp(markerPath, stamp);
+                        global::Android.Util.Log.Info(
+                            "XEngine",
+                            "texture variants contract verified=" + contract.Verified +
+                            " skipped=" + (contract.Skipped + contract.Pending.Count) +
+                            " bundles=" + bundles + " ms=" + stopwatch.ElapsedMilliseconds);
+                    }
+                    catch (Exception exception) when (exception is global::System.OperationCanceledException or global::System.ObjectDisposedException)
+                    {
+                        global::Android.Util.Log.Info("XEngine", "texture variants contract verification canceled");
+                    }
+                    catch (Exception exception)
+                    {
+                        global::Android.Util.Log.Error("XEngine", "texture variants contract failed: " + exception.Message);
+                        // A mismatched package still fails the launch, as it did when the check ran on
+                        // the UI thread.
+                        RunOnUiThread(() => throw exception);
+                    }
+                }
+
+                // The APK's write time changes with every install, so the marker is scoped to one install.
+                private long ReadPackageStamp()
+                {
+                    string? sourceDirectory = ApplicationContext?.ApplicationInfo?.SourceDir;
+                    return sourceDirectory != null && global::System.IO.File.Exists(sourceDirectory)
+                        ? global::System.IO.File.GetLastWriteTimeUtc(sourceDirectory).Ticks
+                        : 0L;
+                }
+
+                private static string ReadVerifiedStamp(string markerPath)
+                {
+                    try
+                    {
+                        return global::System.IO.File.ReadAllText(markerPath).Trim();
+                    }
+                    catch (Exception)
+                    {
+                        return string.Empty;
+                    }
+                }
+
+                // The marker only saves work on later launches; failing to write it is harmless.
+                private static void TryWriteVerifiedStamp(string markerPath, string stamp)
+                {
+                    try
+                    {
+                        global::System.IO.File.WriteAllText(markerPath, stamp);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+
+                // Package streams are forward-only and bundles need seeking, so buffer the bundle for
+                // the check. The bundle owns the buffer and releases it with the bundle.
+                private static global::XEngine.Runtime.AssetBundles.AssetBundle? LoadBundleForVerification(
+                    IAssetStreamProvider source,
+                    string path,
+                    IReadOnlyDictionary<string, long> packagedAssets)
+                {
+                    global::System.IO.Stream? stream = source.OpenRead(path);
+                    if (stream == null)
+                        return null;
+                    if (stream.CanSeek)
+                        return global::XEngine.Runtime.AssetBundles.AssetBundle.LoadFromStream(stream, ownsStream: true);
+                    using (stream)
+                    {
+                        var buffer = packagedAssets.TryGetValue(path, out long bytes) && bytes is > 0 and <= int.MaxValue
+                            ? new global::System.IO.MemoryStream(checked((int)bytes))
+                            : new global::System.IO.MemoryStream();
+                        stream.CopyTo(buffer);
+                        buffer.Position = 0;
+                        return global::XEngine.Runtime.AssetBundles.AssetBundle.LoadFromStream(buffer, ownsStream: true);
+                    }
+                }
+
+                private sealed class TextureVariantContract
+                {
+                    internal string ManifestSha256 = string.Empty;
+                    internal int Verified;
+                    internal int Skipped;
+                    internal readonly List<TextureVariantContractEntry> Pending = new();
+                }
+
+                private readonly record struct TextureVariantContractEntry(Guid Guid, string PayloadPath, string ExpectedHash);
 
                 private void DisposeAssetHost()
                 {
+                    // Stop the deferred bundle verification before its provider goes away.
+                    _textureVariantVerification?.Cancel();
                     _assetBackend?.Dispose();
                     _assetBackend = null;
                     _assetVfs?.Dispose();
                     _assetVfs = null;
                     _assetProvider = null;
+                    _textureVariantVerification?.Dispose();
+                    _textureVariantVerification = null;
                 }
 """;
     }

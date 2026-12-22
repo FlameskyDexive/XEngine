@@ -7,22 +7,7 @@ using XEngine.Vector;
 
 namespace XEngine.Clay.PostProcess;
 
-/// <summary>
-/// Generates per-vertex tangents from positions, normals and UV0 using the algorithm from
-/// Eric Lengyel's "Computing Tangent Space Basis Vectors for an Arbitrary Mesh".
-/// </summary>
-/// <remarks>
-/// Tangent stream layout matches MikkTSpace: <c>(tangent.xyz, bitangent_sign)</c>. The bitangent
-/// is reconstructed in the shader as <c>cross(normal, tangent.xyz) * tangent.w</c>.
-/// <para>
-/// The full MikkTSpace algorithm gives bit-exact results for mirrored UV islands and is preferred
-/// for authoring pipelines that pre-bake their tangents the same way. The Lengyel method used here
-/// produces visually correct results for typical game content and avoids the ~1500 lines of C
-/// from the reference. A future phase may swap in the MikkT port behind the same flag.
-/// </para>
-/// Skips meshes that have no UVs or no normals (tangents have no meaning without both) and meshes
-/// that already supply tangents.
-/// </remarks>
+/// <summary>Reference MikkTSpace, preserving authored tangents and splitting corner seams.</summary>
 internal sealed class CalcTangentSpaceStep : IPostProcess
 {
     public PostProcessFlags Flag => PostProcessFlags.CalcTangentSpace;
@@ -32,90 +17,73 @@ internal sealed class CalcTangentSpaceStep : IPostProcess
     {
         foreach (var mesh in scene.Meshes)
         {
-            if (mesh.Tangents is { Count: > 0 })
-                continue; // Source supplied tangents - keep them.
-
-            if (mesh.Normals is null || mesh.UVs[0] is null)
-                continue;
-            if ((mesh.PrimitiveKinds & PrimitiveKind.Triangle) == 0)
-                continue; // Tangent space only makes sense on triangulated meshes.
-
-            int vertexCount = mesh.Positions.Count;
-            var tan1 = new Float3[vertexCount];
-            var tan2 = new Float3[vertexCount];
-
-            var positions = mesh.Positions;
-            var normals = mesh.Normals;
-            var uvs = mesh.UVs[0]!;
-
-            foreach (var face in mesh.Faces)
-            {
-                if (face.Indices.Length != 3) continue;
-                int i1 = face.Indices[0];
-                int i2 = face.Indices[1];
-                int i3 = face.Indices[2];
-
-                Float3 v1 = positions[i1];
-                Float3 v2 = positions[i2];
-                Float3 v3 = positions[i3];
-
-                Float2 w1 = uvs[i1];
-                Float2 w2 = uvs[i2];
-                Float2 w3 = uvs[i3];
-
-                float x1 = v2.X - v1.X, x2 = v3.X - v1.X;
-                float y1 = v2.Y - v1.Y, y2 = v3.Y - v1.Y;
-                float z1 = v2.Z - v1.Z, z2 = v3.Z - v1.Z;
-
-                float s1 = w2.X - w1.X, s2 = w3.X - w1.X;
-                float t1 = w2.Y - w1.Y, t2 = w3.Y - w1.Y;
-
-                float denom = s1 * t2 - s2 * t1;
-                if (MathF.Abs(denom) < 1e-12f) continue;
-                float r = 1f / denom;
-
-                var sdir = new Float3(
-                    (t2 * x1 - t1 * x2) * r,
-                    (t2 * y1 - t1 * y2) * r,
-                    (t2 * z1 - t1 * z2) * r);
-                var tdir = new Float3(
-                    (s1 * x2 - s2 * x1) * r,
-                    (s1 * y2 - s2 * y1) * r,
-                    (s1 * z2 - s2 * z1) * r);
-
-                tan1[i1] += sdir;
-                tan1[i2] += sdir;
-                tan1[i3] += sdir;
-
-                tan2[i1] += tdir;
-                tan2[i2] += tdir;
-                tan2[i3] += tdir;
-            }
-
-            var result = new List<Float4>(vertexCount);
-            for (int i = 0; i < vertexCount; i++)
-            {
-                Float3 n = normals[i];
-                Float3 t = tan1[i];
-
-                // Gram-Schmidt orthogonalize: tangent_perp = normalize(t - n * (n.t)).
-                Float3 tangent = Normalize(t - n * Float3.Dot(n, t));
-                // Bitangent handedness from cross-product sign.
-                float w = (Float3.Dot(Float3.Cross(n, t), tan2[i]) < 0f) ? -1f : 1f;
-                result.Add(new Float4(tangent.X, tangent.Y, tangent.Z, w));
-            }
-
-            mesh.Tangents = result;
+            context.CancellationToken.ThrowIfCancellationRequested();
+            if (mesh.Tangents is { Count: > 0 } || mesh.Normals is null || mesh.UVs[0] is null ||
+                (mesh.PrimitiveKinds & PrimitiveKind.Triangle) == 0) continue;
+            Generate(mesh);
         }
-
-        _ = context;
     }
 
-    // Safe-normalize with a (1,0,0) fallback for a degenerate tangent (a zero tangent would break normal
-    // mapping); XEngine.Vector.Float3.Normalize falls back to Zero, so this stays local.
-    private static Float3 Normalize(Float3 v)
+    private static void Generate(IntermediateMesh mesh)
     {
-        float len = Float3.Length(v);
-        return len < 1e-12f ? new Float3(1f, 0f, 0f) : v / len;
+        int oldCount = mesh.Positions.Count;
+        var triangles = new List<uint>();
+        for (int i = 0; i < mesh.Faces.Count; i++)
+        {
+            var indices = mesh.Faces[i].Indices;
+            for (int c = 0; c < indices.Length; c++)
+                if ((uint)indices[c] >= oldCount) throw new ArgumentException("Mesh face index is outside the vertex stream.");
+            if (indices.Length == 3)
+                for (int c = 0; c < 3; c++) triangles.Add((uint)indices[c]);
+        }
+        if (triangles.Count == 0) return;
+        var result = TangentSpaceGenerator.Generate(mesh.Positions, mesh.Normals!, mesh.UVs[0]!, triangles);
+        T[] Remap<T>(IReadOnlyList<T> stream, int stride = 1) =>
+            TangentSpaceGenerator.Remap(stream, result.SourceVertices, oldCount, stride);
+
+        // Build and validate all streams/faces before publishing any part of the new mesh.
+        var positions = Remap(mesh.Positions);
+        var normals = new List<Float3>(Remap(mesh.Normals!));
+        var colors = mesh.Colors0 is null ? null : new List<Color>(Remap(mesh.Colors0));
+        var uv = new List<Float2>?[Mesh.MaxUVChannels];
+        for (int i = 0; i < uv.Length; i++)
+            if (mesh.UVs[i] is { } values) uv[i] = new(Remap(values));
+        if ((mesh.VertexJoints is null) != (mesh.VertexWeights is null))
+            throw new ArgumentException("Skin joints and weights must both be present.");
+        int[]? joints = mesh.VertexJoints is null ? null : Remap(mesh.VertexJoints, mesh.MaxInfluencesPerVertex);
+        float[]? weights = mesh.VertexWeights is null ? null : Remap(mesh.VertexWeights, mesh.MaxInfluencesPerVertex);
+        var shapes = new List<IntermediateBlendShape>(mesh.BlendShapes.Count);
+        for (int i = 0; i < mesh.BlendShapes.Count; i++)
+        {
+            var original = mesh.BlendShapes[i];
+            var shape = new IntermediateBlendShape { Name = original.Name, DefaultWeight = original.DefaultWeight };
+            for (int f = 0; f < original.Frames.Count; f++)
+            {
+                var frame = original.Frames[f];
+                shape.Frames.Add(new()
+                {
+                    Weight = frame.Weight, DeltaPositions = Remap(frame.DeltaPositions),
+                    DeltaNormals = frame.DeltaNormals is null ? null : Remap(frame.DeltaNormals),
+                    DeltaTangents = frame.DeltaTangents is null ? null : Remap(frame.DeltaTangents),
+                });
+            }
+            shapes.Add(shape);
+        }
+        var faces = new IntermediateFace[mesh.Faces.Count];
+        int corner = 0;
+        for (int i = 0; i < faces.Length; i++)
+        {
+            var face = mesh.Faces[i];
+            if (face.Indices.Length != 3) { faces[i] = face; continue; }
+            faces[i] = face.WithIndices([(int)result.Indices[corner], (int)result.Indices[corner+1], (int)result.Indices[corner+2]]);
+            corner += 3;
+        }
+        var tangents = new List<Float4>(result.Tangents);
+        mesh.Positions.Clear(); mesh.Positions.AddRange(positions);
+        mesh.Normals = normals; mesh.Tangents = tangents; mesh.Colors0 = colors;
+        for (int i = 0; i < uv.Length; i++) mesh.UVs[i] = uv[i];
+        mesh.VertexJoints = joints; mesh.VertexWeights = weights;
+        mesh.BlendShapes.Clear(); mesh.BlendShapes.AddRange(shapes);
+        for (int i = 0; i < faces.Length; i++) mesh.Faces[i] = faces[i];
     }
 }

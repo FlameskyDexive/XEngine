@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 
+using XEngine.Runtime.Rendering;
+
 namespace XEngine.Runtime;
 
 /// <summary>
@@ -46,6 +48,14 @@ public static class TagLayerManager
     ];
 
     /// <summary>
+    /// Named 2D sorting layers in canonical back-to-front order (synced with <see cref="SortingLayer"/>).
+    /// </summary>
+    public static List<SortingLayerEntry> sortingLayers =
+    [
+        new SortingLayerEntry(SortingLayer.DefaultId, SortingLayer.DefaultName, 0)
+    ];
+
+    /// <summary>
     /// Retrieves the tag name associated with the given index.
     /// </summary>
     /// <param name="index">The index of the tag to retrieve.</param>
@@ -76,6 +86,7 @@ public static class TagLayerManager
     /// <returns>The index of the tag, or -1 if the tag is not found.</returns>
     public static int GetTagIndex(string tag)
     {
+        if (string.IsNullOrEmpty(tag)) return -1;
         for (int i = 0; i < tags.Count; i++)
             if (tags[i].Equals(tag, StringComparison.OrdinalIgnoreCase))
                 return i;
@@ -128,5 +139,7 @@ public static class TagLayerManager
             "", "", "", "", "",
             "", "", ""
         ];
+
+        SortingLayer.ResetDefault();
     }
 }

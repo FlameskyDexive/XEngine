@@ -1,34 +1,48 @@
 Shader "Default/StandardAnisotropic"
 
+// Every keyword a stage of this shader reads has to be declared here: the pipeline only keeps the
+// per-mesh keywords this block names, so a shader that does not declare the skinning keywords never
+// gets a skinned variant and draws its meshes in the bind pose (on every backend). The combinations
+// are the ones a Metal Player compiles from this block; other backends compile what a build finds.
 Variants
 {
+    Variant("HAS_UV")
+    Variant("HAS_NORMALS")
     Variant("HAS_TANGENTS")
+    Variant("HAS_NORMALS", "HAS_UV")
+    Variant("HAS_TANGENTS", "HAS_NORMALS", "HAS_UV")
+    Variant("SKINNED", "HAS_BONEINDICES", "HAS_BONEWEIGHTS")
+    Variant("SKINNED", "HAS_BONEINDICES", "HAS_BONEWEIGHTS", "HAS_TANGENTS", "HAS_NORMALS", "HAS_UV")
 }
 
 Properties
 {
-    _MainTex ("Albedo", Texture2D) = "white"
-    _MainColor ("Tint", Color) = (1.0, 1.0, 1.0, 1.0)
-    _Tiling ("Tiling", Vector2) = (1.0, 1.0)
-    _Offset ("Offset", Vector2) = (0.0, 0.0)
+    // Unity 7's Render Face and Cast Shadows surface options; see Default/Standard.
+    [HideInInspector] _Cull ("Render Face", Float) = 2.0
+    [HideInInspector] _CastShadows ("Cast Shadows", Float) = 1.0
 
-    _NormalTex ("Normal", Texture2D) = "normal"
-
-    _SurfaceTex ("Surface (AO, Roughness, Metallicness)", Texture2D) = "surface"
-
-    _EmissionTex ("Emission", Texture2D) = "emission"
+    [Foldout(Surface Inputs)]
+    [MainTexture] _MainTex ("Base Map", Texture2D) = "white"
+    [HideInInspector] _Tiling ("Tiling", Vector2) = (1.0, 1.0)
+    [HideInInspector] _Offset ("Offset", Vector2) = (0.0, 0.0)
+    [MainColor] _MainColor ("Base Color", Color) = (1.0, 1.0, 1.0, 1.0)
+    _AlphaCutoff ("Alpha Cutoff", Range(0.0, 1.0)) = 0.5
+    // These maps share the base map's UVs, so they take no tiling / offset of their own.
+    [Normal][NoScaleOffset] _NormalTex ("Normal Map", Texture2D) = "normal"
+    // R = occlusion, G = roughness, B = metallic.
+    [NoScaleOffset] _SurfaceTex ("Surface Map (R Occlusion, G Roughness, B Metallic)", Texture2D) = "surface"
+    [NoScaleOffset] _EmissionTex ("Emission Map", Texture2D) = "emission"
     _EmissionIntensity ("Emission Intensity", Float) = 1.0
 
-    _AlphaCutoff ("Alpha Cutoff", Float) = 0.5
-
-    _Anisotropy ("Anisotropy", Float) = 0.5
-    _AnisoDirectionMap ("Anisotropy Direction (RG)", Texture2D) = "normal"
+    [Foldout(Anisotropy)]
+    _Anisotropy ("Anisotropy", Range(0.0, 1.0)) = 0.5
+    [Normal][NoScaleOffset] _AnisoDirectionMap ("Anisotropy Direction (RG)", Texture2D) = "normal"
 }
 
 Pass "StandardAniso"
 {
     Tags { "RenderOrder" = "Opaque" }
-    Cull Back
+    Cull [_Cull]
 
 	GLSLPROGRAM
 
@@ -187,6 +201,12 @@ Pass "StandardAniso"
 				float2 vertexTexCoord0 : TEXCOORD0;
 				float3 vertexNormal : NORMAL;
 				float4 vertexTangent : TANGENT;
+#ifdef HAS_BONEINDICES
+				uint4 vertexBoneIndices : BLENDINDICES;
+#endif
+#ifdef HAS_BONEWEIGHTS
+				float4 vertexBoneWeights : BLENDWEIGHT;
+#endif
 			};
 
 			struct VSOutput
@@ -203,12 +223,22 @@ Pass "StandardAniso"
 			VSOutput main(VSInput input)
 			{
 				VSOutput o;
-				o.position = TransformClip(input.vertexPosition);
+				float3 objectPos = input.vertexPosition;
+				float3 objectNormal = input.vertexNormal;
+				float3 objectTangent = input.vertexTangent.xyz;
+				// Skinned in object space by the bone palette, as the GLSL TransformClip /
+				// TransformPosition / TransformDirection do; what follows is the unskinned path.
+#if defined(SKINNED) && defined(HAS_BONEINDICES) && defined(HAS_BONEWEIGHTS)
+				objectPos = XSkinPosition(objectPos, input.vertexBoneIndices, input.vertexBoneWeights).xyz;
+				objectNormal = XSkinNormal(objectNormal, input.vertexBoneIndices, input.vertexBoneWeights);
+				objectTangent = XSkinNormal(objectTangent, input.vertexBoneIndices, input.vertexBoneWeights);
+#endif
+				o.position = TransformClip(objectPos);
 				o.texCoord0 = input.vertexTexCoord0 * _Tiling + _Offset;
-				o.worldPos = TransformPosition(input.vertexPosition);
+				o.worldPos = TransformPosition(objectPos);
 				o.vColor = GetInstanceColor();
-				o.vNormal = TransformDirection(input.vertexNormal);
-				o.vTangent = TransformDirection(input.vertexTangent.xyz);
+				o.vNormal = TransformDirection(objectNormal);
+				o.vTangent = TransformDirection(objectTangent);
 				o.vBitangent = cross(o.vTangent, o.vNormal) * input.vertexTangent.w;
 				return o;
 			}
@@ -268,7 +298,7 @@ Pass "StandardAniso"
 Pass "Prepass"
 {
     Tags { "LightMode" = "Prepass" }
-    Cull Back
+    Cull [_Cull]
     ZWrite On
 
 	GLSLPROGRAM
@@ -353,6 +383,7 @@ Pass "Prepass"
 				float2 _Offset;
 				float4 _MainColor;
 				float _AlphaCutoff;
+				float _AlphaClip;
 			};
 
 			struct VSInput
@@ -361,6 +392,12 @@ Pass "Prepass"
 				float2 vertexTexCoord0 : TEXCOORD0;
 				float3 vertexNormal : NORMAL;
 				float4 vertexTangent : TANGENT;
+#ifdef HAS_BONEINDICES
+				uint4 vertexBoneIndices : BLENDINDICES;
+#endif
+#ifdef HAS_BONEWEIGHTS
+				float4 vertexBoneWeights : BLENDWEIGHT;
+#endif
 			};
 
 			struct VSOutput
@@ -377,14 +414,24 @@ Pass "Prepass"
 			VSOutput main(VSInput input)
 			{
 				VSOutput o;
-				o.position = TransformClip(input.vertexPosition);
-				o.vNormal = TransformDirection(input.vertexNormal);
-				o.vTangent = TransformDirection(input.vertexTangent.xyz);
+				float3 objectPos = input.vertexPosition;
+				float3 objectNormal = input.vertexNormal;
+				float3 objectTangent = input.vertexTangent.xyz;
+				// Skinned in object space by the bone palette (the GLSL path does the same inside its
+				// TransformClip / TransformDirection); motion vectors start from the skinned position too.
+#if defined(SKINNED) && defined(HAS_BONEINDICES) && defined(HAS_BONEWEIGHTS)
+				objectPos = XSkinPosition(objectPos, input.vertexBoneIndices, input.vertexBoneWeights).xyz;
+				objectNormal = XSkinNormal(objectNormal, input.vertexBoneIndices, input.vertexBoneWeights);
+				objectTangent = XSkinNormal(objectTangent, input.vertexBoneIndices, input.vertexBoneWeights);
+#endif
+				o.position = TransformClip(objectPos);
+				o.vNormal = TransformDirection(objectNormal);
+				o.vTangent = TransformDirection(objectTangent);
 				o.vBitangent = cross(o.vTangent, o.vNormal) * input.vertexTangent.w;
 				o.texCoord0 = input.vertexTexCoord0 * _Tiling + _Offset;
-				float4 worldPos = mul(GetModelMatrix(), float4(input.vertexPosition, 1.0));
+				float4 worldPos = mul(GetModelMatrix(), float4(objectPos, 1.0));
 				o.vCurrClipNJ = mul(XENGINE_MATRIX_VP_NONJITTERED, worldPos);
-				float4 prevWorldPos = mul(XENGINE_MATRIX_M_PREVIOUS, float4(input.vertexPosition, 1.0));
+				float4 prevWorldPos = mul(XENGINE_MATRIX_M_PREVIOUS, float4(objectPos, 1.0));
 				o.vPrevClip = mul(XENGINE_MATRIX_VP_PREVIOUS, prevWorldPos);
 				return o;
 			}
@@ -400,6 +447,7 @@ Pass "Prepass"
 				float2 _Offset;
 				float4 _MainColor;
 				float _AlphaCutoff;
+				float _AlphaClip;
 			};
 
 			Texture2D _MainTex : register(t0);
@@ -429,7 +477,7 @@ Pass "Prepass"
 			PSOutput main(PSInput input)
 			{
 				PSOutput o;
-				if (_AlphaCutoff > 0.0)
+				if (_AlphaClip > 0.5 && _AlphaCutoff > 0.0)
 				{
 					float alpha = _MainTex.Sample(_MainTexSampler, input.texCoord0).a * _MainColor.a;
 					if (alpha < _AlphaCutoff)
@@ -449,7 +497,7 @@ Pass "Prepass"
 Pass "GiAlbedo"
 {
     Tags { "LightMode" = "GiAlbedo" }
-    Cull Back
+    Cull [_Cull]
     ZWrite On
 
     GLSLPROGRAM
@@ -517,6 +565,12 @@ Pass "GiAlbedo"
 			{
 				float3 vertexPosition : POSITION;
 				float2 vertexTexCoord0 : TEXCOORD0;
+#ifdef HAS_BONEINDICES
+				uint4 vertexBoneIndices : BLENDINDICES;
+#endif
+#ifdef HAS_BONEWEIGHTS
+				float4 vertexBoneWeights : BLENDWEIGHT;
+#endif
 			};
 
 			struct VSOutput
@@ -529,7 +583,12 @@ Pass "GiAlbedo"
 			VSOutput main(VSInput input)
 			{
 				VSOutput o;
-				o.position = TransformClip(input.vertexPosition);
+				float3 objectPos = input.vertexPosition;
+				// Skinned in object space by the bone palette, as the GLSL TransformClip does.
+#if defined(SKINNED) && defined(HAS_BONEINDICES) && defined(HAS_BONEWEIGHTS)
+				objectPos = XSkinPosition(objectPos, input.vertexBoneIndices, input.vertexBoneWeights).xyz;
+#endif
+				o.position = TransformClip(objectPos);
 				o.texCoord0 = input.vertexTexCoord0 * _Tiling + _Offset;
 				o.vColor = GetInstanceColor();
 				return o;
@@ -576,7 +635,7 @@ Pass "GiAlbedo"
 Pass "ShadowCaster"
 {
     Tags { "LightMode" = "ShadowCaster" }
-    Cull Back
+    Cull [_Cull]
 
 	GLSLPROGRAM
 
@@ -592,7 +651,7 @@ Pass "ShadowCaster"
 
 			void main()
 			{
-				gl_Position = TransformClip(vertexPosition);
+				gl_Position = ApplyShadowPancakeClamp(TransformClip(vertexPosition));
 				texCoord0 = vertexTexCoord0 * _Tiling + _Offset;
 			}
 		}
@@ -603,12 +662,17 @@ Pass "ShadowCaster"
 
 			in vec2 texCoord0;
 			uniform sampler2D _MainTex;
+			uniform vec4 _MainColor;
 			uniform float _AlphaCutoff;
+			uniform float _AlphaClip;
 
 			void main()
 			{
-				if (texture(_MainTex, texCoord0).a < _AlphaCutoff)
-				    discard;
+				if (_AlphaClip > 0.5 && _AlphaCutoff > 0.0)
+				{
+				    float alpha = texture(_MainTex, texCoord0).a * _MainColor.a;
+				    if (alpha < _AlphaCutoff) discard;
+				}
                 gl_FragDepth = gl_FragCoord.z;
 			}
 		}
@@ -625,12 +689,19 @@ Pass "ShadowCaster"
 				float2 _Offset;
 				float4 _MainColor;
 				float _AlphaCutoff;
+				float _AlphaClip;
 			};
 
 			struct VSInput
 			{
 				float3 vertexPosition : POSITION;
 				float2 vertexTexCoord0 : TEXCOORD0;
+#ifdef HAS_BONEINDICES
+				uint4 vertexBoneIndices : BLENDINDICES;
+#endif
+#ifdef HAS_BONEWEIGHTS
+				float4 vertexBoneWeights : BLENDWEIGHT;
+#endif
 			};
 
 			struct VSOutput
@@ -642,7 +713,12 @@ Pass "ShadowCaster"
 			VSOutput main(VSInput input)
 			{
 				VSOutput o;
-				o.position = TransformClip(input.vertexPosition);
+				float3 objectPos = input.vertexPosition;
+				// Skinned in object space by the bone palette, as the GLSL TransformClip does.
+#if defined(SKINNED) && defined(HAS_BONEINDICES) && defined(HAS_BONEWEIGHTS)
+				objectPos = XSkinPosition(objectPos, input.vertexBoneIndices, input.vertexBoneWeights).xyz;
+#endif
+				o.position = ApplyShadowPancakeClamp(TransformClip(objectPos));
 				o.texCoord0 = input.vertexTexCoord0 * _Tiling + _Offset;
 				return o;
 			}
@@ -656,6 +732,7 @@ Pass "ShadowCaster"
 				float2 _Offset;
 				float4 _MainColor;
 				float _AlphaCutoff;
+				float _AlphaClip;
 			};
 
 			Texture2D _MainTex : register(t0);
@@ -669,7 +746,7 @@ Pass "ShadowCaster"
 
 			void main(PSInput input)
 			{
-				if (_AlphaCutoff > 0.0)
+				if (_AlphaClip > 0.5 && _AlphaCutoff > 0.0)
 				{
 					float alpha = _MainTex.Sample(_MainTexSampler, input.texCoord0).a * _MainColor.a;
 					if (alpha < _AlphaCutoff)

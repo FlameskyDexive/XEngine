@@ -64,8 +64,10 @@ namespace XEngine.Scribe
 
         internal struct DrawQuad
         {
+            public int CharIndex;
             public float X0, Y0, X1, Y1; // corner offsets relative to the draw origin
-            public float U0, V0, U1, V1; // atlas UVs
+            public float U0, V0, U1, V1; // atlas UVs (+2.0 encoded when IsPixelCoverage)
+            public bool IsPixelCoverage;
         }
 
         public TextLayout()

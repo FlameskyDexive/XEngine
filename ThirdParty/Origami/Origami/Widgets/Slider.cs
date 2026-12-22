@@ -85,7 +85,7 @@ public readonly struct SliderThumbContext
 /// <see cref="NumericFieldBuilder{T}"/> on the right. Tooltip during drag floats above the
 /// thumb on <see cref="Layer.Topmost"/>.</para>
 /// </remarks>
-public sealed class SliderBuilder<T> where T : struct, INumber<T>
+public sealed partial class SliderBuilder<T> where T : struct, INumber<T>
 {
     private static readonly object s_sliderPaintSource = new();
     private static readonly bool s_isDecimal = typeof(T) == typeof(decimal);
@@ -130,6 +130,7 @@ public sealed class SliderBuilder<T> where T : struct, INumber<T>
 
     private Action? _onDragStart;
     private Action? _onDragEnd;
+    private Action<Paper, T>? _keyboardInput;
 
     private Action<Canvas, SliderTrackContext>? _customTrack;
     private Action<Canvas, SliderThumbContext>? _customThumb;
@@ -237,6 +238,8 @@ public sealed class SliderBuilder<T> where T : struct, INumber<T>
     public SliderBuilder<T> WheelStep(T step) { _wheelStep = step; return this; }
     public SliderBuilder<T> KeyboardStep(T step) { _keyboardStep = step; return this; }
     public SliderBuilder<T> KeyboardPageStep(T step) { _keyboardPageStep = step; return this; }
+    /// <summary>Replace focused keyboard input for a specialized control. Pointer/drag behavior is unchanged.</summary>
+    public SliderBuilder<T> KeyboardInput(Action<Paper, T> handler) { _keyboardInput = handler; return this; }
 
     // ── Validation ─────────────────────────────────────────────────────
 
@@ -293,7 +296,13 @@ public sealed class SliderBuilder<T> where T : struct, INumber<T>
                     .Width(UnitValue.Stretch())
                     .Height(trackRowH);
 
-                if (interactive)
+                if (_skin == null)
+                    _paper.GetElementStorage<SkinBinding?>(trackBuilder._handle, SkinBindingKey)?.Cancel();
+                if (_skin != null)
+                {
+                    ConfigureSkin(trackBuilder, clampedValue, interactive);
+                }
+                else if (interactive)
                 {
                     trackBuilder.TabIndex(0);
                     trackBuilder.Cursor(PaperCursor.Grab).CursorDragging(PaperCursor.Grabbing);
@@ -338,7 +347,10 @@ public sealed class SliderBuilder<T> where T : struct, INumber<T>
 
                     // Keyboard while focused.
                     if (interactive && _paper.IsElementFocused(trackHandle.Data.ID))
-                        HandleKeyboard(clampedValue);
+                    {
+                        if (_keyboardInput != null) _keyboardInput(_paper, clampedValue);
+                        else HandleKeyboard(clampedValue);
+                    }
 
                     bool isDragging = interactive && _paper.GetElementStorage(trackHandle, KeyDragging, false);
                     // We can't read hover state here without another query; we'll wire it in the Draw closure
@@ -419,6 +431,7 @@ public sealed class SliderBuilder<T> where T : struct, INumber<T>
     private void PaintTrack(double valueT, float rowH, bool isDragging, bool isHovered, bool interactive,
         OrigamiRamp ramp, OrigamiRamp ink, OrigamiMetrics metrics, XEngine.Scribe.FontFile? font)
     {
+        if (_skin != null) { PaintSkin(valueT, isHovered, interactive); return; }
         // Snapshot per-frame state for the closure.
         bool vertical = _vertical;
         bool bipolar = _bipolar;

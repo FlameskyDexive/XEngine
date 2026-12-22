@@ -35,8 +35,17 @@ public readonly struct ResolvedBuildOptions
     public static ResolvedBuildOptions From(BuildSettings settings, string? outputOverride = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        return From(settings, BuildProfileRegistry.GetActive(settings)?.Profile, outputOverride);
+    }
 
-        BuildProfile? profile = BuildProfileRegistry.GetActive(settings)?.Profile;
+    /// <summary>
+    /// Fold an explicit <paramref name="profile"/> (or null for shared defaults only) over
+    /// <paramref name="settings"/> without consulting <see cref="BuildSettings.ActiveProfileGuid"/>.
+    /// </summary>
+    public static ResolvedBuildOptions From(BuildSettings settings, BuildProfile? profile, string? outputOverride = null)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
         string inherited = profile?.ResolveOutputDirectory(settings) ?? settings.OutputDirectory;
         string output = !string.IsNullOrWhiteSpace(outputOverride) ? outputOverride.Trim() : inherited;
 

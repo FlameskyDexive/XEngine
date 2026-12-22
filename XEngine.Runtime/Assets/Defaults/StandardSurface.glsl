@@ -11,10 +11,33 @@
 #ifndef STANDARD_SURFACE
 #define STANDARD_SURFACE
 
+// Fragment-stage budget at link time, including the tangent variant. Keep all six
+// material maps, four BVH textures, both shadows, baked GI and three IBL textures.
+// On small GL devices the BVH replaces clustering and ambient replaces probe GI.
+#ifndef XENGINE_FRAGMENT_TEXTURE_UNITS
+#define XENGINE_FRAGMENT_TEXTURE_UNITS 22
+#endif
+#if XENGINE_FRAGMENT_TEXTURE_UNITS < 22
+#undef XENGINE_CLUSTERED_LIGHTS
+#endif
+#if XENGINE_FRAGMENT_TEXTURE_UNITS < 18
+#define XENGINE_NO_LIGHT_COOKIES
+#endif
+
 #include "XEngineCG"
 #include "Lighting"
 #include "ShaderLibrary/ImageBasedLighting"
+#if XENGINE_FRAGMENT_TEXTURE_UNITS >= 21
 #include "ShaderLibrary/GiProbes"
+#else
+vec3 SampleScreenSpaceIrradiance(vec2 screenPosition) { return vec3(0.0); }
+#endif
+
+// Opaque Standard opts in; unmigrated shared consumers retain their existing path.
+#ifdef XENGINE_STANDARD_COLOR_SAMPLING
+uniform float _MainTex_SrgbDecode;
+uniform float _EmissionTex_SrgbDecode;
+#endif
 
 // --- Baked GI, selected per-object by _GIMode ---
 //   0 = realtime ambient (CalculateAmbient), 1 = baked lightmap (RGBM), 2 = light-probe SH,
@@ -23,6 +46,10 @@
 // (lightmapped statics); the xengine_SH* uniforms (in Lighting) are per-object (probe-lit dynamics).
 uniform int _GIMode;
 uniform sampler2D _Lightmap;
+#if XENGINE_FRAGMENT_TEXTURE_UNITS >= 24
+uniform sampler2D _LightmapDir;
+uniform sampler2D _ShadowMask;
+#endif
 uniform vec4 _LightmapScaleOffset;
 // Which UV set the lightmap was baked into: 1 = UV2 (dedicated), 0 = UV0 (primary, fallback for
 // meshes without UV2). Matches LightmapBakeService's per-mesh fallback.
@@ -30,16 +57,55 @@ uniform int _LightmapUV;
 
 vec3 DecodeRGBM(vec4 rgbm) { return rgbm.rgb * (rgbm.a * 8.0); }
 
-vec3 CalculateGI(vec3 worldPos, vec3 worldNormal, vec2 lightmapUV2, vec2 uv0)
+vec2 ResolveLightmapUV(vec2 lightmapUV2, vec2 uv0, vec4 instanceLightmapScaleOffset)
+{
+    int uvMode = abs(_LightmapUV);
+    vec2 base = (uvMode == 1) ? lightmapUV2 : uv0;
+    vec4 scaleOffset = _LightmapScaleOffset;
+#ifdef GPU_INSTANCING
+    scaleOffset = instanceLightmapScaleOffset;
+#endif
+    return base * scaleOffset.xy + scaleOffset.zw;
+}
+
+float SampleBakedShadowMask(vec2 lightmapUV2, vec2 uv0, vec4 instanceLightmapScaleOffset)
+{
+#if XENGINE_FRAGMENT_TEXTURE_UNITS >= 24
+    if (_GIMode != 1 || !XEngineHasShadowMask(_BakedLightingFlags))
+        return 1.0;
+    vec2 lmUV = ResolveLightmapUV(lightmapUV2, uv0, instanceLightmapScaleOffset);
+    return texture(_ShadowMask, lmUV).r;
+#else
+    return 1.0;
+#endif
+}
+
+vec3 CalculateGI(vec3 worldPos, vec3 worldNormal, vec2 lightmapUV2, vec2 uv0,
+                 vec4 instanceLightmapScaleOffset)
 {
     if (_GIMode == 1)
     {
-        vec2 base = (_LightmapUV == 1) ? lightmapUV2 : uv0;
-        vec2 lmUV = base * _LightmapScaleOffset.xy + _LightmapScaleOffset.zw;
-        return DecodeRGBM(texture(_Lightmap, lmUV)); // baked irradiance (linear)
+        vec2 lmUV = ResolveLightmapUV(lightmapUV2, uv0, instanceLightmapScaleOffset);
+        vec4 lightmapSample = texture(_Lightmap, lmUV);
+        vec3 bakedGI = (_LightmapUV < 0) ? lightmapSample.rgb : DecodeRGBM(lightmapSample);
+#if XENGINE_FRAGMENT_TEXTURE_UNITS >= 24
+        if (XEngineHasDirectionalLightmap(_BakedLightingFlags))
+        {
+            vec4 dirTex = texture(_LightmapDir, lmUV);
+            bakedGI = XEngineDecodeDirectionalLightmap(bakedGI, dirTex, worldNormal);
+        }
+#endif
+        if (XEngineGetMixedLightingMode(_BakedLightingFlags) == 3 && _DirectionalLightShadowEnabled != 0)
+        {
+            float rtShadow = SampleDirectionalShadow(worldPos, worldNormal);
+            float shadowFade = ComputeShadowFade(worldPos);
+            bakedGI = XEngineApplySubtractiveShadow(bakedGI, rtShadow, shadowFade, _SubtractiveShadowColor.rgb, _BakedLightingFlags);
+        }
+        return bakedGI;
     }
     if (_GIMode == 2)
         return ShadeSH9(worldNormal);               // light-probe SH
+#if XENGINE_FRAGMENT_TEXTURE_UNITS >= 21
     if (_GIMode == 3)
     {
         // Dynamic probe volume. A small ambient floor keeps un-converged probes and points
@@ -47,8 +113,14 @@ vec3 CalculateGI(vec3 worldPos, vec3 worldNormal, vec2 lightmapUV2, vec2 uv0)
         return max(SampleGiProbes(worldPos, worldNormal),
                    CalculateAmbient(worldNormal) * _AmbientStrength * 0.25);
     }
+#endif
 
     return CalculateAmbient(worldNormal) * _AmbientStrength;
+}
+
+vec3 CalculateGI(vec3 worldPos, vec3 worldNormal, vec2 lightmapUV2, vec2 uv0)
+{
+    return CalculateGI(worldPos, worldNormal, lightmapUV2, uv0, _LightmapScaleOffset);
 }
 
 // Full Standard PBR surface with POM and translucency support.
@@ -73,7 +145,8 @@ vec4 StandardSurface(
     float scatteringPower,
     float scatteringDistortion,
     float scatteringScale,
-    vec2 lightmapUV2)
+    vec2 lightmapUV2,
+    vec4 instanceLightmapScaleOffset)
 {
     vec2 finalUV = uv;
 
@@ -95,8 +168,15 @@ vec4 StandardSurface(
 #endif
 
     // --- Albedo ---
-    vec4 albedo = texture(albedoTex, finalUV) * vertColor * mainColor;
+    vec4 albedo = texture(albedoTex, finalUV);
+#ifdef XENGINE_STANDARD_COLOR_SAMPLING
+    albedo.rgb = DecodeColorTexture(albedo.rgb, _MainTex_SrgbDecode);
+    albedo *= vertColor * mainColor;
+    vec3 baseColor = albedo.rgb;
+#else
+    albedo *= vertColor * mainColor;
     vec3 baseColor = gammaToLinearSpace(albedo.rgb);
+#endif
 
     // --- Normal mapping ---
     vec3 worldNormal = ApplyNormalMap(normalTex, finalUV, normal, tangent, bitangent);
@@ -113,17 +193,29 @@ vec4 StandardSurface(
     float translucency = transOcc.b * translucencyStrength;
 
     // --- Emission ---
-    vec3 emission = texture(emissionTex, finalUV).rgb * emissionIntensity;
+    vec3 emission = vec3(0.0);
+    if (emissionIntensity > 0.0)
+    {
+        emission = texture(emissionTex, finalUV).rgb;
+#ifdef XENGINE_STANDARD_COLOR_SAMPLING
+        emission = DecodeColorTexture(emission, _EmissionTex_SrgbDecode);
+#endif
+        emission *= emissionIntensity;
+    }
 
     // --- Forward PBR lighting + translucency (single pass, shared attenuation/shadow) ---
     vec3 viewDir = normalize(_WorldSpaceCameraPos.xyz - worldPos);
-    vec3 lighting = CalculateForwardLighting(worldPos, worldNormal, viewDir,
-                                             baseColor, metallic, roughness, ao,
-                                             translucency, scatteringPower,
-                                             scatteringDistortion, scatteringScale);
+    float bakedShadowMask = SampleBakedShadowMask(lightmapUV2, uv, instanceLightmapScaleOffset);
+    bool suppressDirectional = (_GIMode == 1 && XEngineGetMixedLightingMode(_BakedLightingFlags) == 3);
+    vec3 lighting = CalculateForwardLightingWithShadowMask(worldPos, worldNormal, viewDir,
+                                                           baseColor, metallic, roughness, ao,
+                                                           translucency, scatteringPower,
+                                                           scatteringDistortion, scatteringScale,
+                                                           bakedShadowMask, suppressDirectional);
 
     // --- Ambient / baked GI + Fog ---
-    vec3 ambientLight = CalculateGI(worldPos, worldNormal, lightmapUV2, uv) * ao;
+    vec3 ambientLight = CalculateGI(worldPos, worldNormal, lightmapUV2, uv,
+        instanceLightmapScaleOffset) * ao;
 
     // Diffuse ambient (non-metals only, metals have no diffuse)
     vec3 diffuseColor = baseColor * (1.0 - metallic);
@@ -142,7 +234,13 @@ vec4 StandardSurface(
         worldPos, worldNormal, viewDir, F0, roughness);
 
     vec3 ambient = ambientDiffuse + ambientSpecular;
-    vec3 color = ApplyFog(ambient + lighting + emission, worldPos);
+    vec3 color = ambient + lighting + emission;
+    color += SampleScreenSpaceIrradiance(gl_FragCoord.xy) * baseColor * ao;
+    #ifdef XENGINE_SURFACE_ALPHA
+    // A shader with Unity's blending modes adjusts the lit colour by the alpha before the fog.
+    color = XEngineSurfaceAlpha(color, albedo.a);
+    #endif
+    color = ApplyFog(color, worldPos);
 
     return vec4(color, albedo.a);
 }

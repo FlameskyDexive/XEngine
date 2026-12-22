@@ -20,7 +20,7 @@ XEngine already has a URP-style `Volume` + `.volumeprofile` path (Bloom / Tonema
 
 | | Built-in Volume | This package |
 | --- | --- | --- |
-| Camera | `UniversalAdditionalCameraData.RenderPostProcessing` | `PostProcessLayer` |
+| Camera | `StandardAdditionalCameraData.RenderPostProcessing` | `PostProcessLayer` |
 | Scene blend | `Volume` | `PostProcessVolume` |
 | Asset | `.volumeprofile` | `.postprofile` |
 | Settings | `VolumeComponent` | `PostProcessEffectSettings` + `ParameterOverride` |

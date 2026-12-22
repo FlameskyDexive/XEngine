@@ -1,5 +1,16 @@
 # XEngine patches to Clay (model import: glTF/GLB/FBX/OBJ)
 
+## Nominal animation frame rate (2026-10-30)
+
+`AnimationClip.FrameRate` and `IntermediateAnimation.FrameRate` retain the declared
+nominal source FPS through `SceneBaker`. `FbxFrameRate` reads GlobalSettings
+TimeMode and, only for custom mode, CustomFrameRate. Default, missing, invalid or
+unsupported declarations stay unknown (0); glTF remains unknown. Key timestamps
+and KTime conversion stay unchanged. Fractional broadcast modes retain nominal
+rates; this does not implement SMPTE/drop-frame timecode or change curve sampling.
+Runtime adapter, serialization/extraction and three-RHI Inspector evidence live
+under `docs/superpowers/evidence/unity7-editor-alignment/animation-frame-rate/2026-10-30/`.
+
 ## Skin influence selection (2026-10-13)
 
 `Clay/PostProcess/LimitBoneWeightsStep.cs` scans the complete source stride

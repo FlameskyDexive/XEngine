@@ -111,6 +111,18 @@ namespace XEngine.Vector
         public static Frustum FromMatrix(Float4x4 viewProjectionMatrix)
         {
             var planes = new Plane[6];
+            FillFromMatrix(viewProjectionMatrix, planes);
+            return new Frustum { Planes = planes };
+        }
+
+        /// <summary>
+        /// Extracts the 6 frustum planes from a view-projection matrix directly into an existing
+        /// 6-element plane array without allocating on the heap.
+        /// </summary>
+        public static void FillFromMatrix(Float4x4 viewProjectionMatrix, Plane[] planes)
+        {
+            if (planes == null || planes.Length < 6)
+                throw new ArgumentException("Target plane array must have length >= 6.", nameof(planes));
 
             // Extract planes from matrix (Gribb/Hartmann method)
             // For column-major matrix: Row i = (c0[i], c1[i], c2[i], c3[i])
@@ -174,8 +186,6 @@ namespace XEngine.Vector
             planes[3] = new Plane(rightNormal, -rightD);
             planes[4] = new Plane(topNormal, -topD);
             planes[5] = new Plane(bottomNormal, -bottomD);
-
-            return new Frustum(planes);
         }
 
         /// <summary>

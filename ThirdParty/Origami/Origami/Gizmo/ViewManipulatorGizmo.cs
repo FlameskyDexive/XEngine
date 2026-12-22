@@ -93,6 +93,8 @@ public class ViewManipulatorGizmo
     {
         newCamForward = _camForward;
         toggleOrtho = false;
+        // Hover is per-frame pointer state; stale hover would keep blocking camera navigation.
+        _isHovering = false;
 
         float width = (float)_rect.Size.X;
         float height = (float)_rect.Size.Y;

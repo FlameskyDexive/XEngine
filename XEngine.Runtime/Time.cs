@@ -1,6 +1,7 @@
 ﻿// This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
 using System.Collections.Generic;
 
 using Stopwatch = System.Diagnostics.Stopwatch;
@@ -25,11 +26,25 @@ public class TimeData
     public float TimeScale = 1f;
     public float TimeSmoothFactor = .25f;
 
-    public void Update()
-    {
-        _stopwatch ??= Stopwatch.StartNew();
+    public void Update() => UpdateFromDelta(null);
 
-        float dt = (float)_stopwatch.Elapsed.TotalMilliseconds / 1000.0f;
+    /// <summary>Advances time by an explicit delta for deterministic replay and capture.</summary>
+    public void Update(float deltaSeconds) => UpdateFromDelta(deltaSeconds);
+
+    private void UpdateFromDelta(float? fixedDeltaSeconds)
+    {
+        float dt;
+        if (fixedDeltaSeconds.HasValue)
+        {
+            if (fixedDeltaSeconds.Value <= 0f || float.IsNaN(fixedDeltaSeconds.Value) || float.IsInfinity(fixedDeltaSeconds.Value))
+                throw new ArgumentOutOfRangeException(nameof(fixedDeltaSeconds), "Fixed delta must be finite and greater than zero.");
+            dt = fixedDeltaSeconds.Value;
+        }
+        else
+        {
+            _stopwatch ??= Stopwatch.StartNew();
+            dt = (float)_stopwatch.Elapsed.TotalMilliseconds / 1000.0f;
+        }
 
         FrameCount++;
 
@@ -42,7 +57,8 @@ public class TimeData
         SmoothUnscaledDeltaTime += (dt - SmoothUnscaledDeltaTime) * TimeSmoothFactor;
         SmoothDeltaTime = SmoothUnscaledDeltaTime * TimeScale;
 
-        _stopwatch.Restart();
+        if (!fixedDeltaSeconds.HasValue)
+            _stopwatch!.Restart();
     }
 }
 

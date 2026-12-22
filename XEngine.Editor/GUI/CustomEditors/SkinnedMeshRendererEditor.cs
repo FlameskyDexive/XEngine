@@ -24,7 +24,14 @@ namespace XEngine.Editor.Inspector;
 public partial class SkinnedMeshRendererEditor : CustomEditor
 {
     private static readonly System.Collections.Generic.HashSet<string> s_referenceFields = new()
-        { nameof(SkinnedMeshRenderer.RootBonePath), nameof(SkinnedMeshRenderer.SharedMesh), nameof(SkinnedMeshRenderer.Materials) };
+    {
+        nameof(SkinnedMeshRenderer.RootBonePath),
+        nameof(SkinnedMeshRenderer.BonePaths),
+        nameof(SkinnedMeshRenderer.SharedMesh),
+        nameof(SkinnedMeshRenderer.Materials),
+        nameof(SkinnedMeshRenderer.MainColor),
+        nameof(SkinnedMeshRenderer.RenderingLayers),
+    };
     private static readonly TransformPropertyEditor s_transformField = new();
     private static readonly AssetRefPropertyEditor s_assetField = new();
 
@@ -37,49 +44,84 @@ public partial class SkinnedMeshRendererEditor : CustomEditor
         // Snapshot the component state before any widget (default fields or sliders) mutates it.
         Undo.SnapshotIfInteracting(renderer, paper);
 
+        var mesh = renderer.SharedMesh.Res;
+        int blendCount = mesh?.BlendShapeCount ?? 0;
+        if (mesh != null && blendCount > 0)
+            DrawBlendShapesFoldout(paper, id, renderer, mesh, blendCount);
+
         s_assetField.Draw(paper, $"{id}_mesh", "Mesh", renderer.SharedMesh, value =>
         {
-            if (value is AssetRef<Mesh> mesh) TryAssignMeshes(new object[] { renderer }, mesh);
+            if (value is AssetRef<Mesh> assignedMesh) TryAssignMeshes(new object[] { renderer }, assignedMesh);
         }, compact: true);
 
         s_transformField.OnGUI(paper, $"{id}_root_bone", "Root Bone", renderer.RootBone,
             value => TryAssignRootBone(renderer, value as Transform), 0);
         if (renderer.RootBone == null && !string.IsNullOrEmpty(renderer.RootBonePath))
-            paper.Box($"{id}_root_bone_missing").Height(EditorTheme.RowHeight).Clip().IsNotInteractable()
+        {
+            var m = Origami.Current.Metrics;
+            float leftPad = m.PaddingLarge + (EditorGUI.UsesCompactInspectorStyle ? EditorGUI.CompactInspectorLeftGutterExtra : 0f);
+            paper.Box($"{id}_root_bone_missing").Height(EditorTheme.RowHeight).Padding(leftPad, m.PaddingLarge, 0, 0)
+                .Clip().IsNotInteractable()
                 .Text($"Missing: {renderer.RootBonePath}", font).TextColor(EditorTheme.Ink300)
                 .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
-
-        DrawMaterials(paper, $"{id}_materials", renderer, null);
-        // Remaining fields keep their generic editors; reference adapters own their Undo.
-        Origami.PropertyGrid(paper, id, renderer, EditorApplication.PropertyGridConfig)
-            .ExcludeFields(s_referenceFields).Overrides(PropertyGridUtils.OverriddenFields).Show();
-
-        var mesh = renderer.SharedMesh.Res;
-        int count = mesh?.BlendShapeCount ?? 0;
-        if (mesh == null || count == 0)
-            return;
-
-        Origami.Separator(paper, $"{id}_bs_sep").Show();
-        Origami.Header(paper, $"{id}_bs_header", $"Blend Shapes ({count})").Underline().Show();
-
-        for (int i = 0; i < count; i++)
-        {
-            int index = i; // capture for the closure
-            string name = mesh.GetBlendShapeName(index);
-            if (string.IsNullOrEmpty(name)) name = $"BlendShape {index}";
-            float weight = renderer.GetBlendShapeWeight(index);
-
-            EditorGUI.Row(paper, $"{id}_bs_{index}", name, () =>
-                Origami.Slider(paper, $"{id}_bs_{index}_v", weight,
-                    v => renderer.SetBlendShapeWeight(index, v),
-                    0f, 100f).Format("F1").Show());
         }
 
-        Origami.Button(paper, $"{id}_bs_reset", "Reset Weights", () =>
+        DrawMaterials(paper, $"{id}_materials", renderer, null);
+
+        // Unity 7 aligned Rendering Layers dropdown and compact per-instance tint swatch.
+        RenderingLayerMaskPropertyEditor.Draw(paper, $"{id}_rlm", "Rendering Layers", renderer.RenderingLayers, value =>
         {
-            for (int i = 0; i < count; i++)
-                renderer.SetBlendShapeWeight(i, 0f);
-        }).Show();
+            if (value is RenderingLayerMask mask)
+            {
+                renderer.RenderingLayers = mask;
+                renderer.OnValidate();
+                EditorSceneManager.MarkDirty("Set Rendering Layers", "editor");
+            }
+        });
+
+        EditorGUI.Row(paper, $"{id}_main_color", "Main Color", () =>
+        {
+            var cf = Origami.ColorField(paper, $"{id}_main_color_cf", renderer.MainColor, v =>
+            {
+                renderer.MainColor = v;
+                renderer.OnValidate();
+                EditorSceneManager.MarkDirty("Set Main Color", "editor");
+            });
+            if (EditorGUI.UsesCompactInspectorStyle) cf.UnityStyle();
+            cf.Show();
+        });
+
+        // Any derived/extra fields still flow through the generic PropertyGrid.
+        Origami.PropertyGrid(paper, id, renderer, EditorApplication.PropertyGridConfig)
+            .ExcludeFields(s_referenceFields).Overrides(PropertyGridUtils.OverriddenFields).Show();
+    }
+
+    private static void DrawBlendShapesFoldout(Paper paper, string id, SkinnedMeshRenderer renderer, Mesh mesh, int count)
+    {
+        Origami.Foldout(paper, $"{id}_bs_fold", $"BlendShapes ({count})")
+            .DefaultExpanded(false)
+            .Body(() =>
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    int index = i;
+                    string name = mesh.GetBlendShapeName(index);
+                    if (string.IsNullOrEmpty(name)) name = $"BlendShape {index}";
+                    float weight = renderer.GetBlendShapeWeight(index);
+
+                    EditorGUI.Row(paper, $"{id}_bs_{index}", name, () =>
+                        Origami.Slider(paper, $"{id}_bs_{index}_v", weight,
+                            v => renderer.SetBlendShapeWeight(index, v),
+                            0f, 100f).Format("F1").Show());
+                }
+
+                EditorGUI.Row(paper, $"{id}_bs_reset_row", "", () =>
+                    Origami.Button(paper, $"{id}_bs_reset", "Reset Weights", () =>
+                    {
+                        for (int i = 0; i < count; i++)
+                            renderer.SetBlendShapeWeight(i, 0f);
+                    }).Show());
+            });
     }
 
     internal static bool TryAssignRootBone(SkinnedMeshRenderer renderer, Transform? bone)
@@ -127,6 +169,39 @@ public partial class SkinnedMeshRendererEditor : CustomEditor
                 .Text(mixed ? "Missing Root Bone in selection" : $"Missing: {first.RootBonePath}", EditorTheme.DefaultFont!)
                 .TextColor(EditorTheme.Ink300).FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
         DrawMaterials(paper, $"{id}_materials", first, targets);
+        bool rlmMixed = false;
+        for (int i = 1; i < targets.Count; i++)
+            rlmMixed |= first.RenderingLayers.Mask != ((SkinnedMeshRenderer)targets[i]).RenderingLayers.Mask;
+        RenderingLayerMaskPropertyEditor.Draw(paper, $"{id}_rlm", "Rendering Layers", first.RenderingLayers, value =>
+        {
+            if (value is RenderingLayerMask mask)
+            {
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    var r = (SkinnedMeshRenderer)targets[i];
+                    r.RenderingLayers = mask;
+                    r.OnValidate();
+                }
+                EditorSceneManager.MarkDirty("Set Rendering Layers", "editor");
+            }
+        }, mixed: rlmMixed);
+
+        EditorGUI.Row(paper, $"{id}_main_color", "Main Color", () =>
+        {
+            var cf = Origami.ColorField(paper, $"{id}_main_color_cf", first.MainColor, v =>
+            {
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    var r = (SkinnedMeshRenderer)targets[i];
+                    r.MainColor = v;
+                    r.OnValidate();
+                }
+                EditorSceneManager.MarkDirty("Set Main Color", "editor");
+            });
+            if (EditorGUI.UsesCompactInspectorStyle) cf.UnityStyle();
+            cf.Show();
+        });
+
         Origami.PropertyGrid(paper, id, targets, EditorApplication.PropertyGridConfig)
             .ExcludeFields(s_referenceFields).Overrides(PropertyGridUtils.OverriddenFields).Show();
     }

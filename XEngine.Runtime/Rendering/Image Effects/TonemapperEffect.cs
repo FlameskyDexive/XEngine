@@ -55,14 +55,29 @@ public sealed class TonemapperEffect : ImageEffect
         _mat.SetFloat("Saturation", ResolvedSaturation());
         // This pass copies between scene render targets, whose storage coordinates match.
         // The shader uses fragment coordinates so it preserves rows on every viewport convention.
-        _mat.SetFloat("_FlipY", 0f);
+        // D3D12's HDR camera attachment is sampled with the opposite row origin by the
+        // hardware-sRGB LDR target. Ordinary LDR inputs already carry the post-process row order.
+        bool flipHdrRows = Graphics.BackendDevice?.Backend == GraphicsBackend.Direct3D12 &&
+            context.SceneColor.MainTexture.ImageFormat == TextureImageFormat.Short4;
+        _mat.SetFloat("_FlipY", flipHdrRows ? 1f : 0f);
+        _mat.SetFloat("_ForceOpaqueAlpha", context.AllowPostProcessAlphaOutput ? 0f : 1f);
 
-        // Create new LDR buffer to replace HDR
+        bool gammaColorSpace = QualitySettings.ColorSpace == ColorSpace.Gamma;
+        bool presentationTarget = context.PublishTargetColorEncoding && !gammaColorSpace;
+        TextureImageFormat ldrFormat = presentationTarget
+            ? TextureImageFormat.Color4bSrgb
+            : TextureImageFormat.Color4b;
+
+        // Create new LDR buffer to replace HDR. Offscreen diagnostic captures stay linear and
+        // apply their own PNG encoding after readback, while presentation targets use hardware
+        // sRGB storage so GameView/Paper can consume display-referred bytes directly.
+        TextureImageFormat depthFormat = context.SceneColor.InternalDepth?.ImageFormat ?? TextureImageFormat.Depth24f;
         var ldrBuffer = RenderTexture.GetTemporaryRT(
             context.Width,
             context.Height,
             true, // Keep depth for transparents
-            [TextureImageFormat.Color4b] // LDR format
+            [ldrFormat],
+            depthFormat
         );
 
         using var cmd = Graphics.GetCommandBuffer("Tonemapper");
@@ -80,7 +95,9 @@ public sealed class TonemapperEffect : ImageEffect
         cmd.Blit(context.SceneColor, ldrBuffer, _mat, 0);
         Graphics.Submit(cmd);
 
-        context.ReplaceSceneColor(ldrBuffer);
+        // The shader encodes display RGB. Later copies and UI consumers must not treat it as
+        // linear just because both the incoming and outgoing storage use ordinary UNORM.
+        context.ReplaceSceneColor(ldrBuffer).MainTexture.Srgb = presentationTarget;
     }
 
     internal TonemapperType ResolvedType()

@@ -4,6 +4,7 @@
 # are deliberately NOT shipped to user projects.
 authoring-xui-pxl
 authoring-xui-xml
+capture-game
 build-project
 diagnose
 edit-animation-clip
@@ -17,8 +18,10 @@ edit-shader-graph
 edit-timeline
 edit-vfx-graph
 edit-volume
+engine-guide
 generate-asset
 generate-spine
+game-pipeline
 inspect-animator
 inspect-assets
 inspect-frame-debug
@@ -38,6 +41,7 @@ play-spine-animation
 publish-npm-package
 restyle-spine-atlas
 run-scene-live
+runtime-qa
 run-workflow
 run-xui-live
 scripting-xui-csharp

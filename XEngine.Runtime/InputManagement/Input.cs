@@ -49,13 +49,20 @@ public static class Input
     }
 
     // Mouse
-    public static Int2 PrevMousePosition => CursorLocked ? CursorLockCenter : Current.PrevMousePosition;
+    public static Int2 PrevMousePosition => CursorLocked
+        ? CursorLockCenter
+        : InputInjector.HasMousePosition ? InputInjector.PreviousMousePosition : Current.PrevMousePosition;
     public static Int2 MousePosition
     {
-        get => CursorLocked ? CursorLockCenter : Current.MousePosition;
+        get => CursorLocked
+            ? CursorLockCenter
+            : InputInjector.HasMousePosition ? InputInjector.MousePosition : Current.MousePosition;
         set => Current.MousePosition = value;
     }
-    public static Float2 MouseDelta => Current.MouseDelta;
+    public static Float2 MouseDelta => InputInjector.HasMousePosition
+        ? new Float2(InputInjector.MousePosition.X - InputInjector.PreviousMousePosition.X,
+            InputInjector.MousePosition.Y - InputInjector.PreviousMousePosition.Y)
+        : Current.MouseDelta;
     public static float MouseWheelDelta => Current.MouseWheelDelta;
 
     // Keyboard
@@ -235,13 +242,19 @@ public static class Input
     // Gamepad
     public static int GetGamepadCount() => Current.GetGamepadCount();
     public static bool IsGamepadConnected(int gamepadIndex = 0) => Current.IsGamepadConnected(gamepadIndex);
-    public static bool GetGamepadButton(GamepadButton button, int gamepadIndex = 0) => Current.GetGamepadButton(gamepadIndex, button);
-    public static bool GetGamepadButtonDown(GamepadButton button, int gamepadIndex = 0) => Current.GetGamepadButtonDown(gamepadIndex, button);
-    public static bool GetGamepadButtonUp(GamepadButton button, int gamepadIndex = 0) => Current.GetGamepadButtonUp(gamepadIndex, button);
-    public static Float2 GetGamepadLeftStick(int gamepadIndex = 0) => Current.GetGamepadAxis(gamepadIndex, 0);
-    public static Float2 GetGamepadRightStick(int gamepadIndex = 0) => Current.GetGamepadAxis(gamepadIndex, 1);
-    public static float GetGamepadLeftTrigger(int gamepadIndex = 0) => Current.GetGamepadTrigger(gamepadIndex, 0);
-    public static float GetGamepadRightTrigger(int gamepadIndex = 0) => Current.GetGamepadTrigger(gamepadIndex, 1);
+    public static bool GetGamepadButton(GamepadButton button, int gamepadIndex = 0) => Current.GetGamepadButton(gamepadIndex, button)
+        || (InputInjector.HasAny && InputInjector.IsGamepadHeld(gamepadIndex, button));
+    public static bool GetGamepadButtonDown(GamepadButton button, int gamepadIndex = 0) => Current.GetGamepadButtonDown(gamepadIndex, button)
+        || (InputInjector.HasAny && InputInjector.ConsumeGamepadPressed(gamepadIndex, button));
+    public static bool GetGamepadButtonUp(GamepadButton button, int gamepadIndex = 0) => Current.GetGamepadButtonUp(gamepadIndex, button)
+        || (InputInjector.HasAny && InputInjector.ConsumeGamepadReleased(gamepadIndex, button));
+    public static Float2 GetGamepadLeftStick(int gamepadIndex = 0) => MergeInjectedAxis(Current.GetGamepadAxis(gamepadIndex, 0), InputInjector.GetGamepadAxis(gamepadIndex, 0));
+    public static Float2 GetGamepadRightStick(int gamepadIndex = 0) => MergeInjectedAxis(Current.GetGamepadAxis(gamepadIndex, 1), InputInjector.GetGamepadAxis(gamepadIndex, 1));
+    public static float GetGamepadLeftTrigger(int gamepadIndex = 0) => MathF.Max(Current.GetGamepadTrigger(gamepadIndex, 0), InputInjector.GetGamepadTrigger(gamepadIndex, 0));
+    public static float GetGamepadRightTrigger(int gamepadIndex = 0) => MathF.Max(Current.GetGamepadTrigger(gamepadIndex, 1), InputInjector.GetGamepadTrigger(gamepadIndex, 1));
+
+    private static Float2 MergeInjectedAxis(Float2 physical, Float2 injected)
+        => injected.X != 0f || injected.Y != 0f ? injected : physical;
     public static void SetGamepadVibration(float leftMotor, float rightMotor, int gamepadIndex = 0) => Current.SetGamepadVibration(gamepadIndex, leftMotor, rightMotor);
 
     #endregion

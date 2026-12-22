@@ -286,7 +286,8 @@ internal static class GltfMeshMapper
         }
 
         ReadJointsAndWeights(prim, reader, mesh, vertexCount, ctx, parentName);
-        ReadMorphTargets(prim, reader, mesh, vertexCount, ctx, parentName, targetNames);
+        if (ctx.Settings.ImportBlendShapes)
+            ReadMorphTargets(prim, reader, mesh, vertexCount, ctx, parentName, targetNames);
 
         uint[] indices;
         if (prim.Indices is { } indicesAccessor)

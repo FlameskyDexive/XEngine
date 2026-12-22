@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Collections.Generic;
 
 using DotRecast.Core.Numerics;
 using DotRecast.Detour;
@@ -12,6 +13,16 @@ using Jitter2.Dynamics;
 using XEngine.Vector;
 
 namespace XEngine.Runtime.Navigation;
+
+/// <summary>Unity-parity local obstacle avoidance quality levels for <see cref="NavMeshAgent"/>.</summary>
+public enum ObstacleAvoidanceType
+{
+    NoObstacleAvoidance = 0,
+    LowQualityObstacleAvoidance = 1,
+    MedQualityObstacleAvoidance = 2,
+    GoodQualityObstacleAvoidance = 3,
+    HighQualityObstacleAvoidance = 4,
+}
 
 /// <summary>
 /// Kinematic navmesh follower. Uses <see cref="DtPathCorridor"/> for local steering and
@@ -31,6 +42,10 @@ public sealed class NavMeshAgent : MonoBehaviour
     public bool AutoTraverseOffMeshLink = true;
     public bool UpdatePosition = true;
     public bool UpdateRotation = true;
+    /// <summary>Local reciprocal avoidance against other active <see cref="NavMeshAgent"/>s.</summary>
+    public ObstacleAvoidanceType ObstacleAvoidanceType = ObstacleAvoidanceType.MedQualityObstacleAvoidance;
+    /// <summary>Avoidance priority (0 = highest priority, 99 = lowest; lower value yields less).</summary>
+    public int AvoidancePriority = 50;
 
     private readonly DtPathCorridor _corridor = CreateCorridor();
     private readonly DtStraightPath[] _corners = new DtStraightPath[8];
@@ -130,8 +145,43 @@ public sealed class NavMeshAgent : MonoBehaviour
         _arrived = false;
         _traversing = false;
         _runtimeLink = null;
-        _currentSpeed = 0f;
         return Replan(Transform.Position, target);
+    }
+
+    /// <summary>
+    /// Applies a relative movement offset constrained to the loaded navmesh (Unity <c>NavMeshAgent.Move</c>).
+    /// Useful for knockbacks, dodges, and root-motion steps without leaving walkable polygons.
+    /// </summary>
+    public void Move(Float3 offset)
+    {
+        if (Float3.LengthSquared(offset) <= 1e-10f)
+            return;
+
+        DtNavMeshQuery? query = NavMeshWorld.Instance.Query;
+        IDtQueryFilter filter = NavMeshWorld.Instance.Filter;
+        if (query == null)
+        {
+            ApplyPose(Transform.Position + offset, Transform.Rotation);
+            return;
+        }
+
+        if (!_hasPath || _corridor.GetFirstPoly() == 0)
+        {
+            RcVec3f extents = NavMeshWorld.Instance.QueryExtents;
+            DtStatus status = query.FindNearestPoly(NavMeshConvert.ToRecast(Transform.Position), extents, filter,
+                out long polyRef, out RcVec3f nearest, out _);
+            if (status.Failed() || polyRef == 0)
+            {
+                ApplyPose(Transform.Position + offset, Transform.Rotation);
+                return;
+            }
+            _corridor.Reset(polyRef, nearest);
+        }
+
+        Float3 target = NavMeshConvert.ToEngine(_corridor.GetPos()) + offset;
+        _corridor.MovePosition(NavMeshConvert.ToRecast(target), query, filter);
+        Float3 snapped = NavMeshConvert.ToEngine(_corridor.GetPos());
+        ApplyPose(snapped, Transform.Rotation);
     }
 
     public void ResetPath()
@@ -355,14 +405,95 @@ public sealed class NavMeshAgent : MonoBehaviour
             _currentSpeed = MathF.Max(desired, _currentSpeed - maxDelta);
 
         float step = _currentSpeed * dt;
-        Float3 next = current;
-        if (dist > 1e-5f)
-            next = current + delta * (MathF.Min(step, dist) / dist);
+        Float3 moveDir = dist > 1e-5f ? delta * (1f / dist) : Float3.Zero;
+        Float3 desiredStep = dist > 1e-5f ? moveDir * MathF.Min(step, dist) : Float3.Zero;
 
+        if (ObstacleAvoidanceType != ObstacleAvoidanceType.NoObstacleAvoidance && dt > 0f)
+        {
+            Float3 avoidance = ComputeNeighborAvoidance(current, moveDir * _currentSpeed);
+            if (Float3.LengthSquared(avoidance) > 1e-8f)
+            {
+                Float3 combined = desiredStep + avoidance * dt;
+                float combinedLen = Float3.Length(combined);
+                float maxStep = MathF.Max(step, Speed * dt);
+                if (combinedLen > maxStep && combinedLen > 1e-5f)
+                    combined *= maxStep / combinedLen;
+                desiredStep = combined;
+            }
+        }
+
+        Float3 next = current + desiredStep;
         _corridor.MovePosition(NavMeshConvert.ToRecast(next), query, filter);
         Float3 snapped = NavMeshConvert.ToEngine(_corridor.GetPos());
         _velocity = dt > 1e-8f ? (snapped - current) / dt : Float3.Zero;
-        ApplyMovedPose(snapped, delta);
+        ApplyMovedPose(snapped, Float3.LengthSquared(desiredStep) > 1e-6f ? desiredStep : delta, dt);
+    }
+
+    private Float3 ComputeNeighborAvoidance(Float3 current, Float3 desiredVelocity)
+    {
+        IReadOnlyList<NavMeshAgent> agents = NavMeshWorld.Instance.Agents;
+        int count = agents.Count;
+        if (count <= 1) return Float3.Zero;
+
+        float qualityScale = ObstacleAvoidanceType switch
+        {
+            ObstacleAvoidanceType.LowQualityObstacleAvoidance => 0.6f,
+            ObstacleAvoidanceType.MedQualityObstacleAvoidance => 1.0f,
+            ObstacleAvoidanceType.GoodQualityObstacleAvoidance => 1.35f,
+            ObstacleAvoidanceType.HighQualityObstacleAvoidance => 1.75f,
+            _ => 0f,
+        };
+        if (qualityScale <= 0f) return Float3.Zero;
+
+        Float3 push = Float3.Zero;
+        float myPriority = Math.Clamp(AvoidancePriority, 0, 99);
+        float queryMargin = MathF.Max(0.25f, Radius * 0.6f);
+
+        for (int i = 0; i < count; i++)
+        {
+            NavMeshAgent other = agents[i];
+            if (ReferenceEquals(other, this) || other == null || !other.EnabledInHierarchy)
+                continue;
+
+            Float3 away = current - other.Transform.Position;
+            away.Y = 0f;
+            float minDist = MathF.Max(0.1f, Radius + other.Radius);
+            float influence = minDist + queryMargin;
+            float distSq = away.X * away.X + away.Z * away.Z;
+            if (distSq >= influence * influence)
+                continue;
+
+            float dist = MathF.Sqrt(distSq);
+            Float3 dir;
+            if (dist > 1e-4f)
+            {
+                dir = away * (1f / dist);
+            }
+            else
+            {
+                // Deterministic tie-breaker when two agents overlap identically.
+                float angle = (InstanceID & 31) * (MathF.PI * 2f / 32f);
+                dir = new Float3(MathF.Cos(angle), 0f, MathF.Sin(angle));
+            }
+
+            float otherPriority = Math.Clamp(other.AvoidancePriority, 0, 99);
+            float weight = (myPriority + 1f) / (myPriority + otherPriority + 2f);
+            float overlap = (influence - dist) / influence;
+
+            // Reciprocal pushback plus gentle tangent sidestep when heading straight into a neighbor.
+            push += dir * (overlap * Speed * 2.2f * weight * qualityScale);
+            if (Float3.LengthSquared(desiredVelocity) > 1e-4f)
+            {
+                float approach = Float3.Dot(desiredVelocity, -dir);
+                if (approach > 0f)
+                {
+                    Float3 tangent = new Float3(-dir.Z, 0f, dir.X);
+                    push += tangent * (overlap * approach * 0.65f * weight * qualityScale);
+                }
+            }
+        }
+
+        return push;
     }
 
     private void BeginBakedOffMesh(DtNavMeshQuery query, long offMeshRef)
@@ -428,7 +559,7 @@ public sealed class NavMeshAgent : MonoBehaviour
         ApplyPose(NavMeshConvert.ToEngine(_corridor.GetPos()), Transform.Rotation);
     }
 
-    private void ApplyMovedPose(Float3 position, Float3 lookDelta)
+    private void ApplyMovedPose(Float3 position, Float3 lookDelta, float dt)
     {
         Quaternion rotation = Transform.Rotation;
         if (UpdateRotation)
@@ -438,7 +569,7 @@ public sealed class NavMeshAgent : MonoBehaviour
             if (Float3.LengthSquared(dir) > 1e-6f)
             {
                 Quaternion want = LookAt(dir);
-                float t = AngularSpeed <= 0f ? 1f : Math.Clamp(AngularSpeed * Time.DeltaTime / 180f, 0f, 1f);
+                float t = AngularSpeed <= 0f ? 1f : Math.Clamp(AngularSpeed * dt / 180f, 0f, 1f);
                 rotation = Quaternion.Slerp(Transform.Rotation, want, t);
             }
         }
