@@ -157,9 +157,9 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
                 managedDependencies);
             if (options.PackagingMode == AssetPackagingMode.Embedded)
                 return Failure("HarmonyOS packaging does not support Embedded assets; choose LooseFiles, XEnginePak, or AssetBundle.", stopwatch.Elapsed);
-            if (!ShaderImporter.CompileBuiltInOfflineArtifacts(project))
+            if (!ShaderImporter.CompileBuiltInVulkanArtifacts(project))
                 return Failure("Failed to compile built-in offline shader artifacts.", stopwatch.Elapsed);
-            // Pack the FULL declared offline variant set (like the desktop pipeline). The
+            // Pack the full declared Vulkan variant set in addition to runtime selections. The
             // usage-based VulkanShaderVariantCollector missed variants used only through
             // runtime-resolved materials (VFX prefabs instantiate materials by AssetRef at
             // runtime), which made particle/skill effects draw with missing artifacts on
@@ -168,7 +168,8 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
             if (!ShaderImporter.CompileArtifactSelections(
                     project,
                     VulkanShaderVariantCollector.CreateArtifactSelections(
-                        VulkanShaderVariantCollector.CollectForBuild(assets.AllAssets))))
+                        VulkanShaderVariantCollector.CollectForBuild(assets.AllAssets)),
+                    preserveBuiltInIndex: true))
             {
                 return Failure("Failed to compile required HarmonyOS runtime shader variants.", stopwatch.Elapsed);
             }

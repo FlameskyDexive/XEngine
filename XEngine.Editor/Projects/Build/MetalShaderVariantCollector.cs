@@ -14,7 +14,7 @@ namespace XEngine.Editor.Build;
 /// <summary>
 /// iOS / Metal facade over the shared variant collector. Discovery (materials, mesh layout,
 /// pipeline keywords) is identical to Vulkan; descriptors stamp <see cref="GraphicsBackend.Metal"/>
-/// and the Slang <c>metal</c> profile. Default ShaderImporter variants stay Vulkan+D3D12.
+/// and the Slang <c>metal</c> profile.
 /// </summary>
 internal static class MetalShaderVariantCollector
 {

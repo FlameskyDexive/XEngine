@@ -413,7 +413,8 @@ internal static partial class VulkanShaderVariantCollector
                     continue;
                 }
                 if (BuiltInAssets.Get(guid) is not Shader shader)
-                    continue;
+                    throw new InvalidDataException(
+                        $"Failed to load built-in shader '{BuiltInAssets.Entries[guid].Name}' for {backend}.");
                 if (!shaderRoots.ContainsKey(guid))
                     shaderRoots.Add(guid, new RootBuilder(shader));
                 AddRuntimeUiVertexVariants(shaderRoots[guid]);
