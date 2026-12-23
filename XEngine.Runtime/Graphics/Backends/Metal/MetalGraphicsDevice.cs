@@ -16,9 +16,13 @@ namespace XEngine.Runtime.Backends.Metal;
 /// bind-points, and the <see cref="GraphicsPipelineKey"/> + attachment-format PSO cache.
 /// M4 owns opcode translation and render-pass recombination.
 /// </summary>
-public sealed partial class MetalGraphicsDevice : IGraphicsDevice
+public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentationSurfaceLifecycle
 {
     private readonly object _gate = new();
+    private readonly PresentationSurfaceRegistry _surfaces = new();
+    private readonly Dictionary<PresentationSurfaceId, nint> _layers = new();
+    private PresentationSurfaceId _primarySurface;
+    private PresentationSurfaceId _activeSurface;
     private nint _device;
     private nint _queue;
     private nint _metalLayer;
@@ -29,6 +33,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice
     private bool _frameBegun;
     private int _scratchWidth = 64;
     private int _scratchHeight = 64;
+    private int _frameWidth, _frameHeight;
     private ulong _submittedFence;
     private ulong _completedFence;
     private GraphicsDeviceCapabilities _capabilities = new() { BackendName = "Metal" };
@@ -49,8 +54,8 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice
     internal Dictionary<uint, MetalTextureResource> Textures { get; } = new();
     internal Dictionary<uint, MetalVertexArrayResource> VertexArrays { get; } = new();
     internal Dictionary<uint, MetalFramebufferResource> Framebuffers { get; } = new();
-    internal int ScratchWidth => _scratchWidth;
-    internal int ScratchHeight => _scratchHeight;
+    internal int ScratchWidth => _activeSurface.IsValid ? _frameWidth : _scratchWidth;
+    internal int ScratchHeight => _activeSurface.IsValid ? _frameHeight : _scratchHeight;
 
     public MetalGraphicsDevice(GraphicsDeviceOptions options)
     {
@@ -144,15 +149,22 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice
             using var autoreleasePool = MetalNative.CreateAutoreleasePool();
             ReleaseFrameResources_NoLock();
             ReleaseScratch_NoLock();
+            ClearSurfaces_NoLock();
             _metalLayer = ResolveMetalLayer(surface);
 
             if (_metalLayer != 0)
             {
+                _primarySurface = _surfaces.Create(surface!);
+                _layers.Add(_primarySurface, _metalLayer);
                 (int width, int height) = surface!.FramebufferSize;
                 if (width > 0)
                     _scratchWidth = width;
                 if (height > 0)
                     _scratchHeight = height;
+                // The primary frame API cannot skip a frame. Keep a nonzero size
+                // until the window reports its first usable framebuffer.
+                if (width == 0 || height == 0)
+                    _surfaces.Resize(_primarySurface, _scratchWidth, _scratchHeight);
             }
             else
             {
@@ -166,6 +178,69 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice
 
     public void Shutdown() => DisposeCore();
 
+    // The editor presents secondary windows serially after the main frame.
+    // Layers belong to their window views. Only the active drawable is retained.
+    public bool TryGetPrimaryPresentationSurface(out PresentationSurfaceId surface)
+    {
+        lock (_gate)
+        {
+            surface = _primarySurface;
+            return surface.IsValid;
+        }
+    }
+
+    public PresentationSurfaceId CreatePresentationSurface(IWindowSurface surface)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        lock (_gate)
+        {
+            EnsureReady_NoLock();
+            if (!_primarySurface.IsValid)
+                throw new InvalidOperationException("Secondary Metal windows require a windowed device.");
+            nint layer = ResolveMetalLayer(surface);
+            if (layer == 0 || _layers.ContainsValue(layer))
+                throw new InvalidOperationException("A new Metal window needs its own CAMetalLayer.");
+            PresentationSurfaceId id = _surfaces.Create(surface);
+            _layers.Add(id, layer);
+            return id;
+        }
+    }
+
+    public bool DestroyPresentationSurface(PresentationSurfaceId surface)
+    {
+        lock (_gate)
+        {
+            if (surface == _primarySurface || !_surfaces.Destroy(surface)) return false;
+            return _layers.Remove(surface);
+        }
+    }
+
+    public bool ResizePresentationSurface(PresentationSurfaceId surface, int width, int height)
+    {
+        lock (_gate)
+        {
+            if (surface.IsValid && surface == _primarySurface)
+            {
+                Resize(width, height);
+                return true;
+            }
+            return _surfaces.Resize(surface, width, height);
+        }
+    }
+
+    public bool TryGetPresentationSurface(PresentationSurfaceId surface, out PresentationSurfaceInfo info)
+    {
+        lock (_gate) return _surfaces.TryGet(surface, out info);
+    }
+
+    private void ClearSurfaces_NoLock()
+    {
+        _surfaces.Clear();
+        _layers.Clear();
+        _primarySurface = _activeSurface = default;
+        _metalLayer = 0;
+    }
+
     public void BeginFrame()
     {
         lock (_gate)
@@ -174,24 +249,49 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice
             if (_frameBegun)
                 throw new InvalidOperationException("Metal BeginFrame was called while a frame is already in progress.");
 
-            using var autoreleasePool = MetalNative.CreateAutoreleasePool();
-            ReleaseFrameResources_NoLock();
-            if (_metalLayer != 0)
-            {
-                // A freshly attached CAMetalLayer has no device and a zero drawable size —
-                // nextDrawable returns nil until both are set.
-                MetalNative.SetLayerDevice(_metalLayer, _device);
-                MetalNative.SetLayerDrawableSize(_metalLayer, Math.Max(1, _scratchWidth), Math.Max(1, _scratchHeight));
-            }
-            if (_metalLayer != 0)
-            {
-                nint drawable = MetalNative.NextDrawable(_metalLayer);
-                if (drawable == 0)
-                    throw new InvalidOperationException("CAMetalLayer nextDrawable returned nil.");
-                _currentDrawable = MetalNative.Retain(drawable);
-            }
+            if (!_primarySurface.IsValid)
+                _frameBegun = true; // Headless scratch target.
+            else if (!BeginFrame(_primarySurface))
+                throw new InvalidOperationException("Metal primary drawable is unavailable.");
+        }
+    }
 
-            _frameBegun = true;
+    public bool BeginFrame(PresentationSurfaceId surface)
+    {
+        lock (_gate)
+        {
+            EnsureReady_NoLock();
+            if (_frameBegun || !_surfaces.TryGet(surface, out var info) || !_surfaces.Begin(surface))
+                return false;
+            try
+            {
+                using var autoreleasePool = MetalNative.CreateAutoreleasePool();
+                nint layer = _layers[surface];
+                MetalNative.SetLayerDevice(layer, _device);
+                MetalNative.SetLayerDrawableSize(layer, info.Width, info.Height);
+                nint drawable = MetalNative.NextDrawable(layer);
+                if (drawable == 0) return false;
+                _currentDrawable = MetalNative.Retain(drawable);
+                _activeSurface = surface;
+                _frameWidth = info.Width;
+                _frameHeight = info.Height;
+                _frameBegun = true;
+                return true;
+            }
+            finally
+            {
+                if (!_frameBegun) _surfaces.End(surface);
+            }
+        }
+    }
+
+    public bool EndFrame(PresentationSurfaceId surface)
+    {
+        lock (_gate)
+        {
+            if (!surface.IsValid || surface != _activeSurface) return false;
+            EndFrame();
+            return true;
         }
     }
 
@@ -204,9 +304,14 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice
                 throw new InvalidOperationException("Metal EndFrame was called without BeginFrame.");
 
             using var autoreleasePool = MetalNative.CreateAutoreleasePool();
-            SubmitEmpty_NoLock(present: _currentDrawable != 0, wait: true);
-            ReleaseFrameResources_NoLock();
-            _frameBegun = false;
+            try { SubmitEmpty_NoLock(present: _currentDrawable != 0, wait: true); }
+            finally
+            {
+                ReleaseFrameResources_NoLock();
+                if (_activeSurface.IsValid) _surfaces.End(_activeSurface);
+                _activeSurface = default;
+                _frameBegun = false;
+            }
         }
     }
 
@@ -227,7 +332,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice
             }
             else if (_metalLayer != 0)
             {
-                MetalNative.SetLayerDrawableSize(_metalLayer, width, height);
+                _surfaces.Resize(_primarySurface, width, height);
             }
         }
     }
@@ -248,6 +353,8 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice
                 try
                 {
                     EnsureReady_NoLock();
+                    if (commandBuffer.PresentationSurface.IsValid && commandBuffer.PresentationSurface != _activeSurface)
+                        throw new InvalidOperationException("Metal submission targets an inactive window.");
                     using var autoreleasePool = MetalNative.CreateAutoreleasePool();
                     nint native = MetalNative.NewCommandBuffer(_queue);
                     if (native == 0)
@@ -491,6 +598,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice
             _vertexDescriptors.Clear();
             _translator?.ReleaseMslFunctions();
             ReleaseFrameResources_NoLock();
+            ClearSurfaces_NoLock();
             ReleaseScratch_NoLock();
             if (_queue != 0)
             {

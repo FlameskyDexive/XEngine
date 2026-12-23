@@ -125,28 +125,31 @@ internal static class ShaderArtifactBuildPackager
             matchedSelections = new HashSet<ShaderArtifactBuildSelection>();
         }
 
-        EditorAssetBackend database = EditorAssetBackend.Instance
-            ?? throw new InvalidOperationException("Shader artifact packaging requires an active asset database.");
         var shaderGuidSet = new HashSet<Guid>();
-        foreach (Guid guid in collectedAssets)
-        {
-            AssetEntry? entry = database.GetEntry(guid);
-            if ((entry != null && string.Equals(Path.GetExtension(entry.Path), ".shader", StringComparison.OrdinalIgnoreCase)) ||
-                (BuiltInAssets.Entries.TryGetValue(guid, out BuiltInAssets.BuiltInEntry builtIn) &&
-                 typeof(Shader).IsAssignableFrom(builtIn.AssetType)))
-                shaderGuidSet.Add(guid);
-        }
-        if (includeBuiltInShaders)
-        {
-            foreach (Guid guid in BuildShaderInventory.GetBuiltInShaderGuids(project))
-                shaderGuidSet.Add(guid);
-        }
-        // Scene/contributor fallbacks can select registered defaults without a serialized asset
-        // edge. Keep these explicit requirements even if their owner is absent from the manifest.
         if (requiredSelections != null)
         {
+            // Exact builds only produce indexes for selected shaders. This includes
+            // runtime fallbacks and excludes built-ins stripped by the pipeline.
             foreach (ShaderArtifactBuildSelection selection in requiredSelections)
                 shaderGuidSet.Add(selection.ShaderAssetGuid);
+        }
+        else
+        {
+            EditorAssetBackend database = EditorAssetBackend.Instance
+                ?? throw new InvalidOperationException("Shader artifact packaging requires an active asset database.");
+            foreach (Guid guid in collectedAssets)
+            {
+                AssetEntry? entry = database.GetEntry(guid);
+                if ((entry != null && string.Equals(Path.GetExtension(entry.Path), ".shader", StringComparison.OrdinalIgnoreCase)) ||
+                    (BuiltInAssets.Entries.TryGetValue(guid, out BuiltInAssets.BuiltInEntry builtIn) &&
+                     typeof(Shader).IsAssignableFrom(builtIn.AssetType)))
+                    shaderGuidSet.Add(guid);
+            }
+            if (includeBuiltInShaders)
+            {
+                foreach (Guid guid in BuildShaderInventory.GetBuiltInShaderGuids(project))
+                    shaderGuidSet.Add(guid);
+            }
         }
         var shaderGuids = new List<Guid>(shaderGuidSet);
         shaderGuids.Sort();

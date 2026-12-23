@@ -160,6 +160,9 @@ internal static unsafe class MetalNative
     private static extern void objc_msgSend_f64(nint receiver, nint selector, double arg0);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void objc_msgSend_u32(nint receiver, nint selector, uint arg0);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void objc_msgSend_clearColor(nint receiver, nint selector, MTLClearColor color);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
@@ -304,6 +307,7 @@ internal static unsafe class MetalNative
     private static readonly nint s_setStoreAction;
     private static readonly nint s_setClearColor;
     private static readonly nint s_setClearDepth;
+    private static readonly nint s_setClearStencil;
     private static readonly nint s_setLevel;
     private static readonly nint s_renderEncoder;
     private static readonly nint s_computeEncoder;
@@ -443,6 +447,7 @@ internal static unsafe class MetalNative
         s_setStoreAction = sel_registerName(MetalSelectorNames.SetStoreAction);
         s_setClearColor = sel_registerName(MetalSelectorNames.SetClearColor);
         s_setClearDepth = sel_registerName(MetalSelectorNames.SetClearDepth);
+        s_setClearStencil = sel_registerName(MetalSelectorNames.SetClearStencil);
         s_setLevel = sel_registerName(MetalSelectorNames.SetLevel);
         s_renderEncoder = sel_registerName(MetalSelectorNames.RenderCommandEncoderWithDescriptor);
         s_setPipeline = sel_registerName(MetalSelectorNames.SetRenderPipelineState);
@@ -962,10 +967,15 @@ internal static unsafe class MetalNative
             objc_msgSend_nuint(attribute, s_setAttributeBufferIndex, bufferIndices[i]);
         }
 
+        // Shader reflection may omit entire streams. Metal rejects a nonzero stride
+        // for any buffer that has no corresponding attribute in this descriptor.
         nint layouts = objc_msgSend(descriptor, s_layouts);
         for (int i = 0; i < vertexBufferIndices.Count; i++)
-            SetLayout(layouts, vertexBufferIndices[i], vertexStrides[i], MTLVertexStepFunction.PerVertex);
-        if (instanceStride > 0)
+        {
+            if (UsesBuffer(vertexBufferIndices[i]))
+                SetLayout(layouts, vertexBufferIndices[i], vertexStrides[i], MTLVertexStepFunction.PerVertex);
+        }
+        if (instanceStride > 0 && UsesBuffer(MetalCommandTranslator.MetalInstanceDataBufferIndex))
         {
             SetLayout(
                 layouts,
@@ -979,6 +989,14 @@ internal static unsafe class MetalNative
         // later render-pipeline validation reads its layouts.
         Retain(descriptor);
         return descriptor;
+
+        bool UsesBuffer(uint index)
+        {
+            for (int i = 0; i < bufferIndices.Count; i++)
+                if (bufferIndices[i] == index)
+                    return true;
+            return false;
+        }
 
         static void SetLayout(nint layouts, uint index, nuint stride, MTLVertexStepFunction stepFunction)
         {
@@ -1166,6 +1184,9 @@ internal static unsafe class MetalNative
 
     internal static void SetClearDepth(nint attachment, float depth) =>
         objc_msgSend_f64(attachment, s_setClearDepth, depth);
+
+    internal static void SetClearStencil(nint attachment, uint stencil) =>
+        objc_msgSend_u32(attachment, s_setClearStencil, stencil);
 
     internal static nint RenderCommandEncoder(nint commandBuffer, nint descriptor) =>
         objc_msgSend_nint(commandBuffer, s_renderEncoder, descriptor);

@@ -96,7 +96,8 @@ public static class EditorShellIdleHosts
     public static bool ShouldPumpHost(EditorSurfaceHost host)
     {
         ArgumentNullException.ThrowIfNull(host);
-        return (host.HasVisiblePanel(typeof(ProfilerPanel)) && ProfilerPanel.WantsContinuousPresent)
+        return (Runtime.Application.ShouldRunGameplay && host.HasVisiblePanel(typeof(GameViewPanel)))
+            || (host.HasVisiblePanel(typeof(ProfilerPanel)) && ProfilerPanel.WantsContinuousPresent)
             || (host.HasVisiblePanel(typeof(AnimationClipWindow)) && AnimationClipWindow.WantsContinuousPresent)
             || (host.HasVisiblePanel(typeof(AnimatorWindow)) && AnimatorWindow.WantsContinuousPresent)
             || RegisteredLive(host);

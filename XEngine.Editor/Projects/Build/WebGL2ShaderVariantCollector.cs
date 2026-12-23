@@ -13,7 +13,6 @@ namespace XEngine.Editor.Build;
 /// <summary>
 /// Web / mini-game facade over the shared variant collector. Discovery is identical to Vulkan;
 /// descriptors stamp <see cref="GraphicsBackend.WebGL2"/> and the resolved GLSL ES profile.
-/// Default ShaderImporter variants stay Vulkan+D3D12.
 /// </summary>
 internal static class WebGL2ShaderVariantCollector
 {

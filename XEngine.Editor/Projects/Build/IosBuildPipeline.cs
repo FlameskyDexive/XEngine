@@ -432,8 +432,6 @@ public class IosBuildPipeline : BuildPipeline
         else
             ExportSettings(Path.Combine(layout.ContentDirectory, "Settings"), progress);
 
-        if (!ShaderImporter.CompileBuiltInOfflineArtifacts(project))
-            throw new InvalidOperationException("Failed to compile iOS built-in offline shader artifacts.");
         ShaderTargetEnvironment shaderTargetEnvironment = useSimulator
             ? ShaderTargetEnvironment.IOSSimulator
             : ShaderTargetEnvironment.IOS;

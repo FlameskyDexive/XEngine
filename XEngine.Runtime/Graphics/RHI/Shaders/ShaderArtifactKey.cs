@@ -49,6 +49,7 @@ public readonly record struct ShaderArtifactKey
             WriteKeywords(writer, request.Keywords);
             WriteDefines(writer, request.ExtraDefines);
             WriteDependencies(writer, dependencyHashes);
+            WriteComputeStage(writer, request);
         }
 
         return FromBytes(SHA256.HashData(stream.GetBuffer().AsSpan(0, checked((int)stream.Length))));
@@ -65,9 +66,20 @@ public readonly record struct ShaderArtifactKey
             WriteString(writer, NormalizeSource(request.VertexSource));
             WriteString(writer, NormalizeSource(request.FragmentSource));
             WriteString(writer, NormalizeSource(request.GeometrySource ?? string.Empty));
+            WriteComputeStage(writer, request);
         }
 
         return Convert.ToHexString(SHA256.HashData(stream.GetBuffer().AsSpan(0, checked((int)stream.Length))));
+    }
+
+    // Leave graphics-only keys intact. Older compute entries did not identify the
+    // kernel source or entry point and could contain empty compute bytecode.
+    private static void WriteComputeStage(BinaryWriter writer, ShaderCompileRequest request)
+    {
+        if (string.IsNullOrEmpty(request.ComputeSource))
+            return;
+        WriteString(writer, request.ComputeEntryPoint);
+        WriteString(writer, NormalizeSource(request.ComputeSource));
     }
 
     internal static string ComputeDependencyHash(string source)
