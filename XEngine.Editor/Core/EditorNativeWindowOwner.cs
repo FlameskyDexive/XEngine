@@ -1,19 +1,41 @@
 // This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
 using System.Runtime.InteropServices;
+using XEngine.Runtime.Platforms.macOS;
 
 namespace XEngine.Editor.Core;
 
 /// <summary>
-/// Win32 owned-window helpers so floating editor HWNDs stay above the main editor
-/// (Unity-style). Uses <c>GWLP_HWNDPARENT</c> (owner), never <c>SetParent</c> (child)
-/// and never <c>WS_EX_TOPMOST</c>. Callers must pass GLFW HWNDs from
-/// <see cref="EditorNativeSurfaceManager.GetOsWindowHandle"/> — never DXGI/GL
-/// <c>IWindowSurface.NativeHandle</c>.
+/// Owned-window helpers so floating editor windows stay above the main editor.
+/// macOS uses AppKit child windows, Windows uses GWLP_HWNDPARENT.
 /// </summary>
 internal static class EditorNativeWindowOwner
 {
+    private const string ObjC = "/usr/lib/libobjc.A.dylib";
+
+    [DllImport(ObjC, CharSet = CharSet.Ansi)]
+    private static extern nint sel_registerName(string name);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void AddChildWindow(nint parent, nint selector, nint child, nint order);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void RemoveChildWindow(nint parent, nint selector, nint child);
+
+    internal static void SetMacChildWindow(nint parentHandle, nint childHandle, bool attach)
+    {
+        if (!OperatingSystem.IsMacOS() || !CanAssignOwner(childHandle, parentHandle)) return;
+        nint parent = MacMetalLayerBridge.GetCocoaWindow(parentHandle);
+        nint child = MacMetalLayerBridge.GetCocoaWindow(childHandle);
+        if (!CanAssignOwner(child, parent)) return;
+        if (attach)
+            AddChildWindow(parent, sel_registerName("addChildWindow:ordered:"), child, 1); // NSWindowAbove
+        else
+            RemoveChildWindow(parent, sel_registerName("removeChildWindow:"), child);
+    }
+
     // GWLP_HWNDPARENT (-8): sets owner for top-level windows, not WS_CHILD parent.
     private const int GwlpHwndParent = -8;
 

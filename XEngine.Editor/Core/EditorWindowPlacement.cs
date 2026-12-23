@@ -2,6 +2,8 @@ using System;
 using System.Runtime.InteropServices;
 
 using Silk.NET.Windowing;
+using Silk.NET.Windowing.Glfw;
+using Silk.NET.Maths;
 
 using XEngine.Vector;
 
@@ -10,6 +12,36 @@ namespace XEngine.Editor.Core;
 /// <summary>Reads stable monitor and per-window DPI placement metadata for workspace persistence.</summary>
 internal static class EditorWindowPlacement
 {
+    // GLFW reports client origins in screen points on macOS. Keep the native title
+    // bar reachable even for drops near an edge or a disconnected display.
+    internal static unsafe void ConstrainMacWindow(IWindow window)
+    {
+        if (!OperatingSystem.IsMacOS() || !GlfwWindowing.IsViewGlfw(window)) return;
+        var glfw = GlfwWindowing.GetExistingApi(window);
+        var monitors = glfw.GetMonitors(out int count);
+        var pos = window.Position;
+        var size = window.Size;
+        glfw.GetWindowFrameSize((Silk.NET.GLFW.WindowHandle*)window.Handle,
+            out int left, out int top, out int right, out int bottom);
+        float bestDistance = float.PositiveInfinity;
+        var placement = pos;
+        for (int i = 0; i < count; i++)
+        {
+            glfw.GetMonitorWorkarea(monitors[i], out int x, out int y, out int w, out int h);
+            if (w <= 0 || h <= 0) continue;
+            float cx = pos.X + size.X * 0.5f, cy = pos.Y + size.Y * 0.5f;
+            float dx = cx - Math.Clamp(cx, x, x + w);
+            float dy = cy - Math.Clamp(cy, y, y + h);
+            float distance = dx * dx + dy * dy;
+            if (distance >= bestDistance) continue;
+            bestDistance = distance;
+            placement = new Vector2D<int>(
+                Math.Clamp(pos.X, x + left, Math.Max(x + left, x + w - right - size.X)),
+                Math.Clamp(pos.Y, y + top, Math.Max(y + top, y + h - bottom - size.Y)));
+        }
+        if (placement != pos) window.Position = placement;
+    }
+
     private const uint MonitorDefaultToNearest = 2;
 
     public static void Apply(EditorSurfaceHost host, IWindow window)
