@@ -2510,13 +2510,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         Graphics.Submit(finalCmd);
         if (!data.StackSkipFinalBlit && !overlayBeforePresent && OverlayRenderRegistry.HasLayers && !data.SkipUI && !data.IsSceneView)
         {
-            GraphicsBackend activeBackend = Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null;
-            bool overlayPresentation = _rtHandles.IsPresentation(target)
-                || (target == null && activeBackend == GraphicsBackend.Metal)
-                || activeBackend == GraphicsBackend.OpenGL
-                || (target != null && activeBackend == GraphicsBackend.Vulkan
-                    && QualitySettings.ColorSpace == ColorSpace.Gamma);
-            RenderCustomOverlays(css, camera, target, data, overlayPresentation);
+            RenderCustomOverlays(css, camera, target, data, UsesPresentationProjection(target));
         }
         // Publish the actual target encoding. Gamma-space rendering and tonemapped linear output
         // both store display-referred sRGB in UNORM targets, so UI/Paper/screenshot consumers must
@@ -2640,6 +2634,17 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             }
         }
         return false;
+    }
+
+    private bool UsesPresentationProjection(RenderTexture? target)
+    {
+        // GameView samples Vulkan targets top-first in both Linear and Gamma. The
+        // camera blit has already run when the overlay is drawn directly onto the target.
+        GraphicsBackend backend = Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null;
+        return _rtHandles.IsPresentation(target)
+            || (target == null && backend == GraphicsBackend.Metal)
+            || backend == GraphicsBackend.OpenGL
+            || (target != null && backend == GraphicsBackend.Vulkan);
     }
 
     private void RenderCustomOverlays(CameraSnapshot css, Camera camera, RenderTexture? targetRT, in RenderingData data, bool isPresentation)
@@ -3003,12 +3008,6 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         // Tell every screen-space GameCanvas the surface size so its design-pixel layout matches the
         // orthographic projection built below; canvases rebuild themselves when this changes.
         Float2? prevOverride = CanvasRegistry.ScreenSizeOverride;
-        GraphicsBackend activeBackend = Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null;
-        bool presentation = _rtHandles.IsPresentation(targetRT)
-            || (targetRT == null && activeBackend == GraphicsBackend.Metal)
-            || activeBackend == GraphicsBackend.OpenGL
-            || (targetRT != null && activeBackend == GraphicsBackend.Vulkan
-                && QualitySettings.ColorSpace == ColorSpace.Gamma);
         uint uiWidth = css.ViewportWidth > 0 ? css.ViewportWidth : css.PixelWidth;
         uint uiHeight = css.ViewportHeight > 0 ? css.ViewportHeight : css.PixelHeight;
         CanvasRegistry.ScreenSizeOverride = new Float2(uiWidth, uiHeight);
@@ -3029,10 +3028,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
                  || targetRT.MainTexture.ImageFormat is TextureImageFormat.Float4 or TextureImageFormat.Float3);
             GlobalUniforms.SetColorSpace(targetNeedsLinear ? ColorSpace.Linear : ColorSpace.Gamma);
 
-            // RectTransform layout is bottom-left / +Y-up, while the final target is addressed
-            // top-left on Vulkan. Reverse the orthographic Y range so a positive anchored Y
-            // still moves a screen-space Canvas element toward the top of the presented image.
-            Float4x4 uiProjection = presentation
+            // RectTransform layout is bottom-left / +Y-up.
+            Float4x4 uiProjection = UsesPresentationProjection(targetRT)
                 ? Float4x4.CreateOrthoOffCenter(0, uiWidth, 0, uiHeight, -1000f, 1000f)
                 : BuildScreenOrtho(uiWidth, uiHeight);
             AssignCameraMatrices(Float4x4.Identity, uiProjection);
