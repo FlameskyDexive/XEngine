@@ -1,0 +1,29 @@
+{
+  "$schema": "https://dotnet.github.io/docfx/schemas/v1.0/schema.json#",
+  "build": {
+    "content": [
+      {
+        "src": ".",
+        "files": ["articles/**/*.{md,yml}"]
+      },
+      {
+        "src": ".",
+        "files": ["index.md", "toc.yml"]
+      }
+    ],
+    "resource": [
+      {
+        "src": ".",
+        "files": ["docs/readme/**"]
+      }
+    ],
+    "output": "Build/Docs/_site",
+    "globalMetadata": {
+      "_appTitle": "XEngine 文档",
+      "_appFooter": "XEngine · MIT License",
+      "_enableSearch": true,
+      "_disableContribution": true
+    },
+    "postProcessors": ["ExtractSearchIndex"]
+  }
+}

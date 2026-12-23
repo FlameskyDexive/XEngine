@@ -1,0 +1,14 @@
+- name: 入门
+  href: getting-started/
+- name: 编辑器手册
+  href: editor/
+- name: 子系统指南
+  href: guide/
+- name: 脚本与编程
+  href: scripting/
+- name: 平台与发布
+  href: platforms/
+- name: 包
+  href: packages/
+- name: 示例
+  href: samples/
