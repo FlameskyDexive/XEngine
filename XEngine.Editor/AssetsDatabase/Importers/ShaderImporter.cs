@@ -414,7 +414,8 @@ public class ShaderImporter : AssetImporter
             return true;
 
         ShaderCompileResult result = (compiler ??= new RuntimeSlangShaderCompiler()).Compile(request);
-        if (!result.Success || result.VertexBytecode == null || result.FragmentBytecode == null)
+        if (!result.Success || result.VertexBytecode == null || result.FragmentBytecode == null ||
+            (pass.HasCompute && result.ComputeBytecode is not { Length: > 0 }))
         {
             Debug.LogError(
                 $"Offline Slang compile failed for {pass.ShaderName}/{pass.Name} ({backend}): " +
@@ -428,7 +429,9 @@ public class ShaderImporter : AssetImporter
             result.VertexBytecode,
             result.FragmentBytecode,
             result.BindingLayout,
-            result.VertexInputLayout);
+            result.VertexInputLayout,
+            result.ComputeBytecode,
+            result.ComputeThreadsX, result.ComputeThreadsY, result.ComputeThreadsZ);
         var artifact = new ShaderArtifact(
             backend,
             ShaderCompilerKind.Slang,

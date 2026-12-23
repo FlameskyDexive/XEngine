@@ -356,6 +356,12 @@ internal static class ShaderArtifactCodec
         WriteBindingLayout(writer, artifact.Bytecode.BindingLayout);
         WriteVertexInputLayout(writer, artifact.Bytecode.VertexInputLayout);
         WriteBytes(writer, artifact.Bytecode.ComputeBytecode);
+        if (artifact.Bytecode.HasCompute)
+        {
+            writer.Write(artifact.Bytecode.ComputeThreadsX);
+            writer.Write(artifact.Bytecode.ComputeThreadsY);
+            writer.Write(artifact.Bytecode.ComputeThreadsZ);
+        }
     }
 
     private static ShaderArtifact ReadArtifact(BinaryReader reader)
@@ -382,6 +388,7 @@ internal static class ShaderArtifactCodec
         byte[] computeBytecode = reader.BaseStream.Position < reader.BaseStream.Length
             ? ReadBytes(reader)
             : [];
+        var threads = ReadComputeThreads(reader, reader.BaseStream.Length, computeBytecode.Length);
         var bytecode = new CompiledShaderBytecode(
             language,
             format,
@@ -389,7 +396,7 @@ internal static class ShaderArtifactCodec
             fragmentBytecode,
             bindingLayout,
             vertexInputLayout,
-            computeBytecode);
+            computeBytecode, threads.X, threads.Y, threads.Z);
         return new ShaderArtifact(
             backend,
             compilerKind,
@@ -446,7 +453,25 @@ internal static class ShaderArtifactCodec
         ValidateBindingLayout(reader);
         ValidateVertexInputLayout(reader);
         if (reader.BaseStream.Position < payloadEnd)
-            SkipBytes(reader);
+        {
+            int length = SkipBytes(reader);
+            ReadComputeThreads(reader, payloadEnd, length);
+        }
+    }
+
+    private static (uint X, uint Y, uint Z) ReadComputeThreads(BinaryReader reader, long payloadEnd, int bytecodeLength)
+    {
+        // Older payloads ended after the compute bytecode. Metal needs the actual
+        // numthreads dimensions to dispatch a cached kernel correctly.
+        long remaining = payloadEnd - reader.BaseStream.Position;
+        if (remaining == 0)
+            return (8, 8, 1);
+        if (bytecodeLength == 0 || remaining != 3 * sizeof(uint))
+            throw new InvalidDataException("Invalid compute workgroup metadata.");
+        uint x = reader.ReadUInt32(), y = reader.ReadUInt32(), z = reader.ReadUInt32();
+        if (x == 0 || y == 0 || z == 0)
+            throw new InvalidDataException("Compute workgroup dimensions must be positive.");
+        return (x, y, z);
     }
 
     private static void ValidateBindingLayout(BinaryReader reader)
@@ -511,12 +536,13 @@ internal static class ShaderArtifactCodec
         }
     }
 
-    private static void SkipBytes(BinaryReader reader)
+    private static int SkipBytes(BinaryReader reader)
     {
         int length = reader.ReadInt32();
         if (length < 0 || length > MaximumPayloadLength)
             throw new InvalidDataException("Shader bytecode length is invalid.");
         reader.BaseStream.Seek(length, SeekOrigin.Current);
+        return length;
     }
 
     private static void EnsureNotWhiteSpace(string value, string fieldName)
