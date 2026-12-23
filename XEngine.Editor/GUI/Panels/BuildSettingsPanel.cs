@@ -45,7 +45,11 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         _paintRegionPaper = null;
     }
 
-    public override void OnClosed() => OnScriptReloadCleanup();
+    public override void OnClosed()
+    {
+        if (ReferenceEquals(Instance, this)) Instance = null;
+        OnScriptReloadCleanup();
+    }
 
     private void AttachPaintRegion(Paper paper)
     {
