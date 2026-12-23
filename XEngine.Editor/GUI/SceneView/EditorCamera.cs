@@ -929,7 +929,10 @@ public class EditorCamera : IDisposable
         // HasBeenEnabled gate does not own its component/resource cleanup.
         _camera.Dispose();
         _cameraObject.Dispose();
-        _renderTarget?.Dispose();
+        // A tab can close during Paper input, after layout queued this frame's
+        // viewport draw. Retire the target after painting, just as on resize.
+        if (_renderTarget != null)
+            Graphics.DeferDispose(_renderTarget);
         _renderTarget = null;
         _pendingTargetWidth = 0;
         _pendingTargetHeight = 0;

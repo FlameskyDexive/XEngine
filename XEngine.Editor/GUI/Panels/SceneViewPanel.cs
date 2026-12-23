@@ -800,7 +800,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             RenderCameraPreviewCore(deferContinuousWhileNavigating: navigatingEditorCamera);
         }
 
-        if (rt != null && rt.MainTexture != null)
+        if (rt is { IsDisposed: false, MainTexture: { IsDisposed: false } displayTexture })
         {
             CreateViewportElement(paper, width, height)
                 .OnPostLayout((handle, rect) =>
@@ -812,6 +812,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                     // Draw RT
                     paper.Draw(ref handle, (canvas, r) =>
                     {
+                        if (displayTexture.IsDisposed) return;
                         float rx = (float)r.Min.X;
                         float ry = (float)r.Min.Y;
                         float rw = (float)r.Size.X;
@@ -823,7 +824,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
                         // Camera target orientation depends on the raster backend.
                         canvas.ClearBrush();
-                        canvas.SetBrushTexture(rt.MainTexture);
+                        canvas.SetBrushTexture(displayTexture);
                         canvas.SetBrushTextureTransform(
                             RenderTargetPreview.Transform(rx, ry, rw, rh));
                         canvas.RoundedRectFilled(rx, ry, rw, rh, 0, 0, rnd, rnd, Color.White);
@@ -1906,6 +1907,8 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             .OnRightClick(_ => ShowViewCubeMenu(paper))
             .OnPostLayout((handle, rect) => paper.DrawForeground(ref handle, (canvas, r) =>
             {
+                // Closing the tab during input detaches the camera before foreground paint.
+                if (_editorCamera == null) return;
                 _viewManipulator.SetRect(r);
 
                 bool blockPicking = _transformGizmo?.IsOver ?? false;
