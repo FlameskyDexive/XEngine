@@ -12,6 +12,7 @@ using XEngine.Editor.Build.PlatformCache;
 using XEngine.Editor.Build.Profiles;
 using XEngine.Editor.GUI.Popups;
 using XEngine.Editor.GUI.SceneView;
+using XEngine.Editor.Projects;
 using XEngine.Editor.GUI;
 using static XEngine.Editor.GUI.EditorGUI;
 using XEngine.OrigamiUI;
@@ -108,7 +109,9 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
 
     private BuildSettings _buildSettings;
 
-    private static BuildProgress _activeProgress;
+    private static BuildProgress? _activeProgress;
+    private static string? _buildProject;
+    private static (bool Success, TimeSpan Duration, string? LogPath)? _lastBuild;
 
     private List<BuildPipelineInfo> _buildPlatforms;
     private Guid _restoredActiveProfile;
@@ -128,24 +131,29 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         if (_restoredActiveProfile != Guid.Empty && _buildSettings.ActiveProfileGuid != _restoredActiveProfile)
             BuildProfileRegistry.SetActive(_buildSettings, _restoredActiveProfile, requestRecompile: false);
 
+        if (_activeProgress?.Result is { } result)
+        {
+            // Keep only the summary when the build ends, even if the panel was closed during it.
+            _lastBuild = (result.Success, result.Duration, result.LogPath);
+            _activeProgress = null;
+        }
+
         if (_activeProgress != null)
         {
             BuildProgress = _activeProgress.ProgressValue;
             var state = _activeProgress.GetState();
-            if (state != null)
-            {
-                BuildState = state.Message.Contains("\n") ? state.Message.Split('\n')[0] : state.Message;
-                BuildState = BuildState.Trim();
-            }
-
-            // Build finished: drop the reference so the footer returns to the idle summary
-            // instead of being stuck on the last progress line forever, and so IsBuildRunning
-            // (and thus a second Build click) sees the build as no longer running.
-            if (_activeProgress.IsComplete)
-                _activeProgress = null;
+            string message = state?.Message ?? string.Empty;
+            int newline = message.IndexOf('\n');
+            BuildState = (newline < 0 ? message : message[..newline]).Trim();
+        }
+        else if (_lastBuild is { } last && _buildProject == Project.Current?.RootPath)
+        {
+            BuildProgress = last.Success ? 1f : 0f;
+            BuildState = Loc.Get(last.Success ? "build.succeeded" : "build.failed") + $"  ·  {last.Duration.TotalSeconds:F1}s";
         }
         else
         {
+            _lastBuild = null;
             BuildProgress = 0f;
             BuildState = Loc.Get("editor.status_ready");
         }
@@ -365,7 +373,7 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
 
         // Pass null so the pipeline resolves output from the profile; passing the shared
         // OutputDirectory here would make OverrideOutputDirectory a no-op.
-        _activeProgress = ProjectBuilder.StartBuildAsync(andRun, null);
+        TrackBuild(ProjectBuilder.StartBuildAsync(andRun, null));
     }
 
     private void TryStartBuildForProfile(BuildProfileHandle handle, bool andRun)
@@ -383,7 +391,15 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
             return;
         }
 
-        _activeProgress = ProjectBuilder.StartBuildAsync(handle, andRun, outputPath: null);
+        TrackBuild(ProjectBuilder.StartBuildAsync(handle, andRun, outputPath: null));
+    }
+
+    private static void TrackBuild(BuildProgress? progress)
+    {
+        if (progress == null) return;
+        _buildProject = Project.Current?.RootPath;
+        _lastBuild = null;
+        _activeProgress = progress;
     }
 
     // ---------------------------------------------------------------------
@@ -758,14 +774,20 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         paper.Box("bp_ftr_top").Width(width).Height(1).BackgroundColor(EditorTheme.BorderSoft).IsNotInteractable();
 
         var mono = EditorTheme.FontMono ?? font;
-        bool running = IsBuildRunning;
-
-        int enabled = _buildSettings.Scenes.Count(s => s.Enabled);
-        BuildProfileHandle? active = BuildProfileRegistry.GetActive(_buildSettings);
-        string profileName = active?.DisplayName ?? Loc.Get("buildprofile.none");
-        string leftText = running
-            ? BuildState
-            : Loc.Get("build.scene_count", new { count = enabled }) + $"  ·  {profileName}  ·  {_buildSettings.Config}";
+        bool running = _activeProgress != null;
+        string leftText = BuildState;
+        Color statusColor = EditorTheme.Ink400;
+        if (_lastBuild is { } last)
+            statusColor = last.Success ? EditorTheme.Green400 : EditorTheme.Red400;
+        else if (!running)
+        {
+            int enabled = 0;
+            foreach (var scene in _buildSettings.Scenes)
+                if (scene.Enabled) enabled++;
+            BuildProfileHandle? active = BuildProfileRegistry.GetActive(_buildSettings);
+            string profileName = active?.DisplayName ?? Loc.Get("buildprofile.none");
+            leftText = Loc.Get("build.scene_count", new { count = enabled }) + $"  ·  {profileName}  ·  {_buildSettings.Config}";
+        }
 
         using (paper.Row("bp_footer").Width(width).Height(FooterH - 1).Padding(16, 16, 0, 0).Enter())
         {
@@ -774,13 +796,24 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                 .TextColor(running ? EditorTheme.Accent : EditorTheme.Ink400)
                 .FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleCenter);
 
-            paper.Box("bp_ftr_sum").Width(running ? UnitValue.Pixels(180) : UnitValue.Auto)                .Margin(10, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
-                .Text(leftText, mono).TextColor(EditorTheme.Ink400)
+            paper.Box("bp_ftr_sum").Width(running ? UnitValue.Pixels(180) : UnitValue.StretchOne)
+                .Margin(10, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable()
+                .Text(leftText, mono).TextColor(statusColor)
                 .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).TextTruncate();
 
-            // Progress bar fills the middle, between the summary and the action buttons.
-            using (paper.Row("bp_ftr_progw").Height(UnitValue.Auto).Margin(14, 14, UnitValue.StretchOne, UnitValue.StretchOne).Enter())
-                Origami.ProgressBar(paper, "bp_ftr_bar", BuildProgress).Thickness(8).ShowPercent("F0").Show();
+            if (running)
+            {
+                using (paper.Row("bp_ftr_progw").Height(UnitValue.Auto).Margin(14, 14, UnitValue.StretchOne, UnitValue.StretchOne).Enter())
+                    Origami.ProgressBar(paper, "bp_ftr_bar", BuildProgress).Thickness(8).ShowPercent("F0").Show();
+            }
+            if (running || _lastBuild != null)
+            {
+                if (_lastBuild?.LogPath is { } logPath)
+                    EditorGUI.Chip(paper, "bp_log", Loc.Get("build.show_log"), () => Utils.EditorUtils.OpenFileSystemPath(logPath));
+                EditorGUI.Chip(paper, "bp_console", Loc.Get("panel.console"),
+                    () => EditorApplication.Instance?.OpenPanel(typeof(ConsolePanel)), leftGap: 8);
+                paper.Box("bp_log_gap").Width(8).Height(1).IsNotInteractable();
+            }
 
             EditorGUI.Chip(paper, "bp_ftr_build", $"{EditorIcons.Hammer}  {Loc.Get("build.build")}", () => TryStartBuild(false));
 

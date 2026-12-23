@@ -45,6 +45,18 @@ repository and covered by the automated test suite (6,000+ xUnit test methods).
 | **Build system** | Standalone player export, packed asset files (`.xenginepak`), used-assets-only export, per-platform build configurations, build profiles UI |
 | **Provenance** | Every edit records author / intent / delta into a queryable journal — for humans and agents alike |
 
+### Follow a build and customize desktop publishing
+
+Open Console from the Build panel and filter by `[Build]` to follow build stages, NuGet restore, script compilation and desktop player publishing. Stage times are cumulative. After the build, **Show log file** reveals `Logs/PlayerBuild.log` in the project. The next completed build replaces this file.
+
+The generated desktop player project in `Temp/PlayerBuild` is cleaned up after a successful publish. To persist custom MSBuild settings, add the following group inside the existing `<Project>` element of the game project's root `Directory.Build.props`. The condition scopes the setting to player projects. Use `Directory.Build.targets` in the same directory for properties the generated project sets later. Command-line global properties still take precedence.
+
+```xml
+<PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Player'))">
+  <DebugType>embedded</DebugType>
+</PropertyGroup>
+```
+
 ## Graphics & rendering
 
 **Six graphics backends behind one RHI abstraction**: Direct3D 12 · Vulkan · OpenGL · Metal ·

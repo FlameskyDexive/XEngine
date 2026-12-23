@@ -44,6 +44,18 @@ XEngine V1.0.0f1 的详细模块清单。项目概览、快速开始与平台矩
 | **构建系统** | 独立播放器导出、打包资产文件（`.xenginepak`）、仅导出已用资产、按平台的构建配置、构建配置 UI |
 | **过程感知** | 每次编辑将作者/意图/增量记入可查询的日志 —— 对人类与 Agent 同等开放 |
 
+### 查看构建进度和自定义桌面发布
+
+在构建面板中打开“控制台”，搜索 `[Build]` 可查看当前阶段、NuGet 还原、脚本编译和桌面播放器发布输出。阶段前的秒数从本次构建开始累计。结束后，点击“定位日志文件”可找到项目中的 `Logs/PlayerBuild.log`。下一次构建完成时会更新这个文件。
+
+桌面播放器的项目文件生成在 `Temp/PlayerBuild`，成功发布后会清理。要保留自定义 MSBuild 配置，可在游戏项目根目录的 `Directory.Build.props` 中，将以下内容加到现有的 `<Project>` 元素内。条件将设置限制在播放器项目，避免影响编辑器脚本。若要覆盖生成项目中稍后设置的属性，可在同一目录的 `Directory.Build.targets` 中配置。命令行传入的全局属性仍然优先。
+
+```xml
+<PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Player'))">
+  <DebugType>embedded</DebugType>
+</PropertyGroup>
+```
+
 ## 图形与渲染
 
 **一套 RHI 抽象，六个图形后端**：Direct3D 12 · Vulkan · OpenGL · Metal · WebGPU · WebGL2。
