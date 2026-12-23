@@ -45,7 +45,17 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         _paintRegionPaper = null;
     }
 
-    public override void OnClosed() => OnScriptReloadCleanup();
+    public override void OnClosed()
+    {
+        if (ReferenceEquals(Instance, this)) Instance = null;
+        OnScriptReloadCleanup();
+    }
+
+    public override float HeaderWidth => 28f;
+
+    public override void OnHeaderContent(Paper paper, float width, float height)
+        => EditorToolbar.IconButton(paper, "bp_close", EditorIcons.Xmark_I,
+            () => EditorApplication.Instance?.ClosePanel(this), height: height).Rounding(0).Show();
 
     private void AttachPaintRegion(Paper paper)
     {
