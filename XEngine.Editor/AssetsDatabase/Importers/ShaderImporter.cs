@@ -248,6 +248,7 @@ public class ShaderImporter : AssetImporter
             return true;
 
         var selectionsByShader = new SortedDictionary<Guid, List<ShaderArtifactBuildSelection>>();
+        var seen = new HashSet<ShaderArtifactBuildSelection>();
         for (int i = 0; i < selections.Count; i++)
         {
             ShaderArtifactBuildSelection selection = selections[i];
@@ -260,7 +261,7 @@ public class ShaderImporter : AssetImporter
                 group = [];
                 selectionsByShader.Add(selection.ShaderAssetGuid, group);
             }
-            if (!group.Contains(selection))
+            if (seen.Add(selection))
                 group.Add(selection);
         }
 
@@ -321,6 +322,7 @@ public class ShaderImporter : AssetImporter
 
             RuntimeSlangShaderCompiler? compiler = null;
             bool changedIndex = false;
+            var indexed = new HashSet<ShaderArtifactKey>(artifactKeys);
             for (int selectionIndex = 0; selectionIndex < required.Count; selectionIndex++)
             {
                 ShaderArtifactBuildSelection selection = required[selectionIndex];
@@ -360,11 +362,12 @@ public class ShaderImporter : AssetImporter
                             continue;
 
                         artifactKeys.Remove(previousKey);
+                        indexed.Remove(previousKey);
                         changedIndex = true;
                     }
                 }
 
-                if (!artifactKeys.Contains(key))
+                if (indexed.Add(key))
                 {
                     artifactKeys.Add(key);
                     changedIndex = true;
