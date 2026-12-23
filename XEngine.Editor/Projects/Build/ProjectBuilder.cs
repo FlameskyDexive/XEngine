@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 
@@ -320,6 +321,22 @@ public static class ProjectBuilder
                 RequestBuildRepaint();
             }
 
+            // MSBuild repeats diagnostics in its summary. Keep every line in the transcript,
+            // but avoid evicting earlier stages from the Console's bounded message store.
+            var warnings = new HashSet<string>(StringComparer.Ordinal);
+            void ReportCompilerOutput(string line, LogSeverity severity)
+            {
+                if (severity == LogSeverity.Warning)
+                {
+                    lock (warnings)
+                    {
+                        if (!warnings.Add(line)) return;
+                    }
+                }
+                BuildLog("[Build] " + line, severity);
+                RequestBuildRepaint();
+            }
+
             BuildResult result;
             progress.OnLog += ReportStage;
             progress.CompilerOutput += ReportCompilerOutput;
@@ -437,17 +454,17 @@ public static class ProjectBuilder
         return result;
     }
 
-    private static void ReportCompilerOutput(string line, LogSeverity severity)
-    {
-        BuildLog("[Build] " + line, severity);
-        RequestBuildRepaint();
-    }
+    private static int s_repaintQueued;
 
     private static void RequestBuildRepaint()
     {
-        if (!Program.BuildMode && EditorApplication.Instance != null)
-            XEngine.Async.XTask.Post(static () =>
-                EditorApplication.Instance?.InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint));
+        if (Program.BuildMode || EditorApplication.Instance == null ||
+            System.Threading.Interlocked.Exchange(ref s_repaintQueued, 1) != 0) return;
+        XEngine.Async.XTask.Post(static () =>
+        {
+            System.Threading.Interlocked.Exchange(ref s_repaintQueued, 0);
+            EditorApplication.Instance?.InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint);
+        });
     }
 
     private static string? WriteBuildLog(string projectPath, BuildProgress progress, string? platformLog)
