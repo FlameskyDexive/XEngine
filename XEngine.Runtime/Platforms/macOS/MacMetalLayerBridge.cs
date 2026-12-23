@@ -71,10 +71,12 @@ internal static class MacMetalLayerBridge
 
         objc_msgSend_bool(contentView, _setWantsLayerSelector ??= sel_registerName("setWantsLayer:"), 1);
         objc_msgSend_nint(contentView, _setLayerSelector ??= sel_registerName("setLayer:"), layer);
+        // The view retains its layer. Balance "new" so closing a window frees its drawables.
+        objc_msgSend(layer, sel_registerName("release"));
         return layer;
     }
 
-    private static nint GetCocoaWindow(nint glfwWindow)
+    internal static nint GetCocoaWindow(nint glfwWindow)
     {
         if (!_glfwGetCocoaWindow.HasValue)
         {
