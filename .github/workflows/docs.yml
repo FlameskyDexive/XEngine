@@ -8,10 +8,8 @@ on:
       - "toc.yml"
       - "index.md"
       - "articles/**"
-      - "docs/features.md"
-      - "docs/features.zh-CN.md"
+      - "api/**"
       - "docs/readme/**"
-      - ".github/workflows/docs.yml"
   workflow_dispatch:
 
 permissions:
@@ -33,8 +31,12 @@ jobs:
           dotnet-version: 10.0.x
       - name: Install docfx
         run: dotnet tool install -g docfx
+      - name: Build engine runtime
+        run: dotnet build XEngine.Runtime/XEngine.Runtime.csproj -c Release --nologo
+        env:
+          DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER: "1"
       - name: Build site
-        run: docfx build docfx.json
+        run: docfx docfx.json
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

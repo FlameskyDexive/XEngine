@@ -1,7 +1,22 @@
 {
   "$schema": "https://dotnet.github.io/docfx/schemas/v1.0/schema.json#",
+  "metadata": [
+    {
+      "src": [
+        {
+          "src": "Build/Runtime/Release/net10.0",
+          "files": ["XEngine.Runtime.dll"]
+        }
+      ],
+      "dest": "api"
+    }
+  ],
   "build": {
     "content": [
+      {
+        "src": ".",
+        "files": ["api/**/*.{md,yml}"]
+      },
       {
         "src": ".",
         "files": ["articles/**/*.{md,yml}"]

@@ -2,3 +2,5 @@
   href: index.md
 - name: 使用文档
   href: articles/
+- name: API 参考
+  href: api/
