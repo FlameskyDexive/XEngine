@@ -185,6 +185,8 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
     {
         get
         {
+            if (OperatingSystem.IsMacOS())
+                return IsPointerOverWindow(_mainWindow) || IsPointerOverSecondaryWindow;
             if (!TryGetTopWindowAtCursor(out nint root))
                 return false;
 
@@ -218,6 +220,14 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
     {
         get
         {
+            if (OperatingSystem.IsMacOS())
+            {
+                // Keep pointer capture on the source until the tab drop is committed.
+                if (_externalDragSourceHost?.Id == 0) return false;
+                for (int i = 0; i < _workspace.Hosts.Count; i++)
+                    if (_workspace.Hosts[i].Id != 0 && IsPointerOverHost(_workspace.Hosts[i])) return true;
+                return false;
+            }
             if (!TryGetTopWindowAtCursor(out nint root))
                 return false;
 
@@ -260,9 +270,12 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
         return false;
     }
 
-    internal static bool IsPointerOverWindow(IWindow? window)
+    internal static unsafe bool IsPointerOverWindow(IWindow? window)
     {
         if (window == null) return false;
+        if (OperatingSystem.IsMacOS() && GlfwWindowing.IsViewGlfw(window))
+            return !window.IsClosing && window.Handle != 0 && GlfwWindowing.GetExistingApi(window).GetWindowAttrib(
+                (Silk.NET.GLFW.WindowHandle*)window.Handle, Silk.NET.GLFW.WindowAttributeGetter.Hovered);
         if (TryGetTopWindowAtCursor(out nint root))
             return GetOsWindowHandle(window) == root;
         // Other platforms retain their existing pointer routing until a native hit test is available.
@@ -354,9 +367,11 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
             }
 
             host.AttachNativeWindow(window, surface, presentationSurface);
+            attached = true;
             EditorWindowPlacement.Apply(host, window);
             EditorWindowChrome.Apply(window);
             SynchronizeMinimumSize(host);
+            EditorWindowPlacement.ConstrainMacWindow(window);
             // Owner must use GLFW HWNDs (GetOsWindowHandle), never DXGI/GL NativeHandle.
             // Assign while hidden, then again after show — GLFW can overwrite GWLP_HWNDPARENT.
             nint mainHwnd = GetOsWindowHandle(_mainWindow);
@@ -364,12 +379,18 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
             EditorNativeWindowOwner.TryAssignOwner(childHwnd, mainHwnd);
             window.IsVisible = true;
             host.IsVisible = true;
+            if (OperatingSystem.IsMacOS())
+                EditorNativeWindowOwner.SetMacChildWindow(mainHwnd, childHwnd, attach: true);
             EditorNativeWindowOwner.TryAssignOwner(GetOsWindowHandle(window), mainHwnd);
-            attached = true;
             _inputContexts.Add(host.Id, CreatePaperContext(host, window, presentationSurface));
             ConfigureDockDrag(host);
             HookWindow(host, window);
             UpdateDockingScreenBounds(host, window);
+            if (OperatingSystem.IsMacOS())
+            {
+                host.ScreenBounds = host.DockingScreenBounds;
+                SetSecondaryFocused(host, HasNativeFocus(window));
+            }
             host.FrameScheduler.Invalidate(EditorSurfaceDirtyReason.Layout | EditorSurfaceDirtyReason.Window);
             return true;
         }
@@ -409,6 +430,9 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
         host.ReleasePaper();
         if (host.Id == 0 || window == null)
             return;
+
+        if (OperatingSystem.IsMacOS())
+            EditorNativeWindowOwner.SetMacChildWindow(_mainWindow.Handle, window.Handle, attach: false);
 
         bool wasClosing = _closingHosts.Contains(host.Id);
         _closingHosts.Add(host.Id);
@@ -475,7 +499,7 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
         options.Position = new Vector2D<int>((int)MathF.Round(bounds.Min.X), (int)MathF.Round(bounds.Min.Y));
         options.ShouldSwapAutomatically = false;
         options.IsVisible = false;
-        options.WindowBorder = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+        options.WindowBorder = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
             ? WindowBorder.Resizable : WindowBorder.Hidden;
         // The primary window paces the editor loop. Serial secondary presents must not each
         // wait for another refresh interval.
@@ -497,6 +521,10 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
         }
         return options;
     }
+
+    private static unsafe bool HasNativeFocus(IWindow window) =>
+        GlfwWindowing.IsViewGlfw(window) && GlfwWindowing.GetExistingApi(window).GetWindowAttrib(
+            (Silk.NET.GLFW.WindowHandle*)window.Handle, Silk.NET.GLFW.WindowAttributeGetter.Focused);
 
     private void HookWindow(EditorSurfaceHost host, IWindow window)
     {
@@ -599,7 +627,7 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
         {
             if (_dockDragController.IsDragging)
             {
-                _dockDragController.UpdateDrag(ToScreenPosition(host, position));
+                _dockDragController.UpdateDrag(ToScreenPosition(host, position), ForceFloat(host));
                 UpdateDockDropPreview();
                 NotifyWindowInteraction(host);
             }
@@ -608,10 +636,14 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
             CompleteDockDrag(host, ToScreenPosition(host, position));
     }
 
+    private static bool ForceFloat(EditorSurfaceHost host) =>
+        OperatingSystem.IsMacOS() && (host.Id == 0 ? Runtime.Input.IsAltPressed :
+            host.Paper is { } paper && (paper.IsKeyDown(PaperUI.PaperKey.LeftAlt) || paper.IsKeyDown(PaperUI.PaperKey.RightAlt)));
+
     private void CompleteDockDrag(EditorSurfaceHost sourceHost, Float2 screenPosition)
     {
         if (!_dockDragController.IsDragging) return;
-        _dockDragController.UpdateDrag(screenPosition);
+        _dockDragController.UpdateDrag(screenPosition, ForceFloat(sourceHost));
         try
         {
             DockDropCandidate candidate = _dockDragController.CurrentCandidate;
@@ -706,6 +738,15 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
     private static void UpdateDockingScreenBounds(EditorSurfaceHost host, IWindow window)
     {
         Vector2D<int> logical = window.Size;
+        if (OperatingSystem.IsMacOS())
+        {
+            // Cocoa window positions and GLFW mouse events are in points, including
+            // on Retina. Only the renderer should multiply them by the pixel scale.
+            var origin = window.Position;
+            host.DpiScale = 1f;
+            host.SetDockingScreenBounds(new Rect(origin.X, origin.Y, origin.X + logical.X, origin.Y + logical.Y));
+            return;
+        }
         Vector2D<int> framebuffer = window.FramebufferSize;
         float scale = logical.X > 0
             ? Math.Max(0.01f, framebuffer.X / (float)logical.X)

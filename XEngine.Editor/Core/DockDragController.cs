@@ -40,7 +40,7 @@ public sealed class DockDragController
         return true;
     }
 
-    public bool UpdateDrag(Float2 screenPosition)
+    public bool UpdateDrag(Float2 screenPosition, bool forceFloat = false)
     {
         if (_panel == null) return false;
         _currentPosition = screenPosition;
@@ -52,7 +52,7 @@ public sealed class DockDragController
             return false;
         }
 
-        _candidate = _workspace.FindDropCandidate(screenPosition);
+        _candidate = forceFloat ? DockDropCandidate.None : _workspace.FindDropCandidate(screenPosition);
         if (!_candidate.IsValid)
             _candidate = new DockDropCandidate(-1, DockDropZone.Float, default, true);
         return true;

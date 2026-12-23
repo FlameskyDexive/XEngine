@@ -310,6 +310,16 @@ public sealed class EditorWorkspace
         dock.ExtendTabMenuAtLeaf = (menu, target, leaf) =>
         {
             bool enabled = CanAddTab(host, dock, leaf, target);
+            if (OperatingSystem.IsMacOS() && Runtime.Graphics.SupportsPresentationSurfaces)
+            {
+                menu.Item("Float Tab", () =>
+                {
+                    if (!CanAddTab(host, dock, leaf, target)) return;
+                    Rect bounds = host.DockingScreenBounds;
+                    if (TryFloatPanel(target, (bounds.Min + bounds.Max) * 0.5f, out _))
+                        host.FrameScheduler.Invalidate(EditorSurfaceDirtyReason.Layout);
+                }, enabled && (host.Id == 0 || !dock.Root.IsLeaf || leaf.Tabs?.Count > 1));
+            }
             menu.Separator().Submenu("Add Tab", sub =>
             {
                 var entries = EditorDockTabCatalog.BuiltIns;

@@ -35,11 +35,11 @@ public sealed class EditorSurfaceHost
     public DockSpace DockSpace { get; private set; }
     /// <summary>Persisted native window bounds in logical screen coordinates.</summary>
     public Rect ScreenBounds { get; set; }
-    /// <summary>Physical client-area bounds used only for cross-window pointer hit testing.</summary>
+    /// <summary>Client bounds in native screen coordinates (points on macOS) for cross-window hit testing.</summary>
     public Rect DockingScreenBounds => _dockingScreenBounds ?? ScreenBounds;
     /// <summary>Native monitor device identity used for placement fallback on restart.</summary>
     public string MonitorId { get; internal set; } = string.Empty;
-    /// <summary>Per-window logical-to-physical scale captured with the host bounds.</summary>
+    /// <summary>Scale from logical UI units to native screen coordinates, before user scaling.</summary>
     public float DpiScale { get; internal set; } = 1f;
     public bool IsVisible { get; set; } = true;
     public EditorFrameScheduler FrameScheduler { get; } = new();
