@@ -1,16 +1,21 @@
 #!/bin/sh
 set -eu
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# MSBuild records absolute output paths. Mixing a symlink and its target in one
+# project graph can make incremental cleanup remove a dependency's ref DLL.
+root="$(CDPATH= cd -P "$(dirname "$0")/.." && pwd -P)"
 logs="$root/Build/Logs"
 mkdir -p "$logs"
 build_log="$logs/vulkan-build.log"
 run_log="$logs/vulkan-editor.log"
 
 # Keep compiler and NuGet diagnostics available without flooding the terminal.
-dotnet build "$root/XEngine.Editor/XEngine.Editor.csproj" -c Debug --nologo --tl:off >"$build_log" 2>&1 || {
+(
+    cd -P "$root"
+    dotnet build XEngine.Editor/XEngine.Editor.csproj -c Debug --nologo --tl:off
+) >"$build_log" 2>&1 || {
     status=$?
-    grep -iE ': (error |错误 )|not found|failed to' "$build_log" | head -15 >&2
+    awk 'tolower($0) ~ /: (error |错误 )|not found|failed to/ && !seen[$0]++ {print; if (++n == 15) exit}' "$build_log" >&2
     printf 'XEngine 构建失败，完整日志见 %s\n' "$build_log" >&2
     exit "$status"
 }
