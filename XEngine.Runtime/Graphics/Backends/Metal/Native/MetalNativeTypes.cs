@@ -131,6 +131,7 @@ internal static class MetalSelectorNames
     internal const string SetStoreAction = "setStoreAction:";
     internal const string SetClearColor = "setClearColor:";
     internal const string SetClearDepth = "setClearDepth:";
+    internal const string SetClearStencil = "setClearStencil:";
     internal const string SetLevel = "setLevel:";
     internal const string SetFrontFacingWinding = "setFrontFacingWinding:";
 }

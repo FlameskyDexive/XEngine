@@ -93,7 +93,7 @@ internal sealed unsafe partial class MetalCommandTranslator
                         _pass.DepthLoadClear ? MTLLoadAction.Clear : MTLLoadAction.Load,
                         MTLStoreAction.Store);
                     if (_pass.DepthLoadClear)
-                        MetalNative.SetClearDepth(stencil, 0);
+                        MetalNative.SetClearStencil(stencil, 0);
                 }
             }
 
