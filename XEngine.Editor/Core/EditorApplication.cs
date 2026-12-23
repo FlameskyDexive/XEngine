@@ -1001,9 +1001,8 @@ public class EditorApplication : Game
     // changes) so a hovered editor renders with zero string allocations per frame.
     private static float _statusTextClock;
     private static int _statusFpsShown = -1;
-    private static string _statusFpsNumText = "0";
-    private static string _statusMsText = "0.0ms";
-    private static string _statusSustainedText = "—";
+    private static string _statusPerfText = "0 FPS (  0.0ms)";
+    private static string _statusPerfTooltip = "Present: 0 FPS | Sustained: — FPS | CPU: 0.0ms";
     private static string? _statusLayoutText;
     private static string _statusLayoutKey = "";
 
@@ -1027,9 +1026,9 @@ public class EditorApplication : Game
         {
             _statusTextClock = 0f;
             _statusFpsShown = _dispFps;
-            _statusFpsNumText = _dispFps.ToString();
-            _statusMsText = string.Create(null, stackalloc char[16], $"{_dispCpuMs:F1}ms");
-            _statusSustainedText = _dispSustainedFps > 0 ? _dispSustainedFps.ToString() : "—";
+            string sustainedText = _dispSustainedFps > 0 ? _dispSustainedFps.ToString() : "—";
+            _statusPerfText = $"{_dispFps} FPS ({_dispCpuMs,5:F1}ms)";
+            _statusPerfTooltip = $"Present: {_dispFps} FPS | Sustained: {sustainedText} FPS | CPU: {_dispCpuMs:F1}ms";
         }
 
         _perfWindow += dt;
@@ -1419,10 +1418,12 @@ public class EditorApplication : Game
                     Divider("sb_div_perf");
                     int fps = _statusFpsShown < 0 ? _dispFps : _statusFpsShown;
                     var fpsColor = fps >= 50 ? EditorTheme.Ink400 : (fps >= 25 ? EditorTheme.Amber400 : EditorTheme.Red400);
-                    paper.Box("sb_perf").Width(UnitValue.Auto).Height(sh).Margin(4, 4, 0, 0)
-                        .Text($"{_statusFpsNumText} FPS  ({_statusMsText})", font)
+                    // Reserve both fields so digit changes never resize the surrounding status bar.
+                    float perfWidth = MathF.Ceiling(paper.MeasureText("8888 FPS (888.8ms)", fs, mono).X);
+                    paper.Box("sb_perf").Width(perfWidth).Height(sh).Margin(4, 4, 0, 0)
+                        .Text(_statusPerfText, mono)
                         .TextColor(fpsColor).FontSize(fs).Alignment(PaperUI.TextAlignment.MiddleRight)
-                        .Tooltip($"Present: {_statusFpsNumText} FPS | Sustained: {_statusSustainedText} FPS | CPU: {_statusMsText}")
+                        .Tooltip(_statusPerfTooltip)
                         .OnClick(0, (_, _) => OpenPanel(typeof(ProfilerPanel)));
                 }
 
