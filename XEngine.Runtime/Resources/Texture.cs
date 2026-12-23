@@ -20,6 +20,15 @@ public abstract class Texture : EngineObject
     /// <summary>The handle for the GL Texture Object.</summary>
     public GraphicsTexture Handle { get { EnsureNotDisposed(); return _handle; } }
 
+    // A queued binding may outlive its source. Read the immutable handle directly after
+    // the check so concurrent disposal cannot throw between IsValid() and Handle.
+    internal GraphicsTexture? GetLiveHandle()
+    {
+        if (IsDisposed) return null;
+        AssetDatabase.Touch(AssetID);
+        return _handle;
+    }
+
     private readonly TextureType _type;
     /// <summary>The type of this <see cref="Texture"/>, such as 1D, 2D, Multisampled 2D, Array 2D, CubeMap, etc.</summary>
     public TextureType Type { get { EnsureNotDisposed(); return _type; } }

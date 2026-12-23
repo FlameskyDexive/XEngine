@@ -552,11 +552,13 @@ internal sealed unsafe class VulkanCommandTranslator
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Resources.Texture2D? texture = (Resources.Texture2D?)objects[ReadU16(stream, ref pos)];
-                    _textureDecodeOverrides[name] = Rendering.TextureSamplingMetadata.GetDecode(texture);
+                    // A texture released between recording and translation clears the old binding.
+                    GraphicsTexture? handle = texture?.GetLiveHandle();
+                    _textureDecodeOverrides[name] = Rendering.TextureSamplingMetadata.GetDecode(texture, handle);
                     if (_usesTextureSampling) { _materialUniformsDirty = true; _frameMaterialCbCache.Clear(); }
-                    if (texture != null)
+                    if (texture != null && handle != null)
                     {
-                        _textures[name] = texture.Handle;
+                        _textures[name] = handle;
                         Rendering.PropertyState.s_globalTextures[name] = texture;
                     }
                     else
@@ -5094,8 +5096,9 @@ internal sealed unsafe class VulkanCommandTranslator
             _textureDecodeOverrides.Remove(name);
             if (_materialTextures.TryGetValue(name, out GraphicsTexture materialTexture))
                 _textures[name] = materialTexture;
-            else if (Rendering.PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture) && globalTexture.IsValid())
-                _textures[name] = globalTexture.Handle;
+            else if (Rendering.PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture)
+                && globalTexture.GetLiveHandle() is { } globalHandle)
+                _textures[name] = globalHandle;
             else
                 _textures.Remove(name);
             if (_usesTextureSampling)
@@ -5217,9 +5220,9 @@ internal sealed unsafe class VulkanCommandTranslator
         if (name == "_Lightmap" && _textures.TryGetValue("_MainTex", out texture) && texture.Handle != 0)
             return true;
         if (Rendering.PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture)
-            && globalTexture.IsValid() && globalTexture.Handle.Handle != 0)
+            && globalTexture.GetLiveHandle() is { Handle: not 0 } globalHandle)
         {
-            texture = globalTexture.Handle;
+            texture = globalHandle;
             return true;
         }
 
