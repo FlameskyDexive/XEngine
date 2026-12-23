@@ -65,7 +65,7 @@ public class DesktopBuildPipeline : BuildPipeline
         try
         {
             // 0. Compile user scripts (all user assemblies: default + asmdef-defined).
-            progress?.Log("Compiling scripts...");
+            progress?.Log("Compiling scripts...", 0.03f);
             var compileResult = ScriptCompiler.CompileAll(project);
             if (!compileResult.Success)
                 return new BuildResult { Success = false, Errors = $"Script compilation failed:\n{compileResult.Errors}" };
@@ -264,10 +264,7 @@ public class DesktopBuildPipeline : BuildPipeline
                 progress,
                 cancellation).ConfigureAwait(false);
 
-            progress?.Log(stdout);
-            if (!string.IsNullOrEmpty(stderr))
-                progress?.Log(stderr);
-
+            // RunDotnetAsync already streamed both channels into the build log.
             if (exitCode != 0)
             {
                 ScriptCompiler.LogBuildOutput(stdout, stderr);
@@ -398,11 +395,7 @@ public class DesktopBuildPipeline : BuildPipeline
             if (Directory.Exists(buildTempDir))
                 try { Directory.Delete(buildTempDir, true); } catch { }
 
-            // Done
-            progress?.Log("Build complete!", 1.0f);
             sw.Stop();
-
-            Runtime.Debug.Log($"[Build] Desktop build completed in {sw.Elapsed.TotalSeconds:F1}s -> {outputDirectory}");
 
             return new BuildResult
             {
