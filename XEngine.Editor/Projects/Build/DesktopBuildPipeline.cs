@@ -164,39 +164,20 @@ public class DesktopBuildPipeline : BuildPipeline
                 try { Directory.Delete(buildTempDir, true); } catch { }
             Directory.CreateDirectory(buildTempDir);
 
-            if (!ShaderImporter.CompileBuiltInOfflineArtifacts(project))
-                throw new InvalidOperationException("Failed to compile built-in offline shader artifacts.");
-            // Desktop must collect runtime keyword combinations too; an import index only
-            // contains individually authored variants and whatever the Editor happened to use.
-            var runtimeVariants = VulkanShaderVariantCollector.CollectForBuild(collection.AllAssets);
-            // macOS ships both Vulkan (MoltenVK, the M1 bring-up backend) and Metal (first-party
-            // M4 milestone) variants; Windows/Linux keep the Vulkan+D3D12 pair. MetalLib emission
-            // routes through Xcode's `metal` downstream compiler — degrade to Vulkan-only (with a
-            // loud warning) on macOS hosts without the toolchain instead of failing the build.
+            // Choose the player backends before compiling anything. Cross-builds must use
+            // the profile target, even when the editor runs on a different OS.
             bool includeMetal = desktopProfile.Platform == BuildTarget.MacOS && HasMetalShaderCompiler();
             if (desktopProfile.Platform == BuildTarget.MacOS && !includeMetal)
                 progress?.Log(
                     "[Build] Xcode's metal compiler not found — packaging Vulkan-only shader variants. "
                     + "Install Xcode 16+ for Metal artifacts.", Runtime.LogSeverity.Warning);
-            var metalRuntimeVariants = includeMetal
-                ? MetalShaderVariantCollector.CollectForBuild(collection.AllAssets)
-                : null;
-            var runtimeSelections = new List<ShaderArtifactBuildSelection>(
-                runtimeVariants.Descriptors.Count * 2 + (metalRuntimeVariants?.Descriptors.Count ?? 0));
-            foreach (var variant in runtimeVariants.Descriptors)
-            {
-                runtimeSelections.Add(new(variant.ShaderAssetGuid, variant.PassName,
-                    GraphicsBackend.Vulkan, variant.CanonicalKeywordSet));
-                runtimeSelections.Add(new(variant.ShaderAssetGuid, variant.PassName,
-                    GraphicsBackend.Direct3D12, variant.CanonicalKeywordSet));
-            }
-            if (metalRuntimeVariants != null)
-            {
-                foreach (var variant in metalRuntimeVariants.Descriptors)
-                    runtimeSelections.Add(new(variant.ShaderAssetGuid, variant.PassName,
-                        GraphicsBackend.Metal, variant.CanonicalKeywordSet));
-            }
-            progress?.Log($"Compiling {runtimeSelections.Count} Desktop runtime shader selection(s)...", 0.31f);
+            var runtimeSelections = CollectDesktopShaderSelections(
+                desktopProfile.Platform, includeMetal, collection.AllAssets);
+            var backends = new HashSet<GraphicsBackend>();
+            foreach (var selection in runtimeSelections)
+                backends.Add(selection.Backend);
+            progress?.Log($"Compiling {runtimeSelections.Count} {desktopProfile.Platform} runtime shader selection(s) " +
+                $"({string.Join(", ", backends)})...", 0.31f);
             if (!ShaderImporter.CompileArtifactSelections(project, runtimeSelections))
                 throw new InvalidOperationException("Failed to compile Desktop runtime shader variants.");
             string shaderPackageDir = Path.Combine(buildTempDir, "Shaders");
@@ -207,7 +188,8 @@ public class DesktopBuildPipeline : BuildPipeline
                 project,
                 collection.AllAssets,
                 shaderPackageDir,
-                selections: runtimeSelections);
+                selections: runtimeSelections,
+                packArchive: options.PackagingMode is AssetPackagingMode.XEnginePak or AssetPackagingMode.AssetBundle);
             progress?.Log(
                 $"Prepared {shaderPackage.ArtifactCount} shader artifacts for " +
                 $"{shaderPackage.ShaderAssetCount} shader assets ({shaderPackage.ArtifactBytes} bytes).",
@@ -972,6 +954,34 @@ public class DesktopBuildPipeline : BuildPipeline
             "Echo", "Origami",
             "Clay", "Photonic", "Unwrapper", "Rosetta",
         };
+    }
+
+    internal static IReadOnlyList<ShaderArtifactBuildSelection> CollectDesktopShaderSelections(
+        BuildTarget target, bool metalAvailable, IEnumerable<Guid> assets)
+    {
+        // D3D12 uses the same keyword and pass set as Vulkan. Metal has its own
+        // collector because it must also cover dynamically selected vertex layouts.
+        var vulkan = VulkanShaderVariantCollector.CollectForBuild(assets);
+        var selections = new List<ShaderArtifactBuildSelection>(
+            VulkanShaderVariantCollector.CreateArtifactSelections(vulkan));
+        switch (target)
+        {
+            case BuildTarget.Windows:
+                foreach (var variant in vulkan.Descriptors)
+                    selections.Add(new(variant.ShaderAssetGuid, variant.PassName,
+                        GraphicsBackend.Direct3D12, variant.CanonicalKeywordSet));
+                break;
+            case BuildTarget.MacOS:
+                if (metalAvailable)
+                    selections.AddRange(MetalShaderVariantCollector.CreateArtifactSelections(
+                        MetalShaderVariantCollector.CollectForBuild(assets)));
+                break;
+            case BuildTarget.Linux:
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(target), target, "Expected a desktop build target.");
+        }
+        return selections;
     }
 
     private static bool? _metalCompilerAvailable;

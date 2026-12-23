@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 
 using XEngine.Editor.Projects;
 using XEngine.Runtime;
@@ -97,7 +98,8 @@ internal static class ShaderArtifactBuildPackager
         string outputDirectory,
         bool includeBuiltInShaders = true,
         GraphicsBackend? targetBackend = null,
-        IReadOnlyList<ShaderArtifactBuildSelection>? selections = null)
+        IReadOnlyList<ShaderArtifactBuildSelection>? selections = null,
+        bool packArchive = false)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(collectedAssets);
@@ -125,34 +127,37 @@ internal static class ShaderArtifactBuildPackager
             matchedSelections = new HashSet<ShaderArtifactBuildSelection>();
         }
 
-        EditorAssetBackend database = EditorAssetBackend.Instance
-            ?? throw new InvalidOperationException("Shader artifact packaging requires an active asset database.");
         var shaderGuidSet = new HashSet<Guid>();
-        foreach (Guid guid in collectedAssets)
-        {
-            AssetEntry? entry = database.GetEntry(guid);
-            if ((entry != null && string.Equals(Path.GetExtension(entry.Path), ".shader", StringComparison.OrdinalIgnoreCase)) ||
-                (BuiltInAssets.Entries.TryGetValue(guid, out BuiltInAssets.BuiltInEntry builtIn) &&
-                 typeof(Shader).IsAssignableFrom(builtIn.AssetType)))
-                shaderGuidSet.Add(guid);
-        }
-        if (includeBuiltInShaders)
-        {
-            foreach (Guid guid in BuildShaderInventory.GetBuiltInShaderGuids(project))
-                shaderGuidSet.Add(guid);
-        }
-        // Scene/contributor fallbacks can select registered defaults without a serialized asset
-        // edge. Keep these explicit requirements even if their owner is absent from the manifest.
         if (requiredSelections != null)
         {
+            // Exact builds only produce indexes for selected shaders. This includes
+            // runtime fallbacks and excludes built-ins stripped by the pipeline.
             foreach (ShaderArtifactBuildSelection selection in requiredSelections)
                 shaderGuidSet.Add(selection.ShaderAssetGuid);
+        }
+        else
+        {
+            EditorAssetBackend database = EditorAssetBackend.Instance
+                ?? throw new InvalidOperationException("Shader artifact packaging requires an active asset database.");
+            foreach (Guid guid in collectedAssets)
+            {
+                AssetEntry? entry = database.GetEntry(guid);
+                if ((entry != null && string.Equals(Path.GetExtension(entry.Path), ".shader", StringComparison.OrdinalIgnoreCase)) ||
+                    (BuiltInAssets.Entries.TryGetValue(guid, out BuiltInAssets.BuiltInEntry builtIn) &&
+                     typeof(Shader).IsAssignableFrom(builtIn.AssetType)))
+                    shaderGuidSet.Add(guid);
+            }
+            if (includeBuiltInShaders)
+            {
+                foreach (Guid guid in BuildShaderInventory.GetBuiltInShaderGuids(project))
+                    shaderGuidSet.Add(guid);
+            }
         }
         var shaderGuids = new List<Guid>(shaderGuidSet);
         shaderGuids.Sort();
 
         var catalogEntries = new Dictionary<Guid, IReadOnlyList<ShaderArtifactKey>>(shaderGuids.Count);
-        var uniqueKeys = new SortedDictionary<string, ShaderArtifactKey>(StringComparer.Ordinal);
+        int entryCount = 0;
         for (int i = 0; i < shaderGuids.Count; i++)
         {
             Guid shaderGuid = shaderGuids[i];
@@ -198,8 +203,7 @@ internal static class ShaderArtifactBuildPackager
                     $"Shader artifact index for asset {shaderGuid} contains no {backend} artifacts.");
             }
             catalogEntries.Add(shaderGuid, selectedKeys);
-            for (int keyIndex = 0; keyIndex < selectedKeys.Count; keyIndex++)
-                uniqueKeys.TryAdd(selectedKeys[keyIndex].Value!, selectedKeys[keyIndex]);
+            entryCount += selectedKeys.Count;
         }
 
         if (requiredSelections != null && matchedSelections != null &&
@@ -215,53 +219,51 @@ internal static class ShaderArtifactBuildPackager
         try
         {
             Directory.CreateDirectory(stagingDirectory);
-            foreach (KeyValuePair<string, ShaderArtifactKey> entry in uniqueKeys)
+            string packageName = packArchive ? ShaderArtifactRuntimeLibrary.ArchiveFileName : CatalogFileName;
+            var written = new HashSet<ShaderArtifactKey>(entryCount);
+            using (ZipArchive? archive = packArchive
+                ? ZipFile.Open(Path.Combine(stagingDirectory, packageName), ZipArchiveMode.Create)
+                : null)
             {
-                if (!store.Contains(entry.Value))
-                    throw new InvalidDataException(
-                        $"Shader artifact {entry.Key} is missing or corrupt. Reimport its shader before building.");
-                string sourcePath = store.GetArtifactPath(entry.Value);
-                string destinationPath = Path.Combine(stagingDirectory, entry.Key + ".xshader");
-                File.Copy(sourcePath, destinationPath, overwrite: false);
-                artifactBytes += new FileInfo(destinationPath).Length;
-            }
-
-            var stableEntries = new List<ShaderArtifactCatalogEntry>(uniqueKeys.Count);
-            foreach (KeyValuePair<Guid, IReadOnlyList<ShaderArtifactKey>> assetEntry in catalogEntries)
-            {
-                IReadOnlyList<ShaderArtifactKey> keys = assetEntry.Value;
-                for (int i = 0; i < keys.Count; i++)
+                // Validate the bytes we ship, without staging and reopening thousands of small files.
+                var stableEntries = new List<ShaderArtifactCatalogEntry>(entryCount);
+                foreach (var (guid, keys) in catalogEntries)
                 {
-                    ShaderArtifactKey key = keys[i];
-                    string? value = key.Value;
-                    if (string.IsNullOrEmpty(value))
-                        throw new InvalidDataException("Shader artifact catalog contains an empty key.");
-                    string artifactPath = Path.Combine(stagingDirectory, value + ".xshader");
-                    using FileStream artifactStream = File.OpenRead(artifactPath);
-                    ShaderArtifact artifact = ShaderArtifactCodec.Read(artifactStream, key);
-                    stableEntries.Add(new ShaderArtifactCatalogEntry(
-                        assetEntry.Key,
-                        artifact.ShaderName,
-                        artifact.PassName,
-                        artifact.Backend,
-                        artifact.TargetProfile,
-                        artifact.VariantKey,
-                        key));
+                    foreach (ShaderArtifactKey key in keys)
+                    {
+                        using var source = File.OpenRead(store.GetArtifactPath(key));
+                        ShaderArtifact artifact = ShaderArtifactCodec.Read(source, key);
+                        stableEntries.Add(new ShaderArtifactCatalogEntry(
+                            guid, artifact.ShaderName, artifact.PassName, artifact.Backend,
+                            artifact.TargetProfile, artifact.VariantKey, key));
+                        if (!written.Add(key)) continue;
+                        source.Position = 0;
+                        using Stream output = CreateOutput(key.Value + ".xshader");
+                        source.CopyTo(output);
+                        artifactBytes += source.Length;
+                    }
+                }
+                using Stream catalog = CreateOutput(CatalogFileName);
+                new ShaderArtifactCatalog(stableEntries).Write(catalog);
+
+                Stream CreateOutput(string name)
+                {
+                    if (archive == null)
+                        return new FileStream(Path.Combine(stagingDirectory, name), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    ZipArchiveEntry entry = archive.CreateEntry(name, CompressionLevel.Fastest);
+                    entry.LastWriteTime = new DateTimeOffset(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
+                    return entry.Open();
                 }
             }
-
-            string catalogPath = Path.Combine(stagingDirectory, CatalogFileName);
-            using (var stream = new FileStream(catalogPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                new ShaderArtifactCatalog(stableEntries).Write(stream);
 
             if (Directory.Exists(fullOutputDirectory))
                 Directory.Delete(fullOutputDirectory, recursive: true);
             Directory.Move(stagingDirectory, fullOutputDirectory);
             return new ShaderArtifactBuildPackage(
                 fullOutputDirectory,
-                Path.Combine(fullOutputDirectory, CatalogFileName),
+                Path.Combine(fullOutputDirectory, packageName),
                 shaderGuids.Count,
-                uniqueKeys.Count,
+                written.Count,
                 artifactBytes);
         }
         finally

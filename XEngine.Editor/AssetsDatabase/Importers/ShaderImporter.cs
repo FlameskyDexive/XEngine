@@ -121,7 +121,10 @@ public class ShaderImporter : AssetImporter
 
         try
         {
-            if (!CompileOfflineArtifacts(activeProject, ctx.AssetGuid, shader, hlslDependencyHashes))
+            // Keep the editor's Vulkan baseline. Windows player builds can also request
+            // D3D12 explicitly when cross-compiling from another host.
+            if (!CompileOfflineArtifacts(activeProject, ctx.AssetGuid, shader, hlslDependencyHashes,
+                    includeDirect3D12: OperatingSystem.IsWindows()))
                 return false;
         }
         catch
@@ -155,7 +158,8 @@ public class ShaderImporter : AssetImporter
         Project project,
         Guid shaderAssetGuid,
         Shader shader,
-        IReadOnlyDictionary<string, string> dependencyHashes)
+        IReadOnlyDictionary<string, string> dependencyHashes,
+        bool includeDirect3D12)
     {
         ShaderArtifactStore store = GetArtifactStore(project);
         ShaderArtifactStoreStats before = store.GetStats();
@@ -199,58 +203,44 @@ public class ShaderImporter : AssetImporter
             string variantKey,
             IReadOnlyDictionary<string, bool>? keywords)
         {
-            bool vulkanSucceeded = CompileArtifact(
-                project,
-                shaderAssetGuid,
-                pass,
-                GraphicsBackend.Vulkan,
-                variantKey,
-                keywords,
-                dependencyHashes,
-                ref compiler,
-                out ShaderArtifactKey vulkanKey);
-            artifactCount++;
-            if (vulkanSucceeded)
-                artifactKeys.Add(vulkanKey);
+            return CompileBackend(GraphicsBackend.Vulkan) &&
+                (!includeDirect3D12 || CompileBackend(GraphicsBackend.Direct3D12));
 
-            bool d3d12Succeeded = CompileArtifact(
-                project,
-                shaderAssetGuid,
-                pass,
-                GraphicsBackend.Direct3D12,
-                variantKey,
-                keywords,
-                dependencyHashes,
-                ref compiler,
-                out ShaderArtifactKey d3d12Key);
-            artifactCount++;
-            if (d3d12Succeeded)
-                artifactKeys.Add(d3d12Key);
-            return vulkanSucceeded && d3d12Succeeded;
+            bool CompileBackend(GraphicsBackend backend)
+            {
+                if (!CompileArtifact(project, shaderAssetGuid, pass, backend, variantKey, keywords,
+                        dependencyHashes, ref compiler, out ShaderArtifactKey key))
+                    return false;
+                artifactCount++;
+                artifactKeys.Add(key);
+                return true;
+            }
         }
     }
 
-    internal static bool CompileBuiltInOfflineArtifacts(Project project)
+    internal static bool CompileBuiltInVulkanArtifacts(Project project)
     {
         ArgumentNullException.ThrowIfNull(project);
         foreach (Guid shaderGuid in BuildShaderInventory.GetBuiltInShaderGuids(project))
         {
             if (BuiltInAssets.Get(shaderGuid) is not Shader shader)
                 return false;
-            if (!CompileOfflineArtifacts(project, shaderGuid, shader, new Dictionary<string, string>()))
+            if (!CompileOfflineArtifacts(project, shaderGuid, shader, new Dictionary<string, string>(),
+                    includeDirect3D12: false))
                 return false;
         }
         return true;
     }
 
     /// <summary>
-    /// Compiles only the collected build variants that are absent from their import indexes. The
-    /// import cache retains its normal default and declared variants; target packagers can then
-    /// select the collected subset without accidentally treating a missing variant as a fallback.
+    /// Compile the requested player variants, reusing cached bytecode by artifact key.
+    /// Built-ins have no source import, so exact builds create their indexes directly.
+    /// HarmonyOS also needs its precompiled Vulkan manifest for runtime-only materials.
     /// </summary>
     internal static bool CompileArtifactSelections(
         Project project,
-        IReadOnlyList<ShaderArtifactBuildSelection> selections)
+        IReadOnlyList<ShaderArtifactBuildSelection> selections,
+        bool preserveBuiltInIndex = false)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(selections);
@@ -258,6 +248,7 @@ public class ShaderImporter : AssetImporter
             return true;
 
         var selectionsByShader = new SortedDictionary<Guid, List<ShaderArtifactBuildSelection>>();
+        var seen = new HashSet<ShaderArtifactBuildSelection>();
         for (int i = 0; i < selections.Count; i++)
         {
             ShaderArtifactBuildSelection selection = selections[i];
@@ -270,17 +261,21 @@ public class ShaderImporter : AssetImporter
                 group = [];
                 selectionsByShader.Add(selection.ShaderAssetGuid, group);
             }
-            if (!group.Contains(selection))
+            if (seen.Add(selection))
                 group.Add(selection);
         }
 
         ShaderArtifactStore store = GetArtifactStore(project);
+        BuiltInAssets.Initialize();
         foreach (KeyValuePair<Guid, List<ShaderArtifactBuildSelection>> entry in selectionsByShader)
         {
             Guid shaderAssetGuid = entry.Key;
             List<ShaderArtifactBuildSelection> required = entry.Value;
             required.Sort(CompareSelections);
-            if (!TryReadImportIndex(project, shaderAssetGuid, out List<ShaderArtifactKey>? artifactKeys))
+            List<ShaderArtifactKey> artifactKeys;
+            if (!preserveBuiltInIndex && BuiltInAssets.IsBuiltIn(shaderAssetGuid))
+                artifactKeys = new List<ShaderArtifactKey>(required.Count);
+            else if (!TryReadImportIndex(project, shaderAssetGuid, out artifactKeys))
                 return false;
 
             var indexedKeysBySelection = new Dictionary<ShaderArtifactBuildSelection, List<ShaderArtifactKey>>();
@@ -321,12 +316,13 @@ public class ShaderImporter : AssetImporter
             Shader? shader = AssetDatabase.Get(shaderAssetGuid) as Shader;
             if (shader == null)
             {
-                Debug.LogError($"Unable to load shader asset {shaderAssetGuid} for Android variant compilation.");
+                Debug.LogError($"Unable to load shader asset {shaderAssetGuid} for player variant compilation.");
                 return false;
             }
 
             RuntimeSlangShaderCompiler? compiler = null;
             bool changedIndex = false;
+            var indexed = new HashSet<ShaderArtifactKey>(artifactKeys);
             for (int selectionIndex = 0; selectionIndex < required.Count; selectionIndex++)
             {
                 ShaderArtifactBuildSelection selection = required[selectionIndex];
@@ -335,7 +331,7 @@ public class ShaderImporter : AssetImporter
                 {
                     Debug.LogError(
                         $"Shader {shader.Name} does not provide an HLSL pass '{selection.PassName}' " +
-                        $"required by Android variant collection.");
+                        $"required by player variant collection.");
                     return false;
                 }
 
@@ -366,11 +362,12 @@ public class ShaderImporter : AssetImporter
                             continue;
 
                         artifactKeys.Remove(previousKey);
+                        indexed.Remove(previousKey);
                         changedIndex = true;
                     }
                 }
 
-                if (!artifactKeys.Contains(key))
+                if (indexed.Add(key))
                 {
                     artifactKeys.Add(key);
                     changedIndex = true;
