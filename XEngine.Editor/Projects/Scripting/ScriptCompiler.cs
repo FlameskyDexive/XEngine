@@ -58,6 +58,12 @@ public static class ScriptCompiler
 
     /// <summary>Generate .csproj files for all user assemblies and compile them in dependency order.</summary>
     public static CompileResult CompileAll(Project project, Action<CompileProgress>? onProgress = null)
+        => CompileAllCore(project, onProgress, null);
+
+    internal static CompileResult CompileForPlayer(Project project, BuildProgress? progress)
+        => CompileAllCore(project, null, progress);
+
+    private static CompileResult CompileAllCore(Project project, Action<CompileProgress>? onProgress, BuildProgress? progress)
     {
         var (units, error) = BuildPlan(project);
         if (error != null)
@@ -75,7 +81,7 @@ public static class ScriptCompiler
 
         var compileUnits = units.Where(u => u.Scripts.Count > 0).ToList();
         if (compileUnits.Count == 0)
-            return RestorePackagesOnly(project, units);
+            return RestorePackagesOnly(project, units, progress);
 
         var output = new StringBuilder();
         var errors = new StringBuilder();
@@ -88,7 +94,7 @@ public static class ScriptCompiler
             var unit = compileUnits[i];
             onProgress?.Invoke(new CompileProgress(i, compileUnits.Count, unit.Name));
             Runtime.Debug.Log($"[ScriptCompiler] Compiling {unit.Name} ({unit.Scripts.Count} scripts)...");
-            var result = RunDotnetCommand($"build \"{unit.CsprojPath}\" --configuration Release -t:Rebuild", project.RootPath);
+            var result = RunDotnetCommand($"build \"{unit.CsprojPath}\" --configuration Release -t:Rebuild", project.RootPath, progress);
             output.AppendLine(result.stdout);
             if (!string.IsNullOrEmpty(result.stderr))
                 errors.AppendLine(result.stderr);
@@ -96,7 +102,8 @@ public static class ScriptCompiler
             if (result.exitCode != 0)
             {
                 Runtime.Debug.LogError($"[ScriptCompiler] {unit.Name} compilation failed.");
-                LogBuildOutput(result.stdout, result.stderr);
+                if (progress?.CompilerOutput == null) LogBuildOutput(result.stdout, result.stderr);
+                if (progress != null && errors.Length == 0) errors.Append(result.stdout);
                 return new CompileResult { Success = false, Output = output.ToString(), Errors = errors.ToString() };
             }
             Runtime.Debug.Log($"[ScriptCompiler] {unit.Name} compiled successfully.");
@@ -219,7 +226,7 @@ public static class ScriptCompiler
     /// packages (a bad name or version surfaces now instead of only after the first script is written)
     /// and lets IDEs resolve them. Returns success with nothing to reload when there is nothing to do.
     /// </summary>
-    private static CompileResult RestorePackagesOnly(Project project, List<CompilationUnit> units)
+    private static CompileResult RestorePackagesOnly(Project project, List<CompilationUnit> units, BuildProgress? progress)
     {
         if (!ProjectDeclaresPackages(project))
             return new CompileResult { Success = true, Output = "No scripts to compile." };
@@ -230,7 +237,7 @@ public static class ScriptCompiler
         foreach (var unit in units.Where(u => u.Source == null))
         {
             Runtime.Debug.Log($"[ScriptCompiler] Restoring packages for {unit.Name}...");
-            var result = RunDotnetCommand($"restore \"{unit.CsprojPath}\"", project.RootPath);
+            var result = RunDotnetCommand($"restore \"{unit.CsprojPath}\"", project.RootPath, progress);
             output.AppendLine(result.stdout);
             if (!string.IsNullOrEmpty(result.stderr))
                 errors.AppendLine(result.stderr);
@@ -238,7 +245,8 @@ public static class ScriptCompiler
             if (result.exitCode != 0)
             {
                 Runtime.Debug.LogError($"[ScriptCompiler] Package restore failed for {unit.Name}.");
-                LogBuildOutput(result.stdout, result.stderr);
+                if (progress?.CompilerOutput == null) LogBuildOutput(result.stdout, result.stderr);
+                if (progress != null && errors.Length == 0) errors.Append(result.stdout);
                 return new CompileResult { Success = false, Output = output.ToString(), Errors = errors.ToString() };
             }
         }
@@ -938,7 +946,8 @@ public static class ScriptCompiler
         return text.Contains("<PackageReference", StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static (int exitCode, string stdout, string stderr) RunDotnetCommand(string args, string workingDir)
+    internal static (int exitCode, string stdout, string stderr) RunDotnetCommand(
+        string args, string workingDir, BuildProgress? progress = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -958,8 +967,8 @@ public static class ScriptCompiler
 
             // Read both streams concurrently: draining stdout then stderr sequentially deadlocks
             // if the child fills the other stream's pipe buffer first and blocks waiting on us.
-            Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
-            Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+            Task<string> stdoutTask = ReadOutput(process.StandardOutput, false, progress);
+            Task<string> stderrTask = ReadOutput(process.StandardError, true, progress);
 
             bool exited = process.WaitForExit(120_000); // 120s timeout (multiple assemblies may build)
             if (!exited)
@@ -976,6 +985,18 @@ public static class ScriptCompiler
         {
             return (-1, "", $"Failed to run dotnet build: {ex.Message}. Is the .NET SDK installed?");
         }
+    }
+
+    private static async Task<string> ReadOutput(StreamReader input, bool isError, BuildProgress? progress)
+    {
+        if (progress == null) return await input.ReadToEndAsync().ConfigureAwait(false);
+        var output = new StringBuilder();
+        while (await input.ReadLineAsync().ConfigureAwait(false) is { } line)
+        {
+            output.AppendLine(line);
+            progress.LogCompilerLine(line, isError);
+        }
+        return output.ToString();
     }
 
     internal static void LogBuildOutput(string stdout, string stderr)

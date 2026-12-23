@@ -522,7 +522,7 @@ public abstract class BuildPipeline
             while (await process.StandardOutput.ReadLineAsync(cancellation).ConfigureAwait(false) is { } line)
             {
                 stdoutBuilder.AppendLine(line);
-                progress?.Log(line, ClassifyDotnetLine(line));
+                progress?.LogCompilerLine(line, isError: false);
             }
         }, cancellation);
 
@@ -531,7 +531,7 @@ public abstract class BuildPipeline
             while (await process.StandardError.ReadLineAsync(cancellation).ConfigureAwait(false) is { } line)
             {
                 stderrBuilder.AppendLine(line);
-                progress?.Log(line, Runtime.LogSeverity.Error);
+                progress?.LogCompilerLine(line, isError: true);
             }
         }, cancellation);
 
@@ -556,7 +556,7 @@ public abstract class BuildPipeline
     /// <summary>
     /// Classifies a line of dotnet build output by severity.
     /// </summary>
-    private static Runtime.LogSeverity ClassifyDotnetLine(string line)
+    internal static Runtime.LogSeverity ClassifyDotnetLine(string line)
     {
         if (line.Contains(": error ", StringComparison.OrdinalIgnoreCase))
             return Runtime.LogSeverity.Error;
