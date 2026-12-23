@@ -802,9 +802,9 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                 using (paper.Row("bp_ftr_progw").Height(UnitValue.Auto).Margin(14, 14, UnitValue.StretchOne, UnitValue.StretchOne).Enter())
                     Origami.ProgressBar(paper, "bp_ftr_bar", BuildProgress).Thickness(8).ShowPercent("F0").Show();
             }
-            else if (_lastBuild != null)
+            if (running || _lastBuild != null)
             {
-                if (_lastBuild.Value.LogPath is { } logPath)
+                if (_lastBuild?.LogPath is { } logPath)
                     EditorGUI.Chip(paper, "bp_log", Loc.Get("build.show_log"), () => Utils.EditorUtils.OpenFileSystemPath(logPath));
                 EditorGUI.Chip(paper, "bp_console", Loc.Get("panel.console"),
                     () => EditorApplication.Instance?.OpenPanel(typeof(ConsolePanel)), leftGap: 8);

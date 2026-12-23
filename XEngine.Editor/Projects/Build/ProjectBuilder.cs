@@ -322,6 +322,7 @@ public static class ProjectBuilder
 
             BuildResult result;
             progress.OnLog += ReportStage;
+            progress.CompilerOutput += ReportCompilerOutput;
             try
             {
                 ConsolePanel.OnPlayerBuildStarted();
@@ -360,6 +361,7 @@ public static class ProjectBuilder
             finally
             {
                 progress.OnLog -= ReportStage;
+                progress.CompilerOutput -= ReportCompilerOutput;
             }
 
             // Include cache preparation, post-processors and Build & Run in the same clock.
@@ -433,6 +435,12 @@ public static class ProjectBuilder
             result.Errors = "Failed to launch: " + exception.Message;
         }
         return result;
+    }
+
+    private static void ReportCompilerOutput(string line, LogSeverity severity)
+    {
+        BuildLog("[Build] " + line, severity);
+        RequestBuildRepaint();
     }
 
     private static void RequestBuildRepaint()

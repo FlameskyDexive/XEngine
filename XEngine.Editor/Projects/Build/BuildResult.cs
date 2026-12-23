@@ -7,6 +7,7 @@ public class BuildResult
     public bool Success { get; set; }
     public string OutputPath { get; set; } = "";
     public string Log { get; set; } = "";
+    /// <summary>Path to the latest player build transcript, or null if it could not be saved.</summary>
     public string? LogPath { get; internal set; }
     public string Errors { get; set; } = "";
     public TimeSpan Duration { get; set; }

@@ -66,7 +66,7 @@ public class DesktopBuildPipeline : BuildPipeline
         {
             // 0. Compile user scripts (all user assemblies: default + asmdef-defined).
             progress?.Log("Compiling scripts...", 0.03f);
-            var compileResult = ScriptCompiler.CompileAll(project);
+            var compileResult = ScriptCompiler.CompileForPlayer(project, progress);
             if (!compileResult.Success)
                 return new BuildResult { Success = false, Errors = $"Script compilation failed:\n{compileResult.Errors}" };
             progress?.Log("Scripts compiled successfully.");
@@ -267,7 +267,8 @@ public class DesktopBuildPipeline : BuildPipeline
             // RunDotnetAsync already streamed both channels into the build log.
             if (exitCode != 0)
             {
-                ScriptCompiler.LogBuildOutput(stdout, stderr);
+                if (progress?.CompilerOutput == null)
+                    ScriptCompiler.LogBuildOutput(stdout, stderr);
                 return new BuildResult
                 {
                     Success = false,

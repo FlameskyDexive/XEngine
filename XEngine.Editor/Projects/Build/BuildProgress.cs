@@ -50,6 +50,16 @@ public sealed class BuildProgress
     /// <summary>Only explicit progress updates, excluding raw compiler output.</summary>
     public Action<string, float>? OnLog;
 
+    internal Action<string, LogSeverity>? CompilerOutput;
+
+    internal void LogCompilerLine(string line, bool isError)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return;
+        LogSeverity severity = isError ? LogSeverity.Error : BuildPipeline.ClassifyDotnetLine(line);
+        Log(line, severity);
+        CompilerOutput?.Invoke(line, severity);
+    }
+
     /// <summary>
     /// Appends a log line with default (Normal) severity and updates the <see cref="ProgressValue"/>.
     /// </summary>
