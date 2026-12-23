@@ -31,7 +31,7 @@ public sealed class BuildProgress
     /// The progress value of the build, between 0 and 1.
     /// It's thread-safe and can be updated from the build pipeline to reflect progress in the UI.
     /// </summary>
-    public float ProgressValue;
+    public volatile float ProgressValue;
 
     private readonly object _lock = new();
     private readonly List<BuildLogEntry> _entries = [];
@@ -39,14 +39,16 @@ public sealed class BuildProgress
     /// <summary>
     /// Whether the build has finished (success or failure).
     /// </summary>
-    public bool IsComplete { get; private set; }
+    public bool IsComplete => Result != null;
 
     /// <summary>
     /// The final result, available once <see cref="IsComplete"/> is true.
     /// </summary>
-    public BuildResult? Result { get; private set; }
+    public BuildResult? Result => _result;
+    private volatile BuildResult? _result;
 
-    public Action<string, float> OnLog;
+    /// <summary>Only explicit progress updates, excluding raw compiler output.</summary>
+    public Action<string, float>? OnLog;
 
     /// <summary>
     /// Appends a log line with default (Normal) severity and updates the <see cref="ProgressValue"/>.
@@ -55,6 +57,7 @@ public sealed class BuildProgress
     {
         ProgressValue = value;
         Log(message, LogSeverity.Normal);
+        OnLog?.Invoke(message, value);
     }
 
     /// <summary>
@@ -86,11 +89,8 @@ public sealed class BuildProgress
     /// </summary>
     public void Complete(BuildResult result)
     {
-        lock (_lock)
-        {
-            Result = result;
-            IsComplete = true;
-        }
+        if (result.Success) ProgressValue = 1f;
+        _result = result;
     }
 
     public string ToString(LogSeverity severity)

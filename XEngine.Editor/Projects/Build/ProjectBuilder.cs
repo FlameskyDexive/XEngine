@@ -313,18 +313,27 @@ public static class ProjectBuilder
     {
         using (buildScope)
         {
+            long start = Stopwatch.GetTimestamp();
+            void ReportStage(string message, float value)
+            {
+                BuildProgressLog($"[Build] [{Stopwatch.GetElapsedTime(start).TotalSeconds:F1}s] {message}", value);
+                RequestBuildRepaint();
+            }
+
+            BuildResult result;
+            progress.OnLog += ReportStage;
             try
             {
                 ConsolePanel.OnPlayerBuildStarted();
+                string targetLabel = context?.CacheSpec?.DisplayName ?? pipeline.Id;
+                progress.Log($"Starting {pipeline.DisplayName} build ({targetLabel}) to {outputPath}...", 0f);
                 if (context?.CacheSpec != null && XEngine.Editor.Build.PlatformCache.PlatformCacheManager.Current is { } cacheManager)
                 {
-                    progress.Log($"[Build] Waiting for platform cache '{context.CacheSpec.DisplayName}'...", 0.02f);
+                    progress.Log($"Waiting for platform cache '{context.CacheSpec.DisplayName}'...", 0.02f);
                     cacheManager.FlushTargetAsync(context.CacheSpec.TargetKey).GetAwaiter().GetResult();
                 }
 
-                string targetLabel = context?.CacheSpec?.DisplayName ?? pipeline.Id;
-                Runtime.Debug.Log($"[Build] Starting {pipeline.DisplayName} build ({targetLabel}) to {outputPath}...", LogSeverity.Normal);
-                var result = context != null
+                result = context != null
                     ? pipeline.BuildAsync(context, progress).GetAwaiter().GetResult()
                     : pipeline.BuildAsync(projectPath, settings, outputPath, progress).GetAwaiter().GetResult();
                 if (result.Success)
@@ -339,28 +348,39 @@ public static class ProjectBuilder
                     {
                         result.Success = false;
                         result.Errors = string.Join(Environment.NewLine, postErrors);
-                        progress.Complete(result);
-                        HandleBuildResult(result);
-                        if (Program.BuildMode)
-                            Environment.ExitCode = 1;
-                        return;
                     }
                 }
                 if (andRun && result.Success)
                     result = LaunchBuildResult(projectPath, pipeline, result, settings, progress);
-                progress.Complete(result);
-
-                HandleBuildResult(result);
-                if (Program.BuildMode)
-                    Environment.ExitCode = result.Success ? 0 : 1;
             }
             catch (Exception ex)
             {
-                progress.Log($"FATAL: {ex.Message}", Runtime.LogSeverity.Error);
-                progress.Complete(new BuildResult { Success = false, Errors = ex.ToString(), });
-                if (Program.BuildMode)
-                    Environment.ExitCode = 1;
+                result = new BuildResult { Success = false, Errors = ex.ToString() };
             }
+            finally
+            {
+                progress.OnLog -= ReportStage;
+            }
+
+            // Include cache preparation, post-processors and Build & Run in the same clock.
+            result.Duration = Stopwatch.GetElapsedTime(start);
+            if (!result.Success && string.IsNullOrWhiteSpace(result.Errors))
+            {
+                string errors = progress.ToString(LogSeverity.Error).Trim();
+                result.Errors = errors.Length > 0 ? errors : $"{pipeline.Id} returned no error details.";
+            }
+            string elapsed = $"{result.Duration.TotalSeconds:F1}s";
+            string summary = result.Success
+                ? $"[Build] SUCCESS ({elapsed}): {result.AssetCount} assets -> {result.OutputPath}"
+                : $"[Build] FAILED ({elapsed}): {result.Errors}";
+            var severity = result.Success ? LogSeverity.Success : LogSeverity.Error;
+            progress.Log(summary, severity);
+            result.LogPath = WriteBuildLog(projectPath, progress, pipeline is DesktopBuildPipeline ? null : result.Log);
+            if (Program.BuildMode)
+                Environment.ExitCode = result.Success ? 0 : 1;
+            progress.Complete(result);
+            BuildLog(result.LogPath == null ? summary : $"{summary}\nLog: {result.LogPath}", severity);
+            RequestBuildRepaint();
         }
     }
 
@@ -396,7 +416,11 @@ public static class ProjectBuilder
 
         string exe = pipeline.GetExecutablePath(result.OutputPath, settings);
         if (!File.Exists(exe))
+        {
+            result.Success = false;
+            result.Errors = $"Player executable not found: {exe}";
             return result;
+        }
 
         try
         {
@@ -405,20 +429,38 @@ public static class ProjectBuilder
         }
         catch (Exception exception)
         {
-            Runtime.Debug.LogError("[Build] Failed to launch: " + exception.Message);
+            result.Success = false;
+            result.Errors = "Failed to launch: " + exception.Message;
         }
         return result;
     }
 
-    private static void HandleBuildResult(BuildResult result)
+    private static void RequestBuildRepaint()
     {
-        if (result.Success)
-        {
-            BuildLog($"[Build] SUCCESS: {result.AssetCount} assets -> {result.OutputPath} ({result.Duration.TotalSeconds:F1}s)", LogSeverity.Success);
-            return;
-        }
+        if (!Program.BuildMode && EditorApplication.Instance != null)
+            XEngine.Async.XTask.Post(static () =>
+                EditorApplication.Instance?.InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint));
+    }
 
-        BuildLog($"[Build] FAILED: {result.Errors}", LogSeverity.Error);
+    private static string? WriteBuildLog(string projectPath, BuildProgress progress, string? platformLog)
+    {
+        try
+        {
+            string directory = Path.Combine(projectPath, "Logs");
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, "PlayerBuild.log");
+            using var writer = new StreamWriter(path, append: false);
+            foreach (var entry in progress.GetEntries())
+                writer.WriteLine($"[{entry.Timestamp:HH:mm:ss.fff}] [{entry.Severity}] {entry.Message}");
+            if (!string.IsNullOrWhiteSpace(platformLog))
+                writer.WriteLine(platformLog);
+            return path;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            BuildLog($"[Build] Could not save PlayerBuild.log: {ex.Message}", LogSeverity.Warning);
+            return null;
+        }
     }
 
     /// <summary>
