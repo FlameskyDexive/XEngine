@@ -52,12 +52,6 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         OnScriptReloadCleanup();
     }
 
-    public override float HeaderWidth => 28f;
-
-    public override void OnHeaderContent(Paper paper, float width, float height)
-        => EditorToolbar.IconButton(paper, "bp_close", EditorIcons.Xmark_I,
-            () => EditorApplication.Instance?.ClosePanel(this), height: height).Rounding(0).Show();
-
     private void AttachPaintRegion(Paper paper)
     {
         if (!Program.SettingsPaintIncremental || !paper.Renderer.SupportsRenderLayers) return;
