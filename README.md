@@ -140,6 +140,11 @@ dotnet build XEngine.sln -c Debug
 dotnet run --project XEngine.Editor                 # or: --graphics=vulkan|d3d12|opengl
 ```
 
+On macOS with Homebrew's `vulkan-loader` and `molten-vk` installed, run
+`sh Tools/run-editor-vulkan-macos.sh` from the repository root to build the editor and open
+the built-in project picker with Vulkan. Append `--project "/path/to/project"` to open a project
+directly. Build and session logs are written to `Build/Logs/vulkan-*.log`.
+
 **Connect an AI agent** — point any MCP client at the offline host (`xengine-cli`), or start the
 editor with `--serve` to expose the runtime tools as well. Skills in `cli/skills/` document each
 workflow. NuGet dependencies resolve from nuget.org; companion libraries are vendored in
