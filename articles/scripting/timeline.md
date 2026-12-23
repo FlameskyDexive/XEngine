@@ -1,7 +1,7 @@
 # Timeline 时间线
 
 Timeline 在 `XEngine.Playables` 可编程播放图之上提供时间线创作（完整类型清单见
-[API 参考 · XEngine.Playables](/api/XEngine.Playables.html)）：把动画、音频与自定义行为组织成
+[API 参考 · XEngine.Playables](xref:XEngine.Playables)）：把动画、音频与自定义行为组织成
 一条按时间调度的轨道图。
 
 ## PlayableGraph 基础

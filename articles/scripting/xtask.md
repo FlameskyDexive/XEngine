@@ -1,7 +1,7 @@
 # XTask 异步
 
 XTask 是 XEngine 的零分配异步/协程库，命名空间为 `XEngine.Async`（完整类型清单见
-[API 参考 · XEngine.Async](/api/XEngine.Async.html)）。它由引擎自身帧循环驱动，是引擎推荐的
+[API 参考 · XEngine.Async](xref:XEngine.Async)）。它由引擎自身帧循环驱动，是引擎推荐的
 协程、定时等待与帧驱动逻辑方案，取代 `System.Threading.Tasks.Task`、`Thread`、`async void`
 以及迭代器式协程。既有 `Task` 代码（如资产包、构建管线）可以保留，在边界用
 `.AsXTask()` / `.AsTask()` 桥接。

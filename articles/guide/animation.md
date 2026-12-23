@@ -1,7 +1,7 @@
 # 动画系统
 
 XEngine 的动画运行时位于 `XEngine.Animation` 命名空间（完整类型清单见
-[API 参考 · XEngine.Animation](/api/XEngine.Animation.html)），覆盖蒙皮骨骼动画、Animator
+[API 参考 · XEngine.Animation](xref:XEngine.Animation)），覆盖蒙皮骨骼动画、Animator
 状态机、人形重定向，以及精灵骨骼变形（`Animation2D`）。
 
 ## Animation Clip 与曲线
