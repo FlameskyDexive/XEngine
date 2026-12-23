@@ -6,6 +6,7 @@ using Silk.NET.Core.Contexts;
 using Silk.NET.Input;
 using Silk.NET.Maths;
 using Silk.NET.Windowing;
+using Silk.NET.Windowing.Glfw;
 
 using XEngine.Runtime;
 using XEngine.Runtime.Backends.OpenGL;
@@ -279,10 +280,20 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
         return true;
     }
 
-    private bool IsPointerOverHost(EditorSurfaceHost host)
+    private static unsafe bool IsPointerOverHost(EditorSurfaceHost host)
     {
         if (!host.IsVisible || host.NativeWindow == null)
             return false;
+
+        if (!OperatingSystem.IsWindows())
+        {
+            // Query the native content area on the window thread. GetCursorPos is Win32-only.
+            IWindow window = host.NativeWindow;
+            if (window.IsClosing || window.Handle == 0 || !GlfwWindowing.IsViewGlfw(window))
+                return false;
+            return GlfwWindowing.GetExistingApi(window).GetWindowAttrib(
+                (Silk.NET.GLFW.WindowHandle*)window.Handle, Silk.NET.GLFW.WindowAttributeGetter.Hovered);
+        }
 
         nint osHandle = GetOsWindowHandle(host.NativeWindow);
         if (TryGetTopWindowAtCursor(out nint root) && osHandle != nint.Zero)

@@ -14,10 +14,10 @@ namespace XEngine.Runtime.RHI;
 /// thread (D3D12, Vulkan, Metal, WebGPU) and moves that work onto one dedicated thread, so the
 /// main thread only pays for encoding the byte-stream <see cref="CommandBuffer"/>.
 ///
-/// <para>Ordering: every device operation is marshalled through a single FIFO queue, so the
+/// <para>Ordering: device operations are serialized through a single FIFO queue, so the
 /// inner device observes exactly the call order it would have seen on a single thread. Frame
 /// lifecycle, transient-arena resets and descriptor-pool recycling therefore keep working
-/// unchanged; nothing inside the backend needs to know a render thread exists.</para>
+/// unchanged. macOS Vulkan window creation drains prior jobs and runs on the window thread.</para>
 ///
 /// <para>Blocking: calls with a return value (<c>BeginFrame(surface)</c>, <c>Resize</c>,
 /// <c>WaitIdle</c>, surface create/destroy) and <c>Execute(wait: true)</c> block until the
@@ -31,6 +31,7 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
 {
     private enum JobKind : byte
     {
+        Barrier,
         Execute,
         BeginFrame,
         EndFrame,
@@ -207,9 +208,19 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
 
     // ─────────────────────── Frame lifecycle ───────────────────────
 
+    // GLFW attaches MoltenVK's presentation layer to the Cocoa view. AppKit needs this
+    // on the window thread for both the main window and detached editor panels.
+    private bool CreateSurfaceOnWindowThread => OperatingSystem.IsMacOS() && Backend == GraphicsBackend.Vulkan;
+
     public void Initialize(IWindowSurface? surface)
     {
         if (IsOnRenderThread) { _inner.Initialize(surface); return; }
+        if (surface != null && CreateSurfaceOnWindowThread)
+        {
+            RunSync(new Job(JobKind.Barrier));
+            _inner.Initialize(surface);
+            return;
+        }
         RunSync(new Job(JobKind.Initialize, payload: surface));
     }
 
@@ -387,6 +398,12 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
             throw new NotSupportedException($"Backend {_inner.Backend} does not expose presentation surfaces.");
         if (IsOnRenderThread || _threadExited)
             return _lifecycle.CreatePresentationSurface(surface);
+        if (CreateSurfaceOnWindowThread)
+        {
+            // Finish any queued frame before the backend switches the active swapchain.
+            RunSync(new Job(JobKind.Barrier));
+            return _lifecycle.CreatePresentationSurface(surface);
+        }
         return new PresentationSurfaceId(RunSyncUlong(new Job(JobKind.CreateSurface, payload: surface)));
     }
 
@@ -622,6 +639,8 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
     {
         switch (job.Kind)
         {
+            case JobKind.Barrier:
+                break; // The queue signals completion after all preceding jobs have run.
             case JobKind.Execute:
                 Interlocked.Increment(ref _executedCommandBuffers);
                 _inner.Execute(job.Cmd!, wait: job.X != 0);
@@ -704,6 +723,7 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
     {
         switch (job.Kind)
         {
+            case JobKind.Barrier: break;
             case JobKind.Execute: _inner.Execute(job.Cmd!, wait: job.X != 0); break;
             case JobKind.BeginFrame: _inner.BeginFrame(); break;
             case JobKind.EndFrame: _inner.EndFrame(); break;
