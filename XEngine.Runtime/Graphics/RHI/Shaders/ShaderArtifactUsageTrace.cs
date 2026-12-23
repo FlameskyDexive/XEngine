@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace XEngine.Runtime.RHI.Shaders;
 
@@ -13,16 +14,10 @@ namespace XEngine.Runtime.RHI.Shaders;
 /// deliberately contains only the stable lookup descriptor so a trace can be reviewed and replayed
 /// by a later build without tying it to a device-specific timestamp or path.
 /// </summary>
-public sealed class ShaderArtifactUsageTrace : IDisposable
+public sealed partial class ShaderArtifactUsageTrace : IDisposable
 {
     public const int SchemaVersion = 1;
     public const string FileName = "shader-variant-usage.jsonl";
-
-    private static readonly JsonSerializerOptions s_jsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = false,
-    };
 
     private readonly object _gate = new();
     private readonly FileStream _stream;
@@ -71,7 +66,7 @@ public sealed class ShaderArtifactUsageTrace : IDisposable
                     lookup.Backend.ToString(),
                     lookup.VariantKey,
                     lookup.Found),
-                s_jsonOptions);
+                UsageJsonContext.Default.UsageRecord);
             _stream.Write(line);
             _stream.WriteByte((byte)'\n');
             _stream.Flush(flushToDisk: true);
@@ -162,4 +157,10 @@ public sealed class ShaderArtifactUsageTrace : IDisposable
         string Backend,
         string VariantKey,
         bool Found);
+
+    [JsonSourceGenerationOptions(
+        PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+        GenerationMode = JsonSourceGenerationMode.Serialization)]
+    [JsonSerializable(typeof(UsageRecord))]
+    private partial class UsageJsonContext : JsonSerializerContext { }
 }
