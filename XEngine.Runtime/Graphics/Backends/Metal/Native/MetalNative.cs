@@ -967,10 +967,15 @@ internal static unsafe class MetalNative
             objc_msgSend_nuint(attribute, s_setAttributeBufferIndex, bufferIndices[i]);
         }
 
+        // Shader reflection may omit entire streams. Metal rejects a nonzero stride
+        // for any buffer that has no corresponding attribute in this descriptor.
         nint layouts = objc_msgSend(descriptor, s_layouts);
         for (int i = 0; i < vertexBufferIndices.Count; i++)
-            SetLayout(layouts, vertexBufferIndices[i], vertexStrides[i], MTLVertexStepFunction.PerVertex);
-        if (instanceStride > 0)
+        {
+            if (UsesBuffer(vertexBufferIndices[i]))
+                SetLayout(layouts, vertexBufferIndices[i], vertexStrides[i], MTLVertexStepFunction.PerVertex);
+        }
+        if (instanceStride > 0 && UsesBuffer(MetalCommandTranslator.MetalInstanceDataBufferIndex))
         {
             SetLayout(
                 layouts,
@@ -984,6 +989,14 @@ internal static unsafe class MetalNative
         // later render-pipeline validation reads its layouts.
         Retain(descriptor);
         return descriptor;
+
+        bool UsesBuffer(uint index)
+        {
+            for (int i = 0; i < bufferIndices.Count; i++)
+                if (bufferIndices[i] == index)
+                    return true;
+            return false;
+        }
 
         static void SetLayout(nint layouts, uint index, nuint stride, MTLVertexStepFunction stepFunction)
         {
