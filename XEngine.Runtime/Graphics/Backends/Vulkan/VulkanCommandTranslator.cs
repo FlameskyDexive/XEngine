@@ -177,6 +177,41 @@ internal sealed unsafe class VulkanCommandTranslator
     private Resources.Texture2D? _whiteTextureFallbackRef;
     private Resources.Texture2D? _blackTextureFallbackRef;
 
+    // A Windows process under CrossOver can use MoltenVK. Cache the actual device's
+    // depth formats so image allocation, views and render passes all agree.
+    private Format _depth24;
+    private Format _depth24Stencil8;
+
+    private Format ResolveImageFormat(TextureImageFormat format) => format switch
+    {
+        TextureImageFormat.Depth24f => ResolveDepthFormat(ref _depth24, format, Format.D32Sfloat),
+        TextureImageFormat.Depth24Stencil8 => ResolveDepthFormat(ref _depth24Stencil8, format, Format.D32SfloatS8Uint),
+        _ => VulkanFormats.ToVkFormat(format),
+    };
+
+    private Format ResolveDepthFormat(ref Format cached, TextureImageFormat format, Format fallback)
+    {
+        if (cached != Format.Undefined)
+            return cached;
+
+        Format preferred = VulkanFormats.ToVkFormat(format);
+        if (SupportsSampledDepth(preferred))
+            return cached = preferred;
+        if (fallback != preferred && SupportsSampledDepth(fallback))
+        {
+            Debug.Log($"[Vulkan] Using {fallback} for {format} because {preferred} is unsupported.");
+            return cached = fallback;
+        }
+        throw new NotSupportedException($"Vulkan device has no supported sampled depth attachment for {format}.");
+    }
+
+    private bool SupportsSampledDepth(Format format)
+    {
+        const FormatFeatureFlags required = FormatFeatureFlags.DepthStencilAttachmentBit | FormatFeatureFlags.SampledImageBit;
+        _device.Vk.GetPhysicalDeviceFormatProperties(_device.PhysicalDevice, format, out FormatProperties properties);
+        return (properties.OptimalTilingFeatures & required) == required;
+    }
+
     public VulkanCommandTranslator(VulkanGraphicsDevice device)
     {
         _device = device;
@@ -962,7 +997,7 @@ internal sealed unsafe class VulkanCommandTranslator
                     _device.Images[handle] = new VkImageResource
                     {
                         EngineFormat = tex.ImageFormat,
-                        Format = VulkanFormats.ToVkFormat(tex.ImageFormat),
+                        Format = ResolveImageFormat(tex.ImageFormat),
                         Type = tex.Type,
                     };
                     break;
@@ -2486,7 +2521,7 @@ internal sealed unsafe class VulkanCommandTranslator
         if (res.Image.Handle != 0)
             _submissionTransientImages!.Add(res.CloneForRetirement());
 
-        Format format = VulkanFormats.ToVkFormat(tex.ImageFormat);
+        Format format = ResolveImageFormat(tex.ImageFormat);
         uint sampleCount = tex.SampleCount < 1 ? 1 : tex.SampleCount;
         // A multisample image is a render target only: exactly one mip level, never uploaded to,
         // never sampled — it is resolved into a single-sample image first.
@@ -2975,7 +3010,7 @@ internal sealed unsafe class VulkanCommandTranslator
 
         bool isArray = tex.Type == TextureType.Texture2DArray;
         uint arrayLayers = isArray ? depth : 1u;
-        Format format = VulkanFormats.ToVkFormat(tex.ImageFormat);
+        Format format = ResolveImageFormat(tex.ImageFormat);
         var imageInfo = new ImageCreateInfo
         {
             SType = StructureType.ImageCreateInfo,
@@ -3115,7 +3150,7 @@ internal sealed unsafe class VulkanCommandTranslator
             if (resource.Image.Handle != 0)
                 _submissionTransientImages!.Add(resource.CloneForRetirement());
 
-            Format format = VulkanFormats.ToVkFormat(tex.ImageFormat);
+            Format format = ResolveImageFormat(tex.ImageFormat);
             uint mipLevels = CalculateMipLevels(size);
             var imageInfo = new ImageCreateInfo
             {
