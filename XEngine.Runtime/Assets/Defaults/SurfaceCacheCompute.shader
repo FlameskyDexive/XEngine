@@ -21,7 +21,13 @@ Pass "PatchUpdate"
             int _PatchCount;
         };
 
+        // Metal shares buffer slots between constant and storage buffers. Keep b0
+        // for SurfaceCacheParams and use the same patch slot as EstimateCompute.
+        #if defined(XENGINE_METAL)
+        RWStructuredBuffer<SurfaceCachePatch> _Patches : register(u8);
+        #else
         [[vk::binding(0, 1)]] RWStructuredBuffer<SurfaceCachePatch> _Patches : register(u0);
+        #endif
 
         [numthreads(64, 1, 1)]
         void main(uint3 tid : SV_DispatchThreadID)
