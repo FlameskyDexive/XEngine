@@ -188,7 +188,8 @@ public class DesktopBuildPipeline : BuildPipeline
                 project,
                 collection.AllAssets,
                 shaderPackageDir,
-                selections: runtimeSelections);
+                selections: runtimeSelections,
+                packArchive: options.PackagingMode is AssetPackagingMode.XEnginePak or AssetPackagingMode.AssetBundle);
             progress?.Log(
                 $"Prepared {shaderPackage.ArtifactCount} shader artifacts for " +
                 $"{shaderPackage.ShaderAssetCount} shader assets ({shaderPackage.ArtifactBytes} bytes).",

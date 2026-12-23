@@ -34,6 +34,7 @@ public readonly record struct ShaderArtifactRuntimeLookup(
 public static class ShaderArtifactRuntimeLibrary
 {
     private const string CatalogFileName = "catalog.xshadercatalog";
+    internal const string ArchiveFileName = "player.xshaderpack";
     private const string ArtifactExtension = ".xshader";
     private const string EmbeddedResourcePrefix = "Shaders.";
 
@@ -98,6 +99,21 @@ public static class ShaderArtifactRuntimeLibrary
                     ? Path.GetFullPath(basePath)
                     : Path.GetFullPath(Path.Combine(Application.DataPath, basePath));
                 string shaderDirectory = Path.Combine(contentDirectory, "Shaders");
+                string archivePath = Path.Combine(shaderDirectory, ArchiveFileName);
+                if (packagingMode != AssetPackagingMode.LooseFiles && File.Exists(archivePath))
+                {
+                    var provider = new ZipAssetStreamProvider(File.OpenRead(archivePath), archivePath);
+                    try
+                    {
+                        ConfigureFromPackage(provider.OpenRead, archivePath, provider);
+                    }
+                    catch
+                    {
+                        provider.Dispose();
+                        throw;
+                    }
+                    break;
+                }
                 ConfigureFromPackage(
                     fileName => OpenFile(shaderDirectory, fileName),
                     shaderDirectory);
