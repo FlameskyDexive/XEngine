@@ -52,6 +52,7 @@ public class EditorCamera : IDisposable
     private double _pendingTargetSince;
     private SceneViewLockContext _lockContext = new();
     private bool _lookLocked;
+    private readonly SceneLookInput _sceneLook = new();
     private readonly WeakReference<Scene> _renderScene = new(null!);
 
     // Camera state
@@ -466,10 +467,16 @@ public class EditorCamera : IDisposable
     public bool ProcessInput(float dt, bool isHovered, Float2 mousePos, Float2 panelOrigin, Float2 panelSize)
     {
         bool rmbHeld = Input.GetMouseButton(1);
-        if (_lookLocked && !rmbHeld)
-            ReleaseLookLock();
+        if (_lookLocked && !Input.CursorLocked)
+        {
+            _sceneLook.End();
+            _lookLocked = false;
+        }
+        bool finishing = _lookLocked && !rmbHeld;
+        Float2 tail = finishing ? _sceneLook.Finish() : Float2.Zero;
+        if (finishing) ReleaseLookLock();
 
-        bool looking = _lookLocked || rmbHeld;
+        bool looking = _lookLocked || rmbHeld || tail.X != 0 || tail.Y != 0;
         if (!isHovered && !looking)
             return false;
 
@@ -478,6 +485,12 @@ public class EditorCamera : IDisposable
 
         bool consumed = false;
         float scroll = Input.MouseWheelDelta;
+
+        bool beginLook = isHovered && rmbHeld && Input.GetMouseButtonDown(1) && !_lookLocked && !Input.CursorLocked;
+        if (beginLook) BeginLookLock();
+        Float2 lookDelta = tail;
+        if (_lookLocked)
+            lookDelta = beginLook ? Input.MouseDelta : _sceneLook.Read(Input.MouseDelta);
 
         if (isHovered)
         {
@@ -514,9 +527,9 @@ public class EditorCamera : IDisposable
             _wasOrbiting = orbiting;
 
             // Alt + Right mouse = dolly zoom
-            if (Input.IsAltPressed && rmbHeld)
+            if (Input.IsAltPressed && rmbHeld && _lookLocked)
             {
-                Float2 delta = Input.MouseDelta;
+                Float2 delta = lookDelta;
                 float zoomDelta = (delta.X + delta.Y) * 0.02f * _orbitDistance;
                 Float3 forward = GetForwardFromAngles();
                 _position += forward * zoomDelta;
@@ -537,22 +550,23 @@ public class EditorCamera : IDisposable
                 UpdateTransform();
                 consumed = true;
             }
-
-            if (Input.GetMouseButtonDown(1) && !_lookLocked)
-                BeginLookLock();
         }
 
         // Right mouse = look + WASD. Unlock is level-triggered above so a skipped GUI frame
         // (AnimatedBackground off, hover lost while Silk CursorMode.Disabled) cannot stick.
-        if (rmbHeld)
+        if (lookDelta.X != 0 || lookDelta.Y != 0)
         {
-            Float2 delta = Input.MouseDelta;
-
-            // Mouse look
-            _yaw += delta.X * 0.2f;
-            _pitch += delta.Y * 0.2f;
+            _yaw += lookDelta.X * 0.2f;
+            _pitch += lookDelta.Y * 0.2f;
             _pitch = MathF.Max(-89f, MathF.Min(89f, _pitch));
-
+            if (finishing)
+            {
+                UpdateTransform();
+                consumed = true;
+            }
+        }
+        if (rmbHeld && _lookLocked)
+        {
             // WASD movement
             Float3 forward = _cameraObject.Transform.Forward;
             Float3 right = _cameraObject.Transform.Right;
@@ -601,6 +615,7 @@ public class EditorCamera : IDisposable
         Input.PushLockContext(_lockContext);
         Input.LockCursor();
         _lookLocked = true;
+        _sceneLook.Begin(Input.IsAltPressed);
     }
 
     /// <summary>Show the cursor and pop the scene-view lock context if this camera holds it.</summary>
@@ -608,6 +623,7 @@ public class EditorCamera : IDisposable
     {
         if (!_lookLocked) return;
         _lookLocked = false;
+        _sceneLook.End();
         Input.UnlockCursor();
         Input.PopLockContext();
     }
