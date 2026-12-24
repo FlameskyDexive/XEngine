@@ -25,12 +25,37 @@ internal static class Program
     public static async Task<int> Main(string[] args)
     {
         HostCommand? command = null;
+        string root = Environment.CurrentDirectory;
+        using var cancel = new CancellationTokenSource();
         try
         {
-            HostOptions options = HostOptions.Parse(args);
+            if (args.Contains("--help") || args.Contains("-h") || args.FirstOrDefault() == "help" ||
+                args.Length == 0 && Path.GetFileNameWithoutExtension(Environment.ProcessPath) == "xengine")
+            {
+                JsonOutput.Write(new { usage = EditorCli.Help });
+                return 0;
+            }
+            args = HostCommandParser.ExpandShortcuts(args);
             command = HostCommandParser.Parse(args);
+            if (command is HostCommand.EditorCli or HostCommand.Serve)
+                Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
+            HostOptions options = HostOptions.Parse(args);
+            root = options.ProjectRoot;
 
-            HostApplicationBuilder builder = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder(args);
+            var settings = command is HostCommand.EditorCli or HostCommand.Serve
+                ? EditorOptions.Parse(root, args, command == HostCommand.Serve) : new EditorOptions(root);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
+            if (command == HostCommand.EditorCli)
+            {
+                deadline.CancelAfter(TimeSpan.FromSeconds(settings.Timeout));
+                int index = HostCommandParser.CommandIndex(args);
+                if (args[index] == "project" || args[index] == "editor" && args.ElementAtOrDefault(index + 1) is not ("logs" or "screenshot"))
+                {
+                    JsonOutput.Write(await EditorCli.RunAsync(args, settings, null, deadline.Token));
+                    return cancel.IsCancellationRequested ? 130 : Environment.ExitCode;
+                }
+            }
+            HostApplicationBuilder builder = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder();
 
             // stderr-only logging: stdout must stay clean for MCP stdio + CLI JSON.
             builder.Logging.ClearProviders();
@@ -38,10 +63,7 @@ internal static class Program
             {
                 console.LogToStandardErrorThreshold = LogLevel.Trace;
             });
-            if (command != HostCommand.Serve)
-            {
-                builder.Logging.SetMinimumLevel(LogLevel.Warning);
-            }
+            builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
             if (command == HostCommand.GameInit
                 && GetFlag(args, "--create-project")
@@ -60,6 +82,9 @@ internal static class Program
             // (engine repository → engine-dev, user game project → user).
             AiEdition edition = options.Edition ?? AiEditionDetector.Detect(project.ProjectRoot);
 
+            root = project.ProjectRoot;
+            builder.Services.AddSingleton(settings with { Root = root });
+            builder.Services.AddSingleton<ToolRouter>();
             builder.Services.AddSingleton(options);
             builder.Services.AddSingleton(project);
             // Non-generic overload: AiEdition is an enum (value type), the generic AddSingleton<T>
@@ -122,9 +147,11 @@ internal static class Program
             // ★ Resources: URI-addressable project/capabilities/journal/workflows (MCP resources primitive).
             // ★ Prompts (P2-3): reusable prompt templates clients can fetch as bootstrap guidance.
             builder.Services
-                .AddMcpServer()
+                .AddMcpServer(o => o.Capabilities = new() { Tools = new() { ListChanged = true } })
                 .WithStdioServerTransport()
                 .WithEditionTools(typeof(AiTools).Assembly, edition)
+                .WithListToolsHandler((request, ct) => request.Services!.GetRequiredService<ToolRouter>().ListAsync(request, ct))
+                .WithCallToolHandler((request, ct) => request.Services!.GetRequiredService<ToolRouter>().CallAsync(request, ct))
                 .WithResourcesFromAssembly()
                 .WithPromptsFromAssembly();
 
@@ -145,12 +172,32 @@ internal static class Program
                     return ProtocolConstants.ExitCodes.Error;
                 }
 
+                if (command == HostCommand.EditorCli)
+                {
+                    JsonOutput.Write(await EditorCli.RunAsync(args, settings with { Root = root }, host.Services, deadline.Token));
+                    return cancel.IsCancellationRequested ? 130 : Environment.ExitCode;
+                }
                 await CliRunner.RunAsync(command.Value, args, host.Services).ConfigureAwait(false);
                 return ProtocolConstants.ExitCodes.Success;
             }
 
-            await host.RunAsync().ConfigureAwait(false);
+            if (settings.Mode != "off")
+                _ = host.Services.GetRequiredService<ToolRouter>().MonitorAsync(host.Services.GetRequiredService<McpServer>(),
+                    host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping);
+            await host.RunAsync(cancel.Token).ConfigureAwait(false);
             return ProtocolConstants.ExitCodes.Success;
+        }
+        catch (Exception e) when (command == HostCommand.Serve)
+        {
+            Console.Error.WriteLine(e.Message);
+            return cancel.IsCancellationRequested ? 130 : 1;
+        }
+        catch (Exception e) when (command == HostCommand.EditorCli || e is EditorFailure)
+        {
+            var error = cancel.IsCancellationRequested && e is not EditorFailure { Code: "OUTCOME_UNKNOWN" }
+                ? new EditorFailure("CANCELED", (e as EditorFailure)?.Phase ?? "command", "Canceled by user.") : e;
+            JsonOutput.Write(EditorCli.Failure(error, root, args.ElementAtOrDefault(1) ?? "parse"));
+            return cancel.IsCancellationRequested ? 130 : 1;
         }
         catch (OperationCanceledException)
         {
@@ -166,10 +213,11 @@ internal static class Program
     }
 
     /// <summary>Maps a caught exception to a stable error code (mirrors AiError.Codes).</summary>
-    private static string GetErrorCode(Exception exception)
+    internal static string GetErrorCode(Exception exception)
     {
         return exception switch
         {
+            UnauthorizedAccessException => AiError.Codes.Unauthorized,
             ArgumentException or JsonException => AiError.Codes.InvalidArguments,
             KeyNotFoundException => AiError.Codes.NotFound,
             OperationCanceledException => AiError.Codes.Timeout,

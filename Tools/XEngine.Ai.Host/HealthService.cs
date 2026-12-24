@@ -1,35 +1,35 @@
+using ModelContextProtocol.Protocol;
 using XEngine.Ai.Protocol;
 
 namespace XEngine.Ai.Host;
 
-/// <summary>
-/// Produces the Host health snapshot. <c>EngineOnline</c> is false for the offline CLI path
-/// (Layer 1); it flips true once an in-process MCP server (Layer 2) attaches and reports an
-/// <see cref="EngineInstanceDescriptor"/>. Mirrors XMcp.HealthService.
-/// </summary>
-internal sealed class HealthService
+/// <summary>Bounded, read-only discovery. A stale or unresponsive endpoint never prevents
+/// offline inspection and does not trigger a launch.</summary>
+internal sealed class HealthService(ProjectDescriptor project, AiEdition edition, EditorOptions? options = null)
 {
-    private const string HostVersion = "0.1.0";
-    private readonly ProjectDescriptor _project;
-    private readonly AiEdition _edition;
+    internal sealed record Probe(EditorInstance? Instance, Tool[] Tools, string? Error = null);
 
-    public HealthService(ProjectDescriptor project, AiEdition edition)
+    internal static async Task<Probe> ProbeAsync(ProjectDescriptor project, CancellationToken ct = default)
     {
-        _project = project;
-        _edition = edition;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            await using var session = await EditorConnection.ConnectAsync(project, deadline.Token);
+            if (session == null) return new(null, [], EditorConnection.Offline(project.ProjectRoot).Code);
+            return new(session.State, await ToolRouter.ReadToolsAsync(session, deadline.Token));
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested) { return new(null, [], e.Message); }
     }
 
     public HostHealthSnapshot GetSnapshot()
     {
-        // Layer 2 not wired yet: the Host is always offline-capable for now.
-        return new HostHealthSnapshot(
-            Status: "healthy",
-            HostVersion: HostVersion,
-            ProtocolVersion: ProtocolConstants.CurrentVersion,
-            Edition: _edition.ToWireName(),
-            Project: _project,
-            EngineOnline: false,
-            EngineInstance: null,
-            CheckedAtUtc: DateTimeOffset.UtcNow);
+        Probe probe = options?.Mode == "off" ? new(null, []) : ProbeAsync(project).GetAwaiter().GetResult();
+        string[] names = probe.Tools.Select(t => t.Name).Order(StringComparer.Ordinal).ToArray();
+        string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", names))));
+        return new("healthy", "0.1.0", ProtocolConstants.CurrentVersion, edition.ToWireName(), project,
+            probe.Instance != null, probe.Instance is { } s
+                ? new(s.InstanceId, null, s.ProjectId, hash, s, names, names.Where(n => ToolRouter.Callable(s, n)).ToArray())
+                : null, DateTimeOffset.UtcNow);
     }
 }

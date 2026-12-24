@@ -1,10 +1,12 @@
 # XEngine AI Harness (agent 配套层)
 
-The shippable agent-harness layer: what makes an XEngine **game project** immediately
+[CLI and editor guide](../editor.md)
+
+The shippable agent-harness layer covers what makes an XEngine **game project** immediately
 agent-operable. Same library (`Tools/XEngine.Ai.Harness`) powers three entry points:
 
 - **Editor** — `Project.Create` seeds the harness into every new game project (best-effort).
-- **CLI** — `xengine-cli harness-install / harness-status / harness-upgrade` seeds or refreshes an
+- **CLI** — `xengine-cli harness install / status / upgrade` seeds or refreshes an
   existing project (e.g. created before the harness existed, or after an engine upgrade).
 - Templates (AGENTS.md guide, skills manifest) are **embedded resources** of
   `XEngine.Ai.Harness.dll` — no on-disk template layout to break.
@@ -13,7 +15,8 @@ agent-operable. Same library (`Tools/XEngine.Ai.Harness`) powers three entry poi
 
 | Piece | Path in the project | Content |
 |---|---|---|
-| MCP wiring | `.mcp.json` | `xengine` (offline CLI host) + `xengine-live` (`XEngine.Editor --serve`, when the editor binary is found) |
+| MCP wiring | `.mcp.json` | `xengine` runs `serve --editor-mode auto` for offline and live tools |
+| Editor IPC | `.xengine/ipc.enabled` | Enable local connections for manually opened projects |
 | Agent guide | `AGENTS.md` | Project-specific agent instructions; placeholders resolved at install time |
 | Skills | `.xengine/harness/skills/<skill>/SKILL.md` | The manifest-curated game-dev skills (engine-repo-only skills excluded) |
 | Stamp | `.xengine/harness.json` | Harness version, edition, engine root, file/skill inventory — provenance + upgrade detection |
@@ -39,7 +42,7 @@ game projects always carry the user wiring.
 | Engine repo (dev) | up-walk finds `XEngine.sln` + `Tools/` | `cli/skills/` | `dotnet Tools/XEngine.Ai.Host/bin/Debug/net10.0/xengine-cli.dll` |
 | Shipped install | up-walk finds `harness/skills/` | `harness/skills/` | `tools/xengine-cli(.exe)` |
 
-Up-walk runs from the project root and then the process base directory, so both a project inside
+Up-walk runs from the process base directory and then the project root, so both a project inside
 the engine repo and a temp project driven by a dev/shipped binary resolve.
 
 ## Release packaging

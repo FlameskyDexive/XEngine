@@ -26,7 +26,7 @@ using XEngine.Vector;
 
 namespace XEngine.Editor.Core;
 
-public class EditorApplication : Game
+public partial class EditorApplication : Game
 {
     public static EditorApplication? Instance { get; private set; }
 
@@ -49,7 +49,7 @@ public class EditorApplication : Game
     /// <summary>Edition of the opened project, resolved like the offline Host does (layout detection).</summary>
     private static XEngine.Ai.Protocol.AiEdition ResolveAiEdition()
     {
-        string? root = Program.StartupProjectPath ?? Project.Current?.RootPath;
+        string? root = Project.Current?.RootPath ?? Program.StartupProjectPath;
         if (root is null) return XEngine.Ai.Protocol.AiEdition.EngineDev;
         root = Path.GetFullPath(root);
         // Tolerate being handed the .xengine file instead of the project directory.
@@ -842,7 +842,7 @@ public class EditorApplication : Game
             ? (GitInfo.HasChanges ? $"Git: {GitInfo.Branch} (modified)" : $"Git: {GitInfo.Branch} (clean)")
             : "Version Control (Git)";
 
-        bool mcpActive = AiServer != null;
+        bool mcpActive = AiServer != null || Ipc != null;
         var mcpDotColor = mcpActive ? EditorTheme.Green400 : EditorTheme.InkDim;
 
         using (paper.Row("hdr_left").PositionType(PositionType.SelfDirected)
@@ -905,8 +905,9 @@ public class EditorApplication : Game
             using (paper.Row("hdr_mcp").Width(UnitValue.Auto).Height(clH).Rounded(r)
                 .Padding(6, 6, 0, 0).RowBetween(5)
                 .Hovered.BackgroundColor(EditorTheme.Hover).End()
-                .Tooltip(mcpActive ? "AI / MCP In-Process Server: Connected" : "AI / MCP Server: Offline (launch with --serve)")
-                .OnClick(0, (_, _) => Toasts.Info("AI / MCP", mcpActive ? "In-process MCP server active." : "Offline mode (pass --serve to enable live MCP)."))
+                .Tooltip(mcpActive ? "AI / MCP server status" : "Enable local AI / MCP tools")
+                .OnClick(0, (_, _) => Origami.ContextMenu(
+                    (float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildIpcMenu))
                 .Enter())
             {
                 paper.Box("hdr_mcp_dot").Width(6).Height(6).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
@@ -1764,6 +1765,7 @@ public class EditorApplication : Game
             Runtime.Debug.LogError(Loc.Get("launcher.open_failed", new { message = ex.Message }));
             EditorAssetBackend.Instance?.Dispose();
             Runtime.AssetDatabase.Current = null;
+            StopIpc();
             Project.CloseCurrent();
             ProjectOpenProgress.Cancel();
             Toasts.Warning(Loc.Get("launcher.open_failed_title"), ex.Message);
@@ -1792,6 +1794,7 @@ public class EditorApplication : Game
                 // importers like com.xengine.spine) only exist after this load. A stale compile
                 // runs on a background thread here — the startup/launcher screen shows live
                 // "Compiling …" detail while the window keeps presenting frames.
+                StartIpc();
                 return ScriptAssemblyManager.StartupLoadStep(Project.Current!);
             case 1:
                 // Project settings load from ProjectSettings/*.yaml directly (no asset database
@@ -1803,6 +1806,7 @@ public class EditorApplication : Game
                 // Launcher-opened project just loaded fresh script assemblies — the AI server (if
                 // already started) must re-scan for package runtime tools. A --project launch
                 // starts it here (assemblies load in step 0, after Initialize already ran).
+                MountIpcTools();
                 if (Program.Serve)
                 {
                     if (AiServer == null) StartAiServer();
@@ -1841,6 +1845,7 @@ public class EditorApplication : Game
                     EditorSceneManager.EnsureSceneLoaded();
                 SceneVisibilityManager.Install();
                 SceneVisibilityManager.BindScene(EditorSceneManager.CurrentScenePath);
+                _ipcSceneOpened = true;
                 InvalidateSurface(EditorSurfaceDirtyReason.Layout | EditorSurfaceDirtyReason.AssetData);
                 return true;
             default:
@@ -2285,6 +2290,7 @@ public class EditorApplication : Game
     {
         // Restart the AI server first (if it was stopped for this reload) so tool registration sees
         // the fresh script assemblies.
+        MountIpcTools();
         if (_aiServerWasRunningBeforeReload)
         {
             _aiServerWasRunningBeforeReload = false;
@@ -2308,6 +2314,7 @@ public class EditorApplication : Game
     /// </summary>
     public void ReleaseScriptReferences()
     {
+        Ipc?.Unmount();
         // 0. The in-process AI server (if running) reflects [McpServerToolType] types out of the
         //    script assemblies (packages compile their Editor code into the collectible ALC) and
         //    keeps tool singletons alive in its DI host - a permanent pin that makes every
@@ -2960,6 +2967,7 @@ public class EditorApplication : Game
         // Fallback (XHub missing): the legacy in-editor launcher.
         EditorAssetBackend.Instance?.Dispose();
         Runtime.AssetDatabase.Current = null;
+        StopIpc();
         Project.CloseCurrent();
 
         // Reset state
@@ -3104,7 +3112,7 @@ public class EditorApplication : Game
 
         // Preserve an existing manual maximum. Otherwise apply the selected Game view's
         // per-window play-focus preference; capture sessions request one view to stay visible.
-        _playViewState.ApplyForGameViews(_workspace, GameViewPanel.CaptureRequested);
+        _playViewState.ApplyForGameViews(_workspace, GameViewPanel.CaptureRequested || _agentPlay);
         EditorAudio.Apply();
 
         Runtime.Debug.Log("Entered play mode.");
@@ -3258,6 +3266,8 @@ public class EditorApplication : Game
 
         // ★ Layer 2 (B3-cont): execute any MCP tool handlers queued onto the main thread this frame.
         // Runs first so tool-driven mutations are visible to the scene update below.
+        UpdateIpc();
+        Ipc?.Dispatcher.Drain();
         AiServer?.Dispatcher.Drain();
 
         // Dispatcher handlers can enter/exit Play Mode, which unloads and replaces the scene that
@@ -3363,7 +3373,7 @@ public class EditorApplication : Game
     private void TickEditorAssetWork()
     {
         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-        bool canProcessAssets = !EditorSettings.Instance.ReimportOnFocusOnly || IsWindowGroupActive;
+        bool canProcessAssets = Ipc != null || !EditorSettings.Instance.ReimportOnFocusOnly || IsWindowGroupActive;
         if (canProcessAssets)
         {
             EditorAssetBackend.Instance?.ProcessFileChanges();
@@ -3943,6 +3953,7 @@ public class EditorApplication : Game
 
     public override void Closing()
     {
+        StopIpc();
         Window.PostRender -= OnMainPaperPostRender;
         Window.PostPresent -= OnMainPaperPostPresent;
         if (PaperInstance is { } paper)

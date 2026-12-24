@@ -13,15 +13,9 @@ author, intent and a replayable delta).
 
 ## Connecting an AI agent
 
-`.mcp.json` next to this file wires two MCP servers:
-
-- `xengine` — the offline CLI host (`xengine-cli serve`): scene/asset/prefab/animation/code tools
-  operating on files, journaled, no editor required. Engine install: `{{ENGINE_ROOT}}`
-- `xengine-live` (when the editor binary was found) — the LIVE editor (`XEngine.Editor --serve`):
-  `runtime_*` tools (screenshot, logs, playmode, live scene, eval) driving a running editor.
-  Start the editor with the same `--project` path first.
-
-Run `xengine_capabilities` on either connection for the live tool list (group + risk + dryRun flags).
+The project’s `.mcp.json` registers `xengine` from `{{ENGINE_ROOT}}`. The CLI serves file tools
+immediately and connects to the project editor in the background. Use `editor_status` to check
+readiness and `tool_list` for the current tools. Closing the client leaves the editor running.
 This project resolves to the **user** edition: game-development tools only.
 
 ## Working skills

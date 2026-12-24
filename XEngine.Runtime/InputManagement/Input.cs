@@ -163,21 +163,34 @@ public static class Input
     internal static void ClearForReload()
     {
         UnlockCursor();
-        // The handler instances outlive the script context (they are owned by the window/editor),
-        // so their event invocation lists are the usual place a user `Input.OnKeyEvent += ...`
-        // subscription hides. Strip only collectible-bound delegates before dropping the stack.
-        foreach (IInputHandler handler in _handlers)
-        {
-#if !XENGINE_MOBILE
-            if (handler is DefaultInputHandler defaultHandler)
-                defaultHandler.RemoveCollectibleBoundSubscribers();
-#endif
-        }
+        // Drop script handlers and play-mode wrappers. The desktop window survives a
+        // reload, and its existing device subscriptions still receive every physical event.
         _handlers.Clear();
+#if !XENGINE_MOBILE
+        if (Window.WindowInputHandler is { } windowInput)
+        {
+            windowInput.RemoveCollectibleBoundSubscribers();
+            _handlers.Push(windowInput);
+        }
+#endif
+        InputInjector.Reset();
         _actionMaps.Clear();
         _lockContextStack.Clear();
-        OnCursorLocked = null;
-        OnCursorLockFailed = null;
+        OnCursorLocked = (Action?)RemoveCollectibleBound(OnCursorLocked);
+        OnCursorLockFailed = (Action?)RemoveCollectibleBound(OnCursorLockFailed);
+    }
+
+    internal static Delegate? RemoveCollectibleBound(Delegate? multicast)
+    {
+        if (multicast == null) return null;
+        Delegate? kept = null;
+        foreach (Delegate single in multicast.GetInvocationList())
+        {
+            if (single.Target?.GetType().Assembly.IsCollectible == true || single.Method.IsCollectible)
+                continue;
+            kept = Delegate.Combine(kept, single);
+        }
+        return kept;
     }
 
     /// <summary>

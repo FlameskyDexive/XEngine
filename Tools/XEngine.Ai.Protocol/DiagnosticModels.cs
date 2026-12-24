@@ -46,4 +46,7 @@ public sealed record EngineInstanceDescriptor(
     string ServerId,
     int? Port,
     string ProjectId,
-    string CapabilitiesHash);
+    string CapabilitiesHash,
+    EditorInstance? Instance = null,
+    IReadOnlyList<string>? Registered = null,
+    IReadOnlyList<string>? Callable = null);

@@ -29,7 +29,9 @@ public sealed record CapabilityToolDescriptor(
     bool SupportsDryRun,
     bool SupportsCancel,
     bool MayReloadScripts,   // XEngine analog of Unity's "MayReloadDomain"
-    string Version);
+    string Version,
+    bool Registered = true,
+    bool Callable = true);
 
 /// <summary>An independently versioning capability pack.</summary>
 public sealed record CapabilityPackDescriptor(

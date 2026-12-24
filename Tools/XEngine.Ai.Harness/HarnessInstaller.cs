@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
+using System.Text.Json.Nodes;
 using System.Text.Json;
 using XEngine.Ai.Protocol;
 
@@ -37,11 +37,11 @@ public sealed record HarnessStatus(
 /// <c>.mcp.json</c> (offline CLI + live editor wiring), <c>AGENTS.md</c> (agent guide, from the
 /// embedded template), and the curated skills copied to <c>.xengine/harness/skills/</c>; stamped
 /// by <c>.xengine/harness.json</c> for later <c>status</c>/<c>upgrade</c>. Idempotent: re-running
-/// overwrites template outputs and re-copies skills.
+/// preserves user guides, skills and unrelated MCP servers.
 /// </summary>
 public static class HarnessInstaller
 {
-    public const string HarnessVersion = "0.1.0";
+    public const string HarnessVersion = "0.2.0";
     public const string AgentsTemplateResource = "XEngine.Ai.Harness.Templates.AGENTS.md.tmpl";
     public const string ManifestResource = "XEngine.Ai.Harness.Templates.skills.manifest";
 
@@ -72,6 +72,14 @@ public static class HarnessInstaller
                 "Pass the engine root explicitly.");
         }
 
+        var plan = Preview(root, layout);
+        if (plan.Conflict != null) return HarnessInstallResult.Failure(plan.Conflict);
+        foreach (string dest in new[] { ".xengine", ".xengine/harness", ".xengine/harness/skills",
+            ".xengine/ipc.enabled", ".xengine/harness.json", AgentsFileName, McpFileName })
+            if (new FileInfo(Path.Combine(root, dest)).LinkTarget != null)
+                return HarnessInstallResult.Failure($"Refusing a linked harness path: {dest}");
+        if (!plan.Changed && Status(root).UpToDate)
+            return new(true, layout.EngineRoot, "user", ReadManifest(), [], [], null);
         var warnings = new List<string>();
         var files = new List<string>();
 
@@ -94,28 +102,28 @@ public static class HarnessInstaller
             files.Add(Path.Combine(".xengine", "harness", "skills"));
         }
 
-        // 2. .mcp.json — offline CLI + optional live editor wiring, paths into the engine layout.
-        var servers = new Dictionary<string, object>
+        if (plan.Json.Length > 0)
         {
-            ["xengine"] = Server(layout.Cli.Command, layout.Cli.ServeArgs(root)),
-        };
-        string? liveCommand = FindEditorBinary(layout);
-        if (liveCommand is not null)
-        {
-            servers["xengine-live"] = Server(liveCommand, ["--serve", "--project", root]);
+            string path = Path.Combine(root, McpFileName);
+            if (File.Exists(path))
+            {
+                string backup = path + "." + DateTime.UtcNow.ToString("yyyyMMddHHmmssfffffff") + ".bak";
+                File.Copy(path, backup);
+                warnings.Add($"Restore previous settings by copying '{backup}' to '{path}'.");
+            }
+            string tmp = path + "." + Guid.NewGuid().ToString("N");
+            File.WriteAllText(tmp, plan.Json);
+            File.Move(tmp, path, true);
         }
-        else
-        {
-            warnings.Add("editor binary not found — .mcp.json wired for the offline CLI only.");
-        }
-        string mcpPath = Path.Combine(root, McpFileName);
-        File.WriteAllText(mcpPath, JsonSerializer.Serialize(new { mcpServers = servers }, JsonOptions));
+        string enabled = Path.Combine(".xengine", "ipc.enabled");
+        if (!File.Exists(Path.Combine(root, enabled))) File.WriteAllText(Path.Combine(root, enabled), "");
+        files.Add(enabled);
         files.Add(McpFileName);
 
         // 3. AGENTS.md — the agent guide, placeholders resolved.
         string agentsPath = Path.Combine(root, AgentsFileName);
         string template = ReadEmbeddedResource(AgentsTemplateResource);
-        File.WriteAllText(agentsPath, template
+        if (!File.Exists(agentsPath)) File.WriteAllText(agentsPath, template
             .Replace("{{PROJECT_NAME}}", Path.GetFileName(root.TrimEnd(Path.DirectorySeparatorChar)))
             .Replace("{{ENGINE_ROOT}}", layout.EngineRoot)
             .Replace("{{HARNESS_VERSION}}", HarnessVersion));
@@ -202,26 +210,68 @@ public static class HarnessInstaller
         return reader.ReadToEnd();
     }
 
-    private static string? FindEditorBinary(EngineLayout layout)
+    public sealed record Migration(bool Changed, string? Conflict, JsonNode? Before, JsonNode? After,
+        [property: System.Text.Json.Serialization.JsonIgnore] string Json);
+
+    public static Migration Preview(string root, EngineLayout layout)
     {
-        string[] candidates = OperatingSystem.IsMacOS()
-            ? [Path.Combine(layout.EngineRoot, "XEngine.app", "Contents", "MacOS", "XEngine.Editor")]
-            :
-            [
-                Path.Combine(layout.EngineRoot, OperatingSystem.IsWindows() ? "XEngine.Editor.exe" : "XEngine.Editor"),
-                // Dev repo build output, when seeding from a source checkout.
-                Path.Combine(layout.EngineRoot, "Build", "Editor", "Debug", "net10.0",
-                    OperatingSystem.IsWindows() ? "XEngine.Editor.exe" : "XEngine.Editor"),
-            ];
-        return candidates.FirstOrDefault(File.Exists);
+        string path = Path.Combine(root, McpFileName);
+        JsonObject document = File.Exists(path)
+            ? JsonNode.Parse(File.ReadAllText(path))?.AsObject() ?? throw new JsonException("Empty .mcp.json")
+            : new();
+        string original = document.ToJsonString();
+        document["mcpServers"] ??= new JsonObject();
+        var servers = document["mcpServers"]!.AsObject();
+        // Previews must not echo environment variables or custom credentials.
+        JsonNode? before = null;
+        var target = JsonSerializer.SerializeToNode(Server(layout.Cli.Command, layout.Cli.ServeArgs(root)))!.AsObject();
+        if (servers["xengine"] is JsonObject existing)
+        {
+            string? command = existing["command"]?.GetValue<string>();
+            var args = existing["args"]?.AsArray().Select(a => a!.GetValue<string>()).ToArray() ?? [];
+            before = new JsonObject { ["command"] = command, ["args"] = existing["args"]?.DeepClone() };
+            int offset = Path.GetFileNameWithoutExtension(command) == "dotnet" && args.Length > 0 &&
+                Path.GetFileName(args[0]) == "xengine-cli.dll" ? 1 : 0;
+            string? oldEngine = Status(root).EngineRoot;
+            bool knownCli = offset == 1
+                ? args[0] == layout.Cli.BaseArgs.FirstOrDefault() || oldEngine != null &&
+                    args[0] == Path.Combine(oldEngine, "Tools", "XEngine.Ai.Host", "bin", "Debug", "net10.0", "xengine-cli.dll")
+                : command == layout.Cli.Command && layout.Cli.BaseArgs.Length == 0 || oldEngine != null &&
+                    command == Path.Combine(oldEngine, "tools", OperatingSystem.IsWindows() ? "xengine-cli.exe" : "xengine-cli");
+            if (!knownCli ||
+                args.Length < offset + 3 || args[offset] != "serve" || args[offset + 1] != "--project" ||
+                !args.Skip(offset + 3).SequenceEqual(layout.Cli.ServeArgs(root).Skip(layout.Cli.BaseArgs.Length + 3)) &&
+                args.Length != offset + 3)
+                return new(false, "Custom xengine command or arguments. Merge manually.", null, target, "");
+            existing["command"] = layout.Cli.Command;
+            existing["args"] = target["args"]!.DeepClone();
+        }
+        else if (servers.ContainsKey("xengine"))
+            return new(false, "Invalid xengine entry. Merge manually.", before, target, "");
+        else servers["xengine"] = target.DeepClone();
+        if (servers.ContainsKey("xengine-live") && servers["xengine-live"] is not JsonObject)
+            return new(false, "Invalid xengine-live entry. Merge manually.", before, target, "");
+        if (servers["xengine-live"] is JsonObject live)
+        {
+            if (live.Count != 2 || live["command"]?.GetValue<string>() != EngineLocator.FindEditor(layout.EngineRoot)
+                || !JsonNode.DeepEquals(live["args"], new JsonArray("--serve", "--project", root)))
+                return new(false, "Custom xengine-live entry. Stop the previous launcher and merge manually.", before, target, "");
+            before = new JsonObject { ["xengine"] = before, ["xengine-live"] = live.DeepClone() };
+            servers.Remove("xengine-live");
+        }
+        bool changed = original != document.ToJsonString();
+        return new(changed || !Status(root).UpToDate || !File.Exists(Path.Combine(root, ".xengine", "ipc.enabled")),
+            null, before, target, changed ? document.ToJsonString(JsonOptions) : "");
     }
 
     private static void CopyDirectory(string sourceDir, string destDir)
     {
+        if (new DirectoryInfo(destDir).LinkTarget != null) throw new IOException($"Refusing linked directory: {destDir}");
         Directory.CreateDirectory(destDir);
         foreach (string file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.TopDirectoryOnly))
         {
-            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: true);
+            string target = Path.Combine(destDir, Path.GetFileName(file));
+            if (!File.Exists(target)) File.Copy(file, target);
         }
         foreach (string sub in Directory.EnumerateDirectories(sourceDir))
         {

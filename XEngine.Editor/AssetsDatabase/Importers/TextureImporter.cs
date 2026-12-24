@@ -928,6 +928,13 @@ public static class SpriteEditRegistry
         return t;
     }
 
+    internal static bool HasUnsavedChanges()
+    {
+        foreach (var target in _targets.Values)
+            if (target.Dirty) return true;
+        return false;
+    }
+
     public static bool IsDirty(Guid textureGuid) => _targets.TryGetValue(textureGuid, out SpriteEditTarget? t) && t.Dirty;
 
     public static void ClearDirty(Guid textureGuid)

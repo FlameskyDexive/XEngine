@@ -17,7 +17,7 @@ internal sealed class DoctorService
         _project = project;
     }
 
-    public Task<DoctorReport> RunAsync(CancellationToken cancellationToken)
+    public async Task<DoctorReport> RunAsync(CancellationToken cancellationToken)
     {
         List<DoctorCheck> checks =
         [
@@ -29,6 +29,27 @@ internal sealed class DoctorService
             CheckProtocolVersion(),
         ];
 
+        var probe = await HealthService.ProbeAsync(_project, cancellationToken);
+        checks.Add(new("editor-ipc", probe.Instance == null ? DoctorStatus.Warning : DoctorStatus.Passed,
+            probe.Instance?.Status ?? probe.Error ?? "offline", "Use editor status or project open.",
+            JsonSerializer.SerializeToElement(new { probe.Instance, tools = probe.Tools.Select(t => t.Name) }, JsonOutput.Options)));
+        string config = Path.Combine(_project.ProjectRoot, ".mcp.json");
+        try
+        {
+            var layout = XEngine.Ai.Harness.EngineLocator.Locate(AppContext.BaseDirectory);
+            bool runnable = layout != null && File.Exists(layout.Cli.Command) && layout.Cli.BaseArgs.All(File.Exists);
+            checks.Add(new("cli-executable", runnable ? DoctorStatus.Passed : DoctorStatus.Warning,
+                layout?.Cli.Command ?? "CLI not found", "Check the installation and the dotnet host path."));
+            checks.Add(new("project-root", Directory.Exists(_project.ProjectRoot) ? DoctorStatus.Passed : DoctorStatus.Failed,
+                _project.ProjectRoot));
+            var plan = layout == null ? null : XEngine.Ai.Harness.HarnessInstaller.Preview(_project.ProjectRoot, layout);
+            checks.Add(new("mcp-config", runnable && plan is { Changed: false, Conflict: null } ? DoctorStatus.Passed : DoctorStatus.Warning,
+                plan?.Conflict ?? config, "Preview harness upgrade --dry-run. Check client trust and reload the session separately."));
+        }
+        catch (Exception e) when (e is JsonException or IOException or InvalidOperationException)
+        {
+            checks.Add(new("mcp-config", DoctorStatus.Warning, e.Message, "Inspect .mcp.json before migration."));
+        }
         DoctorStatus overall = checks switch
         {
             _ when checks.Any(c => c.Status == DoctorStatus.Failed) => DoctorStatus.Failed,
@@ -36,11 +57,11 @@ internal sealed class DoctorService
             _ => DoctorStatus.Passed,
         };
 
-        return Task.FromResult(new DoctorReport(
+        return new DoctorReport(
             Status: overall,
             ProjectId: _project.ProjectId,
             Checks: checks,
-            CheckedAtUtc: DateTimeOffset.UtcNow));
+            CheckedAtUtc: DateTimeOffset.UtcNow);
     }
 
     private DoctorCheck CheckDotNetRuntime()

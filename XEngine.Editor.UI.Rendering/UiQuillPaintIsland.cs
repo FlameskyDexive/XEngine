@@ -37,6 +37,14 @@ public sealed class UiQuillPaintIsland : IDisposable
 
     public void Capture(Canvas canvas)
     {
+        if (!TryCapture(canvas))
+            throw new InvalidOperationException("Paint region exceeds its configured maximum; split the region.");
+    }
+
+    // Only a capacity miss can fall back to normal painting. Device and lifetime
+    // errors still need to reach the caller.
+    internal bool TryCapture(Canvas canvas)
+    {
         ObjectDisposedException.ThrowIf(_disposed, this); ArgumentNullException.ThrowIfNull(canvas);
         if (_cache?.HasPendingEncoding == true)
             throw new InvalidOperationException("Complete or cancel the island's encoding before capture or growth.");
@@ -45,10 +53,10 @@ public sealed class UiQuillPaintIsland : IDisposable
         int vertices = canvas.Vertices.Count, indices = canvas.Indices.Count, draws = canvas.DrawCalls.Count;
         int pages = checked((canvas.BrushRecordCount + Canvas.BrushRecordsPerPage - 1) / Canvas.BrushRecordsPerPage);
         if (vertices > _maximumVertices || indices > _maximumIndices || pages > _maximumBrushPages || draws > _maximumDraws)
-            throw new InvalidOperationException("Paint region exceeds its configured maximum; split the region.");
-        if (_cache == null && draws == 0) return;
+            return false;
+        if (_cache == null && draws == 0) return true;
         if (_cache != null && vertices <= _vertices && indices <= _indices && pages <= _brushPages && draws <= _draws)
-        { _cache.Capture(canvas); return; }
+        { _cache.Capture(canvas); return true; }
 
         int newVertices = Size(Math.Max(vertices, _vertices), 64, _maximumVertices);
         int newIndices = Size(Math.Max(indices, _indices), 96, _maximumIndices);
@@ -62,6 +70,7 @@ public sealed class UiQuillPaintIsland : IDisposable
         _device = Graphics.Device;
         CacheCreations++;
         previous?.Dispose();
+        return true;
     }
 
     private static int Size(int required, int minimum, int maximum)

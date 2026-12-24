@@ -138,10 +138,11 @@ public static partial class EditorRuntimeTools
         {
             var app = EditorApplication.Instance;
             if (app is null) return new PlaymodeResult(false, Application.IsPlaying, "EditorApplication instance not available.");
-            if (action == "enter") { if (!Application.IsPlaying) app.EnterPlayMode(); }
+            if (action == "enter") { if (!Application.IsPlaying) app.EnterAgentPlayMode(); }
             else if (action == "exit") { if (Application.IsPlaying) app.ExitPlayMode(); }
             else return new PlaymodeResult(false, Application.IsPlaying, $"Unknown action '{action}'. Use 'enter' or 'exit'.");
-            return new PlaymodeResult(true, Application.IsPlaying, null);
+            bool ok = Application.IsPlaying == (action == "enter");
+            return new PlaymodeResult(ok, Application.IsPlaying, ok ? null : "Play mode did not change. Check editor logs.");
         });
 
     [McpServerTool(Name = "runtime_input", UseStructuredContent = true)]
@@ -584,8 +585,12 @@ public static partial class EditorRuntimeTools
 
         await dispatcher.InvokeOnMainThreadAsync(() =>
         {
-            panel = XEngine.Editor.GUI.Panels.GameViewPanel.ActiveInstance;
-            if (panel is null || panel.RenderTarget is null)
+            var app = EditorApplication.Instance;
+            var type = typeof(XEngine.Editor.GUI.Panels.GameViewPanel);
+            app?.OpenPanel(type);
+            panel = app?.FindOpenPanel(type) as XEngine.Editor.GUI.Panels.GameViewPanel;
+            app?.InvalidateSurface(EditorSurfaceDirtyReason.ExplicitRepaint);
+            if (panel is null)
                 return;
 
             flip = XEngine.Editor.GUI.RenderTargetPreview.RequiresYFlip;

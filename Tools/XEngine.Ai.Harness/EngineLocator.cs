@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using XEngine.Ai.Protocol;
 
 namespace XEngine.Ai.Harness;
@@ -17,7 +18,8 @@ public sealed record EngineLayout(
 public sealed record CliInvocation(string Command, string[] BaseArgs)
 {
     public string[] ServeArgs(string projectRoot) =>
-        [.. BaseArgs, "serve", "--project", projectRoot];
+        [.. BaseArgs, "serve", "--project", projectRoot, "--editor-mode", "auto",
+            .. OperatingSystem.IsMacOS() ? new[] { "--graphics", "metal" } : Array.Empty<string>()];
 }
 
 /// <summary>
@@ -35,14 +37,13 @@ public sealed record CliInvocation(string Command, string[] BaseArgs)
 public static class EngineLocator
 {
     /// <summary>
-    /// Locates the engine layout for a project: up-walk from the project root first (project may
-    /// live inside the engine repo), then from the running process's base directory (a dev editor/
+    /// Locates the engine layout for a project: prefer the running process's base directory (a dev editor/
     /// CLI running from the repo, or a shipped install where the process sits next to harness/).
     /// </summary>
     public static EngineLayout? LocateFromProject(string projectRoot, string? explicitEngineRoot)
     {
         if (explicitEngineRoot is not null) return Describe(explicitEngineRoot);
-        return Locate(projectRoot) ?? Locate(AppContext.BaseDirectory);
+        return Locate(AppContext.BaseDirectory) ?? Locate(projectRoot);
     }
 
     /// <summary>Locates the engine layout by up-walking from <paramref name="startDir"/>
@@ -59,10 +60,24 @@ public static class EngineLocator
         return null;
     }
 
+    public static string? FindEditor(string? engineRoot = null)
+    {
+        string? root = engineRoot != null ? Path.GetFullPath(engineRoot) : Locate(AppContext.BaseDirectory)?.EngineRoot;
+        if (root == null) return null;
+        string exe = OperatingSystem.IsWindows() ? "XEngine.Editor.exe" : "XEngine.Editor";
+        foreach (string sub in new[] { "XEngine.app/Contents/MacOS", "", "Build/Editor/Debug/net10.0", "Build/Editor/Release/net10.0" })
+        {
+            string candidate = Path.Combine(root, sub, exe);
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
     /// <summary>Recognizes an engine layout at exactly <paramref name="candidateRoot"/>, or null.</summary>
     public static EngineLayout? Describe(string candidateRoot)
     {
         if (!Directory.Exists(candidateRoot)) return null;
+        candidateRoot = Path.GetFullPath(candidateRoot);
 
         // Dev layout: the engine repository itself.
         if (File.Exists(Path.Combine(candidateRoot, "XEngine.sln"))
@@ -71,8 +86,15 @@ public static class EngineLocator
             string devSkills = Path.Combine(candidateRoot, "cli", "skills");
             if (!Directory.Exists(devSkills)) return null;
             string devDll = Path.Combine(candidateRoot, "Tools", "XEngine.Ai.Host", "bin", "Debug", "net10.0", "xengine-cli.dll");
-            return new EngineLayout(candidateRoot, devSkills,
-                new CliInvocation("dotnet", [devDll]));
+            string release = Path.Combine(candidateRoot, "Tools", "XEngine.Ai.Host", "bin", "Release", "net10.0", "xengine-cli.dll");
+            if (File.Exists(release) && (!File.Exists(devDll) || AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}")))
+                devDll = release;
+            string exe = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+            string? dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH");
+            if (!File.Exists(dotnet))
+                dotnet = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+                    .Where(Path.IsPathFullyQualified).Select(dir => Path.Combine(dir, exe)).FirstOrDefault(File.Exists);
+            return new EngineLayout(candidateRoot, devSkills, new CliInvocation(dotnet ?? exe, [devDll]));
         }
 
         // Shipped layout: harness/skills at the install root, CLI under tools/.
