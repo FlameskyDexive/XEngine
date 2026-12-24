@@ -94,6 +94,11 @@ across 4,200 C# files and 38 built-in packages. Full module inventory: **[docs/f
 | <img src="docs/readme/animator-window.jpg" width="100%" alt="Animator window docked with scene, game and inspector views" /> | <img src="docs/readme/device-simulator.png" width="100%" alt="In-editor device simulator" /> |
 | Animator state machine docked with Scene, Game, Hierarchy and Inspector. | Real-device-resolution preview with safe area; pick a backend in Preferences or `--graphics=vulkan\|d3d12\|opengl`. |
 
+| Full-scale 3D scene in the editor | Rendering alignment audit |
+|:-:|:-:|
+| <img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="A full-scale 3D level open in the XEngine editor" /> | <img src="docs/readme/render-alignment.png" width="100%" alt="Ground materials before and after the rendering alignment pass" /> |
+| A full-scale 3D level open in the editor over Vulkan: real-time GI, terrain, vegetation, LODs and per-object inspector authoring. | Ground materials before vs after a rendering alignment pass, in D3D12 Full and Scene-view preview — pixel-level audits keep the Standard Render Pipeline honest. |
+
 ## 🌍 Platform support
 
 | Platform | Status | Notes |
@@ -131,6 +136,9 @@ XEngine.sln                            # abbreviated — open it for the full pr
 
 ## 🚀 Getting started
 
+**Documentation** — usage guides, the editor manual and the API reference live at
+<https://flameskydexive.github.io/XEngine/> (Chinese).
+
 - [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) and a GPU with Vulkan,
   D3D12 or OpenGL 4.1+ support (IDE: Visual Studio 17.8+, VS Code or Rider)
 
@@ -139,11 +147,6 @@ dotnet restore XEngine.sln
 dotnet build XEngine.sln -c Debug
 dotnet run --project XEngine.Editor                 # or: --graphics=vulkan|d3d12|opengl
 ```
-
-On macOS with Homebrew's `vulkan-loader` and `molten-vk` installed, run
-`sh Tools/run-editor-vulkan-macos.sh` from the repository root to build the editor and open
-the built-in project picker with Vulkan. Append `--project "/path/to/project"` to open a project
-directly. Build and session logs are written to `Build/Logs/vulkan-*.log`.
 
 **Connect an AI agent** — point any MCP client at the offline host (`xengine-cli`), or start the
 editor with `--serve` to expose the runtime tools as well. Skills in `cli/skills/` document each

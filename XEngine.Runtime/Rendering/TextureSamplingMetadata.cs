@@ -51,9 +51,11 @@ internal static class TextureSamplingMetadata
     }
 
     internal static float GetDecode(Texture2D? texture)
-        => QualitySettings.ColorSpace == ColorSpace.Gamma
-            ? 0f
-            : (texture.IsValid() && texture.Srgb && !IsHardwareSrgb(texture.ImageFormat) ? 1f : 0f);
+        => GetDecode(texture, texture?.GetLiveHandle());
+
+    internal static float GetDecode(Texture2D? texture, GraphicsTexture? handle)
+        => QualitySettings.ColorSpace != ColorSpace.Gamma && handle != null &&
+            texture is { Srgb: true } && !IsHardwareSrgb(handle.ImageFormat) ? 1f : 0f;
 
     internal static bool IsHardwareSrgb(TextureImageFormat format) => format is
         TextureImageFormat.Color4bSrgb or TextureImageFormat.Etc2Rgb8Srgb or
@@ -79,13 +81,13 @@ internal static class TextureSamplingMetadata
                 ShaderProperty declaration = declarations[i];
                 Texture2D? texture = declaration.Texture2DValue;
                 if (declaration.Name == textureName && declaration.PropertyType == ShaderPropertyType.Texture2D &&
-                    texture.IsValid() && ReferenceEquals(texture.Handle, bound))
-                    return GetDecode(texture);
+                    ReferenceEquals(texture?.GetLiveHandle(), bound))
+                    return GetDecode(texture, bound);
             }
         }
         if (PropertyState.s_globalTextures.TryGetValue(textureName, out Texture2D? global) &&
-            global.IsValid() && ReferenceEquals(global.Handle, bound))
-            return GetDecode(global);
+            ReferenceEquals(global.GetLiveHandle(), bound))
+            return GetDecode(global, bound);
         return 0f;
     }
 
@@ -114,8 +116,8 @@ internal static class TextureSamplingMetadata
             decode = metadata.TryGetValue("_MainTex", out float captured) ? captured :
                 ResolveBound("_MainTex", main, properties, shader, instance);
         else if (PropertyState.s_globalTextures.TryGetValue("_Lightmap", out Texture2D? global) &&
-            global.IsValid() && global.Handle.Handle != 0)
-            decode = GetDecode(global);
+            global.GetLiveHandle() is { Handle: not 0 } handle)
+            decode = GetDecode(global, handle);
         metadata["_Lightmap"] = decode;
     }
 

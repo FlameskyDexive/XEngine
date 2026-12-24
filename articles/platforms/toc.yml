@@ -1,0 +1,12 @@
+- name: Windows 平台
+  href: windows.md
+- name: Android 平台
+  href: android.md
+- name: HarmonyOS（鸿蒙）平台
+  href: harmonyos.md
+- name: iOS 平台
+  href: ios.md
+- name: Web 与小游戏平台
+  href: web.md
+- name: 构建与发布流程
+  href: build-publish.md

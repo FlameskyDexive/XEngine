@@ -1,0 +1,68 @@
+{
+  "$schema": "https://dotnet.github.io/docfx/schemas/v1.0/schema.json#",
+  "metadata": [
+    {
+      "src": [
+        {
+          "src": "Build/Runtime/Release/net10.0",
+          "files": [
+            "XEngine.Runtime.dll"
+          ]
+        }
+      ],
+      "dest": "api"
+    },
+    {
+      "src": [
+        {
+          "src": "Build/Runtime/Release/net10.0",
+          "files": [
+            "XEngine.Runtime.dll"
+          ]
+        }
+      ],
+      "dest": "en/api"
+    }
+  ],
+  "build": {
+    "content": [
+      {
+        "src": ".",
+        "files": [
+          "api/**/*.{md,yml}"
+        ]
+      },
+      {
+        "src": ".",
+        "files": [
+          "articles/**/*.{md,yml}"
+        ]
+      },
+      {
+        "src": ".",
+        "files": [
+          "index.md",
+          "toc.yml"
+        ]
+      }
+    ],
+    "resource": [
+      {
+        "src": ".",
+        "files": [
+          "docs/readme/**"
+        ]
+      }
+    ],
+    "output": "Build/Docs/_site",
+    "globalMetadata": {
+      "_appTitle": "XEngine 文档",
+      "_appFooter": "XEngine · MIT License<script>\n(function(){\n  function ready(f){ if(document.readyState!=='loading'){f();} else {document.addEventListener('DOMContentLoaded', f);} }\n  ready(function(){\n    var nav = document.getElementById('navbar');\n    if (!nav || document.getElementById('lang-switch-link')) return;\n    var a = document.createElement('a');\n    a.className = 'nav-link';\n    a.id = 'lang-switch-link';\n    var path; try { path = decodeURIComponent(location.pathname); } catch(e) { path = location.pathname; }\n    var m = path.match(/^(.*\\/XEngine\\/)(.*)$/);\n    var base = m ? m[1] : '/';\n    var rest = m ? m[2] : path.replace(/^\\//,'');\n    var isEn = rest.indexOf('en/')===0 || rest==='en' || rest==='en/index.html';\n    if (isEn) { var r=(rest==='en'||rest==='en/index.html')?'':rest.slice(3); a.href=base+r; a.textContent='中文'; }\n    else { a.href=base+'en/'+rest; a.textContent='English'; }\n    var ul = document.createElement('ul');\n    ul.className='navbar-nav flex-row ml-auto mr-3';\n    var li = document.createElement('li'); li.className='nav-item';\n    li.appendChild(a); ul.appendChild(li); nav.appendChild(ul);\n  });\n})();\n</script>",
+      "_enableSearch": true,
+      "_disableContribution": true
+    },
+    "postProcessors": [
+      "ExtractSearchIndex"
+    ]
+  }
+}

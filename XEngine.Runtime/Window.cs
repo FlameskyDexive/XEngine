@@ -8,6 +8,7 @@ using System.Threading;
 using Silk.NET.Input;
 using Silk.NET.Maths;
 using Silk.NET.Windowing;
+using Silk.NET.Windowing.Glfw;
 
 namespace XEngine.Runtime;
 
@@ -536,8 +537,7 @@ public static class Window
 
     /// <summary>
     /// Live idle-loop target. Hosts may lower this when they are truly idle (no rendering, no
-    /// simulation) to cut idle CPU like Unity's editor does. Input still wakes immediately on
-    /// Windows because the idle pump waits on the message queue, not a blind sleep.
+    /// simulation) to cut idle CPU. The Windows and macOS editor pumps wake on input.
     /// </summary>
     public static double IdleLoopTargetHz { get; set; } = IdleLoopHz;
 
@@ -574,12 +574,21 @@ public static class Window
     /// <summary>
     /// Wait for the idle remainder without parking the UI thread on <c>Thread.Sleep</c>.
     /// Sleep showed as <c>Wait/ExecutionDelay</c> and missed the click that should wake
-    /// an unfocused editor. Windows waits on the message queue; other platforms slice Sleep.
+    /// an unfocused editor. Use native event waits where available.
     /// </summary>
     internal static void PumpIdleWait(int waitMs)
     {
-        if (waitMs <= 0) return;
+        if (waitMs <= 0 || InternalWindow.IsClosing) return;
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        // GLFW dispatches Cocoa events before returning. Hand input straight back to Update
+        // instead of polling it in DoEvents and then sleeping out the rest of a 15 Hz tick.
+        if (OperatingSystem.IsMacOS() && Application.IsEditor && GlfwWindowing.IsViewGlfw(InternalWindow))
+        {
+            GlfwWindowing.GetExistingApi(InternalWindow).WaitEventsTimeout(waitMs / 1000.0);
+            LogIdlePumpOvershoot(start, waitMs);
+            return;
+        }
+
         long deadline = System.Diagnostics.Stopwatch.GetTimestamp()
             + waitMs * System.Diagnostics.Stopwatch.Frequency / 1000;
         while (System.Diagnostics.Stopwatch.GetTimestamp() < deadline && !InternalWindow.IsClosing)
@@ -604,7 +613,7 @@ public static class Window
     private static long s_lastIdleOvershootLogTicks;
 
     /// <summary>
-    /// A single pump is budgeted to <paramref name="waitMs"/>; every iteration inside it must
+    /// A single pump is budgeted to <paramref name="budgetMs"/>; every iteration inside it must
     /// finish in milliseconds. If wall-clock massively overruns the budget, one <c>DoEvents</c>
     /// never returned — a nested OS modal loop or blocking native call parked the main thread
     /// while the window keeps answering messages, which reads as "editor frozen". Log it once

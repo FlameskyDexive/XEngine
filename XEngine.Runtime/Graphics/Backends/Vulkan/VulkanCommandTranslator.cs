@@ -177,6 +177,41 @@ internal sealed unsafe class VulkanCommandTranslator
     private Resources.Texture2D? _whiteTextureFallbackRef;
     private Resources.Texture2D? _blackTextureFallbackRef;
 
+    // A Windows process under CrossOver can use MoltenVK. Cache the actual device's
+    // depth formats so image allocation, views and render passes all agree.
+    private Format _depth24;
+    private Format _depth24Stencil8;
+
+    private Format ResolveImageFormat(TextureImageFormat format) => format switch
+    {
+        TextureImageFormat.Depth24f => ResolveDepthFormat(ref _depth24, format, Format.D32Sfloat),
+        TextureImageFormat.Depth24Stencil8 => ResolveDepthFormat(ref _depth24Stencil8, format, Format.D32SfloatS8Uint),
+        _ => VulkanFormats.ToVkFormat(format),
+    };
+
+    private Format ResolveDepthFormat(ref Format cached, TextureImageFormat format, Format fallback)
+    {
+        if (cached != Format.Undefined)
+            return cached;
+
+        Format preferred = VulkanFormats.ToVkFormat(format);
+        if (SupportsSampledDepth(preferred))
+            return cached = preferred;
+        if (fallback != preferred && SupportsSampledDepth(fallback))
+        {
+            Debug.Log($"[Vulkan] Using {fallback} for {format} because {preferred} is unsupported.");
+            return cached = fallback;
+        }
+        throw new NotSupportedException($"Vulkan device has no supported sampled depth attachment for {format}.");
+    }
+
+    private bool SupportsSampledDepth(Format format)
+    {
+        const FormatFeatureFlags required = FormatFeatureFlags.DepthStencilAttachmentBit | FormatFeatureFlags.SampledImageBit;
+        _device.Vk.GetPhysicalDeviceFormatProperties(_device.PhysicalDevice, format, out FormatProperties properties);
+        return (properties.OptimalTilingFeatures & required) == required;
+    }
+
     public VulkanCommandTranslator(VulkanGraphicsDevice device)
     {
         _device = device;
@@ -517,11 +552,13 @@ internal sealed unsafe class VulkanCommandTranslator
                 {
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Resources.Texture2D? texture = (Resources.Texture2D?)objects[ReadU16(stream, ref pos)];
-                    _textureDecodeOverrides[name] = Rendering.TextureSamplingMetadata.GetDecode(texture);
+                    // A texture released between recording and translation clears the old binding.
+                    GraphicsTexture? handle = texture?.GetLiveHandle();
+                    _textureDecodeOverrides[name] = Rendering.TextureSamplingMetadata.GetDecode(texture, handle);
                     if (_usesTextureSampling) { _materialUniformsDirty = true; _frameMaterialCbCache.Clear(); }
-                    if (texture != null)
+                    if (texture != null && handle != null)
                     {
-                        _textures[name] = texture.Handle;
+                        _textures[name] = handle;
                         Rendering.PropertyState.s_globalTextures[name] = texture;
                     }
                     else
@@ -962,7 +999,7 @@ internal sealed unsafe class VulkanCommandTranslator
                     _device.Images[handle] = new VkImageResource
                     {
                         EngineFormat = tex.ImageFormat,
-                        Format = VulkanFormats.ToVkFormat(tex.ImageFormat),
+                        Format = ResolveImageFormat(tex.ImageFormat),
                         Type = tex.Type,
                     };
                     break;
@@ -2467,10 +2504,10 @@ internal sealed unsafe class VulkanCommandTranslator
         _ => BufferUsageFlags.TransferDstBit,
     };
 
-    private Format ResolveWindowsDepth24Format(Format requested, ImageUsageFlags usage, SampleCountFlags samples)
+    private Format ResolveWindowsDepth24Format(Format resolved, ImageUsageFlags usage, SampleCountFlags samples)
     {
-        // Both 24-bit formats are optional. Some drivers accept vkCreateImage for
-        // unsupported formats and fault only when a shader samples the image.
+        // ResolveImageFormat checks device-wide features. Also check the exact
+        // usage and sample count without changing the device-wide cache.
         bool Supports(Format candidate)
         {
             Result result = _device.Vk.GetPhysicalDeviceImageFormatProperties(
@@ -2482,12 +2519,15 @@ internal sealed unsafe class VulkanCommandTranslator
             return (properties.SampleCounts & samples) != 0;
         }
 
-        if (Supports(requested))
-            return requested;
-        Format fallback = requested == Format.D24UnormS8Uint ? Format.D32SfloatS8Uint : Format.D32Sfloat;
-        if (Supports(fallback))
-            return fallback;
-        throw new NotSupportedException($"Vulkan has no compatible depth format for {requested} with {samples} and usage {usage}.");
+        if (Supports(resolved))
+            return resolved;
+        if (resolved is Format.X8D24UnormPack32 or Format.D24UnormS8Uint)
+        {
+            Format fallback = resolved == Format.D24UnormS8Uint ? Format.D32SfloatS8Uint : Format.D32Sfloat;
+            if (SupportsSampledDepth(fallback) && Supports(fallback))
+                return fallback;
+        }
+        throw new NotSupportedException($"Vulkan has no compatible depth format for {resolved} with {samples} and usage {usage}.");
     }
 
     private void AllocateTexture2D(VkCommandBuffer vkCmd, GraphicsTexture tex, int mip, uint width, uint height, ReadOnlySpan<byte> data)
@@ -2525,7 +2565,7 @@ internal sealed unsafe class VulkanCommandTranslator
             return;
         }
 
-        Format requestedFormat = VulkanFormats.ToVkFormat(tex.ImageFormat);
+        Format format = ResolveImageFormat(tex.ImageFormat);
         uint sampleCount = tex.SampleCount < 1 ? 1 : tex.SampleCount;
         // A multisample image is a render target only: exactly one mip level, never uploaded to,
         // never sampled — it is resolved into a single-sample image first.
@@ -2547,9 +2587,10 @@ internal sealed unsafe class VulkanCommandTranslator
               ImageUsageFlags.TransferSrcBit | ImageUsageFlags.TransferDstBit;
 
         SampleCountFlags samples = VulkanFormats.ToSampleCount(sampleCount);
-        Format format = OperatingSystem.IsWindows() && requestedFormat is Format.X8D24UnormPack32 or Format.D24UnormS8Uint
-            ? ResolveWindowsDepth24Format(requestedFormat, usage, samples)
-            : requestedFormat;
+        bool windowsDepth24 = OperatingSystem.IsWindows() &&
+            tex.ImageFormat is TextureImageFormat.Depth24f or TextureImageFormat.Depth24Stencil8;
+        if (windowsDepth24)
+            format = ResolveWindowsDepth24Format(format, usage, samples);
 
         if (res.Image.Handle != 0)
             _submissionTransientImages!.Add(res.CloneForRetirement());
@@ -2656,7 +2697,8 @@ internal sealed unsafe class VulkanCommandTranslator
                 SubresourceRange = new ImageSubresourceRange
                 {
                     // The D32S8 fallback transitions both aspects, while sampling only depth.
-                    AspectMask = format != requestedFormat ? VulkanFormats.AspectFor(tex.ImageFormat) : aspect,
+                    AspectMask = windowsDepth24 && format == Format.D32SfloatS8Uint
+                        ? VulkanFormats.AspectFor(tex.ImageFormat) : aspect,
                     LevelCount = mipLevels,
                     LayerCount = 1,
                 },
@@ -3024,7 +3066,7 @@ internal sealed unsafe class VulkanCommandTranslator
 
         bool isArray = tex.Type == TextureType.Texture2DArray;
         uint arrayLayers = isArray ? depth : 1u;
-        Format format = VulkanFormats.ToVkFormat(tex.ImageFormat);
+        Format format = ResolveImageFormat(tex.ImageFormat);
         var imageInfo = new ImageCreateInfo
         {
             SType = StructureType.ImageCreateInfo,
@@ -3164,7 +3206,7 @@ internal sealed unsafe class VulkanCommandTranslator
             if (resource.Image.Handle != 0)
                 _submissionTransientImages!.Add(resource.CloneForRetirement());
 
-            Format format = VulkanFormats.ToVkFormat(tex.ImageFormat);
+            Format format = ResolveImageFormat(tex.ImageFormat);
             uint mipLevels = CalculateMipLevels(size);
             var imageInfo = new ImageCreateInfo
             {
@@ -5108,8 +5150,9 @@ internal sealed unsafe class VulkanCommandTranslator
             _textureDecodeOverrides.Remove(name);
             if (_materialTextures.TryGetValue(name, out GraphicsTexture materialTexture))
                 _textures[name] = materialTexture;
-            else if (Rendering.PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture) && globalTexture.IsValid())
-                _textures[name] = globalTexture.Handle;
+            else if (Rendering.PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture)
+                && globalTexture.GetLiveHandle() is { } globalHandle)
+                _textures[name] = globalHandle;
             else
                 _textures.Remove(name);
             if (_usesTextureSampling)
@@ -5231,9 +5274,9 @@ internal sealed unsafe class VulkanCommandTranslator
         if (name == "_Lightmap" && _textures.TryGetValue("_MainTex", out texture) && texture.Handle != 0)
             return true;
         if (Rendering.PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture)
-            && globalTexture.IsValid() && globalTexture.Handle.Handle != 0)
+            && globalTexture.GetLiveHandle() is { Handle: not 0 } globalHandle)
         {
-            texture = globalTexture.Handle;
+            texture = globalHandle;
             return true;
         }
 

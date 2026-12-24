@@ -89,6 +89,11 @@ public class Spinner : MonoBehaviour
 | <img src="docs/readme/animator-window.jpg" width="100%" alt="Animator 窗口与场景、Game、Inspector 停靠" /> | <img src="docs/readme/device-simulator.png" width="100%" alt="编辑器内设备模拟器" /> |
 | Animator 状态机与 Scene、Game、Hierarchy、Inspector 停靠。 | 真机分辨率预览带安全区；在偏好设置或 `--graphics=vulkan\|d3d12\|opengl` 切换后端。 |
 
+| 编辑器中的完整 3D 关卡 | 渲染对齐审计 |
+|:-:|:-:|
+| <img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="XEngine 编辑器中打开的大型 3D 关卡" /> | <img src="docs/readme/render-alignment.png" width="100%" alt="地面材质渲染对齐前后的对比" /> |
+| 编辑器中打开的大型 3D 关卡（Vulkan）：实时 GI、地形、植被与 LOD，右侧 Inspector 逐对象编辑。 | 地面材质渲染对齐前后的对比（D3D12 Full 与 Scene 视图预览）——像素级审计让 Standard Render Pipeline 始终可信。 |
+
 ## 🌍 平台支持
 
 | 平台 | 状态 | 说明 |
@@ -126,6 +131,8 @@ XEngine.sln                            # 缩略图 —— 打开可见完整工�
 
 ## 🚀 快速开始
 
+**官方文档** —— 使用指南、编辑器手册与 API 参考见 <https://flameskydexive.github.io/XEngine/>。
+
 - [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) 与支持 Vulkan、D3D12 或
   OpenGL 4.1+ 的 GPU（IDE：Visual Studio 17.8+、VS Code 或 Rider）
 
@@ -134,10 +141,6 @@ dotnet restore XEngine.sln
 dotnet build XEngine.sln -c Debug
 dotnet run --project XEngine.Editor                 # 或：--graphics=vulkan|d3d12|opengl
 ```
-
-在 macOS 上，安装了 Homebrew 的 `vulkan-loader` 和 `molten-vk` 后，可在仓库根目录运行
-`sh Tools/run-editor-vulkan-macos.sh`。脚本会编译编辑器并通过 Vulkan 打开内置项目选择器。
-追加 `--project "/项目路径"` 可直接打开项目。构建和运行日志保存在 `Build/Logs/vulkan-*.log`。
 
 **接入 AI Agent** —— 把任意 MCP 客户端指向离线 Host（`xengine-cli`），或以 `--serve` 启动编辑器
 同时开放运行时工具。`cli/skills/` 记录了每个工作流。NuGet 依赖来自 nuget.org；配套库以源码形式

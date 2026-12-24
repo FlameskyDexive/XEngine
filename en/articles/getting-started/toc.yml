@@ -1,0 +1,10 @@
+- name: Installation & requirements
+  href: installation.md
+- name: Your first game
+  href: first-game.md
+- name: Project structure
+  href: project-structure.md
+- name: xengine-cli & MCP
+  href: cli-and-mcp.md
+- name: XHub guide
+  href: xhub.md

@@ -1,0 +1,10 @@
+- name: 安装与环境要求
+  href: installation.md
+- name: 第一个游戏
+  href: first-game.md
+- name: 项目结构
+  href: project-structure.md
+- name: xengine-cli 与 MCP
+  href: cli-and-mcp.md
+- name: XHub 使用指南
+  href: xhub.md
