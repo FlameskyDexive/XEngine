@@ -893,13 +893,18 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                     if (Input.IsAltPressed || sceneEditorConsumedInput) return;
                     if (Input.GetMouseButton(1) || Input.GetMouseButton(2)) return;
                     if (_transformGizmo != null && _gizmoActive && _transformGizmo.IsOver) return;
-                    _rubberBand.Begin(new Float2((float)e.StartPosition.X, (float)e.StartPosition.Y));
+                    // Paper stores the press in window coordinates. Match OnDragging's viewport-relative position.
+                    _rubberBand.Begin(e.StartPosition - e.ElementRect.Min);
                 })
                 .OnDragging(e =>
                 {
                     if (!_rubberBand.Active || _editorCamera == null) return;
-                    // The gizmo may have claimed the drag on a later frame (its input is polled).
-                    if (_transformGizmo != null && _gizmoActive && _transformGizmo.IsOver) { _rubberBand.Cancel(); return; }
+                    // Live selection can move a handle under the pointer. Only a captured drag takes precedence.
+                    if (_gizmoActive && _transformGizmo?.IsDragging == true)
+                    {
+                        _rubberBand.Cancel();
+                        return;
+                    }
                     _rubberBand.Update(scene, _editorCamera.Camera,
                         new Float2((float)e.RelativePosition.X, (float)e.RelativePosition.Y),
                         new Float2(width, height), Input.IsCtrlPressed, Input.IsShiftPressed);
