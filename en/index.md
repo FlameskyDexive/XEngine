@@ -2,7 +2,7 @@
 
 Welcome to the official XEngine documentation. XEngine is an open-source (MIT-licensed)
 real-time 2D/3D game engine — runtime, editor and toolchain all written in modern C#,
-running on .NET 10. It uses the component-based development model (GameObject +
+running on .NET 11. It uses the component-based development model (GameObject +
 MonoBehaviour, Hierarchy / Inspector / Project / Console editor windows, prefabs, `.meta`
 GUID assets) and treats AI agents as first-class citizens at the kernel level: MCP tool
 surfaces are built into the engine, letting agents read and edit scenes, assets, animation

@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -19,7 +19,7 @@
       allocation throughput and a healthy ~4 Hz gen0 cadence:
         idle  priv 1145 MB (server) -> 880 MB (workstation)
         hover priv 2868 MB (server) -> 939 MB (workstation)
-      Rollback: delete this property; DATAS stays enabled by the .NET 10 runtime default either way.
+      Rollback: delete this property; DATAS stays enabled by the .NET 11 runtime default either way.
     -->
     <ServerGarbageCollection>false</ServerGarbageCollection>
   </PropertyGroup>

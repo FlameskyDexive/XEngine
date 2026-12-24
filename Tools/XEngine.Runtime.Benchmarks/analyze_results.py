@@ -20,7 +20,7 @@ if len(sys.argv) > 2:
             key = (row["Operation"], row["Implementation"], row["SourceKind"], int(row["Count"]))
             allocation_probe[key] = float(row["AllocatedBytesPerOperation"])
 else:
-    print("WARNING: no allocation probe supplied; BenchmarkDotNet .NET 10 Server GC byte values may be invalid.")
+    print("WARNING: no allocation probe supplied; BenchmarkDotNet Server GC byte values may be invalid.")
 
 
 def parse_params(p):

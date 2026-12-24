@@ -134,7 +134,7 @@ internal sealed class AndroidTrimmingReport
             new(
                 "android-target-closure",
                 "keep",
-                "net10.0-android target and selected runtime identifiers",
+                "net11.0-android target and selected runtime identifiers",
                 ["target-framework", "target-abi"]),
             new(
                 "desktop-and-editor-closure",

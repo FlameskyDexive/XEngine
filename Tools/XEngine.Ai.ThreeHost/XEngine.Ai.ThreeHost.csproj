@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net11.0-windows</TargetFramework>
     <!-- Allow solution builds on macOS and Linux. The host itself still requires Windows. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <UseWindowsForms>true</UseWindowsForms>
@@ -23,6 +23,13 @@
     <ProjectReference Include="..\XEngine.Ai.Protocol\XEngine.Ai.Protocol.csproj" />
     <ProjectReference Include="..\XEngine.Ai.ThreeFx\XEngine.Ai.ThreeFx.csproj" />
   </ItemGroup>
+
+  <!-- WebView2 also adds WPF references, which conflict with WindowsBase in this WinForms host. -->
+  <Target Name="ExcludeWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
 
   <!-- The authoring page ships with the host; WebView2 serves it via a virtual host mapping.
        Link flattens Authoring/wwwroot -> <output>/wwwroot so the launcher's page-root guess and

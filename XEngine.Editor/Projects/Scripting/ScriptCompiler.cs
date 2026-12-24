@@ -24,6 +24,9 @@ namespace XEngine.Editor.Projects.Scripting;
 /// </summary>
 public static class ScriptCompiler
 {
+    private const string ScriptTargetFramework = "net11.0";
+    private const string ScriptLanguageVersion = "15.0";
+
     public struct CompileResult
     {
         public bool Success;
@@ -190,7 +193,9 @@ public static class ScriptCompiler
     private static string ComputePlanStamp(List<CompilationUnit> units)
     {
         var sb = new StringBuilder();
-        sb.Append("v1|").Append(GetVersionDefine()).Append('\n');
+        // Framework upgrades must invalidate scripts even if the editor version is unchanged.
+        sb.Append("v1|").Append(ScriptTargetFramework).Append('|').Append(ScriptLanguageVersion)
+          .Append('|').Append(GetVersionDefine()).Append('\n');
         foreach (var unit in units.Where(u => u.Scripts.Count > 0).OrderBy(u => u.Name, StringComparer.OrdinalIgnoreCase))
         {
             sb.Append(unit.Name).Append('|')
@@ -691,8 +696,8 @@ public static class ScriptCompiler
         var sb = new StringBuilder();
         sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
         sb.AppendLine("  <PropertyGroup>");
-        sb.AppendLine("    <TargetFramework>net10.0</TargetFramework>");
-        sb.AppendLine("    <LangVersion>14.0</LangVersion>");
+        sb.AppendLine($"    <TargetFramework>{ScriptTargetFramework}</TargetFramework>");
+        sb.AppendLine($"    <LangVersion>{ScriptLanguageVersion}</LangVersion>");
         // EnableDefaultItems=false stops MSBuild from auto-globbing DLLs sitting next to the
         // project; every reference is added explicitly below.
         sb.AppendLine("    <EnableDefaultItems>false</EnableDefaultItems>");

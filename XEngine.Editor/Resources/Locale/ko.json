@@ -757,7 +757,7 @@
   "bugreport.crash.title": "에디터 충돌 (이전 세션)",
   "bugreport.crash.intro": "이전 세션에서 에디터가 충돌했습니다. 아래 보고서를 검토하고 보내세요.",
   "about.title": "XEngine 정보",
-  "about.tagline": ".NET 10/CoreCLR 게임 엔진 및 에디터. 프레임 시간, 처리량, 메모리, GPU 비용 측정에 기반해 성능을 결정합니다.",
+  "about.tagline": ".NET 11/CoreCLR 게임 엔진 및 에디터. 프레임 시간, 처리량, 메모리, GPU 비용 측정에 기반해 성능을 결정합니다.",
   "about.render.title": "렌더링",
   "about.render.body": "GL/Vulkan/Metal RHI, Standard Render Pipeline, Toon/윤곽선/Effect Graph 셰이더, 즉시 모드 Paper UI.",
   "about.anim.title": "애니메이션",

@@ -1,11 +1,11 @@
 # 用 xengine 创建工程和连接编辑器
 
-在仓库根目录用 .NET 10 构建。安装版可直接用随附的 tools/xengine。运行时无需 XHub、Node 或 Python。
+在仓库根目录用 .NET 11 构建。安装版可直接用随附的 tools/xengine。运行时无需 XHub、Node 或 Python。
 
 ```sh
 dotnet build Tools/XEngine.Ai.Host
 dotnet build XEngine.Editor
-export PATH="$PWD/Tools/XEngine.Ai.Host/bin/Debug/net10.0:$PATH"
+export PATH="$PWD/Tools/XEngine.Ai.Host/bin/Debug/net11.0:$PATH"
 xengine --help
 ```
 

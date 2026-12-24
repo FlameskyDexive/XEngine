@@ -28,8 +28,8 @@
         - Default: the modern set every library supports.
         - Compat: adds netstandard2.1 for libraries that also support Unity / older runtimes.
     -->
-    <XEngineTargetFrameworks>net8.0;net9.0;net10.0</XEngineTargetFrameworks>
-    <XEngineTargetFrameworksCompat>netstandard2.1;net8.0;net9.0;net10.0</XEngineTargetFrameworksCompat>
+    <XEngineTargetFrameworks>net8.0;net9.0;net10.0;net11.0</XEngineTargetFrameworks>
+    <XEngineTargetFrameworksCompat>netstandard2.1;net8.0;net9.0;net10.0;net11.0</XEngineTargetFrameworksCompat>
   </PropertyGroup>
 
   <!-- Polyfills the language-feature attributes (init / required / records, etc.) that

@@ -1,6 +1,6 @@
 # C# 脚本与热重载
 
-XEngine 的玩法脚本就是标准 C#/.NET 10 代码：继承 `MonoBehaviour`，挂到 GameObject
+XEngine 的玩法脚本就是标准 C#/.NET 11 代码：继承 `MonoBehaviour`，挂到 GameObject
 上，由引擎帧循环驱动（完整类型清单见 [API 参考 · XEngine.Runtime](xref:XEngine.Runtime)）。
 没有"编译按钮"——脚本保存后编辑器自动编译并热重载，改动立即生效。
 
@@ -33,7 +33,7 @@ AI 与自动化可以用 `xengine-cli` 的 `script-create` / `script-apply-edits
 | `IsInterpreted` | 标记为热更新解释程序集——见 [IL Interpreter](ilinterpreter.md) |
 
 游戏脚本程序集的宏定义**只有两个**：`XENGINE` 与随引擎版本变化的版本宏（用于同一份
-代码做多引擎版本兼容）。编译目标是 .NET 10、C# 14、nullable 默认开启。
+代码做多引擎版本兼容）。编译目标是 .NET 11、C# 15、nullable 默认开启。
 
 > **不要在游戏代码里写平台宏。** `#if XENGINE_WINDOWS`、`#if XENGINE_ANDROID`、
 > `#if XENGINE_HARMONYOS`、`#if XENGINE_IOS`、`#if XENGINE_WEB` 在游戏脚本里都是

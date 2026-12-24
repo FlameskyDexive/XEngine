@@ -1,7 +1,7 @@
 # XEngine 文档中心
 
 欢迎来到 XEngine 官方文档。XEngine 是一个开源（MIT 协议）的实时 2D/3D 游戏引擎 —— 运行时、编辑器
-与工具链全部以现代 C# 编写，运行于 .NET 10。它采用组件化开发模型（GameObject + MonoBehaviour、
+与工具链全部以现代 C# 编写，运行于 .NET 11。它采用组件化开发模型（GameObject + MonoBehaviour、
 Hierarchy / Inspector / Project / Console 等编辑器窗口、预制体、`.meta` GUID 资产），并从内核层面把
 AI Agent 作为一等公民：MCP 工具面内建于引擎，Agent 可以读取和编辑场景、资产、动画图与着色器，
 运行工程并验证结果。

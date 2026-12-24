@@ -9,7 +9,7 @@ using System.Text.Json;
 namespace XEngine.Editor.Build.Ios;
 
 /// <summary>
-/// UIKit host sources for the generated <c>net10.0-ios</c> player. Microsoft.iOS types are legal
+/// UIKit host sources for the generated <c>net11.0-ios</c> player. Microsoft.iOS types are legal
 /// here; they must not appear in XEngine.Runtime.
 /// </summary>
 internal static class IosManagedPlayerSource

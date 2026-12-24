@@ -4,13 +4,13 @@
 
 # XEngine
 
-**用纯 C# / .NET 10 打造的 AI 原生 2D/3D 游戏引擎。**
+**用纯 C# / .NET 11 打造的 AI 原生 2D/3D 游戏引擎。**
 
 [English](README.md) · **简体中文**
 
 [![Release](https://img.shields.io/badge/release-V1.2.0f2-blue?style=flat-square)](#-项目状态)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
-[![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
+[![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
 [![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-图形与渲染)
 
@@ -37,7 +37,7 @@
 ## 🎮 XEngine 是什么
 
 XEngine 是一个**开源（MIT 协议）的实时 2D/3D 引擎** —— 运行时、编辑器与工具链 —— 全部以现代 C#
-编写，运行于 .NET 10 / CoreCLR。它采用开发者熟悉的组件化心智模型（GameObject + MonoBehaviour、
+编写，运行于 .NET 11 / CoreCLR。它采用开发者熟悉的组件化心智模型（GameObject + MonoBehaviour、
 Scene/Hierarchy/Inspector/Project/Console/Game 视图、预制体、`.meta` GUID 资产），让熟悉组件式引擎的
 开发者无需重学基础即可上手 —— 同时保持小巧、可读、可魔改，且没有引擎授权费。
 
@@ -136,7 +136,7 @@ XEngine.sln                            # 缩略图 —— 打开可见完整工�
 
 **官方文档** —— 使用指南、编辑器手册与 API 参考见 <https://flameskydexive.github.io/XEngine/>。
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) 与支持 Vulkan、D3D12 或
+- [.NET 11 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) 与支持 Vulkan、D3D12 或
   OpenGL 4.1+ 的 GPU（IDE：Visual Studio 17.8+、VS Code 或 Rider）
 
 ```bash

@@ -5,7 +5,7 @@
     XGUI is not this package's code; its warnings are not XUI's to fix, hence the NoWarn list.
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <AssemblyName>XEngine.XGUI.Runtime</AssemblyName>
     <RootNamespace>XEngine.XGUI</RootNamespace>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>

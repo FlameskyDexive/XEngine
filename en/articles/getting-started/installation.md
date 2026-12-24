@@ -9,7 +9,7 @@ There are three ways to obtain the XEngine editor and tools: the **XHub installe
   and Web (see [Platforms and publishing](../platforms/windows.md)).
 - **GPU**: a graphics card supporting Vulkan, Direct3D 12, or OpenGL 4.1+; Web targets use
   WebGPU/WebGL2.
-- **Building from source**: the [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0);
+- **Building from source**: the [.NET 11 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/11.0);
   Visual Studio 2022 17.8+, VS Code, or Rider all work as an IDE.
 - **NuGet dependencies**: all come from nuget.org; the bundled third-party libraries ship as source
   code in the repository's `ThirdParty/` directory.

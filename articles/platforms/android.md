@@ -6,6 +6,9 @@ XEngine 玩家支持 Android（ARM64 为主，另含 x64 与 armeabi-v7a 目标�
 
 ## 一键安装工具链
 
+构建主机需要 .NET 11 SDK 和对应的 `android` 工作负载。升级后请重新执行
+Resolve/Lock，生成适用于 `net11.0-android` 的工具链锁文件。
+
 安装平台模块 `com.xengine.platform.android` 后，在 Build 窗口的平台卡片点击
 **Download & Install Toolchain**（或命令行
 `XEngine.Editor --install-platform-tools android --accept-sdk-licenses`），会自动

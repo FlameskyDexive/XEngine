@@ -16,13 +16,13 @@ using XEngine.Runtime;
 namespace XEngine.Editor.Build;
 
 /// <summary>
-/// Build pipeline for Browser / WeChat / Douyin (<c>net10.0</c> + <c>browser-wasm</c>).
+/// Build pipeline for Browser / WeChat / Douyin (<c>net11.0</c> + <c>browser-wasm</c>).
 /// Generates a relocatable player, then publishes when <c>wasm-tools</c> is installed.
 /// </summary>
 public class WebBuildPipeline : BuildPipeline
 {
     internal const string MissingWasmToolsError =
-        "Generated net10.0 browser-wasm player sources. `dotnet publish -r browser-wasm` requires the wasm-tools workload.";
+        "Generated net11.0 browser-wasm player sources. `dotnet publish -r browser-wasm` requires the wasm-tools workload.";
 
     public override string DisplayName => "Web";
 

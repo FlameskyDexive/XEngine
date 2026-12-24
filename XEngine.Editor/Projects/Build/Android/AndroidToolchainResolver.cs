@@ -201,7 +201,7 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
             if (importManifest != null)
                 AndroidToolchainCacheVerifier.VerifyDeclaredFileSet(importedRoot, importManifest);
 
-            progress?.Report(new AndroidToolchainResolveProgress("Dry run", "Building minimal net10.0-android APK", ProbeCount, ProbeCount));
+            progress?.Report(new AndroidToolchainResolveProgress("Dry run", "Building minimal net11.0-android APK", ProbeCount, ProbeCount));
             AndroidToolchainDryRunLock dryRun = options.RunDryRun
                 ? await RunDryRunAsync(
                     options,
@@ -214,7 +214,7 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
                     cancellationToken).ConfigureAwait(false)
                 : new AndroidToolchainDryRunLock(
                     false,
-                    "net10.0-android",
+                    "net11.0-android",
                     options.RuntimeIdentifier,
                     options.TargetApi,
                     0,
@@ -298,7 +298,7 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
         await File.WriteAllTextAsync(projectPath, """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFramework>net10.0-android</TargetFramework>
+                <TargetFramework>net11.0-android</TargetFramework>
                 <OutputType>Exe</OutputType>
                 <Nullable>enable</Nullable>
                 <ImplicitUsings>enable</ImplicitUsings>
@@ -351,21 +351,21 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
         if (result.ExitCode != 0)
         {
             throw new InvalidOperationException(
-                "Minimal net10.0-android dry-run failed. The lock was not written." + Environment.NewLine + Tail(result.CombinedOutput));
+                "Minimal net11.0-android dry-run failed. The lock was not written." + Environment.NewLine + Tail(result.CombinedOutput));
         }
 
-        string outputRoot = Path.Combine(projectRoot, "bin", "Release", "net10.0-android", options.RuntimeIdentifier);
+        string outputRoot = Path.Combine(projectRoot, "bin", "Release", "net11.0-android", options.RuntimeIdentifier);
         string[] artifacts = Directory.Exists(outputRoot)
             ? Directory.GetFiles(outputRoot, "*.apk", SearchOption.AllDirectories)
             : [];
         if (artifacts.Length == 0)
-            throw new InvalidDataException("Minimal net10.0-android dry-run succeeded but produced no APK.");
+            throw new InvalidDataException("Minimal net11.0-android dry-run succeeded but produced no APK.");
         Array.Sort(artifacts, StringComparer.OrdinalIgnoreCase);
         string artifact = artifacts[^1];
         var info = new FileInfo(artifact);
         return new AndroidToolchainDryRunLock(
             true,
-            "net10.0-android",
+            "net11.0-android",
             options.RuntimeIdentifier,
             options.TargetApi,
             result.DurationMilliseconds,
@@ -736,8 +736,8 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
 
     private static string ParseDotNetSdkVersion(string output)
     {
-        Match match = Regex.Match(output, "\\bVersion:\\s*(?<version>10\\.[^\\s]+)", RegexOptions.IgnoreCase);
-        return match.Success ? match.Groups["version"].Value : throw new InvalidDataException("Unable to parse .NET SDK 10 version from dotnet --info.");
+        Match match = Regex.Match(output, @"\.NET SDK:\s*Version:\s*(?<version>11\.0\.\d+)\b", RegexOptions.IgnoreCase);
+        return match.Success ? match.Groups["version"].Value : throw new InvalidDataException("Unable to parse .NET SDK 11 version from dotnet --info.");
     }
 
     private static string ParseDotNetRuntimeVersion(string output)

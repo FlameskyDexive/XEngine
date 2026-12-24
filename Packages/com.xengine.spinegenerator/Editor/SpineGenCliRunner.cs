@@ -31,7 +31,7 @@ public sealed class SpineGenCliRunner
     private readonly StringBuilder _stderr = new();
 
     /// <summary>Locates xengine-cli: shipped beside the editor exe, or the dev-tools layout two
-    /// repos up (Build/Editor/&lt;cfg&gt;/net10.0 → repo root → Tools/XEngine.Ai.Host).</summary>
+    /// repos up (Build/Editor/&lt;cfg&gt;/net11.0 → repo root → Tools/XEngine.Ai.Host).</summary>
     public static string? LocateCli()
     {
         string editorDir = AppContext.BaseDirectory;
@@ -40,9 +40,9 @@ public sealed class SpineGenCliRunner
                      Path.Combine(editorDir, "xengine-cli.exe"),
                      Path.Combine(editorDir, "xengine-cli"),
                      Path.Combine(editorDir, "..", "..", "..", "..", "Tools", "XEngine.Ai.Host", "bin",
-                         "Debug", "net10.0", "xengine-cli.exe"),
+                         "Debug", "net11.0", "xengine-cli.exe"),
                      Path.Combine(editorDir, "..", "..", "..", "..", "Tools", "XEngine.Ai.Host", "bin",
-                         "Release", "net10.0", "xengine-cli.exe"),
+                         "Release", "net11.0", "xengine-cli.exe"),
                  })
         {
             string full = Path.GetFullPath(candidate);

@@ -8,7 +8,7 @@ using XEngine.Editor.Projects.Build;
 
 namespace XEngine.Editor.Build.Web;
 
-/// <summary>Generated <c>net10.0</c> + <c>browser-wasm</c> host sources and JS adapters.</summary>
+/// <summary>Generated <c>net11.0</c> + <c>browser-wasm</c> host sources and JS adapters.</summary>
 internal static class WebManagedPlayerSource
 {
     internal static string CreatePlayer(WebPlayerProjectOptions options)

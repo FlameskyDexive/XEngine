@@ -65,7 +65,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
             throw new InvalidOperationException("Android package build failed:" + Environment.NewLine + Tail(buildOutput));
 
         string extension = "." + packageFormat;
-        string outputRoot = Path.Combine(layout.RootDirectory, "bin", configuration, "net10.0-android", runtimeIdentifier);
+        string outputRoot = Path.Combine(layout.RootDirectory, "bin", configuration, "net11.0-android", runtimeIdentifier);
         string sourceArtifact = FindPackageArtifact(outputRoot, extension);
         AndroidNativeSymbolArchiveSnapshot? symbolArchive = null;
         AndroidR8MappingSnapshot? r8Mapping = null;
@@ -1014,7 +1014,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
             layout.RootDirectory,
             "obj",
             configuration,
-            "net10.0-android",
+            "net11.0-android",
             runtimeIdentifier,
             "app_shared_libraries",
             abi,
@@ -1023,7 +1023,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
             layout.RootDirectory,
             "obj",
             configuration,
-            "net10.0-android",
+            "net11.0-android",
             runtimeIdentifier,
             "android",
             "assets",
@@ -1170,7 +1170,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
             layout.RootDirectory,
             "obj",
             configuration,
-            "net10.0-android",
+            "net11.0-android",
             layout.RuntimeIdentifiers[0],
             "app_shared_libraries",
             abi,

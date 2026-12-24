@@ -2,12 +2,12 @@
 
 The XEngine player can be built for the **browser (WebAssembly)** as well as the **WeChat
 mini-game** and **Douyin mini-game** containers. All three share one Web pipeline
-(.NET 10 + browser-wasm), distinguished by the build profile's sub-target. Other platforms:
+(.NET 11 + browser-wasm), distinguished by the build profile's sub-target. Other platforms:
 [Windows](windows.md) · [Android](android.md) · [HarmonyOS](harmonyos.md) · [iOS](ios.md).
 
 ## Toolchain
 
-Web targets need the **wasm-tools** workload of the .NET 10 SDK:
+Web targets need the **wasm-tools** workload of the .NET 11 SDK:
 
 ```bash
 dotnet workload install wasm-tools

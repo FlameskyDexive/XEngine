@@ -191,10 +191,8 @@ internal static class EchoFacade
         return null;
     }
 
-    private const string GuidArrayType =
-        "System.Guid[], System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e";
-    private const string IntArrayType =
-        "System.Int32[], System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e";
+    private static readonly string GuidArrayType = typeof(Guid[]).AssemblyQualifiedName!;
+    private static readonly string IntArrayType = typeof(int[]).AssemblyQualifiedName!;
 
     /// <summary>
     /// ★ Gen-P0.2 — Recompute the scene's parallel identity arrays (_goIdentifiers, _compIdentifiers,

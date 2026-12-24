@@ -757,7 +757,7 @@
   "bugreport.crash.title": "Plantage de l’éditeur (session précédente)",
   "bugreport.crash.intro": "L’éditeur a planté lors de la session précédente. Vérifiez et envoyez le rapport ci-dessous.",
   "about.title": "À propos de XEngine",
-  "about.tagline": "Moteur et éditeur .NET 10/CoreCLR : les performances sont guidées par les mesures de temps de trame, débit, mémoire et coût GPU.",
+  "about.tagline": "Moteur et éditeur .NET 11/CoreCLR : les performances sont guidées par les mesures de temps de trame, débit, mémoire et coût GPU.",
   "about.render.title": "Rendu",
   "about.render.body": "RHI GL/Vulkan/Metal, Standard Render Pipeline, shaders Toon/contour/Effect Graph, interface Paper en mode immédiat.",
   "about.anim.title": "Animation",

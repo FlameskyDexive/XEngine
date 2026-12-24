@@ -339,7 +339,7 @@ public sealed class DxcShaderCompiler : IShaderCompiler
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(startDirectory);
 
-        // AppContext.BaseDirectory is the bin/.../net10.0 output folder. Walk up to find the
+        // AppContext.BaseDirectory is the bin/.../net11.0 output folder. Walk up to find the
         // ThirdParty/DXC directory at the repo root, then select the architecture-appropriate binary.
         string arch = RuntimeInformation.ProcessArchitecture switch
         {

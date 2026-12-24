@@ -14,7 +14,7 @@ repository and covered by the automated test suite (6,000+ xUnit test methods).
 | **Scenes & prefabs** | Scene system with fog and ambient lighting; nested prefabs with Apply / Revert / Break Instance and override tracking |
 | **Editor** | Scene View, Hierarchy, Inspector, Project Browser, Console, Game View, Profiler, Package Manager, Preferences, Build Profiles; dockable & resizable panels with persisted layouts; drag & drop; multi-select; search and filtering; asset thumbnails and 3D previews; transform gizmos; full undo/redo; rebindable shortcuts; editor themes; in-editor playtest; script hot reload |
 | **Localization** | Editor UI in 12 languages (EN, DE, ES, FR, IT, JA, KO, PL, PT, RU, TR, ZH) |
-| **Scripting** | C# on .NET 10 / CoreCLR; `dotnet build` compiles Game and Editor assemblies; assembly definitions; managed and native plugins |
+| **Scripting** | C# on .NET 11 / CoreCLR; `dotnet build` compiles Game and Editor assemblies; assembly definitions; managed and native plugins |
 | **XTask** | Zero-allocation async / coroutine library replacing `Task` and `IEnumerator` |
 | **Serialization** | Echo text serializer with a Roslyn source generator |
 | **Input** | Input Action system with `.inputactions` assets and a dedicated editor: action phases, composites (WASD → Float2, D-pad), processors; keyboard, mouse and gamepad |

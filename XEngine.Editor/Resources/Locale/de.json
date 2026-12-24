@@ -757,7 +757,7 @@
   "bugreport.crash.title": "Editor-Absturz (letzte Sitzung)",
   "bugreport.crash.intro": "Der Editor ist in der letzten Sitzung abgestürzt. Bitte prüfen und senden Sie den Bericht.",
   "about.title": "Über XEngine",
-  "about.tagline": ".NET-10/CoreCLR-Spielengine mit Editor. Leistungsentscheidungen basieren auf gemessener Framezeit, Durchsatz, Speicher- und GPU-Kosten.",
+  "about.tagline": ".NET-11/CoreCLR-Spielengine mit Editor. Leistungsentscheidungen basieren auf gemessener Framezeit, Durchsatz, Speicher- und GPU-Kosten.",
   "about.render.title": "Rendering",
   "about.render.body": "RHI mit GL/Vulkan/Metal, Standard Render Pipeline, Toon/Umriss/Effect-Graph-Shader und Paper-UI im Immediate Mode.",
   "about.anim.title": "Animation",

@@ -63,11 +63,8 @@ public class EditorSettings
     public string AndroidDotNetRoot { get; set; } = string.Empty;
 
     /// <summary>
-    /// Optional .NET SDK root used only by the Android NativeAOT player publish. The bionic
-    /// NativeAOT runtime-pack publish (<c>PublishAotUsingRuntimePack</c>) needs an SDK that keeps
-    /// targeting-pack compile references (SDK &gt;= 10.0.400); older SDKs switch compile references
-    /// to the runtime pack's type-forwarder assemblies and fail with CS0246. Empty falls back to
-    /// a machine-wide dotnet 10.0.400+, then to the locked Android toolchain SDK.
+    /// Optional .NET 11 SDK root used only by the Android NativeAOT player publish.
+    /// Empty falls back to a machine-wide .NET 11 SDK, then the locked Android toolchain SDK.
     /// </summary>
     public string AndroidNativeAotDotNetRoot { get; set; } = string.Empty;
 

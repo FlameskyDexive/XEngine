@@ -757,7 +757,7 @@
   "bugreport.crash.title": "Düzenleyici çökmesi (önceki oturum)",
   "bugreport.crash.intro": "Düzenleyici önceki oturumda çöktü. Aşağıdaki raporu inceleyip gönderin.",
   "about.title": "XEngine hakkında",
-  "about.tagline": ".NET 10/CoreCLR oyun motoru ve düzenleyicisi: performans kararları ölçülen kare süresi, iş hacmi, bellek ve GPU maliyetine dayanır.",
+  "about.tagline": ".NET 11/CoreCLR oyun motoru ve düzenleyicisi: performans kararları ölçülen kare süresi, iş hacmi, bellek ve GPU maliyetine dayanır.",
   "about.render.title": "Çizim",
   "about.render.body": "GL/Vulkan/Metal RHI, Standard Render Pipeline, Toon/ana hat/Effect Graph gölgelendiricileri, anlık mod Paper arayüzü.",
   "about.anim.title": "Animasyon",

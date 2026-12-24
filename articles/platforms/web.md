@@ -1,13 +1,13 @@
 # Web 与小游戏平台
 
 XEngine 玩家可构建到**浏览器（WebAssembly）**以及**微信小游戏**、**抖音小游戏**
-两种小游戏容器。三者共用一条 Web 管线（.NET 10 + browser-wasm），由构建 profile 的
+两种小游戏容器。三者共用一条 Web 管线（.NET 11 + browser-wasm），由构建 profile 的
 子目标区分。其他平台：[Windows](windows.md) · [Android](android.md) ·
 [HarmonyOS](harmonyos.md) · [iOS](ios.md)。
 
 ## 工具链
 
-Web 目标需要 .NET 10 SDK 的 **wasm-tools** 工作负载：
+Web 目标需要 .NET 11 SDK 的 **wasm-tools** 工作负载：
 
 ```bash
 dotnet workload install wasm-tools

@@ -36,7 +36,7 @@ iOS builds are carried by the `.buildprofile` (iOS platform card). Common items:
 
 ## Build flow
 
-- Player source generation is cross-platform: you get a relocatable `net10.0-ios` project
+- Player source generation is cross-platform: you get a relocatable `net11.0-ios` project
   (UIKit view controller + Metal layer host).
 - Device builds use AOT; simulator builds enable the interpreter.
 - Publishing and installation happen on macOS: `dotnet publish -r ios-arm64` → codesign →

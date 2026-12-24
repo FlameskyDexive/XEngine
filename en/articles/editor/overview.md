@@ -1,6 +1,6 @@
 # Editor overview
 
-The XEngine editor (`XEngine.Editor`) is a pure C#/.NET 10 desktop application: self-drawn UI, a dockable multi-window (Dock) layout, sharing the same runtime and six-backend RHI as the player. This manual walks through every window page by page; this page gives the overall structure and general concepts.
+The XEngine editor (`XEngine.Editor`) is a pure C#/.NET 11 desktop application: self-drawn UI, a dockable multi-window (Dock) layout, sharing the same runtime and six-backend RHI as the player. This manual walks through every window page by page; this page gives the overall structure and general concepts.
 
 ## Launching and the launcher
 

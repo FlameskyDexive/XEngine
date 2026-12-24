@@ -10,7 +10,7 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>xengine-cli</AssemblyName>
     <RootNamespace>XEngine.Ai.Host</RootNamespace>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Version>0.1.0</Version>

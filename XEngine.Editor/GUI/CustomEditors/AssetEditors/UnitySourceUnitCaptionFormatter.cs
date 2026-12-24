@@ -22,7 +22,7 @@ internal static class UnitySourceUnitCaptionFormatter
         if (!float.IsFinite(meters) || meters <= 0f) return false;
         string unit = UnitName(raw);
         // The provider defaults to the current culture, as in Unity's string.Format call.
-        // .NET 10 and Unity Mono may choose different default float representations.
+        // .NET 11 and Unity Mono may choose different default float representations.
         caption = string.Format(provider, "1{0} (File) to {1}m (XEngine)", unit, meters);
         return true;
     }

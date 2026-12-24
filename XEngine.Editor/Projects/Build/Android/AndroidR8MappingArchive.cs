@@ -42,7 +42,7 @@ internal static class AndroidR8MappingArchive
             layout.RootDirectory,
             "bin",
             configuration,
-            "net10.0-android",
+            "net11.0-android",
             layout.RuntimeIdentifiers[0],
             "mapping.txt");
         if (!File.Exists(sourcePath))

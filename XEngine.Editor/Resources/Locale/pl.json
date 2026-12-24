@@ -757,7 +757,7 @@
   "bugreport.crash.title": "Awaria edytora (poprzednia sesja)",
   "bugreport.crash.intro": "Edytor uległ awarii w poprzedniej sesji. Sprawdź i wyślij raport.",
   "about.title": "O XEngine",
-  "about.tagline": "Silnik i edytor .NET 10/CoreCLR: decyzje wydajnościowe opierają się na pomiarach czasu klatki, przepustowości, pamięci i kosztów GPU.",
+  "about.tagline": "Silnik i edytor .NET 11/CoreCLR: decyzje wydajnościowe opierają się na pomiarach czasu klatki, przepustowości, pamięci i kosztów GPU.",
   "about.render.title": "Renderowanie",
   "about.render.body": "RHI GL/Vulkan/Metal, Standard Render Pipeline, shadery Toon/obrys/Effect Graph oraz interfejs Paper w trybie natychmiastowym.",
   "about.anim.title": "Animacja",

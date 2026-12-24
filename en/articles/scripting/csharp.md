@@ -1,6 +1,6 @@
 # C# scripting & hot reload
 
-Gameplay scripts in XEngine are plain C#/.NET 10 code: subclass `MonoBehaviour`, attach it to a
+Gameplay scripts in XEngine are plain C#/.NET 11 code: subclass `MonoBehaviour`, attach it to a
 GameObject, and the engine's frame loop drives it (full type listing in
 [API reference · XEngine.Runtime](xref:XEngine.Runtime)). There is no "compile button" — when you
 save a script, the editor compiles and hot-reloads it automatically, so changes take effect
@@ -39,7 +39,7 @@ compilation, split code with an **assembly definition** (`.asmdef`) asset. Commo
 
 Game script assemblies get **exactly two** defines: `XENGINE` and a version define that changes
 with the engine version (so one codebase can stay compatible across engine versions). The
-compilation target is .NET 10, C# 14, with nullable reference types enabled by default.
+compilation target is .NET 11, C# 15, with nullable reference types enabled by default.
 
 > **Do not write platform defines in game code.** `#if XENGINE_WINDOWS`, `#if XENGINE_ANDROID`,
 > `#if XENGINE_HARMONYOS`, `#if XENGINE_IOS`, `#if XENGINE_WEB` are all **dead code** in game

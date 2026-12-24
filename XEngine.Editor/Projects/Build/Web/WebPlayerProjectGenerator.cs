@@ -36,7 +36,7 @@ internal sealed record WebPlayerProjectLayout(
     bool WasmEnableSIMD);
 
 /// <summary>
-/// Creates a relocatable <c>net10.0</c> + <c>browser-wasm</c> player with Browser / WeChat / Douyin
+/// Creates a relocatable <c>net11.0</c> + <c>browser-wasm</c> player with Browser / WeChat / Douyin
 /// canvas adapters. Publish still requires the <c>wasm-tools</c> workload.
 /// </summary>
 internal static class WebPlayerProjectGenerator
@@ -260,7 +260,7 @@ internal static class WebPlayerProjectGenerator
         return $"""
             <Project Sdk="Microsoft.NET.Sdk.WebAssembly">
               <PropertyGroup>
-                <TargetFramework>net10.0</TargetFramework>
+                <TargetFramework>net11.0</TargetFramework>
                 <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
                 <OutputType>Exe</OutputType>
                 <AssemblyName>{Xml(assemblyName)}</AssemblyName>

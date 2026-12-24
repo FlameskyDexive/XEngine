@@ -757,7 +757,7 @@
   "bugreport.crash.title": "Falha do editor (sessão anterior)",
   "bugreport.crash.intro": "O editor falhou na sessão anterior. Revise e envie o relatório.",
   "about.title": "Sobre o XEngine",
-  "about.tagline": "Motor e editor .NET 10/CoreCLR: decisões de desempenho baseadas em medições de tempo de quadro, vazão, memória e custo da GPU.",
+  "about.tagline": "Motor e editor .NET 11/CoreCLR: decisões de desempenho baseadas em medições de tempo de quadro, vazão, memória e custo da GPU.",
   "about.render.title": "Renderização",
   "about.render.body": "RHI GL/Vulkan/Metal, Standard Render Pipeline, shaders Toon/contorno/Effect Graph e UI Paper de modo imediato.",
   "about.anim.title": "Animação",

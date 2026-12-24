@@ -8,7 +8,7 @@ XEngine 编辑器与工具有三种获取方式：**XHub 安装管理器**（推
 - **操作系统**：Windows 10 及以上（x64）。玩家端可构建到 Windows、Android、HarmonyOS、iOS、
   Web（见[平台与发布](../platforms/windows.md)）。
 - **GPU**：支持 Vulkan、Direct3D 12 或 OpenGL 4.1+ 的显卡；Web 目标使用 WebGPU/WebGL2。
-- **源码构建**：[.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)；
+- **源码构建**：[.NET 11 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/11.0)；
   IDE 可用 Visual Studio 2022 17.8+、VS Code 或 Rider。
 - **NuGet 依赖**：全部来自 nuget.org；配套第三方库以源码形式内置在仓库 `ThirdParty/` 中。
 

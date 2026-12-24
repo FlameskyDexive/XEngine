@@ -7,7 +7,7 @@ here. Other platforms: [Android](android.md) · [HarmonyOS](harmonyos.md) · [iO
 
 ## Runtime requirements
 
-- .NET 10 runtime: the player can be built **self-contained** (SelfContained, runtime embedded)
+- .NET 11 runtime: the player can be built **self-contained** (SelfContained, runtime embedded)
   or framework-dependent; publishing as a single file is optional.
 - Graphics device: a GPU supporting one of Direct3D 12 / Vulkan / OpenGL (desktop core
   context).

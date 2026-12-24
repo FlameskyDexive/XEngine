@@ -206,7 +206,7 @@ internal static class AndroidNativeAotProjectGenerator
         var project = new StringBuilder($$"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFramework>net10.0</TargetFramework>
+                <TargetFramework>net11.0</TargetFramework>
                 <AssemblyName>{{PlayerLibraryName}}</AssemblyName>
                 <RootNamespace>XEngine.Generated.Android</RootNamespace>
                 <RuntimeIdentifier>{{Xml(runtimeIdentifier)}}</RuntimeIdentifier>
@@ -339,7 +339,7 @@ internal static class AndroidNativeAotProjectGenerator
         """
         {
           "sdk": {
-            "version": "10.0.300",
+            "version": "11.0.100",
             "rollForward": "latestFeature",
             "allowPrerelease": false
           }

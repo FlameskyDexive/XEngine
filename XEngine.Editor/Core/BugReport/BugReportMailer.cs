@@ -11,7 +11,7 @@ using XEngine.Editor.Theming;
 namespace XEngine.Editor.Core.BugReport;
 
 /// <summary>
-/// SMTP delivery for bug reports (System.Net.Mail — in-box on net10.0, no extra package).
+/// SMTP delivery for bug reports (System.Net.Mail — in-box on net11.0, no extra package).
 /// Network I/O runs on the thread pool via XTask; the completion callback runs on the
 /// main thread so the dialog can update its UI directly.
 /// </summary>

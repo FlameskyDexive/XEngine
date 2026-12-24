@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
 	  <TargetType>library</TargetType>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -222,7 +222,7 @@
           Visible="false" />
   </ItemGroup>
 
-  <!-- ThirdParty net8/net10 class libraries must not inherit browser-wasm (that demands wasm-tools-net8). -->
+  <!-- ThirdParty multi-targeted class libraries must not inherit browser-wasm (that demands wasm-tools-net8). -->
   <ItemGroup Condition="'$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm'">
     <ProjectReference Update="@(ProjectReference)">
       <GlobalPropertiesToRemove>RuntimeIdentifier</GlobalPropertiesToRemove>

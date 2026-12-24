@@ -1,6 +1,6 @@
 # 特性导览
 
-XEngine 是纯 C# / .NET 10 的开源游戏引擎：组件式对象模型、文本优先的源资产、六后端渲染
+XEngine 是纯 C# / .NET 11 的开源游戏引擎：组件式对象模型、文本优先的源资产、六后端渲染
 与完整的编辑器工具链。本文是引擎模块能力的导览；项目概览与快速开始见仓库 README：
 <https://github.com/FlameskyDexive/XEngine#readme>。所有能力均在仓库内实现，并由自动化
 测试套件覆盖（6,000+ 个 xUnit 测试方法）。
@@ -13,7 +13,7 @@ XEngine 是纯 C# / .NET 10 的开源游戏引擎：组件式对象模型、文�
 | **场景与预制体** | 带雾效与环境光的场景系统；嵌套预制体支持 Apply / Revert / Break Instance 与覆盖跟踪 |
 | **编辑器** | Scene 视图、Hierarchy、Inspector、Project 浏览器、Console、Game 视图、Profiler、包管理器、偏好设置、构建配置；可停靠面板与持久化布局、拖放、多选、搜索过滤、资产缩略图与 3D 预览、变换 Gizmo、完整撤销/重做、可重绑快捷键、编辑器主题、编辑器内试运行、脚本热重载 |
 | **本地化** | 编辑器 UI 支持 12 种语言（EN、DE、ES、FR、IT、JA、KO、PL、PT、RU、TR、ZH） |
-| **脚本** | .NET 10 / CoreCLR 上的 C#；`dotnet build` 编译 Game 与 Editor 程序集；程序集定义；托管与原生插件 |
+| **脚本** | .NET 11 / CoreCLR 上的 C#；`dotnet build` 编译 Game 与 Editor 程序集；程序集定义；托管与原生插件 |
 | **XTask** | 零分配异步/协程库（见 [XTask 异步](scripting/xtask.md)） |
 | **序列化** | Echo 文本序列化器 + Roslyn 源生成器——源资产人类可读、`git diff` 友好、可直接 AI 编辑 |
 | **输入** | Input Action 系统：动作阶段、组合与处理器；键盘、鼠标与手柄（[输入系统](guide/input.md)） |

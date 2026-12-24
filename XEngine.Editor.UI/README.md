@@ -1,6 +1,6 @@
 # Editor UI kernel
 
-Internal .NET 10 retained UI building block for the N2 editor migration. This project
+Internal .NET 11 retained UI building block for the N2 editor migration. This project
 depends only on the BCL. Production editor panels still use their existing implementation;
 render-command/geometry/text caching and editor integration are subsequent plan nodes.
 

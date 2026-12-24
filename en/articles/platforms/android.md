@@ -6,6 +6,9 @@ build host currently must be Windows x64. Other platforms: [Windows](windows.md)
 
 ## One-click toolchain install
 
+The build host needs the .NET 11 SDK and its `android` workload. After upgrading,
+run Resolve/Lock again to generate a toolchain lock for `net11.0-android`.
+
 After installing the platform module `com.xengine.platform.android`, click **Download & Install
 Toolchain** on the platform card in the Build window (or run
 `XEngine.Editor --install-platform-tools android --accept-sdk-licenses` on the command line).

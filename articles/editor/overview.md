@@ -1,6 +1,6 @@
 # 编辑器总览
 
-XEngine 编辑器（`XEngine.Editor`）是一个纯 C#/.NET 10 桌面应用：自绘 UI、可停靠的多窗口
+XEngine 编辑器（`XEngine.Editor`）是一个纯 C#/.NET 11 桌面应用：自绘 UI、可停靠的多窗口
 （Dock）布局，与玩家端共享同一套运行时与六后端 RHI。本手册逐页介绍每个窗口；本页给出
 整体结构与通用概念。
 

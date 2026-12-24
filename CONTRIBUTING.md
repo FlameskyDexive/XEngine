@@ -43,7 +43,7 @@
 
 ### 环境要求
 
-- **[.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)**
+- **[.NET 11 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/11.0)**
 - 推荐 IDE：[Visual Studio 17.8+](https://visualstudio.microsoft.com/)、[VSCode](https://code.visualstudio.com/)、[Rider](https://www.jetbrains.com/rider/)
 
 ### 仓库结构

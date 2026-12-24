@@ -5,7 +5,7 @@
        Editor asmdef declares. Run: dotnet build Packages/com.xengine.hudmesh/Build~/XEngine.Hudmesh.Editor.Check.csproj -->
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
@@ -20,7 +20,6 @@
   <ItemGroup>
     <ProjectReference Include="$(RepoRoot)XEngine.Runtime\XEngine.Runtime.csproj" />
     <ProjectReference Include="$(RepoRoot)XEngine.Editor\XEngine.Editor.csproj" />
-    <PackageReference Include="Magick.NET-Q8-AnyCPU" Version="14.13.0" />
   </ItemGroup>
 
   <ItemGroup>

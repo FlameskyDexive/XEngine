@@ -27,7 +27,7 @@ Settings overrides, and asset import downgrades.
 - `--platform` (`desktop`, `android`, `ios`, `harmonyos`, `web` / `browser` / `wechat` / `douyin`) selects a pipeline without naming a
   profile. If the project's active profile targets a different platform it is dropped for that build,
   so its overrides do not leak into the wrong player.
-- Web (`--platform web`) generates a relocatable `net10.0` + `browser-wasm` player, then
+- Web (`--platform web`) generates a relocatable `net11.0` + `browser-wasm` player, then
   `dotnet publish -p:IsBrowserTarget=true` (requires the `wasm-tools` workload). Browser uses stock
   `dotnet.js`; WeChat/Douyin adapters use `WXWebAssembly` / `TTWebAssembly` path instantiate and
   WebGL2 canvas. That JS is an ABI stub — it is not a proven Mono-WASM boot in the mini-game

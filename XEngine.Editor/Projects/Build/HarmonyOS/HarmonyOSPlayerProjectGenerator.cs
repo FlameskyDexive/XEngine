@@ -711,7 +711,7 @@ internal static class HarmonyOSPlayerProjectGenerator
         var project = new StringBuilder($"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFramework>net10.0</TargetFramework>
+                <TargetFramework>net11.0</TargetFramework>
                 <!-- NativeAOT names the .so after AssemblyName; the payload inspector and the native
                      host both expect libxengine_player.so, so emit that name regardless of game name. -->
                 <AssemblyName>libxengine_player</AssemblyName>

@@ -62,7 +62,7 @@ if (-not $SkipPublish) {
         }
     }
 
-    # Bundle the verified .NET 10 SDK (matches .github/workflows/release.yml layout).
+    # Bundle the verified .NET 11 SDK (matches .github/workflows/release.yml layout).
     $dotnetVersion = (& dotnet --version).Trim()
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($dotnetVersion)) {
         throw "could not determine dotnet SDK version for staging"

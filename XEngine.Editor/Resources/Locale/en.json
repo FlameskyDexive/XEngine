@@ -829,7 +829,7 @@
   "icon.purple": "Purple",
   "icon.other_texture": "Other Texture...",
   "about.title": "About XEngine",
-  "about.tagline": "A .NET 10 / CoreCLR game engine and editor: every performance decision is driven by measured frame time, throughput, memory and GPU cost.",
+  "about.tagline": "A .NET 11 / CoreCLR game engine and editor: every performance decision is driven by measured frame time, throughput, memory and GPU cost.",
   "about.render.title": "Rendering",
   "about.render.body": "Multi-backend RHI (GL/Vulkan/Metal), the Standard Render Pipeline, Toon/outline/Effect Graph shader stack, Paper immediate-mode UI.",
   "about.anim.title": "Animation",

@@ -235,7 +235,8 @@ public static class HarnessInstaller
             string? oldEngine = Status(root).EngineRoot;
             bool knownCli = offset == 1
                 ? args[0] == layout.Cli.BaseArgs.FirstOrDefault() || oldEngine != null &&
-                    args[0] == Path.Combine(oldEngine, "Tools", "XEngine.Ai.Host", "bin", "Debug", "net10.0", "xengine-cli.dll")
+                    (args[0] == Path.Combine(oldEngine, "Tools", "XEngine.Ai.Host", "bin", "Debug", "net11.0", "xengine-cli.dll") ||
+                     args[0] == Path.Combine(oldEngine, "Tools", "XEngine.Ai.Host", "bin", "Debug", "net10.0", "xengine-cli.dll"))
                 : command == layout.Cli.Command && layout.Cli.BaseArgs.Length == 0 || oldEngine != null &&
                     command == Path.Combine(oldEngine, "tools", OperatingSystem.IsWindows() ? "xengine-cli.exe" : "xengine-cli");
             if (!knownCli ||

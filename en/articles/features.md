@@ -1,6 +1,6 @@
 # Feature tour
 
-XEngine is a pure C#/.NET 10 open-source game engine: a component-based object model,
+XEngine is a pure C#/.NET 11 open-source game engine: a component-based object model,
 text-first source assets, six rendering backends, and a complete editor toolchain. This article
 tours the engine's module capabilities; for a project overview and quick start see the
 repository README: <https://github.com/FlameskyDexive/XEngine>. Every capability is implemented
@@ -14,7 +14,7 @@ in the repository and covered by an automated test suite (6,000+ xUnit test meth
 | **Scenes & prefabs** | Scene system with fog and ambient light; nested prefabs with Apply / Revert / Break Instance and override tracking |
 | **Editor** | Scene view, Hierarchy, Inspector, Project browser, Console, Game view, Profiler, package manager, preferences, build configuration; dockable panels with persisted layouts, drag-and-drop, multi-select, search filters, asset thumbnails with 3D previews, transform gizmos, full undo/redo, rebindable shortcuts, editor themes, in-editor play preview, script hot reload |
 | **Localization** | Editor UI available in 12 languages (EN, DE, ES, FR, IT, JA, KO, PL, PT, RU, TR, ZH) |
-| **Scripting** | C# on .NET 10 / CoreCLR; `dotnet build` compiles the Game and Editor assemblies; assembly definitions; managed and native plugins |
+| **Scripting** | C# on .NET 11 / CoreCLR; `dotnet build` compiles the Game and Editor assemblies; assembly definitions; managed and native plugins |
 | **XTask** | Zero-allocation async/coroutine library (see [XTask async](scripting/xtask.md)) |
 | **Serialization** | Echo text serializer + Roslyn source generator — source assets are human-readable, `git diff` friendly, and directly AI-editable |
 | **Input** | Input Action system: action phases, composites, and processors; keyboard, mouse, and gamepad ([Input system](guide/input.md)) |

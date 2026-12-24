@@ -18,7 +18,7 @@ Graphite started life as a modified and butchered version of NeoVeldrid, and by 
 
 ## Requirements
 
-- .NET 10 (`net10.0`).
+- .NET 11 (`net11.0`).
 - A GPU and driver supporting Vulkan.
 - [Silk.NET](https://github.com/dotnet/Silk.NET) 2.23.0 (pulled in transitively; provides the native bindings).
 - [XEngine.Vector](https://www.nuget.org/packages/XEngine.Vector) 2.1.0 for vector and matrix math.
@@ -124,7 +124,7 @@ A device is created through the backend-specific factory methods on `GraphicsDev
 
 ## Building
 
-The solution targets `net10.0`. Build everything with:
+The solution targets `net11.0`. Build everything with:
 
 ```sh
 dotnet build XEngine.Graphite.slnx

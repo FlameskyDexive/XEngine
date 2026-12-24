@@ -13,7 +13,7 @@ XEngine V1.0.0f1 的详细模块清单。项目概览、快速开始与平台矩
 | **场景与预制体** | 带雾效与环境光的场景系统；嵌套预制体支持 Apply / Revert / Break Instance 与覆盖跟踪 |
 | **编辑器** | Scene 视图、Hierarchy、Inspector、Project 浏览器、Console、Game 视图、Profiler、包管理器、偏好设置、构建配置；可停靠/可缩放面板与持久化布局；拖放；多选；搜索与过滤；资产缩略图与 3D 预览；变换 Gizmo；完整撤销/重做；可重绑快捷键；编辑器主题；编辑器内试运行；脚本热重载 |
 | **本地化** | 编辑器 UI 支持 12 种语言（EN、DE、ES、FR、IT、JA、KO、PL、PT、RU、TR、ZH） |
-| **脚本** | .NET 10 / CoreCLR 上的 C#；`dotnet build` 编译 Game 与 Editor 程序集；程序集定义；托管与原生插件 |
+| **脚本** | .NET 11 / CoreCLR 上的 C#；`dotnet build` 编译 Game 与 Editor 程序集；程序集定义；托管与原生插件 |
 | **XTask** | 零分配异步 / 协程库，替代 `Task` 与 `IEnumerator` |
 | **序列化** | Echo 文本序列化器 + Roslyn 源生成器 |
 | **输入** | Input Action 系统，`.inputactions` 资产与专用编辑器：动作阶段、组合（WASD → Float2、D-pad）、处理器；键盘、鼠标与手柄 |

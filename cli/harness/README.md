@@ -39,7 +39,7 @@ game projects always carry the user wiring.
 
 | Layout | Marker | Skills source | CLI invocation |
 |---|---|---|---|
-| Engine repo (dev) | up-walk finds `XEngine.sln` + `Tools/` | `cli/skills/` | `dotnet Tools/XEngine.Ai.Host/bin/Debug/net10.0/xengine-cli.dll` |
+| Engine repo (dev) | up-walk finds `XEngine.sln` + `Tools/` | `cli/skills/` | `dotnet Tools/XEngine.Ai.Host/bin/Debug/net11.0/xengine-cli.dll` |
 | Shipped install | up-walk finds `harness/skills/` | `harness/skills/` | `tools/xengine-cli(.exe)` |
 
 Up-walk runs from the process base directory and then the project root, so both a project inside

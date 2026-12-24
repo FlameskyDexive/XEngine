@@ -821,7 +821,7 @@
   "icon.purple": "紫色",
   "icon.other_texture": "其他纹理...",
   "about.title": "关于 XEngine",
-  "about.tagline": "自研 .NET 10 / CoreCLR 游戏引擎与编辑器：以实测帧时间、吞吐、内存与 GPU 成本驱动一切性能决策。",
+  "about.tagline": "自研 .NET 11 / CoreCLR 游戏引擎与编辑器：以实测帧时间、吞吐、内存与 GPU 成本驱动一切性能决策。",
   "about.render.title": "渲染",
   "about.render.body": "多后端 RHI（GL/Vulkan/Metal）、标准渲染管线、Toon/描边/Effect Graph 着色体系、Paper 即时模式 UI。",
   "about.anim.title": "动画",

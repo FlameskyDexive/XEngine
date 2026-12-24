@@ -24,11 +24,11 @@ using XEngine.Runtime.RHI.Shaders;
 namespace XEngine.Editor.Build;
 
 /// <summary>
-/// Build pipeline for iOS (.app via net10.0-ios publish).
+/// Build pipeline for iOS (.app via net11.0-ios publish).
 /// </summary>
 /// <remarks>
 /// <para><b>P1 player export.</b> <see cref="BuildAsync"/> generates a relocatable
-/// <c>net10.0-ios</c> Mono player (UIViewController + CAMetalLayer host); device builds use AOT,
+/// <c>net11.0-ios</c> Mono player (UIViewController + CAMetalLayer host); device builds use AOT,
 /// while ARM64 Simulator builds enable the interpreter for development compatibility.</para>
 /// <para><b>P5 signing / Build &amp; Run.</b> Debug uses Automatic signing + Apple
 /// Development; Release requires an explicit provisioning profile. Publish and
@@ -41,7 +41,7 @@ namespace XEngine.Editor.Build;
 public class IosBuildPipeline : BuildPipeline
 {
     internal const string OffMacPublishError =
-        "Generated net10.0-ios player sources. Signing, `dotnet publish -r ios-arm64`, and `xcrun devicectl` require macOS + Xcode. " +
+        "Generated net11.0-ios player sources. Signing, `dotnet publish -r ios-arm64`, and `xcrun devicectl` require macOS + Xcode. " +
         "This host is not a Mac; no desktop executable or .ipa was emitted. " +
         "On a Mac, Xcode is located via DEVELOPER_DIR / xcode-select and must be 16.0+ " +
         "(App Store: https://apps.apple.com/app/xcode/id497799835); use the iOS profile's Toolchain check to validate.";
@@ -133,7 +133,7 @@ public class IosBuildPipeline : BuildPipeline
                 cancellation.ThrowIfCancellationRequested();
                 ArgumentNullException.ThrowIfNull(settings);
                 string exportRoot = PrepareExportRoot(projectPath, outputDirectory);
-                progress?.Log("[iOS] Generating net10.0-ios player project...", 0.2f);
+                progress?.Log("[iOS] Generating net11.0-ios player project...", 0.2f);
 
                 IosBuildProfile profile = context != null
                     ? context.GetPlatformProfile<IosBuildProfile>(GetType())
@@ -627,7 +627,7 @@ public class IosBuildPipeline : BuildPipeline
 
     /// <summary>
     /// Resolve the XEngine.Runtime.dll packaged into the player: the simulator build consumes
-    /// the RID-specific <c>bin/&lt;config&gt;/net10.0/iossimulator-arm64</i> output (built with
+    /// the RID-specific <c>bin/&lt;config&gt;/net11.0/iossimulator-arm64</i> output (built with
     /// IsIosTarget), while device builds still copy the currently loaded desktop assembly
     /// (P1 debt — the device path needs an IsIosTarget rebuild).
     /// </summary>
@@ -651,7 +651,7 @@ public class IosBuildPipeline : BuildPipeline
             foreach (string configuration in new[] { "Release", "Debug" })
             {
                 string candidate = Path.Combine(
-                    engineRoot, "XEngine.Runtime", "bin", configuration, "net10.0",
+                    engineRoot, "XEngine.Runtime", "bin", configuration, "net11.0",
                     "iossimulator-arm64", "XEngine.Runtime.dll");
                 if (File.Exists(candidate))
                     return candidate;
@@ -661,7 +661,7 @@ public class IosBuildPipeline : BuildPipeline
         throw new FileNotFoundException(
             "Simulator build requires an IsIosTarget XEngine.Runtime. Run: " +
             "dotnet build XEngine.Runtime -c Release -r iossimulator-arm64 " +
-            $"(searched {engineRoot ?? "<engine root>"}/XEngine.Runtime/bin/*/net10.0/iossimulator-arm64).",
+            $"(searched {engineRoot ?? "<engine root>"}/XEngine.Runtime/bin/*/net11.0/iossimulator-arm64).",
             "XEngine.Runtime.dll");
     }
 

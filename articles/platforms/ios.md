@@ -32,7 +32,7 @@ iOS 构建由 `.buildprofile`（iOS 平台卡）携带，常用项：
 
 ## 构建流程
 
-- 玩家源码生成是跨平台的：得到可再定位的 `net10.0-ios` 工程
+- 玩家源码生成是跨平台的：得到可再定位的 `net11.0-ios` 工程
   （UIKit 视图控制器 + Metal 层宿主）。
 - 真机构建走 AOT；模拟器构建启用解释器。
 - 发布与安装发生在 macOS 上：`dotnet publish -r ios-arm64` → codesign →

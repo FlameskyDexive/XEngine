@@ -92,7 +92,7 @@ internal sealed class AndroidNativeAotPayloadBuilder(IAndroidToolchainProcessRun
             {
                 failure += Environment.NewLine +
                     "[XEngine] Hint: this locked .NET SDK switches bionic NativeAOT compile references to " +
-                    "type-forwarder assemblies (CS0246). Set 'Android NativeAOT .NET SDK' to a dotnet 10.0.400+ " +
+                    "type-forwarder assemblies (CS0246). Set 'Android NativeAOT .NET SDK' to a dotnet 11.0 " +
                     "SDK in the Android build profile, or install one machine-wide.";
             }
             throw new InvalidOperationException(
@@ -212,7 +212,7 @@ internal sealed class AndroidNativeAotPayloadBuilder(IAndroidToolchainProcessRun
     /// <summary>
     /// Selects the dotnet executable for the bionic NativeAOT player publish. Order: the
     /// <see cref="EditorSettings.AndroidNativeAotDotNetRoot"/> override, then a machine-wide dotnet
-    /// 10.0.400+ (Program Files / DOTNET_ROOT / PATH — no Android workload needed for this
+    /// 11.0 (Program Files / DOTNET_ROOT / PATH — no Android workload needed for this
     /// workload-free publish), and finally the locked toolchain SDK.
     /// </summary>
     internal static string SelectPublishDotNetExecutable(AndroidToolchainSnapshot toolchain)
@@ -310,29 +310,12 @@ internal sealed class AndroidNativeAotPayloadBuilder(IAndroidToolchainProcessRun
             process.WaitForExit(10_000);
             if (process.ExitCode != 0)
                 return false;
-            // Bionic runtime-pack publishing needs SDK 10.0.400+ (see EditorSettings doc comment).
-            string[] segments = output.Trim().Split('.');
-            return segments.Length >= 2 &&
-                int.TryParse(segments[0], out int major) && major >= 10 &&
-                int.TryParse(segments[1], out int minor) && minor >= 0 &&
-                (major > 10 || TryParseFeatureBand(segments.Length > 2 ? segments[2] : string.Empty) >= 400);
+            return Version.TryParse(output.Trim(), out var sdk) && sdk.Major == 11;
         }
         catch
         {
             return false;
         }
-    }
-
-    private static int TryParseFeatureBand(string segment)
-    {
-        // SDK versions look like "10.0.401" — the feature band is the leading digits of the patch.
-        var digits = new StringBuilder();
-        foreach (char c in segment)
-        {
-            if (c is >= '0' and <= '9') digits.Append(c);
-            else break;
-        }
-        return digits.Length > 0 && int.TryParse(digits.ToString(), out int band) ? band : 0;
     }
 
     private static IReadOnlyDictionary<string, string> CreateCrossCompileEnvironment(

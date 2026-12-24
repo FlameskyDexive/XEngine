@@ -757,7 +757,7 @@
   "bugreport.crash.title": "エディターのクラッシュ（前回のセッション）",
   "bugreport.crash.intro": "前回のセッションでクラッシュしました。以下の報告を確認して送信してください。",
   "about.title": "XEngine について",
-  "about.tagline": ".NET 10 / CoreCLR のゲームエンジンとエディター。フレーム時間、処理量、メモリ、GPU コストの実測に基づいて最適化します。",
+  "about.tagline": ".NET 11 / CoreCLR のゲームエンジンとエディター。フレーム時間、処理量、メモリ、GPU コストの実測に基づいて最適化します。",
   "about.render.title": "レンダリング",
   "about.render.body": "GL/Vulkan/Metal 対応 RHI、Standard Render Pipeline、Toon/アウトライン/Effect Graph シェーダー、即時モード Paper UI。",
   "about.anim.title": "アニメーション",

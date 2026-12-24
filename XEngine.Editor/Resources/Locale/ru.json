@@ -757,7 +757,7 @@
   "bugreport.crash.title": "Сбой редактора (прошлый сеанс)",
   "bugreport.crash.intro": "В прошлом сеансе редактор завершился со сбоем. Проверьте и отправьте отчёт.",
   "about.title": "О XEngine",
-  "about.tagline": "Движок и редактор .NET 10/CoreCLR: решения о производительности основаны на измерении времени кадра, пропускной способности, памяти и затрат GPU.",
+  "about.tagline": "Движок и редактор .NET 11/CoreCLR: решения о производительности основаны на измерении времени кадра, пропускной способности, памяти и затрат GPU.",
   "about.render.title": "Рендеринг",
   "about.render.body": "RHI GL/Vulkan/Metal, Standard Render Pipeline, шейдеры Toon/контур/Effect Graph, интерфейс Paper непосредственного режима.",
   "about.anim.title": "Анимация",

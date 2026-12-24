@@ -30,6 +30,10 @@ public static class InstallationInspector
         // when the record root already points at Build/Editor/<Config>).
         Path.Combine("Build", "Editor", "Release"),
         Path.Combine("Build", "Editor", "Debug"),
+        Path.Combine("Build", "Editor", "Release", "net11.0"),
+        Path.Combine("Build", "Editor", "Debug", "net11.0"),
+        "net11.0",
+        // Keep older source builds discoverable after upgrading XHub.
         Path.Combine("Build", "Editor", "Release", "net10.0"),
         Path.Combine("Build", "Editor", "Debug", "net10.0"),
         "net10.0",

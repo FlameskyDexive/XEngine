@@ -7,7 +7,7 @@ Windows 是 XEngine 的主力开发与发布平台：编辑器本身运行在 Wi
 
 ## 运行要求
 
-- .NET 10 运行时：玩家可构建为**自包含**（SelfContained，内嵌运行时）或依赖框架；
+- .NET 11 运行时：玩家可构建为**自包含**（SelfContained，内嵌运行时）或依赖框架；
   发布为单文件可选。
 - 图形设备：支持 Direct3D 12 / Vulkan / OpenGL（桌面核心上下文）之一的 GPU。
 

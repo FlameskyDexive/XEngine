@@ -4,7 +4,7 @@
     {
       "src": [
         {
-          "src": "Build/Runtime/Release/net10.0",
+          "src": "Build/Runtime/Release/net11.0",
           "files": [
             "XEngine.Runtime.dll"
           ]
@@ -15,7 +15,7 @@
     {
       "src": [
         {
-          "src": "Build/Runtime/Release/net10.0",
+          "src": "Build/Runtime/Release/net11.0",
           "files": [
             "XEngine.Runtime.dll"
           ]

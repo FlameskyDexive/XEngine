@@ -21,7 +21,7 @@ internal sealed record IosManagedAssemblyInput(
     string Role,
     string Reason);
 
-/// <summary>Inputs to a relocatable net10.0-ios Mono Full AOT player export.</summary>
+/// <summary>Inputs to a relocatable net11.0-ios Mono Full AOT player export.</summary>
 internal sealed class IosPlayerProjectOptions
 {
     public string ProjectName { get; init; } = "XEngineGame";
@@ -56,7 +56,7 @@ internal sealed record IosPlayerProjectLayout(
     bool NativeAudioPackaged);
 
 /// <summary>
-/// Creates a relocatable <c>net10.0-ios</c> player project, including codesign MSBuild
+/// Creates a relocatable <c>net11.0-ios</c> player project, including codesign MSBuild
 /// properties and <c>PrivacyInfo.xcprivacy</c>. Device builds use Mono AOT; ARM64 Simulator
 /// builds enable the Mono interpreter for development. Apple tooling still runs only on macOS + Xcode.
 /// </summary>
@@ -260,7 +260,7 @@ internal static class IosPlayerProjectGenerator
         return $"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFramework>net10.0-ios</TargetFramework>
+                <TargetFramework>net11.0-ios</TargetFramework>
                 <RuntimeIdentifier>{Xml(options.RuntimeIdentifier)}</RuntimeIdentifier>
                 <OutputType>Exe</OutputType>
                 <AssemblyName>{Xml(assemblyName)}</AssemblyName>

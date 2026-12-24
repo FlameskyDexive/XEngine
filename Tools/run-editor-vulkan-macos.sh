@@ -35,7 +35,7 @@ done
 # Keep the project picker and any child editor processes on Vulkan.
 export XENGINE_NO_HUB_HANDOFF=1
 export XENGINE_GRAPHICS_BACKEND=vulkan
-editor="$root/Build/Editor/Debug/net10.0/XEngine.Editor"
+editor="$root/Build/Editor/Debug/net11.0/XEngine.Editor"
 # Command-line tools and the stdio server need their normal input/output streams.
 for arg in "$@"; do
     case "$arg" in
