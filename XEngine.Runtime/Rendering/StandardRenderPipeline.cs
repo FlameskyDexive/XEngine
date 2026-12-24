@@ -2510,7 +2510,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         Graphics.Submit(finalCmd);
         if (!data.StackSkipFinalBlit && !overlayBeforePresent && OverlayRenderRegistry.HasLayers && !data.SkipUI && !data.IsSceneView)
         {
-            RenderCustomOverlays(css, camera, target, data, UsesPresentationProjection(target));
+            RenderCustomOverlays(css, camera, target, data, UsesPresentationProjection(target, data.PublishTargetColorEncoding));
         }
         // Publish the actual target encoding. Gamma-space rendering and tonemapped linear output
         // both store display-referred sRGB in UNORM targets, so UI/Paper/screenshot consumers must
@@ -2581,10 +2581,9 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             : backend switch
             {
                 GraphicsBackend.Direct3D12 => targetIsSrgb && !publishTargetColorEncoding ? null : 0f,
-                // macOS Vulkan editor views keep the same row order after tonemapping
-                // to sRGB. Preserve the existing convention for other camera targets.
-                GraphicsBackend.Vulkan when publishTargetColorEncoding && OperatingSystem.IsMacOS() => 1f,
-                GraphicsBackend.Vulkan => targetIsSrgb ? null : 1f,
+                // Vulkan tonemapping samples by fragment position and preserves rows.
+                // Changing the editor view's color encoding must not flip its final copy.
+                GraphicsBackend.Vulkan => targetIsSrgb && !publishTargetColorEncoding ? null : 1f,
                 _ => null,
             };
 
@@ -2639,15 +2638,16 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         return false;
     }
 
-    private bool UsesPresentationProjection(RenderTexture? target)
+    private bool UsesPresentationProjection(RenderTexture? target, bool publishTargetColorEncoding)
     {
-        // GameView samples Vulkan targets top-first in both Linear and Gamma. The
-        // camera blit has already run when the overlay is drawn directly onto the target.
+        // GameView samples Vulkan targets top-first in both Linear and Gamma.
+        // Ordinary camera textures keep their existing color-space convention.
         GraphicsBackend backend = Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null;
         return _rtHandles.IsPresentation(target)
             || (target == null && backend == GraphicsBackend.Metal)
             || backend == GraphicsBackend.OpenGL
-            || (target != null && backend == GraphicsBackend.Vulkan);
+            || (target != null && backend == GraphicsBackend.Vulkan
+                && (publishTargetColorEncoding || QualitySettings.ColorSpace == ColorSpace.Gamma));
     }
 
     private void RenderCustomOverlays(CameraSnapshot css, Camera camera, RenderTexture? targetRT, in RenderingData data, bool isPresentation)
@@ -3032,7 +3032,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             GlobalUniforms.SetColorSpace(targetNeedsLinear ? ColorSpace.Linear : ColorSpace.Gamma);
 
             // RectTransform layout is bottom-left / +Y-up.
-            Float4x4 uiProjection = UsesPresentationProjection(targetRT)
+            Float4x4 uiProjection = UsesPresentationProjection(targetRT, data.PublishTargetColorEncoding)
                 ? Float4x4.CreateOrthoOffCenter(0, uiWidth, 0, uiHeight, -1000f, 1000f)
                 : BuildScreenOrtho(uiWidth, uiHeight);
             AssignCameraMatrices(Float4x4.Identity, uiProjection);
