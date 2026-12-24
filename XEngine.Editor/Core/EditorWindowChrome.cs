@@ -100,6 +100,7 @@ internal static class EditorWindowChrome
             return 1;
         if (!s_prevWndProcs.TryGetValue(hWnd, out nint prev) || prev == 0)
             return DefWindowProc(hWnd, msg, wParam, lParam);
+        SceneLookInput.Message(hWnd, msg, lParam);
         if (msg == WmNcDestroy)
             s_prevWndProcs.Remove(hWnd);
         return CallWindowProc(prev, hWnd, msg, wParam, lParam);
