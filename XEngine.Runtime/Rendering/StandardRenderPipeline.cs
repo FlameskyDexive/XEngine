@@ -2581,6 +2581,9 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             : backend switch
             {
                 GraphicsBackend.Direct3D12 => targetIsSrgb && !publishTargetColorEncoding ? null : 0f,
+                // macOS Vulkan editor views keep the same row order after tonemapping
+                // to sRGB. Preserve the existing convention for other camera targets.
+                GraphicsBackend.Vulkan when publishTargetColorEncoding && OperatingSystem.IsMacOS() => 1f,
                 GraphicsBackend.Vulkan => targetIsSrgb ? null : 1f,
                 _ => null,
             };
