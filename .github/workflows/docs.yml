@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - "docfx.json"
+      - "docfx-en.json"
       - "toc.yml"
       - "index.md"
       - "articles/**"
-      - "api/**"
+      - "en/**"
+      - "i18n/**"
       - "docs/readme/**"
   workflow_dispatch:
 
@@ -29,14 +31,27 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - name: Install docfx
-        run: dotnet tool install -g docfx
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install docfx and PyYAML
+        run: |
+          dotnet tool install -g docfx
+          python3 -m pip install pyyaml --quiet
       - name: Build engine runtime
         run: dotnet build XEngine.Runtime/XEngine.Runtime.csproj -c Release --nologo
         env:
           DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER: "1"
-      - name: Build site
-        run: docfx docfx.json
+      - name: Generate API metadata (zh + en)
+        run: |
+          docfx metadata docfx.json
+          docfx metadata docfx-en.json
+      - name: Apply Chinese overlay to API metadata
+        run: python3 i18n/apply_zh.py api i18n/zh
+      - name: Build zh site (default)
+        run: docfx build docfx.json
+      - name: Build en site
+        run: docfx build docfx-en.json
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

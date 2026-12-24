@@ -1,0 +1,12 @@
+- name: Windows platform
+  href: windows.md
+- name: Android platform
+  href: android.md
+- name: HarmonyOS platform
+  href: harmonyos.md
+- name: iOS platform
+  href: ios.md
+- name: Web & mini-game platforms
+  href: web.md
+- name: Build & publish
+  href: build-publish.md
