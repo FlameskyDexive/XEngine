@@ -813,7 +813,23 @@ internal sealed unsafe partial class MetalCommandTranslator
             return;
         }
 
-        WriteBuffer(res.Buffer, dstOffset, blob);
+        // A previous draw may still read this shared buffer. Queue the copy in
+        // draw order and keep the unchanged ranges of partial UI uploads intact.
+        nint upload = MetalNative.NewBuffer(_device.NativeDevice, (nuint)blob.Length, 0);
+        if (upload == 0)
+            throw new InvalidOperationException("Failed to create a Metal buffer upload resource.");
+        try
+        {
+            WriteBuffer(upload, 0, blob);
+            EndPass();
+            EndCompute();
+            MetalNative.CopyBuffer(EnsureBlit(), upload, res.Buffer, dstOffset, (nuint)blob.Length);
+            EndBlit();
+        }
+        finally
+        {
+            MetalNative.Release(upload);
+        }
     }
 
     private void ReplaceBufferStorage(GraphicsBuffer buffer, MetalBufferResource previous, ReadOnlySpan<byte> data)
@@ -915,6 +931,8 @@ internal sealed unsafe partial class MetalCommandTranslator
         if (data.Length == 0 || MetalFormats.IsDepth(tex.ImageFormat))
             return;
 
+        // replaceRegion writes directly into a cube that previous frames may sample.
+        _device.WaitIdle();
         int bpp = MetalFormats.BytesPerPixel(tex.ImageFormat);
         nuint bytesPerRow = (nuint)(size * (uint)bpp);
         unsafe

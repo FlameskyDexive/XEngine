@@ -11,7 +11,7 @@ namespace XEngine.Runtime.Backends.Metal;
 
 internal sealed unsafe partial class MetalCommandTranslator
 {
-    private MTLPixelFormat _passDepthFormat = MTLPixelFormat.Invalid;
+    private MetalRenderTargetFormats _passFormats;
 
     private void BindPendingRenderTarget(GraphicsFrameBuffer? framebuffer)
     {
@@ -38,7 +38,7 @@ internal sealed unsafe partial class MetalCommandTranslator
         if (_commandBuffer == 0)
             return;
         if (!_pass.HasPendingLoadOps && _pass.PendingTarget == null &&
-            _device.ScratchTexture == 0 && _device.CurrentDrawable == 0)
+            _device.ScratchTexture == 0 && _device.WindowTexture == 0)
             return;
 
         EndBlit();
@@ -108,7 +108,7 @@ internal sealed unsafe partial class MetalCommandTranslator
 
         _passWidth = width;
         _passHeight = height;
-        _passDepthFormat = depthFormat;
+        _passFormats = new MetalRenderTargetFormats(colorFormat, depthFormat);
         if (!_viewportSet)
         {
             _viewportX = 0;
@@ -121,8 +121,6 @@ internal sealed unsafe partial class MetalCommandTranslator
         ApplyScissor();
         ApplyRaster();
         _pass.ResetLoadOps();
-        _ = colorFormat;
-        _ = depthFormat;
     }
 
     private void EndPass()
@@ -131,7 +129,7 @@ internal sealed unsafe partial class MetalCommandTranslator
             return;
         MetalNative.EndEncoding(_renderEncoder);
         _renderEncoder = 0;
-        _passDepthFormat = MTLPixelFormat.Invalid;
+        _passFormats = default;
     }
 
     private void ApplyViewport()
@@ -179,7 +177,7 @@ internal sealed unsafe partial class MetalCommandTranslator
         MetalNative.SetCullMode(_renderEncoder, MetalFormats.ToCullMode(_currentRaster.CullFace));
         MetalNative.SetFrontFacing(_renderEncoder, MetalFormats.ToWinding(_currentRaster.Winding));
         RasterizerState depthState = _currentRaster;
-        if (_passDepthFormat == MTLPixelFormat.Invalid)
+        if (_passFormats.DepthFormat == MTLPixelFormat.Invalid)
         {
             depthState.DepthTest = false;
             depthState.DepthWrite = false;
@@ -199,7 +197,7 @@ internal sealed unsafe partial class MetalCommandTranslator
         out uint depthMip)
     {
         colorTexture = 0;
-        colorFormat = MTLPixelFormat.BGRA8Unorm;
+        colorFormat = MTLPixelFormat.Invalid;
         width = (uint)Math.Max(1, _device.ScratchWidth);
         height = (uint)Math.Max(1, _device.ScratchHeight);
         depthTexture = 0;
@@ -215,11 +213,12 @@ internal sealed unsafe partial class MetalCommandTranslator
             if (_device.ScratchTexture != 0)
             {
                 colorTexture = _device.ScratchTexture;
-            }
-            else if (_device.CurrentDrawable != 0)
-            {
-                colorTexture = MetalNative.DrawableTexture(_device.CurrentDrawable);
                 colorFormat = MTLPixelFormat.BGRA8Unorm;
+            }
+            else if (_device.WindowTexture != 0)
+            {
+                colorTexture = _device.WindowTexture;
+                colorFormat = MetalGraphicsDevice.DrawableFormat;
             }
             return;
         }
@@ -355,31 +354,6 @@ internal sealed unsafe partial class MetalCommandTranslator
 
         ShaderVariant shader = _currentShader ?? throw new InvalidOperationException("Metal draw requires SetShader.");
         uint vaoHandle = vao?.Handle ?? 0;
-        // The window/scratch target is BGRA8 on Metal. An explicit framebuffer starts with no
-        // color attachment until one is resolved below; depth-only shadow passes must keep
-        // color attachment 0 invalid in the pipeline descriptor.
-        MTLPixelFormat colorFormat = _pass.PendingTarget == null
-            ? MTLPixelFormat.BGRA8Unorm
-            : MTLPixelFormat.Invalid;
-        MTLPixelFormat depthFormat = MTLPixelFormat.Invalid;
-        if (_pass.PendingTarget != null &&
-            _device.Framebuffers.TryGetValue(_pass.PendingTarget.Handle, out MetalFramebufferResource? fb))
-        {
-            if (fb.ColorHandles.Length > 0 &&
-                _device.Textures.TryGetValue(fb.ColorHandles[0], out MetalTextureResource? color))
-            {
-                colorFormat = color.Format;
-            }
-
-            if (fb.DepthHandle != 0 &&
-                _device.Textures.TryGetValue(fb.DepthHandle, out MetalTextureResource? depth))
-            {
-                depthFormat = depth.Format;
-            }
-        }
-        else if (_device.ScratchTexture != 0)
-            colorFormat = MTLPixelFormat.BGRA8Unorm;
-
         var key = new GraphicsPipelineKey(shader, vaoHandle, topology, in _currentRaster, index32Bit, vao?.Format, vao?.InstanceFormat);
         nint vertexDescriptor = vao?.Format != null
             ? _device.GetOrCreateVertexDescriptor_NoLock(vao.Format, vao.InstanceFormat, shader.Bytecode?.VertexInputLayout, shader.Id)
@@ -388,7 +362,7 @@ internal sealed unsafe partial class MetalCommandTranslator
             key,
             vertexFunction,
             fragmentFunction,
-            new MetalRenderTargetFormats(colorFormat, depthFormat),
+            _passFormats,
             vertexDescriptor);
         MetalNative.SetRenderPipelineState(_renderEncoder, pipeline);
         ApplyRaster();

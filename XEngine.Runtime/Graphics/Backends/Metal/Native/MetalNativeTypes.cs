@@ -58,6 +58,7 @@ internal static class MetalSelectorNames
     internal const string GenerateMipmapsForTexture = "generateMipmapsForTexture:";
     internal const string NextDrawable = "nextDrawable";
     internal const string SetLayerDevice = "setDevice:";
+    internal const string SetDisplaySyncEnabled = "setDisplaySyncEnabled:";
     internal const string SetDrawableSize = "setDrawableSize:";
     internal const string Texture = "texture";
     internal const string NewTextureViewWithPixelFormat = "newTextureViewWithPixelFormat:";
@@ -164,6 +165,7 @@ internal enum MTLPixelFormat : uint
     RGBA8Unorm = 70,
     RGBA8UnormSrgb = 71,
     BGRA8Unorm = 80,
+    BGRA8UnormSrgb = 81,
     RG32Uint = 103,
     RG32Sint = 104,
     RG32Float = 105,

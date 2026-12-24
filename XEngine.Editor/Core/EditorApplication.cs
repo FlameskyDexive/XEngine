@@ -1001,6 +1001,8 @@ public class EditorApplication : Game
     // changes) so a hovered editor renders with zero string allocations per frame.
     private static float _statusTextClock;
     private static int _statusFpsShown = -1;
+    private static long? _lastMailboxCount;
+    private static long _lastMailboxTick;
     private static string _statusPerfText = "0 FPS (  0.0ms)";
     private static string _statusPerfTooltip = "Present: 0 FPS | Sustained: — FPS | CPU: 0.0ms";
     private static string? _statusLayoutText;
@@ -1009,7 +1011,7 @@ public class EditorApplication : Game
     private static void TickPerfStats(float dt)
     {
         // Dual-value model driven by Window.PresentStats (measured inside the render branch, so
-        // idle sleeps never inflate it): PresentFps = the rate actually being delivered right now
+        // idle sleeps never inflate it): PresentFps = the current frame submission rate
         // (drops under on-demand throttling — by design); SustainedFps = the EMA over
         // back-to-back rendered frames = the pipeline's demonstrated capability. -1 sustains the
         // last capability readout when the stream goes idle instead of decaying to a lie.
@@ -1028,7 +1030,21 @@ public class EditorApplication : Game
             _statusFpsShown = _dispFps;
             string sustainedText = _dispSustainedFps > 0 ? _dispSustainedFps.ToString() : "—";
             _statusPerfText = $"{_dispFps} FPS ({_dispCpuMs,5:F1}ms)";
-            _statusPerfTooltip = $"Present: {_dispFps} FPS | Sustained: {sustainedText} FPS | CPU: {_dispCpuMs:F1}ms";
+            // Metal may replace pending images while waiting for the display. Show
+            // both rates so a faster render loop isn't mistaken for a faster display.
+            long? count = (Runtime.Graphics.BackendDevice as Runtime.Backends.Metal.MetalGraphicsDevice)?.MailboxPresentCount;
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (count is long current)
+            {
+                double seconds = System.Diagnostics.Stopwatch.GetElapsedTime(_lastMailboxTick, now).TotalSeconds;
+                string presents = _lastMailboxCount is long previous && current >= previous && seconds > 0
+                    ? ((current - previous) / seconds).ToString("F0") : "—";
+                _statusPerfTooltip = $"Render {_dispFps} FPS | Present {presents} FPS | Sustained {sustainedText} FPS | CPU {_dispCpuMs:F1}ms";
+            }
+            else
+                _statusPerfTooltip = $"Present: {_dispFps} FPS | Sustained: {sustainedText} FPS | CPU: {_dispCpuMs:F1}ms";
+            _lastMailboxCount = count;
+            _lastMailboxTick = now;
         }
 
         _perfWindow += dt;

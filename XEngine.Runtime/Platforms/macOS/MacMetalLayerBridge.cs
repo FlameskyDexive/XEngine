@@ -35,6 +35,12 @@ internal static class MacMetalLayerBridge
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void objc_msgSend_nint(nint receiver, nint selector, nint arg);
 
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern double objc_msgSend_getDouble(nint receiver, nint selector);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void objc_msgSend_setDouble(nint receiver, nint selector, double arg);
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate nint GlfwGetCocoaWindowDelegate(nint glfwWindow);
 
@@ -69,8 +75,13 @@ internal static class MacMetalLayerBridge
         if (layer == 0)
             return 0;
 
-        objc_msgSend_bool(contentView, _setWantsLayerSelector ??= sel_registerName("setWantsLayer:"), 1);
+        double scale = objc_msgSend_getDouble(cocoaWindow, sel_registerName("backingScaleFactor"));
+        objc_msgSend_setDouble(layer, sel_registerName("setContentsScale:"), scale);
+        objc_msgSend_nint(layer, sel_registerName("setMaximumDrawableCount:"), 3);
+        objc_msgSend_bool(layer, sel_registerName("setFramebufferOnly:"), 0);
+        // Use a layer-hosting view. Setting wantsLayer first creates an AppKit backing layer.
         objc_msgSend_nint(contentView, _setLayerSelector ??= sel_registerName("setLayer:"), layer);
+        objc_msgSend_bool(contentView, _setWantsLayerSelector ??= sel_registerName("setWantsLayer:"), 1);
         // The view retains its layer. Balance "new" so closing a window frees its drawables.
         objc_msgSend(layer, sel_registerName("release"));
         return layer;

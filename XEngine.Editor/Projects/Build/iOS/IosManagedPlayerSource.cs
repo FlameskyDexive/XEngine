@@ -628,7 +628,6 @@ internal static class IosManagedPlayerSource
         using CoreAnimation;
         using CoreGraphics;
         using Foundation;
-        using Metal;
         using ObjCRuntime;
         using UIKit;
 
@@ -694,7 +693,7 @@ internal static class IosManagedPlayerSource
                 var metal = (CAMetalLayer)Layer;
                 metal.ContentsScale = scale;
                 metal.FramebufferOnly = true;
-                metal.PixelFormat = MTLPixelFormat.BGRA8Unorm;
+                // MetalGraphicsDevice owns the drawable format across layout changes.
                 nfloat width = (nfloat)Math.Max(1d, (double)(Bounds.Width * scale));
                 nfloat height = (nfloat)Math.Max(1d, (double)(Bounds.Height * scale));
                 metal.DrawableSize = new CGSize(width, height);

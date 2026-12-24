@@ -58,6 +58,10 @@ internal static unsafe class MetalNative
     private static extern nint objc_msgSend_nuint2_byte(nint receiver, nint selector, nuint arg0, nuint arg1, byte arg2);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void objc_msgSend_copyBuffer(nint receiver, nint selector,
+        nint source, nuint sourceOffset, nint destination, nuint destinationOffset, nuint size);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void objc_msgSend_replaceRegion(
         nint receiver,
         nint selector,
@@ -229,8 +233,10 @@ internal static unsafe class MetalNative
     private static readonly nint s_presentDrawable;
     private static readonly nint s_commit;
     private static readonly nint s_waitUntilCompleted;
+    private static readonly nint s_status;
     private static readonly nint s_nextDrawable;
     private static readonly nint s_setLayerDevice;
+    private static readonly nint s_setDisplaySyncEnabled;
     private static readonly nint s_setDrawableSize;
     private static readonly nint s_texture;
     private static readonly nint s_name;
@@ -245,6 +251,7 @@ internal static unsafe class MetalNative
     private static readonly nint s_blitEncoder;
     private static readonly nint s_endEncoding;
     private static readonly nint s_generateMipmaps;
+    private static readonly nint s_copyFromBuffer;
     private static readonly nint s_copyFromTexture;
     private static readonly nint s_replaceRegion;
     private static readonly nint s_replaceRegionSlice;
@@ -359,7 +366,7 @@ internal static unsafe class MetalNative
         s_presentDrawable = sel_registerName(MetalSelectorNames.PresentDrawable);
         s_commit = sel_registerName(MetalSelectorNames.Commit);
         s_waitUntilCompleted = sel_registerName(MetalSelectorNames.WaitUntilCompleted);
-        sel_registerName(MetalSelectorNames.Status);
+        s_status = sel_registerName(MetalSelectorNames.Status);
         sel_registerName(MetalSelectorNames.SetRenderPipelineState);
         sel_registerName(MetalSelectorNames.SetViewport);
         sel_registerName(MetalSelectorNames.SetScissorRect);
@@ -372,11 +379,12 @@ internal static unsafe class MetalNative
         sel_registerName(MetalSelectorNames.DrawPrimitivesVertexStartVertexCountInstanceCount);
         sel_registerName(MetalSelectorNames.DrawIndexedPrimitivesIndexCountIndexTypeIndexBufferIndexBufferOffsetInstanceCount);
         s_endEncoding = sel_registerName(MetalSelectorNames.EndEncoding);
-        sel_registerName(MetalSelectorNames.CopyFromBuffer);
+        s_copyFromBuffer = sel_registerName(MetalSelectorNames.CopyFromBuffer);
         s_copyFromTexture = sel_registerName(MetalSelectorNames.CopyFromTexture);
         s_generateMipmaps = sel_registerName(MetalSelectorNames.GenerateMipmapsForTexture);
         s_nextDrawable = sel_registerName(MetalSelectorNames.NextDrawable);
         s_setLayerDevice = sel_registerName(MetalSelectorNames.SetLayerDevice);
+        s_setDisplaySyncEnabled = sel_registerName(MetalSelectorNames.SetDisplaySyncEnabled);
         s_setDrawableSize = sel_registerName(MetalSelectorNames.SetDrawableSize);
         s_texture = sel_registerName(MetalSelectorNames.Texture);
         sel_registerName(MetalSelectorNames.NewTextureViewWithPixelFormat);
@@ -521,10 +529,19 @@ internal static unsafe class MetalNative
     internal static void WaitUntilCompleted(nint commandBuffer) =>
         objc_msgSend(commandBuffer, s_waitUntilCompleted);
 
+    internal static MTLCommandBufferStatus GetCommandBufferStatus(nint commandBuffer) =>
+        (MTLCommandBufferStatus)(int)objc_msgSend(commandBuffer, s_status);
+
     internal static nint NextDrawable(nint metalLayer) => objc_msgSend(metalLayer, s_nextDrawable);
 
     internal static void SetLayerDevice(nint metalLayer, nint device) =>
         objc_msgSend_nint(metalLayer, s_setLayerDevice, device);
+
+    internal static void SetLayerPixelFormat(nint metalLayer, MTLPixelFormat format) =>
+        objc_msgSend_nuint(metalLayer, s_setPixelFormat, (nuint)format);
+
+    internal static void SetDisplaySyncEnabled(nint metalLayer, bool enabled) =>
+        objc_msgSend_byte(metalLayer, s_setDisplaySyncEnabled, enabled ? (byte)1 : (byte)0);
 
     /// <summary>CGSize is a 2×double HFA — passed by value (arm64 SIMD register ABI).</summary>
     internal static void SetLayerDrawableSize(nint metalLayer, double width, double height) =>
@@ -747,6 +764,9 @@ internal static unsafe class MetalNative
 
     internal static void GenerateMipmaps(nint blitEncoder, nint texture) =>
         objc_msgSend_nint(blitEncoder, s_generateMipmaps, texture);
+
+    internal static void CopyBuffer(nint blitEncoder, nint source, nint destination, nuint offset, nuint size) =>
+        objc_msgSend_copyBuffer(blitEncoder, s_copyFromBuffer, source, 0, destination, offset, size);
 
     internal static void CopyTextureToTexture(
         nint blitEncoder,

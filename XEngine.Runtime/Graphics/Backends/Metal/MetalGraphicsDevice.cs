@@ -18,9 +18,52 @@ namespace XEngine.Runtime.Backends.Metal;
 /// </summary>
 public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentationSurfaceLifecycle
 {
+    // The final blit and editor UI write linear RGB. Only window drawables encode it for display.
+    internal const MTLPixelFormat DrawableFormat = MTLPixelFormat.BGRA8UnormSrgb;
+
     private readonly object _gate = new();
     private readonly PresentationSurfaceRegistry _surfaces = new();
-    private readonly Dictionary<PresentationSurfaceId, nint> _layers = new();
+    private readonly Dictionary<PresentationSurfaceId, LayerState> _layers = new();
+
+    private sealed class LayerState
+    {
+        public readonly nint Layer;
+        private readonly IWindowSurface _window;
+        private bool? _vsync;
+        private int _width, _height;
+
+        public LayerState(IWindowSurface window, nint layer, nint device)
+        {
+            _window = window;
+            Layer = layer;
+            MetalNative.SetLayerDevice(layer, device);
+            MetalNative.SetLayerPixelFormat(layer, DrawableFormat);
+            ApplyVSync(VSync);
+        }
+
+        public bool VSync => !OperatingSystem.IsMacOS() || _window.VSync;
+
+        public void Prepare(int width, int height, bool vsync)
+        {
+            ApplyVSync(vsync);
+            if (_width != width || _height != height)
+            {
+                MetalNative.SetLayerDrawableSize(Layer, width, height);
+                _width = width;
+                _height = height;
+            }
+        }
+
+        private void ApplyVSync(bool enabled)
+        {
+            // iOS paces presentation through CADisplayLink and has no displaySyncEnabled.
+            if (!OperatingSystem.IsMacOS()) return;
+            if (_vsync == enabled) return;
+            MetalNative.SetDisplaySyncEnabled(Layer, enabled);
+            _vsync = enabled;
+        }
+    }
+
     private PresentationSurfaceId _primarySurface;
     private PresentationSurfaceId _activeSurface;
     private nint _device;
@@ -28,6 +71,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
     private nint _metalLayer;
     private nint _scratchTexture;
     private nint _currentDrawable;
+    private MetalPresentationMailbox? _mailbox;
     private bool _initialized;
     private bool _shutdown;
     private bool _frameBegun;
@@ -36,6 +80,8 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
     private int _frameWidth, _frameHeight;
     private ulong _submittedFence;
     private ulong _completedFence;
+    private ulong _lastFrameFence;
+    private readonly Queue<(ulong Fence, nint Command)> _pending = new();
     private GraphicsDeviceCapabilities _capabilities = new() { BackendName = "Metal" };
     private uint _nextHandle = 1;
     private MetalCommandTranslator? _translator;
@@ -48,7 +94,6 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
     private readonly Dictionary<(int VertexLayoutId, int InstanceLayoutId, int ShaderVariantId), nint> _vertexDescriptors = new();
     private int _pipelineCacheHitCount;
     private int _pipelineCreateCount;
-    private int _executeDepth;
 
     internal Dictionary<uint, MetalBufferResource> Buffers { get; } = new();
     internal Dictionary<uint, MetalTextureResource> Textures { get; } = new();
@@ -112,12 +157,15 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
     }
 
     public GraphicsBackend Backend => GraphicsBackend.Metal;
+    public bool IsSwapchainSrgb => HasMetalLayer;
     public GraphicsDeviceCapabilities Capabilities => _capabilities;
     public bool IsInitialized => _initialized;
     internal nint NativeDevice => _device;
     internal nint NativeQueue => _queue;
     internal nint ScratchTexture => _scratchTexture;
-    internal nint CurrentDrawable => _currentDrawable;
+    internal long? MailboxPresentCount => System.Threading.Volatile.Read(ref _mailbox)?.PresentedFrames;
+    internal nint WindowTexture => _currentDrawable != 0 ? MetalNative.DrawableTexture(_currentDrawable)
+        : _activeSurface.IsValid ? _mailbox?.RenderTexture ?? 0 : 0;
     internal bool HasMetalLayer => _metalLayer != 0;
     internal bool SupportsAstc => _supportsAstc;
 
@@ -147,6 +195,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
                 throw new InvalidOperationException("Metal device was not created.");
 
             using var autoreleasePool = MetalNative.CreateAutoreleasePool();
+            Retire_NoLock(_submittedFence);
             ReleaseFrameResources_NoLock();
             ReleaseScratch_NoLock();
             ClearSurfaces_NoLock();
@@ -155,7 +204,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
             if (_metalLayer != 0)
             {
                 _primarySurface = _surfaces.Create(surface!);
-                _layers.Add(_primarySurface, _metalLayer);
+                _layers.Add(_primarySurface, new LayerState(surface!, _metalLayer, _device));
                 (int width, int height) = surface!.FramebufferSize;
                 if (width > 0)
                     _scratchWidth = width;
@@ -198,10 +247,13 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
             if (!_primarySurface.IsValid)
                 throw new InvalidOperationException("Secondary Metal windows require a windowed device.");
             nint layer = ResolveMetalLayer(surface);
-            if (layer == 0 || _layers.ContainsValue(layer))
+            if (layer == 0)
                 throw new InvalidOperationException("A new Metal window needs its own CAMetalLayer.");
+            foreach (var existing in _layers.Values)
+                if (existing.Layer == layer)
+                    throw new InvalidOperationException("A new Metal window needs its own CAMetalLayer.");
             PresentationSurfaceId id = _surfaces.Create(surface);
-            _layers.Add(id, layer);
+            _layers.Add(id, new LayerState(surface, layer, _device));
             return id;
         }
     }
@@ -211,6 +263,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
         lock (_gate)
         {
             if (surface == _primarySurface || !_surfaces.Destroy(surface)) return false;
+            Retire_NoLock(_submittedFence);
             return _layers.Remove(surface);
         }
     }
@@ -237,6 +290,8 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
     {
         _surfaces.Clear();
         _layers.Clear();
+        _mailbox?.Dispose();
+        _mailbox = null;
         _primarySurface = _activeSurface = default;
         _metalLayer = 0;
     }
@@ -266,12 +321,27 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
             try
             {
                 using var autoreleasePool = MetalNative.CreateAutoreleasePool();
-                nint layer = _layers[surface];
-                MetalNative.SetLayerDevice(layer, _device);
-                MetalNative.SetLayerDrawableSize(layer, info.Width, info.Height);
-                nint drawable = MetalNative.NextDrawable(layer);
-                if (drawable == 0) return false;
-                _currentDrawable = MetalNative.Retain(drawable);
+                Retire_NoLock(0);
+                LayerState state = _layers[surface];
+                bool vsync = state.VSync;
+                bool mailbox = surface == _primarySurface && !vsync;
+                if (surface == _primarySurface && _mailbox != null &&
+                    (!mailbox || _mailbox.Width != info.Width || _mailbox.Height != info.Height))
+                {
+                    _mailbox.Dispose();
+                    _mailbox = null;
+                }
+                state.Prepare(info.Width, info.Height, vsync);
+                if (mailbox)
+                {
+                    _mailbox ??= new MetalPresentationMailbox(_device, _queue, state.Layer, info.Width, info.Height);
+                }
+                else
+                {
+                    nint drawable = MetalNative.NextDrawable(state.Layer);
+                    if (drawable == 0) return false;
+                    _currentDrawable = MetalNative.Retain(drawable);
+                }
                 _activeSurface = surface;
                 _frameWidth = info.Width;
                 _frameHeight = info.Height;
@@ -304,7 +374,19 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
                 throw new InvalidOperationException("Metal EndFrame was called without BeginFrame.");
 
             using var autoreleasePool = MetalNative.CreateAutoreleasePool();
-            try { SubmitEmpty_NoLock(present: _currentDrawable != 0, wait: true); }
+            try
+            {
+                nint command = GetCommand_NoLock();
+                bool pipeline = OperatingSystem.IsMacOS() && _activeSurface.IsValid;
+                if (_currentDrawable != 0)
+                    MetalNative.PresentDrawable(command, _currentDrawable);
+
+                // Submit this frame before waiting for the previous one. Keep the mobile
+                // and scratch paths synchronous, including headless readback tests.
+                Commit_NoLock(command, pipeline ? _lastFrameFence : _submittedFence + 1);
+                _lastFrameFence = _submittedFence;
+                if (_activeSurface == _primarySurface) _mailbox?.Publish();
+            }
             finally
             {
                 ReleaseFrameResources_NoLock();
@@ -349,41 +431,17 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
         {
             lock (_gate)
             {
-                int executeDepth = ++_executeDepth;
-                try
-                {
-                    EnsureReady_NoLock();
-                    if (commandBuffer.PresentationSurface.IsValid && commandBuffer.PresentationSurface != _activeSurface)
-                        throw new InvalidOperationException("Metal submission targets an inactive window.");
-                    using var autoreleasePool = MetalNative.CreateAutoreleasePool();
-                    nint native = MetalNative.NewCommandBuffer(_queue);
-                    if (native == 0)
-                        throw new InvalidOperationException("MTLCommandQueue commandBuffer returned nil.");
-                    _translator!.Translate(native, commandBuffer);
-                    MetalNative.Commit(native);
-                    _submittedFence++;
-                    if (wait)
-                    {
-                        MetalNative.WaitUntilCompleted(native);
-                        _completedFence = _submittedFence;
-                    }
-                    // GPU readbacks (GetTextureData) must run after the draws that produced the
-                    // pixels complete — getBytes is a host-side immediate copy with no implicit
-                    // sync, so mid-encode reads return stale data.
-                    if (_translator!.HasPendingReadbacks)
-                    {
-                        if (!wait)
-                        {
-                            MetalNative.WaitUntilCompleted(native);
-                            _completedFence = _submittedFence;
-                        }
-                        _translator!.FlushPendingReadbacks_NoLock();
-                    }
-                }
-                finally
-                {
-                    _executeDepth--;
-                }
+                EnsureReady_NoLock();
+                if (commandBuffer.PresentationSurface.IsValid && commandBuffer.PresentationSurface != _activeSurface)
+                    throw new InvalidOperationException("Metal submission targets an inactive window.");
+                using var autoreleasePool = MetalNative.CreateAutoreleasePool();
+                nint native = GetCommand_NoLock();
+                _translator!.Translate(native, commandBuffer);
+                // getBytes is a host-side copy and requires completed GPU writes.
+                bool readback = _translator.HasPendingReadbacks;
+                Commit_NoLock(native, wait || readback ? _submittedFence + 1 : 0);
+                if (readback)
+                    _translator.FlushPendingReadbacks_NoLock();
             }
         }
         finally
@@ -397,14 +455,18 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
         lock (_gate)
         {
             EnsureReady_NoLock();
-            _completedFence = _submittedFence;
+            _mailbox?.Drain();
+            Retire_NoLock(_submittedFence);
         }
     }
 
     public ulong GetFenceValue()
     {
         lock (_gate)
+        {
+            Retire_NoLock(0);
             return _completedFence;
+        }
     }
 
     public void WaitFence(ulong fenceValue)
@@ -412,9 +474,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
         lock (_gate)
         {
             EnsureReady_NoLock();
-            if (fenceValue <= _completedFence)
-                return;
-            _completedFence = _submittedFence;
+            Retire_NoLock(fenceValue);
         }
     }
 
@@ -425,6 +485,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
         lock (_gate)
         {
             EnsureReady_NoLock();
+            Retire_NoLock(_submittedFence);
             if (resource.Buffer == 0)
                 throw new InvalidOperationException("Metal buffer has been released.");
             nint contents = MetalNative.BufferContents(resource.Buffer);
@@ -441,6 +502,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
         lock (_gate)
         {
             EnsureReady_NoLock();
+            Retire_NoLock(_submittedFence);
             if (resource.Texture == 0)
                 throw new InvalidOperationException("Metal texture has been released.");
             uint width = Math.Max(1u, resource.Width >> (int)mip);
@@ -473,6 +535,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
         lock (_gate)
         {
             EnsureReady_NoLock();
+            Retire_NoLock(_submittedFence);
             if (resource.Texture == 0)
                 throw new InvalidOperationException("Metal texture has been released.");
             uint level = (uint)Math.Max(0, mip);
@@ -499,21 +562,35 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
         }
     }
 
-    private void SubmitEmpty_NoLock(bool present, bool wait)
+    private nint GetCommand_NoLock()
     {
-        nint commandBuffer = MetalNative.NewCommandBuffer(_queue);
-        if (commandBuffer == 0)
+        nint command = MetalNative.NewCommandBuffer(_queue);
+        if (command == 0)
             throw new InvalidOperationException("MTLCommandQueue commandBuffer returned nil.");
+        return command;
+    }
 
-        if (present && _currentDrawable != 0)
-            MetalNative.PresentDrawable(commandBuffer, _currentDrawable);
+    private void Commit_NoLock(nint command, ulong waitThrough)
+    {
+        MetalNative.Commit(command);
+        // The command is autoreleased. Keep it alive for status polling after the pool drains.
+        _pending.Enqueue((++_submittedFence, MetalNative.Retain(command)));
+        Retire_NoLock(waitThrough);
+    }
 
-        MetalNative.Commit(commandBuffer);
-        _submittedFence++;
-        if (wait)
+    private void Retire_NoLock(ulong waitThrough)
+    {
+        while (_pending.TryPeek(out var next))
         {
-            MetalNative.WaitUntilCompleted(commandBuffer);
-            _completedFence = _submittedFence;
+            var status = MetalNative.GetCommandBufferStatus(next.Command);
+            if (status < MTLCommandBufferStatus.Completed)
+            {
+                if (next.Fence > waitThrough) break;
+                MetalNative.WaitUntilCompleted(next.Command);
+            }
+            _pending.Dequeue();
+            _completedFence = next.Fence;
+            MetalNative.Release(next.Command);
         }
     }
 
@@ -563,6 +640,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
         {
             if (_shutdown)
                 return;
+            Retire_NoLock(_submittedFence);
             _shutdown = true;
             _initialized = false;
             _frameBegun = false;

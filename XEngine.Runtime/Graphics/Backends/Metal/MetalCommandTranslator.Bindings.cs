@@ -267,7 +267,9 @@ internal sealed unsafe partial class MetalCommandTranslator
             if (gpu == 0 && _packedUniforms.TryGetValue(slot.Name, out MetalPackedUniform packed) &&
                 packed.UsesInlineBytes)
             {
-                BindUniformBytes(slot, packed.Source.AsSpan(0, slot.ByteSize));
+                // Reflection may omit tail padding (e.g. UIPS reports 24 bytes
+                // but Metal reads a 32-byte struct). Bind the whole padded block.
+                BindUniformBytes(slot, packed.Source);
                 continue;
             }
             if (gpu == 0)

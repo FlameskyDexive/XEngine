@@ -17,7 +17,7 @@ namespace XEngine.Runtime.RHI;
 /// <para>Ordering: device operations are serialized through a single FIFO queue, so the
 /// inner device observes exactly the call order it would have seen on a single thread. Frame
 /// lifecycle, transient-arena resets and descriptor-pool recycling therefore keep working
-/// unchanged. macOS Vulkan window creation drains prior jobs and runs on the window thread.</para>
+/// unchanged. macOS surface creation drains prior jobs and runs on the window thread.</para>
 ///
 /// <para>Blocking: calls with a return value (<c>BeginFrame(surface)</c>, <c>Resize</c>,
 /// <c>WaitIdle</c>, surface create/destroy) and <c>Execute(wait: true)</c> block until the
@@ -208,9 +208,10 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
 
     // ─────────────────────── Frame lifecycle ───────────────────────
 
-    // GLFW attaches MoltenVK's presentation layer to the Cocoa view. AppKit needs this
+    // Both native Metal and MoltenVK attach a layer to the Cocoa view. AppKit needs this
     // on the window thread for both the main window and detached editor panels.
-    private bool CreateSurfaceOnWindowThread => OperatingSystem.IsMacOS() && Backend == GraphicsBackend.Vulkan;
+    private bool CreateSurfaceOnWindowThread => OperatingSystem.IsMacOS()
+        && Backend is GraphicsBackend.Vulkan or GraphicsBackend.Metal;
 
     public void Initialize(IWindowSurface? surface)
     {

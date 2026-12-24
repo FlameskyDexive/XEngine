@@ -39,7 +39,7 @@ public static unsafe class Graphics
 
     /// <summary>
     /// Opt-in for the backend-neutral render thread (P7 stage A). Enabled by the windowed host
-    /// (<see cref="Window.Start"/>) for D3D12/Vulkan; left off for tests, headless tools and
+    /// (<see cref="Window.Start"/>) for D3D12, Vulkan and macOS Metal; left off for tests, headless tools and
     /// mobile hosts so they keep the historical synchronous submit. Must be set before the first
     /// <see cref="EnsureDevice"/> call — after the device exists it has no effect.
     /// </summary>
@@ -467,7 +467,8 @@ public static unsafe class Graphics
             return false;
         if (device is not IPresentationSurfaceLifecycle)
             return false;
-        return device.Backend is GraphicsBackend.Direct3D12 or GraphicsBackend.Vulkan;
+        return device.Backend is GraphicsBackend.Direct3D12 or GraphicsBackend.Vulkan
+            || (OperatingSystem.IsMacOS() && device.Backend == GraphicsBackend.Metal);
     }
 
     public static void Dispose()

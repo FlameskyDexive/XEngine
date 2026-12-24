@@ -33,12 +33,12 @@ public static class Window
     public static long PresentCount { get; private set; }
 
     /// <summary>
-    /// Per-present cadence telemetry, measured inside the render branch only — so idle sleeps and
+    /// Frame submission cadence, measured inside the render branch only — so idle sleeps and
     /// skipped presents never inflate it (unlike <c>Time.UnscaledDeltaTime</c>, which spans whole
     /// idle periods). Exposes two honest numbers for display:
     /// <list type="bullet">
-    /// <item><b>PresentFps</b> — presents over the trailing second = the rate the editor is
-    /// actually delivering right now (lower under on-demand throttling, by design).</item>
+    /// <item><b>PresentFps</b> — frames submitted over the trailing second. An asynchronous
+    /// mailbox can replace pending frames before the window presents them.</item>
     /// <item><b>SustainedFps</b> — EMA over back-to-back rendered frames = the rate the pipeline
     /// achieves when it IS rendering continuously (the "capability" number).</item>
     /// </list>
@@ -432,7 +432,7 @@ public static class Window
     public static void Start()
     {
         PresentCount = 0;
-        // P7-A: D3D12/Vulkan translate + submit move to a dedicated render thread so the main
+        // D3D12, Vulkan and macOS Metal can translate and submit on a render thread so the main
         // thread only encodes byte-stream command buffers. Must be decided before the window's
         // Load event runs Graphics.Initialize (which creates the device). --render-thread=off
         // restores the historical synchronous path for A/B measurement and bisecting.
