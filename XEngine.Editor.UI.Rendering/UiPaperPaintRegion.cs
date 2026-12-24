@@ -64,10 +64,15 @@ public sealed class UiPaperPaintRegion : IDisposable
         else _paper.Draw(ref element, _callback);
     }
 
-    internal void Draw(Canvas host, Rect rect)
+    private void Draw(Canvas host, Rect rect)
+    {
+        if (!TryDraw(host, rect)) _paint!(host, rect);
+    }
+
+    internal bool TryDraw(Canvas host, Rect rect)
     {
         // A panel may close during Paper input dispatch after registering this callback.
-        if (_disposed || rect.Size.X <= 0 || rect.Size.Y <= 0) return;
+        if (_disposed || rect.Size.X <= 0 || rect.Size.Y <= 0) return true;
         if (!ReferenceEquals(host, _paper.Canvas)) throw new InvalidOperationException("Retained region moved to another Paper host; recreate it.");
         if (_painting || _encoding) throw new InvalidOperationException("Retained region cannot reenter painting or encoding.");
         if (_shareHostFonts && !_paper.StabilizeFontAtlasBeforeRender)
@@ -103,8 +108,9 @@ public sealed class UiPaperPaintRegion : IDisposable
                     if (_canvas.IsFontAtlasStableForFrame) { stable = true; break; }
                 }
                 if (!stable) throw new InvalidOperationException("Retained region font atlas did not stabilize.");
-                _island.Capture(_canvas);
+                bool captured = _island.TryCapture(_canvas);
                 if (!_shareHostFonts) _atlasOwner!.RetireObsolete(_canvas);
+                if (!captured) return false;
                 _context = context; _rect = rect; _width = width; _height = height;
                 _capturedRevision = revision;
                 _marker = new Marker(this, new UiQuillCanvasLayer(_island, width, height, context));
@@ -113,6 +119,7 @@ public sealed class UiPaperPaintRegion : IDisposable
             finally { _painting = false; }
         }
         host.AppendRenderLayer(_marker);
+        return true;
     }
 
     public void Dispose()

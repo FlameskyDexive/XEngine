@@ -53,9 +53,9 @@ public sealed class UiPaperSubtreeRegion : IPaperSubtreePainter, IDisposable
             if (changed) _region.Invalidate();
         }
         _root = root;
-        try { _region.Draw(host, root.Data.LayoutRect); }
+        // Returning false lets Paper paint this subtree normally with the original transform.
+        try { return _region.TryDraw(host, root.Data.LayoutRect); }
         finally { _root = default; }
-        return true;
     }
 
     public void Dispose()
