@@ -52,6 +52,12 @@ jobs:
         run: docfx build docfx.json
       - name: Build en site
         run: docfx build docfx-en.json
+      - name: Guard zh API pages against private markers
+        run: |
+          if grep -rlE 'Animancer|★ M[0-9]{2}|jws2|zonezero|Gen-P[0-9]' Build/Docs/_site/api/ ; then
+            echo "::error::private markers found in zh API pages"
+            exit 1
+          fi
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

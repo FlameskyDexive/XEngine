@@ -35,8 +35,8 @@ XEngine.Runtime.Backends.D3D12.D3D12GraphicsDevice.IsSwapchainSrgb:
     当活动默认交换链使用硬件 sRGB 格式时为 true（自动将线性着色器输出编码为显示 sRGB）。在将 Gamma 空间的 UNORM 颜色目标直接呈现到交换链时使用。
 XEngine.Runtime.Backends.Metal.MetalGraphicsDevice:
   summary: |-
-    Metal <xref href="XEngine.Runtime.RHI.IGraphicsDevice" data-throw-if-not-resolved="false"></xref>。M1 负责设备/队列/可绘制对象/栅栏。M2 负责缓冲区 / 纹理 / 采样器资源以及 blit mip 生成。M3 负责格式映射、显式绑定点，以及 <xref href="XEngine.Runtime.RHI.GraphicsPipelineKey" data-throw-if-not-resolved="false"></xref> + 附件格式的 PSO 缓存。
-    M4 负责操作码翻译与渲染通道重组。
+    Metal <xref href="XEngine.Runtime.RHI.IGraphicsDevice" data-throw-if-not-resolved="false"></xref>，涵盖设备/队列/可绘制对象/栅栏；缓冲区 / 纹理 / 采样器资源以及 blit mip 生成；格式映射、显式绑定点，以及 <xref href="XEngine.Runtime.RHI.GraphicsPipelineKey" data-throw-if-not-resolved="false"></xref> + 附件格式的 PSO 缓存；
+    以及操作码翻译与渲染通道重组。
 XEngine.Runtime.Backends.Metal.MetalGraphicsDevice.Initialize(XEngine.Runtime.RHI.IWindowSurface):
   summary: |-
     绑定到可选的窗口表面并完成设备初始化。
@@ -899,7 +899,7 @@ XEngine.Runtime.RHI.VertexInputDescriptor:
     一次绘制使用的顶点输入布局以及已绑定的缓冲区句柄。
 XEngine.Runtime.Rendering.AdaptiveProbeVolume:
   summary: |-
-    简化的自适应探针体积（Adaptive Probe Volume，U17-M7）。采用规则的砖块（brick）SH 网格；不会取代
+    简化的自适应探针体积（Adaptive Probe Volume）。采用规则的砖块（brick）SH 网格；不会取代
     四面体化的 <xref href="XEngine.Runtime.Rendering.LightProbeVolume" data-throw-if-not-resolved="false"></xref>。表面缓存 GI 不在范围内。
 XEngine.Runtime.Rendering.AnnotationRecord:
   summary: |-
@@ -950,9 +950,9 @@ XEngine.Runtime.Rendering.BloomEffect:
   summary: |-
     使用双重滤波（降采样 + 上采样）的泛光（Bloom）效果，实现快速、高质量的模糊。
     在同等质量下远快于可分离高斯或 Kawase ping-pong。
-    E1.7 增加了 jws2 所依赖的 Kino Bloom v2 控制：最大通道上的二次软拐点（soft knee）、
+    增加了电影感泛光（Bloom）控制：最大通道上的二次软拐点（soft knee）、
     HDR 预滤波钳制、由扩散驱动的 mip 数量、13 抽头抗闪烁降采样、着色（tint）以及
-    jws2 合成响应曲线。
+    合成响应曲线与对齐基准一致。
 XEngine.Runtime.Rendering.BloomEffect.Intensity:
   summary: |-
     泛光强度倍数。
@@ -964,10 +964,10 @@ XEngine.Runtime.Rendering.BloomEffect.Iterations:
     降采样迭代次数。越多 = 泛光范围越广但 GPU 开销越大。通常为 4-8。
 XEngine.Runtime.Rendering.BloomEffect.SoftKnee:
   summary: |-
-    Kino 软拐点。0 保持传统的硬亮度阈值。
+    软拐点。0 保持传统的硬亮度阈值。
 XEngine.Runtime.Rendering.BloomEffect.Diffusion:
   summary: |-
-    Kino 扩散（1..10）。0 使用 <xref href="XEngine.Runtime.Rendering.BloomEffect.Iterations" data-throw-if-not-resolved="false"></xref>。
+    扩散（1..10）。0 使用 <xref href="XEngine.Runtime.Rendering.BloomEffect.Iterations" data-throw-if-not-resolved="false"></xref>。
 XEngine.Runtime.Rendering.BloomEffect.Tint:
   summary: |-
     在合成时应用的泛光着色。
@@ -976,7 +976,7 @@ XEngine.Runtime.Rendering.BloomEffect.Clamp:
     在阈值处理前应用于 HDR 输入的钳制（0 = 不钳制）。
 XEngine.Runtime.Rendering.BloomEffect.CompositePower:
   summary: |-
-    合成响应指数（1 = 线性相加，jws2 使用 0.8）。
+    合成响应指数（1 = 线性相加；常用对齐取值 0.8）。
 XEngine.Runtime.Rendering.BloomEffect.HighQualityDownsample:
   summary: |-
     使用 13 抽头 Jimenez 降采样（时间上更稳定，消除萤火虫闪烁）。
@@ -990,19 +990,19 @@ XEngine.Runtime.Rendering.BloomEffect.OnDisable:
     材质、持久 RenderTexture 或着色器程序句柄。
 XEngine.Runtime.Rendering.BloomVolumeComponent:
   summary: |-
-    可混合的泛光设置（M10 + E1.7 Kino Bloom 对齐）。当设置了覆盖值时驱动 <xref href="XEngine.Runtime.Rendering.BloomEffect" data-throw-if-not-resolved="false"></xref>。
+    可混合的泛光设置。当设置了覆盖值时驱动 <xref href="XEngine.Runtime.Rendering.BloomEffect" data-throw-if-not-resolved="false"></xref>。
 XEngine.Runtime.Rendering.BloomVolumeComponent.OverrideSoftKnee:
   summary: |-
-    Kino 软拐点（0 = 亮度硬阈值，&gt;0 = 最大通道上的二次拐点）。
+    软拐点（0 = 亮度硬阈值，&gt;0 = 最大通道上的二次拐点）。
 XEngine.Runtime.Rendering.BloomVolumeComponent.OverrideDiffusion:
   summary: |-
-    Kino 半径/扩散（1..10）。根据目标高度覆盖 <xref href="XEngine.Runtime.Rendering.BloomVolumeComponent.Iterations" data-throw-if-not-resolved="false"></xref>。
+    半径/扩散（1..10）。根据目标高度覆盖 <xref href="XEngine.Runtime.Rendering.BloomVolumeComponent.Iterations" data-throw-if-not-resolved="false"></xref>。
 XEngine.Runtime.Rendering.BloomVolumeComponent.OverrideClamp:
   summary: |-
-    预滤波钳制（jws2 将 HDR 输入钳制在 10）。0 表示禁用。
+    预滤波钳制（HDR 输入上限，常用取值 10）。0 表示禁用。
 XEngine.Runtime.Rendering.BloomVolumeComponent.OverrideCompositePower:
   summary: |-
-    合成响应曲线（jws2 的 PostEffectFinalPass 使用 pow(bloom, 0.8)）。
+    合成响应曲线（后处理最终通道使用 pow(bloom, 0.8)）。
 XEngine.Runtime.Rendering.BloomVolumeComponent.Interp(XEngine.Runtime.Rendering.VolumeComponent,System.Single):
   summary: |-
     将 <code>this</code> 向 <code class="paramref">state</code> 按 <code class="paramref">interpFactor</code>（0–1）进行插值。
@@ -1037,7 +1037,7 @@ XEngine.Runtime.Rendering.CameraHistory:
     单个相机的持久 RTHandles。在尺寸和格式匹配时复用 GPU 目标。
 XEngine.Runtime.Rendering.CameraHistoryId:
   summary: |-
-    由 TAA / STP / SSR / SSGI / 体积雾共享的持久相机纹理（U17-M2）。
+    由 TAA / STP / SSR / SSGI / 体积雾共享的持久相机纹理。
     区别于每效果局部历史：每个 <xref href="XEngine.Runtime.Rendering.CameraHistoryId" data-throw-if-not-resolved="false"></xref> 一个槽位。
 XEngine.Runtime.Rendering.CapturedOp:
   summary: |-
@@ -1127,7 +1127,7 @@ XEngine.Runtime.Rendering.CinematicEffects.Requirements:
     体积光（god rays）会采样相机深度纹理，将光束限制在天空像素上。
 XEngine.Runtime.Rendering.ClusterLightList:
   summary: |-
-    每相机的聚簇光源列表（P3.2）：用一次聚簇查找 + 紧凑光源索引循环（URP Forward+ 风格）取代
+    每相机的聚簇光源列表（P3.2）：用一次聚簇查找 + 紧凑光源索引循环（Forward+ 风格）取代
     Standard 前向/延迟光照路径中的逐片元双 BVH 遍历。
 
     <p>
@@ -1224,7 +1224,7 @@ XEngine.Runtime.Rendering.ClusterLightList.TextureShift:
     log2(<xref href="XEngine.Runtime.Rendering.ClusterLightList.TextureSize" data-throw-if-not-resolved="false"></xref>)。
 XEngine.Runtime.Rendering.ColorAdjustmentsVolumeComponent:
   summary: |-
-    可混合的颜色分级（M10）。驱动 <xref href="XEngine.Runtime.Rendering.CinematicEffects" data-throw-if-not-resolved="false"></xref> 的颜色分级 uniform。
+    可混合的颜色分级。驱动 <xref href="XEngine.Runtime.Rendering.CinematicEffects" data-throw-if-not-resolved="false"></xref> 的颜色分级 uniform。
 XEngine.Runtime.Rendering.ColorAdjustmentsVolumeComponent.Interp(XEngine.Runtime.Rendering.VolumeComponent,System.Single):
   summary: |-
     将 <code>this</code> 向 <code class="paramref">state</code> 按 <code class="paramref">interpFactor</code>（0–1）进行插值。
@@ -1233,7 +1233,7 @@ XEngine.Runtime.Rendering.ColorAdjustmentsVolumeComponent.ResetToDefault:
     恢复恒等 / 默认值，使栈可以在不重新分配内存的情况下复用。
 XEngine.Runtime.Rendering.ColorGradingLutEffect:
   summary: |-
-    条带格式的颜色分级 LUT，支持 A→B 交叉淡入淡出（jws2 <code>Lut0..5</code> / <code>_LutEndTime</code>）。
+    条带格式的颜色分级 LUT，支持 A→B 交叉淡入淡出（<code>Lut0..5</code> / <code>_LutEndTime</code>）。
     在色调映射之后运行。null LUT 充当恒等映射，因此“淡入”、“淡出”和“切换”都
     使用同一个通道。通过 <xref href="XEngine.Runtime.Rendering.ColorGradingLutVolumeComponent" data-throw-if-not-resolved="false"></xref> 由体积驱动。
 XEngine.Runtime.Rendering.ColorGradingLutEffect.LutA:
@@ -1258,7 +1258,7 @@ XEngine.Runtime.Rendering.ColorGradingLutEffect.OnDisable:
     材质、持久 RenderTexture 或着色器程序句柄。
 XEngine.Runtime.Rendering.ColorGradingLutVolumeComponent:
   summary: |-
-    由区域/混合驱动的条带颜色分级 LUT（jws2 <code>Lut0..5</code> + <code>_LutEndTime</code> 交叉淡入淡出）。
+    由区域/混合驱动的条带颜色分级 LUT（<code>Lut0..5</code> + <code>_LutEndTime</code> 交叉淡入淡出）。
     <xref href="XEngine.Runtime.Rendering.ColorGradingLutVolumeComponent.LutA" data-throw-if-not-resolved="false"></xref> 是输出 LUT，<xref href="XEngine.Runtime.Rendering.ColorGradingLutVolumeComponent.LutB" data-throw-if-not-resolved="false"></xref> 是输入 LUT，<xref href="XEngine.Runtime.Rendering.ColorGradingLutVolumeComponent.Blend" data-throw-if-not-resolved="false"></xref>
     在 A→B 之间插值（缺失 LUT 表示恒等）。驱动 <xref href="XEngine.Runtime.Rendering.ColorGradingLutEffect" data-throw-if-not-resolved="false"></xref>。
 XEngine.Runtime.Rendering.ColorGradingLutVolumeComponent.Interp(XEngine.Runtime.Rendering.VolumeComponent,System.Single):
@@ -1269,7 +1269,7 @@ XEngine.Runtime.Rendering.ColorGradingLutVolumeComponent.ResetToDefault:
     恢复恒等 / 默认值，使栈可以在不重新分配内存的情况下复用。
 XEngine.Runtime.Rendering.ColorSpace:
   summary: |-
-    项目工作颜色空间（与 Unity <code>PlayerSettings.colorSpace</code> 对齐）。
+    项目工作颜色空间。
     Linear 在线性 RGB 中着色并在呈现时编码为 sRGB；Gamma 直接
     在编码后的 gamma 空间中着色和混合（匹配 Gamma 工作流的 2D 游戏）。
 XEngine.Runtime.Rendering.CommandBufferDecoder:
@@ -1286,7 +1286,7 @@ XEngine.Runtime.Rendering.CubemapPrefilter.FaceDirection(System.Int32,System.Sin
   summary: |-
     立方体贴图面 <code class="paramref">face</code>（0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z）上，
     归一化面坐标 <code class="paramref">u</code> 和 <code class="paramref">v</code>（范围 [-1, 1]）对应的方向向量。
-    与 OpenGL / Vulkan / D3D12 / Unity 立方体贴图朝向及 <xref href="XEngine.Runtime.ReflectionProbe" data-throw-if-not-resolved="false"></xref> 一致。
+    与 OpenGL / Vulkan / D3D12 立方体贴图朝向及 <xref href="XEngine.Runtime.ReflectionProbe" data-throw-if-not-resolved="false"></xref> 一致。
 XEngine.Runtime.Rendering.CubemapPrefilter.RotateAroundY(XEngine.Vector.Float3,System.Single):
   summary: |-
     将方向向量绕世界 Y 轴旋转 <code class="paramref">radians</code> 弧度。
@@ -1324,7 +1324,7 @@ XEngine.Runtime.Rendering.DecalSystem:
     活动的 <xref href="XEngine.Runtime.DecalProjector" data-throw-if-not-resolved="false"></xref> 列表。无 LINQ、无逐帧分配；贴花通道直接索引此列表。
 XEngine.Runtime.Rendering.DepthOfFieldVolumeComponent:
   summary: |-
-    可混合的散景景深设置（M10）。
+    可混合的散景景深设置。
 XEngine.Runtime.Rendering.DepthOfFieldVolumeComponent.Interp(XEngine.Runtime.Rendering.VolumeComponent,System.Single):
   summary: |-
     将 <code>this</code> 向 <code class="paramref">state</code> 按 <code class="paramref">interpFactor</code>（0–1）进行插值。
@@ -1369,7 +1369,7 @@ XEngine.Runtime.Rendering.FXAAEffect.OnDisable:
     材质、持久 RenderTexture 或着色器程序句柄。
 XEngine.Runtime.Rendering.FogVolumeComponent:
   summary: |-
-    可混合的体积雾全局设置（M9）。当有生效的体积设置了匹配的覆盖值时，<xref href="XEngine.Runtime.Rendering.VolumetricFogEffect" data-throw-if-not-resolved="false"></xref> 使用这些值；否则 ImageEffect 字段优先。
+    可混合的体积雾全局设置。当有生效的体积设置了匹配的覆盖值时，<xref href="XEngine.Runtime.Rendering.VolumetricFogEffect" data-throw-if-not-resolved="false"></xref> 使用这些值；否则 ImageEffect 字段优先。
     空间密度区域仍保留在 <xref href="XEngine.Runtime.FogVolume" data-throw-if-not-resolved="false"></xref> 上并单独上传。
 XEngine.Runtime.Rendering.FogVolumeComponent.Interp(XEngine.Runtime.Rendering.VolumeComponent,System.Single):
   summary: |-
@@ -1405,7 +1405,7 @@ XEngine.Runtime.Rendering.FrameCapture.IndexMappingReliable:
     漂移）——截断索引可能落在错误的操作上。
 XEngine.Runtime.Rendering.FrameDebugger:
   summary: |-
-    Unity 风格的 Frame Debugger 外观类。启用后，下一个完整帧会在
+    Frame Debugger 外观类。启用后，下一个完整帧会在
     <xref href="XEngine.Runtime.Graphics.Submit(XEngine.Runtime.CommandBuffer)" data-throw-if-not-resolved="false"></xref> 处解码为冻结的 <xref href="XEngine.Runtime.Rendering.FrameCapture" data-throw-if-not-resolved="false"></xref>。关闭路径只是一个布尔检查，零分配。
     捕获与截断重放是分作用域的：只有在 <xref href="XEngine.Runtime.Rendering.FrameDebugger.BeginTargetScope(XEngine.Runtime.Rendering.FrameDebuggerScopeKind)" data-throw-if-not-resolved="false"></xref> 区域内
     （游戏视图相机、游戏 UI、场景视图）提交的命令缓冲才会被记录与跳过。编辑器自身的 UI 始终完整绘制，因此单步调试不会使窗口闪烁。
@@ -1422,7 +1422,7 @@ XEngine.Runtime.Rendering.FrameDebugger.Refresh:
     丢弃当前捕获并抓取下一帧。
 XEngine.Runtime.Rendering.FrameDebugger.BeginCameraGroup(XEngine.Runtime.Camera,XEngine.Runtime.Rendering.RenderPipeline):
   summary: |-
-    Unity 风格的相机组：“{PipelineType}.Render: {camera}”。会分配内存的标签
+    相机组标签：“{PipelineType}.Render: {camera}”。会分配内存的标签
     构建器——仅在捕获时调用（不在稳态热路径上）。
 XEngine.Runtime.Rendering.FrameDebugger.BeginPassGroup(XEngine.Runtime.Rendering.RenderPass):
   summary: |-
@@ -1451,19 +1451,19 @@ XEngine.Runtime.Rendering.FrameDebuggerCaptureScope:
     Frame Debugger 捕获并截断的内容。
 XEngine.Runtime.Rendering.FrameDebuggerCaptureScope.GameRendering:
   summary: |-
-    Unity 行为：仅游戏/场景视图相机、管线通道和游戏 UI。
+    仅捕获游戏/场景视图相机、管线通道和游戏 UI。
 XEngine.Runtime.Rendering.FrameDebuggerCaptureScope.FullFrame:
   summary: |-
     调试模式：帧内提交的所有内容，包括编辑器 UI。
 XEngine.Runtime.Rendering.FrameDebuggerLabels:
   summary: |-
-    Frame Debugger 事件的 Unity 风格显示名称。
+    Frame Debugger 事件的显示名称。
 XEngine.Runtime.Rendering.FrameDebuggerLabels.DescribeClearFlags(XEngine.Runtime.ClearFlags):
   summary: |-
     “color+depth+stencil” 风格的标志列表。
 XEngine.Runtime.Rendering.FrameDebuggerLabels.DescribeKind(XEngine.Runtime.Rendering.FrameEvent,XEngine.Runtime.Rendering.CapturedOp):
   summary: |-
-    详情标题使用的 Unity 风格事件类型：“Event #N &lt;kind&gt;”。
+    详情标题使用的事件类型：“Event #N &lt;kind&gt;”。
 XEngine.Runtime.Rendering.FrameDebuggerLoadAction:
   summary: |-
     所选事件处渲染目标附件的派生加载动作。
@@ -1536,7 +1536,7 @@ XEngine.Runtime.Rendering.GTAOEffect.Stage:
     PostProcess：在所有渲染之后运行（色调映射、泛光、FXAA）。
 XEngine.Runtime.Rendering.GTAORendererFeature:
   summary: |-
-    将地面真实 AO 作为渲染器特性开关（URP SSAO 模式）。
+    将地面真实 AO 作为渲染器特性开关（SSAO 模式）。
     复用 <xref href="XEngine.Runtime.Rendering.GTAOEffect" data-throw-if-not-resolved="false"></xref>；仅在启用时请求前置通道的 Depth/Normal/(Motion)。
 XEngine.Runtime.Rendering.GTAORendererFeature.Create:
   summary: |-
@@ -1647,7 +1647,7 @@ XEngine.Runtime.Rendering.GpuStateSnapshot:
     通过遍历 <xref href="XEngine.Runtime.Rendering.FrameCapture" data-throw-if-not-resolved="false"></xref> 至某个叶节点事件重建的粘性 GPU 状态。
 XEngine.Runtime.Rendering.GpuStateSnapshot.ColorLoadAction:
   summary: |-
-    供 Unity 风格的 “Color Actions / Depth Actions” 行使用的派生附件动作。
+    供 “Color Actions / Depth Actions” 行使用的派生附件动作。
     Store 始终为 Store（引擎中不存在 DontCare/无内存附件）。
 XEngine.Runtime.Rendering.GpuStateSnapshot.PassClearColor:
   summary: |-
@@ -1661,7 +1661,7 @@ XEngine.Runtime.Rendering.HeightFogConstants.Color:
 XEngine.Runtime.Rendering.HeightFogPacking:
   summary: |-
     将 <xref href="XEngine.Runtime.Resources.Scene.HeightFogParams" data-throw-if-not-resolved="false"></xref> 打包进高度雾
-    着色器库读取的全局 uniform。对应 jws2 <code>GlobalParamSetterImpl_BRP.SetHeightFogParams</code>：
+    着色器库读取的全局 uniform。（高度雾参数由着色器库统一读取）：
     每相机的原点项（<code>density * 2^(-falloff * (cameraY - height))</code>）在
     CPU 上折算，使着色器只需沿视线积分。
 XEngine.Runtime.Rendering.HeightFogPacking.Evaluate(XEngine.Runtime.Rendering.HeightFogConstants@,XEngine.Vector.Float3,XEngine.Vector.Float3,XEngine.Vector.Float3):
@@ -1698,7 +1698,7 @@ XEngine.Runtime.Rendering.IRenderable.GetRenderingLayerMask:
     此渲染器属于哪些渲染层。独立于 <xref href="XEngine.Runtime.Rendering.IRenderable.GetLayer" data-throw-if-not-resolved="false"></xref>。
 XEngine.Runtime.Rendering.IRenderable.GetOwner:
   summary: |-
-    ★ M7 — 提交此可渲染对象所对应的场景对象（如果有的话）。渲染器向
+    提交此可渲染对象所对应的场景对象（如果有的话）。渲染器向
     管线移交的是轻量代理（每个子网格一个）而非自身，因此按对象工作的编辑器功能
     ——选中轮廓——需要一条回溯路径。没有场景所有者的可渲染对象（程序化绘制、UI 项）为 null。
 XEngine.Runtime.Rendering.IRenderable.GetPosition:
@@ -1772,7 +1772,7 @@ XEngine.Runtime.Rendering.IRenderableLight.GetForwardLightData:
     返回光源用于前向渲染的数据（位置、颜色、阴影数据等）
 XEngine.Runtime.Rendering.IUpscaler:
   summary: |-
-    与 Unity 7000.0.0b1 Core RP <code>IUpscaler</code> 对齐的统一超分后端契约。
+    统一超分后端契约。
     内置与插件超分器（STP、FSR 2/3、DLSS、XeSS、MetalFX）以稳定的序列化 ID 注册到
     <xref href="XEngine.Runtime.Rendering.UpscalerRegistry" data-throw-if-not-resolved="false"></xref>。
 XEngine.Runtime.Rendering.IUpscaler.CalculateJitter(System.Int32,System.Single,XEngine.Vector.Float2@,System.Boolean@):
@@ -2007,7 +2007,7 @@ XEngine.Runtime.Rendering.LightProbeVolume.SampleSH(XEngine.Vector.Float3):
     或该点位于探针凸包之外时，回退到最近的探针。
 XEngine.Runtime.Rendering.LightUnitUtils:
   summary: |-
-    与 Unity 7000.0.0b1 Core RP <code>LightUnitUtils</code> 对齐的光度学单位转换工具。
+    光度学单位转换工具。
 XEngine.Runtime.Rendering.LightUnitUtils.SphereSolidAngle:
   summary: |-
     完整球体的立体角（球面度）（<code>4 * pi</code>）。
@@ -2054,7 +2054,7 @@ XEngine.Runtime.Rendering.LodCrossFade.SignedFadeVisible(System.Single,System.In
     +f 保留阈值 &lt; f 的像素，-f 保留互补的像素。
 XEngine.Runtime.Rendering.LodCrossFadeMode:
   summary: |-
-    LOD 交叉淡入淡出（U17-M8）。模板位与 URP 17 CrossFadeStencilRef 一致（位 2–3）。
+    LOD 交叉淡入淡出。模板位占用位 2–3。
 XEngine.Runtime.Rendering.MotionBlurEffect:
   summary: |-
     使用运动矢量缓冲区的逐像素运动模糊。
@@ -2089,7 +2089,7 @@ XEngine.Runtime.Rendering.MotionBlurEffect.Stage:
     PostProcess：在所有渲染之后运行（色调映射、泛光、FXAA）。
 XEngine.Runtime.Rendering.MotionBlurVolumeComponent:
   summary: |-
-    可混合的运动模糊设置（M10）。
+    可混合的运动模糊设置。
 XEngine.Runtime.Rendering.MotionBlurVolumeComponent.Interp(XEngine.Runtime.Rendering.VolumeComponent,System.Single):
   summary: |-
     将 <code>this</code> 向 <code class="paramref">state</code> 按 <code class="paramref">interpFactor</code>（0–1）进行插值。
@@ -2113,14 +2113,14 @@ XEngine.Runtime.Rendering.OverlayRenderRegistry.HasLayers:
     至少注册了一个覆盖层时为 true。
 XEngine.Runtime.Rendering.PipelineAntialiasingMode:
   summary: |-
-    管线侧抗锯齿（M23）。None 保持 M1 的像素基线。
+    管线侧抗锯齿。None 保持初始的像素基线。
     MSAA 以原生分辨率渲染到真实的多重采样颜色+深度目标，并在透明物体之后解析为单采样目标（P3.3；不再提升内部缩放）。
     请求的采样数会被钳制到设备报告的能力，RHI 无法服务的配置回退到 1×——参见
     <xref href="XEngine.Runtime.Rendering.StandardRenderPipeline.GetEffectiveMsaaSampleCount(XEngine.Runtime.CameraClearFlags%2cSystem.Boolean)" data-throw-if-not-resolved="false"></xref>。
     TAA 注入现有的时间性效果，并在 <xref href="XEngine.Runtime.Rendering.StandardRenderPipelineAsset.RenderScale" data-throw-if-not-resolved="false"></xref> 低于 1 时进行上采样。
 XEngine.Runtime.Rendering.PipelineUpscalingFilter:
   summary: |-
-    空间 / 时间性超分器（U17-M3）。STP 复用现有的 TAA 历史路径；
+    空间 / 时间性超分器。STP 复用现有的 TAA 历史路径；
     FSR 以空间滤波器的形式记录（在 FSR 着色器落地之前为双线性）。Auto
     在原生缩放时选择 Linear，请求 TAA 或 STP 时选择 STP。
 XEngine.Runtime.Rendering.PropertyState.SetSrgbColor(System.String,XEngine.Vector.Color):
@@ -2173,7 +2173,7 @@ XEngine.Runtime.Rendering.QualitySettings:
   summary: |-
     播放器与编辑器预览层级的全局质量开关。
     编辑器通过 <xref href="XEngine.Runtime.Rendering.QualitySettings.ApplyEditorDefaults" data-throw-if-not-resolved="false"></xref> 初始化更轻的默认值（更小的阴影图集）。
-    每个层级还可以覆盖渲染管线资产（Unity 6.7 的每质量级 customRenderPipeline）；
+    每个层级还可以覆盖渲染管线资产；
     <xref href="XEngine.Runtime.Rendering.StandardPipelineAssignment" data-throw-if-not-resolved="false"></xref> 在其变化时解析“层级覆盖 → 图形默认”。
 XEngine.Runtime.Rendering.QualitySettings.PipelineOverrideFor(XEngine.Runtime.Rendering.QualitySettings.QualityTier):
   summary: |-
@@ -2228,7 +2228,7 @@ XEngine.Runtime.Rendering.QualitySettings.ColorSpace:
     使着色器和后处理在下一次绘制时观察到变化。
 XEngine.Runtime.Rendering.QualitySettings.PipelineOverride:
   summary: |-
-    当前层级的管线覆盖（Unity 6.7 的每层级 customRenderPipeline）。
+    当前层级的管线覆盖。
 XEngine.Runtime.Rendering.RTHandle:
   summary: |-
     感知缩放的相机渲染目标。在宽度、高度、深度和颜色格式匹配时跨
@@ -2262,13 +2262,13 @@ XEngine.Runtime.Rendering.RTHandle.MotionTexture:
     前置通道附件 1：运动（.rg）+ 粗糙度（.b）+ 金属度（.a）。
 XEngine.Runtime.Rendering.RTHandleNames:
   summary: |-
-    前向相机目标的稳定名称（M4）。Prepass 是现有的 MRT。
+    前向相机目标的稳定名称。Prepass 是现有的 MRT。
 XEngine.Runtime.Rendering.RTHandleNames.CameraPrepass:
   summary: |-
     统一前置通道：深度 + 视图空间法线 + 运动/粗糙度/金属度。
 XEngine.Runtime.Rendering.RTHandleNames.CameraOpaque:
   summary: |-
-    用于抓取 / 折射的不透明颜色副本（M7）。
+    用于抓取 / 折射的不透明颜色副本。
 XEngine.Runtime.Rendering.RTHandleNames.GBufferAlbedo:
   summary: |-
     延迟 GBuffer 的 albedo（线性 RGB）+ AO（A）。Deferred 时为附件 2。
@@ -2277,20 +2277,20 @@ XEngine.Runtime.Rendering.RTHandleNames.GBufferEmission:
     延迟 GBuffer 的自发光 RGB。Deferred 时为附件 3。
 XEngine.Runtime.Rendering.RTHandleNames.Light2D:
   summary: |-
-    2D 加法光照累积（M22）。
+    2D 加法光照累积。
 XEngine.Runtime.Rendering.RTHandleNames.Shadow2D:
   summary: |-
-    2D 阴影遮罩；白色表示无阴影（M22）。
+    2D 阴影遮罩；白色表示无阴影。
 XEngine.Runtime.Rendering.RTHandleNames.CameraResolve:
   summary: |-
-    视口矩形尺寸的 MSAA / TAA 解析目标（M23）。
+    视口矩形尺寸的 MSAA / TAA 解析目标。
 XEngine.Runtime.Rendering.RTHandleSystem:
   summary: |-
     每管线的相机目标。<xref href="XEngine.Runtime.Rendering.RTHandleSystem.SetReferenceSize(System.Int32%2cSystem.Int32)" data-throw-if-not-resolved="false"></xref> 是缩放后的相机像素尺寸
     （已包含 <xref href="XEngine.Runtime.Rendering.StandardRenderPipelineAsset.RenderScale" data-throw-if-not-resolved="false"></xref> × <xref href="XEngine.Runtime.Camera.RenderScale" data-throw-if-not-resolved="false"></xref>）。
 XEngine.Runtime.Rendering.RadialBlurVolumeComponent:
   summary: |-
-    屏幕径向模糊（jws2 RadialBlur.hlsl：沿中心光线 10 次采样）。
+    屏幕径向模糊（沿中心光线 10 次采样）。
 XEngine.Runtime.Rendering.RadialBlurVolumeComponent.Interp(XEngine.Runtime.Rendering.VolumeComponent,System.Single):
   summary: |-
     将 <code>this</code> 向 <code class="paramref">state</code> 按 <code class="paramref">interpFactor</code>（0–1）进行插值。
@@ -2349,8 +2349,8 @@ XEngine.Runtime.Rendering.RenderContext.AllowPostProcessAlphaOutput:
 XEngine.Runtime.Rendering.RenderGraph:
   summary: |-
     覆盖 <xref href="XEngine.Runtime.Rendering.RenderPass" data-throw-if-not-resolved="false"></xref> + 导入的 RTHandle + 瞬态别名纹理的 CommandBuffer DAG。
-    没有存活读取者的写入者会被剔除（M18）；存活生命周期不相交且描述符匹配的瞬态纹理
-    共享物理 GPU 槽位（URP 17.7 对齐）。每相机复用，稳态下零
+    没有存活读取者的写入者会被剔除；存活生命周期不相交且描述符匹配的瞬态纹理
+    共享物理 GPU 槽位。每相机复用，稳态下零
     逐帧分配。
 XEngine.Runtime.Rendering.RenderGraph.CreateTransientTexture(XEngine.Runtime.Rendering.RenderGraphTransientTextureDesc@):
   summary: |-
@@ -2377,20 +2377,20 @@ XEngine.Runtime.Rendering.RenderGraphImportedTexture:
     被 CopyColor / CopyDepth 写入、随后由通道采样的导入相机纹理。
 XEngine.Runtime.Rendering.RenderGraphPassKind:
   summary: |-
-    URP 17 的通道类型。Raster 是默认的 CommandBuffer 绘制路径；Compute 标记一次
+    RenderGraph 的通道类型。Raster 是默认的 CommandBuffer 绘制路径；Compute 标记一次
     dispatch；Unsafe 是一个未合并的原生通道（仅记录，不是 Graphite 编译器）。
 XEngine.Runtime.Rendering.RenderGraphResource:
   summary: |-
     <xref href="XEngine.Runtime.Rendering.RenderGraph" data-throw-if-not-resolved="false"></xref> 中纹理节点的索引。
 XEngine.Runtime.Rendering.RenderGraphTransientTextureDesc:
   summary: |-
-    RenderGraph 管理的瞬态纹理的描述符（URP 17.7 / Unity 7000.0.0b1 对齐）。
+    RenderGraph 管理的瞬态纹理的描述符。
     描述符相同且通道生命周期不重叠的瞬态纹理会在 <xref href="XEngine.Runtime.Rendering.RenderGraph.Compile" data-throw-if-not-resolved="false"></xref> 期间自动
     别名到同一个物理渲染目标槽位。
 XEngine.Runtime.Rendering.RenderPass:
   summary: |-
     <xref href="XEngine.Runtime.Rendering.ScriptableRenderer" data-throw-if-not-resolved="false"></xref> 队列中的一个工作单元。
-    M1 内置通道遵循现有的 CommandBuffer 提交边界，因此像素保持不变。
+    内置通道遵循现有的 CommandBuffer 提交边界，因此像素保持不变。
 XEngine.Runtime.Rendering.RenderPass.DisplayName:
   summary: |-
     可选的 UI / Frame Debugger 标签。为空时回退到类型名称。
@@ -2403,7 +2403,7 @@ XEngine.Runtime.Rendering.RenderPass.Input:
 XEngine.Runtime.Rendering.RenderPassEvent:
   summary: |-
     <xref href="XEngine.Runtime.Rendering.RenderPass" data-throw-if-not-resolved="false"></xref> 执行的有序注入点。
-    数值间隙为 <code>RendererFeature</code> 注入（M2）留出空间，无需重新编号。
+    数值间隙为 <code>RendererFeature</code> 注入留出空间，无需重新编号。
 XEngine.Runtime.Rendering.RenderPassEvent.AfterRenderingGbuffer:
   summary: |-
     延迟光照累积（GBuffer 之后，AfterOpaques 效果之前）。
@@ -2504,16 +2504,16 @@ XEngine.Runtime.Rendering.RenderStats.Frame.ExecutedPasses:
     本帧其 <xref href="XEngine.Runtime.Rendering.RenderPass.Execute(XEngine.Runtime.Rendering.ScriptableRenderContext)" data-throw-if-not-resolved="false"></xref> 运行过的通道数量。
 XEngine.Runtime.Rendering.RenderStats.Frame.CulledGraphPasses:
   summary: |-
-    因为没有存活通道读取其写入而被剔除的 RenderGraph 节点（M18）。
+    因为没有存活通道读取其写入而被剔除的 RenderGraph 节点。
 XEngine.Runtime.Rendering.RenderStats.Frame.RenderGraphAliasedTargets:
   summary: |-
-    别名到复用物理 GPU 槽位的瞬态 RenderGraph 纹理数量（URP 17.7 对齐）。
+    别名到复用物理 GPU 槽位的瞬态 RenderGraph 纹理数量。
 XEngine.Runtime.Rendering.RenderStats.Frame.CopyColorPasses:
   summary: |-
-    按需的不透明颜色副本（M7）。
+    按需的不透明颜色副本。
 XEngine.Runtime.Rendering.RenderStats.Frame.CopyDepthPasses:
   summary: |-
-    按需的深度绑定/副本（M7）。
+    按需的深度绑定/副本。
 XEngine.Runtime.Rendering.RenderStats.Frame.GiAlbedoPasses:
   summary: |-
     实时 GI albedo 捕获几何通道（前向路径，实时 GI 激活时）。
@@ -2537,7 +2537,7 @@ XEngine.Runtime.Rendering.RenderStats.Frame.RTHandleReleases:
     RTHandle 释放次数（调整大小、未使用的前置通道或设备关闭）。
 XEngine.Runtime.Rendering.RenderStats.Frame.OverdrawProxy:
   summary: |-
-    CPU 过度绘制代理：超出所绘对象数之外的额外颜色绘制调用（M20）。
+    CPU 过度绘制代理：超出所绘对象数之外的额外颜色绘制调用。
 XEngine.Runtime.Rendering.RenderStats.Frame.ShadowCascades:
   summary: |-
     本帧上传的方向光阴影级联数量（无方向光阴影时为 0）。
@@ -2684,7 +2684,7 @@ XEngine.Runtime.Rendering.RenderableSortKey.MaskSortBias:
     <code>+2</code> = 自定义范围遮罩退出（紧随前边界）。
 XEngine.Runtime.Rendering.Renderer2D:
   summary: |-
-    2D 渲染器（M22）。StandardRenderPipeline 入队与 Forward 相同的 7 个内置事件；
+    2D 渲染器。StandardRenderPipeline 入队与 Forward 相同的 7 个内置事件；
     此类型负责 Light2D 累积、逐光源 2D 阴影体积和 sprite-lit 全局量。
     不使用 LightBVH 或 3D 阴影图集。
 XEngine.Runtime.Rendering.RendererFeature:
@@ -2704,7 +2704,7 @@ XEngine.Runtime.Rendering.RendererFeature.InputRequirements:
     没有入队额外通道也会合并（仅靠 ConfigureInput 也能运行 CopyColor）。
 XEngine.Runtime.Rendering.RendererKind:
   summary: |-
-    <xref href="XEngine.Runtime.Rendering.StandardRenderData" data-throw-if-not-resolved="false"></xref> 选择哪个内置渲染器（M22）。Standard 是 3D
+    <xref href="XEngine.Runtime.Rendering.StandardRenderData" data-throw-if-not-resolved="false"></xref> 选择哪个内置渲染器。Standard 是 3D
     Forward/Deferred 路径；Renderer2D 用 Light2D（而非 LightBVH）照亮 sprite。按值序列化，
     因此重命名成员（先是 Universal，然后 Common，现在是 Standard）从未影响既有资产。
 XEngine.Runtime.Rendering.RenderingData.DisplayGizmos:
@@ -2724,11 +2724,11 @@ XEngine.Runtime.Rendering.RenderingData.DebugView:
     场景视图绘制模式（参见 <xref href="XEngine.Runtime.Rendering.DebugViewMode" data-throw-if-not-resolved="false"></xref>）。
 XEngine.Runtime.Rendering.RenderingData.SelectionOutlineTargets:
   summary: |-
-    ★ M7 — 需要环绕选中轮廓的 GameObject（编辑器场景视图）。null 或空
+    需要环绕选中轮廓的 GameObject（编辑器场景视图）。null 或空
     会完全跳过轮廓通道，因此玩家路径零开销。
 XEngine.Runtime.Rendering.RenderingData.SelectionOutlineColor:
   summary: |-
-    该轮廓的颜色。默认为 Unity 的选中橙色。
+    该轮廓的颜色。默认为选中橙色。
 XEngine.Runtime.Rendering.RenderingData.StackShareColor:
   summary: |-
     堆栈中的 Overlay 相机：复用 Base 的颜色目标（不要清除它）。
@@ -2756,12 +2756,12 @@ XEngine.Runtime.Rendering.RenderingDebugSnapshot:
     不是 GPU 过度绘制视图——<xref href="XEngine.Runtime.Rendering.RenderingDebugSnapshot.OverdrawProxy" data-throw-if-not-resolved="false"></xref> 是超出所绘对象数的额外颜色绘制。
 XEngine.Runtime.Rendering.RenderingDebugger:
   summary: |-
-    为 M20 捕获通道列表、Features、RTHandle、光照和 Volume 栈。
+    捕获通道列表、Features、RTHandle、光照和 Volume 栈。
 XEngine.Runtime.Rendering.RenderingPath:
   summary: |-
-    Standard 3D 渲染器的不透明路径（M21 / U17-M1）。Forward 是默认；Deferred 写入
-    GBuffer 然后累积 LightBVH 光照。ForwardPlus / DeferredPlus 是 URP 17 的聚簇命名——
-    XEngine 仍使用 LightBVH（而非 Unity 的 tile+Z-bin）。透明物体保持 Forward。Overlay
+    Standard 3D 渲染器的不透明路径。Forward 是默认；Deferred 写入
+    GBuffer 然后累积 LightBVH 光照。ForwardPlus / DeferredPlus 是聚簇光照路径的命名——
+    XEngine 仍使用 LightBVH（而非 tile+Z-bin）。透明物体保持 Forward。Overlay
     堆叠在 Deferred 和 DeferredPlus 上禁用。当 <xref href="XEngine.Runtime.Rendering.RendererKind" data-throw-if-not-resolved="false"></xref> 为
     <xref href="XEngine.Runtime.Rendering.RendererKind.Renderer2D" data-throw-if-not-resolved="false"></xref> 时忽略。
 XEngine.Runtime.Rendering.SMAAEffect:
@@ -2879,7 +2879,7 @@ XEngine.Runtime.Rendering.SceneLightSystem.NeedsShadowAtlas:
     和/或任何选中的局部阴影投射体）。空场景跳过 4K/8K 深度清除。
 XEngine.Runtime.Rendering.ScreenEffectsEffect:
   summary: |-
-    单通道战斗 &amp; 2D 相机屏幕效果：径向模糊（jws2 RadialBlur）、受击闪光、
+    单通道战斗 &amp; 2D 相机屏幕效果：径向模糊、受击闪光、
     黑屏、灰度、电影黑边、亮度/对比度/Gamma 和照片滤镜
     （Colorful FX 公式）、RGB 故障（遮罩或扫描线）以及径向扭曲失真。
     通过 <xref href="XEngine.Runtime.Rendering.RadialBlurVolumeComponent" data-throw-if-not-resolved="false"></xref>、<xref href="XEngine.Runtime.Rendering.ScreenFadeVolumeComponent" data-throw-if-not-resolved="false"></xref>
@@ -2898,11 +2898,11 @@ XEngine.Runtime.Rendering.ScreenEffectsEffect.OnDisable:
     材质、持久 RenderTexture 或着色器程序句柄。
 XEngine.Runtime.Rendering.ScreenFadeVolumeComponent:
   summary: |-
-    战斗屏幕淡变：受击闪光、黑屏（jws2 _DarkScreen）、灰度（ENABLEGRAY）
+    战斗屏幕淡变：受击闪光、黑屏（<code>_DarkScreen</code>）、灰度（ENABLEGRAY）
     和电影黑边（ENABLESCREENCLIPAREA）。
 XEngine.Runtime.Rendering.ScreenFadeVolumeComponent.OverrideLetterbox:
   summary: |-
-    黑边条高度占每侧屏幕的比例（jws2 使用 0.15）。
+    黑边条高度占每侧屏幕的比例（常用取值 0.15）。
 XEngine.Runtime.Rendering.ScreenFadeVolumeComponent.Interp(XEngine.Runtime.Rendering.VolumeComponent,System.Single):
   summary: |-
     将 <code>this</code> 向 <code class="paramref">state</code> 按 <code class="paramref">interpFactor</code>（0–1）进行插值。
@@ -2992,7 +2992,7 @@ XEngine.Runtime.Rendering.ScreenSpaceGlobalIlluminationRendererFeature.AddRender
     快照与颜色目标稍后由内置的 setup/color 通道填充。
 XEngine.Runtime.Rendering.ScreenSpaceLensFlareVolumeComponent:
   summary: |-
-    屏幕空间镜头光晕（U17-M6）。在专用光晕着色器落地之前仅为设置数据。
+    屏幕空间镜头光晕。在专用光晕着色器落地之前仅为设置数据。
 XEngine.Runtime.Rendering.ScreenSpaceLensFlareVolumeComponent.Interp(XEngine.Runtime.Rendering.VolumeComponent,System.Single):
   summary: |-
     将 <code>this</code> 向 <code class="paramref">state</code> 按 <code class="paramref">interpFactor</code>（0–1）进行插值。
@@ -3091,18 +3091,18 @@ XEngine.Runtime.Rendering.ScriptableRenderContext:
 XEngine.Runtime.Rendering.ScriptableRenderPassInput:
   summary: |-
     <xref href="XEngine.Runtime.Rendering.RenderPass" data-throw-if-not-resolved="false"></xref> 或 <xref href="XEngine.Runtime.Rendering.RendererFeature" data-throw-if-not-resolved="false"></xref> 需要的相机输入。
-    只有存在消费者时才会运行 CopyColor / CopyDepth 和统一前置通道（M7）。
+    只有存在消费者时才会运行 CopyColor / CopyDepth 和统一前置通道。
 XEngine.Runtime.Rendering.ScriptableRenderer:
   summary: |-
-    有序的通道执行器。M1 使用复用的列表和插入排序（稳定，无 LINQ）。
-    M18 将队列加上可剔除的 CopyColor/CopyDepth 编译为 CommandBuffer DAG。
+    有序的通道执行器。使用复用的列表和插入排序（稳定，无 LINQ）。
+    将队列加上可剔除的 CopyColor/CopyDepth 编译为 CommandBuffer DAG。
 XEngine.Runtime.Rendering.ScriptableRenderer.CopyEnqueuedEvents(System.Span{XEngine.Runtime.Rendering.RenderPassEvent}):
   summary: |-
     将已入队的事件复制到 <code class="paramref">destination</code>；返回写入的数量。
 XEngine.Runtime.Rendering.ShaderConfig:
   summary: |-
     由 C#、GLSL 和 HLSL/Slang 共享的编译期着色器容量开关。
-    保持 <code>Assets/Defaults/ShaderLibrary/ShaderConfig.{glsl,hlsl}</code> 同步（M12）。
+    保持 <code>Assets/Defaults/ShaderLibrary/ShaderConfig.{glsl,hlsl}</code> 同步。
 XEngine.Runtime.Rendering.ShaderConfig.MaxShadowCasters:
   summary: |-
     单帧内可以持有阴影图集槽位的局部光源（点光 + 聚光）数量。
@@ -3175,12 +3175,12 @@ XEngine.Runtime.Rendering.ShaderGraphCompiler:
     SLANGPROGRAM。Lit 目标使用现有的 LightBVH 前向光照 include。
 XEngine.Runtime.Rendering.ShaderGraphNodeLibrary:
   summary: |-
-    Shader Graph 节点目录（M25）。编译器和编辑器共享这些类型名称。
-    Master stack 端口遵循 URP Vertex/Fragment：Position 为物体空间；Smoothness
+    Shader Graph 节点目录。编译器和编辑器共享这些类型名称。
+    Master stack 端口遵循 Vertex/Fragment 约定：Position 为物体空间；Smoothness
     针对 LightBVH <code>CalculateForwardLighting</code> 反转为 roughness。
 XEngine.Runtime.Rendering.ShaderGraphNodeLibrary.GetPorts(System.String,System.Collections.Generic.List{System.String},System.Collections.Generic.List{System.String}):
   summary: |-
-    为编辑器 NodeGraph（M26）填充输入/输出端口 id。
+    为编辑器 NodeGraph 填充输入/输出端口 id。
 XEngine.Runtime.Rendering.ShaderGraphProperty.Attributes:
   summary: |-
     写在声明之前的方括号特性，例如 “HDR” 或 “Toggle(_FEATURE_ON)”。
@@ -3196,7 +3196,7 @@ XEngine.Runtime.Rendering.ShaderGraphSourceCompiler:
 XEngine.Runtime.Rendering.ShaderLibrary:
   summary: |-
     <code>Assets/Defaults</code> 下供前向着色器和 Shader Graph
-    编译器使用的规范 include 名称（M24）。解析器会从程序块追加 <code>.glsl</code> 或 <code>.hlsl</code>。
+    编译器使用的规范 include 名称。解析器会从程序块追加 <code>.glsl</code> 或 <code>.hlsl</code>。
 XEngine.Runtime.Rendering.ShaderLibrary.ForwardLitGlslIncludes:
   summary: |-
     GLSL 前向受光栈（Standard / Terrain / Grass 的 OpenGL 路径）。
@@ -3209,7 +3209,7 @@ XEngine.Runtime.Rendering.ShaderStripFeature:
 XEngine.Runtime.Rendering.ShaderStripKeywords:
   summary: |-
     由可选 Standard 管线 Feature 拥有的关键字。当匹配的 Feature 缺失或禁用时，
-    播放器构建收集会丢弃启用这些关键字的变体（M19）。
+    播放器构建收集会丢弃启用这些关键字的变体。
 XEngine.Runtime.Rendering.ShaderVariantStripper:
   summary: |-
     从 <xref href="XEngine.Runtime.Rendering.StandardRenderPipelineAsset" data-throw-if-not-resolved="false"></xref> + 启用的 <xref href="XEngine.Runtime.Rendering.RendererFeature" data-throw-if-not-resolved="false"></xref> 预过滤着色器变体。
@@ -3329,7 +3329,7 @@ XEngine.Runtime.Rendering.Shaders.ShaderAttribute:
     （<xref href="XEngine.Runtime.Rendering.Shaders.ShaderAttribute.Arguments" data-throw-if-not-resolved="false"></xref> 对 <code>[HDR]</code> 风格的标志为空）。
 XEngine.Runtime.Rendering.Shaders.ShaderAttribute.TryGetFloat(System.Int32,System.Single@):
   summary: |-
-    将参数 <code class="paramref">index</code> 作为浮点数获取；Unity 的 drawer 参数遵循
+    将参数 <code class="paramref">index</code> 作为浮点数获取；drawer 参数遵循
     “可解析时为浮点数，否则为字符串”。
 XEngine.Runtime.Rendering.Shaders.ShaderColorEncoding:
   summary: |-
@@ -3359,7 +3359,7 @@ XEngine.Runtime.Rendering.Shaders.ShaderPass.GetStateProperty(XEngine.Runtime.Re
 XEngine.Runtime.Rendering.Shaders.ShaderPass.ResolveState(XEngine.Runtime.Resources.Material):
   summary: |-
     此通道的渲染状态，其绑定的键从 <code class="paramref">material</code> 读取：材质设置该属性时用材质的
-    值，否则用着色器默认值。数字遵循 Unity 的枚举（CullMode、
+    值，否则用着色器默认值。数字遵循标准渲染状态枚举值（CullMode、
     BlendMode、CompareFunction、StencilOp、ColorMask）。没有绑定键的通道直接返回 <xref href="XEngine.Runtime.Rendering.Shaders.ShaderPass.State" data-throw-if-not-resolved="false"></xref>
     而不查看材质；解析后的状态会针对材质的 uniform 状态哈希进行缓存。
 XEngine.Runtime.Rendering.Shaders.ShaderPass.Dispose:
@@ -3433,7 +3433,7 @@ XEngine.Runtime.Rendering.Shaders.ShaderProperty.Attributes:
   summary: |-
     声明之前的原始方括号特性，例如 <code>"HDR"</code>、
     <code>"Toggle(_RIM_ON)"</code>、<code>"Header(Main Light)"</code>。原样保留，使检查器可以
-    应用 Unity 兼容的装饰器和 drawer；参见 <xref href="XEngine.Runtime.Rendering.Shaders.ShaderPropertyAttributes" data-throw-if-not-resolved="false"></xref>。
+    应用兼容的装饰器和 drawer；参见 <xref href="XEngine.Runtime.Rendering.Shaders.ShaderPropertyAttributes" data-throw-if-not-resolved="false"></xref>。
     仅在非空时写入，因此没有特性的着色器保持其缓存文本。
 XEngine.Runtime.Rendering.Shaders.ShaderProperty.Range:
   summary: |-
@@ -3445,7 +3445,7 @@ XEngine.Runtime.Rendering.Shaders.ShaderProperty.HasRange:
 XEngine.Runtime.Rendering.Shaders.ShaderProperty.ScaleOffsetSuffix:
   summary: |-
     追加到纹理属性名之后的后缀，表示其平铺/偏移向量
-    （<code>xy</code> = 平铺，<code>zw</code> = 偏移），对应 Unity 的 <code>_MainTex_ST</code>。
+    （<code>xy</code> = 平铺，<code>zw</code> = 偏移）。
 XEngine.Runtime.Rendering.Shaders.ShaderProperty.HasAttribute(System.String):
   summary: |-
     声明之前存在此名称的方括号特性时为 true
@@ -3459,7 +3459,7 @@ XEngine.Runtime.Rendering.Shaders.ShaderProperty.IsHdr:
     创作 UI 提示；独立于颜色空间编码和 uniform 值。
 XEngine.Runtime.Rendering.Shaders.ShaderPropertyAttributes:
   summary: |-
-    对存储在 <xref href="XEngine.Runtime.Rendering.Shaders.ShaderProperty.Attributes" data-throw-if-not-resolved="false"></xref> 中的方括号特性的 Unity 兼容读取。
+    对存储在 <xref href="XEngine.Runtime.Rendering.Shaders.ShaderProperty.Attributes" data-throw-if-not-resolved="false"></xref> 中的方括号特性的兼容读取。
     着色器解析器保留原始文本；此类解析名称、参数及其选择的 drawer。
     供材质检查器和着色器创作工具使用，绝不在帧循环中使用。
 XEngine.Runtime.Rendering.Shaders.ShaderPropertyAttributes.SplitArguments(System.String):
@@ -3471,15 +3471,14 @@ XEngine.Runtime.Rendering.Shaders.ShaderPropertyAttributes.TryFind(XEngine.Runti
     第一个此名称的特性（按序数、忽略大小写）。
 XEngine.Runtime.Rendering.Shaders.ShaderPropertyAttributes.IsDrawerApplicable(XEngine.Runtime.Rendering.Shaders.ShaderProperty,XEngine.Runtime.Rendering.Shaders.ShaderPropertyDrawerKind):
   summary: |-
-    该 drawer 是否完全适用于此属性。Unity 对其他组合会显示警告
-    框；检查器在此时用普通字段替代绘制。
+    该 drawer 是否完全适用于此属性。不适用时，检查器用普通字段替代绘制。
 XEngine.Runtime.Rendering.Shaders.ShaderPropertyAttributes.GetToggleKeyword(XEngine.Runtime.Rendering.Shaders.ShaderProperty,System.Boolean@):
   summary: |-
     开关写入的关键字。<code>[ToggleOff]</code> 的 <code class="paramref">enabledWhenZero</code> 为 true。
     <code>[ToggleUI]</code> 返回 null，它不写关键字。
 XEngine.Runtime.Rendering.Shaders.ShaderPropertyAttributes.GetKeywordEnumKeyword(System.String,System.String):
   summary: |-
-    <code>[KeywordEnum]</code> 选项拥有的关键字。Unity 的 MaterialKeywordEnumDrawer 将其命名为
+    <code>[KeywordEnum]</code> 选项拥有的关键字，命名为
     “<code>property_option</code>”，空格替换为下划线并全部大写。
 XEngine.Runtime.Rendering.Shaders.ShaderPropertyAttributes.TryGetEnumOptions(XEngine.Runtime.Rendering.Shaders.ShaderProperty,System.Collections.Generic.IReadOnlyList{XEngine.Runtime.Rendering.Shaders.ShaderEnumOption}@):
   summary: |-
@@ -3488,10 +3487,10 @@ XEngine.Runtime.Rendering.Shaders.ShaderPropertyAttributes.TryGetEnumOptions(XEn
     参数不构成有效列表时返回 false。
 XEngine.Runtime.Rendering.Shaders.ShaderPropertyAttributes.TryGetPower(XEngine.Runtime.Rendering.Shaders.ShaderProperty,System.Single@):
   summary: |-
-    <code>[Power(n)]</code> 的指数；参数缺失时 Unity 忽略该 drawer。
+    <code>[Power(n)]</code> 的指数；参数缺失时忽略该 drawer。
 XEngine.Runtime.Rendering.Shaders.ShaderPropertyAttributes.GetSpace(XEngine.Runtime.Rendering.Shaders.ShaderProperty):
   summary: |-
-    <code>[Space(n)]</code> 的高度；Unity 默认为 6。
+    <code>[Space(n)]</code> 的高度；默认为 6。
 XEngine.Runtime.Rendering.Shaders.ShaderPropertyAttributes.GetTextAreaLines(XEngine.Runtime.Rendering.Shaders.ShaderProperty):
   summary: |-
     <code>[TextArea(n)]</code> 预留的行数；0 保持单行字段。
@@ -3550,7 +3549,7 @@ XEngine.Runtime.Rendering.ShadowCaster2DSystem:
     活动的 <xref href="XEngine.Runtime.ShadowCaster2D" data-throw-if-not-resolved="false"></xref> 列表。无 LINQ、无逐帧分配；2D 阴影通道直接索引此列表。
 XEngine.Runtime.Rendering.ShadowCastingMode:
   summary: |-
-    与 Unity 兼容的逐渲染器阴影投射策略。
+    逐渲染器的阴影投射策略。
 XEngine.Runtime.Rendering.ShadowCastingMode.Off:
   summary: |-
     从不投射阴影。
@@ -3566,13 +3565,13 @@ XEngine.Runtime.Rendering.ShadowCastingMode.ShadowsOnly:
 XEngine.Runtime.Rendering.SoftShadowQuality:
   summary: |-
     全局软阴影 PCF 内核。独立于逐光源 <xref href="XEngine.Runtime.ShadowQuality" data-throw-if-not-resolved="false"></xref> 的 Hard/Soft。
-    Medium 匹配 M17 之前的 8 采样点旋转 Poisson 圆盘。
+    Medium 匹配 8 采样点旋转 Poisson 圆盘。
 XEngine.Runtime.Rendering.SoftShadowQualityUtil:
   summary: |-
     <xref href="XEngine.Runtime.Rendering.SoftShadowQuality" data-throw-if-not-resolved="false"></xref> 的采样点数和世界半径缩放。
 XEngine.Runtime.Rendering.SortingLayer:
   summary: |-
-    项目级命名 2D 排序层注册表（Unity 兼容 API）。
+    项目级命名 2D 排序层注册表。
     层 <code>0</code> 始终为 <code>"Default"</code>。任何未注册的原始整数 ID 会回退到
     其整数值本身作为顺序，因此旧式数字层索引可以无缝继续工作。
 XEngine.Runtime.Rendering.SortingLayer.GetLayerValueFromID(System.Int32):
@@ -3681,7 +3680,7 @@ XEngine.Runtime.Rendering.SpriteInstanceRecord:
     保留式 2D 收集列表中的一个 sprite 实例。
 XEngine.Runtime.Rendering.SpriteMaskInteraction:
   summary: |-
-    供 <xref href="XEngine.Runtime.SpriteRenderer" data-throw-if-not-resolved="false"></xref> 和其他 2D 渲染器使用的 Unity 兼容 2D 遮罩交互模式。
+    供 <xref href="XEngine.Runtime.SpriteRenderer" data-throw-if-not-resolved="false"></xref> 和其他 2D 渲染器使用的 2D 遮罩交互模式。
 XEngine.Runtime.Rendering.SpriteMaskInteraction.None:
   summary: |-
     渲染器不受 <xref href="XEngine.Runtime.SpriteMask" data-throw-if-not-resolved="false"></xref> 组件影响。
@@ -3697,13 +3696,13 @@ XEngine.Runtime.Rendering.SpriteRendererRegistry:
     <xref href="XEngine.Runtime.Rendering.SpriteBatchRenderable" data-throw-if-not-resolved="false"></xref> 绘制。紧致网格和 Sliced/Tiled 保持传统网格路径。
 XEngine.Runtime.Rendering.StandardRenderData:
   summary: |-
-    Standard 管线的每渲染器设置（M3；即 “..._Renderer.renderer” 文件
+    Standard 管线的每渲染器设置（即 “..._Renderer.renderer” 文件
     携带的资产）。<xref href="XEngine.Runtime.Rendering.StandardRenderData.RendererFeatures" data-throw-if-not-resolved="false"></xref> 随
     资产一起序列化，并被使用它的每个 <xref href="XEngine.Runtime.Rendering.StandardRenderPipeline" data-throw-if-not-resolved="false"></xref> 采用；代码也可以调用
     <xref href="XEngine.Runtime.Rendering.StandardRenderPipeline.AddRendererFeature(XEngine.Runtime.Rendering.RendererFeature)" data-throw-if-not-resolved="false"></xref>。
 XEngine.Runtime.Rendering.StandardRenderData.DepthPriming:
   summary: |-
-    为 M4+ 的深度预渲染（depth priming）保留。未使用时无害。
+    为深度预渲染（depth priming）保留。未使用时无害。
 XEngine.Runtime.Rendering.StandardRenderData.RenderingPath:
   summary: |-
     Forward / Deferred / ForwardPlus / DeferredPlus。可通过 <code>.renderer</code> 上的 Echo 修补。
@@ -3713,10 +3712,10 @@ XEngine.Runtime.Rendering.StandardRenderData.Kind:
     Standard 3D（默认）或 2D sprite 光照。可通过 <code>.renderer</code> 上的 Echo 修补。
 XEngine.Runtime.Rendering.StandardRenderData.LodCrossFade:
   summary: |-
-    None（默认）/ Dither / Stencil LOD 交叉淡入淡出（U17-M8）。
+    None（默认）/ Dither / Stencil LOD 交叉淡入淡出。
 XEngine.Runtime.Rendering.StandardRenderData.RendererFeatures:
   summary: |-
-    序列化的渲染器特性（Unity 的 ScriptableRendererData.rendererFeatures）。
+    序列化的渲染器特性。
 XEngine.Runtime.Rendering.StandardRenderData.OnValidate:
   summary: |-
     由编辑器在资产被修改并保存时以及首次加载时调用。重写它以
@@ -3737,7 +3736,7 @@ XEngine.Runtime.Rendering.StandardRenderPipelineAsset.UpscalingFilter:
     Auto（默认）/ Linear / Point / FSR / STP。可通过 Echo 修补。独立于 MSAA。
 XEngine.Runtime.Rendering.StandardRenderPipelineAsset.AllowPostProcessAlphaOutput:
   summary: |-
-    <xref href="XEngine.Runtime.Rendering.StandardRenderPipelineAsset.Hdr" data-throw-if-not-resolved="false"></xref> 开启时，在后处理中保留目标 alpha（U17-M10）。
+    <xref href="XEngine.Runtime.Rendering.StandardRenderPipelineAsset.Hdr" data-throw-if-not-resolved="false"></xref> 开启时，在后处理中保留目标 alpha。
 XEngine.Runtime.Rendering.StandardRenderPipelineAsset.SnapMsaaSamples(System.Int32):
   summary: |-
     将请求的 MSAA 采样数对齐到 2、4 或 8。
@@ -3747,33 +3746,30 @@ XEngine.Runtime.Rendering.StandardRenderPipelineAsset.OnValidate:
     验证或规范化序列化字段并重新计算派生状态。
 XEngine.Runtime.Rendering.StandardRenderPipelineGlobalSettings:
   summary: |-
-    项目级 Standard 管线全局设置（与承担相同角色的 Unity 资产对齐，
-    <code>UniversalRenderPipelineGlobalSettings</code>），由项目模板播种在 Assets 根目录，
+    项目级 Standard 管线全局设置，由项目模板播种在 Assets 根目录，
     并从 Graphics.yaml 引用。
     集中了播放器构建收集期查询的着色器变体剔除开关；
     缺失/未分配资产时保持每个引擎默认行为不变（旧项目
-    按从前一样精确剔除）。刻意不设 CreateAssetMenu——Unity 只通过
-    模板/包创建它，从不手动创建。
+    按从前一样精确剔除）。刻意不设 CreateAssetMenu——它只通过
+    模板/包创建，从不手动创建。
 XEngine.Runtime.Rendering.StandardRenderPipelineGlobalSettings.ExportShaderVariants:
   summary: |-
-    为 false 时完全跳过播放器构建的着色器变体收集（Unity 的 m_ExportShaderVariants）。
+    为 false 时完全跳过播放器构建的着色器变体收集。
 XEngine.Runtime.Rendering.StandardRenderPipelineGlobalSettings.StripUnusedVariants:
   summary: |-
-    为 false 时在收集期间保留每个着色器和关键字（Unity 的 m_StripUnusedVariants）。
+    为 false 时在收集期间保留每个着色器和关键字。
 XEngine.Runtime.Rendering.StandardRenderPipelineGlobalSettings.StripDebugVariants:
   summary: |-
-    剔除仅调试的着色器变体（Unity 的 m_StripDebugVariants）。为 Unity 6.7
-    序列化对齐而记录；XEngine 的调试视图是 uniform 分支而非变体，因此尚无
+    剔除仅调试的着色器变体。XEngine 的调试视图是 uniform 分支而非变体，因此尚无
     剔除分支。
 XEngine.Runtime.Rendering.StandardRenderPipelineGlobalSettings.StripUnusedPostProcessingVariants:
   summary: |-
-    剔除未使用的后处理变体（Unity 的 m_StripUnusedPostProcessingVariants）。
-    为对齐而记录；XEngine 后处理是效果驱动的（没有 PP 着色器变体），
+    剔除未使用的后处理变体。XEngine 后处理是效果驱动的（没有 PP 着色器变体），
     因此尚无剔除分支。
 XEngine.Runtime.Rendering.StandardRenderPipelineGlobalSettings.Strip2DUnusedVariants:
   summary: |-
     为 false 时，即使没有活动的 Renderer2D 也保留 2D 渲染器着色器
-    （SpriteLit / Light2D / Shadow2D）（Unity 的 m_Strip2DUnusedVariants，默认关闭）。缺失设置资产时保持
+    （SpriteLit / Light2D / Shadow2D）。缺失设置资产时保持
     有设置之前的行为：按 Renderer2D 特性掩码剔除。
 XEngine.Runtime.Rendering.StandardRenderPipelineGlobalSettings.ShaderVariantLogLevel:
   summary: |-
@@ -3963,7 +3959,7 @@ XEngine.Runtime.Rendering.TemporalSpatialUpscaler.ReactiveMaskSource:
     反应遮罩输入的源通道，或 <xref href="XEngine.Runtime.Rendering.ReactiveMaskSource.None" data-throw-if-not-resolved="false"></xref>。
 XEngine.Runtime.Rendering.TonemapVolumeComponent:
   summary: |-
-    可混合的色调映射器设置（M10）。
+    可混合的色调映射器设置。
 XEngine.Runtime.Rendering.TonemapVolumeComponent.Interp(XEngine.Runtime.Rendering.VolumeComponent,System.Single):
   summary: |-
     将 <code>this</code> 向 <code class="paramref">state</code> 按 <code class="paramref">interpFactor</code>（0–1）进行插值。
@@ -4012,7 +4008,7 @@ XEngine.Runtime.Rendering.UpscalerRegistry.GetSupportedUpscalers(System.Collecti
     用此设备上受支持的所有已注册超分器填充 <code class="paramref">destination</code>。
 XEngine.Runtime.Rendering.UpscalerResolutionConstraint:
   summary: |-
-    超分器如何约束管线的渲染分辨率（Unity 7000.0.0b1 Core RP 对齐）。
+    超分器如何约束管线的渲染分辨率。
 XEngine.Runtime.Rendering.UpscalerResolutionConstraint.None:
   summary: |-
     无约束：管线自由驱动渲染分辨率。
@@ -4024,14 +4020,13 @@ XEngine.Runtime.Rendering.UpscalerResolutionConstraint.Range:
     有界：管线将动态渲染分辨率钳制到 <code>[MinResolution, MaxResolution]</code>。
 XEngine.Runtime.Rendering.UpscalerResolutionInfo:
   summary: |-
-    由 <xref href="XEngine.Runtime.Rendering.IUpscaler" data-throw-if-not-resolved="false"></xref> 针对给定显示分辨率和选项报告的分辨率边界
-    （Unity 7000.0.0b1 <code>UpscalerResolutionInfo</code> 对齐）。
+    由 <xref href="XEngine.Runtime.Rendering.IUpscaler" data-throw-if-not-resolved="false"></xref> 针对给定显示分辨率和选项报告的分辨率边界。
 XEngine.Runtime.Rendering.UpscalerResolutionInfo.ResolveRenderResolution(XEngine.Vector.Int2):
   summary: |-
     在给定管线请求分辨率的情况下解析有效渲染分辨率。
 XEngine.Runtime.Rendering.UpscalerResolutionMode:
   summary: |-
-    选择如何确定超分器的渲染分辨率（Unity 7000.0.0b1 Core RP 对齐）。
+    选择如何确定超分器的渲染分辨率。
 XEngine.Runtime.Rendering.UpscalerResolutionMode.QualityMode:
   summary: |-
     超分器的质量预设固定一个确定的渲染分辨率。
@@ -4040,7 +4035,7 @@ XEngine.Runtime.Rendering.UpscalerResolutionMode.CustomScaling:
     管线驱动渲染缩放 / DRS，超分器仅在受支持的边界内钳制。
 XEngine.Runtime.Rendering.VignetteVolumeComponent:
   summary: |-
-    可混合的晕影（vignette）（M10）。驱动 <xref href="XEngine.Runtime.Rendering.CinematicEffects" data-throw-if-not-resolved="false"></xref> 的晕影 uniform。
+    可混合的晕影（vignette）。驱动 <xref href="XEngine.Runtime.Rendering.CinematicEffects" data-throw-if-not-resolved="false"></xref> 的晕影 uniform。
 XEngine.Runtime.Rendering.VignetteVolumeComponent.Interp(XEngine.Runtime.Rendering.VolumeComponent,System.Single):
   summary: |-
     将 <code>this</code> 向 <code class="paramref">state</code> 按 <code class="paramref">interpFactor</code>（0–1）进行插值。
@@ -4148,7 +4143,7 @@ XEngine.Runtime.Rendering.VolumeComponent.ResetToDefault:
     恢复恒等 / 默认值，使栈可以在不重新分配内存的情况下复用。
 XEngine.Runtime.Rendering.VolumeDebugEntry:
   summary: |-
-    Rendering Debugger（M20）显示的一个已注册 <xref href="XEngine.Runtime.Volume" data-throw-if-not-resolved="false"></xref>。
+    Rendering Debugger 显示的一个已注册 <xref href="XEngine.Runtime.Volume" data-throw-if-not-resolved="false"></xref>。
 XEngine.Runtime.Rendering.VolumeManager:
   summary: |-
     收集场景 <xref href="XEngine.Runtime.Volume" data-throw-if-not-resolved="false"></xref> 组件，并在相机位置处将它们的配置混合
@@ -4293,7 +4288,7 @@ XEngine.Runtime.VirtualGeometry.Generation.VirtualGeometryBakeOptions:
     通过导入器设置暴露的烘焙选项。
 XEngine.Runtime.VirtualGeometry.Generation.VirtualGeometryBakeOptions.ClusterTriangles:
   summary: |-
-    每个聚簇的最大三角形数。128 与 Unity Virtual Geometry 的 meshlet 一致。
+    每个聚簇的最大三角形数。128 与同类虚拟几何 meshlet 的容量一致。
 XEngine.Runtime.VirtualGeometry.Generation.VirtualGeometryBakeOptions.SimplifyRatio:
   summary: |-
     每个 LOD 层级保留的三角形比例（0.5 = 减半）。
@@ -4352,7 +4347,7 @@ XEngine.Runtime.VirtualGeometry.VirtualGeometryClusterGroup:
     更粗的层级。
 XEngine.Runtime.VirtualGeometry.VirtualGeometryData:
   summary: |-
-    用于虚拟几何渲染的聚簇化网格数据（Unity 6 Virtual Geometry 的类似物）。
+    用于虚拟几何渲染的聚簇化网格数据。
   remarks: |-
     由 <xref href="XEngine.Runtime.VirtualGeometry.Generation.VirtualGeometryBaker" data-throw-if-not-resolved="false"></xref>
     在资产导入期间创建；之后视为只读——要修改它，请编辑父网格的
