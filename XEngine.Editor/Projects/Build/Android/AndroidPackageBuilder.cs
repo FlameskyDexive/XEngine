@@ -1373,21 +1373,16 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
         if (packageEntry == null)
             throw new InvalidDataException("Android package is missing android_vulkan.xshaderpack.");
 
-        using var buffer = new MemoryStream(checked((int)packageEntry.Length));
+        var buffer = new MemoryStream(checked((int)packageEntry.Length));
         using (Stream input = packageEntry.Open())
             input.CopyTo(buffer);
         buffer.Position = 0;
-        using var shaderPackage = new ZipArchive(buffer, ZipArchiveMode.Read, leaveOpen: false);
+        using XEngine.Runtime.AssetStreaming.IAssetStreamProvider shaderPackage =
+            XEngine.Runtime.RHI.Shaders.ShaderPackArchive.OpenProvider(buffer, "android_vulkan.xshaderpack");
         bool hasCatalog = false;
-        bool hasArtifact = false;
-        foreach (ZipArchiveEntry entry in shaderPackage.Entries)
-        {
-            string name = entry.FullName.Replace('\\', '/');
-            if (string.Equals(name, "catalog.xshadercatalog", StringComparison.Ordinal))
-                hasCatalog = true;
-            else if (name.EndsWith(".xshader", StringComparison.Ordinal) && !name.Contains('/'))
-                hasArtifact = true;
-        }
+        using (Stream? catalogStream = shaderPackage.OpenRead("catalog.xshadercatalog"))
+            hasCatalog = catalogStream != null;
+        bool hasArtifact = shaderPackage.GetFiles(string.Empty, ".xshader").Count > 0;
 
         if (!hasCatalog || !hasArtifact)
         {

@@ -10,9 +10,9 @@ using XEngine.Vector;
 namespace XEngine.Runtime.Rendering;
 
 /// <summary>
-/// Per-camera clustered light list (P3.2): replaces the per-fragment dual-BVH walk in the
+/// Per-camera clustered light list: replaces the per-fragment dual-BVH walk in the
 /// Standard forward/deferred lighting path with a single cluster lookup + compact light index
-/// loop (URP Forward+ style).
+/// loop (Forward+ clustered shading).
 ///
 /// <para>
 /// The screen is divided into a fixed <see cref="TilesX"/> x <see cref="TilesY"/> grid in

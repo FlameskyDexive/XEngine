@@ -48,7 +48,7 @@ namespace XEngine.Runtime.AssetBundles;
 
 /// <summary>
 /// A loaded XEngine AssetBundle. Provides random access to individual asset payloads by GUID or
-/// name, with Unity-4.7-style Unload(true/false) semantics. Payloads are Echo binary blobs; assets
+/// name, with classic two-mode Unload(true/false) semantics. Payloads are Echo binary blobs; assets
 /// are returned as <see cref="EngineObject"/> instances. Thread-safety: instance methods take a
 /// per-bundle lock; nested acquisition order is bundle-lock THEN AssetBackendBase._loadLock.
 /// </summary>
@@ -410,9 +410,9 @@ public sealed class AssetBundle : IDisposable
     /// <summary>
     /// Unload the bundle.
     /// <para><paramref name="unloadAllLoadedObjects"/> = <c>true</c>: dispose every asset loaded
-    /// from this bundle (Unity Unload(true) semantics). References held elsewhere become disposed.</para>
+    /// from this bundle. References held elsewhere become disposed.</para>
     /// <para>= <c>false</c>: keep loaded assets alive but release the underlying file stream so no
-    /// further loads are possible (Unity Unload(false) semantics).</para>
+    /// further loads are possible.</para>
     /// </summary>
     public void Unload(bool unloadAllLoadedObjects)
     {

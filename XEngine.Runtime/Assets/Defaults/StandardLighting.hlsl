@@ -553,7 +553,7 @@ float StandardComputeShadowFade(float3 worldPosition)
 {
     if (_ShadowFadeParams.x <= 0.0)
         return 0.0;
-    float worldDist = length(worldPosition - _WorldSpaceCameraPos) * 2.0;
+    float worldDist = length(worldPosition - _WorldSpaceCameraPos);
     return saturate((worldDist - _ShadowFadeParams.y) * _ShadowFadeParams.z);
 }
 
@@ -606,7 +606,7 @@ float StandardSampleSingleDirectionalCascade(int cascadeIndex, float3 worldPosit
 
     // World-normalized PCF radius holds the penumbra roughly constant across cascades.
     const float shadowPenumbraWorld = 0.04;
-    float worldPerTexel = cascadeParams.w / max(cascadeParams.z, 1.0);
+    float worldPerTexel = (cascadeParams.w * 2.0) / max(cascadeParams.z, 1.0);
     float pcfRadius = clamp(shadowPenumbraWorld / worldPerTexel, 0.75, 4.0);
 
     return StandardSampleShadowPcf(_ShadowAtlas, _ShadowAtlasSampler, atlasCoords, shadowMin, shadowMax,
@@ -625,7 +625,7 @@ float StandardSampleDirectionalShadow(float3 worldPosition, float3 worldNormal, 
         return 0.0;
 
     float3 toCamera = worldPosition - _WorldSpaceCameraPos;
-    float worldDistSq = dot(toCamera, toCamera) * 4.0;
+    float worldDistSq = dot(toCamera, toCamera);
     if (_ShadowFadeParams.x > 0.0 && worldDistSq > _ShadowFadeParams.x * _ShadowFadeParams.x)
         return 0.0;
 
@@ -1165,14 +1165,15 @@ float3 StandardShadeSH9(float3 n)
 }
 
 // Per-object baked GI. _GIMode selects realtime-ambient (0), baked lightmap (1), light-probe SH
-// (2), or the realtime GI probe volume (3, SampleGiProbes). The lightmap samples the UV set the
-// bake used (UV2 when _LightmapUV == 1, else UV0), scaled + offset by _LightmapScaleOffset; the SH
-// path evaluates StandardShadeSH9 with the surface normal. Realtime-ambient falls through to
-// StandardCalculateAmbient so the modern backends reproduce the existing default-scene behavior
-// exactly. Mode 3 floors the probes with a small ambient so un-converged areas keep light.
+// (2), or the realtime GI probe volume (3, SampleGiProbes). _LightmapUV encodes both the UV set
+// and linear-HDR vs RGBM decoding (matching LightmapBinding.EncodeUvMode):
+//   0 = UV0 + RGBM, 1 = UV2 + RGBM, -1 = UV0 + linear HDR, -2 = UV2 + linear HDR.
+// Realtime-ambient falls through to StandardCalculateAmbient so the modern backends reproduce the
+// existing default-scene behavior exactly. Mode 3 floors the probes with a small ambient so
+// un-converged areas keep light.
 float2 StandardResolveLightmapUV(float2 lightmapUV2, float2 uv0, float4 instanceLightmapScaleOffset)
 {
-    int uvMode = abs(_LightmapUV);
+    int uvMode = (_LightmapUV < 0) ? (-_LightmapUV - 1) : _LightmapUV;
     float2 base = (uvMode == 1) ? lightmapUV2 : uv0;
     float4 scaleOffset = _LightmapScaleOffset;
 #if defined(GPU_INSTANCING) && defined(XENGINE_STANDARD_INSTANCE_VERTEX)

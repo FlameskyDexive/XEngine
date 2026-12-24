@@ -30,6 +30,16 @@ public sealed class HudManager : MonoBehaviour
 
     public float PixelsPerUnit = DefaultPixelsPerUnit;
 
+    /// <summary>
+    /// Optional distance-compensated scaling (in meters). When &gt; 0, each HUD scales by
+    /// clamp(cameraDistance / ReferenceDistance, MinDistanceScale, MaxDistanceScale) so
+    /// overhead bars and floating numbers stay crisp and screen-proportioned across camera zoom.
+    /// Zero preserves pure fixed-world-size scaling.
+    /// </summary>
+    public float ReferenceDistance = 0f;
+    public float MinDistanceScale = 0.65f;
+    public float MaxDistanceScale = 2.4f;
+
     /// <summary>Vertical gap each sprite slot contributes to the stack (kept in sync with the config).</summary>
     public float SpriteLineGap => Config.SpriteLineGap;
 
@@ -134,6 +144,38 @@ public sealed class HudManager : MonoBehaviour
         }
     }
 
+    internal void AttachAtPosition(Hud hud, Float3 worldPosition, Float3 worldOffset, Float2 pixelOffset)
+    {
+        HudObject obj = hud.Object ?? HudPool<HudObject>.Pop();
+        obj.InitAtPosition(this, hud.Id, worldPosition, worldOffset, pixelOffset);
+        if (hud.Object is null)
+        {
+            hud.Object = obj;
+            _objects.Add(obj);
+        }
+    }
+
+    private Hud? _worldNumberHost;
+
+    /// <summary>
+    /// Pops a floating damage number at an arbitrary world position (for GPU-crowd units or AoE
+    /// hits that do not carry a persistent <see cref="Hud"/> handle).
+    /// </summary>
+    public void PopWorldNumber(int styleIndex, int number, Float3 worldPosition, Float3 cameraOffset = default)
+    {
+        if (styleIndex < 0 || styleIndex >= Config.NumberStyles.Count)
+            return;
+        if (_worldNumberHost is null || _worldNumberHost.Object is null)
+        {
+            _worldNumberHost = CreateHud(long.MinValue + 1).InitAtPosition(worldPosition, Float3.Zero);
+        }
+        else
+        {
+            _worldNumberHost.SetWorldPosition(worldPosition);
+        }
+        _worldNumberHost.PopNumber(styleIndex, number, cameraOffset);
+    }
+
     /// <summary>Assigns (lazily) the combined-mesh slot for a sprite's texture. Slot 0 stays reserved for the font.</summary>
     internal int ResolveMaterialSlot(HudSpriteInfo sprite)
     {
@@ -179,7 +221,7 @@ public sealed class HudManager : MonoBehaviour
         };
     }
 
-    private void LateUpdate()
+    public override void LateUpdate()
     {
         float now = Time.TimeSinceStartup;
         for (int i = 0; i < _objects.Count; i++)
@@ -233,18 +275,39 @@ public sealed class HudManager : MonoBehaviour
         _sorted.Sort(static (a, b) => b.SortKey.CompareTo(a.SortKey));
 
         float unit = 1f / float.Max(0.0001f, PixelsPerUnit);
-        HudFillContext context = new()
+        Float3 camRight = camera.Transform.Right;
+        Float3 camUp = camera.Transform.Up;
+        HudFillContext baseContext = new()
         {
-            RightStep = camera.Transform.Right * unit,
-            UpStep = camera.Transform.Up * unit,
+            RightStep = camRight * unit,
+            UpStep = camUp * unit,
         };
 
         int outputStart = renderables.Count;
         for (int i = 0; i < _meshData.Count; i++)
             _meshData[i]?.BeginFrame();
 
+        bool useDistanceScale = ReferenceDistance > 0.001f;
         for (int i = 0; i < _sorted.Count; i++)
-            _sorted[i].Fill(_meshData, context);
+        {
+            HudObject obj = _sorted[i];
+            if (useDistanceScale)
+            {
+                float dist = MathF.Sqrt((float)obj.SortKey);
+                float scale = float.Clamp(dist / ReferenceDistance, MinDistanceScale, MaxDistanceScale);
+                float scaledUnit = unit * scale;
+                HudFillContext scaledContext = new()
+                {
+                    RightStep = camRight * scaledUnit,
+                    UpStep = camUp * scaledUnit,
+                };
+                obj.Fill(_meshData, scaledContext);
+            }
+            else
+            {
+                obj.Fill(_meshData, baseContext);
+            }
+        }
 
         for (int i = 0; i < _meshData.Count; i++)
         {
@@ -290,6 +353,7 @@ public sealed class HudManager : MonoBehaviour
         _objects.Clear();
         _huds.Clear();
         _sorted.Clear();
+        _worldNumberHost = null;
 
         for (int i = 0; i < _meshData.Count; i++)
             _meshData[i]?.Dispose();

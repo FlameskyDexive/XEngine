@@ -26,13 +26,13 @@ public sealed class BlendTreePlayable : AnimationPlayable
     /// </summary>
     public float ParameterValue;
 
-    /// <summary>★ M43 — Y blend input for 2D Freeform types.</summary>
+    /// <summary>Y blend input for 2D Freeform types.</summary>
     public float ParameterValueY;
 
-    /// <summary>★ M43 — Resolved controller parameter index for <see cref="ParameterValue"/> (-1 if none).</summary>
+    /// <summary>Resolved controller parameter index for <see cref="ParameterValue"/> (-1 if none).</summary>
     public int ParamIndex = -1;
 
-    /// <summary>★ M43 — Resolved controller parameter index for <see cref="ParameterValueY"/> (-1 if none).</summary>
+    /// <summary>Resolved controller parameter index for <see cref="ParameterValueY"/> (-1 if none).</summary>
     public int ParamIndexY = -1;
 
     private readonly List<AnimationPlayable> _children = new();
@@ -40,7 +40,7 @@ public sealed class BlendTreePlayable : AnimationPlayable
     private readonly List<Float2> _positions = new();
     private readonly List<float> _weights = new();
     private readonly List<int> _directParamIndex = new();
-    // M60 — per-child clock alignment (parallel to _children; default None keeps legacy behaviour).
+    // Per-child clock alignment (parallel to _children; default None keeps legacy behaviour).
     private readonly List<BlendTimeSync> _timeSync = new();
     private readonly List<float> _phases = new();
     private bool _anySync;
@@ -65,11 +65,11 @@ public sealed class BlendTreePlayable : AnimationPlayable
     public void AddChild(AnimationClipPlayable clip, float threshold)
         => AddChild(clip, threshold, Float2.Zero, -1, BlendTimeSync.None, 0f);
 
-    /// <summary>★ M43 — Adds a clip or nested tree child with 1D/2D/Direct metadata.</summary>
+    /// <summary>Adds a clip or nested tree child with 1D/2D/Direct metadata.</summary>
     public void AddChild(AnimationPlayable child, float threshold, Float2 position, int directParamIndex)
         => AddChild(child, threshold, position, directParamIndex, BlendTimeSync.None, 0f);
 
-    /// <summary>M60 — Full AddChild with clock-alignment metadata.</summary>
+    /// <summary>Full AddChild with clock-alignment metadata.</summary>
     public void AddChild(
         AnimationPlayable child,
         float threshold,
@@ -90,7 +90,7 @@ public sealed class BlendTreePlayable : AnimationPlayable
             _anySync = true;
     }
 
-    /// <summary>★ M43 — Direct blend: set this child's weight from its parameter (not renormalized).</summary>
+    /// <summary>Direct blend: set this child's weight from its parameter (not renormalized).</summary>
     public void SetDirectWeight(int index, float value)
     {
         if ((uint)index >= (uint)_weights.Count) return;
@@ -98,7 +98,7 @@ public sealed class BlendTreePlayable : AnimationPlayable
         _weights[index] = value;
     }
 
-    /// <summary>★ M43 — Build a playable graph from an authored tree (nested children, auto thresholds).</summary>
+    /// <summary>Build a playable graph from an authored tree (nested children, auto thresholds).</summary>
     public static BlendTreePlayable Build(BlendTree tree, SkeletonBinding binding, AnimatorController? author = null)
         => Build(tree, binding, author, new HashSet<BlendTree>(ReferenceEqualityComparer.Instance));
 
@@ -145,7 +145,7 @@ public sealed class BlendTreePlayable : AnimationPlayable
             if (author != null && !string.IsNullOrEmpty(c.DirectParameterName))
                 directIdx = author.GetParameterIndex(c.DirectParameterName);
 
-            // M60 — per-child speed multiplier, then Duration sync stretches synced children to the
+            // Per-child speed multiplier, then Duration sync stretches synced children to the
             // longest synced sibling so all complete a cycle together.
             if (childPlayable is AnimationClipPlayable synced && c.Speed != 1f)
                 synced.Speed = c.Speed;
@@ -158,7 +158,7 @@ public sealed class BlendTreePlayable : AnimationPlayable
     }
 
     /// <summary>
-    /// M60 — Duration sync: speed-scales every Duration-synced child so its cycle time equals the
+    /// Duration sync: speed-scales every Duration-synced child so its cycle time equals the
     /// longest Duration-synced sibling (build-time, no per-frame cost).
     /// </summary>
     private void ApplyDurationSync()
@@ -212,14 +212,14 @@ public sealed class BlendTreePlayable : AnimationPlayable
 
         pose.NormalizeRotations();
 
-        // M60 — drift correction keeps StartTime/PhaseFoot-synced children aligned to the blended
+        // Drift correction keeps StartTime/PhaseFoot-synced children aligned to the blended
         // average phase (applies to next frame's sampling; one frame of lag is imperceptible).
         if (_anySync)
             SyncChildTimes();
     }
 
     /// <summary>
-    /// M60 — StartTime/PhaseFoot drift correction: synced children with weight track the weighted
+    /// StartTime/PhaseFoot drift correction: synced children with weight track the weighted
     /// average of (normalized time − phase) across synced children, each landing on avg + own phase.
     /// </summary>
     private void SyncChildTimes()

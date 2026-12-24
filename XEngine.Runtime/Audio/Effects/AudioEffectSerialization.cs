@@ -9,7 +9,7 @@ using XEngine.Echo;
 namespace XEngine.Runtime.Audio.Effects;
 
 /// <summary>
-/// Persists the effect chain of an <see cref="Components.AudioSource"/>: each engine effect is
+/// Persists the effect chain of an <see cref="AudioSource"/>: each engine effect is
 /// captured as a small parameter compound (a closed type-name → factory map keeps this trim-safe),
 /// and the chain is rebuilt on load by constructing fresh effects against the current audio
 /// context and restoring the captured parameters. Runtime-only state (delay buffers, filter

@@ -50,6 +50,8 @@ internal sealed class HashSetFormat : ISerializationFormat, Cloning.ICloneFormat
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, (MethodInfo Clear, MethodInfo Add)> _accessorCache = new();
 
+    internal static void ClearCache() => _accessorCache.Clear();
+
     private static (MethodInfo Clear, MethodInfo Add) GetAccessors(Type setType) =>
         _accessorCache.GetOrAdd(setType, static t =>
         (
@@ -85,14 +87,16 @@ internal sealed class HashSetFormat : ISerializationFormat, Cloning.ICloneFormat
 
         Type elementType = targetType.GetGenericArguments()[0];
         var comparer = ComparerSupport.Deserialize(value.Get("$comparer"), context);
-        dynamic hashSet = ComparerSupport.CreateCollection(targetType, comparer)
+        object hashSet = ComparerSupport.CreateCollection(targetType, comparer)
             ?? throw new InvalidOperationException($"Failed to create instance of type: {targetType}");
         CollectionReferences.Register(value, hashSet, context);
 
+        var (_, add) = GetAccessors(targetType);
+        object?[] args = new object?[1];
         foreach (var tag in CollectionReferences.ListItems(value))
         {
-            var item = Serializer.Deserialize(tag, elementType, context);
-            hashSet.Add((dynamic)item);
+            args[0] = Serializer.Deserialize(tag, elementType, context);
+            add.Invoke(hashSet, args);
         }
         return hashSet;
     }

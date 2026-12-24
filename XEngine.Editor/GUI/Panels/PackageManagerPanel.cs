@@ -140,7 +140,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
                 ? _status
                 : $"{_snapshot?.Entries.Count ?? 0} packages in catalog";
         paper.Box("pmw_footer").Width(width).Height(FooterHeight).Padding(chrome.RailPadding + 1, chrome.RailPadding + 1, 0, 0)
-            .Text(footer, font).TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
+            .Text(footer, font).TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
             .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
     }
 
@@ -198,7 +198,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
             RailItem(paper, font, "git", "Git", EditorIcons.CodeBranch, Git, Count(Git), width);
             paper.Box("pmw_rail_spacer").Height(UnitValue.StretchOne).IsNotInteractable();
             paper.Box("pmw_rail_manifest").Height(22).Text("manifest.json + lock", font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 2)
+                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                 .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
         }
     }
@@ -206,7 +206,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
     private static void RailHeader(Paper paper, FontFile font, string label, string id)
         => paper.Box("pmw_rail_header_" + id).Height(24).Padding(5, 5, 0, 0)
             .Text(label.ToUpperInvariant(), font).TextColor(EditorTheme.SettingsChrome.MutedText)
-            .FontSize(EditorTheme.FontSizeSmall - 1).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
+            .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
 
     private void RailItem(Paper paper, FontFile font, string id, string label, string icon,
         string filter, int count, float width)
@@ -226,7 +226,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
                 .Text(label, font).TextColor(selected ? EditorTheme.Ink500 : EditorTheme.Ink300)
                 .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
             paper.Box("pmw_rail_count_" + id).Width(27).Height(chrome.RailRowHeight).Text(count.ToString(), font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
+                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                 .Alignment(TextAlignment.MiddleRight).IsNotInteractable();
         }
     }
@@ -273,14 +273,14 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
             .OnClick(entry.Name, (name, _) => SelectPackage(name)).Enter())
         {
             paper.Box($"pmw_row_icon_{index}").Width(18).Height(42).Text(EditorIcons.Box, font)
-                .TextColor(StateColor(entry.State)).FontSize(12).Alignment(TextAlignment.MiddleCenter).IsNotInteractable();
+                .TextColor(StateColor(entry.State)).FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleCenter).IsNotInteractable();
             using (paper.Column($"pmw_row_body_{index}").Width(UnitValue.StretchOne).Height(40).Margin(7, 0, 0, 0).Enter())
             {
                 paper.Box($"pmw_row_name_{index}").Height(21).Text(entry.DisplayName, font)
                     .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                 paper.Box($"pmw_row_meta_{index}").Height(17).Text($"{version}  {state}", font)
-                    .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 2)
+                    .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
             }
         }
@@ -306,7 +306,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
                         .TextColor(EditorTheme.Ink500).FontSize(EditorTheme.FontSizeLarge)
                         .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                     paper.Box("pmw_details_id").Height(20).Text(entry.Name, font)
-                        .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
+                        .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                         .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                 }
                 DrawActionButton(paper, entry);
@@ -501,7 +501,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
                             .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
                             .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                         paper.Box("pmw_sample_desc_" + i).Height(16).Text(sample.Description ?? sample.Path, font)
-                            .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 2)
+                            .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                             .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                     }
                     PackageSample captured = sample;
@@ -733,7 +733,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
         using (paper.Row("pmw_info_" + id).Height(24).RowBetween(6).Enter())
         {
             paper.Box("pmw_info_label_" + id).Width(116).Height(24).Text(label, font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
+                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                 .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
             paper.Box("pmw_info_value_" + id).Width(UnitValue.StretchOne).Height(24).Text(value, font)
                 .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)

@@ -23,20 +23,30 @@ public static class BrowserAudioRuntime
     public static InnerAudioBackend Inner { get; } = new(
         play: src =>
         {
-            s_pendingInnerCommand = "play|" + src;
+            string cmd = "play|" + src;
+            s_pendingInnerCommand = cmd;
+            MiniGameHostBridge.DispatchCommand("audio", cmd);
             return true;
         },
         pause: () =>
         {
             s_pendingInnerCommand = "pause";
+            MiniGameHostBridge.DispatchCommand("audio", "pause");
             return true;
         },
         stop: () =>
         {
             s_pendingInnerCommand = "stop";
+            MiniGameHostBridge.DispatchCommand("audio", "stop");
             return true;
         },
-        setVolume: value => s_pendingVolume = value);
+        setVolume: value =>
+        {
+            s_pendingVolume = value;
+            MiniGameHostBridge.DispatchCommand(
+                "audio",
+                "volume|" + Math.Clamp(value, 0f, 1f).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+        });
 
     public static BrowserAudioHandler Handler { get; } = new(AudioContext.SetPlaybackActive);
 
@@ -56,6 +66,51 @@ public static class BrowserAudioRuntime
             Handler.SetBackendReady(true);
             Handler.Resume();
         }
+    }
+
+    public static bool PlayInner(string src, bool loop, float volume)
+    {
+        if (string.IsNullOrWhiteSpace(src))
+            return false;
+        SetInnerVolume(volume);
+        SetInnerLoop(loop);
+        if (AudioContext.Backend is InnerAudioBackend inner && inner.IsInitialized)
+            return inner.Play(src);
+        string cmd = "play|" + src;
+        s_pendingInnerCommand = cmd;
+        return MiniGameHostBridge.DispatchCommand("audio", cmd);
+    }
+
+    public static bool PlayInnerOneShot(string src, float volume)
+    {
+        if (string.IsNullOrWhiteSpace(src))
+            return false;
+        SetInnerVolume(volume);
+        string cmd = "oneshot|" + src;
+        s_pendingInnerCommand = cmd;
+        return MiniGameHostBridge.DispatchCommand("audio", cmd);
+    }
+
+    public static bool StopInner()
+    {
+        if (AudioContext.Backend is InnerAudioBackend inner && inner.IsInitialized)
+            return inner.Stop();
+        s_pendingInnerCommand = "stop";
+        return MiniGameHostBridge.DispatchCommand("audio", "stop");
+    }
+
+    public static void SetInnerVolume(float volume)
+    {
+        float clamped = Math.Clamp(volume, 0f, 1f);
+        s_pendingVolume = clamped;
+        MiniGameHostBridge.DispatchCommand(
+            "audio",
+            "volume|" + clamped.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    public static void SetInnerLoop(bool loop)
+    {
+        MiniGameHostBridge.DispatchCommand("audio", loop ? "loop|1" : "loop|0");
     }
 
     public static void Pump(uint frameCount)

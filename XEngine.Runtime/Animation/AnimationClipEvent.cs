@@ -20,7 +20,7 @@ public struct AnimationClipEvent
     /// <summary>The callback. May be <c>null</c> (the entry is then inert). Not serialized.</summary>
     public Action? Callback;
 
-    /// <summary>★ M40 — Authored event time in seconds (clip local). Ignored for playable-only callbacks.</summary>
+    /// <summary>Authored event time in seconds (clip local). Ignored for playable-only callbacks.</summary>
     public float Time;
 
     public string FunctionName;

@@ -6,7 +6,9 @@ using System;
 using Silk.NET.Core.Contexts;
 using Silk.NET.Core.Native;
 using Silk.NET.GLFW;
+#if XENGINE_BACKEND_VULKAN
 using Silk.NET.Vulkan;
+#endif
 using Silk.NET.Windowing;
 using Silk.NET.Windowing.Glfw;
 
@@ -108,11 +110,15 @@ public sealed class SilkWindowSurface : IWindowSurface
     /// <inheritdoc />
     public unsafe nint CreateVulkanSurface(nint instance)
     {
+#if XENGINE_BACKEND_VULKAN
         IVkSurface? surface = _window.VkSurface;
         if (surface == null)
             return nint.Zero;
 
         VkNonDispatchableHandle handle = surface.Create<AllocationCallbacks>(new VkHandle(instance), null);
         return unchecked((nint)handle.Handle);
+#else
+        return nint.Zero;
+#endif
     }
 }

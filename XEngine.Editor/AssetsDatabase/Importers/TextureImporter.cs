@@ -62,7 +62,7 @@ public enum TextureNPOTScale
 [ImporterFor(".png", ".jpg", ".jpeg", ".bmp", ".tga", ".psd", ".hdr", ".dds", ".exr")]
 public class TextureImporter : AssetImporter
 {
-    public override int Version => 9; // Preserve authored sampler parameters in the import cache.
+    public override int Version => 10; // Preserve linear HDR/EXR pixels without destructive ImageMagick sRGB->RGB conversion.
 
     /// <summary>What a texture with no max size of its own may be. Textures imported before the setting
     /// existed had no limit, and keep having none.</summary>
@@ -188,11 +188,11 @@ public class TextureImporter : AssetImporter
                 || Path.GetExtension(ctx.AbsolutePath).Equals(".hdr", StringComparison.OrdinalIgnoreCase);
             using var image = new MagickImage(ctx.AbsolutePath);
             ApplyPixelSettings(image, ctx.Settings, alphaSource, preserveHdr);
-            texture = Texture2D.FromImage(image, false, srgbSampling, TextureAlphaSource.FromInput, preserveHdr);
+            texture = MagickTextureLoader.FromImage(image, false, srgbSampling, TextureAlphaSource.FromInput, preserveHdr);
         }
         else
         {
-            texture = Texture2D.FromFile(ctx.AbsolutePath, false, srgbSampling, alphaSource);
+            texture = MagickTextureLoader.FromFile(ctx.AbsolutePath, false, srgbSampling, alphaSource);
         }
 #else
         var texture = Texture2D.FromFile(ctx.AbsolutePath, false, srgbSampling, alphaSource);
@@ -336,7 +336,15 @@ public class TextureImporter : AssetImporter
 #if !XENGINE_MOBILE
     private static float[] ReadLinearRgbaFloat(IMagickImage<float> image, bool decodeSrgbToLinear)
     {
-        image.ColorSpace = decodeSrgbToLinear ? ImageMagick.ColorSpace.sRGB : ImageMagick.ColorSpace.RGB;
+        if (decodeSrgbToLinear)
+        {
+            image.ColorSpace = ImageMagick.ColorSpace.sRGB;
+        }
+        else if (image.ColorSpace != ImageMagick.ColorSpace.RGB && image.ColorSpace != ImageMagick.ColorSpace.sRGB)
+        {
+            // Keep already-linear EXR/HDR floats untouched when ImageMagick tags EXR as sRGB.
+            image.ColorSpace = ImageMagick.ColorSpace.RGB;
+        }
         image.ColorType = ColorType.TrueColorAlpha;
         int pixelCount = checked((int)(image.Width * image.Height));
         float[] linear = new float[checked(pixelCount * 4)];
@@ -482,7 +490,16 @@ public class TextureImporter : AssetImporter
     internal static void ApplyPixelSettings(MagickImage image, EchoObject? settings, TextureAlphaSource alphaSource,
         bool preserveHighDynamicRange = false)
     {
-        image.ColorSpace = preserveHighDynamicRange ? ImageMagick.ColorSpace.RGB : ImageMagick.ColorSpace.sRGB;
+        if (preserveHighDynamicRange)
+        {
+            // Keep linear EXR/HDR float pixels untouched when ImageMagick's EXR coder tags sRGB.
+            if (image.ColorSpace != ImageMagick.ColorSpace.RGB && image.ColorSpace != ImageMagick.ColorSpace.sRGB)
+                image.ColorSpace = ImageMagick.ColorSpace.RGB;
+        }
+        else
+        {
+            image.ColorSpace = ImageMagick.ColorSpace.sRGB;
+        }
         image.ColorType = ColorType.TrueColorAlpha;
         FitSize(image, settings);
         if (alphaSource == TextureAlphaSource.FromInput && !Dilates(settings, alphaSource))

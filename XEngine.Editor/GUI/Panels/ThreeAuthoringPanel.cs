@@ -133,7 +133,7 @@ public sealed class ThreeAuthoringPanel : DockPanel
                 {
                     paper.Box("tha_diag_empty").Width(width - 40).Height(20)
                         .Text("No diagnostics yet. Launch the host, then run a preview or export.", font)
-                        .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
+                        .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                         .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                     return;
                 }
@@ -146,7 +146,7 @@ public sealed class ThreeAuthoringPanel : DockPanel
                         .TextColor(line.Contains("error", StringComparison.Ordinal)
                             ? EditorTheme.Red400
                             : EditorTheme.InkDim)
-                        .FontSize(EditorTheme.FontSizeSmall - 1)
+                        .FontSize(EditorTheme.FontSizeSmall)
                         .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                 }
             }
@@ -166,7 +166,7 @@ public sealed class ThreeAuthoringPanel : DockPanel
             footer = "No artifact yet.";
         paper.Box("tha_footer").Width(width - 20).Height(20)
             .Text(footer, font).TextColor(EditorTheme.Accent)
-            .FontSize(EditorTheme.FontSizeSmall - 1)
+            .FontSize(EditorTheme.FontSizeSmall)
             .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
     }
 

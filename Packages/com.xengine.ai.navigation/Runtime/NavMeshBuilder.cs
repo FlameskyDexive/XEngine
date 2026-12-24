@@ -39,19 +39,47 @@ public static class NavMeshBuilder
             if (NavMeshGeometryCollectors.TryCollect(go, geom))
                 continue;
 
+            bool hasAreaOverride = XEngine.AI.Navigation.NavMeshModifier.TryGetAreaOverride(go, out int area);
+            if (!hasAreaOverride)
+                area = NavMeshAreas.Walkable;
+
             if (settings.CollectGeometry == NavMeshCollectGeometry.PhysicsColliders)
             {
                 MeshCollider? collider = go.GetComponent<MeshCollider>();
-                Mesh? colliderMesh = collider?.Mesh.Res;
-                if (colliderMesh != null)
-                    geom.AddMesh(colliderMesh.Vertices, colliderMesh.Indices, go.Transform.LocalToWorldMatrix);
+                if (collider is { Enabled: true, IsTrigger: false }
+                    && collider.Mesh.Res is { } colliderMesh
+                    && colliderMesh.TryGetBakeGeometry(out Float3[] cVerts, out uint[] cIndices))
+                {
+                    geom.AddMesh(cVerts, cIndices, go.Transform.LocalToWorldMatrix, area);
+                }
+
+                BoxCollider? box = go.GetComponent<BoxCollider>();
+                if (box is { Enabled: true, IsTrigger: false })
+                {
+                    Float4x4 boxWorld = Float4x4.CreateTRS(
+                        go.Transform.Position,
+                        go.Transform.Rotation * Quaternion.FromEuler(box.Rotation),
+                        go.Transform.LossyScale);
+                    geom.AddBox(box.Center, box.Size, boxWorld, area);
+                }
+                else if (collider == null && hasAreaOverride && area != NavMeshAreas.NotWalkable)
+                {
+                    MeshRenderer? overrideRenderer = go.GetComponent<MeshRenderer>();
+                    if (overrideRenderer?.Mesh.Res is { } oMesh
+                        && oMesh.TryGetBakeGeometry(out Float3[] oVerts, out uint[] oIndices))
+                    {
+                        geom.AddMesh(oVerts, oIndices, go.Transform.LocalToWorldMatrix, area);
+                    }
+                }
                 continue;
             }
 
             MeshRenderer? renderer = go.GetComponent<MeshRenderer>();
-            Mesh? mesh = renderer?.Mesh.Res;
-            if (mesh != null)
-                geom.AddMesh(mesh.Vertices, mesh.Indices, go.Transform.LocalToWorldMatrix);
+            if (renderer?.Mesh.Res is { } mesh
+                && mesh.TryGetBakeGeometry(out Float3[] verts, out uint[] indices))
+            {
+                geom.AddMesh(verts, indices, go.Transform.LocalToWorldMatrix, area);
+            }
         }
 
         CollectOffMeshLinks(scene, geom);

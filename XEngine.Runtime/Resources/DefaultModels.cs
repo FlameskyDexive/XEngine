@@ -12,7 +12,6 @@ namespace XEngine.Runtime.Resources;
 /// Builds the embedded default models (Cube, Sphere, ...) as prefabs.
 /// A model file is imported into a <see cref="PrefabAsset"/> like any other, so these are too; this
 /// exists only because the defaults come from embedded resources rather than the asset database.
-/// Ported from upstream (9d976099 — the separate Model asset type was removed).
 /// </summary>
 public static class DefaultModels
 {
@@ -33,19 +32,20 @@ public static class DefaultModels
         using Stream stream = EmbeddedResources.GetStream(resourcePath);
         var result = new PrefabAsset { Name = model.ToString(), InstanceType = PrefabInstanceType.Model };
 
-        // Import via the OBJ importer. Embedded defaults have no companion .mtl, so the
-        // resulting GO just has a MeshRenderer with an empty Materials list callers that
-        // use these meshes (e.g. BuiltInAssets, primitive creators) assign their own material.
-        var importResult = new AssetImporting.ModelImporter().Import(stream, fileName,
-            new AssetImporting.ModelImporterSettings
-            {
-                RecalculateNormals = true,
-                GenerateNormals = true,
-                GenerateSmoothNormals = true,
-                CalculateTangentSpace = true
-            });
-        if (importResult.RootGO != null)
-            result.GameObjectData = Serializer.Serialize(typeof(object), importResult.RootGO);
+        // Load via the lightweight built-in OBJ loader so default primitives never force Players
+        // to link Clay/Unwrapper. Embedded defaults have no companion .mtl, so the resulting GO
+        // has a MeshRenderer pointing at the built-in mesh with an empty Materials list.
+        Mesh mesh = SimpleObjMeshLoader.Load(
+            stream,
+            model.ToString(),
+            recalculateNormals: true,
+            calculateTangents: true);
+        mesh.AssetID = BuiltInAssets.GuidForMesh(model);
+        mesh.AssetPath = $"$Default:Mesh/{model}";
+        var rootGo = new GameObject(model.ToString());
+        var renderer = rootGo.AddComponent<MeshRenderer>();
+        renderer.Mesh = new AssetRef<Mesh>(mesh);
+        result.GameObjectData = Serializer.Serialize(typeof(object), rootGo);
 
         result.AssetPath = $"$Default:{model}";
         result.AssetID = BuiltInAssets.GuidFor(model);

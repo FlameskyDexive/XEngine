@@ -6,10 +6,10 @@
 // bridge to either a real XEngine AssetBundle (XEngineBundleHandle) or to the editor's asset
 // database directly (VirtualBundleHandle, for EditorSimulate mode).
 //
-// This is the single porting seam between the Unity-AssetBundle world YooAsset was written for and
-// XEngine: replace YooAsset's AssetBundleHandle (which calls Unity's AssetBundle.LoadFromFileAsync)
-// with XEngineBundleHandle (which calls XEngine's AssetBundle.LoadFromFile). Everything above this
-// interface is engine-agnostic.
+// This is the single porting seam between the original asset-bundle resource layer and
+// XEngine: replace the original handle implementation (which loads bundles through the host
+// engine's bundle file API) with XEngineBundleHandle (which calls XEngine's
+// AssetBundle.LoadFromFile). Everything above this interface is engine-agnostic.
 
 using System;
 using System.Collections.Generic;

@@ -32,7 +32,7 @@ public partial class AnimationClipPlayable : AnimationPlayable
 
     /// <summary>
     /// When set, the next graph evaluation samples the newly entered state at its entry time
-    /// without advancing its clock. Unity's Animator keeps a clip at its authored entry time
+    /// without advancing its clock. A newly-entered clip keeps its authored entry time
     /// (normally zero) on the frame in which Play/transition enters it; the outgoing playable
     /// still advances normally.
     /// </summary>
@@ -47,7 +47,7 @@ public partial class AnimationClipPlayable : AnimationPlayable
     public AnimationWrapMode Wrap = AnimationWrapMode.Loop;
 
     /// <summary>
-    /// Current playback position as a fraction of the clip's duration. A zero-duration Unity
+    /// Current playback position as a fraction of the clip's duration. A zero-duration
     /// animation still owns a state clock: its normalized time advances in seconds while the
     /// authored pose is sampled at time zero. This is required for ExitTime transitions on marker
     /// clips such as placeholder state clips.
@@ -84,7 +84,7 @@ public partial class AnimationClipPlayable : AnimationPlayable
     internal ClipRootMotionPolicy BoundRootMotionPolicy { get; private set; }
     private int _legacyInPlaceRoot = -1;
 
-    // M49 — runtime normalized-time events (sorted sequence + distinct end event). Lazily allocated
+    // Runtime normalized-time events (sorted sequence + distinct end event). Lazily allocated
     // (most clips have none); fired through the deferred AnimationEventQueue, unlike the clip-authored
     // events above which keep their historical inline invocation.
     private AnimationEventSequence? _sequence;
@@ -460,7 +460,7 @@ public partial class AnimationClipPlayable : AnimationPlayable
     }
 
     /// <summary>
-    /// M49 — registers a (optionally named) timed event. A named event also fires the Animator's
+    /// Registers a (optionally named) timed event. A named event also fires the Animator's
     /// named-handler table for <paramref name="name"/>; the per-event callback may be null when only
     /// the named handler matters.
     /// </summary>
@@ -509,9 +509,9 @@ public partial class AnimationClipPlayable : AnimationPlayable
             return;
         }
 
-        // Unity's Animator accumulates clip time in a float. Keeping the local clock at float
+        // Clip time is accumulated in a float. Keeping the local clock at float
         // precision is observable at long finite clips: a double clock reaches an exact 2.0 s
-        // boundary one frame before Unity's 1.9999988 s sample.
+        // boundary one frame before the float clock's 1.9999988 s sample.
         float current = (float)Time;
         float t = current + ctx.DeltaTime * Speed;
         _frameUnwrappedTime = t;
@@ -680,7 +680,7 @@ public partial class AnimationClipPlayable : AnimationPlayable
             return;
         if (Clip == null || Duration < 0d)
             return;
-        // Unity uses a one-second normalized state clock for a zero-duration marker clip.
+        // A one-second normalized state clock is used for a zero-duration marker clip.
         double duration = Duration == 0d ? 1d : Duration;
 
         double prevNorm = _framePrevTime / duration;

@@ -81,7 +81,7 @@ public sealed class SurfaceCacheGiContext : IDisposable
     internal void BeginFrame(Float3 cameraPosition, Float3 cameraForward)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        // World-space patches remain valid under camera rotation (Unity 7 SurfaceCache parity).
+        // World-space patches remain valid under camera rotation.
         // Only a large single-frame camera teleport beyond CacheSize/8 resets the local cache.
         bool reject = _hasCameraHistory
             && Float3.Distance(_lastCameraPosition, cameraPosition) > MathF.Max(Settings.CacheSize / 8f, 0.25f);

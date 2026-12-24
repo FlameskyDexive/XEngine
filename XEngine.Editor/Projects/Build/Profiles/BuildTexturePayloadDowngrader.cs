@@ -199,7 +199,7 @@ public static class BuildTexturePayloadDowngrader
         }
 
         var format = (TextureImageFormat)formatTag!.IntValue;
-        if (format != TextureImageFormat.Color4b)
+        if (format != TextureImageFormat.Color4b && format != TextureImageFormat.Color4bSrgb)
             return false;
 
         int width = checked((int)widthTag!.UIntValue);

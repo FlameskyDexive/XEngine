@@ -38,7 +38,7 @@ public interface IUIMaterialModifierHost
 public abstract class UIBehaviour : MonoBehaviour
 {
     /// <summary>
-    /// This component's <see cref="RectTransform"/> (Unity's <c>UIBehaviour.rectTransform</c>).
+    /// This component's <see cref="RectTransform"/>.
     /// <see cref="RequireComponentAttribute"/> guarantees one exists; created defensively if a
     /// hand-built hierarchy skipped it. Derived UI controls read layout rects through this instead
     /// of routing through <see cref="GameObject.RectTransform"/>.
@@ -242,7 +242,7 @@ public abstract class UIBehaviour : MonoBehaviour
     /// <summary>
     /// Nothing while unselected. UI rects live in design-pixel space (one pixel per world unit), so
     /// a screenful of unselected widgets buries the rest of the scene under rectangles an order of
-    /// magnitude larger than it. The outline appears on selection, like Unity's.
+    /// magnitude larger than it. The outline appears on selection.
     /// </summary>
     public override void DrawGizmos()
     {

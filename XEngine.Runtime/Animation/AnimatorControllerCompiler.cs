@@ -370,7 +370,7 @@ public static partial class AnimatorControllerCompiler
             TimeParameterIndex = s.TimeParameterActive == false ? -1 : ParamIndex(author, s.TimeParameter),
         };
 
-        // M61 — parameter curves resolved into parallel index/value arrays.
+        // Parameter curves resolved into parallel index/value arrays.
         if (s.Curves.Count > 0)
         {
             var indices = new List<int>(s.Curves.Count);

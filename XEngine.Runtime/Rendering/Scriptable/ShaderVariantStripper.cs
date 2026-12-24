@@ -10,7 +10,7 @@ namespace XEngine.Runtime.Rendering;
 
 /// <summary>
 /// Keywords owned by optional Standard pipeline Features. Player-build collection drops variants that
-/// enable these when the matching Feature is absent or disabled (M19).
+/// enable these when the matching Feature is absent or disabled.
 /// </summary>
 public static class ShaderStripKeywords
 {
@@ -27,6 +27,7 @@ public enum ShaderStripFeature : uint
     ScreenSpaceShadows = 1 << 1,
     Deferred = 1 << 2,
     Renderer2D = 1 << 3,
+    RealtimeGI = 1 << 4,
 }
 
 /// <summary>
@@ -52,7 +53,7 @@ public sealed class ShaderVariantStripper
         _enabled = enabled;
         StandardRenderPipelineGlobalSettings? settings = StandardRenderPipelineGlobalSettings.Active;
         _stripAll = strip && (settings?.StripUnusedVariants ?? true);
-        // No settings asset → old feature-mask behavior; with one → Unity 6.7 default keeps the
+        // No settings asset → old feature-mask behavior; with one → the default keeps the
         // 2D family unless Strip2DUnusedVariants is explicitly on.
         _alwaysKeep2D = settings != null && !settings.Strip2DUnusedVariants;
     }
@@ -61,6 +62,16 @@ public sealed class ShaderVariantStripper
     public static ShaderVariantStripper Unfiltered { get; } = new(strip: false, ShaderStripFeature.None);
 
     public ShaderStripFeature EnabledFeatures => _enabled;
+
+    internal bool IsStripping => _stripAll;
+
+    internal ShaderVariantStripper WithFeatures(ShaderStripFeature additionalFeatures)
+    {
+        if (!_strip || additionalFeatures == ShaderStripFeature.None)
+            return this;
+        ShaderStripFeature combined = _enabled | additionalFeatures;
+        return combined == _enabled ? this : new ShaderVariantStripper(strip: true, combined);
+    }
 
     public static ShaderVariantStripper FromFeatures(IReadOnlyList<RendererFeature>? features)
     {
@@ -77,6 +88,8 @@ public sealed class ShaderVariantStripper
                 enabled |= ShaderStripFeature.ScreenSpaceDecal;
             else if (feature is ScreenSpaceShadowsRendererFeature)
                 enabled |= ShaderStripFeature.ScreenSpaceShadows;
+            else if (feature is ScreenSpaceGlobalIlluminationRendererFeature)
+                enabled |= ShaderStripFeature.RealtimeGI;
         }
 
         return new ShaderVariantStripper(strip: true, enabled);
@@ -100,12 +113,21 @@ public sealed class ShaderVariantStripper
     {
         if (!_stripAll)
             return true;
+        // Editor-only scene/debug shaders are never rendered in standalone Players.
+        if (shaderAssetGuid == BuiltInAssets.GuidFor(DefaultShader.Grid)
+            || shaderAssetGuid == BuiltInAssets.GuidFor(DefaultShader.GizmoIcon)
+            || shaderAssetGuid == BuiltInAssets.GuidFor(DefaultShader.SelectionOutline)
+            || shaderAssetGuid == BuiltInAssets.GuidFor(DefaultShader.FrameDebugPreview))
+            return false;
         if (shaderAssetGuid == BuiltInAssets.GuidFor(DefaultShader.ScreenSpaceDecal))
             return (_enabled & ShaderStripFeature.ScreenSpaceDecal) != 0;
         if (shaderAssetGuid == BuiltInAssets.GuidFor(DefaultShader.ScreenSpaceShadows))
             return (_enabled & ShaderStripFeature.ScreenSpaceShadows) != 0;
         if (shaderAssetGuid == BuiltInAssets.GuidFor(DefaultShader.DeferredLighting))
             return (_enabled & ShaderStripFeature.Deferred) != 0;
+        if (shaderAssetGuid == BuiltInAssets.GuidFor(DefaultShader.SSGI)
+            || shaderAssetGuid == BuiltInAssets.GuidFor(DefaultShader.SurfaceCacheCompute))
+            return (_enabled & ShaderStripFeature.RealtimeGI) != 0;
         if (shaderAssetGuid == BuiltInAssets.GuidFor(DefaultShader.SpriteLit)
             || shaderAssetGuid == BuiltInAssets.GuidFor(DefaultShader.Light2D)
             || shaderAssetGuid == BuiltInAssets.GuidFor(DefaultShader.Shadow2D))
@@ -118,14 +140,37 @@ public sealed class ShaderVariantStripper
         if (!_stripAll || shader == null)
             return true;
         string name = shader.ArtifactName;
+        if (IsSuffix(name, "Grid")
+            || IsSuffix(name, "GizmoIcon")
+            || IsSuffix(name, "SelectionOutline")
+            || IsSuffix(name, "FrameDebugPreview"))
+            return false;
         if (IsSuffix(name, "ScreenSpaceDecal"))
             return (_enabled & ShaderStripFeature.ScreenSpaceDecal) != 0;
         if (IsSuffix(name, "ScreenSpaceShadows"))
             return (_enabled & ShaderStripFeature.ScreenSpaceShadows) != 0;
         if (IsSuffix(name, "DeferredLighting"))
             return (_enabled & ShaderStripFeature.Deferred) != 0;
+        if (IsSuffix(name, "SSGI") || IsSuffix(name, "SurfaceCacheCompute") || IsSuffix(name, "Surface Cache Compute"))
+            return (_enabled & ShaderStripFeature.RealtimeGI) != 0;
         if (IsSuffix(name, "SpriteLit") || IsSuffix(name, "Light2D") || IsSuffix(name, "Shadow2D"))
             return _alwaysKeep2D || (_enabled & ShaderStripFeature.Renderer2D) != 0;
+        return true;
+    }
+
+    /// <summary>
+    /// Drops passes that cannot execute under the active pipeline configuration (for example,
+    /// <c>GBuffer</c> in Forward-only builds and <c>GiAlbedo</c> when realtime GI is disabled).
+    /// </summary>
+    public bool KeepPass(string? shaderName, string? passName)
+    {
+        _ = shaderName;
+        if (!_stripAll || string.IsNullOrEmpty(passName))
+            return true;
+        if (string.Equals(passName, "GBuffer", StringComparison.Ordinal))
+            return (_enabled & ShaderStripFeature.Deferred) != 0;
+        if (string.Equals(passName, "GiAlbedo", StringComparison.Ordinal))
+            return (_enabled & ShaderStripFeature.RealtimeGI) != 0;
         return true;
     }
 

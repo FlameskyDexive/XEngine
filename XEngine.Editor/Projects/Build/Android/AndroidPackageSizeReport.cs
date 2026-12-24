@@ -237,8 +237,9 @@ internal static class AndroidPackageSizeReport
             packagePath.EndsWith(".so", StringComparison.OrdinalIgnoreCase))
         {
             string fileName = Path.GetFileName(packagePath);
-            if (fileName.StartsWith("libassemblies.", StringComparison.Ordinal) &&
-                fileName.EndsWith(".blob.so", StringComparison.Ordinal))
+            if (string.Equals(fileName, "libassembly-store.so", StringComparison.OrdinalIgnoreCase) ||
+                (fileName.StartsWith("libassemblies.", StringComparison.OrdinalIgnoreCase) &&
+                 fileName.EndsWith(".so", StringComparison.OrdinalIgnoreCase)))
             {
                 return "managed";
             }

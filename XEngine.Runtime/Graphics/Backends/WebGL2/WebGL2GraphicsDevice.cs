@@ -62,12 +62,18 @@ public sealed class WebGL2GraphicsDevice : IGraphicsDevice
             _surface = surface;
             _surface!.MakeCurrent();
             _gl = gl;
-            _executor = new OpenGLCommandExecutor(_gl);
+            bool isWebGL2 = !enableDesktopSrgb;
+            _executor = new OpenGLCommandExecutor(_gl, isWebGL2: isWebGL2);
 
             // Match the desktop OpenGL present path: Vulkan/D3D12 swapchains are sRGB.
             // WebGL2 itself has no GL_FRAMEBUFFER_SRGB; this only applies to the desktop host.
             if (enableDesktopSrgb)
                 _gl.Enable((EnableCap)0x8DB9);
+
+            bool supportsEtc2 = ProbeExtension(_gl, "WEBGL_compressed_texture_etc", "GL_ARB_ES3_compatibility");
+            bool supportsAstc = ProbeExtension(_gl, "WEBGL_compressed_texture_astc", "GL_KHR_texture_compression_astc_ldr");
+            bool supportsFloatColor = enableDesktopSrgb ||
+                ProbeExtension(_gl, "EXT_color_buffer_float", "EXT_color_buffer_half_float");
 
             _capabilities = new GraphicsDeviceCapabilities
             {
@@ -78,6 +84,10 @@ public sealed class WebGL2GraphicsDevice : IGraphicsDevice
                 MaxFramesInFlight = 1,
                 SupportsCompute = false,
                 SupportsGeometryShader = false,
+                SupportsWireframeRasterization = false,
+                SupportsEtc2 = supportsEtc2,
+                SupportsAstc = supportsAstc,
+                SupportsFloatColorTargets = supportsFloatColor,
                 HardwareSupportsTimestampQueries = false,
                 BackendName = backendName,
             };
@@ -215,6 +225,23 @@ public sealed class WebGL2GraphicsDevice : IGraphicsDevice
             " or a SilkWindowSurface (desktop OpenGL 4.1)" +
 #endif
             ".");
+    }
+
+    private static bool ProbeExtension(GL gl, params string[] names)
+    {
+        for (int i = 0; i < names.Length; i++)
+        {
+            try
+            {
+                if (gl.IsExtensionPresent(names[i]))
+                    return true;
+            }
+            catch
+            {
+                // Ignore extension query failures on minimal/mock GL contexts.
+            }
+        }
+        return false;
     }
 
     private void EnsureReady_NoLock()

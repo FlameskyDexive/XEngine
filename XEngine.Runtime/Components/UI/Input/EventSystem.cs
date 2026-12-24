@@ -35,7 +35,7 @@ public interface IEventSystemInputModule
 }
 
 /// <summary>
-/// Drives GameObject-UI input, Unity-style. A scene needs exactly one enabled <see cref="EventSystem"/>
+/// Drives GameObject-UI input. A scene needs exactly one enabled <see cref="EventSystem"/>
 /// for its <see cref="GameCanvas"/>es to receive pointer and keyboard events. Each frame it hit-tests the
 /// pointer against the scene's canvases (via <see cref="UIRaycaster"/>) and dispatches enter/exit, press,
 /// drag, click, scroll, submit/cancel and selection events to the components under it.
@@ -164,10 +164,10 @@ public sealed class EventSystem : MonoBehaviour
     /// <summary>The focused element - receives keyboard navigation, submit and cancel. See <see cref="SetSelected"/>.</summary>
     public GameObject? Selected => _selected;
 
-    /// <summary>Unity-compatible alias for <see cref="Selected"/>.</summary>
+    /// <summary>Compatibility alias for <see cref="Selected"/>.</summary>
     public GameObject? CurrentSelectedGameObject => _selected;
 
-    /// <summary>Unity-compatible alias for <see cref="SetSelected"/>.</summary>
+    /// <summary>Compatibility alias for <see cref="SetSelected"/>.</summary>
     public void SetSelectedGameObject(GameObject? selected) => SetSelected(selected);
 
     /// <summary>

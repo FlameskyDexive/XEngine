@@ -2,11 +2,21 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System.Collections;
+using System.Collections.Concurrent;
+using System.Reflection;
 
 namespace XEngine.Echo.Formatters;
 
 internal sealed class StackFormat : ISerializationFormat
 {
+    private static readonly ConcurrentDictionary<Type, MethodInfo> _pushCache = new();
+
+    internal static void ClearCache() => _pushCache.Clear();
+
+    private static MethodInfo GetPushMethod(Type stackType, Type elementType) =>
+        _pushCache.GetOrAdd(stackType, t =>
+            t.GetMethod("Push", [elementType])
+            ?? throw new InvalidOperationException($"Push({elementType}) method not found on type: {t}"));
     public bool CanHandle(Type type) =>
         type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Stack<>);
 
@@ -36,16 +46,18 @@ internal sealed class StackFormat : ISerializationFormat
             return existing;
 
         Type elementType = targetType.GetGenericArguments()[0];
-        dynamic stack = Activator.CreateInstance(targetType)
+        object stack = Activator.CreateInstance(targetType)
             ?? throw new InvalidOperationException($"Failed to create instance of type: {targetType}");
         CollectionReferences.Register(value, stack, context);
 
         // Process elements in order - they were serialized in reverse,
         // so this will maintain proper order
+        MethodInfo push = GetPushMethod(targetType, elementType);
+        object?[] args = new object?[1];
         foreach (var tag in CollectionReferences.ListItems(value))
         {
-            var item = Serializer.Deserialize(tag, elementType, context);
-            stack.Push((dynamic)item);
+            args[0] = Serializer.Deserialize(tag, elementType, context);
+            push.Invoke(stack, args);
         }
 
         return stack;

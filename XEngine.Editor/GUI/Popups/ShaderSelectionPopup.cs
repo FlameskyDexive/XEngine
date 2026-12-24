@@ -226,7 +226,7 @@ internal static class ShaderSelectionPopup
                     paper.Box("shader_search_icon").Size(18, 16).IsNotInteractable().Text(EditorIcons.MagnifyingGlass, font)
                         .FontSize(10).TextColor(EditorTheme.Ink300).Alignment(TextAlignment.MiddleCenter);
                     paper.Box("shader_search_input").Height(16).Width(UnitValue.Stretch()).HookToParent().IsNotInteractable()
-                        .FontSize(12).Alignment(TextAlignment.MiddleLeft).TextField(s_search, font,
+                        .FontSize(EditorTheme.FontSize).Alignment(TextAlignment.MiddleLeft).TextField(s_search, font,
                             onChange: value => { s_search = value ?? ""; Rebuild(); }, textColor: EditorTheme.Ink500,
                             placeholder: "Search", placeholderColor: EditorTheme.Ink300);
                 }
@@ -240,7 +240,7 @@ internal static class ShaderSelectionPopup
                         .FontSize(10).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleCenter);
                 paper.Box("shader_category_title").Height(24).Width(UnitValue.Stretch()).IsNotInteractable()
                     .Text(s_search.Length > 0 || s_category.Length == 0 ? "Shaders" : s_category[(s_category.LastIndexOf('/') + 1)..], font)
-                    .FontSize(12).TextColor(Color.FromArgb(210, 210, 210)).Alignment(TextAlignment.MiddleCenter).TextTruncate();
+                    .FontSize(EditorTheme.FontSize).TextColor(Color.FromArgb(210, 210, 210)).Alignment(TextAlignment.MiddleCenter).TextTruncate();
             }
             bool navigate = !s_ignoreOpeningKeyboard; s_ignoreOpeningKeyboard = false;
             int oldHighlight = s_highlight;
@@ -268,7 +268,7 @@ internal static class ShaderSelectionPopup
                             .Text(row.Choice?.Guid == s_current ? EditorIcons.Check : "", font)
                             .FontSize(11).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleCenter);
                         paper.Box($"shader_label_{i}").Width(row.Detail.Length > 0 ? UnitValue.Auto : UnitValue.Stretch()).MaxWidth(s_width - 50).Height(17).IsNotInteractable()
-                            .Text(row.Label, font).FontSize(12).TextColor(Color.FromArgb(210, 210, 210))
+                            .Text(row.Label, font).FontSize(EditorTheme.FontSize).TextColor(Color.FromArgb(210, 210, 210))
                             .Alignment(TextAlignment.MiddleLeft).TextTruncate();
                         if (row.Choice == null)
                             paper.Box($"shader_next_{i}").Size(16, 17).IsNotInteractable().Text(EditorIcons.ChevronRight, font)
@@ -277,14 +277,14 @@ internal static class ShaderSelectionPopup
                         {
                             if (row.Detail.Length > 0)
                                 paper.Box($"shader_detail_{i}").Width(UnitValue.Stretch()).Height(17).IsNotInteractable()
-                                    .Text(row.Detail, font).FontSize(12).TextColor(Color.FromArgb(128, 128, 128))
+                                    .Text(row.Detail, font).FontSize(EditorTheme.FontSize).TextColor(Color.FromArgb(128, 128, 128))
                                     .Alignment(TextAlignment.MiddleLeft).TextTruncate();
                             box.Tooltip($"{row.Choice.Path}\n{row.Choice.Source}");
                         }
                     }
                 }
                 if (s_rows.Count == 0) paper.Box("shader_no_results").Height(24).Text("No results", font)
-                    .FontSize(12).TextColor(Color.FromArgb(128, 128, 128)).Alignment(TextAlignment.MiddleCenter);
+                    .FontSize(EditorTheme.FontSize).TextColor(Color.FromArgb(128, 128, 128)).Alignment(TextAlignment.MiddleCenter);
             });
         }
     }

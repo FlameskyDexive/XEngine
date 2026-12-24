@@ -143,6 +143,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 return Failure(
                     "Android packaging does not support Embedded assets; choose LooseFiles, XEnginePak, or AssetBundle.",
                     stopwatch.Elapsed);
+
             AndroidShaderVariantTraceCollection approvedShaderTrace = AndroidShaderVariantTrace.ReadApproved(
                 project.RootPath,
                 profile.ApprovedShaderVariantTracePath);

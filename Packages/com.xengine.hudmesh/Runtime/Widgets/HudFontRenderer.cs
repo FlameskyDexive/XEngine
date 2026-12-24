@@ -93,8 +93,8 @@ internal sealed class HudFontRenderer : IFontRenderer
 
     internal static Color32 MultiplyColor(in Color color, in Color32 gradient)
         => new(
-            (byte)(color.R * gradient.R / 255),
-            (byte)(color.G * gradient.G / 255),
-            (byte)(color.B * gradient.B / 255),
-            (byte)(color.A * gradient.A / 255));
+            (byte)Math.Clamp((int)MathF.Round(color.R * gradient.R), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(color.G * gradient.G), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(color.B * gradient.B), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(color.A * gradient.A), 0, 255));
 }

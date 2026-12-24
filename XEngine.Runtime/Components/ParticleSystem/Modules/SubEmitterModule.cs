@@ -9,7 +9,7 @@ using XEngine.Runtime.ParticleSystem.Modules;
 
 namespace XEngine.Runtime.ParticleSystem;
 
-/// <summary>When the sub-emitted particle spawns (Unity SubModule emitter type).</summary>
+/// <summary>When the sub-emitted particle spawns (serialized SubModule emitter type).</summary>
 public enum SubEmitterTrigger
 {
     Birth = 0,
@@ -20,7 +20,7 @@ public enum SubEmitterTrigger
 /// <summary>
 /// One sub-emitter entry. The target system is referenced by transform path from the effect
 /// root ("ChildName/GrandChildName") because cross-GameObject component references do not
-/// exist in the prefab format; the Unity→XEngine converter resolves Shuriken fileIDs into
+/// exist in the prefab format; the prefab converter resolves source fileIDs into
 /// these paths. Serialized fileIDs that were 0 in the source prefab are dropped there
 /// (6 known-broken entries in the Hovl pack) and reported as conversion warnings.
 /// </summary>
@@ -40,7 +40,7 @@ public sealed class SubEmitterSetting
 }
 
 /// <summary>
-/// Unity SubModule: spawns particles in another system of the same effect when parent
+/// Sub-emitter module: spawns particles in another system of the same effect when parent
 /// particles are born, die, or collide. Triggering is driven by ParticleSystemComponent
 /// (birth in EmitParticle, death in the expiry branch, collision via CollisionModule's
 /// CollidedSeeds); this module holds the settings and the per-path target cache.

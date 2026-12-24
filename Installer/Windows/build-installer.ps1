@@ -76,7 +76,7 @@ if (-not $SkipPublish) {
 
     # Prebuilt Android Runtime payloads so installed editors can export Android projects and build
     # APKs without an engine source checkout (mirrors release.yml).
-    foreach ($arid in @("android-arm64", "android-x64", "android-arm")) {
+    foreach ($arid in @("android-arm64", "android-x64")) {
         $payloadOut = Join-Path $installRoot "payloads\android\$arid"
         $payloadObj = Join-Path $repoRoot "Build\Installer\obj-android-payload\$arid\"
         New-Item -ItemType Directory -Force -Path $payloadOut | Out-Null

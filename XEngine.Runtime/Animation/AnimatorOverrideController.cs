@@ -8,7 +8,7 @@ using XEngine.Runtime;
 namespace XEngine.Animation;
 
 /// <summary>
-/// ★ M44 — A clip-swap overlay on a base <see cref="AnimatorController"/>. Assign this asset to
+/// A clip-swap overlay on a base <see cref="AnimatorController"/>. Assign this asset to
 /// <see cref="Animator.Controller"/>; compile remaps the motion table without mutating authored
 /// BlendTrees. States/parameters live on <see cref="Base"/>, not on this overlay.
 /// </summary>

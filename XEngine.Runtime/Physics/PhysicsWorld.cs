@@ -39,7 +39,7 @@ public partial class PhysicsWorld
 
     /// <summary>
     /// Marks a pair of bodies as non-colliding. The ignore pair is scoped to the bodies' physics
-    /// world (upstream 8e8ff9c59) — it no longer leaks across scenes.
+    /// world — it no longer leaks across scenes.
     /// </summary>
     public static void IgnoreCollisionBetween(Rigidbody3D bodyA, Rigidbody3D bodyB)
     {
@@ -169,8 +169,8 @@ public partial class PhysicsWorld
     public bool UseMultithreading = true;
     /// <summary>
     /// Whether Transform edits are pushed into the physics system immediately (before physics queries),
-    /// or only batched right before the FixedUpdate step. Matches Unity's Physics.autoSyncTransforms:
-    /// when true, a query right after moving a Transform sees the new pose; when false, call
+    /// or only batched right before the FixedUpdate step. When true, a query right after moving a
+    /// Transform sees the new pose; when false, call
     /// <see cref="SyncTransforms"/> manually (the pre-step sync still happens every FixedUpdate either way).
     /// This only concerns the transform -> body direction; the body -> transform readback after a step
     /// is separate and always runs for dynamic/kinematic bodies.
@@ -237,8 +237,7 @@ public partial class PhysicsWorld
     public float SweepVelocityThreshold = 10f;
 
     /// <summary>
-    /// Approach speed a contact must exceed before bounciness is applied at all. Matches Unity's
-    /// <c>Physics.bounceThreshold</c>. Default 1.
+    /// Approach speed a contact must exceed before bounciness is applied at all. Default 1.
     /// </summary>
     /// <remarks>
     /// A resting contact still reports a small approach velocity every step; bouncing on it would mean a
@@ -249,7 +248,6 @@ public partial class PhysicsWorld
 
     /// <summary>
     /// The material used by colliders with no <see cref="Collider.SharedMaterial"/> of their own.
-    /// Matches Unity's <c>Physics.defaultPhysicsMaterial</c>.
     /// </summary>
     /// <remarks>
     /// Null by default, in which case a collider without a material falls back to the friction and
@@ -258,8 +256,7 @@ public partial class PhysicsWorld
     public PhysicsMaterial DefaultMaterial;
 
     /// <summary>
-    /// Whether queries report trigger colliders. Matches Unity's <c>Physics.queriesHitTriggers</c>.
-    /// Default true.
+    /// Whether queries report trigger colliders. Default true.
     /// </summary>
     /// <remarks>
     /// Applies to raycasts, shape casts and overlap tests unless a call passes
@@ -540,7 +537,7 @@ public partial class PhysicsWorld
                 for (int z = minZ; z < maxZ; z++)
                 {
                     if (!hp.IsValidCell(x, z)) continue;
-                    if (hp.IsCellHole(x, z)) continue; // holes never collide (upstream 95b44c405)
+                    if (hp.IsCellHole(x, z)) continue; // holes never collide
                     if (!hp.TryGetHeight(x, z, out float h00) ||
                     !hp.TryGetHeight(x + 1, z, out float h10) ||
                     !hp.TryGetHeight(x + 1, z + 1, out float h11) ||

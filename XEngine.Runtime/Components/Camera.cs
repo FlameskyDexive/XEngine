@@ -142,7 +142,7 @@ public partial class Camera : MonoBehaviour
     public enum ProjectionType { Perspective, Orthographic }
     public ProjectionType ProjectionMode = ProjectionType.Perspective;
 
-    /// <summary>Unity-compatible transparency sort mode. <see cref="TransparencySortMode.Default"/> sorts
+    /// <summary>Transparency sort mode. <see cref="TransparencySortMode.Default"/> sorts
     /// perspective cameras by 3D distance and orthographic cameras along the camera forward axis.</summary>
     public enum TransparencySortMode { Default, Perspective, Orthographic, CustomAxis }
     public TransparencySortMode TransparencySort = TransparencySortMode.Default;
@@ -325,7 +325,7 @@ public partial class Camera : MonoBehaviour
     /// <summary>
     /// Icon only while unselected. The frustum spans near to far plane — 110 world units for the
     /// default clip range — so drawing it for every camera all the time buries scenes whose content
-    /// is a few units across. Unity shows the icon unselected and the frustum on selection.
+    /// is a few units across. The icon therefore shows while unselected and the frustum on selection.
     /// </summary>
     public override void DrawGizmos()
     {

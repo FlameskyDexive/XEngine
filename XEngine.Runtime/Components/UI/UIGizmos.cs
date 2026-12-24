@@ -18,7 +18,7 @@ namespace XEngine.Runtime.UI;
 /// </remarks>
 internal static class UIGizmos
 {
-    // Unity 6 parity: UI rect outlines are white when selected, light gray for unselected canvases.
+    // UI rect outlines are white when selected, light gray for unselected canvases.
     public static readonly Color SelectedColor   = new Color(1.00f, 1.00f, 1.00f, 1.00f);  // white
     public static readonly Color UnselectedColor = new Color(0.78f, 0.78f, 0.78f, 0.47f);  // light gray (~200,200,200,120)
     public static readonly Color PivotColor      = new Color(0.20f, 0.80f, 1.00f, 1.00f);  // cyan

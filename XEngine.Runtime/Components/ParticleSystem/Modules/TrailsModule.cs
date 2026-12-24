@@ -11,7 +11,7 @@ using XEngine.Vector;
 
 namespace XEngine.Runtime.ParticleSystem;
 
-/// <summary>Unity TrailsModule mode: per-particle ribbons (Hovl uses this) or one shared ribbon.</summary>
+/// <summary>Trail mode: per-particle ribbons (used by imported assets) or one shared ribbon.</summary>
 public enum ParticleTrailMode
 {
     PerParticle = 0,
@@ -19,8 +19,8 @@ public enum ParticleTrailMode
 }
 
 /// <summary>
-/// Unity TrailsModule (Shuriken serialized name TrailModule), per-particle mode: every
-/// emitting particle drags a camera-facing ribbon (same mesh approach as TrailRenderer).
+/// Trail module (serialized name TrailModule in converted particle assets), per-particle
+/// mode: every emitting particle drags a camera-facing ribbon (same mesh approach as TrailRenderer).
 /// Points are recorded in WORLD space each frame; width comes from WidthOverTrail × the
 /// particle size, color from the particle color × ColorOverLifetime sampled by point age.
 /// Ribbon mode is not implemented and falls back to per-particle (converter warns).
@@ -38,7 +38,7 @@ public sealed class TrailsModule : ParticleSystemModule
     public MinMaxGradient ColorOverLifetime = new();
     public MinMaxCurve WidthOverTrail = new(1f);
     public bool SizeAffectsWidth = true;
-    /// <summary>True = Unity textureMode Tile (not implemented; stretch used, converter warns).</summary>
+    /// <summary>True = texture tiles mode (not implemented; stretch used, converter warns).</summary>
     public bool TextureTiles;
     /// <summary>Optional dedicated trail material; falls back to the system material.</summary>
     public AssetRef<Material>? TrailMaterial;

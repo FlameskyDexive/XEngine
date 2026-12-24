@@ -38,6 +38,29 @@ public static class WebGL2Glsl
         @"\b(?:highp|mediump|lowp)[ \t]+",
         RegexOptions.CultureInvariant);
 
+    private static readonly Regex s_desktopExtensionLine = new(
+        @"^[ \t]*#[ \t]*extension[ \t]+GL_(?:ARB|NV|AMD|KHR|GOOGLE|EXT_scalar_block_layout|EXT_shader_explicit_arithmetic_types|EXT_nonuniform_qualifier|EXT_samplerless_texture_functions)[A-Za-z0-9_]*[ \t]*:[^\r\n]*\r?\n?",
+        RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+    // GLSL ES 3.00 §4.5.4 gives default precision ONLY to sampler2D and samplerCube in fragment shaders.
+    // All other sampler types + int must have an explicit precision qualifier or WebGL2 rejects compilation.
+    private static readonly string[] s_esSamplerTypesNeedingPrecision =
+    [
+        "sampler2DShadow",
+        "sampler2DArray",
+        "sampler2DArrayShadow",
+        "sampler3D",
+        "samplerCubeShadow",
+        "isampler2D",
+        "usampler2D",
+        "isampler3D",
+        "usampler3D",
+        "isampler2DArray",
+        "usampler2DArray",
+        "isamplerCube",
+        "usamplerCube",
+    ];
+
     public static string Prepare(string source, WebGL2GlslStage stage, WebGL2GlslHost host)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -93,16 +116,37 @@ public static class WebGL2Glsl
 
     private static string PrepareBrowser(string source, WebGL2GlslStage stage)
     {
-        string versioned = ReplaceOrPrependVersion(source, "#version 300 es");
-        if (stage != WebGL2GlslStage.Fragment)
+        string cleaned = s_desktopExtensionLine.Replace(source, string.Empty);
+        string versioned = ReplaceOrPrependVersion(cleaned, "#version 300 es");
+
+        var precisionBlock = new StringBuilder();
+        if (stage == WebGL2GlslStage.Fragment)
+        {
+            if (!versioned.Contains("precision highp float", StringComparison.Ordinal))
+                precisionBlock.Append("precision highp float;\n");
+            if (!versioned.Contains("precision highp int", StringComparison.Ordinal))
+                precisionBlock.Append("precision highp int;\n");
+        }
+
+        for (int i = 0; i < s_esSamplerTypesNeedingPrecision.Length; i++)
+        {
+            string samplerType = s_esSamplerTypesNeedingPrecision[i];
+            if (ContainsWholeWord(versioned, samplerType) &&
+                !versioned.Contains("precision highp " + samplerType, StringComparison.Ordinal))
+            {
+                precisionBlock.Append("precision highp ");
+                precisionBlock.Append(samplerType);
+                precisionBlock.Append(";\n");
+            }
+        }
+
+        if (precisionBlock.Length == 0)
             return versioned;
 
-        if (versioned.Contains("precision highp float", StringComparison.Ordinal))
-            return versioned;
-
+        string declarations = precisionBlock.ToString().TrimEnd('\n');
         Match version = s_versionLine.Match(versioned);
         if (!version.Success)
-            return "precision highp float;\n" + versioned;
+            return declarations + "\n" + versioned;
 
         int insertAt = version.Index + version.Length;
         string suffix = versioned[insertAt..];
@@ -110,7 +154,22 @@ public static class WebGL2Glsl
             ? "\r\n"
             : suffix.StartsWith('\n') ? "\n" : "\n";
         string separator = suffix.StartsWith('\r') || suffix.StartsWith('\n') ? string.Empty : newline;
-        return versioned[..insertAt] + newline + "precision highp float;" + separator + suffix;
+        return versioned[..insertAt] + newline + declarations + separator + suffix;
+    }
+
+    private static bool ContainsWholeWord(string source, string word)
+    {
+        int index = 0;
+        while ((index = source.IndexOf(word, index, StringComparison.Ordinal)) >= 0)
+        {
+            bool leftOk = index == 0 || !IsIdentChar(source[index - 1]);
+            int end = index + word.Length;
+            bool rightOk = end >= source.Length || !IsIdentChar(source[end]);
+            if (leftOk && rightOk)
+                return true;
+            index = end;
+        }
+        return false;
     }
 
     private static string ReplaceOrPrependVersion(string source, string versionLine)

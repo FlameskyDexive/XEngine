@@ -7,6 +7,7 @@ Properties
     [HideInInspector] _BloomClamp ("Clamp", Float) = 0.0
     [HideInInspector] _Intensity ("Intensity", Float) = 1.0
     [HideInInspector] _BloomTint ("Tint (rgb) + Composite Power (a)", Vector4) = (1.0, 1.0, 1.0, 1.0)
+    [HideInInspector] _FlipY ("Flip Y", Float) = 0.0
 }
 
 Variants
@@ -46,6 +47,7 @@ Pass "Threshold"
         uniform float _Threshold;
         uniform float _SoftKnee;
         uniform float _BloomClamp;
+        uniform float _FlipY;
 
         layout(location = 0) out vec4 FragColor;
 
@@ -53,7 +55,8 @@ Pass "Threshold"
 
         void main()
         {
-            vec4 base = texture(_MainTex, TexCoords);
+            vec2 uv = vec2(TexCoords.x, mix(TexCoords.y, 1.0 - TexCoords.y, _FlipY));
+            vec4 base = texture(_MainTex, uv);
             vec3 color = base.rgb;
             if (_BloomClamp > 0.0)
                 color = min(color, vec3(_BloomClamp));
@@ -117,7 +120,7 @@ Pass "Threshold"
             float _Threshold;
             float _SoftKnee;
             float _BloomClamp;
-            float _BloomThresholdPadding;
+            float _FlipY;
         };
 
         Texture2D _MainTex : register(t0);
@@ -125,7 +128,8 @@ Pass "Threshold"
 
         float4 main(PSInput input) : SV_Target
         {
-            float4 baseColor = _MainTex.Sample(_MainTexSampler, input.TexCoords);
+            float2 uv = float2(input.TexCoords.x, lerp(input.TexCoords.y, 1.0 - input.TexCoords.y, _FlipY));
+            float4 baseColor = _MainTex.Sample(_MainTexSampler, uv);
             float3 color = baseColor.rgb;
             if (_BloomClamp > 0.0)
                 color = min(color, _BloomClamp.xxx);
@@ -175,6 +179,7 @@ Pass "Downsample"
         #include "XEngineCG"
 
         uniform sampler2D _MainTex;
+        uniform float _FlipY;
 
         layout(location = 0) out vec4 FragColor;
 
@@ -182,13 +187,14 @@ Pass "Downsample"
 
         void main()
         {
+            vec2 uv = vec2(TexCoords.x, mix(TexCoords.y, 1.0 - TexCoords.y, _FlipY));
             vec2 halfpixel = 0.5 / vec2(textureSize(_MainTex, 0));
 
-            vec4 sum = texture(_MainTex, TexCoords) * 4.0;
-            sum += texture(_MainTex, TexCoords - halfpixel);
-            sum += texture(_MainTex, TexCoords + halfpixel);
-            sum += texture(_MainTex, TexCoords + vec2(halfpixel.x, -halfpixel.y));
-            sum += texture(_MainTex, TexCoords - vec2(halfpixel.x, -halfpixel.y));
+            vec4 sum = texture(_MainTex, uv) * 4.0;
+            sum += texture(_MainTex, uv - halfpixel);
+            sum += texture(_MainTex, uv + halfpixel);
+            sum += texture(_MainTex, uv + vec2(halfpixel.x, -halfpixel.y));
+            sum += texture(_MainTex, uv - vec2(halfpixel.x, -halfpixel.y));
 
             FragColor = sum / 8.0;
         }
@@ -229,6 +235,14 @@ Pass "Downsample"
             float2 TexCoords : TEXCOORD0;
         };
 
+        cbuffer BloomThresholdPS : register(b0)
+        {
+            float _Threshold;
+            float _SoftKnee;
+            float _BloomClamp;
+            float _FlipY;
+        };
+
         Texture2D _MainTex : register(t0);
         SamplerState _MainTexSampler : register(s0);
 
@@ -238,12 +252,13 @@ Pass "Downsample"
             uint height;
             _MainTex.GetDimensions(width, height);
             float2 halfpixel = 0.5 / float2(width, height);
+            float2 uv = float2(input.TexCoords.x, lerp(input.TexCoords.y, 1.0 - input.TexCoords.y, _FlipY));
 
-            float4 sum = _MainTex.Sample(_MainTexSampler, input.TexCoords) * 4.0;
-            sum += _MainTex.Sample(_MainTexSampler, input.TexCoords - halfpixel);
-            sum += _MainTex.Sample(_MainTexSampler, input.TexCoords + halfpixel);
-            sum += _MainTex.Sample(_MainTexSampler, input.TexCoords + float2(halfpixel.x, -halfpixel.y));
-            sum += _MainTex.Sample(_MainTexSampler, input.TexCoords - float2(halfpixel.x, -halfpixel.y));
+            float4 sum = _MainTex.Sample(_MainTexSampler, uv) * 4.0;
+            sum += _MainTex.Sample(_MainTexSampler, uv - halfpixel);
+            sum += _MainTex.Sample(_MainTexSampler, uv + halfpixel);
+            sum += _MainTex.Sample(_MainTexSampler, uv + float2(halfpixel.x, -halfpixel.y));
+            sum += _MainTex.Sample(_MainTexSampler, uv - float2(halfpixel.x, -halfpixel.y));
             return sum / 8.0;
         }
     }
@@ -279,6 +294,7 @@ Pass "Upsample"
         #include "XEngineCG"
 
         uniform sampler2D _MainTex;
+        uniform float _FlipY;
 
         layout(location = 0) out vec4 FragColor;
 
@@ -286,16 +302,17 @@ Pass "Upsample"
 
         void main()
         {
+            vec2 uv = vec2(TexCoords.x, mix(TexCoords.y, 1.0 - TexCoords.y, _FlipY));
             vec2 halfpixel = 0.5 / vec2(textureSize(_MainTex, 0));
 
-            vec4 sum = texture(_MainTex, TexCoords + vec2(-halfpixel.x * 2.0, 0.0));
-            sum += texture(_MainTex, TexCoords + vec2(-halfpixel.x, halfpixel.y)) * 2.0;
-            sum += texture(_MainTex, TexCoords + vec2(0.0, halfpixel.y * 2.0));
-            sum += texture(_MainTex, TexCoords + vec2(halfpixel.x, halfpixel.y)) * 2.0;
-            sum += texture(_MainTex, TexCoords + vec2(halfpixel.x * 2.0, 0.0));
-            sum += texture(_MainTex, TexCoords + vec2(halfpixel.x, -halfpixel.y)) * 2.0;
-            sum += texture(_MainTex, TexCoords + vec2(0.0, -halfpixel.y * 2.0));
-            sum += texture(_MainTex, TexCoords + vec2(-halfpixel.x, -halfpixel.y)) * 2.0;
+            vec4 sum = texture(_MainTex, uv + vec2(-halfpixel.x * 2.0, 0.0));
+            sum += texture(_MainTex, uv + vec2(-halfpixel.x, halfpixel.y)) * 2.0;
+            sum += texture(_MainTex, uv + vec2(0.0, halfpixel.y * 2.0));
+            sum += texture(_MainTex, uv + vec2(halfpixel.x, halfpixel.y)) * 2.0;
+            sum += texture(_MainTex, uv + vec2(halfpixel.x * 2.0, 0.0));
+            sum += texture(_MainTex, uv + vec2(halfpixel.x, -halfpixel.y)) * 2.0;
+            sum += texture(_MainTex, uv + vec2(0.0, -halfpixel.y * 2.0));
+            sum += texture(_MainTex, uv + vec2(-halfpixel.x, -halfpixel.y)) * 2.0;
 
             FragColor = sum / 12.0;
         }
@@ -336,6 +353,14 @@ Pass "Upsample"
             float2 TexCoords : TEXCOORD0;
         };
 
+        cbuffer BloomThresholdPS : register(b0)
+        {
+            float _Threshold;
+            float _SoftKnee;
+            float _BloomClamp;
+            float _FlipY;
+        };
+
         Texture2D _MainTex : register(t0);
         SamplerState _MainTexSampler : register(s0);
 
@@ -345,15 +370,16 @@ Pass "Upsample"
             uint height;
             _MainTex.GetDimensions(width, height);
             float2 halfpixel = 0.5 / float2(width, height);
+            float2 uv = float2(input.TexCoords.x, lerp(input.TexCoords.y, 1.0 - input.TexCoords.y, _FlipY));
 
-            float4 sum = _MainTex.Sample(_MainTexSampler, input.TexCoords + float2(-halfpixel.x * 2.0, 0.0));
-            sum += _MainTex.Sample(_MainTexSampler, input.TexCoords + float2(-halfpixel.x, halfpixel.y)) * 2.0;
-            sum += _MainTex.Sample(_MainTexSampler, input.TexCoords + float2(0.0, halfpixel.y * 2.0));
-            sum += _MainTex.Sample(_MainTexSampler, input.TexCoords + float2(halfpixel.x, halfpixel.y)) * 2.0;
-            sum += _MainTex.Sample(_MainTexSampler, input.TexCoords + float2(halfpixel.x * 2.0, 0.0));
-            sum += _MainTex.Sample(_MainTexSampler, input.TexCoords + float2(halfpixel.x, -halfpixel.y)) * 2.0;
-            sum += _MainTex.Sample(_MainTexSampler, input.TexCoords + float2(0.0, -halfpixel.y * 2.0));
-            sum += _MainTex.Sample(_MainTexSampler, input.TexCoords + float2(-halfpixel.x, -halfpixel.y)) * 2.0;
+            float4 sum = _MainTex.Sample(_MainTexSampler, uv + float2(-halfpixel.x * 2.0, 0.0));
+            sum += _MainTex.Sample(_MainTexSampler, uv + float2(-halfpixel.x, halfpixel.y)) * 2.0;
+            sum += _MainTex.Sample(_MainTexSampler, uv + float2(0.0, halfpixel.y * 2.0));
+            sum += _MainTex.Sample(_MainTexSampler, uv + float2(halfpixel.x, halfpixel.y)) * 2.0;
+            sum += _MainTex.Sample(_MainTexSampler, uv + float2(halfpixel.x * 2.0, 0.0));
+            sum += _MainTex.Sample(_MainTexSampler, uv + float2(halfpixel.x, -halfpixel.y)) * 2.0;
+            sum += _MainTex.Sample(_MainTexSampler, uv + float2(0.0, -halfpixel.y * 2.0));
+            sum += _MainTex.Sample(_MainTexSampler, uv + float2(-halfpixel.x, -halfpixel.y)) * 2.0;
             return sum / 12.0;
         }
     }
@@ -392,6 +418,7 @@ Pass "Composite"
         uniform sampler2D _BloomTex;
         uniform float _Intensity;
         uniform vec4 _BloomTint;
+        uniform float _FlipY;
 
         layout(location = 0) out vec4 FragColor;
 
@@ -399,8 +426,9 @@ Pass "Composite"
 
         void main()
         {
-            vec4 originalColor = texture(_MainTex, TexCoords);
-            vec3 bloomColor = texture(_BloomTex, TexCoords).rgb * _Intensity;
+            vec2 uv = vec2(TexCoords.x, mix(TexCoords.y, 1.0 - TexCoords.y, _FlipY));
+            vec4 originalColor = texture(_MainTex, uv);
+            vec3 bloomColor = texture(_BloomTex, uv).rgb * _Intensity;
             if (abs(_BloomTint.a - 1.0) > 1e-4)
                 bloomColor = pow(max(bloomColor, vec3(0.0)), vec3(_BloomTint.a));
 
@@ -448,7 +476,7 @@ Pass "Composite"
         cbuffer BloomCompositePS : register(b0)
         {
             float _Intensity;
-            float _BloomCompositePad0;
+            float _FlipY;
             float _BloomCompositePad1;
             float _BloomCompositePad2;
             float4 _BloomTint;
@@ -461,8 +489,9 @@ Pass "Composite"
 
         float4 main(PSInput input) : SV_Target
         {
-            float4 originalColor = _MainTex.Sample(_MainTexSampler, input.TexCoords);
-            float3 bloomColor = _BloomTex.Sample(_BloomTexSampler, input.TexCoords).rgb * _Intensity;
+            float2 uv = float2(input.TexCoords.x, lerp(input.TexCoords.y, 1.0 - input.TexCoords.y, _FlipY));
+            float4 originalColor = _MainTex.Sample(_MainTexSampler, uv);
+            float3 bloomColor = _BloomTex.Sample(_BloomTexSampler, uv).rgb * _Intensity;
             if (abs(_BloomTint.a - 1.0) > 1e-4)
                 bloomColor = pow(max(bloomColor, 0.0.xxx), _BloomTint.aaa);
             return float4(originalColor.rgb + bloomColor * _BloomTint.rgb, originalColor.a);
@@ -500,6 +529,7 @@ Pass "Downsample13"
         #include "XEngineCG"
 
         uniform sampler2D _MainTex;
+        uniform float _FlipY;
 
         layout(location = 0) out vec4 FragColor;
 
@@ -508,20 +538,21 @@ Pass "Downsample13"
         void main()
         {
             // Jimenez 2014 13-tap box (Kino DownsampleBox13Tap).
+            vec2 uv = vec2(TexCoords.x, mix(TexCoords.y, 1.0 - TexCoords.y, _FlipY));
             vec2 t = 1.0 / vec2(textureSize(_MainTex, 0));
-            vec4 A = texture(_MainTex, TexCoords + t * vec2(-1.0, -1.0));
-            vec4 B = texture(_MainTex, TexCoords + t * vec2( 0.0, -1.0));
-            vec4 C = texture(_MainTex, TexCoords + t * vec2( 1.0, -1.0));
-            vec4 D = texture(_MainTex, TexCoords + t * vec2(-0.5, -0.5));
-            vec4 E = texture(_MainTex, TexCoords + t * vec2( 0.5, -0.5));
-            vec4 F = texture(_MainTex, TexCoords + t * vec2(-1.0,  0.0));
-            vec4 G = texture(_MainTex, TexCoords);
-            vec4 H = texture(_MainTex, TexCoords + t * vec2( 1.0,  0.0));
-            vec4 I = texture(_MainTex, TexCoords + t * vec2(-0.5,  0.5));
-            vec4 J = texture(_MainTex, TexCoords + t * vec2( 0.5,  0.5));
-            vec4 K = texture(_MainTex, TexCoords + t * vec2(-1.0,  1.0));
-            vec4 L = texture(_MainTex, TexCoords + t * vec2( 0.0,  1.0));
-            vec4 M = texture(_MainTex, TexCoords + t * vec2( 1.0,  1.0));
+            vec4 A = texture(_MainTex, uv + t * vec2(-1.0, -1.0));
+            vec4 B = texture(_MainTex, uv + t * vec2( 0.0, -1.0));
+            vec4 C = texture(_MainTex, uv + t * vec2( 1.0, -1.0));
+            vec4 D = texture(_MainTex, uv + t * vec2(-0.5, -0.5));
+            vec4 E = texture(_MainTex, uv + t * vec2( 0.5, -0.5));
+            vec4 F = texture(_MainTex, uv + t * vec2(-1.0,  0.0));
+            vec4 G = texture(_MainTex, uv);
+            vec4 H = texture(_MainTex, uv + t * vec2( 1.0,  0.0));
+            vec4 I = texture(_MainTex, uv + t * vec2(-0.5,  0.5));
+            vec4 J = texture(_MainTex, uv + t * vec2( 0.5,  0.5));
+            vec4 K = texture(_MainTex, uv + t * vec2(-1.0,  1.0));
+            vec4 L = texture(_MainTex, uv + t * vec2( 0.0,  1.0));
+            vec4 M = texture(_MainTex, uv + t * vec2( 1.0,  1.0));
             vec4 o = (D + E + I + J) * 0.125;
             o += (A + B + G + F) * 0.03125;
             o += (B + C + H + G) * 0.03125;
@@ -566,6 +597,14 @@ Pass "Downsample13"
             float2 TexCoords : TEXCOORD0;
         };
 
+        cbuffer BloomThresholdPS : register(b0)
+        {
+            float _Threshold;
+            float _SoftKnee;
+            float _BloomClamp;
+            float _FlipY;
+        };
+
         Texture2D _MainTex : register(t0);
         SamplerState _MainTexSampler : register(s0);
 
@@ -577,7 +616,7 @@ Pass "Downsample13"
             uint height;
             _MainTex.GetDimensions(width, height);
             float2 t = 1.0 / float2(width, height);
-            float2 uv = input.TexCoords;
+            float2 uv = float2(input.TexCoords.x, lerp(input.TexCoords.y, 1.0 - input.TexCoords.y, _FlipY));
             float4 A = Tap(uv + t * float2(-1.0, -1.0));
             float4 B = Tap(uv + t * float2( 0.0, -1.0));
             float4 C = Tap(uv + t * float2( 1.0, -1.0));

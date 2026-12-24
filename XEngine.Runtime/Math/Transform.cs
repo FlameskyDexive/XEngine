@@ -260,8 +260,8 @@ public partial class Transform
         set => GameObject?.SetParent(value?.GameObject, true);
     }
 
-    // https://forum.unity.com/threads/transform-haschanged-would-be-better-if-replaced-by-a-version-number.700004/
-    // Replacement for hasChanged
+    // A change counter instead of a bool dirty flag: consumers that poll can compare
+    // versions cheaply and multiple systems observe changes independently.
     public uint Version
     {
         get => _version;

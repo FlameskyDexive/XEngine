@@ -13,7 +13,7 @@ using XEngine.Vector;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Turns the physics step's overlap and contact state into Unity-style <c>OnTrigger*</c> and
+/// Turns the physics step's overlap and contact state into <c>OnTrigger*</c> and
 /// <c>OnCollision*</c> callbacks. Runs once per step, on the main thread, after
 /// <see cref="World.Step(float, bool)"/> has finished.
 /// </summary>
@@ -64,8 +64,8 @@ internal sealed class ContactEventDispatcher
     private readonly List<RigidBody> _bodyScratch = new();
 
     /// <summary>
-    /// Reused across every callback. Unity does the same, which is why its <c>Collision</c> is
-    /// documented as invalid outside the callback that received it.
+    /// Reused across every callback, so the <c>Collision</c> it reports is
+    /// only valid inside the callback that received it.
     /// </summary>
     private readonly Collision _collision = new();
 
@@ -122,7 +122,7 @@ internal sealed class ContactEventDispatcher
             SendTrigger(PhysicsEventPhase.Enter, a, b);
         }
 
-        // Unity raises Stay on the entering step too, so this deliberately includes pairs that just
+        // Stay is raised on the entering step too, so this deliberately includes pairs that just
         // began.
         foreach (SensorOverlap overlap in world.SensorOverlaps)
         {
@@ -132,7 +132,7 @@ internal sealed class ContactEventDispatcher
     }
 
     /// <summary>
-    /// Sends a trigger callback to both sides of the pair, as Unity does: a script can sit on either
+    /// Sends a trigger callback to both sides of the pair: a script can sit on either
     /// the trigger volume or the collider passing through it.
     /// </summary>
     private static void SendTrigger(PhysicsEventPhase phase, Collider a, Collider b)
@@ -275,7 +275,7 @@ internal sealed class ContactEventDispatcher
     /// </summary>
     /// <param name="receiverIsSecondShape">
     /// True when the receiver is the arbiter's second shape. The narrow phase reports one normal for
-    /// the pair, pointing from the first shape towards the second; Unity's convention is that the
+    /// the pair, pointing from the first shape towards the second; the callback convention is that the
     /// normal points at whichever object is being called, so one of the two sides is mirrored.
     /// </param>
     private void DispatchCollisionTo(Collider receiver, PhysicsEventPhase phase, Collider other,
@@ -331,7 +331,7 @@ internal sealed class ContactEventDispatcher
 
         impulse += contactImpulse;
 
-        // The contact point on the receiver's own surface, and Unity's separation, which is negative
+        // The contact point on the receiver's own surface, and the separation, which is negative
         // while the shapes overlap.
         _collision.AddContact(new ContactPoint(
             ToFloat3(receiverIsSecondShape ? p2 : p1), ToFloat3(normal), -penetration, receiver, other));

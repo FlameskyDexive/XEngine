@@ -31,7 +31,7 @@ namespace XEngine.PaperUI
         private readonly HashSet<long> _createdKeys64 = new HashSet<long>();
                 private static string s_lastPlWindowAddStack = "";
 
-        private readonly Dictionary<int, Hashtable> _storage = new Dictionary<int, Hashtable>();
+        private readonly Dictionary<int, Dictionary<string, object?>> _storage = new Dictionary<int, Dictionary<string, object?>>();
 
         // Reused across frames so the deferred-layer render doesn't allocate a dictionary + buckets
         // every frame. Buckets are pooled and returned as each layer drains.
@@ -1120,8 +1120,8 @@ namespace XEngine.PaperUI
             if (!_storage.TryGetValue(el.Data.ID, out var storage))
                 return defaultValue;
 
-            if (storage.ContainsKey(key))
-                return (T)storage[key]!;
+            if (storage.TryGetValue(key, out var val))
+                return (T)val!;
 
             return defaultValue;
         }
@@ -1135,7 +1135,7 @@ namespace XEngine.PaperUI
         public void SetElementStorage<T>(ElementHandle el, string key, T value)
         {
             if (!_storage.TryGetValue(el.Data.ID, out var storage))
-                _storage[el.Data.ID] = storage = new Hashtable();
+                _storage[el.Data.ID] = storage = new Dictionary<string, object?>();
 
             storage[key] = value;
         }
@@ -1143,14 +1143,14 @@ namespace XEngine.PaperUI
         internal T GetElementStorageById<T>(int id, string key, T defaultValue = default)
         {
             if (!_storage.TryGetValue(id, out var storage)) return defaultValue;
-            if (storage.ContainsKey(key)) return (T)storage[key]!;
+            if (storage.TryGetValue(key, out var val)) return (T)val!;
             return defaultValue;
         }
 
         internal void SetElementStorageById<T>(int id, string key, T value)
         {
             if (!_storage.TryGetValue(id, out var storage))
-                _storage[id] = storage = new Hashtable();
+                _storage[id] = storage = new Dictionary<string, object?>();
             storage[key] = value;
         }
 
@@ -1161,7 +1161,7 @@ namespace XEngine.PaperUI
         }
 
         /// <summary>DevTools helper: the raw per-element storage table for an ID (null if none).</summary>
-        internal Hashtable DebugGetStorage(int id) => _storage.TryGetValue(id, out var storage) ? storage : null;
+        internal Dictionary<string, object?>? DebugGetStorage(int id) => _storage.TryGetValue(id, out var storage) ? storage : null;
 
         /// <summary> Resets animation start time on a rich-text element - replays typewriter / shake / etc. from the next frame's draw. No-op if the element has no rich-text layout cached yet. </summary>
         public void ResetRichText(ElementHandle el)

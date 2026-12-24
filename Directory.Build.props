@@ -35,6 +35,12 @@
     <MSBuildProjectExtensionsPath Condition="'$(IsBrowserTarget)' == 'true'">$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
     <DefaultItemExcludes Condition="'$(IsBrowserTarget)' == 'true'">$(DefaultItemExcludes);$(MSBuildProjectDirectory)\obj\**</DefaultItemExcludes>
 
+    <!-- Conditioned Desktop Player Runtime builds isolate obj/ so they never clobber the Editor's obj/. -->
+    <DesktopPlayerIntermediateRoot Condition="'$(IsDesktopPlayerBuild)' == 'true' AND '$(DesktopPlayerIntermediateRoot)' == ''">$(RepoRoot)Build\DesktopPlayerIntermediate\</DesktopPlayerIntermediateRoot>
+    <BaseIntermediateOutputPath Condition="'$(IsDesktopPlayerBuild)' == 'true'">$(DesktopPlayerIntermediateRoot)$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath Condition="'$(IsDesktopPlayerBuild)' == 'true'">$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
+    <DefaultItemExcludes Condition="'$(IsDesktopPlayerBuild)' == 'true'">$(DefaultItemExcludes);$(MSBuildProjectDirectory)\obj\**</DefaultItemExcludes>
+
     <!-- Default: enable XEngine performance analyzers for engine code. -->
     <XEngineEnableAnalyzers Condition="'$(XEngineEnableAnalyzers)' == ''">true</XEngineEnableAnalyzers>
 

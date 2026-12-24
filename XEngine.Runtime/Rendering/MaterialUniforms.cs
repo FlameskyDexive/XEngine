@@ -21,7 +21,7 @@ internal struct UnlitMaterialUniformsData
 }
 
 /// <summary>Default/Unlit's material block: the block above, then what its fragment shader needs to
-/// know about Unity's surface options (see <see cref="SurfaceOptionsVector"/>).</summary>
+/// know about the surface options.</summary>
 [StructLayout(LayoutKind.Sequential, Pack = 16)]
 internal struct UnlitSurfaceMaterialUniformsData
 {
@@ -78,7 +78,7 @@ internal struct ParticleMaterialUniformsData
     public float _LengthScale;
 #pragma warning restore IDE1006
     public float _Padding0;
-    // What the fragment shaders need to know about Unity's surface options: y alpha clipping, w the
+    // What the fragment shaders need to know about the Standard surface options: y alpha clipping, w the
     // alpha clip threshold (this shader is always transparent, so x and z do not matter).
     public Float4 _SurfaceOptions;
 }
@@ -146,7 +146,7 @@ internal struct StandardMaterialUniformsData
 }
 
 /// <summary>Default/Standard's forward pass: the Standard block, then what its fragment shader needs to
-/// know about Unity's surface options (<see cref="MaterialUniformPacking.PackStandardSurface"/>). The
+/// know about the Standard surface options (<see cref="MaterialUniformPacking.PackStandardSurface"/>). The
 /// Standard block is 80 bytes, so the vector follows at offset 80, where the shader declares it.
 /// The cull mode follows the vector at offset 96 for double-sided normal repair in the forward pass.</summary>
 [StructLayout(LayoutKind.Sequential, Pack = 16)]
@@ -225,7 +225,7 @@ internal struct StandardLightingUniformsData
     public Float4 _FogColor;
     public Float4 _FogParams;
     public Float4 _FogStates;
-    // Clustered light list (P3.2). Appended after the legacy 192-byte block so all existing
+    // Clustered light list. Appended after the legacy 192-byte block so all existing
     // member offsets stay stable. Must mirror the cbuffer StandardLighting tail in
     // StandardLighting.hlsl exactly.
     public Float4 _ClusterGridParams;    // x=tilesX, y=tilesY, z=zSlices, w=enabled
@@ -591,8 +591,8 @@ internal struct BloomThresholdUniformsData
     public float _Threshold;
     public float _SoftKnee;
     public float _BloomClamp;
+    public float _FlipY;
 #pragma warning restore IDE1006
-    public float Padding;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 16)]
@@ -669,8 +669,10 @@ internal struct BloomCompositeUniformsData
 {
 #pragma warning disable IDE1006
     public float _Intensity;
+    public float _FlipY;
 #pragma warning restore IDE1006
-    public Float3 Padding;
+    public float Padding1;
+    public float Padding2;
 #pragma warning disable IDE1006
     public Float4 _BloomTint;
 #pragma warning restore IDE1006
@@ -822,6 +824,10 @@ internal struct GridUniformsData
     public float _MaxDist;
     public float _GridOpacity;
     public Float4 _GridUVData;
+    public float _UseHardwareDepthTest;
+    private float _gridPad0;
+    private float _gridPad1;
+    private float _gridPad2;
 #pragma warning restore IDE1006
 }
 
@@ -1326,7 +1332,7 @@ internal static class MaterialUniformPacking
         return data;
     }
 
-    /// <summary>Unity's surface option properties, as the shader declares and the material sets them.</summary>
+    /// <summary>The Standard surface option properties, as the shader declares and the material sets them.</summary>
     private struct SurfaceValues
     {
         public float Surface;           // _Surface: 0 opaque, 1 transparent
@@ -1363,11 +1369,11 @@ internal static class MaterialUniformPacking
         if (properties._floats.TryGetValue("_Cull", out float cull)) values.Cull = cull;
     }
 
-    /// <summary>What a fragment shader needs to know about Unity's surface options: x the surface type
+    /// <summary>What a fragment shader needs to know about the Standard surface options: x the surface type
     /// (1 = transparent), y alpha clipping, z how the blending mode changes the colour (0 not at all,
     /// 1 premultiplied, 2 lerped towards white by the alpha), w the alpha clip threshold. The output is
     /// premultiplied when the blending mode is Premultiply, or Alpha with preserved specular lighting:
-    /// both blend the source colour unscaled by alpha (SrcBlend One). Unity's Multiply mode modulates
+    /// both blend the source colour unscaled by alpha (SrcBlend One). The Multiply mode modulates
     /// the colour (<c>ApplyAlphaModulate</c>).</summary>
     private static Float4 SurfaceOptionsVector(in SurfaceValues values)
     {
@@ -1709,7 +1715,7 @@ internal static class MaterialUniformPacking
     }
 
     /// <summary>Default/Standard's forward pass: the Standard block, then what its fragment shader needs
-    /// to know about Unity's surface options (<see cref="SurfaceOptionsVector"/>).</summary>
+    /// to know about the surface options.</summary>
     public static StandardSurfaceMaterialUniformsData PackStandardSurface(PropertyState? properties, Resources.Shader? shader,
         Dictionary<string, float>? textureDecodeOverrides = null)
     {
@@ -1758,7 +1764,7 @@ internal static class MaterialUniformPacking
         return values;
     }
 
-    /// <summary>True when the shader declares Unity's alpha clip switch and it is off. The Slang programs
+    /// <summary>True when the shader declares the Standard alpha clip switch and it is off. The Slang programs
     /// of the passes only opaque geometry draws into (prepass, G-buffer, shadows) test the threshold
     /// alone, so they get a threshold of 0, which makes them stop discarding.</summary>
     private static bool AlphaClippingOff(PropertyState? properties, Resources.Shader? shader)
@@ -1821,7 +1827,7 @@ internal static class MaterialUniformPacking
         Float3 fogStates = GetGlobalVector3("_FogStates");
         data._FogStates = new Float4(fogStates.X, fogStates.Y, fogStates.Z, 0f);
 
-        // Clustered light list (P3.2): same command-ordered globals the GLSL path reads directly.
+        // Clustered light list: same command-ordered globals the GLSL path reads directly.
         // Default-zero (cleared globals) leaves the enabled flag at 0 -> BVH fallback in-shader.
         data._ClusterGridParams = GetGlobalVector4("_ClusterGridParams");
         data._ClusterZParams = GetGlobalVector4("_ClusterZParams");
@@ -2578,6 +2584,8 @@ internal static class MaterialUniformPacking
                     data._SoftKnee = property.Value.X;
                 else if (property.Name == "_BloomClamp")
                     data._BloomClamp = property.Value.X;
+                else if (property.Name == "_FlipY")
+                    data._FlipY = property.Value.X;
             }
         }
 
@@ -2587,6 +2595,8 @@ internal static class MaterialUniformPacking
             data._SoftKnee = softKnee;
         if (properties != null && properties._floats.TryGetValue("_BloomClamp", out float clamp))
             data._BloomClamp = clamp;
+        if (properties != null && properties._floats.TryGetValue("_FlipY", out float flipY))
+            data._FlipY = flipY;
         return data;
     }
 
@@ -2602,6 +2612,8 @@ internal static class MaterialUniformPacking
                 Rendering.Shaders.ShaderProperty property = defaults[i];
                 if (property.Name == "_Intensity")
                     data._Intensity = property.Value.X;
+                else if (property.Name == "_FlipY")
+                    data._FlipY = property.Value.X;
                 else if (property.Name == "_BloomTint")
                     data._BloomTint = property.Value;
             }
@@ -2609,6 +2621,8 @@ internal static class MaterialUniformPacking
 
         if (properties != null && properties._floats.TryGetValue("_Intensity", out float intensity))
             data._Intensity = intensity;
+        if (properties != null && properties._floats.TryGetValue("_FlipY", out float flipY))
+            data._FlipY = flipY;
         if (properties != null && properties._vectors4.TryGetValue("_BloomTint", out Float4 tint))
             data._BloomTint = tint;
         return data;
@@ -3129,6 +3143,8 @@ internal static class MaterialUniformPacking
                     data._Falloff = property.Value.X;
                 else if (property.Name == "_MaxDist")
                     data._MaxDist = property.Value.X;
+                else if (property.Name == "_UseHardwareDepthTest")
+                    data._UseHardwareDepthTest = property.Value.X;
             }
         }
 
@@ -3149,6 +3165,8 @@ internal static class MaterialUniformPacking
                 data._Falloff = falloff;
             if (properties._floats.TryGetValue("_MaxDist", out float maxDistance))
                 data._MaxDist = maxDistance;
+            if (properties._floats.TryGetValue("_UseHardwareDepthTest", out float useHwDepth))
+                data._UseHardwareDepthTest = useHwDepth;
         }
         return data;
     }

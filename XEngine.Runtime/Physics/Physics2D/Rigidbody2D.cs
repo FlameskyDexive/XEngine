@@ -84,7 +84,7 @@ public sealed class Rigidbody2D : MonoBehaviour
         }
     }
 
-    /// <summary>Unity convenience alias for <see cref="BodyType"/> == <see cref="RigidbodyType2D.Kinematic"/>.</summary>
+    /// <summary>Convenience alias for <see cref="BodyType"/> == <see cref="RigidbodyType2D.Kinematic"/>.</summary>
     public bool IsKinematic
     {
         get => bodyType == RigidbodyType2D.Kinematic;
@@ -125,7 +125,7 @@ public sealed class Rigidbody2D : MonoBehaviour
         }
     }
 
-    /// <summary>Unity alias for <see cref="LinearDamping"/>.</summary>
+    /// <summary>Alias for <see cref="LinearDamping"/>.</summary>
     public float Drag
     {
         get => LinearDamping;
@@ -143,7 +143,7 @@ public sealed class Rigidbody2D : MonoBehaviour
         }
     }
 
-    /// <summary>Unity alias for <see cref="AngularDamping"/>.</summary>
+    /// <summary>Alias for <see cref="AngularDamping"/>.</summary>
     public float AngularDrag
     {
         get => AngularDamping;
@@ -182,7 +182,7 @@ public sealed class Rigidbody2D : MonoBehaviour
 
     /// <summary>
     /// Controls how this body smooths its <see cref="Transform"/> between fixed physics steps.
-    /// Matches Unity <c>Rigidbody2D.interpolation</c> and 3D <see cref="Rigidbody3D.Interpolation"/>.
+    /// Matches the 3D <see cref="Rigidbody3D.Interpolation"/> behavior.
     /// </summary>
     public RigidbodyInterpolation Interpolation
     {
@@ -246,14 +246,14 @@ public sealed class Rigidbody2D : MonoBehaviour
         }
     }
 
-    /// <summary>Unity-compatible alias for <see cref="LinearVelocity"/>.</summary>
+    /// <summary>Alias for <see cref="LinearVelocity"/>.</summary>
     public Float2 Velocity
     {
         get => LinearVelocity;
         set => LinearVelocity = value;
     }
 
-    /// <summary>Angular velocity in degrees per second (matches Unity <c>Rigidbody2D.angularVelocity</c>).</summary>
+    /// <summary>Angular velocity in degrees per second.</summary>
     public float AngularVelocity
     {
         get

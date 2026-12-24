@@ -13,8 +13,8 @@ namespace XEngine.Runtime.AssetBundles;
 /// A 128-bit content hash used to identify and verify AssetBundle files and package manifests.
 /// Distinct from <see cref="Guid"/> (which identifies an asset across the project): a BundleHash
 /// identifies the *bytes* of a specific bundle build, so it changes whenever the content changes
-/// and is what the version/diff/download flow compares. Modelled on Unity's Hash128 but stored as
-/// a plain struct with no Unity dependency.
+/// and is what the version/diff/download flow compares. A plain 128-bit struct with no
+/// external dependencies.
 /// </summary>
 [Serializable]
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
@@ -49,7 +49,7 @@ public readonly struct BundleHash : IEquatable<BundleHash>, IComparable<BundleHa
 
     /// <summary>Compute a 128-bit hash over arbitrary data using a 64-bit FNV-1a fold into both
     /// halves with different seeds. This is NOT cryptographic - it is a fast content fingerprint
-    /// for change detection and cache keys, mirroring how Unity uses Hash128 for bundles.</summary>
+    /// for change detection and cache keys, mirroring how 128-bit bundle hashes are conventionally used.</summary>
     public static BundleHash Compute(ReadOnlySpan<byte> data)
     {
         // FNV-1a 64-bit parameters.
@@ -125,7 +125,7 @@ public readonly struct BundleHash : IEquatable<BundleHash>, IComparable<BundleHa
         return b;
     }
 
-    /// <summary>Canonical hex representation (32 lowercase chars). Matches Unity Hash128.ToString().</summary>
+    /// <summary>Canonical hex representation (32 lowercase chars).</summary>
     public override string ToString()
     {
         Span<byte> b = stackalloc byte[16];

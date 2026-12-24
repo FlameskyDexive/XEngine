@@ -5,7 +5,6 @@ namespace XEngine.Runtime;
 
 /// <summary>
 /// Per-query override for whether a ray, sweep or overlap should see trigger colliders.
-/// Matches Unity's <c>QueryTriggerInteraction</c>.
 /// </summary>
 public enum QueryTriggerInteraction
 {

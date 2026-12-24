@@ -51,17 +51,9 @@ public sealed class ColorGradingLutEffect : ImageEffect
         TextureImageFormat format = source.MainTexture.ImageFormat;
         if (_formatArray.Length == 0 || _formatArray[0] != format)
             _formatArray = [format];
-        bool hasDepth = source.InternalDepth != null;
-        TextureImageFormat depthFormat = source.InternalDepth?.ImageFormat ?? TextureImageFormat.Depth24f;
-        RenderTexture graded = RenderTexture.GetTemporaryRT(context.Width, context.Height, hasDepth, _formatArray, depthFormat);
+        RenderTexture graded = RenderTexture.GetTemporaryRT(context.Width, context.Height, false, _formatArray);
 
         using var cmd = Graphics.GetCommandBuffer("ColorGradingLut");
-        if (hasDepth)
-        {
-            cmd.SetRenderTargets(graded.frameBuffer, source.frameBuffer);
-            cmd.BlitFramebuffer(0, 0, context.Width, context.Height, 0, 0, context.Width, context.Height,
-                ClearFlags.Depth, BlitFilter.Nearest);
-        }
         cmd.Blit(source, graded, _mat, 0);
         Graphics.Submit(cmd);
 
@@ -188,17 +180,9 @@ public sealed class ScreenEffectsEffect : ImageEffect
         TextureImageFormat format = source.MainTexture.ImageFormat;
         if (_formatArray.Length == 0 || _formatArray[0] != format)
             _formatArray = [format];
-        bool hasDepth = source.InternalDepth != null;
-        TextureImageFormat depthFormat = source.InternalDepth?.ImageFormat ?? TextureImageFormat.Depth24f;
-        RenderTexture output = RenderTexture.GetTemporaryRT(context.Width, context.Height, hasDepth, _formatArray, depthFormat);
+        RenderTexture output = RenderTexture.GetTemporaryRT(context.Width, context.Height, false, _formatArray);
 
         using var cmd = Graphics.GetCommandBuffer("ScreenEffects");
-        if (hasDepth)
-        {
-            cmd.SetRenderTargets(output.frameBuffer, source.frameBuffer);
-            cmd.BlitFramebuffer(0, 0, context.Width, context.Height, 0, 0, context.Width, context.Height,
-                ClearFlags.Depth, BlitFilter.Nearest);
-        }
         cmd.Blit(source, output, _mat, 0);
         Graphics.Submit(cmd);
 

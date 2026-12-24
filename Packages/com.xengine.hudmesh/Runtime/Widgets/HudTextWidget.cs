@@ -104,20 +104,28 @@ internal sealed class HudTextWidget : HudWidget
         if (OutlineWidth > 0f)
         {
             FontColor outline = new(OutlineColor.R, OutlineColor.G, OutlineColor.B, OutlineColor.A);
-            EmitPass(target, context, blockW, blockH, shift, outline, -OutlineWidth, -OutlineWidth);
-            EmitPass(target, context, blockW, blockH, shift, outline, -OutlineWidth, OutlineWidth);
-            EmitPass(target, context, blockW, blockH, shift, outline, OutlineWidth, -OutlineWidth);
-            EmitPass(target, context, blockW, blockH, shift, outline, OutlineWidth, OutlineWidth);
+            EmitPass(target, context, blockW, blockH, shift, OutlineColor, outline, -OutlineWidth, -OutlineWidth, useGradient: false);
+            EmitPass(target, context, blockW, blockH, shift, OutlineColor, outline, -OutlineWidth, OutlineWidth, useGradient: false);
+            EmitPass(target, context, blockW, blockH, shift, OutlineColor, outline, OutlineWidth, -OutlineWidth, useGradient: false);
+            EmitPass(target, context, blockW, blockH, shift, OutlineColor, outline, OutlineWidth, OutlineWidth, useGradient: false);
         }
 
-        EmitPass(target, context, blockW, blockH, shift, fill, 0f, 0f);
+        EmitPass(target, context, blockW, blockH, shift, Color, fill, 0f, 0f, useGradient: true);
     }
 
     private void EmitPass(HudMeshData target, in HudFillContext context, float blockW, float blockH,
-        float shift, in FontColor color, float passOffsetX, float passOffsetY)
+        float shift, in Color passColor, in FontColor color, float passOffsetX, float passOffsetY, bool useGradient)
     {
-        _renderer.Begin(target, Anchor, context, Offset.X + passOffsetX, Offset.Y + passOffsetY,
-            Scale, shift, blockW, blockH, Color, GradientBL, GradientBR, GradientTL, GradientTR);
+        if (useGradient)
+        {
+            _renderer.Begin(target, Anchor, context, Offset.X + passOffsetX, Offset.Y + passOffsetY,
+                Scale, shift, blockW, blockH, passColor, GradientBL, GradientBR, GradientTL, GradientTR);
+        }
+        else
+        {
+            _renderer.Begin(target, Anchor, context, Offset.X + passOffsetX, Offset.Y + passOffsetY,
+                Scale, shift, blockW, blockH, passColor, Color32White, Color32White, Color32White, Color32White);
+        }
         UIFontSystem.Default.System.DrawLayout(_layout, Float2.Zero, color, _renderer);
     }
 

@@ -224,14 +224,25 @@ internal static class AndroidNativeAotProjectGenerator
                 <XEngineEnableAnalyzers>false</XEngineEnableAnalyzers>
                 <ServerGarbageCollection>false</ServerGarbageCollection>
                 <InvariantGlobalization>true</InvariantGlobalization>
+                <EventSourceSupport>false</EventSourceSupport>
+                <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+                <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+                <UseSystemResourceKeys>true</UseSystemResourceKeys>
+                <DebuggerSupport Condition="'$(Configuration)' != 'Debug'">false</DebuggerSupport>
+                <StackTraceSupport Condition="'$(Configuration)' != 'Debug'">false</StackTraceSupport>
+                <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
+                <OptimizationPreference>Size</OptimizationPreference>
                 <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
                 <IlcOptimizationPreference>Size</IlcOptimizationPreference>
+                <TrimMode>full</TrimMode>
                 <StripSymbols>false</StripSymbols>
               </PropertyGroup>
               <ItemGroup>
                 <LinkerArg Include="-Wl,-soname,{{PlayerLibraryFileName}}" />
                 <LinkerArg Include="-Wl,--build-id=sha1" />
                 <LinkerArg Include="-Wl,-z,max-page-size=16384" />
+                <LinkerArg Include="-Wl,--gc-sections" />
+                <LinkerArg Include="-Wl,--icf=safe" />
               </ItemGroup>
             """);
 
@@ -248,13 +259,20 @@ internal static class AndroidNativeAotProjectGenerator
                 project.AppendLine("    </Reference>");
             }
             project.AppendLine("  </ItemGroup>");
-            project.AppendLine("  <ItemGroup>");
+            var aotRooted = new List<string>();
             for (int i = 0; i < options.ManagedDependencies.Assemblies.Count; i++)
             {
                 string name = options.ManagedDependencies.Assemblies[i].Name;
-                project.Append("    <TrimmerRootAssembly Include=\"").Append(Xml(name)).AppendLine("\" />");
+                if (ManagedTrimRootPolicy.ShouldRootAssemblyForNativeAot(name))
+                    aotRooted.Add(name);
             }
-            project.AppendLine("  </ItemGroup>");
+            if (aotRooted.Count > 0)
+            {
+                project.AppendLine("  <ItemGroup>");
+                for (int i = 0; i < aotRooted.Count; i++)
+                    project.Append("    <TrimmerRootAssembly Include=\"").Append(Xml(aotRooted[i])).AppendLine("\" />");
+                project.AppendLine("  </ItemGroup>");
+            }
         }
 
         project.AppendLine("</Project>");
@@ -381,7 +399,7 @@ internal static class AndroidNativeAotProjectGenerator
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
 
         using Stream? source = string.IsNullOrWhiteSpace(applicationIconPath)
-            ? typeof(AndroidNativeAotProjectGenerator).Assembly.GetManifestResourceStream("XEngine.Editor.Resources.xengine.png")
+            ? new MemoryStream(MobileBrandingIcon.GetDefaultLauncherPng(), writable: false)
             : File.OpenRead(applicationIconPath);
         if (source == null)
             throw new InvalidOperationException("Missing embedded XEngine launcher icon.");
@@ -402,17 +420,7 @@ internal static class AndroidNativeAotProjectGenerator
         string rawDir = Path.Combine(projectRoot, "Resources", "raw");
         Directory.CreateDirectory(rawDir);
         string destination = Path.Combine(rawDir, "android_vulkan.xshaderpack");
-        using var package = System.IO.Compression.ZipFile.Open(destination, System.IO.Compression.ZipArchiveMode.Create);
-        string[] files = Directory.GetFiles(source, "*", SearchOption.AllDirectories);
-        Array.Sort(files, StringComparer.Ordinal);
-        for (int i = 0; i < files.Length; i++)
-        {
-            string entryName = Path.GetRelativePath(source, files[i]).Replace('\\', '/');
-            var entry = package.CreateEntry(entryName, System.IO.Compression.CompressionLevel.NoCompression);
-            using Stream input = File.OpenRead(files[i]);
-            using Stream output = entry.Open();
-            input.CopyTo(output);
-        }
+        XEngine.Runtime.RHI.Shaders.ShaderPackArchive.WriteFromDirectory(source, destination);
     }
 
     private static void CopyAssetPayload(string sourceDirectory, string projectRoot)

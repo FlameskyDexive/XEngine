@@ -34,6 +34,14 @@ public class SkeletonAnimation : SkeletonRenderer
     [NonSerialized] private bool _initialized;
     [NonSerialized] private string _appliedAnimationName = "";
     [NonSerialized] private DateTime _lastEditTickUtc;
+    [NonSerialized] private long _lastEditTickFrame = -1;
+
+    /// <summary>
+    /// When true (default), edit-mode scene rendering advances the animation once per frame.
+    /// Inspector previews set this to false so playback speed, pausing, and frame scrubbing are
+    /// driven solely by the preview transport.
+    /// </summary>
+    [NonSerialized] public bool EditModeAutoTick = true;
 
     public AnimationState AnimationState
     {
@@ -179,8 +187,13 @@ public class SkeletonAnimation : SkeletonRenderer
     public override void OnRenderCollect(Camera camera, List<IRenderable> renderables, List<IRenderableLight> lights)
     {
         Initialize(overwrite: false);
-        if (!Application.IsPlaying)
+        long frame = Time.FrameCount;
+        if (!Application.IsPlaying && EditModeAutoTick && (frame <= 0 || _lastEditTickFrame != frame))
+        {
+            if (frame > 0)
+                _lastEditTickFrame = frame;
             UpdateAnimation(EditModeDeltaTime());
+        }
         base.OnRenderCollect(camera, renderables, lights);
     }
 

@@ -8,7 +8,7 @@ using XEngine.Runtime;
 namespace XEngine.Animation;
 
 /// <summary>
-/// M50 — a data-driven transition tuning table (Animancer <c>TransitionLibrary</c> equivalent):
+/// A data-driven transition tuning table:
 /// per (fromKey → toKey) overrides for fade duration / normalized start time / speed, plus wildcard
 /// entries. Designers retune how two animations hand off from one asset instead of every call site;
 /// explicit arguments at a play call always win over the library.

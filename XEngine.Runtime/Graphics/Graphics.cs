@@ -359,7 +359,7 @@ public static unsafe class Graphics
             LastGpuTimestampFrame = timestamp;
         if (Device is RenderThreadGraphicsDevice threaded)
             LastFrameWaitMs = threaded.LastFrameWaitMs;
-#if !XENGINE_MOBILE
+#if !XENGINE_MOBILE && XENGINE_BACKEND_OPENGL
         else if (Device is OpenGLGraphicsDevice gl)
             LastFrameWaitMs = gl.LastFrameWaitMs;
 #endif
@@ -394,8 +394,10 @@ public static unsafe class Graphics
         }
 
 #if !XENGINE_MOBILE
+#if XENGINE_BACKEND_OPENGL
         if (BackendDevice is OpenGLGraphicsDevice glPending)
             glPending.PendingDebug = debug;
+#endif
 
         IWindowSurface? surface = Window.InternalWindow != null
             ? new SilkWindowSurface(Window.InternalWindow)
@@ -420,7 +422,7 @@ public static unsafe class Graphics
     public static void StartRenderThread()
     {
         EnsureDevice(debug: false);
-#if !XENGINE_MOBILE
+#if !XENGINE_MOBILE && XENGINE_BACKEND_OPENGL
         if (BackendDevice is OpenGLGraphicsDevice glDevice)
             glDevice.StartRenderThread(new SilkWindowSurface(Window.InternalWindow));
 #endif

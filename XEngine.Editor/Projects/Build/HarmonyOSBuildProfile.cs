@@ -68,6 +68,8 @@ public sealed class HarmonyOSBuildProfile : PlatformBuildProfile
 
     public bool CleanupNewInstallationOnFailure;
 
+    public VideoCodecPackagingMode VideoCodecs = VideoCodecPackagingMode.Auto;
+
     internal void SelectTargetAbi(string abi)
     {
         _ = HarmonyOSAbiMapper.ToRuntimeIdentifier(abi);
@@ -95,6 +97,7 @@ public sealed class HarmonyOSBuildProfile : PlatformBuildProfile
         InstallMode = HarmonyOSBuildRunInstallMode.InstallOrReplace;
         CaptureRunScreenshot = true;
         CleanupNewInstallationOnFailure = false;
+        VideoCodecs = VideoCodecPackagingMode.Auto;
     }
 
     internal void ValidateForBuild()
@@ -160,6 +163,12 @@ public sealed class HarmonyOSBuildProfile : PlatformBuildProfile
             Origami.TextField(paper, "ohos_signing_v", SigningReference, value =>
             {
                 SigningReference = value;
+                EditorRegistries.SaveSettings();
+            }).Show(), separator: false);
+        EditorGUI.SettingsRow(paper, "ohos_video_codecs", "Video Codecs (FFmpeg)", () =>
+            Origami.EnumDropdown(paper, "ohos_video_codecs_v", VideoCodecs, value =>
+            {
+                VideoCodecs = value;
                 EditorRegistries.SaveSettings();
             }).Show(), separator: false);
 

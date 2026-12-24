@@ -497,6 +497,12 @@ internal static partial class AndroidPlayerProjectGenerator
                 <RunAOTCompilation>false</RunAOTCompilation>
                 <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
                 <AndroidUseDebugRuntime>false</AndroidUseDebugRuntime>
+                <InvariantGlobalization Condition="'$(Configuration)' != 'Debug'">true</InvariantGlobalization>
+                <EventSourceSupport>false</EventSourceSupport>
+                <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+                <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+                <UseSystemResourceKeys>true</UseSystemResourceKeys>
+                <DebuggerSupport Condition="'$(Configuration)' != 'Debug'">false</DebuggerSupport>
                 <AndroidStoreUncompressedFileExtensions>.xenginepak;.bundle;.bytes;.xshaderpack</AndroidStoreUncompressedFileExtensions>
                 {ridProperty}
               </PropertyGroup>
@@ -1537,7 +1543,7 @@ internal static partial class AndroidPlayerProjectGenerator
                 private void ConfigureShaderArtifacts()
                 {
                     System.IO.Stream packageStream = Resources!.OpenRawResource(Resource.Raw.android_vulkan);
-                    var provider = new ZipAssetStreamProvider(
+                    IAssetStreamProvider provider = XEngine.Runtime.RHI.Shaders.ShaderPackArchive.OpenProvider(
                         packageStream,
                         "Android res/raw/android_vulkan.xshaderpack");
                     ShaderArtifactRuntimeLibrary.Configure(provider);
@@ -2468,17 +2474,7 @@ internal static partial class AndroidPlayerProjectGenerator
             throw new InvalidDataException("Android shader package contains no artifact payload.");
 
         string packagePath = Path.Combine(destination, "android_vulkan.xshaderpack");
-        using FileStream packageStream = new(packagePath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        using var package = new ZipArchive(packageStream, ZipArchiveMode.Create, leaveOpen: false);
-        for (int i = 0; i < files.Length; i++)
-        {
-            string fileName = Path.GetFileName(files[i]);
-            ZipArchiveEntry entry = package.CreateEntry(fileName, CompressionLevel.NoCompression);
-            entry.LastWriteTime = new DateTimeOffset(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
-            using Stream input = File.OpenRead(files[i]);
-            using Stream output = entry.Open();
-            input.CopyTo(output);
-        }
+        XEngine.Runtime.RHI.Shaders.ShaderPackArchive.WriteFromDirectory(source, packagePath);
     }
 
     private static async Task WriteLauncherIconAsync(string projectRoot, string? applicationIconPath, CancellationToken cancellationToken)
@@ -2487,7 +2483,7 @@ internal static partial class AndroidPlayerProjectGenerator
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
 
         await using Stream? source = string.IsNullOrWhiteSpace(applicationIconPath)
-            ? typeof(AndroidPlayerProjectGenerator).Assembly.GetManifestResourceStream("XEngine.Editor.Resources.xengine.png")
+            ? new MemoryStream(MobileBrandingIcon.GetDefaultLauncherPng(), writable: false)
             : File.OpenRead(applicationIconPath);
         if (source == null)
             throw new InvalidOperationException("Missing embedded XEngine launcher icon.");

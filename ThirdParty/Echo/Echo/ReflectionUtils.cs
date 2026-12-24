@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace XEngine.Echo;
 
@@ -99,6 +100,11 @@ public static class ReflectionUtils
     /// </summary>
     internal static object CreateInstance(Type type)
     {
+        // Under NativeAOT, RuntimeFeature.IsDynamicCodeSupported is a compile-time constant false,
+        // letting ILC dead-strip System.Linq.Expressions instead of linking the expression interpreter.
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+            return Activator.CreateInstance(type, nonPublic: true)!;
+
         Func<object>? factory = ActivatorCache.GetOrAdd(type.TypeHandle, static (_, t) =>
         {
             try
@@ -133,6 +139,9 @@ public static class ReflectionUtils
     /// <summary>Compiles an allocation-free field read; null when not compilable.</summary>
     internal static Func<object, object?>? CompileGetter(FieldInfo field)
     {
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+            return null;
+
         try
         {
             Type declaring = field.DeclaringType!;
@@ -160,6 +169,9 @@ public static class ReflectionUtils
     /// </summary>
     internal static Action<object, object?>? CompileSetter(FieldInfo field)
     {
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+            return null;
+
         try
         {
             Type declaring = field.DeclaringType!;

@@ -28,7 +28,7 @@ namespace XEngine.Animation;
 /// reference pose (e.g. a breathing clip with small offsets). Position is added; rotation is composed
 /// as <c>base * Slerp(Identity, layerRot, w)</c>; scale is multiplied around 1. Without a
 /// <see cref="SetAdditiveReferencePose"/> the reference is identity/zero (historical behaviour); with
-/// one (M51, Mecanim "additive reference pose" semantics) the layer contributes the delta
+/// one (explicit "additive reference pose" semantics) the layer contributes the delta
 /// <c>pose − reference</c> per bone channel, so the same clip can be authored on top of a non-neutral
 /// stance.
 /// </para>
@@ -59,7 +59,7 @@ public sealed class AnimationLayerMixerPlayable : AnimationPlayable
     }
 
     /// <summary>
-    /// M51 — sets the per-bone additive reference pose for <paramref name="layerIndex"/> (aligned to
+    /// Sets the per-bone additive reference pose for <paramref name="layerIndex"/> (aligned to
     /// the mixer's binding, e.g. from <see cref="BuildAdditiveReferencePose"/>). Null restores the
     /// identity/zero reference (historical additive behaviour).
     /// </summary>
@@ -73,9 +73,9 @@ public sealed class AnimationLayerMixerPlayable : AnimationPlayable
     }
 
     /// <summary>
-    /// M51 — samples <paramref name="clip"/>'s bone channels at <paramref name="time"/> against
+    /// Samples <paramref name="clip"/>'s bone channels at <paramref name="time"/> against
     /// <paramref name="binding"/>, producing the per-bone reference pose array for
-    /// <see cref="SetAdditiveReferencePose"/> (Mecanim uses the reference clip's first frame).
+    /// <see cref="SetAdditiveReferencePose"/> (the reference clip's first frame).
     /// </summary>
     public static BonePose[] BuildAdditiveReferencePose(AnimationClip clip, SkeletonBinding binding, double time = 0d)
     {
@@ -262,6 +262,6 @@ public sealed class AnimationLayerMixerPlayable : AnimationPlayable
         public float Weight;
         public AnimatorLayerBlendingMode Mode;
         public float[]? BoneWeights; // null = full body (all 1).
-        public BonePose[]? ReferencePose; // M51 — additive reference (null = identity/zero, historical).
+        public BonePose[]? ReferencePose; // additive reference (null = identity/zero, historical).
     }
 }

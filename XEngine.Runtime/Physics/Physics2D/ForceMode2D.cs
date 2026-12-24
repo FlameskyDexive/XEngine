@@ -5,7 +5,7 @@ namespace XEngine.Runtime;
 
 /// <summary>
 /// Option for how to apply a force using <see cref="Rigidbody2D.AddForce(Vector.Float2, ForceMode2D)"/>
-/// or <see cref="Rigidbody2D.AddTorque(float, ForceMode2D)"/>. Matches Unity's <c>ForceMode2D</c>.
+/// or <see cref="Rigidbody2D.AddTorque(float, ForceMode2D)"/>.
 /// </summary>
 public enum ForceMode2D
 {

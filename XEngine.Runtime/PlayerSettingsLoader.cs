@@ -198,7 +198,7 @@ public static class PlayerSettingsLoader
     }
 
     /// <summary>
-    /// Quality-level render pipeline overrides (Unity 6.7 customRenderPipeline per level). Must run
+    /// Quality-level render pipeline overrides (per-level customRenderPipeline). Must run
     /// before ApplyGraphics so the assignment chain resolves tier override → graphics default.
     /// </summary>
     private static void ApplyQuality(string dir)
@@ -266,7 +266,7 @@ public static class PlayerSettingsLoader
                     Debug.LogWarning($"[PlayerSettings] Default pipeline {pipelineGuid} is missing.");
             }
 
-            // Unity 6.7 quality-level customRenderPipeline: a tier override set by Quality.yaml
+            // Quality-level customRenderPipeline: a tier override set by Quality.yaml
             // (applied by ApplyQuality) wins over the graphics default once both are loaded.
             StandardPipelineAssignment.Apply();
 

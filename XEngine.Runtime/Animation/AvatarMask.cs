@@ -7,7 +7,7 @@ using XEngine.Runtime;
 
 namespace XEngine.Animation;
 
-/// <summary>Humanoid body-part slots on an <see cref="AvatarMask"/> (authored in the M44 editor; bone-weight runtime still uses <see cref="AvatarMask.Entries"/>).</summary>
+/// <summary>Humanoid body-part slots on an <see cref="AvatarMask"/> (authored in the editor; bone-weight runtime still uses <see cref="AvatarMask.Entries"/>).</summary>
 public enum AvatarMaskBodyPart : byte
 {
     Root = 0,
@@ -43,7 +43,7 @@ public sealed class AvatarMask : EngineObject
     public List<bool> HumanoidParts = new();
 
     /// <summary>
-    /// M55 — the humanoid avatar the body-part toggles resolve against (role → bone path). When
+    /// The humanoid avatar the body-part toggles resolve against (role → bone path). When
     /// null, humanoid parts have no runtime effect (path entries still apply).
     /// </summary>
     public Humanoid.Avatar? HumanoidAvatar;
@@ -157,7 +157,7 @@ public sealed class AvatarMask : EngineObject
                 w[idx] = entries[i].Weight;
         }
 
-        // M55 — humanoid body-part toggles resolve through the avatar's role→bone mapping when one
+        // Humanoid body-part toggles resolve through the avatar's role→bone mapping when one
         // is bound; disabled parts zero their bones (subtree included).
         if (HumanoidAvatar != null)
             ApplyHumanoidParts(w, binding, HumanoidAvatar, HumanoidParts);

@@ -42,7 +42,7 @@ internal sealed partial class OpenGLCommandExecutor
     private uint CreateLocalFramebuffer(GraphicsFrameBuffer resource)
     {
         uint handle;
-        try { handle = OpenGLFramebufferOperations.Create(_gl, resource); }
+        try { handle = OpenGLFramebufferOperations.Create(_gl, resource, _isWebGL2); }
         finally { _lastDrawFb = _lastReadFb = 0; } // also on incomplete-target failure
         _framebuffers.Add(resource, handle);
         // Legacy diagnostic handle only. Rendering always resolves through this map.

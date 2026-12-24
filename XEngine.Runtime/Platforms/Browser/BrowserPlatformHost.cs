@@ -70,7 +70,7 @@ public sealed class BrowserPlatformHost : IDisposable
     /// Attaches the canvas. When <paramref name="preferWebGpu"/> is true, tries emdawnwebgpu
     /// first and falls back to WebGL2. Douyin and WeChat-without-<c>getGPU</c> pass false.
     /// </summary>
-    public void AttachCanvas(string canvasSelector, int width, int height, bool preferWebGpu = false)
+    public void AttachCanvas(string canvasSelector, int width, int height, bool preferWebGpu = false, bool loadGame = true)
     {
         VerifyThread();
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -83,7 +83,7 @@ public sealed class BrowserPlatformHost : IDisposable
             try
             {
                 GraphicsBackendSelection.Preferred = GraphicsBackend.WebGPU;
-                AttachSurface(new WebGPUCanvasSurface(selector, width, height), width, height);
+                AttachSurface(new WebGPUCanvasSurface(selector, width, height), width, height, loadGame);
                 return;
             }
             catch (Exception ex)
@@ -118,21 +118,47 @@ public sealed class BrowserPlatformHost : IDisposable
         {
             HtmlCanvasSelector = selector,
         };
-        AttachSurface(surface, width, height);
+        AttachSurface(surface, width, height, loadGame);
     }
 
     /// <summary>
-    /// Mini-game self-host: resolve backing-store size without JSExport.
-    /// Prefers <c>XENGINE_CANVAS_WIDTH/HEIGHT</c> (set from game.js before <c>runMain</c>)
-    /// so a restored native wasm that lacks <c>canvas_width</c> exports still fills the phone.
+    /// Mini-game host entry: resolves backing-store size from env/native and attaches canvas.
+    /// Prefers <c>XENGINE_CANVAS_WIDTH/HEIGHT</c> (set from game.js before <c>runMain</c>).
     /// </summary>
-    public void AttachDefaultCanvas(bool preferWebGpu = false)
+    public void AttachDefaultCanvas(bool preferWebGpu = false, bool loadGame = true)
     {
         ResolveDefaultCanvasSize(out int width, out int height, out string source);
         _framebufferWidth = width;
         _framebufferHeight = height;
         _canvasSizeSource = source;
-        AttachCanvas("#canvas", width, height, preferWebGpu);
+        AttachCanvas("#canvas", width, height, preferWebGpu, loadGame);
+    }
+
+    /// <summary>Binds this host to <see cref="MiniGameHostBridge"/> so JS rAF / touch / lifecycle drive C# directly.</summary>
+    public void BindMiniGameHostBridge()
+    {
+        MiniGameHostBridge.BindCallbacks(
+            onTick: Tick,
+            onResize: ResizeCanvas,
+            onVisibility: visible =>
+            {
+                if (visible) Resume();
+                else Suspend();
+            },
+            onSafeArea: UpdateSafeAreaInsets,
+            onImeInput: BrowserInputRuntime.Handler.HandleImeInput);
+    }
+
+    public void UpdateSafeAreaInsets(int left, int top, int right, int bottom, int viewWidth, int viewHeight)
+    {
+        VerifyThread();
+        _ = viewWidth;
+        _ = viewHeight;
+        Window.NotifySafeAreaInsetsChanged(new WindowSafeAreaInsets(
+            Math.Max(0, left),
+            Math.Max(0, top),
+            Math.Max(0, right),
+            Math.Max(0, bottom)));
     }
 
     /// <summary>
@@ -193,11 +219,11 @@ public sealed class BrowserPlatformHost : IDisposable
     }
 
     /// <summary>Test / host hook when the caller already owns a <see cref="WebGL2CanvasSurface"/>.</summary>
-    public void AttachSurface(WebGL2CanvasSurface surface, int width, int height) =>
-        AttachSurface((IWindowSurface)surface, width, height);
+    public void AttachSurface(WebGL2CanvasSurface surface, int width, int height, bool loadGame = true) =>
+        AttachSurface((IWindowSurface)surface, width, height, loadGame);
 
-    /// <summary>Attaches a WebGPU or WebGL2 canvas surface and presents the bootstrap clear.</summary>
-    public void AttachSurface(IWindowSurface surface, int width, int height)
+    /// <summary>Attaches a WebGPU or WebGL2 canvas surface, presents the bootstrap clear, and loads Game/Paper when enabled.</summary>
+    public void AttachSurface(IWindowSurface surface, int width, int height, bool loadGame = true)
     {
         VerifyThread();
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -230,22 +256,23 @@ public sealed class BrowserPlatformHost : IDisposable
             _surface = surface;
             _attachCount++;
 
-            // Color-only CommandBuffer clear needs the VFFFF interp trampoline on WebGL2.
-            // Incremental wasm publishes can skip recompiling runtime.c; the player csproj
-            // deletes runtime.o after ManagedToNativeGenerator so that table is actually linked.
-            Graphics.BeginFrame();
-            try
+            if (loadGame && !_loaded)
             {
-                SubmitBootstrapClear();
+                Window.NotifyLoaded();
+                _loaded = true;
             }
-            finally
+            else if (!_loaded)
             {
-                Graphics.EndFrameAndWait();
+                Graphics.BeginFrame();
+                try
+                {
+                    SubmitBootstrapClear();
+                }
+                finally
+                {
+                    Graphics.EndFrameAndWait();
+                }
             }
-
-            // Paper / BuiltInAssets pull many more Silk.NET signatures. Keep Game off until
-            // those cookies are in the linked trampoline table.
-            _loaded = false;
         }
         catch
         {
@@ -492,6 +519,9 @@ public sealed class BrowserPlatformHost : IDisposable
                 dt = DefaultDeltaTime;
             else if (dt > MaxDeltaTime)
                 dt = MaxDeltaTime;
+
+            // Drain single-threaded WASM asset loads within frame budget before scene update.
+            AssetLoader.Tick(AssetLoader.DefaultFrameBudgetMilliseconds);
 
             bool frameBegun = false;
             try

@@ -16,14 +16,22 @@ internal static class WebManagedPlayerSource
         ArgumentNullException.ThrowIfNull(options);
         string label = JsonSerializer.Serialize(options.ApplicationLabel);
         string selector = JsonSerializer.Serialize(options.CanvasSelector);
+        string defaultSceneGuid = options.DefaultSceneGuid.ToString("D");
+        string packagingMode = options.PackagingMode.ToString();
         string audioKind = options.SubTarget == WebSubTarget.Browser ? "webaudio" : "inner";
         string preferredBackend = options.SubTarget == WebSubTarget.Douyin
             ? "GraphicsBackend.WebGL2"
             : "GraphicsBackend.Auto";
         string allowWebGpu = options.SubTarget == WebSubTarget.Douyin ? "false" : "true";
+        string platformKind = options.SubTarget switch
+        {
+            WebSubTarget.WeChat => "MiniGamePlatformKind.WeChat",
+            WebSubTarget.Douyin => "MiniGamePlatformKind.Douyin",
+            _ => "MiniGamePlatformKind.Browser",
+        };
         string packageInstall = options.SubTarget == WebSubTarget.Browser
-            ? string.Empty
-            : "BrowserAssetHost.InstallPackage();\n                    ";
+            ? $"MiniGamePlatformService.Shared.ConfigurePlatformKind({platformKind});\n                    "
+            : $"MiniGamePlatformService.Shared.ConfigurePlatformKind({platformKind});\n                    MiniGamePlayerPrefsStore.Install();\n                    BrowserAssetHost.InstallPackage();\n                    ";
         bool miniGame = options.SubTarget != WebSubTarget.Browser;
         string jsHostUsings = miniGame
             ? """
@@ -70,32 +78,18 @@ internal static class WebManagedPlayerSource
                 {
                     try
                     {
-                        Console.WriteLine("[XEngine] WeChat C# self-host attach");
-                        s_host!.AttachDefaultCanvas(preferWebGpu: false);
+                        Console.WriteLine("[XEngine] MiniGame C# host attach");
+                        s_host!.BindMiniGameHostBridge();
+                        s_host.AttachDefaultCanvas(preferWebGpu: false, loadGame: true);
                         var attach = s_host.LastCanvasAttach;
-                        Console.WriteLine("[XEngine] WeChat C# canvas " + attach.Width + "x" + attach.Height + " via " + attach.Source);
+                        Console.WriteLine("[XEngine] MiniGame C# canvas " + attach.Width + "x" + attach.Height + " via " + attach.Source);
                         s_host.Resume();
-                        s_host.StartSelfHostFramePump();
-                        Console.WriteLine("[XEngine] WeChat C# self-host pump");
-                        try
-                        {
-                            Console.WriteLine("[XEngine] WeChat C# cube begin");
-                            s_host.TryLoadSelfHostCubeScene();
-                            Console.WriteLine("[XEngine] WeChat C# cube ok");
-                        }
-                        catch (Exception cubeEx)
-                        {
-                            Exception cubeInner = cubeEx.InnerException ?? cubeEx;
-                            Console.WriteLine("[XEngine] WeChat C# cube fail " + cubeInner.GetType().Name + ": " + cubeInner.Message);
-                            if (!string.IsNullOrEmpty(cubeInner.StackTrace))
-                                Console.WriteLine("[XEngine] WeChat C# cube stack " + cubeInner.StackTrace);
-                        }
-                        Console.WriteLine("[XEngine] WeChat C# self-host attached");
+                        Console.WriteLine("[XEngine] MiniGame C# host ready");
                     }
                     catch (Exception ex)
                     {
                         Exception inner = ex.InnerException ?? ex;
-                        Console.WriteLine("[XEngine] WeChat C# self-host fail " + inner.GetType().Name + ": " + inner.Message);
+                        Console.WriteLine("[XEngine] MiniGame C# host fail " + inner.GetType().Name + ": " + inner.Message);
                     }
                 }
 
@@ -122,8 +116,10 @@ internal static class WebManagedPlayerSource
                 public static void Main(string[] args)
                 {
                     _ = args;
+                    XEnginePlayerRoots.Preserve();
                     Application.ConfigureRuntimePlatform(ApplicationRuntimePlatform.Browser);
                     Application.IsEditor = false;
+                    Application.IsPlayerBuild = true;
                     Application.IsPlaying = true;
                     GraphicsBackendSelection.Preferred = {{preferredBackend}};
 
@@ -132,7 +128,10 @@ internal static class WebManagedPlayerSource
                     s_game.InitializePlatformHost({{label}}, 1, 1);
                     BrowserInputRuntime.Ensure();
                     BrowserAudioRuntime.Ensure({{JsonSerializer.Serialize(audioKind)}});
-                    {{packageInstall}}s_started = true;
+                    {{packageInstall}}BrowserAssetHost.BindPlayerIfConfigured(
+                        AssetPackagingMode.{{packagingMode}},
+                        new Guid("{{defaultSceneGuid}}"));
+                    s_started = true;
                     {{forceRegisterCall}}
                 }
 
@@ -289,6 +288,24 @@ internal static class WebManagedPlayerSource
 
             internal sealed class GeneratedWebGame : Game
             {
+                private static readonly Guid s_defaultSceneGuid = new("{{defaultSceneGuid}}");
+
+                public override void Initialize()
+                {
+                    if (AssetDatabase.Current is PlayerAssetBackendBase playerDb)
+                    {
+                        GameResources.Initialize(playerDb.ResourcesMap);
+                        Guid targetSceneGuid = s_defaultSceneGuid != Guid.Empty ? s_defaultSceneGuid : playerDb.DefaultSceneGuid;
+                        if (targetSceneGuid != Guid.Empty)
+                        {
+                            var scene = playerDb.LoadScene(targetSceneGuid);
+                            if (scene != null)
+                                global::XEngine.Runtime.Resources.Scene.Load(scene);
+                            else
+                                Debug.LogError("[Web] Failed to load default scene " + targetSceneGuid.ToString("D"));
+                        }
+                    }
+                }
             }
             """;
     }

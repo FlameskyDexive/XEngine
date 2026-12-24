@@ -249,8 +249,12 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         }
     }
 
-    /// <summary>Invalidate the cached scene render (toolbar and overlays call this after a change).</summary>
-    internal void InvalidateRender() => _renderSchedule.Invalidate();
+    /// <summary>Invalidate the cached scene render and camera preview (toolbar and overlays call this after a change).</summary>
+    internal void InvalidateRender()
+    {
+        _renderSchedule.Invalidate();
+        _cameraPreviewSchedule.Invalidate();
+    }
 
     /// <summary>Shared per-view background toggle used by the FX menu and view manipulator.</summary>
     internal void ToggleShowBackground()
@@ -446,6 +450,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             Corner = OverlayCorner.BottomRight,
             Offset = new Float2(12, 12),
             Width = CameraPreviewFrameSize.X,
+            Collapsed = true,
             IconDraw = SceneViewIcons.Camera,
             ContextMenu = menu => menu.Toggle(Loc.Get("overlay.match_game_aspect"),
                 () => _previewMatchGameAspect = !_previewMatchGameAspect, () => _previewMatchGameAspect),
@@ -1074,10 +1079,13 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         Scene? previewScene = camera.GameObject?.Scene;
         bool continuous = Runtime.Application.IsPlaying
             || (!deferContinuousWhileNavigating && !EditorSettings.Instance.OnDemandRendering);
+        long previewSceneVersion = previewScene != null
+            ? EditorSceneManager.ChangeVersion ^ ((long)previewScene.StructureVersion << 24)
+            : EditorSceneManager.ChangeVersion;
         bool previewDue = previewScene != null && _cameraPreviewSchedule.ShouldRender(
             continuous,
             previewScene,
-            EditorSceneManager.ChangeVersion,
+            previewSceneVersion,
             QualitySettings.Version,
             previewWidth,
             previewHeight,

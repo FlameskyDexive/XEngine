@@ -25,14 +25,18 @@ internal static class HarmonyOSManagedTrimRoots
         source.AppendLine();
         source.AppendLine("internal static class XEnginePlayerRoots");
         source.AppendLine("{");
+        var keyPairs = new (string, string)[collection.Types.Count];
+        for (int i = 0; i < collection.Types.Count; i++)
+            keyPairs[i] = (collection.Types[i].AssemblyName, collection.Types[i].TypeName);
+        var enclosingKeys = ManagedTrimRootPolicy.CollectEnclosingNestedRootKeys(keyPairs);
         for (int i = 0; i < collection.Types.Count; i++)
         {
             HarmonyOSManagedTypeRoot root = collection.Types[i];
-            source.Append("    [DynamicDependency(DynamicallyAccessedMemberTypes.All, ");
-            source.Append(JsonSerializer.Serialize(root.TypeName));
-            source.Append(", ");
-            source.Append(JsonSerializer.Serialize(root.AssemblyName));
-            source.AppendLine(")]");
+            var reasons = new string[root.Reasons.Count];
+            for (int r = 0; r < root.Reasons.Count; r++)
+                reasons[r] = root.Reasons[r].Source;
+            bool hasNested = enclosingKeys.Contains(root.AssemblyName + "\0" + root.TypeName);
+            ManagedTrimRootPolicy.AppendDynamicDependencyAttributes(source, root.AssemblyName, root.TypeName, reasons, hasNested);
         }
         source.AppendLine("    internal static void Preserve() { }");
         source.AppendLine("}");

@@ -42,7 +42,7 @@ public abstract class Texture : EngineObject
     public TextureMin MinFilter { get { EnsureNotDisposed(); return _minFilter; } protected set => _minFilter = value; }
     public TextureMag MagFilter { get { EnsureNotDisposed(); return _magFilter; } protected set => _magFilter = value; }
     public TextureWrap WrapMode { get { EnsureNotDisposed(); return _wrapMode; } protected set => _wrapMode = value; }
-    /// <summary>Texture mip selection bias in mip levels. Unity's importer uses negative values to retain detail.</summary>
+    /// <summary>Texture mip selection bias in mip levels. Negative values retain detail.</summary>
     public float MipBias { get { EnsureNotDisposed(); return _mipBias; } private set => _mipBias = value; }
     /// <summary>Requested anisotropic filtering level. Backends clamp to their supported limit.</summary>
     public int AnisoLevel { get { EnsureNotDisposed(); return _anisoLevel; } private set => _anisoLevel = value; }

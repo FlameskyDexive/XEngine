@@ -102,7 +102,7 @@ public interface IAnimationPoseJob
 }
 
 /// <summary>
-/// M56 — a single-input pose post-processing node (Unity <c>AnimationScriptPlayable</c> equivalent):
+/// A single-input pose post-processing node:
 /// the child's evaluated pose is copied into this node's output, then the job mutates it. Compose
 /// chains like clip → job → mixer/output; jobs themselves are structs or classes with pooled state
 /// (steady state must be allocation-free).

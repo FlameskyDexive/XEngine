@@ -8,7 +8,7 @@ using XEngine.Vector;
 namespace XEngine.Animation.Humanoid;
 
 /// <summary>
-/// M54 — the humanoid muscle space (≈ Mecanim muscle space, engine-own layout): a normalized pose
+/// The humanoid muscle space (a normalized muscle space, engine-own layout): a normalized pose
 /// representation where each mapped humanoid bone contributes per-local-axis rotation "muscles"
 /// (angle relative to the avatar's T-pose, normalized by a per-role limit in degrees), and Hips
 /// additionally carries 3 translation TDoF channels (meters relative to the T-pose hips position).
@@ -17,7 +17,7 @@ namespace XEngine.Animation.Humanoid;
 /// rotation <c>q</c>, the delta <c>D = q · RefQ⁻¹</c> is decomposed to Euler angles; muscle_i =
 /// angle_i / limit_i (unclamped — poses beyond the limit stay representable, replay is exact).
 /// Reconstruction is <c>FromEuler(m·limit) · RefQ</c>. Roles are the channel keys, so a baked clip
-/// plays on ANY avatar whose rig exposes those roles (cross-rig retargeting, M55).</para>
+/// plays on ANY avatar whose rig exposes those roles (cross-rig retargeting).</para>
 /// </summary>
 public static class HumanoidMuscleSpace
 {

@@ -7,7 +7,7 @@ using XEngine.Runtime;
 namespace XEngine.Animation;
 
 /// <summary>
-/// A serializable "what to play and how" description (Animancer-style): the concrete data behind a
+/// A serializable "what to play and how" description: the concrete data behind a
 /// crossfade — fade duration/mode/easing, playback speed, normalized start time — plus the ability to
 /// create and configure the playable state it describes. Transitions are plain data objects that can
 /// live as fields on components or be wrapped by a <see cref="TransitionAsset"/> on disk.

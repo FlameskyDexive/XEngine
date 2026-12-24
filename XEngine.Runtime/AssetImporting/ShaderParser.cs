@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Text.RegularExpressions;
 
 using XEngine.Runtime.Rendering.Shaders;
 using XEngine.Runtime.Utils;
@@ -24,8 +23,6 @@ namespace XEngine.Runtime.AssetImporting;
 
 public static class ShaderParser
 {
-    private static readonly Regex _preprocessorIncludeRegex = new(@"^\s*#include\s*[""<](.+?)["">]\s*$", RegexOptions.Multiline);
-
     public enum ShaderStages { Vertex, Geometry, Fragment, Compute }
 
     public enum ShaderToken
@@ -387,13 +384,9 @@ public static class ShaderParser
 
     private static string ExtractSectionContent(string program, string sectionName)
     { // Look for the exact section name followed by opening brace
-        string pattern = @"\b" + sectionName + @"\s*\{";
-        Match match = Regex.Match(program, pattern, RegexOptions.IgnoreCase);
-
-        if (!match.Success)
+        int openBracePos = FindSectionOpenBrace(program, sectionName);
+        if (openBracePos < 0)
             return "";
-
-        int openBracePos = match.Index + match.Length - 1;
         int braceCount = 1;
         int contentStart = openBracePos + 1;
         int contentEnd = contentStart;
@@ -429,6 +422,89 @@ public static class ShaderParser
         }
 
         return "";
+    }
+
+    internal static int FindSectionOpenBrace(string program, string sectionName)
+    {
+        if (string.IsNullOrEmpty(program) || string.IsNullOrEmpty(sectionName))
+            return -1;
+
+        int searchIndex = 0;
+        while (searchIndex < program.Length)
+        {
+            int idx = program.IndexOf(sectionName, searchIndex, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+                return -1;
+
+            bool leftBoundary = idx == 0 || !IsWordChar(program[idx - 1]);
+            int afterName = idx + sectionName.Length;
+            if (leftBoundary)
+            {
+                int scan = afterName;
+                while (scan < program.Length && char.IsWhiteSpace(program[scan]))
+                    scan++;
+                if (scan < program.Length && program[scan] == '{')
+                    return scan;
+            }
+
+            searchIndex = idx + 1;
+        }
+        return -1;
+    }
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    internal static bool TryParseIncludeDirective(ReadOnlySpan<char> line, out string includeTarget)
+    {
+        includeTarget = string.Empty;
+        ReadOnlySpan<char> trimmed = line.Trim();
+        const string prefix = "#include";
+        if (!trimmed.StartsWith(prefix, StringComparison.Ordinal))
+            return false;
+
+        ReadOnlySpan<char> rest = trimmed[prefix.Length..].TrimStart();
+        if (rest.Length < 3)
+            return false;
+
+        char open = rest[0];
+        if (open != '"' && open != '<')
+            return false;
+
+        char close = rest[^1];
+        if (close != '"' && close != '>')
+            return false;
+
+        includeTarget = rest[1..^1].ToString();
+        return includeTarget.Length > 0;
+    }
+
+    internal static string ExpandIncludes(string source, Func<string, string> resolveInclude)
+    {
+        if (string.IsNullOrEmpty(source) || !source.Contains("#include", StringComparison.Ordinal))
+            return source;
+
+        var sb = new StringBuilder(source.Length);
+        int pos = 0;
+        while (pos <= source.Length)
+        {
+            int lf = source.IndexOf('\n', pos);
+            bool hasLf = lf >= 0;
+            int lineEnd = hasLf ? lf : source.Length;
+            ReadOnlySpan<char> line = source.AsSpan(pos, lineEnd - pos);
+
+            if (TryParseIncludeDirective(line, out string includeTarget))
+                sb.Append(resolveInclude(includeTarget));
+            else
+                sb.Append(line);
+
+            if (!hasLf)
+                break;
+
+            sb.Append('\n');
+            pos = lf + 1;
+        }
+
+        return sb.ToString();
     }
 
     private static void LogCompilationError(string sourceFilePath, string message, int line, int column)
@@ -1535,9 +1611,9 @@ public static class ShaderParser
         fragmentShader = string.IsNullOrEmpty(fragmentCode) ? "" : sharedCode + "\n" + fragmentCode;
         computeShader = string.IsNullOrEmpty(computeCode) ? "" : sharedCode + "\n" + computeCode;
 
-        string ImportReplacer(Match match)
+        string ResolveInclude(string includeTarget)
         {
-            string relativePath = match.Groups[1].Value + includeExtension;
+            string relativePath = includeTarget + includeExtension;
             string? includeContent = includeResolver != null
                 ? ResolveWithCustomResolver(relativePath)
                 : ResolveFromFileSystem(relativePath);
@@ -1545,7 +1621,7 @@ public static class ShaderParser
             if (includeContent == null)
                 return string.Empty;
 
-            return _preprocessorIncludeRegex.Replace($"\n{RemoveBom(includeContent)}\n", ImportReplacer);
+            return ExpandIncludes($"\n{RemoveBom(includeContent)}\n", ResolveInclude);
         }
 
         string? ResolveWithCustomResolver(string relativePath)
@@ -1578,9 +1654,9 @@ public static class ShaderParser
             return File.ReadAllText(absolutePath);
         }
 
-        vertexShader = string.IsNullOrEmpty(vertexShader) ? vertexShader : _preprocessorIncludeRegex.Replace(vertexShader, ImportReplacer);
-        fragmentShader = string.IsNullOrEmpty(fragmentShader) ? fragmentShader : _preprocessorIncludeRegex.Replace(fragmentShader, ImportReplacer);
-        computeShader = string.IsNullOrEmpty(computeShader) ? computeShader : _preprocessorIncludeRegex.Replace(computeShader, ImportReplacer);
+        vertexShader = string.IsNullOrEmpty(vertexShader) ? vertexShader : ExpandIncludes(vertexShader, ResolveInclude);
+        fragmentShader = string.IsNullOrEmpty(fragmentShader) ? fragmentShader : ExpandIncludes(fragmentShader, ResolveInclude);
+        computeShader = string.IsNullOrEmpty(computeShader) ? computeShader : ExpandIncludes(computeShader, ResolveInclude);
 
         bool hasCompute = !string.IsNullOrEmpty(computeShader);
         if (!hasCompute && string.IsNullOrEmpty(vertexShader))

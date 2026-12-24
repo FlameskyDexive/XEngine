@@ -21,7 +21,7 @@ public enum BlendType : byte
     Direct = 3,
 }
 
-/// <summary>M60 — how a blend-tree child's clock aligns with its siblings (Unity time-sync modes).</summary>
+/// <summary>How a blend-tree child's clock aligns with its siblings (time-sync modes).</summary>
 public enum BlendTimeSync : byte
 {
     /// <summary>Each child runs on its own clock (historical default).</summary>
@@ -39,7 +39,6 @@ public enum BlendTimeSync : byte
 /// <summary>
 /// A motion that blends N <see cref="AnimationClip"/> children by a parameter (e.g. Speed → idle/walk/run).
 /// Stored as an Echo asset (<c>.motion</c>); used as a state's motion in an <see cref="AnimatorController"/>.
-/// M8 implements 1D blend; 2D Cartesian/Directional/Direct are sketched for later.
 /// </summary>
 [CreateAssetMenu("Animation/Blend Tree", Extension = ".motion", Order = 91)]
 public sealed class BlendTree : EngineObject
@@ -50,10 +49,10 @@ public sealed class BlendTree : EngineObject
     /// <summary>The parameter name driving the blend (resolved to an index by the compiler).</summary>
     public string ParameterName = string.Empty;
 
-    /// <summary>★ M43 — Second parameter for 2D Freeform Cartesian / Directional.</summary>
+    /// <summary>Second parameter for 2D Freeform Cartesian / Directional.</summary>
     public string ParameterNameY = string.Empty;
 
-    /// <summary>★ M43 — When true, 1D thresholds are evenly spaced in [0, 1] at play/compile time.</summary>
+    /// <summary>When true, 1D thresholds are evenly spaced in [0, 1] at play/compile time.</summary>
     public bool UseAutomaticThresholds;
 
     /// <summary>The child clips and their blend positions.</summary>
@@ -63,19 +62,19 @@ public sealed class BlendTree : EngineObject
     public class Child
     {
         public AssetRef<AnimationClip> Clip;
-        /// <summary>★ M43 — Nested child BlendTree (takes precedence over <see cref="Clip"/> when set).</summary>
+        /// <summary>Nested child BlendTree (takes precedence over <see cref="Clip"/> when set).</summary>
         public AssetRef<BlendTree> Tree;
         /// <summary>1D threshold (for <see cref="BlendType.OneD"/>). Direct preview weight when Type is Direct.</summary>
         public float Threshold;
         /// <summary>2D position (for Cartesian/Directional).</summary>
         public Float2 Position;
-        /// <summary>★ M43 — Parameter that supplies this child's weight when Type is Direct.</summary>
+        /// <summary>Parameter that supplies this child's weight when Type is Direct.</summary>
         public string DirectParameterName = string.Empty;
-        /// <summary>M60 — Playback speed multiplier for this child (1 = authored).</summary>
+        /// <summary>Playback speed multiplier for this child (1 = authored).</summary>
         public float Speed = 1f;
-        /// <summary>M60 — Clock alignment with siblings.</summary>
+        /// <summary>Clock alignment with siblings.</summary>
         public BlendTimeSync TimeSync = BlendTimeSync.None;
-        /// <summary>M60 — Normalized start/phase offset used by StartTime/PhaseFoot sync.</summary>
+        /// <summary>Normalized start/phase offset used by StartTime/PhaseFoot sync.</summary>
         public float Phase;
     }
 }

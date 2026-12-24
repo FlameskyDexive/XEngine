@@ -191,7 +191,10 @@ internal static class WebPublishPlanner
     internal static int CopyDouyinRuntimeAliases(string frameworkDirectory, string douyinDirectory) =>
         CopyMiniGameRuntimeAliases(frameworkDirectory, douyinDirectory);
 
-    internal static int CopyMiniGameRuntimeAliases(string frameworkDirectory, string miniGameDirectory)
+    internal static int CopyMiniGameRuntimeAliases(
+        string frameworkDirectory,
+        string miniGameDirectory,
+        bool preferBrotliOnly = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(frameworkDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(miniGameDirectory);
@@ -200,20 +203,28 @@ internal static class WebPublishPlanner
 
         string wasmDirectory = Path.Combine(miniGameDirectory, "wasm");
         Directory.CreateDirectory(wasmDirectory);
-        int copied = 0;
-        copied += CopyNamedOrFingerprinted(
-            frameworkDirectory,
-            wasmDirectory,
-            "dotnet.native.",
-            ".wasm",
-            "dotnet.native.wasm");
-        copied += CopyNamedOrFingerprinted(
+        int copiedBr = CopyNamedOrFingerprinted(
             frameworkDirectory,
             wasmDirectory,
             "dotnet.native.",
             ".wasm.br",
             "dotnet.native.wasm.br");
-        return copied;
+
+        if (preferBrotliOnly && copiedBr > 0)
+        {
+            string rawAlias = Path.Combine(wasmDirectory, "dotnet.native.wasm");
+            if (File.Exists(rawAlias))
+                File.Delete(rawAlias);
+            return copiedBr;
+        }
+
+        int copiedRaw = CopyNamedOrFingerprinted(
+            frameworkDirectory,
+            wasmDirectory,
+            "dotnet.native.",
+            ".wasm",
+            "dotnet.native.wasm");
+        return copiedRaw + copiedBr;
     }
 
     private static int CopyNamedOrFingerprinted(

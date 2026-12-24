@@ -150,6 +150,12 @@ public static class Program
 
     public static string? BuildPipelineId { get; private set; }
 
+    public static WebSubTarget? WebSubTargetOverride { get; private set; }
+
+    public static WebOutputMode? WebOutputModeOverride { get; private set; }
+
+    public static bool VerifyWebToolchain { get; private set; }
+
     /// <summary>Name, project relative path or asset GUID of the build profile to build, if any.</summary>
     public static string? BuildProfileToken { get; private set; }
 
@@ -350,8 +356,22 @@ public static class Program
         (["--output", "-output", "-o"], (args) => BuildOutputPath = args[0], 1,
             "Specifies the build output path when the editor builds a project"),
 
-        (["--platform"], (args) => BuildPipelineId = NormalizeBuildPipelineId(args[0]), 1,
-            "Selects the build pipeline (desktop, android, ios, or harmonyos)"),
+        (["--platform"], (args) =>
+        {
+            BuildPipelineId = NormalizeBuildPipelineId(args[0]);
+            if (TryInferWebSubTarget(args[0], out WebSubTarget inferred) && !WebSubTargetOverride.HasValue)
+                WebSubTargetOverride = inferred;
+        }, 1,
+            "Selects the build pipeline (desktop, android, ios, harmonyos, web, wechat, or douyin)"),
+
+        (["--web-subtarget"], (args) => WebSubTargetOverride = ParseWebSubTarget(args[0]), 1,
+            "Overrides WebBuildProfile.SubTarget during --buildmode (browser|wechat|douyin)"),
+
+        (["--web-output-mode"], (args) => WebOutputModeOverride = ParseWebOutputMode(args[0]), 1,
+            "Overrides WebBuildProfile.OutputMode during --buildmode (export|package)"),
+
+        (["--verify-web-toolchain"], (_) => VerifyWebToolchain = true, 0,
+            "Probes .NET wasm-tools, WeChat DevTools CLI, and Douyin DevTools CLI and prints JSON diagnostics"),
 
         (["--build-profile"], (args) => BuildProfileToken = args[0], 1,
             "Builds a named .buildprofile asset (name, project relative path, or asset GUID)"),
@@ -460,6 +480,7 @@ public static class Program
     /// </summary>
     internal static bool ShouldHandOffToHub() =>
         !BuildMode && !RefreshAssetsMode && !Serve && !HubInfo && !HubCommand &&
+        !VerifyWebToolchain && string.IsNullOrWhiteSpace(PlatformToolchainInstallPlatform) &&
         StartupProjectPath == null &&
         string.IsNullOrEmpty(Environment.GetEnvironmentVariable("XENGINE_NO_HUB_HANDOFF"));
 
@@ -620,12 +641,13 @@ public static class Program
         }
         if (!BuildMode &&
             (!string.IsNullOrWhiteSpace(BuildPipelineId) || !string.IsNullOrWhiteSpace(BuildProfileToken) ||
-             BuildAndRun || HarmonyOSBuildOutputMode.HasValue ||
+             BuildAndRun || WebSubTargetOverride.HasValue || WebOutputModeOverride.HasValue ||
+             HarmonyOSBuildOutputMode.HasValue ||
              !string.IsNullOrWhiteSpace(HarmonyOSBuildLockPath) || !string.IsNullOrWhiteSpace(HarmonyOSDeviceId) ||
              !string.IsNullOrWhiteSpace(HarmonyOSAbilityName) || HarmonyOSBuildInstallMode.HasValue ||
              HarmonyOSCleanupNewInstallationOnFailure))
         {
-            throw new Exception("Build pipeline and HarmonyOS run overrides require --buildmode.");
+            throw new Exception("Build pipeline and platform run overrides require --buildmode.");
         }
     }
 
@@ -634,6 +656,17 @@ public static class Program
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(editorSettings);
         ApplyBuildProfileSelection(settings);
+
+        if (WebSubTargetOverride.HasValue || WebOutputModeOverride.HasValue)
+        {
+            if (!string.Equals(settings.ActivePipelineId, "xengine.web", StringComparison.Ordinal))
+                throw new InvalidOperationException("Web/MiniGame build overrides require the xengine.web pipeline.");
+            WebBuildProfile webProfile = settings.GetProfile<WebBuildProfile>(typeof(WebBuildPipeline));
+            if (WebSubTargetOverride.HasValue)
+                webProfile.SubTarget = WebSubTargetOverride.Value;
+            if (WebOutputModeOverride.HasValue)
+                webProfile.OutputMode = WebOutputModeOverride.Value;
+        }
 
         bool hasHarmonyOSOverride = HarmonyOSTargetApiSpecified || HarmonyOSTargetAbiSpecified ||
             HarmonyOSBuildOutputMode.HasValue || !string.IsNullOrWhiteSpace(HarmonyOSBuildLockPath) ||
@@ -739,6 +772,40 @@ public static class Program
         _ => throw new Exception($"Unknown build platform '{value}'."),
     };
 
+    private static bool TryInferWebSubTarget(string value, out WebSubTarget subTarget)
+    {
+        switch (value.ToLowerInvariant())
+        {
+            case "browser":
+                subTarget = WebSubTarget.Browser;
+                return true;
+            case "wechat":
+                subTarget = WebSubTarget.WeChat;
+                return true;
+            case "douyin":
+                subTarget = WebSubTarget.Douyin;
+                return true;
+            default:
+                subTarget = WebSubTarget.Browser;
+                return false;
+        }
+    }
+
+    private static WebSubTarget ParseWebSubTarget(string value) => value.ToLowerInvariant() switch
+    {
+        "browser" or "web" => WebSubTarget.Browser,
+        "wechat" or "wx" => WebSubTarget.WeChat,
+        "douyin" or "tt" => WebSubTarget.Douyin,
+        _ => throw new Exception($"Unknown Web sub-target '{value}' (expected browser|wechat|douyin)."),
+    };
+
+    private static WebOutputMode ParseWebOutputMode(string value) => value.ToLowerInvariant() switch
+    {
+        "export" or "export-project" => WebOutputMode.ExportProject,
+        "package" or "publish" or "build" or "preview" => WebOutputMode.BuildAndPreview,
+        _ => throw new Exception($"Unknown Web output mode '{value}' (expected export|package)."),
+    };
+
     private static HarmonyOSOutputMode ParseHarmonyOSOutputMode(string value) => value.ToLowerInvariant() switch
     {
         "export" or "export-project" => HarmonyOSOutputMode.ExportProject,
@@ -783,7 +850,8 @@ public static class Program
                 arg.Equals("--verify-android-toolchain-lock", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--import-harmonyos-bundle", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--resolve-harmonyos-sdk", StringComparison.OrdinalIgnoreCase) ||
-                arg.Equals("--install-platform-tools", StringComparison.OrdinalIgnoreCase))
+                arg.Equals("--install-platform-tools", StringComparison.OrdinalIgnoreCase) ||
+                arg.Equals("--verify-web-toolchain", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -921,6 +989,12 @@ public static class Program
         if (!string.IsNullOrWhiteSpace(PlatformToolchainInstallPlatform))
         {
             RunPlatformToolchainInstall();
+            return;
+        }
+
+        if (VerifyWebToolchain)
+        {
+            RunWebToolchainVerification();
             return;
         }
 
@@ -1109,7 +1183,11 @@ public static class Program
             result.Manifest.TotalBytes,
             FileCount = result.Manifest.Files.Count,
             Components = result.Manifest.Components,
-        }, new JsonSerializerOptions { WriteIndented = true }));
+        }, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
     }
 
     private static void RunAndroidToolchainResolve()
@@ -1154,7 +1232,11 @@ public static class Program
             DryRun = snapshot.DryRun,
             Components = snapshot.Components,
             SdkPackages = snapshot.SdkPackages,
-        }, new JsonSerializerOptions { WriteIndented = true }));
+        }, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
     }
 
     private static void RunAndroidToolchainLockVerification()
@@ -1170,7 +1252,11 @@ public static class Program
             Valid = true,
             snapshot.Host,
             snapshot.DryRun,
-        }, new JsonSerializerOptions { WriteIndented = true }));
+        }, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
     }
 
     private static void RunHarmonyOSBundleImport()
@@ -1188,12 +1274,35 @@ public static class Program
                 bundleRelativePath = result.Lock.BundleRelativePath,
                 fingerprint = result.Lock.Fingerprint,
                 reused = result.Reused,
-            }, new JsonSerializerOptions { WriteIndented = true }));
+            }, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
         }
         catch (HarmonyOSBundleException exception)
         {
             WriteHarmonyOSError(exception);
         }
+    }
+
+    private static void RunWebToolchainVerification()
+    {
+        XEngine.Editor.Build.Web.WebToolchainReport report = XEngine.Editor.Build.Web.WebToolchainLocator.Probe();
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            dotNetAvailable = report.DotNetAvailable,
+            dotNetVersion = report.DotNetVersion,
+            wasmToolsInstalled = report.WasmToolsInstalled,
+            weChatCliPath = report.WeChatCliPath,
+            douyinCliPath = report.DouyinCliPath,
+            readyForPublish = report.ReadyForPublish,
+            guidance = report.Guidance,
+        }, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
     }
 
     private static void RunPlatformToolchainInstall()
@@ -1273,7 +1382,11 @@ public static class Program
                         c.Root,
                         c.Error,
                     }),
-                }, new JsonSerializerOptions { WriteIndented = true }));
+                }, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
                 if (!channel.Success) Environment.ExitCode = 1;
                 return;
             }
@@ -1304,7 +1417,11 @@ public static class Program
                         c.Root,
                         c.Error,
                     }),
-                }, new JsonSerializerOptions { WriteIndented = true }));
+                }, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
                 if (!hos.Success) Environment.ExitCode = 1;
                 return;
             }
@@ -1325,7 +1442,11 @@ public static class Program
                     c.Sha256,
                     c.Error,
                 }),
-            }, new JsonSerializerOptions { WriteIndented = true }));
+            }, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
             if (!result.Success) Environment.ExitCode = 1;
         }
         catch (Exception exception)
@@ -1393,7 +1514,11 @@ public static class Program
                 targetApi = snapshot.TargetApi,
                 targetAbi = snapshot.TargetAbi,
                 packageHashes = snapshot.PackageHashes,
-            }, new JsonSerializerOptions { WriteIndented = true }));
+            }, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
         }
         catch (HarmonyOSBundleException exception)
         {
@@ -1408,7 +1533,11 @@ public static class Program
             success = false,
             errorCode = exception.Code.ToString(),
             message = exception.Message,
-        }, new JsonSerializerOptions { WriteIndented = true }));
+        }, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
     }
 
     private sealed class ConsoleImportProgress : IProgress<AndroidToolchainImportProgress>

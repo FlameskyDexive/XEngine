@@ -18,10 +18,12 @@ namespace XEngine.Runtime.Backends.OpenGL;
 internal sealed class OpenGLRasterStateApply
 {
     private readonly GL _gl;
+    private readonly bool _isWebGL2;
 
-    public OpenGLRasterStateApply(GL gl)
+    public OpenGLRasterStateApply(GL gl, bool isWebGL2 = false)
     {
         _gl = gl ?? throw new ArgumentNullException(nameof(gl));
+        _isWebGL2 = isWebGL2;
     }
 
     public void Apply(in RasterizerState state)
@@ -57,9 +59,12 @@ internal sealed class OpenGLRasterStateApply
         // Winding
         gl.FrontFace(WindingOf(state.Winding));
 
-        // Fill mode (editor wireframe debug view)
-        gl.PolygonMode(TriangleFace.FrontAndBack,
-            state.FillMode == RasterizerState.FillModeKind.Wireframe ? PolygonMode.Line : PolygonMode.Fill);
+        // Fill mode (editor wireframe debug view; desktop GL only — WebGL2 / ES 3.0 has no glPolygonMode)
+        if (!_isWebGL2)
+        {
+            gl.PolygonMode(TriangleFace.FrontAndBack,
+                state.FillMode == RasterizerState.FillModeKind.Wireframe ? PolygonMode.Line : PolygonMode.Fill);
+        }
 
         // Stencil
         if (state.StencilEnabled)

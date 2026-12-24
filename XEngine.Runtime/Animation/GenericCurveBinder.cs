@@ -14,7 +14,7 @@ using AnimationCurve = XEngine.Runtime.AnimationCurve;
 namespace XEngine.Animation;
 
 /// <summary>
-/// ★ M38 / E6 — Bind-time resolution of <see cref="AnimationClip.GenericCurve"/> and
+/// Bind-time resolution of <see cref="AnimationClip.GenericCurve"/> and
 /// <see cref="AnimationClip.SpriteTrack"/> tracks. String and reflection work happens here (cold);
 /// <see cref="Apply"/> and <see cref="ApplySprites"/> are indexed loops over prebuilt slots (zero GC).
 /// </summary>
@@ -324,7 +324,7 @@ internal static class GenericCurveBinder
                 return comp;
         }
 
-        // Common Unity -> XEngine UI component aliases.
+        // Common UI component aliases (bare and namespaced legacy type names).
         if (typeName == "Image" || typeName == "UnityEngine.UI.Image")
             return go.GetComponent<UIImage>();
         if (typeName == "Text" || typeName == "UnityEngine.UI.Text")
@@ -338,7 +338,7 @@ internal static class GenericCurveBinder
         if (string.IsNullOrEmpty(property))
             return null;
 
-        // Component enabled flag (Unity m_Enabled / XEngine Enabled).
+        // Component enabled flag (legacy m_Enabled / XEngine Enabled).
         if (property == "m_Enabled" || property == "Enabled")
             return v => target.Enabled = MathF.Abs(v) > 0.001f;
 

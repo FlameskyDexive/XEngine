@@ -92,6 +92,21 @@ internal sealed unsafe class VulkanCommandTranslator
 
     // Per-frame SRP-Batcher Material CB cache keyed by immutable (SnapshotId, VariantId, BlockName).
     private readonly Dictionary<(long SnapshotId, int VariantId, string BlockName), VkTransientUniformBinding> _frameMaterialCbCache = new(128);
+    private VkTransientUniformBinding _cachedLightingCb;
+    private bool _cachedLightingValid;
+    private VkTransientUniformBinding _cachedShadowsCb;
+    private bool _cachedShadowsValid;
+    private VkTransientUniformBinding _cachedReflectionProbesCb;
+    private bool _cachedReflectionProbesValid;
+    private VkTransientUniformBinding _cachedLightCookiesCb;
+    private bool _cachedLightCookiesValid;
+
+    // Deferred custom-FBO clear merged into the next BeginRenderPass via LoadOp.Clear.
+    private bool _hasPendingCustomClear;
+    private ClearFlags _pendingCustomClearFlags;
+    private float _pendingCustomClearR, _pendingCustomClearG, _pendingCustomClearB, _pendingCustomClearA;
+    private float _pendingCustomClearDepth;
+    private int _pendingCustomClearStencil;
 
     // Per-frame O(1) DescriptorSet hash cache (zero heap alloc per draw): reuses already-written
     // VkDescriptorSets across draws and passes when the exact layout + buffer/image/sampler tuple matches.
@@ -115,6 +130,11 @@ internal sealed unsafe class VulkanCommandTranslator
     private Pipeline _lastBoundPipeline;
     private DescriptorSet _lastBoundDescriptorSet;
     private PipelineLayout _lastBoundDescriptorPipelineLayout;
+    private int _lastDynamicOffsetCount;
+    private readonly uint[] _lastDynamicOffsets = new uint[16];
+    private readonly uint[] _currentDynamicOffsets = new uint[16];
+    private int _currentDynamicOffsetCount;
+    private readonly uint[] _bindingDynamicOffsetsScratch = new uint[64];
     private uint _lastBoundVaoHandle;
     private bool _lastBoundVaoIncludeInstance;
     private ulong _lastBoundIndexBufferHandle;
@@ -125,6 +145,7 @@ internal sealed unsafe class VulkanCommandTranslator
         _lastBoundPipeline = default;
         _lastBoundDescriptorSet = default;
         _lastBoundDescriptorPipelineLayout = default;
+        _lastDynamicOffsetCount = -1;
         _lastBoundVaoHandle = 0;
         _lastBoundVaoIncludeInstance = false;
         _lastBoundIndexBufferHandle = 0;
@@ -137,6 +158,10 @@ internal sealed unsafe class VulkanCommandTranslator
         _standardShadowsDirty = true;
         _standardReflectionProbesDirty = true;
         _standardLightCookiesDirty = true;
+        _cachedLightingValid = false;
+        _cachedShadowsValid = false;
+        _cachedReflectionProbesValid = false;
+        _cachedLightCookiesValid = false;
         _materialUniformsDirty = true;
         _frameMaterialCbCache.Clear();
     }
@@ -289,10 +314,7 @@ internal sealed unsafe class VulkanCommandTranslator
         _instanceMaterialOverrides = null;
         _hasDirectTextureOverrides = false;
         _materialUniformsDirty = true;
-        _standardLightingDirty = true;
-        _standardShadowsDirty = true;
-        _standardReflectionProbesDirty = true;
-        _standardLightCookiesDirty = true;
+        _hasPendingCustomClear = false;
         _currentShader = null;
         _currentComputeShader = null;
         GraphicsBuffer? globalUniforms = Rendering.GlobalUniforms.GetBuffer();
@@ -312,6 +334,42 @@ internal sealed unsafe class VulkanCommandTranslator
         if (!preserveUniformArena)
         {
             ResetTransientUniformArena();
+        }
+        if (preserveUniformArena && _cachedLightingValid)
+        {
+            _transientUniformBuffers["StandardLighting"] = _cachedLightingCb;
+            _standardLightingDirty = false;
+        }
+        else
+        {
+            _standardLightingDirty = true;
+        }
+        if (preserveUniformArena && _cachedShadowsValid)
+        {
+            _transientUniformBuffers["StandardShadows"] = _cachedShadowsCb;
+            _standardShadowsDirty = false;
+        }
+        else
+        {
+            _standardShadowsDirty = true;
+        }
+        if (preserveUniformArena && _cachedReflectionProbesValid)
+        {
+            _transientUniformBuffers["StandardReflectionProbes"] = _cachedReflectionProbesCb;
+            _standardReflectionProbesDirty = false;
+        }
+        else
+        {
+            _standardReflectionProbesDirty = true;
+        }
+        if (preserveUniformArena && _cachedLightCookiesValid)
+        {
+            _transientUniformBuffers["StandardLightCookies"] = _cachedLightCookiesCb;
+            _standardLightCookiesDirty = false;
+        }
+        else
+        {
+            _standardLightCookiesDirty = true;
         }
 
         while (pos < stream.Length)
@@ -953,7 +1011,7 @@ internal sealed unsafe class VulkanCommandTranslator
                     var buf = (GraphicsBuffer)objects[ReadU16(stream, ref pos)]!;
                     bool dynamic = ReadU8(stream, ref pos) != 0;
                     ReadOnlySpan<byte> data = ReadBlob<byte>(stream, ref pos, store);
-                    CreateBuffer(buf, dynamic, data);
+                    CreateBuffer(vkCmd, buf, dynamic, data);
                     break;
                 }
                 case CommandOpcode.DisposeBuffer:
@@ -1169,6 +1227,32 @@ internal sealed unsafe class VulkanCommandTranslator
     {
         if (_pendingRenderTarget != null)
         {
+            if (!_inRenderPass)
+            {
+                // Merge consecutive clears on the same unbound custom FBO into a single LoadOp.Clear
+                // BeginRenderPass instead of LoadOp.Load + vkCmdClearAttachments.
+                if (!_hasPendingCustomClear)
+                {
+                    _hasPendingCustomClear = true;
+                    _pendingCustomClearFlags = flags;
+                }
+                else
+                {
+                    _pendingCustomClearFlags |= flags;
+                }
+                if ((flags & ClearFlags.Color) != 0)
+                {
+                    _pendingCustomClearR = r;
+                    _pendingCustomClearG = g;
+                    _pendingCustomClearB = b;
+                    _pendingCustomClearA = a;
+                }
+                if ((flags & ClearFlags.Depth) != 0)
+                    _pendingCustomClearDepth = depth;
+                if ((flags & ClearFlags.Stencil) != 0)
+                    _pendingCustomClearStencil = stencil;
+                return;
+            }
             VkFramebufferResource resource = GetPendingFramebuffer();
             EnsureDrawRenderPass(vkCmd);
             ClearAttachment* clearAttachments = stackalloc ClearAttachment[resource.ColorFormats.Count + (resource.DepthFormat == Format.Undefined ? 0 : 1)];
@@ -1807,10 +1891,27 @@ internal sealed unsafe class VulkanCommandTranslator
         EndRenderPassIfNeeded(vkCmd);
     }
 
+    private void FlushPendingCustomClearIfNeeded(VkCommandBuffer vkCmd)
+    {
+        if (!_hasPendingCustomClear)
+            return;
+        if (_pendingRenderTarget == null)
+        {
+            _hasPendingCustomClear = false;
+            return;
+        }
+        EnsureDrawRenderPass(vkCmd);
+    }
+
     private void EndRenderPassIfNeeded(VkCommandBuffer vkCmd)
     {
         if (!_inRenderPass)
-            return;
+        {
+            if (_hasPendingCustomClear)
+                FlushPendingCustomClearIfNeeded(vkCmd);
+            if (!_inRenderPass)
+                return;
+        }
         _device.Vk.CmdEndRenderPass(vkCmd);
         _inRenderPass = false;
         ResetTrackedCommandState();
@@ -1844,6 +1945,49 @@ internal sealed unsafe class VulkanCommandTranslator
             if (_pendingRenderTarget.Handle == 0 ||
                 !_device.Framebuffers.TryGetValue(_pendingRenderTarget.Handle, out VkFramebufferResource? resource))
                 throw new InvalidOperationException("Vulkan custom framebuffer is not available.");
+            if (_hasPendingCustomClear)
+            {
+                ClearFlags clearFlags = _pendingCustomClearFlags;
+                _hasPendingCustomClear = false;
+                bool clearColor = (clearFlags & ClearFlags.Color) != 0 && resource.ColorFormats.Count > 0;
+                bool hasDepth = resource.DepthFormat != Format.Undefined;
+                bool clearDepth = (clearFlags & ClearFlags.Depth) != 0 && hasDepth;
+                bool depthHasStencil = resource.DepthFormat is Format.D16UnormS8Uint or Format.D24UnormS8Uint or Format.D32SfloatS8Uint;
+                bool clearStencil = (clearFlags & ClearFlags.Stencil) != 0 && depthHasStencil;
+                int mask = (clearColor ? 1 : 0) | (clearDepth ? 2 : 0) | (clearStencil ? 4 : 0);
+                if (mask != 0)
+                {
+                    RenderPass clearPass = GetOrCreateCustomClearRenderPass(resource, mask);
+                    int attachmentCount = resource.ColorFormats.Count + (hasDepth ? 1 : 0);
+                    ClearValue* clearValues = stackalloc ClearValue[attachmentCount];
+                    for (int i = 0; i < resource.ColorFormats.Count; i++)
+                    {
+                        clearValues[i] = new ClearValue
+                        {
+                            Color = new ClearColorValue(_pendingCustomClearR, _pendingCustomClearG, _pendingCustomClearB, _pendingCustomClearA),
+                        };
+                    }
+                    if (hasDepth)
+                    {
+                        clearValues[resource.ColorFormats.Count] = new ClearValue
+                        {
+                            DepthStencil = new ClearDepthStencilValue(_pendingCustomClearDepth, checked((uint)_pendingCustomClearStencil)),
+                        };
+                    }
+                    var clearBegin = new RenderPassBeginInfo
+                    {
+                        SType = StructureType.RenderPassBeginInfo,
+                        RenderPass = clearPass,
+                        Framebuffer = resource.Framebuffer,
+                        RenderArea = new Rect2D(new Offset2D(0, 0), new Extent2D(resource.Width, resource.Height)),
+                        ClearValueCount = checked((uint)attachmentCount),
+                        PClearValues = clearValues,
+                    };
+                    _device.Vk.CmdBeginRenderPass(vkCmd, &clearBegin, SubpassContents.Inline);
+                    _inRenderPass = true;
+                    goto setupDynamicState;
+                }
+            }
             renderPass = resource.RenderPass;
             framebuffer = resource.Framebuffer;
             extent = new Extent2D(resource.Width, resource.Height);
@@ -1863,6 +2007,11 @@ internal sealed unsafe class VulkanCommandTranslator
         };
         _device.Vk.CmdBeginRenderPass(vkCmd, &begin, SubpassContents.Inline);
         _inRenderPass = true;
+
+    setupDynamicState:
+        extent = _pendingRenderTarget != null
+            ? new Extent2D(GetPendingFramebuffer().Width, GetPendingFramebuffer().Height)
+            : _device.CurrentRenderExtent;
 
         // The graphics pipeline declares VK_DYNAMIC_STATE_VIEWPORT and VK_DYNAMIC_STATE_SCISSOR,
         // so the Vulkan spec requires both to be set before any draw. Some render paths (notably
@@ -1911,7 +2060,106 @@ internal sealed unsafe class VulkanCommandTranslator
         return resource;
     }
 
-    private void CreateBuffer(GraphicsBuffer buf, bool dynamic, ReadOnlySpan<byte> data)
+    private RenderPass GetOrCreateCustomClearRenderPass(VkFramebufferResource resource, int mask)
+    {
+        resource.ClearRenderPasses ??= new RenderPass[8];
+        if (resource.ClearRenderPasses[mask].Handle != 0)
+            return resource.ClearRenderPasses[mask];
+
+        bool clearColor = (mask & 1) != 0;
+        bool clearDepth = (mask & 2) != 0;
+        bool clearStencil = (mask & 4) != 0;
+        int colorCount = resource.ColorFormats.Count;
+        bool hasDepth = resource.DepthFormat != Format.Undefined;
+        int total = colorCount + (hasDepth ? 1 : 0);
+        var samples = VulkanFormats.ToSampleCount(resource.SampleCount);
+        const ImageLayout expectedLayout = ImageLayout.ShaderReadOnlyOptimal;
+
+        AttachmentDescription* descriptions = stackalloc AttachmentDescription[total];
+        AttachmentReference* colorReferences = stackalloc AttachmentReference[Math.Max(1, colorCount)];
+        for (int i = 0; i < colorCount; i++)
+        {
+            descriptions[i] = new AttachmentDescription
+            {
+                Format = resource.ColorFormats[i],
+                Samples = samples,
+                LoadOp = clearColor ? AttachmentLoadOp.Clear : AttachmentLoadOp.Load,
+                StoreOp = AttachmentStoreOp.Store,
+                StencilLoadOp = AttachmentLoadOp.DontCare,
+                StencilStoreOp = AttachmentStoreOp.DontCare,
+                InitialLayout = clearColor ? ImageLayout.Undefined : expectedLayout,
+                FinalLayout = expectedLayout,
+            };
+            colorReferences[i] = new AttachmentReference
+            {
+                Attachment = checked((uint)i),
+                Layout = ImageLayout.ColorAttachmentOptimal,
+            };
+        }
+        AttachmentReference depthRef = default;
+        if (hasDepth)
+        {
+            descriptions[colorCount] = new AttachmentDescription
+            {
+                Format = resource.DepthFormat,
+                Samples = samples,
+                LoadOp = clearDepth ? AttachmentLoadOp.Clear : AttachmentLoadOp.Load,
+                StoreOp = AttachmentStoreOp.Store,
+                StencilLoadOp = clearStencil ? AttachmentLoadOp.Clear : AttachmentLoadOp.Load,
+                StencilStoreOp = AttachmentStoreOp.DontCare,
+                InitialLayout = clearDepth && (clearStencil || resource.DepthFormat is not (Format.D16UnormS8Uint or Format.D24UnormS8Uint or Format.D32SfloatS8Uint))
+                    ? ImageLayout.Undefined
+                    : expectedLayout,
+                FinalLayout = expectedLayout,
+            };
+            depthRef = new AttachmentReference
+            {
+                Attachment = checked((uint)colorCount),
+                Layout = ImageLayout.DepthStencilAttachmentOptimal,
+            };
+        }
+        var subpass = new SubpassDescription
+        {
+            PipelineBindPoint = PipelineBindPoint.Graphics,
+            ColorAttachmentCount = checked((uint)colorCount),
+            PColorAttachments = colorCount == 0 ? null : colorReferences,
+            PDepthStencilAttachment = hasDepth ? &depthRef : null,
+        };
+        SubpassDependency* dependencies = stackalloc SubpassDependency[2];
+        dependencies[0] = new SubpassDependency
+        {
+            SrcSubpass = Vk.SubpassExternal,
+            DstSubpass = 0,
+            SrcStageMask = PipelineStageFlags.VertexShaderBit | PipelineStageFlags.FragmentShaderBit | PipelineStageFlags.ColorAttachmentOutputBit | PipelineStageFlags.EarlyFragmentTestsBit | PipelineStageFlags.LateFragmentTestsBit,
+            DstStageMask = PipelineStageFlags.ColorAttachmentOutputBit | PipelineStageFlags.EarlyFragmentTestsBit | PipelineStageFlags.LateFragmentTestsBit,
+            SrcAccessMask = AccessFlags.ShaderReadBit | AccessFlags.ColorAttachmentWriteBit | AccessFlags.DepthStencilAttachmentWriteBit,
+            DstAccessMask = AccessFlags.ColorAttachmentReadBit | AccessFlags.ColorAttachmentWriteBit | AccessFlags.DepthStencilAttachmentReadBit | AccessFlags.DepthStencilAttachmentWriteBit,
+        };
+        dependencies[1] = new SubpassDependency
+        {
+            SrcSubpass = 0,
+            DstSubpass = Vk.SubpassExternal,
+            SrcStageMask = PipelineStageFlags.ColorAttachmentOutputBit | PipelineStageFlags.EarlyFragmentTestsBit | PipelineStageFlags.LateFragmentTestsBit,
+            DstStageMask = PipelineStageFlags.VertexShaderBit | PipelineStageFlags.FragmentShaderBit | PipelineStageFlags.ColorAttachmentOutputBit | PipelineStageFlags.EarlyFragmentTestsBit | PipelineStageFlags.LateFragmentTestsBit,
+            SrcAccessMask = AccessFlags.ColorAttachmentWriteBit | AccessFlags.DepthStencilAttachmentWriteBit,
+            DstAccessMask = AccessFlags.ShaderReadBit | AccessFlags.ColorAttachmentReadBit | AccessFlags.ColorAttachmentWriteBit | AccessFlags.DepthStencilAttachmentReadBit | AccessFlags.DepthStencilAttachmentWriteBit,
+        };
+        var rpInfo = new RenderPassCreateInfo
+        {
+            SType = StructureType.RenderPassCreateInfo,
+            AttachmentCount = checked((uint)total),
+            PAttachments = descriptions,
+            SubpassCount = 1,
+            PSubpasses = &subpass,
+            DependencyCount = 2,
+            PDependencies = dependencies,
+        };
+        VulkanGraphicsDevice.Check(_device.Vk.CreateRenderPass(_device.Device, &rpInfo, null, out RenderPass rp), "vkCreateRenderPass(custom clear)");
+        resource.ClearRenderPasses[mask] = rp;
+        return rp;
+    }
+
+    private void CreateBuffer(VkCommandBuffer vkCmd, GraphicsBuffer buf, bool dynamic, ReadOnlySpan<byte> data)
     {
         uint handle = _device.AllocateHandle();
         ulong size = data.Length > 0 ? (ulong)data.Length : Math.Max(1u, buf.SizeInBytes);
@@ -1923,6 +2171,15 @@ internal sealed unsafe class VulkanCommandTranslator
             : MemoryPropertyFlags.DeviceLocalBit;
 
         _device.CreateBuffer(size, usage, mem, out VkBuffer buffer, out DeviceMemory memory);
+
+        var resource = new VkBufferResource
+        {
+            Buffer = buffer,
+            Memory = memory,
+            Size = size,
+            Type = buf.OriginalType,
+            Dynamic = dynamic,
+        };
 
         if (data.Length > 0)
         {
@@ -1944,7 +2201,9 @@ internal sealed unsafe class VulkanCommandTranslator
             }
             else
             {
-                // Staging upload
+                // Stage initial static buffer contents into DeviceLocal VRAM via vkCmdCopyBuffer
+                // on the active recording command buffer (staging retires after the frame fence).
+                EndRenderPassIfNeeded(vkCmd);
                 _device.CreateBuffer(
                     size,
                     BufferUsageFlags.TransferSrcBit,
@@ -1955,7 +2214,7 @@ internal sealed unsafe class VulkanCommandTranslator
                 void* mapped;
                 VulkanGraphicsDevice.Check(
                     _device.Vk.MapMemory(_device.Device, stagingMem, 0, size, 0, &mapped),
-                    "vkMapMemory");
+                    "vkMapMemory(static buffer staging)");
                 try
                 {
                     fixed (byte* src = data)
@@ -1966,26 +2225,23 @@ internal sealed unsafe class VulkanCommandTranslator
                     _device.Vk.UnmapMemory(_device.Device, stagingMem);
                 }
 
-                // One-shot copy on a transient command buffer would be ideal; for MVP map device-local
-                // via host-visible fallback if available. Re-create as host-visible when staging copy
-                // can't run mid-translate safely without nested submits.
-                _device.Vk.DestroyBuffer(_device.Device, buffer, null);
-                _device.Vk.FreeMemory(_device.Device, memory, null);
-                buffer = staging;
-                memory = stagingMem;
+                _submissionTransientBuffers!.Add(new VkBufferResource
+                {
+                    Buffer = staging,
+                    Memory = stagingMem,
+                    Size = size,
+                    Type = BufferType.UniformBuffer,
+                    Dynamic = true,
+                });
+                var copy = new BufferCopy { SrcOffset = 0, DstOffset = 0, Size = size };
+                _device.Vk.CmdCopyBuffer(vkCmd, staging, buffer, 1, &copy);
+                RecordBufferReadBarrier(vkCmd, resource, 0, size);
             }
         }
 
         buf.Handle = handle;
         buf.SizeInBytes = (uint)size;
-        _device.Buffers[handle] = new VkBufferResource
-        {
-            Buffer = buffer,
-            Memory = memory,
-            Size = size,
-            Type = buf.OriginalType,
-            Dynamic = dynamic,
-        };
+        _device.Buffers[handle] = resource;
     }
 
     private void CreateFramebuffer(GraphicsFrameBuffer framebuffer)
@@ -2504,10 +2760,10 @@ internal sealed unsafe class VulkanCommandTranslator
         _ => BufferUsageFlags.TransferDstBit,
     };
 
-    private Format ResolveWindowsDepth24Format(Format resolved, ImageUsageFlags usage, SampleCountFlags samples)
+    private Format ResolveWindowsDepth24Format(Format requested, ImageUsageFlags usage, SampleCountFlags samples)
     {
-        // ResolveImageFormat checks device-wide features. Also check the exact
-        // usage and sample count without changing the device-wide cache.
+        // Both 24-bit formats are optional. Some drivers accept vkCreateImage for
+        // unsupported formats and fault only when a shader samples the image.
         bool Supports(Format candidate)
         {
             Result result = _device.Vk.GetPhysicalDeviceImageFormatProperties(
@@ -2519,15 +2775,12 @@ internal sealed unsafe class VulkanCommandTranslator
             return (properties.SampleCounts & samples) != 0;
         }
 
-        if (Supports(resolved))
-            return resolved;
-        if (resolved is Format.X8D24UnormPack32 or Format.D24UnormS8Uint)
-        {
-            Format fallback = resolved == Format.D24UnormS8Uint ? Format.D32SfloatS8Uint : Format.D32Sfloat;
-            if (SupportsSampledDepth(fallback) && Supports(fallback))
-                return fallback;
-        }
-        throw new NotSupportedException($"Vulkan has no compatible depth format for {resolved} with {samples} and usage {usage}.");
+        if (Supports(requested))
+            return requested;
+        Format fallback = requested == Format.D24UnormS8Uint ? Format.D32SfloatS8Uint : Format.D32Sfloat;
+        if (Supports(fallback))
+            return fallback;
+        throw new NotSupportedException($"Vulkan has no compatible depth format for {requested} with {samples} and usage {usage}.");
     }
 
     private void AllocateTexture2D(VkCommandBuffer vkCmd, GraphicsTexture tex, int mip, uint width, uint height, ReadOnlySpan<byte> data)
@@ -2565,7 +2818,7 @@ internal sealed unsafe class VulkanCommandTranslator
             return;
         }
 
-        Format format = ResolveImageFormat(tex.ImageFormat);
+        Format requestedFormat = ResolveImageFormat(tex.ImageFormat);
         uint sampleCount = tex.SampleCount < 1 ? 1 : tex.SampleCount;
         // A multisample image is a render target only: exactly one mip level, never uploaded to,
         // never sampled — it is resolved into a single-sample image first.
@@ -2587,10 +2840,9 @@ internal sealed unsafe class VulkanCommandTranslator
               ImageUsageFlags.TransferSrcBit | ImageUsageFlags.TransferDstBit;
 
         SampleCountFlags samples = VulkanFormats.ToSampleCount(sampleCount);
-        bool windowsDepth24 = OperatingSystem.IsWindows() &&
-            tex.ImageFormat is TextureImageFormat.Depth24f or TextureImageFormat.Depth24Stencil8;
-        if (windowsDepth24)
-            format = ResolveWindowsDepth24Format(format, usage, samples);
+        Format format = OperatingSystem.IsWindows() && requestedFormat is Format.X8D24UnormPack32 or Format.D24UnormS8Uint
+            ? ResolveWindowsDepth24Format(requestedFormat, usage, samples)
+            : requestedFormat;
 
         if (res.Image.Handle != 0)
             _submissionTransientImages!.Add(res.CloneForRetirement());
@@ -2697,8 +2949,7 @@ internal sealed unsafe class VulkanCommandTranslator
                 SubresourceRange = new ImageSubresourceRange
                 {
                     // The D32S8 fallback transitions both aspects, while sampling only depth.
-                    AspectMask = windowsDepth24 && format == Format.D32SfloatS8Uint
-                        ? VulkanFormats.AspectFor(tex.ImageFormat) : aspect,
+                    AspectMask = format != requestedFormat ? VulkanFormats.AspectFor(tex.ImageFormat) : aspect,
                     LevelCount = mipLevels,
                     LayerCount = 1,
                 },
@@ -4049,11 +4300,15 @@ internal sealed unsafe class VulkanCommandTranslator
         {
             if (_resolvedTexturesScratch.Length < descriptorCount)
                 _resolvedTexturesScratch = new VkImageResource[Math.Max(descriptorCount, 64)];
+            if (_bindingDynamicOffsetsScratch.Length < descriptorCount)
+                throw new InvalidOperationException($"Descriptor binding count {descriptorCount} exceeds dynamic offset scratch capacity.");
 
             DescriptorBufferInfo* bufferInfos = stackalloc DescriptorBufferInfo[descriptorCount];
             DescriptorImageInfo* imageInfos = stackalloc DescriptorImageInfo[descriptorCount];
             WriteDescriptorSet* writes = stackalloc WriteDescriptorSet[descriptorCount];
-            // Key words: [0]=layoutHandle, then per binding: Buffer=(handle,offset,range), Texture=(view), Sampler=(sampler)
+            // Key words: [0]=layoutHandle, then per binding:
+            //   Dynamic Buffer=(handle, range) [offset passed via pDynamicOffsets],
+            //   Static Buffer=(handle, offset, range), Texture=(view), Sampler=(sampler)
             int maxWords = 1 + descriptorCount * 3;
             ulong* keyWords = stackalloc ulong[maxWords];
             int wordCount = 0;
@@ -4064,6 +4319,8 @@ internal sealed unsafe class VulkanCommandTranslator
             int writeIndex = 0;
             int[] samplerToTexBinding = layout.SamplerToTextureBindingIndex;
             string[] samplerTexNames = layout.SamplerTextureNames;
+            bool[] isDynamicUniform = layout.IsDynamicUniformBinding;
+            int[] dynamicOrder = layout.DynamicUniformBindingOrder;
 
             for (int i = 0; i < descriptorCount; i++)
             {
@@ -4073,13 +4330,16 @@ internal sealed unsafe class VulkanCommandTranslator
                 {
                     case ShaderBindingKind.Buffer:
                     {
+                        bool isDynamic = i < isDynamicUniform.Length && isDynamicUniform[i];
                         DescriptorBufferInfo* bufferInfo = &bufferInfos[bufferInfoIndex++];
+                        ulong dynamicOffset = 0;
                         if (_transientUniformBuffers.TryGetValue(binding.Name, out VkTransientUniformBinding transientBuffer))
                         {
+                            dynamicOffset = transientBuffer.Offset;
                             *bufferInfo = new DescriptorBufferInfo
                             {
                                 Buffer = transientBuffer.Resource.Buffer,
-                                Offset = transientBuffer.Offset,
+                                Offset = isDynamic ? 0ul : transientBuffer.Offset,
                                 Range = transientBuffer.Range,
                             };
                         }
@@ -4090,10 +4350,11 @@ internal sealed unsafe class VulkanCommandTranslator
                                 LogDrawDegradationOnce($"uniform buffer '{binding.Name}'");
                                 VkTransientUniformBinding zeros = AllocateZeroedTransientUniform(binding.ByteSize);
                                 _transientUniformBuffers[binding.Name] = zeros;
+                                dynamicOffset = zeros.Offset;
                                 *bufferInfo = new DescriptorBufferInfo
                                 {
                                     Buffer = zeros.Resource.Buffer,
-                                    Offset = zeros.Offset,
+                                    Offset = isDynamic ? 0ul : zeros.Offset,
                                     Range = zeros.Range,
                                 };
                             }
@@ -4103,10 +4364,11 @@ internal sealed unsafe class VulkanCommandTranslator
                                 LogDrawDegradationOnce($"uniform buffer '{binding.Name}' (device resource missing)");
                                 VkTransientUniformBinding zeros = AllocateZeroedTransientUniform(binding.ByteSize);
                                 _transientUniformBuffers[binding.Name] = zeros;
+                                dynamicOffset = zeros.Offset;
                                 *bufferInfo = new DescriptorBufferInfo
                                 {
                                     Buffer = zeros.Resource.Buffer,
-                                    Offset = zeros.Offset,
+                                    Offset = isDynamic ? 0ul : zeros.Offset,
                                     Range = zeros.Range,
                                 };
                             }
@@ -4122,7 +4384,10 @@ internal sealed unsafe class VulkanCommandTranslator
                         }
 
                         keyWords[wordCount++] = bufferInfo->Buffer.Handle;
-                        keyWords[wordCount++] = bufferInfo->Offset;
+                        if (isDynamic)
+                            _bindingDynamicOffsetsScratch[i] = checked((uint)dynamicOffset);
+                        else
+                            keyWords[wordCount++] = bufferInfo->Offset;
                         keyWords[wordCount++] = bufferInfo->Range;
 
                         writes[writeIndex++] = new WriteDescriptorSet
@@ -4130,7 +4395,7 @@ internal sealed unsafe class VulkanCommandTranslator
                             SType = StructureType.WriteDescriptorSet,
                             DstBinding = checked((uint)descriptorBinding.PhysicalBinding),
                             DescriptorCount = 1,
-                            DescriptorType = DescriptorType.UniformBuffer,
+                            DescriptorType = isDynamic ? DescriptorType.UniformBufferDynamic : DescriptorType.UniformBuffer,
                             PBufferInfo = bufferInfo,
                         };
                         break;
@@ -4269,28 +4534,51 @@ internal sealed unsafe class VulkanCommandTranslator
                     _descSetBuckets[hash] = newIdx;
                 }
             }
+            _currentDynamicOffsetCount = dynamicOrder.Length;
+            for (int d = 0; d < dynamicOrder.Length; d++)
+                _currentDynamicOffsets[d] = _bindingDynamicOffsetsScratch[dynamicOrder[d]];
             _descriptorDirty = false;
         }
 
         DescriptorSet descriptorSet = _currentDescriptorSet;
+        int dynCount = _currentDynamicOffsetCount;
         if (bindPoint == PipelineBindPoint.Graphics
             && _lastBoundDescriptorSet.Handle == descriptorSet.Handle
-            && _lastBoundDescriptorPipelineLayout.Handle == layout.PipelineLayout.Handle)
-            return;
+            && _lastBoundDescriptorPipelineLayout.Handle == layout.PipelineLayout.Handle
+            && _lastDynamicOffsetCount == dynCount)
+        {
+            bool offsetsEqual = true;
+            for (int d = 0; d < dynCount; d++)
+            {
+                if (_lastDynamicOffsets[d] != _currentDynamicOffsets[d])
+                {
+                    offsetsEqual = false;
+                    break;
+                }
+            }
+            if (offsetsEqual)
+                return;
+        }
 
-        _device.Vk.CmdBindDescriptorSets(
-            vkCmd,
-            bindPoint,
-            layout.PipelineLayout,
-            0,
-            1,
-            &descriptorSet,
-            0,
-            null);
+        fixed (uint* pDynOffsets = _currentDynamicOffsets)
+        {
+            _device.Vk.CmdBindDescriptorSets(
+                vkCmd,
+                bindPoint,
+                layout.PipelineLayout,
+                0,
+                1,
+                &descriptorSet,
+                checked((uint)dynCount),
+                dynCount > 0 ? pDynOffsets : null);
+        }
         if (bindPoint == PipelineBindPoint.Graphics)
         {
             _lastBoundDescriptorSet = descriptorSet;
             _lastBoundDescriptorPipelineLayout = layout.PipelineLayout;
+            _lastDynamicOffsetCount = dynCount;
+            for (int d = 0; d < dynCount; d++)
+                _lastDynamicOffsets[d] = _currentDynamicOffsets[d];
         }
     }
 
@@ -4436,7 +4724,10 @@ internal sealed unsafe class VulkanCommandTranslator
 
             Rendering.StandardLightingUniformsData data = Rendering.MaterialUniformPacking.PackStandardLighting();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
-            _transientUniformBuffers["StandardLighting"] = AllocateTransientUniform(bytes);
+            VkTransientUniformBinding binding = AllocateTransientUniform(bytes);
+            _transientUniformBuffers["StandardLighting"] = binding;
+            _cachedLightingCb = binding;
+            _cachedLightingValid = true;
             _standardLightingDirty = false;
             _descriptorDirty = true;
             return;
@@ -4455,7 +4746,10 @@ internal sealed unsafe class VulkanCommandTranslator
 
             Rendering.StandardShadowsUniformsData data = Rendering.MaterialUniformPacking.PackStandardShadows();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
-            _transientUniformBuffers["StandardShadows"] = AllocateTransientUniform(bytes);
+            VkTransientUniformBinding binding = AllocateTransientUniform(bytes);
+            _transientUniformBuffers["StandardShadows"] = binding;
+            _cachedShadowsCb = binding;
+            _cachedShadowsValid = true;
             _standardShadowsDirty = false;
             _descriptorDirty = true;
             return;
@@ -4474,7 +4768,10 @@ internal sealed unsafe class VulkanCommandTranslator
 
             Rendering.StandardReflectionProbesUniformsData data = Rendering.MaterialUniformPacking.PackStandardReflectionProbes();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
-            _transientUniformBuffers["StandardReflectionProbes"] = AllocateTransientUniform(bytes);
+            VkTransientUniformBinding binding = AllocateTransientUniform(bytes);
+            _transientUniformBuffers["StandardReflectionProbes"] = binding;
+            _cachedReflectionProbesCb = binding;
+            _cachedReflectionProbesValid = true;
             _standardReflectionProbesDirty = false;
             _descriptorDirty = true;
             return;
@@ -4493,7 +4790,10 @@ internal sealed unsafe class VulkanCommandTranslator
 
             Rendering.StandardLightCookiesUniformsData data = Rendering.MaterialUniformPacking.PackStandardLightCookies();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
-            _transientUniformBuffers["StandardLightCookies"] = AllocateTransientUniform(bytes);
+            VkTransientUniformBinding binding = AllocateTransientUniform(bytes);
+            _transientUniformBuffers["StandardLightCookies"] = binding;
+            _cachedLightCookiesCb = binding;
+            _cachedLightCookiesValid = true;
             _standardLightCookiesDirty = false;
             _descriptorDirty = true;
             return;
@@ -5176,6 +5476,10 @@ internal sealed unsafe class VulkanCommandTranslator
         _transientUniformArenaOffset = 0;
         _usingPersistentFrameArena = false;
         _frameMaterialCbCache.Clear();
+        _cachedLightingValid = false;
+        _cachedShadowsValid = false;
+        _cachedReflectionProbesValid = false;
+        _cachedLightCookiesValid = false;
         _descSetCache.Clear();
         _descSetBuckets.Clear();
         _descKeyPoolCursor = 0;

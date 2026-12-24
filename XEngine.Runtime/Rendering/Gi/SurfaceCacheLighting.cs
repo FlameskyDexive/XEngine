@@ -93,7 +93,7 @@ public sealed class SurfaceCacheLightingIntegrator
                 float distance = Float3.Length(delta);
                 if (distance <= 1e-5f || distance > light.Range) continue;
                 toLight = delta / distance;
-                // Smooth URP punctual distance window (Unity 7000.0.0b1 UUM-160166 parity):
+                // Smooth punctual distance window:
                 // eliminates harsh edge darkening near range boundary and corner self-shadowing.
                 float distSq = distance * distance;
                 float rangeSq = light.Range * light.Range;

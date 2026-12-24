@@ -204,6 +204,14 @@ internal static class FbxModelMapper
         }
     }
 
+    internal readonly struct GeometricTransformEntry
+    {
+        public required FbxMeshMapper.GeometryMapping Range { get; init; }
+        public required Float3 Translation { get; init; }
+        public required Float3 RotationDegrees { get; init; }
+        public required Float3 Scale { get; init; }
+    }
+
     public sealed class ModelMapping
     {
         public required IntermediateNode Root { get; init; }
@@ -213,6 +221,7 @@ internal static class FbxModelMapper
         /// animated Lcl T/R/S in the same decomposed local space as the static reference pose.
         /// </summary>
         public required Dictionary<long, LocalTransformStack> TransformStacks { get; init; }
+        internal Dictionary<long, GeometricTransformEntry>? PendingGeometricTransforms { get; init; }
     }
 
     public static ModelMapping Map(
@@ -279,10 +288,11 @@ internal static class FbxModelMapper
         }
 
         // 3. Wire mesh + skin references onto each Model node.
+        Dictionary<long, GeometricTransformEntry>? pendingGeometricTransforms = null;
         foreach (var modelObj in modelObjects)
         {
             var node = nodesByFbxId[modelObj.Id];
-            AttachMeshes(modelObj, node, doc, meshMapping, materialMapping, scene, ctx);
+            AttachMeshes(modelObj, node, doc, meshMapping, materialMapping, scene, ctx, ref pendingGeometricTransforms);
         }
 
         // 4. Build the scene root: a synthetic root with the orphans (models that had no parent)
@@ -316,6 +326,7 @@ internal static class FbxModelMapper
             Root = root,
             NodesByFbxId = nodesByFbxId,
             TransformStacks = transformStacks,
+            PendingGeometricTransforms = pendingGeometricTransforms,
         };
     }
 
@@ -323,7 +334,8 @@ internal static class FbxModelMapper
         FbxObject modelObj, IntermediateNode node, FbxDocument doc,
         FbxMeshMapper.MeshMapping meshMapping,
         FbxMaterialMapper.MaterialMapping materialMapping,
-        IntermediateScene scene, ImportContext ctx)
+        IntermediateScene scene, ImportContext ctx,
+        ref Dictionary<long, GeometricTransformEntry>? pendingGeometricTransforms)
     {
         // Materials are connected directly from Material -> Model (OO). Collect them in order.
         var materialSlot = new List<int>();
@@ -351,8 +363,9 @@ internal static class FbxModelMapper
                 if (!meshMapping.GeometryToMeshes.TryGetValue(srcObj.Id, out var range)) continue;
                 if (range.MeshCount == 0) continue;
 
-                // Bake geometric transform onto the geometry's vertices (if any).
-                BakeGeometricTransformIfNeeded(modelObj, range, scene);
+                // Record geometric transform for this geometry (baked once after blend shapes are mapped
+                // so positions, normals, tangents, winding, and morph deltas stay in the same space).
+                RecordGeometricTransformIfNeeded(modelObj, srcObj.Id, range, ref pendingGeometricTransforms);
 
                 // Resolve per-mesh material from the per-slot table.
                 for (int i = 0; i < range.MeshCount; i++)
@@ -460,11 +473,13 @@ internal static class FbxModelMapper
     }
 
     /// <summary>
-    /// Bakes the model's geometric transform (which doesn't inherit to children) directly into
-    /// the geometry's vertex positions. Only applied once per geometry by sentinel check.
+    /// Captures a model's geometric transform (which doesn't inherit to children) for baking into
+    /// the attached geometry once all per-geometry streams (including blend shapes) have been mapped.
+    /// First-wins per geometry ID so shared geometries are never double-baked.
     /// </summary>
-    private static void BakeGeometricTransformIfNeeded(
-        FbxObject modelObj, FbxMeshMapper.GeometryMapping range, IntermediateScene scene)
+    private static void RecordGeometricTransformIfNeeded(
+        FbxObject modelObj, long geometryId, FbxMeshMapper.GeometryMapping range,
+        ref Dictionary<long, GeometricTransformEntry>? pending)
     {
         var p = modelObj.Properties;
         bool hasT = p.TryGetVec3("GeometricTranslation", out var gtX, out var gtY, out var gtZ);
@@ -477,21 +492,168 @@ internal static class FbxModelMapper
         Float3 gs = hasS ? new Float3((float)gsX, (float)gsY, (float)gsZ) : Float3.One;
         if (gt == Float3.Zero && gr == Float3.Zero && gs == Float3.One) return;
 
-        var geomMatrix = Float4x4.CreateTRS(gt, EulerToQuat(gr, 0), gs);
-
-        for (int m = range.FirstMeshIndex; m < range.FirstMeshIndex + range.MeshCount; m++)
+        pending ??= new Dictionary<long, GeometricTransformEntry>();
+        pending.TryAdd(geometryId, new GeometricTransformEntry
         {
-            var mesh = scene.Meshes[m];
-            for (int i = 0; i < mesh.Positions.Count; i++)
+            Range = range,
+            Translation = gt,
+            RotationDegrees = gr,
+            Scale = gs,
+        });
+    }
+
+    /// <summary>
+    /// Bakes recorded per-geometry FBX geometric transforms into vertex positions, normals
+    /// (via inverse-transpose), tangents (flipping handedness on negative determinant),
+    /// face winding + source normal topology (on negative determinant), and blend-shape deltas.
+    /// </summary>
+    internal static void BakeGeometricTransforms(ModelMapping modelMapping, IntermediateScene scene)
+    {
+        var pending = modelMapping.PendingGeometricTransforms;
+        if (pending is null || pending.Count == 0) return;
+
+        HashSet<SourceNormalTopology>? flippedTopologies = null;
+        foreach (var entry in pending.Values)
+        {
+            Float3 gt = entry.Translation;
+            Float3 gr = entry.RotationDegrees;
+            Float3 gs = entry.Scale;
+
+            Quaternion geomRot = EulerToQuat(gr, 0);
+            Float4x4 geomMatrix = Float4x4.CreateTRS(gt, geomRot, gs);
+            Float4x4 rotMatrix = Float4x4.CreateFromQuaternion(geomRot);
+            Float4x4 linearMatrix = rotMatrix * Float4x4.CreateScale(gs);
+
+            // Inverse-transpose of (R * S) is R * S^-1; orthogonal R is its own inverse-transpose.
+            Float3 invScale = new(
+                MathF.Abs(gs.X) > 1e-8f ? 1f / gs.X : 0f,
+                MathF.Abs(gs.Y) > 1e-8f ? 1f / gs.Y : 0f,
+                MathF.Abs(gs.Z) > 1e-8f ? 1f / gs.Z : 0f);
+            Float4x4 normalMatrix = rotMatrix * Float4x4.CreateScale(invScale);
+            bool flipHandedness = gs.X * gs.Y * gs.Z < 0f;
+
+            var range = entry.Range;
+            for (int m = range.FirstMeshIndex; m < range.FirstMeshIndex + range.MeshCount; m++)
             {
-                var v = mesh.Positions[i];
-                var v4 = geomMatrix * new Float4(v.X, v.Y, v.Z, 1f);
-                mesh.Positions[i] = new Float3(v4.X, v4.Y, v4.Z);
+                var mesh = scene.Meshes[m];
+
+                // Transform blend-shape deltas before mutating base normals/tangents so normal
+                // deltas can be re-derived cleanly under arbitrary rotation + non-uniform scale.
+                foreach (var shape in mesh.BlendShapes)
+                {
+                    foreach (var frame in shape.Frames)
+                    {
+                        var dp = frame.DeltaPositions;
+                        for (int i = 0; i < dp.Length; i++)
+                            dp[i] = TransformDirection(linearMatrix, dp[i]);
+
+                        if (frame.DeltaNormals is { } dn)
+                        {
+                            var baseNormals = mesh.Normals;
+                            for (int i = 0; i < dn.Length; i++)
+                            {
+                                Float3 delta = dn[i];
+                                if (Float3.LengthSquared(delta) <= 1e-12f) continue;
+                                if (baseNormals is not null && i < baseNormals.Count && Float3.LengthSquared(baseNormals[i]) > 1e-12f)
+                                {
+                                    Float3 n0 = TransformUnitVector(normalMatrix, rotMatrix, baseNormals[i]);
+                                    Float3 n1 = TransformUnitVector(normalMatrix, rotMatrix, baseNormals[i] + delta);
+                                    dn[i] = n1 - n0;
+                                }
+                                else
+                                {
+                                    Float3 signedDelta = new(
+                                        gs.X < 0f ? -delta.X : delta.X,
+                                        gs.Y < 0f ? -delta.Y : delta.Y,
+                                        gs.Z < 0f ? -delta.Z : delta.Z);
+                                    dn[i] = TransformDirection(rotMatrix, signedDelta);
+                                }
+                            }
+                        }
+
+                        if (frame.DeltaTangents is { } dt)
+                        {
+                            var baseTangents = mesh.Tangents;
+                            for (int i = 0; i < dt.Length; i++)
+                            {
+                                Float3 delta = dt[i];
+                                if (Float3.LengthSquared(delta) <= 1e-12f) continue;
+                                if (baseTangents is not null && i < baseTangents.Count && Float3.LengthSquared(baseTangents[i].XYZ) > 1e-12f)
+                                {
+                                    Float3 t0 = TransformUnitVector(linearMatrix, rotMatrix, baseTangents[i].XYZ);
+                                    Float3 t1 = TransformUnitVector(linearMatrix, rotMatrix, baseTangents[i].XYZ + delta);
+                                    dt[i] = t1 - t0;
+                                }
+                                else
+                                {
+                                    Float3 signedDelta = new(
+                                        gs.X < 0f ? -delta.X : delta.X,
+                                        gs.Y < 0f ? -delta.Y : delta.Y,
+                                        gs.Z < 0f ? -delta.Z : delta.Z);
+                                    dt[i] = TransformDirection(rotMatrix, signedDelta);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for (int i = 0; i < mesh.Positions.Count; i++)
+                {
+                    var v = mesh.Positions[i];
+                    var v4 = geomMatrix * new Float4(v.X, v.Y, v.Z, 1f);
+                    mesh.Positions[i] = new Float3(v4.X, v4.Y, v4.Z);
+                }
+
+                if (mesh.Normals is { } normals)
+                {
+                    for (int i = 0; i < normals.Count; i++)
+                        normals[i] = TransformUnitVector(normalMatrix, rotMatrix, normals[i]);
+                }
+
+                if (mesh.Tangents is { } tangents)
+                {
+                    for (int i = 0; i < tangents.Count; i++)
+                    {
+                        Float4 t = tangents[i];
+                        Float3 tt = TransformUnitVector(linearMatrix, rotMatrix, t.XYZ);
+                        tangents[i] = new Float4(tt, flipHandedness ? -t.W : t.W);
+                    }
+                }
+
+                if (flipHandedness)
+                {
+                    for (int fi = 0; fi < mesh.Faces.Count; fi++)
+                    {
+                        var face = mesh.Faces[fi];
+                        if (face.Indices.Length == 3)
+                            (face.Indices[1], face.Indices[2]) = (face.Indices[2], face.Indices[1]);
+                        else if (face.Indices.Length > 3)
+                            Array.Reverse(face.Indices);
+                    }
+
+                    if (mesh.NormalTopology is { FbxPolygons: not null } topology)
+                    {
+                        flippedTopologies ??= new HashSet<SourceNormalTopology>();
+                        if (flippedTopologies.Add(topology))
+                            topology.FlipFbxPolygonWinding();
+                    }
+                }
             }
-            // Normals + tangents would also need the geometric rotation applied. For Phase 6
-            // we leave the source layered data alone - JoinIdenticalVertices doesn't run before
-            // this point, and normals/tangents are typically re-derived at the runtime layer.
         }
+    }
+
+    private static Float3 TransformDirection(Float4x4 m, Float3 v)
+        => (m * new Float4(v.X, v.Y, v.Z, 0f)).XYZ;
+
+    private static Float3 TransformUnitVector(Float4x4 primary, Float4x4 fallbackRotation, Float3 v)
+    {
+        if (Float3.LengthSquared(v) <= 1e-12f) return v;
+        Float3 tv = TransformDirection(primary, v);
+        float lenSq = Float3.LengthSquared(tv);
+        if (lenSq > 1e-12f) return tv / MathF.Sqrt(lenSq);
+        tv = TransformDirection(fallbackRotation, v);
+        lenSq = Float3.LengthSquared(tv);
+        return lenSq > 1e-12f ? tv / MathF.Sqrt(lenSq) : v;
     }
 
     private static void ReadVec3(FbxPropertyTable p, string name, out Float3 dst, Float3 fallback)

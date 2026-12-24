@@ -16,11 +16,13 @@ internal static class RenderTargetPreview
             : TextureImageFormat.Color4b;
 
     // Both the Paper brush and thumbnail readback consume the camera target in row order.
-    // Metal's Y-reflected camera projection leaves offscreen targets bottom-first.
-    // Imported textures and direct drawable presentation do not use this path.
+    // OpenGL/WebGL2 render targets store row 0 at the bottom. Metal's Y-reflected camera
+    // projection leaves offscreen targets bottom-first. Vulkan, Direct3D 12, and WebGPU
+    // camera targets store row 0 at the top. Imported textures and direct drawable
+    // presentation do not use this path.
     internal static bool RequiresYFlip => IsBottomFirst(Graphics.Device?.Backend);
     private static bool IsBottomFirst(GraphicsBackend? backend) =>
-        backend is GraphicsBackend.Direct3D12 or GraphicsBackend.OpenGL or GraphicsBackend.Metal;
+        backend is GraphicsBackend.OpenGL or GraphicsBackend.WebGL2 or GraphicsBackend.Metal;
 
     internal static Transform2D Transform(float x, float y, float width, float height) =>
         Transform(x, y, width, height, Graphics.Device?.Backend ?? GraphicsBackend.OpenGL);

@@ -590,14 +590,15 @@ Pass "ParticleAdditive"
 				{
 					float3 velocity = input.instanceModelRow2.xyz;
 					float speed = length(velocity);
-					if (speed > 0.0001)
-					{
-						float3 dirToCamera = _WorldSpaceCameraPos.xyz - particlePosition;
-						float3 velocityDir = velocity / speed;
-						float3 stretch = velocityDir * speed;
-						float3 sideDir = normalize(cross(velocityDir, normalize(dirToCamera)));
-						worldPosition = particlePosition + sideDir * rotatedVertex.x * scaleX - stretch * (rotatedVertex.y * 0.5 + 0.5);
-					}
+					float3 velocityDir = speed > 0.0001 ? velocity / speed : float3(0.0, 0.0, 0.0);
+					float3 projectedSide = cross(_WorldSpaceCameraPos.xyz - particlePosition, velocity);
+					float2 sideInView = float2(dot(projectedSide, cameraRight), dot(projectedSide, cameraUp));
+					float sideLength = length(sideInView);
+					float3 side = sideLength > 0.0001
+						? (cameraRight * sideInView.x + cameraUp * sideInView.y) / sideLength : cameraRight;
+					float stretchLength = max(input.instanceModelRow2.w - 1.0, 0.0);
+					worldPosition = particlePosition + side * input.vertexPosition.y * scaleY
+						- velocityDir * (input.vertexPosition.x + 0.5) * stretchLength;
 				}
 			#endif
 				o.position = mul(XENGINE_MATRIX_VP, float4(worldPosition, 1.0));

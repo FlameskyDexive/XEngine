@@ -32,21 +32,20 @@ public class ParticleSystemComponent : MonoBehaviour
     public uint RandomSeed;
     public SimulationSpace SimulationSpace = SimulationSpace.Local;
 
-    // zonezero M9 additions:
-    /// <summary>Seconds before the system starts emitting (Unity StartDelay).</summary>
+    /// <summary>Seconds before the system starts emitting.</summary>
     public float StartDelay = 0f;
     /// <summary>Playback speed multiplier for particle simulation (0 = HitStop freeze, &gt;1 = accelerated VFX).</summary>
     public float SimulationSpeed = 1.0f;
     /// <summary>Billboard render mode: 0 = view-plane, 1 = velocity-stretched.</summary>
     public ParticleRenderMode RenderMode = ParticleRenderMode.Billboard;
     public ParticleRenderAlignment RenderAlignment = ParticleRenderAlignment.View;
-    /// <summary>Meters pushed toward the camera for transparent sorting (Unity
-    /// SortingFudge — bigger = drawn later/on top).</summary>
+    /// <summary>Meters pushed toward the camera for transparent sorting
+    /// (bigger = drawn later/on top).</summary>
     public float SortingFudge = 0f;
-    /// <summary>Velocity stretch factors (Unity stretched-billboard Velocity/LengthScale).</summary>
+    /// <summary>Velocity stretch factors for stretched-billboard rendering.</summary>
     public float VelocityScale = 1f;
     public float LengthScale = 1f;
-    /// <summary>rpgvfx: Unity mesh render mode — instances draw this mesh instead of the quad
+    /// <summary>rpgvfx: mesh render mode — instances draw this mesh instead of the quad
     /// (billboarding is replaced by the instance transform; material must set the
     /// PARTICLE_MESH keyword, applied automatically on render collect).</summary>
     public AssetRef<Mesh> RenderMesh;
@@ -404,7 +403,7 @@ public class ParticleSystemComponent : MonoBehaviour
         if (_propertyBlock != null && !_propertyBlock.IsEmpty)
             _properties.ApplyOverride(_propertyBlock);
 
-        // Reuse the component-owned instanced proxy. SortingFudge (M9): bias the sort position
+        // Reuse the component-owned instanced proxy. SortingFudge: bias the sort position
         // toward the camera so overlapping transparents draw in a stable, authored order.
         Float3 toCamera = camera.Transform.Position - Transform.Position;
         float toCameraLength = Float3.Length(toCamera);
@@ -604,7 +603,7 @@ public class ParticleSystemComponent : MonoBehaviour
 
     #region Particle System Control
 
-    /// <summary>zonezero M9 — Unity Emit(count): spawns count particles immediately
+    /// <summary>Emit(count): spawns count particles immediately
     /// (bypassing rate/burst scheduling), respecting MaxParticles.</summary>
     public void Emit(int count)
     {
@@ -954,8 +953,18 @@ public class ParticleSystemComponent : MonoBehaviour
             {
                 ToWorldSpace(particle.Position, particle.Velocity, out _, out stretchVelocity);
                 float speed = Float3.Length(stretchVelocity);
-                stretchLength = MathF.Max(0f, scaledSize.X * LengthScale + speed * VelocityScale);
-                if (speed > 0.0001f)
+                float signedStretch = scaledSize.X * LengthScale + speed * VelocityScale;
+                if (signedStretch < 0f)
+                {
+                    // Unity Shuriken negative lengthScale stretches forward along +velocity instead of trailing behind.
+                    stretchVelocity = -stretchVelocity;
+                    stretchLength = -signedStretch;
+                }
+                else
+                {
+                    stretchLength = signedStretch;
+                }
+                if (speed > 0.0001f && stretchLength > 0f)
                 {
                     Float3 tail = position - stretchVelocity * (stretchLength / speed);
                     particleMin = new Float3(Maths.Min(particleMin.X, tail.X - radius),
@@ -975,8 +984,8 @@ public class ParticleSystemComponent : MonoBehaviour
                 Maths.Max(max.Z, particleMax.Z)
             );
 
-            // Particle angular values follow Unity's radians contract; the engine's
-            // general-purpose FromEuler API accepts degrees.
+            // Particle angular values are stored in radians (the particle rotation contract);
+            // the engine's general-purpose FromEuler API accepts degrees.
             Quaternion rotation3D = Quaternion.FromEuler(particle.Rotation3D.X * Maths.Rad2Deg,
                 particle.Rotation3D.Y * Maths.Rad2Deg, rotation * Maths.Rad2Deg);
             if (horizBillboard)
@@ -1012,7 +1021,7 @@ public class ParticleSystemComponent : MonoBehaviour
                 // here overwrites position.Z and corrupts the right/up basis vectors.
                 if (RenderMode == ParticleRenderMode.StretchedBillboard)
                 {
-                    // The baked Unity quad extends from UV.x=0 at the particle towards
+                    // The baked quad extends from UV.x=0 at the particle towards
                     // UV.x=1 at its tail. Carry the authored total length with the mode
                     // marker, without borrowing Custom1 or flipbook channels.
                     _transforms[i].c2 = new Float4(stretchVelocity, 1f + stretchLength);
@@ -1024,10 +1033,17 @@ public class ParticleSystemComponent : MonoBehaviour
             // The selected Custom1XY stream extends UV0.xy to UV0.xyzw. These two
             // unused column W values preserve the legacy stretch flag and flipbook
             // channels; particle shaders compute positions from column XYZ only.
-            if (CustomData.Enabled && CustomData.Custom1ToUV0ZW)
+            if (CustomData.Enabled)
             {
-                _transforms[i].c0.W = particle.Custom1.X;
-                _transforms[i].c1.W = particle.Custom1.Y;
+                if (CustomData.Custom1ToUV0ZW)
+                {
+                    _transforms[i].c0.W = particle.Custom1.X;
+                    _transforms[i].c1.W = particle.Custom1.Y;
+                }
+                if (CustomData.Custom2XToColumn2W && (meshMode || orientedQuad))
+                {
+                    _transforms[i].c2.W = particle.Custom2.X;
+                }
             }
 
             // Get UV tile info if UV module is enabled
@@ -1057,15 +1073,15 @@ public enum SimulationSpace
     World
 }
 
-/// <summary>Billboard render mode (M9). Stretch aligns the quad with the velocity.
+/// <summary>Billboard render mode. Stretch aligns the quad with the velocity.
 /// rpgvfx: Mesh renders the authored RenderMesh through the instance transform.</summary>
 public enum ParticleRenderMode
 {
     Billboard = 0,
     StretchedBillboard = 1,
     Mesh = 2,
-    /// <summary>Unity ParticleSystemRenderMode.None — the system simulates but renders
-    /// nothing (Hovl uses it for helper/logic emitters; 84 systems in the pack).</summary>
+    /// <summary>The system simulates but renders
+    /// nothing (used by imported helper/logic emitters; 84 systems in the pack).</summary>
     None = 3,
     /// <summary>Flat quad aligned with the world XZ ground plane (shockwaves, AoE rings).</summary>
     HorizontalBillboard = 4,

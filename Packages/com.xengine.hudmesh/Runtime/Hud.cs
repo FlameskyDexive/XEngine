@@ -31,6 +31,18 @@ public sealed partial class Hud
         return this;
     }
 
+    /// <summary>Attaches the HUD to a manually updated world position (e.g. GPU-instanced crowd units without Transform).</summary>
+    public Hud InitAtPosition(Float3 worldPosition, Float3 worldOffset) => InitAtPosition(worldPosition, worldOffset, Float2.Zero);
+
+    public Hud InitAtPosition(Float3 worldPosition, Float3 worldOffset, Float2 pixelOffset)
+    {
+        Manager?.AttachAtPosition(this, worldPosition, worldOffset, pixelOffset);
+        return this;
+    }
+
+    /// <summary>Updates the anchor world position for position-driven HUDs.</summary>
+    public void SetWorldPosition(Float3 worldPosition) => Object?.SetWorldPosition(worldPosition);
+
     /// <summary>
     /// Shows a sprite in a slot (e.g. the guild icon). Pass an empty
     /// <paramref name="spriteName"/> or an unknown name to hide the slot.
@@ -66,6 +78,10 @@ public sealed partial class Hud
     public void SetText(HudSlot slot, string text, HudRelation relation = HudRelation.Self,
         HudAlignment align = HudAlignment.Middle)
         => Object?.SetText(slot, text, align);
+
+    /// <summary>Configures color, outline, and font size for a text slot.</summary>
+    public void SetTextStyle(HudSlot slot, Color color, Color outlineColor, float outlineWidth = 1.5f, int fontSize = 22)
+        => Object?.SetTextStyle(slot, color, outlineColor, outlineWidth, fontSize);
 
     public bool IsSlotVisible(HudSlot slot) => Object?.IsSlotVisible(slot) ?? false;
 

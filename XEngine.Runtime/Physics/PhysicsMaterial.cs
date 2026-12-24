@@ -12,8 +12,7 @@ namespace XEngine.Runtime;
 /// <remarks>
 /// Declaration order matters: a pair has two modes and solves with one, resolved by taking the
 /// numerically larger. So <see cref="Maximum"/> wins over <see cref="Multiply"/>, which wins over
-/// <see cref="Minimum"/>, which wins over <see cref="Average"/>. The values match Unity's
-/// <c>PhysicsMaterialCombine</c>, so numbers authored against Unity transfer directly.
+/// <see cref="Minimum"/>, which wins over <see cref="Average"/>.
 /// </remarks>
 public enum PhysicsMaterialCombine
 {
@@ -37,7 +36,7 @@ public enum PhysicsMaterialCombine
 /// Assign to <see cref="Collider.SharedMaterial"/>. A collider with no material inherits the friction and
 /// restitution of its <see cref="Rigidbody3D"/>, or the project's default material for static geometry.
 /// <para>
-/// XEngine's contact solver uses a single Coulomb friction coefficient, so unlike Unity there is no
+/// XEngine's contact solver uses a single Coulomb friction coefficient, so there is no
 /// separate static friction. <see cref="Friction"/> is the sliding coefficient; the field is not split
 /// rather than being split and half-ignored.
 /// </para>

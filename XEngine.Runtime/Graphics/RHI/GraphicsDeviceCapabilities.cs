@@ -91,6 +91,15 @@ public sealed class GraphicsDeviceCapabilities
         return 1;
     }
 
+    /// <summary>True when the device can sample ETC2 compressed textures natively.</summary>
+    public bool SupportsEtc2 { get; init; }
+
+    /// <summary>True when the device can sample ASTC 4x4 compressed textures natively.</summary>
+    public bool SupportsAstc { get; init; }
+
+    /// <summary>True when the device supports rendering into floating-point color attachments.</summary>
+    public bool SupportsFloatColorTargets { get; init; } = true;
+
     /// <summary>True when XEngine has wired asynchronous timestamp collection for this backend.</summary>
     public bool SupportsTimestampQueries { get; init; }
 

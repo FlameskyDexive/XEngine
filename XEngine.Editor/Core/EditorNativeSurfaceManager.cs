@@ -282,6 +282,23 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
         return !RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
     }
 
+    /// <summary>
+    /// Routes pointer input only while the cursor actually hits this window (not occluded by
+    /// another process or sibling window), unless an in-window button drag is active while focused.
+    /// </summary>
+    internal static bool ShouldRoutePointerToWindow(
+        bool pointerOverWindow,
+        bool windowFocused,
+        bool hasActiveButtonDrag)
+        => pointerOverWindow || (windowFocused && hasActiveButtonDrag);
+
+    internal static bool ShouldRoutePointerToMainWindow(
+        bool pointerOverMain,
+        bool pointerOverSecondary,
+        bool mainFocused,
+        bool hasActiveButtonDrag)
+        => !pointerOverSecondary && ShouldRoutePointerToWindow(pointerOverMain, mainFocused, hasActiveButtonDrag);
+
     internal static bool IsDragButtonDown(PaperUI.Paper paper) => RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
         ? (GetAsyncKeyState(VkLButton) & 0x8000) != 0 : paper.IsPointerDown(PaperUI.PaperMouseBtn.Left);
 
@@ -737,20 +754,17 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
 
     private static void UpdateDockingScreenBounds(EditorSurfaceHost host, IWindow window)
     {
-        Vector2D<int> logical = window.Size;
         if (OperatingSystem.IsMacOS())
         {
             // Cocoa window positions and GLFW mouse events are in points, including
             // on Retina. Only the renderer should multiply them by the pixel scale.
+            Vector2D<int> logical = window.Size;
             var origin = window.Position;
             host.DpiScale = 1f;
             host.SetDockingScreenBounds(new Rect(origin.X, origin.Y, origin.X + logical.X, origin.Y + logical.Y));
             return;
         }
-        Vector2D<int> framebuffer = window.FramebufferSize;
-        float scale = logical.X > 0
-            ? Math.Max(0.01f, framebuffer.X / (float)logical.X)
-            : 1f;
+        float scale = Math.Max(0.01f, XEngine.Runtime.Window.GetContentScale(window));
         host.DpiScale = scale;
 
         nint nativeHandle = GetOsWindowHandle(window);
@@ -770,6 +784,7 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
             }
         }
 
+        Vector2D<int> framebuffer = window.FramebufferSize;
         Vector2D<int> position = window.Position;
         host.SetDockingScreenBounds(new Rect(
             position.X,
@@ -953,12 +968,19 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
             // SetInteractiveActive (not a sticky Request) so the flag drops on the first pass
             // where hover no longer holds; otherwise a hovered-then-abandoned floater keeps
             // presenting every tick and freezes its pixels when hidden conditions skip it.
+            bool pointerOverHost = IsPointerOverHost(host);
             bool interactiveSurface = EditorShellIdleHosts.SecondaryIsInteractive(
-                IsPointerOverHost(host), ContextMenu.SpreadsToAllSurfaces, Modal.IsOpen);
+                pointerOverHost, ContextMenu.SpreadsToAllSurfaces, Modal.IsOpen);
             _inputContexts.TryGetValue(host.Id, out EditorSurfaceInput? input);
+            bool routePointer = ShouldRoutePointerToWindow(
+                pointerOverHost, host.IsNativeFocused, input?.HasActiveButtonDown == true);
+            if (!routePointer)
+                input?.SuppressPointerMove();
+            bool needsPointerClear = !routePointer
+                && (host.Paper.PointerPos.X >= 0f || host.Paper.PointerPos.Y >= 0f);
             // Input callbacks can outlive hover, including a full click or keyboard tap.
             // Queue one repaint per drain pass without making this surface continuously active.
-            if (interactiveSurface || input?.HasPendingInput == true)
+            if (interactiveSurface || needsPointerClear || input?.HasPendingInput == true)
                 host.FrameScheduler.Invalidate(EditorSurfaceDirtyReason.Input);
             bool pumpContinuously = EditorShellIdleHosts.ShouldPumpHost(host);
             if (pumpContinuously)
@@ -1009,7 +1031,8 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
                     Vector2D<int> nativeSize = window.Size;
                     input.Apply(host.Paper,
                         nativeSize.X > 0 ? logicalWidth / nativeSize.X : 1f,
-                        nativeSize.Y > 0 ? logicalHeight / nativeSize.Y : 1f);
+                        nativeSize.Y > 0 ? logicalHeight / nativeSize.Y : 1f,
+                        routePointer);
                 }
                 using (EditorTheme.PushOrigami())
                 {
@@ -1052,10 +1075,20 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
     private static void GetPaperDimensions(IWindow window, Vector2D<int> framebuffer,
         out float logicalWidth, out float logicalHeight, out float scale)
     {
-        Vector2D<int> logical = window.Size;
-        float contentScale = logical.X > 0 ? Math.Max(0.01f, framebuffer.X / (float)logical.X) : 1f;
-        scale = contentScale * Math.Max(0.01f, EditorTheme.UserScale);
-        logicalWidth = framebuffer.X / scale;
-        logicalHeight = framebuffer.Y / scale;
+        float contentScale = XEngine.Runtime.Window.GetContentScale(window);
+        ComputePaperDimensions(framebuffer.X, framebuffer.Y, contentScale, EditorTheme.UserScale,
+            out logicalWidth, out logicalHeight, out scale);
+    }
+
+    internal static void ComputePaperDimensions(
+        int framebufferWidth, int framebufferHeight,
+        float contentScale, float userScale,
+        out float logicalWidth, out float logicalHeight, out float scale)
+    {
+        float cs = float.IsFinite(contentScale) ? Math.Max(0.01f, contentScale) : 1f;
+        float us = float.IsFinite(userScale) ? Math.Max(0.01f, userScale) : 1f;
+        scale = cs * us;
+        logicalWidth = framebufferWidth / scale;
+        logicalHeight = framebufferHeight / scale;
     }
 }

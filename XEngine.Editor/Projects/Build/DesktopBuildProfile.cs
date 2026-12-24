@@ -12,6 +12,16 @@ using XEngine.Editor.Projects.Scripting;
 
 namespace XEngine.Editor.Build;
 
+/// <summary>Runtime execution model for Desktop Player builds.</summary>
+public enum DesktopRuntimeBackend
+{
+    /// <summary>Standard .NET CoreCLR runtime (framework-dependent or self-contained SingleFile).</summary>
+    CoreCLR = 0,
+
+    /// <summary>Ahead-of-time compiled native executable via .NET NativeAOT (self-contained, smallest standalone size).</summary>
+    NativeAOT = 1,
+}
+
 /// <summary>
 /// Desktop specific build profile. This is used for builds targeting Windows, MacOSX and Linux.
 /// Other platforms should inherit from PlatformBuildProfile and implement their own profile details.
@@ -30,8 +40,14 @@ public class DesktopBuildProfile : PlatformBuildProfile
     public BuildTarget Platform = OperatingSystem.IsMacOS() ? BuildTarget.MacOS
         : OperatingSystem.IsLinux() ? BuildTarget.Linux
         : BuildTarget.Windows;
+    public DesktopRuntimeBackend RuntimeBackend = DesktopRuntimeBackend.CoreCLR;
     public bool SelfContained = false;
+    public bool PublishSingleFile = true;
     public bool PublishTrimmed = false;
+    public bool InvariantGlobalization = true;
+    public VideoCodecPackagingMode VideoCodecs = VideoCodecPackagingMode.Auto;
+    public DesktopGraphicsBackends GraphicsBackends = DesktopGraphicsBackends.Auto;
+    public bool StripDebugSymbolsInRelease = true;
     public int WindowWidth = 1280;
     public int WindowHeight = 720;
 
@@ -84,11 +100,37 @@ public class DesktopBuildProfile : PlatformBuildProfile
                     v => { MacOSArch = v; Persist(); }).Show(), separator: false);
         }
 
-        EditorGUI.SettingsToggle(paper, "bld_selfcontained", XEngine.Rosetta.Loc.Get("build.self_contained"), SelfContained,
-            v => { SelfContained = v; Persist(); }, separator: false);
+        EditorGUI.SettingsRow(paper, "bld_runtime_backend", "Runtime Backend", () =>
+            Origami.EnumDropdown(paper, "bld_runtime_backend_v", RuntimeBackend,
+                v => { RuntimeBackend = v; Persist(); }).Show(), separator: false);
 
-        EditorGUI.SettingsToggle(paper, "bld_trimmed", XEngine.Rosetta.Loc.Get("build.publish_trimmed"), PublishTrimmed,
-            v => { PublishTrimmed = v; Persist(); }, separator: false);
+        if (RuntimeBackend == DesktopRuntimeBackend.CoreCLR)
+        {
+            EditorGUI.SettingsToggle(paper, "bld_selfcontained", XEngine.Rosetta.Loc.Get("build.self_contained"), SelfContained,
+                v => { SelfContained = v; Persist(); }, separator: false);
+
+            if (SelfContained)
+            {
+                EditorGUI.SettingsToggle(paper, "bld_singlefile", "Single File (Compressed)", PublishSingleFile,
+                    v => { PublishSingleFile = v; Persist(); }, separator: false);
+            }
+
+            EditorGUI.SettingsToggle(paper, "bld_trimmed", XEngine.Rosetta.Loc.Get("build.publish_trimmed"), PublishTrimmed,
+                v => { PublishTrimmed = v; Persist(); }, separator: false);
+        }
+
+        if (SelfContained || RuntimeBackend == DesktopRuntimeBackend.NativeAOT)
+        {
+            EditorGUI.SettingsToggle(paper, "bld_invariant_glob", "Invariant Globalization (Smaller)", InvariantGlobalization,
+                v => { InvariantGlobalization = v; Persist(); }, separator: false);
+        }
+
+        EditorGUI.SettingsRow(paper, "bld_video_codecs", "Video Codecs (FFmpeg)", () =>
+            Origami.EnumDropdown(paper, "bld_video_codecs_v", VideoCodecs,
+                v => { VideoCodecs = v; Persist(); }).Show(), separator: false);
+
+        EditorGUI.SettingsToggle(paper, "bld_strip_symbols", "Strip Debug Symbols (Release)", StripDebugSymbolsInRelease,
+            v => { StripDebugSymbolsInRelease = v; Persist(); }, separator: false);
 
         EditorGUI.SectionHeader(paper, "bld_window_h", XEngine.Rosetta.Loc.Get("build.window"));
 
@@ -121,8 +163,14 @@ public class DesktopBuildProfile : PlatformBuildProfile
             : OperatingSystem.IsLinux() ? BuildTarget.Linux
             : BuildTarget.Windows;
         MacOSArch = MacOSArchitecture.Arm64;
+        RuntimeBackend = DesktopRuntimeBackend.CoreCLR;
         SelfContained = false;
+        PublishSingleFile = true;
         PublishTrimmed = false;
+        InvariantGlobalization = true;
+        VideoCodecs = VideoCodecPackagingMode.Auto;
+        GraphicsBackends = DesktopGraphicsBackends.Auto;
+        StripDebugSymbolsInRelease = true;
         WindowWidth = 1280;
         WindowHeight = 720;
     }

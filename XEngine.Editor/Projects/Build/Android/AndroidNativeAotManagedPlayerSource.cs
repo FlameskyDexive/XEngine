@@ -594,7 +594,7 @@ internal static class AndroidNativeAotManagedPlayerSource
                         {
                             byte[] managed = new byte[length];
                             Marshal.Copy((nint)buffer, managed, 0, (int)length);
-                            var provider = new ZipAssetStreamProvider(
+                            IAssetStreamProvider provider = ShaderPackArchive.OpenProvider(
                                 new MemoryStream(managed, writable: false),
                                 "Android res/raw/android_vulkan.xshaderpack");
                             ShaderArtifactRuntimeLibrary.Configure(provider);

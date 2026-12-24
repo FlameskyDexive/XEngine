@@ -42,7 +42,7 @@ public abstract class PhysicsConstraint : MonoBehaviour
 
     /// <summary>
     /// When true, the two connected rigidbodies still generate contacts with each other.
-    /// Matches Unity's <c>Joint.enableCollision</c>. Default false: a jointed pair does not collide.
+    /// Default false: a jointed pair does not collide.
     /// </summary>
     public bool EnableCollision
     {
@@ -206,7 +206,7 @@ public abstract class PhysicsConstraint : MonoBehaviour
         return new Jitter2.LinearMath.JVector(worldDir.X, worldDir.Y, worldDir.Z);
     }
 
-    // --- Gizmos (prowl-sync M2.5, ported from upstream 2875c929/a053ec5d/07a6d13a/cd1067d4) ---
+    // --- Gizmos ---
 
     /// <summary>Reference size for joint gizmo markers, derived from the owning body's scale.</summary>
     protected float GizmoScale

@@ -8,7 +8,7 @@ using System.Text;
 using XEngine.Echo;
 using XEngine.Runtime.RHI;
 using XEngine.Runtime.RHI.Shaders;
-#if !XENGINE_MOBILE || XENGINE_WEB
+#if XENGINE_BACKEND_WEBGL2
 using XEngine.Runtime.Backends.WebGL2;
 #endif
 
@@ -72,7 +72,7 @@ public sealed class ShaderPass
     [SerializeIgnore]
     private Dictionary<string, IGraphicsDevice?> _variantDevices = [];
 
-    // Render-state keys bound to material properties: Unity's Cull [_Cull], Blend [_SrcBlend] [_DstBlend],
+    // Render-state keys bound to material properties: Cull [_Cull], Blend [_SrcBlend] [_DstBlend],
     // ZWrite [_ZWrite], ZTest [_ZTest], the Stencil block's Ref/Comp/Pass/Fail/ZFail/ReadMask/WriteMask and
     // ColorMask [_ColorMask]. _stateProperties holds a property name per key or "" when the pass states a
     // literal; _stateDefaults holds that property's default from the Properties block.
@@ -324,7 +324,9 @@ public sealed class ShaderPass
         try
         {
 #if XENGINE_WEB
-            if (backend == GraphicsBackend.WebGL2 && HasGlsl)
+            if (backend == GraphicsBackend.WebGL2 &&
+                !ShaderArtifactRuntimeLibrary.IsConfigured &&
+                HasGlsl)
             {
                 variant = CompileGlslVariant(effectiveKeywords, keywords);
             }
@@ -393,25 +395,21 @@ public sealed class ShaderPass
         string vertexSource = result.GlslVertexSource!;
         string fragmentSource = result.GlslFragmentSource!;
         string? geometrySource = result.GlslGeometrySource;
-#if !XENGINE_MOBILE || XENGINE_WEB
+#if XENGINE_BACKEND_WEBGL2
         if ((Graphics.Device?.Backend ?? GraphicsBackend.OpenGL) == GraphicsBackend.WebGL2)
         {
             WebGL2GlslHost host = OperatingSystem.IsBrowser()
                 ? WebGL2GlslHost.Browser
                 : WebGL2GlslHost.DesktopCore;
-            Debug.Log("[XEngine] WebGL2 GLSL prepare " + Name + " v=" + vertexSource.Length + " f=" + fragmentSource.Length);
             vertexSource = WebGL2Glsl.Prepare(vertexSource, WebGL2GlslStage.Vertex, host);
             fragmentSource = WebGL2Glsl.Prepare(fragmentSource, WebGL2GlslStage.Fragment, host);
-            Debug.Log("[XEngine] WebGL2 GLSL prepared " + Name + " v=" + vertexSource.Length + " f=" + fragmentSource.Length);
         }
 #endif
 
-        Debug.Log("[XEngine] WebGL2 GLSL compile-program " + Name);
         GraphicsProgram program = Graphics.CompileProgram(
             fragmentSource,
             vertexSource,
             geometrySource ?? string.Empty);
-        Debug.Log("[XEngine] WebGL2 GLSL compiled " + Name + " handle=" + program.Handle);
 
         return new ShaderVariant(program);
     }
@@ -438,14 +436,14 @@ public sealed class ShaderPass
                 $"Failed to compile shader pass of {Name}: HLSL source missing for {backend} and Invalid fallback has no HLSL.");
         }
 
-#if !XENGINE_MOBILE || XENGINE_WEB
+#if XENGINE_BACKEND_WEBGL2
         if (backend == GraphicsBackend.WebGL2)
             return CompileWebGL2Variant(ResolveHlslBytecode(backend, keywordID, keywords));
 #endif
         return new ShaderVariant(ResolveHlslBytecode(backend, keywordID, keywords));
     }
 
-#if !XENGINE_MOBILE || XENGINE_WEB
+#if XENGINE_BACKEND_WEBGL2
     private static ShaderVariant CompileWebGL2Variant(CompiledShaderBytecode bytecode)
     {
         if (bytecode.Format != ShaderBytecodeFormat.GlslEs300)
@@ -495,7 +493,7 @@ public sealed class ShaderPass
             return artifact.Bytecode;
         }
 
-#if !XENGINE_MOBILE || XENGINE_WEB
+#if !XENGINE_MOBILE && !XENGINE_OFFLINE_SHADERS_ONLY
         ShaderCompileRequest request = CreateHlslCompileRequest(backend, keywordID, keywords);
         // The persistent editor cache is versioned by Slang's build identity. DXC is an
         // explicit compatibility path with no equivalent versioned cache identity here;
@@ -724,7 +722,7 @@ public sealed class ShaderPass
     }
 
     /// <summary>Whether a draw for <paramref name="tagValue"/> of <paramref name="shaderTag"/> includes this pass
-    /// on <paramref name="material"/>. A material's render queue (Unity's custom render queue) moves a pass
+    /// on <paramref name="material"/>. A material's custom render queue moves a pass
     /// between the opaque and transparent buckets; with no queue set, a transparent surface type does. Every
     /// other tag keeps the pass's own value, except that a material in the transparent bucket skips the
     /// passes only opaque geometry draws into (<see cref="OpaqueOnly"/>).</summary>
@@ -739,7 +737,7 @@ public sealed class ShaderPass
             bool mixedShader = material.Shader.IsValid() && material.Shader.HasMixedRenderOrders;
             if (!mixedShader && shaderTag == "RenderOrder" && (HasTag(shaderTag, "Opaque") || HasTag(shaderTag, "Transparent")))
                 return tagValue == (queue >= Resources.Material.TransparentQueueStart ? "Transparent" : "Opaque");
-            // Unity draws no transparent object into its depth-normals or G-buffer passes: their depth would
+            // No transparent object draws into the depth-normals or G-buffer passes: their depth would
             // hide what is behind a transparent surface.
             if (!mixedShader && queue >= Resources.Material.TransparentQueueStart && OpaqueOnly) return false;
         }
@@ -783,7 +781,8 @@ public sealed class ShaderPass
     }
 
     /// <summary>The pass's render state with its bound keys read from <paramref name="material"/>: the material's
-    /// value when it set the property, otherwise the shader default. Numbers follow Unity's enums (CullMode,
+    /// value when it set the property, otherwise the shader default. Numbers follow the render-state
+    /// enum numbering (CullMode,
     /// BlendMode, CompareFunction, StencilOp, ColorMask). A pass without bound keys returns <see cref="State"/>
     /// without looking at the material; the resolved state is cached against the material's uniform-state hash.</summary>
     public RasterizerState ResolveState(Resources.Material material)
@@ -809,7 +808,7 @@ public sealed class ShaderPass
         return state;
     }
 
-    /// <summary>Writes one render-state key's Unity property number (CullMode, BlendMode, BlendOp, CompareFunction)
+    /// <summary>Writes one render-state key's property number (CullMode, BlendMode, BlendOp, CompareFunction)
     /// into <paramref name="state"/>.</summary>
     private static void ApplyStateKey(ref RasterizerState state, ShaderPassStateKey key, float value)
     {
@@ -822,7 +821,7 @@ public sealed class ShaderPass
                 state.DepthWrite = value >= .5f;
                 break;
             case ShaderPassStateKey.DepthTest:
-                // Unity's CompareFunction: 0 turns the test off, 1..8 are the test modes in DepthMode order.
+                // CompareFunction numbering: 0 turns the test off, 1..8 are the test modes in DepthMode order.
                 state.DepthTest = value >= 1f;
                 if (value >= 1f) state.Depth = (RasterizerState.DepthMode)UnityCompareFunction(value);
                 break;
@@ -876,13 +875,13 @@ public sealed class ShaderPass
                 state.StencilWriteMask = Math.Clamp((int)MathF.Round(value), 0, 255);
                 break;
             case ShaderPassStateKey.ColorMask:
-                // Unity's ColorMask bits: R 1, G 2, B 4, A 8, which is the layer's own numbering.
+                // ColorMask bits: R 1, G 2, B 4, A 8, which is the layer's own numbering.
                 state.ColorMask = (RasterizerState.ColorChannels)((int)MathF.Round(value) & (int)RasterizerState.ColorChannels.All);
                 break;
         }
     }
 
-    /// <summary>UnityEngine.Rendering.CompareFunction as the index DepthMode and StencilFunction share:
+    /// <summary>Compare-function numbering as the index DepthMode and StencilFunction share:
     /// Never 1, Less 2, Equal 3, LEqual 4, Greater 5, NotEqual 6, GEqual 7, Always 8. Zero (Disabled)
     /// and any other number compare as Always.</summary>
     internal static int UnityCompareFunction(float value)
@@ -891,7 +890,7 @@ public sealed class ShaderPass
         return compare >= 1 && compare <= 8 ? compare - 1 : (int)RasterizerState.StencilFunction.Always;
     }
 
-    /// <summary>UnityEngine.Rendering.StencilOp's values: Keep 0, Zero 1, Replace 2, IncrementSaturate 3,
+    /// <summary>Stencil-operation values: Keep 0, Zero 1, Replace 2, IncrementSaturate 3,
     /// DecrementSaturate 4, Invert 5, IncrementWrap 6, DecrementWrap 7. The layer's own enum orders these
     /// differently, so they are matched by name here.</summary>
     internal static RasterizerState.StencilOp UnityStencilOp(float value) => (int)MathF.Round(value) switch
@@ -906,7 +905,7 @@ public sealed class ShaderPass
         _ => RasterizerState.StencilOp.Keep,
     };
 
-    /// <summary>UnityEngine.Rendering.BlendOp numeric values: Add 0, Subtract 1, ReverseSubtract 2, Min 3, Max 4.</summary>
+    /// <summary>Blend-operation numeric values: Add 0, Subtract 1, ReverseSubtract 2, Min 3, Max 4.</summary>
     internal static RasterizerState.BlendMode UnityBlendOp(float value) => (int)MathF.Round(value) switch
     {
         1 => RasterizerState.BlendMode.Subtract,
@@ -916,10 +915,10 @@ public sealed class ShaderPass
         _ => RasterizerState.BlendMode.Add,
     };
 
-    /// <summary>UnityEngine.Rendering.BlendMode's values as the graphics layer numbers them: Zero 0, One 1,
+    /// <summary>Blend-factor values as the graphics layer numbers them: Zero 0, One 1,
     /// DstColor 2, SrcColor 3, OneMinusDstColor 4, SrcAlpha 5, OneMinusSrcColor 6, DstAlpha 7, OneMinusDstAlpha 8,
     /// SrcAlphaSaturate 9. OneMinusSrcAlpha has no member of the public enum; the layer numbers it 10, which
-    /// is what URP's materials carry for <c>_DstBlend</c>.</summary>
+    /// is what authored materials carry for <c>_DstBlend</c>.</summary>
     internal static RasterizerState.Blending UnityBlendFactor(float value) => (int)MathF.Round(value) switch
     {
         0 => RasterizerState.Blending.Zero,

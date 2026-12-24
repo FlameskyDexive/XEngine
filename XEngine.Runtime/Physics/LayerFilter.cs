@@ -37,7 +37,7 @@ public class LayerFilter : IBroadPhaseFilter
         }
     }
 
-    // Per-world instance state (upstream 8e8ff9c59): a process-wide set made an ignore or
+    // Per-world instance state: a process-wide set made an ignore or
     // constraint-collision pair registered in one scene silently affect every other scene.
     private readonly HashSet<Pair> _ignore = [];
     private readonly Dictionary<Pair, int> _constraintCollide = [];
@@ -92,8 +92,8 @@ public class LayerFilter : IBroadPhaseFilter
         {
             // Things with constraints dont collide against eachother. (TODO: This should be toggleable)
             // No LINQ (PR0001): manual scan — Filter is a per-pair physics hot path.
-            // Triggers are exempt: a trigger generates no contacts for a joint to fight over, and Unity
-            // reports trigger events regardless of any joint between the bodies.
+            // Triggers are exempt: a trigger generates no contacts for a joint to fight over, and
+            // trigger events are reported regardless of any joint between the bodies.
             var bodyA = rbsA.RigidBody;
             var bodyB = rbsB.RigidBody;
             bool isTriggerPair = rbsA.IsSensor || rbsB.IsSensor;
@@ -111,7 +111,7 @@ public class LayerFilter : IBroadPhaseFilter
             }
 
             // Layers come from the per-shape binding where available: a body can carry colliders from
-            // several GameObjects, and Unity resolves the layer per collider rather than per body.
+            // several GameObjects, and layers are resolved per collider rather than per body.
             // Shapes registered without a collider fall back to the body tag.
             ColliderBinding? bindingA = ColliderBinding.Of(rbsA);
             ColliderBinding? bindingB = ColliderBinding.Of(rbsB);

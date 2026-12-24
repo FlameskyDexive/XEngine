@@ -77,6 +77,8 @@ public enum DefaultShader
     ColorGradingLut,
     /// <summary>E1.7 — radial blur + hit flash / dark screen / grayscale / letterbox.</summary>
     ScreenEffects,
+    /// <summary>E3 — single-pass UberPost combining Bloom composite, Tonemap, and strip LUT grading.</summary>
+    UberPost,
 }
 
 /// <summary>

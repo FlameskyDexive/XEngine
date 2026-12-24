@@ -6,7 +6,7 @@ using System;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Logical screen orientation, matching Unity's <c>ScreenOrientation</c> semantics.
+/// Logical screen orientation.
 /// <para>
 /// On phones the natural (rotation 0) orientation is portrait: <see cref="LandscapeLeft"/> is the
 /// device rotated so the right-hand side of the device points up (home button/gesture bar on the
@@ -33,8 +33,8 @@ public enum ScreenOrientation
 
 /// <summary>
 /// The set of physical orientations the window may rotate to while
-/// <see cref="Screen.Orientation"/> is <see cref="ScreenOrientation.AutoRotation"/>. Mirrors
-/// Unity's four <c>Screen.autorotateTo*</c> flags as one value.
+/// <see cref="Screen.Orientation"/> is <see cref="ScreenOrientation.AutoRotation"/>. Packs
+/// the four autorotate flags as one value.
 /// </summary>
 public readonly record struct ScreenAutoRotatePolicy(
     bool AutoRotateToPortrait,
@@ -42,7 +42,7 @@ public readonly record struct ScreenAutoRotatePolicy(
     bool AutoRotateToLandscapeLeft,
     bool AutoRotateToLandscapeRight)
 {
-    /// <summary>Every orientation allowed (Unity's default).</summary>
+    /// <summary>Every orientation allowed (the default).</summary>
     public static ScreenAutoRotatePolicy All { get; } = new(true, true, true, true);
 
     /// <summary>Whether <paramref name="orientation"/> is one of the allowed physical orientations.</summary>
@@ -64,7 +64,7 @@ public readonly record struct ScreenAutoRotatePolicy(
 }
 
 /// <summary>
-/// Screen orientation control, mirroring Unity's <c>Screen</c> orientation surface:
+/// Screen orientation control surface:
 /// <list type="bullet">
 /// <item><see cref="Orientation"/> locks the window to a fixed orientation or enables sensor-driven
 /// <see cref="ScreenOrientation.AutoRotation"/>.</item>
@@ -99,7 +99,7 @@ public static class Screen
     /// The requested orientation. Setting a fixed value locks the window to it; setting
     /// <see cref="ScreenOrientation.AutoRotation"/> lets the sensor rotate the window within the
     /// <c>AutoRotateTo*</c> flags. Reading returns the last requested value (including
-    /// <see cref="ScreenOrientation.AutoRotation"/>, like Unity); before any request it returns the
+    /// <see cref="ScreenOrientation.AutoRotation"/>); before any request it returns the
     /// current physical orientation. See <see cref="CurrentOrientation"/> for the physical value.
     /// </summary>
     public static ScreenOrientation Orientation
@@ -191,7 +191,7 @@ public static class Screen
         if (policy == s_autoRotate)
             return;
         s_autoRotate = policy;
-        // Unity re-applies the OS constraint as soon as an autorotate flag changes while the
+        // Re-apply the OS constraint as soon as an autorotate flag changes while the
         // window is in auto-rotation mode.
         if (s_requestedOrientation == ScreenOrientation.AutoRotation)
             ApplyToPlatform();

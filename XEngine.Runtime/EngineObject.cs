@@ -69,13 +69,13 @@ public abstract class EngineObject : IDisposable
 
     public virtual void OnDispose() { }
 
-    // ---- Deferred destruction (prowl-sync M3.2, upstream 01717709) ----
+    // ---- Deferred destruction ----
 
     private static readonly List<EngineObject> s_destroyQueue = [];
     private static List<EngineObject> s_destroySwap = [];
 
     /// <summary>
-    /// Unity-style deferred destruction: the object is queued and disposed at the end of the current
+    /// Deferred destruction: the object is queued and disposed at the end of the current
     /// frame's <c>Game.SimulationStep</c>, so gameplay code can destroy objects mid-callback — even
     /// the callback's own GameObject — without pulling state out from under the rest of the pass.
     /// <para/>

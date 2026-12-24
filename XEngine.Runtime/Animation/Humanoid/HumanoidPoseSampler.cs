@@ -9,8 +9,8 @@ using XEngine.Vector;
 namespace XEngine.Animation.Humanoid;
 
 /// <summary>
-/// M55 — plays a baked humanoid (muscle-curve) clip onto ANY avatar exposing the same roles
-/// (Mecanim humanoid retargeting): muscle channels reconstruct each target bone's local rotation
+/// Plays a baked humanoid (muscle-curve) clip onto ANY avatar exposing the same roles
+/// (humanoid retargeting): muscle channels reconstruct each target bone's local rotation
 /// against the target avatar's T-pose and limits; Hips TDoF places the root (scaled by the
 /// leg-length ratio of target to source rig). The owning clip playable keeps the playback clock
 /// and events, and samples accessory curves before this cache writes the mapped muscle bones.
@@ -33,7 +33,7 @@ internal sealed class HumanoidPoseSampler
     /// avatar's own T-pose, so a symmetric rig mirrors by swapping sides alone.</summary>
     public bool Mirror;
 
-    // M61 — root-motion TDoF tracking: the applied Hips translation delta since the last query.
+    // Root-motion TDoF tracking: the applied Hips translation delta since the last query.
     private Float3 _lastTDoF;
     private bool _tDoFInitialized;
     private Float3 _appliedTDoF;
@@ -61,7 +61,7 @@ internal sealed class HumanoidPoseSampler
     }
 
     /// <summary>
-    /// M61 — the Hips TDoF translation (scaled) applied to the pose this frame, in the hips' T-pose
+    /// The Hips TDoF translation (scaled) applied to the pose this frame, in the hips' T-pose
     /// parent frame. The root-motion extractor consumes the frame-to-frame delta and pins the
     /// carrier so travel is not double-applied.
     /// </summary>
@@ -187,7 +187,7 @@ internal sealed class HumanoidPoseSampler
                     scratch[mi * 6 + 5] * _legScale);
                 bp.LocalPosition = mapping.LocalPosition + tdof;
                 channels |= PoseChannel.Position;
-                _appliedTDoF = tdof; // M61 - consumed by the root-motion extractor.
+                _appliedTDoF = tdof; // Consumed by the root-motion extractor.
             }
             bp.Channels = channels;
         }

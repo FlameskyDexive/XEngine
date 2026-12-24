@@ -14,6 +14,7 @@ Properties
     _LineWidth ("Line Width", Float) = 0.02
     _Falloff ("Falloff", Float) = 1.5
     _MaxDist ("Max Distance", Float) = 500.0
+    _UseHardwareDepthTest ("Use Hardware Depth Test", Float) = 0.0
 }
 
 Pass "Grid"
@@ -67,6 +68,7 @@ Pass "Grid"
             uniform float _MaxDist;
             uniform float _GridOpacity;
             uniform vec4 _GridUVData;
+            uniform float _UseHardwareDepthTest;
 
             uniform sampler2D _CameraDepthTexture;
 
@@ -105,17 +107,20 @@ Pass "Grid"
 
             void main()
             {
-                // Sample scene depth and compare with grid fragment depth
-                vec2 screenUV = gl_FragCoord.xy / _ScreenParams.xy;
-                float sceneDepthRaw = texture(_CameraDepthTexture, screenUV).r;
-                float sceneDepthLinear = linearizeDepthFromProjection(sceneDepthRaw);
-                float gridDepthLinear = linearizeDepthFromProjection(gl_FragCoord.z);
+                if (_UseHardwareDepthTest < 0.5)
+                {
+                    // Sample scene depth and compare with grid fragment depth
+                    vec2 screenUV = gl_FragCoord.xy / _ScreenParams.xy;
+                    float sceneDepthRaw = texture(_CameraDepthTexture, screenUV).r;
+                    float sceneDepthLinear = linearizeDepthFromProjection(sceneDepthRaw);
+                    float gridDepthLinear = linearizeDepthFromProjection(gl_FragCoord.z);
 
-                // Discard if scene geometry is at nearly the same depth (z-fight zone)
-                float depthDiff = abs(sceneDepthLinear - gridDepthLinear);
-                float threshold = gridDepthLinear * 0.005; // 0.5% of depth scales with distance
-                if (depthDiff < threshold)
-                    discard;
+                    // Discard if scene geometry is at nearly the same depth (z-fight zone)
+                    float depthDiff = abs(sceneDepthLinear - gridDepthLinear);
+                    float threshold = gridDepthLinear * 0.005; // 0.5% of depth scales with distance
+                    if (depthDiff < threshold)
+                        discard;
+                }
 
                 // Primary (small) and secondary (large) grids
                 vec2 gridUV = uv * _GridUVData.x + _GridUVData.yz;
@@ -193,6 +198,7 @@ Pass "Grid"
                 float _MaxDist;
                 float _GridOpacity;
                 float4 _GridUVData;
+                float _UseHardwareDepthTest;
             };
 
             Texture2D _CameraDepthTexture : register(t0);
@@ -229,14 +235,17 @@ Pass "Grid"
 
             float4 main(PSInput input) : SV_Target
             {
-                float2 screenUV = input.position.xy / _ScreenParams.xy;
-                float sceneDepthRaw = _CameraDepthTexture.Sample(_CameraDepthSampler, screenUV).r;
-                float sceneDepthLinear = linearizeDepthFromProjection(sceneDepthRaw);
-                float gridDepthLinear = linearizeDepthFromProjection(input.position.z);
-                float depthDiff = abs(sceneDepthLinear - gridDepthLinear);
-                float threshold = gridDepthLinear * 0.005;
-                if (depthDiff < threshold)
-                    discard;
+                if (_UseHardwareDepthTest < 0.5)
+                {
+                    float2 screenUV = input.position.xy / _ScreenParams.xy;
+                    float sceneDepthRaw = _CameraDepthTexture.Sample(_CameraDepthSampler, screenUV).r;
+                    float sceneDepthLinear = linearizeDepthFromProjection(sceneDepthRaw);
+                    float gridDepthLinear = linearizeDepthFromProjection(input.position.z);
+                    float depthDiff = abs(sceneDepthLinear - gridDepthLinear);
+                    float threshold = gridDepthLinear * 0.005;
+                    if (depthDiff < threshold)
+                        discard;
+                }
 
                 float2 gridUV = input.uv * _GridUVData.x + _GridUVData.yz;
                 float sg = pristineGrid(gridUV * _PrimaryGridSize, _LineWidth.xx);

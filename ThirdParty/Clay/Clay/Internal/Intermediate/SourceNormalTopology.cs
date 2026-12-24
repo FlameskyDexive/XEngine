@@ -27,6 +27,8 @@ internal sealed class SourceNormalTopology
     public int[][]? FbxPolygons { get; set; }
     public bool FbxPolygonWindingFlipped { get; private set; }
 
+    internal void FlipFbxPolygonWinding() => FbxPolygonWindingFlipped = !FbxPolygonWindingFlipped;
+
     // A material split shares this domain. Toggle once per source geometry when
     // a pipeline step reverses the baked faces, keeping polygon fallback aligned.
     internal static void FlipFbxPolygonWinding(IntermediateScene scene)

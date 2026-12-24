@@ -22,7 +22,7 @@ public enum RenderMode
 
     /// <summary>
     /// The GameCanvas is placed at <see cref="GameCanvas.PlaneDistance"/> in front of its
-    /// <see cref="GameCanvas.RenderCamera"/> (or <see cref="Camera.Main"/>), filling the camera
+    /// <see cref="GameCanvas.RenderCamera"/>, filling the camera
     /// frustum so UI elements participate in scene depth, 3D/Spine interleaving, and camera post-processing.
     /// </summary>
     ScreenSpaceCamera = 2,

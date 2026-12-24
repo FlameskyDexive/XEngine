@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.RHI;
 using XEngine.Vector;
 
 using Material = XEngine.Runtime.Resources.Material;
@@ -60,27 +61,27 @@ public sealed class BloomEffect : ImageEffect
     private const int PassComposite = 3;
     private const int PassDownsample13 = 4;
 
-    public override void OnRenderEffect(RenderContext context)
+    internal RenderTexture RenderBloomTexture(CommandBuffer cmd, RenderTexture source, int width, int height, out List<RenderTexture> mipChain)
     {
         _mat ??= new Material(Shader.LoadDefault(DefaultShader.Bloom));
+        _mat.SetFloat("_FlipY", CommandBuffer.ResolveDefaultBlitFlipY(
+            Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null));
 
-        int w = context.Width / 2;
-        int h = context.Height / 2;
-        var format = context.SceneColor.MainTexture.ImageFormat;
+        int w = System.Math.Max(1, width / 2);
+        int h = System.Math.Max(1, height / 2);
+        var format = source.MainTexture.ImageFormat;
         if (_formatArray.Length == 0 || _formatArray[0] != format)
             _formatArray = [format];
-
-        using var cmd = Graphics.GetCommandBuffer("Bloom");
 
         // Pass 0: Threshold extract bright pixels into half-res
         RenderTexture thresholdRT = RenderTexture.GetTemporaryRT(w, h, false, _formatArray);
         _mat.SetFloat("_Threshold", ResolvedThreshold());
         _mat.SetFloat("_SoftKnee", ResolvedSoftKnee());
         _mat.SetFloat("_BloomClamp", ResolvedClamp());
-        cmd.Blit(context.SceneColor, thresholdRT, _mat, PassThreshold);
+        cmd.Blit(source, thresholdRT, _mat, PassThreshold);
 
         // Downsample chain each iteration halves resolution
-        List<RenderTexture> mipChain = _mipChain;
+        mipChain = _mipChain;
         mipChain.Clear();
         mipChain.Add(thresholdRT);
 
@@ -103,37 +104,35 @@ public sealed class BloomEffect : ImageEffect
         {
             RenderTexture src = mipChain[i];
             RenderTexture dst = mipChain[i - 1];
-
-            cmd.Blit(src, dst, _mat, PassUpsample); // Pass 2: Upsample (overwrites dst)
+            cmd.Blit(src, dst, _mat, PassUpsample);
         }
 
-        // Pass 3: composite bloom over the scene into a fresh buffer and hand THAT forward
-        // (Tonemapper's ReplaceSceneColor idiom). The previous tail blitted the composite back
-        // into SceneColor — a redundant full-resolution round trip every frame.
-        _mat.SetTexture("_BloomTex", mipChain[0].MainTexture);
+        return mipChain[0];
+    }
+
+    internal static void ReleaseMipChain(List<RenderTexture> mipChain)
+    {
+        for (int i = 0; i < mipChain.Count; i++)
+            RenderTexture.ReleaseTemporaryRT(mipChain[i]);
+        mipChain.Clear();
+    }
+
+    public override void OnRenderEffect(RenderContext context)
+    {
+        using var cmd = Graphics.GetCommandBuffer("Bloom");
+        RenderTexture bloomTex = RenderBloomTexture(cmd, context.SceneColor, context.Width, context.Height, out List<RenderTexture> mipChain);
+
+        // Pass 3: composite bloom over the scene into a fresh color-only buffer (all post-process
+        // effects run after opaques and transparents, so no full-res depth copy is needed).
+        _mat.SetTexture("_BloomTex", bloomTex.MainTexture);
         _mat.SetFloat("_Intensity", ResolvedIntensity());
         Color tint = ResolvedTint();
         _mat.SetVector("_BloomTint", new Float4(tint.R, tint.G, tint.B, ResolvedCompositePower()));
-        bool hasDepth = context.SceneColor.InternalDepth != null;
-        TextureImageFormat depthFormat = context.SceneColor.InternalDepth?.ImageFormat ?? TextureImageFormat.Depth24f;
-        var composited = RenderTexture.GetTemporaryRT(context.Width, context.Height, hasDepth, _formatArray, depthFormat);
-        if (hasDepth)
-        {
-            // Preserve depth so later passes drawn into the replacement still occlude correctly.
-            cmd.SetRenderTargets(composited.frameBuffer, context.SceneColor.frameBuffer);
-            cmd.BlitFramebuffer(
-                0, 0, context.Width, context.Height,
-                0, 0, context.Width, context.Height,
-                ClearFlags.Depth, BlitFilter.Nearest);
-        }
+        var composited = RenderTexture.GetTemporaryRT(context.Width, context.Height, false, _formatArray);
         cmd.Blit(context.SceneColor, composited, _mat, PassComposite);
         Graphics.Submit(cmd);
 
-        // Release all mip chain RTs
-        foreach (var rt in mipChain)
-            RenderTexture.ReleaseTemporaryRT(rt);
-        mipChain.Clear();
-
+        ReleaseMipChain(mipChain);
         context.ReplaceSceneColor(composited);
     }
 

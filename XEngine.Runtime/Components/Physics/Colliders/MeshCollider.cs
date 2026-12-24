@@ -144,9 +144,7 @@ public sealed class MeshCollider : Collider
 
     private void DrawMeshWireframeGizmo(Mesh m, Color color)
     {
-        Float3[] vertices = m.Vertices;
-        uint[] indices = m.Indices;
-        if (vertices == null || indices == null) return;
+        if (!m.TryGetBakeGeometry(out Float3[] vertices, out uint[] indices)) return;
 
         for (int i = 0; i + 2 < indices.Length; i += 3)
         {

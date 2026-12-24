@@ -336,6 +336,7 @@ public static class PlatformToolchainService
     {
         PlatformToolchainKind.HarmonyOS => "harmonyos",
         PlatformToolchainKind.Ios => "ios",
+        PlatformToolchainKind.Web => "web",
         _ => "android",
     };
 

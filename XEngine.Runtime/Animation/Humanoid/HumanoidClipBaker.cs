@@ -26,13 +26,13 @@ public class MuscleCurve
 }
 
 /// <summary>
-/// M54 — converts an imported clip's mapped humanoid bone curves into muscle curves (Mecanim
-/// humanoid-clip bake): each mapped bone's animated local rotation is sampled at its own key times
+/// Converts an imported clip's mapped humanoid bone curves into muscle curves (humanoid
+/// clip bake): each mapped bone's animated local rotation is sampled at its own key times
 /// and re-expressed as T-pose-relative normalized angles; Hips also contributes TDoF translation
 /// channels. Unmapped bones (weapons, cloth, props), blend shapes, generic curves, events and the
 /// source reference pose are preserved untouched; mapped bone curves are removed from
 /// <see cref="AnimationClip.Bones"/> (roles replace paths). The result plays on ANY avatar exposing
-/// the same roles (M55).
+/// the same roles.
 /// </summary>
 public static class HumanoidClipBaker
 {

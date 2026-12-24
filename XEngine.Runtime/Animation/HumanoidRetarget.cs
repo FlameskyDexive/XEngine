@@ -5,12 +5,12 @@ using XEngine.Runtime;
 namespace XEngine.Animation;
 
 /// <summary>
-/// ★ Gen-P4.2 — Rename clip bone tracks onto a destination humanoid vocabulary.
+/// Rename clip bone tracks onto a destination humanoid vocabulary.
 /// Curves stay as authored local TRS (no muscle space). Unmapped bones are left unchanged.
 /// </summary>
 public static class HumanoidRetarget
 {
-    /// <param name="destNames">Optional HumanoidBone → dest rig name. Null uses Unity canonical names.</param>
+    /// <param name="destNames">Optional HumanoidBone → dest rig name. Null uses the canonical names.</param>
     /// <returns>Number of bones whose names changed.</returns>
     public static int RemapBoneNames(AnimationClip clip, IReadOnlyDictionary<HumanoidBone, string>? destNames = null)
     {

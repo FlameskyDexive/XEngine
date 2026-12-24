@@ -36,7 +36,11 @@ public class SkeletonGraphic : MaskableGraphic
     [NonSerialized] private bool _initialized;
     [NonSerialized] private Texture2D? _mainTex;
     [NonSerialized] private DateTime _lastEditTickUtc;
+    [NonSerialized] private long _lastEditTickFrame = -1;
     [NonSerialized] private Float2 _lastPivotOffset;
+
+    /// <summary>When false, edit-mode mesh rebuilds do not auto-advance the animation.</summary>
+    [NonSerialized] public bool EditModeAutoTick = true;
 
     public Skeleton? Skeleton
     {
@@ -190,8 +194,13 @@ public class SkeletonGraphic : MaskableGraphic
     {
         if (_skeleton == null)
             Initialize(overwrite: false);
-        if (!Application.IsPlaying && !Freeze)
+        long frame = Time.FrameCount;
+        if (!Application.IsPlaying && !Freeze && EditModeAutoTick && (frame <= 0 || _lastEditTickFrame != frame))
+        {
+            if (frame > 0)
+                _lastEditTickFrame = frame;
             UpdateAnimation(EditModeDeltaTime());
+        }
         if (_skeleton == null)
             return;
 

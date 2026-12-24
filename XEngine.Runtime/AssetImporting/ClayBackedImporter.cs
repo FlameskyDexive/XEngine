@@ -116,8 +116,8 @@ internal static class ClayBackedImporter
         if (s.FlipUVs && sourceNeedsFlip) flags |= PostProcessFlags.FlipUVs;
         else flags &= ~PostProcessFlags.FlipUVs;
 
-        // Clay GlobalScale is composed with FBX SourceUnitToMeters (cm→m). Unity's
-        // ModelImporter.globalScale is applied *after* that conversion, so we keep Clay
+        // Clay GlobalScale is composed with FBX SourceUnitToMeters (cm→m). The conventional
+        // model importer applies its globalScale *after* that conversion, so we keep Clay
         // at 1 here and multiply by UnitScale on the baked meshes/nodes/clips.
         return new ClaySettings
         {
@@ -181,7 +181,7 @@ internal static class ClayBackedImporter
         for (int i = 0; i < clayModel.Meshes.Count; i++)
         {
             (PMesh pmesh, int[] submeshMatIndices) = BuildMesh(clayModel.Meshes[i], settings);
-            // Clay exposes each source geometry as one Mesh object. Unity's Mesh Inspector reads
+            // Clay exposes each source geometry as one Mesh object. The Mesh Inspector reads
             // Mesh.lodCount (not the number of sibling renderers in an LODGroup), so each emitted
             // Mesh starts with one geometry level until the importer supports multi-level objects.
             pmesh.SetImportedLodLevelCount(1);
@@ -216,7 +216,7 @@ internal static class ClayBackedImporter
                 nodeGOs[i].SetParent(nodeGOs[parent.Index], worldPositionStays: false);
             }
         }
-        // Unity reuses the only source root as the prefab root unless Preserve Hierarchy is on.
+        // The only source root is reused as the prefab root unless Preserve Hierarchy is on.
         // Clay's model root is synthetic; detach and promote its sole child so the serialized
         // prefab has the same root shape. Multi-root models still need the synthetic container.
         GameObject? discardedSyntheticRoot = null;
@@ -237,10 +237,10 @@ internal static class ClayBackedImporter
         }
 
         // Clay often leaves mesh names empty, so EngineObject defaults them to "NewMesh".
-        // Unity ripped prefabs name each SkinnedMeshRenderer GameObject after its mesh
+        // Ripped prefabs name each SkinnedMeshRenderer GameObject after its mesh
         // (Anbi_Hair, Corin_face, NuoCha_Body, …). Stamp that scene-node name onto
         // generic meshes before they are registered as sub-assets — otherwise
-        // UnityPrefabImporter's name match misses and every renderer collapses onto
+        // the prefab importer's name match misses and every renderer collapses onto
         // the first mesh (every character looks like the same dummy).
         for (int i = 0; i < clayModel.Nodes.Count; i++)
         {
@@ -432,7 +432,7 @@ internal static class ClayBackedImporter
     {
         target.Color = source.Color;
         target.Intensity = source.Intensity;
-        // Unity's FBX importer creates imported lights with shadows disabled, even when an FBX
+        // Imported lights are created with shadows disabled, even when an FBX
         // attribute carries CastShadows. Keep source shadow flags out of this importer contract.
         target.CastShadows = false;
     }

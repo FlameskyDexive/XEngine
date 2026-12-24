@@ -279,7 +279,7 @@ public sealed class DxcShaderCompiler : IShaderCompiler
     {
         // Prefer the vendored DXC (always has SPIR-V support), then Vulkan SDK, then PATH, then
         // Windows Kits. The vendored binary ships under ThirdParty/DXC so users do not need to
-        // install the Vulkan SDK to use the Vulkan backend (same approach as Unity's bundled DXC).
+        // install the Vulkan SDK to use the Vulkan backend (the engine bundles its own DXC).
         string? fromVendored = FindVendoredDxc();
         if (fromVendored != null)
             return fromVendored;
@@ -313,8 +313,8 @@ public sealed class DxcShaderCompiler : IShaderCompiler
 
     /// <summary>
     /// Finds the vendored SPIR-V-capable DXC binary under <c>ThirdParty/DXC</c>. The binary ships
-    /// with the engine so users do not need the Vulkan SDK to use the Vulkan backend (matching how
-    /// Unity bundles its own DXC). Walks from the assembly's base directory up to the repo root.
+    /// with the engine so users do not need the Vulkan SDK to use the Vulkan backend. Walks from
+    /// the assembly's base directory up to the repo root.
     /// </summary>
     private static string? FindVendoredDxc()
     {

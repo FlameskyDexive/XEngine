@@ -30,6 +30,7 @@ public enum FogVolumeShape
     Cone,
 }
 
+[ExecuteAlways]
 [AddComponentMenu("Rendering/Fog Volume")]
 [ComponentIcon("\uf0c2")] // Cloud
 public sealed class FogVolume : MonoBehaviour

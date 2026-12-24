@@ -456,6 +456,9 @@ public static class RenderStats
             case "UI": s_current.UiSubmissions++; break;
             case "Bloom":
             case "Tonemapper":
+            case "UberPost":
+            case "ColorGradingLut":
+            case "ScreenEffects":
             case "TAA":
             case "SMAA":
             case "FXAA":

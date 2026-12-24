@@ -472,7 +472,7 @@ public static class Debug
     public static float GizmoScale = 1f;
 
     /// <summary>
-    /// Optional editor hook implementing Unity's "Fade Gizmos": given the world bounds a component
+    /// Optional editor hook implementing gizmo fading: given the world bounds a component
     /// just drew (center + radius), return an alpha multiplier in 0..1 for that component's gizmo.
     /// Null (and always in a player build) leaves every gizmo at full opacity.
     /// </summary>

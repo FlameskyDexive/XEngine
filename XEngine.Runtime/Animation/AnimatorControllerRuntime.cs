@@ -26,7 +26,7 @@ namespace XEngine.Animation;
 /// </para>
 /// <para>
 /// <b>Triggers.</b> A trigger parameter stays set until a transition whose conditions include it
-/// fires, at which point it's consumed (reset to 0) — matching Unity Mecanim semantics.
+/// fires, at which point it's consumed (reset to 0) — matching classic state-machine trigger semantics.
 /// </para>
 /// </remarks>
 public sealed partial class AnimatorControllerRuntime
@@ -304,8 +304,8 @@ public sealed partial class AnimatorControllerRuntime
     }
 
     /// <summary>
-    /// M61 — while in this state, each parameter curve overwrites its parameter with the value
-    /// sampled at the state's normalized time (Unity state parameter curves; explicit SetFloat
+    /// While in this state, each parameter curve overwrites its parameter with the value
+    /// sampled at the state's normalized time (state parameter curves; explicit SetFloat
     /// between frames still wins until the next Evaluate).
     /// </summary>
     private void ApplyStateParameterCurves(in StateDef s)
@@ -426,13 +426,13 @@ public sealed partial class AnimatorControllerRuntime
             if (cp.Duration < 0d)
                 return false;
 
-            // Unity treats an authored exitTime of zero as the end of the first cycle,
+            // An authored exitTime of zero is treated as the end of the first cycle,
             // rather than as an immediately satisfied gate. This matters for one-shot
             // controller states such as a Hit clip: the transition is evaluated at
             // the first normalized-time boundary after entering the state.
             bool zeroExitTime = t.ExitTime <= 0f;
             float exitTime = zeroExitTime ? 1f : t.ExitTime;
-            // Unity starts a transition on the frame whose graph step crosses ExitTime. The
+            // A transition starts on the frame whose graph step crosses ExitTime. The
             // controller is evaluated before the playable graph here, so compare the pending
             // clock (current time plus this evaluation's delta) rather than waiting for the
             // next call. This applies to finite, looping, and zero-duration marker clips; the
@@ -449,7 +449,7 @@ public sealed partial class AnimatorControllerRuntime
             float boundaryClock = predicted;
             // The controller clock and authored ExitTime are single-precision values. At
             // boundaries such as 0.9 * 1.5, adding 1/60 can undershoot the same authored
-            // boundary by a few ulps even though Unity fires on this graph step. Keep this
+            // boundary by a few ulps even though the crossing fires on this graph step. Keep this
             // tolerance for finite clips only; zero-duration marker states intentionally keep
             // their exact-boundary one-evaluation delay below.
             const float epsilon = 1e-5f;
@@ -512,7 +512,7 @@ public sealed partial class AnimatorControllerRuntime
         _activeOffsetInRange = offsetInRange;
         _interrupt = t.InterruptionSource;
         _orderedInterrupt = t.OrderedInterruption;
-        // A long finite clip that reaches an explicit ExitTime=1 is observed by Unity one
+        // A long finite clip that reaches an explicit ExitTime=1 is observed one
         // evaluation after its final graph sample; the destination advances during that same
         // evaluation. Short clips and sub-cycle exits enter on the crossing frame and retain
         // their zero-time entry sample.
@@ -527,8 +527,8 @@ public sealed partial class AnimatorControllerRuntime
     }
 
     /// <summary>
-    /// Preserves the part of the source graph step that crossed its clip boundary. Unity applies
-    /// that remainder to the destination on the same evaluation; dropping it makes long finite
+    /// Preserves the part of the source graph step that crossed its clip boundary. That remainder
+    /// is applied to the destination on the same evaluation; dropping it makes long finite
     /// clips arrive one frame early at discrete Spine keyframes.
     /// </summary>
     private double GetTransitionRemainder(AnimationClipPlayable? source, in TransitionDef transition)
@@ -678,7 +678,7 @@ public sealed partial class AnimatorControllerRuntime
         _currentPlayable.Speed = speed;
     }
 
-    /// <summary>M35: follow another layer's local state (and optionally its normalized time).</summary>
+    /// <summary>Follow another layer's local state (and optionally its normalized time).</summary>
     public void SyncFrom(AnimatorControllerRuntime source, bool affectTiming)
     {
         _parameterCurveEvaluation++;

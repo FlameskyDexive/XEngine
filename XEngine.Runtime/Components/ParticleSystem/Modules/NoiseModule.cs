@@ -108,7 +108,7 @@ public sealed class NoiseModule : ParticleSystemModule
             scale *= OctaveScale;
         }
         // Curl differentiates a spatial field. Damping removes the extra frequency
-        // factor; Unity's frequency=2 probe gives exactly half the undamped velocity.
+        // factor; a frequency=2 probe gives exactly half the undamped velocity.
         if (!Damping) field *= frequency;
         if (RemapEnabled)
         {
@@ -117,7 +117,7 @@ public sealed class NoiseModule : ParticleSystemModule
                 RemapValue(SeparateAxes ? RemapZ : Remap, field.Z, seed, 6u));
         }
         field *= strength;
-        // Unity GetParticles probes keep base velocity unchanged. Noise is a fresh
+        // Reference-implementation probes keep base velocity unchanged. Noise is a fresh
         // contribution each step, removed before other modules run on the next one.
         particle.NoiseVelocity = field * Evaluate(PositionAmount, time, seed, 7u);
         particle.Velocity += particle.NoiseVelocity;

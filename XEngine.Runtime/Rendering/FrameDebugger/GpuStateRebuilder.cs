@@ -44,7 +44,7 @@ public sealed class GpuStateSnapshot
     public bool ClearedDepthInPass { get; init; }
     public bool ClearedStencilInPass { get; init; }
 
-    /// <summary>Derived attachment actions for the Unity-style "Color Actions / Depth Actions"
+    /// <summary>Derived attachment actions for the "Color Actions / Depth Actions"
     /// rows. Store is always Store (no DontCare/memoryless in the engine).</summary>
     public FrameDebuggerLoadAction ColorLoadAction => ClearedColorInPass ? FrameDebuggerLoadAction.Clear : FrameDebuggerLoadAction.Load;
     public FrameDebuggerLoadAction DepthLoadAction => ClearedDepthInPass ? FrameDebuggerLoadAction.Clear : FrameDebuggerLoadAction.Load;

@@ -1,8 +1,8 @@
 // This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
-// The AssetBundles subsystem provides a Unity-AssetBundle-style packaging pipeline plus a
-// YooAsset-style resource management layer (reference-counted handles, manifests, downloaders,
+// The AssetBundles subsystem provides an asset-bundle packaging pipeline plus a
+// resource management layer (reference-counted handles, manifests, downloaders,
 // decryption, and pluggable storage). It coexists with the original LooseFiles / XEnginePak /
 // Embedded packaging modes via AssetPackagingMode.AssetBundle.
 //

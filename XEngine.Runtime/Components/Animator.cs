@@ -11,7 +11,7 @@ using XEngine.Playables;
 
 namespace XEngine.Runtime;
 
-/// <summary>Unity-compatible update clock mode for <see cref="Animator"/>.</summary>
+/// <summary>Update clock mode for <see cref="Animator"/> (scaled / physics / unscaled).</summary>
 public enum AnimatorUpdateMode
 {
     /// <summary>Advance in LateUpdate using scaled <see cref="Time.DeltaTime"/>.</summary>
@@ -22,7 +22,7 @@ public enum AnimatorUpdateMode
     UnscaledTime = 2,
 }
 
-/// <summary>Unity-compatible offscreen culling mode for <see cref="Animator"/>.</summary>
+/// <summary>Offscreen culling mode for <see cref="Animator"/>.</summary>
 public enum AnimatorCullingMode
 {
     /// <summary>Always evaluate the full animation graph and write bone transforms.</summary>
@@ -34,14 +34,14 @@ public enum AnimatorCullingMode
 }
 
 /// <summary>
-/// Drives skinned-mesh animation via a <see cref="PlayableGraph"/>. Code-driven API (M2): maintains a
+/// Drives skinned-mesh animation via a <see cref="PlayableGraph"/>. Code-driven API: maintains a
 /// weighted mixer "layer" of <see cref="AnimationClipPlayable"/> states keyed by clip, with
 /// <see cref="Play(AnimationClip, float)"/> / <see cref="CrossFade"/> / <see cref="Stop"/> and
-/// per-state normalized-time events. The FSM controller (M3) will layer on top of this same graph.
+/// per-state normalized-time events. The FSM controller layers on top of this same graph.
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>State model (Animancer-style).</b> Each clip played gets one reusable
+/// <b>State model (reusable per clip).</b> Each clip played gets one reusable
 /// <see cref="AnimationClipPlayable"/> registered in a dictionary; calling <c>Play</c> on a clip
 /// already seen re-uses its state. The layer is an <see cref="AnimationMixerPlayable"/> blending all
 /// active states by weight; <see cref="Playable.StartFade"/> drives crossfades.
@@ -91,14 +91,14 @@ public partial class Animator : MonoBehaviour
     public bool PlayAutomatically = true;
 
     /// <summary>
-    /// M50 — optional transition library consulted by <see cref="PlayWithLibrary(AnimationClip, string)"/>
+    /// Optional transition library consulted by <see cref="PlayWithLibrary(AnimationClip, string)"/>
     /// and <see cref="PlayWithLibrary(TransitionAsset, string)"/>: per (from → to) fade/start/speed
     /// overrides. Explicit play arguments always win.
     /// </summary>
     public AssetRef<TransitionLibraryAsset> TransitionLibrary;
 
     /// <summary>
-    /// M53 — the humanoid rig description. When set and a played clip carries humanoid data (M54+),
+    /// The humanoid rig description. When set and a played clip carries humanoid data,
     /// playback routes through muscle-space retargeting onto THIS avatar's rig; generic clips are
     /// unaffected.
     /// </summary>
@@ -180,18 +180,18 @@ public partial class Animator : MonoBehaviour
     private AnimationLayerMixerPlayable? _layerMixer;  // graph root: blends base + overlay layers
     private readonly Dictionary<AnimationClip, AnimationClipPlayable> _states = new();
 
-    // FadeMode.FromStart clones (Animancer weightless states): fading the SAME clip into itself
+    // FadeMode.FromStart clones (weightless states): fading the SAME clip into itself
     // requires a second playable so the outgoing instance can keep playing while a fresh copy
     // fades in from time zero. Capped per clip; settled clones are reused.
     private const float WeightlessThreshold = 0.1f;
     private const int MaxCloneCount = 3;
     private readonly Dictionary<AnimationClip, List<AnimationClipPlayable>> _weightlessClones = new();
 
-    // Transition (Animancer-style) states, cached by ITransition.Key or by the wrapping
+    // Transition states, cached by ITransition.Key or by the wrapping
     // TransitionAsset so repeated Play(transition) reuses one state per identity.
     private readonly Dictionary<object, AnimationPlayable> _transitionStates = new();
 
-    // M48 — code-driven parameter store + per-mixer parameter bindings (hash-resolved). Lazy list;
+    // Code-driven parameter store + per-mixer parameter bindings (hash-resolved). Lazy list;
     // rebuilt/cleared together with the graph because the mixers it points at die with the graph.
     private List<MixerParameterBinding>? _mixerBindings;
 
@@ -210,7 +210,7 @@ public partial class Animator : MonoBehaviour
     }
 
     /// <summary>
-    /// M48 — code-driven parameter store (Animancer parameter dictionary equivalent): floats with
+    /// Code-driven parameter store: floats with
     /// optional damped targets, keyed by <see cref="AnimationNameHash"/>. Mixer transitions bound
     /// here are pushed into their blend values every frame before the graph evaluates. The FSM
     /// controller keeps its own compiled parameter table and is unaffected.
@@ -218,7 +218,7 @@ public partial class Animator : MonoBehaviour
     public readonly AnimatorParameterStore Parameters = new();
 
     /// <summary>
-    /// M49 — named animation events (Animancer <c>Graph.Events</c> equivalent): handlers bound by
+    /// Named animation events: handlers bound by
     /// name, fired whenever any queued event carrying that name flushes at the end of the frame.
     /// </summary>
     public readonly AnimatorNamedEvents Events = new();
@@ -233,10 +233,10 @@ public partial class Animator : MonoBehaviour
     private bool _pendingControllerBind;
 
     // FSM (asset-driven) mode. When set, the runtime decides what plays each frame; the code-driven
-    // API above still works for ad-hoc overrides. M4 wires this from an AnimatorController asset.
+    // API above still works for ad-hoc overrides; the AnimatorController asset wires this.
     private AnimatorControllerRuntime? _runtime;
     private AnimatorControllerRuntime[]? _layerRuntimes;
-    // M51 — the compiled controller's shared parameter slots (kept for layer-weight parameter driving).
+    // The compiled controller's shared parameter slots (kept for layer-weight parameter driving).
     private float[]? _sharedParameters;
     private int _bindAttempts;
 
@@ -387,7 +387,7 @@ public partial class Animator : MonoBehaviour
         float speedScale = float.IsFinite(Speed) ? MathF.Max(0f, Speed) : 1f;
         deltaTime *= speedScale;
 
-        // M48 — smoothed parameters converge and mixer blend inputs refresh before evaluation so a
+        // Smoothed parameters converge and mixer blend inputs refresh before evaluation so a
         // parameter change this frame is visible in this frame's pose.
         Parameters.Tick(deltaTime);
         ApplyMixerParameters();
@@ -416,11 +416,11 @@ public partial class Animator : MonoBehaviour
         else
             PinRootBoneToBind();
 
-        // M57 — the IK pass runs after pose application and root handling; the renderer's lazy
+        // The IK pass runs after pose application and root handling; the renderer's lazy
         // Transform.Version re-skinning picks the edited bones up at draw time.
         RunIKPass();
 
-        // M61 — active MatchTargets blend the body across the current state's window.
+        // Active MatchTargets blend the body across the current state's window.
         UpdateMatchTarget();
 
         FlushExitWatchers();
@@ -429,7 +429,7 @@ public partial class Animator : MonoBehaviour
     /// <summary>
     /// Advances the playable graph by <paramref name="deltaTime"/> without extracting root motion.
     /// Used by the editor Inspector preview so the isolated preview scene can tick independently
-    /// of <see cref="Scene.Current"/>.
+    /// of <see cref="XEngine.Runtime.Resources.Scene.Current"/>.
     /// </summary>
     /// <summary>
     /// Root-pin snapshot derived from the binding's immutable destination reference pose. Both the
@@ -707,7 +707,7 @@ public partial class Animator : MonoBehaviour
         => Play(clip, fadeDuration, mode, easing);
 
     /// <summary>
-    /// Plays a transition (Animancer-style): creates-or-reuses the state cached under
+    /// Plays a transition: creates-or-reuses the state cached under
     /// <paramref name="transition"/>'s key, applies its speed / start time, and fades per its
     /// FadeDuration/FadeMode/FadeEasing. The transition's clip must be resident (stream it ahead like
     /// controller motions).
@@ -737,7 +737,7 @@ public partial class Animator : MonoBehaviour
         => _transitionStates.TryGetValue(transition.Key, out AnimationPlayable? state) ? state : null;
 
     /// <summary>
-    /// M50 — plays <paramref name="clip"/> consulting <see cref="TransitionLibrary"/> for the
+    /// Plays <paramref name="clip"/> consulting <see cref="TransitionLibrary"/> for the
     /// (<paramref name="fromKey"/> or the current clip's name → clip name) pair: the matched modifier
     /// supplies fade duration / normalized start / speed where the caller left them unset. Without a
     /// match (or no library) this behaves like <see cref="Play(AnimationClip, float)"/> with a snap.
@@ -759,7 +759,7 @@ public partial class Animator : MonoBehaviour
     }
 
     /// <summary>
-    /// M50 — plays <paramref name="asset"/>'s wrapped transition with library overrides layered on top
+    /// Plays <paramref name="asset"/>'s wrapped transition with library overrides layered on top
     /// of the transition's own settings (matched values replace; unset values keep the transition's).
     /// </summary>
     public AnimationPlayable PlayWithLibrary(TransitionAsset asset, string? fromKey = null)
@@ -801,7 +801,7 @@ public partial class Animator : MonoBehaviour
         state.Play();
         transition.Apply(state, this);
 
-        // M49 — the transition's named events own the state's runtime events (replaced each play).
+        // The transition's named events own the state's runtime events (replaced each play).
         if (transition is AnimationTransition { Events.Count: > 0 } authored && state is AnimationClipPlayable eventState)
         {
             eventState.ClearEvents();
@@ -866,7 +866,7 @@ public partial class Animator : MonoBehaviour
     }
 
     /// <summary>
-    /// M48 — builds the base-layer mixer state an inline mixer transition describes: a code-side
+    /// Builds the base-layer mixer state an inline mixer transition describes: a code-side
     /// <see cref="BlendTreePlayable"/> with one clip child per <see cref="MixerChild"/> entry.
     /// </summary>
     internal BlendTreePlayable CreateTransitionMixerState(BlendType type, List<MixerChild> children)
@@ -892,7 +892,7 @@ public partial class Animator : MonoBehaviour
     }
 
     /// <summary>
-    /// M48 — binds a mixer state's blend inputs to <see cref="Parameters"/> by name (X/Y plus
+    /// Binds a mixer state's blend inputs to <see cref="Parameters"/> by name (X/Y plus
     /// optional per-child Direct names). Re-registering the same mixer replaces its binding. Values
     /// are pushed every frame before graph evaluation (LateUpdate / EvaluateGraph).
     /// </summary>
@@ -1021,7 +1021,7 @@ public partial class Animator : MonoBehaviour
     }
 
     /// <summary>
-    /// M52 — destination state snapshot for the transition in progress on <paramref name="layer"/>
+    /// Destination state snapshot for the transition in progress on <paramref name="layer"/>
     /// (empty when not transitioning). While a transition runs, the destination is the layer's
     /// current state, so this reports its name/length/normalized time.
     /// </summary>
@@ -1034,7 +1034,7 @@ public partial class Animator : MonoBehaviour
     }
 
     /// <summary>
-    /// M52 — true while the layer's current state is still crossfading in (FSM transition, or a
+    /// True while the layer's current state is still crossfading in (FSM transition, or a
     /// code-driven CrossFade still ramping the current state's weight).
     /// </summary>
     public bool IsInTransition(int layer = 0)
@@ -1046,15 +1046,15 @@ public partial class Animator : MonoBehaviour
     }
 
     /// <summary>
-    /// M52 — advances this animator manually by <paramref name="deltaTime"/> seconds (FSM evaluate +
+    /// Advances this animator manually by <paramref name="deltaTime"/> seconds (FSM evaluate +
     /// graph evaluate + root handling), mirroring what <see cref="LateUpdate"/> does per frame. Use
     /// for cutscene-driven or simulation-stepped characters.
     /// </summary>
     public void Update(float deltaTime) => EvaluateGraph(deltaTime);
 
     /// <summary>
-    /// M52 — registers <paramref name="callback"/> to fire once, at the end of a frame, after
-    /// <paramref name="state"/>'s weight has finished fading OUT to zero (Animancer Exit Event —
+    /// Registers <paramref name="callback"/> to fire once, at the end of a frame, after
+    /// <paramref name="state"/>'s weight has finished fading OUT to zero (fade-out exit event —
     /// sequencing hook for cleanup/pooling after a crossfade fully releases a state).
     /// </summary>
     public void OnFadeOut(Playable state, Action callback)
@@ -1431,9 +1431,9 @@ public partial class Animator : MonoBehaviour
         => AddLayer(mask, mode, weight, additiveReferenceClip: null);
 
     /// <summary>
-    /// M51 — <see cref="AddLayer(AvatarMask?, AnimatorLayerBlendingMode, float)"/> with an additive
+    /// <see cref="AddLayer(AvatarMask?, AnimatorLayerBlendingMode, float)"/> with an additive
     /// reference pose: the layer contributes <c>pose − reference(clip @ t0)</c> per bone instead of
-    /// deltas around identity/zero (Mecanim additive-reference semantics).
+    /// deltas around identity/zero (additive-reference semantics).
     /// </summary>
     public AnimationMixerPlayable AddLayer(
         AvatarMask? mask,
@@ -1614,7 +1614,7 @@ public partial class Animator : MonoBehaviour
                 int synced = (uint)i < (uint)layers.Length ? layers[i].SyncedLayerIndex : -1;
                 if (synced >= 0) continue;
                 runtimes[i].Evaluate(dt);
-                // M51 — a layer bound to a parameter takes its mixer weight from that parameter.
+                // A layer bound to a parameter takes its mixer weight from that parameter.
                 int weightParam = (uint)i < (uint)layers.Length ? layers[i].WeightParamIndex : -1;
                 if (weightParam >= 0 && _sharedParameters != null && (uint)weightParam < (uint)_sharedParameters.Length)
                     SetLayerWeight(i, _sharedParameters[weightParam]);
@@ -1633,7 +1633,7 @@ public partial class Animator : MonoBehaviour
     }
 
     /// <summary>
-    /// M55 — constructs the right playable for a clip: humanoid (muscle) clips on an avatar-bound
+    /// Constructs the right playable for a clip: humanoid (muscle) clips on an avatar-bound
     /// Animator become <see cref="HumanoidClipPlayable"/> cross-rig states; everything else stays a
     /// plain <see cref="AnimationClipPlayable"/>. Callers still Bind and parent the result.
     /// </summary>

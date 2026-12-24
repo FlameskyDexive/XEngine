@@ -181,6 +181,12 @@ internal static class HarmonyOSAssetPayloadInspector
                 actual.Add(relativePath);
                 continue;
             }
+            if (string.Equals(extension, ".xshaderpack", StringComparison.OrdinalIgnoreCase))
+            {
+                ValidateShaderPack(files[i], relativePath);
+                actual.Add(relativePath);
+                continue;
+            }
             if (string.Equals(extension, ".spv", StringComparison.OrdinalIgnoreCase))
             {
                 ValidateSpirV(files[i], relativePath);
@@ -202,6 +208,57 @@ internal static class HarmonyOSAssetPayloadInspector
         }
 
         RequireExactStringClosure(expected, actual, "offline shader artifacts");
+    }
+
+    private static void ValidateShaderPack(string packPath, string relativePath)
+    {
+        using XEngine.Runtime.AssetStreaming.IAssetStreamProvider provider = ShaderPackArchive.OpenProvider(
+            new FileStream(packPath, FileMode.Open, FileAccess.Read, FileShare.Read),
+            relativePath);
+        ShaderArtifactCatalog catalog;
+        try
+        {
+            using Stream catalogStream = provider.OpenRead(ShaderArtifactBuildPackager.CatalogFileName)
+                ?? throw new InvalidDataException($"HarmonyOS shader pack '{relativePath}' is missing {ShaderArtifactBuildPackager.CatalogFileName}.");
+            catalog = ShaderArtifactCatalog.Read(catalogStream);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException)
+        {
+            throw new InvalidDataException($"HarmonyOS shader pack '{relativePath}' catalog is invalid.", exception);
+        }
+
+        var catalogFiles = new HashSet<string>(StringComparer.Ordinal);
+        foreach (KeyValuePair<Guid, IReadOnlyList<ShaderArtifactKey>> entry in catalog.Entries)
+        {
+            IReadOnlyList<ShaderArtifactKey> keys = entry.Value;
+            for (int i = 0; i < keys.Count; i++)
+            {
+                ShaderArtifactKey key = keys[i];
+                string value = key.Value ?? throw new InvalidDataException("HarmonyOS shader catalog contains an empty artifact key.");
+                string artifactFile = value + ".xshader";
+                if (!catalogFiles.Add(artifactFile))
+                    continue;
+                using Stream? stream = provider.OpenRead(artifactFile);
+                if (stream == null)
+                    throw new InvalidDataException($"HarmonyOS shader pack '{relativePath}' is missing artifact '{artifactFile}'.");
+                try
+                {
+                    ShaderArtifact artifact = ShaderArtifactCodec.Read(stream, key);
+                    if (artifact.Backend != GraphicsBackend.Vulkan || artifact.Bytecode.Format != ShaderBytecodeFormat.SpirV)
+                        throw new InvalidDataException($"HarmonyOS shader artifact is not Vulkan SPIR-V: {artifactFile}");
+                }
+                catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException or ArgumentException)
+                {
+                    throw new InvalidDataException($"HarmonyOS shader artifact is invalid: {artifactFile}", exception);
+                }
+            }
+        }
+
+        IReadOnlyList<string> physicalEntries = provider.GetFiles(string.Empty, ".xshader");
+        if (physicalEntries.Count == 0)
+            throw new InvalidDataException($"HarmonyOS shader pack '{relativePath}' contains no shader artifacts.");
+        var physicalFiles = new HashSet<string>(physicalEntries, StringComparer.Ordinal);
+        RequireExactStringClosure(catalogFiles, physicalFiles, "shader pack");
     }
 
     private static void ValidateXshaderCatalog(string catalogPath, string shaderDirectory, IReadOnlyList<string> xshaderPaths)
@@ -657,9 +714,10 @@ internal static class HarmonyOSAssetPayloadInspector
         if (path.Contains('/', StringComparison.Ordinal))
             throw new InvalidDataException($"HarmonyOS shader artifact must be directly under Shaders: {value}");
         if (!path.EndsWith(".xshader", StringComparison.OrdinalIgnoreCase) &&
+            !path.EndsWith(".xshaderpack", StringComparison.OrdinalIgnoreCase) &&
             !path.EndsWith(".spv", StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidDataException($"HarmonyOS shader artifact must be .xshader or .spv: {value}");
+            throw new InvalidDataException($"HarmonyOS shader artifact must be .xshader, .xshaderpack, or .spv: {value}");
         }
         return path;
     }

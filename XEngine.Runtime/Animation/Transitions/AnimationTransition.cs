@@ -9,7 +9,7 @@ using XEngine.Runtime;
 namespace XEngine.Animation;
 
 /// <summary>
-/// M49 — one serializable timed event on a transition: a normalized time plus a name that routes to
+/// One serializable timed event on a transition: a normalized time plus a name that routes to
 /// the Animator's named-handler table (<c>Animator.Events</c>). Object-reference-free by design so it
 /// survives Echo round-trips on components and assets without delegate serialization.
 /// </summary>
@@ -23,7 +23,7 @@ public class TransitionEvent
 }
 
 /// <summary>
-/// Common serializable fields for every transition (Animancer <c>Transition&lt;TState&gt;</c> equivalent).
+/// Common serializable fields for every transition.
 /// Concrete subclasses add their motion payload and implement <see cref="CreateState"/>.
 /// </summary>
 public abstract class AnimationTransition : ITransition
@@ -44,7 +44,7 @@ public abstract class AnimationTransition : ITransition
     public float NormalizedStartTime = float.NaN;
 
     /// <summary>
-    /// M49 — named timed events applied to the played state on every <c>Animator.Play(transition)</c>
+    /// Named timed events applied to the played state on every <c>Animator.Play(transition)</c>
     /// (replacing the state's previous transition events). Bind handlers via <c>Animator.Events.Add</c>.
     /// </summary>
     public List<TransitionEvent> Events = new();

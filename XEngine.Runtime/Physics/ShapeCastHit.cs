@@ -26,7 +26,7 @@ public struct ShapeCastHit
 
     /// <summary>
     /// The world-unit distance along the sweep direction where the hit occurred
-    /// (<see cref="Fraction"/> × sweep length). Ported from upstream (de3727b6e).
+    /// (<see cref="Fraction"/> × sweep length).
     /// </summary>
     public float Distance;
 

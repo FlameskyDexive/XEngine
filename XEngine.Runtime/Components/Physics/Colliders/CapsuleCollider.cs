@@ -32,10 +32,10 @@ public sealed class CapsuleCollider : Collider
     /// Gets or sets the total height of the capsule, hemispherical caps included.
     /// </summary>
     /// <remarks>
-    /// Unity's meaning, which is not the kernel's: <c>CapsuleShape</c> is built from the length of the
+    /// A total height, which is not the kernel's meaning: <c>CapsuleShape</c> is built from the length of the
     /// cylindrical section alone, so <see cref="CylinderLength"/> is what actually reaches it. A height at
-    /// or below twice the radius leaves no cylinder, and the capsule is then a sphere — which is also what
-    /// Unity does rather than refusing the value.
+    /// or below twice the radius leaves no cylinder, and the capsule is then a sphere rather than a
+    /// refused value.
     /// </remarks>
     public float Height
     {

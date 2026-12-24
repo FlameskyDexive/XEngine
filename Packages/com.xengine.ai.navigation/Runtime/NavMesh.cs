@@ -161,4 +161,50 @@ public static class NavMesh
         hit.Hit = true;
         return true;
     }
+
+    /// <summary>
+    /// Zero-allocation ARPG surface slide helper: advances <paramref name="from"/> by
+    /// <paramref name="delta"/> constrained to connected walkable polygons using Detour's
+    /// <c>MoveAlongSurface</c>, sliding smoothly along walls and air-wall borders while
+    /// snapping Y to the exact polygon surface height.
+    /// </summary>
+    public static bool SlideMove(Float3 from, Float3 delta, float agentRadius, out Float3 resolvedPosition)
+    {
+        DtNavMeshQuery? query = NavMeshWorld.Instance.Query;
+        if (query == null)
+        {
+            resolvedPosition = from;
+            return false;
+        }
+
+        RcVec3f extents = NavMeshWorld.Instance.QueryExtents;
+        float minHoriz = MathF.Max(extents.X, agentRadius * 2f);
+        extents = new RcVec3f(minHoriz, extents.Y, minHoriz);
+        IDtQueryFilter filter = NavMeshWorld.Instance.Filter;
+        RcVec3f start = NavMeshConvert.ToRecast(from);
+
+        DtStatus nearest = query.FindNearestPoly(start, extents, filter, out long startRef, out RcVec3f startPt, out _);
+        if (nearest.Failed() || startRef == 0)
+        {
+            resolvedPosition = from;
+            return false;
+        }
+
+        RcVec3f end = NavMeshConvert.ToRecast(from + delta);
+        long[] visited = NavMeshWorld.Instance.Visited;
+        DtStatus move = query.MoveAlongSurface(startRef, startPt, end, filter,
+            out RcVec3f resultPos, visited, out int visitedCount, visited.Length);
+        if (move.Failed())
+        {
+            resolvedPosition = NavMeshConvert.ToEngine(startPt);
+            return false;
+        }
+
+        long landRef = visitedCount > 0 ? visited[visitedCount - 1] : startRef;
+        if (landRef != 0 && query.GetPolyHeight(landRef, resultPos, out float height).Succeeded())
+            resultPos.Y = height;
+
+        resolvedPosition = NavMeshConvert.ToEngine(resultPos);
+        return true;
+    }
 }

@@ -227,7 +227,7 @@ internal static class AndroidManagedTypeRootCollector
                 for (int i = 0; i < arguments.Length; i++)
                     pending.Push((arguments[i], currentReason, includeFields));
                 if (includeFields && fieldsVisited.Add(type))
-                    AddSerializableFieldTypes(type, currentReason, pending);
+                    AddSerializableFieldTypes(type, currentReason, pending, builders);
                 continue;
             }
 
@@ -261,29 +261,48 @@ internal static class AndroidManagedTypeRootCollector
                 pending.Push((baseType, currentReason, includeFields));
 
             if (includeFields && fieldsVisited.Add(type))
-                AddSerializableFieldTypes(type, currentReason, pending);
+                AddSerializableFieldTypes(type, currentReason, pending, builders);
         }
     }
 
     private static void AddSerializableFieldTypes(
         Type type,
         AndroidManagedTypeRootReason parentReason,
-        Stack<(Type Type, AndroidManagedTypeRootReason Reason, bool IncludeFields)> pending)
+        Stack<(Type Type, AndroidManagedTypeRootReason Reason, bool IncludeFields)> pending,
+        Dictionary<string, TypeRootBuilder> builders)
     {
         const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic |
             BindingFlags.Instance | BindingFlags.DeclaredOnly;
         FieldInfo[] fields = type.GetFields(flags);
+        bool hasSerializeIf = false;
         for (int i = 0; i < fields.Length; i++)
         {
             FieldInfo field = fields[i];
             if (!IsEchoSerializableField(field))
                 continue;
+            if (HasAttribute(field.CustomAttributes, "XEngine.Echo.SerializeIfAttribute"))
+                hasSerializeIf = true;
             string declaringType = field.DeclaringType?.FullName ?? type.FullName ?? type.Name;
             var reason = new AndroidManagedTypeRootReason(
                 parentReason.AssetGuid,
                 parentReason.AssetPath,
                 "serialized-field:" + declaringType + "." + field.Name);
             pending.Push((field.FieldType, reason, IncludeFields: true));
+        }
+
+        if (hasSerializeIf)
+        {
+            Type targetType = type.IsConstructedGenericType ? type.GetGenericTypeDefinition() : type;
+            string? asmName = targetType.Assembly.GetName().Name;
+            string? fullName = targetType.FullName;
+            if (!string.IsNullOrWhiteSpace(asmName) && !string.IsNullOrWhiteSpace(fullName) &&
+                builders.TryGetValue(asmName + "\0" + fullName, out TypeRootBuilder? builder))
+            {
+                builder.AddReason(new AndroidManagedTypeRootReason(
+                    parentReason.AssetGuid,
+                    parentReason.AssetPath,
+                    "serialize-if"));
+            }
         }
     }
 
@@ -429,18 +448,16 @@ internal static class AndroidManagedTypeRootCollector
 
     private static bool HasScriptLifecycleMember(Type type)
     {
+        // Only [OnAssemblyLoad] can be invoked in standalone Players; [OnAssemblyUnload] and
+        // [OnScriptCompile] are Editor hot-reload hooks that must not force static registries
+        // (AssetDatabase, AudioContext, BuiltInAssets, Debug, Input, etc.) into AOT binaries.
         const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic |
             BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
         MethodInfo[] methods = type.GetMethods(flags);
         for (int i = 0; i < methods.Length; i++)
         {
-            IEnumerable<CustomAttributeData> attributes = methods[i].CustomAttributes;
-            if (HasAttribute(attributes, "XEngine.Runtime.OnAssemblyLoadAttribute") ||
-                HasAttribute(attributes, "XEngine.Runtime.OnAssemblyUnloadAttribute") ||
-                HasAttribute(attributes, "XEngine.Runtime.OnScriptCompileAttribute"))
-            {
+            if (HasAttribute(methods[i].CustomAttributes, "XEngine.Runtime.OnAssemblyLoadAttribute"))
                 return true;
-            }
         }
         return false;
     }

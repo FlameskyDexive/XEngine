@@ -6,10 +6,9 @@ using System.Collections.Generic;
 namespace XEngine.Animation;
 
 /// <summary>
-/// M48 — lightweight parameter store for the Animator's code-driven mode (Animancer
-/// <c>ParameterDictionary</c> equivalent): hash-keyed float values with optional exponentially
+/// Lightweight parameter store for the Animator's code-driven mode: hash-keyed float values with optional exponentially
 /// damped targets (<c>SmoothedFloatParameter</c> semantics). FSM controllers keep their own compiled
-/// parameter table; this store serves <see cref="Transitions.MixerTransition"/>s and gameplay code
+/// parameter table; this store serves mixer transitions and gameplay code
 /// that drives blends without a controller asset. Unused stores cost nothing (lazy dictionaries,
 /// empty tick early-out).
 /// </summary>

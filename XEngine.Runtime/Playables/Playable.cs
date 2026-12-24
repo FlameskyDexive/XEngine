@@ -16,8 +16,8 @@ namespace XEngine.Playables;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This is XEngine's equivalent of Unity's <c>Playable</c> / <c>PlayableBehaviour</c>: a general,
-/// type-agnostic graph node. Unlike Unity's handle-based model it is a plain class with direct
+/// A general,
+/// type-agnostic graph node. Unlike a handle-based model it is a plain class with direct
 /// field references — there is no native handle indirection, no port system, and inputs are managed
 /// by subclasses via <see cref="InputCount"/>/<see cref="GetInput"/>.
 /// </para>
@@ -139,7 +139,7 @@ public abstract class Playable
 
     /// <summary>
     /// Begins (or replaces) a weight fade towards <paramref name="targetWeight"/> over
-    /// <paramref name="duration"/> seconds (Animancer <see cref="FadeMode.FixedDuration"/>, linear).
+    /// <paramref name="duration"/> seconds (<see cref="FadeMode.FixedDuration"/>, linear).
     /// A non-positive duration snaps immediately.
     /// </summary>
     public void StartFade(float targetWeight, float duration, bool skipFirstUpdate = false)
@@ -235,7 +235,7 @@ public abstract class Playable
             return;
 
         // Animator transitions are scheduled during the controller evaluation that precedes
-        // graph preparation. Unity exposes the newly-created transition at zero elapsed fade
+        // graph preparation. The newly-created transition is exposed at zero elapsed fade
         // time on that same frame, so defer the first weight step while still allowing the
         // playable itself to sample its entry pose.
         if (_skipNextFadeStep)

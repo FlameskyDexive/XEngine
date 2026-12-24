@@ -21,7 +21,7 @@ Pass "CubemapSkybox"
     Tags { "RenderOrder" = "Opaque" }
     Cull None
     ZWrite Off
-    ZTest Off
+    ZTest Lequal
 
     GLSLPROGRAM
 

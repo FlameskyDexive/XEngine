@@ -17,15 +17,17 @@ internal static class OpenGLFramebufferOperations
         GLEnum.ColorAttachment6,  GLEnum.ColorAttachment7,  GLEnum.ColorAttachment8,
         GLEnum.ColorAttachment9,  GLEnum.ColorAttachment10, GLEnum.ColorAttachment11,
         GLEnum.ColorAttachment12, GLEnum.ColorAttachment13, GLEnum.ColorAttachment14,
-        GLEnum.ColorAttachment15, GLEnum.ColorAttachment16, GLEnum.ColorAttachment16,
-        GLEnum.ColorAttachment17, GLEnum.ColorAttachment18, GLEnum.ColorAttachment19,
-        GLEnum.ColorAttachment20, GLEnum.ColorAttachment21, GLEnum.ColorAttachment22,
-        GLEnum.ColorAttachment23, GLEnum.ColorAttachment24, GLEnum.ColorAttachment25,
-        GLEnum.ColorAttachment26, GLEnum.ColorAttachment27, GLEnum.ColorAttachment28,
-        GLEnum.ColorAttachment29, GLEnum.ColorAttachment30, GLEnum.ColorAttachment31,
+        GLEnum.ColorAttachment15, GLEnum.ColorAttachment16, GLEnum.ColorAttachment17,
+        GLEnum.ColorAttachment18, GLEnum.ColorAttachment19, GLEnum.ColorAttachment20,
+        GLEnum.ColorAttachment21, GLEnum.ColorAttachment22, GLEnum.ColorAttachment23,
+        GLEnum.ColorAttachment24, GLEnum.ColorAttachment25, GLEnum.ColorAttachment26,
+        GLEnum.ColorAttachment27, GLEnum.ColorAttachment28, GLEnum.ColorAttachment29,
+        GLEnum.ColorAttachment30, GLEnum.ColorAttachment31,
     ];
 
-    public static uint Create(GL gl, GraphicsFrameBuffer framebuffer)
+    private static readonly GLEnum[] s_drawBufferNone = [GLEnum.None];
+
+    public static uint Create(GL gl, GraphicsFrameBuffer framebuffer, bool isWebGL2 = false)
     {
         uint handle = 0;
         bool complete = false;
@@ -37,6 +39,7 @@ internal static class OpenGLFramebufferOperations
             gl.BindFramebuffer(FramebufferTarget.Framebuffer, handle);
 
             GraphicsFrameBuffer.Attachment[] attachments = framebuffer.Attachments;
+            int colorAttachmentCount = 0;
             for (int i = 0; i < attachments.Length; i++)
             {
                 ref readonly GraphicsFrameBuffer.Attachment attachment = ref attachments[i];
@@ -45,7 +48,7 @@ internal static class OpenGLFramebufferOperations
                     FramebufferAttachment depthAttachment = attachment.Texture.ImageFormat == TextureImageFormat.Depth24Stencil8
                         ? FramebufferAttachment.DepthStencilAttachment
                         : FramebufferAttachment.DepthAttachment;
-                    TextureTarget depthTarget = attachment.Texture.SampleCount > 1
+                    TextureTarget depthTarget = !isWebGL2 && attachment.Texture.SampleCount > 1
                         ? TextureTarget.Texture2DMultisample
                         : TextureTarget.Texture2D;
                     gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
@@ -57,10 +60,14 @@ internal static class OpenGLFramebufferOperations
                     ? TextureTarget.TextureCubeMapPositiveX + attachment.CubeFace
                     : OpenGLTextureOperations.GetTarget(attachment.Texture.Type);
                 gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
-                    FramebufferAttachment.ColorAttachment0 + i, textureTarget,
+                    FramebufferAttachment.ColorAttachment0 + colorAttachmentCount, textureTarget,
                     attachment.Texture.Handle, attachment.MipLevel);
+                colorAttachmentCount++;
             }
-            if (attachments.Length > 0) gl.DrawBuffers((uint)attachments.Length, s_drawBuffers);
+            if (colorAttachmentCount > 0)
+                gl.DrawBuffers((uint)colorAttachmentCount, s_drawBuffers);
+            else if (attachments.Length > 0)
+                gl.DrawBuffers(1, s_drawBufferNone);
             GLEnum status = gl.CheckFramebufferStatus(FramebufferTarget.Framebuffer);
             if (status != GLEnum.FramebufferComplete)
                 throw new InvalidOperationException($"OpenGL framebuffer {handle} is incomplete: {status}.");

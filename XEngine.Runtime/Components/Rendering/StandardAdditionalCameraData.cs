@@ -9,8 +9,7 @@ using XEngine.Runtime.Rendering;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Per-camera Standard pipeline overrides (the counterpart of the Unity asset of the same role,
-/// <c>UniversalAdditionalCameraData</c>).
+/// Per-camera Standard pipeline overrides.
 /// Render type and camera stack stay on <see cref="Camera"/>; this component holds post,
 /// shadows, and anti-aliasing. Missing component keeps historical defaults (post and
 /// shadows on) so existing scenes and pixel tests stay unchanged.
@@ -47,7 +46,7 @@ public sealed class StandardAdditionalCameraData : MonoBehaviour
     public static StandardAdditionalCameraData? Find(Camera? camera)
         => camera == null ? null : camera.GetComponent<StandardAdditionalCameraData>();
 
-    /// <summary>Add the component if missing (editor create / inspector, Unity GetOrAdd).</summary>
+    /// <summary>Add the component if missing (editor create / inspector, GetOrAdd helper).</summary>
     public static StandardAdditionalCameraData GetOrAdd(Camera camera)
     {
         ArgumentNullException.ThrowIfNull(camera);

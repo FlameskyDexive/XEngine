@@ -7,7 +7,6 @@ namespace XEngine.Runtime;
 
 /// <summary>
 /// Information about a hit produced by <see cref="CharacterController.Move"/>.
-/// Matches Unity's <c>ControllerColliderHit</c>.
 /// </summary>
 public struct ControllerColliderHit
 {

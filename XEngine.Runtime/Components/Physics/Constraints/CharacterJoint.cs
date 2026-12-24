@@ -13,7 +13,7 @@ namespace XEngine.Runtime;
 
 /// <summary>
 /// Ragdoll-style joint: ball socket plus swing (cone) and twist limits.
-/// Matches Unity's <c>CharacterJoint</c>. Constraint-based characters stay a documented
+/// Constraint-based characters stay a documented
 /// alternative; gameplay characters use <see cref="CharacterController"/>.
 /// </summary>
 [AddComponentMenu("Physics/Joints/Character Joint")]

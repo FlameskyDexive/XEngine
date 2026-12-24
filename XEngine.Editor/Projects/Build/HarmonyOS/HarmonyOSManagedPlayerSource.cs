@@ -570,8 +570,9 @@ internal static class HarmonyOSManagedPlayerSource
 
                     private static void ConfigureShaders(ContentStreamProvider provider, string contentRoot)
                     {
+                        string pack = Path.Combine(contentRoot, "Shaders", ShaderPackArchive.DefaultFileName);
                         string catalog = Path.Combine(contentRoot, "Shaders", "catalog.xshadercatalog");
-                        if (File.Exists(catalog))
+                        if (File.Exists(pack) || File.Exists(catalog))
                             ShaderArtifactRuntimeLibrary.Configure(provider, "Shaders");
                     }
                 }

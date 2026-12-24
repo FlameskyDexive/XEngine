@@ -20,6 +20,7 @@ public enum PlatformToolchainKind
     Android,
     HarmonyOS,
     Ios,
+    Web,
 }
 
 /// <summary>How a component is acquired.</summary>
@@ -181,6 +182,7 @@ public sealed class ToolchainManifest
         {
             PlatformToolchainKind.HarmonyOS => "harmonyos",
             PlatformToolchainKind.Ios => "ios",
+            PlatformToolchainKind.Web => "web",
             _ => "android",
         };
 
@@ -363,6 +365,7 @@ public sealed class ToolchainManifest
             "android" => Success(PlatformToolchainKind.Android, out kind),
             "harmonyos" => Success(PlatformToolchainKind.HarmonyOS, out kind),
             "ios" => Success(PlatformToolchainKind.Ios, out kind),
+            "web" => Success(PlatformToolchainKind.Web, out kind),
             _ => Failure(out kind),
         };
 

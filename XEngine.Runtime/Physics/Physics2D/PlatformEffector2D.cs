@@ -9,7 +9,7 @@ using XEngine.Vector;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// One-way platform effector for 2D colliders (Unity <c>PlatformEffector2D</c> parity).
+/// One-way platform effector for 2D colliders.
 /// Bodies approaching from below pass through; bodies descending onto the top surface within
 /// <see cref="SurfaceArc"/> collide normally. Powered by Box2D PreSolve callbacks.
 /// </summary>

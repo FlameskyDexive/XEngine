@@ -12,7 +12,7 @@ namespace XEngine.Runtime.VirtualGeometry.Generation;
 /// <summary>Bake options surfaced through importer settings.</summary>
 public struct VirtualGeometryBakeOptions
 {
-    /// <summary>Maximum triangles per cluster. 128 matches Unity Virtual Geometry's meshlets.</summary>
+    /// <summary>Maximum triangles per cluster. 128 matches conventional meshlet sizing.</summary>
     public int ClusterTriangles;
     /// <summary>Fraction of triangles kept per LOD level (0.5 = halve).</summary>
     public float SimplifyRatio;

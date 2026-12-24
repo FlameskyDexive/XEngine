@@ -47,7 +47,7 @@ public abstract class Light : MonoBehaviour, IRenderableLight
 
     public Color Color = Color.White;
     public float Intensity = 1.0f;
-    /// <summary>Photometric unit for <see cref="Intensity"/> (Unity 7000.0.0b1 / URP 17.7 parity).
+    /// <summary>Photometric unit for <see cref="Intensity"/>.
     /// Defaults to <see cref="LightUnit.Unitless"/> to preserve legacy scenes verbatim.</summary>
     public LightUnit Unit = LightUnit.Unitless;
     /// <summary>Reference distance in meters used when authoring a punctual light in <see cref="LightUnit.Lux"/>.</summary>

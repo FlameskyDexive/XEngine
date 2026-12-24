@@ -165,20 +165,60 @@ public class DesktopBuildPipeline : BuildPipeline
             Directory.CreateDirectory(buildTempDir);
 
             // Choose the player backends before compiling anything. Cross-builds must use
-            // the profile target, even when the editor runs on a different OS.
-            bool includeMetal = desktopProfile.Platform == BuildTarget.MacOS && HasMetalShaderCompiler();
-            if (desktopProfile.Platform == BuildTarget.MacOS && !includeMetal)
+            // the profile target and configured backends, even on a different host OS.
+            bool hasMetalCompiler = desktopProfile.Platform == BuildTarget.MacOS && HasMetalShaderCompiler();
+            if (desktopProfile.Platform == BuildTarget.MacOS && !hasMetalCompiler)
                 progress?.Log(
                     "[Build] Xcode's metal compiler not found — packaging Vulkan-only shader variants. "
                     + "Install Xcode 16+ for Metal artifacts.", Runtime.LogSeverity.Warning);
-            var runtimeSelections = CollectDesktopShaderSelections(
-                desktopProfile.Platform, includeMetal, collection.AllAssets);
-            var backends = new HashSet<GraphicsBackend>();
-            foreach (var selection in runtimeSelections)
-                backends.Add(selection.Backend);
-            progress?.Log($"Compiling {runtimeSelections.Count} {desktopProfile.Platform} runtime shader selection(s) " +
-                $"({string.Join(", ", backends)})...", 0.31f);
-            if (!ShaderImporter.CompileArtifactSelections(project, runtimeSelections))
+
+            DesktopGraphicsBackends targetBackends = BuildFeatureDetector.ResolveDesktopBackends(desktopProfile, hasMetalCompiler);
+            GraphicsBackend primaryBackend = BuildFeatureDetector.ResolvePrimaryDesktopBackend(targetBackends, desktopProfile.Platform);
+            bool includeVideoCodecs = BuildFeatureDetector.ShouldIncludeVideoCodecs(
+                desktopProfile.VideoCodecs,
+                collection.AllAssets,
+                project,
+                buildAssemblies);
+            bool stripDebugSymbols = options.Config == BuildConfiguration.Release && desktopProfile.StripDebugSymbolsInRelease;
+            progress?.Log(
+                $"[Build] Desktop features: backends={targetBackends} (primary={primaryBackend}), " +
+                $"videoCodecs={includeVideoCodecs} ({desktopProfile.VideoCodecs}), stripSymbols={stripDebugSymbols}.",
+                0.305f);
+
+            bool packageVulkan = targetBackends.HasFlag(DesktopGraphicsBackends.Vulkan);
+            bool packageD3D12 = desktopProfile.Platform == BuildTarget.Windows && targetBackends.HasFlag(DesktopGraphicsBackends.Direct3D12);
+            bool packageMetal = desktopProfile.Platform == BuildTarget.MacOS && hasMetalCompiler && targetBackends.HasFlag(DesktopGraphicsBackends.Metal);
+
+            VulkanShaderVariantCollection? runtimeVariants = (packageVulkan || packageD3D12)
+                ? VulkanShaderVariantCollector.CollectForBuild(collection.AllAssets)
+                : null;
+            VulkanShaderVariantCollection? metalRuntimeVariants = packageMetal
+                ? MetalShaderVariantCollector.CollectForBuild(collection.AllAssets)
+                : null;
+
+            int backendMultiplier = (packageVulkan ? 1 : 0) + (packageD3D12 ? 1 : 0);
+            var runtimeSelections = new List<ShaderArtifactBuildSelection>(
+                (runtimeVariants?.Descriptors.Count ?? 0) * backendMultiplier + (metalRuntimeVariants?.Descriptors.Count ?? 0));
+            if (runtimeVariants != null)
+            {
+                foreach (var variant in runtimeVariants.Descriptors)
+                {
+                    if (packageVulkan)
+                        runtimeSelections.Add(new(variant.ShaderAssetGuid, variant.PassName,
+                            GraphicsBackend.Vulkan, variant.CanonicalKeywordSet));
+                    if (packageD3D12)
+                        runtimeSelections.Add(new(variant.ShaderAssetGuid, variant.PassName,
+                            GraphicsBackend.Direct3D12, variant.CanonicalKeywordSet));
+                }
+            }
+            if (metalRuntimeVariants != null)
+            {
+                foreach (var variant in metalRuntimeVariants.Descriptors)
+                    runtimeSelections.Add(new(variant.ShaderAssetGuid, variant.PassName,
+                        GraphicsBackend.Metal, variant.CanonicalKeywordSet));
+            }
+            progress?.Log($"Compiling {runtimeSelections.Count} Desktop runtime shader selection(s)...", 0.31f);
+            if (runtimeSelections.Count > 0 && !ShaderImporter.CompileArtifactSelections(project, runtimeSelections))
                 throw new InvalidOperationException("Failed to compile Desktop runtime shader variants.");
             string shaderPackageDir = Path.Combine(buildTempDir, "Shaders");
             // Import indexes can retain artifacts from other target environments (for example,
@@ -188,8 +228,7 @@ public class DesktopBuildPipeline : BuildPipeline
                 project,
                 collection.AllAssets,
                 shaderPackageDir,
-                selections: runtimeSelections,
-                packArchive: options.PackagingMode is AssetPackagingMode.XEnginePak or AssetPackagingMode.AssetBundle);
+                selections: runtimeSelections);
             progress?.Log(
                 $"Prepared {shaderPackage.ArtifactCount} shader artifacts for " +
                 $"{shaderPackage.ShaderAssetCount} shader assets ({shaderPackage.ArtifactBytes} bytes).",
@@ -216,6 +255,16 @@ public class DesktopBuildPipeline : BuildPipeline
                 GenerateManifest(Path.Combine(embeddedDir, "asset_manifest.bin"),
                     collection.AllAssets, collection.ResourcesMap, defaultScene);
 
+                string compressedShadersDir = Path.Combine(buildTempDir, "ShadersCompressed");
+                long compressedShaderBytes = ShaderArtifactBuildPackager.WritePreparedAsCompressedPack(
+                    shaderPackageDir,
+                    compressedShadersDir);
+                Directory.Delete(shaderPackageDir, recursive: true);
+                Directory.Move(compressedShadersDir, shaderPackageDir);
+                progress?.Log(
+                    $"Compressed embedded shader pack: {shaderPackage.ArtifactBytes / 1024.0:F0} KB -> {compressedShaderBytes / 1024.0:F0} KB.",
+                    0.36f);
+
                 // Collect paths for csproj
                 embeddedAssetPaths = new();
                 foreach (var f in Directory.EnumerateFiles(embeddedDir, "*.*", SearchOption.AllDirectories))
@@ -224,9 +273,38 @@ public class DesktopBuildPipeline : BuildPipeline
                     embeddedAssetPaths.Add(f);
             }
 
+            bool isNativeAot = desktopProfile.RuntimeBackend == DesktopRuntimeBackend.NativeAOT;
+            bool isSingleFile = !isNativeAot && desktopProfile.SelfContained && desktopProfile.PublishSingleFile;
+            bool emitPlayerRoots = isNativeAot || desktopProfile.PublishTrimmed;
+
+            string engineLocation = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!;
+            string? runtimePayloadDir = await DesktopRuntimePayloadBuilder.TryPrepareAsync(
+                project.RootPath,
+                desktopProfile.RuntimeIdentifier,
+                targetBackends,
+                includeVideoCodecs,
+                engineLocation,
+                progress,
+                cancellation).ConfigureAwait(false);
+
+            if (emitPlayerRoots)
+            {
+                var typeRoots = ManagedTrimRootPolicy.CollectDesktopTypeRoots(
+                    collection,
+                    engineLocation,
+                    buildAssemblies,
+                    runtimePayloadDir);
+                File.WriteAllText(
+                    Path.Combine(buildTempDir, ManagedTrimRootPolicy.DesktopRootsSourceFileName),
+                    ManagedTrimRootPolicy.CreateDesktopRootsSource(typeRoots),
+                    new UTF8Encoding(false));
+                progress?.Log($"Generated {typeRoots.Types.Count} Desktop managed type root(s) for trimming/AOT.", 0.37f);
+            }
+
             GeneratePlayerSource(project, settings, desktopProfile, defaultScene, buildTempDir,
                 buildAssemblies.Select(b => b.Name).ToList(), options.PackagingMode);
-            GeneratePlayerCsproj(project, settings, desktopProfile, buildTempDir, embeddedAssetPaths, context);
+            GeneratePlayerCsproj(project, settings, desktopProfile, buildTempDir, embeddedAssetPaths, context,
+                targetBackends, includeVideoCodecs, stripDebugSymbols, buildAssemblies, emitPlayerRoots, runtimePayloadDir);
             progress?.Log("Generated player source and project.");
 
             // 4. Compile
@@ -240,7 +318,8 @@ public class DesktopBuildPipeline : BuildPipeline
             args.Append($" -c {options.Config.ToString()}");
             args.Append($" -r {desktopProfile.RuntimeIdentifier}");
             args.Append($" -o \"{outputDirectory}\"");
-            args.Append($" --self-contained {desktopProfile.SelfContained.ToString().ToLowerInvariant()}");
+            if (!isNativeAot)
+                args.Append($" --self-contained {desktopProfile.SelfContained.ToString().ToLowerInvariant()}");
 
             var (exitCode, stdout, stderr) = await RunDotnetAsync(args.ToString(),
                 progress,
@@ -263,25 +342,29 @@ public class DesktopBuildPipeline : BuildPipeline
             }
 
             // 4b. Copy pre-compiled user game assemblies (default + asmdef) into the output root.
+            // NativeAOT links user assemblies directly into the native executable at publish time.
             var userAssemblyFiles = new List<string>();
-            foreach (var asm in buildAssemblies)
+            if (!isNativeAot)
             {
-                if (!File.Exists(asm.DllPath))
+                foreach (var asm in buildAssemblies)
                 {
-                    Runtime.Debug.LogWarning($"[Build] Expected user assembly missing: {asm.DllPath}");
-                    continue;
-                }
-                string destDll = Path.Combine(outputDirectory, Path.GetFileName(asm.DllPath));
-                File.Copy(asm.DllPath, destDll, true);
-                userAssemblyFiles.Add(Path.GetFileName(asm.DllPath));
+                    if (!File.Exists(asm.DllPath))
+                    {
+                        Runtime.Debug.LogWarning($"[Build] Expected user assembly missing: {asm.DllPath}");
+                        continue;
+                    }
+                    string destDll = Path.Combine(outputDirectory, Path.GetFileName(asm.DllPath));
+                    File.Copy(asm.DllPath, destDll, true);
+                    userAssemblyFiles.Add(Path.GetFileName(asm.DllPath));
 
-                string pdb = Path.ChangeExtension(asm.DllPath, ".pdb");
-                if (File.Exists(pdb))
-                {
-                    File.Copy(pdb, Path.Combine(outputDirectory, Path.GetFileName(pdb)), true);
-                    userAssemblyFiles.Add(Path.GetFileName(pdb));
+                    string pdb = Path.ChangeExtension(asm.DllPath, ".pdb");
+                    if (!stripDebugSymbols && File.Exists(pdb))
+                    {
+                        File.Copy(pdb, Path.Combine(outputDirectory, Path.GetFileName(pdb)), true);
+                        userAssemblyFiles.Add(Path.GetFileName(pdb));
+                    }
+                    progress?.Log($"Copied game assembly: {Path.GetFileName(asm.DllPath)}");
                 }
-                progress?.Log($"Copied game assembly: {Path.GetFileName(asm.DllPath)}");
             }
 
             // 4c. Copy managed plugins (to runtimes/, where the managed resolver probes) and native
@@ -289,8 +372,19 @@ public class DesktopBuildPipeline : BuildPipeline
             //     this platform and excluding editor-only plugins.
             CopyPlugins(project, outputDirectory, targetPlatform, progress);
 
-            // 4d. Organize assemblies - move dependency DLLs to runtimes/ subfolder
-            OrganizePublishOutput(outputDirectory, project.Name, userAssemblyFiles);
+            // 4d. Organize assemblies - move dependency DLLs to runtimes/ subfolder (framework-dependent / multi-file CoreCLR only)
+            if (!isNativeAot && !isSingleFile)
+                OrganizePublishOutput(outputDirectory, project.Name, userAssemblyFiles);
+
+            // 4e. Prune unused optional managed assemblies and Release debug artifacts so MSBuild's
+            //     transitive copy from the Editor directory cannot bloat the Player.
+            int prunedManaged = PruneExcludedPlayerFiles(
+                outputDirectory,
+                targetBackends,
+                includeVideoCodecs,
+                stripDebugSymbols);
+            if (prunedManaged > 0)
+                progress?.Log($"Pruned {prunedManaged} unused managed/debug file(s) from the Player.");
 
             // 5. Package assets AFTER publish (publish may clean the output dir)
             // For embedded mode, assets were already baked into the assembly at compile time
@@ -340,9 +434,12 @@ public class DesktopBuildPipeline : BuildPipeline
             if (options.PackagingMode != AssetPackagingMode.AssetBundle)
                     GenerateManifest(Path.Combine(contentDir, "asset_manifest.bin"),
                         collection.AllAssets, collection.ResourcesMap, defaultScene);
-                ShaderArtifactBuildPackager.CopyPreparedPackage(
+                long compressedShaderBytes = ShaderArtifactBuildPackager.WritePreparedAsCompressedPack(
                     shaderPackageDir,
                     Path.Combine(contentDir, "Shaders"));
+                progress?.Log(
+                    $"Packaged compressed shader pack ({shaderPackage.ArtifactCount} artifacts, " +
+                    $"{shaderPackage.ArtifactBytes / 1024.0:F0} KB raw -> {compressedShaderBytes / 1024.0:F0} KB compressed).");
             }
             progress?.Log($"Packaged {assetCount} assets ({options.PackagingMode}).");
 
@@ -360,7 +457,9 @@ public class DesktopBuildPipeline : BuildPipeline
             int nativeLibrariesCopied = CopyEngineRuntimeNativeLibraries(
                 engineDir,
                 outputDirectory,
-                desktopProfile.RuntimeIdentifier);
+                desktopProfile.RuntimeIdentifier,
+                includeVideoCodecs: includeVideoCodecs,
+                includeWebGpu: targetBackends.HasFlag(DesktopGraphicsBackends.WebGPU));
             progress?.Log($"Copied {nativeLibrariesCopied} engine native runtime file(s) for {desktopProfile.RuntimeIdentifier}.");
             int removedShaderCompilerFiles = RemoveRuntimeShaderCompilerFiles(outputDirectory);
             progress?.Log(
@@ -373,6 +472,15 @@ public class DesktopBuildPipeline : BuildPipeline
                 var general = EditorRegistries.GetSettings<GeneralSettings>();
                 BundleMacApp(outputDirectory, project.Name, general.ProductName, general.CompanyName, general.Version);
             }
+
+            // 7c. Measure package size breakdown and write package-size-report.json outside macOS .app bundle.
+            DesktopPackageSizeSnapshot sizeSnapshot = DesktopPackageSizeReport.MeasureAndWrite(
+                outputDirectory,
+                Path.Combine(outputDirectory, DesktopPackageSizeReport.FileName),
+                project.Name);
+            string sizeSummary = sizeSnapshot.FormatSummary();
+            progress?.Log(sizeSummary, 0.96f);
+            Runtime.Debug.Log(sizeSummary);
 
             // 8. Clean temp
             if (Directory.Exists(buildTempDir))
@@ -402,6 +510,10 @@ public class DesktopBuildPipeline : BuildPipeline
 
     private void GeneratePlayerSource(Project project, BuildSettings settings, DesktopBuildProfile desktopProfile, Guid defaultSceneGuid, string outputDir, List<string> gameAssemblyNames, AssetPackagingMode packagingMode)
     {
+        bool hasMetalCompiler = desktopProfile.Platform == BuildTarget.MacOS && HasMetalShaderCompiler();
+        DesktopGraphicsBackends resolvedBackends = BuildFeatureDetector.ResolveDesktopBackends(desktopProfile, hasMetalCompiler);
+        GraphicsBackend primaryBackend = BuildFeatureDetector.ResolvePrimaryDesktopBackend(resolvedBackends, desktopProfile.Platform);
+
         GeneralSettings? general = null;
         try { general = EditorRegistries.GetSettings<GeneralSettings>(); } catch { }
         string productName = general?.ProductName ?? "XEngine";
@@ -465,12 +577,19 @@ public class DesktopBuildPipeline : BuildPipeline
             XEngine.Runtime.Application.IsEditor = false;
             XEngine.Runtime.Application.IsPlayerBuild = true;
             XEngine.Runtime.Application.DataPath = System.AppContext.BaseDirectory;
+            #if XENGINE_DESKTOP_NATIVEAOT && XENGINE_DESKTOP_ROOTS
+            XEngine.Generated.Desktop.XEnginePlayerRoots.Preserve();
+            #endif
+            var __args = Environment.GetCommandLineArgs();
+            if (XEngine.Runtime.RHI.GraphicsBackendSelection.Parse(__args) == XEngine.Runtime.RHI.GraphicsBackend.Auto)
+            {
+                XEngine.Runtime.RHI.GraphicsBackendSelection.Preferred = XEngine.Runtime.RHI.GraphicsBackend.{{primaryBackend}};
+            }
             XEngine.Runtime.RHI.Shaders.ShaderArtifactRuntimeLibrary.Configure(
                 XEngine.Runtime.AssetPackagingMode.{{packagingMode}},
                 "Content");
 
             var __game = new DesktopPlayer();
-            var __args = Environment.GetCommandLineArgs();
             if (__args.Contains("--headless") || __args.Contains("-headless"))
             {
                 var __opts = new XEngine.Runtime.HeadlessRunOptions();
@@ -525,6 +644,7 @@ public class DesktopBuildPipeline : BuildPipeline
                 [ModuleInitializer]
                 public static void Initialize()
                 {
+                    #if !XENGINE_DESKTOP_NATIVEAOT
                     // 1. Managed assembly resolver
                     AssemblyLoadContext.Default.Resolving += (context, assemblyName) =>
                     {
@@ -542,11 +662,15 @@ public class DesktopBuildPipeline : BuildPipeline
                             Log($"[Resolver] Not Found {probePath}!");
                         return null;
                     };
+                    #endif
 
                     // 2. Native resolver (optional, but register early as well)
                     NativeLibrary.SetDllImportResolver(Assembly.GetExecutingAssembly(), ResolveNativeLibrary);
-                    //NativeLibrary.SetDllImportResolver(typeof(XEngine.Runtime.Game).Assembly, ResolveNativeLibrary);
+                    #if XENGINE_DESKTOP_NATIVEAOT
+                    NativeLibrary.SetDllImportResolver(typeof(XEngine.Runtime.Game).Assembly, ResolveNativeLibrary);
+                    #endif
 
+                    #if !XENGINE_DESKTOP_NATIVEAOT
                     AssemblyLoadContext.Default.ResolvingUnmanagedDll += (assembly, libraryName) =>
                     {
                         Log($"[Native] Global resolver: {libraryName} requested by {assembly?.GetName()?.Name ?? "unknown"}");
@@ -623,6 +747,7 @@ public class DesktopBuildPipeline : BuildPipeline
                         Log($"[Native] NOT FOUND: {libraryName}");
                         return IntPtr.Zero;
                     };
+                    #endif
                 }
 
                 public static IntPtr ResolveNativeLibrary(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
@@ -733,8 +858,8 @@ public class DesktopBuildPipeline : BuildPipeline
                     XEngine.Runtime.Application.IsPlayerBuild = true;
                     XEngine.Runtime.Application.DataPath = System.AppContext.BaseDirectory;
 
+                    #if !XENGINE_DESKTOP_NATIVEAOT
                     NativeLibrary.SetDllImportResolver(typeof(XEngine.Runtime.Game).Assembly, ModuleInitializer.ResolveNativeLibrary);
-
                     // Load user game script assemblies (default + asmdef-defined) in dependency order.
                     foreach (var __asmName in new string[] { {{gameAssembliesLiteral}} })
                     {
@@ -742,6 +867,10 @@ public class DesktopBuildPipeline : BuildPipeline
                         if (File.Exists(__asmPath))
                             Assembly.LoadFrom(__asmPath);
                     }
+                    #if XENGINE_DESKTOP_ROOTS
+                    XEngine.Generated.Desktop.XEnginePlayerRoots.Preserve();
+                    #endif
+                    #endif
 
                     // Initialize built-in assets BEFORE loading any scenes/assets
                     XEngine.Runtime.BuiltInAssets.Initialize();
@@ -780,15 +909,39 @@ public class DesktopBuildPipeline : BuildPipeline
             """);
     }
 
-    private void GeneratePlayerCsproj(Project project, BuildSettings settings, DesktopBuildProfile desktopProfile, string outputDir, List<string>? embeddedAssetPaths = null, BuildInvocationContext? context = null)
+    private void GeneratePlayerCsproj(
+        Project project,
+        BuildSettings settings,
+        DesktopBuildProfile desktopProfile,
+        string outputDir,
+        List<string>? embeddedAssetPaths = null,
+        BuildInvocationContext? context = null,
+        DesktopGraphicsBackends targetBackends = DesktopGraphicsBackends.Vulkan,
+        bool includeVideoCodecs = false,
+        bool stripDebugSymbols = true,
+        IReadOnlyList<ScriptCompiler.BuildAssembly>? userAssemblies = null,
+        bool includeGeneratedRoots = false,
+        string? runtimePayloadDirectory = null)
     {
         // Relative references below are computed against outputDir; normalize the macOS /var
         // symlink prefix first so csc's lexical "../" resolution matches the real location.
         outputDir = ScriptCompiler.NormalizeMacSymlinkPrefix(outputDir);
         string engineDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!;
-        string runtimeDll = Path.Combine(engineDir, "XEngine.Runtime.dll");
+        string runtimeDir = !string.IsNullOrWhiteSpace(runtimePayloadDirectory) && Directory.Exists(runtimePayloadDirectory)
+            ? runtimePayloadDirectory
+            : engineDir;
+        string runtimeDll = Path.Combine(runtimeDir, "XEngine.Runtime.dll");
         string versionDefine = ScriptCompiler.GetVersionDefine();
         string platformDefines = context != null ? FinalizeDefineString(context, this) : FinalizeDefineString(settings, this);
+        bool isNativeAot = desktopProfile.RuntimeBackend == DesktopRuntimeBackend.NativeAOT;
+        bool isSelfContained = isNativeAot || desktopProfile.SelfContained;
+        bool isSingleFile = !isNativeAot && desktopProfile.SelfContained && desktopProfile.PublishSingleFile;
+
+        var extraDefines = new StringBuilder();
+        if (isNativeAot)
+            extraDefines.Append(";XENGINE_DESKTOP_NATIVEAOT");
+        if (includeGeneratedRoots)
+            extraDefines.Append(";XENGINE_DESKTOP_ROOTS");
 
         var sb = new StringBuilder();
         sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
@@ -798,32 +951,99 @@ public class DesktopBuildPipeline : BuildPipeline
         sb.AppendLine("    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>");
         sb.AppendLine("    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>");
         sb.AppendLine("    <Nullable>enable</Nullable>");
+        sb.AppendLine("    <XEngineEnableAnalyzers>false</XEngineEnableAnalyzers>");
         sb.AppendLine($"    <AssemblyName>{project.Name}</AssemblyName>");
-        sb.AppendLine($"    <DefineConstants>XENGINE;{versionDefine};{platformDefines}</DefineConstants>"); // NO XENGINE_EDITOR
+        sb.AppendLine($"    <DefineConstants>XENGINE;{versionDefine};{platformDefines}{extraDefines}</DefineConstants>"); // NO XENGINE_EDITOR
         sb.AppendLine($"    <RuntimeIdentifier>{desktopProfile.RuntimeIdentifier}</RuntimeIdentifier>");
         sb.AppendLine("    <ApplicationIcon>xengine.ico</ApplicationIcon>");
 
-        sb.AppendLine("    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>");
+        if (stripDebugSymbols)
+        {
+            sb.AppendLine("    <DebugType>none</DebugType>");
+            sb.AppendLine("    <DebugSymbols>false</DebugSymbols>");
+            sb.AppendLine("    <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>");
+        }
 
-        if (desktopProfile.SelfContained)
+        if (isNativeAot)
+        {
+            sb.AppendLine("    <PublishAot>true</PublishAot>");
+            sb.AppendLine("    <SelfContained>true</SelfContained>");
+            sb.AppendLine("    <TrimMode>full</TrimMode>");
+            sb.AppendLine("    <OptimizationPreference>Size</OptimizationPreference>");
+            sb.AppendLine("    <IlcOptimizationPreference>Size</IlcOptimizationPreference>");
+            sb.AppendLine("    <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>");
+            sb.AppendLine("    <ServerGarbageCollection>false</ServerGarbageCollection>");
+            sb.AppendLine("    <EventSourceSupport>false</EventSourceSupport>");
+            sb.AppendLine("    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>");
+            sb.AppendLine("    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>");
+            sb.AppendLine("    <UseSystemResourceKeys>true</UseSystemResourceKeys>");
+            sb.AppendLine("    <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>");
+            if (desktopProfile.InvariantGlobalization)
+                sb.AppendLine("    <InvariantGlobalization>true</InvariantGlobalization>");
+            if (stripDebugSymbols)
+            {
+                sb.AppendLine("    <StripSymbols>true</StripSymbols>");
+                sb.AppendLine("    <DebuggerSupport>false</DebuggerSupport>");
+                sb.AppendLine("    <StackTraceSupport>false</StackTraceSupport>");
+            }
+        }
+        else if (isSelfContained)
         {
             sb.AppendLine("    <SelfContained>true</SelfContained>");
-
+            if (isSingleFile)
+            {
+                sb.AppendLine("    <PublishSingleFile>true</PublishSingleFile>");
+                sb.AppendLine("    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>");
+                sb.AppendLine("    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>");
+            }
+            if (desktopProfile.InvariantGlobalization)
+                sb.AppendLine("    <InvariantGlobalization>true</InvariantGlobalization>");
+            if (stripDebugSymbols)
+            {
+                sb.AppendLine("    <EventSourceSupport>false</EventSourceSupport>");
+                sb.AppendLine("    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>");
+                sb.AppendLine("    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>");
+                sb.AppendLine("    <UseSystemResourceKeys>true</UseSystemResourceKeys>");
+                sb.AppendLine("    <DebuggerSupport>false</DebuggerSupport>");
+            }
+        }
+        else
+        {
+            sb.AppendLine("    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>");
         }
         sb.AppendLine("  </PropertyGroup>");
 
-        // PublishTrimmed should still be regarded as experimental.
-        // Using Partial as TrimMode should keep the engine from trimming the wrong assemblies,
-        // But at this time it's unknown if it breaks anything with different build configurations
-        // Forcing TrimmerRootAssembly to XEngine.Runtime prevents unexpected trimming from core assembly as well.
-        if (desktopProfile.PublishTrimmed)
+        if (isNativeAot)
+        {
+            // Serialized runtime, Echo, and built-in XEngine.* package types are preserved with
+            // exact member masks via XEngine.Desktop.PlayerRoots.g.cs. Only non-engine user game
+            // assemblies remain blanket-rooted so ILC can trim unused engine subsystems & packages.
+            var aotRoots = new List<string>();
+            if (userAssemblies != null)
+            {
+                for (int i = 0; i < userAssemblies.Count; i++)
+                {
+                    if (ManagedTrimRootPolicy.ShouldRootAssemblyForNativeAot(userAssemblies[i].Name))
+                        aotRoots.Add(userAssemblies[i].Name);
+                }
+            }
+            if (aotRoots.Count > 0)
+            {
+                sb.AppendLine("  <ItemGroup>");
+                for (int i = 0; i < aotRoots.Count; i++)
+                    sb.AppendLine($"    <TrimmerRootAssembly Include=\"{aotRoots[i]}\" />");
+                sb.AppendLine("  </ItemGroup>");
+            }
+        }
+        else if (desktopProfile.PublishTrimmed)
         {
             sb.AppendLine("  <PropertyGroup>");
             sb.AppendLine("    <PublishTrimmed>true</PublishTrimmed>");
             sb.AppendLine("    <TrimMode>partial</TrimMode>");
             sb.AppendLine("  </PropertyGroup>");
             sb.AppendLine("  <ItemGroup>");
-            sb.AppendLine("     <TrimmerRootAssembly Include=\"XEngine.Runtime\" />");
+            sb.AppendLine("    <TrimmerRootAssembly Include=\"XEngine.Runtime\" />");
+            sb.AppendLine("    <TrimmerRootAssembly Include=\"Echo\" />");
             sb.AppendLine("  </ItemGroup>");
         }
 
@@ -839,28 +1059,86 @@ public class DesktopBuildPipeline : BuildPipeline
         // would otherwise drop the Silk assemblies. Silk.NET.Windowing.Glfw is what registers the
         // desktop window platform (module initializer) — without it the player dies with
         // PlatformNotSupportedException at Window.Create. Reference the full engine-side set.
-        foreach (string silkDll in Directory.GetFiles(engineDir, "Silk.NET.*.dll"))
+        string[] silkDlls = Directory.GetFiles(runtimeDir, "Silk.NET.*.dll");
+        if (silkDlls.Length == 0 && !string.Equals(runtimeDir, engineDir, StringComparison.OrdinalIgnoreCase))
+            silkDlls = Directory.GetFiles(engineDir, "Silk.NET.*.dll");
+        foreach (string silkDll in silkDlls)
         {
             string silkName = Path.GetFileNameWithoutExtension(silkDll);
+            if (!ShouldReferenceSilkAssembly(silkName, targetBackends))
+                continue;
             sb.AppendLine($"    <Reference Include=\"{silkName}\">");
             sb.AppendLine($"      <HintPath>{silkDll}</HintPath>");
             sb.AppendLine("      <Private>true</Private>");
             sb.AppendLine("      <SpecificVersion>false</SpecificVersion>");
             sb.AppendLine("    </Reference>");
         }
+
+        if (isNativeAot && userAssemblies != null)
+        {
+            for (int i = 0; i < userAssemblies.Count; i++)
+            {
+                if (!File.Exists(userAssemblies[i].DllPath))
+                    continue;
+                sb.AppendLine($"    <Reference Include=\"{userAssemblies[i].Name}\">");
+                sb.AppendLine($"      <HintPath>{userAssemblies[i].DllPath}</HintPath>");
+                sb.AppendLine("      <Private>true</Private>");
+                sb.AppendLine("      <SpecificVersion>false</SpecificVersion>");
+                sb.AppendLine("    </Reference>");
+            }
+        }
         sb.AppendLine("  </ItemGroup>");
 
-        ListDependencies(sb);
+        ListDependencies(sb, runtimePayloadDirectory);
+
+        // Strip unused optional/editor/compiler DLLs before SingleFile bundling or publish output
+        // so they never get embedded into compressed self-contained executables.
+        sb.AppendLine("  <Target Name=\"_XEnginePruneExcludedPublishFiles\" AfterTargets=\"ComputeFilesToPublish\">");
+        sb.AppendLine("    <ItemGroup>");
+        sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"$([System.String]::Copy('%(Filename)').StartsWith('Magick.NET', System.StringComparison.OrdinalIgnoreCase))\" />");
+        sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"$([System.String]::Copy('%(Filename)').StartsWith('ImageMagick', System.StringComparison.OrdinalIgnoreCase))\" />");
+        sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"$([System.String]::Copy('%(Filename)').StartsWith('Silk.NET.OpenAL', System.StringComparison.OrdinalIgnoreCase))\" />");
+        sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"$([System.String]::Copy('%(Filename)').StartsWith('XEngine.Slang', System.StringComparison.OrdinalIgnoreCase))\" />");
+        sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"'%(Filename)' == 'Origami' Or '%(Filename)' == 'Photonic' Or '%(Filename)' == 'Rosetta'\" />");
+        if (!includeVideoCodecs)
+            sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"'%(Filename)' == 'FFmpeg.AutoGen'\" />");
+        if (!targetBackends.HasFlag(DesktopGraphicsBackends.Direct3D12))
+        {
+            sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"$([System.String]::Copy('%(Filename)').StartsWith('Vortice.', System.StringComparison.OrdinalIgnoreCase))\" />");
+            sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"$([System.String]::Copy('%(Filename)').StartsWith('SharpGen.Runtime', System.StringComparison.OrdinalIgnoreCase))\" />");
+        }
+        if (!targetBackends.HasFlag(DesktopGraphicsBackends.OpenGL))
+            sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"$([System.String]::Copy('%(Filename)').StartsWith('Silk.NET.OpenGL', System.StringComparison.OrdinalIgnoreCase))\" />");
+        if (!targetBackends.HasFlag(DesktopGraphicsBackends.Vulkan))
+            sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"$([System.String]::Copy('%(Filename)').StartsWith('Silk.NET.Vulkan', System.StringComparison.OrdinalIgnoreCase))\" />");
+        sb.AppendLine("    </ItemGroup>");
+        sb.AppendLine("  </Target>");
 
         // User NuGet packages, project references, etc. are pulled from the project's
         // Directory.Build.props. This player csproj lives under Temp/ inside the project root, so
         // MSBuild auto-imports that file; packages in its default (non editor scoped) group are
         // restored and bundled by publish, matching the pre-compiled user assemblies.
 
-        // Compile items just the generated Program.cs (user scripts are a separate pre-compiled DLL)
+        // Compress the raw RGBA window icon pack with Brotli (~350 KB -> ~35 KB) so self-contained
+        // and NativeAOT executables do not embed raw pixels; Window.LoadEditorIcons decodes .rgba.br.
+        string iconResourceFile = "xengine-icon.rgba";
+        string rawIconPath = Path.Combine(outputDir, "xengine-icon.rgba");
+        if (File.Exists(rawIconPath))
+        {
+            string compressedIconPath = Path.Combine(outputDir, "xengine-icon.rgba.br");
+            byte[] rawIconBytes = File.ReadAllBytes(rawIconPath);
+            using (var fs = new FileStream(compressedIconPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var brotli = new System.IO.Compression.BrotliStream(fs, System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true))
+                brotli.Write(rawIconBytes, 0, rawIconBytes.Length);
+            iconResourceFile = "xengine-icon.rgba.br";
+        }
+
+        // Compile items: generated Program.cs (+ optional generated trimmer roots)
         sb.AppendLine("  <ItemGroup>");
         sb.AppendLine($"    <Compile Include=\"Program.cs\" />");
-        sb.AppendLine("    <EmbeddedResource Include=\"xengine-icon.rgba\"><LogicalName>xengine-icon.rgba</LogicalName></EmbeddedResource>");
+        if (includeGeneratedRoots)
+            sb.AppendLine($"    <Compile Include=\"{ManagedTrimRootPolicy.DesktopRootsSourceFileName}\" />");
+        sb.AppendLine($"    <EmbeddedResource Include=\"{iconResourceFile}\"><LogicalName>{iconResourceFile}</LogicalName></EmbeddedResource>");
         sb.AppendLine("  </ItemGroup>");
 
         // Embedded assets (for Embedded packaging mode)
@@ -914,14 +1192,21 @@ public class DesktopBuildPipeline : BuildPipeline
         throw new InvalidOperationException($"Embedded player resource is outside a supported package: {relativePath}");
     }
 
-    public void ListDependencies(StringBuilder sb)
+    public void ListDependencies(StringBuilder sb) => ListDependencies(sb, runtimePayloadDirectory: null);
+
+    public void ListDependencies(StringBuilder sb, string? runtimePayloadDirectory)
     {
+        bool usePayloadDir = !string.IsNullOrWhiteSpace(runtimePayloadDirectory) && Directory.Exists(runtimePayloadDirectory);
+        string fallbackDir = Path.GetDirectoryName(typeof(XEngine.Runtime.EngineObject).Assembly.Location)!;
         sb.AppendLine("  <ItemGroup>");
         foreach (var asmName in GetVendoredDependencyNames())
         {
-            string dllPath = Path.Combine(Path.GetDirectoryName(typeof(XEngine.Runtime.EngineObject).Assembly.Location)!, asmName + ".dll");
+            string dllPath = Path.Combine(usePayloadDir ? runtimePayloadDirectory! : fallbackDir, asmName + ".dll");
+            // Conditioned player runtimes intentionally omit editor-only vendored libraries such as Unwrapper.
+            if (usePayloadDir && !File.Exists(dllPath))
+                continue;
             // HintPath mirrors the XEngine.Runtime <Reference> above: an absolute path into the
-            // engine output directory. Private=true forces a fresh copy into the player output.
+            // runtime payload (or engine output) directory. Private=true forces a fresh copy.
             sb.AppendLine($"    <Reference Include=\"{asmName}\">");
             sb.AppendLine($"      <HintPath>{dllPath}</HintPath>");
             sb.AppendLine("      <Private>true</Private>");
@@ -939,43 +1224,98 @@ public class DesktopBuildPipeline : BuildPipeline
     /// </summary>
     private static IReadOnlyList<string> GetVendoredDependencyNames()
     {
-        // Anthology library assembly names. These match the csproj AssemblyName (derived from
-        // each package's directory: Clay/, Echo/, ...). Note the assembly names do NOT carry
-        // the "XEngine." prefix (that's only the NuGet PackageId, unused now that they are vendored).
+        // Only runtime-consumed Anthology assemblies. Editor-only libraries (Origami, Photonic,
+        // Rosetta) are deliberately excluded from shipped Desktop Players.
         return new[]
         {
             "Vector", "Scribe", "Quill", "Paper",
-            "Echo", "Origami",
-            "Clay", "Photonic", "Unwrapper", "Rosetta",
+            "Echo",
+            "Clay", "Unwrapper",
         };
     }
 
-    internal static IReadOnlyList<ShaderArtifactBuildSelection> CollectDesktopShaderSelections(
-        BuildTarget target, bool metalAvailable, IEnumerable<Guid> assets)
+    internal static bool ShouldReferenceSilkAssembly(string assemblyName, DesktopGraphicsBackends backends)
     {
-        // D3D12 uses the same keyword and pass set as Vulkan. Metal has its own
-        // collector because it must also cover dynamically selected vertex layouts.
-        var vulkan = VulkanShaderVariantCollector.CollectForBuild(assets);
-        var selections = new List<ShaderArtifactBuildSelection>(
-            VulkanShaderVariantCollector.CreateArtifactSelections(vulkan));
-        switch (target)
+        if (assemblyName.StartsWith("Silk.NET.OpenAL", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (assemblyName.StartsWith("Silk.NET.OpenGL", StringComparison.OrdinalIgnoreCase))
+            return backends.HasFlag(DesktopGraphicsBackends.OpenGL);
+        if (assemblyName.StartsWith("Silk.NET.Vulkan", StringComparison.OrdinalIgnoreCase))
+            return backends.HasFlag(DesktopGraphicsBackends.Vulkan);
+        return assemblyName.Equals("Silk.NET.Core", StringComparison.OrdinalIgnoreCase) ||
+            assemblyName.Equals("Silk.NET.Maths", StringComparison.OrdinalIgnoreCase) ||
+            assemblyName.Equals("Silk.NET.GLFW", StringComparison.OrdinalIgnoreCase) ||
+            assemblyName.Equals("Silk.NET.Windowing.Common", StringComparison.OrdinalIgnoreCase) ||
+            assemblyName.Equals("Silk.NET.Windowing.Glfw", StringComparison.OrdinalIgnoreCase) ||
+            assemblyName.Equals("Silk.NET.Input.Common", StringComparison.OrdinalIgnoreCase) ||
+            assemblyName.Equals("Silk.NET.Input.Glfw", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static int PruneExcludedPlayerFiles(
+        string outputDirectory,
+        DesktopGraphicsBackends backends,
+        bool includeVideoCodecs,
+        bool stripDebugSymbols)
+    {
+        if (!Directory.Exists(outputDirectory))
+            return 0;
+
+        int removed = 0;
+        foreach (string path in Directory.GetFiles(outputDirectory, "*", SearchOption.AllDirectories))
         {
-            case BuildTarget.Windows:
-                foreach (var variant in vulkan.Descriptors)
-                    selections.Add(new(variant.ShaderAssetGuid, variant.PassName,
-                        GraphicsBackend.Direct3D12, variant.CanonicalKeywordSet));
-                break;
-            case BuildTarget.MacOS:
-                if (metalAvailable)
-                    selections.AddRange(MetalShaderVariantCollector.CreateArtifactSelections(
-                        MetalShaderVariantCollector.CollectForBuild(assets)));
-                break;
-            case BuildTarget.Linux:
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(target), target, "Expected a desktop build target.");
+            string fileName = Path.GetFileName(path);
+            string ext = Path.GetExtension(fileName);
+            bool shouldRemove = false;
+
+            if (stripDebugSymbols &&
+                (ext.Equals(".pdb", StringComparison.OrdinalIgnoreCase) ||
+                 ext.Equals(".xml", StringComparison.OrdinalIgnoreCase)))
+            {
+                string relative = Path.GetRelativePath(outputDirectory, path).Replace('\\', '/');
+                if (!relative.StartsWith("Content/", StringComparison.OrdinalIgnoreCase))
+                    shouldRemove = true;
+            }
+            else if (ext.Equals(".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                string asmName = Path.GetFileNameWithoutExtension(fileName);
+                if (asmName.StartsWith("Magick.NET", StringComparison.OrdinalIgnoreCase) ||
+                    asmName.StartsWith("ImageMagick", StringComparison.OrdinalIgnoreCase) ||
+                    asmName.StartsWith("Silk.NET.OpenAL", StringComparison.OrdinalIgnoreCase) ||
+                    asmName.Equals("Origami", StringComparison.OrdinalIgnoreCase) ||
+                    asmName.Equals("Photonic", StringComparison.OrdinalIgnoreCase) ||
+                    asmName.Equals("Rosetta", StringComparison.OrdinalIgnoreCase))
+                {
+                    shouldRemove = true;
+                }
+                else if (!includeVideoCodecs && asmName.Equals("FFmpeg.AutoGen", StringComparison.OrdinalIgnoreCase))
+                {
+                    shouldRemove = true;
+                }
+                else if (!backends.HasFlag(DesktopGraphicsBackends.Direct3D12) &&
+                    (asmName.StartsWith("Vortice.", StringComparison.OrdinalIgnoreCase) ||
+                     asmName.StartsWith("SharpGen.Runtime", StringComparison.OrdinalIgnoreCase)))
+                {
+                    shouldRemove = true;
+                }
+                else if (!backends.HasFlag(DesktopGraphicsBackends.OpenGL) &&
+                    asmName.StartsWith("Silk.NET.OpenGL", StringComparison.OrdinalIgnoreCase))
+                {
+                    shouldRemove = true;
+                }
+                else if (!backends.HasFlag(DesktopGraphicsBackends.Vulkan) &&
+                    asmName.StartsWith("Silk.NET.Vulkan", StringComparison.OrdinalIgnoreCase))
+                {
+                    shouldRemove = true;
+                }
+            }
+
+            if (shouldRemove)
+            {
+                File.Delete(path);
+                removed++;
+            }
         }
-        return selections;
+        return removed;
     }
 
     private static bool? _metalCompilerAvailable;
@@ -1132,7 +1472,9 @@ public class DesktopBuildPipeline : BuildPipeline
     internal static int CopyEngineRuntimeNativeLibraries(
         string engineAssemblyDirectory,
         string outputDirectory,
-        string runtimeIdentifier)
+        string runtimeIdentifier,
+        bool includeVideoCodecs = false,
+        bool includeWebGpu = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(engineAssemblyDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
@@ -1161,11 +1503,15 @@ public class DesktopBuildPipeline : BuildPipeline
         // already copied by publish/OrganizePublishOutput and should not be duplicated here.
         foreach (string file in Directory.EnumerateFiles(engineRuntimesDirectory, "*", SearchOption.TopDirectoryOnly))
         {
+            string fileName = Path.GetFileName(file);
             if (string.Equals(Path.GetExtension(file), ".dll", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(Path.GetExtension(file), ".pdb", StringComparison.OrdinalIgnoreCase))
+                string.Equals(Path.GetExtension(file), ".pdb", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(Path.GetExtension(file), ".xml", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!includeVideoCodecs && BuildFeatureDetector.IsVideoNativeLibrary(fileName))
                 continue;
 
-            string destination = Path.Combine(outputRuntimesDirectory, Path.GetFileName(file));
+            string destination = Path.Combine(outputRuntimesDirectory, fileName);
             if (File.Exists(destination))
                 continue;
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
@@ -1179,6 +1525,14 @@ public class DesktopBuildPipeline : BuildPipeline
 
         foreach (string file in Directory.EnumerateFiles(sourceNativeDirectory, "*", SearchOption.AllDirectories))
         {
+            string fileName = Path.GetFileName(file);
+            if (BuildFeatureDetector.IsObsoleteOrEditorOnlyNativeLibrary(fileName))
+                continue;
+            if (!includeVideoCodecs && BuildFeatureDetector.IsVideoNativeLibrary(fileName))
+                continue;
+            if (!includeWebGpu && BuildFeatureDetector.IsWebGpuNativeLibrary(fileName))
+                continue;
+
             string relative = Path.GetRelativePath(sourceNativeDirectory, file);
             string destination = Path.Combine(outputRuntimesDirectory, runtimeIdentifier, "native", relative);
             if (File.Exists(destination))
@@ -1207,11 +1561,11 @@ public class DesktopBuildPipeline : BuildPipeline
 
         string[] libraries = runtimeIdentifier switch
         {
-            "osx-arm64" => ["libglfw.3.dylib", "libopenal.dylib", "Magick.Native-Q8-arm64.dll.dylib"],
-            "osx-x64" => ["libglfw.3.dylib", "libopenal.dylib", "Magick.Native-Q8-x64.dll.dylib"],
-            "linux-x64" => ["libglfw.so.3", "libopenal.so.1", "Magick.Native-Q8-x64.dll.so"],
-            "linux-arm64" => ["libglfw.so.3", "libopenal.so.1"],
-            "win-x64" => ["glfw3.dll", "soft_oal.dll", "OpenAL32.dll", "Magick.Native-Q8-x64.dll"],
+            "osx-arm64" => ["libglfw.3.dylib"],
+            "osx-x64" => ["libglfw.3.dylib"],
+            "linux-x64" => ["libglfw.so.3"],
+            "linux-arm64" => ["libglfw.so.3"],
+            "win-x64" => ["glfw3.dll"],
             _ => [],
         };
         int copied = 0;

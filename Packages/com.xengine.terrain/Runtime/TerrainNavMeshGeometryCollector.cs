@@ -56,8 +56,8 @@ public sealed class TerrainNavMeshGeometryCollector : INavMeshGeometryCollector
                 Float3 v10 = Float4x4.TransformPoint(new Float3((x + 1) * cell, data.GetHeight(x + 1, z) * height, z * cell), world);
                 Float3 v01 = Float4x4.TransformPoint(new Float3(x * cell, data.GetHeight(x, z + 1) * height, (z + 1) * cell), world);
                 Float3 v11 = Float4x4.TransformPoint(new Float3((x + 1) * cell, data.GetHeight(x + 1, z + 1) * height, (z + 1) * cell), world);
-                geom.AddTriangle(v00, v10, v11);
-                geom.AddTriangle(v00, v11, v01);
+                geom.AddTriangle(v00, v11, v10);
+                geom.AddTriangle(v00, v01, v11);
             }
         }
     }

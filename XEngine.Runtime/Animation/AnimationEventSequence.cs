@@ -9,8 +9,8 @@ using XEngine.Playables;
 namespace XEngine.Animation;
 
 /// <summary>
-/// M49 — an ordered, sorted-by-time collection of normalized-time events with a distinct end event
-/// (Animancer <c>AnimancerEvent.Sequence</c> equivalent). Events fire when the state's normalized
+/// An ordered, sorted-by-time collection of normalized-time events with a distinct end event.
+/// Events fire when the state's normalized
 /// time crosses theirs, forward or backward, including across loop wraps (capped at
 /// <see cref="MaximumFullLoopCount"/> full loops per frame). A <see cref="Version"/> counter lets
 /// caches invalidate when the sequence is edited.
@@ -45,7 +45,7 @@ public sealed class AnimationEventSequence
     public bool HasEndEvent => _hasEndEvent;
 
     /// <summary>The end event fires when normalized time crosses <see cref="AlmostOne"/> forward
-    /// (or 0 backward) — after every other event of that cycle, like Animancer's End Event.</summary>
+    /// (or 0 backward) — after every other event of that cycle.</summary>
     public Event EndEvent => _endEvent;
 
     /// <summary>Read-only indexed access; events are kept sorted by normalized time.</summary>
@@ -125,7 +125,7 @@ public sealed class AnimationEventSequence
 }
 
 /// <summary>
-/// M49 — the Animator's named-event table (Animancer <c>AnimancerGraph.Events</c> equivalent):
+/// The Animator's named-event table:
 /// hash-keyed callback lists fired whenever any queued event carrying that name flushes. Bind once
 /// at startup (<c>animator.Events.Add("Footstep", PlayStep)</c>), fire from any clip/transition.
 /// </summary>

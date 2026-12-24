@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Xml.Linq;
 
 using XEngine.Echo;
 using XEngine.Scribe;
@@ -88,70 +87,78 @@ public sealed class BitmapFontData
         return data;
     }
 
+    /// <summary>
+    /// Lightweight zero-dependency AngelCode BMFont XML parser. Avoids pulling System.Private.Xml
+    /// (~1,600 methods + DTD resources) into trimmed and NativeAOT players.
+    /// </summary>
     private static void ParseXml(string xml, BitmapFontData data)
     {
-        XDocument doc = XDocument.Parse(xml);
-        XElement? root = doc.Root;
-        if (root == null) return;
-
-        XElement? info = root.Element("info");
-        if (info != null)
+        var kv = new Dictionary<string, string>(16, StringComparer.OrdinalIgnoreCase);
+        ReadOnlySpan<char> span = xml.AsSpan();
+        int i = 0;
+        while (i < span.Length)
         {
-            data.FaceName = info.Attribute("face")?.Value ?? string.Empty;
-            data.Size = MathF.Abs(ParseFloat(info.Attribute("size")?.Value, data.Size));
-        }
+            int lt = span.Slice(i).IndexOf('<');
+            if (lt < 0) break;
+            i += lt + 1;
+            if (i >= span.Length) break;
 
-        XElement? common = root.Element("common");
-        if (common != null)
-        {
-            data.LineHeight = ParseFloat(common.Attribute("lineHeight")?.Value, data.Size);
-            data.Base = ParseFloat(common.Attribute("base")?.Value, data.LineHeight * 0.8f);
-            data.ScaleW = MathF.Max(1f, ParseFloat(common.Attribute("scaleW")?.Value, 256f));
-            data.ScaleH = MathF.Max(1f, ParseFloat(common.Attribute("scaleH")?.Value, 256f));
-        }
-
-        XElement? pages = root.Element("pages");
-        if (pages != null)
-        {
-            foreach (XElement page in pages.Elements("page"))
+            // Skip XML comments <!-- ... -->
+            if (span.Slice(i).StartsWith("!--", StringComparison.Ordinal))
             {
-                string? file = page.Attribute("file")?.Value;
-                if (!string.IsNullOrEmpty(file))
-                    data.PageFiles.Add(file);
+                int commentEnd = span.Slice(i + 3).IndexOf("-->", StringComparison.Ordinal);
+                if (commentEnd < 0) break;
+                i += 3 + commentEnd + 3;
+                continue;
             }
-        }
 
-        XElement? chars = root.Element("chars");
-        if (chars != null)
-        {
-            foreach (XElement ch in chars.Elements("char"))
+            // Skip processing instructions <?...?>, closing tags </...>, and declarations <!...>
+            char first = span[i];
+            if (first == '?' || first == '/' || first == '!')
             {
-                int id = ParseInt(ch.Attribute("id")?.Value, -1);
-                if (id < 0) continue;
-                var glyph = new BitmapGlyph(
-                    id,
-                    ParseFloat(ch.Attribute("x")?.Value, 0f),
-                    ParseFloat(ch.Attribute("y")?.Value, 0f),
-                    ParseFloat(ch.Attribute("width")?.Value, 0f),
-                    ParseFloat(ch.Attribute("height")?.Value, 0f),
-                    ParseFloat(ch.Attribute("xoffset")?.Value, 0f),
-                    ParseFloat(ch.Attribute("yoffset")?.Value, 0f),
-                    ParseFloat(ch.Attribute("xadvance")?.Value, 0f),
-                    ParseInt(ch.Attribute("page")?.Value, 0));
-                data.Glyphs[id] = glyph;
+                int gt = span.Slice(i).IndexOf('>');
+                if (gt < 0) break;
+                i += gt + 1;
+                continue;
             }
-        }
 
-        XElement? kernings = root.Element("kernings");
-        if (kernings != null)
-        {
-            foreach (XElement k in kernings.Elements("kerning"))
+            int tagStart = i;
+            while (i < span.Length && !char.IsWhiteSpace(span[i]) && span[i] != '>' && span[i] != '/')
+                i++;
+            string tag = span.Slice(tagStart, i - tagStart).ToString();
+
+            // Find the closing '>' outside quoted attribute values
+            int attrStart = i;
+            char quote = '\0';
+            while (i < span.Length)
             {
-                int first = ParseInt(k.Attribute("first")?.Value, -1);
-                int second = ParseInt(k.Attribute("second")?.Value, -1);
-                float amount = ParseFloat(k.Attribute("amount")?.Value, 0f);
-                if (first >= 0 && second >= 0)
-                    data.AddKerning(first, second, amount);
+                char c = span[i];
+                if (quote != '\0')
+                {
+                    if (c == quote) quote = '\0';
+                }
+                else if (c == '"' || c == '\'')
+                {
+                    quote = c;
+                }
+                else if (c == '>')
+                {
+                    break;
+                }
+                i++;
+            }
+
+            int attrEnd = i;
+            if (attrEnd > attrStart && span[attrEnd - 1] == '/')
+                attrEnd--;
+            if (i < span.Length && span[i] == '>')
+                i++;
+
+            if (attrEnd > attrStart)
+            {
+                kv.Clear();
+                ParseKeyValues(span.Slice(attrStart, attrEnd - attrStart), kv, unescapeXml: true);
+                ApplyTag(tag, kv, data);
             }
         }
 
@@ -177,56 +184,60 @@ public sealed class BitmapFontData
             string tag = line.Substring(0, firstSpace);
 
             kv.Clear();
-            ParseKeyValues(line.AsSpan(firstSpace + 1), kv);
-
-            if (tag.Equals("info", StringComparison.OrdinalIgnoreCase))
-            {
-                if (kv.TryGetValue("face", out string? face)) data.FaceName = face;
-                if (kv.TryGetValue("size", out string? sizeStr)) data.Size = MathF.Abs(ParseFloat(sizeStr, data.Size));
-            }
-            else if (tag.Equals("common", StringComparison.OrdinalIgnoreCase))
-            {
-                if (kv.TryGetValue("lineHeight", out string? lh)) data.LineHeight = ParseFloat(lh, data.Size);
-                if (kv.TryGetValue("base", out string? b)) data.Base = ParseFloat(b, data.LineHeight * 0.8f);
-                if (kv.TryGetValue("scaleW", out string? sw)) data.ScaleW = MathF.Max(1f, ParseFloat(sw, 256f));
-                if (kv.TryGetValue("scaleH", out string? sh)) data.ScaleH = MathF.Max(1f, ParseFloat(sh, 256f));
-            }
-            else if (tag.Equals("page", StringComparison.OrdinalIgnoreCase))
-            {
-                if (kv.TryGetValue("file", out string? file) && !string.IsNullOrEmpty(file))
-                    data.PageFiles.Add(file);
-            }
-            else if (tag.Equals("char", StringComparison.OrdinalIgnoreCase))
-            {
-                int id = kv.TryGetValue("id", out string? idStr) ? ParseInt(idStr, -1) : -1;
-                if (id < 0) continue;
-                var glyph = new BitmapGlyph(
-                    id,
-                    kv.TryGetValue("x", out string? x) ? ParseFloat(x, 0f) : 0f,
-                    kv.TryGetValue("y", out string? y) ? ParseFloat(y, 0f) : 0f,
-                    kv.TryGetValue("width", out string? w) ? ParseFloat(w, 0f) : 0f,
-                    kv.TryGetValue("height", out string? h) ? ParseFloat(h, 0f) : 0f,
-                    kv.TryGetValue("xoffset", out string? xo) ? ParseFloat(xo, 0f) : 0f,
-                    kv.TryGetValue("yoffset", out string? yo) ? ParseFloat(yo, 0f) : 0f,
-                    kv.TryGetValue("xadvance", out string? xa) ? ParseFloat(xa, 0f) : 0f,
-                    kv.TryGetValue("page", out string? pg) ? ParseInt(pg, 0) : 0);
-                data.Glyphs[id] = glyph;
-            }
-            else if (tag.Equals("kerning", StringComparison.OrdinalIgnoreCase))
-            {
-                int first = kv.TryGetValue("first", out string? f) ? ParseInt(f, -1) : -1;
-                int second = kv.TryGetValue("second", out string? s) ? ParseInt(s, -1) : -1;
-                float amount = kv.TryGetValue("amount", out string? a) ? ParseFloat(a, 0f) : 0f;
-                if (first >= 0 && second >= 0)
-                    data.AddKerning(first, second, amount);
-            }
+            ParseKeyValues(line.AsSpan(firstSpace + 1), kv, unescapeXml: false);
+            ApplyTag(tag, kv, data);
         }
 
         if (data.Size <= 0f)
             data.Size = data.LineHeight > 0f ? data.LineHeight : 32f;
     }
 
-    private static void ParseKeyValues(ReadOnlySpan<char> span, Dictionary<string, string> dst)
+    private static void ApplyTag(string tag, Dictionary<string, string> kv, BitmapFontData data)
+    {
+        if (tag.Equals("info", StringComparison.OrdinalIgnoreCase))
+        {
+            if (kv.TryGetValue("face", out string? face)) data.FaceName = face;
+            if (kv.TryGetValue("size", out string? sizeStr)) data.Size = MathF.Abs(ParseFloat(sizeStr, data.Size));
+        }
+        else if (tag.Equals("common", StringComparison.OrdinalIgnoreCase))
+        {
+            if (kv.TryGetValue("lineHeight", out string? lh)) data.LineHeight = ParseFloat(lh, data.Size);
+            if (kv.TryGetValue("base", out string? b)) data.Base = ParseFloat(b, data.LineHeight * 0.8f);
+            if (kv.TryGetValue("scaleW", out string? sw)) data.ScaleW = MathF.Max(1f, ParseFloat(sw, 256f));
+            if (kv.TryGetValue("scaleH", out string? sh)) data.ScaleH = MathF.Max(1f, ParseFloat(sh, 256f));
+        }
+        else if (tag.Equals("page", StringComparison.OrdinalIgnoreCase))
+        {
+            if (kv.TryGetValue("file", out string? file) && !string.IsNullOrEmpty(file))
+                data.PageFiles.Add(file);
+        }
+        else if (tag.Equals("char", StringComparison.OrdinalIgnoreCase))
+        {
+            int id = kv.TryGetValue("id", out string? idStr) ? ParseInt(idStr, -1) : -1;
+            if (id < 0) return;
+            var glyph = new BitmapGlyph(
+                id,
+                kv.TryGetValue("x", out string? x) ? ParseFloat(x, 0f) : 0f,
+                kv.TryGetValue("y", out string? y) ? ParseFloat(y, 0f) : 0f,
+                kv.TryGetValue("width", out string? w) ? ParseFloat(w, 0f) : 0f,
+                kv.TryGetValue("height", out string? h) ? ParseFloat(h, 0f) : 0f,
+                kv.TryGetValue("xoffset", out string? xo) ? ParseFloat(xo, 0f) : 0f,
+                kv.TryGetValue("yoffset", out string? yo) ? ParseFloat(yo, 0f) : 0f,
+                kv.TryGetValue("xadvance", out string? xa) ? ParseFloat(xa, 0f) : 0f,
+                kv.TryGetValue("page", out string? pg) ? ParseInt(pg, 0) : 0);
+            data.Glyphs[id] = glyph;
+        }
+        else if (tag.Equals("kerning", StringComparison.OrdinalIgnoreCase))
+        {
+            int first = kv.TryGetValue("first", out string? f) ? ParseInt(f, -1) : -1;
+            int second = kv.TryGetValue("second", out string? s) ? ParseInt(s, -1) : -1;
+            float amount = kv.TryGetValue("amount", out string? a) ? ParseFloat(a, 0f) : 0f;
+            if (first >= 0 && second >= 0)
+                data.AddKerning(first, second, amount);
+        }
+    }
+
+    private static void ParseKeyValues(ReadOnlySpan<char> span, Dictionary<string, string> dst, bool unescapeXml)
     {
         int i = 0;
         while (i < span.Length)
@@ -243,13 +254,14 @@ public sealed class BitmapFontData
             }
             string key = span.Slice(keyStart, i - keyStart).ToString();
             i++; // skip '='
+            while (i < span.Length && char.IsWhiteSpace(span[i])) i++;
 
             string value;
-            if (i < span.Length && span[i] == '"')
+            if (i < span.Length && (span[i] == '"' || span[i] == '\''))
             {
-                i++;
+                char quote = span[i++];
                 int valStart = i;
-                while (i < span.Length && span[i] != '"') i++;
+                while (i < span.Length && span[i] != quote) i++;
                 value = span.Slice(valStart, i - valStart).ToString();
                 if (i < span.Length) i++;
             }
@@ -258,6 +270,15 @@ public sealed class BitmapFontData
                 int valStart = i;
                 while (i < span.Length && !char.IsWhiteSpace(span[i])) i++;
                 value = span.Slice(valStart, i - valStart).ToString();
+            }
+            if (unescapeXml && value.IndexOf('&') >= 0)
+            {
+                value = value
+                    .Replace("&quot;", "\"", StringComparison.Ordinal)
+                    .Replace("&apos;", "'", StringComparison.Ordinal)
+                    .Replace("&lt;", "<", StringComparison.Ordinal)
+                    .Replace("&gt;", ">", StringComparison.Ordinal)
+                    .Replace("&amp;", "&", StringComparison.Ordinal);
             }
             dst[key] = value;
         }

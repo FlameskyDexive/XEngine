@@ -126,6 +126,10 @@ EMSCRIPTEN_KEEPALIVE void xengine_webgl2_start_main_loop(void)
 }
 
 /* Unique symbols so ManagedToNativeGenerator emits Silk.NET interp trampolines. */
+EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_v(void) { }
+EMSCRIPTEN_KEEPALIVE int xengine_wasm_seed_i(void) { return 0; }
+EMSCRIPTEN_KEEPALIVE int xengine_wasm_seed_ii(int a) { return a; }
+EMSCRIPTEN_KEEPALIVE int xengine_wasm_seed_iii(int a, int b) { return a + b; }
 EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_vffff(float a, float b, float c, float d)
 {
     (void)a; (void)b; (void)c; (void)d;
@@ -134,6 +138,7 @@ EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_vf(float a) { (void)a; }
 EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_vd(double a) { (void)a; }
 EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_vi(int a) { (void)a; }
 EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_vii(int a, int b) { (void)a; (void)b; }
+EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_viif(int a, int b, float c) { (void)a; (void)b; (void)c; }
 EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_viiii(int a, int b, int c, int d)
 {
     (void)a; (void)b; (void)c; (void)d;
@@ -163,6 +168,26 @@ EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_viiiii(int a, int b, int c, int d, i
 EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_viiiiii(int a, int b, int c, int d, int e, int f)
 {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
+}
+EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_viiiiiii(int a, int b, int c, int d, int e, int f, int g)
+{
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g;
+}
+EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_viiiiiiii(int a, int b, int c, int d, int e, int f, int g, int h)
+{
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h;
+}
+EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_viiiiiiiii(int a, int b, int c, int d, int e, int f, int g, int h, int i)
+{
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; (void)i;
+}
+EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_viiiiiiiiii(int a, int b, int c, int d, int e, int f, int g, int h, int i, int j)
+{
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; (void)i; (void)j;
+}
+EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_viiiiiiiiiii(int a, int b, int c, int d, int e, int f, int g, int h, int i, int j, int k)
+{
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; (void)i; (void)j; (void)k;
 }
 EMSCRIPTEN_KEEPALIVE void xengine_wasm_seed_viibp(int a, int b, int c, void* d)
 {

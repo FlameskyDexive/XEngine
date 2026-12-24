@@ -24,6 +24,15 @@ internal sealed class WebPlayerProjectOptions
     public bool WasmEnableSIMD { get; init; } = true;
     public string CanvasSelector { get; init; } = "#canvas";
     public string RuntimeProjectPath { get; init; } = string.Empty;
+    public Guid DefaultSceneGuid { get; init; }
+    public XEngine.Runtime.AssetPackagingMode PackagingMode { get; init; } = XEngine.Runtime.AssetPackagingMode.LooseFiles;
+    public string WeChatAppId { get; init; } = WebHostTemplates.WeChatGameTouristAppId;
+    public string DouyinAppId { get; init; } = "testAppId";
+    public string DeviceOrientation { get; init; } = "landscape";
+    public bool EnableIOSHighPerformanceMode { get; init; } = true;
+    public string CdnBaseUrl { get; init; } = string.Empty;
+    public IReadOnlyList<WebManagedAssemblyInput> UserAssemblies { get; init; } = Array.Empty<WebManagedAssemblyInput>();
+    public IReadOnlyList<WebManagedTypeRoot> ManagedTypeRoots { get; init; } = Array.Empty<WebManagedTypeRoot>();
 }
 
 internal sealed record WebPlayerProjectLayout(
@@ -81,12 +90,14 @@ internal static class WebPlayerProjectGenerator
         Directory.CreateDirectory(Path.Combine(wechatDirectory, "wasm"));
         Directory.CreateDirectory(douyinDirectory);
         Directory.CreateDirectory(Path.Combine(douyinDirectory, "cdn"));
+        Directory.CreateDirectory(Path.Combine(douyinDirectory, "dotnet"));
         Directory.CreateDirectory(Path.Combine(douyinDirectory, "wasm"));
         string nativeDir = Path.Combine(
             Path.GetDirectoryName(options.RuntimeProjectPath)!,
             "Platforms", "Browser", "native");
         string nativeDestDir = Path.Combine(playerDirectory, "native");
         CopyNativeIfExists(nativeDir, nativeDestDir, "xengine_webgl2.c");
+        CopyNativeIfExists(nativeDir, nativeDestDir, "xengine_minigame_host.c");
         if (options.SubTarget != WebSubTarget.Douyin)
         {
             CopyNativeIfExists(nativeDir, nativeDestDir, "xengine_webgpu.c");
@@ -104,6 +115,15 @@ internal static class WebPlayerProjectGenerator
                 cancellationToken)
             .ConfigureAwait(false);
         await WriteTextAsync(
+                Path.Combine(playerDirectory, WebManagedTrimRoots.SourceFileName),
+                WebManagedTrimRoots.CreateSource(options.ManagedTypeRoots),
+                cancellationToken)
+            .ConfigureAwait(false);
+        WebManagedTrimRoots.WriteDescriptor(
+            Path.Combine(playerDirectory, WebManagedTrimRoots.DescriptorFileName),
+            assemblyName,
+            options.UserAssemblies);
+        await WriteTextAsync(
                 Path.Combine(wwwDirectory, "index.html"),
                 WebHostTemplates.CreateIndexHtml(options.ApplicationLabel),
                 cancellationToken)
@@ -115,17 +135,17 @@ internal static class WebPlayerProjectGenerator
             .ConfigureAwait(false);
         await WriteTextAsync(
                 Path.Combine(wechatDirectory, "game.json"),
-                WebHostTemplates.CreateWeChatGameJson(),
+                WebHostTemplates.CreateWeChatGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode),
                 cancellationToken)
             .ConfigureAwait(false);
         await WriteTextAsync(
                 Path.Combine(wechatDirectory, "game.js"),
-                WebHostTemplates.CreateWeChatGameJs(),
+                WebHostTemplates.CreateWeChatGameJs(options.CdnBaseUrl),
                 cancellationToken)
             .ConfigureAwait(false);
         await WriteTextAsync(
                 Path.Combine(wechatDirectory, "project.config.json"),
-                WebHostTemplates.CreateWeChatProjectConfig(options.ApplicationLabel),
+                WebHostTemplates.CreateWeChatProjectConfig(options.ApplicationLabel, options.WeChatAppId),
                 cancellationToken)
             .ConfigureAwait(false);
         await WriteTextAsync(
@@ -155,22 +175,37 @@ internal static class WebPlayerProjectGenerator
             .ConfigureAwait(false);
         await WriteTextAsync(
                 Path.Combine(douyinDirectory, "game.json"),
-                WebHostTemplates.CreateDouyinGameJson(),
+                WebHostTemplates.CreateDouyinGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode),
                 cancellationToken)
             .ConfigureAwait(false);
         await WriteTextAsync(
                 Path.Combine(douyinDirectory, "game.js"),
-                WebHostTemplates.CreateDouyinGameJs(),
+                WebHostTemplates.CreateDouyinGameJs(options.CdnBaseUrl),
                 cancellationToken)
             .ConfigureAwait(false);
         await WriteTextAsync(
                 Path.Combine(douyinDirectory, "project.config.json"),
-                WebHostTemplates.CreateDouyinProjectConfig(options.ApplicationLabel),
+                WebHostTemplates.CreateDouyinProjectConfig(options.ApplicationLabel, options.DouyinAppId),
                 cancellationToken)
             .ConfigureAwait(false);
         await WriteTextAsync(
                 Path.Combine(douyinDirectory, "cdn", ".keep"),
                 string.Empty,
+                cancellationToken)
+            .ConfigureAwait(false);
+        await WriteTextAsync(
+                Path.Combine(douyinDirectory, "cdn", "game.js"),
+                WebHostTemplates.CreateWeChatSubpackageGameJs(),
+                cancellationToken)
+            .ConfigureAwait(false);
+        await WriteTextAsync(
+                Path.Combine(douyinDirectory, "dotnet", ".keep"),
+                string.Empty,
+                cancellationToken)
+            .ConfigureAwait(false);
+        await WriteTextAsync(
+                Path.Combine(douyinDirectory, "dotnet", "game.js"),
+                WebHostTemplates.CreateWeChatSubpackageGameJs(),
                 cancellationToken)
             .ConfigureAwait(false);
         await WriteTextAsync(
@@ -241,22 +276,43 @@ internal static class WebPlayerProjectGenerator
         string runtimePath = options.RuntimeProjectPath.Replace('\\', '/');
         string simdValue = simd ? "true" : "false";
         string ehValue = wasmEh ? "true" : "false";
+        const string hostExports =
+            ",--export=xengine_host_register_callbacks,--export=xengine_host_is_ready,--export=xengine_host_tick,--export=xengine_host_pointer,--export=xengine_host_wheel,--export=xengine_host_resize,--export=xengine_host_visibility,--export=xengine_host_memory_warning,--export=xengine_host_safe_area,--export=xengine_host_download_complete,--export=xengine_host_ime_input,--export=xengine_host_alloc,--export=xengine_host_free,--export=xengine_host_dispatch_command,--export=xengine_host_read_package_file,--export=xengine_host_start_download";
         string extraFlags = linkWebGpu
-            ? """
+            ? $"""
                 <EmccFlags>$(EmccFlags) --use-port=native/emdawnwebgpu_pkg/emdawnwebgpu.port.py:cpp_bindings=false</EmccFlags>
-                <EmccExtraLDFlags>$(EmccExtraLDFlags) -sDEFAULT_TO_CXX=1 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1 -Wl,--export=xengine_webgl2_create,--export=xengine_webgl2_make_current,--export=xengine_webgl2_get_proc_address,--export=xengine_webgl2_clear_rgba8,--export=xengine_webgl2_canvas_width,--export=xengine_webgl2_canvas_height,--export=xengine_webgl2_start_main_loop,--export=xengine_webgl2_on_native_frame,--export=xengine_webgl2_frame_count,--export=xengine_webgpu_create_canvas_surface</EmccExtraLDFlags>
+                <EmccExtraLDFlags>$(EmccExtraLDFlags) -sDEFAULT_TO_CXX=1 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1 -Wl,--export=xengine_webgl2_create,--export=xengine_webgl2_make_current,--export=xengine_webgl2_get_proc_address,--export=xengine_webgl2_clear_rgba8,--export=xengine_webgl2_canvas_width,--export=xengine_webgl2_canvas_height,--export=xengine_webgl2_start_main_loop,--export=xengine_webgl2_on_native_frame,--export=xengine_webgl2_frame_count,--export=xengine_webgpu_create_canvas_surface{hostExports}</EmccExtraLDFlags>
             """
-            : """
-                <EmccExtraLDFlags>$(EmccExtraLDFlags) -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1 -lGL-getprocaddr -Wl,--export=xengine_webgl2_create,--export=xengine_webgl2_make_current,--export=xengine_webgl2_get_proc_address,--export=xengine_webgl2_clear_rgba8,--export=xengine_webgl2_canvas_width,--export=xengine_webgl2_canvas_height,--export=xengine_webgl2_start_main_loop,--export=xengine_webgl2_on_native_frame,--export=xengine_webgl2_frame_count</EmccExtraLDFlags>
+            : $"""
+                <EmccExtraLDFlags>$(EmccExtraLDFlags) -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1 -Wl,--export=xengine_webgl2_create,--export=xengine_webgl2_make_current,--export=xengine_webgl2_get_proc_address,--export=xengine_webgl2_clear_rgba8,--export=xengine_webgl2_canvas_width,--export=xengine_webgl2_canvas_height,--export=xengine_webgl2_start_main_loop,--export=xengine_webgl2_on_native_frame,--export=xengine_webgl2_frame_count{hostExports}</EmccExtraLDFlags>
             """;
         string nativeRefs = linkWebGpu
             ? """
                 <NativeFileReference Include="native/xengine_webgl2.c" />
+                <NativeFileReference Include="native/xengine_minigame_host.c" />
                 <NativeFileReference Include="native/xengine_webgpu.c" />
             """
             : """
                 <NativeFileReference Include="native/xengine_webgl2.c" />
+                <NativeFileReference Include="native/xengine_minigame_host.c" />
             """;
+        var userRefsBuilder = new StringBuilder();
+        for (int i = 0; i < options.UserAssemblies.Count; i++)
+        {
+            WebManagedAssemblyInput asm = options.UserAssemblies[i];
+            userRefsBuilder.Append("    <Reference Include=\"");
+            userRefsBuilder.Append(Xml(asm.Name));
+            userRefsBuilder.Append("\"><HintPath>");
+            userRefsBuilder.Append(Xml(asm.SourcePath.Replace('\\', '/')));
+            userRefsBuilder.AppendLine("</HintPath></Reference>");
+        }
+        string userRefs = userRefsBuilder.ToString();
+        string subTargetDefine = options.SubTarget switch
+        {
+            WebSubTarget.WeChat => ";XENGINE_WECHAT",
+            WebSubTarget.Douyin => ";XENGINE_DOUYIN",
+            _ => string.Empty,
+        };
         return $"""
             <Project Sdk="Microsoft.NET.Sdk.WebAssembly">
               <PropertyGroup>
@@ -285,7 +341,7 @@ internal static class WebPlayerProjectGenerator
                 <WasmCachePath Condition="'$(OS)' != 'Windows_NT'">$(MSBuildThisFileDirectory)obj/emcc-cache/</WasmCachePath>
                 {extraFlags}
                 <IsBrowserTarget>true</IsBrowserTarget>
-                <DefineConstants>$(DefineConstants);XENGINE_WEB;XENGINE_MOBILE</DefineConstants>
+                <DefineConstants>$(DefineConstants);XENGINE_WEB;XENGINE_MOBILE{subTargetDefine}</DefineConstants>
                 <XEngineEnableAnalyzers>false</XEngineEnableAnalyzers>
                 <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
                 <StaticWebAssetFingerprintingEnabled>false</StaticWebAssetFingerprintingEnabled>
@@ -297,7 +353,9 @@ internal static class WebPlayerProjectGenerator
                 <ProjectReference Include="{Xml(runtimePath)}">
                   <AdditionalProperties>IsBrowserTarget=true</AdditionalProperties>
                 </ProjectReference>
+                <TrimmerRootDescriptor Include="{WebManagedTrimRoots.DescriptorFileName}" />
                 {nativeRefs}
+                {userRefs}
               </ItemGroup>
               <!-- The WebAssembly SDK compiles runtime.c with wasm_m2n_invoke.g.h but does not
                    list that header as a dependency, so incremental publishes keep a stale

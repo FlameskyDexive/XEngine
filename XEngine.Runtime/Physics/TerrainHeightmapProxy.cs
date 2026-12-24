@@ -23,8 +23,8 @@ public class TerrainHeightmapProxy : IDynamicTreeProxy, IRayCastable
     public int NodePtr { get; set; }
 
     /// <summary>
-    /// GameObject layer of the owning terrain. Layer-masked queries consult this (upstream
-    /// d96d36ca1) — the proxy is not a RigidBodyShape, so nothing else would filter it.
+    /// GameObject layer of the owning terrain. Layer-masked queries consult this —
+    /// the proxy is not a RigidBodyShape, so nothing else would filter it.
     /// </summary>
     public int LayerIndex { get; set; }
 
@@ -108,8 +108,7 @@ public class TerrainHeightmapProxy : IDynamicTreeProxy, IRayCastable
             if (!_heightProvider.IsValidCell(x, z))
                 goto continue_walk;
 
-            // Holes are walkable gaps in the heightfield: they must not produce hits
-            // (upstream 95b44c405 — terrain holes were ignored in queries).
+            // Holes are walkable gaps in the heightfield: they must not produce hits in queries.
             if (_heightProvider.IsCellHole(x, z))
                 goto continue_walk;
 

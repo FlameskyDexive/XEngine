@@ -17,8 +17,8 @@ public enum AnimatorParameterType : byte
 }
 
 /// <summary>
-/// How a <see cref="ConditionDef"/> compares a parameter's value to its threshold. Mirrors Unity
-/// Mecanim's transition condition modes (ExitTime is modelled separately on <see cref="TransitionDef"/>
+/// How a <see cref="ConditionDef"/> compares a parameter's value to its threshold. Mirrors the
+/// classic state-machine transition condition modes (ExitTime is modelled separately on <see cref="TransitionDef"/>
 /// rather than as a condition).
 /// </summary>
 public enum ConditionMode : byte
@@ -37,7 +37,7 @@ public enum ConditionMode : byte
     NotEqual = 5,
 }
 
-/// <summary>Who may interrupt an in-progress transition (Unity 5 <c>TransitionInterruptionSource</c>).</summary>
+/// <summary>Who may interrupt an in-progress transition (current / next state priority ordering).</summary>
 public enum TransitionInterruptionSource : byte
 {
     None = 0,
@@ -69,7 +69,7 @@ public struct ConditionDef
 /// <summary>
 /// A directed transition from one state to another. Transitions are stored flat in
 /// <see cref="AnimatorControllerConstant.Transitions"/> and referenced by each state via a
-/// [Start, Start+Count) range, mirroring Unity Mecanim's compiled-blob layout.
+/// [Start, Start+Count) range, mirroring a flat compiled-blob layout.
 /// </summary>
 public struct TransitionDef
 {
@@ -113,7 +113,7 @@ public struct LayerDef
     public int NameHash;
     /// <summary>Mixer weight in [0,1].</summary>
     public float Weight;
-    /// <summary>M51 — parameter index driving the mixer weight (-1 = fixed <see cref="Weight"/>).</summary>
+    /// <summary>Parameter index driving the mixer weight (-1 = fixed <see cref="Weight"/>).</summary>
     public int WeightParamIndex;
     public AnimatorLayerBlendingMode Blending;
     /// <summary>Resolved AvatarMask, or null for the full body.</summary>
@@ -164,9 +164,9 @@ public struct StateDef
     public int BehavioursStart;
     /// <summary>Number of behaviours on this state.</summary>
     public int BehavioursCount;
-    /// <summary>M61 — parameter indices driven by <see cref="CurveParameterValues"/> while in this state.</summary>
+    /// <summary>Parameter indices driven by <see cref="CurveParameterValues"/> while in this state.</summary>
     public int[] CurveParameterIndices = System.Array.Empty<int>();
-    /// <summary>M61 — the curves driving those parameters (parallel to <see cref="CurveParameterIndices"/>).</summary>
+    /// <summary>The curves driving those parameters (parallel to <see cref="CurveParameterIndices"/>).</summary>
     public AnimationCurve[] CurveParameterValues = System.Array.Empty<AnimationCurve>();
 
     public StateDef()
@@ -179,8 +179,8 @@ public struct StateDef
 }
 
 /// <summary>
-/// The compiled, read-only, flat-arrayed form of an AnimatorController — XEngine's analogue of
-/// Unity Mecanim's <c>StateMachineConstant</c> blob. Built once (at import, M4) from the authored
+/// The compiled, read-only, flat-arrayed form of an AnimatorController — the engine's
+/// pre-flattened state-machine blob. Built once at import from the authored
 /// graph and evaluated by <see cref="AnimatorControllerRuntime"/> each frame. No GameObject refs, no
 /// strings — only integer indices and pre-hashed names, so the per-frame evaluation is cache-friendly
 /// and free of dictionary lookups.
@@ -217,7 +217,7 @@ public sealed class AnimatorControllerConstant
     /// <summary>Per-state resolved parameter index for the BlendTree's blend parameter (-1 if clip/unresolved).</summary>
     public int[] MotionBlendTreeParamIndex = System.Array.Empty<int>();
 
-    /// <summary>★ M43 — Per-state resolved Y parameter index for 2D BlendTrees (-1 if unused).</summary>
+    /// <summary>Per-state resolved Y parameter index for 2D BlendTrees (-1 if unused).</summary>
     public int[] MotionBlendTreeParamIndexY = System.Array.Empty<int>();
 
     /// <summary>The state entered when the controller starts (or re-enters from AnyState-less idle).</summary>

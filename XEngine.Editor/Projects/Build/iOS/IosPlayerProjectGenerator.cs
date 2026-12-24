@@ -230,7 +230,8 @@ internal static class IosPlayerProjectGenerator
                       <Private>true</Private>
                     </Reference>
                 """);
-            trimmerRoots.AppendLine($"    <TrimmerRootAssembly Include=\"{Xml(assemblies[i].Name)}\" />");
+            if (ManagedTrimRootPolicy.ShouldRootAssembly(assemblies[i].Name))
+                trimmerRoots.AppendLine($"    <TrimmerRootAssembly Include=\"{Xml(assemblies[i].Name)}\" />");
         }
         if (options.ManagedStripping == IosManagedStrippingMode.Safe)
         {
@@ -278,6 +279,10 @@ internal static class IosPlayerProjectGenerator
                 <MtouchLink>SdkOnly</MtouchLink>
                 <PublishTrimmed>true</PublishTrimmed>
                 <TrimMode>partial</TrimMode>
+                <EventSourceSupport>false</EventSourceSupport>
+                <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+                <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+                <UseSystemResourceKeys>true</UseSystemResourceKeys>
                 <DefineConstants>$(DefineConstants);XENGINE_IOS;XENGINE_MOBILE</DefineConstants>
                 <XEngineEnableAnalyzers>false</XEngineEnableAnalyzers>
                 <ApplicationManifest>Info.plist</ApplicationManifest>

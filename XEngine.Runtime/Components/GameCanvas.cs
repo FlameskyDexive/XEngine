@@ -1260,7 +1260,7 @@ public class GameCanvas : MonoBehaviour
     /// <summary>
     /// Nothing while unselected. A canvas rect is one design pixel per world unit, so a 1280x720
     /// canvas is a 1280x720-unit wireframe — in a scene whose content is a few units across its
-    /// edges sweep the whole viewport. Unity likewise only shows the rect once the canvas (or a
+    /// edges sweep the whole viewport. The rect therefore only shows once the canvas (or a
     /// UI element inside it) is selected, which is where the outline is actually useful.
     /// </summary>
     public override void DrawGizmos()

@@ -24,6 +24,8 @@ public class GraphicsTexture : IDisposable
     /// for all runtime-created textures.
     /// </summary>
     internal uint MipLevelsHint { get; set; } = 1;
+    internal uint AllocatedWidth { get; set; }
+    internal uint AllocatedHeight { get; set; }
 
     /// <summary>
     /// Multisample count for the next allocation (1 = single-sample). Backends read this when the

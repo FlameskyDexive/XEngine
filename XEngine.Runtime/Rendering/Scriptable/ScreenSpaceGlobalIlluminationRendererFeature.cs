@@ -88,7 +88,7 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
     }
 
     /// <summary>
-    /// Unity 7 <c>SurfaceCacheGIRendererFeature</c> fast path: resolves world-space Surface Cache
+    /// Surface Cache GI fast path: resolves world-space Surface Cache
     /// irradiance into a persistent 1/4-resolution RGBA16F texture right after the DepthNormals
     /// prepass and before opaque forward shading, eliminating the full-scene <c>GiAlbedo</c>
     /// geometry pass and the full-res post-opaque composite/copy blits.

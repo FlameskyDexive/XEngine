@@ -25,28 +25,34 @@ public sealed class HudNumberStyle
 
     // ----- DigitAtlas mode -----
     public char Prefix = 'b';
+    /// <summary>Optional leading art-glyph sprite name (e.g. a "Crit" emblem) placed before sign/digits.</summary>
+    public string PrefixGlyph = "";
     public int Gap = 4;
     public bool Sign = true;
     public HudAlignment Align = HudAlignment.Middle;
 
-    // ----- SdfText mode -----
+    // ----- Color / SdfText mode -----
     public int FontSize = 32;
     public Color Color = Color.White;
+    /// <summary>Optional bottom-edge gradient tint for DigitAtlas/SdfText (active when Alpha &gt; 0).</summary>
+    public Color BottomColor = Color.Transparent;
     public float OutlineWidth = 2f;
-    public Color OutlineColor = new(0f, 0f, 0f, 255f);
+    public Color OutlineColor = new(0f, 0f, 0f, 1f);
 
     // ----- Animation (world-space units for move; 0..1 alpha; scale multiplier) -----
     public RuntimeAnimationCurve MoveCurve = CreateDefaultMoveCurve();
+    public RuntimeAnimationCurve MoveXCurve = new();
     public RuntimeAnimationCurve AlphaCurve = CreateDefaultAlphaCurve();
     public RuntimeAnimationCurve ScaleCurve = CreateDefaultScaleCurve();
 
-    /// <summary>Lifetime in seconds: the largest last-key position across the three curves.</summary>
+    /// <summary>Lifetime in seconds: the largest last-key position across the animation curves.</summary>
     public float Lifetime
     {
         get
         {
             float t = 0f;
             if (MoveCurve.Keys.Count > 0) t = float.Max(t, MoveCurve.Keys[MoveCurve.Keys.Count - 1].Position);
+            if (MoveXCurve.Keys.Count > 0) t = float.Max(t, MoveXCurve.Keys[MoveXCurve.Keys.Count - 1].Position);
             if (AlphaCurve.Keys.Count > 0) t = float.Max(t, AlphaCurve.Keys[AlphaCurve.Keys.Count - 1].Position);
             if (ScaleCurve.Keys.Count > 0) t = float.Max(t, ScaleCurve.Keys[ScaleCurve.Keys.Count - 1].Position);
             return t;

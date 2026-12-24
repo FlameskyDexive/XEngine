@@ -11,7 +11,7 @@ using XEngine.Vector;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Unity-compatible per-renderer shader property override container. Allows multiple renderers
+/// Per-renderer shader property override container. Allows multiple renderers
 /// sharing one <see cref="Material"/> asset to override uniforms, arrays, or textures without
 /// cloning the material. Calling <see cref="MeshRenderer.SetPropertyBlock(MaterialPropertyBlock?)"/>
 /// or <see cref="SkinnedMeshRenderer.SetPropertyBlock(MaterialPropertyBlock?)"/> snapshots the

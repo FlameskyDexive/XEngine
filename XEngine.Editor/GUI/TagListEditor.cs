@@ -178,15 +178,15 @@ internal sealed class TagListEditor
                 using (row.Enter())
                 {
                     paper.Box("title").Width(UnitValue.Auto).Height(20).Text("Tag " + displayIndex, font)
-                        .FontSize(12).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
+                        .FontSize(EditorTheme.FontSize).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                     paper.Box("value").Width(UnitValue.Stretch()).Height(20).Text(name, font)
-                        .FontSize(12).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleLeft).TextTruncate().IsNotInteractable();
+                        .FontSize(EditorTheme.FontSize).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleLeft).TextTruncate().IsNotInteractable();
                 }
                 displayIndex++;
             }
             if (displayIndex == 0)
                 paper.Box("tl_tags_empty").Width(UnitValue.Stretch()).Height(24).Padding(4, 0, 0, 0)
-                    .Text("List is empty", font).FontSize(12).TextColor(EditorTheme.Ink500)
+                    .Text("List is empty", font).FontSize(EditorTheme.FontSize).TextColor(EditorTheme.Ink500)
                     .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
         }
         using (paper.Row("tl_tag_footer").Width(UnitValue.Stretch()).Height(22).Enter())
@@ -250,7 +250,7 @@ internal sealed class TagListEditor
     private void DrawTagError(Paper paper)
         => paper.Box("tl_tag_error").Width(UnitValue.Stretch()).Height(34).Padding(4, 4, 2, 2)
             .BackgroundColor(Color.FromArgb(80, 53, 37)).Text(_tagError, EditorTheme.DefaultFont)
-            .FontSize(12).TextColor(EditorTheme.Ink500).Wrap(TextWrapMode.Wrap);
+            .FontSize(EditorTheme.FontSize).TextColor(EditorTheme.Ink500).Wrap(TextWrapMode.Wrap);
 
     private void DrawTagPopup(Paper paper, int layer, int stackIndex)
     {
@@ -273,9 +273,9 @@ internal sealed class TagListEditor
             using (paper.Row("name").Width(UnitValue.Stretch()).Height(18).RowBetween(5).Enter())
             {
                 paper.Box("label").Width(Math.Min(116, w * .35f)).Height(18).Text("New Tag Name", EditorTheme.DefaultFont)
-                    .FontSize(12).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
+                    .FontSize(EditorTheme.FontSize).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                 var input = paper.Box("tl_tag_name_input").Width(UnitValue.Stretch()).Height(18).Padding(3, 3, 1, 1)
-                    .TabIndex(0).FontSize(12).BackgroundColor(Color.FromArgb(42, 42, 42))
+                    .TabIndex(0).FontSize(EditorTheme.FontSize).BackgroundColor(Color.FromArgb(42, 42, 42))
                     .BorderColor(Color.FromArgb(58, 121, 187)).BorderWidth(1);
                 var inputSettings = ElementBuilder.TextInputSettings.Default;
                 inputSettings.Font = EditorTheme.DefaultFont; inputSettings.TextColor = EditorTheme.Ink500;
@@ -292,7 +292,7 @@ internal sealed class TagListEditor
             bool valid = !string.IsNullOrWhiteSpace(_tagDraft);
             var save = paper.Box("tl_tag_save").Width(UnitValue.Stretch()).Height(18).Rounded(2)
                 .BackgroundColor(Color.FromArgb(88, 88, 88)).BorderColor(Color.FromArgb(35, 35, 35)).BorderWidth(1)
-                .Text("Save", EditorTheme.DefaultFont).FontSize(12).TextColor(valid ? EditorTheme.Ink500 : EditorTheme.Ink300)
+                .Text("Save", EditorTheme.DefaultFont).FontSize(EditorTheme.FontSize).TextColor(valid ? EditorTheme.Ink500 : EditorTheme.Ink300)
                 .Alignment(TextAlignment.MiddleCenter);
             if (valid) save.TabIndex(0).OnClick(_ => { if (ReferenceEquals(_tagPopup, popup)) SubmitTagPopup(); });
             if (_tagError.Length > 0) DrawTagError(paper);

@@ -44,7 +44,7 @@ internal static class IosAssetPackager
     internal static void CopyMetalShaderPackage(string preparedPackageDirectory, string contentShadersDirectory)
     {
         IosShaderCatalogContract.RequirePreparedMetalPackage(preparedPackageDirectory);
-        ShaderArtifactBuildPackager.CopyPreparedPackage(preparedPackageDirectory, contentShadersDirectory);
+        ShaderArtifactBuildPackager.WritePreparedAsCompressedPack(preparedPackageDirectory, contentShadersDirectory);
     }
 
     internal static IosTextureVariantSelection ValidateTexturePlan(

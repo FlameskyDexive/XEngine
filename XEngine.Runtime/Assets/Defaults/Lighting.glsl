@@ -192,7 +192,7 @@ vec3 GetTangentViewDir(vec3 worldPos, vec3 worldNormal, vec3 worldTangent, vec3 
 float ComputeShadowFade(vec3 worldPos)
 {
     if (_ShadowFadeParams.x <= 0.0) return 0.0;
-    float worldDist = length(worldPos - _WorldSpaceCameraPos.xyz) * 2.0;
+    float worldDist = length(worldPos - _WorldSpaceCameraPos.xyz);
     return clamp((worldDist - _ShadowFadeParams.y) * _ShadowFadeParams.z, 0.0, 1.0);
 }
 
@@ -224,7 +224,7 @@ float SampleSingleDirectionalCascade(int cascadeIdx, vec3 worldPos, vec3 worldNo
     float currentDepth = projCoords.z - (slopeBias + texelWorldSize);
 
     const float shadowPenumbraWorld = 0.04;
-    float worldPerTexel = cascadeParams.w / max(cascadeParams.z, 1.0);
+    float worldPerTexel = (cascadeParams.w * 2.0) / max(cascadeParams.z, 1.0);
     float pcfRadius = clamp(shadowPenumbraWorld / worldPerTexel, 0.75, 4.0);
 
     return SampleShadowPCF(_ShadowAtlas, atlasCoords, shadowMin, shadowMax,
@@ -236,7 +236,7 @@ float SampleDirectionalShadow(vec3 worldPos, vec3 worldNormal)
     if (_ReceiveShadows < 0.5 || _CascadeCount == 0) return 0.0;
 
     vec3 toCamera = worldPos - _WorldSpaceCameraPos.xyz;
-    float worldDistSq = dot(toCamera, toCamera) * 4.0;
+    float worldDistSq = dot(toCamera, toCamera);
     if (_ShadowFadeParams.x > 0.0 && worldDistSq > _ShadowFadeParams.x * _ShadowFadeParams.x)
         return 0.0;
 

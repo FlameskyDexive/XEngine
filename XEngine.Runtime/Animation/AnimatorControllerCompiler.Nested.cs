@@ -7,7 +7,7 @@ using XEngine.Runtime;
 
 namespace XEngine.Animation;
 
-/// <summary>M32: flatten nested <see cref="AnimatorController.StateMachine"/> trees into the runtime arrays.</summary>
+/// <summary>Flatten nested <see cref="AnimatorController.StateMachine"/> trees into the runtime arrays.</summary>
 public static partial class AnimatorControllerCompiler
 {
     private static void CompileStateMachineTree(

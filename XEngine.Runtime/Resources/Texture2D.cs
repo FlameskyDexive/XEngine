@@ -4,11 +4,7 @@
 using System;
 using System.IO;
 
-#if XENGINE_MOBILE
 using StbImageSharp;
-#else
-using ImageMagick;
-#endif
 
 using XEngine.Echo;
 
@@ -389,7 +385,23 @@ public sealed class Texture2D : Texture, ISerializable
         }
         else
         {
-            SetData(memory);
+            if (value.TryGet("DataEncoding", out EchoObject? encodingTag) &&
+                encodingTag != null &&
+                !string.IsNullOrEmpty(encodingTag.StringValue))
+            {
+                byte[] decoded = DecodeEncodedPixels(
+                    encodingTag.StringValue,
+                    memory,
+                    Width,
+                    Height,
+                    imageFormat,
+                    GetSize());
+                SetData<byte>(decoded);
+            }
+            else
+            {
+                SetData(memory);
+            }
         }
 
         if (isMipMapped && !Texture.IsCompressedFormat(imageFormat))
@@ -433,7 +445,7 @@ public sealed class Texture2D : Texture, ISerializable
     }
 
     /// <summary>
-    /// Unity's "Alpha Is Transparency": spreads the colour of texels that are not fully transparent
+    /// "Alpha is transparency" processing: spreads the colour of texels that are not fully transparent
     /// into the fully transparent ones around them, <paramref name="passes"/> texel steps wide. In each
     /// step a fully transparent texel takes the average colour of the four-neighbourhood texels that
     /// carried a colour at the step's start; alpha is not touched. The colour under invisible texels is
@@ -505,69 +517,50 @@ public sealed class Texture2D : Texture, ISerializable
         }
     }
 
-#if !XENGINE_MOBILE
-    private const float MagickQuantumRange = 65535f;
-
     /// <summary>
-    /// Creates a <see cref="Texture2D"/> from a <see cref="MagickImage"/>.
+    /// Creates a <see cref="Texture2D"/> from packed 8-bit RGBA pixels.
     /// </summary>
-    /// <param name="image">The image to create the <see cref="Texture2D"/> with.</param>
-    /// <param name="generateMipmaps">Whether to generate mipmaps for the <see cref="Texture2D"/>.</param>
-    public static Texture2D FromImage(MagickImage image, bool generateMipmaps = false, bool srgbSampling = false,
-        TextureAlphaSource alphaSource = TextureAlphaSource.FromInput, bool preserveHighDynamicRange = false)
+    /// <param name="rgbaPixels">Packed RGBA8 pixels (length must be <c>width * height * 4</c>).</param>
+    /// <param name="width">Image width in pixels.</param>
+    /// <param name="height">Image height in pixels.</param>
+    /// <param name="generateMipmaps">Whether to generate mipmaps.</param>
+    /// <param name="srgbSampling">Whether GPU sampling decodes sRGB to linear.</param>
+    /// <param name="alphaSource">Alpha channel policy applied before upload.</param>
+    /// <param name="flipY">Whether to flip pixel rows vertically before upload.</param>
+    public static Texture2D FromRgbaPixels(
+        byte[] rgbaPixels,
+        uint width,
+        uint height,
+        bool generateMipmaps = false,
+        bool srgbSampling = false,
+        TextureAlphaSource alphaSource = TextureAlphaSource.FromInput,
+        bool flipY = false)
     {
-        ArgumentNullException.ThrowIfNull(image);
+        ArgumentNullException.ThrowIfNull(rgbaPixels);
+        if (width == 0 || height == 0)
+            throw new ArgumentOutOfRangeException(nameof(width), "Texture dimensions must be positive.");
+        int expectedLength = checked((int)(width * height * 4));
+        if (rgbaPixels.Length != expectedLength)
+            throw new ArgumentException($"RGBA pixel buffer expected {expectedLength} bytes, got {rgbaPixels.Length}.", nameof(rgbaPixels));
         ValidateAlphaSource(alphaSource);
 
-        image.Flip();
+        byte[] importedPixels = new byte[expectedLength];
+        Buffer.BlockCopy(rgbaPixels, 0, importedPixels, 0, expectedLength);
+        if (flipY)
+            FlipRows(importedPixels, checked((int)width), checked((int)height));
+        ApplyAlphaSourceToPixels(importedPixels.AsSpan(), alphaSource);
 
-        image.ColorSpace = preserveHighDynamicRange ? ColorSpace.RGB : ColorSpace.sRGB;
-        image.ColorType = ColorType.TrueColorAlpha;
-
-        // Q16-HDRI exposes the ImageMagick pixel cache as normalized float quanta. Keep EXR/HDR
-        // values in Float4 so linear lightmaps retain values above one. Ordinary color images are
-        // quantized to Color4b after the same normalized read, preserving the previous asset format.
-        int pixelCount = checked((int)(image.Width * image.Height));
-        int channelCount = checked(pixelCount * 4);
-        // Read through Magick's stable short-quantum conversion. The concrete quantum type
-        // differs between the Q8 and Q16-HDRI packages, while ToShortArray keeps the importer
-        // source-compatible with both and avoids reinterpreting the unsafe pixel pointer.
-        ushort[] quantumPixels = image.GetPixels().ToShortArray(PixelMapping.RGBA);
-
-        TextureImageFormat imageFormat = preserveHighDynamicRange
-            ? TextureImageFormat.Float4
-            : srgbSampling ? TextureImageFormat.Color4bSrgb : TextureImageFormat.Color4b;
-        Texture2D texture = new(image.Width, image.Height, false, imageFormat);
+        TextureImageFormat imageFormat = srgbSampling ? TextureImageFormat.Color4bSrgb : TextureImageFormat.Color4b;
+        Texture2D texture = new(width, height, false, imageFormat);
         try
         {
-            if (preserveHighDynamicRange)
-            {
-                float[] normalizedPixels = new float[quantumPixels.Length];
-                for (int i = 0; i < quantumPixels.Length; i++)
-                    normalizedPixels[i] = quantumPixels[i] / MagickQuantumRange;
-
-                byte[] importedPixels = new byte[checked(normalizedPixels.Length * sizeof(float))];
-                Buffer.BlockCopy(normalizedPixels, 0, importedPixels, 0, importedPixels.Length);
-                texture._importedPixels = importedPixels;
-                texture.SetData<float>(normalizedPixels.AsMemory());
-            }
-            else
-            {
-                byte[] importedPixels = new byte[channelCount];
-                for (int i = 0; i < channelCount; i++)
-                    importedPixels[i] = (byte)Math.Clamp(MathF.Round(quantumPixels[i] / MagickQuantumRange * 255f), 0f, 255f);
-                ApplyAlphaSourceToPixels(importedPixels.AsSpan(), alphaSource);
-                texture._importedPixels = importedPixels;
-                texture.SetData<byte>(importedPixels.AsMemory());
-            }
-
+            texture._importedPixels = importedPixels;
+            texture.SetData<byte>(importedPixels.AsMemory());
             if (generateMipmaps)
                 texture.GenerateMipmaps();
-
-            // Image-content textures default to linear filtering (the base Texture default is Nearest,
-            // which suits depth/data textures). Importer/user settings still override this afterward.
-            texture.SetTextureFilters(generateMipmaps ? TextureMin.LinearMipmapLinear : TextureMin.Linear, TextureMag.Linear);
-
+            texture.SetTextureFilters(
+                generateMipmaps ? TextureMin.LinearMipmapLinear : TextureMin.Linear,
+                TextureMag.Linear);
             return texture;
         }
         catch
@@ -576,7 +569,50 @@ public sealed class Texture2D : Texture, ISerializable
             throw;
         }
     }
-#endif
+
+    /// <summary>
+    /// Creates a high-dynamic-range <see cref="Texture2D"/> (<see cref="TextureImageFormat.Float4"/>)
+    /// from packed linear RGBA float pixels.
+    /// </summary>
+    public static Texture2D FromHdrFloatPixels(
+        float[] rgbaFloatPixels,
+        uint width,
+        uint height,
+        bool generateMipmaps = false,
+        bool flipY = false)
+    {
+        ArgumentNullException.ThrowIfNull(rgbaFloatPixels);
+        if (width == 0 || height == 0)
+            throw new ArgumentOutOfRangeException(nameof(width), "Texture dimensions must be positive.");
+        int expectedChannels = checked((int)(width * height * 4));
+        if (rgbaFloatPixels.Length != expectedChannels)
+            throw new ArgumentException($"HDR float buffer expected {expectedChannels} floats, got {rgbaFloatPixels.Length}.", nameof(rgbaFloatPixels));
+
+        float[] normalizedPixels = new float[expectedChannels];
+        Array.Copy(rgbaFloatPixels, normalizedPixels, expectedChannels);
+        if (flipY)
+            FlipRowsFloat(normalizedPixels, checked((int)width), checked((int)height));
+
+        Texture2D texture = new(width, height, false, TextureImageFormat.Float4);
+        try
+        {
+            byte[] importedPixels = new byte[checked(normalizedPixels.Length * sizeof(float))];
+            Buffer.BlockCopy(normalizedPixels, 0, importedPixels, 0, importedPixels.Length);
+            texture._importedPixels = importedPixels;
+            texture.SetData<float>(normalizedPixels.AsMemory());
+            if (generateMipmaps)
+                texture.GenerateMipmaps();
+            texture.SetTextureFilters(
+                generateMipmaps ? TextureMin.LinearMipmapLinear : TextureMin.Linear,
+                TextureMag.Linear);
+            return texture;
+        }
+        catch
+        {
+            texture.Dispose();
+            throw;
+        }
+    }
 
     /// <summary>
     /// Creates a <see cref="Texture2D"/> from a <see cref="Stream"/>.
@@ -586,25 +622,17 @@ public sealed class Texture2D : Texture, ISerializable
     public static Texture2D FromStream(Stream stream, bool generateMipmaps = false, bool srgbSampling = false,
         TextureAlphaSource alphaSource = TextureAlphaSource.FromInput)
     {
-#if XENGINE_MOBILE
         ArgumentNullException.ThrowIfNull(stream);
+        ValidateAlphaSource(alphaSource);
         ImageResult image = ImageResult.FromStream(stream, ColorComponents.RedGreenBlueAlpha);
-        FlipRows(image.Data, image.Width, image.Height);
-        ApplyAlphaSourceToPixels(image.Data.AsSpan(), alphaSource);
-        var texture = new Texture2D((uint)image.Width, (uint)image.Height, false,
-            srgbSampling ? TextureImageFormat.Color4bSrgb : TextureImageFormat.Color4b);
-        texture._importedPixels = image.Data;
-        texture.SetData<byte>(image.Data.AsMemory());
-        if (generateMipmaps)
-            texture.GenerateMipmaps();
-        texture.SetTextureFilters(
-            generateMipmaps ? TextureMin.LinearMipmapLinear : TextureMin.Linear,
-            TextureMag.Linear);
-        return texture;
-#else
-        using var image = new MagickImage(stream);
-        return FromImage(image, generateMipmaps, srgbSampling, alphaSource);
-#endif
+        return FromRgbaPixels(
+            image.Data,
+            checked((uint)image.Width),
+            checked((uint)image.Height),
+            generateMipmaps,
+            srgbSampling,
+            alphaSource,
+            flipY: true);
     }
 
     /// <summary>
@@ -615,15 +643,18 @@ public sealed class Texture2D : Texture, ISerializable
     public static Texture2D FromFile(string file, bool generateMipmaps = false, bool srgbSampling = false,
         TextureAlphaSource alphaSource = TextureAlphaSource.FromInput)
     {
-#if XENGINE_MOBILE
         using Stream stream = File.OpenRead(file);
+        if (Path.GetExtension(file).Equals(".hdr", StringComparison.OrdinalIgnoreCase))
+        {
+            ImageResultFloat hdr = ImageResultFloat.FromStream(stream, ColorComponents.RedGreenBlueAlpha);
+            return FromHdrFloatPixels(
+                hdr.Data,
+                checked((uint)hdr.Width),
+                checked((uint)hdr.Height),
+                generateMipmaps,
+                flipY: true);
+        }
         return FromStream(stream, generateMipmaps, srgbSampling, alphaSource);
-#else
-        using var image = new MagickImage(file);
-        bool preserveHighDynamicRange = Path.GetExtension(file).Equals(".exr", StringComparison.OrdinalIgnoreCase)
-            || Path.GetExtension(file).Equals(".hdr", StringComparison.OrdinalIgnoreCase);
-        return FromImage(image, generateMipmaps, srgbSampling, alphaSource, preserveHighDynamicRange);
-#endif
     }
 
     /// <summary>
@@ -649,7 +680,7 @@ public sealed class Texture2D : Texture, ISerializable
     /// <summary>
     /// Get the shared instance of a default embedded texture. Returns the same GPU
     /// texture across the whole app callers that need a unique mutable copy should
-    /// call <see cref="FromImage"/>/<see cref="FromStream"/> directly.
+    /// call <see cref="FromRgbaPixels"/>/<see cref="FromStream"/> directly.
     /// </summary>
     public static Texture2D LoadDefault(DefaultTexture texture)
     {
@@ -684,6 +715,15 @@ public sealed class Texture2D : Texture, ISerializable
         };
 
         string resourcePath = $"Assets/Defaults/{fileName}";
+        if (!EmbeddedResources.Exists(resourcePath) &&
+            texture is DefaultTexture.Grid or DefaultTexture.Handle
+                or DefaultTexture.IconCamera or DefaultTexture.IconLight
+                or DefaultTexture.IconAudioSource or DefaultTexture.IconParticleSystem
+                or DefaultTexture.IconDecal)
+        {
+            // Editor-only gizmo/grid icons are omitted from Player runtime builds; fall back to white.
+            return LoadDefault(DefaultTexture.White);
+        }
         using Stream stream = EmbeddedResources.GetStream(resourcePath);
         // 9-slice UI textures must not generate mipmaps (stretched middle bands cause extreme
         // anisotropic UV derivatives that blur borders on isotropic mip selectors) and must clamp.
@@ -701,7 +741,54 @@ public sealed class Texture2D : Texture, ISerializable
 
     internal const string TextureFormatMustBeColor4bError = "The texture's format must be Color4b (RGBA)";
 
-#if XENGINE_MOBILE
+    private static byte[] DecodeEncodedPixels(
+        string encoding,
+        Memory<byte> encodedBytes,
+        uint expectedWidth,
+        uint expectedHeight,
+        TextureImageFormat imageFormat,
+        int expectedByteLength)
+    {
+        if (string.Equals(encoding, "png", StringComparison.OrdinalIgnoreCase))
+        {
+            if (imageFormat != TextureImageFormat.Color4b && imageFormat != TextureImageFormat.Color4bSrgb)
+                throw new InvalidDataException($"PNG texture payload encoding is only supported for RGBA8 textures, not {imageFormat}.");
+
+            byte[] buffer = encodedBytes.ToArray();
+            ImageResult decoded = ImageResult.FromMemory(buffer, ColorComponents.RedGreenBlueAlpha);
+            if ((uint)decoded.Width != expectedWidth || (uint)decoded.Height != expectedHeight)
+                throw new InvalidDataException($"Decoded PNG texture dimensions {decoded.Width}x{decoded.Height} do not match metadata {expectedWidth}x{expectedHeight}.");
+            if (decoded.Data.Length != expectedByteLength)
+                throw new InvalidDataException($"Decoded PNG texture length {decoded.Data.Length} does not match expected {expectedByteLength} bytes.");
+            return decoded.Data;
+        }
+
+        if (string.Equals(encoding, "brotli", StringComparison.OrdinalIgnoreCase))
+        {
+            byte[] output = new byte[expectedByteLength];
+            if (System.IO.Compression.BrotliDecoder.TryDecompress(encodedBytes.Span, output, out int written) &&
+                written == expectedByteLength)
+            {
+                return output;
+            }
+            using var input = new MemoryStream(encodedBytes.ToArray(), writable: false);
+            using var brotli = new System.IO.Compression.BrotliStream(input, System.IO.Compression.CompressionMode.Decompress);
+            int total = 0;
+            while (total < output.Length)
+            {
+                int n = brotli.Read(output, total, output.Length - total);
+                if (n == 0)
+                    break;
+                total += n;
+            }
+            if (total != expectedByteLength)
+                throw new InvalidDataException($"Decoded Brotli texture length {total} does not match expected {expectedByteLength} bytes.");
+            return output;
+        }
+
+        throw new InvalidDataException($"Unsupported serialized Texture2D DataEncoding '{encoding}'.");
+    }
+
     private static void FlipRows(byte[] pixels, int width, int height)
     {
         int stride = checked(width * 4);
@@ -715,7 +802,20 @@ public sealed class Texture2D : Texture, ISerializable
             Buffer.BlockCopy(row, 0, pixels, bottom, stride);
         }
     }
-#endif
+
+    private static void FlipRowsFloat(float[] pixels, int width, int height)
+    {
+        int stride = checked(width * 4);
+        var row = new float[stride];
+        for (int y = 0; y < height / 2; y++)
+        {
+            int top = y * stride;
+            int bottom = (height - 1 - y) * stride;
+            Array.Copy(pixels, top, row, 0, stride);
+            Array.Copy(pixels, bottom, pixels, top, stride);
+            Array.Copy(row, 0, pixels, bottom, stride);
+        }
+    }
 
     #endregion
 }

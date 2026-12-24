@@ -109,10 +109,10 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
 
     private bool HasUserKeywords() => _userKeywords != null && _userKeywords.Count != 0;
 
-    /// <summary>The render queue from which a material draws in the transparent bucket, as in Unity.</summary>
+    /// <summary>The render queue from which a material draws in the transparent bucket.</summary>
     public const int TransparentQueueStart = 2500;
 
-    /// <summary>Unity's material render queue. −1 leaves the bucket to the shader: its passes keep their
+    /// <summary>The material render queue. −1 leaves the bucket to the shader: its passes keep their
     /// own tags, and a material whose <see cref="SurfaceTypeProperty"/> is Transparent draws in the transparent
     /// bucket. Any other value sorts the shader's opaque and transparent passes by that queue instead (0–2499
     /// opaque: Geometry 2000, AlphaTest 2450; 2500 and up transparent: Transparent 3000, Overlay 4000).</summary>
@@ -127,10 +127,10 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
         set { EnsureNotDisposed(); _renderQueue = value >= 0 ? value : -1; MarkDirty(); }
     }
 
-    /// <summary>The shader property holding Unity's Surface Type (0 Opaque, 1 Transparent).</summary>
+    /// <summary>The shader property holding the material surface type (0 Opaque, 1 Transparent).</summary>
     public const string SurfaceTypeProperty = "_Surface";
 
-    /// <summary>The shader property that turns shadow casting off for a material (Unity's "Cast Shadows" surface option).</summary>
+    /// <summary>The shader property that turns shadow casting off for a material (the "Cast Shadows" surface option).</summary>
     public const string CastShadowsProperty = "_CastShadows";
     // The two lookups below are cached against the uniform-state hash, so the render loop does not search the
     // property dictionary per object per frame.
@@ -589,7 +589,7 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
         name == "_MainTex" ? "_MainTex" + ShaderProperty.ScaleOffsetSuffix : name + ShaderProperty.ScaleOffsetSuffix;
 
     // The engine's own shaders (Default/Unlit, Default/Standard, …) keep the main texture's tiling and
-    // offset in the float2 pair _Tiling / _Offset rather than in Unity's float4 _MainTex_ST. For a shader
+    // offset in the float2 pair _Tiling / _Offset rather than in the float4 _MainTex_ST convention. For a shader
     // that declares the pair and not _MainTex_ST, the scale and offset of the main texture read and write
     // the pair, so one API serves both layouts.
     private const string TilingProperty = "_Tiling", OffsetProperty = "_Offset";
@@ -618,12 +618,12 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
 
     private bool StoresTilingPair(string name) => UsesTilingPair(name) && !_properties.HasVector4(TextureScaleOffsetKey(name));
 
-    /// <summary>The property that holds the tiling of the texture property <paramref name="name"/>: Unity's
-    /// <c>&lt;name&gt;_ST</c>, or <c>_Tiling</c> for a shader that uses the engine's float2 pair.</summary>
+    /// <summary>The property that holds the tiling of the texture property <paramref name="name"/>: the
+    /// conventional <c>&lt;name&gt;_ST</c>, or <c>_Tiling</c> for a shader that uses the engine's float2 pair.</summary>
     public string TextureScaleField(string name) => StoresTilingPair(name) ? TilingProperty : TextureScaleOffsetKey(name);
 
-    /// <summary>The property that holds the offset of the texture property <paramref name="name"/>: Unity's
-    /// <c>&lt;name&gt;_ST</c>, or <c>_Offset</c> for a shader that uses the engine's float2 pair.</summary>
+    /// <summary>The property that holds the offset of the texture property <paramref name="name"/>: the
+    /// conventional <c>&lt;name&gt;_ST</c>, or <c>_Offset</c> for a shader that uses the engine's float2 pair.</summary>
     public string TextureOffsetField(string name) => StoresTilingPair(name) ? OffsetProperty : TextureScaleOffsetKey(name);
 
     private Float4 GetScaleOffset(string name)
@@ -891,7 +891,7 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
         }
     }
 
-    /// <summary>Unity's <c>Material.HasProperty</c>: true when the material's shader declares a property
+    /// <summary>True when the material's shader declares a property
     /// named <paramref name="name"/>, whether or not the material ever set it. UI runtimes probe a custom
     /// material this way to learn whether it carries their clip and stencil properties.</summary>
     public bool HasProperty(string name) => FindShaderProperty(name) != null;

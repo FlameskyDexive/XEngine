@@ -351,6 +351,24 @@ public class Mesh : EngineObject, ISerializable
     internal Float4[] BoneWeightsForEngine { get { EnsureNotDisposed(); return boneWeights ?? []; } }
     internal BlendShape[] BlendShapesForEngine { get { EnsureNotDisposed(); return _blendShapes; } }
 
+    /// <summary>
+    /// Returns engine-owned CPU vertex/index streams for offline/editor baking (e.g. DotRecast
+    /// NavMesh rasterization) without requiring public <see cref="isReadable"/> on every static FBX.
+    /// </summary>
+    internal bool TryGetBakeGeometry(out Float3[] outVertices, out uint[] outIndices)
+    {
+        if (IsDisposed || vertices is not { Length: > 0 } v || indices is not { Length: >= 3 } idx)
+        {
+            outVertices = [];
+            outIndices = [];
+            return false;
+        }
+
+        outVertices = v;
+        outIndices = idx;
+        return true;
+    }
+
     /// <summary>Configures the imported mesh's public CPU read/write access without dropping
     /// engine-owned backing streams used by rendering and device recreation.</summary>
     internal void SetReadWriteEnabled(bool enabled)

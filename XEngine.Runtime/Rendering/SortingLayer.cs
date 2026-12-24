@@ -35,7 +35,7 @@ public struct SortingLayerEntry : IEquatable<SortingLayerEntry>
 }
 
 /// <summary>
-/// Unity-compatible 2D mask interaction mode for <see cref="SpriteRenderer"/> and other 2D renderers.
+/// 2D mask interaction mode for <see cref="SpriteRenderer"/> and other 2D renderers.
 /// </summary>
 public enum SpriteMaskInteraction
 {
@@ -115,7 +115,7 @@ public readonly struct RenderableSortKey
 }
 
 /// <summary>
-/// Project-wide named 2D sorting layer registry (Unity-compatible API).
+/// Project-wide named 2D sorting layer registry.
 /// Layer <c>0</c> is always <c>"Default"</c>. Any unregistered raw integer ID falls back to
 /// its own integer value as its order so legacy numeric layer indices continue working seamlessly.
 /// </summary>

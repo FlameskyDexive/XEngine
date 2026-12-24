@@ -103,6 +103,14 @@ internal sealed unsafe class D3D12CommandTranslator
     // Cleared when the frame uniform arena resets or when global uniforms mutate.
     private readonly Dictionary<(long SnapshotId, int ShaderId, string BlockName), D3D12TransientUniformBinding> _frameMaterialCbCache = new(128);
     private bool _usingPersistentFrameArena;
+    private D3D12TransientUniformBinding _cachedLightingCb;
+    private bool _cachedLightingValid;
+    private D3D12TransientUniformBinding _cachedShadowsCb;
+    private bool _cachedShadowsValid;
+    private D3D12TransientUniformBinding _cachedReflectionProbesCb;
+    private bool _cachedReflectionProbesValid;
+    private D3D12TransientUniformBinding _cachedLightCookiesCb;
+    private bool _cachedLightCookiesValid;
 
     private D3D12SubmissionResources? _submissionTransientResources;
     private ID3D12Resource? _transientUniformArena;
@@ -118,6 +126,10 @@ internal sealed unsafe class D3D12CommandTranslator
         _standardShadowsDirty = true;
         _standardReflectionProbesDirty = true;
         _standardLightCookiesDirty = true;
+        _cachedLightingValid = false;
+        _cachedShadowsValid = false;
+        _cachedReflectionProbesValid = false;
+        _cachedLightCookiesValid = false;
         _materialUniformsDirty = true;
         _frameMaterialCbCache.Clear();
     }
@@ -141,8 +153,15 @@ internal sealed unsafe class D3D12CommandTranslator
         _transientUniformArenaPtr = null;
         _usingPersistentFrameArena = false;
         _frameMaterialCbCache.Clear();
+        _cachedLightingValid = false;
+        _cachedShadowsValid = false;
+        _cachedReflectionProbesValid = false;
+        _cachedLightCookiesValid = false;
         _transientBufferUploadArena = null;
         _transientBufferUploadArenaOffset = 0;
+        _transientBufferUploadArenaSize = 0;
+        _transientBufferUploadArenaPtr = null;
+        _usingPersistentFrameUploadArena = false;
         // Both call sites coincide with a command-list Reset, so tracked list state resets too.
         ResetTrackedListState();
     }
@@ -173,6 +192,8 @@ internal sealed unsafe class D3D12CommandTranslator
         _lastPipelineState = null;
         _lastRootSignature = null;
         _lastTopology = unchecked((Vortice.Direct3D.PrimitiveTopology)(-1));
+        _boundSrvHeap = null;
+        _boundSamplerHeap = null;
         InvalidateTrackedGraphicsRootBindings();
         InvalidateTrackedInputAssembly();
         InvalidateTrackedRenderTargets();
@@ -238,6 +259,9 @@ internal sealed unsafe class D3D12CommandTranslator
     }
     private ID3D12Resource? _transientBufferUploadArena;
     private ulong _transientBufferUploadArenaOffset;
+    private ulong _transientBufferUploadArenaSize;
+    private byte* _transientBufferUploadArenaPtr;
+    private bool _usingPersistentFrameUploadArena;
 
     public D3D12CommandTranslator(D3D12GraphicsDevice device)
     {
@@ -272,19 +296,49 @@ internal sealed unsafe class D3D12CommandTranslator
         _materialShader = null;
         _instanceMaterialOverrides = null;
         _materialUniformsDirty = true;
-        _standardLightingDirty = true;
-        _standardShadowsDirty = true;
-        _standardReflectionProbesDirty = true;
-        _standardLightCookiesDirty = true;
         _texturesDirty = true;
         _hasDirectTextureOverrides = false;
         _lastTextureLayout = null;
         _submissionTransientResources = transientResources;
         if (!preserveUniformArena)
             ResetTransientArenas();
+        if (preserveUniformArena && _cachedLightingValid)
+        {
+            _transientUniformBuffers["StandardLighting"] = _cachedLightingCb;
+            _standardLightingDirty = false;
+        }
+        else
+        {
+            _standardLightingDirty = true;
+        }
+        if (preserveUniformArena && _cachedShadowsValid)
+        {
+            _transientUniformBuffers["StandardShadows"] = _cachedShadowsCb;
+            _standardShadowsDirty = false;
+        }
+        else
+        {
+            _standardShadowsDirty = true;
+        }
+        if (preserveUniformArena && _cachedReflectionProbesValid)
+        {
+            _transientUniformBuffers["StandardReflectionProbes"] = _cachedReflectionProbesCb;
+            _standardReflectionProbesDirty = false;
+        }
+        else
+        {
+            _standardReflectionProbesDirty = true;
+        }
+        if (preserveUniformArena && _cachedLightCookiesValid)
+        {
+            _transientUniformBuffers["StandardLightCookies"] = _cachedLightCookiesCb;
+            _standardLightCookiesDirty = false;
+        }
+        else
+        {
+            _standardLightCookiesDirty = true;
+        }
         _currentComputeShader = null;
-        _boundSrvHeap = null;
-        _boundSamplerHeap = null;
         GraphicsBuffer? globalUniforms = Rendering.GlobalUniforms.GetBuffer();
         if (globalUniforms is { Handle: not 0 })
             _uniformBuffers["GlobalUniforms"] = globalUniforms;
@@ -1314,6 +1368,58 @@ internal sealed unsafe class D3D12CommandTranslator
         };
     }
 
+    private ID3D12Resource AllocateUploadStaging(ulong uploadSize, ulong alignment, out ulong uploadOffset, out byte* mappedBase, out bool needsUnmap)
+    {
+        ulong alignedOffset = (_transientBufferUploadArenaOffset + alignment - 1) / alignment * alignment;
+        if (_transientBufferUploadArena != null && alignedOffset + uploadSize <= _transientBufferUploadArenaSize)
+        {
+            uploadOffset = alignedOffset;
+            _transientBufferUploadArenaOffset = alignedOffset + uploadSize;
+            mappedBase = _transientBufferUploadArenaPtr;
+            needsUnmap = false;
+            return _transientBufferUploadArena;
+        }
+
+        if (!_usingPersistentFrameUploadArena
+            && uploadSize <= D3D12GraphicsDevice.PersistentFrameBufferUploadArenaSize
+            && _device.TryGetFrameBufferUploadArena(out ID3D12Resource frameArena, out byte* framePtr, out ulong frameSize))
+        {
+            _transientBufferUploadArena = frameArena;
+            _transientBufferUploadArenaPtr = framePtr;
+            _transientBufferUploadArenaSize = frameSize;
+            _transientBufferUploadArenaOffset = uploadSize;
+            _usingPersistentFrameUploadArena = true;
+            uploadOffset = 0;
+            mappedBase = framePtr;
+            needsUnmap = false;
+            return frameArena;
+        }
+
+        if (uploadSize > TransientBufferUploadArenaSize)
+        {
+            ID3D12Resource dedicated = _device.CreateCommittedBuffer(uploadSize, HeapType.Upload, ResourceStates.GenericRead);
+            _submissionTransientResources!.Add(dedicated);
+            uploadOffset = 0;
+            mappedBase = dedicated.Map<byte>(0);
+            needsUnmap = true;
+            return dedicated;
+        }
+
+        ID3D12Resource freshArena = _device.CreateCommittedBuffer(
+            TransientBufferUploadArenaSize,
+            HeapType.Upload,
+            ResourceStates.GenericRead);
+        _submissionTransientResources!.Add(freshArena);
+        _transientBufferUploadArena = freshArena;
+        _transientBufferUploadArenaSize = TransientBufferUploadArenaSize;
+        _transientBufferUploadArenaPtr = freshArena.Map<byte>(0);
+        _transientBufferUploadArenaOffset = uploadSize;
+        uploadOffset = 0;
+        mappedBase = _transientBufferUploadArenaPtr;
+        needsUnmap = false;
+        return freshArena;
+    }
+
     private void RecordBufferUpload(
         ID3D12GraphicsCommandList list,
         ID3D12Resource destination,
@@ -1327,33 +1433,7 @@ internal sealed unsafe class D3D12CommandTranslator
 
         const ulong alignment = 16;
         ulong uploadSize = (ulong)data.Length;
-        ulong alignedSize = (uploadSize + alignment - 1) / alignment * alignment;
-        ID3D12Resource upload;
-        ulong uploadOffset;
-        if (alignedSize > TransientBufferUploadArenaSize)
-        {
-            upload = _device.CreateCommittedBuffer(uploadSize, HeapType.Upload, ResourceStates.GenericRead);
-            _submissionTransientResources!.Add(upload);
-            uploadOffset = 0;
-        }
-        else
-        {
-            if (_transientBufferUploadArena == null ||
-                _transientBufferUploadArenaOffset + alignedSize > TransientBufferUploadArenaSize)
-            {
-                _transientBufferUploadArena = _device.CreateCommittedBuffer(
-                    TransientBufferUploadArenaSize,
-                    HeapType.Upload,
-                    ResourceStates.GenericRead);
-                _submissionTransientResources!.Add(_transientBufferUploadArena);
-                _transientBufferUploadArenaOffset = 0;
-            }
-            upload = _transientBufferUploadArena;
-            uploadOffset = _transientBufferUploadArenaOffset;
-            _transientBufferUploadArenaOffset += alignedSize;
-        }
-
-        byte* mapped = upload.Map<byte>(0);
+        ID3D12Resource upload = AllocateUploadStaging(uploadSize, alignment, out ulong uploadOffset, out byte* mapped, out bool needsUnmap);
         try
         {
             fixed (byte* source = data)
@@ -1361,7 +1441,8 @@ internal sealed unsafe class D3D12CommandTranslator
         }
         finally
         {
-            upload.Unmap(0);
+            if (needsUnmap)
+                upload.Unmap(0);
         }
 
         list.ResourceBarrierTransition(destination, before, ResourceStates.CopyDest);
@@ -1792,30 +1873,30 @@ internal sealed unsafe class D3D12CommandTranslator
 
         uint rowPitch = (rowSize + 255u) & ~255u;
         ulong uploadSize = checked((ulong)rowPitch * height);
-        ID3D12Resource upload = _device.CreateCommittedBuffer(uploadSize, HeapType.Upload, ResourceStates.GenericRead);
-        _submissionTransientResources!.Add(upload);
-
-        byte* mapped = upload.Map<byte>(0);
+        // D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT = 512 bytes.
+        ID3D12Resource upload = AllocateUploadStaging(uploadSize, 512, out ulong uploadOffset, out byte* mapped, out bool needsUnmap);
         try
         {
+            byte* dstBase = mapped + uploadOffset;
             fixed (byte* source = data)
             {
                 for (uint row = 0; row < height; row++)
                 {
                     byte* sourceRow = source + row * rowSize;
-                    byte* destinationRow = mapped + row * rowPitch;
+                    byte* destinationRow = dstBase + row * rowPitch;
                     System.Buffer.MemoryCopy(sourceRow, destinationRow, rowPitch, rowSize);
                 }
             }
         }
         finally
         {
-            upload.Unmap(0);
+            if (needsUnmap)
+                upload.Unmap(0);
         }
 
         var footprint = new PlacedSubresourceFootPrint
         {
-            Offset = 0,
+            Offset = uploadOffset,
             Footprint = new SubresourceFootPrint(resource.Format, width, height, 1, rowPitch),
         };
         ResourceStates previousState = resource.State;
@@ -3013,7 +3094,10 @@ internal sealed unsafe class D3D12CommandTranslator
 
             Rendering.StandardLightingUniformsData data = Rendering.MaterialUniformPacking.PackStandardLighting();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
-            _transientUniformBuffers["StandardLighting"] = AllocateTransientUniform(bytes);
+            D3D12TransientUniformBinding binding = AllocateTransientUniform(bytes);
+            _transientUniformBuffers["StandardLighting"] = binding;
+            _cachedLightingCb = binding;
+            _cachedLightingValid = true;
             _standardLightingDirty = false;
             return;
         }
@@ -3031,7 +3115,10 @@ internal sealed unsafe class D3D12CommandTranslator
 
             Rendering.StandardShadowsUniformsData data = Rendering.MaterialUniformPacking.PackStandardShadows();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
-            _transientUniformBuffers["StandardShadows"] = AllocateTransientUniform(bytes);
+            D3D12TransientUniformBinding binding = AllocateTransientUniform(bytes);
+            _transientUniformBuffers["StandardShadows"] = binding;
+            _cachedShadowsCb = binding;
+            _cachedShadowsValid = true;
             _standardShadowsDirty = false;
             return;
         }
@@ -3049,7 +3136,10 @@ internal sealed unsafe class D3D12CommandTranslator
 
             Rendering.StandardReflectionProbesUniformsData data = Rendering.MaterialUniformPacking.PackStandardReflectionProbes();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
-            _transientUniformBuffers["StandardReflectionProbes"] = AllocateTransientUniform(bytes);
+            D3D12TransientUniformBinding binding = AllocateTransientUniform(bytes);
+            _transientUniformBuffers["StandardReflectionProbes"] = binding;
+            _cachedReflectionProbesCb = binding;
+            _cachedReflectionProbesValid = true;
             _standardReflectionProbesDirty = false;
             return;
         }
@@ -3067,7 +3157,10 @@ internal sealed unsafe class D3D12CommandTranslator
 
             Rendering.StandardLightCookiesUniformsData data = Rendering.MaterialUniformPacking.PackStandardLightCookies();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
-            _transientUniformBuffers["StandardLightCookies"] = AllocateTransientUniform(bytes);
+            D3D12TransientUniformBinding binding = AllocateTransientUniform(bytes);
+            _transientUniformBuffers["StandardLightCookies"] = binding;
+            _cachedLightCookiesCb = binding;
+            _cachedLightCookiesValid = true;
             _standardLightCookiesDirty = false;
             return;
         }
