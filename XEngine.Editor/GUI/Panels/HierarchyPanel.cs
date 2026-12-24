@@ -8,6 +8,7 @@ using XEngine.Editor.GUI.Popups;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
 using XEngine.Runtime;
+using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
 using XEngine.Rosetta;
 using XEngine.Vector;
@@ -2464,6 +2465,10 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
         var asset = Runtime.AssetDatabase.Get(payload.AssetGuid);
         if (asset == null) return;
 
+        if (asset is Texture2D && payload.TryResolveReference(typeof(Sprite), out Guid spriteGuid)
+            && Runtime.AssetDatabase.Get(spriteGuid) is Sprite singleSprite)
+            asset = singleSprite;
+
         string name = System.IO.Path.GetFileNameWithoutExtension(payload.AssetName);
 
         // Model files import as PrefabAsset (prowl-sync M4.1) — the PrefabAsset branch below
@@ -2487,6 +2492,7 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
             go.Transform.Position = position;
             var renderer = go.AddComponent<SpriteRenderer>();
             renderer.Sprite = sprite;
+            renderer.DrawMode = sprite.HasBorder ? SpriteDrawMode.Sliced : SpriteDrawMode.Simple;
             scene.Add(go);
             if (parent != null) go.SetParent(parent);
             Selection.Select(go);

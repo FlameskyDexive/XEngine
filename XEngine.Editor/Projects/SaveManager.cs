@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 
 using XEngine.Editor.Core;
+using XEngine.Editor.Inspector;
 using XEngine.OrigamiUI;
 using XEngine.Rosetta;
 using XEngine.Runtime;
@@ -56,8 +57,9 @@ public static class SaveManager
     {
         _saveRequestedThisFrame = false;
 
-        // Ctrl+S shortcut
-        if (ShortcutManager.IsPressed("Global/Save"))
+        // The focused Sprite Editor handles Save on its own surface, even when already clean.
+        if (ShortcutManager.IsPressed("Global/Save")
+            && !(DockSpace.FocusedPanel is SpriteEditorWindow sprite && sprite.OwnsSaveShortcut()))
         {
             if (Application.IsPlaying)
             {

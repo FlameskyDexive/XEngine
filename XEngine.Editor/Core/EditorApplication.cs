@@ -3731,10 +3731,40 @@ public partial class EditorApplication : Game
         if (ReferenceEquals(_subscribedAssetBackend, backend))
             return;
         if (_subscribedAssetBackend != null)
+        {
             _subscribedAssetBackend.OnAssetsImported -= OnAssetsImportedRefreshViewports;
+            _subscribedAssetBackend.AssetsPublished -= RefreshSpriteImages;
+        }
         _subscribedAssetBackend = backend;
         if (_subscribedAssetBackend != null)
+        {
             _subscribedAssetBackend.OnAssetsImported += OnAssetsImportedRefreshViewports;
+            _subscribedAssetBackend.AssetsPublished += RefreshSpriteImages;
+        }
+    }
+
+    // Canvas caches the vertices (including border offsets and UVs) across repaints.
+    // Rebuild only images whose sprite was replaced, after the new family is resident.
+    private static void RefreshSpriteImages(IReadOnlyDictionary<Guid, EngineObject?> changes)
+    {
+        if (Runtime.Resources.Scene.Current is not { IsDisposed: false } scene) return;
+        bool spritesChanged = false;
+        foreach (var value in changes.Values)
+        {
+            if (value is Runtime.Resources.Sprite or null) { spritesChanged = true; break; }
+        }
+        if (!spritesChanged) return;
+
+        // XGUI graphics can submit through CanvasRenderer without an entry in the legacy render tree.
+        foreach (var canvas in Runtime.UI.CanvasRegistry.GetCanvases(scene))
+        {
+            foreach (var component in canvas.GameObject.GetComponentsInChildren(typeof(Runtime.UI.ISelectableSpriteGraphic), includeInactive: true))
+            {
+                if (component is Runtime.UI.UIBehaviour ui && component is Runtime.UI.ISelectableSpriteGraphic image
+                    && changes.ContainsKey(image.Sprite.AssetID))
+                    ui.MarkDirty(Runtime.UI.UIDirtyFlags.Vertices | Runtime.UI.UIDirtyFlags.Material);
+            }
+        }
     }
 
     private void OnAssetsImportedRefreshViewports(string[] _)

@@ -991,6 +991,13 @@ public class EditorCamera : IDisposable
             any = true;
         }
 
+        if (go.GetComponent<SpriteRenderer>() is { } renderer && renderer.Sprite.Res != null)
+        {
+            var bounds = renderer.WorldBounds;
+            Encapsulate(ref min, ref max, bounds.Min, bounds.Max);
+            any = true;
+        }
+
         // UI lives on RectTransforms, not MeshRenderers. Overlay canvases are shown in world space
         // in the Scene view, so framing has to use that same mapping or F / Hierarchy double-click
         // would orbit a 0.5-unit point at the transform origin while the canvas is 13 units across.

@@ -5,6 +5,8 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 
 using ImageMagick;
 
@@ -796,6 +798,18 @@ public class SpriteSliceData
 
     /// <summary>9-slice border in pixels (Left, Top, Right, Bottom).</summary>
     public Float4 Border = default;
+
+    // Both previews and the imported sprite use the same bottom-left origin.
+    internal Float2 PivotIn(PivotUnitMode unit)
+    {
+        if (Alignment == SpriteAlignment.Custom && unit == PivotUnit) return CustomPivot;
+        Float2 size = new(Math.Max(1, Rect.Width), Math.Max(1, Rect.Height));
+        if (Alignment == SpriteAlignment.Custom)
+            return unit == PivotUnitMode.Pixels ? CustomPivot * size : CustomPivot / size;
+
+        Float2 preset = Sprite.PivotFromAlignment(Alignment);
+        return unit == PivotUnitMode.Pixels ? preset * size : preset;
+    }
 }
 
 /// <summary>
@@ -816,8 +830,8 @@ public class SpriteImportSettings
     /// <summary>Named secondary maps (e.g. "_NormalMap") applied to every sprite in this texture.</summary>
     public Dictionary<string, AssetRef<Texture2D>> SecondaryTextures = new();
 
-    // Slicing-tool state (editor convenience; the importer only reads Slices).
     public SpriteSlicingTool SlicingTool = SpriteSlicingTool.GridBySize;
+    // Also supplies the single-sprite preset until its first slice exists.
     public SpriteAlignment GeneratedPivot = SpriteAlignment.Center;
     public Int2 GridCellSize = new(16, 16);
     public Int2 GridCellCount = new(4, 4);
@@ -864,13 +878,19 @@ public static class TextureSpriteMeta
 
     /// <summary>Loads the sprite settings for a texture by GUID.</summary>
     public static SpriteImportSettings Load(Guid textureGuid)
+        => Load(textureGuid, out _);
+
+    internal static SpriteImportSettings Load(Guid textureGuid, out string? source)
     {
+        source = null;
         try
         {
             string abs = AbsolutePath(textureGuid);
             string metaPath = MetaFile.GetMetaPath(abs);
             if (!File.Exists(metaPath)) return new SpriteImportSettings();
-            return ReadFrom(MetaFile.Read(metaPath).Settings);
+            var settings = MetaFile.Read(metaPath).Settings;
+            source = ComputeSpriteHash(settings);
+            return ReadFrom(settings);
         }
         catch
         {
@@ -878,33 +898,61 @@ public static class TextureSpriteMeta
         }
     }
 
-    /// <summary>Writes the sprite settings into a texture's <c>.meta</c> and reimports it. A sprite mode
-    /// makes the texture a sprite: its type goes on record with it, unless another type already is.</summary>
-    public static void Save(Guid textureGuid, SpriteImportSettings s)
+    // Keep the type with the sprite block so a stale window can't undo a change of texture type.
+    // Other importer settings may change while the window is open.
+    internal static string? ComputeSpriteHash(EchoObject? settings)
     {
-        string abs = AbsolutePath(textureGuid);
-        string metaPath = MetaFile.GetMetaPath(abs);
-
-        MetaFileData meta = File.Exists(metaPath)
-            ? MetaFile.Read(metaPath)
-            : MetaFile.CreateNew(nameof(TextureImporter));
-
-        meta.Settings ??= EchoObject.NewCompound();
-        WriteInto(meta.Settings, s);
-        if (s.Mode != SpriteMode.None)
-        {
-            bool otherType = meta.Settings.TryGet("textureType", out EchoObject? stored) && stored != null
-                && stored.IntValue != (int)TextureImportType.Default;
-            if (!otherType) meta.Settings["textureType"] = new EchoObject((int)TextureImportType.Sprite);
-        }
-        MetaFile.Write(metaPath, meta);
-        EditorAssetBackend.Instance?.Reimport(textureGuid);
+        if (settings == null) return null;
+        string type = settings.TryGet("textureType", out var value) ? value.WriteToString() : "";
+        string data = settings.TryGet(Key, out var sprite) ? sprite.WriteToString() : "";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(type + data)));
     }
 
-    private static string AbsolutePath(Guid textureGuid)
+    /// <summary>Writes the sprite settings into a texture's <c>.meta</c> and reimports it.</summary>
+    public static void Save(Guid textureGuid, SpriteImportSettings s)
     {
-        string rel = EditorAssetBackend.Instance?.GuidToPath(textureGuid) ?? "";
-        return Path.Combine(Project.Current.AssetsPath, rel);
+        Write(textureGuid, s, MetaFile.GetMetaPath(AbsolutePath(textureGuid)));
+        Reimport(textureGuid);
+    }
+
+    internal static EchoObject Write(Guid textureGuid, SpriteImportSettings s, string metaPath, SpriteEditTarget? draft = null)
+    {
+        if (Project.Current == null || !metaPath.StartsWith(Project.Current.AssetsPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Only textures in the project's Assets folder can be edited.");
+        var meta = MetaFile.Read(metaPath);
+        if (meta.Guid != textureGuid)
+            throw new InvalidDataException("Texture metadata no longer matches the selected asset.");
+        if (draft != null && draft.SavedSpriteHash != ComputeSpriteHash(meta.Settings))
+            throw new InvalidOperationException("Sprite settings changed on disk. Revert to reload them before applying.");
+
+        meta.Settings ??= EchoObject.NewCompound();
+        if (s.Mode != SpriteMode.None)
+        {
+            var type = TextureImporter.ResolveImportType(meta.Settings);
+            // A pending Inspector conversion must take effect when Apply is clicked here first.
+            if (draft != null && type != TextureImportType.Sprite)
+                TextureImportDefaults.Apply(meta.Settings, TextureImportType.Sprite);
+            else if (type == TextureImportType.Default)
+                meta.Settings["textureType"] = new EchoObject((int)TextureImportType.Sprite);
+        }
+        WriteInto(meta.Settings, s);
+        MetaFile.Write(metaPath, meta);
+        if (draft != null) draft.SavedSpriteHash = ComputeSpriteHash(meta.Settings);
+        return meta.Settings;
+    }
+
+    internal static void Reimport(Guid textureGuid)
+    {
+        var result = EditorAssetBackend.Instance!.ReimportWithResult(textureGuid);
+        if (result.Status != AssetReimportStatus.Imported)
+            throw new InvalidOperationException("Sprite settings saved. Reimport failed: " + (result.Error ?? result.Status.ToString()));
+    }
+
+    internal static string AbsolutePath(Guid textureGuid)
+    {
+        if (EditorAssetBackend.Instance?.TryGetSourcePath(textureGuid, out string path) != true)
+            throw new FileNotFoundException("The source texture is missing.");
+        return path;
     }
 }
 
@@ -917,14 +965,14 @@ public sealed class SpriteEditTarget
 {
     public Guid TextureGuid;
     public SpriteImportSettings Settings = new();
+    internal string? SavedSpriteHash;
     /// <summary>True when the settings differ from what's on disk (i.e. a Save &amp; Reimport is pending).</summary>
     public bool Dirty;
 }
 
 /// <summary>
 /// Holds one live <see cref="SpriteEditTarget"/> per texture so the texture inspector and the Sprite Editor
-/// window edit the same <see cref="SpriteImportSettings"/> instance. The Sprite Editor just mutates it and
-/// flags it dirty; the inspector owns the actual "Save &amp; Reimport" (persist to <c>.meta</c> + reimport).
+/// window edit the same <see cref="SpriteImportSettings"/> instance. Either can apply the shared edits.
 /// </summary>
 public static class SpriteEditRegistry
 {
@@ -935,11 +983,8 @@ public static class SpriteEditRegistry
     {
         if (!_targets.TryGetValue(textureGuid, out SpriteEditTarget? t))
         {
-            t = new SpriteEditTarget
-            {
-                TextureGuid = textureGuid,
-                Settings = TextureSpriteMeta.Load(textureGuid),
-            };
+            t = new SpriteEditTarget { TextureGuid = textureGuid };
+            t.Settings = TextureSpriteMeta.Load(textureGuid, out t.SavedSpriteHash);
             _targets[textureGuid] = t;
         }
         return t;
@@ -964,7 +1009,7 @@ public static class SpriteEditRegistry
     {
         if (_targets.TryGetValue(textureGuid, out SpriteEditTarget? t))
         {
-            t.Settings = TextureSpriteMeta.Load(textureGuid);
+            t.Settings = TextureSpriteMeta.Load(textureGuid, out t.SavedSpriteHash);
             t.Dirty = false;
         }
     }
@@ -1199,7 +1244,7 @@ public static class SpriteBuilder
             if (s.Slices.Count > 0) return new List<SpriteSliceData> { s.Slices[0] };
             return new List<SpriteSliceData>
             {
-                new() { Name = baseName, Rect = new SpriteRect(0, 0, texW, texH), Alignment = SpriteAlignment.Center }
+                new() { Name = baseName, Rect = new SpriteRect(0, 0, texW, texH), Alignment = s.GeneratedPivot }
             };
         }
         return s.Slices;
@@ -1212,7 +1257,7 @@ public static class SpriteBuilder
             Name = slice.Name,
             Texture = tex, // implicit AssetRef<Texture2D>; carries the texture's AssetID
             Rect = slice.Rect,
-            Pivot = ResolvePivot(slice),
+            Pivot = slice.PivotIn(PivotUnitMode.Normalized),
             PixelsPerUnit = s.PixelsPerUnit,
             Border = slice.Border,
             SecondaryTextures = new Dictionary<string, AssetRef<Texture2D>>(s.SecondaryTextures),
@@ -1231,20 +1276,6 @@ public static class SpriteBuilder
         }
 
         return sprite;
-    }
-
-    private static Float2 ResolvePivot(SpriteSliceData slice)
-    {
-        if (slice.Alignment != SpriteAlignment.Custom)
-            return Sprite.PivotFromAlignment(slice.Alignment);
-
-        if (slice.PivotUnit == PivotUnitMode.Pixels)
-        {
-            float w = Math.Max(1, slice.Rect.Width);
-            float h = Math.Max(1, slice.Rect.Height);
-            return new Float2(slice.CustomPivot.X / w, slice.CustomPivot.Y / h);
-        }
-        return slice.CustomPivot;
     }
 
     private static byte[] ExtractRectAlpha(byte[] fullAlpha, int texW, int texH, SpriteRect rect)

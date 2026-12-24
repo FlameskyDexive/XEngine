@@ -37,7 +37,7 @@ internal static class EditorDragFeedback
 
     internal static bool CompatibleReference(DragPayload? payload, Type fieldType) => payload switch
     {
-        AssetDragPayload asset => asset.AssetType != null && fieldType.IsAssignableFrom(asset.AssetType),
+        AssetDragPayload asset => asset.TryResolveReference(fieldType, out _),
         ComponentDragPayload component => fieldType.IsAssignableFrom(component.Component.GetType()),
         GameObjectDragPayload objects when objects.GameObjects.Length > 0 =>
             typeof(GameObject).IsAssignableFrom(fieldType) && fieldType.IsInstanceOfType(objects.GameObjects[0]) || fieldType == typeof(Transform)

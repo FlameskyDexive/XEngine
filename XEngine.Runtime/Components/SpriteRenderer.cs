@@ -82,6 +82,13 @@ public partial class SpriteRenderer : MonoBehaviour
 
     internal PropertyState GetOrCreatePropertyBlockState() => _propertyBlock ??= new PropertyState();
 
+    internal Float2 GetDrawSize(Sprite sprite)
+    {
+        float ppu = sprite.PixelsPerUnit > 0f ? sprite.PixelsPerUnit : 100f;
+        return new(Size.X > 0f ? Size.X : sprite.Rect.Width / ppu,
+                   Size.Y > 0f ? Size.Y : sprite.Rect.Height / ppu);
+    }
+
     /// <summary>World-space axis-aligned bounding box of this sprite (for ray/overlap checks such as foreground fade).</summary>
     public AABB WorldBounds
     {
@@ -91,9 +98,8 @@ public partial class SpriteRenderer : MonoBehaviour
             if (sprite == null || sprite.Rect.Width <= 0 || sprite.Rect.Height <= 0)
                 return new AABB(Transform.Position, Transform.Position);
 
-            float ppu = sprite.PixelsPerUnit > 0f ? sprite.PixelsPerUnit : 100f;
-            float w = Size.X > 0f ? Size.X : sprite.Rect.Width / ppu;
-            float h = Size.Y > 0f ? Size.Y : sprite.Rect.Height / ppu;
+            Float2 size = GetDrawSize(sprite);
+            float w = size.X, h = size.Y;
             Float2 pivot = sprite.Pivot;
             float x0 = -pivot.X * w, y0 = -pivot.Y * h;
             float x1 = (1f - pivot.X) * w, y1 = (1f - pivot.Y) * h;
@@ -289,8 +295,8 @@ public partial class SpriteRenderer : MonoBehaviour
         Sprite? sprite = Sprite.Res;
         if (sprite == null) return;
 
-        float ppu = sprite.PixelsPerUnit > 0 ? sprite.PixelsPerUnit : 100f;
-        float w = sprite.Rect.Width / ppu, h = sprite.Rect.Height / ppu;
+        Float2 size = GetDrawSize(sprite);
+        float w = size.X, h = size.Y;
         Float2 pivot = sprite.Pivot;
         float x0 = -pivot.X * w, y0 = -pivot.Y * h, x1 = (1f - pivot.X) * w, y1 = (1f - pivot.Y) * h;
 

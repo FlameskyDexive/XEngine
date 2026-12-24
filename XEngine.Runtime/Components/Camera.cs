@@ -618,7 +618,7 @@ public partial class Camera : MonoBehaviour
         return Float4x4.CreateLookTo(position, Transform.Forward, Transform.Up);
     }
 
-    private Float4x4 GetProjectionMatrix(float aspect)
+    internal Float4x4 GetProjectionMatrix(float aspect)
     {
         if (FieldOfView <= 0)
             FieldOfView = 1f;

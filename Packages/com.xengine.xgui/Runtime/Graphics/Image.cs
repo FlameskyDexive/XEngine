@@ -171,7 +171,7 @@ public class Image : MaskableGraphic, ISelectableSpriteGraphic
         }
         else builder.SetUVRect(Float2.Zero, Float2.One);
 
-        if (_preserveAspect && sprite != null)
+        if (_preserveAspect && sprite != null && Type != ImageType.Sliced)
             rect = FitAspect(rect, sprite.Rect.Width, sprite.Rect.Height);
 
         float ppuScale = EffectivePixelsPerUnitScale;
@@ -205,7 +205,6 @@ public class Image : MaskableGraphic, ISelectableSpriteGraphic
             case ImageType.Sliced when sprite != null && HasBorder(sprite.Border):
             {
                 Float4 border = sprite.Border * ppuScale;
-                ScaleBordersToFit(ref border, rect.Size);
                 Float4 uvBorders = ComputeUvBorders(sprite);
                 builder.AddNineSlice(rect, border, uvBorders, tint, _fillCenter);
                 break;

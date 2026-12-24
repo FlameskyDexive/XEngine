@@ -546,7 +546,7 @@ public partial class DockSpace
         DockNode? node = FindPanelLeaf(Root, panel);
         for (int i = 0; node == null && i < FloatingWindows.Count; i++)
             node = FindPanelLeaf(FloatingWindows[i].Node, panel);
-        if (node?.Tabs == null) return;
+        if (node?.Tabs == null || !panel.CanClose(() => CloseDockTab(panel))) return;
         int index = FindPanelIndex(node, panel);
         DockPanel? closed = node.RemoveTab(index);
         if (closed == null) return;

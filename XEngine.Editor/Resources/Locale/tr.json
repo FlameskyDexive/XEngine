@@ -837,6 +837,7 @@
   "dialog.scene_in_assets": "Assets klasörü içinde bir sahne yolu seçin.",
   "dialog.unsaved_scene": "Kaydedilmemiş Sahne Değişiklikleri",
   "dialog.unsaved_scene_body": "Sahne değiştirmeden önce “{{name}}” değişiklikleri kaydedilsin mi?",
+  "dialog.unsaved_sprite_body": "Sprite Editor’ü kapatmadan önce “{{name}}” üzerindeki değişiklikler kaydedilsin mi?",
   "game.clear_edit_mode": "Düzenleme Modunda Her Kareyi Temizle",
   "game.low_resolution_aspect_ratios": "Düşük Çözünürlüklü En Boy Oranları",
   "game.warn_no_cameras": "Hiç Kamera Render Etmiyorsa Uyar",

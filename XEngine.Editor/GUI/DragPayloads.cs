@@ -8,6 +8,7 @@ using System;
 using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
 using XEngine.Runtime;
+using XEngine.Runtime.Resources;
 
 namespace XEngine.Editor.GUI;
 
@@ -32,6 +33,19 @@ public class AssetDragPayload : EditorDragPayload
     public Guid[] AssetGuids { get; }
     public string[] AssetPaths { get; }
     public bool IsMulti => AssetGuids.Length > 1;
+
+    // A texture with one Sprite is unambiguous even when imported in Multiple mode.
+    // Resolve the GUID without loading the asset while the drag is only hovering.
+    internal bool TryResolveReference(Type fieldType, out Guid guid)
+    {
+        guid = AssetGuid;
+        if (AssetType != null && fieldType.IsAssignableFrom(AssetType)) return true;
+        if (IsMulti || fieldType != typeof(Sprite) || AssetType != typeof(Texture2D) ||
+            EditorAssetBackend.Instance?.GetSubAssets(AssetGuid) is not [var sub] || sub.Type != typeof(Sprite))
+            return false;
+        guid = sub.Guid;
+        return true;
+    }
 
     public AssetDragPayload(Guid guid, string name, Type? type)
         : this(guid, name, type, [guid], [name]) { }

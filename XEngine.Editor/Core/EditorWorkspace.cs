@@ -145,6 +145,9 @@ public sealed class EditorWorkspace
     /// Does not redock into the main layout; panels must be reopened or dragged back.
     /// </summary>
     public bool TryDestroyHost(int id, out int destroyedPanelCount)
+        => TryDestroyHost(id, out destroyedPanelCount, null);
+
+    internal bool TryDestroyHost(int id, out int destroyedPanelCount, Action? retryClose)
     {
         destroyedPanelCount = 0;
         EditorSurfaceHost? host = FindHost(id);
@@ -155,6 +158,15 @@ public sealed class EditorWorkspace
         CollectPanels(host.DockSpace.Root, panels);
         for (int i = 0; i < host.DockSpace.FloatingWindows.Count; i++)
             CollectPanels(host.DockSpace.FloatingWindows[i].Node, panels);
+
+        // Ask before notifying any tab. Cancel must leave the entire window intact.
+        retryClose ??= () =>
+        {
+            if (ReferenceEquals(FindHost(id), host)) TryDestroyHost(id, out _);
+        };
+        foreach (var panel in panels)
+            if (!panel.CanClose(retryClose)) return false;
+
         for (int i = 0; i < panels.Count; i++)
         {
             panels[i].OnClosed();
@@ -174,6 +186,7 @@ public sealed class EditorWorkspace
         ArgumentNullException.ThrowIfNull(panel);
         EditorSurfaceHost? owner = FindOwner(panel);
         if (owner == null) return false;
+        if (!panel.CanClose(() => TryClosePanel(panel))) return false;
         if (!RemovePanel(owner.DockSpace, panel)) return false;
         if (ReferenceEquals(owner.DockSpace.MaximizedPanel, panel))
             owner.DockSpace.RestoreMaximizedPanel();

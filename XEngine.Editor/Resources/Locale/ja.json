@@ -837,6 +837,7 @@
   "dialog.scene_in_assets": "Assets フォルダー内のシーンパスを選択してください。",
   "dialog.unsaved_scene": "未保存のシーン変更",
   "dialog.unsaved_scene_body": "シーンを切り替える前に「{{name}}」への変更を保存しますか？",
+  "dialog.unsaved_sprite_body": "Sprite Editor を閉じる前に「{{name}}」への変更を保存しますか？",
   "game.clear_edit_mode": "編集モードで毎フレームクリア",
   "game.low_resolution_aspect_ratios": "低解像度アスペクト比",
   "game.warn_no_cameras": "レンダリング中のカメラがない場合に警告",

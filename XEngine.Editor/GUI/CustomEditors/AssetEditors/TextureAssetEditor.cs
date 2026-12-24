@@ -202,12 +202,52 @@ public partial class TextureAssetEditor : AssetImporterEditor
                 var meta = MetaFile.Read(metaPath);
                 meta.Settings = settings;
                 MetaFile.Write(metaPath, meta);
+                sprite.SavedSpriteHash = TextureSpriteMeta.ComputeSpriteHash(settings);
                 _settings = null;
                 _dirty = false;
                 _conflictMessage = null;
                 SpriteEditRegistry.ClearDirty(entry.Guid);
                 EditorAssetBackend.Instance?.Reimport(entry.Guid);
             });
+    }
+
+    internal static void ApplySpriteChanges(SpriteEditTarget sprite)
+    {
+        Guid guid = sprite.TextureGuid;
+        string path = MetaFile.GetMetaPath(TextureSpriteMeta.AbsolutePath(guid));
+        var inspector = EditorRegistries.GetAssetEditor(typeof(Texture2D)) as TextureAssetEditor;
+        string? previousHash = ComputeFileHash(path);
+        var saved = TextureSpriteMeta.Write(guid, sprite.Settings, path, sprite);
+
+        // Advance only drafts based on the file we just updated. Unrelated Inspector edits stay pending.
+        if (inspector != null && previousHash != null)
+            inspector.SpriteSaved(guid, previousHash, ComputeFileHash(path), saved);
+
+        TextureSpriteMeta.Reimport(guid);
+        sprite.Dirty = false;
+    }
+
+    private void SpriteSaved(Guid guid, string previousHash, string? currentHash, EchoObject saved)
+    {
+        if (currentHash == null) return;
+        if (_settings != null && _settingsGuid == guid && ReferenceEquals(_settingsProject, Project.Current)
+            && _loadedMetaHash == previousHash)
+        {
+            _loadedMetaHash = currentHash;
+            _conflictMessage = null;
+            if (_dirty)
+            {
+                _settings["sprite"] = saved["sprite"].Clone();
+                AddDefaults(saved);
+                _dirty = !_settings.Equals(saved);
+            }
+            if (!_dirty) _settings = null;
+        }
+
+        if (_multiSession != null && ReferenceEquals(_multiSession.Project, Project.Current))
+            foreach (var target in _multiSession.Targets)
+                if (target.Guid == guid && target.LoadedMetaHash == previousHash)
+                    target.LoadedMetaHash = currentHash;
     }
 
     private void Load(AssetEntry entry, string metaPath)
@@ -217,16 +257,20 @@ public partial class TextureAssetEditor : AssetImporterEditor
         _conflictMessage = null;
         var meta = MetaFile.Read(metaPath);
         _settings = meta.Settings ?? EchoObject.NewCompound();
-
-        var defaults = new TextureImporter().DefaultSettings();
-        if (defaults != null)
-            foreach (var kvp in defaults.Tags)
-                if (!_settings.TryGet(kvp.Key, out _))
-                    _settings[kvp.Key] = kvp.Value.Clone();
+        AddDefaults(_settings);
 
         _dirty = false;
         _settingsGuid = entry.Guid;
         _settingsProject = Project.Current;
+    }
+
+    private static void AddDefaults(EchoObject settings)
+    {
+        var defaults = new TextureImporter().DefaultSettings();
+        if (defaults != null)
+            foreach (var kvp in defaults.Tags)
+                if (!settings.TryGet(kvp.Key, out _))
+                    settings[kvp.Key] = kvp.Value.Clone();
     }
 
     private void Changed() => _dirty = true;
@@ -357,9 +401,17 @@ public partial class TextureAssetEditor : AssetImporterEditor
                 s.GenerateTightMesh ? 1 : 0, v => { s.GenerateTightMesh = v == 1; sprite.Dirty = true; }),
                 "Type of sprite mesh to generate.");
             if (s.Mode == SpriteMode.Single)
-                EditorGUI.Row(paper, $"{id}_sprite_pivot", "Pivot", () => Popup(paper, $"{id}_sprite_pivot_v", PivotNames,
-                    (int)s.GeneratedPivot is >= 0 and < 9 ? (int)s.GeneratedPivot : 0, v => { s.GeneratedPivot = (SpriteAlignment)v; sprite.Dirty = true; }),
-                    "Sprite pivot point in its localspace. May be used for syncing animation frames of different sizes.");
+            {
+                SpriteAlignment pivot = s.Slices.Count > 0 ? s.Slices[0].Alignment : s.GeneratedPivot;
+                EditorGUI.Row(paper, $"{id}_sprite_pivot", "Pivot", () =>
+                    Origami.Dropdown(paper, $"{id}_sprite_pivot_v", (int)pivot, v =>
+                    {
+                        if (s.Slices.Count > 0) s.Slices[0].Alignment = (SpriteAlignment)v;
+                        else s.GeneratedPivot = (SpriteAlignment)v;
+                        sprite.Dirty = true;
+                    }, PivotNames).Placeholder("Custom").PopupListStyle(EditorTheme.UnityInspectorPopupList).Show(),
+                    "Choose a pivot preset or set exact X and Y coordinates in Sprite Editor.");
+            }
         });
         Origami.Button(paper, $"{id}_sprite_editor", $"{EditorIcons.PenToSquare}  Sprite Editor",
             () => SpriteEditorWindow.OpenFor(sprite.TextureGuid)).Width(UnitValue.Stretch()).Show();

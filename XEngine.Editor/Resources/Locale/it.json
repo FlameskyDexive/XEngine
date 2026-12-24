@@ -837,6 +837,7 @@
   "dialog.scene_in_assets": "Scegli un percorso scena all'interno della cartella Assets.",
   "dialog.unsaved_scene": "Modifiche della scena non salvate",
   "dialog.unsaved_scene_body": "Salvare le modifiche a “{{name}}” prima di cambiare scena?",
+  "dialog.unsaved_sprite_body": "Salvare le modifiche a “{{name}}” prima di chiudere lo Sprite Editor?",
   "game.clear_edit_mode": "Cancella ogni fotogramma in modalità modifica",
   "game.low_resolution_aspect_ratios": "Proporzioni a bassa risoluzione",
   "game.warn_no_cameras": "Avvisa se nessuna camera sta renderizzando",

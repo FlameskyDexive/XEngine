@@ -837,6 +837,7 @@
   "dialog.scene_in_assets": "Wybierz ścieżkę sceny w folderze Assets.",
   "dialog.unsaved_scene": "Niezapisane zmiany w scenie",
   "dialog.unsaved_scene_body": "Zapisać zmiany w scenie „{{name}}” przed przełączeniem?",
+  "dialog.unsaved_sprite_body": "Zapisać zmiany w „{{name}}” przed zamknięciem edytora sprite’ów?",
   "game.clear_edit_mode": "Czyść każdą klatkę w trybie edycji",
   "game.low_resolution_aspect_ratios": "Proporcje w niskiej rozdzielczości",
   "game.warn_no_cameras": "Ostrzegaj, jeśli żadna kamera nie renderuje",

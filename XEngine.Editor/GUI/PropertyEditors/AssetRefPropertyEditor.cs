@@ -193,9 +193,9 @@ public class AssetRefPropertyEditor : PropertyEditor
         if (!paper.IsParentHovered || !DragDrop.IsDropFrameFor(paper)) return;
 
         // Asset drop
-        if (DragDrop.Payload is AssetDragPayload adp && adp.AssetType != null && fieldType.IsAssignableFrom(adp.AssetType))
+        if (DragDrop.Payload is AssetDragPayload adp && adp.TryResolveReference(fieldType, out Guid guid))
         {
-            var droppedAsset = Runtime.AssetDatabase.Get(adp.AssetGuid);
+            var droppedAsset = Runtime.AssetDatabase.Get(guid);
             if (droppedAsset != null)
             {
                 Assign(assetRef, droppedAsset, onChange);

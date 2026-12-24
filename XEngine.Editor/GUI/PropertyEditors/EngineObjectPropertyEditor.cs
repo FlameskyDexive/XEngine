@@ -80,10 +80,10 @@ public class EngineObjectPropertyEditor : PropertyEditor
                 // so assigning an asset here serializes a copy into the scene instead of a
                 // reference. Confirm with the user before committing that copy.
                 var assetDrop = DragDrop.AcceptDrop<AssetDragPayload>(paper.IsParentHovered,
-                    dp => dp.AssetType != null && fieldType.IsAssignableFrom(dp.AssetType));
-                if (assetDrop != null)
+                    dp => dp.TryResolveReference(fieldType, out _));
+                if (assetDrop != null && assetDrop.TryResolveReference(fieldType, out Guid guid))
                 {
-                    var droppedAsset = Runtime.AssetDatabase.Get(assetDrop.AssetGuid);
+                    var droppedAsset = Runtime.AssetDatabase.Get(guid);
                     if (droppedAsset != null)
                         ConfirmAssetCopy(assetDrop.AssetName, droppedAsset, onChange);
                 }

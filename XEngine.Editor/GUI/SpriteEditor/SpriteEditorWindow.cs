@@ -11,6 +11,7 @@ using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
+using XEngine.Rosetta;
 using XEngine.Runtime;
 using XEngine.Runtime.Resources;
 using XEngine.Vector;
@@ -24,7 +25,7 @@ namespace XEngine.Editor.Inspector;
 /// (via <see cref="TextureSpriteMeta"/>). In Multiple mode the canvas is a full authoring surface
 /// (drag to make rects, move/resize, slice); in Single mode there is one fixed full-texture rect and only
 /// the border + pivot are editable. Rects use corner + whole-edge resize handles, green border handles, and
-/// a draggable pivot. All edits are undoable; Save writes the meta and reimports.
+/// a draggable pivot. Apply writes the sprite settings and reimports the texture.
 /// </summary>
 public class SpriteEditorWindow : DockPanel
 {
@@ -32,6 +33,8 @@ public class SpriteEditorWindow : DockPanel
     static void Open() => EditorApplication.Instance?.OpenPanel(typeof(SpriteEditorWindow));
 
     private enum DragMode { None, Create, Move, ResizeRect, MovePivot, MoveBorder }
+    // Matches the component order of SpriteSliceData.Border.
+    private enum BorderSide { None = -1, Left, Top, Right, Bottom }
 
     private const float HandleDraw = 7f;
     private const float HandleHit = 8f;
@@ -45,6 +48,8 @@ public class SpriteEditorWindow : DockPanel
     private AssetRef<Texture2D> _texture;
     private SpriteEditTarget _target = new();
     private SpriteImportSettings _settings => _target.Settings;
+    private string? _applyError;
+    private DialogModal? _closeDialog;
 
     private readonly Canvas2DView _view = new();
     private int _selected = -1;
@@ -57,7 +62,7 @@ public class SpriteEditorWindow : DockPanel
 
     private DragMode _drag = DragMode.None;
     private int _resizeHandle = -1;
-    private int _borderSide = -1;
+    private BorderSide _borderSide = BorderSide.None;
     private Float4 _startRect;
     private Float2 _startContent;
     private Float2 _createStart, _createEnd;
@@ -115,15 +120,80 @@ public class SpriteEditorWindow : DockPanel
         _texture = new AssetRef<Texture2D>(textureGuid);
         _texture.EnsureLoaded();
         _target = SpriteEditRegistry.Get(textureGuid);
-        _selected = -1;
         _needsFrame = true;
-        EnsureSingleSlice();
+        SelectInitialSlice();
     }
 
-    // The Sprite Editor doesn't persist - it edits the shared settings instance and flags it dirty; the
-    // texture inspector's Save & Reimport does the write. Revert reloads the shared instance from disk.
+    public override bool CanClose(Action retryClose)
+    {
+        if (_closeDialog != null && Modal.Contains(_closeDialog)) return false;
+        if (_drag != DragMode.None) DragEnd();
+        if (!_target.Dirty || _textureGuid == Guid.Empty) return true;
+
+        string name = _texture.Res?.Name ?? EditorAssetBackend.Instance?.GuidToPath(_textureGuid) ?? Title;
+        string message = Loc.Get("dialog.unsaved_sprite_body", new { name });
+        var dialog = new DialogModal
+        {
+            Title = "Sprite Editor",
+            Width = 440,
+            DrawContent = paper =>
+            {
+                paper.Box("se_close_message").Height(UnitValue.Auto)
+                    .Text(message, EditorTheme.DefaultFont!).TextColor(EditorTheme.Ink500)
+                    .FontSize(EditorTheme.FontSize).Wrap(XEngine.Scribe.TextWrapMode.Wrap);
+                DrawApplyError(paper);
+            }
+        };
+        void Resolve(bool apply)
+        {
+            if (!Modal.Contains(dialog)) return;
+            if (apply) ApplyChanges();
+            else if (_target.Dirty) SpriteEditRegistry.Reload(_textureGuid);
+            if (_target.Dirty) return;
+            Modal.Remove(dialog);
+            _closeDialog = null;
+            retryClose();
+        }
+        dialog.Button(Loc.Get("dialog.discard_scene"), () => Resolve(false));
+        dialog.Button(Loc.Get("common.cancel"), () => Modal.Remove(dialog));
+        dialog.Button(Loc.Get("inspector.apply"), () => Resolve(true), OrigamiVariant.Primary);
+
+        _closeDialog = dialog;
+        var app = EditorApplication.Instance;
+        Modal.Push(dialog, app?.Workspace.FindOwner(this)?.Paper ?? app?.PaperInstance);
+        return false;
+    }
+
+    internal bool OwnsSaveShortcut()
+    {
+        if (EditorApplication.Instance is not { } app) return ReferenceEquals(DockSpace.FocusedPanel, this);
+        var host = app.Workspace.FindOwner(this);
+        if (host == null || !host.IsPanelVisible(this)) return false;
+        if (host.Id == 0) return ReferenceEquals(DockSpace.FocusedPanel, this);
+
+        // Returning to a detached window via its title bar need not generate a dock tab press.
+        return host.IsNativeFocused && (ReferenceEquals(DockSpace.FocusedPanel, this)
+            || (host.DockSpace.Root.IsLeaf && host.DockSpace.FloatingWindows.Count == 0));
+    }
+
+    private void ApplyChanges()
+    {
+        if (!_target.Dirty || _textureGuid == Guid.Empty) return;
+        try
+        {
+            TextureAssetEditor.ApplySpriteChanges(_target);
+            _applyError = null;
+        }
+        catch (Exception ex)
+        {
+            _applyError = ex.Message;
+            Debug.LogError($"[Sprite Editor] Apply failed for {_texture.Res?.Name}: {ex.Message}");
+        }
+    }
+
     private void RevertChanges()
     {
+        _applyError = null;
         // Register the reload as an undo step, like any other edit (but without Mutate's forced
         // Dirty = true, since Reload already correctly clears it). Without this, the prior Mutate
         // records already on the (global) undo stack are unaware the settings were just reloaded,
@@ -134,7 +204,13 @@ public class SpriteEditorWindow : DockPanel
         EditSnapshot after = Capture();
         Undo.RegisterAction("Revert Sprite Changes", () => Restore(before), () => Restore(after));
 
-        _selected = -1;
+        SelectInitialSlice();
+    }
+
+    private void SelectInitialSlice()
+    {
+        // Multiple mode can also contain a single, full-texture sprite.
+        _selected = _settings.Slices.Count == 1 ? 0 : -1;
         EnsureSingleSlice();
     }
 
@@ -142,10 +218,12 @@ public class SpriteEditorWindow : DockPanel
     private void EnsureSingleSlice()
     {
         if (!IsSingle || _texture.Res is not Texture2D tex) return;
-        var slice = _settings.Slices.Count > 0 ? _settings.Slices[0] : new SpriteSliceData();
+        if (_settings.Slices.Count == 0)
+            _settings.Slices.Add(new SpriteSliceData { Alignment = _settings.GeneratedPivot });
+        var slice = _settings.Slices[0];
         slice.Name = tex.Name;
         slice.Rect = new SpriteRect(0, 0, (int)tex.Width, (int)tex.Height);
-        _settings.Slices = new List<SpriteSliceData> { slice };
+        if (_settings.Slices.Count > 1) _settings.Slices = new List<SpriteSliceData> { slice };
         _selected = 0;
     }
 
@@ -207,6 +285,11 @@ public class SpriteEditorWindow : DockPanel
         if (EditorTheme.DefaultFont == null) return;
         EnsureSingleSlice();
 
+        // Live field edits can be applied without leaving the Border or Pivot input.
+        if (_target.Dirty && _drag == DragMode.None && !Modal.IsOpen && !ContextMenu.IsOpen
+            && EditorSurfaceInput.IsShortcutPressed(paper, "Global/Save") && OwnsSaveShortcut())
+            ApplyChanges();
+
         using (paper.Column("se_root").Width(UnitValue.Stretch()).Height(UnitValue.Stretch()).Enter())
         {
             DrawToolbar(paper);
@@ -226,6 +309,11 @@ public class SpriteEditorWindow : DockPanel
         if (_slicingOpen)
             DrawSlicingPopover(paper);
 
+        if (_closeDialog != null)
+        {
+            if (Modal.Contains(_closeDialog)) return;
+            _closeDialog = null;
+        }
         if ((Input.GetMouseButton(1) || Input.GetMouseButton(2)) && PointerInCanvas(paper))
         {
             _view.PanBy(paper.PointerDelta);
@@ -269,20 +357,23 @@ public class SpriteEditorWindow : DockPanel
                         .Height(ToolbarButtonHeight).Show();
             }
 
-                if (_target.Dirty)
-                    paper.Box("se_dirty").Width(62).Height(ToolbarButtonHeight)
-                        .Text("Unsaved", EditorTheme.DefaultFont!).TextColor(EditorTheme.AccentText)
-                        .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter);
+            if (_target.Dirty)
+                paper.Box("se_dirty").Width(62).Height(ToolbarButtonHeight)
+                    .Text("Unsaved", EditorTheme.DefaultFont!).TextColor(EditorTheme.AccentText)
+                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter);
 
-                Origami.IconButton(paper, "se_frame", EditorIcons.RotateLeft, () =>
-                {
-                    _view.Reset();
-                    _needsFrame = true;
-                }).Width(ToolbarButtonHeight).Height(ToolbarButtonHeight).Tooltip("Frame texture").Show();
+            Origami.IconButton(paper, "se_frame", EditorIcons.RotateLeft, () =>
+            {
+                _view.Reset();
+                _needsFrame = true;
+            }).Width(ToolbarButtonHeight).Height(ToolbarButtonHeight).Tooltip("Frame texture").Show();
 
-                paper.Box("se_spacer").Width(UnitValue.Stretch());
+            paper.Box("se_spacer").Width(UnitValue.Stretch());
 
             Origami.Button(paper, "se_revert", "Revert", RevertChanges).Ghost().Disabled(!_target.Dirty)
+                .Height(ToolbarButtonHeight).Show();
+            Origami.Button(paper, "se_apply", "Apply", ApplyChanges)
+                .Disabled(!_target.Dirty || _textureGuid == Guid.Empty)
                 .Height(ToolbarButtonHeight).Show();
         }
     }
@@ -370,19 +461,35 @@ public class SpriteEditorWindow : DockPanel
 
     private void DrawCanvas(Paper paper)
     {
+        PaperCursor cursor = HoverCursor(paper, out BorderSide hoveredBorder, out bool hoveredPivot);
         using (paper.Box("se_canvas").Width(UnitValue.Stretch()).Height(UnitValue.Stretch())
             .BackgroundColor(System.Drawing.Color.FromArgb(255, 24, 25, 29)).Clip()
-            .Cursor(HoverCursor(paper))
+            .Cursor(cursor)
             .OnScroll(e =>
             {
                 float factor = e.Delta > 0 ? Canvas2DView.ZoomStep : 1f / Canvas2DView.ZoomStep;
                 _view.ZoomBy(factor, e.RelativePosition);
                 ClampPan();
             })
-            .OnClick(_ => ClickSelect(paper))
-            .OnDragStart(_ => DragStart(paper))
-            .OnDragging(_ => DragUpdate(paper))
-            .OnDragEnd(_ => DragEnd())
+            // A one-pixel edit can be smaller than Paper's drag threshold. Capture
+            // the guide or pivot on press and include the final move on release.
+            .OnPress(e =>
+            {
+                if (!hoveredPivot && hoveredBorder == BorderSide.None) return;
+                _drag = hoveredPivot ? DragMode.MovePivot : DragMode.MoveBorder;
+                _borderSide = hoveredBorder;
+                _startContent = ContentAt(e.PointerPosition);
+                _dragBefore = Capture();
+                _dragChanged = false;
+            })
+            .OnClick(e => ClickSelect(e.PointerPosition))
+            .OnDragStart(e => DragStart(e.StartPosition))
+            .OnDragging(e => DragUpdate(e.PointerPosition))
+            .OnRelease(e =>
+            {
+                if (_drag is DragMode.MoveBorder or DragMode.MovePivot) DragUpdate(e.PointerPosition);
+                DragEnd();
+            })
             .OnPostLayout((handle, rect) =>
             {
                 _cvX = (float)rect.Min.X; _cvY = (float)rect.Min.Y;
@@ -396,7 +503,21 @@ public class SpriteEditorWindow : DockPanel
                 }
 
                 paper.Draw(ref handle, (canvas, r) =>
-                    DrawContent(canvas, (float)r.Min.X, (float)r.Min.Y, (float)r.Size.X, (float)r.Size.Y));
+                {
+                    BorderSide active = _drag == DragMode.MoveBorder ? _borderSide : hoveredBorder;
+                    DrawContent(canvas, (float)r.Min.X, (float)r.Min.Y, (float)r.Size.X, (float)r.Size.Y, active);
+                    if (!Valid(_selected)) return;
+                    var slice = _settings.Slices[_selected];
+                    if (active != BorderSide.None)
+                        DrawReadout(canvas, paper.PointerPos, $"{active}  {slice.Border[(int)active]:0.##} px");
+                    else if (hoveredPivot || _drag == DragMode.MovePivot)
+                    {
+                        Float2 p = slice.PivotIn(slice.PivotUnit);
+                        DrawReadout(canvas, paper.PointerPos, slice.PivotUnit == PivotUnitMode.Pixels
+                            ? $"Pivot  X {p.X:0.###}   Y {p.Y:0.###} px"
+                            : $"Pivot  X {p.X:0.#####}   Y {p.Y:0.#####}");
+                    }
+                });
             })
             .Enter())
         {
@@ -405,11 +526,7 @@ public class SpriteEditorWindow : DockPanel
 
     // --- Coordinate helpers ----------------------------------------------------------
 
-    private Float2 ContentAt(Paper paper)
-    {
-        Float2 p = paper.PointerPos;
-        return _view.CanvasToContent(new Float2(p.X - _cvX, p.Y - _cvY));
-    }
+    private Float2 ContentAt(Float2 pointer) => _view.CanvasToContent(pointer - new Float2(_cvX, _cvY));
 
     private Float2 ScreenOf(Float2 content) => new Float2(_cvX, _cvY) + _view.ContentToCanvas(content);
 
@@ -433,19 +550,10 @@ public class SpriteEditorWindow : DockPanel
     private static Float2 ClampContent(Float2 c, int texW, int texH)
         => new(Math.Clamp(c.X, 0, texW), Math.Clamp(c.Y, 0, texH));
 
-    private Float2 NormalizedPivot(SpriteSliceData s)
+    private static Float2 PivotContent(SpriteSliceData s, int texH)
     {
-        if (s.Alignment != SpriteAlignment.Custom)
-            return Sprite.PivotFromAlignment(s.Alignment);
-        if (s.PivotUnit == PivotUnitMode.Pixels)
-            return new Float2(s.CustomPivot.X / Math.Max(1, s.Rect.Width), s.CustomPivot.Y / Math.Max(1, s.Rect.Height));
-        return s.CustomPivot;
-    }
-
-    private Float2 PivotContent(SpriteSliceData s, int texH)
-    {
-        Float2 n = NormalizedPivot(s);
-        return new Float2(s.Rect.X + n.X * s.Rect.Width, texH - (s.Rect.Y + n.Y * s.Rect.Height));
+        Float2 p = s.PivotIn(PivotUnitMode.Pixels);
+        return new Float2(s.Rect.X + p.X, texH - (s.Rect.Y + p.Y));
     }
 
     // Handle content positions. Corners: 0=TL,2=TR,4=BR,6=BL. Edge-mids (for hit math): 1,3,5,7.
@@ -461,64 +569,60 @@ public class SpriteEditorWindow : DockPanel
         _ => new Float2(dr.X, dr.Y + dr.W * 0.5f),
     };
 
-    // Green border-handle positions along each edge (side: 0=L,1=R,2=T,3=B), inset by the current border.
-    private static Float2 BorderHandleContent(Float4 dr, Float4 b, int side) => side switch
+    private static Float2 BorderHandleContent(Float4 dr, Float4 b, BorderSide side) => side switch
     {
-        0 => new Float2(dr.X + b.X, dr.Y + dr.W * 0.5f),          // Left
-        1 => new Float2(dr.X + dr.Z - b.Z, dr.Y + dr.W * 0.5f),   // Right
-        2 => new Float2(dr.X + dr.Z * 0.5f, dr.Y + b.Y),          // Top
-        _ => new Float2(dr.X + dr.Z * 0.5f, dr.Y + dr.W - b.W),   // Bottom
+        BorderSide.Left => new Float2(dr.X + b.X, dr.Y + dr.W * 0.5f),
+        BorderSide.Top => new Float2(dr.X + dr.Z * 0.5f, dr.Y + b.Y),
+        BorderSide.Right => new Float2(dr.X + dr.Z - b.Z, dr.Y + dr.W * 0.5f),
+        _ => new Float2(dr.X + dr.Z * 0.5f, dr.Y + dr.W - b.W),
     };
+
+    private static bool HorizontalDrag(BorderSide side) => side is BorderSide.Left or BorderSide.Right;
+
+    private static BorderSide Opposite(BorderSide side) => side switch
+    {
+        BorderSide.Left => BorderSide.Right,
+        BorderSide.Top => BorderSide.Bottom,
+        BorderSide.Right => BorderSide.Left,
+        _ => BorderSide.Top,
+    };
+
+    private static float MaxInset(SpriteSliceData s, BorderSide side)
+    {
+        int span = HorizontalDrag(side) ? s.Rect.Width : s.Rect.Height;
+        return MathF.Max(0, span - s.Border[(int)Opposite(side)]);
+    }
 
     // --- Interaction -----------------------------------------------------------------
 
-    private void ClickSelect(Paper paper)
+    private void ClickSelect(Float2 pointer)
     {
         if (_drag != DragMode.None || IsSingle) return;
         if (_texture.Res is not Texture2D tex) return;
-        _selected = HitBody(ContentAt(paper), (int)tex.Height);
+        _selected = HitBody(ContentAt(pointer), (int)tex.Height);
     }
 
-    private void DragStart(Paper paper)
+    private void DragStart(Float2 pointer)
     {
+        if (_drag is DragMode.MoveBorder or DragMode.MovePivot) return;
         if (_texture.Res is not Texture2D tex) { _drag = DragMode.None; return; }
         int texW = (int)tex.Width, texH = (int)tex.Height;
-        Float2 content = ContentAt(paper);
-        Float2 pointer = paper.PointerPos;
+        Float2 content = ContentAt(pointer);
 
         _dragBefore = Capture();
         _dragChanged = false;
 
-        if (Valid(_selected))
+        if (!IsSingle && Valid(_selected))
         {
             SpriteSliceData s = _settings.Slices[_selected];
-
-            if (Dist(ScreenOf(PivotContent(s, texH)), pointer) <= PivotHit)
+            int corner = HitCorner(pointer, s.Rect, texH);
+            int handle = corner >= 0 ? corner : HitEdge(pointer, s.Rect, texH);
+            if (handle >= 0)
             {
-                if (s.Alignment != SpriteAlignment.Custom)
-                {
-                    s.CustomPivot = Sprite.PivotFromAlignment(s.Alignment);
-                    s.PivotUnit = PivotUnitMode.Normalized;
-                    s.Alignment = SpriteAlignment.Custom;
-                }
-                _drag = DragMode.MovePivot;
+                _drag = DragMode.ResizeRect;
+                _resizeHandle = handle;
+                _startRect = DisplayRect(s.Rect, texH);
                 return;
-            }
-
-            int bside = HitBorderHandle(pointer, s, texH);
-            if (bside >= 0) { _drag = DragMode.MoveBorder; _borderSide = bside; return; }
-
-            if (!IsSingle)
-            {
-                int corner = HitCorner(pointer, s.Rect, texH);
-                int handle = corner >= 0 ? corner : HitEdge(pointer, s.Rect, texH);
-                if (handle >= 0)
-                {
-                    _drag = DragMode.ResizeRect;
-                    _resizeHandle = handle;
-                    _startRect = DisplayRect(s.Rect, texH);
-                    return;
-                }
             }
         }
 
@@ -538,11 +642,11 @@ public class SpriteEditorWindow : DockPanel
         _drag = DragMode.Create;
     }
 
-    private void DragUpdate(Paper paper)
+    private void DragUpdate(Float2 pointer)
     {
         if (_texture.Res is not Texture2D tex) return;
         int texW = (int)tex.Width, texH = (int)tex.Height;
-        Float2 content = ContentAt(paper);
+        Float2 content = ContentAt(pointer);
 
         switch (_drag)
         {
@@ -577,33 +681,42 @@ public class SpriteEditorWindow : DockPanel
                 break;
             }
 
-            case DragMode.MovePivot when Valid(_selected):
+            case DragMode.MovePivot when Valid(_selected) && _dragBefore != null:
             {
                 SpriteSliceData s = _settings.Slices[_selected];
-                SpriteRect rc = s.Rect;
-                float normX = (content.X - rc.X) / Math.Max(1, rc.Width);
-                float normY = ((texH - content.Y) - rc.Y) / Math.Max(1, rc.Height);
-                s.CustomPivot = s.PivotUnit == PivotUnitMode.Pixels
-                    ? new Float2(normX * rc.Width, normY * rc.Height)
-                    : new Float2(normX, normY);
-                _dragChanged = true;
+                SpriteSliceData before = _dragBefore.Slices[_selected];
+                Float2 start = before.PivotIn(before.PivotUnit);
+                Float2 delta = content - _startContent;
+                delta.Y = -delta.Y;
+                if (before.PivotUnit == PivotUnitMode.Pixels)
+                    delta = new Float2(MathF.Round(delta.X), MathF.Round(delta.Y));
+                else
+                    delta /= new Float2(Math.Max(1, before.Rect.Width), Math.Max(1, before.Rect.Height));
+                _dragChanged = delta != Float2.Zero;
+                s.Alignment = _dragChanged ? SpriteAlignment.Custom : before.Alignment;
+                s.CustomPivot = _dragChanged ? start + delta : before.CustomPivot;
                 break;
             }
 
-            case DragMode.MoveBorder when Valid(_selected):
+            case DragMode.MoveBorder when Valid(_selected) && _dragBefore != null:
             {
                 SpriteSliceData s = _settings.Slices[_selected];
-                Float4 dr = DisplayRect(s.Rect, texH);
-                Float4 b = s.Border;
-                switch (_borderSide)
+                SpriteSliceData before = _dragBefore.Slices[_selected];
+                Float2 delta = content - _startContent;
+                float offset = HorizontalDrag(_borderSide) ? delta.X : delta.Y;
+                if (_borderSide is BorderSide.Right or BorderSide.Bottom) offset = -offset;
+                // Coincident guides share a handle. The first movement separates the
+                // guide on that side, then the drag stays attached to it.
+                if (!_dragChanged && offset > 0 && before.Border[(int)_borderSide] == MaxInset(before, _borderSide))
                 {
-                    case 0: b.X = Math.Clamp(content.X - dr.X, 0, dr.Z - b.Z); break;
-                    case 1: b.Z = Math.Clamp(dr.X + dr.Z - content.X, 0, dr.Z - b.X); break;
-                    case 2: b.Y = Math.Clamp(content.Y - dr.Y, 0, dr.W - b.W); break;
-                    default: b.W = Math.Clamp(dr.Y + dr.W - content.Y, 0, dr.W - b.Y); break;
+                    _borderSide = Opposite(_borderSide);
+                    offset = -offset;
                 }
-                s.Border = b;
-                _dragChanged = true;
+                int index = (int)_borderSide;
+                float start = before.Border[index];
+                float inset = MathF.Round(start + offset, MidpointRounding.AwayFromZero);
+                s.Border[index] = offset == 0 ? start : Math.Clamp(inset, 0, MaxInset(before, _borderSide));
+                _dragChanged = s.Border[index] != start;
                 break;
             }
         }
@@ -653,6 +766,7 @@ public class SpriteEditorWindow : DockPanel
         }
 
         _drag = DragMode.None;
+        _borderSide = BorderSide.None;
         _dragChanged = false;
         _dragBefore = null;
     }
@@ -693,13 +807,44 @@ public class SpriteEditorWindow : DockPanel
         return -1;
     }
 
-    private int HitBorderHandle(Float2 pointer, SpriteSliceData s, int texH)
+    private BorderSide HitBorder(Float2 pointer, SpriteSliceData s, int texH)
     {
         Float4 dr = DisplayRect(s.Rect, texH);
-        for (int side = 0; side < 4; side++)
-            if (Dist(ScreenOf(BorderHandleContent(dr, s.Border, side)), pointer) <= HandleHit)
-                return side;
-        return -1;
+        Float2 tl = ScreenOf(HandleContent(dr, 0)), br = ScreenOf(HandleContent(dr, 4));
+        BorderSide handle = BorderSide.None, line = BorderSide.None;
+        float handleDistance = HandleHit, lineDistance = EdgeHit;
+        for (BorderSide side = BorderSide.Left; side <= BorderSide.Bottom; side++)
+        {
+            if (s.Border[(int)side] == 0 && MaxInset(s, side) == 0) continue;
+            Float2 p = ScreenOf(BorderHandleContent(dr, s.Border, side));
+            float distance = Dist(p, pointer);
+            if (distance <= handleDistance)
+            {
+                handle = side;
+                handleDistance = distance;
+            }
+
+            // In Multiple mode the outer edges resize the sprite. Keep zero borders
+            // accessible from the green squares without taking over those edges.
+            if (!IsSingle && s.Border[(int)side] <= 0) continue;
+            bool horizontal = HorizontalDrag(side);
+            if (horizontal ? !Between(pointer.Y, tl.Y, br.Y) : !Between(pointer.X, tl.X, br.X)) continue;
+            float gap = MathF.Abs(horizontal ? pointer.X - p.X : pointer.Y - p.Y);
+            if (gap <= lineDistance)
+            {
+                line = side;
+                lineDistance = gap;
+            }
+        }
+        if (handle != BorderSide.None) return handle;
+        if (!IsSingle && line != BorderSide.None)
+        {
+            float edgeX = MathF.Min(MathF.Abs(pointer.X - tl.X), MathF.Abs(pointer.X - br.X));
+            float edgeY = MathF.Min(MathF.Abs(pointer.Y - tl.Y), MathF.Abs(pointer.Y - br.Y));
+            if (MathF.Min(edgeX, edgeY) <= lineDistance || HitCorner(pointer, s.Rect, texH) >= 0)
+                return BorderSide.None;
+        }
+        return line;
     }
 
     private static bool Between(float v, float a, float b) => v >= MathF.Min(a, b) - EdgeHit && v <= MathF.Max(a, b) + EdgeHit;
@@ -721,8 +866,10 @@ public class SpriteEditorWindow : DockPanel
     }
 
     // OS cursor shape for whatever the pointer is over (or the active drag).
-    private PaperCursor HoverCursor(Paper paper)
+    private PaperCursor HoverCursor(Paper paper, out BorderSide hoveredBorder, out bool hoveredPivot)
     {
+        hoveredBorder = BorderSide.None;
+        hoveredPivot = false;
         if (_texture.Res is not Texture2D tex || !PointerInCanvas(paper)) return PaperCursor.Default;
         int texH = (int)tex.Height;
         Float2 pointer = paper.PointerPos;
@@ -733,18 +880,21 @@ public class SpriteEditorWindow : DockPanel
                 DragMode.MovePivot => PaperCursor.Grabbing,
                 DragMode.Move => PaperCursor.ResizeAll,
                 DragMode.Create => PaperCursor.Crosshair,
-                DragMode.MoveBorder => _borderSide is 0 or 1 ? PaperCursor.ResizeHorizontal : PaperCursor.ResizeVertical,
+                DragMode.MoveBorder => HorizontalDrag(_borderSide) ? PaperCursor.ResizeHorizontal : PaperCursor.ResizeVertical,
                 DragMode.ResizeRect => ResizeCursor(_resizeHandle),
                 _ => PaperCursor.Default,
             };
 
+        if (_slicingOpen) return PaperCursor.Default;
         if (Valid(_selected))
         {
             SpriteSliceData s = _settings.Slices[_selected];
-            if (Dist(ScreenOf(PivotContent(s, texH)), pointer) <= PivotHit) return PaperCursor.Grab;
+            hoveredPivot = Dist(ScreenOf(PivotContent(s, texH)), pointer) <= PivotHit;
+            if (hoveredPivot) return PaperCursor.Grab;
 
-            int bside = HitBorderHandle(pointer, s, texH);
-            if (bside >= 0) return bside is 0 or 1 ? PaperCursor.ResizeHorizontal : PaperCursor.ResizeVertical;
+            hoveredBorder = HitBorder(pointer, s, texH);
+            if (hoveredBorder != BorderSide.None)
+                return HorizontalDrag(hoveredBorder) ? PaperCursor.ResizeHorizontal : PaperCursor.ResizeVertical;
 
             if (!IsSingle)
             {
@@ -757,8 +907,7 @@ public class SpriteEditorWindow : DockPanel
 
         if (!IsSingle)
         {
-            Float2 content = _view.CanvasToContent(new Float2(pointer.X - _cvX, pointer.Y - _cvY));
-            return HitBody(content, texH) >= 0 ? PaperCursor.ResizeAll : PaperCursor.Crosshair;
+            return HitBody(ContentAt(pointer), texH) >= 0 ? PaperCursor.ResizeAll : PaperCursor.Crosshair;
         }
         return PaperCursor.Default;
     }
@@ -773,7 +922,7 @@ public class SpriteEditorWindow : DockPanel
 
     // --- Drawing ---------------------------------------------------------------------
 
-    private void DrawContent(Canvas canvas, float ox, float oy, float ow, float oh)
+    private void DrawContent(Canvas canvas, float ox, float oy, float ow, float oh, BorderSide active)
     {
         DrawCheckerboard(canvas, ox, oy, ow, oh);
 
@@ -798,16 +947,19 @@ public class SpriteEditorWindow : DockPanel
 
         for (int i = 0; i < _settings.Slices.Count; i++)
         {
-            Float4 dr = DisplayRect(_settings.Slices[i].Rect, texH);
+            SpriteSliceData slice = _settings.Slices[i];
+            Float4 dr = DisplayRect(slice.Rect, texH);
             Float2 tl = ScreenOf(new Float2(dr.X, dr.Y));
             StrokeRectShadowed(canvas, tl.X, tl.Y, dr.Z * _view.Zoom, dr.W * _view.Zoom);
+            if (i != _selected)
+                DrawBorders(canvas, dr, slice.Border, false, BorderSide.None);
         }
 
         if (_drag == DragMode.Create)
             DrawCreatePreview(canvas);
 
         if (Valid(_selected))
-            DrawSelectionOverlays(canvas, _settings.Slices[_selected], texH);
+            DrawSelectionOverlays(canvas, _settings.Slices[_selected], texH, active);
     }
 
     private void DrawCreatePreview(Canvas canvas)
@@ -823,51 +975,87 @@ public class SpriteEditorWindow : DockPanel
         StrokeRectShadowed(canvas, tl.X, tl.Y, sw, sh);
     }
 
-    private void DrawSelectionOverlays(Canvas canvas, SpriteSliceData s, int texH)
+    private void DrawBorders(Canvas canvas, Float4 dr, Float4 border, bool selected, BorderSide active)
     {
+        bool enabled = border.X > 0 || border.Y > 0 || border.Z > 0 || border.W > 0;
+        if (!enabled && !selected) return;
+
         var white = new Color32(255, 255, 255, 255);
         var shadow = new Color32(0, 0, 0, 180);
         var green = new Color32(90, 220, 130, 255);
-        var accent = ToC32(EditorTheme.Purple400);
+        Float2 tl = ScreenOf(HandleContent(dr, 0)), br = ScreenOf(HandleContent(dr, 4));
+        for (BorderSide side = BorderSide.Left; side <= BorderSide.Bottom; side++)
+        {
+            Float2 p = ScreenOf(BorderHandleContent(dr, border, side));
+            bool hot = side == active;
+            if (enabled)
+            {
+                canvas.SetStrokeColor(hot ? new Color32(140, 255, 175, 255) : green);
+                canvas.SetStrokeWidth(hot ? 2f : 1f);
+                canvas.BeginPath();
+                if (HorizontalDrag(side)) { canvas.MoveTo(p.X, tl.Y); canvas.LineTo(p.X, br.Y); }
+                else { canvas.MoveTo(tl.X, p.Y); canvas.LineTo(br.X, p.Y); }
+                canvas.Stroke();
+            }
+            // Keep the grips available to drag the first inset from zero.
+            if (selected) DrawHandleSquare(canvas, p, hot ? white : green, shadow);
+        }
+    }
 
+    private void DrawSelectionOverlays(Canvas canvas, SpriteSliceData s, int texH, BorderSide active)
+    {
         Float4 dr = DisplayRect(s.Rect, texH);
-
-        // Corner handles (resize) - Multiple mode only.
+        DrawBorders(canvas, dr, s.Border, true, active);
         if (!IsSingle)
         {
+            var white = new Color32(255, 255, 255, 255);
+            var shadow = new Color32(0, 0, 0, 180);
             foreach (int i in s_corners)
                 DrawHandleSquare(canvas, ScreenOf(HandleContent(dr, i)), white, shadow);
         }
 
-        // Border lines + green border handles.
-        DrawBorderLines(canvas, dr, s.Border, green);
-        for (int side = 0; side < 4; side++)
-            DrawHandleSquare(canvas, ScreenOf(BorderHandleContent(dr, s.Border, side)), green, shadow);
-
-        // Pivot.
         Float2 pv = ScreenOf(PivotContent(s, texH));
-        canvas.CircleFilled(pv.X + 1, pv.Y + 1, PivotRadius, shadow);
-        canvas.CircleFilled(pv.X, pv.Y, PivotRadius, accent);
-        canvas.SetStrokeColor(white);
-        canvas.SetStrokeWidth(1.5f);
-        canvas.BeginPath();
-        canvas.MoveTo(pv.X - PivotRadius, pv.Y); canvas.LineTo(pv.X + PivotRadius, pv.Y);
-        canvas.MoveTo(pv.X, pv.Y - PivotRadius); canvas.LineTo(pv.X, pv.Y + PivotRadius);
-        canvas.Stroke();
+        if (_drag == DragMode.MovePivot)
+        {
+            Float2 tl = ScreenOf(HandleContent(dr, 0)), br = ScreenOf(HandleContent(dr, 4));
+            canvas.SetStrokeColor(new Color32(110, 195, 255, 190));
+            canvas.SetStrokeWidth(1f);
+            canvas.BeginPath();
+            canvas.MoveTo(tl.X, pv.Y); canvas.LineTo(br.X, pv.Y);
+            canvas.MoveTo(pv.X, tl.Y); canvas.LineTo(pv.X, br.Y);
+            canvas.Stroke();
+        }
+        DrawPivotMarker(canvas, pv);
     }
 
-    private void DrawBorderLines(Canvas canvas, Float4 dr, Float4 b, Color32 green)
+    internal static void DrawPivotMarker(Canvas canvas, Float2 pv)
     {
-        canvas.SetStrokeColor(green);
-        canvas.SetStrokeWidth(1f);
-        Float2 tl = ScreenOf(new Float2(dr.X, dr.Y));
-        float w = dr.Z * _view.Zoom, h = dr.W * _view.Zoom, z = _view.Zoom;
+        // Leave the artwork visible inside the ring for fine alignment.
+        canvas.SetStrokeColor(new Color32(0, 0, 0, 210));
+        canvas.SetStrokeWidth(4f);
         canvas.BeginPath();
-        if (b.X > 0) { float x = tl.X + b.X * z; canvas.MoveTo(x, tl.Y); canvas.LineTo(x, tl.Y + h); }
-        if (b.Z > 0) { float x = tl.X + w - b.Z * z; canvas.MoveTo(x, tl.Y); canvas.LineTo(x, tl.Y + h); }
-        if (b.Y > 0) { float y = tl.Y + b.Y * z; canvas.MoveTo(tl.X, y); canvas.LineTo(tl.X + w, y); }
-        if (b.W > 0) { float y = tl.Y + h - b.W * z; canvas.MoveTo(tl.X, y); canvas.LineTo(tl.X + w, y); }
+        canvas.Circle(pv.X, pv.Y, PivotRadius);
         canvas.Stroke();
+        canvas.SetStrokeColor(new Color32(110, 195, 255, 255));
+        canvas.SetStrokeWidth(2f);
+        canvas.BeginPath();
+        canvas.Circle(pv.X, pv.Y, PivotRadius);
+        canvas.Stroke();
+        canvas.CircleFilled(pv.X, pv.Y, 1f, new Color32(255, 255, 255, 255));
+    }
+
+    private void DrawReadout(Canvas canvas, Float2 pointer, string text)
+    {
+        var font = EditorTheme.DefaultFont!;
+        Float2 size = canvas.MeasureText(text, EditorTheme.FontSize, font);
+        float w = size.X + 14, h = size.Y + 8;
+        float x = pointer.X + 14, y = pointer.Y - h - 12;
+        if (x + w > _cvX + _cvW) x = pointer.X - w - 14;
+        if (y < _cvY) y = pointer.Y + 14;
+        x = Math.Clamp(x, _cvX, _cvX + MathF.Max(0, _cvW - w));
+        y = Math.Clamp(y, _cvY, _cvY + MathF.Max(0, _cvH - h));
+        canvas.RoundedRectFilled(x, y, w, h, 4f, new Color32(20, 24, 28, 240));
+        canvas.DrawText(text, x + 7, y + 4, new Color32(155, 255, 185, 255), EditorTheme.FontSize, font);
     }
 
     private static void DrawHandleSquare(Canvas canvas, Float2 p, Color32 fill, Color32 shadow)
@@ -909,13 +1097,22 @@ public class SpriteEditorWindow : DockPanel
     private void DrawSidebar(Paper paper, float windowHeight, float windowWidth)
     {
         float sideWidth = Math.Clamp(windowWidth * 0.34f, 240f, 300f);
-        using (paper.Column("se_side").Width(sideWidth).Height(UnitValue.Stretch())
-            .Padding(8).ColBetween(6).Clip().Enter())
+        float sideHeight = Math.Max(1, windowHeight - ToolbarHeight - 1);
+        Origami.ScrollView(paper, "se_side", sideWidth, sideHeight).Padding(8).ColSpacing(6).Body(() =>
         {
+            DrawApplyError(paper);
             DrawAssetSettings(paper);
             if (Valid(_selected))
                 DrawRectSettings(paper, _settings.Slices[_selected]);
-        }
+        });
+    }
+
+    private void DrawApplyError(Paper paper)
+    {
+        if (_target.Dirty && _applyError != null)
+            paper.Box("se_apply_error").Height(UnitValue.Auto)
+                .Text(_applyError, EditorTheme.DefaultFont!).TextColor(EditorTheme.Red400)
+                .FontSize(EditorTheme.FontSizeSmall).Wrap(XEngine.Scribe.TextWrapMode.Wrap);
     }
 
     private void DrawAssetSettings(Paper paper)
@@ -942,56 +1139,105 @@ public class SpriteEditorWindow : DockPanel
         }
     }
 
-    private static void SetPivotUnit(SpriteSliceData s, PivotUnitMode unit)
-    {
-        if (unit == s.PivotUnit) return;
-        float w = Math.Max(1, s.Rect.Width), h = Math.Max(1, s.Rect.Height);
-        s.CustomPivot = unit == PivotUnitMode.Pixels
-            ? new Float2(s.CustomPivot.X * w, s.CustomPivot.Y * h)
-            : new Float2(s.CustomPivot.X / w, s.CustomPivot.Y / h);
-        s.PivotUnit = unit;
-    }
-
     private void DrawRectSettings(Paper paper, SpriteSliceData s)
     {
+        // Reserve space for two numeric fields even in a narrow dock.
+        void SpriteRow(string id, string label, Action draw)
+            => EditorGUI.Row(paper, id, label, draw, labelWidth: 80f);
+
         paper.Box("se_sp1").Height(6);
         Origami.Header(paper, "se_h_rect", IsSingle ? "Sprite" : "Rect Settings").Line().Show();
 
-        EditorGUI.Row(paper, "se_name", "Name", () =>
+        SpriteRow("se_name", "Name", () =>
             Origami.TextField(paper, "se_name_v", s.Name, v => Mutate("Edit Name", () => s.Name = v, true)).Show());
 
         if (!IsSingle)
         {
-            EditorGUI.Row(paper, "se_pos", "Position", () =>
+            SpriteRow("se_pos", "Position", () =>
                 Origami.Int2Field(paper, "se_pos_v", new Int2(s.Rect.X, s.Rect.Y), v =>
                     Mutate("Edit Position", () => { SpriteRect r = s.Rect; r.X = v.X; r.Y = v.Y; s.Rect = r; }, true)).Show());
 
-            EditorGUI.Row(paper, "se_size", "Size", () =>
+            SpriteRow("se_size", "Size", () =>
                 Origami.Int2Field(paper, "se_size_v", new Int2(s.Rect.Width, s.Rect.Height), v =>
                     Mutate("Edit Size", () => { SpriteRect r = s.Rect; r.Width = Math.Max(1, v.X); r.Height = Math.Max(1, v.Y); s.Rect = r; }, true)).Show());
         }
 
-        EditorGUI.Row(paper, "se_align", "Pivot", () =>
-            Origami.EnumDropdown<SpriteAlignment>(paper, "se_align_v", s.Alignment,
-                v => Mutate("Edit Pivot", () => s.Alignment = v)).Show());
-
-        if (s.Alignment == SpriteAlignment.Custom)
+        SpriteRow("se_border", "Border (px)", () =>
         {
-            EditorGUI.Row(paper, "se_punit", "Pivot Unit", () =>
-                Origami.EnumDropdown<PivotUnitMode>(paper, "se_punit_v", s.PivotUnit,
-                    v => Mutate("Edit Pivot Unit", () => SetPivotUnit(s, v))).Show());
+            using (paper.Column("se_border_fields").Height(UnitValue.Auto).ColBetween(2).Enter())
+            {
+                using (paper.Row("se_border_lt").Height(UnitValue.Auto).RowBetween(4).Enter())
+                {
+                    DrawBorderField(paper, s, BorderSide.Left, "L");
+                    DrawBorderField(paper, s, BorderSide.Top, "T");
+                }
+                using (paper.Row("se_border_rb").Height(UnitValue.Auto).RowBetween(4).Enter())
+                {
+                    DrawBorderField(paper, s, BorderSide.Right, "R");
+                    DrawBorderField(paper, s, BorderSide.Bottom, "B");
+                }
+            }
+        });
 
-            EditorGUI.Row(paper, "se_pivot", "Custom Pivot", () =>
-                Origami.Float2Field(paper, "se_pivot_v", s.CustomPivot, v => Mutate("Edit Custom Pivot", () => s.CustomPivot = v, true)).Show());
-        }
+        SpriteRow("se_align", "Pivot", () =>
+            Origami.EnumDropdown(paper, "se_align_v", s.Alignment, alignment =>
+            {
+                if (alignment == s.Alignment) return;
+                Mutate("Edit Pivot", () =>
+                {
+                    if (alignment == SpriteAlignment.Custom) s.CustomPivot = s.PivotIn(s.PivotUnit);
+                    s.Alignment = alignment;
+                });
+            }).ItemHeight(18f).Show());
 
-        EditorGUI.Row(paper, "se_border_lr", "Border L / R", () =>
-            Origami.Float2Field(paper, "se_border_lr_v", new Float2(s.Border.X, s.Border.Z), v =>
-                Mutate("Edit Border", () => { Float4 b = s.Border; b.X = MathF.Max(0, v.X); b.Z = MathF.Max(0, v.Y); s.Border = b; }, true)).Show());
+        SpriteRow("se_punit", "Pivot Unit", () =>
+            Origami.EnumDropdown(paper, "se_punit_v", s.PivotUnit, unit =>
+            {
+                if (unit == s.PivotUnit) return;
+                Mutate("Edit Pivot Unit", () =>
+                {
+                    s.CustomPivot = s.PivotIn(unit);
+                    s.PivotUnit = unit;
+                });
+            }).Show());
 
-        EditorGUI.Row(paper, "se_border_tb", "Border T / B", () =>
-            Origami.Float2Field(paper, "se_border_tb_v", new Float2(s.Border.Y, s.Border.W), v =>
-                Mutate("Edit Border", () => { Float4 b = s.Border; b.Y = MathF.Max(0, v.X); b.W = MathF.Max(0, v.Y); s.Border = b; }, true)).Show());
+        SpriteRow("se_pivot", "Custom Pivot", () =>
+        {
+            using (paper.Row("se_pivot_v").Height(UnitValue.Auto).RowBetween(4).Enter())
+            {
+                DrawPivotField(paper, s, 0, "X");
+                DrawPivotField(paper, s, 1, "Y");
+            }
+        });
+    }
+
+    private void DrawPivotField(Paper paper, SpriteSliceData s, int axis, string label)
+    {
+        Origami.NumericField(paper, $"se_pivot_{label}", s.PivotIn(s.PivotUnit)[axis], value =>
+        {
+            Float2 p = s.PivotIn(s.PivotUnit);
+            if (!float.IsFinite(value) || p[axis] == value) return;
+            p[axis] = value;
+            Mutate($"Edit Pivot {label}", () =>
+            {
+                s.CustomPivot = p;
+                s.Alignment = SpriteAlignment.Custom;
+            }, true);
+        }).DraggableLabel(label, EditorTheme.Ink300, compact: true)
+            .Format(s.PivotUnit == PivotUnitMode.Pixels ? "0.###" : "0.######").SelectAllOnFocus().Show();
+    }
+
+    private void DrawBorderField(Paper paper, SpriteSliceData s, BorderSide side, string label)
+    {
+        int index = (int)side;
+        Origami.NumericField(paper, $"se_border_{label}", s.Border[index], value =>
+        {
+            if (!float.IsFinite(value)) return;
+            float inset = Math.Clamp(value, 0, MaxInset(s, side));
+            if (inset != s.Border[index])
+                Mutate($"Edit {side} Border", () => s.Border[index] = inset, true);
+        }).DraggableLabel(label, EditorTheme.Ink300, compact: true)
+            .Format("0.##").SelectAllOnFocus().Show();
     }
 
     // --- Pan/zoom view -------------------------------------------------------------

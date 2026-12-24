@@ -557,7 +557,7 @@ public static partial class EditorGUI
     public static bool IsCompatibleDragTarget(Type fieldType)
     {
         if (!DragDrop.IsDragging) return false;
-        if (DragDrop.Payload is AssetDragPayload adp && adp.AssetType != null && fieldType.IsAssignableFrom(adp.AssetType))
+        if (DragDrop.Payload is AssetDragPayload adp && adp.TryResolveReference(fieldType, out _))
             return true;
         if (DragDrop.Payload is GameObjectDragPayload &&
             (typeof(GameObject).IsAssignableFrom(fieldType) || typeof(MonoBehaviour).IsAssignableFrom(fieldType)))

@@ -1,6 +1,7 @@
 // This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
 using System.Text.Json.Nodes;
 
 using XEngine.PaperUI;
@@ -40,6 +41,12 @@ public abstract class DockPanel
     /// Restore panel state from a previously serialized blob.
     /// </summary>
     public virtual void RestoreState(JsonObject state) { }
+
+    /// <summary>
+    /// Called before removing a tab or destroying its host. Return false to keep it open.
+    /// After resolving a pending edit, invoke <paramref name="retryClose"/> to request the close again.
+    /// </summary>
+    public virtual bool CanClose(Action retryClose) => true;
 
     /// <summary>
     /// Called once when the user closes this panel's tab, permanently removing it from the dock

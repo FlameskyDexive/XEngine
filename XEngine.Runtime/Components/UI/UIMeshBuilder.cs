@@ -532,6 +532,13 @@ public sealed class UIMeshBuilder
         float y0 = outer.Min.Y, y3 = outer.Max.Y;
         float y1 = y0 + inner.W, y2 = y3 - inner.Y;
 
+        // Only compress the axis that runs out of room. Use a shared seam so a
+        // collapsed center can't leave a gap or overlap due to rounding.
+        if (inner.X + inner.Z > 0 && inner.X + inner.Z >= outer.Size.X)
+            x1 = x2 = x0 + outer.Size.X * (inner.X / (inner.X + inner.Z));
+        if (inner.Y + inner.W > 0 && inner.Y + inner.W >= outer.Size.Y)
+            y1 = y2 = y0 + outer.Size.Y * (inner.W / (inner.Y + inner.W));
+
         float ux0 = 0,           ux3 = 1;
         float ux1 = uvBorders.X, ux2 = 1 - uvBorders.Z;
         float uy0 = 0,           uy3 = 1;

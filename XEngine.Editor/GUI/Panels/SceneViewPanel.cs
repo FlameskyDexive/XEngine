@@ -1207,6 +1207,15 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             overlay.Width = CameraPreviewFrameSize.X;
     }
 
+    private static bool HitRenderer(GameObject go, Ray ray, out float distance)
+    {
+        if (go.GetComponent<MeshRenderer>() is { EnabledInHierarchy: true } mesh && mesh.Raycast(ray, out distance))
+            return true;
+        distance = 0;
+        return go.GetComponent<SpriteRenderer>() is { EnabledInHierarchy: true } sprite
+            && SceneView.Editors.SpriteSceneEditor.Raycast(sprite, ray, out distance);
+    }
+
     internal static GameObject? PickObjectAt(Scene scene, EditorCamera camera, Float2 screenPos, Float2 panelSize)
     {
         var ray = camera.ScreenPointToRay(screenPos, panelSize);
@@ -1219,13 +1228,11 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             if (go.HideFlags.HasFlag(HideFlags.Hide)) continue;
             if (!SceneVisibilityManager.IsPickingEnabledInHierarchy(go)) continue;
 
-            var meshRenderer = go.GetComponent<MeshRenderer>();
-            if (meshRenderer != null && meshRenderer.EnabledInHierarchy && meshRenderer.Raycast(ray, out float dist))
+            if (HitRenderer(go, ray, out float dist) && dist < bestDist)
             {
-                if (dist < bestDist) { bestDist = dist; bestHit = go; }
-                continue;
+                bestDist = dist;
+                bestHit = go;
             }
-
         }
 
         // UI elements aren't visible to MeshRenderer raycasts but should still be selectable from the
@@ -1301,8 +1308,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             if (go.HideFlags.HasFlag(HideFlags.Hide)) continue;
             if (!SceneVisibilityManager.IsPickingEnabledInHierarchy(go)) continue;
 
-            var meshRenderer = go.GetComponent<MeshRenderer>();
-            if (meshRenderer != null && meshRenderer.EnabledInHierarchy && meshRenderer.Raycast(ray, out float dist))
+            if (HitRenderer(go, ray, out float dist))
                 hits.Add((go, dist));
         }
         hits.Sort(static (a, b) => a.dist.CompareTo(b.dist));

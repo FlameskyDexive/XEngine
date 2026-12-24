@@ -282,6 +282,21 @@ internal sealed class EditorSurfaceInput : IDisposable, IClipboardHandler
         return indices;
     }
 
+    // Detached windows receive key transitions on their own Paper, outside the main Input stream.
+    internal static bool IsShortcutPressed(Paper paper, string id)
+    {
+        if (ShortcutManager.IsRebinding || ShortcutManager.GetBinding(id) is not { } binding
+            || !s_keyIndices.TryGetValue((Silk.NET.Input.Key)binding.Key, out int index)
+            || !paper.IsKeyPressed(s_keyBindings[index].PaperKey)) return false;
+
+        bool command = RuntimeUtils.IsMac()
+            ? paper.IsKeyDown(PaperKey.LeftSuper) || paper.IsKeyDown(PaperKey.RightSuper)
+            : paper.IsKeyDown(PaperKey.LeftControl) || paper.IsKeyDown(PaperKey.RightControl);
+        bool shift = paper.IsKeyDown(PaperKey.LeftShift) || paper.IsKeyDown(PaperKey.RightShift);
+        bool alt = paper.IsKeyDown(PaperKey.LeftAlt) || paper.IsKeyDown(PaperKey.RightAlt);
+        return command == binding.Ctrl && shift == binding.Shift && alt == binding.Alt;
+    }
+
     private static KeyBinding[] CreateKeyBindings()
     {
         var bindings = new List<KeyBinding>();

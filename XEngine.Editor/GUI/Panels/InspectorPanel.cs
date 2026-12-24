@@ -1458,7 +1458,7 @@ public partial class InspectorPanel : DockPanel, IScriptReloadCleanup
     }
 
     /// <summary>Renders a Texture2D with a checkerboard backdrop, aspect-fit, optional channel/mip/normal
-    /// transformed surface, and Sprite Multiple sub-rect wireframes.</summary>
+    /// transformed surface, and the single sprite's pivot or multiple sprite outlines.</summary>
     private static void DrawTexturePreview(XEngine.Quill.Canvas canvas, XEngine.Vector.Rect rect,
         Runtime.Resources.Texture2D tex, Runtime.Resources.Texture2D surface, TexturePreviewState state,
         SpriteImportSettings? spriteSettings)
@@ -1498,6 +1498,14 @@ public partial class InspectorPanel : DockPanel, IScriptReloadCleanup
             XEngine.Vector.Spatial.Transform2D.CreateScale(drawW, -drawH));
         canvas.RectFilled(drawX, drawY, drawW, drawH, XEngine.Vector.Color32.FromArgb(255, 255, 255, 255));
         canvas.ClearBrushTexture();
+
+        if (spriteSettings is { Mode: SpriteMode.Single })
+        {
+            var pivot = spriteSettings.Slices.Count > 0
+                ? spriteSettings.Slices[0].PivotIn(PivotUnitMode.Normalized)
+                : Sprite.PivotFromAlignment(spriteSettings.GeneratedPivot, new XEngine.Vector.Float2(0.5f, 0.5f));
+            SpriteEditorWindow.DrawPivotMarker(canvas, new(drawX + pivot.X * drawW, drawY + (1f - pivot.Y) * drawH));
+        }
 
         // Unity's TextureInspector outlines each sliced sprite when Sprite Mode is Multiple.
         if (spriteSettings is { Mode: SpriteMode.Multiple, Slices.Count: > 0 } && tex.Width > 0 && tex.Height > 0)

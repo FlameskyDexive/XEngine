@@ -837,6 +837,7 @@
   "dialog.scene_in_assets": "Escolha um caminho de cena dentro da pasta Assets.",
   "dialog.unsaved_scene": "Alterações não salvas na cena",
   "dialog.unsaved_scene_body": "Salvar alterações em “{{name}}” antes de trocar de cena?",
+  "dialog.unsaved_sprite_body": "Salvar as alterações em “{{name}}” antes de fechar o editor de sprites?",
   "game.clear_edit_mode": "Limpar cada quadro no modo de edição",
   "game.low_resolution_aspect_ratios": "Proporções de baixa resolução",
   "game.warn_no_cameras": "Avisar se nenhuma câmera estiver renderizando",

@@ -46,7 +46,7 @@ public static class SpriteGeometry
 
         switch (request.Mode)
         {
-            case SpriteDrawMode.Sliced:
+            case SpriteDrawMode.Sliced when request.Border != Float4.Zero:
                 BuildSliced(request, w, h, ppu, out vertices, out uvs, out indices);
                 break;
             case SpriteDrawMode.Tiled:

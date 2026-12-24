@@ -837,6 +837,7 @@
   "dialog.scene_in_assets": "Choisissez un chemin de scène dans le dossier Assets.",
   "dialog.unsaved_scene": "Modifications de scène non enregistrées",
   "dialog.unsaved_scene_body": "Enregistrer les modifications de « {{name}} » avant de changer de scène ?",
+  "dialog.unsaved_sprite_body": "Enregistrer les modifications de « {{name}} » avant de fermer l’éditeur de sprites ?",
   "game.clear_edit_mode": "Effacer chaque image en mode édition",
   "game.low_resolution_aspect_ratios": "Formats d'image basse résolution",
   "game.warn_no_cameras": "Avertir si aucune caméra ne rend",

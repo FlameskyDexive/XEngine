@@ -644,8 +644,10 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
 
     private void CloseFromNativeWindow(EditorSurfaceHost host)
     {
-        if (_disposing || host.Id == 0 || !_closingHosts.Add(host.Id)) return;
-        _pendingNativeCloses.Add(host.Id);
+        if (_disposing || host.Id == 0 || _workspace.FindHost(host.Id) != host) return;
+        // Keep pumping the window while a panel asks about pending edits. Release closes it for good.
+        if (host.NativeWindow is { IsClosing: true } window) window.IsClosing = false;
+        if (_closingHosts.Add(host.Id)) _pendingNativeCloses.Add(host.Id);
     }
 
     private void ConfigureDockDrag(EditorSurfaceHost host)
@@ -852,8 +854,9 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
             int hostId = _pendingNativeCloses[i];
             _pendingNativeCloses.RemoveAt(i);
             // Caption-X destroys panels (Unity). Create/DoEvents salvage still uses TryCloseHost.
-            if (_workspace.FindHost(hostId) != null)
-                _workspace.TryDestroyHost(hostId, out _);
+            // A dialog callback runs inside the surface's frame. Queue its retry for the next pump.
+            if (_workspace.FindHost(hostId) is { } host)
+                _workspace.TryDestroyHost(hostId, out _, () => CloseFromNativeWindow(host));
             _closingHosts.Remove(hostId);
             InvalidateSecondary(EditorSurfaceDirtyReason.Layout);
         }

@@ -156,6 +156,7 @@
   "dialog.delete_assets": "删除资产",
   "dialog.unsaved_scene": "场景有未保存的更改",
   "dialog.unsaved_scene_body": "是否在切换前保存“{{name}}”的更改？",
+  "dialog.unsaved_sprite_body": "关闭 Sprite Editor 前，要保存对“{{name}}”的修改吗？",
   "dialog.discard_scene": "不保存",
   "dialog.scene_in_assets": "请在 Assets 文件夹内选择场景路径。",
   "hierarchy.select_all": "全选",

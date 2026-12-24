@@ -837,6 +837,7 @@
   "dialog.scene_in_assets": "Wähle einen Szenenpfad im Ordner Assets.",
   "dialog.unsaved_scene": "Ungespeicherte Szenenänderungen",
   "dialog.unsaved_scene_body": "Änderungen an „{{name}}“ vor dem Szenenwechsel speichern?",
+  "dialog.unsaved_sprite_body": "Änderungen an „{{name}}“ vor dem Schließen des Sprite Editors speichern?",
   "game.clear_edit_mode": "Im Bearbeitungsmodus jeden Frame leeren",
   "game.low_resolution_aspect_ratios": "Seitenverhältnisse mit niedriger Auflösung",
   "game.warn_no_cameras": "Warnen, wenn keine Kamera rendert",

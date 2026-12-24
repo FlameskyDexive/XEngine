@@ -837,6 +837,7 @@
   "dialog.scene_in_assets": "Assets 폴더 내의 씬 경로를 선택하세요.",
   "dialog.unsaved_scene": "저장되지 않은 씬 변경 사항",
   "dialog.unsaved_scene_body": "씬을 전환하기 전에 “{{name}}”의 변경 사항을 저장하시겠습니까?",
+  "dialog.unsaved_sprite_body": "Sprite Editor를 닫기 전에 “{{name}}”의 변경 사항을 저장하시겠습니까?",
   "game.clear_edit_mode": "편집 모드에서 매 프레임 지우기",
   "game.low_resolution_aspect_ratios": "저해상도 종횡비",
   "game.warn_no_cameras": "렌더링 중인 카메라가 없으면 경고",
