@@ -97,7 +97,7 @@ individually. Catalogs use the `.po` format; code queries with `Xui.Tr("Saved")`
 parser. The package's built-in **Pixel Button** sample shows a two-state nine-slice button
 skin written in `.pxl`.
 
-## Validation, Tooling, and Samples
+## Validation, Tooling, and Examples
 
 - `Runtime/Core` (IR, parser, lint rules, `.pxl`/`.po` parsing) is pure BCL code: documents
   can be validated offline outside the engine process—syntax errors are caught before the

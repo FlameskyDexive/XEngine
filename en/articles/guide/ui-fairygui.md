@@ -61,7 +61,7 @@ Spine package is installed, `GLoader3D` can load Spine skeletal animations throu
 | `UIPainter` | Captured by an offscreen camera into a RenderTexture, bound to a 3D `MeshRenderer`'s material (e.g. an in-model screen) |
 | `UIContentScaler` | ScaleWithScreenSize / ConstantPixelSize / ConstantPhysicalSize scaling |
 
-## Official Samples
+## Official example projects
 
 Package Manager → **FairyGUI** → built-in samples page provides six samples covering a
 complete component gallery (Basics), a paged inventory list (Bag), keyframe transition

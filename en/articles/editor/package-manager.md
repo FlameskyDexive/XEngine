@@ -15,7 +15,7 @@ The Package Manager browses, installs, and updates feature packages (`com.xengin
 | All | All packages |
 | In Project | Packages already in the current project manifest |
 | Updates | Packages with available updates |
-| Samples | Packages containing a `Samples~` directory |
+| With samples | Packages containing a `Samples~` directory |
 | Registry | Packages from the npm registry |
 | Built-in | Editor built-in packages |
 | Embedded | Locally embedded packages |

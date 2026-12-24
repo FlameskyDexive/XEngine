@@ -1,4 +1,4 @@
-# Samples & templates
+# Examples & templates
 
 XEngine provides out-of-the-box starting points through **project templates**; sample content
 is carried by each official package's built-in `Samples~` and by the showcase material on the
@@ -36,7 +36,7 @@ Most official optional packages ship a `Samples~` directory; select the package 
 Manager and import samples from its details page, landing them in the matching directory under
 the project's `Assets/`. For example:
 
-| Package | Samples |
+| Package | Bundled examples |
 |---|---|
 | Terrain | Starter Terrain (sculpted hills + grass + trees + wind zone) |
 | Effect Graph | Simple Loop / Simple Burst (GPU particle introduction) |
