@@ -8,7 +8,8 @@ internal static class EditorCli
 {
     internal static readonly string[] Help =
     [
-        "xengine create PATH [--open] | open [PATH] | info | status | close | restart",
+        "xengine create PATH [--open] | open [PATH] [--focus] | info | status | close | restart",
+        "Editor launches stay in the background by default. Use --focus to bring the editor forward.",
         "xengine play | stop | logs | screenshot",
         "xengine command [NAME [JSON]] | list",
         "Uses the nearest enclosing .xengine project. Override with -p, --project or --project-path.",

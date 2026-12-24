@@ -214,7 +214,7 @@ internal sealed class ToolRouter(IServiceProvider services, ProjectDescriptor pr
         public static Task<EditorInstance> Wait(IServiceProvider sp, CancellationToken ct) =>
             EditorConnection.WaitAsync(sp.GetRequiredService<EditorOptions>(), false, ct);
 
-        [McpServerTool(Name = "project_open"), Description("Open or reuse this project's editor.")]
+        [McpServerTool(Name = "project_open"), Description("Open or reuse this project's editor. The editor stays in the background by default.")]
         public static Task<EditorInstance> Open(IServiceProvider sp, CancellationToken ct) =>
             EditorConnection.WaitAsync(sp.GetRequiredService<EditorOptions>(), true, ct);
 

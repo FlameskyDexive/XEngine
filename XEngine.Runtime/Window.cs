@@ -361,8 +361,14 @@ public static class Window
     }
 
     public static void InitWindow(string title, int width, int height, WindowState startState = WindowState.Normal, bool VSync = true)
+        => InitWindow(title, width, height, startState, VSync, startHidden: false);
+
+    internal static void InitWindow(string title, int width, int height, WindowState startState, bool VSync, bool startHidden)
     {
         WindowOptions options = WindowOptions.Default;
+        options.IsVisible = !startHidden;
+        // A hidden window may never receive an initial focus-lost callback.
+        isFocused = !startHidden;
         options.Title = title;
         options.Size = new Vector2D<int>(width, height);
         options.WindowState = startState;

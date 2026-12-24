@@ -192,12 +192,17 @@ public partial class EditorApplication : Game
         }
 
         // The editor reports unconstrained rendering performance. Player pacing is separate.
-        Window.InitWindow(title, clientW, clientH, state, false);
+        Window.InitWindow(title, clientW, clientH, state, false, startHidden: Program.StartInBackground);
 
         // Style the native caption during window creation (Silk raises Load inside
         // Initialize) so the first visible frame is already menu-bar light instead of
         // following the OS light/dark personalization until Initialize() gets there.
-        Window.InternalWindow.Load += () => EditorWindowChrome.Apply(Window.InternalWindow);
+        Window.InternalWindow.Load += () =>
+        {
+            EditorWindowChrome.Apply(Window.InternalWindow);
+            if (Program.StartInBackground)
+                EditorNativeSurfaceManager.ShowInBackground(Window.InternalWindow);
+        };
 
         Window.Position = new Silk.NET.Maths.Vector2D<int>(
             instance.WindowX > 0 ? instance.WindowX : Window.Position.X,
@@ -3172,6 +3177,7 @@ public partial class EditorApplication : Game
         // Clear flags before restoring the editor scene.
         PlayerPrefs.SaveSilently();
         Application.IsPlaying = false;
+        InputInjector.Reset();
         Application.IsPaused = false;
         Application.StepRequested = false;
         Runtime.Rendering.QualitySettings.ApplyEditorDefaults();
@@ -3953,11 +3959,15 @@ public partial class EditorApplication : Game
 
     private void OnEditorKeyChanged(KeyCode key, bool pressed)
     {
+        if (pressed && Application.IsPlaying) InputInjector.Reset();
         InvalidateSurface(EditorSurfaceDirtyReason.Input);
     }
 
     private void OnEditorMouseChanged(MouseButton button, float x, float y, bool held, bool moved)
     {
+        // A physical press takes control back even if the playtest client never
+        // sends a release. Merely moving over the editor leaves automation running.
+        if (held && !moved && Application.IsPlaying) InputInjector.Reset();
         InvalidateSurface(EditorSurfaceDirtyReason.Input);
     }
 

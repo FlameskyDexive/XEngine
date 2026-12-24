@@ -188,12 +188,37 @@ try {
   if (process.argv.includes('--reload')) {
     const path = join(root, 'Assets/Editor/SmokeTool.cs')
     mkdirSync(join(root, 'Assets/Editor'), { recursive: true })
-    const source = `using ModelContextProtocol.Server;
+    const source = `using System.Threading.Tasks;
+using ModelContextProtocol.Server;
+using XEngine.Ai.Server;
 using XEngine.Runtime;
+using XEngine.Runtime.Resources;
+public sealed class InputObserver : MonoBehaviour {
+    public static bool SawInput, Sampled;
+    public override void Update() {
+        Sampled = true;
+        if (Input.MousePosition.X == 237 && Input.MousePosition.Y == 271 &&
+            Input.GetKey(KeyCode.F8) && Input.GetMouseButton(0)) SawInput = true;
+    }
+}
 [McpServerToolType] public static class SmokeTool {
     [McpServerTool(Name="runtime_smoke")] public static int Test() => 42;
     [McpServerTool(Name="runtime_smoke_input")] public static bool InputAttached() =>
         Input.Handlers.Count == 1 && Input.Current is DefaultInputHandler;
+    [McpServerTool(Name="runtime_smoke_route")] public static Task<bool> Route(MainThreadDispatcher dispatcher, bool install, bool injected = true) =>
+        dispatcher.InvokeOnMainThreadAsync(() => {
+            if (install) {
+                InputObserver.Sampled = InputObserver.SawInput = false;
+                var go = new GameObject("Input observer");
+                go.AddComponent<InputObserver>();
+                Scene.Current!.Add(go);
+                return true;
+            }
+            return InputObserver.Sampled && InputObserver.SawInput == injected
+                && Input.MousePosition.Equals(Input.Current.MousePosition)
+                && Input.GetKey(KeyCode.F8) == Input.Current.GetKey(KeyCode.F8)
+                && Input.GetMouseButton(0) == Input.Current.GetMouseButton(0);
+        });
 }`
     writeFileSync(path, source)
     const phase = async predicate => until(async () => {
@@ -211,6 +236,20 @@ using XEngine.Runtime;
     evidence.windowInputAfterReload = await second.call('runtime_smoke_input')
     assert.equal(evidence.windowInputAfterReload, true)
     await nested('play')
+    await second.call('runtime_smoke_route', { install: true })
+    await second.call('runtime_input', { action: 'mouse', mouseX: 237, mouseY: 271 })
+    await second.call('runtime_input', { action: 'press', key: 'F8' })
+    await second.call('runtime_input', { action: 'press', mouseButton: 0 })
+    // Leave the client idle with an unfinished gesture. Only the game should see it.
+    await delay(400)
+    evidence.inputIsolated = await second.call('runtime_smoke_route', { install: false })
+    assert.equal(evidence.inputIsolated, true)
+    await nested('stop')
+    await nested('play')
+    await second.call('runtime_smoke_route', { install: true })
+    await delay(400)
+    evidence.inputCleared = await second.call('runtime_smoke_route', { install: false, injected: false })
+    assert.equal(evidence.inputCleared, true)
     await nested('stop')
     assert.equal(await second.call('runtime_smoke_input'), true)
     save()

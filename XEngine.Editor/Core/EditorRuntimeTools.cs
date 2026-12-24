@@ -146,10 +146,10 @@ public static partial class EditorRuntimeTools
         });
 
     [McpServerTool(Name = "runtime_input", UseStructuredContent = true)]
-    [Description("Inject deterministic keyboard, mouse or gamepad input into the live editor. action=press|release|tap|reset.")]
+    [Description("Inject gameplay input in Play Mode. Mouse coordinates are GameView pixels. Reset after automation. Physical key or mouse presses and exiting Play Mode clear injected input.")]
     public static Task<RuntimeInputResult> Input(
         MainThreadDispatcher dispatcher,
-        [Description("press | release | tap | reset")] string action,
+        [Description("press | release | tap | mouse | reset")] string action,
         [Description("KeyCode name, for example W or Space.")] string? key = null,
         [Description("Mouse button index, 0 = left.")] int mouseButton = -1,
         [Description("Gamepad button name.")] string? gamepadButton = null,
@@ -170,6 +170,9 @@ public static partial class EditorRuntimeTools
                 InputInjector.Reset();
                 return new RuntimeInputResult(true, normalized, null);
             }
+
+            if (!Application.IsPlaying)
+                return new RuntimeInputResult(false, normalized, "Enter Play Mode before injecting gameplay input.");
 
             if (key is not null)
             {

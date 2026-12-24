@@ -33,7 +33,7 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
     private EditorSurfaceHost? _externalDragSourceHost;
     private readonly HashSet<int> _focusedSecondaryHosts = new();
     private EditorSurfaceHost? _mainHost;
-    private bool _mainWindowFocused = true;
+    private bool _mainWindowFocused;
     private bool _disposing;
 
     private const int VkLButton = 0x01;
@@ -81,6 +81,7 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
     {
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _mainWindow = mainWindow ?? throw new ArgumentNullException(nameof(mainWindow));
+        _mainWindowFocused = XEngine.Runtime.Window.IsFocused;
         _dockDragController = new DockDragController(workspace);
         XEngine.Runtime.Window.PostPresent += ProcessPendingHosts;
     }
@@ -363,6 +364,22 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
         host.DockSpace.WindowChrome = null;
     }
 
+    // Both the primary and detached windows start hidden. Show them behind other
+    // applications on the first map, without briefly focusing them and undoing it.
+    internal static unsafe void ShowInBackground(IWindow window)
+    {
+        if (EditorWindowPlacement.TryShowBehind(GetOsWindowHandle(window))) return;
+
+        if (!GlfwWindowing.IsViewGlfw(window))
+            throw new PlatformNotSupportedException("Background editor windows require GLFW.");
+        var glfw = GlfwWindowing.GetExistingApi(window);
+        var handle = (Silk.NET.GLFW.WindowHandle*)window.Handle;
+        bool focusOnShow = glfw.GetWindowAttrib(handle, Silk.NET.GLFW.WindowAttributeGetter.FocusOnShow);
+        glfw.SetWindowAttrib(handle, Silk.NET.GLFW.WindowAttributeSetter.FocusOnShow, false);
+        try { window.IsVisible = true; }
+        finally { glfw.SetWindowAttrib(handle, Silk.NET.GLFW.WindowAttributeSetter.FocusOnShow, focusOnShow); }
+    }
+
     private bool TryAttachSecondary(EditorSurfaceHost host)
     {
         IWindow? window = null;
@@ -394,7 +411,11 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
             nint mainHwnd = GetOsWindowHandle(_mainWindow);
             nint childHwnd = GetOsWindowHandle(window);
             EditorNativeWindowOwner.TryAssignOwner(childHwnd, mainHwnd);
-            window.IsVisible = true;
+            // Restoring a floating panel must not activate a background editor.
+            if (Program.StartInBackground && !IsWindowGroupActive)
+                ShowInBackground(window);
+            else
+                window.IsVisible = true;
             host.IsVisible = true;
             if (OperatingSystem.IsMacOS())
                 EditorNativeWindowOwner.SetMacChildWindow(mainHwnd, childHwnd, attach: true);

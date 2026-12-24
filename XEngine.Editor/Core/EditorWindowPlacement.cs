@@ -6,12 +6,43 @@ using Silk.NET.Windowing.Glfw;
 using Silk.NET.Maths;
 
 using XEngine.Vector;
+using XEngine.Runtime.Platforms.macOS;
 
 namespace XEngine.Editor.Core;
 
 /// <summary>Reads stable monitor and per-window DPI placement metadata for workspace persistence.</summary>
 internal static class EditorWindowPlacement
 {
+    internal static bool TryShowBehind(nint handle)
+    {
+        if (handle == 0) return false;
+        if (OperatingSystem.IsMacOS())
+        {
+            nint window = MacMetalLayerBridge.GetCocoaWindow(handle);
+            if (window == 0) return false;
+            // NSWindowBelow relative to window zero orders behind all windows at
+            // this level while keeping the current application's key window.
+            OrderWindow(window, sel_registerName("orderWindow:relativeTo:"), -1, 0);
+            return true;
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            const uint NoSize = 1, NoMove = 2, NoActivate = 0x10, ShowWindow = 0x40;
+            const int HwndBottom = 1;
+            return SetWindowPos(handle, HwndBottom, 0, 0, 0, 0, NoSize | NoMove | NoActivate | ShowWindow);
+        }
+        return false;
+    }
+
+    [DllImport("/usr/lib/libobjc.A.dylib", CharSet = CharSet.Ansi)]
+    private static extern nint sel_registerName(string name);
+
+    [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
+    private static extern void OrderWindow(nint window, nint selector, nint order, nint relativeTo);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(nint hwnd, nint insertAfter, int x, int y, int cx, int cy, uint flags);
+
     // GLFW reports client origins in screen points on macOS. Keep the native title
     // bar reachable even for drops near an edge or a disconnected display.
     internal static unsafe void ConstrainMacWindow(IWindow window)

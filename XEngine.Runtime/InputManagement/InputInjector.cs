@@ -42,13 +42,16 @@ public static class InputInjector
     private static readonly Dictionary<(int Index, int Trigger), float> _queuedGamepadTriggers = [];
     private static Int2? _queuedMousePosition;
 
-    /// <summary>True while any injected button exists (gates the facade's extra lookups).</summary>
-    internal static bool HasAny => _held.Count > 0 || _pressedThisFrame.Count > 0 ||
+    // Editor chrome and gameplay share the Input facade. A playtest may leave a
+    // pointer or button held across requests, even while the client is idle.
+    private static bool VisibleToInput => !Application.IsEditor || Application.IsGameplayExecuting;
+
+    internal static bool HasAny => VisibleToInput && (_held.Count > 0 || _pressedThisFrame.Count > 0 ||
                                    _releasedThisFrame.Count > 0 || _mouseHeld.Count > 0 ||
                                    _mousePressedThisFrame.Count > 0 || _mouseReleasedThisFrame.Count > 0 ||
                                    _gamepadHeld.Count > 0 || _gamepadPressedThisFrame.Count > 0 ||
                                    _gamepadReleasedThisFrame.Count > 0 || _gamepadAxes.Count > 0 ||
-                                   _gamepadTriggers.Count > 0 || _hasMousePosition;
+                                   _gamepadTriggers.Count > 0 || _hasMousePosition);
 
     /// <summary>Clears all injected keyboard, mouse and gamepad state.</summary>
     public static void Reset()
@@ -177,7 +180,7 @@ public static class InputInjector
     internal static bool ConsumePressedEdge(KeyCode key) => _pressedThisFrame.Contains(key);
     internal static bool ConsumeReleasedEdge(KeyCode key) => _releasedThisFrame.Contains(key);
     internal static bool IsMouseHeld(int b) => _mouseHeld.Contains(b);
-    internal static bool HasMousePosition => _hasMousePosition;
+    internal static bool HasMousePosition => _hasMousePosition && VisibleToInput;
     internal static Int2 MousePosition => _mousePosition;
     internal static Int2 PreviousMousePosition => _previousMousePosition;
     internal static bool ConsumeMousePressed(int b) => _mousePressedThisFrame.Contains(b);
@@ -185,6 +188,6 @@ public static class InputInjector
     internal static bool IsGamepadHeld(int index, GamepadButton button) => _gamepadHeld.Contains((index, button));
     internal static bool ConsumeGamepadPressed(int index, GamepadButton button) => _gamepadPressedThisFrame.Contains((index, button));
     internal static bool ConsumeGamepadReleased(int index, GamepadButton button) => _gamepadReleasedThisFrame.Contains((index, button));
-    internal static Float2 GetGamepadAxis(int index, int axis) => _gamepadAxes.TryGetValue((index, axis), out Float2 value) ? value : Float2.Zero;
-    internal static float GetGamepadTrigger(int index, int trigger) => _gamepadTriggers.TryGetValue((index, trigger), out float value) ? value : 0f;
+    internal static Float2 GetGamepadAxis(int index, int axis) => VisibleToInput && _gamepadAxes.TryGetValue((index, axis), out Float2 value) ? value : Float2.Zero;
+    internal static float GetGamepadTrigger(int index, int trigger) => VisibleToInput && _gamepadTriggers.TryGetValue((index, trigger), out float value) ? value : 0f;
 }

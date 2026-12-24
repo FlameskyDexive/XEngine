@@ -45,6 +45,7 @@ public static class Program
 
     /// <summary>When set, starts the in-process MCP server for live editor inspection.</summary>
     public static bool Ipc { get; private set; }
+    internal static bool StartInBackground { get; private set; }
     public static bool AllowEval { get; private set; }
     public static bool Serve { get; private set; }
 
@@ -246,6 +247,7 @@ public static class Program
             "Reads one JSON request from stdin, executes it, reports NDJSON events on stdout, exits"),
 
         (["--ipc"], (_) => Ipc = true, 0, "Enable local project IPC."),
+        (["--background"], (_) => StartInBackground = true, 0, "Show editor windows without taking focus."),
         (["--allow-eval"], (_) => AllowEval = true, 0, "Enable runtime_eval on local IPC."),
         (["--serve"], (_) => Serve = true, 0,
             "Starts the in-process MCP server for live editor inspection"),

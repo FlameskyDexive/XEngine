@@ -266,6 +266,8 @@ internal sealed class EditorConnection(McpClient client, EditorInstance state) :
         start.ArgumentList.Add("--project");
         start.ArgumentList.Add(root);
         start.ArgumentList.Add("--ipc");
+        // CreateNoWindow suppresses a console, but cannot prevent GLFW activation.
+        if (!options.Focus) start.ArgumentList.Add("--background");
         string? graphics = options.Graphics ?? (OperatingSystem.IsMacOS() ? "metal" : null);
         if (graphics != null) start.ArgumentList.Add($"--graphics={graphics}");
         return Process.Start(start) ?? throw new IOException("Could not launch editor.");

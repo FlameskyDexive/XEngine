@@ -573,8 +573,18 @@ public sealed class EventSystem : MonoBehaviour
         if (Viewport is { } vp)
         {
             winSize = vp.ReferenceSize;
-            pos = vp.PointerPosition;
-            gated = !vp.ReceivesInput;
+            // Playtest coordinates are already GameView pixels. The editor viewport
+            // tracks only the physical cursor, which may be over another panel.
+            if (Application.IsEditor && InputInjector.HasMousePosition)
+            {
+                pos = (Float2)InputInjector.MousePosition;
+                gated = pos.X < 0 || pos.Y < 0 || pos.X >= winSize.X || pos.Y >= winSize.Y;
+            }
+            else
+            {
+                pos = vp.PointerPosition;
+                gated = !vp.ReceivesInput;
+            }
         }
         else
         {
