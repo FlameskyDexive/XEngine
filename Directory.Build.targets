@@ -1,0 +1,33 @@
+<Project>
+  <!-- Keep project identities consistent across NuGet restore, project builds and
+       .deps.json generation when the working directory is reached via a symlink. -->
+  <Target Name="XEngineNormalizeProjectReferences"
+          BeforeTargets="_GenerateRestoreProjectPathItemsPerFramework"
+          AfterTargets="IncludeTransitiveProjectReferences"
+          Condition="'$(OS)' != 'Windows_NT' and '$(MSBuildProjectDirectory)' != '$([System.IO.Path]::GetFullPath(`.`))'">
+    <ItemGroup>
+      <_XEngineProjectReference Include="@(ProjectReference->'%(FullPath)')" />
+      <ProjectReference Remove="@(ProjectReference)" />
+      <ProjectReference Include="@(_XEngineProjectReference)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- On Unix, a symlinked checkout can give MSBuild two names for each output.
+       IncrementalClean resolves relative paths from the physical working directory,
+       but CopyRefAssembly records the logical absolute path. Track both so a build
+       through the symlink cannot delete the DLL just produced for its consumers. -->
+  <Target Name="XEngineTrackPhysicalOutputs" BeforeTargets="_CleanGetCurrentAndPriorFileWrites"
+          Condition="'$(OS)' != 'Windows_NT'">
+    <ConvertToAbsolutePath Paths="$([MSBuild]::MakeRelative('$(MSBuildProjectDirectory)', '$(MSBuildThisFileDirectory)'))">
+      <Output TaskParameter="AbsolutePaths" PropertyName="_XEnginePhysicalRoot" />
+    </ConvertToAbsolutePath>
+    <!-- Retain the SDK's project-local restriction on copy-local dependencies. -->
+    <FindUnderPath Path="." Files="@(FileWritesShareable)" UpdateToAbsolutePaths="true"
+                   Condition="'$(_XEnginePhysicalRoot)' != '$(MSBuildThisFileDirectory)'">
+      <Output TaskParameter="InPath" ItemName="FileWrites" />
+    </FindUnderPath>
+    <ItemGroup Condition="'$(_XEnginePhysicalRoot)' != '' and '$(_XEnginePhysicalRoot)' != '$(MSBuildThisFileDirectory)'">
+      <FileWrites Include="@(FileWrites->Replace('$(MSBuildThisFileDirectory)', '$(_XEnginePhysicalRoot)'))" />
+    </ItemGroup>
+  </Target>
+</Project>
