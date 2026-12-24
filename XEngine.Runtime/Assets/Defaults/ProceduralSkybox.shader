@@ -15,8 +15,7 @@ Pass "Skybox"
     // Rasterizer culling mode
     Blend Off
     Cull None
-    //ZTest Lequal
-    ZTest Off
+    ZTest Lequal
     ZWrite Off
 
 	GLSLPROGRAM

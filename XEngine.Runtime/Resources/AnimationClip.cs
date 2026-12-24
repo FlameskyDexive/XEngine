@@ -58,7 +58,7 @@ public sealed class AnimationClip : EngineObject, ISerializable
     public AnimationWrapMode Wrap { get { EnsureNotDisposed(); return _wrap; } set { EnsureNotDisposed(); _wrap = value; } }
 
     /// <summary>
-    /// Unity-aligned clip loop flag, independent of legacy <see cref="Wrap"/>.
+    /// Clip loop flag, independent of legacy <see cref="Wrap"/>.
     /// Legacy serialized clips without an explicit <c>LoopTime</c> key inherit <c>Wrap == Loop</c>.
     /// </summary>
     public bool LoopTime
@@ -69,12 +69,12 @@ public sealed class AnimationClip : EngineObject, ISerializable
 
     /// <summary>
     /// When true on a looping clip, blends out the start-to-end pose delta across the clip so
-    /// the last frame meets frame zero seamlessly (Unity Loop Pose).
+    /// the last frame meets frame zero seamlessly (Loop Pose semantics).
     /// </summary>
     public bool LoopPose { get { EnsureNotDisposed(); return _loopPose; } set { EnsureNotDisposed(); _loopPose = value; } }
 
     /// <summary>
-    /// Normalized phase offset applied when sampling the clip (Unity Cycle Offset, 0..1 wraps).
+    /// Normalized phase offset applied when sampling the clip (Cycle Offset, 0..1 wraps).
     /// </summary>
     public float CycleOffset
     {
@@ -95,7 +95,7 @@ public sealed class AnimationClip : EngineObject, ISerializable
     private List<AnimBone> _bones = [];
     public List<AnimBone> Bones { get { EnsureNotDisposed(); return _bones; } }
 
-    /// <summary>★ M38 — Non-TRS float bindings (path + component type + property). Disk Bones stay unchanged.</summary>
+    /// <summary>Non-TRS float bindings (path + component type + property). Disk Bones stay unchanged.</summary>
     private List<GenericCurve> _genericCurves = [];
     public List<GenericCurve> GenericCurves { get { EnsureNotDisposed(); return _genericCurves; } }
 
@@ -112,7 +112,7 @@ public sealed class AnimationClip : EngineObject, ISerializable
         return null;
     }
 
-    /// <summary>Step-evaluated sprite frame tracks (Unity PPtrCurve for SpriteRenderer / UIImage).</summary>
+    /// <summary>Step-evaluated sprite frame tracks (sprite reference curves for SpriteRenderer / UIImage).</summary>
     private List<SpriteTrack> _spriteTracks = [];
     public List<SpriteTrack> SpriteTracks { get { EnsureNotDisposed(); return _spriteTracks; } }
 
@@ -133,25 +133,25 @@ public sealed class AnimationClip : EngineObject, ISerializable
     private List<BlendShapeAnim> _blendShapes = [];
     public List<BlendShapeAnim> BlendShapes { get { EnsureNotDisposed(); return _blendShapes; } }
 
-    /// <summary>★ M40 — Authored animation events (function name + params), fired by the clip playable.</summary>
+    /// <summary>Authored animation events (function name + params), fired by the clip playable.</summary>
     private List<AnimationClipEvent> _events = [];
     public List<AnimationClipEvent> Events { get { EnsureNotDisposed(); return _events; } }
 
     /// <summary>
-    /// M54 — true after <see cref="Humanoid.HumanoidClipBaker"/> converted the mapped humanoid bone
+    /// True after <see cref="XEngine.Animation.Humanoid.HumanoidClipBaker"/> converted the mapped humanoid bone
     /// curves into muscle curves; the clip then plays on any avatar exposing the same roles.
     /// </summary>
     public bool IsHumanoid { get { EnsureNotDisposed(); return _isHumanoid; } set { EnsureNotDisposed(); _isHumanoid = value; } }
     private bool _isHumanoid;
 
     /// <summary>
-    /// M55 - the SOURCE avatar's leg length captured at bake time; retargeting scales the Hips TDoF
+    /// The SOURCE avatar's leg length captured at bake time; retargeting scales the Hips TDoF
     /// meters by target/source. Zero means unknown (no rescale).
     /// </summary>
     public float HumanoidSourceLegLength { get { EnsureNotDisposed(); return _humanoidSourceLegLength; } set { EnsureNotDisposed(); _humanoidSourceLegLength = value; } }
     private float _humanoidSourceLegLength;
 
-    /// <summary>M54 — baked muscle channels (role + channel + curve). Empty for generic clips.</summary>
+    /// <summary>Baked muscle channels (role + channel + curve). Empty for generic clips.</summary>
     private List<MuscleCurve> _muscleCurves = [];
     public List<MuscleCurve> MuscleCurves { get { EnsureNotDisposed(); return _muscleCurves; } }
 
@@ -206,7 +206,7 @@ public sealed class AnimationClip : EngineObject, ISerializable
         return null;
     }
 
-    /// <summary>★ Gen-P4.2 — Rebuild the name lookup after bone names are remapped in place.</summary>
+    /// <summary>Rebuild the name lookup after bone names are remapped in place.</summary>
     public void RebuildBoneMap()
     {
         EnsureNotDisposed();
@@ -342,7 +342,7 @@ public sealed class AnimationClip : EngineObject, ISerializable
                 _boneMap[Bones[i].BoneName] = Bones[i];
         }
 
-        // M54 - humanoid muscle channels.
+        // Humanoid muscle channels.
         if (value.Get("IsHumanoid")?.BoolValue == true)
         {
             IsHumanoid = true;
@@ -497,7 +497,7 @@ public sealed class AnimationClip : EngineObject, ISerializable
         }
         value.Add("Bones", boneList);
 
-        // M54 — humanoid muscle channels.
+        // Humanoid muscle channels.
         if (IsHumanoid)
         {
             value.Add("IsHumanoid", new EchoObject(true));
@@ -597,7 +597,7 @@ public sealed class AnimationClip : EngineObject, ISerializable
         public float EvaluateAt(float time) => Weight?.Evaluate(time) ?? 0f;
     }
 
-    /// <summary>★ M38 — One float curve bound to a GameObject path + component type + property.</summary>
+    /// <summary>One float curve bound to a GameObject path + component type + property.</summary>
     public class GenericCurve
     {
         public string Path = string.Empty;
@@ -634,7 +634,7 @@ public sealed class AnimationClip : EngineObject, ISerializable
         public List<SpriteKeyframe> Keys = [];
 
         /// <summary>
-        /// Evaluates the active sprite at <paramref name="time"/> using Unity PPtrCurve step semantics
+        /// Evaluates the active sprite at <paramref name="time"/> using step semantics
         /// (the last keyframe whose <see cref="SpriteKeyframe.Time"/> &lt;= <paramref name="time"/>).
         /// </summary>
         public bool TryEvaluateAt(float time, out AssetRef<Resources.Sprite> sprite)

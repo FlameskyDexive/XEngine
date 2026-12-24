@@ -101,7 +101,7 @@ public class InspectorNameAttribute : Attribute
 
 /// <summary>
 /// Greys the field out (visible but not editable) unless the named bool field/property is true.
-/// Use for values only meaningful behind an enabling toggle. Ported from upstream (01658335).
+/// Use for values only meaningful behind an enabling toggle.
 /// </summary>
 [AttributeUsage(AttributeTargets.Field)]
 public class EnableIfAttribute : Attribute

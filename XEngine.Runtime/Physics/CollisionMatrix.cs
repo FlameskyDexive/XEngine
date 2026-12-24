@@ -12,7 +12,7 @@ namespace XEngine.Runtime;
 /// Process-global rather than per <see cref="PhysicsWorld"/>, so every scene shares one matrix. That is
 /// deliberate (the editor exposes it as a project setting), but it does mean two scenes cannot disagree.
 /// <para/>
-/// Ported from upstream Prowl v3.3.0 (prowl-sync M2.1, commits 143cbacc0 + eb7f86b81): copy-on-write
+/// Copy-on-write
 /// makes the matrix safe to read from Jitter's broad-phase worker threads while the settings UI writes
 /// it from the main thread. Readers take the array reference once, so a multi-row update like
 /// <see cref="SetAllCollisions"/> is never observed half applied.

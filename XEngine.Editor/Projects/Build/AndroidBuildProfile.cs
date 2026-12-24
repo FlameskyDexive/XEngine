@@ -56,9 +56,10 @@ public class AndroidBuildProfile : PlatformBuildProfile
 
     /// <summary>
     /// Managed trimming policy. Safe enables conservative ILLink roots for generated Android
-    /// projects; Full remains blocked until the complete reflection/device evidence gate passes.
+    /// projects (trimming unused BCL/binding code while preserving engine/user assemblies);
+    /// Full remains blocked until the complete reflection/device evidence gate passes.
     /// </summary>
-    public AndroidManagedStrippingMode ManagedStripping = AndroidManagedStrippingMode.Disabled;
+    public AndroidManagedStrippingMode ManagedStripping = AndroidManagedStrippingMode.Safe;
 
     public string ApplicationId = "com.xengine.game";
 
@@ -586,7 +587,7 @@ public class AndroidBuildProfile : PlatformBuildProfile
         TargetAbis = ["arm64-v8a"];
         OutputMode = AndroidOutputMode.ExportProject;
         RuntimeBackend = AndroidRuntimeBackend.CoreCLR;
-        ManagedStripping = AndroidManagedStrippingMode.Disabled;
+        ManagedStripping = AndroidManagedStrippingMode.Safe;
         ApplicationId = "com.xengine.game";
         VersionCode = 1;
         MinSdkVersion = 24;

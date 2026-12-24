@@ -18,11 +18,18 @@ namespace XEngine.Runtime.UI;
 /// </remarks>
 internal static class UIGizmos
 {
-    // Unity 6 parity: UI rect outlines are white when selected, light gray for unselected canvases.
+    // UI rect outlines are white when selected, light gray for unselected canvases.
     public static readonly Color SelectedColor   = new Color(1.00f, 1.00f, 1.00f, 1.00f);  // white
     public static readonly Color UnselectedColor = new Color(0.78f, 0.78f, 0.78f, 0.47f);  // light gray (~200,200,200,120)
     public static readonly Color PivotColor      = new Color(0.20f, 0.80f, 1.00f, 1.00f);  // cyan
     public static readonly Color AnchorColor     = new Color(1.00f, 0.85f, 0.20f, 1.00f);  // amber
+
+    /// <summary>
+    /// When set by the Scene View while <c>UISceneEditor</c> is drawing crisp screen-space Rect
+    /// Tool handles for a UI GameObject, skip the duplicate 3D white/yellow/cyan rect gizmo on
+    /// that target (parent Canvas bounds still render).
+    /// </summary>
+    internal static GameObject? SuppressedRectGizmoTarget { get; set; }
 
     /// <summary>
     /// Draws the outline of <paramref name="ui"/>'s rect in the scene view.
@@ -31,6 +38,8 @@ internal static class UIGizmos
     /// </summary>
     public static void DrawRect(UIBehaviour ui, Color color, bool drawPivot, bool drawAnchors)
     {
+        if (ReferenceEquals(ui.GameObject, SuppressedRectGizmoTarget)) return;
+
         GameCanvas? canvas = ui.GetCanvas();
         if (canvas is null || !canvas.UseWorldSpace) return;
 
@@ -100,11 +109,23 @@ internal static class UIGizmos
         GameObject? parent = ui.GameObject.Parent;
         if (parent is null) return;
 
-        RectTransform? prt = parent.RectTransform;
-        if (prt is null) return;
-
-        Rect pr = prt.ComputedRect;
-        if (pr.Size.X <= 0 || pr.Size.Y <= 0) return;
+        Rect pr;
+        Float4x4 parentModel;
+        Float2 ppivot;
+        RectTransform? prt = parent != canvas.GameObject ? parent.RectTransform : null;
+        if (prt is not null && prt.ComputedRect.Size.X > 0 && prt.ComputedRect.Size.Y > 0)
+        {
+            pr = prt.ComputedRect;
+            parentModel = BuildRectModel(canvas, prt);
+            ppivot = prt.Pivot;
+        }
+        else
+        {
+            pr = canvas.RootRect;
+            if (pr.Size.X <= 0 || pr.Size.Y <= 0) return;
+            parentModel = canvas.CanvasToWorld;
+            ppivot = Float2.Zero;
+        }
 
         // Anchor positions in the parent's canvas-design-pixel space.
         float aminX = pr.Min.X + rt.AnchorMin.X * pr.Size.X;
@@ -112,12 +133,8 @@ internal static class UIGizmos
         float aminY = pr.Min.Y + rt.AnchorMin.Y * pr.Size.Y;
         float amaxY = pr.Min.Y + rt.AnchorMax.Y * pr.Size.Y;
 
-        // Build the parent's model matrix so handles sit on the parent's plane.
-        Float4x4 parentModel = BuildRectModel(canvas, prt);
-
         // Convert anchor positions to parent's pivot-centered space (matches
         // BuildRectModel's translation), then through the parent model.
-        Float2 ppivot = prt.Pivot;
         float pivotPx = pr.Min.X + ppivot.X * pr.Size.X;
         float pivotPy = pr.Min.Y + ppivot.Y * pr.Size.Y;
 

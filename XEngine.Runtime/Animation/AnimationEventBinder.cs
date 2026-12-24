@@ -10,7 +10,7 @@ using XEngine.Vector;
 namespace XEngine.Animation;
 
 /// <summary>
-/// ★ M40 — Bind-time resolution of authored <see cref="AnimationClip.Events"/> to zero-arg
+/// Bind-time resolution of authored <see cref="AnimationClip.Events"/> to zero-arg
 /// <see cref="Action"/> slots. Reflection and delegate allocation happen here (cold);
 /// per-frame fire is an indexed invoke.
 /// </summary>

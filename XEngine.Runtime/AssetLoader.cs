@@ -224,11 +224,13 @@ public static class AssetLoader
                 if (_queued.Contains(id))
                     return true;
 
+#if !XENGINE_WEB
                 // Stale duplicate entry: the load finished through another path. Wake any waiters
                 // registered on this id so they re-check the cache instead of waiting forever on
                 // an event this discarded entry would otherwise never set.
                 if (_waiters.Remove(id, out ManualResetEventSlim? stale))
                     stale.Set();
+#endif
             }
         }
     }

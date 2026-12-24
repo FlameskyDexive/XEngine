@@ -65,7 +65,7 @@ public static class EngineLocator
         string? root = engineRoot != null ? Path.GetFullPath(engineRoot) : Locate(AppContext.BaseDirectory)?.EngineRoot;
         if (root == null) return null;
         string exe = OperatingSystem.IsWindows() ? "XEngine.Editor.exe" : "XEngine.Editor";
-        foreach (string sub in new[] { "XEngine.app/Contents/MacOS", "", "Build/Editor/Debug/net11.0", "Build/Editor/Release/net11.0" })
+        foreach (string sub in new[] { "XEngine.app/Contents/MacOS", "", "Build/Editor/Debug/net11.0", "Build/Editor/Release/net11.0", "Build/Editor/Debug/net10.0", "Build/Editor/Release/net10.0" })
         {
             string candidate = Path.Combine(root, sub, exe);
             if (File.Exists(candidate)) return candidate;

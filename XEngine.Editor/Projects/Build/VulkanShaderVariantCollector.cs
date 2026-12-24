@@ -138,6 +138,11 @@ internal static partial class VulkanShaderVariantCollector
             int passIndex = 0;
             foreach (ShaderPass pass in root.Shader.Passes)
             {
+                if (!stripper.KeepPass(pass.ShaderName, pass.Name))
+                {
+                    passIndex++;
+                    continue;
+                }
                 Dictionary<string, string[]>? standardStreamKeys = pass.ShaderName == "Default/Standard"
                     ? new(StringComparer.Ordinal) : null;
                 string passStableId = string.IsNullOrWhiteSpace(pass.Name)
@@ -157,19 +162,27 @@ internal static partial class VulkanShaderVariantCollector
                         Add(root.ShaderAssetGuid, pass.Name, passStableId, primitiveKey, "runtime-primitive");
                 }
 
-                // Metal Players cannot compile variants at runtime. Transparent meshes can
-                // also acquire any declared vertex-stream layout dynamically on every Player
-                // backend, including when instantiated from Resources outside build scenes.
-                if ((backend == GraphicsBackend.Metal
-                        || pass.ShaderName == "Default/StandardTransparent"
+                // Heavy 3D built-in shaders (Standard / StandardTransparent) declare dozens of
+                // skinning/blendshape/instancing offline variants; expanding them unconditionally
+                // inflates empty and 2D projects by 1,500+ unused variants. Expand their full
+                // offline manifest only when actually referenced by a scene/material/prefab/
+                // contributor/trace (or when stripping is disabled); unreferenced projects still
+                // keep the baseline + runtime-primitive stream closure above so dynamic primitives
+                // like Mesh.CreateCube render cleanly. Lighter UI/Sprite/Particle/Unlit/Line/Spine
+                // shaders keep their small offline manifests for runtime-instantiated materials.
+                bool isHeavyBuiltIn3D = pass.ShaderName == "Default/Standard"
+                    || pass.ShaderName == "Default/StandardTransparent";
+                bool expandOfflineManifest =
+                    (isHeavyBuiltIn3D && (root.Usages.Count > 0 || !stripper.IsStripping))
+                    || (!isHeavyBuiltIn3D && (backend == GraphicsBackend.Metal
                         || pass.ShaderName == "Default/Unlit"
-                        || pass.ShaderName == "Default/Standard"
                         || pass.ShaderName == "Default/Particle"
                         || pass.ShaderName == "Default/Line"
                         || pass.ShaderName.StartsWith("Default/Sprite", StringComparison.Ordinal)
                         || pass.ShaderName.StartsWith("UI/", StringComparison.Ordinal)
-                        || pass.ShaderName.StartsWith("Spine/", StringComparison.Ordinal))
-                    && pass.HasHlsl)
+                        || pass.ShaderName.StartsWith("Spine/", StringComparison.Ordinal)));
+
+                if (expandOfflineManifest && pass.HasHlsl)
                 {
                     for (int variantIndex = 0; variantIndex < root.Shader.OfflineVariantKeys.Count; variantIndex++)
                     {
@@ -401,6 +414,13 @@ internal static partial class VulkanShaderVariantCollector
         int logLevel = globalSettings?.ShaderVariantLogLevel ?? 0;
         int strippedShaders = 0;
 
+        EditorAssetBackend? database = EditorAssetBackend.Instance;
+        if (database != null && stripper.IsStripping && (stripper.EnabledFeatures & ShaderStripFeature.RealtimeGI) == 0)
+        {
+            if (CollectedAssetsEnableRealtimeGi(collectedAssets, database))
+                stripper = stripper.WithFeatures(ShaderStripFeature.RealtimeGI);
+        }
+
         if (includeBuiltInShaders)
         {
             foreach (Guid guid in BuildShaderInventory.GetBuiltInShaderGuids(Project.Current))
@@ -423,7 +443,6 @@ internal static partial class VulkanShaderVariantCollector
         if (logLevel >= 1 && strippedShaders > 0)
             Debug.Log($"[VulkanShaderVariantCollector] Stripped {strippedShaders} built-in shader(s) by variant settings.");
 
-        EditorAssetBackend? database = EditorAssetBackend.Instance;
         if (database != null)
         {
             foreach (Guid guid in collectedAssets)
@@ -1279,6 +1298,50 @@ internal static partial class VulkanShaderVariantCollector
                 ["HAS_NORMALS"] = true,
                 ["HAS_UV"] = true,
             }));
+        }
+    }
+
+    private static bool CollectedAssetsEnableRealtimeGi(
+        IEnumerable<Guid> collectedAssets,
+        EditorAssetBackend database)
+    {
+        foreach (Guid guid in collectedAssets)
+        {
+            if (BuiltInAssets.IsBuiltIn(guid))
+                continue;
+            AssetEntry? entry = database.GetEntry(guid);
+            if (entry == null)
+                continue;
+            EngineObject? asset = AssetDatabase.Get(guid);
+            if (asset is Scene scene)
+            {
+                if (scene.Gi.Enable)
+                    return true;
+                foreach (Volume? volume in scene.FindObjectsOfType<Volume>())
+                {
+                    if (volume == null)
+                        continue;
+                    AssetRef<VolumeProfile> profileRef = volume.Profile;
+                    profileRef.EnsureLoaded();
+                    if (profileRef.Res is VolumeProfile sceneProfile && ProfileEnablesGi(sceneProfile))
+                        return true;
+                }
+            }
+            else if (asset is VolumeProfile profile && ProfileEnablesGi(profile))
+            {
+                return true;
+            }
+        }
+        return false;
+
+        static bool ProfileEnablesGi(VolumeProfile profile)
+        {
+            for (int i = 0; i < profile.Components.Count; i++)
+            {
+                if (profile.Components[i] is GlobalIlluminationVolumeComponent { Active: true, OverrideEnable: true, Enable: true })
+                    return true;
+            }
+            return false;
         }
     }
 

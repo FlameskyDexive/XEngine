@@ -22,6 +22,16 @@ namespace XEngine.Editor.Inspector;
 [CustomEditor(typeof(UIImage))]
 public class UIImageEditor : CustomEditor
 {
+    public override bool HasPreview(object target) => target is UIImage;
+    public override string GetPreviewTitle(object target) => "Image";
+    public override float? PreviewBodyHeight(object target) => UiImagePreview.DefaultBodyHeight;
+
+    public override void OnPreviewGUI(Paper paper, string id, object target, float width, float height)
+    {
+        if (target is UIImage img)
+            UiImagePreview.DrawSprite(paper, id, img.Sprite.Res, img.Color, width, height, "Image");
+    }
+
     public override void OnGUI(Paper paper, string id, object target)
     {
         var img = (UIImage)target;
@@ -83,76 +93,13 @@ public class UIImageEditor : CustomEditor
 
     private static void DrawSourceRow(Paper paper, string id, UIImage img)
     {
-        DrawPreview(paper, $"{id}_prev", img);
-
-        using (paper.Column($"{id}_left").Width(UnitValue.Stretch()).Height(UnitValue.Auto).Enter())
-        {
-            PropertyGridUtils.DrawField(paper, $"{id}_sprite", "Sprite",
-                typeof(AssetRef<Sprite>), img.Sprite,
-                v =>
-                {
-                    img.Sprite = (AssetRef<Sprite>)v!;
-                    InferTypeFromSprite(img);
-                }, 0);
-        }
-    }
-
-    private static void DrawPreview(Paper paper, string id, UIImage img)
-    {
-        const float size = 128f;
-        var sprite = img.Sprite.Res;
-        var tex = sprite?.Texture.Res ?? UIImage.defaultTexture;
-        var color = img.Color;
-
-        // Aspect of the drawn region: the sprite's rect when available, else the texture.
-        float srcW = sprite != null ? sprite.Rect.Width : tex.Width;
-        float srcH = sprite != null ? sprite.Rect.Height : tex.Height;
-
-        paper.Box(id)
-            .Size(size, size)
-            .Margin(UnitValue.Stretch(), EditorTheme.Spacing + 4)
-            .BackgroundColor(EditorTheme.Neutral300)
-            .BorderColor(EditorTheme.Neutral500).BorderWidth(1).Rounded(3)
-            .OnPostLayout((handle, rect) => paper.Draw(ref handle, (canvas, r) =>
+        PropertyGridUtils.DrawField(paper, $"{id}_sprite", "Source Image",
+            typeof(AssetRef<Sprite>), img.Sprite,
+            v =>
             {
-                float x = (float)r.Min.X + 2;
-                float y = (float)r.Min.Y + 2;
-                float w = (float)r.Size.X - 4;
-                float h = (float)r.Size.Y - 4;
-
-                if (srcW > 0 && srcH > 0)
-                {
-                    float aspect = srcW / srcH;
-                    if (aspect >= 1f) { float nh = w / aspect; y += (h - nh) * 0.5f; h = nh; }
-                    else { float nw = h * aspect; x += (w - nw) * 0.5f; w = nw; }
-                }
-
-                var tint = System.Drawing.Color.FromArgb(
-                    Math.Clamp((int)(color.A * 255), 0, 255),
-                    Math.Clamp((int)(color.R * 255), 0, 255),
-                    Math.Clamp((int)(color.G * 255), 0, 255),
-                    Math.Clamp((int)(color.B * 255), 0, 255));
-
-                // Draw only the sprite's sub-rect (flipped V, textures are Y-up); no sprite -> whole texture.
-                float texW = tex.Width, texH = tex.Height;
-                float u0 = 0f, v0 = 0f, du = 1f, dv = 1f;
-                if (sprite != null && texW > 0 && texH > 0)
-                {
-                    u0 = sprite.Rect.X / texW; v0 = sprite.Rect.Y / texH;
-                    du = sprite.Rect.Width / texW; dv = sprite.Rect.Height / texH;
-                }
-                if (du <= 0f) du = 1f;
-                if (dv <= 0f) dv = 1f;
-
-                float sx = w / du, sy = -h / dv;
-                float tx = x - u0 * sx, ty = (y + h) - v0 * sy;
-                canvas.SetBrushTexture(tex);
-                canvas.SetBrushTextureTransform(
-                    XEngine.Vector.Spatial.Transform2D.CreateTranslation(tx, ty) *
-                    XEngine.Vector.Spatial.Transform2D.CreateScale(sx, sy));
-                canvas.RectFilled(x, y, w, h, tint);
-                canvas.ClearBrushTexture();
-            }));
+                img.Sprite = (AssetRef<Sprite>)v!;
+                InferTypeFromSprite(img);
+            }, 0);
     }
 
     // ================================================================

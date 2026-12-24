@@ -8,7 +8,7 @@ namespace XEngine.Runtime;
 
 /// <summary>
 /// A preset asset: a snapshot of a component's or asset's serialized field values that can be
-/// re-applied to other instances of the same type (the XEngine counterpart of Unity's Preset).
+/// re-applied to other instances of the same type.
 /// Stored as a <c>.preset</c> Echo-text asset. The captured values live in <see cref="Data"/>
 /// as serialized Echo text; <see cref="Excluded"/> lists field names that are skipped on apply.
 /// </summary>

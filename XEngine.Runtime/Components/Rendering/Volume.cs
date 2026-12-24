@@ -14,6 +14,7 @@ namespace XEngine.Runtime;
 /// <see cref="VolumeManager"/> blending. Local extents are <see cref="Transform.LossyScale"/>
 /// treated as AABB half-extents, matching <see cref="FogVolumeShape.Box"/>.
 /// </summary>
+[ExecuteAlways]
 [AddComponentMenu("Rendering/Volume")]
 [ComponentIcon("\uf1b2")] // Cube
 public sealed class Volume : MonoBehaviour

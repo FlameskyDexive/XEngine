@@ -27,7 +27,7 @@ internal static unsafe class OpenGLTextureOperations
         gl.GenerateMipmap(GetTarget(texture.Type));
     }
 
-    public static void SetWrap(GL gl, GraphicsTexture texture, byte axis, TextureWrap wrap)
+    public static void SetWrap(GL gl, GraphicsTexture texture, byte axis, TextureWrap wrap, bool isWebGL2 = false)
     {
         GLEnum parameter = axis switch
         {
@@ -36,18 +36,21 @@ internal static unsafe class OpenGLTextureOperations
             2 => GLEnum.TextureWrapR,
             _ => throw new ArgumentOutOfRangeException(nameof(axis), axis, null),
         };
-        GLEnum value = wrap switch
-        {
-            TextureWrap.Repeat => GLEnum.Repeat,
-            TextureWrap.ClampToEdge => GLEnum.ClampToEdge,
-            TextureWrap.MirroredRepeat => GLEnum.MirroredRepeat,
-            TextureWrap.ClampToBorder => GLEnum.ClampToBorder,
-            _ => throw new ArgumentOutOfRangeException(nameof(wrap), wrap, null),
-        };
+        GLEnum value = ResolveWrapEnum(wrap, isWebGL2);
 
         Bind(gl, texture);
         gl.TexParameter(GetTarget(texture.Type), parameter, (int)value);
     }
+
+    internal static GLEnum ResolveWrapEnum(TextureWrap wrap, bool isWebGL2) => wrap switch
+    {
+        TextureWrap.Repeat => GLEnum.Repeat,
+        TextureWrap.ClampToEdge => GLEnum.ClampToEdge,
+        TextureWrap.MirroredRepeat => GLEnum.MirroredRepeat,
+        // WebGL2 / OpenGL ES 3.0 does not support GL_CLAMP_TO_BORDER.
+        TextureWrap.ClampToBorder => isWebGL2 ? GLEnum.ClampToEdge : GLEnum.ClampToBorder,
+        _ => throw new ArgumentOutOfRangeException(nameof(wrap), wrap, null),
+    };
 
     public static void SetFilters(GL gl, GraphicsTexture texture, TextureMin min, TextureMag mag)
     {
@@ -99,11 +102,34 @@ internal static unsafe class OpenGLTextureOperations
         int border,
         ReadOnlySpan<byte> data)
     {
-        GetFormat(texture.ImageFormat, out InternalFormat internalFormat, out PixelType pixelType, out PixelFormat pixelFormat);
         TextureTarget target = face >= 0
             ? TextureTarget.TextureCubeMapPositiveX + face
             : GetTarget(texture.Type);
+        if (mip == 0)
+        {
+            texture.AllocatedWidth = width;
+            texture.AllocatedHeight = height;
+        }
         Bind(gl, texture);
+        if (IsCompressedFormat(texture.ImageFormat))
+        {
+            InternalFormat compressedFormat = GetCompressedInternalFormat(texture.ImageFormat);
+            fixed (byte* dataPtr = data)
+            {
+                gl.CompressedTexImage2D(
+                    target,
+                    mip,
+                    compressedFormat,
+                    width,
+                    height,
+                    0,
+                    (uint)data.Length,
+                    data.Length == 0 ? null : dataPtr);
+            }
+            return;
+        }
+
+        GetFormat(texture.ImageFormat, out InternalFormat internalFormat, out PixelType pixelType, out PixelFormat pixelFormat);
         fixed (byte* dataPtr = data)
         {
             gl.TexImage2D(
@@ -160,9 +186,17 @@ internal static unsafe class OpenGLTextureOperations
         if (data.Length == 0)
             return;
 
-        GetFormat(texture.ImageFormat, out _, out PixelType pixelType, out PixelFormat pixelFormat);
         TextureTarget target = GetTarget(texture.Type);
         Bind(gl, texture);
+        if (IsCompressedFormat(texture.ImageFormat))
+        {
+            GLEnum compressedFormat = (GLEnum)GetCompressedInternalFormat(texture.ImageFormat);
+            fixed (byte* dataPtr = data)
+                gl.CompressedTexSubImage2D((GLEnum)target, mip, x, y, width, height, compressedFormat, (uint)data.Length, dataPtr);
+            return;
+        }
+
+        GetFormat(texture.ImageFormat, out _, out PixelType pixelType, out PixelFormat pixelFormat);
         fixed (byte* dataPtr = data)
             gl.TexSubImage2D(target, mip, x, y, width, height, pixelFormat, pixelType, dataPtr);
     }
@@ -189,8 +223,14 @@ internal static unsafe class OpenGLTextureOperations
             gl.TexSubImage3D(target, mip, x, y, z, width, height, depth, pixelFormat, pixelType, dataPtr);
     }
 
-    public static void Read(GL gl, GraphicsTexture texture, int face, int mip, void* destination)
+    public static void Read(GL gl, GraphicsTexture texture, int face, int mip, void* destination, bool isWebGL2 = false)
     {
+        if (isWebGL2)
+        {
+            ReadViaFramebuffer(gl, texture, face, mip, destination);
+            return;
+        }
+
         GetFormat(texture.ImageFormat, out _, out PixelType pixelType, out PixelFormat pixelFormat);
         TextureTarget target = face >= 0
             ? TextureTarget.TextureCubeMapPositiveX + face
@@ -198,6 +238,51 @@ internal static unsafe class OpenGLTextureOperations
         Bind(gl, texture);
         gl.GetTexImage(target, mip, pixelFormat, pixelType, destination);
     }
+
+    private static void ReadViaFramebuffer(GL gl, GraphicsTexture texture, int face, int mip, void* destination)
+    {
+        if (IsCompressedFormat(texture.ImageFormat) || texture.Type is TextureType.Texture3D or TextureType.Texture2DArray)
+            throw new NotSupportedException($"WebGL2 texture readback is not supported for {texture.Type} / {texture.ImageFormat}.");
+
+        GetFormat(texture.ImageFormat, out _, out PixelType pixelType, out PixelFormat pixelFormat);
+        TextureTarget target = face >= 0
+            ? TextureTarget.TextureCubeMapPositiveX + face
+            : TextureTarget.Texture2D;
+        uint width = Math.Max(1u, texture.AllocatedWidth >> mip);
+        uint height = Math.Max(1u, texture.AllocatedHeight >> mip);
+
+        uint fbo = gl.GenFramebuffer();
+        try
+        {
+            gl.BindFramebuffer(FramebufferTarget.ReadFramebuffer, fbo);
+            gl.FramebufferTexture2D(FramebufferTarget.ReadFramebuffer, FramebufferAttachment.ColorAttachment0, target, texture.Handle, mip);
+            gl.ReadPixels(0, 0, width, height, pixelFormat, pixelType, destination);
+        }
+        finally
+        {
+            gl.BindFramebuffer(FramebufferTarget.ReadFramebuffer, 0);
+            gl.DeleteFramebuffer(fbo);
+        }
+    }
+
+    internal static bool IsCompressedFormat(TextureImageFormat format) => format is
+        TextureImageFormat.Etc2Rgb8 or
+        TextureImageFormat.Etc2Rgba8 or
+        TextureImageFormat.Astc4x4 or
+        TextureImageFormat.Etc2Rgb8Srgb or
+        TextureImageFormat.Etc2Rgba8Srgb or
+        TextureImageFormat.Astc4x4Srgb;
+
+    internal static InternalFormat GetCompressedInternalFormat(TextureImageFormat format) => format switch
+    {
+        TextureImageFormat.Etc2Rgb8 => (InternalFormat)0x9274,      // GL_COMPRESSED_RGB8_ETC2
+        TextureImageFormat.Etc2Rgb8Srgb => (InternalFormat)0x9275,  // GL_COMPRESSED_SRGB8_ETC2
+        TextureImageFormat.Etc2Rgba8 => (InternalFormat)0x9278,     // GL_COMPRESSED_RGBA8_ETC2_EAC
+        TextureImageFormat.Etc2Rgba8Srgb => (InternalFormat)0x9279, // GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC
+        TextureImageFormat.Astc4x4 => (InternalFormat)0x93B0,       // GL_COMPRESSED_RGBA_ASTC_4x4_KHR
+        TextureImageFormat.Astc4x4Srgb => (InternalFormat)0x93D0,   // GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR
+        _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Not a block-compressed format."),
+    };
 
     internal static TextureTarget GetTarget(TextureType type) => type switch
     {
@@ -208,7 +293,7 @@ internal static unsafe class OpenGLTextureOperations
         _ => throw new ArgumentOutOfRangeException(nameof(type), type, null),
     };
 
-    private static void GetFormat(
+    internal static void GetFormat(
         TextureImageFormat imageFormat,
         out InternalFormat internalFormat,
         out PixelType pixelType,
@@ -222,7 +307,11 @@ internal static unsafe class OpenGLTextureOperations
             TextureImageFormat.Int or TextureImageFormat.Int2 or TextureImageFormat.Int3 or TextureImageFormat.Int4 => PixelType.Int,
             TextureImageFormat.UnsignedShort or TextureImageFormat.UnsignedShort2 or TextureImageFormat.UnsignedShort3 or TextureImageFormat.UnsignedShort4 => PixelType.UnsignedShort,
             TextureImageFormat.UnsignedInt or TextureImageFormat.UnsignedInt2 or TextureImageFormat.UnsignedInt3 or TextureImageFormat.UnsignedInt4 => PixelType.UnsignedInt,
-            TextureImageFormat.Depth16f or TextureImageFormat.Depth24f or TextureImageFormat.Depth32f => PixelType.Float,
+            // WebGL2 / ES 3.0 requires exact depth internalFormat <-> type pairing:
+            // DEPTH_COMPONENT16 -> UNSIGNED_SHORT, DEPTH_COMPONENT24 -> UNSIGNED_INT, DEPTH_COMPONENT32F -> FLOAT.
+            TextureImageFormat.Depth16f => PixelType.UnsignedShort,
+            TextureImageFormat.Depth24f => PixelType.UnsignedInt,
+            TextureImageFormat.Depth32f => PixelType.Float,
             TextureImageFormat.Depth24Stencil8 => (PixelType)GLEnum.UnsignedInt248,
             _ => throw new ArgumentOutOfRangeException(nameof(imageFormat), imageFormat, null),
         };

@@ -43,15 +43,14 @@ public static class LightmapBinding
             if (lightmap.Res.IsValid())
             {
                 props.SetInt("_GIMode", 1);
-                // Preserve the existing UV selector while using the sign bit to tell the shader
-                // whether the imported page is linear HDR (EXR/float) or Unity-style RGBM PNG.
-                // 桃园's baked pages are EXR; decoding them as RGBM multiplies irradiance by alpha*8.
-                int uvMode = meshHasUV2 ? 1 : 0;
-                if (IsLinearHdr(lightmap.Res.ImageFormat)
+                // Encode both UV channel selection and linear-HDR vs RGBM decode into _LightmapUV:
+                //   0 = UV0 + RGBM, 1 = UV2 + RGBM, -1 = UV0 + linear HDR, -2 = UV2 + linear HDR.
+                // Decoded in StandardLighting.hlsl / StandardSurface.glsl as:
+                //   uvMode = (_LightmapUV < 0) ? (-_LightmapUV - 1) : _LightmapUV.
+                bool linearHdr = IsLinearHdr(lightmap.Res.ImageFormat)
                     || lightmap.Res.AssetPath.EndsWith(".exr", StringComparison.OrdinalIgnoreCase)
-                    || lightmap.Res.AssetPath.EndsWith(".hdr", StringComparison.OrdinalIgnoreCase))
-                    uvMode = -(uvMode + 1);
-                props.SetInt("_LightmapUV", uvMode);
+                    || lightmap.Res.AssetPath.EndsWith(".hdr", StringComparison.OrdinalIgnoreCase);
+                props.SetInt("_LightmapUV", EncodeUvMode(meshHasUV2, linearHdr));
                 props.SetVector("_LightmapScaleOffset", scaleOffset);
                 props.SetTexture("_Lightmap", lightmap);
 
@@ -115,6 +114,21 @@ public static class LightmapBinding
         // 4) No baked data: realtime ambient (unchanged behavior).
         props.SetInt("_GIMode", 0);
         props.SetInt("_BakedLightingFlags", 0);
+    }
+
+    /// <summary>Encodes lightmap UV channel and linear-HDR flag into <c>_LightmapUV</c>.</summary>
+    public static int EncodeUvMode(bool meshHasUV2, bool linearHdr)
+    {
+        int uvMode = meshHasUV2 ? 1 : 0;
+        return linearHdr ? -(uvMode + 1) : uvMode;
+    }
+
+    /// <summary>Inverse of <see cref="EncodeUvMode"/> (mirrors shader <c>StandardResolveLightmapUV</c>).</summary>
+    public static void DecodeUvMode(int encoded, out bool useUv2, out bool linearHdr)
+    {
+        linearHdr = encoded < 0;
+        int uvMode = linearHdr ? (-encoded - 1) : encoded;
+        useUv2 = uvMode == 1;
     }
 
     private static bool IsLinearHdr(TextureImageFormat format)

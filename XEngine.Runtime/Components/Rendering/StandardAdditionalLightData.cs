@@ -9,8 +9,7 @@ using XEngine.Runtime.Rendering;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Per-light Standard pipeline overrides (the counterpart of the Unity asset of the same role,
-/// <c>UniversalAdditionalLightData</c>).
+/// Per-light Standard pipeline overrides.
 /// Rendering layers stay on <see cref="Light"/>. Missing component keeps pipeline defaults.
 /// </summary>
 [AddComponentMenu("Rendering/Standard Additional Light Data")]
@@ -51,7 +50,7 @@ public sealed class StandardAdditionalLightData : MonoBehaviour
     }
 }
 
-/// <summary>Additional-light shadow map size tier (Unity URP Low / Medium / High).</summary>
+/// <summary>Additional-light shadow map size tier (Low / Medium / High).</summary>
 public enum AdditionalLightsShadowResolutionTier : byte
 {
     Low = 0,

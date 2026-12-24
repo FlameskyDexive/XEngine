@@ -9,7 +9,7 @@ namespace XEngine.Runtime;
 /// World-space degrees of freedom a <see cref="Rigidbody3D"/> is not allowed to move along.
 /// </summary>
 /// <remarks>
-/// The bit values match Unity's <c>RigidbodyConstraints</c>, including its unused low bit, so that
+/// The bit values include an unused low bit, so that
 /// authored values and inspector bitmasks carry over unchanged.
 /// </remarks>
 [Flags]

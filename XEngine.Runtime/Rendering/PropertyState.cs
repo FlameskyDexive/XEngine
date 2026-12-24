@@ -283,8 +283,8 @@ public partial class PropertyState
         hash = HashDictionary(_vectors2, hash);
         hash = HashDictionary(_vectors3, hash);
         // Lightmap ST is per renderer and is carried by InstanceData for instanced draws.
-        // Keeping it out of the group key is the same contract as Unity's per-instance
-        // lightmap scale/offset; the lightmap page, UV mode and GI mode remain in the key.
+        // Keeping it out of the group key matches the per-instance
+        // lightmap scale/offset contract; the lightmap page, UV mode and GI mode remain in the key.
         hash = HashDictionary(_vectors4, hash, "_LightmapScaleOffset");
         hash = HashDictionary(_colors, hash);
         hash = HashDictionary(_matrices, hash);

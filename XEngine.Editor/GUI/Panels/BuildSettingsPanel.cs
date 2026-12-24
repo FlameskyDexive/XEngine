@@ -569,7 +569,7 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                     .BackgroundColor(badgeBg).IsNotInteractable()
                     .Tooltip(string.IsNullOrEmpty(cacheStatus.Message) ? badgeText : cacheStatus.Message)
                     .Text(badgeText, font).TextColor(badgeFg)
-                    .FontSize(EditorTheme.FontSizeSmall - 1).Alignment(TextAlignment.MiddleCenter);
+                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter);
             }
 
             if (active)

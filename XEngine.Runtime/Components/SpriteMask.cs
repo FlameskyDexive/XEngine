@@ -11,7 +11,7 @@ using XEngine.Vector;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// 2D stencil mask component (Unity <c>SpriteMask</c> parity).
+/// 2D stencil mask component.
 /// Writes stencil for fragments where <see cref="Sprite"/> alpha &gt;= <see cref="AlphaCutoff"/>,
 /// masking <see cref="SpriteRenderer"/>s and other 2D renderers whose <see cref="SpriteMaskInteraction"/>
 /// is <see cref="SpriteMaskInteraction.VisibleInsideMask"/> or <see cref="SpriteMaskInteraction.VisibleOutsideMask"/>.

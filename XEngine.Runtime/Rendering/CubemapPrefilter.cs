@@ -41,7 +41,7 @@ public static class CubemapPrefilter
     /// <summary>
     /// Direction vector on cubemap face <paramref name="face"/> (0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z)
     /// for normalized face coordinates <paramref name="u"/> and <paramref name="v"/> in [-1, 1].
-    /// Matches OpenGL / Vulkan / D3D12 / Unity cubemap orientation and <see cref="ReflectionProbe"/>.
+    /// Matches the OpenGL / Vulkan / D3D12 cubemap orientation and <see cref="ReflectionProbe"/>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Float3 FaceDirection(int face, float u, float v)

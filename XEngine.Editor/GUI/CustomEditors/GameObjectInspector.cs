@@ -847,8 +847,10 @@ public static class GameObjectInspector
 
     private static void DrawRectTransform(Paper paper, XEngine.Scribe.FontFile font, GameObject go)
     {
+        using var numeric = Undo.BeginNumericFields(go, paper);
         var rt = go.RectTransform!;
         var t = go.Transform;
+        string id = numeric.Identity;
 
         if (EditorGUI.UsesCompactInspectorStyle)
         {
@@ -871,9 +873,9 @@ public static class GameObjectInspector
 
             using (paper.Column("gi_rt_top_right").Width(UnitValue.Stretch()).Height(UnitValue.Auto).Enter())
             {
-                DrawPositionRow(paper, font, go, rt, t);
-                DrawSizeRow(paper, font, go, rt);
-                DrawPivotRow(paper, font, go, rt);
+                DrawPositionRow(paper, font, go, rt, t, id);
+                DrawSizeRow(paper, font, go, rt, id);
+                DrawPivotRow(paper, font, go, rt, id);
             }
         }
 
@@ -881,19 +883,21 @@ public static class GameObjectInspector
         // Anchors (Min/Max) exposed for fine-grained tweaking outside the preset grid.
         EditorGUI.Row(paper, "gi_rt_amin", "Anchor Min", () =>
         {
-            Origami.Float2Field(paper, "gi_rt_amin_vf", rt.AnchorMin, v =>
+            Origami.Float2Field(paper, UiId.Underscore("gi_rt_amin_vf", id), rt.AnchorMin, v =>
             {
                 Undo.Snapshot(rt);
                 SetAnchorsPreservingRect(rt, v, rt.AnchorMax);
+                EditorSceneManager.MarkDirty();
             }).Show();
         });
 
         EditorGUI.Row(paper, "gi_rt_amax", "Anchor Max", () =>
         {
-            Origami.Float2Field(paper, "gi_rt_amax_vf", rt.AnchorMax, v =>
+            Origami.Float2Field(paper, UiId.Underscore("gi_rt_amax_vf", id), rt.AnchorMax, v =>
             {
                 Undo.Snapshot(rt);
                 SetAnchorsPreservingRect(rt, rt.AnchorMin, v);
+                EditorSceneManager.MarkDirty();
             }).Show();
         });
 
@@ -901,32 +905,34 @@ public static class GameObjectInspector
         var euler = t.LocalEulerAngles;
         EditorGUI.Row(paper, "gi_rt_rot", "Rotation", () =>
         {
-            DrawTransformVectorField(paper, "gi_rt_rot_vf", euler, v =>
+            DrawTransformVectorField(paper, UiId.Underscore("gi_rt_rot_vf", id), euler, v =>
             {
                 Undo.RecordGameObjectChange(go, "Change Rotation", t.LocalEulerAngles, v,
                     (g, x) =>
                     {
                         g.Transform.LocalEulerAngles = x;
                         rt.MarkLayoutDirty();
-                    }, coalesce: true);
+                    }, coalesce: true, get: static g => g.Transform.LocalEulerAngles);
                 t.LocalEulerAngles = v;
                 rt.MarkLayoutDirty();
+                EditorSceneManager.MarkDirty();
             });
         });
 
         var scale = t.LocalScale;
         EditorGUI.Row(paper, "gi_rt_scale", "Scale", () =>
         {
-            DrawTransformVectorField(paper, "gi_rt_scale_vf", scale, v =>
+            DrawTransformVectorField(paper, UiId.Underscore("gi_rt_scale_vf", id), scale, v =>
             {
                 Undo.RecordGameObjectChange(go, "Change Scale", t.LocalScale, v, (g, x) =>
                     {
                         g.Transform.LocalScale = x;
                         rt.MarkLayoutDirty();
                     },
-                    coalesce: true);
+                    coalesce: true, get: static g => g.Transform.LocalScale);
                 t.LocalScale = v;
                 rt.MarkLayoutDirty();
+                EditorSceneManager.MarkDirty();
             });
         });
     }
@@ -1007,6 +1013,7 @@ public static class GameObjectInspector
                 var oldSize = r.SizeDelta; var oldPos = r.AnchoredPosition;
 
                 SetAnchorsPreservingRect(r, capMin, capMax);
+                EditorSceneManager.MarkDirty();
 
                 var newMin = r.AnchorMin; var newMax = r.AnchorMax;
                 var newSize = r.SizeDelta; var newPos = r.AnchoredPosition;
@@ -1132,13 +1139,14 @@ public static class GameObjectInspector
         Undo.RecordGameObjectChange(go, desc, (pos, size), (nPos, nSize), ApplyPosSize, coalesce: true);
         rt.AnchoredPosition = nPos;
         rt.SizeDelta = nSize;
+        EditorSceneManager.MarkDirty();
     }
 
     /// <summary>
     /// Position row. Each axis is contextual (Unity-style): a fixed axis shows Pos X / Pos Y, a
     /// stretched axis shows the edge inset (Left / Top) instead. Z always comes from Transform.LocalPosition.
     /// </summary>
-    private static void DrawPositionRow(Paper paper, XEngine.Scribe.FontFile font, GameObject go, RectTransform rt, Transform t)
+    private static void DrawPositionRow(Paper paper, XEngine.Scribe.FontFile font, GameObject go, RectTransform rt, Transform t, string identity)
     {
         bool sx = AxisStretched(rt.AnchorMin.X, rt.AnchorMax.X);
         bool sy = AxisStretched(rt.AnchorMin.Y, rt.AnchorMax.Y);
@@ -1146,27 +1154,28 @@ public static class GameObjectInspector
 
         EditorGUI.Row(paper, "gi_rt_pos", "Position", () =>
         {
-            using (paper.Row("gi_rt_pos_r").Height(UnitValue.Auto).RowBetween(6).Enter())
+            using (paper.Row(UiId.Underscore("gi_rt_pos_r", identity)).Height(UnitValue.Auto).RowBetween(6).Enter())
             {
                 if (sx)
-                    NumCell(paper, "gi_rt_pos_x", "Left", AxisXColor, OffsetMin(p.X, s.X, pv.X), nv =>
+                    NumCell(paper, UiId.Underscore("gi_rt_pos_x", identity), "Left", AxisXColor, OffsetMin(p.X, s.X, pv.X), nv =>
                     { SolveHoldMax(p.X, s.X, pv.X, nv, out float a, out float sz); ApplyAxis(go, rt, 0, a, sz, "Rect Left"); });
                 else
-                    NumCell(paper, "gi_rt_pos_x", "X", AxisXColor, p.X, nv =>
+                    NumCell(paper, UiId.Underscore("gi_rt_pos_x", identity), "X", AxisXColor, p.X, nv =>
                         ApplyAxis(go, rt, 0, nv, rt.SizeDelta.X, "Rect PosX"));
 
                 if (sy)
-                    NumCell(paper, "gi_rt_pos_y", "Top", AxisYColor, -OffsetMax(p.Y, s.Y, pv.Y), nv =>
+                    NumCell(paper, UiId.Underscore("gi_rt_pos_y", identity), "Top", AxisYColor, -OffsetMax(p.Y, s.Y, pv.Y), nv =>
                     { SolveHoldMin(p.Y, s.Y, pv.Y, -nv, out float a, out float sz); ApplyAxis(go, rt, 1, a, sz, "Rect Top"); });
                 else
-                    NumCell(paper, "gi_rt_pos_y", "Y", AxisYColor, p.Y, nv =>
+                    NumCell(paper, UiId.Underscore("gi_rt_pos_y", identity), "Y", AxisYColor, p.Y, nv =>
                         ApplyAxis(go, rt, 1, nv, rt.SizeDelta.Y, "Rect PosY"));
 
-                NumCell(paper, "gi_rt_pos_z", "Z", AxisZColor, t.LocalPosition.Z, nv =>
+                NumCell(paper, UiId.Underscore("gi_rt_pos_z", identity), "Z", AxisZColor, t.LocalPosition.Z, nv =>
                 {
                     var nl = new Float3(t.LocalPosition.X, t.LocalPosition.Y, nv);
-                    Undo.RecordGameObjectChange(go, "Rect PosZ", t.LocalPosition, nl, (g, x) => g.Transform.LocalPosition = x, coalesce: true);
+                    Undo.RecordGameObjectChange(go, "Rect PosZ", t.LocalPosition, nl, (g, x) => g.Transform.LocalPosition = x, coalesce: true, get: static g => g.Transform.LocalPosition);
                     t.LocalPosition = nl;
+                    EditorSceneManager.MarkDirty();
                 });
             }
         }, labelWidth: EditorTheme.LabelWidth / 2f);
@@ -1176,7 +1185,7 @@ public static class GameObjectInspector
     /// Size row. Contextual per axis: a fixed axis shows Width / Height, a stretched axis shows the
     /// opposite edge inset (Right / Bottom). An empty third column keeps it aligned with the Z field above.
     /// </summary>
-    private static void DrawSizeRow(Paper paper, XEngine.Scribe.FontFile font, GameObject go, RectTransform rt)
+    private static void DrawSizeRow(Paper paper, XEngine.Scribe.FontFile font, GameObject go, RectTransform rt, string identity)
     {
         bool sx = AxisStretched(rt.AnchorMin.X, rt.AnchorMax.X);
         bool sy = AxisStretched(rt.AnchorMin.Y, rt.AnchorMax.Y);
@@ -1184,20 +1193,20 @@ public static class GameObjectInspector
 
         EditorGUI.Row(paper, "gi_rt_size", "Size", () =>
         {
-            using (paper.Row("gi_rt_size_r").Height(UnitValue.Auto).RowBetween(6).Enter())
+            using (paper.Row(UiId.Underscore("gi_rt_size_r", identity)).Height(UnitValue.Auto).RowBetween(6).Enter())
             {
                 if (sx)
-                    NumCell(paper, "gi_rt_size_x", "Right", AxisXColor, -OffsetMax(p.X, s.X, pv.X), nv =>
+                    NumCell(paper, UiId.Underscore("gi_rt_size_x", identity), "Right", AxisXColor, -OffsetMax(p.X, s.X, pv.X), nv =>
                     { SolveHoldMin(p.X, s.X, pv.X, -nv, out float a, out float sz); ApplyAxis(go, rt, 0, a, sz, "Rect Right"); });
                 else
-                    NumCell(paper, "gi_rt_size_x", "W", AxisXColor, s.X, nv =>
+                    NumCell(paper, UiId.Underscore("gi_rt_size_x", identity), "W", AxisXColor, s.X, nv =>
                         ApplyAxis(go, rt, 0, rt.AnchoredPosition.X, nv, "Rect Width"));
 
                 if (sy)
-                    NumCell(paper, "gi_rt_size_y", "Bottom", AxisYColor, OffsetMin(p.Y, s.Y, pv.Y), nv =>
+                    NumCell(paper, UiId.Underscore("gi_rt_size_y", identity), "Bottom", AxisYColor, OffsetMin(p.Y, s.Y, pv.Y), nv =>
                     { SolveHoldMax(p.Y, s.Y, pv.Y, nv, out float a, out float sz); ApplyAxis(go, rt, 1, a, sz, "Rect Bottom"); });
                 else
-                    NumCell(paper, "gi_rt_size_y", "H", AxisYColor, s.Y, nv =>
+                    NumCell(paper, UiId.Underscore("gi_rt_size_y", identity), "H", AxisYColor, s.Y, nv =>
                         ApplyAxis(go, rt, 1, rt.AnchoredPosition.Y, nv, "Rect Height"));
 
                 paper.Box("gi_rt_size_pad").Width(UnitValue.Stretch()).Height(1).IsNotInteractable();
@@ -1205,16 +1214,17 @@ public static class GameObjectInspector
         }, labelWidth: EditorTheme.LabelWidth / 2f);
     }
 
-    private static void DrawPivotRow(Paper paper, XEngine.Scribe.FontFile font, GameObject go, RectTransform rt)
+    private static void DrawPivotRow(Paper paper, XEngine.Scribe.FontFile font, GameObject go, RectTransform rt, string identity)
     {
 
         EditorGUI.Row(paper, "gi_rt_pivot", "Pivot", () =>
         {
-            Origami.Float2Field(paper, "gi_rt_pivot_vf", rt.Pivot,v =>
+            Origami.Float2Field(paper, UiId.Underscore("gi_rt_pivot_vf", identity), rt.Pivot, v =>
             {
                 Undo.RecordGameObjectChange(go, "Change Pivot", rt.Pivot, v,
                     (g, x) => { var r = g.RectTransform; if (r != null) r.Pivot = x; }, coalesce: true);
                 rt.Pivot = v;
+                EditorSceneManager.MarkDirty();
             }).Show();
         }, labelWidth: EditorTheme.LabelWidth/2f);
 
@@ -1645,6 +1655,7 @@ public static class GameObjectInspector
     private static void DrawEmbeddedMaterials(Paper paper, XEngine.Scribe.FontFile font, GameObject go)
     {
         CollectRendererMaterials(go, s_embeddedMaterials);
+        AppendUniqueUiMaterials(go, s_embeddedMaterials);
         if (s_embeddedMaterials.Count == 0) return;
         MaterialEditorGUI.FlushDueSaves();
 
@@ -1652,20 +1663,30 @@ public static class GameObjectInspector
         for (int i = 0; i < s_embeddedMaterials.Count; i++)
         {
             Material mat = s_embeddedMaterials[i];
+            bool readOnlyShared = IsSharedUiMaterial(mat);
             string shaderName = mat.Shader != null ? mat.Shader.Name : "None";
             bool unityInspector = EditorGUI.UsesCompactInspectorStyle;
+            string displayName = readOnlyShared
+                ? (ReferenceEquals(mat, GameCanvas.SharedTextMaterial) || ReferenceEquals(mat, GameCanvas.SharedTextWorldMaterial)
+                    ? "Default Text Material" : "Default UI Material")
+                : string.IsNullOrEmpty(mat.Name) ? "Material" : mat.Name;
             string title = unityInspector
-                ? $"{(string.IsNullOrEmpty(mat.Name) ? "Material" : mat.Name)} (Material)"
+                ? $"{displayName} (Material)"
                 : string.IsNullOrEmpty(mat.Name) ? shaderName : $"{mat.Name}  ({shaderName})";
             string sid = $"gi_mat_{go.Identifier}_{i}_{mat.AssetID:N}";
             var thumbnail = unityInspector ? EditorAssetBackend.Instance?.GetThumbnailTexture(mat.AssetID) : null;
-            bool expanded = unityInspector ? MaterialHeader(paper, font, sid, title, mat, thumbnail)
-                : SectionHeader(paper, font, sid, EditorIcons.Palette, title, EditorTheme.Ink500);
+            bool expanded;
+            using (Origami.BeginReadOnlyScope(readOnlyShared))
+            {
+                expanded = unityInspector ? MaterialHeader(paper, font, sid, title, mat, thumbnail)
+                    : SectionHeader(paper, font, sid, EditorIcons.Palette, title, EditorTheme.Ink500);
+            }
             if (!expanded)
                 continue;
 
             // Height(Auto) is mandatory inside ScrollView's Auto-height content column; default Stretch
             // collapses the body to 0px and prevents scrolling to overflowing material properties.
+            using (Origami.BeginReadOnlyScope(readOnlyShared))
             using (paper.Column(UiId.Underscore(sid, "body"))
                 .Height(UnitValue.Auto)
                 .Padding(unityInspector ? 0f : 8f, unityInspector ? 0f : 8f, unityInspector ? 2f : 4f, 4f)
@@ -1676,6 +1697,34 @@ public static class GameObjectInspector
             }
         }
     }
+
+    private static void AppendUniqueUiMaterials(GameObject go, List<Material> dest)
+    {
+        if (go == null) return;
+        foreach (var ui in go.GetComponents<Runtime.UI.UIBehaviour>())
+        {
+            if (ui.HideFlags.HasFlag(HideFlags.Hide) || !ui.IsGraphic) continue;
+            Material? mat = ui.GetMaterial();
+            if (mat == null) continue;
+            bool seen = false;
+            for (int j = 0; j < dest.Count; j++)
+            {
+                if (ReferenceEquals(dest[j], mat)) { seen = true; break; }
+                if (mat.AssetID != Guid.Empty && dest[j].AssetID == mat.AssetID) { seen = true; break; }
+            }
+            if (!seen) dest.Add(mat);
+        }
+    }
+
+    private static bool IsSharedUiMaterial(Material mat)
+        => mat.AssetID == Guid.Empty
+        && (ReferenceEquals(mat, GameCanvas.SharedUIMaterial)
+            || ReferenceEquals(mat, GameCanvas.SharedUIWorldMaterial)
+            || ReferenceEquals(mat, GameCanvas.SharedTextMaterial)
+            || ReferenceEquals(mat, GameCanvas.SharedTextWorldMaterial)
+            || ReferenceEquals(mat, GameCanvas.SharedUIAdditiveMaterial)
+            || ReferenceEquals(mat, GameCanvas.SharedUIGrayscaleMaterial)
+            || ReferenceEquals(mat, GameCanvas.SharedUIPmaMaterial));
 
     // ================================================================
     //  Add Component

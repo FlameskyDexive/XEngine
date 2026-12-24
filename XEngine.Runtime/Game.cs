@@ -46,13 +46,9 @@ public abstract class Game
     /// </summary>
     public static Color FrameClearColor(bool isEditor)
     {
-#if XENGINE_WEB
-        return Color.Magenta;
-#else
         return isEditor
             ? new Color(56f / 255f, 56f / 255f, 56f / 255f, 1f)
             : Color.Black;
-#endif
     }
 
     /// <summary>
@@ -330,15 +326,14 @@ public abstract class Game
             CaptureFrame(currentScene);
             EndRender();
 
+            if (XEngine.Runtime.Rendering.FrameDebugger.IsCapturing)
             {
-                if (XEngine.Runtime.Rendering.FrameDebugger.IsCapturing)
-                    XEngine.Runtime.Rendering.FrameDebugger.BeginGroup("Pre-GUI");
+                XEngine.Runtime.Rendering.FrameDebugger.BeginGroup("Pre-GUI");
                 using var preGui = Graphics.GetCommandBuffer("Pre-GUI");
                 preGui.SetRenderTarget(null);
                 preGui.SetViewport(0, 0, (uint)Window.InternalWindow.FramebufferSize.X, (uint)Window.InternalWindow.FramebufferSize.Y);
                 Graphics.Submit(preGui);
-                if (XEngine.Runtime.Rendering.FrameDebugger.IsCapturing)
-                    XEngine.Runtime.Rendering.FrameDebugger.EndGroup();
+                XEngine.Runtime.Rendering.FrameDebugger.EndGroup();
             }
 
             // Sync Paper's logical resolution + DPI to the window each frame.

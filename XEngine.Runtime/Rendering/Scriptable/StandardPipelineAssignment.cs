@@ -6,8 +6,8 @@ using System;
 namespace XEngine.Runtime.Rendering;
 
 /// <summary>
-/// Single assignment point for <see cref="StandardRenderPipeline.Default.Asset"/> (Unity 6.7
-/// resolution chain): the current quality tier's pipeline override wins over the Graphics
+/// Single assignment point for the standard pipeline default asset in the quality-tier
+/// resolution chain: the current quality tier's pipeline override wins over the Graphics
 /// default, and a missing asset degrades to the engine's built-in Standard/Forward defaults.
 /// GraphicsSettings (editor) and PlayerSettingsLoader (player) push the graphics default here;
 /// tier switches and per-tier overrides re-resolve automatically.
@@ -16,7 +16,7 @@ internal static class StandardPipelineAssignment
 {
     private static StandardRenderPipelineAsset? s_graphicsDefault;
 
-    /// <summary>The Graphics.yaml default (Unity m_CustomRenderPipeline). Never the tier override.</summary>
+    /// <summary>The Graphics.yaml default pipeline asset. Never the tier override.</summary>
     internal static StandardRenderPipelineAsset? GraphicsDefault
     {
         get => s_graphicsDefault;

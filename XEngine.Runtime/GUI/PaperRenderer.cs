@@ -45,7 +45,6 @@ public class PaperRenderer : ICanvasRenderer
 
     private Vertex[] _vertexUpload = Array.Empty<Vertex>();
     private uint[] _indexUpload = Array.Empty<uint>();
-    private byte[] _vertexRawUpload = Array.Empty<byte>();
     private UiBrushRecord[] _brushRecordUpload = Array.Empty<UiBrushRecord>();
 
     // One uniform buffer per brush-record page (96 records * 144 B = 13,824 B, under every
@@ -223,11 +222,7 @@ public class PaperRenderer : ICanvasRenderer
             EnsureCapacity(ref _vertexUpload, vcount);
             canvas.CopyVerticesTo(_vertexUpload);
             int rawBytes = vcount * Vertex.SizeInBytes;
-            EnsureCapacity(ref _vertexRawUpload, rawBytes);
-            var handle = GCHandle.Alloc(_vertexUpload, GCHandleType.Pinned);
-            try { Marshal.Copy(handle.AddrOfPinnedObject(), _vertexRawUpload, 0, rawBytes); }
-            finally { handle.Free(); }
-            cmd.UpdateBuffer<byte>(_vertexBuffer, _vertexRawUpload.AsSpan(0, rawBytes));
+            cmd.UpdateBuffer<Vertex>(_vertexBuffer, _vertexUpload.AsSpan(0, vcount));
             _currentUiStats.VertexUploadBytes += rawBytes;
         }
 

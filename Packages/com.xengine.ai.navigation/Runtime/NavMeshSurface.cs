@@ -38,6 +38,8 @@ public sealed class NavMeshSurface : MonoBehaviour
 
     public override void OnEnable()
     {
+        if (NavMeshData.AssetID != Guid.Empty)
+            NavMeshData.EnsureLoaded();
         NavMeshData? data = BakedData;
         if (data != null)
             XEngine.Runtime.Navigation.NavMesh.AddNavMeshData(data);

@@ -7,8 +7,8 @@ using XEngine.Runtime.Resources;
 namespace XEngine.Animation;
 
 /// <summary>
-/// Plays one <see cref="AnimationClip"/> with fade/speed/start-time settings — the Animancer
-/// <c>ClipTransition</c> equivalent, serializable as a field or via <see cref="TransitionAsset"/>.
+/// Plays one <see cref="AnimationClip"/> with fade/speed/start-time settings,
+/// serializable as a field or via <see cref="TransitionAsset"/>.
 /// </summary>
 public class ClipTransition : AnimationTransition
 {

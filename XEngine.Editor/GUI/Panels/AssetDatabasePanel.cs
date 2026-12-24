@@ -636,7 +636,7 @@ public class AssetDatabasePanel : DockPanel
                                 if (string.IsNullOrWhiteSpace(lines[i])) continue;
                                 paper.Box($"adb_details_line_{i}").Width(UnitValue.Stretch()).Height(UnitValue.Auto).MinHeight(16)
                                     .Text(lines[i], mono).TextColor(EditorTheme.InkDim)
-                                    .Wrap(Scribe.TextWrapMode.Wrap).FontSize(EditorTheme.FontSizeSmall - 1);
+                                    .Wrap(Scribe.TextWrapMode.Wrap).FontSize(EditorTheme.FontSizeSmall);
                             }
                         }
                     });
@@ -663,7 +663,7 @@ public class AssetDatabasePanel : DockPanel
         {
             paper.Box($"{id}_t").Height(16).IsNotInteractable()
                 .Text(title, EditorTheme.FontSemiBold ?? font).TextColor(EditorTheme.Ink400)
-                .FontSize(EditorTheme.FontSizeSmall - 1).Alignment(TextAlignment.MiddleLeft);
+                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
 
             if (guids.Count == 0)
             {
@@ -682,7 +682,7 @@ public class AssetDatabasePanel : DockPanel
                     paper.Box($"{id}_item_{i}").Height(16).Clip()
                         .OnClick(g, (guid, _) => { _selectedGuid = guid; Selection.Ping(guid); })
                         .Text(label, mono).TextColor(EditorTheme.AccentText)
-                        .FontSize(EditorTheme.FontSizeSmall - 1).Alignment(TextAlignment.MiddleLeft);
+                        .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
                     i++;
                 }
             });

@@ -56,7 +56,7 @@ namespace XEngine.Animation.Transitions
     }
 
     /// <summary>
-    /// M48 — Animancer <c>LinearMixerTransition</c> equivalent: N clips blended by one float
+    /// N clips blended by one float
     /// parameter through thresholds (idle/walk/run). Builds a code-side
     /// <see cref="BlendTreePlayable"/>; no .motion asset needed.
     /// </summary>
@@ -82,7 +82,7 @@ namespace XEngine.Animation.Transitions
     }
 
     /// <summary>
-    /// M48 — 2D freeform Cartesian mixer (Animancer <c>CartesianMixerTransition</c> equivalent):
+    /// 2D freeform Cartesian mixer:
     /// children at (x, y) positions blended by two parameters, gradient-band weights.
     /// </summary>
     public class CartesianMixerTransition : AnimationTransition
@@ -110,7 +110,7 @@ namespace XEngine.Animation.Transitions
     }
 
     /// <summary>
-    /// M48 — 2D directional mixer (Animancer <c>DirectionalMixerTransition</c> equivalent): children
+    /// 2D directional mixer: children
     /// at angle+magnitude positions; the parameter is interpreted as (atan2-style angle, magnitude).
     /// </summary>
     public class DirectionalMixerTransition : AnimationTransition
@@ -138,7 +138,7 @@ namespace XEngine.Animation.Transitions
     }
 
     /// <summary>
-    /// M48 — manual/direct mixer (Animancer <c>ManualMixerTransition</c> equivalent): every child's
+    /// Manual/direct mixer: every child's
     /// weight comes from its own parameter (raw weighted sum, not renormalized), so gameplay code
     /// composes layers of clips explicitly.
     /// </summary>
@@ -174,9 +174,9 @@ namespace XEngine.Animation.Transitions
     }
 
     /// <summary>
-    /// M48 — plays an authored <c>.motion</c> <see cref="BlendTree"/> asset through the code-driven
+    /// Plays an authored <c>.motion</c> <see cref="BlendTree"/> asset through the code-driven
     /// parameter store instead of an FSM controller — the bridge between authored trees and
-    /// Animancer-style play.
+    /// code-driven play.
     /// </summary>
     public class BlendTreeTransition : AnimationTransition
     {

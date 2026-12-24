@@ -62,6 +62,13 @@ public static class XAssets
     /// <summary>Per-frame pump. Must be called every frame from the engine main loop (Game.cs).</summary>
     public static void Tick() => AsyncOperationSystem.Update();
 
+    /// <summary>Unloads unused asset handles across every active package (e.g. on mini-game memory warnings).</summary>
+    public static void UnloadAllUnusedAssets()
+    {
+        foreach (AssetPackage package in s_packages.Values)
+            package.UnloadUnusedAssets();
+    }
+
     /// <summary>Tear down: destroy every package and clear the scheduler.</summary>
     public static void Shutdown()
     {

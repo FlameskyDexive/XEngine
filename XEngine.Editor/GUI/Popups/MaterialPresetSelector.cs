@@ -202,8 +202,8 @@ internal static class MaterialPresetSelector
             using (paper.Row("mat_preset_header").Height(28).Padding(8, 5, 0, 0).Enter())
             {
                 paper.Box("mat_preset_title").Width(UnitValue.Stretch()).Height(28).IsNotInteractable()
-                    .Text("Select Preset...", font).FontSize(12).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleLeft);
-                paper.Box("mat_preset_close").Size(22, 24).Text(EditorIcons.Xmark, font).FontSize(12)
+                    .Text("Select Preset...", font).FontSize(EditorTheme.FontSize).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleLeft);
+                paper.Box("mat_preset_close").Size(22, 24).Text(EditorIcons.Xmark, font).FontSize(EditorTheme.FontSize)
                     .TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleCenter)
                     .Hovered.BackgroundColor(Color.FromArgb(90, 90, 90)).End()
                     .OnClick(_ => { if (Modal.IsTopmost(_modal!, paper)) Close(cancel: _selected == -2); });
@@ -220,7 +220,7 @@ internal static class MaterialPresetSelector
             DrawResults(paper, width - 2, MathF.Max(1, height - 134));
             string detail = _error.Length > 0 ? _error : _selected >= 0 && _selected < _candidates.Count ? _candidates[_selected].Path : "";
             paper.Box("mat_preset_detail").Height(21).Width(UnitValue.Stretch()).ChildLeft(5).Clip().IsNotInteractable()
-                .Text(detail, font).FontSize(10).TextColor(_error.Length > 0 ? EditorTheme.Red300 : EditorTheme.Ink400)
+                .Text(detail, font).FontSize(EditorTheme.FontSizeSmall).TextColor(_error.Length > 0 ? EditorTheme.Red300 : EditorTheme.Ink400)
                 .Alignment(TextAlignment.MiddleLeft);
             DrawFooter(paper);
         }
@@ -387,7 +387,7 @@ internal static class MaterialPresetSelector
                 Thumbnail(paper, id, index, _view.Size - 16, _view.Size - 16, _view.Size - 18, hovered);
                 paper.Box(id + "_label").Width(UnitValue.Stretch()).Height(23).Padding(5).Clip().IsNotInteractable()
                     .BackgroundColor(hovered ? HighlightHover : Color.Transparent)
-                    .Text(label, EditorTheme.DefaultFont!).TextTruncate().FontSize(10).TextColor(hovered ? Color.White : EditorTheme.Ink500).Alignment(TextAlignment.MiddleCenter);
+                    .Text(label, EditorTheme.DefaultFont!).TextTruncate().FontSize(EditorTheme.FontSizeSmall).TextColor(hovered ? Color.White : EditorTheme.Ink500).Alignment(TextAlignment.MiddleCenter);
             }
             else
             {
@@ -396,8 +396,8 @@ internal static class MaterialPresetSelector
                     Thumbnail(paper, id, index, 32, height, 32);
                     using (paper.Column(id + "_text").Width(UnitValue.Stretch()).Height(height).IsNotInteractable().Enter())
                     {
-                        Cell(paper, id + "_label", label, UnitValue.Stretch(), 20, 12);
-                        Cell(paper, id + "_description", description, UnitValue.Stretch(), 20, 10);
+                        Cell(paper, id + "_label", label, UnitValue.Stretch(), 20, EditorTheme.FontSize);
+                        Cell(paper, id + "_description", description, UnitValue.Stretch(), 20, EditorTheme.FontSizeSmall);
                     }
                 }
             }
@@ -450,7 +450,7 @@ internal static class MaterialPresetSelector
             }).Enter())
         {
             paper.Box(id).Width(width).Height(22).Padding(2, indicatorWidth + 2, 0, 0).Clip().IsNotInteractable()
-                .Text(title, EditorTheme.DefaultFont!).TextTruncate().FontSize(12).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleLeft);
+                .Text(title, EditorTheme.DefaultFont!).TextTruncate().FontSize(EditorTheme.FontSize).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleLeft);
             if (order < 0) return;
             var (icon, tint) = EditorPresetPickerIcons.Sort(_sort[order].Descending, paper.DisplayFramebufferScale.X);
             paper.Box(id + "_arrow").PositionType(PositionType.SelfDirected).Position(width - indicatorWidth, 5).Size(12, 12)
@@ -490,7 +490,7 @@ internal static class MaterialPresetSelector
             .OnClick(_ => { _presetsOnly = presets; Filter(); }).Enter())
         {
             paper.Box(id + "_label").Width(UnitValue.Stretch()).Height(26).IsNotInteractable()
-                .Text(label, EditorTheme.DefaultFont!).FontSize(12).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleCenter);
+                .Text(label, EditorTheme.DefaultFont!).FontSize(EditorTheme.FontSize).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleCenter);
             paper.Box(id + "_line").Width(UnitValue.Stretch()).Height(2).IsNotInteractable()
                 .BackgroundColor(_presetsOnly == presets ? Color.FromArgb(58, 121, 187) : Color.Transparent);
         }

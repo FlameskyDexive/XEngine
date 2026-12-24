@@ -28,6 +28,43 @@
     <IsBrowserTarget Condition="'$(IsBrowserTarget)' == ''">false</IsBrowserTarget>
     <DefineConstants Condition="'$(IsBrowserTarget)' == 'true'">$(DefineConstants);XENGINE_WEB;XENGINE_MOBILE</DefineConstants>
     <EmccExtraLDFlags Condition="'$(IsBrowserTarget)' == 'true'">$(EmccExtraLDFlags) -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1</EmccExtraLDFlags>
+    <!-- Conditioned Desktop Player builds compile only the target graphics backend(s) and exclude
+         runtime shader compilers (Slang/DXC/GLSL), editor icons, and unused FFmpeg bindings. -->
+    <IsDesktopPlayerBuild Condition="'$(IsDesktopPlayerBuild)' == ''">false</IsDesktopPlayerBuild>
+    <XEngineIncludeVulkan Condition="'$(XEngineIncludeVulkan)' == '' AND ('$(IsIosTarget)' == 'true' OR '$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm')">false</XEngineIncludeVulkan>
+    <XEngineIncludeVulkan Condition="'$(XEngineIncludeVulkan)' == ''">true</XEngineIncludeVulkan>
+    <XEngineIncludeD3D12 Condition="'$(XEngineIncludeD3D12)' == '' AND ('$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsIosTarget)' == 'true' OR '$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm' OR '$(IsDesktopPlayerBuild)' == 'true')">false</XEngineIncludeD3D12>
+    <XEngineIncludeD3D12 Condition="'$(XEngineIncludeD3D12)' == ''">true</XEngineIncludeD3D12>
+    <XEngineIncludeOpenGL Condition="'$(XEngineIncludeOpenGL)' == '' AND ('$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsIosTarget)' == 'true' OR '$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm' OR '$(IsDesktopPlayerBuild)' == 'true')">false</XEngineIncludeOpenGL>
+    <XEngineIncludeOpenGL Condition="'$(XEngineIncludeOpenGL)' == ''">true</XEngineIncludeOpenGL>
+    <XEngineIncludeMetal Condition="'$(XEngineIncludeMetal)' == '' AND ('$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm' OR '$(IsDesktopPlayerBuild)' == 'true')">false</XEngineIncludeMetal>
+    <XEngineIncludeMetal Condition="'$(XEngineIncludeMetal)' == ''">true</XEngineIncludeMetal>
+    <XEngineIncludeWebGPU Condition="'$(XEngineIncludeWebGPU)' == '' AND ('$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsIosTarget)' == 'true' OR '$(IsDesktopPlayerBuild)' == 'true')">false</XEngineIncludeWebGPU>
+    <XEngineIncludeWebGPU Condition="'$(XEngineIncludeWebGPU)' == ''">true</XEngineIncludeWebGPU>
+    <XEngineIncludeWebGL2 Condition="'$(XEngineIncludeWebGL2)' == '' AND ('$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsIosTarget)' == 'true' OR '$(IsDesktopPlayerBuild)' == 'true')">false</XEngineIncludeWebGL2>
+    <XEngineIncludeWebGL2 Condition="'$(XEngineIncludeWebGL2)' == ''">true</XEngineIncludeWebGL2>
+    <XEngineIncludeRuntimeShaderCompilers Condition="'$(XEngineIncludeRuntimeShaderCompilers)' == '' AND ('$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsIosTarget)' == 'true' OR '$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm' OR '$(IsDesktopPlayerBuild)' == 'true')">false</XEngineIncludeRuntimeShaderCompilers>
+    <XEngineIncludeRuntimeShaderCompilers Condition="'$(XEngineIncludeRuntimeShaderCompilers)' == ''">true</XEngineIncludeRuntimeShaderCompilers>
+
+    <DefineConstants Condition="'$(XEngineIncludeVulkan)' == 'true'">$(DefineConstants);XENGINE_BACKEND_VULKAN</DefineConstants>
+    <DefineConstants Condition="'$(XEngineIncludeD3D12)' == 'true'">$(DefineConstants);XENGINE_BACKEND_D3D12</DefineConstants>
+    <DefineConstants Condition="'$(XEngineIncludeOpenGL)' == 'true'">$(DefineConstants);XENGINE_BACKEND_OPENGL</DefineConstants>
+    <DefineConstants Condition="'$(XEngineIncludeMetal)' == 'true'">$(DefineConstants);XENGINE_BACKEND_METAL</DefineConstants>
+    <DefineConstants Condition="'$(XEngineIncludeWebGPU)' == 'true'">$(DefineConstants);XENGINE_BACKEND_WEBGPU</DefineConstants>
+    <DefineConstants Condition="'$(XEngineIncludeWebGL2)' == 'true'">$(DefineConstants);XENGINE_BACKEND_WEBGL2</DefineConstants>
+    <DefineConstants Condition="'$(XEngineIncludeRuntimeShaderCompilers)' != 'true'">$(DefineConstants);XENGINE_OFFLINE_SHADERS_ONLY</DefineConstants>
+
+    <!-- Video decoding (FFmpeg.AutoGen + native libav*): excluded by default on targets without
+         bundled native FFmpeg payloads (Browser, Android, iOS) or when a player build explicitly
+         opts out (-p:XEngineIncludeVideo=false). -->
+    <XEngineIncludeVideo Condition="'$(XEngineIncludeVideo)' == '' AND ('$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm' OR '$(IsAndroidTarget)' == 'true' OR '$(IsIosTarget)' == 'true')">false</XEngineIncludeVideo>
+    <XEngineIncludeVideo Condition="'$(XEngineIncludeVideo)' == ''">true</XEngineIncludeVideo>
+    <DefineConstants Condition="'$(XEngineIncludeVideo)' != 'true'">$(DefineConstants);XENGINE_NO_VIDEO</DefineConstants>
+    <!-- Player-conditioned runtime builds omit editor-only gizmo/grid icons and editor baking helpers. -->
+    <IsPlayerRuntimeBuild Condition="'$(IsPlayerRuntimeBuild)' == '' AND ('$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsIosTarget)' == 'true' OR '$(IsBrowserTarget)' == 'true' OR '$(IsDesktopPlayerBuild)' == 'true')">true</IsPlayerRuntimeBuild>
+    <IsPlayerRuntimeBuild Condition="'$(IsPlayerRuntimeBuild)' == ''">false</IsPlayerRuntimeBuild>
+    <DefineConstants Condition="'$(IsPlayerRuntimeBuild)' == 'true'">$(DefineConstants);XENGINE_PLAYER_RUNTIME</DefineConstants>
+    <XEngineCompressEmbeddedResources Condition="'$(XEngineCompressEmbeddedResources)' == ''">true</XEngineCompressEmbeddedResources>
   </PropertyGroup>
 
   <!-- Allow test project to access internal members -->
@@ -62,16 +99,18 @@
     <InternalsVisibleTo Include="XEngine.GpuAnimation.Tests" />
   </ItemGroup>
 
-  <PropertyGroup Condition=" '$(Configuration)' == 'Debug' AND '$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' ">
+  <PropertyGroup Condition=" '$(Configuration)' == 'Debug' AND '$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(IsDesktopPlayerBuild)' != 'true' ">
     <OutputPath>../Build/Runtime/Debug/</OutputPath>
   </PropertyGroup>
-  <PropertyGroup Condition=" '$(Configuration)' == 'Release' AND '$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' ">
+  <PropertyGroup Condition=" '$(Configuration)' == 'Release' AND '$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(IsDesktopPlayerBuild)' != 'true' ">
     <OutputPath>../Build/Runtime/Release/</OutputPath>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Magick.NET-Q16-HDRI-AnyCPU" Version="14.17.2" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
-    <PackageReference Include="StbImageSharp" Version="2.30.15" Condition="'$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsIosTarget)' == 'true' OR '$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm'" />
+    <!-- Lightweight pure-C# image decoder shared across all platforms (Desktop + Mobile + Web).
+         ImageMagick (Magick.NET-Q16-HDRI) is Editor-only for offline authoring formats (EXR/PSD/TIFF/WebP)
+         so Players never ship 24–233 MB of native ImageMagick binaries. -->
+    <PackageReference Include="StbImageSharp" Version="2.30.15" />
 
     <!-- LZ4 block compression for the AssetBundle container format (see
          XEngine.Runtime/AssetBundles/Compression/BundleCompression.cs). Used by the
@@ -80,11 +119,9 @@
     <PackageReference Include="RectpackSharp" Version="1.2.0" />
     <PackageReference Include="Box2D.NET" Version="3.1.654" />
 
-    <!-- Video playback: FFmpeg C# bindings (P/Invoke only, no native payload). Native
-         FFmpeg shared libraries are vendored per-RID under Libraries/{rid}/native/
-         (n8.1 ABI; per-RID build provenance and license paths are documented in
-         Libraries/FFmpeg-README.md). Loaded lazily by XEngine.Runtime.Video.FFmpegNativeLoader. -->
-    <PackageReference Include="FFmpeg.AutoGen" Version="8.1.0" />
+    <!-- Video playback: FFmpeg C# bindings (P/Invoke only, no native payload). Excluded when
+         XEngineIncludeVideo=false (browser-wasm, Android, iOS, or video-free Player builds). -->
+    <PackageReference Include="FFmpeg.AutoGen" Version="8.1.0" Condition="'$(XEngineIncludeVideo)' == 'true'" />
 
     <!-- Vendored Anthology libraries (formerly external XEngine.* NuGet packages).
          Consumed as source via ProjectReference to ThirdParty/ for a self-contained build. -->
@@ -96,27 +133,73 @@
     <ProjectReference Include="..\ThirdParty\Echo\Echo.SourceGenerator\Echo.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\ThirdParty\Paper\Paper\Paper.csproj" />
     <ProjectReference Include="..\ThirdParty\Quill\Quill\Quill.csproj" />
-    <ProjectReference Include="..\ThirdParty\Slang\Slang\XEngine.Slang.csproj" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
-    <ProjectReference Include="..\ThirdParty\Unwrapper\Unwrapper\Unwrapper.csproj" />
+    <ProjectReference Include="..\ThirdParty\Slang\Slang\XEngine.Slang.csproj" Condition="'$(XEngineIncludeRuntimeShaderCompilers)' == 'true'" />
+    <ProjectReference Include="..\ThirdParty\Unwrapper\Unwrapper\Unwrapper.csproj" Condition="'$(IsPlayerRuntimeBuild)' != 'true'" />
     <!-- XEngine.Vector is pulled in transitively via Clay/Unwrapper ProjectReferences. -->
 
     <!-- 3D physics kernel. Vendored as source (with XEngine modifications) rather than
          consumed as the Jitter2 NuGet package; see ThirdParty/Jitter2/README.md. -->
     <ProjectReference Include="..\ThirdParty\Jitter2\Jitter2\Jitter2.csproj" />
 
-    <PackageReference Include="Silk.NET" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
-    <PackageReference Include="Silk.NET.OpenAL.Soft.Native" Version="1.23.1" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
-    <PackageReference Include="Silk.NET.OpenGL" Version="2.23.0" Condition="'$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm'" />
-    <PackageReference Include="Silk.NET.Core" Version="2.23.0" Condition="'$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm'" />
+    <!-- Explicit Silk.NET subpackages instead of the giant Silk.NET metapackage or unused OpenAL
+         native binaries (audio uses miniaudioex across all platforms). -->
+    <PackageReference Include="Silk.NET.Core" Version="2.23.0" />
+    <PackageReference Include="Silk.NET.Maths" Version="2.23.0" />
+    <PackageReference Include="Silk.NET.GLFW" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
+    <PackageReference Include="Silk.NET.Windowing.Common" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
+    <PackageReference Include="Silk.NET.Windowing.Glfw" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
+    <PackageReference Include="Silk.NET.Input.Common" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
+    <PackageReference Include="Silk.NET.Input.Glfw" Version="2.23.0" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
+    <PackageReference Include="Silk.NET.OpenGL" Version="2.23.0" Condition="'$(XEngineIncludeOpenGL)' == 'true' OR '$(IsBrowserTarget)' == 'true'" />
 
-    <!-- CROSS-PLATFORM: kept on Android. Vulkan backend + Silk's KhrAndroidSurface extension binding. -->
-    <PackageReference Include="Silk.NET.Vulkan" Version="2.23.0" Condition="'$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
-    <PackageReference Include="Silk.NET.Vulkan.Extensions.KHR" Version="2.23.0" Condition="'$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
-    <PackageReference Include="Silk.NET.Vulkan.Extensions.EXT" Version="2.23.0" Condition="'$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
-    <PackageReference Include="Silk.NET.Maths" Version="2.23.0" Condition="'$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsIosTarget)' == 'true' OR '$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm'" />
-    <!-- (3) D3D12 backend (Windows only). Desktop-only; trim for Android in M1. -->
-    <PackageReference Include="Vortice.Direct3D12" Version="3.6.2" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
-    <PackageReference Include="Vortice.DXGI" Version="3.6.2" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' != 'browser-wasm'" />
+    <!-- CROSS-PLATFORM: kept when Vulkan backend is compiled in. -->
+    <PackageReference Include="Silk.NET.Vulkan" Version="2.23.0" Condition="'$(XEngineIncludeVulkan)' == 'true'" />
+    <PackageReference Include="Silk.NET.Vulkan.Extensions.KHR" Version="2.23.0" Condition="'$(XEngineIncludeVulkan)' == 'true'" />
+    <PackageReference Include="Silk.NET.Vulkan.Extensions.EXT" Version="2.23.0" Condition="'$(XEngineIncludeVulkan)' == 'true'" />
+    <!-- (3) D3D12 backend (Windows only). -->
+    <PackageReference Include="Vortice.Direct3D12" Version="3.6.2" Condition="'$(XEngineIncludeD3D12)' == 'true'" />
+    <PackageReference Include="Vortice.DXGI" Version="3.6.2" Condition="'$(XEngineIncludeD3D12)' == 'true'" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineIncludeVideo)' != 'true'">
+    <Compile Remove="Video\Native\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(IsPlayerRuntimeBuild)' == 'true'">
+    <Compile Remove="AssetImporting\LightmapUVGenerator.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineIncludeVulkan)' != 'true'">
+    <Compile Remove="Graphics\Backends\Vulkan\**\*.cs" />
+    <Compile Remove="Platforms\HarmonyOS\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineIncludeD3D12)' != 'true'">
+    <Compile Remove="Graphics\Backends\D3D12\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineIncludeOpenGL)' != 'true' AND '$(IsBrowserTarget)' != 'true'">
+    <Compile Remove="Graphics\Backends\OpenGL\**\*.cs" />
+    <Compile Include="Graphics\Backends\OpenGL\SilkWindowSurface.cs" Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true'" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineIncludeMetal)' != 'true'">
+    <Compile Remove="Graphics\Backends\Metal\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineIncludeWebGPU)' != 'true'">
+    <Compile Remove="Graphics\Backends\WebGPU\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineIncludeWebGL2)' != 'true'">
+    <Compile Remove="Graphics\Backends\WebGL2\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineIncludeRuntimeShaderCompilers)' != 'true'">
+    <Compile Remove="Graphics\RHI\Shaders\DxcShaderCompiler.cs" />
+    <Compile Remove="Graphics\RHI\Shaders\GlslShaderCompiler.cs" Condition="'$(IsBrowserTarget)' != 'true'" />
+    <Compile Remove="Graphics\RHI\Shaders\RuntimeSlangReflection.cs" />
+    <Compile Remove="Graphics\RHI\Shaders\RuntimeSlangShaderCompiler.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true'">
@@ -161,6 +244,7 @@
     <Compile Remove="Graphics\RHI\Shaders\DxcShaderCompiler.cs" />
     <Compile Remove="Graphics\RHI\Shaders\RuntimeSlangReflection.cs" />
     <Compile Remove="Graphics\RHI\Shaders\RuntimeSlangShaderCompiler.cs" />
+    <Compile Remove="Video\Native\**\*.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -168,8 +252,136 @@
     <EmbeddedResource Include="Assets\brdf_lut.brdf" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true'">
+  <ItemGroup Condition="'$(IsPlayerRuntimeBuild)' == 'true'">
+    <EmbeddedResource Remove="Assets\Defaults\icon_*.png" />
+    <EmbeddedResource Remove="Assets\Defaults\grid.png" />
+    <EmbeddedResource Remove="Assets\Defaults\handle_ui.png" />
+  </ItemGroup>
+
+  <!-- Build-time compression of raw embedded LUTs, meshes, shader text, and font files.
+       Source files stay untouched in git; compressed .br (on .NET Core MSBuild) or .gz (on
+       .NET Framework MSBuild) outputs are cached incrementally under obj/ and decompressed
+       transparently by EmbeddedResources.GetStream. Shrinks XEngine.Runtime.dll by ~1.8 MB. -->
+  <UsingTask TaskName="XEngineCompressEmbeddedResource"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll"
+             Condition="'$(XEngineCompressEmbeddedResources)' == 'true'">
+    <ParameterGroup>
+      <SourceFiles ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <OutputDirectory ParameterType="System.String" Required="true" />
+      <UseBrotli ParameterType="System.Boolean" Required="true" />
+      <CompressedFiles ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.IO.Compression" />
+      <Using Namespace="Microsoft.Build.Framework" />
+      <Using Namespace="Microsoft.Build.Utilities" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var results = new List<ITaskItem>(SourceFiles.Length);
+        string ext = UseBrotli ? ".br" : ".gz";
+        foreach (ITaskItem item in SourceFiles)
+        {
+            string srcPath = item.GetMetadata("FullPath");
+            string relPath = item.ItemSpec.Replace('\\', '/');
+            string destPath = Path.Combine(OutputDirectory, relPath.Replace('/', Path.DirectorySeparatorChar) + ext);
+            string destDir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(destDir))
+                Directory.CreateDirectory(destDir);
+
+            bool needsWrite = !File.Exists(destPath)
+                || File.GetLastWriteTimeUtc(destPath) < File.GetLastWriteTimeUtc(srcPath);
+            if (needsWrite)
+            {
+                byte[] raw = File.ReadAllBytes(srcPath);
+                string tempPath = destPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        if (UseBrotli)
+                        {
+                            // Reflection lookup keeps the task compilable on .NET Framework MSBuild too.
+                            Type brotliType = typeof(GZipStream).Assembly.GetType("System.IO.Compression.BrotliStream")
+                                ?? Type.GetType("System.IO.Compression.BrotliStream, System.IO.Compression.Brotli");
+                            if (brotliType != null)
+                            {
+                                CompressionLevel level = Enum.IsDefined(typeof(CompressionLevel), 3)
+                                    ? (CompressionLevel)3
+                                    : CompressionLevel.Optimal;
+                                using (var br = (Stream)Activator.CreateInstance(brotliType, fs, level, true))
+                                    br.Write(raw, 0, raw.Length);
+                            }
+                            else
+                            {
+                                using (var gz = new GZipStream(fs, CompressionLevel.Optimal, leaveOpen: true))
+                                    gz.Write(raw, 0, raw.Length);
+                            }
+                        }
+                        else
+                        {
+                            using (var gz = new GZipStream(fs, CompressionLevel.Optimal, leaveOpen: true))
+                                gz.Write(raw, 0, raw.Length);
+                        }
+                    }
+                    if (File.Exists(destPath))
+                        File.Delete(destPath);
+                    File.Move(tempPath, destPath);
+                }
+                finally
+                {
+                    if (File.Exists(tempPath))
+                        try { File.Delete(tempPath); } catch { }
+                }
+            }
+
+            string logicalName = "XEngine.Runtime." + relPath.Replace('/', '.') + ext;
+            var outItem = new TaskItem(destPath);
+            outItem.SetMetadata("LogicalName", logicalName);
+            outItem.SetMetadata("WithCulture", "false");
+            results.Add(outItem);
+        }
+        CompressedFiles = results.ToArray();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="_XEngineCompressEmbeddedAssets"
+          BeforeTargets="AssignTargetPaths;PrepareResourceNames"
+          Condition="'$(XEngineCompressEmbeddedResources)' == 'true'">
+    <ItemGroup>
+      <_XEngineCompressibleEmbedded Include="@(EmbeddedResource)"
+                                    Condition="'%(Extension)' == '.bin' Or '%(Extension)' == '.brdf' Or '%(Extension)' == '.obj' Or '%(Extension)' == '.shader' Or '%(Extension)' == '.hlsl' Or '%(Extension)' == '.glsl' Or '%(Extension)' == '.mat' Or '%(Extension)' == '.ttf'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_XEngineUseBrotliEmbedded Condition="'$(MSBuildRuntimeType)' == 'Core'">true</_XEngineUseBrotliEmbedded>
+      <_XEngineUseBrotliEmbedded Condition="'$(MSBuildRuntimeType)' != 'Core'">false</_XEngineUseBrotliEmbedded>
+    </PropertyGroup>
+    <XEngineCompressEmbeddedResource SourceFiles="@(_XEngineCompressibleEmbedded)"
+                                     OutputDirectory="$(IntermediateOutputPath)compressed-resources"
+                                     UseBrotli="$(_XEngineUseBrotliEmbedded)"
+                                     Condition="'@(_XEngineCompressibleEmbedded)' != ''">
+      <Output TaskParameter="CompressedFiles" ItemName="_XEngineCompressedEmbedded" />
+    </XEngineCompressEmbeddedResource>
+    <ItemGroup Condition="'@(_XEngineCompressedEmbedded)' != ''">
+      <EmbeddedResource Remove="@(_XEngineCompressibleEmbedded)" />
+      <EmbeddedResource Include="@(_XEngineCompressedEmbedded)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Copy only the active RID's native libraries when building with an explicit RID (prevents
+       pulling 375 MB of other OS architectures into single-RID publishes); RID-less local Editor
+       builds keep the full Libraries/ tree under runtimes/ so cross-platform player builds work. -->
+  <ItemGroup Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(RuntimeIdentifier)' == ''">
     <LibraryFiles Include="..\Libraries\**\*.*" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(IsDesktopPlayerBuild)' != 'true' AND '$(RuntimeIdentifier)' != ''">
+    <LibraryFiles Include="..\Libraries\$(RuntimeIdentifier)\**\*.*" Condition="'$(XEngineIncludeVideo)' == 'true'" />
+    <LibraryFiles Include="..\Libraries\$(RuntimeIdentifier)\native\*miniaudioex*" Condition="'$(XEngineIncludeVideo)' != 'true'" />
+    <LibraryFiles Include="..\Libraries\MINI_AUDIO_LICENSE" />
+    <LibraryFiles Include="..\Libraries\FFmpeg-README.md" Condition="'$(XEngineIncludeVideo)' == 'true'" />
   </ItemGroup>
 
   <!-- Stamp each PackageReference as AssemblyMetadata so the build pipeline
@@ -184,14 +396,31 @@
   </Target>
 
   <!-- Copy native libraries to output -->
-  <Target Name="CopyLibraries" AfterTargets="Build">
+  <Target Name="CopyLibraries" AfterTargets="Build" Condition="'@(LibraryFiles)' != ''">
     <Copy SourceFiles="@(LibraryFiles)" DestinationFiles="@(LibraryFiles->'$(OutputPath)runtimes\%(RecursiveDir)%(Filename)%(Extension)')" />
   </Target>
 
   <!-- Collect runtime files for referencing projects -->
-  <ItemGroup Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true'">
+  <ItemGroup Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(IsDesktopPlayerBuild)' != 'true' AND '$(RuntimeIdentifier)' == ''">
     <None Include="..\Libraries\**\*.*">
       <Link>runtimes\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Visible>false</Visible>
+    </None>
+  </ItemGroup>
+  <ItemGroup Condition="'$(IsAndroidTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsBrowserTarget)' != 'true' AND '$(IsDesktopPlayerBuild)' != 'true' AND '$(RuntimeIdentifier)' != ''">
+    <None Include="..\Libraries\$(RuntimeIdentifier)\**\*.*" Condition="'$(XEngineIncludeVideo)' == 'true'">
+      <Link>runtimes\$(RuntimeIdentifier)\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Visible>false</Visible>
+    </None>
+    <None Include="..\Libraries\$(RuntimeIdentifier)\native\*miniaudioex*" Condition="'$(XEngineIncludeVideo)' != 'true'">
+      <Link>runtimes\$(RuntimeIdentifier)\native\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Visible>false</Visible>
+    </None>
+    <None Include="..\Libraries\MINI_AUDIO_LICENSE">
+      <Link>runtimes\MINI_AUDIO_LICENSE</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Visible>false</Visible>
     </None>
@@ -204,22 +433,26 @@
           Link="dxcompiler.dll"
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest"
-          Visible="false" />
+          Visible="false"
+          Condition="'$(XEngineIncludeRuntimeShaderCompilers)' == 'true'" />
     <None Include="..\ThirdParty\DXC\windows-x64\bin\x64\dxil.dll"
           Link="dxil.dll"
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest"
-          Visible="false" />
+          Visible="false"
+          Condition="'$(XEngineIncludeRuntimeShaderCompilers)' == 'true'" />
     <None Include="..\ThirdParty\wgpu-native\runtimes\win-x64\native\wgpu_native.dll"
           Link="wgpu_native.dll"
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest"
-          Visible="false" />
+          Visible="false"
+          Condition="'$(XEngineIncludeWebGPU)' == 'true'" />
     <None Include="..\ThirdParty\wgpu-native\runtimes\win-x64\native\wgpu_native.dll"
           Link="runtimes\win-x64\native\wgpu_native.dll"
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest"
-          Visible="false" />
+          Visible="false"
+          Condition="'$(XEngineIncludeWebGPU)' == 'true'" />
   </ItemGroup>
 
   <!-- ThirdParty multi-targeted class libraries must not inherit browser-wasm (that demands wasm-tools-net8). -->

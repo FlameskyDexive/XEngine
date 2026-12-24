@@ -75,7 +75,7 @@ public partial class Animator
     {
         if (weight <= 1e-5f)
             return;
-        // M61 — humanoid (muscle) states contribute the Hips TDoF translation as root motion and
+        // Humanoid (muscle) states contribute the Hips TDoF translation as root motion and
         // pin the carrier back to its T-pose so the travel is not double-applied visually.
         if (playable is AnimationClipPlayable { HumanoidSampler: { } muscle })
         {

@@ -58,8 +58,8 @@ cbuffer ObjectUniforms : register(b1)
     float4x4 xengine_PrevObjectToWorld;
     int _ObjectID;
     // Per-object baked-GI state (CalculateGI in StandardSurface / StandardLighting). _GIMode selects
-    // realtime-ambient (0) / baked lightmap (1) / light-probe SH (2). _LightmapUV picks the UV set
-    // the lightmap was baked into (1 = UV2, 0 = UV0 fallback).
+    // realtime-ambient (0) / baked lightmap (1) / light-probe SH (2). _LightmapUV encodes both UV set
+    // and HDR-vs-RGBM mode: 0 = UV0+RGBM, 1 = UV2+RGBM, -1 = UV0+HDR, -2 = UV2+HDR.
     int _GIMode;
     int _LightmapUV;
     // 8-bit rendering-layer membership. Default Everything (255) keeps lighting unchanged.

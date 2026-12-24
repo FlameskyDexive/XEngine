@@ -7,7 +7,7 @@ namespace XEngine.Animation;
 
 /// <summary>
 /// An on-disk asset (<c>.transition</c>) wrapping a polymorphic <see cref="AnimationTransition"/>
-/// payload — the Animancer <c>TransitionAsset</c> equivalent. Every <c>Animator.Play(asset)</c> of the
+/// payload. Every <c>Animator.Play(asset)</c> of the
 /// same asset shares one cached state keyed by the asset.
 /// </summary>
 [CreateAssetMenu("Animation/Transition", Extension = ".transition", Order = 91)]

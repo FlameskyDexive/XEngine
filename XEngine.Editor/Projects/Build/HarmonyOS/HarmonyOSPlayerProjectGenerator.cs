@@ -532,7 +532,7 @@ internal static class HarmonyOSPlayerProjectGenerator
         ];
 
         await using Stream? source = string.IsNullOrWhiteSpace(applicationIconPath)
-            ? typeof(HarmonyOSPlayerProjectGenerator).Assembly.GetManifestResourceStream("XEngine.Editor.Resources.xengine.png")
+            ? new MemoryStream(MobileBrandingIcon.GetDefaultLauncherPng(), writable: false)
             : File.OpenRead(applicationIconPath);
         if (source == null)
             throw new InvalidOperationException("Missing embedded XEngine launcher icon.");
@@ -742,6 +742,13 @@ internal static class HarmonyOSPlayerProjectGenerator
                      are not needed for a headless player to bring the .so closer to the ~11MB range the
                      Blazor.Hybrid sample achieves (which initializes GC successfully). -->
                 <StackTraceSupport>false</StackTraceSupport>
+                <EventSourceSupport>false</EventSourceSupport>
+                <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+                <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+                <UseSystemResourceKeys>true</UseSystemResourceKeys>
+                <DebuggerSupport>false</DebuggerSupport>
+                <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
+                <OptimizationPreference>Size</OptimizationPreference>
                 <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
                 <IlcOptimizationPreference>Size</IlcOptimizationPreference>
                 <!-- Remove unused code aggressively to reduce .so size and avoid problematic type
@@ -769,13 +776,20 @@ internal static class HarmonyOSPlayerProjectGenerator
             project.AppendLine("    </Reference>");
         }
         project.AppendLine("  </ItemGroup>");
-        project.AppendLine("  <ItemGroup>");
+        var aotRooted = new List<string>();
         for (int i = 0; i < managedAssemblies.Count; i++)
         {
             string name = Path.GetFileNameWithoutExtension(managedAssemblies[i].RelativePath);
-            project.Append("    <TrimmerRootAssembly Include=\"").Append(Xml(name)).AppendLine("\" />");
+            if (ManagedTrimRootPolicy.ShouldRootAssemblyForNativeAot(name))
+                aotRooted.Add(name);
         }
-        project.AppendLine("  </ItemGroup>");
+        if (aotRooted.Count > 0)
+        {
+            project.AppendLine("  <ItemGroup>");
+            for (int i = 0; i < aotRooted.Count; i++)
+                project.Append("    <TrimmerRootAssembly Include=\"").Append(Xml(aotRooted[i])).AppendLine("\" />");
+            project.AppendLine("  </ItemGroup>");
+        }
         project.AppendLine("</Project>");
         return project.ToString();
     }

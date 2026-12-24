@@ -485,7 +485,7 @@ public sealed class VideoPlaybackSession : IDisposable
 
     /// <summary>
     /// Stops playback and resets to the start position. The media stays prepared: the
-    /// next <see cref="Play"/> starts again without re-opening (Unity VideoPlayer parity).
+    /// next <see cref="Play"/> starts again without re-opening.
     /// </summary>
     public void Stop()
     {
@@ -1116,6 +1116,12 @@ internal sealed class FFmpegDecoderFactory : IVideoDecoderFactory
 
     public IVideoDecoder Create(IAudioPcmSink? audioSink, int audioSampleRate, int audioChannels)
     {
+#if XENGINE_WEB || XENGINE_NO_VIDEO
+        _ = audioSink;
+        _ = audioSampleRate;
+        _ = audioChannels;
+        throw new PlatformNotSupportedException("Native FFmpeg video decoding is not included in this build.");
+#else
         var decoder = new FFmpegVideoDecoder();
         if (audioSink is not null)
         {
@@ -1123,5 +1129,6 @@ internal sealed class FFmpegDecoderFactory : IVideoDecoderFactory
         }
 
         return decoder;
+#endif
     }
 }

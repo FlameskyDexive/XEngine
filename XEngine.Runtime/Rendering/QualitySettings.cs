@@ -7,7 +7,7 @@ using System.Threading;
 namespace XEngine.Runtime.Rendering;
 
 /// <summary>
-/// Project working color space (Unity <c>PlayerSettings.colorSpace</c> parity).
+/// Project working color space.
 /// Linear shades in linear RGB and encodes sRGB on presentation; Gamma shades and blends directly
 /// in encoded gamma space (matching Gamma-workflow 2D games).
 /// </summary>
@@ -20,8 +20,8 @@ public enum ColorSpace
 /// <summary>
 /// Global quality knobs for player and editor preview tiers.
 /// Editor initializes a lighter default (smaller shadow atlas) via <see cref="ApplyEditorDefaults"/>.
-/// Each tier may also override the render pipeline asset (Unity 6.7 customRenderPipeline per
-/// quality level); <see cref="StandardPipelineAssignment"/> resolves tier override → graphics
+/// Each tier may also override the render pipeline asset per
+/// quality level; <see cref="StandardPipelineAssignment"/> resolves tier override → graphics
 /// default whenever it changes.
 /// </summary>
 public static class QualitySettings
@@ -33,6 +33,7 @@ public static class QualitySettings
     private static bool s_shadowsEnabled = true;
     private static SoftShadowQuality s_softShadowQuality = SoftShadowQuality.Medium;
     private static bool s_imageEffectsEnabled = true;
+    private static bool s_heavyImageEffectsEnabled = true;
     private static AntiAliasingMode s_antiAliasing = AntiAliasingMode.Disabled;
     private static ColorSpace s_colorSpace = ColorSpace.Linear;
     private static QualityTier s_tier = QualityTier.Full;
@@ -195,6 +196,22 @@ public static class QualitySettings
     }
 
     /// <summary>
+    /// Whether heavy screen-space / realtime-GI effects (GTAO, SSR, SSGI, SurfaceCache GI, DoF,
+    /// MotionBlur) execute. Disabled in <see cref="QualityTier.Preview"/> so the editor SceneView
+    /// keeps lightweight color-pipeline post-FX (Tonemapping, ColorGrading LUT, Bloom) at high FPS.
+    /// </summary>
+    public static bool HeavyImageEffectsEnabled
+    {
+        get => s_heavyImageEffectsEnabled;
+        set
+        {
+            if (s_heavyImageEffectsEnabled == value) return;
+            s_heavyImageEffectsEnabled = value;
+            Touch();
+        }
+    }
+
+    /// <summary>
     /// Default anti-aliasing used when a camera has no explicit FXAA, SMAA, or TAA effect.
     /// </summary>
     public static AntiAliasingMode AntiAliasing
@@ -224,7 +241,7 @@ public static class QualitySettings
         }
     }
 
-    /// <summary>Pipeline override of the current tier (Unity 6.7 customRenderPipeline per level).</summary>
+    /// <summary>Pipeline override of the current tier.</summary>
     public static StandardRenderPipelineAsset? PipelineOverride => PipelineOverrideFor(s_tier);
 
     /// <summary>Pipeline override of a specific tier; null falls back to the graphics default.</summary>
@@ -248,7 +265,7 @@ public static class QualitySettings
             PipelineOverrideChanged?.Invoke();
     }
 
-    /// <summary>Editor startup: Preview tier + 2048 atlas (VRAM / clear bandwidth).</summary>
+    /// <summary>Editor startup: Preview tier + 2048 atlas + lightweight color post-FX (no GTAO/SSR/GI).</summary>
     public static void ApplyEditorDefaults()
     {
         Tier = QualityTier.Preview;
@@ -257,20 +274,30 @@ public static class QualitySettings
         MaxShadowCascades = 4;
         ShadowsEnabled = true;
         SoftShadowQuality = global::XEngine.Runtime.Rendering.SoftShadowQuality.Medium;
-        ImageEffectsEnabled = false;
+        ImageEffectsEnabled = true;
+        HeavyImageEffectsEnabled = false;
         AntiAliasing = AntiAliasingMode.Disabled;
     }
 
-    /// <summary>Player / play-mode: Full tier + 4096 atlas default.</summary>
+    /// <summary>Player / play-mode: Full tier + 4096 atlas default (1024 / 2 cascades on Web/MiniGame for VRAM budget).</summary>
     public static void ApplyPlayerDefaults()
     {
         Tier = QualityTier.Full;
+#if XENGINE_WEB
+        ShadowAtlasSize = 1024;
+        ShadowDistance = 60f;
+        MaxShadowCascades = 2;
+        ShadowsEnabled = true;
+        SoftShadowQuality = global::XEngine.Runtime.Rendering.SoftShadowQuality.Low;
+#else
         ShadowAtlasSize = 4096;
         ShadowDistance = 100f;
         MaxShadowCascades = 4;
         ShadowsEnabled = true;
         SoftShadowQuality = global::XEngine.Runtime.Rendering.SoftShadowQuality.Medium;
+#endif
         ImageEffectsEnabled = true;
+        HeavyImageEffectsEnabled = true;
         AntiAliasing = AntiAliasingMode.Disabled;
     }
 
@@ -280,13 +307,15 @@ public static class QualitySettings
         {
             if (s_shadowAtlasSize > 2048)
                 ShadowAtlasSize = 2048;
-            ImageEffectsEnabled = false;
+            ImageEffectsEnabled = true;
+            HeavyImageEffectsEnabled = false;
         }
         else
         {
             if (s_shadowAtlasSize < 4096)
                 ShadowAtlasSize = 4096;
             ImageEffectsEnabled = true;
+            HeavyImageEffectsEnabled = true;
         }
     }
 

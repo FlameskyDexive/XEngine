@@ -140,6 +140,7 @@ internal sealed class FbxFormat : IModelFormat
         //    -> intermediate-vertex expansion table that FbxMeshMapper built.
         FbxSkinMapper.MapAll(doc, meshMapping, modelMapping, scene, context);
         var blendShapeChannels = FbxBlendShapeMapper.MapAll(doc, meshMapping, scene, context);
+        FbxModelMapper.BakeGeometricTransforms(modelMapping, scene);
         FbxAnimationMapper.MapAll(doc, modelMapping, scene, context, blendShapeChannels);
 
         return scene;

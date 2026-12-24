@@ -110,8 +110,11 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
     // Persistent per-frame-in-flight 2 MB upload uniform ring arenas (permanently mapped).
     // Recycled on BeginFrameLocked after WaitFence — eliminates ~50 CreateCommittedResource/frame.
     internal const ulong PersistentFrameUniformArenaSize = 2 * 1024 * 1024;
+    internal const ulong PersistentFrameBufferUploadArenaSize = 4 * 1024 * 1024;
     private readonly ID3D12Resource?[] _frameUniformArenas = new ID3D12Resource?[MaxFramesInFlight];
     private readonly nint[] _frameUniformArenaPtrs = new nint[MaxFramesInFlight];
+    private readonly ID3D12Resource?[] _frameBufferUploadArenas = new ID3D12Resource?[MaxFramesInFlight];
+    private readonly nint[] _frameBufferUploadArenaPtrs = new nint[MaxFramesInFlight];
 
     private readonly ID3D12CommandAllocator?[] _frameAllocators = new ID3D12CommandAllocator?[MaxFramesInFlight];
     private readonly ID3D12GraphicsCommandList?[] _frameLists = new ID3D12GraphicsCommandList?[MaxFramesInFlight];
@@ -388,6 +391,32 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
         return true;
     }
 
+    internal unsafe bool TryGetFrameBufferUploadArena(out ID3D12Resource resource, out byte* mappedPtr, out ulong size)
+    {
+        if (!_frameBegun)
+        {
+            resource = null!;
+            mappedPtr = null;
+            size = 0;
+            return false;
+        }
+        int slot = _frameIndex;
+        ID3D12Resource? arena = _frameBufferUploadArenas[slot];
+        if (arena == null)
+        {
+            arena = CreateCommittedBuffer(
+                PersistentFrameBufferUploadArenaSize,
+                HeapType.Upload,
+                ResourceStates.GenericRead);
+            _frameBufferUploadArenas[slot] = arena;
+            _frameBufferUploadArenaPtrs[slot] = (nint)arena.Map<byte>(0);
+        }
+        resource = arena;
+        mappedPtr = (byte*)_frameBufferUploadArenaPtrs[slot];
+        size = PersistentFrameBufferUploadArenaSize;
+        return true;
+    }
+
     internal GpuDescriptorHandle GetOrCreateSamplerTable(ReadOnlySpan<int> samplerIndices)
     {
         EnsureInitialized();
@@ -648,6 +677,9 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
             _frameUniformArenas[i]?.Dispose();
             _frameUniformArenas[i] = null;
             _frameUniformArenaPtrs[i] = 0;
+            _frameBufferUploadArenas[i]?.Dispose();
+            _frameBufferUploadArenas[i] = null;
+            _frameBufferUploadArenaPtrs[i] = 0;
         }
         _freeSamplerDescriptors.Clear();
         _samplerTables.Clear();

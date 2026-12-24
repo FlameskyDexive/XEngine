@@ -2,20 +2,24 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Runtime.CompilerServices;
 
-#if !XENGINE_ANDROID && !XENGINE_HARMONYOS && !XENGINE_WEB
+#if XENGINE_BACKEND_METAL
 using XEngine.Runtime.Backends.Metal;
 #endif
-#if XENGINE_WEB
-using XEngine.Runtime.Backends.WebGL2;
-using XEngine.Runtime.Backends.WebGPU;
-#elif !XENGINE_MOBILE
+#if XENGINE_BACKEND_D3D12
 using XEngine.Runtime.Backends.D3D12;
+#endif
+#if XENGINE_BACKEND_OPENGL
 using XEngine.Runtime.Backends.OpenGL;
+#endif
+#if XENGINE_BACKEND_WEBGPU
 using XEngine.Runtime.Backends.WebGPU;
+#endif
+#if XENGINE_BACKEND_WEBGL2
 using XEngine.Runtime.Backends.WebGL2;
 #endif
-#if !XENGINE_IOS && !XENGINE_WEB
+#if XENGINE_BACKEND_VULKAN
 using XEngine.Runtime.Backends.Vulkan;
 #endif
 
@@ -53,8 +57,10 @@ public static class GraphicsDeviceFactory
             throw new PlatformNotSupportedException("No WebGPU or WebGL2 graphics device is available on this web target.");
 #elif XENGINE_MOBILE
             throw new PlatformNotSupportedException("No Vulkan graphics device is available on this mobile target.");
-#else
+#elif XENGINE_BACKEND_OPENGL
             return new OpenGLGraphicsDevice(WithBackend(options, GraphicsBackend.OpenGL));
+#else
+            throw new PlatformNotSupportedException("No configured graphics backend is available on this target.");
 #endif
         }
 
@@ -73,35 +79,63 @@ public static class GraphicsDeviceFactory
         backend switch
         {
             GraphicsBackend.Null => new NullGraphicsDevice(),
-#if XENGINE_IOS
-            GraphicsBackend.Metal => new MetalGraphicsDevice(options),
-            GraphicsBackend.Vulkan or GraphicsBackend.WebGPU or GraphicsBackend.WebGL2 or GraphicsBackend.OpenGL
-                or GraphicsBackend.Direct3D12 =>
-                throw new PlatformNotSupportedException(
-                    $"Graphics backend {backend} is not supported on iOS. Use Metal."),
-#elif XENGINE_WEB
-            GraphicsBackend.WebGL2 => new WebGL2GraphicsDevice(options),
-            GraphicsBackend.WebGPU => new WebGPUGraphicsDevice(options),
-            GraphicsBackend.Vulkan or GraphicsBackend.Metal or GraphicsBackend.OpenGL
-                or GraphicsBackend.Direct3D12 =>
-                throw new PlatformNotSupportedException(
-                    $"Graphics backend {backend} is not supported on the web player. Use WebGPU or WebGL2."),
-#elif XENGINE_MOBILE
-            GraphicsBackend.Vulkan => new VulkanGraphicsDevice(options),
-            GraphicsBackend.Metal or GraphicsBackend.WebGPU or GraphicsBackend.WebGL2 or GraphicsBackend.OpenGL
-                or GraphicsBackend.Direct3D12 =>
-                throw new PlatformNotSupportedException(
-                    $"Graphics backend {backend} is not supported on this mobile target."),
+#if XENGINE_BACKEND_VULKAN
+            GraphicsBackend.Vulkan => CreateVulkan(options),
 #else
-            GraphicsBackend.Vulkan => new VulkanGraphicsDevice(options),
-            GraphicsBackend.Metal => new MetalGraphicsDevice(options),
-            GraphicsBackend.WebGPU => new WebGPUGraphicsDevice(options),
-            GraphicsBackend.WebGL2 => new WebGL2GraphicsDevice(options),
-            GraphicsBackend.OpenGL => new OpenGLGraphicsDevice(options),
-            GraphicsBackend.Direct3D12 => new D3D12GraphicsDevice(options),
+            GraphicsBackend.Vulkan => throw new PlatformNotSupportedException("Graphics backend Vulkan is not included in this player build."),
+#endif
+#if XENGINE_BACKEND_METAL
+            GraphicsBackend.Metal => CreateMetal(options),
+#else
+            GraphicsBackend.Metal => throw new PlatformNotSupportedException("Graphics backend Metal is not included in this player build."),
+#endif
+#if XENGINE_BACKEND_WEBGPU
+            GraphicsBackend.WebGPU => CreateWebGpu(options),
+#else
+            GraphicsBackend.WebGPU => throw new PlatformNotSupportedException("Graphics backend WebGPU is not included in this player build."),
+#endif
+#if XENGINE_BACKEND_WEBGL2
+            GraphicsBackend.WebGL2 => CreateWebGl2(options),
+#else
+            GraphicsBackend.WebGL2 => throw new PlatformNotSupportedException("Graphics backend WebGL2 is not included in this player build."),
+#endif
+#if XENGINE_BACKEND_OPENGL
+            GraphicsBackend.OpenGL => CreateOpenGl(options),
+#else
+            GraphicsBackend.OpenGL => throw new PlatformNotSupportedException("Graphics backend OpenGL is not included in this player build."),
+#endif
+#if XENGINE_BACKEND_D3D12
+            GraphicsBackend.Direct3D12 => CreateD3D12(options),
+#else
+            GraphicsBackend.Direct3D12 => throw new PlatformNotSupportedException("Graphics backend Direct3D12 is not included in this player build."),
 #endif
             _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, "Unknown graphics backend."),
         };
+
+#if XENGINE_BACKEND_VULKAN
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IGraphicsDevice CreateVulkan(GraphicsDeviceOptions options) => new VulkanGraphicsDevice(options);
+#endif
+#if XENGINE_BACKEND_METAL
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IGraphicsDevice CreateMetal(GraphicsDeviceOptions options) => new MetalGraphicsDevice(options);
+#endif
+#if XENGINE_BACKEND_WEBGPU
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IGraphicsDevice CreateWebGpu(GraphicsDeviceOptions options) => new WebGPUGraphicsDevice(options);
+#endif
+#if XENGINE_BACKEND_WEBGL2
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IGraphicsDevice CreateWebGl2(GraphicsDeviceOptions options) => new WebGL2GraphicsDevice(options);
+#endif
+#if XENGINE_BACKEND_OPENGL
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IGraphicsDevice CreateOpenGl(GraphicsDeviceOptions options) => new OpenGLGraphicsDevice(options);
+#endif
+#if XENGINE_BACKEND_D3D12
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IGraphicsDevice CreateD3D12(GraphicsDeviceOptions options) => new D3D12GraphicsDevice(options);
+#endif
 
     private static GraphicsBackend[] AutoCandidates()
     {
@@ -113,10 +147,41 @@ public static class GraphicsDeviceFactory
         return [GraphicsBackend.Vulkan];
 #else
         if (OperatingSystem.IsWindows())
-            return [GraphicsBackend.Direct3D12, GraphicsBackend.Vulkan, GraphicsBackend.OpenGL];
+        {
+            return [
+#if XENGINE_BACKEND_D3D12
+                GraphicsBackend.Direct3D12,
+#endif
+#if XENGINE_BACKEND_VULKAN
+                GraphicsBackend.Vulkan,
+#endif
+#if XENGINE_BACKEND_OPENGL
+                GraphicsBackend.OpenGL,
+#endif
+            ];
+        }
         if (OperatingSystem.IsMacOS())
-            return [GraphicsBackend.Metal, GraphicsBackend.Vulkan, GraphicsBackend.OpenGL];
-        return [GraphicsBackend.Vulkan, GraphicsBackend.OpenGL];
+        {
+            return [
+#if XENGINE_BACKEND_METAL
+                GraphicsBackend.Metal,
+#endif
+#if XENGINE_BACKEND_VULKAN
+                GraphicsBackend.Vulkan,
+#endif
+#if XENGINE_BACKEND_OPENGL
+                GraphicsBackend.OpenGL,
+#endif
+            ];
+        }
+        return [
+#if XENGINE_BACKEND_VULKAN
+            GraphicsBackend.Vulkan,
+#endif
+#if XENGINE_BACKEND_OPENGL
+            GraphicsBackend.OpenGL,
+#endif
+        ];
 #endif
     }
 

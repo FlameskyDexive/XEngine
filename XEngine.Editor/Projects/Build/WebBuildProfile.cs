@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 
+using XEngine.Editor.AssetBundles.PlatformVariants;
 using XEngine.Editor.Build;
 using XEngine.Editor.Build.Web;
 
@@ -11,6 +12,25 @@ public enum WebSubTarget
     Browser = 0,
     WeChat = 1,
     Douyin = 2,
+}
+
+public enum WebGraphicsMode
+{
+    WebGL2Only = 0,
+    WebGpuWithWebGL2Fallback = 1,
+}
+
+public enum WebAssetDeliveryMode
+{
+    SubpackageOnly = 0,
+    HybridFirstSceneAndCdn = 1,
+    RemoteCdn = 2,
+}
+
+public enum WebOutputMode
+{
+    ExportProject = 0,
+    BuildAndPreview = 1,
 }
 
 /// <summary>Web / mini-game player settings. One pipeline; sub-targets pick the JS adapter.</summary>
@@ -29,6 +49,39 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     /// <summary>CSS selector or emscripten canvas target. Mini-game adapters assign Module.canvas.</summary>
     public string CanvasSelector = "#canvas";
 
+    /// <summary>WeChat mini-game AppID. Defaults to WeChat's official mini-game tourist AppID for local DevTools testing.</summary>
+    public string WeChatAppId = WebHostTemplates.WeChatGameTouristAppId;
+
+    /// <summary>Douyin mini-game AppID. Defaults to <c>testAppId</c> for local DevTools testing.</summary>
+    public string DouyinAppId = "testAppId";
+
+    /// <summary>Mini-game orientation written to <c>game.json</c> (<c>landscape</c> or <c>portrait</c>).</summary>
+    public string DeviceOrientation = "landscape";
+
+    /// <summary>Enables iOS high-performance mode in <c>game.json</c> for WeChat and Douyin.</summary>
+    public bool EnableIOSHighPerformanceMode = true;
+
+    /// <summary>Ships only <c>dotnet.native.wasm.br</c> in mini-game main package <c>wasm/</c> to stay well under the 4 MiB cap.</summary>
+    public bool UseBrotliWasmOnly = true;
+
+    /// <summary>Graphics backend preference. Douyin always enforces <see cref="WebGraphicsMode.WebGL2Only"/>.</summary>
+    public WebGraphicsMode GraphicsMode = WebGraphicsMode.WebGL2Only;
+
+    /// <summary>Controls whether packaged game assets stay in <c>cdn/</c> subpackage or split to <c>cdn-remote/</c>.</summary>
+    public WebAssetDeliveryMode AssetDeliveryMode = WebAssetDeliveryMode.SubpackageOnly;
+
+    /// <summary>Optional HTTPS base URL where <c>cdn-remote/</c> assets are uploaded.</summary>
+    public string CdnBaseUrl = string.Empty;
+
+    /// <summary>Maximum texture dimension for Web / mini-game builds (clamps VRAM usage on iOS containers).</summary>
+    public int MaxTextureSize = 1024;
+
+    /// <summary>Target texture variant format for Web / mini-game builds.</summary>
+    public TextureVariantFormat TextureFormat = TextureVariantFormat.Automatic;
+
+    /// <summary>Output mode for Build vs Export Project only.</summary>
+    public WebOutputMode OutputMode = WebOutputMode.BuildAndPreview;
+
     public override Type GetPipelineType() => typeof(WebBuildPipeline);
 
     public override void ToDefault()
@@ -37,6 +90,17 @@ public sealed class WebBuildProfile : PlatformBuildProfile
         WasmEnableSIMD = true;
         ApplicationId = "com.xengine.game";
         CanvasSelector = "#canvas";
+        WeChatAppId = WebHostTemplates.WeChatGameTouristAppId;
+        DouyinAppId = "testAppId";
+        DeviceOrientation = "landscape";
+        EnableIOSHighPerformanceMode = true;
+        UseBrotliWasmOnly = true;
+        GraphicsMode = WebGraphicsMode.WebGL2Only;
+        AssetDeliveryMode = WebAssetDeliveryMode.SubpackageOnly;
+        CdnBaseUrl = string.Empty;
+        MaxTextureSize = 1024;
+        TextureFormat = TextureVariantFormat.Automatic;
+        OutputMode = WebOutputMode.BuildAndPreview;
         ScriptingDefineSymbols = [];
     }
 
@@ -44,5 +108,9 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     {
         defines.Add("XENGINE_WEB");
         defines.Add("XENGINE_MOBILE");
+        if (SubTarget == WebSubTarget.WeChat)
+            defines.Add("XENGINE_WECHAT");
+        else if (SubTarget == WebSubTarget.Douyin)
+            defines.Add("XENGINE_DOUYIN");
     }
 }

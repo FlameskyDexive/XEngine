@@ -11,7 +11,7 @@ namespace XEngine.Runtime.Rendering;
 /// earlier name still resolves to the current class:
 /// <list type="bullet">
 /// <item><description><c>XEngine.Runtime.Rendering.Scriptable.PipelineAsset</c> /
-/// <c>...Scriptable.RendererData</c> — the names before the Unity 6.7-aligned rename of the asset
+/// <c>...Scriptable.RendererData</c> — the names before the rename of the asset
 /// classes.</description></item>
 /// <item><description><c>Universal*</c> — the names before the pipeline became the Common Render
 /// Pipeline.</description></item>

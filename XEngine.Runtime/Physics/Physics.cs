@@ -12,7 +12,7 @@ using XEngine.Vector;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Static Unity-style facade over the current scene's <see cref="PhysicsWorld"/>.
+/// Static facade over the current scene's <see cref="PhysicsWorld"/>.
 /// </summary>
 /// <remarks>
 /// Forwards to <c>Scene.Current.Physics</c>. Prefer the instance APIs when you already have a
@@ -20,7 +20,7 @@ namespace XEngine.Runtime;
 /// </remarks>
 public static class Physics
 {
-    /// <summary>The physics world of <see cref="Scene.Current"/>.</summary>
+    /// <summary>The physics world of <see cref="XEngine.Runtime.Resources.Scene.Current"/>.</summary>
     /// <exception cref="InvalidOperationException">No scene is current.</exception>
     public static PhysicsWorld World => Scene.Current?.Physics
         ?? throw new InvalidOperationException("Physics queries need an active scene (Scene.Current).");

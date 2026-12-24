@@ -19,9 +19,8 @@ public enum SelectionState
 
 /// <summary>
 /// Base class for every interactive UI widget - buttons, toggles, sliders, dropdowns.
-/// Tracks the pointer state machine, drives a sibling <see cref="UIImage"/>'s color
-/// across the four states, fires SFX through <see cref="UISounds"/>, and exposes
-/// per-instance overrides for both the colors and the audio.
+/// Tracks the pointer state machine and drives a sibling <see cref="UIImage"/>'s color
+/// across the four states, exposing per-instance overrides for those colors.
 /// </summary>
 [RequireComponent(typeof(RectTransform))]
 public class Selectable : UIBehaviour,
@@ -83,7 +82,7 @@ public class Selectable : UIBehaviour,
     // ============================================================
 
     [SerializeField] private bool _interactable = true;
-    /// <summary>When false, the widget is rendered in the Disabled state and ignores clicks (but plays the denied SFX).</summary>
+    /// <summary>When false, the widget is rendered in the Disabled state and ignores clicks (but keeps rendering in the Disabled state).</summary>
     public bool Interactable
     {
         get => _interactable;

@@ -3,7 +3,7 @@
 //
 // LZ4 block compression. Wraps K4os.Compression.LZ4 (K4os.Compression.LZ4.LZ4Codec). The block-based
 // streaming model (fixed-size compressed/uncompressed block table) is the standard way to make LZ4
-// seekable; the approach mirrors YooAsset/Unity's chunk-based compression conceptually but is an
+// seekable; the approach follows the classic chunk-based compression concept but is an
 // independent implementation.
 
 using System;
@@ -42,8 +42,8 @@ public static class BundleCompression
 {
     /// <summary>
     /// Default uncompressed block size. Smaller blocks mean finer seek granularity and less
-    /// decompression wasted on partial reads; larger blocks mean better ratio. 1 MiB matches
-    /// Unity's chunk-based LZ4 default and is a good balance for typical assets.
+    /// decompression wasted on partial reads; larger blocks mean better ratio. 1 MiB matches the
+    /// conventional chunk-based LZ4 default and is a good balance for typical assets.
     /// </summary>
     public const int DefaultBlockSize = 1 << 20; // 1 MiB
 

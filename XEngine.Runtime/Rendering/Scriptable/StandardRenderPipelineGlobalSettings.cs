@@ -6,31 +6,30 @@ using System;
 namespace XEngine.Runtime.Rendering;
 
 /// <summary>
-/// Project-level Standard pipeline global settings (parity with the Unity asset of the same role,
-/// <c>UniversalRenderPipelineGlobalSettings</c>), seeded at Assets root by the project template
+/// Project-level Standard pipeline global settings, seeded at Assets root by the project template
 /// and referenced from Graphics.yaml.
 /// Concentrates the shader-variant stripping switches consulted at player-build collect time;
 /// a missing/unassigned asset keeps every engine default behavior identical (legacy projects
-/// strip exactly as before). No CreateAssetMenu on purpose — Unity only creates it via the
+/// strip exactly as before). No CreateAssetMenu on purpose — it is only created via the
 /// template/package, never by hand.
 /// </summary>
 public sealed class StandardRenderPipelineGlobalSettings : ScriptableObject
 {
-    /// <summary>False skips shader-variant collection for player builds entirely (Unity m_ExportShaderVariants).</summary>
+    /// <summary>False skips shader-variant collection for player builds entirely.</summary>
     public bool ExportShaderVariants = true;
 
-    /// <summary>False keeps every shader and keyword during collection (Unity m_StripUnusedVariants).</summary>
+    /// <summary>False keeps every shader and keyword during collection.</summary>
     public bool StripUnusedVariants = true;
 
     /// <summary>
-    /// Strip debug-only shader variants (Unity m_StripDebugVariants). Recorded for Unity 6.7
+    /// Strip debug-only shader variants. Recorded for legacy
     /// serialization parity; XEngine debug views are uniform branches, not variants, so no
     /// stripping branch exists yet.
     /// </summary>
     public bool StripDebugVariants = true;
 
     /// <summary>
-    /// Strip unused post-processing variants (Unity m_StripUnusedPostProcessingVariants).
+    /// Strip unused post-processing variants.
     /// Recorded for parity; XEngine post-processing is effect-driven (no PP shader variants),
     /// so no stripping branch exists yet.
     /// </summary>
@@ -38,7 +37,7 @@ public sealed class StandardRenderPipelineGlobalSettings : ScriptableObject
 
     /// <summary>
     /// False keeps 2D renderer shaders (SpriteLit / Light2D / Shadow2D) even when no Renderer2D
-    /// is active (Unity m_Strip2DUnusedVariants, default off). A missing settings asset keeps
+    /// is active (default off). A missing settings asset keeps
     /// the pre-settings behavior: strip by the Renderer2D feature mask.
     /// </summary>
     public bool Strip2DUnusedVariants;

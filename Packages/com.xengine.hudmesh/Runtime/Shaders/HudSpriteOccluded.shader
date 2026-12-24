@@ -2,6 +2,9 @@ Shader "Hudmesh/SpriteOccluded"
 
 Variants
 {
+    Variant("HAS_UV")
+    Variant("HAS_COLORS")
+    Variant("HAS_UV", "HAS_COLORS")
 }
 
 Properties
@@ -58,7 +61,9 @@ Pass "HudSpriteOccluded"
 
 			void main()
 			{
-				fragColor = texture(_MainTex, texCoord0) * vColor * _MainColor;
+				vec4 tex = texture(_MainTex, texCoord0);
+				vec4 tint = vColor * _MainColor;
+				fragColor = vec4(XEngineToWorkingSpace(tex.rgb) * XEngineToWorkingSpace(tint.rgb), tex.a * tint.a);
 			}
 		}
 	ENDGLSL
@@ -79,6 +84,9 @@ Pass "HudSpriteOccluded"
 			{
 				float3 vertexPosition : POSITION;
 				float2 vertexTexCoord0 : TEXCOORD0;
+#ifdef HAS_COLORS
+				float4 vertexColor : COLOR0;
+#endif
 			};
 
 			struct VSOutput
@@ -93,7 +101,11 @@ Pass "HudSpriteOccluded"
 				VSOutput o;
 				o.position = TransformClip(input.vertexPosition);
 				o.texCoord0 = input.vertexTexCoord0 * _Tiling + _Offset;
-				o.vColor = GetInstanceColor();
+#ifdef HAS_COLORS
+				o.vColor = input.vertexColor;
+#else
+				o.vColor = float4(1.0, 1.0, 1.0, 1.0);
+#endif
 				return o;
 			}
 		}
@@ -121,8 +133,9 @@ Pass "HudSpriteOccluded"
 
 			float4 main(PSInput input) : SV_Target
 			{
-				float4 albedo = _MainTex.Sample(_MainTexSampler, input.texCoord0) * input.vColor * _MainColor;
-				return albedo;
+				float4 tex = _MainTex.Sample(_MainTexSampler, input.texCoord0);
+				float4 tint = input.vColor * _MainColor;
+				return float4(XEngineToWorkingSpace(tex.rgb) * XEngineToWorkingSpace(tint.rgb), tex.a * tint.a);
 			}
 		}
 	ENDSLANG

@@ -7,7 +7,7 @@ using XEngine.Runtime.Rendering;
 namespace XEngine.Runtime
 {
     /// <summary>
-    /// Photometric unit used to author <see cref="Light.Intensity"/> (Unity 7000.0.0b1 / URP 17.7 parity).
+    /// Photometric unit used to author <see cref="Light.Intensity"/>.
     /// <see cref="Unitless"/> preserves legacy uncalibrated scene intensities unchanged.
     /// </summary>
     public enum LightUnit : byte
@@ -30,7 +30,7 @@ namespace XEngine.Runtime
 namespace XEngine.Runtime.Rendering
 {
     /// <summary>
-    /// Photometric unit conversion utilities matching Unity 7000.0.0b1 Core RP <c>LightUnitUtils</c>.
+    /// Photometric unit conversion utilities (lumen/candela/lux/nit/EV100 conversions).
     /// </summary>
     public static class LightUnitUtils
     {

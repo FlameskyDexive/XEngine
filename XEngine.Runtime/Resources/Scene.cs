@@ -66,8 +66,8 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
     /// <summary>
     /// Marks a GameObject to survive <see cref="Load(Scene)"/>: instead of being disposed with the
-    /// outgoing scene, it is detached and added to the newly loaded scene. Unity's
-    /// <c>Object.DontDestroyOnLoad</c> analog. Root objects migrate with their whole subtree.
+    /// outgoing scene, it is detached and added to the newly loaded scene.
+    /// Root objects migrate with their whole subtree.
     /// <para/>
     /// Marked objects do not survive <see cref="Unload"/> — with no new scene to move into they are
     /// disposed together with the old one.
@@ -376,7 +376,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
     /// <summary>
     /// Per-scene realtime global illumination settings (Surface Cache GI, screen-space tier).
-    /// These are the scene-level baseline; an active <see cref="Rendering.Volume"/> with a
+    /// These are the scene-level baseline; an active <see cref="Volume"/> with a
     /// <c>GlobalIlluminationVolumeComponent</c> overrides them spatially for blendable control.
     /// </summary>
     public struct GiParams
@@ -439,7 +439,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     /// <summary>
     /// ★ Layer 0 (A1) — Provenance carried on the scene itself: who last edited it, why, when, and
     /// via what tool. This is the scene-level twin of prefab override <c>Reason</c>. Previously a
-    /// .scene file recorded only final state (like Unity YAML); an AI could read "the fog is orange"
+    /// .scene file recorded only final state; an AI could read "the fog is orange"
     /// but never "it was set to dusk for cutscene X by the level designer". Empty fields deserialize
     /// to defaults for backward compatibility (Echo has no schema), so old scenes load unchanged.
     /// </summary>
@@ -486,7 +486,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
     public SkyboxParams Skybox = new();
 
-    /// <summary>Unity-compatible mixed lighting mode controlling how baked lightmaps/shadowmasks combine with realtime directional shadows.</summary>
+    /// <summary>Mixed lighting mode controlling how baked lightmaps/shadowmasks combine with realtime directional shadows.</summary>
     public enum MixedLightingMode
     {
         /// <summary>Baked indirect GI only; all shadows are realtime.</summary>
@@ -1065,7 +1065,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
         // Identity uniqueness pass: live objects must own unique GO and component identifiers —
         // hierarchy rows, undo lookups and identifier search all key on them. Scenes saved while
-        // clone paths still shared source identities (prowl-sync M4.2 regression) carry exact
+        // clone paths still shared source identities carry exact
         // duplicates; the first object keeps its id and later twins get fresh ones, so the fix
         // persists on the next save.
         if (serializeObj != null)

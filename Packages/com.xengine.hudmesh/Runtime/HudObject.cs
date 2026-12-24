@@ -41,6 +41,26 @@ internal sealed class HudObject
         InitCommon(id, worldOffset, pixelOffset);
     }
 
+    public void InitAtPosition(HudManager manager, long id, Float3 worldPosition, Float3 worldOffset, Float2 pixelOffset)
+    {
+        _manager = manager;
+        _target = null;
+        _rolePos = worldPosition;
+        InitCommon(id, worldOffset, pixelOffset);
+    }
+
+    public void SetWorldPosition(Float3 worldPosition)
+    {
+        float dx = worldPosition.X - _rolePos.X;
+        float dy = worldPosition.Y - _rolePos.Y;
+        float dz = worldPosition.Z - _rolePos.Z;
+        if (dx * dx + dy * dy + dz * dz > PositionEpsilon * PositionEpsilon)
+        {
+            _rolePos = worldPosition;
+            RefreshAnchors();
+        }
+    }
+
     /// <summary>Headless initialization for pure-layout tests (no manager, no target).</summary>
     internal void InitHeadless(Float2 pixelOffset)
         => InitCommon(0, Float3.Zero, pixelOffset);
@@ -101,13 +121,23 @@ internal sealed class HudObject
         // quads are silently skipped by Fill().
         if (style.Mode == HudNumberMode.DigitAtlas)
         {
-            string text = style.Sign && number > 0 ? "+" + number : number.ToString();
+            if (!string.IsNullOrEmpty(style.PrefixGlyph))
+            {
+                HudSpriteInfo? prefixSprite = _manager.Sprites.Get(style.PrefixGlyph);
+                if (prefixSprite is not null && prefixSprite.MaterialSlot < 0)
+                    prefixSprite.MaterialSlot = _manager.ResolveMaterialSlot(prefixSprite);
+            }
+            string text = style.Sign && number > 0 ? "+" + number : (!style.Sign && number < 0 ? (-number).ToString() : number.ToString());
             for (int i = 0; i < text.Length; i++)
             {
                 HudSpriteInfo? sprite = _manager.Sprites.Get(string.Concat(style.Prefix, text[i]));
                 if (sprite is not null && sprite.MaterialSlot < 0)
                     sprite.MaterialSlot = _manager.ResolveMaterialSlot(sprite);
             }
+        }
+        else
+        {
+            _manager.EnsureFontSlot();
         }
 
         Float3 spawnPos = _rolePos + _roleWorldOffset;
@@ -186,7 +216,7 @@ internal sealed class HudObject
         for (int i = 0; i < _dynamic.Count; i++)
         {
             HudWidget widget = _dynamic[i];
-            if (widget.IsValid)
+            if (widget.IsValid && widget is not HudNumberWidget)
                 widget.Anchor = _rolePos + widget.RoleOffset;
         }
     }
@@ -291,6 +321,20 @@ internal sealed class HudObject
         _manager?.EnsureFontSlot();
         widget.PushText(text, align);
         widget.Anchor = _rolePos + widget.RoleOffset;
+        Reflow();
+    }
+
+    public void SetTextStyle(HudSlot slot, Color color, Color outlineColor, float outlineWidth, int fontSize)
+    {
+        int index = (int)slot;
+        HudTextWidget widget = Slots[index] as HudTextWidget ?? CreateSlot<HudTextWidget>(index);
+        widget.Color = color;
+        widget.OutlineColor = outlineColor;
+        widget.OutlineWidth = outlineWidth;
+        if (fontSize > 0)
+            widget.FontSize = fontSize;
+        if (!string.IsNullOrEmpty(widget.Text))
+            widget.PushText(widget.Text, widget.Align);
         Reflow();
     }
 

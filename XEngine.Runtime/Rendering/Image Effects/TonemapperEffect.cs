@@ -54,12 +54,9 @@ public sealed class TonemapperEffect : ImageEffect
         _mat.SetFloat("Contrast", ResolvedContrast());
         _mat.SetFloat("Saturation", ResolvedSaturation());
         // This pass copies between scene render targets, whose storage coordinates match.
-        // The shader uses fragment coordinates so it preserves rows on every viewport convention.
-        // D3D12's HDR camera attachment is sampled with the opposite row origin by the
-        // hardware-sRGB LDR target. Ordinary LDR inputs already carry the post-process row order.
-        bool flipHdrRows = Graphics.BackendDevice?.Backend == GraphicsBackend.Direct3D12 &&
-            context.SceneColor.MainTexture.ImageFormat == TextureImageFormat.Short4;
-        _mat.SetFloat("_FlipY", flipHdrRows ? 1f : 0f);
+        // The shader uses fragment coordinates (SV_Position / gl_FragCoord) so it preserves
+        // rows for both HDR (Short4) and LDR (Color4b) targets on every backend.
+        _mat.SetFloat("_FlipY", 0f);
         _mat.SetFloat("_ForceOpaqueAlpha", context.AllowPostProcessAlphaOutput ? 0f : 1f);
 
         bool gammaColorSpace = QualitySettings.ColorSpace == ColorSpace.Gamma;
@@ -68,30 +65,16 @@ public sealed class TonemapperEffect : ImageEffect
             ? TextureImageFormat.Color4bSrgb
             : TextureImageFormat.Color4b;
 
-        // Create new LDR buffer to replace HDR. Offscreen diagnostic captures stay linear and
-        // apply their own PNG encoding after readback, while presentation targets use hardware
-        // sRGB storage so GameView/Paper can consume display-referred bytes directly.
-        TextureImageFormat depthFormat = context.SceneColor.InternalDepth?.ImageFormat ?? TextureImageFormat.Depth24f;
+        // Create new color-only LDR buffer to replace HDR (post-processing runs after opaques and
+        // transparents, so no depth attachment or depth blit is needed).
         var ldrBuffer = RenderTexture.GetTemporaryRT(
             context.Width,
             context.Height,
-            true, // Keep depth for transparents
-            [ldrFormat],
-            depthFormat
+            false,
+            [ldrFormat]
         );
 
         using var cmd = Graphics.GetCommandBuffer("Tonemapper");
-
-        // Preserve depth so transparents drawn into the LDR buffer still occlude correctly.
-        if (context.SceneColor.InternalDepth != null)
-        {
-            cmd.SetRenderTargets(ldrBuffer.frameBuffer, context.SceneColor.frameBuffer);
-            cmd.BlitFramebuffer(
-                0, 0, context.Width, context.Height,
-                0, 0, context.Width, context.Height,
-                ClearFlags.Depth, BlitFilter.Nearest);
-        }
-
         cmd.Blit(context.SceneColor, ldrBuffer, _mat, 0);
         Graphics.Submit(cmd);
 

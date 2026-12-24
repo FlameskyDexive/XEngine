@@ -8,21 +8,21 @@
 
 [English](README.md) · **简体中文**
 
-[![Release](https://img.shields.io/badge/release-V1.2.0f2-blue?style=flat-square)](#-项目状态)
+[![Release](https://img.shields.io/badge/release-V1.2.1f3-blue?style=flat-square)](#-项目状态)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
 [![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-图形与渲染)
 
-🎉 **V1.2.0f2 —— MIT 协议正式开源，第二个正式版本。**
+🎉 **V1.2.1f3 —— MIT 协议正式开源，第三个正式版本。**
 
 </div>
 
 ---
 
-<img src="docs/readme/editor-overview.gif" width="100%" alt="XEngine 编辑器 V1.2.0f2 —— Vulkan 后端、基于 Spine 3.8 骨骼动画与虚拟手柄的 2D 动作示例工程" />
+<img src="docs/readme/editor-overview.gif" width="100%" alt="XEngine 编辑器 V1.2.1f3 —— Vulkan 后端、基于 Spine 3.8 骨骼动画与虚拟手柄的 2D 动作示例工程" />
 
-<div align="center"><sub>XEngine 编辑器 V1.2.0f2 · Vulkan 后端 · 基于 Spine 3.8 骨骼动画与虚拟手柄的 2D 动作示例工程</sub></div>
+<div align="center"><sub>XEngine 编辑器 V1.2.1f3 · Vulkan 后端 · 基于 Spine 3.8 骨骼动画与虚拟手柄的 2D 动作示例工程</sub></div>
 
 <img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="XEngine 编辑器中打开的大型 3D 关卡" />
 
@@ -145,13 +145,17 @@ dotnet build XEngine.sln -c Debug
 dotnet run --project XEngine.Editor                 # 或：--graphics=vulkan|d3d12|opengl
 ```
 
+在 macOS 上，安装了 Homebrew 的 `vulkan-loader` 和 `molten-vk` 后，可在仓库根目录运行
+`sh Tools/run-editor-vulkan-macos.sh`。脚本会编译编辑器并通过 Vulkan 打开内置项目选择器。
+追加 `--project "/项目路径"` 可直接打开项目。构建和运行日志保存在 `Build/Logs/vulkan-*.log`。
+
 **接入 AI Agent** —— 把任意 MCP 客户端指向离线 Host（`xengine-cli`），或以 `--serve` 启动编辑器
 同时开放运行时工具。`cli/skills/` 记录了每个工作流。NuGet 依赖来自 nuget.org；配套库以源码形式
 内置 `ThirdParty/`。
 
 ## 📌 项目状态
 
-**V1.2.0f2 —— 第二个正式开源版本。** 运行时、编辑器、渲染器、物理、音频、动画、UI、资产管线、
+**V1.2.1f3 —— 第三个正式开源版本。** 运行时、编辑器、渲染器、物理、音频、动画、UI、资产管线、
 独立打包与 AI 工具链均已开源（测试工程暂不随公开源码快照分发）。发行物覆盖 Windows `.exe` 安装包 / `.zip`、
 Linux `.zip` 与 macOS `.app.zip` 编辑器，并内置 Android 预构建 Runtime 载荷。API 仍会演进，
 部分子系统（Metal、WebGPU/WebGL2、iOS、鸿蒙兼容性验收及 macOS 宿主 Android APK 真机验证）仍在推进中。

@@ -26,7 +26,7 @@ public sealed class LODLevel
     /// <summary>
     /// The fraction (0..1) of this level's screen-height range, at its small end, over which the
     /// group dither cross-fades into the next level when <see cref="LODGroup.FadeMode"/> is
-    /// <see cref="LODFadeMode.CrossFade"/> (Unity's fadeTransitionWidth). 0 switches instantly.
+    /// <see cref="LODFadeMode.CrossFade"/>. 0 switches instantly.
     /// </summary>
     public float FadeTransitionWidth;
 
@@ -40,16 +40,16 @@ public sealed class LODLevel
 
 /// <summary>
 /// Shows one of several versions of an object depending on how large it appears to the camera
-/// that is rendering, the way Unity's LODGroup does.
+/// that is rendering.
 /// </summary>
 /// <remarks>
 /// <para>
 /// Every camera picks its own levels. Right before a camera collects what to draw, each group of
-/// its scene measures its height (<see cref="Size"/> scaled by the object's scale) as a share of
-/// the view height, from the camera to <see cref="LocalReferencePoint"/>. It then leaves only the
+/// its scene measures its height (<see cref="LODGroup.Size"/> scaled by the object's scale) as a share of
+/// the view height, from the camera to <see cref="LODGroup.LocalReferencePoint"/>. It then leaves only the
 /// renderers of the matching level visible: the first level whose
 /// <see cref="LODLevel.ScreenRelativeTransitionHeight"/> does not exceed that share. Below the last
-/// level's threshold (when that threshold is greater than 0), the group enters Unity's Culled state
+/// level's threshold (when that threshold is greater than 0), the group enters the culled state
 /// and hides every level. <see cref="QualitySettings.LodBias"/> scales the share for the whole
 /// project: a bias below 1 brings the lower levels closer, one above 1 keeps detail further away.
 /// </para>
@@ -61,14 +61,14 @@ public sealed class LODLevel
 /// off whatever its group decides. Switching the group off shows every level again.
 /// </para>
 /// <para>
-/// The share is the one Unity uses, measured against Unity's choice of level on 268 camera
+/// The share is the conventional one, validated against reference level selection on 268 camera
 /// positions of a commercial scene (docs/superpowers/evidence/rendering/2026-11-26-lod-group.md):
 /// for a perspective camera it is half the group's world height over the distance times the
 /// tangent of half the vertical field of view; for an orthographic camera it is the group's world
 /// height over the view height (<see cref="Camera.OrthographicSize"/>).
 /// </para>
 /// </remarks>
-/// <summary>How a <see cref="LODGroup"/> transitions between levels (Unity LODFadeMode subset).</summary>
+/// <summary>How a <see cref="LODGroup"/> transitions between levels.</summary>
 public enum LODFadeMode
 {
     /// <summary>Levels switch instantly.</summary>
@@ -94,10 +94,10 @@ public sealed class LODGroup : MonoBehaviour
     public int ForcedLevel = -1;
 
     /// <summary>
-    /// Unity 7 <c>LODGroup.globalIlluminationLOD</c> parity: which LOD level contributes geometry
-    /// to realtime Global Illumination (SurfaceCache GI), decoupled from the camera's active
-    /// rendering LOD. <c>-1</c> (default) automatically picks the coarsest non-empty LOD level so
-    /// GI raytracing stays stable as cameras move or cull distant renderers.
+    /// Which LOD level contributes geometry to realtime Global Illumination (SurfaceCache GI),
+    /// decoupled from the camera's active rendering LOD. <c>-1</c> (default) automatically picks
+    /// the coarsest non-empty LOD level so GI raytracing stays stable as cameras move or cull
+    /// distant renderers.
     /// </summary>
     public int GlobalIlluminationLOD = -1;
 
@@ -332,7 +332,7 @@ public sealed class LODGroup : MonoBehaviour
             crossFade = ComputeCrossFade(i, relative, lower);
             return i;
         }
-        // Unity parity: below the last level's positive ScreenRelativeTransitionHeight the group is
+        // Below the last level's positive ScreenRelativeTransitionHeight the group is
         // culled (-1). A threshold <= 0 explicitly keeps the last level visible at any distance.
         return Levels[count - 1].ScreenRelativeTransitionHeight > 0f ? -1 : count - 1;
     }
@@ -429,7 +429,7 @@ public sealed class LODGroup : MonoBehaviour
         }
     }
 
-    /// <summary>Hides every renderer of every level (Unity LOD Culled state).</summary>
+    /// <summary>Hides every renderer of every level (the LOD culled state).</summary>
     internal void CullAll(bool notifyStaticBatches = true, Camera? camera = null)
     {
         if (AppliedLevel == CulledAppliedLevel && FadingInLevel < 0)
@@ -514,7 +514,7 @@ public sealed class LODGroup : MonoBehaviour
 
     public override void DrawGizmosSelected()
     {
-        // A vertical bar of the group's height over the reference point, as Unity's LOD gizmo.
+        // A vertical bar of the group's height over the reference point, as the classic LOD gizmo.
         UpdateWorldValues();
         Debug.DrawLine(_worldReferencePoint - new Float3(0f, _worldSize * 0.5f, 0f),
             _worldReferencePoint + new Float3(0f, _worldSize * 0.5f, 0f), new Color(1f, 0.6f, 0.1f, 1f));

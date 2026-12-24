@@ -33,14 +33,16 @@ internal static class AndroidManagedTrimRoots
         source.AppendLine();
         source.AppendLine("internal static class XEnginePlayerRoots");
         source.AppendLine("{");
+        var enclosingKeys = ManagedTrimRootPolicy.CollectEnclosingNestedRootKeys(
+            ManagedTrimRootPolicy.EnumerateKeys(collection.Types));
         for (int i = 0; i < collection.Types.Count; i++)
         {
             AndroidManagedTypeRoot root = collection.Types[i];
-            source.Append("    [DynamicDependency(DynamicallyAccessedMemberTypes.All, ");
-            source.Append(JsonSerializer.Serialize(ToLinkerTypeName(root.TypeName)));
-            source.Append(", ");
-            source.Append(JsonSerializer.Serialize(root.AssemblyName));
-            source.AppendLine(")]");
+            var reasons = new string[root.Reasons.Count];
+            for (int r = 0; r < root.Reasons.Count; r++)
+                reasons[r] = root.Reasons[r].Source;
+            bool hasNested = enclosingKeys.Contains(root.AssemblyName + "\0" + root.TypeName);
+            ManagedTrimRootPolicy.AppendDynamicDependencyAttributes(source, root.AssemblyName, root.TypeName, reasons, hasNested);
         }
         source.AppendLine("    internal static void Preserve()");
         source.AppendLine("    {");
@@ -64,8 +66,6 @@ internal static class AndroidManagedTrimRoots
         return source.ToString();
     }
 
-    private static string ToLinkerTypeName(string runtimeTypeName) => runtimeTypeName.Replace('+', '/');
-
     internal static void WriteDescriptor(
         string path,
         string generatedAssemblyName,
@@ -83,7 +83,7 @@ internal static class AndroidManagedTrimRoots
             for (int i = 0; i < dependencies.Assemblies.Count; i++)
             {
                 string name = dependencies.Assemblies[i].Name.Trim();
-                if (name.Length > 0)
+                if (name.Length > 0 && ManagedTrimRootPolicy.ShouldRootAssembly(name))
                     assemblyNames.Add(name);
             }
         }

@@ -114,7 +114,7 @@ internal static class ProgressCornerCard
             {
                 paper.Box($"pcc_hi{stackIndex}").Width(15).Height(headH).IsNotInteractable()
                     .Text(IconGlyph(task.Kind), EditorTheme.FontIconSolid)
-                    .TextColor(theme.Ink.C400).FontSize(12f).Alignment(PaperUI.TextAlignment.MiddleCenter);
+                    .TextColor(theme.Ink.C400).FontSize(theme.Metrics.FontSize).Alignment(PaperUI.TextAlignment.MiddleCenter);
                 paper.Box($"pcc_ht{stackIndex}").Width(UnitValue.Stretch()).Height(headH)
                     .Text(task.Title, theme.SemiBold ?? theme.Font).TextColor(theme.Ink.C500)
                     .FontSize(theme.Metrics.FontSize).Alignment(PaperUI.TextAlignment.MiddleLeft).IsNotInteractable();
@@ -125,7 +125,7 @@ internal static class ProgressCornerCard
             {
                 paper.Box($"pcc_d{stackIndex}").Width(UnitValue.Stretch()).Height(18).IsNotInteractable()
                     .Text(string.IsNullOrEmpty(task.Detail) ? Loc.Get("progress.popover.running") : task.Detail,
-                        theme.Font).TextColor(theme.Ink.C300).FontSize(theme.Metrics.FontSize - 1f)
+                        theme.Font).TextColor(theme.Ink.C300).FontSize(theme.Metrics.FontSizeSmall)
                     .Alignment(PaperUI.TextAlignment.MiddleLeft).TextTruncate();
 
                 var bar = Origami.ProgressBar(paper, $"pcc_bar{stackIndex}", task.Fraction);
@@ -138,7 +138,7 @@ internal static class ProgressCornerCard
                     : Loc.Get("progress.count", new { done = task.Current, total = task.Total });
                 paper.Box($"pcc_c{stackIndex}").Width(UnitValue.Stretch()).Height(18).IsNotInteractable()
                     .Text(status, theme.Font).TextColor(theme.Ink.C300)
-                    .FontSize(theme.Metrics.FontSize - 1f).Alignment(PaperUI.TextAlignment.MiddleRight);
+                    .FontSize(theme.Metrics.FontSizeSmall).Alignment(PaperUI.TextAlignment.MiddleRight);
 
                 if (cancellable)
                 {

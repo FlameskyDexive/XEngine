@@ -21,6 +21,7 @@ public sealed class BrowserPlatformServices : IPlatformServices
     private readonly Func<string> _getClipboard;
     private readonly Func<TimeSpan, bool> _vibrate;
     private readonly Func<ScreenOrientation, ScreenAutoRotatePolicy, bool>? _trySetScreenOrientation;
+    private readonly Action<bool>? _setKeepScreenOn;
     private bool _keepScreenOn;
 
     public BrowserPlatformServices(
@@ -31,7 +32,8 @@ public sealed class BrowserPlatformServices : IPlatformServices
         Func<string> getClipboard,
         Func<string, bool> setClipboard,
         Func<TimeSpan, bool>? vibrate = null,
-        Func<ScreenOrientation, ScreenAutoRotatePolicy, bool>? trySetScreenOrientation = null)
+        Func<ScreenOrientation, ScreenAutoRotatePolicy, bool>? trySetScreenOrientation = null,
+        Action<bool>? setKeepScreenOn = null)
     {
         _localeName = localeName ?? throw new ArgumentNullException(nameof(localeName));
         _timeZoneId = timeZoneId ?? throw new ArgumentNullException(nameof(timeZoneId));
@@ -41,6 +43,7 @@ public sealed class BrowserPlatformServices : IPlatformServices
         _setClipboard = setClipboard ?? throw new ArgumentNullException(nameof(setClipboard));
         _vibrate = vibrate ?? (_ => false);
         _trySetScreenOrientation = trySetScreenOrientation;
+        _setKeepScreenOn = setKeepScreenOn;
     }
 
     public string LocaleName => _localeName();
@@ -50,7 +53,11 @@ public sealed class BrowserPlatformServices : IPlatformServices
     public bool KeepScreenOn
     {
         get => _keepScreenOn;
-        set => _keepScreenOn = value;
+        set
+        {
+            _keepScreenOn = value;
+            _setKeepScreenOn?.Invoke(value);
+        }
     }
 
     public bool TryOpenUrl(string url) => _openUrl(url);

@@ -1,0 +1,16 @@
+{
+  "name": "com.xengine.platform.web",
+  "version": "0.1.0",
+  "displayName": "Web & MiniGame Build Support",
+  "description": "Platform module for Web (Browser), WeChat MiniGame, and Douyin MiniGame builds: .NET wasm-tools workload check plus WeChat DevTools and Douyin DevTools CLI locators with actionable setup guidance.",
+  "installByDefault": false,
+  "xengine": "0.1.0",
+  "type": "package",
+  "category": "Platforms",
+  "documentationUrl": "Documentation~/index.md",
+  "changelogUrl": "CHANGELOG.md",
+  "supportedPlatforms": ["Windows", "MacOS", "Linux"],
+  "license": "MIT",
+  "keywords": ["xengine", "web", "wasm", "wechat", "douyin", "minigame", "build", "toolchain"],
+  "dependencies": {}
+}

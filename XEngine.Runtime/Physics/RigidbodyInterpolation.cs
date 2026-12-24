@@ -10,7 +10,7 @@ namespace XEngine.Runtime;
 /// Physics advances at <see cref="Time.FixedDeltaTime"/> while frames are presented at whatever rate
 /// the display runs at. Without smoothing, a body's Transform holds still for the frames between two
 /// steps and then jumps, which reads as stutter at any refresh rate that is not an exact multiple of
-/// the fixed rate. Values match Unity's <c>RigidbodyInterpolation</c>.
+/// the fixed rate.
 /// </remarks>
 public enum RigidbodyInterpolation
 {

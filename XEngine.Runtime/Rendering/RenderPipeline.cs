@@ -63,14 +63,16 @@ public struct RenderingData
     // Transient editor-view lighting. Game renders ignore these even if passed accidentally.
     internal IReadOnlyList<IRenderableLight>? SceneViewLights;
     internal Scene.AmbientLightParams? SceneViewAmbient;
+    /// <summary>Secondary editor previews reuse the existing shadow atlas instead of thrashing SceneView's cache key.</summary>
+    internal bool PreserveShadowCache;
 
     /// <summary>
-    /// ★ M7 — GameObjects to ring with the selection outline (editor scene view). Null or empty
+    /// GameObjects to ring with the selection outline (editor scene view). Null or empty
     /// skips the outline passes entirely, so the player path costs nothing.
     /// </summary>
     public IReadOnlyList<GameObject>? SelectionOutlineTargets;
 
-    /// <summary>Colour of that outline. Defaults to Unity's selection orange.</summary>
+    /// <summary>Colour of that outline. Defaults to the editor selection orange.</summary>
     public Color SelectionOutlineColor;
 
     public bool SkipUI;
@@ -102,7 +104,7 @@ public struct RenderingData
     }
 }
 
-/// <summary>Unity-compatible per-renderer shadow casting policy.</summary>
+/// <summary>Per-renderer shadow casting policy.</summary>
 public enum ShadowCastingMode
 {
     /// <summary>Never cast shadows.</summary>
@@ -144,7 +146,7 @@ public interface IRenderable
     public bool ReceiveShadows => true;
 
     /// <summary>
-    /// ★ M7 — The scene object this renderable was submitted for, when there is one. Renderers hand the
+    /// The scene object this renderable was submitted for, when there is one. Renderers hand the
     /// pipeline lightweight proxies (one per submesh) rather than themselves, so editor-side features
     /// that work per object — the selection outline — need the way back. Null for renderables with no
     /// scene owner (procedural draws, UI items).
@@ -1100,7 +1102,7 @@ public abstract class RenderPipeline : EngineObject
         bool isShadowCasterPass = tagValue == "ShadowCaster";
         bool needsWorldToObject = !isShadowCasterPass;
 
-        // ★ M7 — Material override channel. When set, every renderable draws with this one material
+        // Material override channel. When set, every renderable draws with this one material
         // (Overdraw accumulation, flat/unlit debug views, a selection mask) instead of its own: the
         // per-object material lookup and the GBuffer skip are bypassed, and the batch key degenerates
         // to (override hash, pass, mesh) so batching still merges everything sharing a mesh.
@@ -1146,7 +1148,7 @@ public abstract class RenderPipeline : EngineObject
             // Skip until the material AND its shader have streamed in (async loading). Accessing
             // material.Shader (=_shader.Res) queues the shader load; the object pops in once ready.
             if (material == null || material.Shader.IsNotValid()) continue;
-            // A material can turn its own shadow casting off (Unity's "Cast Shadows" surface option).
+            // A material can turn its own shadow casting off (the "Cast Shadows" surface option).
             if (isShadowCasterPass && !material.CastShadows) continue;
             // The GBuffer split is a property of the object's own shader; an override draws everything.
             if (overrideMaterial == null && skipGBufferMaterials && material.Shader.HasGBufferPass)
@@ -1961,7 +1963,7 @@ public abstract class RenderPipeline : EngineObject
     }
 
     /// <summary>
-    /// ★ M7 — Picks the single pass an override material draws with. Prefers the pass carrying the
+    /// Picks the single pass an override material draws with. Prefers the pass carrying the
     /// requested tag; when none does (an Unlit override asked for the Transparent queue, say) it
     /// falls back to the material's first graphics pass so the override still renders. Returns -1
     /// when the shader has no graphics pass at all.

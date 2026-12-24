@@ -37,6 +37,23 @@ internal sealed class EditorSurfaceInput : IDisposable, IClipboardHandler
     public bool HasPendingInput => _mouseTransitions.Count > 0 || _pointerDirty
         || _pendingKeyTransitions > 0 || _characters.Count > 0 || _wheel != 0f;
 
+    public bool HasActiveButtonDown
+    {
+        get
+        {
+            for (int i = 0; i < _buttonStates.Length; i++)
+                if (_buttonStates[i] || _capturedButtons[i])
+                    return true;
+            return false;
+        }
+    }
+
+    public void SuppressPointerMove()
+    {
+        _pointerDirty = false;
+        _wheel = 0f;
+    }
+
     public string GetClipboardText()
     {
         if (_disposed || _keyboard == null) return string.Empty;
@@ -70,11 +87,11 @@ internal sealed class EditorSurfaceInput : IDisposable, IClipboardHandler
         }
     }
 
-    public void Apply(Paper paper, float xScale, float yScale)
+    public void Apply(Paper paper, float xScale, float yScale, bool routePointer = true)
     {
         ArgumentNullException.ThrowIfNull(paper);
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ApplyMouse(paper, xScale, yScale);
+        ApplyMouse(paper, xScale, yScale, routePointer);
 
         while (_characters.TryDequeue(out char character))
             paper.AddInputCharacter(character);
@@ -144,8 +161,28 @@ internal sealed class EditorSurfaceInput : IDisposable, IClipboardHandler
         _context.Dispose();
     }
 
-    private void ApplyMouse(Paper paper, float xScale, float yScale)
+    private void ApplyMouse(Paper paper, float xScale, float yScale, bool routePointer)
     {
+        if (!routePointer)
+        {
+            _mouseTransitions.Clear();
+            TrimDrainedQueue(_mouseTransitions);
+            _pointerDirty = false;
+            _wheel = 0f;
+            _deliveredPosition = new Vector2(-1f, -1f);
+            paper.SetPointerPosition(-1f, -1f);
+            for (int i = 0; i < _buttonStates.Length; i++)
+            {
+                _capturedButtons[i] = false;
+                if (_buttonStates[i])
+                {
+                    _buttonStates[i] = false;
+                    paper.SetPointerState(ToPaperButton(i), -1f, -1f, false, false);
+                }
+            }
+            return;
+        }
+
         Vector2 polledPosition = _mouse?.Position ?? Vector2.Zero;
         for (int i = 0; i < _capturedButtons.Length; i++)
             RecordMouse(i, _mouse?.IsButtonPressed((Silk.NET.Input.MouseButton)i) == true, polledPosition);

@@ -105,20 +105,8 @@ internal static class HarmonyOSAssetPayloadFinalizer
         if (PathsOverlap(source, destination))
             throw new InvalidDataException("HarmonyOS offline shader source cannot overlap its payload destination.");
 
-        ShaderArtifactBuildPackager.CopyPreparedPackage(source, destination);
-        string[] files = Directory.GetFiles(destination, "*", SearchOption.TopDirectoryOnly);
-        Array.Sort(files, StringComparer.Ordinal);
-        var artifacts = new List<string>();
-        for (int i = 0; i < files.Length; i++)
-        {
-            string extension = Path.GetExtension(files[i]);
-            if (extension.Equals(".xshader", StringComparison.OrdinalIgnoreCase) ||
-                extension.Equals(".spv", StringComparison.OrdinalIgnoreCase))
-            {
-                artifacts.Add(Path.GetFileName(files[i]));
-            }
-        }
-        return artifacts.AsReadOnly();
+        ShaderArtifactBuildPackager.WritePreparedAsCompressedPack(source, destination);
+        return [XEngine.Runtime.RHI.Shaders.ShaderPackArchive.DefaultFileName];
     }
 
     private static async Task WriteManifestAsync(

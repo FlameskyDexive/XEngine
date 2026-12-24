@@ -90,6 +90,9 @@ public class TextComponentEditor : CustomEditor
                 Origami.NumericField<int>(paper, $"{id}_bfmax_v", text.BestFitMaxSize, v => text.BestFitMaxSize = v).Show());
         }
 
+        Origami.Checkbox(paper, $"{id}_maskable", text.Maskable, v => text.Maskable = v)
+            .LabelRight("Maskable").Show();
+
         paper.Box($"{id}_sp1").Height(6);
 
         // ── Extra Settings ────────────────────────────────────────

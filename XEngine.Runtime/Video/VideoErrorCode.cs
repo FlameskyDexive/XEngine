@@ -6,7 +6,7 @@ namespace XEngine.Runtime.Video;
 /// <summary>
 /// Coarse failure categories for video loading, decoding, and playback. Kept small on
 /// purpose: consumers branch on these to decide retry/feedback behavior, and finer
-/// diagnostics ride along in <see cref="VideoException.Message"/>.
+/// diagnostics ride along in the exception message.
 /// </summary>
 public enum VideoErrorCode
 {

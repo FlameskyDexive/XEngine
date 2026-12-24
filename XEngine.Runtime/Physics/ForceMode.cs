@@ -9,8 +9,7 @@ namespace XEngine.Runtime;
 /// </summary>
 /// <remarks>
 /// Two independent choices, which is what the four modes are: whether the value is spread over the
-/// step or applied at once, and whether mass (or inertia, for torque) divides it. Values match Unity's
-/// <c>ForceMode</c>.
+/// step or applied at once, and whether mass (or inertia, for torque) divides it.
 /// </remarks>
 public enum ForceMode
 {

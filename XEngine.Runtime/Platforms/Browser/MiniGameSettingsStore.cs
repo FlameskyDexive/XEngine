@@ -32,6 +32,8 @@ public static class MiniGameSettingsStore
             return;
         lock (Gate)
             Values[key] = value;
+        if (key.StartsWith(MiniGamePlayerPrefsStore.StorageKeyPrefix, StringComparison.Ordinal))
+            MiniGamePlayerPrefsStore.Shared.HydrateFromStorage(key, value);
     }
 
     public static bool TrySet(string key, string value)

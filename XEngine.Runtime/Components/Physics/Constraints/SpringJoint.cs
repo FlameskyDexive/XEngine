@@ -12,7 +12,7 @@ using XEngine.Vector;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// A springy distance joint. Matches Unity's <c>SpringJoint</c>.
+/// A springy distance joint.
 /// Softness/bias remain settable; <see cref="Spring"/> is the frequency/damping parameterization.
 /// </summary>
 [AddComponentMenu("Physics/Joints/Spring Joint")]
@@ -55,7 +55,7 @@ public class SpringJoint : PhysicsConstraint
         set { maxDistance = value; RecreateConstraint(); }
     }
 
-    /// <summary>Slack added to the limit, matching Unity's <c>SpringJoint.tolerance</c>.</summary>
+    /// <summary>Slack added before the distance limit engages.</summary>
     public float Tolerance
     {
         get => tolerance;

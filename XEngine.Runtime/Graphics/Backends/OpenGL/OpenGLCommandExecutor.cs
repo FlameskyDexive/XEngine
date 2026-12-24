@@ -29,6 +29,7 @@ namespace XEngine.Runtime.Backends.OpenGL;
 internal sealed partial class OpenGLCommandExecutor
 {
     private readonly GL _gl;
+    private readonly bool _isWebGL2;
     private float _maxTextureAnisotropy;
     private float _maxTextureLodBias;
 
@@ -36,16 +37,20 @@ internal sealed partial class OpenGLCommandExecutor
     {
         if (_maxTextureAnisotropy == 0f)
         {
-            _gl.GetFloat((GLEnum)0x84FD, out _maxTextureLodBias); // GL_MAX_TEXTURE_LOD_BIAS
+            if (!_isWebGL2)
+                _gl.GetFloat((GLEnum)0x84FD, out _maxTextureLodBias); // GL_MAX_TEXTURE_LOD_BIAS (desktop only)
             _maxTextureAnisotropy = 1f;
             if (_gl.IsExtensionPresent("GL_EXT_texture_filter_anisotropic") ||
+                _gl.IsExtensionPresent("EXT_texture_filter_anisotropic") ||
                 _gl.IsExtensionPresent("GL_ARB_texture_filter_anisotropic"))
                 _gl.GetFloat((GLEnum)0x84FF, out _maxTextureAnisotropy); // GL_MAX_TEXTURE_MAX_ANISOTROPY
         }
 
         TextureTarget target = OpenGLTextureOperations.GetTarget(texture.Type);
         OpenGLTextureOperations.Bind(_gl, texture);
-        _gl.TexParameter(target, (GLEnum)0x8501, Math.Clamp(mipBias, -_maxTextureLodBias, _maxTextureLodBias)); // GL_TEXTURE_LOD_BIAS
+        // GL_TEXTURE_LOD_BIAS does not exist in WebGL2 / OpenGL ES 3.0.
+        if (!_isWebGL2)
+            _gl.TexParameter(target, (GLEnum)0x8501, Math.Clamp(mipBias, -_maxTextureLodBias, _maxTextureLodBias)); // GL_TEXTURE_LOD_BIAS
         if (_maxTextureAnisotropy > 1f)
             _gl.TexParameter(target, (GLEnum)0x84FE, Math.Min(anisoLevel, _maxTextureAnisotropy)); // GL_TEXTURE_MAX_ANISOTROPY
     }
@@ -53,14 +58,16 @@ internal sealed partial class OpenGLCommandExecutor
     private readonly OpenGLRasterStateApply _rasterStateApply;
 
     public OpenGLCommandExecutor(GL gl, Action<GraphicsFrameBuffer>? deleteFramebuffer = null,
-        Action<GraphicsVertexArray>? deleteVertexArray = null, OpenGLContainerLifetime? containerLifetime = null)
+        Action<GraphicsVertexArray>? deleteVertexArray = null, OpenGLContainerLifetime? containerLifetime = null,
+        bool isWebGL2 = false)
     {
         _gl = gl ?? throw new ArgumentNullException(nameof(gl));
+        _isWebGL2 = isWebGL2;
         _deleteFramebuffer = deleteFramebuffer;
         _deleteVertexArray = deleteVertexArray;
         _containerLifetime = containerLifetime ?? new OpenGLContainerLifetime();
         _propertyApply = new OpenGLPropertyApply(gl);
-        _rasterStateApply = new OpenGLRasterStateApply(gl);
+        _rasterStateApply = new OpenGLRasterStateApply(gl, isWebGL2);
     }
 
     public void Dispose()
@@ -141,10 +148,6 @@ internal sealed partial class OpenGLCommandExecutor
     [HotPath]
     public void Execute(CommandBuffer cmd)
     {
-        // Force the first draw in each CommandBuffer to verify GL bindings cleanly (e.g. after
-        // external texture uploads or cross-CB state changes), while subsequent draws inside the
-        // same CommandBuffer reuse prepared program/material/instance state at O(1).
-        _glTextureUnitStateVersion++;
         var stream = cmd._stream.AsSpan(0, cmd._streamPos);
         var objects = cmd._objects;
         var store = cmd._store;
@@ -607,6 +610,7 @@ internal sealed partial class OpenGLCommandExecutor
                 {
                     var tex = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
                     OpenGLTextureOperations.Create(_gl, tex);
+                    _glTextureUnitStateVersion++;
                     break;
                 }
                 case CommandOpcode.DisposeTexture:
@@ -616,6 +620,7 @@ internal sealed partial class OpenGLCommandExecutor
                     {
                         _gl.DeleteTexture(tex.Handle);
                         tex.Handle = 0;
+                        _glTextureUnitStateVersion++;
                     }
                     break;
                 }
@@ -628,6 +633,7 @@ internal sealed partial class OpenGLCommandExecutor
                     int border = ReadI32(stream, ref pos);
                     var data = ReadBlob<byte>(stream, ref pos, store);
                     OpenGLTextureOperations.Allocate2D(_gl, tex, -1, mip, w, h, border, data);
+                    _glTextureUnitStateVersion++;
                     break;
                 }
                 case CommandOpcode.AllocateTextureCubeFace:
@@ -638,6 +644,7 @@ internal sealed partial class OpenGLCommandExecutor
                     uint size = ReadU32(stream, ref pos);
                     var data = ReadBlob<byte>(stream, ref pos, store);
                     OpenGLTextureOperations.Allocate2D(_gl, tex, face, mip, size, size, 0, data);
+                    _glTextureUnitStateVersion++;
                     break;
                 }
                 case CommandOpcode.AllocateTexture3D:
@@ -649,6 +656,7 @@ internal sealed partial class OpenGLCommandExecutor
                     uint d = ReadU32(stream, ref pos);
                     var data = ReadBlob<byte>(stream, ref pos, store);
                     OpenGLTextureOperations.Allocate3D(_gl, tex, mip, w, h, d, data);
+                    _glTextureUnitStateVersion++;
                     break;
                 }
                 case CommandOpcode.UpdateTexture3D:
@@ -663,6 +671,7 @@ internal sealed partial class OpenGLCommandExecutor
                     uint d = ReadU32(stream, ref pos);
                     var data = ReadBlob<byte>(stream, ref pos, store);
                     OpenGLTextureOperations.Update3D(_gl, tex, mip, x, y, z, w, h, d, data);
+                    _glTextureUnitStateVersion++;
                     break;
                 }
                 case CommandOpcode.SetTextureWrap:
@@ -670,7 +679,8 @@ internal sealed partial class OpenGLCommandExecutor
                     var tex = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
                     byte axis = ReadU8(stream, ref pos);
                     var mode = (TextureWrap)ReadU8(stream, ref pos);
-                    OpenGLTextureOperations.SetWrap(_gl, tex, axis, mode);
+                    OpenGLTextureOperations.SetWrap(_gl, tex, axis, mode, _isWebGL2);
+                    _glTextureUnitStateVersion++;
                     break;
                 }
                 case CommandOpcode.SetTextureSamplerParametersOp:
@@ -679,6 +689,7 @@ internal sealed partial class OpenGLCommandExecutor
                     float mipBias = ReadF32(stream, ref pos);
                     int anisoLevel = ReadI32(stream, ref pos);
                     SetTextureSamplerParameters(texture, mipBias, anisoLevel);
+                    _glTextureUnitStateVersion++;
                     break;
                 }
                 case CommandOpcode.SetTextureFiltersOp:
@@ -687,6 +698,7 @@ internal sealed partial class OpenGLCommandExecutor
                     var min = (TextureMin)ReadU8(stream, ref pos);
                     var mag = (TextureMag)ReadU8(stream, ref pos);
                     OpenGLTextureOperations.SetFilters(_gl, tex, min, mag);
+                    _glTextureUnitStateVersion++;
                     break;
                 }
                 case CommandOpcode.SetTextureCompareMode:
@@ -694,6 +706,7 @@ internal sealed partial class OpenGLCommandExecutor
                     var tex = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
                     bool enabled = ReadU8(stream, ref pos) != 0;
                     OpenGLTextureOperations.SetCompareMode(_gl, tex, enabled);
+                    _glTextureUnitStateVersion++;
                     break;
                 }
                 case CommandOpcode.GetTextureData:
@@ -704,8 +717,9 @@ internal sealed partial class OpenGLCommandExecutor
                     unsafe
                     {
                         fixed (byte* p = destination)
-                            OpenGLTextureOperations.Read(_gl, tex, -1, mip, p);
+                            OpenGLTextureOperations.Read(_gl, tex, -1, mip, p, _isWebGL2);
                     }
+                    _glTextureUnitStateVersion++;
                     break;
                 }
                 case CommandOpcode.GetTextureCubeFaceData:
@@ -717,8 +731,9 @@ internal sealed partial class OpenGLCommandExecutor
                     unsafe
                     {
                         fixed (byte* p = destination)
-                            OpenGLTextureOperations.Read(_gl, tex, face, mip, p);
+                            OpenGLTextureOperations.Read(_gl, tex, face, mip, p, _isWebGL2);
                     }
+                    _glTextureUnitStateVersion++;
                     break;
                 }
                 case CommandOpcode.GetTextureDataPtr:
@@ -726,7 +741,8 @@ internal sealed partial class OpenGLCommandExecutor
                     var tex = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
                     int mip = ReadI32(stream, ref pos);
                     long raw = ReadStruct<long>(stream, ref pos);
-                    unsafe { OpenGLTextureOperations.Read(_gl, tex, -1, mip, (void*)(nint)raw); }
+                    unsafe { OpenGLTextureOperations.Read(_gl, tex, -1, mip, (void*)(nint)raw, _isWebGL2); }
+                    _glTextureUnitStateVersion++;
                     break;
                 }
                 case CommandOpcode.CreateVertexArrayOp:
@@ -889,7 +905,11 @@ internal sealed partial class OpenGLCommandExecutor
     private void DoClear(ClearFlags flags, float r, float g, float b, float a, float depth, int stencil)
     {
         _gl.ClearColor(r, g, b, a);
-        _gl.ClearDepth(depth);
+        // OpenGL ES 3.0 / WebGL2 only provides glClearDepthf(float); desktop Core also supports it (GL 4.1+).
+        if (_isWebGL2)
+            _gl.ClearDepth(depth);
+        else
+            _gl.ClearDepth((double)depth);
         _gl.ClearStencil(stencil);
 
         ClearBufferMask mask = 0;
@@ -956,6 +976,8 @@ internal sealed partial class OpenGLCommandExecutor
         {
             if (baseVertex == 0)
                 _gl.DrawElements(mode, indexCount, fmt, (void*)(startIndex * indexSize));
+            else if (_isWebGL2)
+                ThrowWebGL2BaseVertexUnsupported();
             else
                 _gl.DrawElementsBaseVertex(mode, indexCount, fmt, (void*)(startIndex * indexSize), baseVertex);
         }
@@ -977,11 +999,17 @@ internal sealed partial class OpenGLCommandExecutor
             if (firstInstance == 0 && baseVertex == 0)
                 _gl.DrawElementsInstanced(mode, indexCount, fmt,
                     (void*)(startIndex * indexSize), instanceCount);
+            else if (_isWebGL2)
+                ThrowWebGL2BaseVertexUnsupported();
             else
                 _gl.DrawElementsInstancedBaseVertexBaseInstance(mode, indexCount, fmt,
                     (void*)(startIndex * indexSize), instanceCount, baseVertex, firstInstance);
         }
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowWebGL2BaseVertexUnsupported() =>
+        throw new NotSupportedException("WebGL2 core does not support non-zero baseVertex or firstInstance draw calls.");
 
     private void DoDrawArrays(GraphicsVertexArray? vao, Topology topo, int first, uint count)
     {
@@ -1119,16 +1147,18 @@ internal sealed partial class OpenGLCommandExecutor
     }
 
     // Debug markers. Compiled out in release builds the per-call overhead
-    // adds up across many CBs per frame.
+    // adds up across many CBs per frame. WebGL2 has no glPushDebugGroup/glPopDebugGroup.
     [System.Diagnostics.Conditional("DEBUG")]
     private void DoBeginSample(string label)
     {
+        if (_isWebGL2) return;
         try { _gl.PushDebugGroup(DebugSource.DebugSourceApplication, 0, (uint)label.Length, label); } catch { }
     }
 
     [System.Diagnostics.Conditional("DEBUG")]
     private void DoEndSample()
     {
+        if (_isWebGL2) return;
         try { _gl.PopDebugGroup(); } catch { }
     }
 

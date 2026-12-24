@@ -235,7 +235,7 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
     private void DrawRailHeader(Paper paper, Scribe.FontFile font, string label, string id)
     {
         paper.Box(id).Height(24).Text(label.ToUpperInvariant(), EditorTheme.FontSemiBold ?? font)
-            .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
+            .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
             .Alignment(TextAlignment.MiddleLeft).Padding(6, 6, 0, 0).IsNotInteractable();
     }
 
@@ -255,7 +255,7 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
                 .TextColor(muted ? EditorTheme.InkDim : active ? EditorTheme.Ink500 : EditorTheme.Ink300)
                 .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
             paper.Box(id + "_c").Width(26).Height(27).Text(count.ToString(), font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
+                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                 .Alignment(TextAlignment.MiddleRight).IsNotInteractable();
         }
     }
@@ -299,7 +299,7 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
             .OnClick(package.Name, (name, _) => _selectedName = name).Enter())
         {
             paper.Box($"pkg_row_i_{index}").Width(18).Height(34).Text(EditorIcons.Box, font)
-                .TextColor(active ? EditorTheme.AccentText : sourceColor).FontSize(12f)
+                .TextColor(active ? EditorTheme.AccentText : sourceColor).FontSize(EditorTheme.FontSize)
                 .Alignment(TextAlignment.MiddleCenter).IsNotInteractable();
             using (paper.Column($"pkg_row_c_{index}").Width(UnitValue.StretchOne).Height(34).Margin(8, 0, 0, 0).Enter())
             {
@@ -307,7 +307,7 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
                     .TextColor(active ? EditorTheme.Ink500 : EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                 paper.Box($"pkg_row_s_{index}").Height(14).Text(version, font)
-                    .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 2)
+                    .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
             }
             if (manifest.Dependencies.ContainsKey(package.Name))
@@ -438,7 +438,7 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
                 using (paper.Row("pkg_specifier_row").Height(28).RowBetween(6).Enter())
                 {
                     paper.Box("pkg_specifier_label").Width(84).Height(28).Text("Specifier", font)
-                        .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
+                        .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                         .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                     Origami.TextField(paper, "pkg_specifier_value", _editBuffer[package.Name],
                         value => _editBuffer[package.Name] = value).Width(UnitValue.StretchOne).Show();
@@ -455,7 +455,7 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
             {
                 paper.Box("pkg_transitive_note").Height(22)
                     .Text("Resolved transitively or supplied by the Editor installation.", font)
-                    .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
+                    .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
             }
 
@@ -478,7 +478,7 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
             if (!string.IsNullOrWhiteSpace(package.GitCommit)) InfoRow(paper, font, "Git commit", package.GitCommit!);
             if (!string.IsNullOrWhiteSpace(package.ContentHash)) InfoRow(paper, font, "Content hash", package.ContentHash);
             paper.Box("pkg_history_note").Height(28).Text("The lock file records the exact resolved package for reproducible builds.", font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1).Alignment(TextAlignment.Left)
+                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.Left)
                 .Wrap(Scribe.TextWrapMode.Wrap);
         }, EditorIcons.Clock);
     }
@@ -505,7 +505,7 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
                     paper.Box("pkg_dependency_name_" + i).Width(UnitValue.StretchOne).Height(24).Text(dependency.Key, font)
                         .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                     paper.Box("pkg_dependency_spec_" + i).Width(84).Height(24).Text(dependency.Value, font)
-                        .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1).Alignment(TextAlignment.MiddleRight).IsNotInteractable();
+                        .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleRight).IsNotInteractable();
                 }
             }
         }, EditorIcons.Link);
@@ -590,7 +590,7 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
                 }).Width(76).Show();
             }
             paper.Box("pkg_add_hint").Height(20).Text("Examples: 1.2.3  |  file:../package  |  git@https://...#v1  |  embed:name", font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 2).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
+                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
         }, EditorIcons.Plus);
     }
 
@@ -606,11 +606,11 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
             using (paper.Row("pkg_official_row").Height(26).RowBetween(6).Enter())
             {
                 paper.Box("pkg_official_label").Width(116).Height(26).Text("Official registry", font)
-                    .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
+                    .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                 paper.Box("pkg_official_value").Width(UnitValue.StretchOne).Height(26)
                     .Text(options.Disabled ? "Disabled (XENGINE_NPM_DISABLE)" : options.RegistryUrl, font)
-                    .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall - 1)
+                    .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
             }
 
@@ -623,11 +623,11 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
                     using (paper.Row("pkg_registry_" + index).Height(26).RowBetween(6).Enter())
                     {
                         paper.Box("pkg_registry_name_" + index).Width(116).Height(26).Text(pair.Key, font)
-                            .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall - 1)
+                            .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
                             .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                         paper.Box("pkg_registry_url_" + index).Width(UnitValue.StretchOne).Height(26)
                             .Text(pair.Value.Url + "   scopes: " + string.Join(", ", pair.Value.Scopes), font)
-                            .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
+                            .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                             .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                         Origami.Button(paper, "pkg_registry_remove_" + index, EditorIcons.Trash, () =>
                         {
@@ -671,7 +671,7 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
                 }
                 paper.Box("pkg_registry_add_hint").Height(18)
                     .Text("Fields: registry name | registry URL | scopes (comma-separated, e.g. com.myteam). npm-protocol http(s) registries feed the remote catalog; com.xengine.* also works via the official registry with no entry.", font)
-                    .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 2)
+                    .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft).Wrap(Scribe.TextWrapMode.Wrap).IsNotInteractable();
             }
             else
@@ -687,7 +687,7 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
         using (paper.Row("pkg_info_" + label.Replace(" ", "_").ToLowerInvariant()).Height(24).RowBetween(6).Enter())
         {
             paper.Box("_label").Width(116).Height(24).Text(label, font).TextColor(EditorTheme.InkDim)
-                .FontSize(EditorTheme.FontSizeSmall - 1).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
+                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
             paper.Box("_value").Width(UnitValue.StretchOne).Height(24).Text(value, font).TextColor(EditorTheme.Ink400)
                 .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
         }
@@ -697,7 +697,7 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
     {
         using (paper.Row("pkg_footer").Height(24).Padding(8, 8, 4, 0).Enter())
             paper.Box("pkg_footer_text").Height(20).Text($"{resolved.Count} packages resolved  •  manifest.json is the project source of truth", font)
-                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
+                .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
     }
 
     private List<ResolvedPackage> FilterPackages(IReadOnlyList<ResolvedPackage> resolved, ProjectPackageManifest manifest)

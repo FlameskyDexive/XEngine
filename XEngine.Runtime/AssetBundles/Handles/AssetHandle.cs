@@ -7,7 +7,7 @@ namespace XEngine.Runtime.AssetBundles;
 
 /// <summary>
 /// Handle for a single-asset load. Obtained from <see cref="AssetPackage.LoadAssetAsync{T}"/>.
-/// Read <see cref="AssetObject"/> after <see cref="IsDone"/>; call <see cref="Release"/> when done.
+/// Read <see cref="AssetObject"/> after <see cref="AssetHandleBase.IsDone"/>; call <see cref="AssetHandleBase.Release"/> when done.
 /// </summary>
 public sealed class AssetHandle : AssetHandleBase
 {

@@ -34,7 +34,6 @@ public readonly record struct ShaderArtifactRuntimeLookup(
 public static class ShaderArtifactRuntimeLibrary
 {
     private const string CatalogFileName = "catalog.xshadercatalog";
-    internal const string ArchiveFileName = "player.xshaderpack";
     private const string ArtifactExtension = ".xshader";
     private const string EmbeddedResourcePrefix = "Shaders.";
 
@@ -99,33 +98,46 @@ public static class ShaderArtifactRuntimeLibrary
                     ? Path.GetFullPath(basePath)
                     : Path.GetFullPath(Path.Combine(Application.DataPath, basePath));
                 string shaderDirectory = Path.Combine(contentDirectory, "Shaders");
-                string archivePath = Path.Combine(shaderDirectory, ArchiveFileName);
-                if (packagingMode != AssetPackagingMode.LooseFiles && File.Exists(archivePath))
+                string packPath = Path.Combine(shaderDirectory, ShaderPackArchive.DefaultFileName);
+                if (File.Exists(packPath))
                 {
-                    var provider = new ZipAssetStreamProvider(File.OpenRead(archivePath), archivePath);
-                    try
-                    {
-                        ConfigureFromPackage(provider.OpenRead, archivePath, provider);
-                    }
-                    catch
-                    {
-                        provider.Dispose();
-                        throw;
-                    }
-                    break;
+                    IAssetStreamProvider packProvider = ShaderPackArchive.OpenProvider(
+                        new FileStream(packPath, FileMode.Open, FileAccess.Read, FileShare.Read),
+                        packPath);
+                    ConfigureFromPackage(
+                        packProvider.OpenRead,
+                        packProvider.Description,
+                        packProvider);
                 }
-                ConfigureFromPackage(
-                    fileName => OpenFile(shaderDirectory, fileName),
-                    shaderDirectory);
+                else
+                {
+                    ConfigureFromPackage(
+                        fileName => OpenFile(shaderDirectory, fileName),
+                        shaderDirectory);
+                }
                 break;
 
             case AssetPackagingMode.Embedded:
                 Assembly assembly = embeddedAssembly ?? Assembly.GetEntryAssembly()
                     ?? throw new InvalidOperationException(
                         "Embedded shader artifacts require a Player entry assembly.");
-                ConfigureFromPackage(
-                    fileName => assembly.GetManifestResourceStream(GetEmbeddedResourceName(fileName)),
-                    $"embedded resources in {assembly.GetName().Name}");
+                Stream? embeddedPack = assembly.GetManifestResourceStream(
+                    GetEmbeddedResourceName(ShaderPackArchive.DefaultFileName));
+                if (embeddedPack != null)
+                {
+                    string description = $"embedded {ShaderPackArchive.DefaultFileName} in {assembly.GetName().Name}";
+                    IAssetStreamProvider packProvider = ShaderPackArchive.OpenProvider(embeddedPack, description);
+                    ConfigureFromPackage(
+                        packProvider.OpenRead,
+                        description,
+                        packProvider);
+                }
+                else
+                {
+                    ConfigureFromPackage(
+                        fileName => assembly.GetManifestResourceStream(GetEmbeddedResourceName(fileName)),
+                        $"embedded resources in {assembly.GetName().Name}");
+                }
                 break;
 
             default:
@@ -149,10 +161,24 @@ public static class ShaderArtifactRuntimeLibrary
         string sourceDescription = directory.Length == 0
             ? provider.Description
             : provider.Description + "/" + directory;
-        ConfigureFromPackage(
-            fileName => provider.OpenRead(AssetStreamPath.Combine(directory, fileName)),
-            sourceDescription,
-            provider);
+        Stream? packStream = provider.OpenRead(
+            AssetStreamPath.Combine(directory, ShaderPackArchive.DefaultFileName));
+        if (packStream != null)
+        {
+            string packDescription = sourceDescription + "/" + ShaderPackArchive.DefaultFileName;
+            IAssetStreamProvider packProvider = ShaderPackArchive.OpenProvider(packStream, packDescription);
+            ConfigureFromPackage(
+                packProvider.OpenRead,
+                packDescription,
+                new CompositeDisposable(packProvider, provider));
+        }
+        else
+        {
+            ConfigureFromPackage(
+                fileName => provider.OpenRead(AssetStreamPath.Combine(directory, fileName)),
+                sourceDescription,
+                provider);
+        }
         LogConfiguration();
     }
 
@@ -485,6 +511,15 @@ public static class ShaderArtifactRuntimeLibrary
     }
 
     private sealed record ShaderArtifactLocator(ShaderArtifactCatalogEntry Entry);
+
+    private sealed class CompositeDisposable(IDisposable first, IDisposable second) : IDisposable
+    {
+        public void Dispose()
+        {
+            try { first.Dispose(); }
+            finally { second.Dispose(); }
+        }
+    }
 }
 
 internal sealed class ShaderArtifactUnavailableException(string message)

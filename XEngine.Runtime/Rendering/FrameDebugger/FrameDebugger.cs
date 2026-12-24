@@ -10,7 +10,7 @@ using XEngine.Runtime.Resources;
 namespace XEngine.Runtime.Rendering;
 
 /// <summary>
-/// Unity-style Frame Debugger facade. When enabled, the next full frame is decoded at
+/// Frame Debugger facade. When enabled, the next full frame is decoded at
 /// <see cref="Graphics.Submit"/> into a frozen <see cref="FrameCapture"/>. Closed path is a
 /// single boolean check with zero allocation.
 ///
@@ -173,9 +173,9 @@ public static class FrameDebugger
         }
     }
 
-    /// <summary>Unity behavior: arming the Frame Debugger pauses play mode so the captured
+    /// <summary>Arming the Frame Debugger pauses play mode so the captured
     /// frame stays frozen while stepping events (rendering keeps running; gameplay stops).
-    /// Disable does not resume — the user unpauses via the editor, same as Unity.</summary>
+    /// Disable does not resume — the user unpauses via the editor.</summary>
     private static void PauseGameForCapture()
     {
         if (Application.IsPlaying && !Application.IsPaused)
@@ -195,7 +195,7 @@ public static class FrameDebugger
         s_builder?.BeginGroup(label);
     }
 
-    /// <summary>Unity-style camera group: "{PipelineType}.Render: {camera}". Allocating label
+    /// <summary>Camera group: "{PipelineType}.Render: {camera}". Allocating label
     /// builder — only called when capturing (not on the steady-state hot path).</summary>
     public static void BeginCameraGroup(Camera camera, RenderPipeline? pipeline = null)
     {
@@ -429,7 +429,7 @@ internal sealed class FrameCaptureBuilder
         string cbName = cmd.Name ?? "(unnamed)";
         FrameDebuggerScopeKind scope = cmd._fdScopeKind;
         // A CB named after its enclosing group (pass "ColorPass" submits CB "ColorPass")
-        // would duplicate the row — Unity shows a single level.
+        // would duplicate the row, so only a single level is shown.
         bool ownGroup = !string.Equals(Current.Label, cbName, StringComparison.Ordinal);
         if (ownGroup)
             BeginGroup(cbName);
@@ -442,7 +442,7 @@ internal sealed class FrameCaptureBuilder
                 _renderTargets.Add(new CapturedRenderTarget { Info = rtInfo, Texture = op.RenderTargetTexture });
             if (!op.ShowInTree) continue;
             bool isDraw = op.VisibleKind is FrameEventKind.Draw or FrameEventKind.DrawInstanced;
-            // Unity-style leaf label: "Draw Mesh <mesh>" when the recorder annotated identity,
+            // Leaf label: "Draw Mesh <mesh>" when the recorder annotated identity,
             // raw GPU op label otherwise.
             if (isDraw && op.Annotation != null && !string.IsNullOrEmpty(op.Annotation.MeshName))
             {

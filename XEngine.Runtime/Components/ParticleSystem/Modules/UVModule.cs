@@ -128,7 +128,7 @@ public class UVModule : ParticleSystemModule
         int frameCount = SingleRow ? columns : columns * rows;
         float lifetime = particle.StartLifetime > 0f
             ? Math.Clamp(particle.NormalizedLifetime, 0f, 1f) : 0f;
-        // Unity repeats the authored curve's input, not its amplitude. A constant
+        // The authored curve repeats its input, not its amplitude. A constant
         // frame curve therefore stays still even with multiple cycles.
         float curveTime = Fraction(lifetime * Math.Max(1, CycleCount));
         float frame = Sample(FrameOverTimeCurve, curveTime, particle.RandomSeed, 0u);

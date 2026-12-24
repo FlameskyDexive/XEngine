@@ -8,10 +8,10 @@ using XEngine.Vector;
 namespace XEngine.Animation.Jobs;
 
 /// <summary>
-/// M56 — analytic two-bone IK (root/mid/end, e.g. arm or leg): rotates the two driven bones so the
+/// Analytic two-bone IK (root/mid/end, e.g. arm or leg): rotates the two driven bones so the
 /// end effector reaches <see cref="TargetPosition"/> (world space). Unreachable targets stretch the
 /// chain straight toward them; <see cref="Weight"/> blends between the animated and solved end
-/// position; <see cref="HintPosition"/> (world) picks the bend plane like Unity's IK hint.
+/// position; <see cref="HintPosition"/> (world) picks the bend plane like a standard IK hint.
 /// </summary>
 public struct TwoBoneIKJob : IAnimationPoseJob
 {
@@ -170,7 +170,7 @@ public struct TwoBoneIKJob : IAnimationPoseJob
 }
 
 /// <summary>
-/// M56 — distributes a look-at rotation across a bone chain (head/neck): each bone applies the
+/// Distributes a look-at rotation across a bone chain (head/neck): each bone applies the
 /// weight-blended rotation's n-th root, composing (top-down) to aim the head's forward axis (+Z)
 /// at <see cref="Target"/>.
 /// </summary>
@@ -222,7 +222,7 @@ public struct LookAtJob : IAnimationPoseJob
 }
 
 /// <summary>
-/// M56 — critically-damped smoothing of bone local rotations (Unity's Damping job equivalent):
+/// Critically-damped smoothing of bone local rotations:
 /// rotations ease toward the input with time constant <see cref="DampingSeconds"/>. Stateful job;
 /// buffers scale on first use and are reused afterwards (zero-alloc steady state).
 /// </summary>

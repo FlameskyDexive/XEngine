@@ -22,6 +22,7 @@ public static class SpinePreview
         ArgumentNullException.ThrowIfNull(asset);
         var go = new GameObject("SpinePreview");
         var animation = go.AddComponent<SkeletonAnimation>();
+        animation.EditModeAutoTick = false;
         animation.SkeletonDataAsset = asset;
         animation.Loop = true;
         if (!string.IsNullOrEmpty(skinName))
@@ -81,21 +82,111 @@ public static class SpinePreview
     public static void Tick(PreviewRenderer preview, float deltaTime)
     {
         var animation = preview.Subject?.GetComponent<SkeletonAnimation>();
-        if (animation == null)
+        if (animation == null || deltaTime <= 0f)
             return;
         animation.UpdateAnimation(deltaTime);
         preview.MarkPreviewDirty();
     }
 
-    /// <summary>Switch the previewed animation on track 0 (looping) and pose the first frame.</summary>
+    /// <summary>Switch the previewed animation on track 0 and pose the first frame.</summary>
     public static void SetAnimation(PreviewRenderer preview, string animationName)
+        => SetAnimation(preview, animationName, loop: true);
+
+    /// <summary>Switch the previewed animation on track 0 with explicit loop setting and pose frame 0.</summary>
+    public static void SetAnimation(PreviewRenderer preview, string animationName, bool loop)
     {
         var animation = preview.Subject?.GetComponent<SkeletonAnimation>();
         if (animation == null)
             return;
-        animation.SetAnimation(0, animationName, loop: true);
+        global::Spine.Skeleton? skeleton = animation.Skeleton;
+        if (skeleton != null)
+            skeleton.SetToSetupPose();
+        animation.SetAnimation(0, animationName, loop);
         animation.UpdateAnimation(0f);
         preview.MarkPreviewDirty();
+    }
+
+    /// <summary>Update loop flag on the active preview track without resetting its current pose.</summary>
+    public static void SetLoop(PreviewRenderer preview, bool loop)
+    {
+        var animation = preview.Subject?.GetComponent<SkeletonAnimation>();
+        if (animation == null)
+            return;
+        animation.Loop = loop;
+        global::Spine.TrackEntry? entry = animation.AnimationState?.GetCurrent(0);
+        if (entry != null)
+            entry.Loop = loop;
+        preview.MarkPreviewDirty();
+    }
+
+    /// <summary>Seek track 0 to an exact timestamp (seconds) from a clean setup pose.</summary>
+    public static void SetTime(PreviewRenderer preview, float seconds)
+    {
+        var animation = preview.Subject?.GetComponent<SkeletonAnimation>();
+        if (animation == null)
+            return;
+        global::Spine.TrackEntry? entry = animation.AnimationState?.GetCurrent(0);
+        if (entry?.Animation == null)
+            return;
+
+        float duration = entry.Animation.Duration;
+        float clamped = duration > 0f ? Math.Clamp(seconds, 0f, duration) : 0f;
+        global::Spine.Skeleton? skeleton = animation.Skeleton;
+        if (skeleton != null)
+            skeleton.SetToSetupPose();
+        entry.MixDuration = 0f;
+        entry.TrackTime = clamped;
+        entry.AnimationLast = clamped;
+        animation.UpdateAnimation(0f);
+        preview.MarkPreviewDirty();
+    }
+
+    /// <summary>Step the active track forward or backward by <paramref name="deltaSeconds"/>.</summary>
+    public static void StepFrame(PreviewRenderer preview, float deltaSeconds)
+    {
+        if (!TryGetPlaybackInfo(preview, out float time, out float duration))
+            return;
+        float target = duration > 0f
+            ? (time + deltaSeconds)
+            : 0f;
+        if (duration > 0f)
+        {
+            var animation = preview.Subject?.GetComponent<SkeletonAnimation>();
+            if (animation != null && animation.Loop)
+            {
+                target %= duration;
+                if (target < 0f)
+                    target += duration;
+            }
+            else
+            {
+                target = Math.Clamp(target, 0f, duration);
+            }
+        }
+        SetTime(preview, target);
+    }
+
+    /// <summary>Read current track 0 animation time (wrapped within [0, duration]) and total duration.</summary>
+    public static bool TryGetPlaybackInfo(PreviewRenderer preview, out float time, out float duration)
+    {
+        time = 0f;
+        duration = 0f;
+        var animation = preview.Subject?.GetComponent<SkeletonAnimation>();
+        global::Spine.TrackEntry? entry = animation?.AnimationState?.GetCurrent(0);
+        if (entry?.Animation == null)
+            return false;
+
+        duration = entry.Animation.Duration;
+        if (duration <= 0f)
+        {
+            time = 0f;
+            return true;
+        }
+
+        time = entry.Loop
+            ? entry.AnimationTime
+            : Math.Clamp(entry.TrackTime, 0f, duration);
+        return true;
     }
 
     /// <summary>Clear playback and show the setup pose (Unity's "Setup Pose" button).</summary>

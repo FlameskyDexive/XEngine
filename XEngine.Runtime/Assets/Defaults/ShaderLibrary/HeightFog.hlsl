@@ -51,19 +51,25 @@ float4 XEngineEvaluateHeightFog(XEngineHeightFogParams p, float3 worldPos, float
     float excludeDistance = max(p.commonData.z, 0.0);
     if (excludeDistance > 0.0)
     {
-        float excludeTime = min(excludeDistance * lengthInv, 1.0);
+        // Match Unity/UE RayHeightFog.cginc: do NOT clamp excludeTime to 1.0.
+        // Leaving rayLength negative inside StartDistance prevents negative
+        // DirectionalInscatteringStartDistance (e.g. -24m) from blasting foreground
+        // pixels within StartDistance with full directional inscattering.
+        float excludeTime = excludeDistance * lengthInv;
         float cameraToExclusionZ = excludeTime * cameraToReceiver.y;
         float exclusionZ = cameraPos.y + cameraToExclusionZ;
         rayLength = (1.0 - excludeTime) * receiverLength;
         rayDirectionZ = cameraToReceiver.y - cameraToExclusionZ;
-        float exponent = max(-127.0, p.first.z * (exclusionZ - p.first.w));
+        float exponent = max(-80.0, p.first.z * (exclusionZ - p.first.w));
         rayOriginTerms = p.first.y * exp2(-exponent);
-        float exponentSecond = max(-127.0, p.second.z * (exclusionZ - p.second.w));
+        float exponentSecond = max(-80.0, p.second.z * (exclusionZ - p.second.w));
         rayOriginTermsSecond = p.second.y * exp2(-exponentSecond);
     }
 
-    float lineIntegralShared = XEngineHeightFogLineIntegral(p.first.z, rayDirectionZ, rayOriginTerms)
-        + XEngineHeightFogLineIntegral(p.second.z, rayDirectionZ, rayOriginTermsSecond);
+    float lineIntegralShared = min(
+        XEngineHeightFogLineIntegral(p.first.z, rayDirectionZ, rayOriginTerms)
+        + XEngineHeightFogLineIntegral(p.second.z, rayDirectionZ, rayOriginTermsSecond),
+        1e6);
     float lineIntegral = lineIntegralShared * rayLength;
 
     float3 directionalInscattering = 0.0.xxx;

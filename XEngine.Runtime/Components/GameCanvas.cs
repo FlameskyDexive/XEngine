@@ -1134,14 +1134,23 @@ public class GameCanvas : MonoBehaviour
     }
 
     /// <summary>World-space AABB of a RectTransform laid out under this canvas (covers grouping
-    /// nodes that carry a RectTransform but no UIBehaviour).</summary>
+    /// nodes that carry a RectTransform but no UIBehaviour, respecting rotation, scale, and Z).</summary>
     internal bool TryGetWorldAabb(RectTransform rt, out Float3 min, out Float3 max)
     {
         min = default;
         max = default;
         if (rt == null) return false;
         RebuildIfDirty();
-        return TryTransformRectAabb(rt.ComputedRect, CanvasToWorld, out min, out max);
+        Rect cr = rt.ComputedRect;
+        if (cr.Size.X <= 0f || cr.Size.Y <= 0f) return false;
+
+        Float2 pivot = rt.Pivot;
+        Rect pivotLocal = new Rect(
+            -pivot.X * cr.Size.X,
+            -pivot.Y * cr.Size.Y,
+            (1f - pivot.X) * cr.Size.X,
+            (1f - pivot.Y) * cr.Size.Y);
+        return TryTransformRectAabb(pivotLocal, CanvasToWorld * BuildRectModel(rt), out min, out max);
     }
 
     private static bool TryTransformRectAabb(Rect rect, Float4x4 matrix, out Float3 min, out Float3 max)
@@ -1260,7 +1269,7 @@ public class GameCanvas : MonoBehaviour
     /// <summary>
     /// Nothing while unselected. A canvas rect is one design pixel per world unit, so a 1280x720
     /// canvas is a 1280x720-unit wireframe — in a scene whose content is a few units across its
-    /// edges sweep the whole viewport. Unity likewise only shows the rect once the canvas (or a
+    /// edges sweep the whole viewport. The rect therefore only shows once the canvas (or a
     /// UI element inside it) is selected, which is where the outline is actually useful.
     /// </summary>
     public override void DrawGizmos()

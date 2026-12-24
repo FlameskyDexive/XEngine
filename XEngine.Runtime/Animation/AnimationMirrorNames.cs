@@ -5,7 +5,7 @@ using System;
 
 namespace XEngine.Animation;
 
-/// <summary>M35: Unity-style Left/Right bone-name mirroring for Animator state Mirror.</summary>
+/// <summary>Left/Right bone-name mirroring for Animator state Mirror.</summary>
 public static class AnimationMirrorNames
 {
     public static string Mirror(string name)

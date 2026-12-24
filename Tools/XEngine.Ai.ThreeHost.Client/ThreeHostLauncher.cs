@@ -65,6 +65,8 @@ public static class ThreeHostLauncher
             Path.Combine(engineRoot, "Build", "Tools", "ThreeHost", "XEngine.Ai.ThreeHost.exe"),
             Path.Combine(engineRoot, "Tools", "XEngine.Ai.ThreeHost", "bin", "Release", "net11.0-windows", "XEngine.Ai.ThreeHost.exe"),
             Path.Combine(engineRoot, "Tools", "XEngine.Ai.ThreeHost", "bin", "Debug", "net11.0-windows", "XEngine.Ai.ThreeHost.exe"),
+            Path.Combine(engineRoot, "Tools", "XEngine.Ai.ThreeHost", "bin", "Release", "net10.0-windows", "XEngine.Ai.ThreeHost.exe"),
+            Path.Combine(engineRoot, "Tools", "XEngine.Ai.ThreeHost", "bin", "Debug", "net10.0-windows", "XEngine.Ai.ThreeHost.exe"),
         ];
 
         foreach (string candidate in candidates)

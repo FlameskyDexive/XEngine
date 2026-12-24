@@ -1,0 +1,458 @@
+# Builds self-contained Editor binaries for every supported platform and publishes them as a
+# GitHub Release directly on the open-source repository (FlameskyDexive/XEngine), triggered
+# by pushing a version tag (e.g. `v1.2.1f1`, `v1.2.1a1`) or via workflow_dispatch.
+
+name: Release
+
+"on":
+  push:
+    tags:
+      # Keep the event filter narrow; the validator below remains authoritative
+      # and rejects malformed or unsupported legacy stage names.
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+a[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+b[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+f[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing version tag to build/retry (e.g. v1.2.1f1)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  PUBLIC_REPO: FlameskyDexive/XEngine
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  # Tag discipline: the tag must carry the version baked into the editor csproj — XHub
+  # matches installed editors against the manifest's version, so a drifted tag would ship
+  # an editor whose self-reported version disagrees with the release. Runs only on the
+  # public repository so pushing tags elsewhere never races with public releases.
+  check:
+    if: github.repository == 'FlameskyDexive/XEngine'
+    runs-on: ubuntu-latest
+
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
+      canonical: ${{ steps.validate.outputs.canonical }}
+      display: ${{ steps.validate.outputs.display }}
+      stage: ${{ steps.validate.outputs.stage }}
+      prerelease: ${{ steps.validate.outputs.prerelease }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Verify tag matches editor csproj version
+        id: validate
+        run: |
+          set -e
+          python3 Tools/validate_release_version.py \
+            --tag "${{ env.RELEASE_TAG }}" \
+            --editor-csproj XEngine.Editor/XEngine.Editor.csproj \
+            --github-output "$GITHUB_OUTPUT"
+
+  build:
+    needs: [check]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [win-x64, linux-x64, linux-arm64, osx-x64, osx-arm64]
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          submodules: false
+
+      - name: Setup .NET
+        id: dotnet
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Log selected .NET SDK
+        run: echo "dotnet-version=${{ steps.dotnet.outputs.dotnet-version }} active=$(dotnet --version)"
+
+      - name: Publish (${{ matrix.runtime }})
+        run: >
+          dotnet publish ./XEngine.Editor/XEngine.Editor.csproj
+          --configuration Release
+          --runtime ${{ matrix.runtime }}
+          --self-contained true
+          --output ./publish/${{ matrix.runtime }}/XEngine
+
+      # The user-facing install carries the offline AI host (xengine-cli, self-contained under
+      # tools/) and the harness skills source (harness/skills, pruned to the user-edition manifest)
+      # — EngineLocator's shipped layout: <install>/tools + <install>/harness/skills.
+      - name: Publish xengine-cli (${{ matrix.runtime }})
+        run: >
+          dotnet publish ./Tools/XEngine.Ai.Host/XEngine.Ai.Host.csproj
+          --configuration Release
+          --runtime ${{ matrix.runtime }}
+          --self-contained true
+          --output ./publish/${{ matrix.runtime }}/XEngine/tools
+
+      - name: Stage harness skills (${{ matrix.runtime }})
+        run: |
+          set -e
+          DEST="./publish/${{ matrix.runtime }}/XEngine/harness/skills"
+          mkdir -p "$DEST"
+          grep -v '^\s*#' Tools/XEngine.Ai.Harness/Templates/skills.manifest | tr -d '\r' | while read -r skill; do
+            [ -z "$skill" ] && continue
+            cp -r "cli/skills/$skill" "$DEST/$skill"
+          done
+
+      - name: Stage verified .NET SDK (${{ matrix.runtime }})
+        run: >
+          python3 Tools/stage_dotnet_sdk.py
+          --rid ${{ matrix.runtime }}
+          --version "${{ steps.dotnet.outputs.dotnet-version }}"
+          --destination ./publish/${{ matrix.runtime }}/XEngine/dotnet
+
+      - name: Stage prebuilt Android Runtime payloads (${{ matrix.runtime }})
+        if: matrix.runtime == 'win-x64' || matrix.runtime == 'osx-arm64' || matrix.runtime == 'osx-x64' || matrix.runtime == 'linux-x64'
+        run: |
+          set -e
+          for arid in android-arm64 android-x64; do
+            OUT="./publish/${{ matrix.runtime }}/XEngine/payloads/android/$arid"
+            mkdir -p "$OUT"
+            dotnet build ./XEngine.Runtime/XEngine.Runtime.csproj \
+              -c Release -r "$arid" \
+              -p:IsAndroidTarget=true \
+              -p:CopyLocalLockFileAssemblies=true \
+              -p:AndroidIntermediateRoot="$PWD/Build/obj-android-payload/$arid/" \
+              -o "$OUT" \
+              --nologo -v:minimal
+            rm -rf "$OUT/.obj"
+          done
+
+      - name: Ensure executable bits on Linux (${{ matrix.runtime }})
+        if: startsWith(matrix.runtime, 'linux-')
+        run: |
+          set -e
+          PUB="./publish/${{ matrix.runtime }}/XEngine"
+          chmod +x "$PUB/XEngine.Editor" "$PUB/tools/xengine-cli" "$PUB/dotnet/dotnet"
+          if [ -f "$PUB/tools/xengine" ]; then chmod +x "$PUB/tools/xengine"; fi
+
+      # macOS ships as a real XEngine.app bundle, not a bare folder; tools/ and harness/ stay at the
+      # install root (next to the .app) so EngineLocator's up-walk from inside the bundle still finds
+      # them. Not code-signed/notarized: Gatekeeper still warns "unidentified developer" until the
+      # user right-clicks Open.
+      - name: Bundle macOS .app (${{ matrix.runtime }})
+        if: startsWith(matrix.runtime, 'osx-')
+        run: |
+          set -e
+          PUB="./publish/${{ matrix.runtime }}/XEngine"
+          APP="./publish/${{ matrix.runtime }}/XEngine.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          for item in "$PUB"/*; do
+            name="$(basename "$item")"
+            if [ "$name" = "tools" ] || [ "$name" = "harness" ]; then continue; fi
+            if [ "$name" = "Packages" ] || [ "$name" = "dotnet" ] || [ "$name" = "payloads" ] || [ "$name" = "licenses" ] || [ "$name" = "LICENSE" ] || [ "$name" = "THIRD_PARTY_NOTICES.md" ]; then
+              # Source packages, SDK manifests, and cross-platform payloads are resources. Under MacOS,
+              # codesign --deep misclassifies package/version folders as malformed nested code bundles.
+              mv "$item" "$APP/Contents/Resources/"
+            else
+              mv "$item" "$APP/Contents/MacOS/"
+            fi
+          done
+          chmod +x "$APP/Contents/MacOS/XEngine.Editor" "$PUB/tools/xengine-cli"
+          if [ -f "$PUB/tools/xengine" ]; then chmod +x "$PUB/tools/xengine"; fi
+          if [ -f "$APP/Contents/Resources/dotnet/dotnet" ]; then chmod +x "$APP/Contents/Resources/dotnet/dotnet"; fi
+          # EngineLocator walks up from Contents/MacOS and recognizes the install root only when
+          # harness/skills and tools/ are siblings of XEngine.app after extraction.
+          mv "$PUB/tools" "./publish/${{ matrix.runtime }}/tools"
+          mv "$PUB/harness" "./publish/${{ matrix.runtime }}/harness"
+          cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleName</key><string>XEngine</string>
+              <key>CFBundleDisplayName</key><string>XEngine Editor</string>
+              <key>CFBundleExecutable</key><string>XEngine.Editor</string>
+              <key>CFBundleIdentifier</key><string>com.xengineengine.editor</string>
+              <key>CFBundlePackageType</key><string>APPL</string>
+              <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+              <key>CFBundleVersion</key><string>${{ env.RELEASE_TAG }}</string>
+              <key>CFBundleShortVersionString</key><string>${{ env.RELEASE_TAG }}</string>
+              <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+
+      - name: Zip
+        run: |
+          cd ./publish/${{ matrix.runtime }}
+          if [ -d "XEngine.app" ]; then
+            # Keep the shipped EngineLocator layout: tools/ and harness/ are siblings of the .app.
+            zip -r "../../XEngine-${{ env.RELEASE_TAG }}-${{ matrix.runtime }}.zip" \
+              XEngine.app tools harness
+          else
+            zip -r "../../XEngine-${{ env.RELEASE_TAG }}-${{ matrix.runtime }}.zip" XEngine
+          fi
+
+      - name: Upload to release (${{ matrix.runtime }})
+        run: |
+          set -e
+          TAG="${{ env.RELEASE_TAG }}"
+          ZIP="XEngine-${TAG}-${{ matrix.runtime }}.zip"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target main --title "$TAG" --prerelease --notes "XEngine $TAG" \
+              || gh release view "$TAG" >/dev/null 2>&1
+          fi
+          pwsh Tools/publish_release_asset.ps1 \
+            -Tag "$TAG" -AssetPath "$ZIP" -AssetName "$ZIP" -Repository "$GH_REPO"
+
+  # Windows editor installer (XEngineSetup-<version>-win-x64.exe, Inno Setup): publishes the win-x64
+  # layout natively and compiles Installer/Windows/XEngine.iss. ISCC only runs on Windows, so this
+  # re-publishes instead of reusing the cross-compiled zip payload.
+  installer:
+    needs: [check]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          submodules: false
+
+      - name: Setup .NET
+        id: dotnet
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Log selected .NET SDK
+        run: echo "dotnet-version=${{ steps.dotnet.outputs.dotnet-version }} active=$(dotnet --version)"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+
+      - name: Derive version from tag
+        id: version
+        shell: pwsh
+        run: |
+          $version = "${{ env.RELEASE_TAG }}" -replace '^v', ''
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Build installer
+        shell: pwsh
+        run: >
+          powershell -ExecutionPolicy Bypass -File Installer/Windows/build-installer.ps1
+          -Version '${{ steps.version.outputs.version }}'
+          -DotnetVersion '${{ steps.dotnet.outputs.dotnet-version }}'
+
+      - name: Upload to release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ env.RELEASE_TAG }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --target main --title $tag --prerelease --notes "XEngine $tag"
+            if ($LASTEXITCODE -ne 0) {
+              gh release view $tag 2>$null
+              if ($LASTEXITCODE -ne 0) { throw "Could not create or observe release $tag" }
+            }
+          }
+          $asset = Get-Item Build/Installer/XEngineSetup-*.exe | Select-Object -First 1
+          pwsh Tools/publish_release_asset.ps1 -Tag $tag -AssetPath $asset.FullName -AssetName $asset.Name -Repository $env:GH_REPO
+
+  # XHub launcher installer (win-x64, Inno Setup). XHub carries its own version line
+  # (XHub.csproj <Version>, independent of the editor tag) and rides the same release as
+  # XHubSetup-<version>-win-x64.exe; XHub discovers the editor payloads via the
+  # xengine-release.json manifest generated in the finalize job.
+  xhub:
+    needs: [check]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Setup .NET
+        id: dotnet
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Log selected .NET SDK
+        run: echo "dotnet-version=${{ steps.dotnet.outputs.dotnet-version }} active=$(dotnet --version)"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+
+      - name: Derive XHub version from csproj
+        id: xhubversion
+        shell: pwsh
+        run: |
+          $project = [xml](Get-Content XHub/XHub.csproj)
+          $version = ($project.Project.PropertyGroup.Version | Select-Object -First 1)
+          if ([string]::IsNullOrWhiteSpace($version)) { throw "No <Version> in XHub/XHub.csproj" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Build installer
+        shell: pwsh
+        run: >
+          powershell -ExecutionPolicy Bypass -File Installer/Windows/build-xhub-installer.ps1
+          -Version '${{ steps.xhubversion.outputs.version }}'
+
+      - name: Upload to release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ env.RELEASE_TAG }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --target main --title $tag --prerelease --notes "XEngine $tag"
+            if ($LASTEXITCODE -ne 0) {
+              gh release view $tag 2>$null
+              if ($LASTEXITCODE -ne 0) { throw "Could not create or observe release $tag" }
+            }
+          }
+          $asset = Get-Item Build/Installer/XHubSetup-*.exe | Select-Object -First 1
+          pwsh Tools/publish_release_asset.ps1 -Tag $tag -AssetPath $asset.FullName -AssetName $asset.Name -Repository $env:GH_REPO
+
+  # Assembles the release metadata once every asset is uploaded: downloads the five RID zips
+  # from the public release, computes sizes/SHA-256 into xengine-release.json (XHub's manifest),
+  # sets the final notes body and the Prerelease flag. The strict version validator
+  # already emits the Alpha/Beta/Release stage and prerelease decision.
+  finalize:
+    needs: [build, installer, xhub]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Derive release metadata
+        id: meta
+        run: |
+          set -e
+          python3 Tools/validate_release_version.py \
+            --tag "${{ env.RELEASE_TAG }}" \
+            --editor-csproj XEngine.Editor/XEngine.Editor.csproj \
+            --github-output "$GITHUB_OUTPUT"
+          xhubversion=$(grep -oP '(?<=<Version>)[^<]+' XHub/XHub.csproj | head -1)
+          echo "xhubversion=$xhubversion" >> "$GITHUB_OUTPUT"
+
+      - name: Write release notes body
+        run: |
+          set -e
+          tag="${{ env.RELEASE_TAG }}"
+          cat > ./release-body.md <<BODY
+          **XEngine Editor ${{ steps.meta.outputs.display }}** (${{ steps.meta.outputs.canonical }}, XHub ${{ steps.meta.outputs.xhubversion }})
+
+          ## Downloads
+
+          | Asset | Contents |
+          |---|---|
+          | \`XEngine-$tag-<rid>.zip\` | Self-contained editor for \`win-x64\` / \`linux-x64\` / \`linux-arm64\` / \`osx-x64\` / \`osx-arm64\`, with \`tools/\` (xengine-cli) and \`harness/\` skills |
+          | \`XEngineSetup-${{ steps.meta.outputs.version }}-win-x64.exe\` | Windows editor installer (side-by-side per version) |
+          | \`XHubSetup-${{ steps.meta.outputs.xhubversion }}-win-x64.exe\` | XHub launcher installer (win-x64) — discovers and installs editor releases, registers the \`.xengine\` file association |
+          | \`xengine-release.json\` | Machine-readable release manifest consumed by XHub (per-RID SHA-256 checksums) |
+
+          ## Notes
+
+          - Editor and XHub use independent version lines: this release carries editor ${{ steps.meta.outputs.display }} (${{ steps.meta.outputs.stage }}) and XHub ${{ steps.meta.outputs.xhubversion }}.
+          - Version stages: \`aN\` = Alpha (preview), \`bN\` = Beta (preview), \`fN\` = Final (stable release).
+          - Windows, Linux x64, and macOS archives bundle prebuilt Android Runtime payloads (\`payloads/android/\`) so both Android project export and direct APK builds work without an engine source checkout. macOS Android APK packaging is ready for device validation.
+          - macOS builds are not code-signed — right-click → **Open** on first launch (Gatekeeper warning is expected).
+          - Note: \`linux-arm64\` does not currently ship native FFmpeg video libraries, and desktop WebGPU (\`wgpu_native\`) is currently Windows-only.
+          - XHub verifies every download against the manifest SHA-256 before installing.
+          - This public repository hosts both the sanitized engine source snapshots and the compiled release artifacts.
+          BODY
+
+      - name: Download uploaded zips
+        run: |
+          set -e
+          mkdir -p ./artifacts
+          gh release download "${{ env.RELEASE_TAG }}" --dir ./artifacts --pattern 'XEngine-*.zip'
+
+      # The manifest (XHub plan §5) computes size/sha256 from the actual zips in ./artifacts
+      # and points URLs at this release's download links. Uploaded as a release asset below —
+      # the exact asset name "xengine-release.json" is what XHub looks up.
+      # (pwsh: this job runs on ubuntu; Windows PowerShell does not exist there.)
+      - name: Generate xengine-release.json
+        shell: pwsh
+        run: >
+          Tools/generate-release-manifest.ps1
+          -Tag '${{ env.RELEASE_TAG }}' -ArtifactsDir './artifacts'
+
+      - name: Verify win-x64 payload natives and checksum
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, sys, zipfile
+          from pathlib import Path
+          tag = "${{ env.RELEASE_TAG }}"
+          zip_path = Path("artifacts") / f"XEngine-{tag}-win-x64.zip"
+          manifest = json.loads(Path("artifacts/xengine-release.json").read_text(encoding="utf-8-sig"))
+          expected_hash = manifest["rids"]["win-x64"]["sha256"].lower()
+          actual_hash = hashlib.sha256(zip_path.read_bytes()).hexdigest().lower()
+          if actual_hash != expected_hash:
+              sys.exit(f"win-x64 sha256 mismatch: zip={actual_hash} manifest={expected_hash}")
+          required = [
+              "XEngine/slang-compiler.dll",
+              "XEngine/dxcompiler.dll",
+              "XEngine/dxil.dll",
+              "XEngine/wgpu_native.dll",
+              "XEngine/tools/xengine-cli.exe",
+              "XEngine/tools/xengine.exe",
+          ]
+          with zipfile.ZipFile(zip_path) as zf:
+              names = set(zf.namelist())
+          missing = [p for p in required if p not in names]
+          if missing:
+              sys.exit(f"win-x64 zip missing critical payload entries: {missing}")
+          print(f"Verified win-x64 payload ({actual_hash}) and {len(required)} required entries.")
+          PY
+
+      - name: Finalize release
+        run: |
+          set -e
+          TAG="${{ env.RELEASE_TAG }}"
+          pwsh Tools/publish_release_asset.ps1 \
+            -Tag "$TAG" -AssetPath ./artifacts/xengine-release.json \
+            -AssetName xengine-release.json -Repository "$GH_REPO"
+          if [ "${{ steps.meta.outputs.prerelease }}" = "true" ]; then
+            gh release edit "$TAG" --notes-file ./release-body.md --draft=false --prerelease
+          else
+            gh release edit "$TAG" --notes-file ./release-body.md --draft=false --latest
+          fi

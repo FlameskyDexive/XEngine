@@ -311,7 +311,8 @@ internal static class BuiltInShortcuts
         ShortcutManager.Register("Scene/ToolTranslate", "Translate Tool", KeyCode.W);
         ShortcutManager.Register("Scene/ToolRotate", "Rotate Tool", KeyCode.E);
         ShortcutManager.Register("Scene/ToolScale", "Scale Tool", KeyCode.R);
-        ShortcutManager.Register("Scene/ToolUniversal", "Universal Tool", KeyCode.T);
+        ShortcutManager.Register("Scene/ToolRect", "Rect Tool", KeyCode.T);
+        ShortcutManager.Register("Scene/ToolUniversal", "Universal Tool", KeyCode.Y);
 
         // Hierarchy
         ShortcutManager.Register("Hierarchy/Delete", "Delete Selected", KeyCode.Delete);

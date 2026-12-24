@@ -9,7 +9,7 @@ using XEngine.Vector;
 
 namespace XEngine.Runtime;
 
-/// <summary>IK end effectors (Unity AvatarIKGoal parity; layer 0 only, like Unity Playables).</summary>
+/// <summary>IK end effectors (layer 0 only).</summary>
 public enum AvatarIKGoal : byte
 {
     LeftFoot = 0,
@@ -45,14 +45,14 @@ public partial class Animator
     private float _lookAtWeight;
 
     /// <summary>
-    /// M57 — fired at the end of LateUpdate, AFTER the graph applied its pose and BEFORE the IK pass
-    /// resolves goals: handlers call <c>SetIKPosition/SetIKRotation/SetLookAt*</c> here (Unity
-    /// <c>OnAnimatorIK</c> parity; layer index is always 0, matching Unity's Playables limitation).
+    /// Fired at the end of LateUpdate, AFTER the graph applied its pose and BEFORE the IK pass
+    /// resolves goals: handlers call <c>SetIKPosition/SetIKRotation/SetLookAt*</c> here
+    /// (layer index is always 0 in the current graph).
     /// </summary>
     [NonSerialized] public Action<int>? OnAnimatorIK;
 
     /// <summary>
-    /// M57 — automatic foot planting (<c>IKOnFeeet</c>): the lower foot samples the ground each frame
+    /// Automatic foot planting (<c>IKOnFeeet</c>): the lower foot samples the ground each frame
     /// and the hips shift so it plants. The ground source is <see cref="GroundSample"/> (probe →
     /// ground point, null = none); wire the physics raycast or a gameplay sampler. Off by default.
     /// </summary>
@@ -117,8 +117,8 @@ public partial class Animator
     }
 
     /// <summary>
-    /// M57 — the IK pass: fires <see cref="OnAnimatorIK"/>, then (with a humanoid avatar bound)
-    /// solves hand/foot goals (two-bone chains with optional hints, reusing the M56 solve math on
+    /// The IK pass: fires <see cref="OnAnimatorIK"/>, then (with a humanoid avatar bound)
+    /// solves hand/foot goals (two-bone chains with optional hints, reusing the pose-job solve math on
     /// the applied Transforms), the head look-at, and the foot plant. Runs AFTER the graph applied
     /// and root motion was handled — the renderer's lazy <c>Transform.Version</c> re-skin picks the
     /// edited bones up at draw time.
@@ -141,7 +141,7 @@ public partial class Animator
         {
             if (anyGoal || _bodyPositionWeight > 0f || _bodyRotationWeight > 0f)
             {
-                // M58 — the full-body pass runs first so the limb solves anchor to the moved body.
+                // The full-body pass runs first so the limb solves anchor to the moved body.
                 SolveFullBody(avatar, goals ?? EmptyGoals);
             }
             if (anyGoal)
@@ -355,7 +355,7 @@ public partial class Animator
         }
     }
 
-// ---- M58: full-body IK (puppet) ----
+// ---- full-body IK (puppet) ----
 
     /// <summary>World-space body (hips) target for full-body IK.</summary>
     public void SetBodyPosition(Float3 position) => _bodyPosition = position;
@@ -375,7 +375,7 @@ public partial class Animator
     private float _bodyRotationWeight;
 
     /// <summary>
-    /// M58 — full-body pass BEFORE the limb solves: pins/translates the hips toward the body target
+    /// Full-body pass BEFORE the limb solves: pins/translates the hips toward the body target
     /// (position), drags the whole body toward limb goals that the arm/leg chains alone cannot reach
     /// (puppet pull, scaled by the body weight), and distributes the body orientation down the spine
     /// chain so the torso leans into the pose.
@@ -472,7 +472,7 @@ public partial class Animator
         hips.LocalPosition += delta;
     }
 
-// ---- M61: MatchTarget ----
+// ---- MatchTarget ----
 
     private struct ActiveMatch
     {
@@ -489,10 +489,10 @@ public partial class Animator
     private ActiveMatch _match;
 
     /// <summary>
-    /// M61 — adjusts this GameObject's transform over the current state's normalized window
+    /// Adjusts this GameObject's transform over the current state's normalized window
     /// [<paramref name="startNormalized"/>, <paramref name="targetNormalized"/>] so the body lines
     /// up with (<paramref name="position"/>, <paramref name="rotation"/>) exactly at the target time
-    /// (Unity MatchTarget parity; mask reserved — the whole body matches in v1).
+    /// (mask reserved — the whole body matches in v1).
     /// </summary>
     public void MatchTarget(Float3 position, Quaternion rotation, AvatarMask? mask,
         float startNormalized, float targetNormalized)

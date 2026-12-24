@@ -210,8 +210,9 @@ Pass "FXAA"
 
         void main()
         {
-            vec4 base = texture(_MainTex, TexCoords);
-            vec3 color = FXAA311(TexCoords);
+            vec2 uv = gl_FragCoord.xy / vec2(textureSize(_MainTex, 0));
+            vec4 base = texture(_MainTex, uv);
+            vec3 color = FXAA311(uv);
             OutputColor = vec4(color, base.a);
         }
     }
@@ -363,8 +364,11 @@ Pass "FXAA"
 
         float4 main(PSInput input) : SV_Target
         {
-            float4 sourceColor = _MainTex.Sample(_MainTexSampler, input.TexCoords);
-            return float4(FXAA311(input.TexCoords), sourceColor.a);
+            uint width, height;
+            _MainTex.GetDimensions(width, height);
+            float2 uv = input.position.xy / float2(width, height);
+            float4 sourceColor = _MainTex.Sample(_MainTexSampler, uv);
+            return float4(FXAA311(uv), sourceColor.a);
         }
     }
     ENDSLANG

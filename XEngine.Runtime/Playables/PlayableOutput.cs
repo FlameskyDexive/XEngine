@@ -14,8 +14,8 @@ namespace XEngine.Playables;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This mirrors Unity's <c>PlayableOutput</c> / <c>AnimationPlayableOutput</c> / <c>AudioPlayableOutput</c>
-/// split. The base contract is intentionally minimal: a source playable and an <see cref="Apply"/>
+/// This mirrors the per-consumer output split (animation / audio / activation / ...).
+/// The base contract is intentionally minimal: a source playable and an <see cref="Apply"/>
 /// hook. Concrete outputs live with their consumers — <c>AnimationPlayableOutput</c> ships in
 /// <c>XEngine.Runtime</c> (the Animator needs it directly), while audio / activation / camera /
 /// particle / signal outputs ship in the Timeline package and reference engine subsystems there.

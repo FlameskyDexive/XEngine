@@ -22,8 +22,8 @@ namespace XEngine.Runtime.Rendering;
 /// them blends diagonals on the wrong side (verified against a diagonal line in
 /// XEngineMapDemo: the flipped orientation produces dark fringing along diagonals).
 ///
-/// Loaded raw rather than as PNG because <see cref="Texture2D.FromImage"/> forces
-/// sRGB + a vertical flip, which would corrupt these data textures - the same
+/// Loaded raw rather than as PNG because <see cref="Texture2D.FromStream"/> forces
+/// a vertical flip, which would corrupt these data textures - the same
 /// reason <see cref="BRDFLutGenerator"/> loads a raw .brdf.
 /// </summary>
 public static class SMAALookupTextures

@@ -29,9 +29,9 @@ public readonly struct PixelPerfectPreview
 }
 
 /// <summary>
-/// Snaps an orthographic camera to an integer pixel zoom of a reference resolution (M22).
+/// Snaps an orthographic camera to an integer pixel zoom of a reference resolution.
 /// When <see cref="Upscale"/> is set, the camera renders at <see cref="RefResolutionX"/>×
-/// <see cref="RefResolutionY"/> and the pipeline blits to the window (M23).
+/// <see cref="RefResolutionY"/> and the pipeline blits to the window.
 /// </summary>
 [AddComponentMenu("Rendering/Pixel Perfect Camera")]
 [ComponentIcon("\uf24d")]
@@ -48,7 +48,7 @@ public sealed class PixelPerfectCamera : MonoBehaviour
 
     /// <summary>
     /// Render at the reference resolution and let the pipeline upsample to the window.
-    /// Default false keeps M22 1:1 pixel mapping.
+    /// Default false keeps the 1:1 pixel mapping.
     /// </summary>
     [SerializeField] public bool Upscale;
 
@@ -89,7 +89,7 @@ public sealed class PixelPerfectCamera : MonoBehaviour
 
     /// <summary>
     /// Full ortho height in world units for the given pixel height and zoom
-    /// (<see cref="Camera.OrthographicSize"/> is the DirectX full height, not Unity half-height).
+    /// (<see cref="Camera.OrthographicSize"/> is the DirectX full height, not a half-height).
     /// </summary>
     public float ComputeOrthographicSize(int pixelHeight, int zoom)
     {

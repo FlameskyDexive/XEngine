@@ -25,6 +25,8 @@ public sealed class ParticleCustomDataModule : ParticleSystemModule
     public MinMaxCurve Custom2Y = new(0f);
     public MinMaxCurve Custom2Z = new(0f);
     public MinMaxCurve Custom2W = new(0f);
+    /// <summary>Packs Custom2.X into instance matrix column 2 W (for non-stretched modes such as Mesh/Billboard dissolve).</summary>
+    public bool Custom2XToColumn2W;
 
     public override void OnParticleSpawn(ref Particle particle, Random random) =>
         OnParticleUpdate(ref particle, 0f);

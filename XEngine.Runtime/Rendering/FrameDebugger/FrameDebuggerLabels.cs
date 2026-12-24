@@ -5,7 +5,7 @@ using System.Text;
 
 namespace XEngine.Runtime.Rendering;
 
-/// <summary>Unity-style display names for Frame Debugger events.</summary>
+/// <summary>Display names for Frame Debugger events.</summary>
 public static class FrameDebuggerLabels
 {
     /// <summary>"color+depth+stencil" style flag list.</summary>
@@ -26,7 +26,7 @@ public static class FrameDebuggerLabels
         return sb.Length > 0 ? sb.ToString() : "none";
     }
 
-    /// <summary>Unity-style event kind for the details header: "Event #N &lt;kind&gt;".</summary>
+    /// <summary>Event kind display for the details header: "Event #N &lt;kind&gt;".</summary>
     public static string DescribeKind(FrameEvent ev, CapturedOp? op)
     {
         switch (ev.Kind)

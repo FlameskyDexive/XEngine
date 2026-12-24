@@ -1,0 +1,29 @@
+{
+  "manifestVersion": 1,
+  "platform": "web",
+  "notes": "Web / WeChat / Douyin builds use the .NET 10 wasm-tools workload and vendor DevTools (WeChat DevTools / Douyin DevTools). This module locates and validates them without redistributing proprietary DevTools.",
+  "components": [],
+  "locators": [
+    {
+      "id": "dotnet-wasm-tools",
+      "tool": "dotnet",
+      "minVersion": "10.0",
+      "verifyExecutable": "dotnet",
+      "description": ".NET 10 SDK with the `wasm-tools` workload (`dotnet workload install wasm-tools`). Required to publish browser-wasm packages."
+    },
+    {
+      "id": "wechat-devtools",
+      "tool": "cli",
+      "minVersion": "1.06",
+      "verifyExecutable": "cli.bat",
+      "description": "WeChat DevTools CLI (`C:\\Program Files (x86)\\Tencent\\微信web开发者工具\\cli.bat` on Windows or `/Applications/wechatwebdevtools.app/Contents/MacOS/cli` on macOS). Override with WECHAT_DEVTOOLS_CLI."
+    },
+    {
+      "id": "douyin-devtools",
+      "tool": "tt",
+      "minVersion": "4.0",
+      "verifyExecutable": "tt",
+      "description": "Douyin DevTools CLI (`DOUYIN_DEVTOOLS_CLI` env override or installed ByteDance/Douyin Developer Tools). Optional for Build & Run."
+    }
+  ]
+}

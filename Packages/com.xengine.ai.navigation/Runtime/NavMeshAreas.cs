@@ -8,6 +8,8 @@ namespace XEngine.Runtime.Navigation;
 /// <summary>Built-in Recast area ids and default travel costs. Area 63 is Recast's walkable mask.</summary>
 public static class NavMeshAreas
 {
+    /// <summary>Matches Recast <c>RC_NULL_AREA</c> (0): excluded from walkable navigation polygons.</summary>
+    public const int NotWalkable = 0;
     public const int Ground = 0;
     public const int Water = 1;
     public const int Road = 2;

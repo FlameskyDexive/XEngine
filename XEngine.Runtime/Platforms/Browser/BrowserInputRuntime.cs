@@ -7,7 +7,7 @@ namespace XEngine.Runtime.Platforms.Browser;
 
 /// <summary>
 /// Process-wide browser input + platform services. The generated JS host feeds events here;
-/// <see cref="BrowserPlatformHost.Tick"/> ends the input frame after the game has read it.
+/// the host tick ends the input frame after the game has read it.
 /// </summary>
 public static class BrowserInputRuntime
 {
@@ -29,6 +29,7 @@ public static class BrowserInputRuntime
         {
             s_clipboard = value ?? string.Empty;
             s_pendingClipboardWrite = s_clipboard;
+            MiniGameHostBridge.DispatchCommand("clipboard.set", s_clipboard);
         });
 
     public static BrowserPlatformServices Services { get; } = new(
@@ -51,9 +52,12 @@ public static class BrowserInputRuntime
                 return false;
             s_clipboard = text ?? string.Empty;
             s_pendingClipboardWrite = s_clipboard;
+            MiniGameHostBridge.DispatchCommand("clipboard.set", s_clipboard);
             return true;
         },
-        vibrate: static _ => false,
+        vibrate: static duration => MiniGameHostBridge.DispatchCommand(
+            duration.TotalMilliseconds >= 100.0 ? "vibrate.long" : "vibrate.short",
+            "medium"),
         trySetScreenOrientation: static (requested, policy) =>
         {
             // Browsers can only lock to the coarse axis (W3C screen.orientation.lock), and
@@ -62,7 +66,8 @@ public static class BrowserInputRuntime
                 return false;
             s_pendingOrientationLock = MapOrientationLock(requested, policy);
             return true;
-        });
+        },
+        setKeepScreenOn: static keepOn => MiniGameHostBridge.DispatchCommand("keepScreenOn", keepOn ? "1" : "0"));
 
     public static void Ensure()
     {

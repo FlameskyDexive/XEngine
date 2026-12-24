@@ -60,8 +60,18 @@ internal sealed class WebPackageSizeSnapshot
     internal bool WeChatTotalWithinDefaultBudget =>
         WeChatMainBytes + WeChatSubpackageBytes <= WebPackageSizeReport.WeChatTotalPackageLimitBytes;
 
+    internal bool DouyinMainWithinBudget =>
+        DouyinMainBytes <= WebPackageSizeReport.DouyinMainPackageLimitBytes;
+
+    internal bool DouyinTotalWithinDefaultBudget =>
+        DouyinMainBytes + DouyinSubpackageBytes <= WebPackageSizeReport.DouyinTotalPackageLimitBytes;
+
     internal bool WithinBudget =>
-        !ContainsForbiddenDesktopPackages && WeChatMainWithinBudget && WeChatTotalWithinDefaultBudget;
+        !ContainsForbiddenDesktopPackages
+        && WeChatMainWithinBudget
+        && WeChatTotalWithinDefaultBudget
+        && DouyinMainWithinBudget
+        && DouyinTotalWithinDefaultBudget;
 
     internal void Enforce(string reportPath)
     {
@@ -86,6 +96,20 @@ internal sealed class WebPackageSizeSnapshot
                 WebPackageSizeReport.WeChatTotalPackageLimitBytes);
         }
 
+        if (!DouyinMainWithinBudget)
+        {
+            failures.Add(
+                "douyinMain " + DouyinMainBytes + " > " +
+                WebPackageSizeReport.DouyinMainPackageLimitBytes);
+        }
+
+        if (!DouyinTotalWithinDefaultBudget)
+        {
+            failures.Add(
+                "douyinTotal " + (DouyinMainBytes + DouyinSubpackageBytes) + " > " +
+                WebPackageSizeReport.DouyinTotalPackageLimitBytes);
+        }
+
         if (failures.Count == 0)
             return;
 
@@ -107,6 +131,8 @@ internal static class WebPackageSizeReport
     internal const long WeChatMainPackageLimitBytes = 4L * 1024 * 1024;
     internal const long WeChatTotalPackageLimitBytes = 20L * 1024 * 1024;
     internal const long WeChatTotalWithVirtualPayBytes = 30L * 1024 * 1024;
+    internal const long DouyinMainPackageLimitBytes = 4L * 1024 * 1024;
+    internal const long DouyinTotalPackageLimitBytes = 20L * 1024 * 1024;
     private const int LargestEntryCount = 20;
 
     internal static WebPackageSizeSnapshot MeasureAndWrite(string exportRoot, string frameworkDirectory)
@@ -125,12 +151,11 @@ internal static class WebPackageSizeReport
             "weChatCdn",
             largest);
         Bucket douyinMain = MeasureMiniGameMain(Path.Combine(exportRoot, "douyin"), exportRoot, "douyinMain", largest);
-        Bucket douyinCdn = MeasureDirectory(
-            Path.Combine(exportRoot, "douyin", "cdn"),
+        Bucket douyinCdn = MeasureMiniGameSubpackages(
+            Path.Combine(exportRoot, "douyin"),
             exportRoot,
             "douyinCdn",
-            largest,
-            skipStableDotnetJsAlias: false);
+            largest);
         string wwwRoot = Path.Combine(exportRoot, "publish", "wwwroot");
         Bucket browser = MeasureDirectory(wwwRoot, exportRoot, "browserWww", largest, skipStableDotnetJsAlias: true);
 
@@ -186,6 +211,10 @@ internal static class WebPackageSizeReport
                     weChatTotalPackageLimitWithVirtualPayBytes = WeChatTotalWithVirtualPayBytes,
                     weChatMainWithinBudget = snapshot.WeChatMainWithinBudget,
                     weChatTotalWithinDefaultBudget = snapshot.WeChatTotalWithinDefaultBudget,
+                    douyinMainPackageLimitBytes = DouyinMainPackageLimitBytes,
+                    douyinTotalPackageLimitBytes = DouyinTotalPackageLimitBytes,
+                    douyinMainWithinBudget = snapshot.DouyinMainWithinBudget,
+                    douyinTotalWithinDefaultBudget = snapshot.DouyinTotalWithinDefaultBudget,
                     withinBudget = snapshot.WithinBudget,
                     note = "Brotli of _framework is not a WeChat 4M pass. Official main is 4 MiB; total is 20 MiB (30 MiB only with virtual pay). Runtime wasm cannot go on CDN. weChatCdn includes cdn/ plus code subpackages (dotnet*).",
                 },

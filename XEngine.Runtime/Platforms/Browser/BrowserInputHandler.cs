@@ -12,7 +12,7 @@ namespace XEngine.Runtime.Platforms.Browser;
 /// Input sink for canvas pointer / keyboard / gamepad events. JS reports CSS pixels; this type
 /// maps them to framebuffer pixels before updating <see cref="IInputHandler"/> state.
 /// </summary>
-public sealed class BrowserInputHandler : IInputHandler, ITouchInputHandler
+public sealed class BrowserInputHandler : IInputHandler, ITouchInputHandler, ITextInputService
 {
     public const int PointerDown = 0;
     public const int PointerMove = 1;
@@ -50,6 +50,9 @@ public sealed class BrowserInputHandler : IInputHandler, ITouchInputHandler
     private string _inputString = string.Empty;
     private int _framebufferWidth = 1;
     private int _framebufferHeight = 1;
+    private TextInputState _textInputState = new(string.Empty, string.Empty, 0, 0, false);
+    private XEngine.Runtime.UI.TouchScreenKeyboardType _keyboardType;
+    private bool _keyboardSecure;
 
     public BrowserInputHandler(Func<string>? clipboardGetter = null, Action<string>? clipboardSetter = null)
     {
@@ -100,7 +103,38 @@ public sealed class BrowserInputHandler : IInputHandler, ITouchInputHandler
     public string InputString => _inputString;
     public event Action<KeyCode, bool>? OnKeyEvent;
     public event Action<MouseButton, float, float, bool, bool>? OnMouseEvent;
+    public event Action<TextInputState>? OnTextInput;
+    public TextInputState TextInputState => _textInputState;
+    public bool IsTextInputSupported => true;
     public int TouchCount => _touchCount;
+
+    public void SetTextInputEnabled(bool enabled)
+    {
+        _textInputState = _textInputState with { IsActive = enabled, Composition = string.Empty };
+        MiniGameHostBridge.DispatchCommand(enabled ? "ime.show" : "ime.hide", enabled ? _textInputState.Text : string.Empty);
+        OnTextInput?.Invoke(_textInputState);
+    }
+
+    public void SetTextInputState(string text, int selectionStart, int selectionLength)
+    {
+        string safe = text ?? string.Empty;
+        int start = Math.Clamp(selectionStart, 0, safe.Length);
+        int length = Math.Clamp(selectionLength, 0, safe.Length - start);
+        _textInputState = new TextInputState(safe, string.Empty, start, length, _textInputState.IsActive);
+    }
+
+    public void SetTextInputOptions(XEngine.Runtime.UI.TouchScreenKeyboardType keyboardType, bool secure)
+    {
+        _keyboardType = keyboardType;
+        _keyboardSecure = secure;
+    }
+
+    public void HandleImeInput(string text, bool confirmed)
+    {
+        string safe = text ?? string.Empty;
+        _textInputState = new TextInputState(safe, string.Empty, safe.Length, 0, !confirmed);
+        OnTextInput?.Invoke(_textInputState);
+    }
 
     public TouchPoint GetTouch(int index)
     {

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 using XEngine.Runtime.Resources;
@@ -19,9 +20,9 @@ internal sealed class HudNumberWidget : HudWidget
     private const float PixelsPerUnit = HudManager.DefaultPixelsPerUnit;
 
     private HudNumberStyle? _style;
-    private readonly HudQuad[] _digitQuads = new HudQuad[24]; // sign + up to 20 digits + headroom
+    private readonly HudQuad[] _digitQuads = new HudQuad[24]; // optional prefix + sign + up to 20 digits
+    private readonly int[] _digitSlots = new int[24];
     private int _digitCount;
-    private int _digitSlot = -1;
 
     // SDF mode state
     private TextLayout? _layout;
@@ -85,8 +86,9 @@ internal sealed class HudNumberWidget : HudWidget
         float d = now - _startTime;
         _alpha = _style.AlphaCurve.Keys.Count > 0 ? _style.AlphaCurve.Evaluate(d) : 1f;
         Scale = _style.ScaleCurve.Keys.Count > 0 ? _style.ScaleCurve.Evaluate(d) : 1f;
-        float move = _style.MoveCurve.Keys.Count > 0 ? _style.MoveCurve.Evaluate(d) : 0f;
-        Offset = new Float2(_startOffset.X, _startOffset.Y + move * PixelsPerUnit);
+        float moveX = _style.MoveXCurve.Keys.Count > 0 ? _style.MoveXCurve.Evaluate(d) : 0f;
+        float moveY = _style.MoveCurve.Keys.Count > 0 ? _style.MoveCurve.Evaluate(d) : 0f;
+        Offset = new Float2(_startOffset.X + moveX * PixelsPerUnit, _startOffset.Y + moveY * PixelsPerUnit);
     }
 
     public override void Fill(List<HudMeshData?> targets, in HudFillContext context)
@@ -96,17 +98,21 @@ internal sealed class HudNumberWidget : HudWidget
 
         if (_style.Mode == HudNumberMode.DigitAtlas)
         {
-            if (_digitSlot < 0 || _digitSlot >= targets.Count)
-                return;
-            HudMeshData? target = targets[_digitSlot];
-            if (target is null)
-                return;
-            // Quad colors are per-frame state, so writing the tinted color directly is safe.
-            Color32 c = MultiplyAlpha(_style.Color, _alpha);
+            Color32 topColor = MultiplyAlpha(_style.Color, _alpha);
+            Color32 bottomColor = _style.BottomColor.A > 0f
+                ? MultiplyAlpha(_style.BottomColor, _alpha)
+                : topColor;
             for (int i = 0; i < _digitCount; i++)
             {
+                int slot = _digitSlots[i];
+                if (slot < 0 || slot >= targets.Count)
+                    continue;
+                HudMeshData? target = targets[slot];
+                if (target is null)
+                    continue;
+                // Quad colors are per-frame state, so writing the tinted color directly is safe.
                 ref HudQuad q = ref _digitQuads[i];
-                q.ColorBL = c; q.ColorBR = c; q.ColorTR = c; q.ColorTL = c;
+                q.ColorBL = bottomColor; q.ColorBR = bottomColor; q.ColorTR = topColor; q.ColorTL = topColor;
                 target.AppendQuad(Anchor, context.RightStep, context.UpStep, q, Offset.X, Offset.Y, Scale);
             }
         }
@@ -116,31 +122,31 @@ internal sealed class HudNumberWidget : HudWidget
             if (targets.Count == 0 || targets[0] is not HudMeshData fontTarget)
                 return;
 
-            FontColor color = new(
-                _style.Color.R * _alpha,
-                _style.Color.G * _alpha,
-                _style.Color.B * _alpha,
-                _style.Color.A * _alpha);
+            float a = float.Clamp(_alpha, 0f, 1f);
+            Color fillColor = new(_style.Color.R, _style.Color.G, _style.Color.B, _style.Color.A * a);
+            FontColor color = new(fillColor.R, fillColor.G, fillColor.B, fillColor.A);
             float shift = HudTextWidget.AlignShift(_style.Align);
 
             if (_style.OutlineWidth > 0f)
             {
-                FontColor outline = new(_style.OutlineColor.R, _style.OutlineColor.G,
-                    _style.OutlineColor.B, _style.OutlineColor.A * _alpha);
-                EmitPass(fontTarget, context, shift, outline, -_style.OutlineWidth, -_style.OutlineWidth);
-                EmitPass(fontTarget, context, shift, outline, -_style.OutlineWidth, _style.OutlineWidth);
-                EmitPass(fontTarget, context, shift, outline, _style.OutlineWidth, -_style.OutlineWidth);
-                EmitPass(fontTarget, context, shift, outline, _style.OutlineWidth, _style.OutlineWidth);
+                Color outlinePassColor = new(_style.OutlineColor.R, _style.OutlineColor.G,
+                    _style.OutlineColor.B, _style.OutlineColor.A * a);
+                FontColor outline = new(outlinePassColor.R, outlinePassColor.G,
+                    outlinePassColor.B, outlinePassColor.A);
+                EmitPass(fontTarget, context, shift, outlinePassColor, outline, -_style.OutlineWidth, -_style.OutlineWidth);
+                EmitPass(fontTarget, context, shift, outlinePassColor, outline, -_style.OutlineWidth, _style.OutlineWidth);
+                EmitPass(fontTarget, context, shift, outlinePassColor, outline, _style.OutlineWidth, -_style.OutlineWidth);
+                EmitPass(fontTarget, context, shift, outlinePassColor, outline, _style.OutlineWidth, _style.OutlineWidth);
             }
-            EmitPass(fontTarget, context, shift, color, 0f, 0f);
+            EmitPass(fontTarget, context, shift, fillColor, color, 0f, 0f);
         }
     }
 
     private void EmitPass(HudMeshData target, in HudFillContext context, float shift,
-        in FontColor color, float passOffsetX, float passOffsetY)
+        in Color passColor, in FontColor color, float passOffsetX, float passOffsetY)
     {
         _renderer!.Begin(target, Anchor, context, Offset.X + passOffsetX, Offset.Y + passOffsetY,
-            Scale, shift, _blockW, _blockH, Color.White,
+            Scale, shift, _blockW, _blockH, passColor,
             Color32White, Color32White, Color32White, Color32White);
         UIFontSystem.Default.System.DrawLayout(_layout, Float2.Zero, color, _renderer);
     }
@@ -148,47 +154,60 @@ internal sealed class HudNumberWidget : HudWidget
     private void WriteDigits(string digits, HudSpriteTable table)
     {
         _digitCount = 0;
-        _digitSlot = -1;
 
         float width = 0f;
         float height = 0f;
-        for (int i = 0; i < digits.Length && _digitCount < _digitQuads.Length; i++)
+
+        if (!string.IsNullOrEmpty(_style!.PrefixGlyph))
         {
-            HudSpriteInfo? info = table.Get(string.Concat(_style!.Prefix, digits[i]));
-            if (info is null)
-                continue;
-            if (info.MaterialSlot >= 0)
-                _digitSlot = info.MaterialSlot;
-
-            ref HudQuad q = ref _digitQuads[_digitCount++];
-            q.OffsetBL = new Float2(width, 0f);
-            q.OffsetBR = new Float2(width + info.Width, 0f);
-            q.OffsetTR = new Float2(width + info.Width, info.Height);
-            q.OffsetTL = new Float2(width, info.Height);
-            q.UvBL = info.UvMin;
-            q.UvBR = new Float2(info.UvMax.X, info.UvMin.Y);
-            q.UvTR = info.UvMax;
-            q.UvTL = new Float2(info.UvMin.X, info.UvMax.Y);
-            q.ColorBL = Color32White;
-            q.ColorBR = Color32White;
-            q.ColorTR = Color32White;
-            q.ColorTL = Color32White;
-
-            width += info.Width + _style.Gap;
-            height = float.Max(height, info.Height);
+            HudSpriteInfo? prefixInfo = table.Get(_style.PrefixGlyph);
+            if (prefixInfo is not null && _digitCount < _digitQuads.Length)
+                AppendGlyphQuad(prefixInfo, ref width, ref height);
         }
 
-        width -= _style!.Gap;
+        for (int i = 0; i < digits.Length && _digitCount < _digitQuads.Length; i++)
+        {
+            HudSpriteInfo? info = table.Get(string.Concat(_style.Prefix, digits[i]));
+            if (info is null)
+                continue;
+            AppendGlyphQuad(info, ref width, ref height);
+        }
+
+        if (_digitCount > 0)
+            width -= _style.Gap;
         float shift = HudTextWidget.AlignShift(_style.Align) * width;
         for (int i = 0; i < _digitCount; i++)
         {
             ref HudQuad q = ref _digitQuads[i];
-            q.OffsetBL = new Float2(q.OffsetBL.X - shift, q.OffsetBL.Y);
-            q.OffsetBR = new Float2(q.OffsetBR.X - shift, q.OffsetBR.Y);
-            q.OffsetTR = new Float2(q.OffsetTR.X - shift, q.OffsetTR.Y);
-            q.OffsetTL = new Float2(q.OffsetTL.X - shift, q.OffsetTL.Y);
+            float yAlign = (height - (q.OffsetTR.Y - q.OffsetBL.Y)) * 0.5f;
+            q.OffsetBL = new Float2(q.OffsetBL.X - shift, q.OffsetBL.Y + yAlign);
+            q.OffsetBR = new Float2(q.OffsetBR.X - shift, q.OffsetBR.Y + yAlign);
+            q.OffsetTR = new Float2(q.OffsetTR.X - shift, q.OffsetTR.Y + yAlign);
+            q.OffsetTL = new Float2(q.OffsetTL.X - shift, q.OffsetTL.Y + yAlign);
         }
         Size = new Float2(width, height);
+    }
+
+    private void AppendGlyphQuad(HudSpriteInfo info, ref float width, ref float height)
+    {
+        int idx = _digitCount++;
+        _digitSlots[idx] = info.MaterialSlot;
+        ref HudQuad q = ref _digitQuads[idx];
+        q.OffsetBL = new Float2(width, 0f);
+        q.OffsetBR = new Float2(width + info.Width, 0f);
+        q.OffsetTR = new Float2(width + info.Width, info.Height);
+        q.OffsetTL = new Float2(width, info.Height);
+        q.UvBL = info.UvMin;
+        q.UvBR = new Float2(info.UvMax.X, info.UvMin.Y);
+        q.UvTR = info.UvMax;
+        q.UvTL = new Float2(info.UvMin.X, info.UvMax.Y);
+        q.ColorBL = Color32White;
+        q.ColorBR = Color32White;
+        q.ColorTR = Color32White;
+        q.ColorTL = Color32White;
+
+        width += info.Width + _style!.Gap;
+        height = float.Max(height, info.Height);
     }
 
     private void BuildTextLayout(string text, HudNumberStyle style)
@@ -214,18 +233,20 @@ internal sealed class HudNumberWidget : HudWidget
     }
 
     internal static Color32 MultiplyAlpha(in Color color, float alpha)
-        => new(
-            (byte)color.R,
-            (byte)color.G,
-            (byte)color.B,
-            (byte)(color.A * float.Clamp(alpha, 0f, 1f)));
+    {
+        float a = float.Clamp(alpha, 0f, 1f);
+        return new Color32(
+            (byte)Math.Clamp((int)MathF.Round(color.R * 255f), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(color.G * 255f), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(color.B * 255f), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(color.A * a * 255f), 0, 255));
+    }
 
     public override void Release()
     {
         base.Release();
         _style = null;
         _digitCount = 0;
-        _digitSlot = -1;
         _layout = null;
         _alpha = 1f;
     }

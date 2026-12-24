@@ -24,7 +24,15 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
     private readonly GraphicsDeviceOptions _options;
     private OpenGLCommandExecutor? _executor;
     private readonly BlockingCollection<CBJob> _renderQueue = new();
-    private readonly ManualResetEventSlim _frameDone = new(true);
+    // 2-slot ping-pong frame-end gates: allows 1 frame in flight on the GL render thread
+    // (mirroring RenderThreadGraphicsDevice.MaxQueuedFrames = 1) so the main thread encodes
+    // frame N while the GL thread executes and presents frame N-1 without blocking on SwapBuffers.
+    private readonly ManualResetEventSlim[] _frameDoneEvents =
+    [
+        new ManualResetEventSlim(true),
+        new ManualResetEventSlim(true),
+    ];
+    private int _frameDoneSlot;
 
     private IWindowSurface? _surface;
     private readonly PresentationSurfaceRegistry _presentationSurfaceRegistry = new();
@@ -50,6 +58,7 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
     private readonly ulong[] _timestampFrameIds = new ulong[2];
     private GpuTimestampFrame _lastGpuTimestampFrame;
     private bool _hasGpuTimestampFrame;
+    private readonly object _timestampReadLock = new();
 
     /// <summary>Set by <see cref="Graphics.Initialize"/> so debug follows the facade flag even if the device was created earlier.</summary>
     internal bool PendingDebug { get; set; }
@@ -126,7 +135,7 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
             MaxCubeMapTextureSize = _gl.GetInteger(GLEnum.MaxCubeMapTextureSize),
             MaxArrayTextureLayers = _gl.GetInteger(GLEnum.MaxArrayTextureLayers),
             MaxFramebufferColorAttachments = _gl.GetInteger(GLEnum.MaxColorAttachments),
-            MaxFramesInFlight = 1,
+            MaxFramesInFlight = 2,
             SupportsCompute = false,
             SupportsGeometryShader = true,
             SupportsWireframeRasterization = true,
@@ -178,7 +187,7 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
             _primaryPresentationSurface = default;
             _frameBegun = false;
             _timestampQueriesReady = false;
-            _frameDone.Set();
+            SignalAllFrameDoneEvents();
         }
     }
 
@@ -343,21 +352,21 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
         if (_frameBegun)
             throw new InvalidOperationException("An OpenGL frame is already active.");
         _frameBegun = true;
-        // Arm the frame-done gate so EndFrame blocks until THIS frame's
-        // sentinel is processed. The render thread is always draining, so there's
-        // nothing to wake.
-        _frameDone.Reset();
-        if (_timestampQueriesReady && _activePresentationSurface == _primaryPresentationSurface)
+        // Ensure the slot being armed has finished (already signaled on steady state because the
+        // preceding EndFrame waited on it) before resetting it for THIS frame's sentinel.
+        ManualResetEventSlim currentGate = _frameDoneEvents[_frameDoneSlot];
+        if (!currentGate.IsSet)
+            currentGate.Wait();
+        currentGate.Reset();
+        // Timestamp slot rotation must run strictly on the GL render thread via FIFO order so
+        // pipelined BeginFrame(N+1) on the main thread cannot race Frame N's GL timestamp writes.
+        if (_threadStarted)
         {
-            _timestampFrameSlot = (_timestampFrameSlot + 1) & 1;
-            _timestampFrameRequested = !_timestampFrameSubmitted[_timestampFrameSlot];
-            _timestampFrameStarted = false;
-            _timestampFrameIds[_timestampFrameSlot] = ++_nextTimestampFrameId;
-        }
-        else
-        {
-            _timestampFrameRequested = false;
-            _timestampFrameStarted = false;
+            _renderQueue.Add(new CBJob
+            {
+                IsFrameBegin = true,
+                RequestTimestamp = _activePresentationSurface == _primaryPresentationSurface,
+            });
         }
     }
 
@@ -377,9 +386,12 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
         if (!_frameBegun)
             return;
         _frameBegun = false;
-        _renderQueue.Add(new CBJob { IsFrameEnd = true, PresentationSurface = surface });
+        ManualResetEventSlim thisFrameGate = _frameDoneEvents[_frameDoneSlot];
+        _frameDoneSlot ^= 1;
+        ManualResetEventSlim prevFrameGate = _frameDoneEvents[_frameDoneSlot];
+        _renderQueue.Add(new CBJob { IsFrameEnd = true, PresentationSurface = surface, Done = thisFrameGate });
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
-        _frameDone.Wait();
+        prevFrameGate.Wait();
         long elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - start;
         _lastFrameWaitMs = (float)(elapsed * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
         _fenceValue++;
@@ -450,8 +462,11 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
 
     public bool TryGetCompletedGpuTimestampFrame(out GpuTimestampFrame frame)
     {
-        frame = _lastGpuTimestampFrame;
-        return _hasGpuTimestampFrame;
+        lock (_timestampReadLock)
+        {
+            frame = _lastGpuTimestampFrame;
+            return _hasGpuTimestampFrame;
+        }
     }
 
     public void WaitFence(ulong fenceValue)
@@ -467,12 +482,12 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
     private void RenderThreadLoop()
     {
         _renderSurface = _surface;
-        if (_renderSurface == null) { _frameDone.Set(); return; }
+        if (_renderSurface == null) { SignalAllFrameDoneEvents(); return; }
         try { _renderSurface.MakeCurrent(); }
         catch (Exception ex)
         {
             Debug.LogError($"Render thread MakeCurrent failed: {ex}");
-            _frameDone.Set();
+            SignalAllFrameDoneEvents();
             return;
         }
 
@@ -485,6 +500,11 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
                 try { job = _renderQueue.Take(); }
                 catch (InvalidOperationException) { break; }
 
+                if (job.IsFrameBegin)
+                {
+                    BeginRenderThreadFrameTimestamp(job.RequestTimestamp);
+                    continue;
+                }
                 if (job.IsFrameEnd)
                 {
                     try
@@ -497,7 +517,7 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
                         _renderSurface.SwapBuffers();
                     }
                     catch (Exception ex) { Debug.LogError($"SwapBuffers failed: {ex}"); }
-                    finally { _frameDone.Set(); }
+                    finally { job.Done?.Set(); }
                     continue;
                 }
                 if (job.ContextReleaseLease is ContextReleaseLease lease)
@@ -559,9 +579,15 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
             finally
             {
                 try { _renderSurface?.ClearCurrent(); } catch { /* native context unavailable */ }
-                _frameDone.Set();
+                SignalAllFrameDoneEvents();
             }
         }
+    }
+
+    private void SignalAllFrameDoneEvents()
+    {
+        for (int i = 0; i < _frameDoneEvents.Length; i++)
+            _frameDoneEvents[i].Set();
     }
 
     private void TryInitializeTimestampQueries()
@@ -579,6 +605,22 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
         catch
         {
             _timestampQueriesReady = false;
+        }
+    }
+
+    private void BeginRenderThreadFrameTimestamp(bool requestTimestamp)
+    {
+        if (_timestampQueriesReady && requestTimestamp)
+        {
+            _timestampFrameSlot = (_timestampFrameSlot + 1) & 1;
+            _timestampFrameRequested = !_timestampFrameSubmitted[_timestampFrameSlot];
+            _timestampFrameStarted = false;
+            _timestampFrameIds[_timestampFrameSlot] = ++_nextTimestampFrameId;
+        }
+        else
+        {
+            _timestampFrameRequested = false;
+            _timestampFrameStarted = false;
         }
     }
 
@@ -660,9 +702,12 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
         ulong end = (ulong)_gl.GetQueryObject(endQuery, QueryObjectParameterName.Result);
         if (end < start)
             return;
-        _lastGpuTimestampFrame = new GpuTimestampFrame(_timestampFrameIds[slot],
-            (end - start) / 1_000_000f);
-        _hasGpuTimestampFrame = true;
+        lock (_timestampReadLock)
+        {
+            _lastGpuTimestampFrame = new GpuTimestampFrame(_timestampFrameIds[slot],
+                (end - start) / 1_000_000f);
+            _hasGpuTimestampFrame = true;
+        }
         _timestampFrameSubmitted[slot] = false;
     }
 
@@ -717,6 +762,8 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
         public CommandBuffer? Cmd;
         public ManualResetEventSlim? Done;
         public ExceptionDispatchInfo? Error;
+        public bool IsFrameBegin;
+        public bool RequestTimestamp;
         public bool IsFrameEnd;
         public IWindowSurface? PresentationSurface;
         public ContextReleaseLease? ContextReleaseLease;

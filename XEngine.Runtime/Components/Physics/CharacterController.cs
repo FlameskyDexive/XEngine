@@ -34,11 +34,11 @@ public class CharacterController : MonoBehaviour
 
     /// <summary>
     /// Maximum angle in degrees for a surface to be considered walkable (default: 45 degrees).
-    /// Unity name: <see cref="SlopeLimit"/>.
+    /// Alias name: <see cref="SlopeLimit"/>.
     /// </summary>
     public float MaxSlopeAngle = 55.0f;
 
-    /// <summary>Unity name for <see cref="MaxSlopeAngle"/>.</summary>
+    /// <summary>Alias for <see cref="MaxSlopeAngle"/>.</summary>
     public float SlopeLimit
     {
         get => MaxSlopeAngle;
@@ -58,18 +58,18 @@ public class CharacterController : MonoBehaviour
 
     /// <summary>
     /// Maximum height the character can step up onto (default: 0.3).
-    /// Unity name: <see cref="StepOffset"/>.
+    /// Alias name: <see cref="StepOffset"/>.
     /// </summary>
     public float StepSize = 0.3f;
 
-    /// <summary>Unity name for <see cref="StepSize"/>.</summary>
+    /// <summary>Alias for <see cref="StepSize"/>.</summary>
     public float StepOffset
     {
         get => StepSize;
         set => StepSize = value;
     }
 
-    /// <summary>Moves smaller than this are ignored. Matches Unity's <c>minMoveDistance</c>.</summary>
+    /// <summary>Moves smaller than this are ignored.</summary>
     public float MinMoveDistance = 0.001f;
 
     /// <summary>Which sides hit during the last <see cref="Move"/>.</summary>
@@ -140,7 +140,7 @@ public class CharacterController : MonoBehaviour
 
     /// <summary>
     /// Moves with <paramref name="speed"/> * dt and applies gravity.
-    /// Returns true when the controller hit the ground. Matches Unity's <c>SimpleMove</c>.
+    /// Returns true when the controller hit the ground.
     /// </summary>
     public bool SimpleMove(Float3 speed)
     {
@@ -337,7 +337,7 @@ public class CharacterController : MonoBehaviour
 
             // Start-of-move penetration (Fraction ≈ 0, e.g. spawned against a wall): zero progress
             // plus slide recursion would freeze the controller forever — nudge out along the contact
-            // normal like Unity's gradual depenetration so later sweeps regain freedom.
+            // normal like a gradual depenetration so later sweeps regain freedom.
             if (hitInfo.Fraction <= 0f)
                 position += hitInfo.Normal * (SkinWidth * 2f);
 

@@ -6,7 +6,7 @@ using XEngine.Runtime;
 namespace XEngine.Animation;
 
 /// <summary>
-/// M36: user callback on an Animator state (Unity 5 StateMachineBehaviour analogue).
+/// User callback on an Animator state (per-state behaviour callbacks).
 /// Instances are pre-created per Animator layer runtime and dispatched by index — no per-frame alloc.
 /// </summary>
 public abstract class StateMachineBehaviour

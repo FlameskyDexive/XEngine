@@ -26,7 +26,9 @@ public class ShaderImporter : AssetImporter
     // carry the current Metal-specific resource declarations into target artifact builds.
     // 6: ShaderProperty now carries its raw bracket attributes.
     // 7: ShaderPass records the material properties its render state is bound to (Cull [_Cull] and the like).
-    public override int Version => 7;
+    // 8: StandardLighting.hlsl / StandardSurface.glsl fix negative _LightmapUV HDR UV2 decoding.
+    // 9: HeightFog unclamped StartDistance parity & directional shadow world-radius distance parity.
+    public override int Version => 9;
 
     public override bool Import(ImportContext ctx)
     {
@@ -240,6 +242,7 @@ public class ShaderImporter : AssetImporter
     internal static bool CompileArtifactSelections(
         Project project,
         IReadOnlyList<ShaderArtifactBuildSelection> selections,
+        bool allowMissingIndex = false,
         bool preserveBuiltInIndex = false)
     {
         ArgumentNullException.ThrowIfNull(project);
@@ -248,7 +251,6 @@ public class ShaderImporter : AssetImporter
             return true;
 
         var selectionsByShader = new SortedDictionary<Guid, List<ShaderArtifactBuildSelection>>();
-        var seen = new HashSet<ShaderArtifactBuildSelection>();
         for (int i = 0; i < selections.Count; i++)
         {
             ShaderArtifactBuildSelection selection = selections[i];
@@ -261,7 +263,7 @@ public class ShaderImporter : AssetImporter
                 group = [];
                 selectionsByShader.Add(selection.ShaderAssetGuid, group);
             }
-            if (seen.Add(selection))
+            if (!group.Contains(selection))
                 group.Add(selection);
         }
 
@@ -275,7 +277,7 @@ public class ShaderImporter : AssetImporter
             List<ShaderArtifactKey> artifactKeys;
             if (!preserveBuiltInIndex && BuiltInAssets.IsBuiltIn(shaderAssetGuid))
                 artifactKeys = new List<ShaderArtifactKey>(required.Count);
-            else if (!TryReadImportIndex(project, shaderAssetGuid, out artifactKeys))
+            else if (!TryReadImportIndex(project, shaderAssetGuid, out artifactKeys, allowMissingIndex))
                 return false;
 
             var indexedKeysBySelection = new Dictionary<ShaderArtifactBuildSelection, List<ShaderArtifactKey>>();
@@ -322,7 +324,6 @@ public class ShaderImporter : AssetImporter
 
             RuntimeSlangShaderCompiler? compiler = null;
             bool changedIndex = false;
-            var indexed = new HashSet<ShaderArtifactKey>(artifactKeys);
             for (int selectionIndex = 0; selectionIndex < required.Count; selectionIndex++)
             {
                 ShaderArtifactBuildSelection selection = required[selectionIndex];
@@ -362,12 +363,11 @@ public class ShaderImporter : AssetImporter
                             continue;
 
                         artifactKeys.Remove(previousKey);
-                        indexed.Remove(previousKey);
                         changedIndex = true;
                     }
                 }
 
-                if (indexed.Add(key))
+                if (!artifactKeys.Contains(key))
                 {
                     artifactKeys.Add(key);
                     changedIndex = true;
@@ -451,12 +451,15 @@ public class ShaderImporter : AssetImporter
     private static bool TryReadImportIndex(
         Project project,
         Guid shaderAssetGuid,
-        out List<ShaderArtifactKey> artifactKeys)
+        out List<ShaderArtifactKey> artifactKeys,
+        bool allowMissingIndex = false)
     {
         artifactKeys = [];
         string indexPath = ShaderArtifactBuildPackager.GetImportIndexPath(project, shaderAssetGuid);
         if (!File.Exists(indexPath))
         {
+            if (allowMissingIndex)
+                return true;
             Debug.LogError($"Shader artifact index is missing for asset {shaderAssetGuid}. Reimport the shader before building.");
             return false;
         }

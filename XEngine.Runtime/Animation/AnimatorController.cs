@@ -10,7 +10,7 @@ namespace XEngine.Animation;
 
 /// <summary>
 /// The human-readable, Echo-serialized author form of an animation state machine — what the
-/// Animator Window (M5) reads and writes, and what lives on disk under <c>Assets/*.controller</c>.
+/// Animator Window reads and writes, and what lives on disk under <c>Assets/*.controller</c>.
 /// The <see cref="AnimatorControllerCompiler"/> flattens this into the runtime
 /// <see cref="AnimatorControllerConstant"/> blob.
 /// </summary>
@@ -82,7 +82,7 @@ public class AnimatorController : EngineObject
         public float Weight = 1f;
         public AnimatorLayerBlendingMode Blending = AnimatorLayerBlendingMode.Override;
         public AssetRef<AvatarMask> Mask;
-        /// <summary>M51 — controller parameter whose value drives this layer's mixer weight each frame (empty = fixed <see cref="Weight"/>).</summary>
+        /// <summary>Controller parameter whose value drives this layer's mixer weight each frame (empty = fixed <see cref="Weight"/>).</summary>
         public string WeightParameterName = "";
         /// <summary>-1 = not synced. Otherwise this layer follows <see cref="AnimatorController.Layers"/>[index].</summary>
         public int SyncedLayerIndex = -1;
@@ -99,8 +99,8 @@ public class AnimatorController : EngineObject
     }
 
     /// <summary>
-    /// One graph of states, with optional nested child machines. Each machine has its own Entry / Exit
-    /// (Unity 5 semantics). The compiler flattens the tree into the runtime state/transition arrays.
+    /// One graph of states, with optional nested child machines. Each machine has its own Entry / Exit.
+    /// The compiler flattens the tree into the runtime state/transition arrays.
     /// </summary>
     public class StateMachine
     {
@@ -137,7 +137,7 @@ public class AnimatorController : EngineObject
         public string Tag = string.Empty;
         public float Speed = 1f;
         public bool IsLooping = true;
-        /// <summary>Reset properties that this state's motion does not cover (Unity Write Defaults).</summary>
+        /// <summary>Reset properties that this state's motion does not cover (Write Defaults semantics).</summary>
         public bool WriteDefaults = true;
         /// <summary>Sample through Left/Right bone-name mirrors when a match exists.</summary>
         public bool Mirror;
@@ -169,18 +169,18 @@ public class AnimatorController : EngineObject
         public AssetRef<BlendTree>? BlendTree;
         /// <summary>Names of transitions (in <see cref="AnimatorController.Transitions"/>) leaving this state.</summary>
         public List<string> TransitionNames = new();
-        /// <summary>Editor-canvas position (serialized for the Animator Window, M5).</summary>
+        /// <summary>Editor-canvas position (serialized for the Animator Window).</summary>
         public float PosX, PosY;
         /// <summary>Serialized state behaviour instances; Echo still uses the Behaviours wire key.</summary>
         public List<StateMachineBehaviourSlot> Behaviours = new();
         /// <summary>
-        /// M61 — parameter curves: while this state plays, each listed parameter is driven by its
-        /// curve sampled at the state's normalized time (Unity state parameter curves).
+        /// Parameter curves: while this state plays, each listed parameter is driven by its
+        /// curve sampled at the state's normalized time (state parameter curves).
         /// </summary>
         public List<StateCurve> Curves = new();
     }
 
-    /// <summary>M61 — one (parameter name → curve) binding driving the parameter during a state.</summary>
+    /// <summary>One (parameter name → curve) binding driving the parameter during a state.</summary>
     public class StateCurve
     {
         public string ParameterName = string.Empty;
@@ -195,7 +195,7 @@ public class AnimatorController : EngineObject
         public string DestinationStateName = string.Empty;
         /// <summary>
         /// When non-empty, this transition lives on the parent machine and fires when the named child
-        /// state machine reaches Exit (Unity's stateMachineTransitions map).
+        /// state machine reaches Exit (the machine's outgoing state-machine transition map).
         /// </summary>
         public string SourceStateMachineName = string.Empty;
         public float Duration = 0.1f;
@@ -204,7 +204,7 @@ public class AnimatorController : EngineObject
         public float ExitTime = 0.9f;
         /// <summary>When any non-muted Solo transition exists in a slice, only Solo transitions are considered.</summary>
         public bool Solo;
-        /// <summary>Muted transitions are skipped by the runtime (Unity Mute).</summary>
+        /// <summary>Muted transitions are skipped by the runtime (Mute semantics).</summary>
         public bool Mute;
         /// <summary>True (default) when <see cref="Duration"/> is seconds; false = fraction of the source clip length.</summary>
         public bool HasFixedDuration = true;

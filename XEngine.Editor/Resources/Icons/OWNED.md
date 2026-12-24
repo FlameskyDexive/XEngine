@@ -18,11 +18,12 @@ and an image named after another engine's mark fails the gate.
 Added per node:
 
 - **IP-A3.0** (style samples): `docs/.../ip-a3-0-icons/svg/*.svg` (evidence, not a runtime resource).
-- **IP-A3.2** (Scene/Game toolbar glyphs): `svg/Chrome/*.svg` — 35 monochrome sources
+- **IP-A3.2** (Scene/Game toolbar glyphs): `svg/Chrome/*.svg` — 36 monochrome sources
   (`data-hue="ink"`, tinted with the caller ink / theme accent for active states) drawn through
   `EditorVectorIcon` by SceneViewIcons, SceneTransformToolIcons, SceneToolbarControlIcons,
   SceneDrawModeIcons, GameViewToolbarIcons and GameViewShortcutIcons. Replaces the extracted
   `Resources/Icons/SceneView/*`, `Unity7.Scene.*` and `Unity7.Game.*` bitmaps (deleted).
+  Includes original `svg/Chrome/RectTool.svg` for the Scene Rect Tool button.
 - **IP-A3.1** (asset type icons): `svg/Types/*.svg` — 40 sources routed through
   `AssetTypeStyles` (Material, Mesh, Texture2D, SceneAsset, PrefabNormal, PrefabModel,
   AnimationClip, AnimatorController, AnimatorOverrideController, BlendTree, Avatar, AvatarMask,

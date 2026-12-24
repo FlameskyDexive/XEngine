@@ -45,7 +45,7 @@ public static class HeightFogPacking
         c.CommonData = new Float4(1f - Math.Clamp(fog.FogMaxOpacity, 0f, 1f),
             MathF.Max(0f, fog.FogCutoffDistance), MathF.Max(0f, fog.StartDistance), 0f);
         c.InscatterData = new Float4(fog.DirectionalInscatteringExponent,
-            MathF.Max(0f, fog.DirectionalInscatteringStartDistance),
+            fog.DirectionalInscatteringStartDistance,
             fog.DirectionalInscatteringLuminance,
             fog.DirectionalInscattering ? 1f : 0f);
         c.Color = new Float4(fog.FogColor.R, fog.FogColor.G, fog.FogColor.B, 1f);
@@ -74,16 +74,18 @@ public static class HeightFogPacking
         float exclude = MathF.Max(p.CommonData.Z, 0f);
         if (exclude > 0f)
         {
-            float t = MathF.Min(exclude * lengthInv, 1f);
+            float t = exclude * lengthInv;
             float camToExclZ = t * toReceiver.Y;
             float exclZ = cameraPos.Y + camToExclZ;
             rayLength = (1f - t) * receiverLength;
             rayZ = toReceiver.Y - camToExclZ;
-            originTerms = p.FirstData.Y * MathF.Pow(2f, -MathF.Max(-127f, p.FirstData.Z * (exclZ - p.FirstData.W)));
-            originTerms2 = p.SecondData.Y * MathF.Pow(2f, -MathF.Max(-127f, p.SecondData.Z * (exclZ - p.SecondData.W)));
+            originTerms = p.FirstData.Y * MathF.Pow(2f, -MathF.Max(-80f, p.FirstData.Z * (exclZ - p.FirstData.W)));
+            originTerms2 = p.SecondData.Y * MathF.Pow(2f, -MathF.Max(-80f, p.SecondData.Z * (exclZ - p.SecondData.W)));
         }
 
-        float shared = LineIntegral(p.FirstData.Z, rayZ, originTerms) + LineIntegral(p.SecondData.Z, rayZ, originTerms2);
+        float shared = MathF.Min(
+            LineIntegral(p.FirstData.Z, rayZ, originTerms) + LineIntegral(p.SecondData.Z, rayZ, originTerms2),
+            1e6f);
         float integral = shared * rayLength;
 
         Float3 dirInscatter = Float3.Zero;

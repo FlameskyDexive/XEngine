@@ -9,6 +9,7 @@ using XEngine.Echo;
 using XEngine.Runtime.Audio;
 using XEngine.Runtime.Audio.Effects;
 using XEngine.Runtime.Audio.Native;
+using XEngine.Runtime.Platforms.Browser;
 using XEngine.Runtime.Resources;
 using XEngine.Vector;
 
@@ -70,6 +71,10 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
     private float _mixerGroupGain = 1f;
     private AudioMixerInstance? _mixerInstance;
 
+    // Managed web/minigame audio fallback state (when no native MiniAudio backend is present).
+    private bool _webAudioActive;
+    private bool _webIsPlaying;
+
     // Native handles
     private SourceInfo _mainSource;
     private readonly List<IntPtr> _oneShotHandles = new(16);
@@ -130,6 +135,11 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
         set
         {
             _loop = value;
+            if (_webAudioActive)
+            {
+                BrowserAudioRuntime.SetInnerLoop(value);
+                return;
+            }
             if (_mainSource != null && _mainSource.handle != IntPtr.Zero)
                 MiniAudioExNative.ma_ex_audio_source_set_loop(_mainSource.handle, value ? (uint)1 : 0);
         }
@@ -144,6 +154,11 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
         set
         {
             _volume = value;
+            if (_webAudioActive)
+            {
+                BrowserAudioRuntime.SetInnerVolume(EffectiveVolume);
+                return;
+            }
             if (_soundGroup.pointer != IntPtr.Zero)
                 MiniAudioNative.ma_sound_group_set_volume(_soundGroup, EffectiveVolume);
         }
@@ -290,6 +305,8 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
     {
         get
         {
+            if (_webAudioActive)
+                return _webIsPlaying;
             if (_mainSource == null || _mainSource.handle == IntPtr.Zero)
                 return false;
             return MiniAudioExNative.ma_ex_audio_source_get_is_playing(_mainSource.handle) > 0;
@@ -341,6 +358,16 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
         // Register with the mixer instance before applying settings so the chain gain comes
         // from the compiled runtime state and future edits propagate to this source.
         RegisterMixerInstance();
+
+        if (ShouldUseManagedWebAudio())
+        {
+            _webAudioActive = true;
+            _webIsPlaying = false;
+            RecomputeMixerVolume();
+            if (!TryAutoPlay() && (_playOnStart || (ResumePositionOnLoad && _wasPlaying && _savedCursor > 0)))
+                _pendingAutoPlay = true;
+            return;
+        }
 
         // Create sound group
         _soundGroup.pointer = MiniAudioExNative.ma_ex_sound_group_init(AudioContext.NativeContext);
@@ -406,6 +433,18 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
 
     public override void Update()
     {
+        if (_webAudioActive)
+        {
+            if (_pendingAutoPlay && TryAutoPlay())
+                _pendingAutoPlay = false;
+            if (_mixerInstance == null && _mixer.Res != null)
+            {
+                RegisterMixerInstance();
+                RecomputeMixerVolume();
+            }
+            return;
+        }
+
         if (_soundGroup.pointer == IntPtr.Zero) return;
 
         // Deferred auto-play: the clip was still streaming in at OnEnable; play once it arrives.
@@ -455,6 +494,19 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
 
     public override void OnDisable()
     {
+        if (_webAudioActive)
+        {
+            _wasPlaying = _webIsPlaying;
+            if (_webIsPlaying)
+                BrowserAudioRuntime.StopInner();
+            _webIsPlaying = false;
+            _webAudioActive = false;
+            UnregisterMixerInstance();
+            for (int i = 0; i < _effects.Count; i++)
+                _effects[i].OnDestroy();
+            return;
+        }
+
         // Save state for serialization
         if (_mainSource != null && _mainSource.handle != IntPtr.Zero)
         {
@@ -533,6 +585,15 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
     /// </summary>
     public void Play()
     {
+        if (_webAudioActive)
+        {
+            if (_clip.Res == null) return;
+            string src = ResolveWebClipSource(_clip.Res);
+            if (string.IsNullOrEmpty(src)) return;
+            _webIsPlaying = BrowserAudioRuntime.PlayInner(src, _loop, EffectiveVolume);
+            return;
+        }
+
         if (_soundGroup.pointer == IntPtr.Zero || _clip.Res == null) return;
         if (_mainSource == null || _mainSource.handle == IntPtr.Zero) return;
 
@@ -562,6 +623,13 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
     /// </summary>
     public void Stop()
     {
+        if (_webAudioActive)
+        {
+            BrowserAudioRuntime.StopInner();
+            _webIsPlaying = false;
+            return;
+        }
+
         if (_mainSource != null && _mainSource.handle != IntPtr.Zero)
         {
             MiniAudioExNative.ma_ex_audio_source_stop(_mainSource.handle);
@@ -582,6 +650,15 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
     /// </summary>
     public void PlayOneShot(AudioClip clip, float volumeScale, float pitchScale = 1.0f)
     {
+        if (_webAudioActive)
+        {
+            if (clip == null) return;
+            string src = ResolveWebClipSource(clip);
+            if (!string.IsNullOrEmpty(src))
+                BrowserAudioRuntime.PlayInnerOneShot(src, Math.Clamp(EffectiveVolume * MathF.Max(0f, volumeScale), 0f, 1f));
+            return;
+        }
+
         if (_soundGroup.pointer == IntPtr.Zero || clip == null) return;
         IntPtr voice = AcquireOneShotVoice();
         if (voice == IntPtr.Zero) return;
@@ -820,8 +897,28 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
 
     #region Private Methods
 
+    private static bool ShouldUseManagedWebAudio() =>
+        AudioContext.NativeContext == IntPtr.Zero
+        && AudioContext.Backend is InnerAudioBackend or WebAudioBackend;
+
+    private static string ResolveWebClipSource(AudioClip clip)
+    {
+        if (!string.IsNullOrEmpty(clip.FilePath))
+            return clip.FilePath;
+        if (!string.IsNullOrEmpty(clip.AssetPath))
+            return clip.AssetPath;
+        return clip.ClipName ?? string.Empty;
+    }
+
     private void ApplySettings()
     {
+        if (_webAudioActive)
+        {
+            BrowserAudioRuntime.SetInnerVolume(EffectiveVolume);
+            BrowserAudioRuntime.SetInnerLoop(_loop);
+            return;
+        }
+
         if (_soundGroup.pointer == IntPtr.Zero) return;
 
         MiniAudioNative.ma_sound_group_set_volume(_soundGroup, _volume * _mixerGroupGain);

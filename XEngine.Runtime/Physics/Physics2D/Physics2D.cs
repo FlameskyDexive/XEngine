@@ -9,12 +9,12 @@ using XEngine.Vector;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Static Unity-style facade over the current scene's <see cref="PhysicsWorld2D"/>.
+/// Static facade over the current scene's <see cref="PhysicsWorld2D"/>.
 /// Mirrors <see cref="Physics"/> for 2D gameplay scripts.
 /// </summary>
 public static class Physics2D
 {
-    /// <summary>The 2D physics world of <see cref="Scene.Current"/>.</summary>
+    /// <summary>The 2D physics world of <see cref="XEngine.Runtime.Resources.Scene.Current"/>.</summary>
     /// <exception cref="InvalidOperationException">No scene is current.</exception>
     public static PhysicsWorld2D World => Scene.Current?.Physics2D
         ?? throw new InvalidOperationException("Physics2D queries need an active scene (Scene.Current).");

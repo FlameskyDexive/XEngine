@@ -4,8 +4,10 @@
 using System;
 using System.Collections.Generic;
 
+using XEngine.Runtime;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Rendering.Shaders;
+using XEngine.Runtime.Resources;
 using XEngine.Runtime.RHI;
 
 namespace XEngine.Editor.Build;
@@ -13,6 +15,7 @@ namespace XEngine.Editor.Build;
 /// <summary>
 /// Web / mini-game facade over the shared variant collector. Discovery is identical to Vulkan;
 /// descriptors stamp <see cref="GraphicsBackend.WebGL2"/> and the resolved GLSL ES profile.
+/// Compute-only passes are skipped because WebGL2 (OpenGL ES 3.0) has no compute stage.
 /// </summary>
 internal static class WebGL2ShaderVariantCollector
 {
@@ -24,8 +27,108 @@ internal static class WebGL2ShaderVariantCollector
         VulkanShaderVariantCollector.Collect(roots, stripper, GraphicsBackend.WebGL2);
 
     internal static IReadOnlyList<ShaderArtifactBuildSelection> CreateArtifactSelections(
-        VulkanShaderVariantCollection collection) =>
-        VulkanShaderVariantCollector.CreateArtifactSelections(collection);
+        VulkanShaderVariantCollection collection)
+    {
+        ArgumentNullException.ThrowIfNull(collection);
+        IReadOnlyList<ShaderArtifactBuildSelection> raw = VulkanShaderVariantCollector.CreateArtifactSelections(collection);
+
+        // Index descriptors so we can preserve 100% of explicit scene/material/UI/trace variants
+        // while pruning desktop-only multi-compile Cartesian permutations for WebGL2 / MiniGame budgets.
+        var descriptorByKey = new Dictionary<(Guid, string, string), VulkanShaderVariantDescriptor>(collection.Descriptors.Count);
+        for (int i = 0; i < collection.Descriptors.Count; i++)
+        {
+            VulkanShaderVariantDescriptor d = collection.Descriptors[i];
+            descriptorByKey[(d.ShaderAssetGuid, d.PassName, d.CanonicalKeywordSet)] = d;
+        }
+
+        var filtered = new List<ShaderArtifactBuildSelection>(raw.Count);
+        for (int i = 0; i < raw.Count; i++)
+        {
+            ShaderArtifactBuildSelection selection = raw[i];
+            if (!IsWebGL2Eligible(selection, descriptorByKey))
+                continue;
+            filtered.Add(selection);
+        }
+        return filtered;
+    }
+
+    private static readonly string[] s_excludedDesktopPassTokens =
+    [
+        "GBuffer",
+        "Deferred",
+        "MotionVector",
+        "VirtualGeometry",
+        "RayTracing",
+        "SurfaceCache",
+        "Cull",
+        "HiZ",
+    ];
+
+    private static readonly string[] s_excludedDesktopKeywordTokens =
+    [
+        "DEFERRED",
+        "FORWARD_PLUS",
+        "VOLUMETRIC",
+        "PROBE_VOLUMES",
+        "SCREEN_SPACE_REFLECTIONS",
+        "VIRTUAL_GEOMETRY",
+        "RAYTRACING",
+        "DIRLIGHTMAP",
+    ];
+
+    private static bool IsWebGL2Eligible(
+        ShaderArtifactBuildSelection selection,
+        Dictionary<(Guid, string, string), VulkanShaderVariantDescriptor> descriptorByKey)
+    {
+        for (int i = 0; i < s_excludedDesktopPassTokens.Length; i++)
+        {
+            if (selection.PassName.Contains(s_excludedDesktopPassTokens[i], StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        if (AssetDatabase.Get(selection.ShaderAssetGuid) is Shader shader)
+        {
+            foreach (ShaderPass pass in shader.Passes)
+            {
+                if (string.Equals(pass.Name, selection.PassName, StringComparison.Ordinal))
+                {
+                    if (pass.HasCompute && !pass.HasHlslGraphics)
+                        return false;
+                    break;
+                }
+            }
+        }
+
+        // Always keep baseline default variant (no keywords).
+        if (string.IsNullOrEmpty(selection.VariantKey))
+            return true;
+
+        for (int i = 0; i < s_excludedDesktopKeywordTokens.Length; i++)
+        {
+            if (selection.VariantKey.Contains(s_excludedDesktopKeywordTokens[i], StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        // Preserve any variant explicitly requested by a scene, material, UI, or approved trace.
+        if (descriptorByKey.TryGetValue((selection.ShaderAssetGuid, selection.PassName, selection.VariantKey), out VulkanShaderVariantDescriptor? descriptor))
+        {
+            for (int i = 0; i < descriptor.Reasons.Count; i++)
+            {
+                string reason = descriptor.Reasons[i];
+                if (reason.StartsWith("material:", StringComparison.OrdinalIgnoreCase) ||
+                    reason.StartsWith("scene:", StringComparison.OrdinalIgnoreCase) ||
+                    reason.StartsWith("ui:", StringComparison.OrdinalIgnoreCase) ||
+                    reason.StartsWith("trace:", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        // For synthetic fallback permutations on WebGL2 / MiniGames, keep at most single-keyword variants
+        // so shader compilation stays fast and within the 20 MiB mini-game package budget.
+        return !selection.VariantKey.Contains(';', StringComparison.Ordinal);
+    }
 
     internal static VulkanShaderVariantCollection CollectForBuild(
         IEnumerable<Guid> collectedAssets,

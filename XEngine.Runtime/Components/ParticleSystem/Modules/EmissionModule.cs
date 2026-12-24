@@ -56,14 +56,15 @@ public class EmissionModule : ParticleSystemModule
     public MinMaxCurve RateOverTime = new(0.0f);
     public MinMaxCurve RateOverDistance = new(0f);
     public List<ParticleBurst> Bursts = new();
-    /// <summary>Unity emits at most one repetition of each burst per simulation step.</summary>
+    /// <summary>Imported-asset burst scheduling: at most one repetition of each burst fires per
+    /// simulation step, matching how converted particle assets schedule repeated bursts.</summary>
     public bool UseUnityBurstScheduling;
 
     // Shape properties
     public EmissionShape Shape = EmissionShape.Point;
     public bool ShapeEnabled = true;
     public Float3 ShapeForward = Float3.UnitY;
-    /// <summary>Use the Unity shape basis (+Z axis, XY circle) before shape rotation.</summary>
+    /// <summary>Use the imported shape basis (+Z axis, XY circle) before shape rotation.</summary>
     public bool ShapeUsesZAxis;
     public Float3 ShapePosition = Float3.Zero;
     public Float3 ShapeRotation = Float3.Zero; // Euler angles in degrees
@@ -112,7 +113,7 @@ public class EmissionModule : ParticleSystemModule
 
             BurstCycles.TryGetValue(i, out int fired);
             int cycles = Math.Max(1, burst.CycleCount);
-            // Native scheduling catches up repeats crossed by a frame. Imported Unity
+            // Native scheduling catches up repeats crossed by a frame. Imported
             // systems cap each burst entry at one repetition per simulation step.
             while (fired < cycles && time >= burst.Time + fired * burst.RepeatInterval)
             {
@@ -125,7 +126,7 @@ public class EmissionModule : ParticleSystemModule
                     fired = cycles;
                 if (UseUnityBurstScheduling)
                 {
-                    // Unity drops additional repeats crossed by this step. Advancing
+                    // Drops additional repeats crossed by this step. Advancing
                     // only by one would extend a short burst train into later frames.
                     if (burst.RepeatInterval > 0f)
                     {
@@ -247,7 +248,7 @@ public class EmissionModule : ParticleSystemModule
                 {
                     if (ShapeUsesZAxis)
                     {
-                        // Unity Cone emits from its base disk. Angle controls velocity
+                        // The cone emits from its base disk. Angle controls velocity
                         // spread, never the spawn radius: angle zero still has a full
                         // disk of parallel particles instead of collapsing to one line.
                         float diskAngle = random.NextSingle() * Math.Clamp(Arc, 0f, 360f) * (MathF.PI / 180f);

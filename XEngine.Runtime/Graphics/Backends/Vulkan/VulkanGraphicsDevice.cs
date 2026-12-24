@@ -265,6 +265,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
 
     internal Dictionary<uint, VkBufferResource> Buffers => _buffers;
     internal ulong UniformBufferOffsetAlignment { get; private set; } = 1;
+    internal uint MaxDynamicUniformBuffers { get; private set; }
     // Anisotropy is opt-in at logical-device creation time. Keep this at one until the
     // physical-device feature has been both reported and enabled.
     internal float MaxSamplerAnisotropy => Math.Min(MaxSupportedSamplerAnisotropy, 8f);
@@ -930,8 +931,8 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
 
         _frameAcquireConsumed = false;
         _frameBegun = true;
-        SubmitTimestampFrameStart(_currentFrame);
         StartFrameRecording();
+        RecordFrameStartTimestamps(_frameCmd, _currentFrame);
         if (!_swapchainImageInitialized[_currentImageIndex])
         {
             // Startup/hidden views may submit no color pass. Even those acquired images
@@ -963,20 +964,33 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             return;
         }
 
-        // Submit the frame's batched recording, then the terminal frame-end submit.
-        if (_frameCmdActive)
-            SubmitFrameRecording();
-
         // A frame fence covers rendering, not the presentation engine's semaphore wait.
         // Re-acquiring this IMAGE proves its previous present wait finished.
         var waitSem = _renderFinished[_currentImageIndex];
-        // The terminal submit writes the end timestamp after every render submission and signals
-        // the same presentation fence. If timestamps are unavailable it remains an empty submit.
-        SubmitFrameEnd(
-            _frameAcquireConsumed ? default : _imageAvailable[_currentFrame],
-            waitSem,
-            _inFlightFences[_currentFrame],
-            _currentFrame);
+        // Fast path (99.9% of frames): append the BottomOfPipe end timestamp directly into the
+        // active _frameCmd and submit ONCE with waitSemaphore + renderFinished + inFlightFence,
+        // eliminating 2 redundant vkQueueSubmits/frame and measuring true GPU-only execution time.
+        if (_frameCmdActive)
+        {
+            if (_timestampQueryPool.Handle != 0 && _timestampFrameSubmitted[_currentFrame])
+            {
+                _vk.CmdWriteTimestamp(_frameCmd, PipelineStageFlags.BottomOfPipeBit, _timestampQueryPool,
+                    (uint)(_currentFrame * TimestampQueriesPerFrame + 1));
+            }
+            SubmitFrameRecordingFinal(
+                _frameAcquireConsumed ? default : _imageAvailable[_currentFrame],
+                waitSem,
+                _inFlightFences[_currentFrame]);
+        }
+        else
+        {
+            // Degenerate fallback if a mid-frame path closed _frameCmd without reopening it.
+            SubmitFrameEnd(
+                _frameAcquireConsumed ? default : _imageAvailable[_currentFrame],
+                waitSem,
+                _inFlightFences[_currentFrame],
+                _currentFrame);
+        }
 
         var swapchain = _swapchain;
         uint imageIndex = _currentImageIndex;
@@ -1266,28 +1280,29 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         _frameCmdActive = true;
     }
 
-    /// <summary>Submit the recorded frame work without a fence; the caller's frame-end submit
-    /// signals the in-flight fence and FIFO ordering covers this recording.</summary>
-    private void SubmitFrameRecording()
+    /// <summary>Terminal single-submit path for the frame: closes _frameCmd and submits with
+    /// acquire wait (if not already consumed), present signal semaphore, and in-flight fence.</summary>
+    private void SubmitFrameRecordingFinal(Semaphore wait, Semaphore signal, Fence fence)
     {
         _frameCmdActive = false;
-        Check(_vk.EndCommandBuffer(_frameCmd), "vkEndCommandBuffer(frame)");
+        Check(_vk.EndCommandBuffer(_frameCmd), "vkEndCommandBuffer(frame final)");
 
-        bool waitForAcquire = HasSwapchain && !_frameAcquireConsumed;
-        Semaphore acquireSemaphore = waitForAcquire ? _imageAvailable[_currentFrame] : default;
-        PipelineStageFlags acquireStage = PipelineStageFlags.ColorAttachmentOutputBit;
+        bool hasWait = wait.Handle != 0;
+        PipelineStageFlags waitStage = PipelineStageFlags.ColorAttachmentOutputBit;
         VkCommandBuffer cmd = _frameCmd;
         var submit = new SubmitInfo
         {
             SType = StructureType.SubmitInfo,
-            WaitSemaphoreCount = waitForAcquire ? 1u : 0u,
-            PWaitSemaphores = waitForAcquire ? &acquireSemaphore : null,
-            PWaitDstStageMask = waitForAcquire ? &acquireStage : null,
+            WaitSemaphoreCount = hasWait ? 1u : 0u,
+            PWaitSemaphores = hasWait ? &wait : null,
+            PWaitDstStageMask = hasWait ? &waitStage : null,
             CommandBufferCount = 1,
             PCommandBuffers = &cmd,
+            SignalSemaphoreCount = 1,
+            PSignalSemaphores = &signal,
         };
-        CheckDeviceResult(_vk.QueueSubmit(_graphicsQueue, 1, &submit, default), "vkQueueSubmit(frame)");
-        if (waitForAcquire)
+        CheckDeviceResult(_vk.QueueSubmit(_graphicsQueue, 1, &submit, fence), "vkQueueSubmit(frame final)");
+        if (hasWait)
             _frameAcquireConsumed = true;
 
         _frameRecordingRetire[_currentFrame] = (_frameCmd, _frameCmdSamplers, _frameCmdBuffers, _frameCmdImages, _frameCmdFramebuffers);
@@ -1894,6 +1909,15 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
                 _vk.DestroyImageView(_device, res.AttachmentViews[i], null);
         }
         if (res.RenderPass.Handle != 0) _vk.DestroyRenderPass(_device, res.RenderPass, null);
+        if (res.ClearRenderPasses != null)
+        {
+            for (int i = 0; i < res.ClearRenderPasses.Length; i++)
+            {
+                if (res.ClearRenderPasses[i].Handle != 0)
+                    _vk.DestroyRenderPass(_device, res.ClearRenderPasses[i], null);
+            }
+            res.ClearRenderPasses = null;
+        }
     }
 
     internal void DestroyShader(VkShaderResource res)
@@ -1913,6 +1937,45 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         ShaderBindingLayout bindingLayout = variant.Bytecode?.BindingLayout ?? new ShaderBindingLayout();
         ShaderDescriptorLayoutPlan plan = ShaderDescriptorLayoutPlan.Create(bindingLayout);
         plan.EnsureSingleBindGroup(0);
+        // Promote uniform buffers to VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC so per-draw
+        // ObjectUniforms (and other arena-backed CBs) update via dynamic offsets without
+        // invalidating or reallocating VkDescriptorSets. Prioritize ObjectUniforms first.
+        bool[] isDynamicUniform = new bool[plan.Bindings.Length];
+        int dynamicLimit = (int)Math.Min(MaxDynamicUniformBuffers, 8u);
+        int dynamicCount = 0;
+        if (dynamicLimit > 0)
+        {
+            for (int i = 0; i < plan.Bindings.Length && dynamicCount < dynamicLimit; i++)
+            {
+                if (plan.Bindings[i].Slot.Kind == ShaderBindingKind.Buffer
+                    && plan.Bindings[i].Slot.Name == "ObjectUniforms")
+                {
+                    isDynamicUniform[i] = true;
+                    dynamicCount++;
+                }
+            }
+            for (int i = 0; i < plan.Bindings.Length && dynamicCount < dynamicLimit; i++)
+            {
+                if (!isDynamicUniform[i] && plan.Bindings[i].Slot.Kind == ShaderBindingKind.Buffer)
+                {
+                    isDynamicUniform[i] = true;
+                    dynamicCount++;
+                }
+            }
+        }
+        int[] dynamicOrder = dynamicCount == 0 ? [] : new int[dynamicCount];
+        if (dynamicCount > 0)
+        {
+            int cursor = 0;
+            for (int i = 0; i < plan.Bindings.Length; i++)
+            {
+                if (isDynamicUniform[i])
+                    dynamicOrder[cursor++] = i;
+            }
+            // Vulkan requires pDynamicOffsets ordered by ascending binding number.
+            Array.Sort(dynamicOrder, (a, b) => plan.Bindings[a].PhysicalBinding.CompareTo(plan.Bindings[b].PhysicalBinding));
+        }
+
         DescriptorSetLayoutBinding[] managedBindings = new DescriptorSetLayoutBinding[plan.Bindings.Length];
         for (int i = 0; i < plan.Bindings.Length; i++)
         {
@@ -1920,7 +1983,9 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             managedBindings[i] = new DescriptorSetLayoutBinding
             {
                 Binding = (uint)binding.PhysicalBinding,
-                DescriptorType = ToDescriptorType(binding.Slot.Kind),
+                DescriptorType = isDynamicUniform[i]
+                    ? DescriptorType.UniformBufferDynamic
+                    : ToDescriptorType(binding.Slot.Kind),
                 DescriptorCount = 1,
                 StageFlags = ToVkShaderStageFlags(binding.Slot.Stages),
             };
@@ -2002,6 +2067,8 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             Plan = plan,
             SamplerToTextureBindingIndex = samplerToTextureIndex,
             SamplerTextureNames = samplerTextureNames,
+            IsDynamicUniformBinding = isDynamicUniform,
+            DynamicUniformBindingOrder = dynamicOrder,
         };
         _shaderLayouts.Add(variant.Id, resource);
         return resource;
@@ -3293,9 +3360,10 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
 
     private DescriptorPool CreateDescriptorPool(string label)
     {
-        DescriptorPoolSize* sizes = stackalloc DescriptorPoolSize[3]
+        DescriptorPoolSize* sizes = stackalloc DescriptorPoolSize[4]
         {
             new() { Type = DescriptorType.UniformBuffer, DescriptorCount = DescriptorPoolCapacity },
+            new() { Type = DescriptorType.UniformBufferDynamic, DescriptorCount = DescriptorPoolCapacity },
             new() { Type = DescriptorType.SampledImage, DescriptorCount = DescriptorPoolCapacity },
             new() { Type = DescriptorType.Sampler, DescriptorCount = DescriptorPoolCapacity },
         };
@@ -3305,7 +3373,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             // No FreeDescriptorSetBit — sets are recycled via vkResetDescriptorPool in BeginFrame.
             Flags = DescriptorPoolCreateFlags.None,
             MaxSets = DescriptorPoolCapacity,
-            PoolSizeCount = 3,
+            PoolSizeCount = 4,
             PPoolSizes = sizes,
         };
         Check(_vk.CreateDescriptorPool(_device, &poolInfo, null, out DescriptorPool pool), $"vkCreateDescriptorPool({label})");
@@ -3839,6 +3907,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         _vk.GetPhysicalDeviceProperties(_physicalDevice, out PhysicalDeviceProperties props);
         _vk.GetPhysicalDeviceFeatures(_physicalDevice, out PhysicalDeviceFeatures features);
         UniformBufferOffsetAlignment = Math.Max(1ul, props.Limits.MinUniformBufferOffsetAlignment);
+        MaxDynamicUniformBuffers = props.Limits.MaxDescriptorSetUniformBuffersDynamic;
         string name = Marshal.PtrToStringAnsi((nint)props.DeviceName) ?? "Vulkan";
         string[] extensions = EnumerateDeviceExtensionNames();
         bool anisotropy = features.SamplerAnisotropy;
@@ -4412,14 +4481,11 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         framebuffers.Clear();
     }
 
-    private void SubmitTimestampFrameStart(int frameIndex)
+    private void RecordFrameStartTimestamps(VkCommandBuffer commandBuffer, int frameIndex)
     {
         if ((_timestampQueryPool.Handle == 0 && _occlusionQueryPool.Handle == 0) || !HasSwapchain)
             return;
 
-        VkCommandBuffer commandBuffer = _frameCommandBuffers[frameIndex];
-        Check(_vk.ResetCommandBuffer(commandBuffer, 0), "vkResetCommandBuffer(timestamp start)");
-        BeginOneTimeCommandBuffer(commandBuffer, "vkBeginCommandBuffer(timestamp start)");
         if (_timestampQueryPool.Handle != 0)
         {
             uint firstQuery = (uint)(frameIndex * TimestampQueriesPerFrame);
@@ -4433,15 +4499,6 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             _vk.CmdResetQueryPool(commandBuffer, _occlusionQueryPool,
                 (uint)(frameIndex * OcclusionSlotsPerFrame), OcclusionSlotsPerFrame);
         }
-        Check(_vk.EndCommandBuffer(commandBuffer), "vkEndCommandBuffer(timestamp start)");
-
-        var submit = new SubmitInfo
-        {
-            SType = StructureType.SubmitInfo,
-            CommandBufferCount = 1,
-            PCommandBuffers = &commandBuffer,
-        };
-        CheckDeviceResult(_vk.QueueSubmit(_graphicsQueue, 1, &submit, default), "vkQueueSubmit(timestamp start)");
         _timestampFrameSubmitted[frameIndex] = true;
         _timestampFrameIds[frameIndex] = ++_nextTimestampFrameId;
     }
@@ -4814,6 +4871,8 @@ internal sealed class VkFramebufferResource
     public GraphicsFrameBuffer? Owner;
     public Framebuffer Framebuffer;
     public RenderPass RenderPass;
+    /// <summary>Lazy LoadOp.Clear render-pass variants indexed by clearMask: 1=Color, 2=Depth, 4=Stencil.</summary>
+    public RenderPass[]? ClearRenderPasses;
     public uint Width;
     public uint Height;
     public Format ColorFormat;
@@ -4856,6 +4915,9 @@ internal sealed class VkShaderLayoutResource
     public ShaderDescriptorLayoutPlan Plan = null!;
     public int[] SamplerToTextureBindingIndex = [];
     public string[] SamplerTextureNames = [];
+    public bool[] IsDynamicUniformBinding = [];
+    /// <summary>Indices into <see cref="Plan"/>.Bindings for dynamic UBOs, sorted by ascending PhysicalBinding.</summary>
+    public int[] DynamicUniformBindingOrder = [];
 }
 
 internal sealed class VkShaderModuleResource

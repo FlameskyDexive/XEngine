@@ -37,7 +37,7 @@ public enum ModelBlendShapeNormalImportMode
     None = 2,
 }
 
-/// <summary>Face contribution when generating model normals. Unity's distinct
+/// <summary>Face contribution when generating model normals. The distinct
 /// legacy hard-edge algorithm (0) is not represented by these weighting formulas.</summary>
 public enum ModelNormalCalculationMode
 {
@@ -48,7 +48,7 @@ public enum ModelNormalCalculationMode
 }
 
 /// <summary>Supported tangent-stream policies. Null retains the original generation flag.
-/// Unity's legacy calculation algorithms (1 and 4) are separate unsupported policies.</summary>
+/// The legacy calculation algorithms (1 and 4) are separate unsupported policies.</summary>
 public enum ModelTangentImportMode
 {
     Import = 0,
@@ -135,8 +135,8 @@ public struct ModelImporterSettings
     /// the source vertex expansion. Near-equal normals or UV seams remain distinct.</summary>
     public bool WeldVertices = true;
 
-    /// <summary>Optional Unity-compatible model mesh optimization flags. Null preserves the
-    /// direct Runtime importer's existing behavior. New Editor meta opts in explicitly; legacy meta remains unchanged.</summary>
+    /// <summary>Optional model mesh optimization flags, compatible with imported model metadata.
+    /// Null preserves the direct Runtime importer's existing behavior. New Editor meta opts in explicitly; legacy meta remains unchanged.</summary>
     public ModelMeshOptimizationOptions? MeshOptimization;
 
     /// <summary>Optional output index-buffer width. Null preserves the direct Runtime importer's
@@ -148,15 +148,15 @@ public struct ModelImporterSettings
     public MeshCompressionLevel MeshCompression;
 
     /// <summary>Add a non-convex MeshCollider to each imported static MeshRenderer. Skinned
-    /// renderers are left unchanged, matching Unity ModelImporter.addCollider behavior.</summary>
+    /// renderers are left unchanged, matching the conventional addCollider import behavior.</summary>
     public bool GenerateColliders;
 
     /// <summary>Persist convex point-cloud collision data on imported Mesh assets. Null keeps
-    /// direct Runtime imports unchanged; Editor model imports read Unity-style model metadata.</summary>
+    /// direct Runtime imports unchanged; Editor model imports read imported model metadata.</summary>
     public bool? PreBakeConvexCollisionMesh;
 
     /// <summary>Persist filtered triangle-soup collision data on imported Mesh assets. Null keeps
-    /// direct Runtime imports unchanged; Editor model imports read Unity-style model metadata.</summary>
+    /// direct Runtime imports unchanged; Editor model imports read imported model metadata.</summary>
     public bool? PreBakeTriangleCollisionMesh;
 
     /// <summary>Import source cameras when the format parser exposes camera nodes. Editor model
@@ -176,7 +176,7 @@ public struct ModelImporterSettings
     public bool PreserveHierarchy;
 
     /// <summary>Import FBX visibility animation onto static/skinned renderer Enabled properties.
-    /// Direct Runtime imports default off; Editor model imports follow Unity and default on.</summary>
+    /// Direct Runtime imports default off; Editor model imports default on.</summary>
     public bool ImportVisibility;
 
     /// <summary>Flip V texture coordinate (some formats use top-left origin).</summary>
@@ -205,7 +205,7 @@ public struct ModelImporterSettings
     public IModelTextureResolver? TextureResolver;
 
     /// <summary>
-    /// Rig animation type from the model importer's meta (Unity Animation Type).
+    /// Rig animation type from the model importer's meta.
     /// 0 = Generic, 1 = Humanoid, 2 = Legacy. Default Generic.
     /// Generic/Humanoid attach <see cref="Animator"/>; Legacy attaches <see cref="AnimationComponent"/>.
     /// </summary>
@@ -266,11 +266,13 @@ public class ModelImporter
 
     private static ModelImportResult PostProcess(ModelImportResult result, ModelImporterSettings settings)
     {
+#if !XENGINE_PLAYER_RUNTIME
         // Lightmap UV2 generation lives in the runtime import path so the built-in default models
         // (parsed via this importer at runtime) get it too, not just editor-imported models.
         if (settings.GenerateLightmapUVs)
             for (int i = 0; i < result.Meshes.Count; i++)
                 LightmapUVGenerator.Generate(result.Meshes[i]);
+#endif
         if (settings.MeshOptimization is { } options && options != ModelMeshOptimizationOptions.None)
             for (int i = 0; i < result.Meshes.Count; i++)
                 ModelMeshOrderOptimizer.Optimize(result.Meshes[i], options);

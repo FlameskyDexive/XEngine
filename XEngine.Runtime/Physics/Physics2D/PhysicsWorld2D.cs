@@ -22,7 +22,7 @@ public sealed class PhysicsWorld2D
     public int SubstepCount = 4;
     public bool AutoSyncTransforms = true;
 
-    /// <summary>Global default for whether Physics2D queries hit trigger (sensor) colliders. Unity 2D default is true.</summary>
+    /// <summary>Global default for whether Physics2D queries hit trigger (sensor) colliders. Default is true.</summary>
     public bool QueriesHitTriggers = true;
 
     private B2WorldId _worldId;
@@ -669,7 +669,7 @@ public sealed class PhysicsWorld2D
 
     private int CopySortedRayHits(Span<RaycastHit2D> results)
     {
-        // Zero-alloc insertion sort by Fraction ascending (Unity RaycastAll parity).
+        // Zero-alloc insertion sort by Fraction ascending (RaycastAll result order parity).
         int n = _rayHits.Count;
         for (int i = 1; i < n; i++)
         {
@@ -1119,7 +1119,7 @@ public sealed class PhysicsWorld2D
 
         B2ContactData data = B2Contacts.b2Contact_GetData(contactId);
         // Box2D manifold.normal points from data.shapeIdA -> data.shapeIdB.
-        // Unity Collision2D.Normal points from OtherCollider -> Collider (so -normal for shapeA, +normal for shapeB).
+        // The reported Collision2D.Normal points from OtherCollider -> Collider (so -normal for shapeA, +normal for shapeB).
         bool flipped = !ShapeIdEquals(data.shapeIdA, shapeA);
         float sign = flipped ? 1f : -1f;
         Float2 normal = new(data.manifold.normal.X * sign, data.manifold.normal.Y * sign);

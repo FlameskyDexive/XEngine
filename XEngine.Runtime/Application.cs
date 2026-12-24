@@ -24,7 +24,7 @@ public enum ApplicationRuntimePlatform
 /// <summary>
 /// Provides global application state flags and standard engine path roots.
 ///
-/// Path semantics mirror Unity's Application API:
+/// The path members follow these conventions:
 /// <list type="bullet">
 /// <item><see cref="DataPath"/> - the directory of the running executable (standalone) or project
 /// root (editor).</item>

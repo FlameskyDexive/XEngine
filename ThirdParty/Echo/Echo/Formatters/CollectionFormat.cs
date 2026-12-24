@@ -2,11 +2,22 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System.Collections;
+using System.Collections.Concurrent;
+using System.Reflection;
 
 namespace XEngine.Echo.Formatters;
 
 internal sealed class CollectionFormat : ISerializationFormat
 {
+    private static readonly ConcurrentDictionary<Type, MethodInfo> _addMethodCache = new();
+
+    internal static void ClearCache() => _addMethodCache.Clear();
+
+    private static MethodInfo GetAddMethod(Type collectionType, Type elementType) =>
+        _addMethodCache.GetOrAdd(collectionType, t =>
+            t.GetMethod("Add", [elementType])
+            ?? typeof(ICollection<>).MakeGenericType(elementType).GetMethod("Add", [elementType])
+            ?? throw new InvalidOperationException($"Add({elementType}) method not found on collection type: {t}"));
     public bool CanHandle(Type type)
         => type.IsGenericType
         && typeof(IEnumerable).IsAssignableFrom(type)
@@ -37,13 +48,23 @@ internal sealed class CollectionFormat : ISerializationFormat
         // reference resolves, then fill it via Add.
         if (targetType.GetConstructor(Type.EmptyTypes) != null)
         {
-            dynamic collection = Activator.CreateInstance(targetType)!;
+            object collection = Activator.CreateInstance(targetType)!;
             CollectionReferences.Register(value, collection, context);
 
-            foreach (var tag in CollectionReferences.ListItems(value))
+            if (collection is IList list)
             {
-                var item = Serializer.Deserialize(tag, elementType, context);
-                collection.Add((dynamic)item);
+                foreach (var tag in CollectionReferences.ListItems(value))
+                    list.Add(Serializer.Deserialize(tag, elementType, context));
+            }
+            else
+            {
+                MethodInfo addMethod = GetAddMethod(targetType, elementType);
+                object?[] args = new object?[1];
+                foreach (var tag in CollectionReferences.ListItems(value))
+                {
+                    args[0] = Serializer.Deserialize(tag, elementType, context);
+                    addMethod.Invoke(collection, args);
+                }
             }
             return collection;
         }

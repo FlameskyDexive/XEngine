@@ -97,18 +97,14 @@ internal static class OpenGLProgramOperations
             return;
 
         uint shader = gl.CreateShader(shaderType);
-        Debug.Log("[XEngine] GL create-shader " + stageName + " src=" + source.Length);
         gl.ShaderSource(shader, source);
-        Debug.Log("[XEngine] GL shader-source " + stageName);
         gl.CompileShader(shader);
-        Debug.Log("[XEngine] GL compile-shader " + stageName);
 
         string info = ReadInfoLog(() =>
         {
             gl.GetShaderInfoLog(shader, out string log);
             return log;
         });
-        Debug.Log("[XEngine] GL infolog " + stageName + " len=" + info.Length);
         gl.GetShader(shader, ShaderParameterName.CompileStatus, out int statusCode);
         if (statusCode != 1)
         {

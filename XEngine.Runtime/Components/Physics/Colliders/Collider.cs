@@ -39,7 +39,7 @@ public abstract class Collider : MonoBehaviour
     /// <summary>
     /// Clamps the magnitude of one transform-scale axis rather than its value, so a mirrored (negative)
     /// axis stays mirrored instead of flipping to a tiny positive one, and a zero axis degrades to the
-    /// minimum instead of producing a degenerate shape (upstream 0e9dac4a — negative-scale colliders).
+    /// minimum instead of producing a degenerate shape for negative-scale colliders.
     /// </summary>
     protected static float ClampScale(float value)
         => value <= -MinScale || value >= MinScale ? value : value < 0.0f ? -MinScale : MinScale;
@@ -59,13 +59,13 @@ public abstract class Collider : MonoBehaviour
 
     /// <summary>
     /// When true the collider reports overlaps but generates no contacts, so nothing collides with
-    /// it physically. Matches Unity's <c>Collider.isTrigger</c>.
+    /// it physically.
     /// </summary>
     [SerializeField] private bool isTrigger;
 
     /// <summary>
     /// When true the collider reports overlaps but generates no contacts, so nothing collides with
-    /// it physically. Matches Unity's <c>Collider.isTrigger</c>.
+    /// it physically.
     /// </summary>
     public bool IsTrigger
     {
@@ -80,8 +80,7 @@ public abstract class Collider : MonoBehaviour
     }
 
     /// <summary>
-    /// Friction and bounciness for this collider's surface. Matches Unity's
-    /// <c>Collider.sharedMaterial</c>.
+    /// Friction and bounciness for this collider's surface, shared across all instances.
     /// </summary>
     [SerializeField] private AssetRef<PhysicsMaterial> sharedMaterial;
 
@@ -190,13 +189,11 @@ public abstract class Collider : MonoBehaviour
 
     /// <summary>
     /// The <see cref="Rigidbody3D"/> this collider belongs to, or null when it is static geometry.
-    /// Matches Unity's <c>Collider.attachedRigidbody</c>.
     /// </summary>
     public Rigidbody3D AttachedRigidbody => _attachedRigidbody3D;
 
     /// <summary>
     /// The world-space axis-aligned bounding box enclosing this collider, as the broad phase sees it.
-    /// Matches Unity's <c>Collider.bounds</c>.
     /// </summary>
     /// <remarks>
     /// Empty (a degenerate box at the origin) while the collider is not registered with a physics

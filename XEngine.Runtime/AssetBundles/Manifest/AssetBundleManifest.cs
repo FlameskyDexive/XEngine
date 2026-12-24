@@ -7,7 +7,7 @@ using System.Collections.Generic;
 namespace XEngine.Runtime.AssetBundles;
 
 /// <summary>
-/// A Unity-5-style dependency-query wrapper over a <see cref="PackageManifest"/>. Exposes the
+/// A dependency-query wrapper over a <see cref="PackageManifest"/>. Exposes the
 /// GetAllDependencies / GetDirectDependencies / hash / crc API that game code and the loader layer
 /// expect, so callers do not need to know about manifest internals.
 /// </summary>

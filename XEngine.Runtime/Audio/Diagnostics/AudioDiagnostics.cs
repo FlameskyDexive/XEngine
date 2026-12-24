@@ -89,7 +89,7 @@ public static class AudioAnalysis
 }
 
 /// <summary>
-/// Records interleaved device output for acceptance evidence. Subscribe <see cref="DeviceHandler"/>
+/// Records interleaved device output for acceptance evidence. Subscribe <see cref="DeviceDataEvent"/>
 /// to <see cref="AudioContext.DataProcess"/>, call <see cref="Begin"/> before the window of interest
 /// and <see cref="End"/> after; the accumulated PCM can then be written as a 16-bit WAV and analyzed.
 /// Capture copies are confined to explicit recording windows, so steady-state operation stays free of

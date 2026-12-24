@@ -172,8 +172,12 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         ActiveSceneViewEditor?.OnDeactivate();
         ActiveSceneViewEditor = null;
         ActiveSceneViewTarget = null;
+        Runtime.UI.UIGizmos.SuppressedRectGizmoTarget = null;
     }
     private Gizmo.TransformGizmoMode _gizmoMode = Gizmo.TransformGizmoMode.Translate;
+    private bool _rectToolActive;
+    internal bool IsRectToolActive => _rectToolActive;
+    public static bool ActiveIsRectTool => ActiveInstance?._rectToolActive == true;
     private Rect _viewportAbsoluteRect; // Cached absolute screen rect from layout
     private bool _gizmoActive; // Whether the gizmo should draw (selection exists)
 
@@ -192,6 +196,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     private bool _hasPendingPose;
     private Float3 _pendingPos;
     private float _pendingYaw, _pendingPitch;
+    private bool _pendingFrameSelection;
 
     public override void OnGUI(Paper paper, float width, float height)
     {
@@ -239,6 +244,13 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         BuildOverlays();
         ApplySettings();
 
+        if (_pendingFrameSelection)
+        {
+            _pendingFrameSelection = false;
+            _editorCamera.FocusSelection();
+            InvalidateRender();
+        }
+
         using (paper.Column("sv_root").Size(width, height).Enter())
         {
             // Unity's View Options, Draw Modes, Grid and Tool Settings groups are all dockable
@@ -249,8 +261,12 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         }
     }
 
-    /// <summary>Invalidate the cached scene render (toolbar and overlays call this after a change).</summary>
-    internal void InvalidateRender() => _renderSchedule.Invalidate();
+    /// <summary>Invalidate the cached scene render and camera preview (toolbar and overlays call this after a change).</summary>
+    internal void InvalidateRender()
+    {
+        _renderSchedule.Invalidate();
+        _cameraPreviewSchedule.Invalidate();
+    }
 
     /// <summary>Shared per-view background toggle used by the FX menu and view manipulator.</summary>
     internal void ToggleShowBackground()
@@ -260,10 +276,30 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     }
 
     /// <summary>Frame the current selection in the active Scene view, including overlay UI.</summary>
-    public static void FrameActiveSelection()
+    public static void FrameActiveSelection(bool focusPanel = false)
     {
+        if (focusPanel)
+            EditorApplication.Instance?.FocusPanel(typeof(SceneViewPanel));
+
+        SceneViewPanel? target = ActiveInstance
+            ?? EditorApplication.Instance?.FindOpenPanel(typeof(SceneViewPanel)) as SceneViewPanel
+            ?? (s_openPanels.Count > 0 ? s_openPanels[0] : null);
+        if (target != null)
+        {
+            if (target._editorCamera != null)
+            {
+                target.ApplySettings();
+                target._editorCamera.FocusSelection();
+                target.InvalidateRender();
+            }
+            else
+            {
+                target._pendingFrameSelection = true;
+            }
+            return;
+        }
+
         ActiveCamera?.FocusSelection();
-        ActiveInstance?.InvalidateRender();
     }
 
     internal EditorCamera? Camera => _editorCamera;
@@ -289,18 +325,16 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             : CameraClearFlags.SolidColor;
         if (!_settings.ShowBackground)
             _editorCamera.Camera.ClearColor = new XEngine.Vector.Color(0.22f, 0.22f, 0.22f, 1f);
-        if (_settings.Is2D)
-            _editorCamera.SetOrthographic(true);
-        else
-            _editorCamera.SetProjectionOrthographic(_settings.ViewOrthographic);
+        _editorCamera.Set2DMode(_settings.Is2D, _settings.ViewOrthographic);
     }
 
     private EditorGridParameters CreateGridParameters()
     {
+        EditorGridAxis? axisOverride = _settings.Is2D ? EditorGridAxis.Z : null;
         if (!TryGetTransformGizmoPivot(out _, out Float3 pivot))
-            return _settings.CreateGridParameters(Float3.Zero, hasHandle: false);
+            return _settings.CreateGridParameters(Float3.Zero, hasHandle: false, axisOverride);
 
-        return _settings.CreateGridParameters(pivot, hasHandle: true);
+        return _settings.CreateGridParameters(pivot, hasHandle: true, axisOverride);
     }
 
     /// <summary>
@@ -321,7 +355,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             if (selection[i] is not GameObject go) continue;
             first ??= go;
             activeIsSelected |= ReferenceEquals(active, go);
-            sum += go.Transform.Position;
+            sum += GetObjectGizmoPosition(go);
             count++;
         }
 
@@ -333,7 +367,46 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         }
 
         anchor = activeIsSelected ? active! : first;
-        pivot = _settings.Pivot == PivotMode.Center ? sum / count : anchor.Transform.Position;
+        pivot = _settings.Pivot == PivotMode.Center ? sum / count : GetObjectGizmoPosition(anchor);
+        return true;
+    }
+
+    private static Float3 GetObjectGizmoPosition(GameObject go)
+    {
+        if (TryResolveUiParentToWorld(go, out GameCanvas canvas, out RectTransform rt, out _))
+        {
+            canvas.RebuildIfDirty();
+            Float4x4 itemModel = canvas.CanvasToWorld * canvas.BuildRectModel(rt);
+            return Float4x4.TransformPoint(Float3.Zero, itemModel);
+        }
+        return go.Transform.Position;
+    }
+
+    private static bool TryResolveUiParentToWorld(GameObject go, out GameCanvas canvas, out RectTransform rt, out Float4x4 parentToWorld)
+    {
+        canvas = null!;
+        rt = null!;
+        parentToWorld = Float4x4.Identity;
+        if (go.RectTransform is not { } rect) return false;
+        GameCanvas? owner = go.GetComponentInParent<GameCanvas>(includeSelf: true);
+        if (owner == null || ReferenceEquals(go, owner.GameObject)) return false;
+
+        canvas = owner;
+        rt = rect;
+        GameObject? parentGo = go.Parent;
+        if (parentGo != null && !ReferenceEquals(parentGo, owner.GameObject) && parentGo.RectTransform is { } prt)
+        {
+            Rect pcr = prt.ComputedRect;
+            Float2 pp = prt.Pivot;
+            float pPivotX = pcr.Min.X + pp.X * pcr.Size.X;
+            float pPivotY = pcr.Min.Y + pp.Y * pcr.Size.Y;
+            Float4x4 parentModel = owner.BuildRectModel(prt);
+            parentToWorld = owner.CanvasToWorld * (parentModel * Float4x4.CreateTranslation(new Float3(-pPivotX, -pPivotY, 0f)));
+        }
+        else
+        {
+            parentToWorld = owner.CanvasToWorld;
+        }
         return true;
     }
 
@@ -446,6 +519,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             Corner = OverlayCorner.BottomRight,
             Offset = new Float2(12, 12),
             Width = CameraPreviewFrameSize.X,
+            Collapsed = true,
             IconDraw = SceneViewIcons.Camera,
             ContextMenu = menu => menu.Toggle(Loc.Get("overlay.match_game_aspect"),
                 () => _previewMatchGameAspect = !_previewMatchGameAspect, () => _previewMatchGameAspect),
@@ -457,13 +531,15 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     // The active scene-view editor may replace the default gizmo-mode buttons with its own toolbar.
     private void DrawToolsOverlay(Paper paper, Scribe.FontFile font) => DrawToolsContent(paper, font, false);
 
-    internal SceneTransformToolIcon CurrentToolIcon => _gizmoMode switch
-    {
-        Gizmo.TransformGizmoMode.Rotate => SceneTransformToolIcon.Rotate,
-        Gizmo.TransformGizmoMode.ScaleAll => SceneTransformToolIcon.Scale,
-        Gizmo.TransformGizmoMode.Universal => SceneTransformToolIcon.Transform,
-        _ => SceneTransformToolIcon.Move,
-    };
+    internal SceneTransformToolIcon CurrentToolIcon => _rectToolActive
+        ? SceneTransformToolIcon.Rect
+        : _gizmoMode switch
+        {
+            Gizmo.TransformGizmoMode.Rotate => SceneTransformToolIcon.Rotate,
+            Gizmo.TransformGizmoMode.ScaleAll => SceneTransformToolIcon.Scale,
+            Gizmo.TransformGizmoMode.Universal => SceneTransformToolIcon.Transform,
+            _ => SceneTransformToolIcon.Move,
+        };
 
     internal void DrawToolsContent(Paper paper, Scribe.FontFile font, bool horizontal)
     {
@@ -608,20 +684,31 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     private void DrawDefaultToolbar(Paper paper, Scribe.FontFile font, bool horizontal = false)
     {
         var chrome = EditorTheme.SceneViewChrome;
-        Tool("sv_move_btn", SceneTransformToolIcon.Move, Gizmo.TransformGizmoMode.Translate, true, false);
-        Tool("sv_rotate_btn", SceneTransformToolIcon.Rotate, Gizmo.TransformGizmoMode.Rotate, false, false);
-        Tool("sv_scale_btn", SceneTransformToolIcon.Scale, Gizmo.TransformGizmoMode.ScaleAll, false, false);
-        Tool("sv_universal_btn", SceneTransformToolIcon.Transform, Gizmo.TransformGizmoMode.Universal, false, true);
+        Tool("sv_move_btn", SceneTransformToolIcon.Move, !_rectToolActive && _gizmoMode == Gizmo.TransformGizmoMode.Translate,
+            (panel: this, mode: Gizmo.TransformGizmoMode.Translate), static (s, _) => s.panel.SetGizmoMode(s.mode), true, false);
+        Tool("sv_rotate_btn", SceneTransformToolIcon.Rotate, !_rectToolActive && _gizmoMode == Gizmo.TransformGizmoMode.Rotate,
+            (panel: this, mode: Gizmo.TransformGizmoMode.Rotate), static (s, _) => s.panel.SetGizmoMode(s.mode), false, false);
+        Tool("sv_scale_btn", SceneTransformToolIcon.Scale, !_rectToolActive && _gizmoMode == Gizmo.TransformGizmoMode.ScaleAll,
+            (panel: this, mode: Gizmo.TransformGizmoMode.ScaleAll), static (s, _) => s.panel.SetGizmoMode(s.mode), false, false);
+        Tool("sv_rect_btn", SceneTransformToolIcon.Rect, _rectToolActive,
+            (panel: this, mode: Gizmo.TransformGizmoMode.Translate), static (s, _) => s.panel.SetRectTool(), false, false);
+        Tool("sv_universal_btn", SceneTransformToolIcon.Transform, !_rectToolActive && _gizmoMode == Gizmo.TransformGizmoMode.Universal,
+            (panel: this, mode: Gizmo.TransformGizmoMode.Universal), static (s, _) => s.panel.SetGizmoMode(s.mode), false, true);
 
-        void Tool(string id, SceneTransformToolIcon icon, Gizmo.TransformGizmoMode mode, bool first, bool last)
+        void Tool(string id, SceneTransformToolIcon icon, bool active,
+            (SceneViewPanel panel, Gizmo.TransformGizmoMode mode) state,
+            Action<(SceneViewPanel panel, Gizmo.TransformGizmoMode mode), PaperUI.Events.ClickEvent> onClick,
+            bool first, bool last)
         {
-            bool active = _gizmoMode == mode;
+            Color iconTint = active
+                ? (EditorTheme.IsLight ? EditorTheme.Ink500 : Color.White)
+                : EditorTheme.Ink300;
             var button = paper.Box(id).Size(horizontal ? 32 : 37, chrome.ControlHeight)
                 .BackgroundColor(active ? chrome.ButtonChecked : chrome.ButtonNormal)
                 .Hovered.BackgroundColor(active ? chrome.ButtonCheckedHover : chrome.ButtonHover).End()
                 .Icon(paper, SceneTransformToolIcons.Get(icon, active, paper.DpiScale),
-                    active ? EditorTheme.Accent : EditorTheme.Ink300, size: 16)
-                .OnClick((panel: this, mode), static (state, _) => state.panel.SetGizmoMode(state.mode));
+                    iconTint, size: 16)
+                .OnClick(state, onClick);
             if (horizontal)
             {
                 if (first) button.RoundedLeft(2);
@@ -724,6 +811,18 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             if (!sceneEditorConsumedInput && !sceneEditorSuppressesGizmo)
                 gizmoMoved = UpdateTransformGizmo(paper, scene, width, height);
 
+            // Re-project UI Rect Tool handles AFTER camera navigation & gizmo transforms so the
+            // screen-space blue outline and 4 corner dots stay locked to the rendered UI with 0 lag.
+            if (activeSceneEditor is UISceneEditor uiOverlayEditor && _editorCamera.Camera is { } overlayCam)
+            {
+                uiOverlayEditor.RefreshOverlay(overlayCam, new Rect(0, 0, width, height));
+                Runtime.UI.UIGizmos.SuppressedRectGizmoTarget = uiOverlayEditor.ActiveOverlayTarget;
+            }
+            else
+            {
+                Runtime.UI.UIGizmos.SuppressedRectGizmoTarget = null;
+            }
+
             // Refresh after transform input so nearest-plane mode follows the active handle now.
             _editorCamera.EditorGrid = CreateGridParameters();
 
@@ -733,24 +832,18 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             if (sceneEditorConsumedInput || (activeSceneEditor != null && isHovered))
                 _renderSchedule.Invalidate();
 
-            // Play mode repaints the Scene View every frame, exactly like the Game View. Gameplay
-            // (animation, physics, Spine skeletons) advances without touching scene ChangeVersion,
-            // selection or the editor camera pose, so the cached RT would otherwise freeze on the
-            // frame play started and keep showing a static pose. Unity keeps the Scene View live.
-            // On-demand rendering off (default) likewise keeps the cached RT re-rendering every
-            // presented frame so Inspector edits are visible immediately.
-            // GameView is the primary Play-mode surface. Rendering a second full SceneView
-            // pipeline in the background doubles camera, shadow and post-process work while the
-            // user is judging GameView performance. Keep the cached SceneView image visible and
-            // resume live SceneView rendering as soon as GameView is closed.
-            bool pauseForGameViewPlay = Runtime.Application.IsPlaying
-                && GameViewPanel.ActiveInstance != null;
+            // Play mode repaints the Scene View every frame when Scene is the visible view.
+            // When GameView is *concurrently* visible side-by-side during Play mode, avoid doubling
+            // background continuous renders while still honoring explicit edits, selection changes,
+            // camera movement, 2D toggles, and Hierarchy double-click framing.
+            bool pauseContinuousForGameView = Runtime.Application.IsPlaying
+                && GameViewPanel.IsPaintedRecently;
             bool windowFocused = EditorApplication.Instance?.IsWindowGroupActive ?? Window.IsFocused;
-            bool continuous = Runtime.Application.IsPlaying
+            bool continuous = !pauseContinuousForGameView && (Runtime.Application.IsPlaying
                 || !EditorSettings.Instance.OnDemandRendering
-                || IsAlwaysRefreshActive(windowFocused);
+                || IsAlwaysRefreshActive(windowFocused));
             long sceneVersion = EditorSceneManager.ChangeVersion ^ ((long)scene.StructureVersion << 24);
-            bool scheduled = !pauseForGameViewPlay && _renderSchedule.ShouldRender(
+            bool scheduled = _renderSchedule.ShouldRender(
                 continuous,
                 scene,
                 sceneVersion,
@@ -759,7 +852,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 (int)rtHeight,
                 Selection.ChangeVersion + ((long)_editorCamera.PoseVersion << 20));
             dueForRender = EditorViewportRenderGate.ShouldRender(
-                panelVisible: !pauseForGameViewPlay,
+                panelVisible: true,
                 hostVisible: Window.IsVisible,
                 width: (int)rtWidth,
                 height: (int)rtHeight,
@@ -955,6 +1048,8 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                     SetGizmoMode(Gizmo.TransformGizmoMode.Rotate);
                 else if (ShortcutManager.IsPressed("Scene/ToolScale"))
                     SetGizmoMode(Gizmo.TransformGizmoMode.ScaleAll);
+                else if (ShortcutManager.IsPressed("Scene/ToolRect"))
+                    SetRectTool();
                 else if (ShortcutManager.IsPressed("Scene/ToolUniversal"))
                     SetGizmoMode(Gizmo.TransformGizmoMode.Universal);
             }
@@ -1074,10 +1169,13 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         Scene? previewScene = camera.GameObject?.Scene;
         bool continuous = Runtime.Application.IsPlaying
             || (!deferContinuousWhileNavigating && !EditorSettings.Instance.OnDemandRendering);
+        long previewSceneVersion = previewScene != null
+            ? EditorSceneManager.ChangeVersion ^ ((long)previewScene.StructureVersion << 24)
+            : EditorSceneManager.ChangeVersion;
         bool previewDue = previewScene != null && _cameraPreviewSchedule.ShouldRender(
             continuous,
             previewScene,
-            EditorSceneManager.ChangeVersion,
+            previewSceneVersion,
             QualitySettings.Version,
             previewWidth,
             previewHeight,
@@ -1636,7 +1734,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 Float3 halfExtents = (max - min) * 0.5f;
                 Debug.DrawWireCube(center, halfExtents, col);
             }
-            else
+            else if (go.RectTransform == null || go.GetComponentInParent<GameCanvas>(includeSelf: true) == null)
             {
                 Float3 pos = go.Transform.Position;
                 float s = 0.3f;
@@ -1686,8 +1784,16 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     private void SetGizmoMode(Gizmo.TransformGizmoMode mode)
     {
         StopTransformDrag();
+        _rectToolActive = false;
         _gizmoMode = mode;
         _transformGizmo?.SetMode(mode);
+        _renderSchedule.Invalidate();
+    }
+
+    private void SetRectTool()
+    {
+        StopTransformDrag();
+        _rectToolActive = true;
         _renderSchedule.Invalidate();
     }
 
@@ -1756,8 +1862,27 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             // Apply translation
             if (r.TranslationDelta.HasValue)
             {
+                Float3 worldDelta = r.TranslationDelta.Value;
                 foreach (var go in Selection.GetSelected<GameObject>())
-                    go.Transform.Position += r.TranslationDelta.Value;
+                {
+                    if (TryResolveUiParentToWorld(go, out GameCanvas uiCanvas, out RectTransform uiRt, out Float4x4 parentToWorld))
+                    {
+                        uiCanvas.RebuildIfDirty();
+                        Float4x4 inv = parentToWorld.Invert();
+                        Float3 localDelta = Float4x4.TransformPoint(worldDelta, inv) - Float4x4.TransformPoint(Float3.Zero, inv);
+                        uiRt.AnchoredPosition += new Float2(localDelta.X, localDelta.Y);
+                        if (MathF.Abs(localDelta.Z) > 1e-6f)
+                        {
+                            Float3 lp = uiRt.LocalPosition;
+                            uiRt.LocalPosition = new Float3(lp.X, lp.Y, lp.Z + localDelta.Z);
+                            uiRt.MarkLayoutDirty();
+                        }
+                    }
+                    else
+                    {
+                        go.Transform.Position += worldDelta;
+                    }
+                }
 
                 // V vertex snapping: pull the selection so the gizmo center lands on the mesh
                 // vertex of an unselected object nearest to the cursor (Unity's V snap, simplified
@@ -1768,9 +1893,12 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                         scene, cam, mouseLocal, new Float2(width, height), 25f);
                     if (target.HasValue)
                     {
-                        Float3 snapOffset = target.Value - (center + r.TranslationDelta.Value);
+                        Float3 snapOffset = target.Value - (center + worldDelta);
                         foreach (var go in Selection.GetSelected<GameObject>())
-                            go.Transform.Position += snapOffset;
+                        {
+                            if (go.RectTransform == null)
+                                go.Transform.Position += snapOffset;
+                        }
                     }
                 }
             }
@@ -1784,14 +1912,27 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 bool aroundCenter = _settings.Pivot == PivotMode.Center;
                 foreach (var go in Selection.GetSelected<GameObject>())
                 {
-                    if (aroundCenter)
-                        go.Transform.Position = center + rotDelta * (go.Transform.Position - center);
-                    go.Transform.Rotation = rotDelta * go.Transform.Rotation;
+                    if (go.RectTransform is { } uiRt)
+                    {
+                        uiRt.LocalRotation = rotDelta * uiRt.LocalRotation;
+                        uiRt.MarkLayoutDirty();
+                    }
+                    else
+                    {
+                        if (aroundCenter)
+                            go.Transform.Position = center + rotDelta * (go.Transform.Position - center);
+                        go.Transform.Rotation = rotDelta * go.Transform.Rotation;
+                    }
                 }
             }
 
             // Apply scale; Center pivot also scales the offsets from the shared center.
             ApplyScaleResult(r, center);
+            if (r.Scale.HasValue)
+            {
+                foreach (var go in Selection.GetSelected<GameObject>())
+                    go.RectTransform?.MarkLayoutDirty();
+            }
 
             EditorSceneManager.MarkDirty();
             _renderSchedule.Invalidate();
@@ -1890,7 +2031,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     private void DrawViewManipulator(Paper paper, Scribe.FontFile font, float width, float height)
     {
-        if (_editorCamera == null) return;
+        if (_editorCamera == null || _settings.Is2D) return;
 
         _viewManipulator ??= new Gizmo.ViewManipulatorGizmo();
 

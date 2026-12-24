@@ -5,13 +5,19 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
+using System.Linq;
+
+using XEngine.Editor.AssetBundles.PlatformVariants;
+using XEngine.Editor.Build.Ios;
 using XEngine.Editor.Build.Profiles;
 using XEngine.Editor.Build.Web;
+using XEngine.Editor.Importers;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Build;
 using XEngine.Editor.Projects.Settings;
 using XEngine.Editor.Theming;
 using XEngine.Runtime;
+using XEngine.Runtime.RHI;
 
 namespace XEngine.Editor.Build;
 
@@ -95,19 +101,93 @@ public class WebBuildPipeline : BuildPipeline
                 ? context.GetPlatformProfile<WebBuildProfile>(GetType())
                 : settings.GetProfile<WebBuildProfile>(GetType());
             ResolvedBuildOptions options = context?.Options ?? ResolvedBuildOptions.From(settings, outputDirectory);
+
+            Guid defaultSceneGuid = Guid.Empty;
+            string? stagedAssetPayload = null;
+            IReadOnlyList<WebManagedAssemblyInput> userAssemblies = Array.Empty<WebManagedAssemblyInput>();
+            IReadOnlyList<WebManagedTypeRoot> typeRoots = Array.Empty<WebManagedTypeRoot>();
+
+            if (context != null && EditorAssetBackend.Instance != null)
+            {
+                progress?.Log("[Web] Collecting user scripts, scenes, assets, and offline WebGL2 shaders...", 0.1f);
+                userAssemblies = WebManagedDependencyCollector.Collect(context.Project);
+                AssetCollector.CollectionResult assets = CollectAssets(
+                    context,
+                    progress,
+                    assetBundleOnly: options.PackagingMode == AssetPackagingMode.AssetBundle);
+
+                for (int i = 0; i < options.Scenes.Count; i++)
+                {
+                    if (options.Scenes[i].Enabled && options.Scenes[i].SceneGuid != Guid.Empty)
+                    {
+                        defaultSceneGuid = options.Scenes[i].SceneGuid;
+                        break;
+                    }
+                }
+
+                // Collect trim roots for user/runtime serialized types referenced by scenes & prefabs.
+                var iosCompatAssemblies = new List<IosManagedAssemblyInput>(userAssemblies.Count + 1)
+                {
+                    new("XEngine.Runtime", typeof(EngineObject).Assembly.Location, "engine-runtime", "Web Runtime root"),
+                };
+                for (int i = 0; i < userAssemblies.Count; i++)
+                    iosCompatAssemblies.Add(new(userAssemblies[i].Name, userAssemblies[i].SourcePath, userAssemblies[i].Role, "Web user assembly"));
+                IosManagedTypeRootCollection collectedRoots = IosManagedTypeRootCollector.Collect(assets, iosCompatAssemblies);
+                var mappedRoots = new List<WebManagedTypeRoot>(collectedRoots.Types.Count);
+                for (int i = 0; i < collectedRoots.Types.Count; i++)
+                    mappedRoots.Add(new WebManagedTypeRoot(collectedRoots.Types[i].AssemblyName, collectedRoots.Types[i].TypeName));
+                typeRoots = mappedRoots;
+
+                stagedAssetPayload = PrepareWebAssetPayload(context, profile, assets, defaultSceneGuid, progress);
+            }
+
             WebPlayerProjectLayout layout = await WebPlayerProjectGenerator.GenerateAsync(
                     exportRoot,
-                    CreateOptions(profile),
+                    CreateOptions(profile, options.PackagingMode, defaultSceneGuid, userAssemblies, typeRoots),
                     cancellation)
                 .ConfigureAwait(false);
 
-            progress?.Log("[Web] Player sources written to " + layout.RootDirectory, 0.5f);
+            progress?.Log("[Web] Player sources written to " + layout.RootDirectory, 0.45f);
+
+            if (profile.OutputMode == WebOutputMode.ExportProject)
+            {
+                if (stagedAssetPayload != null)
+                {
+                    if (profile.SubTarget != WebSubTarget.Douyin)
+                    {
+                        WebAssetPackager.DistributePayload(
+                            stagedAssetPayload,
+                            Path.Combine(layout.RootDirectory, "wechat", "cdn"),
+                            Path.Combine(layout.RootDirectory, "cdn-remote"),
+                            profile.AssetDeliveryMode,
+                            profile.CdnBaseUrl);
+                    }
+                    if (profile.SubTarget != WebSubTarget.WeChat)
+                    {
+                        WebAssetPackager.DistributePayload(
+                            stagedAssetPayload,
+                            Path.Combine(layout.RootDirectory, "douyin", "cdn"),
+                            Path.Combine(layout.RootDirectory, "cdn-remote"),
+                            profile.AssetDeliveryMode,
+                            profile.CdnBaseUrl);
+                    }
+                }
+                WebPublishPlanner.WriteRuntimeBaseline(layout.RootDirectory);
+                progress?.Log("[Web] Exported relocatable project (ExportProject mode, skipped dotnet publish).", 0.95f);
+                return new BuildResult
+                {
+                    Success = true,
+                    OutputPath = layout.RootDirectory,
+                    Log = "Exported Web player project to " + layout.RootDirectory + " (" + profile.SubTarget + ")",
+                    Duration = stopwatch.Elapsed,
+                };
+            }
 
             WebPublishPlan publish = WebPublishPlanner.Create(
                 layout.ProjectPath,
                 layout.RootDirectory,
                 options.Config);
-            progress?.Log("[Web] Publishing browser-wasm (wasm-tools, IsBrowserTarget=true)...", 0.7f);
+            progress?.Log("[Web] Publishing browser-wasm (wasm-tools, IsBrowserTarget=true)...", 0.65f);
             await WebPublishPlanner.RunAsync(publish, cancellation).ConfigureAwait(false);
 
             string framework = Path.Combine(publish.WwwRootDirectory, "_framework");
@@ -121,11 +201,62 @@ public class WebBuildPipeline : BuildPipeline
 
             WebPublishPlanner.WriteStableFrameworkAliases(framework);
             string wechatDirectory = Path.Combine(layout.RootDirectory, "wechat");
-            if (Directory.Exists(wechatDirectory))
-                WeChatMiniGamePackager.Pack(framework, wechatDirectory);
+            if (Directory.Exists(wechatDirectory) && profile.SubTarget != WebSubTarget.Douyin)
+            {
+                MiniGamePackager.Pack(
+                    framework,
+                    wechatDirectory,
+                    new MiniGamePackOptions(
+                        MiniGamePlatformKind.WeChat,
+                        PreferBrotliOnly: profile.UseBrotliWasmOnly,
+                        DeviceOrientation: profile.DeviceOrientation,
+                        EnableIOSHighPerformanceMode: profile.EnableIOSHighPerformanceMode,
+                        CdnBaseUrl: profile.CdnBaseUrl));
+                if (stagedAssetPayload != null)
+                {
+                    WebAssetPackager.DistributePayload(
+                        stagedAssetPayload,
+                        Path.Combine(wechatDirectory, "cdn"),
+                        Path.Combine(layout.RootDirectory, "cdn-remote"),
+                        profile.AssetDeliveryMode,
+                        profile.CdnBaseUrl);
+                }
+            }
             string douyinDirectory = Path.Combine(layout.RootDirectory, "douyin");
-            if (Directory.Exists(douyinDirectory))
-                WebPublishPlanner.CopyDouyinRuntimeAliases(framework, douyinDirectory);
+            if (Directory.Exists(douyinDirectory) && profile.SubTarget != WebSubTarget.WeChat)
+            {
+                MiniGamePackager.Pack(
+                    framework,
+                    douyinDirectory,
+                    new MiniGamePackOptions(
+                        MiniGamePlatformKind.Douyin,
+                        PreferBrotliOnly: profile.UseBrotliWasmOnly,
+                        DeviceOrientation: profile.DeviceOrientation,
+                        EnableIOSHighPerformanceMode: profile.EnableIOSHighPerformanceMode,
+                        CdnBaseUrl: profile.CdnBaseUrl));
+                if (stagedAssetPayload != null)
+                {
+                    WebAssetPackager.DistributePayload(
+                        stagedAssetPayload,
+                        Path.Combine(douyinDirectory, "cdn"),
+                        Path.Combine(layout.RootDirectory, "cdn-remote"),
+                        profile.AssetDeliveryMode,
+                        profile.CdnBaseUrl);
+                }
+            }
+            if (stagedAssetPayload != null && profile.SubTarget == WebSubTarget.Browser)
+            {
+                WebAssetPackager.DistributePayload(
+                    stagedAssetPayload,
+                    publish.WwwRootDirectory,
+                    Path.Combine(layout.RootDirectory, "cdn-remote"),
+                    WebAssetDeliveryMode.SubpackageOnly,
+                    profile.CdnBaseUrl);
+            }
+            if (profile.SubTarget == WebSubTarget.WeChat)
+                WasmBinaryAuditor.AuditMiniGameAndWrite(layout.RootDirectory, wechatDirectory, WebSubTarget.WeChat);
+            else if (profile.SubTarget == WebSubTarget.Douyin)
+                WasmBinaryAuditor.AuditMiniGameAndWrite(layout.RootDirectory, douyinDirectory, WebSubTarget.Douyin);
             WebPackageSizeSnapshot size = WebPublishPlanner.WriteSizeReport(layout.RootDirectory, framework);
             string sizeReport = Path.Combine(layout.RootDirectory, "verification", WebPublishPlanner.SizeReportFileName);
             size.Enforce(sizeReport);
@@ -158,7 +289,211 @@ public class WebBuildPipeline : BuildPipeline
         return Path.Combine(outputPath, "Player", assemblyName + ".csproj");
     }
 
-    private static WebPlayerProjectOptions CreateOptions(WebBuildProfile profile)
+    internal Func<string, string[], CancellationToken, Task<(int ExitCode, string Output)>>? LaunchCommandRunner { get; set; }
+    internal Func<string?>? WeChatCliLocator { get; set; }
+    internal Func<string?>? DouyinCliLocator { get; set; }
+
+    public override async Task<BuildLaunchResult> LaunchAsync(
+        BuildLaunchRequest request,
+        CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Build == null || !request.Build.Success || string.IsNullOrWhiteSpace(request.Build.OutputPath))
+            return BuildLaunchResult.Failed("Web Build & Run requires a successful build output directory.");
+
+        WebBuildProfile profile = request.Settings.GetProfile<WebBuildProfile>(GetType());
+        string outputRoot = Path.GetFullPath(request.Build.OutputPath);
+
+        if (profile.SubTarget == WebSubTarget.WeChat)
+            return await LaunchWeChatAsync(outputRoot, request.Progress, cancellation).ConfigureAwait(false);
+        if (profile.SubTarget == WebSubTarget.Douyin)
+            return await LaunchDouyinAsync(outputRoot, request.Progress, cancellation).ConfigureAwait(false);
+        return await LaunchBrowserAsync(outputRoot, request.Settings, request.Progress, cancellation).ConfigureAwait(false);
+    }
+
+    private async Task<BuildLaunchResult> LaunchWeChatAsync(
+        string outputRoot,
+        BuildProgress? progress,
+        CancellationToken cancellation)
+    {
+        string wechatDir = Path.Combine(outputRoot, "wechat");
+        if (!Directory.Exists(wechatDir))
+            return BuildLaunchResult.Failed("WeChat mini-game package directory was not found: " + wechatDir);
+
+        string? cli = (WeChatCliLocator ?? (() => WebToolchainLocator.LocateWeChatCli()))();
+        if (string.IsNullOrWhiteSpace(cli))
+        {
+            return BuildLaunchResult.Failed(
+                $"WeChat DevTools CLI not found. Open '{wechatDir}' manually in WeChat DevTools or set {WebToolchainLocator.WeChatCliEnvVar}.");
+        }
+
+        progress?.Log($"[Web] Opening WeChat DevTools for '{wechatDir}'...", 0.96f);
+        Func<string, string[], CancellationToken, Task<(int ExitCode, string Output)>> runner =
+            LaunchCommandRunner ?? RunExternalCommandAsync;
+        (int exitCode, string output) = await runner(cli, ["open", "--project", wechatDir], cancellation).ConfigureAwait(false);
+        return exitCode == 0
+            ? BuildLaunchResult.Succeeded("Opened WeChat DevTools: " + wechatDir, output)
+            : BuildLaunchResult.Failed($"WeChat DevTools CLI exited with code {exitCode}.", output);
+    }
+
+    private async Task<BuildLaunchResult> LaunchDouyinAsync(
+        string outputRoot,
+        BuildProgress? progress,
+        CancellationToken cancellation)
+    {
+        string douyinDir = Path.Combine(outputRoot, "douyin");
+        if (!Directory.Exists(douyinDir))
+            return BuildLaunchResult.Failed("Douyin mini-game package directory was not found: " + douyinDir);
+
+        string? cli = (DouyinCliLocator ?? (() => WebToolchainLocator.LocateDouyinCli()))();
+        if (string.IsNullOrWhiteSpace(cli))
+        {
+            return BuildLaunchResult.Failed(
+                $"Douyin DevTools CLI not found. Import '{douyinDir}' manually in Douyin Developer Tools or set {WebToolchainLocator.DouyinCliEnvVar}.");
+        }
+
+        progress?.Log($"[Web] Opening Douyin DevTools for '{douyinDir}'...", 0.96f);
+        Func<string, string[], CancellationToken, Task<(int ExitCode, string Output)>> runner =
+            LaunchCommandRunner ?? RunExternalCommandAsync;
+        (int exitCode, string output) = await runner(cli, ["open", "--project", douyinDir], cancellation).ConfigureAwait(false);
+        return exitCode == 0
+            ? BuildLaunchResult.Succeeded("Opened Douyin DevTools: " + douyinDir, output)
+            : BuildLaunchResult.Failed($"Douyin DevTools CLI exited with code {exitCode}.", output);
+    }
+
+    private async Task<BuildLaunchResult> LaunchBrowserAsync(
+        string outputRoot,
+        BuildSettings settings,
+        BuildProgress? progress,
+        CancellationToken cancellation)
+    {
+        string entry = GetExecutablePath(outputRoot, settings);
+        if (!File.Exists(entry))
+            return BuildLaunchResult.Failed("Web build entry file not found: " + entry);
+
+        progress?.Log($"[Web] Launching browser preview '{entry}'...", 0.96f);
+        if (LaunchCommandRunner != null)
+        {
+            (int exitCode, string output) = await LaunchCommandRunner(entry, Array.Empty<string>(), cancellation).ConfigureAwait(false);
+            return exitCode == 0
+                ? BuildLaunchResult.Succeeded("Launched browser preview: " + entry, output)
+                : BuildLaunchResult.Failed($"Browser launch exited with code {exitCode}.", output);
+        }
+
+        Process.Start(new ProcessStartInfo(entry) { UseShellExecute = true });
+        return BuildLaunchResult.Succeeded("Opened Web preview: " + entry);
+    }
+
+    private static async Task<(int ExitCode, string Output)> RunExternalCommandAsync(
+        string fileName,
+        string[] arguments,
+        CancellationToken cancellation)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = fileName,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        for (int i = 0; i < arguments.Length; i++)
+            psi.ArgumentList.Add(arguments[i]);
+
+        using var process = new Process { StartInfo = psi };
+        if (!process.Start())
+            return (-1, "Failed to start process: " + fileName);
+
+        Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync(cancellation);
+        Task<string> stderrTask = process.StandardError.ReadToEndAsync(cancellation);
+        await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+        await process.WaitForExitAsync(cancellation).ConfigureAwait(false);
+        return (process.ExitCode, (stdoutTask.Result + "\n" + stderrTask.Result).Trim());
+    }
+
+    private string PrepareWebAssetPayload(
+        BuildInvocationContext context,
+        WebBuildProfile profile,
+        AssetCollector.CollectionResult assets,
+        Guid defaultSceneGuid,
+        BuildProgress? progress)
+    {
+        Project project = context.Project;
+        ResolvedBuildOptions options = context.Options;
+        string stagedRoot = Path.Combine(project.BuildTempPath, "WebAssets-" + Guid.NewGuid().ToString("N"));
+        string contentDir = Path.Combine(stagedRoot, "Content");
+        string settingsDir = Path.Combine(stagedRoot, "Settings");
+        string shadersDir = Path.Combine(stagedRoot, "Shaders");
+        Directory.CreateDirectory(contentDir);
+        Directory.CreateDirectory(settingsDir);
+
+        TexturePlatformSettings textureSettings = new()
+        {
+            Platform = BuildTarget.Web,
+            Override = true,
+            MaxTextureSize = profile.MaxTextureSize > 0 ? profile.MaxTextureSize : 1024,
+            Format = profile.TextureFormat,
+        };
+        textureSettings = context.Profile?.AssetImportOverrides.ApplyTo(textureSettings) ?? textureSettings;
+        var textureOverrides = BuildTexturePayloadDowngrader.CreateOverrides(
+            project,
+            assets.AllAssets,
+            textureSettings,
+            context.CacheStore,
+            context.CacheSpec);
+
+        bool compressMeshes = context.CompressMeshVertexData;
+        _ = options.PackagingMode switch
+        {
+            AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, contentDir, progress, textureOverrides, compressMeshes),
+            AssetPackagingMode.XEnginePak => PackAssets(assets.AllAssets, contentDir, options.MaxPakSizeMB, progress, textureOverrides, compressMeshes),
+            AssetPackagingMode.AssetBundle => PackAssetBundles(BuildTarget.Web, contentDir, progress, textureOverrides, packedAssetGuids: null, compressMeshes),
+            _ => throw new InvalidOperationException($"Unsupported Web asset packaging mode: {options.PackagingMode}"),
+        };
+
+        GenerateManifest(Path.Combine(contentDir, "asset_manifest.bin"), assets.AllAssets, assets.ResourcesMap, defaultSceneGuid);
+        ExportSettings(context, settingsDir, progress);
+
+        progress?.Log("[Web] Compiling offline WebGL2 (GLSL ES 3.00) shader variants...", 0.25f);
+        VulkanShaderVariantCollection variants = WebGL2ShaderVariantCollector.CollectForBuild(assets.AllAssets);
+        IReadOnlyList<ShaderArtifactBuildSelection> selections = WebGL2ShaderVariantCollector.CreateArtifactSelections(variants);
+        if (selections.Count > 0)
+        {
+            if (!ShaderImporter.CompileArtifactSelections(project, selections, allowMissingIndex: true))
+                throw new InvalidOperationException("Failed to compile collected WebGL2 shader variants.");
+
+            var selectedShaderGuids = new HashSet<Guid>();
+            for (int i = 0; i < selections.Count; i++)
+                selectedShaderGuids.Add(selections[i].ShaderAssetGuid);
+
+            string rawShadersDir = Path.Combine(stagedRoot, "Shaders.raw");
+            try
+            {
+                ShaderArtifactBuildPackager.Prepare(
+                    project,
+                    selectedShaderGuids,
+                    rawShadersDir,
+                    includeBuiltInShaders: false,
+                    targetBackend: GraphicsBackend.WebGL2,
+                    selections: selections);
+                ShaderArtifactBuildPackager.WritePreparedAsCompressedPack(rawShadersDir, shadersDir);
+            }
+            finally
+            {
+                if (Directory.Exists(rawShadersDir))
+                    try { Directory.Delete(rawShadersDir, recursive: true); } catch { }
+            }
+        }
+
+        return stagedRoot;
+    }
+
+    private static WebPlayerProjectOptions CreateOptions(
+        WebBuildProfile profile,
+        AssetPackagingMode packagingMode = AssetPackagingMode.LooseFiles,
+        Guid defaultSceneGuid = default,
+        IReadOnlyList<WebManagedAssemblyInput>? userAssemblies = null,
+        IReadOnlyList<WebManagedTypeRoot>? typeRoots = null)
     {
         string productName = ResolveProductName();
         string runtimeProject = WebPlayerProjectGenerator.FindRuntimeProject(
@@ -177,6 +512,15 @@ public class WebBuildPipeline : BuildPipeline
                 ? "#canvas"
                 : profile.CanvasSelector,
             RuntimeProjectPath = runtimeProject,
+            DefaultSceneGuid = defaultSceneGuid,
+            PackagingMode = packagingMode,
+            WeChatAppId = profile.WeChatAppId,
+            DouyinAppId = profile.DouyinAppId,
+            DeviceOrientation = profile.DeviceOrientation,
+            EnableIOSHighPerformanceMode = profile.EnableIOSHighPerformanceMode,
+            CdnBaseUrl = profile.CdnBaseUrl,
+            UserAssemblies = userAssemblies ?? Array.Empty<WebManagedAssemblyInput>(),
+            ManagedTypeRoots = typeRoots ?? Array.Empty<WebManagedTypeRoot>(),
         };
     }
 

@@ -60,7 +60,7 @@ public struct VirtualGeometryLodLevel
 }
 
 /// <summary>
-/// Clusterized mesh data for virtual geometry rendering (Unity 6 Virtual Geometry analog).
+/// Clusterized mesh data for virtual geometry rendering.
 /// </summary>
 /// <remarks>
 /// Created by <see cref="XEngine.Runtime.VirtualGeometry.Generation.VirtualGeometryBaker"/>

@@ -69,7 +69,7 @@ public partial class PhysicsWorld
     }
 
     /// <summary>
-    /// Casts a ray from <paramref name="start"/> to <paramref name="end"/>. Matches Unity's <c>Physics.Linecast</c>.
+    /// Casts a ray from <paramref name="start"/> to <paramref name="end"/>.
     /// </summary>
     public bool Linecast(Float3 start, Float3 end)
         => Linecast(start, end, out _, LayerMask.Everything);
@@ -165,7 +165,7 @@ public partial class PhysicsWorld
 
     /// <summary>
     /// Computes the minimum translation that would separate <paramref name="colliderA"/> from
-    /// <paramref name="colliderB"/>. Matches Unity's <c>Physics.ComputePenetration</c>.
+    /// <paramref name="colliderB"/>.
     /// </summary>
     /// <param name="direction">World-space direction to move A so it no longer overlaps B.</param>
     /// <param name="distance">Distance to move A along <paramref name="direction"/>.</param>
@@ -218,8 +218,7 @@ public partial class PhysicsWorld
 
     /// <summary>
     /// Closest point on <paramref name="collider"/> to <paramref name="point"/>. If the point is
-    /// inside the collider, <paramref name="point"/> itself is returned. Matches Unity's
-    /// <c>Collider.ClosestPoint</c>.
+    /// inside the collider, <paramref name="point"/> itself is returned.
     /// </summary>
     public Float3 ClosestPoint(Float3 point, Collider collider)
     {
@@ -323,7 +322,7 @@ public partial class PhysicsWorld
     /// Rejects query inputs that would take NaN or infinity into the solver. Jitter's support maps use
     /// <c>Math.Sign</c> on the search direction, which throws outright on NaN, so a single poisoned
     /// caller would otherwise crash the frame from deep inside the narrow phase. Reporting no hit and
-    /// naming the query gives the caller something to act on instead. Ported from upstream 9aeb182cf.
+    /// naming the query gives the caller something to act on instead.
     /// </summary>
     internal static bool ValidateQuery(Float3 origin, Float3 direction, float maxDistance, string query)
     {
@@ -357,7 +356,7 @@ public partial class PhysicsWorld
         {
             if (proxy is RigidBodyShape shape)
                 return AllowQueryShape(shape, LayerMask, HitTriggers);
-            // Layer-masked queries respect terrain (upstream d96d36ca1): the terrain proxy is not a
+            // Layer-masked queries respect terrain: the terrain proxy is not a
             // RigidBodyShape, but it carries its GameObject's layer and participates in the mask.
             if (proxy is TerrainHeightmapProxy terrain)
                 return LayerMask.HasLayer(terrain.LayerIndex);

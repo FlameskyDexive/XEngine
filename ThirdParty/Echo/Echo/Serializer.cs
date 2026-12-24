@@ -70,6 +70,10 @@ public static class Serializer
         Cloning.CloneFormats.ClearCache();
         Formatters.ListFormat.ClearCache();
         Formatters.DictionaryFormat.ClearCache();
+        Formatters.CollectionFormat.ClearCache();
+        Formatters.HashSetFormat.ClearCache();
+        Formatters.QueueFormat.ClearCache();
+        Formatters.StackFormat.ClearCache();
     }
 
     public static void RegisterFormat(ISerializationFormat format)

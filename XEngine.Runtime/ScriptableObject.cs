@@ -8,8 +8,7 @@ using System.Threading;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Base class for data assets that live independently of GameObjects (the XEngine equivalent of
-/// Unity's <c>ScriptableObject</c>). Subclass this, decorate it with
+/// Base class for data assets that live independently of GameObjects. Subclass this, decorate it with
 /// <see cref="CreateAssetMenuAttribute"/>, and create instances via the Assets &#9656; Create
 /// menu or <see cref="CreateInstance{T}"/>. Assets are persisted to <c>.asset</c> files in
 /// XEngine's Echo text format and resolved at runtime through <see cref="AssetDatabase"/>.
@@ -20,12 +19,11 @@ namespace XEngine.Runtime;
 /// in the asset cache (on first load via <see cref="AssetBackendBase"/>, or immediately when
 /// produced by <see cref="CreateInstance{T}"/>). <see cref="OnDisable"/> fires once when the
 /// instance is disposed - either explicitly, or by the asset backend's idle sweep evicting an
-/// unreferenced asset. This mirrors Unity's ScriptableObject contract.
+/// unreferenced asset. This is the scriptable-asset lifecycle contract.
 /// </para>
 /// <para>
 /// Constructing an instance with <c>new</c> does <b>not</b> fire <see cref="OnEnable"/> - use
-/// <see cref="CreateInstance{T}"/> for that, which is the path Unity's own
-/// <c>ScriptableObject.CreateInstance</c> takes. The distinction matters for assets that do
+/// <see cref="CreateInstance{T}"/> for that. The distinction matters for assets that do
 /// one-time setup in <see cref="OnEnable"/>.
 /// </para>
 /// <para>
@@ -68,8 +66,7 @@ public abstract class ScriptableObject : EngineObject
 
     /// <summary>
     /// Create an instance of <typeparamref name="T"/> and fire <see cref="OnEnable"/> immediately.
-    /// This is the runtime equivalent of Unity's <c>ScriptableObject.CreateInstance&lt;T&gt;</c>:
-    /// unlike <c>new T()</c>, it activates the instance so <see cref="OnEnable"/> runs.
+    /// Unlike <c>new T()</c>, this activates the instance so <see cref="OnEnable"/> runs.
     /// </summary>
     public static T CreateInstance<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor

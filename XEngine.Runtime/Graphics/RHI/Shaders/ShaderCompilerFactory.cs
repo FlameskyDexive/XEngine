@@ -6,8 +6,8 @@ using System.Threading;
 
 namespace XEngine.Runtime.RHI.Shaders;
 
-#if XENGINE_MOBILE && !XENGINE_WEB
-/// <summary>Mobile players consume build-time artifacts and never compile shader source.</summary>
+#if (XENGINE_MOBILE && !XENGINE_WEB) || (XENGINE_OFFLINE_SHADERS_ONLY && !XENGINE_WEB)
+/// <summary>Conditioned players consume build-time artifacts and never compile shader source.</summary>
 public static class ShaderCompilerFactory
 {
     private static readonly IShaderCompiler s_offlineOnly = new OfflineOnlyShaderCompiler();
@@ -74,7 +74,8 @@ public static class ShaderCompilerFactory
         backend is GraphicsBackend.Vulkan
             or GraphicsBackend.Direct3D12
             or GraphicsBackend.WebGPU
-            or GraphicsBackend.Metal;
+            or GraphicsBackend.Metal
+            or GraphicsBackend.WebGL2;
 }
 #else
 /// <summary>Selects an <see cref="IShaderCompiler"/> for a <see cref="GraphicsBackend"/>.</summary>

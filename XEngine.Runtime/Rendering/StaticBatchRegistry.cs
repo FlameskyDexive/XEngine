@@ -10,17 +10,17 @@ using XEngine.Vector;
 namespace XEngine.Runtime.Rendering;
 
 /// <summary>
-/// Scene-owned static geometry batches. Unity's Static flag is a contract that the renderer may
+/// Scene-owned static geometry batches. The Static flag is a contract that the renderer may
 /// move stable transforms into a persistent batch; it is not a request to rebuild a mesh every
 /// frame. This registry builds compatible groups once, splits them into spatial chunks for useful
 /// frustum culling, and exposes one instanced renderable per visible chunk.
 /// </summary>
 internal sealed class StaticBatchRegistry
 {
-    private const float ChunkSize = 128f;
+    private const float ChunkSize = 192f;
     private const int MaxCombinedChunkVertices = 65535;
-    private const int MaxCombineSourceVertices = 8192;
-    private const int MaxCombineGroupVertices = 4096;
+    private const int MaxCombineSourceVertices = 16384;
+    private const int MaxCombineGroupVertices = 16384;
 
     private sealed class CameraCache
     {
@@ -742,7 +742,12 @@ internal sealed class StaticBatchRegistry
 
         Mesh mesh = group.Mesh;
         Material material = group.Material;
-        if (mesh == null || material == null || material.TransparentSurface || !mesh.isReadable)
+        if (mesh == null || material == null || material.TransparentSurface)
+            return false;
+        // Keep unreadable multi-instance groups on zero-duplication same-mesh GPU instancing
+        // (matching StaticRegistryFallsBackToSameMeshInstancingWhenMeshIsUnreadable), while letting
+        // distinct unreadable singleton meshes combine via engine-owned backing streams.
+        if (!mesh.isReadable && group.Sources.Count > 1)
             return false;
         if (mesh.HasBoneIndices || mesh.HasBoneWeights || mesh.HasBlendShapes || mesh.HasUV3 || mesh.HasUV4)
             return false;
@@ -890,12 +895,12 @@ internal sealed class StaticBatchRegistry
 
                 Float3[] srcVerts = srcMesh.VerticesForEngine;
                 uint[] srcInds = srcMesh.IndicesForEngine;
-                Float3[]? srcNormals = hasNormals ? srcMesh.Normals : null;
-                Float4[]? srcTangents = hasTangents ? srcMesh.Tangents : null;
-                Float2[]? srcUV = hasUV ? srcMesh.UV : null;
-                Float2[]? srcUV2 = hasUV2 ? srcMesh.UV2 : null;
-                Color[]? srcColors = hasColors ? srcMesh.Colors : null;
-                Color32[]? srcColors32 = hasColors32 ? srcMesh.Colors32 : null;
+                Float3[]? srcNormals = hasNormals ? srcMesh.NormalsForEngine : null;
+                Float4[]? srcTangents = hasTangents ? srcMesh.TangentsForEngine : null;
+                Float2[]? srcUV = hasUV ? srcMesh.UVForEngine : null;
+                Float2[]? srcUV2 = hasUV2 ? srcMesh.UV2ForEngine : null;
+                Color[]? srcColors = hasColors ? srcMesh.ColorsForEngine : null;
+                Color32[]? srcColors32 = hasColors32 ? srcMesh.Colors32ForEngine : null;
 
                 SubMeshDescriptor sub = srcMesh.GetSubMesh(subIdx);
                 int indEnd = sub.IndexStart + sub.IndexCount;

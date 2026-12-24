@@ -6,10 +6,10 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>1.2.0-f2</Version>
+    <Version>1.2.1-f4</Version>
     <!-- Displayed by the editor (title / launcher) via AssemblyInformationalVersionAttribute;
          free-form because NuGet rejects the compact "a1" prerelease form without a hyphen. -->
-    <InformationalVersion>V1.2.0f2</InformationalVersion>
+    <InformationalVersion>V1.2.1f4</InformationalVersion>
     <NoWarn>8600;8601;8618;8602;8603;8604;8625</NoWarn>
     <ApplicationIcon>xengine.ico</ApplicationIcon>
     <!--
@@ -347,6 +347,7 @@
 
   <ItemGroup>
     <PackageReference Include="AsepriteDotNet" Version="1.9.1" />
+    <PackageReference Include="Magick.NET-Q16-HDRI-AnyCPU" Version="14.17.2" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Scripting" Version="5.6.0" />
     <PackageReference Include="System.Reflection.MetadataLoadContext" Version="9.0.0" />
   </ItemGroup>

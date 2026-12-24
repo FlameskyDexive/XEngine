@@ -84,10 +84,17 @@ public static class BuiltInAssets
                     () =>
                     {
                         using var stream = EmbeddedResources.GetStream($"Assets/Defaults/{fileName}");
-                        // Built-in primitives always get lightmap UV2 so they're lightmappable out of the
-                        // box. The SkyDome is the skybox mesh (never lightmapped), so it's skipped.
-                        var importResult = new AssetImporting.ModelImporter().Import(stream, fileName, new AssetImporting.ModelImporterSettings() { RecalculateNormals = true, GenerateNormals = true, GenerateSmoothNormals = true, CalculateTangentSpace = true, GenerateLightmapUVs = model != DefaultModel.SkyDome });
-                        var mesh = importResult.Meshes.Count > 0 ? importResult.Meshes[0] : new Mesh { Name = model.ToString() };
+                        var mesh = SimpleObjMeshLoader.Load(
+                            stream,
+                            model.ToString(),
+                            recalculateNormals: true,
+                            calculateTangents: true);
+#if !XENGINE_PLAYER_RUNTIME
+                        // Built-in primitives get lightmap UV2 in Editor builds so they're lightmappable out of the
+                        // box. Players never bake lightmaps and skip Unwrapper so AOT binaries can dead-strip it.
+                        if (model != DefaultModel.SkyDome)
+                            AssetImporting.LightmapUVGenerator.Generate(mesh);
+#endif
                         mesh.AssetID = GuidForMesh(model);
                         mesh.AssetPath = $"$Default:Mesh/{model}";
                         return mesh;

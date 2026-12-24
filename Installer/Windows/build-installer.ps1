@@ -13,6 +13,7 @@ param(
     [string]$Version = "",
     [string]$Configuration = "Release",
     [string]$IsccPath = "",
+    [string]$DotnetVersion = "",
     [switch]$SkipPublish
 )
 
@@ -63,7 +64,7 @@ if (-not $SkipPublish) {
     }
 
     # Bundle the verified .NET 11 SDK (matches .github/workflows/release.yml layout).
-    $dotnetVersion = (& dotnet --version).Trim()
+    $dotnetVersion = if ([string]::IsNullOrWhiteSpace($DotnetVersion)) { (& dotnet --version).Trim() } else { $DotnetVersion.Trim() }
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($dotnetVersion)) {
         throw "could not determine dotnet SDK version for staging"
     }
@@ -76,7 +77,7 @@ if (-not $SkipPublish) {
 
     # Prebuilt Android Runtime payloads so installed editors can export Android projects and build
     # APKs without an engine source checkout (mirrors release.yml).
-    foreach ($arid in @("android-arm64", "android-x64", "android-arm")) {
+    foreach ($arid in @("android-arm64", "android-x64")) {
         $payloadOut = Join-Path $installRoot "payloads\android\$arid"
         $payloadObj = Join-Path $repoRoot "Build\Installer\obj-android-payload\$arid\"
         New-Item -ItemType Directory -Force -Path $payloadOut | Out-Null

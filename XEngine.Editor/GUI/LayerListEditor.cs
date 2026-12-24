@@ -3,6 +3,7 @@ using XEngine.Editor.Core;
 using XEngine.Editor.GUI.Panels;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Settings;
+using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
@@ -162,10 +163,10 @@ internal sealed class LayerListEditor
             {
                 var label = paper.Box("label").Width(Math.Min(Math.Min(140, Math.Max(100, width * .25f)), Math.Max(0, width * .5f)))
                     .Height(18).Text((IsUserSlot(slot) ? "User Layer " : "Builtin Layer ") + slot, Editor.Theming.EditorTheme.DefaultFont)
-                    .FontSize(12).TextColor(Color.FromArgb(enabled ? 187 : 126, enabled ? 187 : 126, enabled ? 187 : 126))
+                    .FontSize(EditorTheme.FontSize).TextColor(Color.FromArgb(enabled ? 187 : 126, enabled ? 187 : 126, enabled ? 187 : 126))
                     .Alignment(TextAlignment.MiddleLeft).TextTruncate().IsNotInteractable();
                 var field = paper.Box("value").Width(UnitValue.Stretch()).Height(18).Padding(3, 3, 1, 1).Rounded(2)
-                    .FontSize(12).BackgroundColor(Color.FromArgb(enabled ? 42 : 47, enabled ? 42 : 47, enabled ? 42 : 47))
+                    .FontSize(EditorTheme.FontSize).BackgroundColor(Color.FromArgb(enabled ? 42 : 47, enabled ? 42 : 47, enabled ? 42 : 47))
                     .BorderColor(Color.FromArgb(34, 34, 34)).BorderWidth(1);
                 int id = field._handle.Data.ID;
                 if (enabled && paper.IsElementFocused(id)) label.TextColor(Color.FromArgb(137, 174, 216));

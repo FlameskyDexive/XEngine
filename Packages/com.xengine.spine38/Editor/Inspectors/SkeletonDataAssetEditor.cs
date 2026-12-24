@@ -28,7 +28,11 @@ namespace XEngine.Spine38.Editor;
 [CustomAssetEditor(typeof(SkeletonDataAsset))]
 public sealed class SkeletonDataAssetEditor : AssetImporterEditor
 {
-    private const float PreviewTransportHeight = 28f;
+    private const float PreviewTransportHeight = 76f;
+    private const float FrameStepSeconds = 1f / 30f;
+    private const float MinPreviewSpeed = 0.01f;
+    private const float MaxPreviewSpeed = 2f;
+    private const float MaxPreviewDelta = 0.05f;
 
     // ── Preview state (applied lazily by OnPreviewGUI) ──
     private PreviewRenderer? _preview;
@@ -39,6 +43,7 @@ public sealed class SkeletonDataAssetEditor : AssetImporterEditor
     private string _appliedAnim = "";
     private string _appliedSkin = "";
     private bool _playing;
+    private bool _loop = true;
     private float _speed = 1f;
     private bool _stateDirty;           // mix settings edited -> rebuild AnimationState
     private int _selectedAnimRow = -1;
@@ -355,17 +360,27 @@ public sealed class SkeletonDataAssetEditor : AssetImporterEditor
         if (asset is not SkeletonDataAsset data || Graphics.IsHeadless)
             return;
 
-        _preview ??= new PreviewRenderer((int)width, (int)(height - PreviewTransportHeight));
+        float viewH = MathF.Max(32f, height - PreviewTransportHeight);
+        _preview ??= new PreviewRenderer((int)MathF.Max(8f, width), (int)viewH);
         SyncPreviewSubject(data);
 
-        if (_playing)
+        if (_playing && !string.IsNullOrEmpty(_previewAnim))
         {
-            SpinePreview.Tick(_preview, (float)Time.UnscaledDeltaTime * _speed);
-            // The preview scene has no update loop; keep editor frames coming while playing.
-            EditorApplication.Instance?.FrameScheduler.RegisterAnimation(Time.UnscaledTotalTime + 0.25);
+            float dt = Math.Clamp((float)Time.UnscaledDeltaTime, 0f, MaxPreviewDelta);
+            SpinePreview.Tick(_preview, dt * _speed);
+            if (!_loop && SpinePreview.TryGetPlaybackInfo(_preview, out float curTime, out float curDur)
+                && curDur > 0f && curTime >= curDur - 1e-4f)
+            {
+                SpinePreview.SetTime(_preview, curDur);
+                _playing = false;
+            }
+            else
+            {
+                // The preview scene has no update loop; keep editor frames coming while playing.
+                EditorApplication.Instance?.FrameScheduler.RegisterAnimation(Time.UnscaledTotalTime + 0.25);
+            }
         }
 
-        float viewH = height - PreviewTransportHeight;
         using (paper.Column($"{id}_col").Width(width).Height(height).Enter())
         {
             _preview.DrawPreview(paper, $"{id}_rt", width, viewH);
@@ -387,6 +402,7 @@ public sealed class SkeletonDataAssetEditor : AssetImporterEditor
         {
             SpinePreview.Apply(_preview, data, string.IsNullOrEmpty(_previewAnim) ? null : _previewAnim,
                 string.IsNullOrEmpty(_previewSkin) ? null : _previewSkin);
+            SpinePreview.SetLoop(_preview, _loop);
             _previewedAsset = data;
             _previewedGuid = guid;
             _appliedAnim = _previewAnim;
@@ -398,12 +414,14 @@ public sealed class SkeletonDataAssetEditor : AssetImporterEditor
         if (_stateDirty)
         {
             SpinePreview.ReinitializeState(_preview);
+            SpinePreview.SetLoop(_preview, _loop);
             _stateDirty = false;
         }
 
         if (!string.Equals(_appliedSkin, _previewSkin, StringComparison.Ordinal))
         {
             SpinePreview.SetSkin(_preview, _previewSkin);
+            SpinePreview.SetLoop(_preview, _loop);
             _appliedSkin = _previewSkin;
         }
 
@@ -412,7 +430,7 @@ public sealed class SkeletonDataAssetEditor : AssetImporterEditor
             if (string.IsNullOrEmpty(_previewAnim))
                 SpinePreview.SetupPose(_preview);
             else
-                SpinePreview.SetAnimation(_preview, _previewAnim);
+                SpinePreview.SetAnimation(_preview, _previewAnim, _loop);
             _appliedAnim = _previewAnim;
         }
     }
@@ -432,7 +450,6 @@ public sealed class SkeletonDataAssetEditor : AssetImporterEditor
         _previewAnim = walk >= 0 ? "walk" : (data.AnimationNames.Count > 0 ? data.AnimationNames[0] : "");
         _appliedAnim = "";
         _playing = !string.IsNullOrEmpty(_previewAnim);
-        _speed = 1f;
         _selectedAnimRow = walk >= 0 ? walk : (_previewAnim.Length > 0 ? 0 : -1);
         _stateDirty = false;
         _previewSkin = data.SkinNames.Count > 0 ? data.SkinNames[0] : "";
@@ -466,37 +483,138 @@ public sealed class SkeletonDataAssetEditor : AssetImporterEditor
     private void DrawTransport(Paper paper, string id, SkeletonDataAsset data, float width)
     {
         var font = EditorTheme.DefaultFont;
-        if (font == null) return;
+        if (font == null || _preview == null) return;
 
-        using (paper.Row($"{id}_tr").Width(width).Height(PreviewTransportHeight)
-            .RowBetween(6).Padding(6, 6, 2, 2).Enter())
+        bool hasAnim = !string.IsNullOrEmpty(_previewAnim);
+        float trackTime = 0f;
+        float duration = 0f;
+        if (hasAnim)
+            SpinePreview.TryGetPlaybackInfo(_preview, out trackTime, out duration);
+        int curFrame = (int)MathF.Round(trackTime * 30f);
+        int totalFrames = (int)MathF.Round(duration * 30f);
+
+        using (paper.Column($"{id}_tr_col").Width(width).Height(PreviewTransportHeight).Padding(6, 6, 2, 2).Enter())
         {
-            bool hasAnim = !string.IsNullOrEmpty(_previewAnim);
-            string playGlyph = _playing ? EditorIcons.Pause : EditorIcons.CirclePlay;
-            paper.Box($"{id}_tr_play").Width(24).Height(24).Rounded(6)
-                .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-                .Hovered.BackgroundColor(EditorTheme.Hover).End()
-                .Text(playGlyph, font)
-                .TextColor(_playing ? EditorTheme.Accent : EditorTheme.Ink300)
-                .FontSize(13f).Alignment(TextAlignment.MiddleCenter)
-                .OnClick(0, (_, _) =>
+            // Row 1: Play/Pause, -1f, +1f, Loop, animation name, time/frame readout
+            using (paper.Row($"{id}_tr1").Width(UnitValue.Stretch()).Height(24).RowBetween(4).Enter())
+            {
+                string playGlyph = _playing ? EditorIcons.Pause : EditorIcons.CirclePlay;
+                paper.Box($"{id}_tr_play").Width(22).Height(22).Rounded(5)
+                    .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+                    .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                    .Text(playGlyph, font)
+                    .TextColor(_playing ? EditorTheme.Accent : EditorTheme.Ink300)
+                    .FontSize(12f).Alignment(TextAlignment.MiddleCenter)
+                    .OnClick(0, (_, _) =>
+                    {
+                        if (!hasAnim && data.AnimationNames.Count > 0)
+                            PlayAnimationRow(data, 0);
+                        else
+                        {
+                            if (!_playing && !_loop && duration > 0f && trackTime >= duration - 1e-4f)
+                                SpinePreview.SetTime(_preview, 0f);
+                            _playing = !_playing;
+                        }
+                    });
+
+                paper.Box($"{id}_tr_prev").Width(20).Height(22).Rounded(5)
+                    .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+                    .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                    .Text(EditorIcons.BackwardStep, font)
+                    .TextColor(hasAnim ? EditorTheme.Ink400 : EditorTheme.Ink300)
+                    .FontSize(11f).Alignment(TextAlignment.MiddleCenter)
+                    .OnClick(0, (_, _) =>
+                    {
+                        if (!hasAnim) return;
+                        _playing = false;
+                        SpinePreview.StepFrame(_preview, -FrameStepSeconds);
+                    });
+
+                paper.Box($"{id}_tr_next").Width(20).Height(22).Rounded(5)
+                    .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+                    .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                    .Text(EditorIcons.ForwardStep, font)
+                    .TextColor(hasAnim ? EditorTheme.Ink400 : EditorTheme.Ink300)
+                    .FontSize(11f).Alignment(TextAlignment.MiddleCenter)
+                    .OnClick(0, (_, _) =>
+                    {
+                        if (!hasAnim) return;
+                        _playing = false;
+                        SpinePreview.StepFrame(_preview, FrameStepSeconds);
+                    });
+
+                paper.Box($"{id}_tr_loop").Width(20).Height(22).Rounded(5)
+                    .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+                    .Hovered.BackgroundColor(EditorTheme.Hover).End()
+                    .Text(EditorIcons.Repeat, font)
+                    .TextColor(_loop ? EditorTheme.Accent : EditorTheme.Ink300)
+                    .FontSize(11f).Alignment(TextAlignment.MiddleCenter)
+                    .OnClick(0, (_, _) =>
+                    {
+                        _loop = !_loop;
+                        SpinePreview.SetLoop(_preview, _loop);
+                    });
+
+                paper.Box($"{id}_tr_name").Width(UnitValue.Stretch()).Height(22).IsNotInteractable()
+                    .Text(hasAnim ? _previewAnim : "(setup pose)", font)
+                    .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
+                    .Alignment(TextAlignment.MiddleLeft).TextTruncate();
+
+                string timeText = hasAnim && duration > 0f
+                    ? $"{trackTime:0.00}s/{duration:0.00}s ({curFrame}/{totalFrames}f)"
+                    : "0.00s";
+                paper.Box($"{id}_tr_time").Width(UnitValue.Auto).Height(22).IsNotInteractable()
+                    .Text(timeText, font).TextColor(EditorTheme.Ink300)
+                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleRight);
+            }
+
+            // Row 2: Full-width timeline scrubber
+            using (paper.Row($"{id}_tr2").Width(UnitValue.Stretch()).Height(24).RowBetween(6).Enter())
+            {
+                paper.Box($"{id}_tr_tlbl").Width(38).Height(22).IsNotInteractable()
+                    .Text("Time", font).TextColor(EditorTheme.Ink300)
+                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
+
+                float maxT = duration > 1e-4f ? duration : 1f;
+                float scrubVal = duration > 1e-4f ? Math.Clamp(trackTime, 0f, duration) : 0f;
+                Origami.Slider(paper, $"{id}_tr_scrub", scrubVal, v =>
                 {
-                    if (!hasAnim && data.AnimationNames.Count > 0)
-                        PlayAnimationRow(data, 0);
-                    else
-                        _playing = !_playing;
-                });
+                    if (!hasAnim || duration <= 1e-4f) return;
+                    _playing = false;
+                    SpinePreview.SetTime(_preview, v);
+                }, 0f, maxT).Width(UnitValue.Stretch()).Show();
+            }
 
-            paper.Box($"{id}_tr_name").Width(UnitValue.Stretch()).Height(24).IsNotInteractable()
-                .Text(hasAnim ? _previewAnim : "(setup pose)", font)
-                .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
-                .Alignment(TextAlignment.MiddleLeft).TextTruncate();
+            // Row 3: Slow-mo speed presets + fine speed slider (0.01x .. 2.00x)
+            using (paper.Row($"{id}_tr3").Width(UnitValue.Stretch()).Height(24).RowBetween(4).Enter())
+            {
+                paper.Box($"{id}_tr_slbl").Width(38).Height(22).IsNotInteractable()
+                    .Text("Speed", font).TextColor(EditorTheme.Ink300)
+                    .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
 
-            Origami.Slider(paper, $"{id}_tr_spd", _speed, v => _speed = v, 0.1f, 2f).Width(80f).Show();
-            paper.Box($"{id}_tr_spdl").Width(38).Height(24).IsNotInteractable()
-                .Text($"{_speed:0.00}x", font).TextColor(EditorTheme.Ink300)
-                .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleRight);
+                DrawSpeedPreset(paper, font, $"{id}_sp005", "0.05x", 0.05f);
+                DrawSpeedPreset(paper, font, $"{id}_sp010", "0.1x", 0.1f);
+                DrawSpeedPreset(paper, font, $"{id}_sp025", "0.25x", 0.25f);
+                DrawSpeedPreset(paper, font, $"{id}_sp050", "0.5x", 0.5f);
+                DrawSpeedPreset(paper, font, $"{id}_sp100", "1x", 1f);
+
+                Origami.Slider(paper, $"{id}_tr_spd", _speed, v => _speed = Math.Clamp(v, MinPreviewSpeed, MaxPreviewSpeed),
+                    MinPreviewSpeed, MaxPreviewSpeed).Width(UnitValue.Stretch()).Show();
+            }
         }
+    }
+
+    private void DrawSpeedPreset(Paper paper, XEngine.Scribe.FontFile font, string id, string label, float value)
+    {
+        bool active = MathF.Abs(_speed - value) < 0.005f;
+        paper.Box(id).Width(UnitValue.Auto).Height(20).Rounded(4).Padding(4, 4, 0, 0)
+            .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+            .BackgroundColor(active ? EditorTheme.Hover : EditorTheme.Glass)
+            .Hovered.BackgroundColor(EditorTheme.Hover).End()
+            .Text(label, font)
+            .TextColor(active ? EditorTheme.Accent : EditorTheme.Ink300)
+            .FontSize(10f).Alignment(TextAlignment.MiddleCenter)
+            .OnClick(0, (_, _) => _speed = value);
     }
 
     public override void OnPreviewCleanup()

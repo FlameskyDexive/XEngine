@@ -120,14 +120,17 @@ public partial class DirectionalLight : Light
     private void GetShadowMatrix(Float3 cameraPosition, int shadowResolution, float cascadeDistance, out Float4x4 view, out Float4x4 projection)
     {
         Float3 forward = -Transform.Forward;
+        // cascadeDistance is the world-space radius covered around cameraPosition, so the
+        // orthographic box spans [-cascadeDistance, +cascadeDistance] (width = 2 * cascadeDistance).
         // Extend light-space depth span to ShadowPancakeDepth so tall upstream casters (mountains,
         // roofs, canopies) stay inside the frustum even for tight near cascades; anything still
         // upstream is clamped onto the near plane by ApplyShadowPancakeClamp in ShadowCaster VS.
-        float halfDepth = Maths.Max(cascadeDistance * 0.5f, Maths.Max(0f, ShadowPancakeDepth) * 0.5f);
-        projection = Float4x4.CreateOrtho(cascadeDistance, cascadeDistance, -halfDepth, halfDepth);
+        float orthoExtent = cascadeDistance * 2.0f;
+        float halfDepth = Maths.Max(cascadeDistance, Maths.Max(0f, ShadowPancakeDepth) * 0.5f);
+        projection = Float4x4.CreateOrtho(orthoExtent, orthoExtent, -halfDepth, halfDepth);
 
-        // Calculate texel size in world units
-        float texelSize = (cascadeDistance * 2.0f) / shadowResolution;
+        // Calculate exact texel size in world units so snapping eliminates sub-texel swimming.
+        float texelSize = orthoExtent / shadowResolution;
 
         // Build orthonormal basis for light space
         Float3 lightUp = Float3.Normalize(Transform.Up);

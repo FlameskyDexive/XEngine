@@ -33,7 +33,7 @@ public enum CurveTangent
     Smooth
 }
 
-/// <summary>★ M41 — Per-side key tangent mode (Unity 5 / 2022 AnimationUtility.TangentMode + Broken).</summary>
+/// <summary>Per-side key tangent mode (tangent modes + Broken symmetry).</summary>
 public enum AnimationTangentMode
 {
     Auto,
@@ -44,7 +44,7 @@ public enum AnimationTangentMode
     Broken
 }
 
-/// <summary>★ M41 — Which Hermite handles use <see cref="KeyFrame.InWeight"/> / <see cref="KeyFrame.OutWeight"/> (Unity 2018+).</summary>
+/// <summary>Which Hermite handles use <see cref="KeyFrame.InWeight"/> / <see cref="KeyFrame.OutWeight"/> (weighted tangents).</summary>
 [Flags]
 public enum AnimationWeightedMode
 {
@@ -360,14 +360,14 @@ public class AnimationCurve : ISerializable
         }
     }
 
-    /// <summary>★ M41 — Recompute Auto / ClampedAuto / Linear / Constant tangents. Free keys are left as stored.</summary>
+    /// <summary>Recompute Auto / ClampedAuto / Linear / Constant tangents. Free keys are left as stored.</summary>
     public void RecalculateNonFreeTangents()
     {
         for (int i = 0; i < Keys.Count; i++)
             ApplyTangentModes(i);
     }
 
-    /// <summary>★ M41 — Apply the stored tangent modes of one key to its TangentIn / TangentOut.</summary>
+    /// <summary>Apply the stored tangent modes of one key to its TangentIn / TangentOut.</summary>
     public void ApplyTangentModes(int keyIndex)
     {
         if ((uint)keyIndex >= (uint)Keys.Count)
@@ -745,19 +745,19 @@ public class KeyFrame : IEquatable<KeyFrame>, IComparable<KeyFrame>
     /// <summary> Gets a value of this point. </summary>
     public float Value { get; set; }
 
-    /// <summary>★ M41 — Incoming tangent mode. Defaults to Free so stored tangents on old clips are preserved.</summary>
+    /// <summary>Incoming tangent mode. Defaults to Free so stored tangents on old clips are preserved.</summary>
     public AnimationTangentMode InTangentMode { get; set; } = AnimationTangentMode.Free;
 
-    /// <summary>★ M41 — Outgoing tangent mode.</summary>
+    /// <summary>Outgoing tangent mode.</summary>
     public AnimationTangentMode OutTangentMode { get; set; } = AnimationTangentMode.Free;
 
-    /// <summary>★ M41 — Which handles use weights. None keeps classic Hermite.</summary>
+    /// <summary>Which handles use weights. None keeps classic Hermite.</summary>
     public AnimationWeightedMode WeightedMode { get; set; }
 
-    /// <summary>★ M41 — Incoming Bezier weight in (0,1]. Unity default is 1/3.</summary>
+    /// <summary>Incoming Bezier weight in (0,1]. Default is 1/3.</summary>
     public float InWeight { get; set; } = DefaultWeight;
 
-    /// <summary>★ M41 — Outgoing Bezier weight in (0,1]. Unity default is 1/3.</summary>
+    /// <summary>Outgoing Bezier weight in (0,1]. Default is 1/3.</summary>
     public float OutWeight { get; set; } = DefaultWeight;
 
     public const float DefaultWeight = 1f / 3f;
@@ -782,7 +782,7 @@ public class KeyFrame : IEquatable<KeyFrame>, IComparable<KeyFrame>
         Continuity = continuity;
     }
 
-    /// <summary>★ M41 — Copy this key to a new time, preserving tangents, modes, and weights.</summary>
+    /// <summary>Copy this key to a new time, preserving tangents, modes, and weights.</summary>
     public KeyFrame WithPosition(float position)
         => new KeyFrame(position, Value, TangentIn, TangentOut, Continuity)
         {

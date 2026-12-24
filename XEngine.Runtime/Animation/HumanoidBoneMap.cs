@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace XEngine.Animation;
 
-/// <summary>★ Gen-P4.2 — Canonical humanoid bones (Unity-style names, Mixamo/VRM aliases).</summary>
+/// <summary>Canonical humanoid bones (standard Left/Right rig names, Mixamo/VRM aliases).</summary>
 public enum HumanoidBone : byte
 {
     Hips,
@@ -31,7 +31,7 @@ public enum HumanoidBone : byte
 }
 
 /// <summary>
-/// ★ Gen-P4.2 — Resolve a clip/rig bone name (path, Mixamo prefix, aliases) to a
+/// Resolve a clip/rig bone name (path, Mixamo prefix, aliases) to a
 /// <see cref="HumanoidBone"/>. BCL-only so the Host can compile-include this file.
 /// </summary>
 public static class HumanoidBoneMap

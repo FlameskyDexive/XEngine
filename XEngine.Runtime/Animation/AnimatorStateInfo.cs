@@ -6,8 +6,8 @@ using XEngine.Animation;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Snapshot of the Animator FSM state currently playing on a layer (M25). Mirrors the Unity
-/// <c>AnimatorStateInfo</c> fields we need: name hash, clip length, normalized time, looping.
+/// Snapshot of the Animator FSM state currently playing on a layer. Mirrors the classic
+/// state-info fields we need: name hash, clip length, normalized time, looping.
 /// </summary>
 public struct AnimatorStateInfo
 {

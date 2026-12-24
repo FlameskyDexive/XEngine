@@ -3,7 +3,7 @@
 
 namespace XEngine.Runtime;
 
-/// <summary>Per-axis motion mode for <see cref="ConfigurableJoint"/>. Matches Unity's enum.</summary>
+/// <summary>Per-axis motion mode for <see cref="ConfigurableJoint"/>.</summary>
 public enum ConfigurableJointMotion
 {
     Locked = 0,

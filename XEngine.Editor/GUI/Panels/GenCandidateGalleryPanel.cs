@@ -67,7 +67,7 @@ public sealed class GenCandidateGalleryPanel : DockPanel
 
         paper.Box("gcg_footer").Width(width).Height(layout.FooterHeight).Padding(9, 9, 0, 0)
             .Text(string.IsNullOrEmpty(_status) ? $"{_cards.Count} candidates" : _status, font)
-            .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall - 1)
+            .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
             .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
     }
 
@@ -133,7 +133,7 @@ public sealed class GenCandidateGalleryPanel : DockPanel
                             .IsNotInteractable();
                         paper.Box("gcg_card_m_" + i).Height(18)
                             .Text(meta, font).TextColor(card.Chosen ? EditorTheme.Accent : EditorTheme.InkDim)
-                            .FontSize(EditorTheme.FontSizeSmall - 1).Alignment(TextAlignment.MiddleLeft)
+                            .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft)
                             .IsNotInteractable();
                     }
                 }

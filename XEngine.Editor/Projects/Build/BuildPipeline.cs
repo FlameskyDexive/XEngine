@@ -239,16 +239,12 @@ public abstract class BuildPipeline
             if (File.Exists(cachePath))
             {
                 string destPath = Path.Combine(outputAssetsDir, $"{guid}.asset");
+                byte[] payload = payloadOverrides != null && payloadOverrides.TryGetValue(guid, out var overridden)
+                    ? overridden : File.ReadAllBytes(cachePath);
                 if (compressMeshes)
-                {
-                    byte[] payload = payloadOverrides != null && payloadOverrides.TryGetValue(guid, out var overridden)
-                        ? overridden : File.ReadAllBytes(cachePath);
-                    File.WriteAllBytes(destPath, BuildMeshVertexCompression.Transform(payload));
-                }
-                else if (payloadOverrides != null && payloadOverrides.TryGetValue(guid, out byte[]? replacement))
-                    File.WriteAllBytes(destPath, replacement);
-                else
-                    File.Copy(cachePath, destPath, true);
+                    payload = BuildMeshVertexCompression.Transform(payload);
+                payload = BuildTexturePayloadCompressor.Transform(payload);
+                File.WriteAllBytes(destPath, payload);
                 count++;
             }
 
@@ -293,7 +289,12 @@ public abstract class BuildPipeline
                 byte[]? replacement = payloadOverrides != null && payloadOverrides.TryGetValue(guid, out byte[]? overridePayload)
                     ? overridePayload
                     : null;
-                if (compressMeshes) replacement = BuildMeshVertexCompression.Transform(replacement ?? File.ReadAllBytes(cachePath));
+                byte[] rawPayload = replacement ?? File.ReadAllBytes(cachePath);
+                if (compressMeshes)
+                    rawPayload = BuildMeshVertexCompression.Transform(rawPayload);
+                byte[] transformedPayload = BuildTexturePayloadCompressor.Transform(rawPayload);
+                if (!ReferenceEquals(transformedPayload, rawPayload) || replacement != null || compressMeshes)
+                    replacement = transformedPayload;
                 long payloadLength = replacement?.LongLength ?? new FileInfo(cachePath).Length;
 
                 // Start new pak if needed
@@ -372,13 +373,12 @@ public abstract class BuildPipeline
                 Platform = abPlatform,
                 Compression = XEngine.Runtime.AssetBundles.BundleCompressionMode.Lz4Block,
                 OutputRoot = outputAssetsDir,
-                PayloadTransform = payloadOverrides == null && !compressMeshes
-                    ? null
-                    : (guid, payload) =>
-                    {
-                        if (payloadOverrides != null && payloadOverrides.TryGetValue(guid, out byte[]? replacement)) payload = replacement;
-                        return compressMeshes ? BuildMeshVertexCompression.Transform(payload) : payload;
-                    },
+                PayloadTransform = (guid, payload) =>
+                {
+                    if (payloadOverrides != null && payloadOverrides.TryGetValue(guid, out byte[]? replacement)) payload = replacement;
+                    if (compressMeshes) payload = BuildMeshVertexCompression.Transform(payload);
+                    return BuildTexturePayloadCompressor.Transform(payload);
+                },
                 PrecollectedCollection = precollected,
             });
             total += result.AssetCount;

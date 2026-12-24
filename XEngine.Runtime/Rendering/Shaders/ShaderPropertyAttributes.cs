@@ -20,7 +20,7 @@ public readonly struct ShaderAttribute
         Arguments = arguments;
     }
 
-    /// <summary>Argument <paramref name="index"/> as a float; Unity's drawer arguments are
+    /// <summary>Argument <paramref name="index"/> as a float; drawer arguments are
     /// "a float when parseable, otherwise a string".</summary>
     public bool TryGetFloat(int index, out float value)
     {
@@ -58,7 +58,7 @@ public enum ShaderPropertyDrawerKind
 }
 
 /// <summary>
-/// Unity-compatible reading of the bracket attributes stored in <see cref="ShaderProperty.Attributes"/>.
+/// Reading of the bracket attributes stored in <see cref="ShaderProperty.Attributes"/>.
 /// The shader parser keeps the raw text; this class resolves names, arguments and the drawer they
 /// select. Used by the material inspector and by shader authoring tools, never by the frame loop.
 /// </summary>
@@ -170,8 +170,8 @@ public static class ShaderPropertyAttributes
         return ShaderPropertyDrawerKind.None;
     }
 
-    /// <summary>Whether the drawer can be applied to this property at all. Unity shows a warning
-    /// box for the other combinations; the inspector uses this to draw the plain field instead.</summary>
+    /// <summary>Whether the drawer can be applied to this property at all. The inspector shows a warning
+    /// box for the other combinations and otherwise uses this to draw the plain field instead.</summary>
     public static bool IsDrawerApplicable(ShaderProperty property, ShaderPropertyDrawerKind kind)
     {
         switch (kind)
@@ -206,7 +206,7 @@ public static class ShaderPropertyAttributes
             : keyword;
     }
 
-    /// <summary>The keyword a <c>[KeywordEnum]</c> option owns. Unity's MaterialKeywordEnumDrawer names it
+    /// <summary>The keyword a <c>[KeywordEnum]</c> option owns. It is named
     /// "<c>property_option</c>", with spaces as underscores and everything upper-cased.</summary>
     public static string GetKeywordEnumKeyword(string propertyName, string option)
         => (propertyName + "_" + option).Replace(' ', '_').ToUpperInvariant();
@@ -256,7 +256,7 @@ public static class ShaderPropertyAttributes
         return type;
     }
 
-    /// <summary>Exponent of <c>[Power(n)]</c>; Unity ignores the drawer when the argument is missing.</summary>
+    /// <summary>Exponent of <c>[Power(n)]</c>; the drawer is ignored when the argument is missing.</summary>
     public static bool TryGetPower(ShaderProperty property, out float power)
     {
         if (TryFind(property, "Power", out ShaderAttribute attribute) && attribute.TryGetFloat(0, out power))
@@ -268,7 +268,7 @@ public static class ShaderPropertyAttributes
     public static string? GetHeader(ShaderProperty property)
         => TryFind(property, "Header", out ShaderAttribute attribute) ? attribute.GetString(0) : null;
 
-    /// <summary>Height of <c>[Space(n)]</c>; Unity's default is 6.</summary>
+    /// <summary>Height of <c>[Space(n)]</c>; the default is 6.</summary>
     public static float GetSpace(ShaderProperty property)
         => TryFind(property, "Space", out ShaderAttribute attribute) && attribute.TryGetFloat(0, out float height) ? height : 6f;
 

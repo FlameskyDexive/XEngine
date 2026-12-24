@@ -65,11 +65,11 @@ public sealed class WheelCollider : MonoBehaviour
     /// from the WheelCollider's own GameObject, which marks the fixed suspension mount used by physics.</summary>
     /// <remarks>
     /// The serialized field keeps its lowercase name for asset compatibility; <see cref="VisualTransform"/>
-    /// is the upstream-named accessor (4dbf0af4).
+    /// is its PascalCase accessor.
     /// </remarks>
     public Transform visualTransform;
 
-    /// <summary>Upstream-named accessor for <see cref="visualTransform"/>.</summary>
+    /// <summary>PascalCase accessor for <see cref="visualTransform"/>.</summary>
     public Transform VisualTransform
     {
         get => visualTransform;

@@ -4,7 +4,7 @@
 namespace XEngine.Playables;
 
 /// <summary>
-/// How a weight fade interprets its duration (Animancer-compatible semantics). The default
+/// How a weight fade interprets its duration. The default
 /// <see cref="FixedDuration"/> matches the historical linear <see cref="Playable.StartFade"/> behaviour,
 /// so existing callers are unaffected.
 /// </summary>

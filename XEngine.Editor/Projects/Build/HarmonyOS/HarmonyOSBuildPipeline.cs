@@ -137,13 +137,6 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
             string bundleRoot = Path.GetFullPath(Path.Combine(project.RootPath, bundleLock.BundleRelativePath.Replace('/', Path.DirectorySeparatorChar)));
 
             string buildScratchRoot = Path.Combine(Path.GetTempPath(), "XEngineHarmonyOS", Guid.NewGuid().ToString("N"));
-            progress?.Log("[HarmonyOS] Building conditioned Runtime payload...", 0.10f);
-            string runtimePayloadDirectory = Path.Combine(
-                buildScratchRoot,
-                "HarmonyOSRuntime-" + HarmonyOSAbiMapper.ToRuntimeIdentifier(profile.TargetAbis[0]) + "-" + Guid.NewGuid().ToString("N"));
-            await new HarmonyOSRuntimePayloadBuilder().BuildAsync(project.RootPath, runtimePayloadDirectory, cancellation).ConfigureAwait(false);
-            HarmonyOSManagedDependencyCollection managedDependencies = HarmonyOSManagedDependencyCollector.Collect(runtimePayloadDirectory, project);
-
             var sceneGuids = new List<Guid>();
             for (int i = 0; i < options.Scenes.Count; i++)
             {
@@ -152,6 +145,25 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
             }
             AssetCollector.CollectionResult assets = CollectAssets(context, progress,
                 assetBundleOnly: options.PackagingMode == AssetPackagingMode.AssetBundle);
+            var harmonyUserAssemblies = XEngine.Editor.Projects.Scripting.ScriptCompiler.GetBuildAssemblies(
+                project,
+                XEngine.Editor.Projects.Scripting.BuildPlatforms.HarmonyOS);
+            bool includeVideoCodecs = BuildFeatureDetector.ShouldIncludeVideoCodecs(
+                profile.VideoCodecs,
+                assets.AllAssets,
+                project,
+                harmonyUserAssemblies);
+
+            progress?.Log($"[HarmonyOS] Building conditioned Runtime payload (videoCodecs={includeVideoCodecs})...", 0.10f);
+            string runtimePayloadDirectory = Path.Combine(
+                buildScratchRoot,
+                "HarmonyOSRuntime-" + HarmonyOSAbiMapper.ToRuntimeIdentifier(profile.TargetAbis[0]) + "-" + Guid.NewGuid().ToString("N"));
+            await new HarmonyOSRuntimePayloadBuilder().BuildAsync(
+                project.RootPath,
+                runtimePayloadDirectory,
+                cancellation,
+                includeVideoCodecs: includeVideoCodecs).ConfigureAwait(false);
+            HarmonyOSManagedDependencyCollection managedDependencies = HarmonyOSManagedDependencyCollector.Collect(runtimePayloadDirectory, project);
             HarmonyOSManagedTypeRootCollection managedTypeRoots = HarmonyOSManagedTypeRootCollector.Collect(
                 assets,
                 managedDependencies);
@@ -159,17 +171,10 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
                 return Failure("HarmonyOS packaging does not support Embedded assets; choose LooseFiles, XEnginePak, or AssetBundle.", stopwatch.Elapsed);
             if (!ShaderImporter.CompileBuiltInVulkanArtifacts(project))
                 return Failure("Failed to compile built-in offline shader artifacts.", stopwatch.Elapsed);
-            // Pack the full declared Vulkan variant set in addition to runtime selections. The
-            // usage-based VulkanShaderVariantCollector missed variants used only through
-            // runtime-resolved materials (VFX prefabs instantiate materials by AssetRef at
-            // runtime), which made particle/skill effects draw with missing artifacts on
-            // device — every draw threw and was skipped, hiding all VFX and flooding the
-            // frame loop with exceptions. The full set costs a few MB extra in the HAP.
-            if (!ShaderImporter.CompileArtifactSelections(
-                    project,
-                    VulkanShaderVariantCollector.CreateArtifactSelections(
-                        VulkanShaderVariantCollector.CollectForBuild(assets.AllAssets)),
-                    preserveBuiltInIndex: true))
+            IReadOnlyList<ShaderArtifactBuildSelection> shaderSelections =
+                VulkanShaderVariantCollector.CreateArtifactSelections(
+                    VulkanShaderVariantCollector.CollectForBuild(assets.AllAssets));
+            if (!ShaderImporter.CompileArtifactSelections(project, shaderSelections, preserveBuiltInIndex: true))
             {
                 return Failure("Failed to compile required HarmonyOS runtime shader variants.", stopwatch.Elapsed);
             }
@@ -179,7 +184,7 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
                 assets.AllAssets,
                 shaderPackageDirectory,
                 targetBackend: GraphicsBackend.Vulkan,
-                selections: null);
+                selections: shaderSelections);
             (string assetPayloadDirectory, int assetCount) = await PrepareAssetPayloadAsync(
                 context,
                 assets,
@@ -199,9 +204,13 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
             stagingDirectory = Path.Combine(parent, "." + Path.GetFileName(resolvedOutput) + ".xengine-harmonyos-" + Guid.NewGuid().ToString("N") + ".staging");
 
             progress?.Log("[HarmonyOS] Generating relocatable Player and Stage project...", 0.22f);
-            string? nativeLibraryPayloadDirectory = ResolveNativeLibraryPayloadDirectory(profile.TargetAbis[0]);
+            string? nativeLibraryPayloadDirectory = includeVideoCodecs
+                ? ResolveNativeLibraryPayloadDirectory(profile.TargetAbis[0])
+                : null;
             if (nativeLibraryPayloadDirectory != null)
                 progress?.Log($"[HarmonyOS] Staging native library payload (FFmpeg) from {nativeLibraryPayloadDirectory}.", 0.24f);
+            else if (!includeVideoCodecs)
+                progress?.Log("[HarmonyOS] Skipping FFmpeg native libraries (no video clips or VideoPlayer references).", 0.24f);
             HarmonyOSPlayerProjectLayout layout = await HarmonyOSPlayerProjectGenerator.GenerateAsync(
                 stagingDirectory,
                 new HarmonyOSPlayerProjectOptions

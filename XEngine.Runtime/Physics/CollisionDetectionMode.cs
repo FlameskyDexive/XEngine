@@ -10,7 +10,7 @@ namespace XEngine.Runtime;
 /// A body moving faster than its own thickness per step can start a step on one side of a wall and end
 /// it on the other, with no overlap at either sample point for the solver to react to. The continuous
 /// modes close that gap with a swept test that finds where the two shapes first touch and places a
-/// contact there. Values match Unity's <c>CollisionDetectionMode</c>.
+/// contact there.
 /// </remarks>
 public enum CollisionDetectionMode
 {

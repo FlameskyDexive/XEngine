@@ -186,8 +186,9 @@ public sealed class SceneViewSettings
         LastCustomGridRotation = IsFinite(lastRotation) ? lastRotation : Float3.Zero;
     }
 
-    internal EditorGridParameters CreateGridParameters(Float3 handlePosition, bool hasHandle)
-        => new(_gridSizes, GridPlane, GridOpacity, ShowClosestGridToHandle,
+    internal EditorGridParameters CreateGridParameters(Float3 handlePosition, bool hasHandle,
+        EditorGridAxis? axisOverride = null)
+        => new(_gridSizes, axisOverride ?? GridPlane, GridOpacity, ShowClosestGridToHandle,
             GridPosition, GridRotation, handlePosition, hasHandle);
 
     private static float ClampGridSize(float value)

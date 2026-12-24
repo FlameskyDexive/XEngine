@@ -8,7 +8,9 @@ using System.Threading;
 using Silk.NET.Input;
 using Silk.NET.Maths;
 using Silk.NET.Windowing;
+#if !XENGINE_MOBILE
 using Silk.NET.Windowing.Glfw;
+#endif
 
 namespace XEngine.Runtime;
 
@@ -262,23 +264,27 @@ public static class Window
     /// platforms (Retina: 3024 fb / 1512 points = 2; 1× monitor: 1).
     /// </para>
     /// </summary>
-    public static unsafe float ContentScale
+    public static unsafe float ContentScale => GetContentScale(InternalWindow);
+
+    /// <summary>
+    /// Physical-to-logical pixel ratio for the specified window's current display.
+    /// Shared by the primary editor window and detached secondary editor windows so
+    /// DPI scaling matches across every native surface.
+    /// </summary>
+    public static unsafe float GetContentScale(IWindow? window)
     {
-        get
+        if (window == null) return 1f;
+
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
-            if (InternalWindow == null) return 1f;
-
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                nint? nativeGlfw = InternalWindow.Native?.Glfw;
-                if (nativeGlfw.HasValue && nativeGlfw.Value != 0 && TryGetContentScaleViaProc(nativeGlfw.Value, out float scale))
-                    return scale;
-            }
-
-            var fb = InternalWindow.FramebufferSize;
-            var win = InternalWindow.Size;
-            return win.X > 0 ? (float)fb.X / win.X : 1f;
+            nint? nativeGlfw = window.Native?.Glfw;
+            if (nativeGlfw.HasValue && nativeGlfw.Value != 0 && TryGetContentScaleViaProc(nativeGlfw.Value, out float scale))
+                return scale;
         }
+
+        var fb = window.FramebufferSize;
+        var win = window.Size;
+        return win.X > 0 ? (float)fb.X / win.X : 1f;
     }
 
     private static unsafe bool TryGetContentScaleViaProc(nint glfwWindow, out float scale)
@@ -395,6 +401,7 @@ public static class Window
 
         backend = RHI.GraphicsBackendSelection.ResolveWindowedAuto(backend);
 
+#if !XENGINE_OFFLINE_SHADERS_ONLY
         // Only forced DXC runtime compilation needs the legacy SPIR-V probe. Auto/Slang use Slang,
         // while packaged Players load offline artifacts and do not carry either runtime compiler.
         if (backend == RHI.GraphicsBackend.Vulkan &&
@@ -410,6 +417,7 @@ public static class Window
                 ? RHI.GraphicsBackend.Direct3D12
                 : RHI.GraphicsBackend.OpenGL;
         }
+#endif
 
         return backend switch
         {
@@ -505,8 +513,8 @@ public static class Window
                 // retained. No frame is being recorded here; enqueue deletes after prior
                 // submissions without forcing a present or waiting for the GPU.
                 Graphics.FlushDeferredDisposes();
-                // Skip-present used to busy-spin Update+DoEvents at tens of kHz. Unity
-                // waits on the message pump; we cap idle ticks so the editor does not
+                // Skip-present used to busy-spin Update+DoEvents at tens of kHz. Waiting
+                // on the message pump is not enough; we cap idle ticks so the editor does not
                 // cook the CPU (and hitch) with a handful of dock panels open.
                 int waitMs = IdleWaitMilliseconds(System.Diagnostics.Stopwatch.GetTimestamp() - now, freq, IdleLoopTargetHz);
                 PumpIdleWait(waitMs);
@@ -537,7 +545,8 @@ public static class Window
 
     /// <summary>
     /// Live idle-loop target. Hosts may lower this when they are truly idle (no rendering, no
-    /// simulation) to cut idle CPU. The Windows and macOS editor pumps wake on input.
+    /// simulation) to cut idle CPU the way a docked editor host expects. The Windows and macOS
+    /// editor pumps wake on input.
     /// </summary>
     public static double IdleLoopTargetHz { get; set; } = IdleLoopHz;
 
@@ -580,6 +589,7 @@ public static class Window
     {
         if (waitMs <= 0 || InternalWindow.IsClosing) return;
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
+#if !XENGINE_MOBILE
         // GLFW dispatches Cocoa events before returning. Hand input straight back to Update
         // instead of polling it in DoEvents and then sleeping out the rest of a 15 Hz tick.
         if (OperatingSystem.IsMacOS() && Application.IsEditor && GlfwWindowing.IsViewGlfw(InternalWindow))
@@ -588,7 +598,7 @@ public static class Window
             LogIdlePumpOvershoot(start, waitMs);
             return;
         }
-
+#endif
         long deadline = System.Diagnostics.Stopwatch.GetTimestamp()
             + waitMs * System.Diagnostics.Stopwatch.Frequency / 1000;
         while (System.Diagnostics.Stopwatch.GetTimestamp() < deadline && !InternalWindow.IsClosing)
@@ -694,12 +704,15 @@ public static class Window
 
     /// <summary>
     /// The editor embeds the pack as "XEngine.Editor.Resources.xengine-icon.rgba"; the generated
-    /// player project gives its copy the bare logical name "xengine-icon.rgba".
+    /// player project embeds a Brotli-compressed copy as "xengine-icon.rgba.br" (with uncompressed
+    /// "xengine-icon.rgba" kept supported for compatibility).
     /// </summary>
     internal static bool IsWindowIconResourceName(string resourceName)
     {
         return resourceName == "xengine-icon.rgba"
-            || resourceName.EndsWith(".xengine-icon.rgba", StringComparison.Ordinal);
+            || resourceName == "xengine-icon.rgba.br"
+            || resourceName.EndsWith(".xengine-icon.rgba", StringComparison.Ordinal)
+            || resourceName.EndsWith(".xengine-icon.rgba.br", StringComparison.Ordinal);
     }
 
     private static Silk.NET.Core.RawImage[]? LoadEditorIcons()
@@ -711,8 +724,11 @@ public static class Window
             string? name = System.Array.Find(asm?.GetManifestResourceNames() ?? System.Array.Empty<string>(), IsWindowIconResourceName);
             if (name == null) return null;
 
-            using var stream = asm!.GetManifestResourceStream(name);
-            if (stream == null) return null;
+            using var rawStream = asm!.GetManifestResourceStream(name);
+            if (rawStream == null) return null;
+            using System.IO.Stream stream = name.EndsWith(".br", StringComparison.Ordinal)
+                ? new System.IO.Compression.BrotliStream(rawStream, System.IO.Compression.CompressionMode.Decompress, leaveOpen: false)
+                : rawStream;
             using var br = new System.IO.BinaryReader(stream);
 
             int count = br.ReadInt32();

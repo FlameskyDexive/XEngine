@@ -589,8 +589,23 @@ public partial class EditorApplication : Game
         return new Float2(Input.MousePosition.X, Input.MousePosition.Y);
     }
 
-    protected override bool ShouldRoutePointerInput() =>
-        !(_nativeSurfaceManager?.IsPointerOverSecondaryWindow ?? false);
+    private bool _lastPointerRouted = true;
+
+    protected override bool ShouldRoutePointerInput()
+    {
+        bool pointerOverSecondary = _nativeSurfaceManager?.IsPointerOverSecondaryWindow ?? false;
+        // Synthetic/replay input bypasses the physical OS WindowFromPoint check.
+        if (InputInjector.HasMousePosition)
+            return !pointerOverSecondary;
+
+        bool pointerOverMain = EditorNativeSurfaceManager.IsPointerOverWindow(Window.InternalWindow);
+        bool hasButtonDrag = PaperInstance != null && (
+            PaperInstance.IsPointerDown(PaperMouseBtn.Left)
+            || PaperInstance.IsPointerDown(PaperMouseBtn.Middle)
+            || PaperInstance.IsPointerDown(PaperMouseBtn.Right));
+        return EditorNativeSurfaceManager.ShouldRoutePointerToMainWindow(
+            pointerOverMain, pointerOverSecondary, Window.IsFocused, hasButtonDrag);
+    }
 
     public override void BeginGui(Paper paper)
     {
@@ -2087,15 +2102,31 @@ public partial class EditorApplication : Game
     /// <summary>Open a pre-created panel instance in an owned top-level editor window.</summary>
     public void OpenPanelInstance(DockPanel panel, float width = 800, float height = 560)
     {
+        var fb = Window.InternalWindow.FramebufferSize;
+        var win = Window.InternalWindow.Size;
+        float fbToWindow = win.X > 0 ? (float)fb.X / win.X : 1f;
+        float windowScale = ComputeDetachedWindowScale(Window.ContentScale, fbToWindow, EditorTheme.UserScale);
+        float scaledWidth = width * windowScale;
+        float scaledHeight = height * windowScale;
         Rect mainBounds = _mainSurfaceHost?.ScreenBounds
             ?? new Rect(0, 0, Window.Size.X, Window.Size.Y);
-        Rect bounds = new(
-            mainBounds.Min.X + 200f,
-            mainBounds.Min.Y + 200f,
-            mainBounds.Min.X + 200f + width,
-            mainBounds.Min.Y + 200f + height);
+        float minX = mainBounds.Min.X + 200f;
+        float minY = mainBounds.Min.Y + 200f;
+        if (minX + scaledWidth > mainBounds.Max.X)
+            minX = MathF.Max(mainBounds.Min.X, mainBounds.Max.X - scaledWidth);
+        if (minY + scaledHeight > mainBounds.Max.Y)
+            minY = MathF.Max(mainBounds.Min.Y, mainBounds.Max.Y - scaledHeight);
+        Rect bounds = new(minX, minY, minX + scaledWidth, minY + scaledHeight);
         if (!_workspace.TryCreateDetachedHost(panel, bounds, out _))
             _workspace.TryAddPanelToHost(panel, 0);
+    }
+
+    internal static float ComputeDetachedWindowScale(float contentScale, float fbToWindowRatio, float userScale)
+    {
+        float cs = float.IsFinite(contentScale) ? Math.Max(0.01f, contentScale) : 1f;
+        float ratio = float.IsFinite(fbToWindowRatio) ? Math.Max(0.01f, fbToWindowRatio) : 1f;
+        float us = float.IsFinite(userScale) ? Math.Max(0.01f, userScale) : 1f;
+        return (cs / ratio) * us;
     }
 
     /// <summary>Close an open panel from whichever dock host owns it.</summary>
@@ -3204,7 +3235,7 @@ public partial class EditorApplication : Game
     //  Tab Focus Helpers
     // ================================================================
 
-    private void FocusPanel(Type panelType)
+    internal void FocusPanel(Type panelType)
     {
         for (int i = 0; i < _workspace.Hosts.Count; i++)
         {
@@ -3860,10 +3891,14 @@ public partial class EditorApplication : Game
         if (Input.InputString.Length != 0 || Input.MouseWheelDelta != 0f)
             InvalidateSurface(EditorSurfaceDirtyReason.Input);
 
+        bool pointerRouted = ShouldRoutePointerInput();
+        bool pointerRouteChanged = _lastPointerRouted != pointerRouted;
+        _lastPointerRouted = pointerRouted;
+
         Float2 live = ReadLiveMouse();
         var livei = new Int2((int)live.X, (int)live.Y);
         bool mouseMoved = livei != _lastLiveMouse;
-        if (mouseMoved)
+        if (pointerRouteChanged || (pointerRouted && mouseMoved))
             InvalidateSurface(EditorSurfaceDirtyReason.Input);
 
         bool interactive = mouseMoved || Input.CursorLocked || Input.AnyKey

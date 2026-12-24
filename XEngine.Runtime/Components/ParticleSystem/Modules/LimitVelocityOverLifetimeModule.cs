@@ -9,9 +9,10 @@ using XEngine.Vector;
 namespace XEngine.Runtime.ParticleSystem;
 
 /// <summary>
-/// Unity LimitVelocityOverLifetime module (Shuriken serialized name ClampVelocityModule):
-/// clamps particle speed to a limit curve sampled at normalized lifetime, with an exponential
-/// excess decay (Dampen) and a linear Drag. Separate-axes mode clamps each component.
+/// Limit-velocity-over-lifetime module (serialized name ClampVelocityModule in converted
+/// particle assets): clamps particle speed to a limit curve sampled at normalized lifetime,
+/// with an exponential excess decay (Dampen) and a linear Drag. Separate-axes mode clamps
+/// each component.
 /// </summary>
 public sealed class LimitVelocityOverLifetimeModule : ParticleSystemModule
 {
@@ -20,8 +21,8 @@ public sealed class LimitVelocityOverLifetimeModule : ParticleSystemModule
     public MinMaxCurve LimitX = new(1.0f);
     public MinMaxCurve LimitY = new(1.0f);
     public MinMaxCurve LimitZ = new(1.0f);
-    /// <summary>0..1 — fraction of the speed excess removed per second (×8 gain so the slider
-    /// feels like Unity's dampen; exponential so the approach is stable at any dt).</summary>
+    /// <summary>0..1 — fraction of the speed excess removed per second (×8 slider gain so the
+    /// response matches the classic dampen feel; exponential so the approach is stable at any dt).</summary>
     public float Dampen = 1.0f;
     /// <summary>Linear velocity drag per second.</summary>
     public float Drag = 0.0f;
@@ -74,7 +75,7 @@ public sealed class LimitVelocityOverLifetimeModule : ParticleSystemModule
 }
 
 /// <summary>
-/// Unity InheritVelocity module: adds a fraction of the emitter's frame velocity to freshly
+/// Inherit-velocity module: adds a fraction of the emitter's frame velocity to freshly
 /// spawned particles. The owning component writes <see cref="EmitterVelocity"/> (world-space
 /// m/s, transform position delta per Update); curves sample at spawn via EvaluateInitial.
 /// </summary>

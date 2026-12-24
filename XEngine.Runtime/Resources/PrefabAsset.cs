@@ -9,8 +9,8 @@ using XEngine.Echo;
 namespace XEngine.Runtime.Resources;
 
 /// <summary>
-/// What a PrefabAsset was created from. Model imports produce prefabs too (prowl-sync M4.1,
-/// upstream 9d976099 removed the separate Model asset type); their read-only posture comes from here.
+/// What a PrefabAsset was created from. Model imports produce prefabs too; their read-only
+/// posture comes from here.
 /// </summary>
 public enum PrefabInstanceType
 {
@@ -60,8 +60,7 @@ public class PrefabAsset : EngineObject
         // records where each object came from (SourceIdentifier) on the way. Every instance of
         // this asset therefore owns unique identities — two live instances never share one, which
         // is what ID-keyed lookups and the editor's ID-keyed UI require — while the recorded
-        // pairing keeps override addressing and source matching working. (prowl-sync upstream,
-        // GameObject.Instantiate/StampPrefabId.)
+        // pairing keeps override addressing and source matching working.
         var clone = GameObject.DeserializePreservingIdentifiers(GameObjectData);
         if (clone == null) return null;
 

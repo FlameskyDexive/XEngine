@@ -79,7 +79,7 @@ public static class AboutDialog
             paper.Box("about_spacer").Height(2);
             Origami.Label(paper, "about_legal",
                 Loc.Get("about.legal", new { year = DateTime.Now.Year }))
-                .TextColor(EditorTheme.InkFaint).FontSize(EditorTheme.FontSize - 1).Show();
+                .TextColor(EditorTheme.InkFaint).FontSize(EditorTheme.FontSizeSmall).Show();
         }
     }
 

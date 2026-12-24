@@ -24,6 +24,7 @@ internal sealed class NavMeshWorld
     private readonly float[] _areaCosts = CreateDefaultCosts();
     private DtQueryDefaultFilter _filter = new();
     private readonly long[] _corridor = new long[256];
+    private readonly long[] _visited = new long[32];
     private readonly DtStraightPath[] _straight = new DtStraightPath[64];
     private Float3[] _cornerScratch = new Float3[64];
     private DtNavMeshQuery? _query;
@@ -36,6 +37,7 @@ internal sealed class NavMeshWorld
     public NavMeshCrowd Crowd => _crowd;
     public IDtQueryFilter Filter => _filter;
     public long[] Corridor => _corridor;
+    public long[] Visited => _visited;
     public DtStraightPath[] Straight => _straight;
     public Float3[] CornerScratch => _cornerScratch;
     public IReadOnlyList<NavMeshAgent> Agents => _agents;

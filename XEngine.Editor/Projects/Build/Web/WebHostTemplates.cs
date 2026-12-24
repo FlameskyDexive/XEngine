@@ -195,11 +195,14 @@ internal static class WebHostTemplates
         }
         """;
 
-    internal static string CreateWeChatGameJson() =>
-        """
+    internal static string CreateWeChatGameJson(
+        string deviceOrientation = "landscape",
+        bool enableIOSHighPerformanceMode = true) =>
+        $$"""
         {
-          "deviceOrientation": "landscape",
+          "deviceOrientation": {{System.Text.Json.JsonSerializer.Serialize(string.IsNullOrWhiteSpace(deviceOrientation) ? "landscape" : deviceOrientation)}},
           "showStatusBar": false,
+          "enableIOSHighPerformanceMode": {{(enableIOSHighPerformanceMode ? "true" : "false")}},
           "subpackages": [
             {
               "name": "dotnet",
@@ -226,8 +229,11 @@ internal static class WebHostTemplates
     /// </summary>
     internal const string WeChatGameTouristAppId = "wx6ac3f5090a6b99c5";
 
-    internal static string CreateWeChatProjectConfig(string applicationLabel) =>
-        $$"""
+    internal static string CreateWeChatProjectConfig(string applicationLabel, string? appId = null)
+    {
+        string effectiveAppId = string.IsNullOrWhiteSpace(appId) ? WeChatGameTouristAppId : appId.Trim();
+        bool isTourist = string.Equals(effectiveAppId, WeChatGameTouristAppId, StringComparison.Ordinal);
+        return $$"""
         {
           "description": "XEngine WeChat mini-game",
           "packOptions": { "ignore": [] },
@@ -240,12 +246,13 @@ internal static class WebHostTemplates
           },
           "compileType": "game",
           "libVersion": "widelyUsed",
-          "appid": "{{WeChatGameTouristAppId}}",
+          "appid": {{System.Text.Json.JsonSerializer.Serialize(effectiveAppId)}},
           "projectname": {{System.Text.Json.JsonSerializer.Serialize(applicationLabel)}},
-          "isGameTourist": true,
+          "isGameTourist": {{(isTourist ? "true" : "false")}},
           "condition": {}
         }
         """;
+    }
 
     /// <summary>
     /// WeChat requires <c>game.js</c> in every subpackage root. Boot stays in the main package.
@@ -256,14 +263,76 @@ internal static class WebHostTemplates
         module.exports = {};
         """;
 
-    internal static string CreateWeChatGameJs() =>
+    internal static string CreateWeChatGameJs(string? cdnBaseUrl = null) =>
+        CreateMiniGameGameJs(isDouyin: false, cdnBaseUrl: cdnBaseUrl);
+
+    internal static string CreateDouyinGameJson(
+        string deviceOrientation = "landscape",
+        bool enableIOSHighPerformanceMode = true) =>
+        $$"""
+        {
+          "deviceOrientation": {{System.Text.Json.JsonSerializer.Serialize(string.IsNullOrWhiteSpace(deviceOrientation) ? "landscape" : deviceOrientation)}},
+          "showStatusBar": false,
+          "enableIOSHighPerformanceMode": {{(enableIOSHighPerformanceMode ? "true" : "false")}},
+          "subpackages": [
+            {
+              "name": "dotnet",
+              "root": "dotnet/"
+            },
+            {
+              "name": "cdn",
+              "root": "cdn/"
+            }
+          ],
+          "networkTimeout": {
+            "request": 10000,
+            "connectSocket": 10000,
+            "uploadFile": 10000,
+            "downloadFile": 10000
+          }
+        }
+        """;
+
+    internal static string CreateDouyinProjectConfig(string applicationLabel, string? appId = null)
+    {
+        string effectiveAppId = string.IsNullOrWhiteSpace(appId) ? "testAppId" : appId.Trim();
+        return $$"""
+        {
+          "description": "XEngine Douyin mini-game",
+          "setting": {
+            "urlCheck": false,
+            "es6": false,
+            "minified": false
+          },
+          "compileType": "game",
+          "appid": {{System.Text.Json.JsonSerializer.Serialize(effectiveAppId)}},
+          "projectname": {{System.Text.Json.JsonSerializer.Serialize(applicationLabel)}},
+          "condition": {}
+        }
+        """;
+    }
+
+    internal static string CreateDouyinGameJs(string? cdnBaseUrl = null) =>
+        CreateMiniGameGameJs(isDouyin: true, cdnBaseUrl: cdnBaseUrl);
+
+    /// <summary>
+    /// Shared CommonJS mini-game runtime adapter for WeChat (<c>wx</c> / <c>WXWebAssembly</c>)
+    /// and Douyin (<c>tt</c> / <c>TTWebAssembly</c>). Douyin omits all GPU/WebGPU shim code.
+    /// </summary>
+    private static string CreateMiniGameGameJs(bool isDouyin, string? cdnBaseUrl)
+    {
+        string api = isDouyin ? "tt" : "wx";
+        string wasmApi = isDouyin ? "TTWebAssembly" : "WXWebAssembly";
+        string label = isDouyin ? "Douyin" : "WeChat";
+        string cdnLiteral = System.Text.Json.JsonSerializer.Serialize(cdnBaseUrl ?? string.Empty);
+
+        string gpuBlock = isDouyin
+            ? """
+        // Douyin uses WebGL2 exclusively; SIMD is disabled for iOS containers.
+        globalThis.__xengineHasWebGpu = false;
         """
-        // WeChat mini-game adapter. Runtime wasm MUST be instantiated from a code-package
-        // path (WXWebAssembly.instantiate). Do not copy the browser fetch/ESM boot.
-        // Module.canvas is the wx canvas used by emscripten.
+            : """
         // GPU shim: call getGPU only after a typeof function check. No 内测 → no GPU.
-        console.warn('[XEngine] WeChat game.js start');
-        const canvas = wx.createCanvas();
         function installGpuShim() {
           globalThis.__xengineHasWebGpu = false;
           if (typeof wx.getGPU === 'function') {
@@ -280,43 +349,109 @@ internal static class WebHostTemplates
           }
         }
         installGpuShim();
+        """;
+
+        string attachGpuArg = isDouyin ? "0" : "globalThis.__xengineHasWebGpu ? 1 : 0";
+        string validateSimdLine = isDouyin ? "return false;" : "if (u8[i] === 0xfd) return true;";
+
+        return $$"""
+        // {{label}} mini-game adapter. Runtime wasm MUST be instantiated from a code-package
+        // path ({{wasmApi}}.instantiate). Do not copy the browser fetch/ESM boot.
+        // Module.canvas is the {{api}} canvas used by emscripten.
+        console.warn('[XEngine] {{label}} game.js start');
+        const canvas = {{api}}.createCanvas();
+        {{gpuBlock}}
+        let viewportCssW = 1;
+        let viewportCssH = 1;
+        let viewportDpr = 1;
         function sizeCanvasToWindow() {
-          const info = wx.getSystemInfoSync() || {};
-          const dpr = info.pixelRatio || 1;
-          const cssW = info.windowWidth || info.screenWidth || 1;
-          const cssH = info.windowHeight || info.screenHeight || 1;
-          canvas.width = Math.max(1, Math.floor(cssW * dpr));
-          canvas.height = Math.max(1, Math.floor(cssH * dpr));
-          console.warn('[XEngine] WeChat canvas', canvas.width, 'x', canvas.height, 'css', cssW, 'x', cssH, 'dpr', dpr);
+          const info = (typeof {{api}}.getWindowInfo === 'function' ? {{api}}.getWindowInfo() : null)
+            || (typeof {{api}}.getSystemInfoSync === 'function' ? {{api}}.getSystemInfoSync() : null)
+            || {};
+          viewportDpr = info.pixelRatio || 1;
+          viewportCssW = Math.max(1, info.windowWidth || info.screenWidth || 1);
+          viewportCssH = Math.max(1, info.windowHeight || info.screenHeight || 1);
+          canvas.width = Math.max(1, Math.floor(viewportCssW * viewportDpr));
+          canvas.height = Math.max(1, Math.floor(viewportCssH * viewportDpr));
+          return info;
         }
-        sizeCanvasToWindow();
+        const initialInfo = sizeCanvasToWindow();
+        console.warn('[XEngine] {{label}} canvas', canvas.width, 'x', canvas.height, 'css', viewportCssW, 'x', viewportCssH, 'dpr', viewportDpr);
         globalThis.Module = globalThis.Module || {};
         Module.canvas = canvas;
         Module.onAbort = function (what) {
-          console.error('[XEngine] WeChat wasm abort', what);
+          console.error('[XEngine] {{label}} wasm abort', what);
         };
         Module.printErr = function (text) {
-          console.error('[XEngine] WeChat printErr', text);
+          console.error('[XEngine] {{label}} printErr', text);
         };
         globalThis.__xengineCanvas = canvas;
-        // Leave the canvas unused so emscripten can own the WebGL context.
+        globalThis.__xengineCdnBaseUrl = {{cdnLiteral}};
+        // Leave the canvas unused so emscripten can own the WebGL2 context.
 
-        const innerAudio = wx.createInnerAudioContext();
+        const innerAudio = {{api}}.createInnerAudioContext();
         globalThis.__xengineInnerAudio = innerAudio;
+        const innerAudioPool = [];
+        let webAudioCtx = null;
+        function acquireInnerAudio() {
+          for (let i = 0; i < innerAudioPool.length; i++) {
+            if (innerAudioPool[i].__idle)
+              return innerAudioPool[i];
+          }
+          if (innerAudioPool.length < 8) {
+            const ctx = {{api}}.createInnerAudioContext();
+            ctx.__idle = false;
+            ctx.onEnded(function () { ctx.__idle = true; });
+            ctx.onStop(function () { ctx.__idle = true; });
+            ctx.onError(function () { ctx.__idle = true; });
+            innerAudioPool.push(ctx);
+            return ctx;
+          }
+          return innerAudio;
+        }
         function applyInnerAudio(cmd) {
           if (!cmd) return;
           if (cmd.indexOf('play|') === 0) {
             innerAudio.src = cmd.slice(5);
             innerAudio.play();
+          } else if (cmd.indexOf('oneshot|') === 0) {
+            const ctx = acquireInnerAudio();
+            ctx.__idle = false;
+            ctx.src = cmd.slice(8);
+            ctx.play();
+          } else if (cmd.indexOf('volume|') === 0) {
+            const v = Math.max(0, Math.min(1, parseFloat(cmd.slice(7)) || 1));
+            innerAudio.volume = v;
+            for (let i = 0; i < innerAudioPool.length; i++)
+              innerAudioPool[i].volume = v;
+          } else if (cmd.indexOf('loop|') === 0) {
+            innerAudio.loop = cmd.slice(5) === '1';
           } else if (cmd === 'pause') {
             innerAudio.pause();
+            for (let i = 0; i < innerAudioPool.length; i++)
+              innerAudioPool[i].pause();
+          } else if (cmd === 'resume') {
+            if (innerAudio.src) innerAudio.play();
           } else if (cmd === 'stop') {
             innerAudio.stop();
+            for (let i = 0; i < innerAudioPool.length; i++)
+              innerAudioPool[i].stop();
           }
         }
         globalThis.__xengineApplyInnerAudio = applyInnerAudio;
 
-        const fs = wx.getFileSystemManager();
+        const fs = {{api}}.getFileSystemManager();
+        const userDataRoot = ({{api}}.env && {{api}}.env.USER_DATA_PATH) ? {{api}}.env.USER_DATA_PATH : '';
+        const cacheRoot = userDataRoot ? (userDataRoot + '/xengine-cache') : '';
+        function ensureCacheDir() {
+          if (!cacheRoot) return false;
+          try { fs.accessSync(cacheRoot); return true; } catch (_) {}
+          try { fs.mkdirSync(cacheRoot, true); return true; } catch (_) { return false; }
+        }
+        function sanitizeCacheKey(key) {
+          return String(key || '').replace(/[^A-Za-z0-9._-]/g, '_');
+        }
+
         function installHostShims() {
           installWebAssemblyShim();
           if (typeof globalThis.window === 'undefined')
@@ -376,14 +511,14 @@ internal static class WebHostTemplates
               this.toString = function () { return this.href; };
             };
           }
-          const info = wx.getSystemInfoSync() || {};
+          const info = initialInfo || {};
           globalThis.navigator = globalThis.navigator || {};
           if (!globalThis.navigator.language)
             globalThis.navigator.language = info.language || 'zh';
           if (typeof globalThis.navigator.onLine === 'undefined')
             globalThis.navigator.onLine = true;
           if (!globalThis.navigator.userAgent)
-            globalThis.navigator.userAgent = 'XEngine-WeChat';
+            globalThis.navigator.userAgent = 'XEngine-{{label}}';
           globalThis.fetch = function packageRead(url) {
             const rel = resolveFetchedPackagePath(url);
             if (typeof rel !== 'string' || !rel)
@@ -409,16 +544,17 @@ internal static class WebHostTemplates
             });
           };
         }
+
         const SETTINGS_PREFIX = 'xengine.settings.';
         function setSettings(key, value) {
           if (typeof key !== 'string' || key.indexOf(SETTINGS_PREFIX) !== 0)
             throw new Error('v1 storage is settings keys only');
           if (typeof value === 'string' && value.length > 1024)
             throw new Error('settings value too large');
-          wx.setStorageSync(key, value);
+          {{api}}.setStorageSync(key, value);
         }
         function getSettings(key) {
-          try { return wx.getStorageSync(key); } catch (_) { return ''; }
+          try { return {{api}}.getStorageSync(key); } catch (_) { return ''; }
         }
         function readPackageFile(rel) {
           return fs.readFileSync(rel);
@@ -428,7 +564,7 @@ internal static class WebHostTemplates
         }
         function downloadCdn(url, destRel) {
           return new Promise(function (resolve, reject) {
-            wx.downloadFile({
+            {{api}}.downloadFile({
               url: url,
               success: function (res) {
                 if (res.statusCode !== 200) { reject(res); return; }
@@ -443,27 +579,149 @@ internal static class WebHostTemplates
             return destRel || tempPath;
           });
         }
+        function deliverDownloadToWasm(requestId, statusCode, arrayBuffer) {
+          var m = typeof Module !== 'undefined' ? Module : null;
+          if (!m || typeof m._xengine_host_download_complete !== 'function')
+            return;
+          if (!arrayBuffer || !arrayBuffer.byteLength) {
+            m._xengine_host_download_complete(requestId | 0, statusCode | 0, 0, 0);
+            return;
+          }
+          var u8 = arrayBuffer instanceof ArrayBuffer
+            ? new Uint8Array(arrayBuffer)
+            : new Uint8Array(arrayBuffer.buffer, arrayBuffer.byteOffset || 0, arrayBuffer.byteLength);
+          var ptr = typeof m._xengine_host_alloc === 'function' ? m._xengine_host_alloc(u8.byteLength | 0) : 0;
+          if (!ptr || !m.HEAPU8) {
+            m._xengine_host_download_complete(requestId | 0, 500, 0, 0);
+            return;
+          }
+          try {
+            m.HEAPU8.set(u8, ptr);
+            m._xengine_host_download_complete(requestId | 0, statusCode | 0, ptr, u8.byteLength | 0);
+          } finally {
+            if (typeof m._xengine_host_free === 'function')
+              m._xengine_host_free(ptr);
+          }
+        }
+        function installNativeHostBridge() {
+          globalThis.__xengineHostBridge = {
+            readPackageFile: function (rel) {
+              try {
+                if (!packageFileExists(rel))
+                  return null;
+                return fs.readFileSync(rel);
+              } catch (_) {
+                return null;
+              }
+            },
+            startDownload: function (requestId, url, cacheKey) {
+              var cachedPath = (cacheKey && ensureCacheDir()) ? (cacheRoot + '/' + sanitizeCacheKey(cacheKey)) : '';
+              if (cachedPath && packageFileExists(cachedPath)) {
+                try {
+                  var cached = fs.readFileSync(cachedPath);
+                  deliverDownloadToWasm(requestId, 200, cached);
+                  return true;
+                } catch (_) { /* fall through to network download */ }
+              }
+              downloadCdn(url, cachedPath || '').then(function (filePath) {
+                var data = fs.readFileSync(filePath);
+                deliverDownloadToWasm(requestId, 200, data);
+              }).catch(function (err) {
+                var code = (err && err.statusCode) ? err.statusCode : 0;
+                deliverDownloadToWasm(requestId, code, null);
+              });
+              return true;
+            },
+            dispatchCommand: function (kind, payload) {
+              if (kind === 'audio') { applyInnerAudio(payload); return true; }
+              if (kind === 'storage.set') {
+                var nl = payload.indexOf('\n');
+                if (nl > 0) {
+                  {{api}}.setStorageSync(payload.slice(0, nl), payload.slice(nl + 1));
+                  return true;
+                }
+                return false;
+              }
+              if (kind === 'storage.remove' && typeof {{api}}.removeStorageSync === 'function') {
+                try { {{api}}.removeStorageSync(payload); return true; } catch (_) { return false; }
+              }
+              if (kind === 'storage.clear' && typeof {{api}}.getStorageInfoSync === 'function' && typeof {{api}}.removeStorageSync === 'function') {
+                try {
+                  var info = {{api}}.getStorageInfoSync();
+                  var keys = (info && info.keys) || [];
+                  for (var ki = 0; ki < keys.length; ki++) {
+                    if (!payload || keys[ki].indexOf(payload) === 0)
+                      {{api}}.removeStorageSync(keys[ki]);
+                  }
+                  return true;
+                } catch (_) { return false; }
+              }
+              if (kind === 'vibrate.short' && typeof {{api}}.vibrateShort === 'function') {
+                {{api}}.vibrateShort({ type: payload || 'medium' });
+                return true;
+              }
+              if (kind === 'vibrate.long' && typeof {{api}}.vibrateLong === 'function') {
+                {{api}}.vibrateLong({});
+                return true;
+              }
+              if (kind === 'keepScreenOn' && typeof {{api}}.setKeepScreenOn === 'function') {
+                {{api}}.setKeepScreenOn({ keepScreenOn: payload === '1' || payload === 'true' });
+                return true;
+              }
+              if (kind === 'clipboard.set' && typeof {{api}}.setClipboardData === 'function') {
+                {{api}}.setClipboardData({ data: payload });
+                return true;
+              }
+              if (kind === 'ime.show' && typeof {{api}}.showKeyboard === 'function') {
+                {{api}}.showKeyboard({ defaultValue: payload || '', maxLength: 256, multiple: false, confirmHold: false, confirmType: 'done' });
+                return true;
+              }
+              if (kind === 'ime.hide' && typeof {{api}}.hideKeyboard === 'function') {
+                {{api}}.hideKeyboard({});
+                return true;
+              }
+              if (kind === 'cache.clear') {
+                if (!cacheRoot) return false;
+                try { fs.rmdirSync(cacheRoot, true); return true; } catch (_) { return false; }
+              }
+              if (kind === 'app.checkUpdate' && typeof {{api}}.getUpdateManager === 'function') {
+                try {
+                  var mgr = {{api}}.getUpdateManager();
+                  if (mgr && typeof mgr.onUpdateReady === 'function') {
+                    mgr.onUpdateReady(function () {
+                      if (typeof mgr.applyUpdate === 'function') mgr.applyUpdate();
+                    });
+                  }
+                  return true;
+                } catch (_) { return false; }
+              }
+              return false;
+            }
+          };
+        }
+        installNativeHostBridge();
+
         function loadCdnSubpackage() {
-          if (typeof wx.loadSubpackage !== 'function')
+          if (typeof {{api}}.loadSubpackage !== 'function')
             return;
           try {
-            wx.loadSubpackage({
+            {{api}}.loadSubpackage({
               name: 'cdn',
-              success: function () { console.log('[XEngine] WeChat subpackage cdn ready'); },
-              fail: function (err) { console.warn('[XEngine] WeChat subpackage cdn skipped:', err); }
+              success: function () { console.log('[XEngine] {{label}} subpackage cdn ready'); },
+              fail: function (err) { console.warn('[XEngine] {{label}} subpackage cdn skipped:', err); }
             });
           } catch (e) {
-            console.warn('[XEngine] WeChat subpackage cdn skipped:', e);
+            console.warn('[XEngine] {{label}} subpackage cdn skipped:', e);
           }
         }
 
         function instantiateRuntime(path, imports) {
           if (typeof path !== 'string' || !path)
-            throw new Error('WXWebAssembly path must be a non-empty package-relative string');
+            throw new Error('{{wasmApi}} path must be a non-empty package-relative string');
           if (/^https?:\/\//i.test(path) || path.indexOf('://') >= 0)
-            throw new Error('WXWebAssembly path must be package-relative; do not fetch runtime wasm');
+            throw new Error('{{wasmApi}} path must be package-relative; do not fetch runtime wasm');
           const rel = path.replace(/^\/+/, '');
-          const result = WXWebAssembly.instantiate(rel, imports || {});
+          const result = {{wasmApi}}.instantiate(rel, imports || {});
           if (result && typeof result.then === 'function')
             return result;
           return Promise.resolve(result);
@@ -483,14 +741,14 @@ internal static class WebHostTemplates
           if (typeof source === 'string') {
             const rel = source.replace(/^\/+/, '');
             if (/^https?:\/\//i.test(rel) || rel.indexOf('://') >= 0)
-              throw new Error('WXWebAssembly path must be package-relative; do not fetch runtime wasm');
+              throw new Error('{{wasmApi}} path must be package-relative; do not fetch runtime wasm');
             return rel;
           }
           if (source && typeof source === 'object' && typeof source.__xengineWasmPath === 'string')
             return source.__xengineWasmPath;
           const nativePath = resolveNativeWasmPath();
           if (!nativePath)
-            throw new Error('missing wasm/dotnet.native.wasm for WXWebAssembly.instantiate');
+            throw new Error('missing wasm/dotnet.native.wasm.br for {{wasmApi}}.instantiate');
           return nativePath;
         }
 
@@ -506,21 +764,21 @@ internal static class WebHostTemplates
         }
 
         function installWebAssemblyShim() {
-          if (typeof WXWebAssembly !== 'object' || !WXWebAssembly)
+          if (typeof {{wasmApi}} !== 'object' || !{{wasmApi}})
             return;
-          if (globalThis.WebAssembly && globalThis.WebAssembly.__xengineWeChatShim)
+          if (globalThis.WebAssembly && globalThis.WebAssembly.__xengineMiniGameShim)
             return;
           function compileWasm(source) {
             return Promise.resolve(new WasmModule(source));
           }
           function instantiateWasmModule(source, imports) {
-            return Promise.resolve(WXWebAssembly.instantiate(wasmSourceToPackagePath(source), imports || {}));
+            return Promise.resolve({{wasmApi}}.instantiate(wasmSourceToPackagePath(source), imports || {}));
           }
           function validateWasm(source) {
-            if (typeof source === 'string' && typeof WXWebAssembly.validate === 'function')
-              return WXWebAssembly.validate(source);
-            if (typeof WXWebAssembly.validate === 'function') {
-              try { return !!WXWebAssembly.validate(source); } catch (_) { /* path-only */ }
+            if (typeof source === 'string' && typeof {{wasmApi}}.validate === 'function')
+              return {{wasmApi}}.validate(source);
+            if (typeof {{wasmApi}}.validate === 'function') {
+              try { return !!{{wasmApi}}.validate(source); } catch (_) { /* path-only */ }
             }
             if (!wasmBytesHaveMagic(source))
               return false;
@@ -528,8 +786,7 @@ internal static class WebHostTemplates
               ? new Uint8Array(source)
               : new Uint8Array(source.buffer, source.byteOffset || 0, source.byteLength);
             for (let i = 0; i < u8.length; i++) {
-              if (u8[i] === 0xfd)
-                return true;
+              {{validateSimdLine}}
             }
             return false;
           }
@@ -537,17 +794,18 @@ internal static class WebHostTemplates
             this.__xengineWasmPath = wasmSourceToPackagePath(source);
           }
           globalThis.WebAssembly = {
+            __xengineMiniGameShim: true,
             __xengineWeChatShim: true,
             compile: compileWasm,
             instantiate: instantiateWasmModule,
             validate: validateWasm,
             Module: WasmModule,
-            Memory: WXWebAssembly.Memory,
-            Table: WXWebAssembly.Table,
-            Global: WXWebAssembly.Global,
-            CompileError: WXWebAssembly.CompileError || Error,
-            LinkError: WXWebAssembly.LinkError || Error,
-            RuntimeError: WXWebAssembly.RuntimeError || Error
+            Memory: {{wasmApi}}.Memory,
+            Table: {{wasmApi}}.Table,
+            Global: {{wasmApi}}.Global,
+            CompileError: {{wasmApi}}.CompileError || Error,
+            LinkError: {{wasmApi}}.LinkError || Error,
+            RuntimeError: {{wasmApi}}.RuntimeError || Error
           };
         }
 
@@ -642,18 +900,18 @@ internal static class WebHostTemplates
                 return;
               done = true;
               if (err)
-                console.warn('[XEngine] WeChat subpackage ' + name + ' ' + kind + ':', err);
+                console.warn('[XEngine] {{label}} subpackage ' + name + ' ' + kind + ':', err);
               else
-                console.warn('[XEngine] WeChat subpackage ' + name + ' ' + kind);
+                console.warn('[XEngine] {{label}} subpackage ' + name + ' ' + kind);
               resolve();
             }
-            if (typeof wx.loadSubpackage !== 'function') {
+            if (typeof {{api}}.loadSubpackage !== 'function') {
               finish('skipped-no-api');
               return;
             }
             const timer = setTimeout(function () { finish('timeout'); }, 8000);
             try {
-              wx.loadSubpackage({
+              {{api}}.loadSubpackage({
                 name: name,
                 success: function () { clearTimeout(timer); finish('ready'); },
                 fail: function (err) { clearTimeout(timer); finish('skipped', err); }
@@ -667,7 +925,7 @@ internal static class WebHostTemplates
 
         function loadCodeSubpackages() {
           const names = listDotnetSubpackages().names;
-          console.warn('[XEngine] WeChat loading code subpackages', names.join(','));
+          console.warn('[XEngine] {{label}} loading code subpackages', names.join(','));
           const tasks = [];
           for (let i = 0; i < names.length; i++)
             tasks.push(loadOneSubpackage(names[i]));
@@ -719,11 +977,6 @@ internal static class WebHostTemplates
           const names = [main];
           if (main.indexOf('.dll') < 0)
             names.push(main + '.dll');
-          if (main !== 'My_Game.Web') {
-            names.push('My_Game.Web');
-            names.push('My_Game.Web.dll');
-          }
-          console.warn('[XEngine] WeChat getAssemblyExports', names.join(','));
           let chain = Promise.resolve(null);
           for (let i = 0; i < names.length; i++) {
             (function (name) {
@@ -731,10 +984,9 @@ internal static class WebHostTemplates
                 if (found)
                   return found;
                 return api.getAssemblyExports(name).then(function (exports) {
-                  console.warn('[XEngine] WeChat assembly exports', name, JSON.stringify(exportKeySummary(exports, 2)));
+                  console.warn('[XEngine] {{label}} assembly exports', name, JSON.stringify(exportKeySummary(exports, 2)));
                   return findBrowserPlayer(exports);
-                }).catch(function (err) {
-                  console.warn('[XEngine] WeChat getAssemblyExports failed', name, err);
+                }).catch(function () {
                   return null;
                 });
               });
@@ -742,42 +994,55 @@ internal static class WebHostTemplates
           }
           return chain.then(function (player) {
             if (!player)
-              console.warn('[XEngine] WeChat JSExport missing; self-host attach');
+              console.warn('[XEngine] {{label}} JSExport missing; self-host attach');
             return player;
           });
         }
 
+        function reportInitialSafeArea() {
+          var m = typeof Module !== 'undefined' ? Module : null;
+          if (!m || typeof m._xengine_host_safe_area !== 'function')
+            return;
+          var sa = initialInfo && initialInfo.safeArea;
+          if (!sa) return;
+          var left = Math.max(0, Math.round((sa.left || 0) * viewportDpr));
+          var top = Math.max(0, Math.round((sa.top || 0) * viewportDpr));
+          var right = Math.max(0, Math.round((viewportCssW - (sa.right || viewportCssW)) * viewportDpr));
+          var bottom = Math.max(0, Math.round((viewportCssH - (sa.bottom || viewportCssH)) * viewportDpr));
+          m._xengine_host_safe_area(left, top, right, bottom, canvas.width, canvas.height);
+        }
+
         function bootMonoRuntime() {
           installHostShims();
-          console.warn('[XEngine] WeChat requiring ./dotnet/dotnet.js');
+          console.warn('[XEngine] {{label}} requiring ./dotnet/dotnet.js');
           let loader = null;
           try {
             loader = require('./dotnet/dotnet.js');
           } catch (e) {
-            console.warn('[XEngine] WeChat CommonJS Mono loader missing; empty-import instantiate fallback:', e);
+            console.warn('[XEngine] {{label}} CommonJS Mono loader missing; empty-import instantiate fallback:', e);
             return bootEmptyImportWasm();
           }
           const host = loader.dotnet || (loader.default && loader.default.dotnet) || loader;
           if (!host || typeof host.create !== 'function') {
-            console.warn('[XEngine] WeChat loader has no dotnet.create; empty-import instantiate fallback.');
+            console.warn('[XEngine] {{label}} loader has no dotnet.create; empty-import instantiate fallback.');
             return bootEmptyImportWasm();
           }
           const nativePath = resolveNativeWasmPath();
-          console.warn('[XEngine] WeChat dotnet.create', nativePath);
+          console.warn('[XEngine] {{label}} dotnet.create', nativePath);
           return host
             .withModuleConfig({
               canvas: canvas,
               instantiateWasm: function (imports, successCallback) {
                 if (!nativePath)
-                  throw new Error('missing wasm/dotnet.native.wasm for WXWebAssembly.instantiate');
-                console.warn('[XEngine] WeChat instantiateWasm', nativePath);
+                  throw new Error('missing wasm/dotnet.native.wasm.br for {{wasmApi}}.instantiate');
+                console.warn('[XEngine] {{label}} instantiateWasm', nativePath);
                 instantiateRuntime(nativePath, imports).then(function (result) {
                   const instance = result && result.instance ? result.instance : result;
                   const wasmModule = result && result.module;
-                  console.warn('[XEngine] WeChat instantiateWasm resolved');
+                  console.warn('[XEngine] {{label}} instantiateWasm resolved');
                   successCallback(instance, wasmModule);
                 }).catch(function (err) {
-                  console.warn('[XEngine] WeChat instantiateWasm failed:', err);
+                  console.warn('[XEngine] {{label}} instantiateWasm failed:', err);
                   globalThis.__xengineWasmError = String(err);
                 });
                 return {};
@@ -787,7 +1052,9 @@ internal static class WebHostTemplates
               environmentVariables: {
                 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1',
                 XENGINE_CANVAS_WIDTH: String(canvas.width),
-                XENGINE_CANVAS_HEIGHT: String(canvas.height)
+                XENGINE_CANVAS_HEIGHT: String(canvas.height),
+                XENGINE_MINIGAME_PLATFORM: '{{label}}',
+                XENGINE_CDN_BASE_URL: String(globalThis.__xengineCdnBaseUrl || '')
               },
               disableIntegrityCheck: true,
               globalizationMode: 'invariant'
@@ -797,16 +1064,16 @@ internal static class WebHostTemplates
               globalThis.__xengineDotnet = api;
               if (typeof api.setModuleImports === 'function') {
                 api.setModuleImports('xengine', {
-                  log: function (msg) { console.warn('[XEngine] WeChat C#', msg); }
+                  log: function (msg) { console.warn('[XEngine] {{label}} C#', msg); }
                 });
               }
               const main = resolveMainAssemblyName(api);
-              const cfg = api.getConfig ? api.getConfig() : null;
               silenceNativeMagentaPump();
-              console.warn('[XEngine] WeChat runMain', main, 'configKeys', cfg ? Object.keys(cfg).join(',') : 'null');
+              console.warn('[XEngine] {{label}} runMain', main);
               const run = api.runMain ? api.runMain(main, []) : Promise.resolve();
               return run.then(function (code) {
-                console.warn('[XEngine] WeChat runMain done', code);
+                console.warn('[XEngine] {{label}} runMain done', code);
+                reportInitialSafeArea();
                 return loadPlayerExports(api);
               }).then(function (player) {
                 if (player) {
@@ -815,14 +1082,14 @@ internal static class WebHostTemplates
                 }
                 globalThis.__xengineMonoReady = true;
                 silenceNativeMagentaPump();
-                console.warn('[XEngine] WeChat Mono path boot ok');
+                console.warn('[XEngine] {{label}} Mono path boot ok');
                 if (!player && typeof Module !== 'undefined' && typeof Module._xengine_webgl2_clear_rgba8 === 'function')
-                  console.warn('[XEngine] WeChat present fallback');
+                  console.warn('[XEngine] {{label}} present fallback');
                 return api;
               });
             })
             .catch(function (err) {
-              console.warn('[XEngine] WeChat Mono path boot failed:', err);
+              console.warn('[XEngine] {{label}} Mono path boot failed:', err);
               globalThis.__xengineWasmError = String(err);
               return null;
             });
@@ -831,26 +1098,26 @@ internal static class WebHostTemplates
         function bootEmptyImportWasm() {
           const runtimePath = resolveNativeWasmPath();
           if (!runtimePath) {
-            console.warn('[XEngine] WeChat package has no wasm/dotnet.native.wasm; instantiate deferred until publish copies it.');
+            console.warn('[XEngine] {{label}} package has no wasm/dotnet.native.wasm.br; instantiate deferred until publish copies it.');
             return Promise.resolve(null);
           }
           return instantiateRuntime(runtimePath, {}).then(function (result) {
             globalThis.__xengineWasmModule = result;
-            console.log('[XEngine] WXWebAssembly.instantiate ok', runtimePath);
+            console.log('[XEngine] {{wasmApi}}.instantiate ok', runtimePath);
             return result;
           }).catch(function (err) {
-            console.warn('[XEngine] WXWebAssembly.instantiate failed (Mono import object / JSExport boot still incomplete):', err);
+            console.warn('[XEngine] {{wasmApi}}.instantiate failed (Mono import object / native bridge boot still incomplete):', err);
             globalThis.__xengineWasmError = String(err);
             return null;
           });
         }
 
         function bootNativeWasm() {
-          console.warn('[XEngine] WeChat boot start');
+          console.warn('[XEngine] {{label}} boot start');
           return loadCodeSubpackages().then(function () {
             return bootMonoRuntime();
           }).catch(function (err) {
-            console.warn('[XEngine] WeChat bootNativeWasm failed:', err);
+            console.warn('[XEngine] {{label}} bootNativeWasm failed:', err);
             globalThis.__xengineWasmError = String(err);
             return null;
           });
@@ -867,17 +1134,22 @@ internal static class WebHostTemplates
           globalThis.__xengineTakeInnerAudio = function () { return player.TakePendingInnerAudio(); };
           globalThis.__xengineTakeStorage = function () { return player.TakePendingStorageWrite(); };
           try {
-            const info = wx.getSystemInfoSync() || {};
+            const info = initialInfo || {};
             player.ConfigurePlatform(info.language || 'zh', true);
             player.InitializeAudio('inner');
-            player.AttachCanvas(canvas.width, canvas.height, globalThis.__xengineHasWebGpu ? 1 : 0);
+            player.AttachCanvas(canvas.width, canvas.height, {{attachGpuArg}});
           } catch (e) {
-            console.warn('[XEngine] WeChat player attach skipped:', e);
+            console.warn('[XEngine] {{label}} player attach skipped:', e);
           }
         }
 
         let loopRunning = false;
         let rafId = 0;
+        let lastFrameMs = 0;
+        function isNativeHostReady() {
+          var m = typeof Module !== 'undefined' ? Module : null;
+          return !!(m && typeof m._xengine_host_is_ready === 'function' && m._xengine_host_is_ready());
+        }
         function drainHost() {
           if (globalThis.__xengineTakeInnerAudio)
             applyInnerAudio(globalThis.__xengineTakeInnerAudio());
@@ -904,7 +1176,7 @@ internal static class WebHostTemplates
             if (typeof globalThis.__xengineManagedTick === 'function')
               globalThis.__xengineManagedTick();
           };
-          console.warn('[XEngine] WeChat native magenta pump silenced');
+          console.warn('[XEngine] {{label}} native magenta pump silenced');
         }
         function presentFallback() {
           if (globalThis.__xengineMonoReady)
@@ -917,8 +1189,13 @@ internal static class WebHostTemplates
           if (!loopRunning)
             return;
           silenceNativeMagentaPump();
-          if (globalThis.__xengineOnAnimationFrame)
-            globalThis.__xengineOnAnimationFrame(timeMs);
+          const now = typeof timeMs === 'number' && timeMs > 0 ? timeMs : Date.now();
+          const dtMs = lastFrameMs > 0 ? Math.max(0, Math.min(250, now - lastFrameMs)) : 16.6667;
+          lastFrameMs = now;
+          if (isNativeHostReady() && typeof Module._xengine_host_tick === 'function')
+            Module._xengine_host_tick(dtMs);
+          else if (globalThis.__xengineOnAnimationFrame)
+            globalThis.__xengineOnAnimationFrame(now);
           else
             presentFallback();
           drainHost();
@@ -928,6 +1205,7 @@ internal static class WebHostTemplates
           if (loopRunning)
             return;
           loopRunning = true;
+          lastFrameMs = 0;
           rafId = scheduleFrame(loop);
         }
         function stopLoop() {
@@ -937,32 +1215,76 @@ internal static class WebHostTemplates
           rafId = 0;
         }
 
-        wx.onShow(() => {
-          if (globalThis.__xengineOnVisibility) globalThis.__xengineOnVisibility(true);
+        {{api}}.onShow(function () {
+          if (isNativeHostReady() && typeof Module._xengine_host_visibility === 'function')
+            Module._xengine_host_visibility(1);
+          else if (globalThis.__xengineOnVisibility)
+            globalThis.__xengineOnVisibility(true);
+          applyInnerAudio('resume');
           startLoop();
         });
-        wx.onHide(() => {
+        {{api}}.onHide(function () {
           stopLoop();
-          if (globalThis.__xengineOnVisibility) globalThis.__xengineOnVisibility(false);
+          if (isNativeHostReady() && typeof Module._xengine_host_visibility === 'function')
+            Module._xengine_host_visibility(0);
+          else if (globalThis.__xengineOnVisibility)
+            globalThis.__xengineOnVisibility(false);
           innerAudio.pause();
+          applyInnerAudio('pause');
         });
+        if (typeof {{api}}.onWindowResize === 'function') {
+          {{api}}.onWindowResize(function (res) {
+            if (res && res.windowWidth && res.windowHeight) {
+              viewportCssW = Math.max(1, res.windowWidth);
+              viewportCssH = Math.max(1, res.windowHeight);
+              canvas.width = Math.max(1, Math.floor(viewportCssW * viewportDpr));
+              canvas.height = Math.max(1, Math.floor(viewportCssH * viewportDpr));
+            } else {
+              sizeCanvasToWindow();
+            }
+            if (isNativeHostReady() && typeof Module._xengine_host_resize === 'function')
+              Module._xengine_host_resize(canvas.width, canvas.height);
+          });
+        }
+        if (typeof {{api}}.onMemoryWarning === 'function') {
+          {{api}}.onMemoryWarning(function (res) {
+            const level = (res && typeof res.level === 'number') ? res.level : 0;
+            console.warn('[XEngine] {{label}} memory warning level', level);
+            if (isNativeHostReady() && typeof Module._xengine_host_memory_warning === 'function')
+              Module._xengine_host_memory_warning(level);
+          });
+        }
+        if (typeof {{api}}.onAudioInterruptionBegin === 'function') {
+          {{api}}.onAudioInterruptionBegin(function () { applyInnerAudio('pause'); });
+        }
+        if (typeof {{api}}.onAudioInterruptionEnd === 'function') {
+          {{api}}.onAudioInterruptionEnd(function () { applyInnerAudio('resume'); });
+        }
 
         function forwardTouch(kind, e) {
-          const fn = globalThis.__xengineOnTouch;
-          if (!fn) return;
-          const c = globalThis.__xengineCanvas;
-          const w = (c && c.width) || 1;
-          const h = (c && c.height) || 1;
-          const list = e.changedTouches || e.touches || [];
+          const list = (e && (e.changedTouches || e.touches)) || [];
+          const w = viewportCssW;
+          const h = viewportCssH;
+          const nativeReady = isNativeHostReady() && typeof Module._xengine_host_pointer === 'function';
+          const jsFn = globalThis.__xengineOnTouch;
+          if (!nativeReady && !jsFn)
+            return;
           for (let i = 0; i < list.length; i++) {
             const t = list[i];
-            fn(kind, t.identifier | 0, t.clientX || 0, t.clientY || 0, w, h, 1, t.force || 1);
+            const id = t.identifier | 0;
+            const x = t.clientX || 0;
+            const y = t.clientY || 0;
+            const force = t.force || 1;
+            if (nativeReady)
+              Module._xengine_host_pointer(kind, id, x, y, w, h, 1, force, 1);
+            else
+              jsFn(kind, id, x, y, w, h, 1, force);
           }
         }
-        wx.onTouchStart(e => forwardTouch(0, e));
-        wx.onTouchMove(e => forwardTouch(1, e));
-        wx.onTouchEnd(e => forwardTouch(2, e));
-        wx.onTouchCancel(e => forwardTouch(3, e));
+        {{api}}.onTouchStart(e => forwardTouch(0, e));
+        {{api}}.onTouchMove(e => forwardTouch(1, e));
+        {{api}}.onTouchEnd(e => forwardTouch(2, e));
+        {{api}}.onTouchCancel(e => forwardTouch(3, e));
 
         loadCdnSubpackage();
         bootNativeWasm();
@@ -982,251 +1304,7 @@ internal static class WebHostTemplates
           stopLoop
         };
         """;
-
-    internal static string CreateDouyinGameJson() =>
-        """
-        {
-          "deviceOrientation": "landscape",
-          "showStatusBar": false,
-          "subpackages": [
-            {
-              "name": "cdn",
-              "root": "cdn/"
-            }
-          ]
-        }
-        """;
-
-    internal static string CreateDouyinProjectConfig(string applicationLabel) =>
-        $$"""
-        {
-          "description": "XEngine Douyin mini-game",
-          "setting": {
-            "urlCheck": false,
-            "es6": false,
-            "minified": false
-          },
-          "compileType": "game",
-          "appid": "testAppId",
-          "projectname": {{System.Text.Json.JsonSerializer.Serialize(applicationLabel)}},
-          "condition": {}
-        }
-        """;
-
-    internal static string CreateDouyinGameJs() =>
-        """
-        // Douyin mini-game adapter. Runtime wasm MUST be instantiated from a code-package
-        // path (TTWebAssembly.instantiate), preferring wasm/dotnet.native.wasm.br.
-        // This publish is SIMD-off. Do not request a GPU device. Clear is optional.
-        const canvas = tt.createCanvas();
-        globalThis.__xengineHasWebGpu = false;
-        const sys = tt.getSystemInfoSync() || {};
-        const dpr = sys.pixelRatio || 1;
-        const cssW = sys.windowWidth || sys.screenWidth || 1;
-        const cssH = sys.windowHeight || sys.screenHeight || 1;
-        canvas.width = Math.max(1, Math.floor(cssW * dpr));
-        canvas.height = Math.max(1, Math.floor(cssH * dpr));
-        globalThis.Module = globalThis.Module || {};
-        Module.canvas = canvas;
-        globalThis.__xengineCanvas = canvas;
-        // Leave the canvas unused so emscripten_webgl_create_context can own WebGL2.
-
-        const innerAudio = tt.createInnerAudioContext();
-        globalThis.__xengineInnerAudio = innerAudio;
-        function applyInnerAudio(cmd) {
-          if (!cmd) return;
-          if (cmd.indexOf('play|') === 0) {
-            innerAudio.src = cmd.slice(5);
-            innerAudio.play();
-          } else if (cmd === 'pause') {
-            innerAudio.pause();
-          } else if (cmd === 'stop') {
-            innerAudio.stop();
-          }
-        }
-        globalThis.__xengineApplyInnerAudio = applyInnerAudio;
-
-        const fs = tt.getFileSystemManager();
-        const SETTINGS_PREFIX = 'xengine.settings.';
-        function setSettings(key, value) {
-          if (typeof key !== 'string' || key.indexOf(SETTINGS_PREFIX) !== 0)
-            throw new Error('v1 storage is settings keys only');
-          if (typeof value === 'string' && value.length > 1024)
-            throw new Error('settings value too large');
-          tt.setStorageSync(key, value);
-        }
-        function getSettings(key) {
-          try { return tt.getStorageSync(key); } catch (_) { return ''; }
-        }
-        function readPackageFile(rel) {
-          return fs.readFileSync(rel);
-        }
-        function packageFileExists(rel) {
-          try { fs.accessSync(rel); return true; } catch (_) { return false; }
-        }
-        function downloadCdn(url, destRel) {
-          return new Promise(function (resolve, reject) {
-            tt.downloadFile({
-              url: url,
-              success: function (res) {
-                if (res.statusCode !== 200) { reject(res); return; }
-                resolve(res.tempFilePath);
-              },
-              fail: reject
-            });
-          }).then(function (tempPath) {
-            if (!destRel)
-              return tempPath;
-            try { fs.copyFileSync(tempPath, destRel); } catch (_) { /* temp path is enough */ }
-            return destRel || tempPath;
-          });
-        }
-        function loadCdnSubpackage() {
-          if (typeof tt.loadSubpackage !== 'function')
-            return;
-          try {
-            tt.loadSubpackage({
-              name: 'cdn',
-              success: function () { console.log('[XEngine] Douyin subpackage cdn ready'); },
-              fail: function (err) { console.warn('[XEngine] Douyin subpackage cdn skipped:', err); }
-            });
-          } catch (e) {
-            console.warn('[XEngine] Douyin subpackage cdn skipped:', e);
-          }
-        }
-
-        function instantiateRuntime(path, imports) {
-          if (typeof path !== 'string' || !path)
-            throw new Error('TTWebAssembly path must be a non-empty package-relative string');
-          if (/^https?:\/\//i.test(path) || path.indexOf('://') >= 0)
-            throw new Error('TTWebAssembly path must be package-relative; do not fetch runtime wasm');
-          const rel = path.replace(/^\/+/, '');
-          return TTWebAssembly.instantiate(rel, imports || {});
-        }
-        globalThis.__xengineInstantiateWasm = instantiateRuntime;
-
-        function bootNativeWasm() {
-          const candidates = ['wasm/dotnet.native.wasm.br', 'wasm/dotnet.native.wasm'];
-          let runtimePath = null;
-          for (let i = 0; i < candidates.length; i++) {
-            if (packageFileExists(candidates[i])) {
-              runtimePath = candidates[i];
-              break;
-            }
-          }
-          if (!runtimePath) {
-            console.warn('[XEngine] Douyin package has no wasm/dotnet.native.wasm.br; instantiate deferred until publish copies it.');
-            return Promise.resolve(null);
-          }
-          return instantiateRuntime(runtimePath, {}).then(function (result) {
-            globalThis.__xengineWasmModule = result;
-            console.log('[XEngine] TTWebAssembly.instantiate ok', runtimePath);
-            return result;
-          }).catch(function (err) {
-            console.warn('[XEngine] TTWebAssembly.instantiate failed (Mono import object / JSExport boot still incomplete):', err);
-            globalThis.__xengineWasmError = String(err);
-            return null;
-          });
-        }
-
-        function bindPlayerHooks(player) {
-          if (!player)
-            return;
-          globalThis.__xengineOnVisibility = function (visible) { player.OnVisibility(visible); };
-          globalThis.__xengineOnAnimationFrame = function (t) { player.OnAnimationFrame(t); };
-          globalThis.__xengineOnTouch = function (kind, id, x, y, w, h, buttons, pressure) {
-            player.OnPointer(kind, id, x, y, w, h, buttons, pressure, 1);
-          };
-          globalThis.__xengineTakeInnerAudio = function () { return player.TakePendingInnerAudio(); };
-          globalThis.__xengineTakeStorage = function () { return player.TakePendingStorageWrite(); };
-          try {
-            const info = tt.getSystemInfoSync() || {};
-            player.ConfigurePlatform(info.language || 'zh', true);
-            player.InitializeAudio('inner');
-            player.AttachCanvas(canvas.width, canvas.height, 0);
-          } catch (e) {
-            console.warn('[XEngine] Douyin player attach skipped:', e);
-          }
-        }
-
-        let loopRunning = false;
-        let rafId = 0;
-        function drainHost() {
-          if (globalThis.__xengineTakeInnerAudio)
-            applyInnerAudio(globalThis.__xengineTakeInnerAudio());
-          const packed = globalThis.__xengineTakeStorage && globalThis.__xengineTakeStorage();
-          if (typeof packed === 'string') {
-            const i = packed.indexOf('\n');
-            if (i > 0)
-              setSettings(packed.slice(0, i), packed.slice(i + 1));
-          }
-        }
-        function loop(timeMs) {
-          if (!loopRunning)
-            return;
-          if (globalThis.__xengineOnAnimationFrame)
-            globalThis.__xengineOnAnimationFrame(timeMs);
-          drainHost();
-          rafId = requestAnimationFrame(loop);
-        }
-        function startLoop() {
-          if (loopRunning)
-            return;
-          loopRunning = true;
-          rafId = requestAnimationFrame(loop);
-        }
-        function stopLoop() {
-          loopRunning = false;
-          if (typeof cancelAnimationFrame === 'function' && rafId)
-            cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-
-        tt.onShow(() => {
-          if (globalThis.__xengineOnVisibility) globalThis.__xengineOnVisibility(true);
-          startLoop();
-        });
-        tt.onHide(() => {
-          stopLoop();
-          if (globalThis.__xengineOnVisibility) globalThis.__xengineOnVisibility(false);
-          innerAudio.pause();
-        });
-
-        function forwardTouch(kind, e) {
-          const fn = globalThis.__xengineOnTouch;
-          if (!fn) return;
-          const c = globalThis.__xengineCanvas;
-          const w = (c && c.width) || 1;
-          const h = (c && c.height) || 1;
-          const list = e.changedTouches || e.touches || [];
-          for (let i = 0; i < list.length; i++) {
-            const t = list[i];
-            fn(kind, t.identifier | 0, t.clientX || 0, t.clientY || 0, w, h, 1, t.force || 1);
-          }
-        }
-        tt.onTouchStart(e => forwardTouch(0, e));
-        tt.onTouchMove(e => forwardTouch(1, e));
-        tt.onTouchEnd(e => forwardTouch(2, e));
-        tt.onTouchCancel(e => forwardTouch(3, e));
-
-        loadCdnSubpackage();
-        bootNativeWasm();
-        startLoop();
-
-        module.exports = {
-          instantiateRuntime,
-          bootNativeWasm,
-          canvas,
-          innerAudio,
-          setSettings,
-          getSettings,
-          readPackageFile,
-          downloadCdn,
-          bindPlayerHooks,
-          startLoop,
-          stopLoop
-        };
-        """;
+    }
 
     private static string Xml(string value)
     {

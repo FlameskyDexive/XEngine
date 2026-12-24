@@ -25,8 +25,8 @@ public interface IPlayerPrefsStore
 }
 
 /// <summary>
-/// Stores and accesses player preferences between game sessions, aligned with Unity's
-/// <c>PlayerPrefs</c> API and strict per-key typing semantics.
+/// Stores and accesses player preferences between game sessions, with strict
+/// per-key typing semantics.
 /// </summary>
 public static class PlayerPrefs
 {

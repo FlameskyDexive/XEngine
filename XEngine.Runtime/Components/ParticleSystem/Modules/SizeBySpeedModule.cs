@@ -8,7 +8,7 @@ using XEngine.Vector;
 namespace XEngine.Runtime.ParticleSystem;
 
 /// <summary>
-/// Unity SizeBySpeed module (zonezero M9): remaps the particle speed onto a size multiplier
+/// Size-by-speed module: remaps the particle speed onto a size multiplier
 /// between MinSize and MaxSize across the [SpeedRange.x, SpeedRange.y] speed window.
 /// </summary>
 public sealed class SizeBySpeedModule : ParticleSystemModule

@@ -130,7 +130,7 @@ public sealed class Rigidbody3D : MonoBehaviour
     }
 
     /// <inheritdoc cref="AffectedByGravity"/>
-    /// <remarks>Unity's name for <see cref="AffectedByGravity"/>.</remarks>
+    /// <remarks>Alias for <see cref="AffectedByGravity"/>.</remarks>
     public bool UseGravity
     {
         get => AffectedByGravity;
@@ -141,7 +141,7 @@ public sealed class Rigidbody3D : MonoBehaviour
     /// Gets or sets whether this body is moved by scripts rather than by the simulation.
     /// </summary>
     /// <remarks>
-    /// Unity's spelling of <see cref="MotionType"/>, which has a third state this boolean cannot
+    /// A boolean spelling of <see cref="MotionType"/>, which has a third state this boolean cannot
     /// express. Clearing it returns the body to <see cref="MotionType.Dynamic"/>, so it will not turn a
     /// <see cref="MotionType.Static"/> body kinematic and back again — read <see cref="MotionType"/>
     /// directly if the distinction matters.
@@ -235,7 +235,7 @@ public sealed class Rigidbody3D : MonoBehaviour
     }
 
     /// <inheritdoc cref="LinearDamping"/>
-    /// <remarks>Unity's name for <see cref="LinearDamping"/>.</remarks>
+    /// <remarks>Alias for <see cref="LinearDamping"/>.</remarks>
     public float Drag
     {
         get => LinearDamping;
@@ -243,7 +243,7 @@ public sealed class Rigidbody3D : MonoBehaviour
     }
 
     /// <inheritdoc cref="AngularDamping"/>
-    /// <remarks>Unity's name for <see cref="AngularDamping"/>.</remarks>
+    /// <remarks>Alias for <see cref="AngularDamping"/>.</remarks>
     public float AngularDrag
     {
         get => AngularDamping;
@@ -409,7 +409,7 @@ public sealed class Rigidbody3D : MonoBehaviour
     }
 
     /// <inheritdoc cref="LinearVelocity"/>
-    /// <remarks>Unity's name for <see cref="LinearVelocity"/>.</remarks>
+    /// <remarks>Alias for <see cref="LinearVelocity"/>.</remarks>
     public Float3 Velocity
     {
         get => LinearVelocity;
@@ -850,14 +850,14 @@ public sealed class Rigidbody3D : MonoBehaviour
     /// <summary>
     /// Asks the simulation to stop tracking this body until something disturbs it.
     /// </summary>
-    /// <remarks>Unity's name for <c>SetActive(false)</c>. Deferred to the next step — see
+    /// <remarks>Convenience name for <c>SetActive(false)</c>. Deferred to the next step — see
     /// <see cref="SetActive"/>.</remarks>
     public void Sleep() => SetActive(false);
 
     /// <summary>
     /// Asks the simulation to resume tracking this body.
     /// </summary>
-    /// <remarks>Unity's name for <c>SetActive(true)</c>. Deferred to the next step — see
+    /// <remarks>Convenience name for <c>SetActive(true)</c>. Deferred to the next step — see
     /// <see cref="SetActive"/>.</remarks>
     public void WakeUp() => SetActive(true);
 
@@ -865,7 +865,7 @@ public sealed class Rigidbody3D : MonoBehaviour
     /// Whether this body is currently asleep.
     /// </summary>
     /// <remarks>
-    /// Unity's inverse of <see cref="IsActive"/>. A body with no simulation body yet reads as sleeping,
+    /// The inverse of <see cref="IsActive"/>. A body with no simulation body yet reads as sleeping,
     /// which is the safer answer of the two for code deciding whether to nudge it.
     /// </remarks>
     public bool IsSleeping() => !IsActive;
@@ -961,7 +961,7 @@ public sealed class Rigidbody3D : MonoBehaviour
     /// Gets or sets the simulated position, bypassing the Transform.
     /// </summary>
     /// <remarks>
-    /// Unity's <c>Rigidbody.position</c>. Reading it gives the pose the solver last produced, which is
+    /// Reading it gives the pose the solver last produced, which is
     /// not the same as <c>Transform.Position</c> while <see cref="Interpolation"/> is smoothing. Writing
     /// it is a teleport, so it discards interpolation history rather than drawing the body sliding along
     /// a path it never took.
@@ -975,7 +975,7 @@ public sealed class Rigidbody3D : MonoBehaviour
     /// <summary>
     /// Gets or sets the simulated rotation, bypassing the Transform.
     /// </summary>
-    /// <remarks>Unity's <c>Rigidbody.rotation</c>. See <see cref="Position"/> for why this is not the
+    /// <remarks>See <see cref="Position"/> for why this is not the
     /// same as reading the Transform.</remarks>
     public Quaternion Rotation
     {

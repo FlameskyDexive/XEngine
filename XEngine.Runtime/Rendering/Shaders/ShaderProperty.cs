@@ -25,7 +25,7 @@ public class ShaderProperty
 
     /// <summary>Raw bracket attributes preceding the declaration, e.g. <c>"HDR"</c>,
     /// <c>"Toggle(_RIM_ON)"</c>, <c>"Header(Main Light)"</c>. Kept verbatim so the inspector can
-    /// apply Unity-compatible decorators and drawers; see <see cref="ShaderPropertyAttributes"/>.
+    /// apply the compatible decorators and drawers; see <see cref="ShaderPropertyAttributes"/>.
     /// Only written when non-empty, so shaders without attributes keep their cached text.</summary>
     [SerializeIf(nameof(HasAttributes))]
     public List<string> Attributes = new();
@@ -79,7 +79,7 @@ public class ShaderProperty
     }
 
     /// <summary>Suffix appended to a texture property name for its tiling/offset vector
-    /// (<c>xy</c> = tiling, <c>zw</c> = offset), mirroring Unity's <c>_MainTex_ST</c>.</summary>
+    /// (<c>xy</c> = tiling, <c>zw</c> = offset), mirroring the <c>_MainTex_ST</c> convention.</summary>
     public const string ScaleOffsetSuffix = "_ST";
 
     [SerializeIgnore]

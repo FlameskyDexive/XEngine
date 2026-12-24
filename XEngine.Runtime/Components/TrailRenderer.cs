@@ -13,7 +13,7 @@ using XEngine.Vector;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Unity TrailRenderer port: a camera-facing ribbon dragged behind the GameObject.
+/// A camera-facing ribbon dragged behind the GameObject.
 /// Supports <see cref="Emitting"/> toggle, <see cref="StartColor"/> to <see cref="EndColor"/>
 /// gradient, smooth per-frame age fading, and camera-facing re-alignment on camera orbit.
 /// </summary>
@@ -48,7 +48,7 @@ public sealed class TrailRenderer : MonoBehaviour
         set => _material = value;
     }
 
-    /// <summary>Lifetime of a trail point in seconds (Unity trail time).</summary>
+    /// <summary>Lifetime of a trail point in seconds.</summary>
     public float Time
     {
         get => _time;

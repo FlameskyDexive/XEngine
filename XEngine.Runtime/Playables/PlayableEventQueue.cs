@@ -7,7 +7,7 @@ using System.Collections.Generic;
 namespace XEngine.Playables;
 
 /// <summary>
-/// M49 — deferred event invocation queue for playable graphs (Animancer's Invoker equivalent):
+/// Deferred event invocation queue for playable graphs:
 /// events detected during evaluation are enqueued and invoked only after the graph's outputs have
 /// applied (end of <see cref="PlayableGraph.EvaluateInternal"/>), so handlers observe the settled
 /// frame and may safely restructure the graph without re-entering a mid-evaluation walk.

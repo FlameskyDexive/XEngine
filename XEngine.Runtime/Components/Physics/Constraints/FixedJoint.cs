@@ -12,7 +12,7 @@ namespace XEngine.Runtime;
 
 /// <summary>
 /// Welds two rigidbodies together, locking both position and rotation.
-/// Matches Unity's <c>FixedJoint</c>. Built from Jitter2's <see cref="WeldJoint"/>.
+/// Built from Jitter2's <see cref="WeldJoint"/>.
 /// </summary>
 [AddComponentMenu("Physics/Joints/Fixed Joint")]
 public class FixedJoint : PhysicsJoint

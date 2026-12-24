@@ -23,7 +23,7 @@ public enum FrameDebuggerScopeKind : byte
 /// <summary>What the Frame Debugger captures and truncates.</summary>
 public enum FrameDebuggerCaptureScope : byte
 {
-    /// <summary>Unity behavior: game/scene view cameras, pipeline passes, and game UI only.</summary>
+    /// <summary>Game/scene view cameras, pipeline passes, and game UI only.</summary>
     GameRendering = 0,
     /// <summary>Debug mode: everything submitted inside the frame, editor UI included.</summary>
     FullFrame = 1,

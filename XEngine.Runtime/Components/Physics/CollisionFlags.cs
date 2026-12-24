@@ -7,7 +7,7 @@ namespace XEngine.Runtime;
 
 /// <summary>
 /// Which sides of a <see cref="CharacterController"/> hit something during the last
-/// <see cref="CharacterController.Move"/>. Matches Unity's <c>CollisionFlags</c>.
+/// <see cref="CharacterController.Move"/>.
 /// </summary>
 [Flags]
 public enum CollisionFlags

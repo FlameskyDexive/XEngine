@@ -4,9 +4,9 @@
 namespace XEngine.Runtime.Rendering;
 
 /// <summary>
-/// Opaque path for the Standard 3D renderer (M21 / U17-M1). Forward is the default; Deferred writes a
-/// GBuffer then accumulates LightBVH lighting. ForwardPlus / DeferredPlus are the URP 17 clustered
-/// names — XEngine still uses LightBVH (not Unity tile+Z-bin). Transparents stay Forward. Overlay
+/// Opaque path for the Standard 3D renderer. Forward is the default; Deferred writes a
+/// GBuffer then accumulates LightBVH lighting. ForwardPlus / DeferredPlus are the clustered-path
+/// names — XEngine still uses LightBVH (not tile+Z-bin). Transparents stay Forward. Overlay
 /// stacking is disabled on Deferred and DeferredPlus. Ignored when <see cref="RendererKind"/> is
 /// <see cref="RendererKind.Renderer2D"/>.
 /// </summary>
@@ -19,7 +19,7 @@ public enum RenderingPath : byte
 }
 
 /// <summary>
-/// Which built-in renderer a <see cref="StandardRenderData"/> selects (M22). Standard is the 3D
+/// Which built-in renderer a <see cref="StandardRenderData"/> selects. Standard is the 3D
 /// Forward/Deferred path; Renderer2D lights sprites with Light2D (not LightBVH). Serialized by
 /// value, so renaming the member (Universal, then Common, now Standard) never touched existing
 /// assets.
@@ -31,7 +31,7 @@ public enum RendererKind : byte
 }
 
 /// <summary>
-/// Per-renderer settings for the Standard pipeline (M3; the asset a "..._Renderer.renderer" file
+/// Per-renderer settings for the Standard pipeline (the asset a "..._Renderer.renderer" file
 /// carries). <see cref="RendererFeatures"/> is serialized with the
 /// asset and adopted by every <see cref="StandardRenderPipeline"/> using it; code can also call
 /// <see cref="StandardRenderPipeline.AddRendererFeature"/>.
@@ -39,7 +39,7 @@ public enum RendererKind : byte
 [CreateAssetMenu("Rendering/Standard Render Data", Extension = ".renderer", Order = 41)]
 public sealed class StandardRenderData : ScriptableObject
 {
-    /// <summary>Reserved for M4+ depth priming. Harmless while unused.</summary>
+    /// <summary>Reserved for future depth priming. Harmless while unused.</summary>
     public bool DepthPriming;
 
     /// <summary>
@@ -51,10 +51,10 @@ public sealed class StandardRenderData : ScriptableObject
     /// <summary>Standard 3D (default) or 2D sprite lighting. Echo-patchable on <c>.renderer</c>.</summary>
     public RendererKind Kind = RendererKind.Standard;
 
-    /// <summary>None (default) / Dither / Stencil LOD cross-fade (U17-M8).</summary>
+    /// <summary>None (default) / Dither / Stencil LOD cross-fade.</summary>
     public LodCrossFadeMode LodCrossFade = LodCrossFadeMode.None;
 
-    /// <summary>Serialized renderer features (Unity ScriptableRendererData.rendererFeatures).</summary>
+    /// <summary>Serialized renderer features carried by the asset.</summary>
     public System.Collections.Generic.List<RendererFeature> RendererFeatures = new();
 
     public override void OnValidate()

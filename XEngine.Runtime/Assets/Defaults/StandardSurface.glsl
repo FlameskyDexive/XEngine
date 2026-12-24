@@ -51,15 +51,15 @@ uniform sampler2D _LightmapDir;
 uniform sampler2D _ShadowMask;
 #endif
 uniform vec4 _LightmapScaleOffset;
-// Which UV set the lightmap was baked into: 1 = UV2 (dedicated), 0 = UV0 (primary, fallback for
-// meshes without UV2). Matches LightmapBakeService's per-mesh fallback.
+// Which UV set and encoding the lightmap uses (matching LightmapBinding.EncodeUvMode):
+//   0 = UV0 + RGBM, 1 = UV2 + RGBM, -1 = UV0 + linear HDR, -2 = UV2 + linear HDR.
 uniform int _LightmapUV;
 
 vec3 DecodeRGBM(vec4 rgbm) { return rgbm.rgb * (rgbm.a * 8.0); }
 
 vec2 ResolveLightmapUV(vec2 lightmapUV2, vec2 uv0, vec4 instanceLightmapScaleOffset)
 {
-    int uvMode = abs(_LightmapUV);
+    int uvMode = (_LightmapUV < 0) ? (-_LightmapUV - 1) : _LightmapUV;
     vec2 base = (uvMode == 1) ? lightmapUV2 : uv0;
     vec4 scaleOffset = _LightmapScaleOffset;
 #ifdef GPU_INSTANCING

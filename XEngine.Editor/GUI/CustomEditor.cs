@@ -39,5 +39,21 @@ public abstract class CustomEditor
     {
         GUI.PropertyGridUtils.Draw(paper, id, target);
     }
+
+    /// <summary>
+    /// Return true to display this component's preview in the Inspector's bottom preview pane
+    /// (for example UI Image / RawImage previews). Only lightweight 2D/UI previews should opt in;
+    /// 3D renderers stay off to avoid per-selection pipeline renders.
+    /// </summary>
+    public virtual bool HasPreview(object target) => false;
+
+    /// <summary>Title displayed in the Inspector preview pane header when previewing this component.</summary>
+    public virtual string GetPreviewTitle(object target) => target.GetType().Name;
+
+    /// <summary>Optional default preview body height for this component (ignored once manually resized).</summary>
+    public virtual float? PreviewBodyHeight(object target) => null;
+
+    /// <summary>Draws the component's preview inside the collapsible bottom preview pane.</summary>
+    public virtual void OnPreviewGUI(Paper paper, string id, object target, float width, float height) { }
 }
 

@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Compression;
 
 using XEngine.Editor.Projects;
 using XEngine.Runtime;
@@ -98,8 +97,7 @@ internal static class ShaderArtifactBuildPackager
         string outputDirectory,
         bool includeBuiltInShaders = true,
         GraphicsBackend? targetBackend = null,
-        IReadOnlyList<ShaderArtifactBuildSelection>? selections = null,
-        bool packArchive = false)
+        IReadOnlyList<ShaderArtifactBuildSelection>? selections = null)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(collectedAssets);
@@ -157,7 +155,7 @@ internal static class ShaderArtifactBuildPackager
         shaderGuids.Sort();
 
         var catalogEntries = new Dictionary<Guid, IReadOnlyList<ShaderArtifactKey>>(shaderGuids.Count);
-        int entryCount = 0;
+        var uniqueKeys = new SortedDictionary<string, ShaderArtifactKey>(StringComparer.Ordinal);
         for (int i = 0; i < shaderGuids.Count; i++)
         {
             Guid shaderGuid = shaderGuids[i];
@@ -203,7 +201,8 @@ internal static class ShaderArtifactBuildPackager
                     $"Shader artifact index for asset {shaderGuid} contains no {backend} artifacts.");
             }
             catalogEntries.Add(shaderGuid, selectedKeys);
-            entryCount += selectedKeys.Count;
+            for (int keyIndex = 0; keyIndex < selectedKeys.Count; keyIndex++)
+                uniqueKeys.TryAdd(selectedKeys[keyIndex].Value!, selectedKeys[keyIndex]);
         }
 
         if (requiredSelections != null && matchedSelections != null &&
@@ -219,51 +218,53 @@ internal static class ShaderArtifactBuildPackager
         try
         {
             Directory.CreateDirectory(stagingDirectory);
-            string packageName = packArchive ? ShaderArtifactRuntimeLibrary.ArchiveFileName : CatalogFileName;
-            var written = new HashSet<ShaderArtifactKey>(entryCount);
-            using (ZipArchive? archive = packArchive
-                ? ZipFile.Open(Path.Combine(stagingDirectory, packageName), ZipArchiveMode.Create)
-                : null)
+            foreach (KeyValuePair<string, ShaderArtifactKey> entry in uniqueKeys)
             {
-                // Validate the bytes we ship, without staging and reopening thousands of small files.
-                var stableEntries = new List<ShaderArtifactCatalogEntry>(entryCount);
-                foreach (var (guid, keys) in catalogEntries)
-                {
-                    foreach (ShaderArtifactKey key in keys)
-                    {
-                        using var source = File.OpenRead(store.GetArtifactPath(key));
-                        ShaderArtifact artifact = ShaderArtifactCodec.Read(source, key);
-                        stableEntries.Add(new ShaderArtifactCatalogEntry(
-                            guid, artifact.ShaderName, artifact.PassName, artifact.Backend,
-                            artifact.TargetProfile, artifact.VariantKey, key));
-                        if (!written.Add(key)) continue;
-                        source.Position = 0;
-                        using Stream output = CreateOutput(key.Value + ".xshader");
-                        source.CopyTo(output);
-                        artifactBytes += source.Length;
-                    }
-                }
-                using Stream catalog = CreateOutput(CatalogFileName);
-                new ShaderArtifactCatalog(stableEntries).Write(catalog);
+                if (!store.Contains(entry.Value))
+                    throw new InvalidDataException(
+                        $"Shader artifact {entry.Key} is missing or corrupt. Reimport its shader before building.");
+                string sourcePath = store.GetArtifactPath(entry.Value);
+                string destinationPath = Path.Combine(stagingDirectory, entry.Key + ".xshader");
+                File.Copy(sourcePath, destinationPath, overwrite: false);
+                artifactBytes += new FileInfo(destinationPath).Length;
+            }
 
-                Stream CreateOutput(string name)
+            var stableEntries = new List<ShaderArtifactCatalogEntry>(uniqueKeys.Count);
+            foreach (KeyValuePair<Guid, IReadOnlyList<ShaderArtifactKey>> assetEntry in catalogEntries)
+            {
+                IReadOnlyList<ShaderArtifactKey> keys = assetEntry.Value;
+                for (int i = 0; i < keys.Count; i++)
                 {
-                    if (archive == null)
-                        return new FileStream(Path.Combine(stagingDirectory, name), FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    ZipArchiveEntry entry = archive.CreateEntry(name, CompressionLevel.Fastest);
-                    entry.LastWriteTime = new DateTimeOffset(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
-                    return entry.Open();
+                    ShaderArtifactKey key = keys[i];
+                    string? value = key.Value;
+                    if (string.IsNullOrEmpty(value))
+                        throw new InvalidDataException("Shader artifact catalog contains an empty key.");
+                    string artifactPath = Path.Combine(stagingDirectory, value + ".xshader");
+                    using FileStream artifactStream = File.OpenRead(artifactPath);
+                    ShaderArtifact artifact = ShaderArtifactCodec.Read(artifactStream, key);
+                    stableEntries.Add(new ShaderArtifactCatalogEntry(
+                        assetEntry.Key,
+                        artifact.ShaderName,
+                        artifact.PassName,
+                        artifact.Backend,
+                        artifact.TargetProfile,
+                        artifact.VariantKey,
+                        key));
                 }
             }
+
+            string catalogPath = Path.Combine(stagingDirectory, CatalogFileName);
+            using (var stream = new FileStream(catalogPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                new ShaderArtifactCatalog(stableEntries).Write(stream);
 
             if (Directory.Exists(fullOutputDirectory))
                 Directory.Delete(fullOutputDirectory, recursive: true);
             Directory.Move(stagingDirectory, fullOutputDirectory);
             return new ShaderArtifactBuildPackage(
                 fullOutputDirectory,
-                Path.Combine(fullOutputDirectory, packageName),
+                Path.Combine(fullOutputDirectory, CatalogFileName),
                 shaderGuids.Count,
-                written.Count,
+                uniqueKeys.Count,
                 artifactBytes);
         }
         finally
@@ -281,6 +282,26 @@ internal static class ShaderArtifactBuildPackager
         Directory.CreateDirectory(destinationDirectory);
         foreach (string sourcePath in Directory.EnumerateFiles(sourceDirectory, "*", SearchOption.TopDirectoryOnly))
             File.Copy(sourcePath, Path.Combine(destinationDirectory, Path.GetFileName(sourcePath)), overwrite: false);
+    }
+
+    /// <summary>
+    /// Compresses a prepared shader directory (<c>catalog.xshadercatalog</c> + <c>*.xshader</c>)
+    /// into a single grouped-Brotli <c>.xshaderpack</c> archive inside <paramref name="destinationDirectory"/>.
+    /// Returns the compressed pack size in bytes.
+    /// </summary>
+    internal static long WritePreparedAsCompressedPack(
+        string sourceDirectory,
+        string destinationDirectory,
+        string packFileName = ShaderPackArchive.DefaultFileName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceDirectory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(packFileName);
+        if (Directory.Exists(destinationDirectory))
+            Directory.Delete(destinationDirectory, recursive: true);
+        Directory.CreateDirectory(destinationDirectory);
+        string packPath = Path.Combine(destinationDirectory, packFileName);
+        return ShaderPackArchive.WriteFromDirectory(sourceDirectory, packPath);
     }
 
     private static void TryDeleteFile(string path)

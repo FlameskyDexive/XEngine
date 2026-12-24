@@ -55,9 +55,9 @@ public struct ViewerData
 }
 
 /// <summary>
-/// The engine's single render pipeline (Unity 6.7-aligned URP): standard forward rendering,
+/// The engine's single render pipeline: standard forward rendering,
 /// optional Deferred GBuffer lighting, post-processing effects, shadows, and debug visualization,
-/// configured by a <see cref="StandardRenderPipelineAsset"/>. Internal like Unity's URP class —
+/// configured by a <see cref="StandardRenderPipelineAsset"/>. Internal —
 /// assignment flows through Graphics/Quality settings, never user code.
 /// </summary>
 internal sealed class StandardRenderPipeline : RenderPipeline
@@ -89,12 +89,20 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     private PropertyState? _gridProperties;
     private static Material? s_deferredLighting;
     private static readonly TextureImageFormat[] s_ldrColorFormat = [TextureImageFormat.Color4b];
+    private static readonly TextureImageFormat[] s_ldrSrgbColorFormat = [TextureImageFormat.Color4bSrgb];
     private static readonly TextureImageFormat[] s_hdrColorFormat = [TextureImageFormat.Short4];
     private static readonly TextureImageFormat[] s_prepassFormats =
     [
         TextureImageFormat.Color4b,
         TextureImageFormat.Short4,
     ];
+    private static readonly TextureImageFormat[] s_prepassNormalsOnlyFormats =
+    [
+        TextureImageFormat.Color4b,
+    ];
+    private Material? _uberPostMaterial;
+    private Texture2D? _uberFallbackBlack;
+    private readonly List<ImageEffect> _postFxScratch = new(8);
     private static readonly TextureImageFormat[] s_gbufferFormats =
     [
         TextureImageFormat.Color4b,
@@ -231,7 +239,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
     /// <summary>
     /// None / MSAA / TAA. Reads <see cref="StandardRenderPipelineAsset.Antialiasing"/> when an asset is assigned;
-    /// tests may set this to override without Echo. Default None preserves the M1 pixel floor.
+    /// tests may set this to override without Echo. Default None keeps the pixel floor unchanged.
     /// </summary>
     internal PipelineAntialiasingMode AntialiasingMode
     {
@@ -261,7 +269,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
     /// <summary>
     /// Auto / Linear / Point / FSR / STP. Reads <see cref="StandardRenderPipelineAsset.UpscalingFilter"/> when an
-    /// asset is assigned. STP injects the existing TAA history path (U17-M3).
+    /// asset is assigned. STP injects the existing TAA history path.
     /// </summary>
     internal PipelineUpscalingFilter UpscalingFilter
     {
@@ -363,7 +371,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     /// <summary>Kind of the pipeline currently collecting / drawing. SpriteRenderer reads this.</summary>
     internal static RendererKind ActiveRendererKind { get; set; }
 
-    /// <summary>Camera color / prepass handles (M4). Tests inspect reuse without running a scene.
+    /// <summary>Camera color / prepass handles. Tests inspect reuse without running a scene.
     /// Returns the most recently rendered camera's system.</summary>
     internal RTHandleSystem RTHandles => _rtHandles;
 
@@ -414,7 +422,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     }
 
     /// <summary>
-    /// Persistent history textures for one camera/view (U17-M2), retired with that owner.
+    /// Persistent history textures for one camera/view, retired with that owner.
     /// </summary>
     internal CameraHistory GetHistory(Camera camera)
     {
@@ -425,7 +433,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
     /// <summary>
     /// Camera scale multiplied by <see cref="StandardRenderPipelineAsset.RenderScale"/> when an asset is assigned.
-    /// With no asset this is exactly <see cref="Camera.RenderScale"/> (M3 must not change default pixels).
+    /// With no asset this is exactly <see cref="Camera.RenderScale"/> (default pixels never change).
     /// </summary>
     internal float GetEffectiveRenderScale(Camera camera)
     {
@@ -460,8 +468,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     }
 
     /// <summary>
-    /// Registers a game/package-owned feature that enqueues extra passes for every camera
-    /// (Unity ScriptableRendererFeature parity). Adding the same instance twice is a no-op.
+    /// Registers a game/package-owned feature that enqueues extra passes for every camera.
+    /// Adding the same instance twice is a no-op.
     /// </summary>
     public void AddRendererFeature(RendererFeature feature)
     {
@@ -495,7 +503,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     public int RendererFeatureCount => _rendererFeatures.Count;
 
     /// <summary>Enabled and disabled Features (code-registered + adopted from
-    /// <see cref="StandardRenderData.RendererFeatures"/>); the M19 stripper reads this too.</summary>
+    /// <see cref="StandardRenderData.RendererFeatures"/>); the variant stripper reads this too.</summary>
     public IReadOnlyList<RendererFeature> RendererFeatures => _rendererFeatures;
 
     // Features adopted from the serialized renderer asset; re-synced when the asset list changes.
@@ -559,7 +567,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         return events;
     }
 
-    /// <summary>Overlay cameras are skipped on Deferred and DeferredPlus (URP stacking disable).</summary>
+    /// <summary>Overlay cameras are skipped on Deferred and DeferredPlus (camera stacking disabled).</summary>
     internal bool ShouldRenderCamera(Camera camera)
         => camera.RenderType != CameraRenderType.Overlay || !UsesDeferredShading;
 
@@ -572,7 +580,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     }
 
 
-    /// <summary>★ M7 — Flat white Unlit, used to stamp the selected objects' silhouette into the outline mask.</summary>
+    /// <summary>Flat white Unlit, used to stamp the selected objects' silhouette into the outline mask.</summary>
     private static Material SelectionMaskMaterial
     {
         get
@@ -585,7 +593,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         }
     }
 
-    /// <summary>★ M7 — Screen-space composite that turns the silhouette mask into an outline ring.</summary>
+    /// <summary>Screen-space composite that turns the silhouette mask into an outline ring.</summary>
     private static Material SelectionOutlineMaterial
     {
         get
@@ -600,7 +608,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     }
 
     /// <summary>
-    /// ★ M7 — Rings the selected objects (and their children) with Unity's orange selection outline:
+    /// Rings the selected objects (and their children) with the orange selection outline:
     /// their silhouette is stamped into a temporary mask through the material override channel, then a
     /// full-screen composite draws the mask's edge over the scene color. Costs nothing when nothing is
     /// selected, so the player path never pays for it.
@@ -719,7 +727,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     }
 
     /// <summary>
-    /// ★ M7 — The material every renderable draws with in the Overdraw view: an Unlit constant color,
+    /// The material every renderable draws with in the Overdraw view: an Unlit constant color,
     /// one step of the ramp per fragment layer once <see cref="CommandBuffer.ForceAdditiveNoDepth"/>
     /// makes the blending additive. Built on the built-in Unlit shader, which ships both GLSL and
     /// Slang programs, so the view works on every backend that can rasterize.
@@ -766,8 +774,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         if (s_skyDome.IsNotValid())
         {
             using var stream = EmbeddedResources.GetStream("Assets/Defaults/SkyDome.obj");
-            var skyImport = new AssetImporting.ModelImporter().Import(stream, "SkyDome.obj");
-            s_skyDome = skyImport.Meshes.Count > 0 ? skyImport.Meshes[0] : new Resources.Mesh { Name = "SkyDome" };
+            s_skyDome = SimpleObjMeshLoader.Load(stream, "SkyDome");
         }
 
         // Pre-compute and upload BRDF integration LUT for PBR
@@ -888,6 +895,19 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         base.Render(camera, in effectiveData);
     }
 
+    /// <summary>
+    /// Classifies expensive screen-space / realtime-GI passes that are skipped in
+    /// <see cref="QualitySettings.QualityTier.Preview"/> while lightweight color-pipeline effects
+    /// (Tonemapping, ColorGrading LUT, Bloom, ScreenEffects, AA) continue to run.
+    /// </summary>
+    internal static bool IsHeavyScreenSpaceEffect(ImageEffect effect)
+        => effect is GTAOEffect
+            or ScreenSpaceReflectionEffect
+            or ScreenSpaceGlobalIlluminationEffect
+            or SurfaceCacheGlobalIlluminationEffect
+            or BokehDepthOfFieldEffect
+            or MotionBlurEffect;
+
     private void GatherImageEffects(Camera camera, in RenderingData data = default)
     {
         _afterOpaqueEffects.Clear();
@@ -914,9 +934,11 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             return;
         }
 
+        bool allowHeavyEffects = QualitySettings.HeavyImageEffectsEnabled;
         bool allowPost = !data.DisablePostProcessing;
-        bool allowGi = !data.DisableGlobalIllumination;
+        bool allowGi = allowHeavyEffects && !data.DisableGlobalIllumination;
         bool renderPost = allowPost && StandardAdditionalCameraData.ShouldRenderPostProcessing(camera);
+        int skippedHeavy = 0;
         bool hasCameraAntiAliasing = false;
         bool hasBloom = false;
         bool hasTonemap = false;
@@ -924,9 +946,9 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         bool hasMotionBlur = false;
         bool hasCinematic = false;
         bool hasSsgi = false;
-        bool featureGtao = TryGetEnabledFeature(out GTAORendererFeature gtaoFeature) && allowPost;
-        bool featureSsr = TryGetEnabledFeature(out ScreenSpaceReflectionRendererFeature ssrFeature) && allowPost;
-        bool featureSsgi = TryGetEnabledFeature(out ScreenSpaceGlobalIlluminationRendererFeature ssgiFeature) && allowGi;
+        bool featureGtao = TryGetEnabledFeature(out GTAORendererFeature gtaoFeature) && allowHeavyEffects && allowPost;
+        bool featureSsr = TryGetEnabledFeature(out ScreenSpaceReflectionRendererFeature ssrFeature) && allowHeavyEffects && allowPost;
+        bool featureSsgi = TryGetEnabledFeature(out ScreenSpaceGlobalIlluminationRendererFeature ssgiFeature) && allowHeavyEffects && allowGi;
         GlobalIlluminationVolumeComponent giVolume = VolumeManager.Instance.Get<GlobalIlluminationVolumeComponent>();
         bool wantsSceneSurfaceCache = allowGi
             && camera.RenderScene?.Gi.Enable == true
@@ -935,6 +957,11 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         foreach (ImageEffect effect in camera.Effects)
         {
             if (effect == null || !effect.Enabled) continue;
+            if (!allowHeavyEffects && IsHeavyScreenSpaceEffect(effect))
+            {
+                skippedHeavy++;
+                continue;
+            }
             bool isGiEffect = effect is ScreenSpaceGlobalIlluminationEffect or SurfaceCacheGlobalIlluminationEffect;
             if (isGiEffect && !allowGi) continue;
             if (!isGiEffect && effect.Stage == RenderStage.AfterOpaques && !allowPost) continue;
@@ -970,6 +997,11 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         {
             ImageEffect effect = _sourcedEffects[i];
             if (effect == null || !effect.Enabled) continue;
+            if (!allowHeavyEffects && IsHeavyScreenSpaceEffect(effect))
+            {
+                skippedHeavy++;
+                continue;
+            }
             bool isGiEffect = effect is ScreenSpaceGlobalIlluminationEffect or SurfaceCacheGlobalIlluminationEffect;
             if (isGiEffect && !allowGi) continue;
             if (!isGiEffect && effect.Stage == RenderStage.AfterOpaques && !allowPost) continue;
@@ -1094,9 +1126,9 @@ internal sealed class StandardRenderPipeline : RenderPipeline
                 ref _volumeBloom, RenderStage.PostProcess);
             EnqueueVolumeDrivenEffect(hasTonemap, VolumeManager.Instance.Get<TonemapVolumeComponent>().WantsEffect,
                 ref _volumeTonemap, RenderStage.PostProcess);
-            EnqueueVolumeDrivenEffect(hasDof, VolumeManager.Instance.Get<DepthOfFieldVolumeComponent>().WantsEffect,
+            EnqueueVolumeDrivenEffect(hasDof, allowHeavyEffects && VolumeManager.Instance.Get<DepthOfFieldVolumeComponent>().WantsEffect,
                 ref _volumeDof, RenderStage.PostProcess);
-            EnqueueVolumeDrivenEffect(hasMotionBlur, VolumeManager.Instance.Get<MotionBlurVolumeComponent>().WantsEffect,
+            EnqueueVolumeDrivenEffect(hasMotionBlur, allowHeavyEffects && VolumeManager.Instance.Get<MotionBlurVolumeComponent>().WantsEffect,
                 ref _volumeMotionBlur, RenderStage.PostProcess);
             bool wantsCinematic = VolumeManager.Instance.Get<VignetteVolumeComponent>().WantsEffect
                 || VolumeManager.Instance.Get<ColorAdjustmentsVolumeComponent>().WantsEffect;
@@ -1148,6 +1180,9 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             }
         }
 
+        if (skippedHeavy > 0)
+            RenderStats.RecordImageEffectsSkipped(skippedHeavy);
+
         for (int i = 0; i < _allEffects.Count; i++)
             _requiredFeatures |= _allEffects[i].Requirements;
 
@@ -1155,7 +1190,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         // - _realtimeGiActive tells GiProbeVolume / LightmapBinding that realtime GI is active.
         // - _giCaptureActive controls the full-scene GiAlbedo geometry pass: only needed for SSGI
         //   or SurfaceCache debug views (DebugView != 0). Normal Forward SurfaceCache resolves
-        //   1/4-res irradiance pre-opaque and modulates inline in lit shaders (Unity 7 parity).
+        //   1/4-res irradiance pre-opaque and modulates inline in lit shaders.
         for (int i = 0; i < _afterOpaqueEffects.Count; i++)
         {
             ImageEffect effect = _afterOpaqueEffects[i];
@@ -1614,7 +1649,11 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             && StandardAdditionalCameraData.ShouldRenderShadows(ctx.Camera);
         ulong shadowCacheKey = 0;
         bool shadowCacheHit = false;
-        if (needsShadowAtlas)
+        if (needsShadowAtlas && ctx.RenderingData.PreserveShadowCache && ShadowAtlas.IsInitialized)
+        {
+            shadowCacheHit = true;
+        }
+        else if (needsShadowAtlas)
         {
             ShadowAtlas.TryInitialize();
             shadowCacheKey = ComputeShadowCacheKey(lightSystem, css.CameraPosition, renderables);
@@ -1700,7 +1739,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         }
 
         AssignCameraMatrices(css.View, css.Projection);
-        // Camera-aware overload: builds this camera's clustered light list (P3.2) before binding
+        // Camera-aware overload: builds this camera's clustered light list before binding
         // the light globals, so forward + deferred lighting take the cluster lookup path.
         lightSystem.UploadGlobalUniforms(in css);
         UploadEnvironmentUniforms(css.Scene, in ctx.RenderingData, css.CameraPosition);
@@ -1750,9 +1789,10 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         bool requiresPrepass = data.StackShareColor
             ? RequiresPrepass(CameraClearFlags.SolidColor, ctx.RequiredFeatures)
             : RequiresPrepass(camera.ClearFlags, ctx.RequiredFeatures);
+        bool needsMotionVectors = (ctx.RequiredFeatures & RenderFeatureRequirements.MotionVectors) != 0;
         if (requiresPrepass)
         {
-            ctx.Prepass = _rtHandles.AllocCameraPrepass(s_prepassFormats);
+            ctx.Prepass = _rtHandles.AllocCameraPrepass(needsMotionVectors ? s_prepassFormats : s_prepassNormalsOnlyFormats);
             RenderStats.RecordPrepassSubmitted();
         }
         else
@@ -1855,9 +1895,10 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         if (!data.StackShareColor) colorRT.MainTexture.Srgb = false;
         ctx.ColorRT = colorRT;
 
+        bool needsMotionVectors = (ctx.RequiredFeatures & RenderFeatureRequirements.MotionVectors) != 0;
         RenderTexture? prepass;
         if (requiresPrepass)
-            prepass = _rtHandles.AllocCameraPrepass(s_prepassFormats);
+            prepass = _rtHandles.AllocCameraPrepass(needsMotionVectors ? s_prepassFormats : s_prepassNormalsOnlyFormats);
         else
         {
             _rtHandles.ReleasePrepass();
@@ -1871,7 +1912,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
         var mainCmd = Graphics.GetCommandBuffer("ColorPass");
 
-        // Opaques (and the prepass) draw approximately front-to-back, Unity's quantized approach:
+        // Opaques (and the prepass) draw approximately front-to-back, the quantized approach:
         // DrawRenderables batches by key so batching is unchanged; batch discovery order and
         // within-batch order become near-to-far, cutting overdraw for the per-fragment lighting.
         List<IRenderable> opaqueOrder = SortRenderables(
@@ -1882,11 +1923,12 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             mainCmd.SetRenderTarget(prepass.frameBuffer);
             mainCmd.SetViewport(0, 0, (uint)prepass.Width, (uint)prepass.Height);
             mainCmd.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth, new Color(0, 0, 0, 0));
-            DrawRenderables(mainCmd, opaqueOrder, "LightMode", "Prepass", new ViewerData(css), null, true);
+            DrawRenderables(mainCmd, opaqueOrder, "LightMode", "Prepass", new ViewerData(css), null, needsMotionVectors);
 
             mainCmd.SetGlobalTexture("_CameraDepthTexture", prepass.InternalDepth);
             mainCmd.SetGlobalTexture("_CameraNormalsTexture", prepass.InternalTextures[0]);
-            mainCmd.SetGlobalTexture("_CameraMotionVectorsTexture", prepass.InternalTextures[1]);
+            if (prepass.InternalTextures.Length > 1)
+                mainCmd.SetGlobalTexture("_CameraMotionVectorsTexture", prepass.InternalTextures[1]);
 
             // Seed the color RT depth with the prepass depth so opaques get early-z for free.
             // A multisample depth attachment cannot receive a single-sample copy (no API allows
@@ -1925,7 +1967,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         // must be bound before opaque draws sample _GIMode 3; re-bound every camera frame.
         GiProbeVolume.Bind(mainCmd);
 
-        // Unity 7 SurfaceCache GI fast path: resolve 1/4-res world-space irradiance right after the
+        // SurfaceCache GI fast path: resolve 1/4-res world-space irradiance right after the
         // DepthNormals prepass and bind _ScreenSpaceIrradianceTexture before opaque draws, avoiding
         // the full-scene GiAlbedo geometry pass and full-res post-opaque scene copy.
         bool inlineSurfaceCacheActive = false;
@@ -1943,6 +1985,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         mainCmd.SetRenderTarget(colorRT.frameBuffer);
         mainCmd.SetViewport(0, 0, (uint)colorRT.Width, (uint)colorRT.Height);
 
+        bool deferSkybox = false;
         if (data.StackShareColor)
         {
             // Keep the Base color; Overlay typically clears depth only.
@@ -1963,7 +2006,10 @@ internal sealed class StandardRenderPipeline : RenderPipeline
                     var skyColor = css.Scene.Skybox.Mode == Scene.SkyboxMode.SolidColor
                         ? css.Scene.Skybox.SolidColor : camera.ClearColor;
                     mainCmd.ClearRenderTarget(ClearFlags.Color | (prepass == null ? ClearFlags.Depth : 0), skyColor);
-                    RenderSkybox(mainCmd, css, ctx.SkyboxSunDirection);
+                    if (CanDeferSkybox(css.Scene.Skybox))
+                        deferSkybox = true;
+                    else
+                        RenderSkybox(mainCmd, css, ctx.SkyboxSunDirection);
                     break;
                 }
                 case CameraClearFlags.SolidColor:
@@ -2023,17 +2069,13 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             finally { mainCmd.ForceWireframeOverlay = false; }
         }
 
-        // EditorGrid: draw the editor grid after opaques (still before transparents, matching
-        // the old opaque-queue ordering) without a full-scene prepass. Grid/gizmo shaders do a
-        // manual depth compare against _CameraDepthTexture, so when no prepass exists we blit
-        // the color RT depth into a depth-only copy and bind that instead. Rendering into
-        // colorRT while sampling its own depth attachment would be a feedback loop (undefined
-        // behavior on OpenGL/D3D12/Vulkan); the copy breaks the loop at one full-frame depth
-        // blit instead of a full-scene depth draw. Backends: the blit reuses the same
-        // depth-blit path as the prepass->colorRT copy (glBlitFramebuffer DEPTH_BIT on GL,
-        // CopyTextureRegion on D3D12, image layout transitions on Vulkan), and depth-only
-        // framebuffers are accepted by every backend's CreateFramebuffer validation.
-        if (prepass == null && (data.DisplayGrid || (data.DisplayGizmos && Debug.HasGizmos)))
+        if (deferSkybox)
+            RenderSkybox(mainCmd, css, ctx.SkyboxSunDirection);
+
+        // EditorGrid: only copy colorRT depth when Gizmos need manual depth testing against
+        // _CameraDepthTexture. When only the grid is drawn without a prepass, use hardware
+        // ZTest Lequal directly on colorRT and skip the full-res depth blit completely.
+        if (prepass == null && data.DisplayGizmos && Debug.HasGizmos)
             _editorDepthRT = BindEditorDepthCopy(mainCmd, colorRT);
 
         if (data.DisplayGrid)
@@ -2046,6 +2088,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
                 PropertyState gridProperties = _gridProperties ??= new PropertyState();
                 Float4x4 gridModel = data.EditorGrid.CreateModelMatrix(css.CameraPosition, out Float4 uvData);
                 data.EditorGrid.ApplyTo(gridProperties, uvData);
+                gridProperties.SetFloat("_UseHardwareDepthTest", prepass == null && _editorDepthRT == null ? 1f : 0f);
                 mainCmd.DrawMesh(s_gridMesh, s_gridMaterial, 0,
                     gridModel, instanceProperties: gridProperties);
             }
@@ -2204,7 +2247,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             RenderTexture? prepass = ctx.Prepass;
             _afterOpaqueContext.Dispose();
             _afterOpaqueContext.DepthNormals = prepass!;
-            _afterOpaqueContext.MotionVectors = prepass == null ? null! : prepass.InternalTextures[1];
+            _afterOpaqueContext.MotionVectors = prepass != null && prepass.InternalTextures.Length > 1 ? prepass.InternalTextures[1] : null!;
             _afterOpaqueContext.GiAlbedoTexture = _giCaptureActive && _giAlbedoRT != null ? _giAlbedoRT.MainTexture : null;
             _afterOpaqueContext.SceneColor = ctx.ColorRT;
             _afterOpaqueContext.Camera = ctx.Camera;
@@ -2343,7 +2386,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             RenderTexture? prepass = ctx.Prepass;
             _postProcessContext.Dispose();
             _postProcessContext.DepthNormals = prepass!;
-            _postProcessContext.MotionVectors = prepass == null ? null! : prepass.InternalTextures[1];
+            _postProcessContext.MotionVectors = prepass != null && prepass.InternalTextures.Length > 1 ? prepass.InternalTextures[1] : null!;
             _postProcessContext.SceneColor = ctx.ColorRT;
             _postProcessContext.Camera = ctx.Camera;
             _postProcessContext.Width = (int)css.PixelWidth;
@@ -2352,7 +2395,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             _postProcessContext.AllowPostProcessAlphaOutput = AllowPostProcessAlphaOutput;
             _postProcessContext.CurrentStage = RenderStage.PostProcess;
 
-            ExecuteImageEffects(_postProcessContext, _postProcessEffects);
+            ExecutePostProcessWithUberFusion(_postProcessContext, _postProcessEffects);
 
             var replacedRTs = _postProcessContext.GetReplacedRTs();
             if (replacedRTs.Count > 0)
@@ -2475,9 +2518,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
                     bool sourceEncoded = !gammaColorSpace && presentSource.MainTexture.Srgb;
                     bool destinationHardwareSrgb = TextureSamplingMetadata.IsHardwareSrgb(target.MainTexture.ImageFormat);
                     targetPresentation = RenderPipeline.GetBlitMaterial();
-                    float defaultFlip = backend == GraphicsBackend.Direct3D12
-                        ? 0f
-                        : CommandBuffer.ResolveDefaultBlitFlipY(backend);
+                    float defaultFlip = CommandBuffer.ResolveDefaultBlitFlipY(backend);
                     targetPresentation.SetFloat("_FlipY", defaultFlip);
                     targetPresentation.SetFloat("_EncodeSrgb", sourceEncoded && !destinationHardwareSrgb ? 1f : 0f);
                     targetPresentation.SetFloat("_ForceOpaqueAlpha", forceOpaqueAlpha);
@@ -2510,7 +2551,13 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         Graphics.Submit(finalCmd);
         if (!data.StackSkipFinalBlit && !overlayBeforePresent && OverlayRenderRegistry.HasLayers && !data.SkipUI && !data.IsSceneView)
         {
-            RenderCustomOverlays(css, camera, target, data, UsesPresentationProjection(target, data.PublishTargetColorEncoding));
+            GraphicsBackend activeBackend = Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null;
+            bool overlayPresentation = _rtHandles.IsPresentation(target)
+                || (target == null && activeBackend == GraphicsBackend.Metal)
+                || activeBackend is GraphicsBackend.OpenGL or GraphicsBackend.WebGL2
+                    or GraphicsBackend.Direct3D12 or GraphicsBackend.WebGPU
+                || (target != null && activeBackend == GraphicsBackend.Vulkan);
+            RenderCustomOverlays(css, camera, target, data, overlayPresentation);
         }
         // Publish the actual target encoding. Gamma-space rendering and tonemapped linear output
         // both store display-referred sRGB in UNORM targets, so UI/Paper/screenshot consumers must
@@ -2559,33 +2606,25 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
     /// <summary>
     /// Preserve camera-target presentation independently of raw RT copies. Null selects
-    /// the backend default; an explicit zero must not fall back to that default.
+    /// the backend default (<see cref="CommandBuffer.ResolveDefaultBlitFlipY"/>); Metal
+    /// reflects its camera projection in Y and undoes that reflection when writing to an
+    /// offscreen target.
     /// </summary>
     internal static float? ResolveOffscreenCameraPresentationFlipY(GraphicsBackend backend) =>
         backend switch
         {
-            GraphicsBackend.Vulkan => 0f,
             GraphicsBackend.Metal => 1f,
             _ => null,
         };
 
     /// <summary>
-    /// D3D12 editor GameView targets carry the camera presentation row order for both linear and
-    /// hardware-sRGB camera buffers. The explicit zero keeps the final copy aligned after the
-    /// tonemapper switches the intermediate attachment to an sRGB view.
+    /// Offscreen camera targets share the backend's native row order for both linear and
+    /// sRGB/tonemapped camera buffers (Tonemapper and UberPost preserve rows via fragment
+    /// coordinates). Kept for compatibility; null delegates to the default blit policy.
     /// </summary>
     internal static float? ResolveLinearOffscreenPresentationFlipY(
         GraphicsBackend backend, bool hasTarget, bool targetIsSrgb, bool publishTargetColorEncoding) =>
-        !hasTarget
-            ? null
-            : backend switch
-            {
-                GraphicsBackend.Direct3D12 => targetIsSrgb && !publishTargetColorEncoding ? null : 0f,
-                // Vulkan tonemapping samples by fragment position and preserves rows.
-                // Changing the editor view's color encoding must not flip its final copy.
-                GraphicsBackend.Vulkan => targetIsSrgb && !publishTargetColorEncoding ? null : 1f,
-                _ => null,
-            };
+        null;
 
     /// <summary>
     /// Blit the color RT depth into a depth-only temporary and bind it as _CameraDepthTexture
@@ -2636,18 +2675,6 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             }
         }
         return false;
-    }
-
-    private bool UsesPresentationProjection(RenderTexture? target, bool publishTargetColorEncoding)
-    {
-        // GameView samples Vulkan targets top-first in both Linear and Gamma.
-        // Ordinary camera textures keep their existing color-space convention.
-        GraphicsBackend backend = Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null;
-        return _rtHandles.IsPresentation(target)
-            || (target == null && backend == GraphicsBackend.Metal)
-            || backend == GraphicsBackend.OpenGL
-            || (target != null && backend == GraphicsBackend.Vulkan
-                && (publishTargetColorEncoding || QualitySettings.ColorSpace == ColorSpace.Gamma));
     }
 
     private static ColorSpace OverlayColorSpace(RenderTexture? target)
@@ -3023,6 +3050,12 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         // Tell every screen-space GameCanvas the surface size so its design-pixel layout matches the
         // orthographic projection built below; canvases rebuild themselves when this changes.
         Float2? prevOverride = CanvasRegistry.ScreenSizeOverride;
+        GraphicsBackend activeBackend = Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null;
+        bool presentation = _rtHandles.IsPresentation(targetRT)
+            || (targetRT == null && activeBackend == GraphicsBackend.Metal)
+            || activeBackend is GraphicsBackend.OpenGL or GraphicsBackend.WebGL2
+                or GraphicsBackend.Direct3D12 or GraphicsBackend.WebGPU
+            || (targetRT != null && activeBackend == GraphicsBackend.Vulkan);
         uint uiWidth = css.ViewportWidth > 0 ? css.ViewportWidth : css.PixelWidth;
         uint uiHeight = css.ViewportHeight > 0 ? css.ViewportHeight : css.PixelHeight;
         CanvasRegistry.ScreenSizeOverride = new Float2(uiWidth, uiHeight);
@@ -3037,8 +3070,10 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
             GlobalUniforms.SetColorSpace(OverlayColorSpace(targetRT));
 
-            // RectTransform layout is bottom-left / +Y-up.
-            Float4x4 uiProjection = UsesPresentationProjection(targetRT, data.PublishTargetColorEncoding)
+            // RectTransform layout is bottom-left / +Y-up, while the final target is addressed
+            // top-left on Vulkan. Reverse the orthographic Y range so a positive anchored Y
+            // still moves a screen-space Canvas element toward the top of the presented image.
+            Float4x4 uiProjection = presentation
                 ? Float4x4.CreateOrthoOffCenter(0, uiWidth, 0, uiHeight, -1000f, 1000f)
                 : BuildScreenOrtho(uiWidth, uiHeight);
             AssignCameraMatrices(Float4x4.Identity, uiProjection);
@@ -3322,6 +3357,131 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
     internal static Float4x4 BuildScreenOrtho(uint width, uint height)
         => Float4x4.CreateOrthoOffCenter(0, width, height, 0, -1000f, 1000f);
+
+    private void ExecutePostProcessWithUberFusion(RenderContext context, List<ImageEffect> effects)
+    {
+        // Fuse contiguous [Bloom?, Tonemap, ColorGradingLut?] into a single full-res UberPost pass.
+        int tonemapIdx = -1;
+        for (int i = 0; i < effects.Count; i++)
+        {
+            if (effects[i] is TonemapperEffect)
+            {
+                tonemapIdx = i;
+                break;
+            }
+        }
+        if (tonemapIdx < 0)
+        {
+            ExecuteImageEffects(context, effects);
+            return;
+        }
+
+        BloomEffect? bloom = tonemapIdx > 0 && effects[tonemapIdx - 1] is BloomEffect b ? b : null;
+        int startIdx = bloom != null ? tonemapIdx - 1 : tonemapIdx;
+        TonemapperEffect tonemap = (TonemapperEffect)effects[tonemapIdx];
+        ColorGradingLutEffect? lut = tonemapIdx + 1 < effects.Count && effects[tonemapIdx + 1] is ColorGradingLutEffect l ? l : null;
+        int endIdx = lut != null ? tonemapIdx + 1 : tonemapIdx;
+        if (startIdx == endIdx)
+        {
+            ExecuteImageEffects(context, effects);
+            return;
+        }
+
+        if (startIdx > 0)
+        {
+            _postFxScratch.Clear();
+            for (int i = 0; i < startIdx; i++) _postFxScratch.Add(effects[i]);
+            ExecuteImageEffects(context, _postFxScratch);
+        }
+
+        RenderUberPost(context, bloom, tonemap, lut);
+
+        if (endIdx + 1 < effects.Count)
+        {
+            _postFxScratch.Clear();
+            for (int i = endIdx + 1; i < effects.Count; i++) _postFxScratch.Add(effects[i]);
+            ExecuteImageEffects(context, _postFxScratch);
+        }
+    }
+
+    private void RenderUberPost(RenderContext context, BloomEffect? bloom, TonemapperEffect tonemap, ColorGradingLutEffect? lut)
+    {
+        _uberPostMaterial ??= new Material(Shader.LoadDefault(DefaultShader.UberPost));
+        if (_uberFallbackBlack == null || _uberFallbackBlack.IsDisposed)
+            _uberFallbackBlack = Texture2D.LoadDefault(DefaultTexture.Emission);
+
+        TonemapperType type = tonemap.ResolvedType();
+        _uberPostMaterial.SetKeyword("TONEMAP_NONE", type == TonemapperType.None);
+        _uberPostMaterial.SetKeyword("TONEMAP_MELON", type == TonemapperType.Melon);
+        _uberPostMaterial.SetKeyword("TONEMAP_ACES", type == TonemapperType.ACES);
+        _uberPostMaterial.SetKeyword("TONEMAP_ACES_SIMPLE", type == TonemapperType.ACESSimple);
+        _uberPostMaterial.SetKeyword("TONEMAP_AGX", type == TonemapperType.AgX);
+        _uberPostMaterial.SetKeyword("TONEMAP_REINHARD_SIMPLE", type == TonemapperType.ReinhardSimple);
+        _uberPostMaterial.SetKeyword("TONEMAP_REINHARD_LUMA", type == TonemapperType.ReinhardLuma);
+        _uberPostMaterial.SetKeyword("TONEMAP_REINHARD_WHITE", type == TonemapperType.ReinhardWhitePreserving);
+        _uberPostMaterial.SetKeyword("TONEMAP_ROMBINDAHOUSE", type == TonemapperType.RomBinDaHouse);
+        _uberPostMaterial.SetKeyword("TONEMAP_UNCHARTED2", type == TonemapperType.Uncharted2);
+
+        // UberPost samples via fragment coordinates (SV_Position / gl_FragCoord), which preserve
+        // attachment row order for both HDR (Short4) and LDR (Color4b) targets on every backend.
+        float forceOpaqueAlpha = context.AllowPostProcessAlphaOutput ? 0f : 1f;
+
+        Texture2D? lutA = null, lutB = null;
+        float lutBlend = 0f, lutContribution = 0f;
+        if (lut != null)
+            lut.ResolveSettings(out lutA, out lutB, out lutBlend, out lutContribution);
+
+        bool gammaColorSpace = QualitySettings.ColorSpace == ColorSpace.Gamma;
+        bool presentationTarget = context.PublishTargetColorEncoding && !gammaColorSpace;
+        TextureImageFormat[] ldrFormats = presentationTarget
+            ? s_ldrSrgbColorFormat
+            : s_ldrColorFormat;
+
+        using var cmd = Graphics.GetCommandBuffer("UberPost");
+        List<RenderTexture>? bloomMips = null;
+        RenderTexture? bloomRT = null;
+        if (bloom != null)
+        {
+            bloomRT = bloom.RenderBloomTexture(cmd, context.SceneColor, context.Width, context.Height, out bloomMips);
+            Color tint = bloom.ResolvedTint();
+            _uberPostMaterial.SetTexture("_BloomTex", bloomRT.MainTexture);
+            _uberPostMaterial.SetVector("_BloomTint", new Float4(tint.R, tint.G, tint.B, bloom.ResolvedCompositePower()));
+            _uberPostMaterial.SetVector("_BloomParams", new Float4(bloom.ResolvedIntensity(), 1f, 0f, forceOpaqueAlpha));
+        }
+        else
+        {
+            _uberPostMaterial.SetTexture("_BloomTex", _uberFallbackBlack);
+            _uberPostMaterial.SetVector("_BloomTint", new Float4(1f, 1f, 1f, 1f));
+            _uberPostMaterial.SetVector("_BloomParams", new Float4(0f, 0f, 0f, forceOpaqueAlpha));
+        }
+
+        _uberPostMaterial.SetVector("_ToneParams", new Float4(tonemap.ResolvedContrast(), tonemap.ResolvedSaturation(), 0f, 0f));
+        _uberPostMaterial.SetTexture("_LutTexA", lutA ?? lutB ?? _uberFallbackBlack);
+        _uberPostMaterial.SetTexture("_LutTexB", lutB ?? lutA ?? _uberFallbackBlack);
+        _uberPostMaterial.SetVector("_LutParamsA", ColorGradingLutEffect.LutParams(lutA));
+        _uberPostMaterial.SetVector("_LutParamsB", ColorGradingLutEffect.LutParams(lutB));
+        _uberPostMaterial.SetVector("_LutBlend", new Float4(lutBlend, lutContribution, 0f, 0f));
+
+        RenderTexture ldrBuffer = RenderTexture.GetTemporaryRT(context.Width, context.Height, false, ldrFormats);
+        cmd.Blit(context.SceneColor, ldrBuffer, _uberPostMaterial, 0);
+        Graphics.Submit(cmd);
+
+        if (bloomMips != null)
+            BloomEffect.ReleaseMipChain(bloomMips);
+
+        context.ReplaceSceneColor(ldrBuffer).MainTexture.Srgb = presentationTarget;
+    }
+
+    private static bool CanDeferSkybox(Scene.SkyboxParams sky)
+    {
+        if (sky.Mode != Scene.SkyboxMode.Material)
+            return true;
+        Material? mat = sky.CustomMaterial.Res;
+        if (mat?.Shader == null)
+            return true;
+        Rendering.Shaders.ShaderPass? pass = mat.Shader.GetPass(0);
+        return pass != null && pass.State.DepthTest;
+    }
 
     private void RenderSkybox(CommandBuffer cmd, CameraSnapshot css, Float3 sunDirection)
     {

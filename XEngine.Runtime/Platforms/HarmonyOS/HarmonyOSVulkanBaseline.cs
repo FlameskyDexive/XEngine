@@ -16,7 +16,7 @@ namespace XEngine.Runtime.Platforms.HarmonyOS;
 /// </summary>
 /// <remarks>
 /// This is a pure data validator so it can be unit-tested without a live Vulkan device. The
-/// <see cref="VulkanGraphicsDevice"/> captures the observed facts into a snapshot and asks the
+/// <see cref="XEngine.Runtime.Backends.Vulkan.VulkanGraphicsDevice"/> captures the observed facts into a snapshot and asks the
 /// baseline to verify them on the first frame.
 /// </remarks>
 public static class HarmonyOSVulkanBaseline

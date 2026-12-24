@@ -9,7 +9,7 @@ using XEngine.Vector;
 namespace XEngine.Runtime.Rendering;
 
 /// <summary>
-/// Selects how an upscaler's render resolution is determined (Unity 7000.0.0b1 Core RP parity).
+/// Selects how an upscaler's render resolution is determined.
 /// </summary>
 public enum UpscalerResolutionMode : byte
 {
@@ -20,7 +20,7 @@ public enum UpscalerResolutionMode : byte
 }
 
 /// <summary>
-/// How an upscaler constrains the pipeline's render resolution (Unity 7000.0.0b1 Core RP parity).
+/// How an upscaler constrains the pipeline's render resolution.
 /// </summary>
 public enum UpscalerResolutionConstraint : byte
 {
@@ -76,7 +76,7 @@ public readonly struct UpscalerOptions
 
 /// <summary>
 /// Resolution bounds reported by an <see cref="IUpscaler"/> for a given display resolution and options
-/// (Unity 7000.0.0b1 <c>UpscalerResolutionInfo</c> parity).
+/// (render resolution plus the constraint applied to it).
 /// </summary>
 public readonly struct UpscalerResolutionInfo
 {
@@ -168,7 +168,7 @@ public readonly struct UpscalerDispatchContext
 }
 
 /// <summary>
-/// Unified upscaling backend contract aligned with Unity 7000.0.0b1 Core RP <c>IUpscaler</c>.
+/// Unified upscaling backend contract.
 /// Built-in and plugin upscalers (STP, FSR 2/3, DLSS, XeSS, MetalFX) register against
 /// <see cref="UpscalerRegistry"/> with stable serialized IDs.
 /// </summary>

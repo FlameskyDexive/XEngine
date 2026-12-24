@@ -23,7 +23,7 @@ public readonly struct RenderGraphResource
 }
 
 /// <summary>
-/// Descriptor for a RenderGraph-managed transient texture (URP 17.7 / Unity 7000.0.0b1 parity).
+/// Descriptor for a RenderGraph-managed transient texture.
 /// Transient textures with identical descriptors and non-overlapping pass lifetimes are automatically
 /// aliased onto the same physical render-target slot during <see cref="RenderGraph.Compile"/>.
 /// </summary>
@@ -70,7 +70,7 @@ public readonly struct RenderGraphTransientTextureDesc : IEquatable<RenderGraphT
 }
 
 /// <summary>
-/// URP 17 pass kinds. Raster is the default CommandBuffer draw path; Compute marks a
+/// Render graph pass kinds. Raster is the default CommandBuffer draw path; Compute marks a
 /// dispatch; Unsafe is an unmerged native pass (recorded, not a Graphite compiler).
 /// </summary>
 public enum RenderGraphPassKind : byte
@@ -82,8 +82,8 @@ public enum RenderGraphPassKind : byte
 
 /// <summary>
 /// CommandBuffer DAG over <see cref="RenderPass"/> + imported RTHandles + transient aliased textures.
-/// Writers with no live readers are culled (M18); transient textures with disjoint live lifetimes
-/// and matching descriptors share physical GPU slots (URP 17.7 parity). Reused per camera with zero
+/// Writers with no live readers are culled; transient textures with disjoint live lifetimes
+/// and matching descriptors share physical GPU slots. Reused per camera with zero
 /// per-frame allocation in steady state.
 /// </summary>
 public sealed class RenderGraph

@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Text.RegularExpressions;
 
 using XEngine.Vector;
 
@@ -24,19 +23,64 @@ public static class TinyMathParser
 {
     public static readonly Dictionary<string, float> Variables = [];
 
-    public static float Parse(string expression) => EvaluatePostfix(ShuntingYard(Tokenize(Regex.Replace(expression, @"\s+", ""))));
+    public static float Parse(string expression) => EvaluatePostfix(ShuntingYard(Tokenize(expression)));
 
     private static List<string> Tokenize(string expression)
     {
-        List<string> tokens = [];
-        MatchCollection matches = Regex.Matches(expression, @"(\+|-|\*|/|\^|\(|\))|(\d+(\.\d+)?)|([a-zA-Z]+)");
-        for (int i = 0; i < matches.Count; i++)
+        List<string> rawTokens = [];
+        int i = 0;
+        while (i < expression.Length)
         {
-            if (matches[i].Value == "-" && (i == 0 || "^*/(-+".Contains(matches[i - 1].Value)))
+            char c = expression[i];
+            if (char.IsWhiteSpace(c))
             {
-                if (float.TryParse("-" + matches[i + 1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out _)) tokens.Add("-" + matches[i++ + 1].Value);
+                i++;
+                continue;
             }
-            else tokens.Add(matches[i].Value);
+
+            if (c is '+' or '-' or '*' or '/' or '^' or '(' or ')')
+            {
+                rawTokens.Add(c.ToString());
+                i++;
+            }
+            else if (c is >= '0' and <= '9')
+            {
+                int start = i;
+                while (i < expression.Length && expression[i] is >= '0' and <= '9')
+                    i++;
+                if (i + 1 < expression.Length && expression[i] == '.' && expression[i + 1] is >= '0' and <= '9')
+                {
+                    i++;
+                    while (i < expression.Length && expression[i] is >= '0' and <= '9')
+                        i++;
+                }
+                rawTokens.Add(expression.Substring(start, i - start));
+            }
+            else if ((c is >= 'a' and <= 'z') || (c is >= 'A' and <= 'Z'))
+            {
+                int start = i;
+                while (i < expression.Length && ((expression[i] is >= 'a' and <= 'z') || (expression[i] is >= 'A' and <= 'Z')))
+                    i++;
+                rawTokens.Add(expression.Substring(start, i - start));
+            }
+            else
+            {
+                i++;
+            }
+        }
+
+        List<string> tokens = new(rawTokens.Count);
+        for (int t = 0; t < rawTokens.Count; t++)
+        {
+            if (rawTokens[t] == "-" && (t == 0 || "^*/(-+".Contains(rawTokens[t - 1])))
+            {
+                if (t + 1 < rawTokens.Count && float.TryParse("-" + rawTokens[t + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+                    tokens.Add("-" + rawTokens[t++ + 1]);
+            }
+            else
+            {
+                tokens.Add(rawTokens[t]);
+            }
         }
         return tokens;
     }

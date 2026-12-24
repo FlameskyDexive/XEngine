@@ -7,7 +7,7 @@ namespace XEngine.Runtime;
 
 /// <summary>
 /// Controls which degrees of freedom are frozen for a <see cref="Rigidbody2D"/> via native
-/// Box2D <c>B2MotionLocks</c>. Matches Unity's <c>RigidbodyConstraints2D</c>.
+/// Box2D <c>B2MotionLocks</c>.
 /// </summary>
 [Flags]
 public enum RigidbodyConstraints2D

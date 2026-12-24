@@ -261,7 +261,10 @@ public sealed class RectTransform : MonoBehaviour
 
     private Rect GetParentRectSizeFallback()
     {
-        if (GameObject.Parent?.RectTransform is { } prt)
+        // Skip the canvas GameObject itself: it may carry an un-laid-out RectTransform
+        // (e.g. from XGUI's Canvas template) whose ComputedRect is empty.
+        GameObject? parentGo = GameObject.Parent;
+        if (parentGo != null && parentGo.GetComponent<GameCanvas>() == null && parentGo.RectTransform is { } prt)
             return prt.ComputedRect;
         if (GameObject.GetComponentInParent<GameCanvas>(includeSelf: true) is { } canvas)
             return canvas.RootRect;

@@ -41,7 +41,11 @@ internal sealed class CameraPreview : IDisposable
         {
             if (_view == null || _view.IsDisposed)
                 _view = new CameraRenderView();
-            _view.Render(camera, _renderTarget, new RenderingData { PublishTargetColorEncoding = true });
+            _view.Render(camera, _renderTarget, new RenderingData
+            {
+                PublishTargetColorEncoding = true,
+                PreserveShadowCache = true,
+            });
             LastCamera = camera;
         }
         catch (Exception exception)

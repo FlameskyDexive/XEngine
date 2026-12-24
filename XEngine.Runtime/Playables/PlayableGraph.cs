@@ -121,7 +121,7 @@ public sealed class PlayableGraph
             _outputs[i].Apply(ctx);
         }
 
-        // M49 — deferred events flush after outputs applied. Handlers see the settled frame.
+        // Deferred events flush after outputs applied. Handlers see the settled frame.
         PlayableEventQueue.Shared.Flush(PlayableEventQueue.Shared.NamedRouter);
     }
 
@@ -151,7 +151,7 @@ public sealed class PlayableGraph
 
     /// <summary>
     /// Tears down the graph: drops the root and clears outputs. Owned playables are not explicitly
-    /// disposed (they have no native resources in M0); they become eligible for GC once unreferenced.
+    /// disposed (they have no native resources); they become eligible for GC once unreferenced.
     /// </summary>
     public void Destroy()
     {

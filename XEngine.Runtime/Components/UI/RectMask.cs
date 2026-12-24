@@ -63,6 +63,6 @@ public class RectMask : UIBehaviour
             r.Max.Y - _padding.Y);
     }
 
-    /// <summary>RectMask itself contributes no geometry - the clip is applied in <see cref="GameCanvas.BuildRecursive"/>.</summary>
+    /// <summary>RectMask itself contributes no geometry - the clip is applied in <see cref="GameCanvas.RebuildIfDirty"/>.</summary>
     public override void GenerateMesh(UIMeshBuilder _, in UIContext __) { /* no geometry */ }
 }

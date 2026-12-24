@@ -405,10 +405,10 @@ namespace XEngine.PaperUI
             else
             {
                 int i = 0;
-                foreach (DictionaryEntry kv in store)
+                foreach (var kv in store)
                 {
                     string val = kv.Value?.GetType().Name ?? "null";
-                    KeyVal("sto_" + i, kv.Key?.ToString() ?? "?", val, TextDim);
+                    KeyVal("sto_" + i, kv.Key, val, TextDim);
                     i++;
                 }
             }

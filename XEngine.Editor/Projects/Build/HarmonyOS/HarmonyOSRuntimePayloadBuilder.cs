@@ -16,7 +16,8 @@ internal sealed class HarmonyOSRuntimePayloadBuilder(IHarmonyOSProcessRunner? pr
     internal async Task<string> BuildAsync(
         string searchRoot,
         string outputDirectory,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeVideoCodecs = true)
     {
         string projectPath = FindRuntimeProject(searchRoot);
         string output = Path.GetFullPath(outputDirectory);
@@ -35,6 +36,7 @@ internal sealed class HarmonyOSRuntimePayloadBuilder(IHarmonyOSProcessRunner? pr
                 "--configuration", "Release",
                 "--property:OpenHarmonyTarget=true",
                 "--property:IsHarmonyOSTarget=true",
+                "--property:XEngineIncludeVideo=" + (includeVideoCodecs ? "true" : "false"),
                 "--property:HarmonyOSIntermediateRoot=" + intermediate,
                 "--property:CopyLocalLockFileAssemblies=true",
                 "--output", output,

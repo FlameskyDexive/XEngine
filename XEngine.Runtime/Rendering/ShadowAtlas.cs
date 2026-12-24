@@ -104,7 +104,7 @@ public static class ShadowAtlas
     // ---- Layered static/dynamic shadow cache ----
     // The static caster layer renders once per static cache key into the main atlas, is copied
     // into this cache texture, and every frame with dynamic casters restores it with one depth
-    // blit before only the dynamic casters are re-drawn (Unity's cached shadow-atlas model).
+    // blit before only the dynamic casters are re-drawn (the cached shadow-atlas model).
     private static RenderTexture? staticCacheAtlas;
     private static ulong staticCacheKey;
     private static bool staticCacheValid;
@@ -148,7 +148,7 @@ public static class ShadowAtlas
     internal static bool UsesPositiveViewportHeight(GraphicsBackend backend, string backendName) =>
         backend == GraphicsBackend.Vulkan &&
         Application.IsPlayerBuild
-#if !XENGINE_IOS
+#if XENGINE_BACKEND_VULKAN
         && Backends.Vulkan.VulkanGraphicsDevice.UsesPositiveViewportHeightConvention(backendName)
 #endif
         ;

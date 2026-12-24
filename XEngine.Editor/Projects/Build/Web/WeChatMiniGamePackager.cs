@@ -28,102 +28,11 @@ internal static class WeChatMiniGamePackager
     internal const string BootManifestFileName = "boot-manifest.json";
     internal const string AssemblyMapFileName = "assembly-map.json";
 
-    internal static WeChatPackageLayout Pack(string frameworkDirectory, string wechatDirectory)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(frameworkDirectory);
-        ArgumentException.ThrowIfNullOrWhiteSpace(wechatDirectory);
-        if (!Directory.Exists(frameworkDirectory))
-            throw new DirectoryNotFoundException("Published _framework was not found at " + frameworkDirectory);
-
-        Directory.CreateDirectory(wechatDirectory);
-        int nativeCopied = WebPublishPlanner.CopyWeChatRuntimeAliases(frameworkDirectory, wechatDirectory);
-        ClearCodeSubpackages(wechatDirectory);
-
-        var jsModules = new List<string>();
-        var assemblies = new List<string>();
-        foreach (string file in Directory.EnumerateFiles(frameworkDirectory))
-        {
-            string name = Path.GetFileName(file);
-            switch (Classify(name))
-            {
-                case WeChatPackKind.JsModule:
-                    jsModules.Add(file);
-                    break;
-                case WeChatPackKind.Assembly:
-                    assemblies.Add(file);
-                    break;
-            }
-        }
-
-        jsModules.Sort(StringComparer.Ordinal);
-        assemblies.Sort(StringComparer.Ordinal);
-
-        var packs = new List<CodePack>();
-        var first = new CodePack(FirstCodeSubpackage);
-        packs.Add(first);
-        var jsDestNames = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string file in jsModules)
-        {
-            string destName = StableJsFileName(Path.GetFileName(file));
-            if (!jsDestNames.Add(destName))
-                continue;
-            AddToPack(first, file, transformJs: true, destFileName: destName);
-        }
-
-        int packIndex = 0;
-        foreach (string file in assemblies)
-        {
-            long size = new FileInfo(file).Length;
-            if (packs[packIndex].Bytes > 0 &&
-                packs[packIndex].Bytes + size > SubpackagePackBudgetBytes)
-            {
-                packIndex++;
-                packs.Add(new CodePack(FirstCodeSubpackage + (packIndex + 1).ToString()));
-            }
-
-            AddToPack(packs[packIndex], file, transformJs: false);
-        }
-
-        var roots = new List<string>(packs.Count);
-        int transformed = 0;
-        int copiedAssemblies = 0;
-        foreach (CodePack pack in packs)
-        {
-            string destDir = Path.Combine(wechatDirectory, pack.Name);
-            Directory.CreateDirectory(destDir);
-            roots.Add(pack.Name + "/");
-            foreach (PackFile entry in pack.Files)
-            {
-                string destName = string.IsNullOrEmpty(entry.DestFileName)
-                    ? Path.GetFileName(entry.Source)
-                    : entry.DestFileName;
-                string dest = Path.Combine(destDir, destName);
-                if (entry.TransformJs)
-                {
-                    string source = File.ReadAllText(entry.Source);
-                    string relative = pack.Name + "/" + destName;
-                    File.WriteAllText(dest, WeChatEsmCommonJs.ToCommonJs(
-                        source,
-                        WeChatEsmCommonJs.ImportMetaUrlFor(relative)));
-                    transformed++;
-                }
-                else
-                {
-                    File.Copy(entry.Source, dest, overwrite: true);
-                    copiedAssemblies++;
-                }
-            }
-        }
-
-        WriteBootManifest(wechatDirectory, roots);
-        WriteAssemblyMap(wechatDirectory, packs);
-        RewriteGameJson(wechatDirectory, roots);
-        WriteSubpackageEntryJs(wechatDirectory, roots);
-        File.WriteAllText(
-            Path.Combine(wechatDirectory, "game.js"),
-            WebHostTemplates.CreateWeChatGameJs());
-        return new WeChatPackageLayout(nativeCopied, transformed, copiedAssemblies, roots);
-    }
+    internal static WeChatPackageLayout Pack(string frameworkDirectory, string wechatDirectory) =>
+        MiniGamePackager.Pack(
+            frameworkDirectory,
+            wechatDirectory,
+            new MiniGamePackOptions(MiniGamePlatformKind.WeChat, PreferBrotliOnly: false));
 
     internal static WeChatPackKind Classify(string fileName)
     {

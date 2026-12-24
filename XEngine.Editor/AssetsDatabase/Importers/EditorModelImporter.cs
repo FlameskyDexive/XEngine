@@ -59,7 +59,8 @@ public partial class EditorModelImporter : AssetImporter
     // v48: discrete FBX visibility curves for static and skinned renderers.
     // v49: persisted per-Mesh Jitter triangle cook data and convex point-cloud input.
     // v50: persist Unity Mesh.lodCount metadata on imported model Mesh sub-assets.
-    private const int BaseVersion = 50;
+    // v51: bake FBX geometric transform into normals, tangents, blend shapes, and negative-scale winding.
+    private const int BaseVersion = 51;
     public override int Version => BaseVersion + MeshFeatureRegistry.AggregateVersion;
 
     public override bool Import(ImportContext ctx)

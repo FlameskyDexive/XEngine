@@ -115,7 +115,8 @@ public static class IosAssetHost
         };
 
         string catalogPath = IosApplicationPaths.ShaderCatalogPath(ContentProvider.Description);
-        if (File.Exists(catalogPath))
+        string packPath = Path.Combine(ContentProvider.Description, "Shaders", ShaderPackArchive.DefaultFileName);
+        if (File.Exists(packPath) || File.Exists(catalogPath))
             ShaderArtifactRuntimeLibrary.Configure(ContentProvider, "Shaders");
     }
 
