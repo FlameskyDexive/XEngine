@@ -26,7 +26,7 @@ public sealed record CliInvocation(string Command, string[] BaseArgs)
 /// Locates the engine installation relative to a starting directory, in either layout:
 /// <list type="bullet">
 /// <item>Engine-repo (dev): up-walk finds <c>XEngine.sln</c> + <c>Tools/</c>; skills live in
-/// <c>cli/skills/</c>; the CLI runs via <c>dotnet Tools/XEngine.Ai.Host/bin/Debug/net10.0/xengine-cli.dll</c>
+/// <c>cli/skills/</c>; the CLI runs via <c>dotnet Tools/XEngine.Ai.Host/bin/Debug/net11.0/xengine-cli.dll</c>
 /// (the canonical Debug path — the dll may not exist yet on a fresh clone, the wiring still points there).</item>
 /// <item>Shipped install: a directory holding <c>harness/skills/</c> (release zips place it at the
 /// install root next to the editor, with the CLI under <c>tools/</c>).</item>
@@ -65,7 +65,7 @@ public static class EngineLocator
         string? root = engineRoot != null ? Path.GetFullPath(engineRoot) : Locate(AppContext.BaseDirectory)?.EngineRoot;
         if (root == null) return null;
         string exe = OperatingSystem.IsWindows() ? "XEngine.Editor.exe" : "XEngine.Editor";
-        foreach (string sub in new[] { "XEngine.app/Contents/MacOS", "", "Build/Editor/Debug/net10.0", "Build/Editor/Release/net10.0" })
+        foreach (string sub in new[] { "XEngine.app/Contents/MacOS", "", "Build/Editor/Debug/net11.0", "Build/Editor/Release/net11.0", "Build/Editor/Debug/net10.0", "Build/Editor/Release/net10.0" })
         {
             string candidate = Path.Combine(root, sub, exe);
             if (File.Exists(candidate)) return candidate;
@@ -85,8 +85,8 @@ public static class EngineLocator
         {
             string devSkills = Path.Combine(candidateRoot, "cli", "skills");
             if (!Directory.Exists(devSkills)) return null;
-            string devDll = Path.Combine(candidateRoot, "Tools", "XEngine.Ai.Host", "bin", "Debug", "net10.0", "xengine-cli.dll");
-            string release = Path.Combine(candidateRoot, "Tools", "XEngine.Ai.Host", "bin", "Release", "net10.0", "xengine-cli.dll");
+            string devDll = Path.Combine(candidateRoot, "Tools", "XEngine.Ai.Host", "bin", "Debug", "net11.0", "xengine-cli.dll");
+            string release = Path.Combine(candidateRoot, "Tools", "XEngine.Ai.Host", "bin", "Release", "net11.0", "xengine-cli.dll");
             if (File.Exists(release) && (!File.Exists(devDll) || AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}")))
                 devDll = release;
             string exe = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";

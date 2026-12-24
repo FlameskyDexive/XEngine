@@ -22,7 +22,7 @@ using XEngine.PaperUI.LayoutEngine;
 namespace XEngine.Editor.Projects.Build;
 
 /// <summary>
-/// Android-specific build profile. Knobs here drive the generated <c>net10.0-android</c> player
+/// Android-specific build profile. Knobs here drive the generated <c>net11.0-android</c> player
 /// project and the Gradle/APK packaging step. See
 /// <c>docs/superpowers/specs/2026-07-28-android-platform-support-plan.md</c> for the full design.
 /// </summary>
@@ -49,7 +49,7 @@ public class AndroidBuildProfile : PlatformBuildProfile
     public AndroidOutputMode OutputMode = AndroidOutputMode.ExportProject;
 
     /// <summary>
-    /// Runtime packaging backend. CoreCLR produces a net10.0-android player; NativeAOT cross-compiles
+    /// Runtime packaging backend. CoreCLR produces a net11.0-android player; NativeAOT cross-compiles
     /// the managed closure into a native shared library (libxengine_player.so) hosted via JNI.
     /// </summary>
     public AndroidRuntimeBackend RuntimeBackend = AndroidRuntimeBackend.CoreCLR;

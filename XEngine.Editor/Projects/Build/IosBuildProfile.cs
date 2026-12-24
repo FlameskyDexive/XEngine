@@ -21,7 +21,7 @@ public enum IosSigningStyle
 /// <summary>iOS scripting and signing profile used while the iOS player pipeline is selected.</summary>
 /// <remarks>
 /// Fields rather than properties: Echo only serializes fields. Team ID / Bundle ID / signing
-/// knobs drive the generated <c>net10.0-ios</c> csproj and the P5 publish / <c>devicectl</c> plan.
+/// knobs drive the generated <c>net11.0-ios</c> csproj and the P5 publish / <c>devicectl</c> plan.
 /// </remarks>
 public sealed class IosBuildProfile : PlatformBuildProfile
 {

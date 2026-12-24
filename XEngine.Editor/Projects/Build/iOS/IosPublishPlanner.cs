@@ -49,13 +49,13 @@ internal static class IosPublishPlanner
 
         string configName = configuration == BuildConfiguration.Release ? "Release" : "Debug";
         // `dotnet publish` rejects simulator RIDs (device-only target); simulator apps come
-        // out of `dotnet build` under bin/<config>/net10.0-ios/<rid>/<app>.app.
+        // out of `dotnet build` under bin/<config>/net11.0-ios/<rid>/<app>.app.
         string appPath = simulator
             ? Path.Combine(
                 Path.GetDirectoryName(Path.GetFullPath(projectPath))!,
                 "bin",
                 configName,
-                "net10.0-ios",
+                "net11.0-ios",
                 runtimeIdentifier,
                 assemblyName + ".app")
             : Path.Combine(outputDirectory, assemblyName + ".app");
@@ -68,7 +68,7 @@ internal static class IosPublishPlanner
             simulator ? "build" : "publish",
             projectPath,
             "-f",
-            "net10.0-ios",
+            "net11.0-ios",
             "-r",
             runtimeIdentifier,
             "-c",

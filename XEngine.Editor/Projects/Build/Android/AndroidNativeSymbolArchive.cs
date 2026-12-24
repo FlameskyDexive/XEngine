@@ -96,7 +96,7 @@ internal static class AndroidNativeSymbolArchive
                 layout.RootDirectory,
                 "bin",
                 configuration,
-                "net10.0-android",
+                "net11.0-android",
                 layout.RuntimeIdentifiers[0]);
             if (Directory.Exists(managedDirectory))
             {
@@ -355,7 +355,7 @@ internal static class AndroidNativeSymbolArchive
             layout.RootDirectory,
             "obj",
             configuration,
-            "net10.0-android",
+            "net11.0-android",
             layout.RuntimeIdentifiers[0],
             "app_shared_libraries",
             entry.Abi,

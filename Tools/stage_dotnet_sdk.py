@@ -10,7 +10,9 @@ import zipfile
 
 
 def stage(rid, version, destination):
-    metadata_url = "https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json"
+    parts = version.split(".")
+    channel = f"{parts[0]}.{parts[1]}" if len(parts) >= 2 else "11.0"
+    metadata_url = f"https://builds.dotnet.microsoft.com/dotnet/release-metadata/{channel}/releases.json"
     with urllib.request.urlopen(metadata_url, timeout=60) as response:
         metadata = json.load(response)
     candidates = [sdk for release in metadata["releases"]

@@ -7,7 +7,7 @@
     See docs/superpowers/specs/2026-07-29-ai-friendly-engine-roadmap.md.
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Description>XEngine AI tooling stable protocol contracts (engine-agnostic).</Description>

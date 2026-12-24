@@ -82,7 +82,7 @@ jobs:
         id: dotnet
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.x'
 
       - name: Log selected .NET SDK
         run: echo "dotnet-version=${{ steps.dotnet.outputs.dotnet-version }} active=$(dotnet --version)"
@@ -241,7 +241,7 @@ jobs:
         id: dotnet
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.x'
 
       - name: Log selected .NET SDK
         run: echo "dotnet-version=${{ steps.dotnet.outputs.dotnet-version }} active=$(dotnet --version)"
@@ -303,7 +303,7 @@ jobs:
         id: dotnet
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.x'
 
       - name: Log selected .NET SDK
         run: echo "dotnet-version=${{ steps.dotnet.outputs.dotnet-version }} active=$(dotnet --version)"

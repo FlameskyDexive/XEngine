@@ -9,7 +9,7 @@ description: Open a .xui screen in a live XEngine editor and check what it actua
 you meant. That needs a built screen, which needs a running editor:
 
 ```bash
-Build/Editor/Debug/net10.0/XEngine.Editor.exe --project <root> --serve
+Build/Editor/Debug/net11.0/XEngine.Editor.exe --project <root> --serve
 ```
 
 The `runtime_xui_*` tools come from `com.xengine.xui`'s Editor assembly and register themselves via the

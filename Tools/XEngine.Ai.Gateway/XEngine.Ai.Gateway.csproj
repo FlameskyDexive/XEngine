@@ -8,7 +8,7 @@
     See docs/superpowers/specs/2026-08-15-ai-asset-generation-pipeline.md.
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Description>XEngine AI generation gateway (providers, recipes, secrets, task store).</Description>

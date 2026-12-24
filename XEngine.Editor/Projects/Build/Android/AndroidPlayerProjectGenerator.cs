@@ -349,7 +349,7 @@ internal static partial class AndroidPlayerProjectGenerator
             project = assemblyName,
             applicationId = options.ApplicationId,
             outputMode = options.OutputMode.ToString(),
-            targetFramework = "net10.0-android",
+            targetFramework = "net11.0-android",
             minSdk = options.MinSdkVersion,
             targetSdk = options.TargetSdkVersion,
             permissions,
@@ -476,7 +476,7 @@ internal static partial class AndroidPlayerProjectGenerator
         return $"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFramework>net10.0-android</TargetFramework>
+                <TargetFramework>net11.0-android</TargetFramework>
                 <OutputType>Exe</OutputType>
                 <Nullable>enable</Nullable>
                 <ImplicitUsings>enable</ImplicitUsings>
@@ -1862,7 +1862,7 @@ internal static partial class AndroidPlayerProjectGenerator
         """
         {
           "sdk": {
-            "version": "10.0.300",
+            "version": "11.0.100",
             "rollForward": "latestFeature",
             "allowPrerelease": false
           }

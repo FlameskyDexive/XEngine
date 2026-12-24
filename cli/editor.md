@@ -5,7 +5,7 @@
 ```sh
 dotnet build Tools/XEngine.Ai.Host
 dotnet build XEngine.Editor
-export PATH="$PWD/Tools/XEngine.Ai.Host/bin/Debug/net10.0:$PATH"
+export PATH="$PWD/Tools/XEngine.Ai.Host/bin/Debug/net11.0:$PATH"
 xengine --help
 ```
 

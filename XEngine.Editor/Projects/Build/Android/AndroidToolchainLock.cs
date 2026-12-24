@@ -86,7 +86,7 @@ internal sealed class AndroidToolchainLock
     public List<AndroidLicenseLock> Licenses { get; init; } = [];
     public List<AndroidToolchainProbeLock> Probes { get; init; } = [];
     public AndroidToolchainDryRunLock DryRun { get; init; } =
-        new(false, "net10.0-android", "android-arm64", 36, 0, string.Empty, 0, string.Empty, "Not run");
+        new(false, "net11.0-android", "android-arm64", 36, 0, string.Empty, 0, string.Empty, "Not run");
 }
 
 internal sealed class AndroidToolchainSnapshot

@@ -4,13 +4,13 @@
 
 # XEngine
 
-**An AI-native 2D/3D game engine written in pure C# on .NET 10.**
+**An AI-native 2D/3D game engine written in pure C# on .NET 11.**
 
 **English** · [简体中文](README.zh-CN.md)
 
 [![Release](https://img.shields.io/badge/release-V1.2.1f3-blue?style=flat-square)](#-project-status)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
-[![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
+[![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
 [![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-graphics--rendering)
 
@@ -37,7 +37,7 @@
 ## 🎮 What is XEngine
 
 XEngine is an **open source, MIT-licensed real-time 2D/3D engine** — runtime, editor and toolchain —
-written entirely in modern C# on .NET 10 / CoreCLR. It uses a familiar component-based
+written entirely in modern C# on .NET 11 / CoreCLR. It uses a familiar component-based
 mental model (GameObject + MonoBehaviour, Scene/Hierarchy/Inspector/Project/Console/Game views,
 prefabs, `.meta` GUID assets) so developers with experience in component-based engines can get
 productive right away — while staying small, readable, hackable and free of engine licensing fees.
@@ -142,7 +142,7 @@ XEngine.sln                            # abbreviated — open it for the full pr
 **Documentation** — usage guides, the editor manual and the API reference live at
 <https://flameskydexive.github.io/XEngine/> (Chinese).
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) and a GPU with Vulkan,
+- [.NET 11 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) and a GPU with Vulkan,
   D3D12 or OpenGL 4.1+ support (IDE: Visual Studio 17.8+, VS Code or Rider)
 
 ```bash
