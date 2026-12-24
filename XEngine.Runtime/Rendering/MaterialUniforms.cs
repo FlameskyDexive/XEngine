@@ -3416,8 +3416,8 @@ internal static class MaterialUniformPacking
     {
         if (properties != null && properties.TryGetRecordedTextureHandle(TextureType.Texture2D, name, out GraphicsTexture? recorded))
             bindings[name] = recorded!;
-        else if (texture != null && !texture.IsDisposed)
-            bindings[name] = texture.Handle;
+        else if (texture?.GetLiveHandle() is { } handle)
+            bindings[name] = handle;
     }
 
     private static void ApplyColorOverride(PropertyState properties, string name, ref Float4 value)

@@ -421,39 +421,37 @@ public abstract class Game
         if (options is null) return;
         Directory.CreateDirectory(options.OutputDirectory);
         string manifestPath = Path.Combine(options.OutputDirectory, "capture.json");
-        File.WriteAllText(manifestPath, JsonSerializer.Serialize(new
-        {
-            options.Width,
-            options.Height,
-            options.Fps,
-            requestedFrames = options.Frames,
-            capturedFrames = _captureFrameIndex,
-            frameHashes = _captureFrameHashes,
-            inputScript = options.InputScriptPath,
-            inputScriptHash = TryHashFile(options.InputScriptPath),
-            seed = options.Seed,
-            fixedDeltaSeconds = options.FixedDeltaSeconds,
-            engineVersion = typeof(Game).Assembly.GetName().Version?.ToString(),
-        }, new JsonSerializerOptions { WriteIndented = true }));
+        var manifest = new CaptureManifest(
+            Width: options.Width,
+            Height: options.Height,
+            Fps: options.Fps,
+            RequestedFrames: options.Frames,
+            CapturedFrames: _captureFrameIndex,
+            FrameHashes: _captureFrameHashes,
+            InputScript: options.InputScriptPath,
+            InputScriptHash: TryHashFile(options.InputScriptPath),
+            Seed: options.Seed,
+            FixedDeltaSeconds: options.FixedDeltaSeconds,
+            EngineVersion: typeof(Game).Assembly.GetName().Version?.ToString());
+        File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest, CaptureJsonContext.Default.CaptureManifest));
         if (!string.IsNullOrWhiteSpace(options.TelemetryPath))
         {
             string telemetryPath = Path.GetFullPath(options.TelemetryPath);
             string? telemetryDirectory = Path.GetDirectoryName(telemetryPath);
             if (telemetryDirectory is not null) Directory.CreateDirectory(telemetryDirectory);
-            File.WriteAllText(telemetryPath, JsonSerializer.Serialize(new
-            {
-                frames = _captureFrameIndex,
-                fixedDeltaSeconds = options.FixedDeltaSeconds,
-                cpuFrameTimeP95Ms = Percentile(_captureFrameTimes, 0.95),
-                managedMemoryBytes = GC.GetTotalMemory(false),
-                processPrivateMemoryBytes = System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64,
-                backend = Graphics.Device?.Capabilities.BackendName ?? "unknown",
-                gpuFrameTimeMs = Graphics.LastGpuTimestampFrame?.DurationMs ?? 0,
-                drawCalls = RenderStats.Last.DrawCalls,
-                triangles = RenderStats.Last.Triangles,
-                width = options.Width,
-                height = options.Height,
-            }, new JsonSerializerOptions { WriteIndented = true }));
+            var telemetry = new CaptureTelemetry(
+                Frames: _captureFrameIndex,
+                FixedDeltaSeconds: options.FixedDeltaSeconds,
+                CpuFrameTimeP95Ms: Percentile(_captureFrameTimes, 0.95),
+                ManagedMemoryBytes: GC.GetTotalMemory(false),
+                ProcessPrivateMemoryBytes: System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64,
+                Backend: Graphics.Device?.Capabilities.BackendName ?? "unknown",
+                GpuFrameTimeMs: Graphics.LastGpuTimestampFrame?.DurationMs ?? 0,
+                DrawCalls: RenderStats.Last.DrawCalls,
+                Triangles: RenderStats.Last.Triangles,
+                Width: options.Width,
+                Height: options.Height);
+            File.WriteAllText(telemetryPath, JsonSerializer.Serialize(telemetry, CaptureJsonContext.Default.CaptureTelemetry));
         }
     }
 
@@ -589,22 +587,21 @@ public abstract class Game
         string? directory = Path.GetDirectoryName(path);
         if (directory is not null) Directory.CreateDirectory(directory);
         double p95 = frameTimes.Count == 0 ? 0 : Percentile(frameTimes, 0.95);
-        File.WriteAllText(path, JsonSerializer.Serialize(new
-        {
-            frames,
-            fixedDeltaSeconds = options.FixedDeltaSeconds,
-            inputScript = options.InputScriptPath,
-            inputScriptHash = TryHashFile(options.InputScriptPath),
-            seed = options.Seed,
-            cpuFrameTimeP95Ms = p95,
-            managedMemoryBytes = GC.GetTotalMemory(false),
-            processPrivateMemoryBytes = System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64,
-            backend = "headless",
-            gpuFrameTimeMs = 0,
-            drawCalls = 0,
-            triangles = 0,
-            engineVersion = typeof(Game).Assembly.GetName().Version?.ToString(),
-        }, new JsonSerializerOptions { WriteIndented = true }));
+        var telemetry = new HeadlessTelemetry(
+            Frames: frames,
+            FixedDeltaSeconds: options.FixedDeltaSeconds,
+            InputScript: options.InputScriptPath,
+            InputScriptHash: TryHashFile(options.InputScriptPath),
+            Seed: options.Seed,
+            CpuFrameTimeP95Ms: p95,
+            ManagedMemoryBytes: GC.GetTotalMemory(false),
+            ProcessPrivateMemoryBytes: System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64,
+            Backend: "headless",
+            GpuFrameTimeMs: 0,
+            DrawCalls: 0,
+            Triangles: 0,
+            EngineVersion: typeof(Game).Assembly.GetName().Version?.ToString());
+        File.WriteAllText(path, JsonSerializer.Serialize(telemetry, CaptureJsonContext.Default.HeadlessTelemetry));
     }
 
     private static double Percentile(IReadOnlyList<double> values, double percentile)

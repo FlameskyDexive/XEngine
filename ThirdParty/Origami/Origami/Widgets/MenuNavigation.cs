@@ -30,13 +30,12 @@ internal sealed class MenuNavigation
         internal readonly bool SkipNavigation = paper.SkipKeyboardNavigation;
         internal int Menu;
         internal Float2 Pointer = paper.PointerPos;
-        internal bool PendingPointerMove;
+        internal bool PointerMoved;
     }
 
     private readonly List<Level> _levels = [];
     private readonly List<FocusSlot> _focus = [];
-    private bool _keyboard, _pointerMoved;
-    private bool _hoverReady;
+    private bool _keyboard;
     private bool _selectFirst;
     internal Action<int>? SwitchRoot;
 
@@ -101,19 +100,24 @@ internal sealed class MenuNavigation
         At(depth).Open = -1;
         Trim(depth + 1);
         _keyboard = false;
-        _pointerMoved = true;
     }
+
     internal bool CanHover(Paper paper)
     {
         if (ContextMenu.PointerSurfaceFilter?.Invoke(paper) == false) return false;
-        var slot = Slot(paper);
-        return slot.Pointer == paper.PointerPos && (!_keyboard || slot.PendingPointerMove);
+        return !_keyboard || Slot(paper).PointerMoved;
     }
 
-    internal void Hover(Paper paper, ContextBuilder builder, int depth, int index)
+    // Paper hit-tests after layout. Use that hit instead of IsParentHovered from the
+    // previous frame, which can still point at a sibling while entering a submenu.
+    internal void TrackHover(ElementBuilder row, ContextBuilder builder, int index)
+        => row.OnHover((navigation: this, builder, index), static (item, e) =>
+            item.navigation.Hover(e.Source.Owner, item.builder, item.index));
+
+    private void Hover(Paper paper, ContextBuilder builder, int index)
     {
-        if (!_hoverReady || !paper.IsParentHovered || (_keyboard && !_pointerMoved)
-            || ContextMenu.PointerSurfaceFilter?.Invoke(paper) == false) return;
+        if (!CanHover(paper)) return;
+        int depth = builder.Depth;
         var level = At(depth);
         int open = builder.Items[index] is ContextBuilder.CtxSubmenu { Enabled: true } ? index : -1;
         if (level.Selected == index && level.Open == open) return;
@@ -197,13 +201,7 @@ internal sealed class MenuNavigation
     internal bool Process(Paper paper, ContextBuilder root, Action close)
     {
         var slot = Slot(paper);
-        bool moved = slot.Pointer != paper.PointerPos;
-        // IsParentHovered belongs to the previous layout pass. On the movement frame it
-        // can still name a different parent row and close the child we are moving into.
-        _hoverReady = !moved;
-        // Hover is resolved after this build. Carry movement into the next build too.
-        _pointerMoved = moved || slot.PendingPointerMove;
-        slot.PendingPointerMove = moved;
+        slot.PointerMoved = slot.Pointer != paper.PointerPos;
         slot.Pointer = paper.PointerPos;
         paper.CaptureKeyboard();
         // Paper pulses IsKeyPressed once for each auto-repeat interval. The wider
@@ -213,8 +211,7 @@ internal sealed class MenuNavigation
             || paper.IsKeyPressed(PaperKey.Escape) || paper.IsKeyPressed(PaperKey.Enter)
             || paper.IsKeyPressed(PaperKey.KeypadEnter) || paper.InputString.Count > 0)
         {
-            _pointerMoved = false;
-            slot.PendingPointerMove = false;
+            slot.PointerMoved = false;
         }
         int depth = 0;
         var builder = root;

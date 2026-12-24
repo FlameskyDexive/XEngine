@@ -232,13 +232,22 @@ public sealed class MenuBarBuilder
                 state.AnchorX[index] = (float)(rect.Min.X - pr.Min.X);
                 state.AnchorY[index] = (float)(rect.Max.Y - pr.Min.Y) + 4f;
             });
-        if (_theme.Menus.HasValue) box.IsNotFocusable();
+        if (_theme.Menus.HasValue)
+        {
+            box.IsNotFocusable();
+            // Switch on the current hit, even while the pointer moves every frame.
+            if (state.Open >= 0 && !active)
+                box.OnHover((state, index), static (item, e) =>
+                {
+                    if (item.state.Open >= 0 && item.state.Navigation.CanHover(e.Source.Owner))
+                        item.state.Select(item.index);
+                });
+        }
 
         using (box.Enter())
         {
             // Click opens; hovering only SWITCHES while a menu is already open (never opens from idle).
-            if (state.Open >= 0 && state.Open != index && _paper.IsParentHovered
-                && (!_theme.Menus.HasValue || state.Navigation.CanHover(_paper)))
+            if (!_theme.Menus.HasValue && state.Open >= 0 && !active && _paper.IsParentHovered)
                 state.Select(index);
 
             _paper.Box($"{_id}_t{index}").Width(UnitValue.Auto).Height(UnitValue.Auto).IsNotInteractable()

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using XEngine.Vector;
 
 namespace XEngine.Runtime;
@@ -60,7 +61,7 @@ public sealed class InputReplay
         long previousFrame = -1;
         foreach (JsonElement item in source.EnumerateArray())
         {
-            InputReplayEvent? value = JsonSerializer.Deserialize<InputReplayEvent>(item.GetRawText(), JsonOptions);
+            InputReplayEvent? value = item.Deserialize(InputReplayJsonContext.Default.InputReplayEvent);
             if (value is null || value.Frame < 0 || string.IsNullOrWhiteSpace(value.Action))
                 throw new InvalidDataException("Each input event requires a non-negative frame and action.");
             if (value.Frame < previousFrame)
@@ -160,6 +161,8 @@ public sealed class InputReplay
 
         throw new InvalidDataException($"Unsupported input event action '{item.Action}'.");
     }
-
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 }
+
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+[JsonSerializable(typeof(InputReplayEvent))]
+internal partial class InputReplayJsonContext : JsonSerializerContext { }
