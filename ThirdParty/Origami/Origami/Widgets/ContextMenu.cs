@@ -231,7 +231,7 @@ public sealed class ContextBuilder
 
             using (row.Enter())
             {
-                if (Enabled) builder.Navigation?.Hover(paper, builder, builder.Depth, index);
+                if (Enabled) builder.Navigation?.TrackHover(row, builder, index);
                 bool hovered = Enabled && (builder.Navigation?.Selected(builder.Depth, index) ?? paper.IsParentHovered);
                 if (builder.Navigation != null) row.BackgroundColor(hovered ? RowHover(theme) : Color.Transparent);
                 Color txt = RowText(theme, Enabled, hovered, Danger);
@@ -359,7 +359,7 @@ public sealed class ContextBuilder
 
             using (row.Enter())
             {
-                if (Enabled) builder.Navigation?.Hover(paper, builder, builder.Depth, index);
+                if (Enabled) builder.Navigation?.TrackHover(row, builder, index);
                 bool hovered = Enabled && (builder.Navigation?.Selected(builder.Depth, index) ?? paper.IsParentHovered);
                 if (builder.Navigation != null) row.BackgroundColor(hovered ? RowHover(theme) : Color.Transparent);
                 Color txt = RowText(theme, Enabled, hovered);
@@ -425,7 +425,7 @@ public sealed class ContextBuilder
             else rowBox.IsNotFocusable();
             using (rowBox.Enter())
             {
-                if (Enabled) builder.Navigation?.Hover(paper, builder, builder.Depth, index);
+                if (Enabled) builder.Navigation?.TrackHover(rowBox, builder, index);
                 bool hovered = Enabled && (builder.Navigation?.Selected(builder.Depth, index) ?? paper.IsParentHovered);
                 if (builder.Navigation != null) rowBox.BackgroundColor(hovered ? RowHover(theme) : Color.Transparent);
                 Color txt = RowText(theme, Enabled, hovered);
