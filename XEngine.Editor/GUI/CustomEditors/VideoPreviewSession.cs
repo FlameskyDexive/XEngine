@@ -210,7 +210,8 @@ public sealed class VideoPreviewSession : IDisposable
         uint height = (uint)frame.Height;
         if (_videoTexture is null)
         {
-            _videoTexture = new Texture2D(width, height, generateMipmaps: false);
+            // Match VideoClip.Cover so Paper samples the poster and decoded frames identically.
+            _videoTexture = new Texture2D(width, height, generateMipmaps: false, imageFormat: TextureImageFormat.Color4bSrgb);
         }
         else if (_videoTexture.Width != width || _videoTexture.Height != height)
         {

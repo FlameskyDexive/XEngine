@@ -459,7 +459,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             {
                 if (FrameDebugger.IsCapturing)
                 {
-                    EnsureFdFinalFrame(rtW, rtH);
+                    EnsureFdFinalFrame(rtW, rtH, _rt.MainTexture.ImageFormat);
                     using var snapshot = Graphics.GetCommandBuffer("FrameDebugger.FinalFrameSnapshot");
                     snapshot.Blit(_rt, _fdFinalFrame);
                     Graphics.Submit(snapshot);
@@ -780,12 +780,13 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
         return (targetW, targetH);
     }
 
-    private void EnsureFdFinalFrame(int w, int h)
+    private void EnsureFdFinalFrame(int w, int h, TextureImageFormat format)
     {
-        if (_fdFinalFrame is { IsDisposed: false } && _fdFinalFrame.Width == w && _fdFinalFrame.Height == h)
+        if (_fdFinalFrame is { IsDisposed: false } && _fdFinalFrame.Width == w && _fdFinalFrame.Height == h
+            && _fdFinalFrame.MainTexture.ImageFormat == format)
             return;
         ReleaseFdFinalFrame();
-        _fdFinalFrame = new RenderTexture(w, h, false, new[] { TextureImageFormat.Color4b });
+        _fdFinalFrame = new RenderTexture(w, h, false, new[] { format });
         _fdFinalFrame.SetDebugName("FrameDebugger final frame");
     }
 
@@ -798,7 +799,9 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
 
     private void EnsureRT(int w, int h)
     {
-        if (_rt != null && _rt.Width == w && _rt.Height == h)
+        TextureImageFormat format = RenderTargetPreview.CameraColorFormat;
+        bool sameFormat = _rt is { IsDisposed: false } && _rt.MainTexture.ImageFormat == format;
+        if (sameFormat && _rt!.Width == w && _rt.Height == h)
         {
             _pendingRtWidth = 0;
             _pendingRtHeight = 0;
@@ -808,7 +811,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
         // The settle delay exists so dragging a dock splitter doesn't reallocate a render texture every
         // frame, which only ever asks for a slightly different size. A resolution or device switch jumps
         // by a lot and should apply on the spot.
-        bool incremental = _rt != null
+        bool incremental = sameFormat && _rt != null
             && Math.Abs(_rt.Width - w) < _rt.Width / 4
             && Math.Abs(_rt.Height - h) < _rt.Height / 4;
         if (incremental)
@@ -827,7 +830,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
 
         if (_rt != null)
             Graphics.DeferDispose(_rt);
-        _rt = new RenderTexture(w, h, true, new[] { TextureImageFormat.Color4b });
+        _rt = new RenderTexture(w, h, true, new[] { format });
         _rt.SetDebugName("Game view");
         // A newly allocated target must never expose undefined GPU contents, even with clearing off.
         ClearGameTarget();
@@ -845,7 +848,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
         commands.DisableScissor();
         commands.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth, new XEngine.Vector.Color(0, 0, 0, 1));
         Graphics.Submit(commands);
-        _rt.MainTexture.Srgb = false;
+        _rt.MainTexture.Srgb = _rt.MainTexture.ImageFormat == TextureImageFormat.Color4bSrgb;
         _targetContainsFrame = false;
     }
 

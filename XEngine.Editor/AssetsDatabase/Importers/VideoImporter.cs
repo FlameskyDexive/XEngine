@@ -27,7 +27,8 @@ public class VideoImporter : AssetImporter
     /// <summary>Cover images are downscaled to fit within this box before PNG encoding.</summary>
     public const int MaxCoverEdge = 512;
 
-    public override int Version => 1;
+    // Regenerate cached posters with the frame's color matrix and range.
+    public override int Version => 2;
 
     public override bool Import(ImportContext ctx)
     {

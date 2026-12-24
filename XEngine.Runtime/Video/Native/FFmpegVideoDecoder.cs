@@ -39,6 +39,7 @@ internal sealed unsafe class FFmpegVideoDecoder : IVideoDecoder
     private AVCodecContext* _videoCodec;
     private AVCodecContext* _audioCodec;
     private SwsContext* _sws;
+    private (int Width, int Height, AVPixelFormat Format, AVColorSpace Space, AVColorRange Range) _swsInput;
     private AVFrame* _frame;
     private AVPacket* _packet;
 
@@ -416,13 +417,7 @@ internal sealed unsafe class FFmpegVideoDecoder : IVideoDecoder
                 {
                     if (_frame->width > 0 && _frame->height > 0)
                     {
-                        if (pool is not null)
-                        {
-                            return ConvertFrameToRgbaPooled(pool);
-                        }
-
-                        VideoFrame exact = ConvertFrameToRgba();
-                        return new PooledVideoFrame(null, exact.Data, exact.Data.Length, exact.Width, exact.Height, exact.PtsSeconds);
+                        return ConvertFrameToRgba(pool);
                     }
                 }
                 finally
@@ -926,12 +921,18 @@ internal sealed unsafe class FFmpegVideoDecoder : IVideoDecoder
 
     // ---------------------------------------------------------------- frame conversion
 
-    private VideoFrame ConvertFrameToRgba()
+    private void ConfigureRgbaConverter(AVFrame* frame)
     {
-        AVFrame* frame = _frame;
         int width = frame->width;
         int height = frame->height;
         var sourceFormat = (AVPixelFormat)frame->format;
+
+        // sws_getCachedContext does not include color metadata in its cache key.
+        var input = (width, height, sourceFormat, frame->colorspace, frame->color_range);
+        if (_sws is not null && _swsInput == input)
+        {
+            return;
+        }
 
         _sws = ffmpeg.sws_getCachedContext(
             _sws,
@@ -950,64 +951,47 @@ internal sealed unsafe class FFmpegVideoDecoder : IVideoDecoder
             throw new VideoException(VideoErrorCode.DecodeFailed, "sws_getCachedContext failed.");
         }
 
-        int byteCount = ffmpeg.av_image_get_buffer_size(AVPixelFormat.AV_PIX_FMT_RGBA, width, height, 1);
-        if (byteCount <= 0)
+        int matrix = frame->colorspace switch
         {
-            throw new VideoException(VideoErrorCode.DecodeFailed, "av_image_get_buffer_size failed.");
-        }
-
-        var pixels = new byte[byteCount];
-        fixed (byte* dstPtr = pixels)
-        {
-            byte*[] dstData = [(byte*)dstPtr];
-            int[] dstLinesize = [width * 4];
-            int error = ffmpeg.sws_scale(_sws, frame->data, frame->linesize, 0, height, dstData, dstLinesize);
-            if (error < 0)
-            {
-                throw new VideoException(
-                    VideoErrorCode.DecodeFailed,
-                    $"sws_scale failed: {GetErrorMessage(error)} ({error}).");
-            }
-        }
-
-        // PTS is expressed in the video stream's time_base.
-        double pts = frame->pts != NoPtsValue
-            ? frame->pts * StreamTimeBaseSeconds(_format->streams[_videoStreamIndex])
-            : 0;
-
-        return new VideoFrame
-        {
-            Data = pixels,
-            Width = width,
-            Height = height,
-            PtsSeconds = pts,
+            AVColorSpace.AVCOL_SPC_BT709 => ffmpeg.SWS_CS_ITU709,
+            AVColorSpace.AVCOL_SPC_BT470BG or AVColorSpace.AVCOL_SPC_SMPTE170M => ffmpeg.SWS_CS_ITU601,
+            AVColorSpace.AVCOL_SPC_FCC => ffmpeg.SWS_CS_FCC,
+            AVColorSpace.AVCOL_SPC_SMPTE240M => ffmpeg.SWS_CS_SMPTE240M,
+            AVColorSpace.AVCOL_SPC_BT2020_NCL => ffmpeg.SWS_CS_BT2020,
+            _ => ffmpeg.SWS_CS_DEFAULT,
         };
+        int sourceRange = frame->color_range switch
+        {
+            AVColorRange.AVCOL_RANGE_JPEG => 1,
+            AVColorRange.AVCOL_RANGE_MPEG => 0,
+            // Legacy YUVJ formats imply full range even without a separate range tag.
+            _ => sourceFormat is AVPixelFormat.AV_PIX_FMT_YUVJ420P or AVPixelFormat.AV_PIX_FMT_YUVJ422P
+                or AVPixelFormat.AV_PIX_FMT_YUVJ444P or AVPixelFormat.AV_PIX_FMT_YUVJ440P
+                or AVPixelFormat.AV_PIX_FMT_YUVJ411P ? 1 : 0,
+        };
+
+        int_array4 coefficients = *(int_array4*)ffmpeg.sws_getCoefficients(matrix);
+        int error = ffmpeg.sws_setColorspaceDetails(
+            _sws, in coefficients, sourceRange, in coefficients, dstRange: 1,
+            brightness: 0, contrast: FixedPointOne, saturation: FixedPointOne);
+        if (error < 0)
+        {
+            ffmpeg.sws_freeContext(_sws);
+            _sws = null;
+            throw new VideoException(
+                VideoErrorCode.DecodeFailed,
+                $"sws_setColorspaceDetails failed: {GetErrorMessage(error)} ({error}).");
+        }
+
+        _swsInput = input;
     }
 
-    /// <summary>Pooled variant used by the playback streaming path.</summary>
-    private PooledVideoFrame ConvertFrameToRgbaPooled(ArrayPool<byte> pool)
+    private PooledVideoFrame ConvertFrameToRgba(ArrayPool<byte>? pool)
     {
         AVFrame* frame = _frame;
         int width = frame->width;
         int height = frame->height;
-        var sourceFormat = (AVPixelFormat)frame->format;
-
-        _sws = ffmpeg.sws_getCachedContext(
-            _sws,
-            width,
-            height,
-            sourceFormat,
-            width,
-            height,
-            AVPixelFormat.AV_PIX_FMT_RGBA,
-            (int)SwsFlags.SWS_BILINEAR,
-            null,
-            null,
-            null);
-        if (_sws is null)
-        {
-            throw new VideoException(VideoErrorCode.DecodeFailed, "sws_getCachedContext failed.");
-        }
+        ConfigureRgbaConverter(frame);
 
         int byteCount = ffmpeg.av_image_get_buffer_size(AVPixelFormat.AV_PIX_FMT_RGBA, width, height, 1);
         if (byteCount <= 0)
@@ -1015,7 +999,7 @@ internal sealed unsafe class FFmpegVideoDecoder : IVideoDecoder
             throw new VideoException(VideoErrorCode.DecodeFailed, "av_image_get_buffer_size failed.");
         }
 
-        byte[] pixels = pool.Rent(byteCount);
+        byte[] pixels = pool is null ? new byte[byteCount] : pool.Rent(byteCount);
         bool success = false;
         try
         {
@@ -1038,7 +1022,7 @@ internal sealed unsafe class FFmpegVideoDecoder : IVideoDecoder
         {
             if (!success)
             {
-                pool.Return(pixels);
+                pool?.Return(pixels);
             }
         }
 

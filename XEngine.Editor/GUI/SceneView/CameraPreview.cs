@@ -54,13 +54,15 @@ internal sealed class CameraPreview : IDisposable
 
     private void EnsureRenderTarget(int width, int height)
     {
+        TextureImageFormat format = RenderTargetPreview.CameraColorFormat;
         if (_renderTarget != null && !_renderTarget.IsDisposed
-            && _renderTarget.Width == width && _renderTarget.Height == height)
+            && _renderTarget.Width == width && _renderTarget.Height == height
+            && _renderTarget.MainTexture.ImageFormat == format)
             return;
 
         if (_renderTarget != null)
             Graphics.DeferDispose(_renderTarget);
-        _renderTarget = new RenderTexture(width, height, true, new[] { TextureImageFormat.Color4b });
+        _renderTarget = new RenderTexture(width, height, true, new[] { format });
     }
 
     public void Dispose()

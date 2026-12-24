@@ -1,4 +1,5 @@
 using XEngine.Runtime;
+using XEngine.Runtime.Rendering;
 using XEngine.Runtime.RHI;
 using XEngine.Vector.Spatial;
 
@@ -7,6 +8,13 @@ namespace XEngine.Editor.GUI;
 /// <summary>Maps a rendered camera target into Paper's top-down screen coordinates.</summary>
 internal static class RenderTargetPreview
 {
+    // Keep camera output and screen-space overlays on the same linear blending path.
+    // On Metal the attachment encodes on write and decodes when Paper samples it.
+    internal static TextureImageFormat CameraColorFormat =>
+        Graphics.Device?.Backend == GraphicsBackend.Metal && QualitySettings.ColorSpace == ColorSpace.Linear
+            ? TextureImageFormat.Color4bSrgb
+            : TextureImageFormat.Color4b;
+
     // Both the Paper brush and thumbnail readback consume the camera target in row order.
     // Metal's Y-reflected camera projection leaves offscreen targets bottom-first.
     // Imported textures and direct drawable presentation do not use this path.
