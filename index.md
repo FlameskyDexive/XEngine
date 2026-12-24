@@ -17,6 +17,19 @@ AI Agent 作为一等公民：MCP 工具面内建于引擎，Agent 可以读取�
   风险分级、可预演。
 - **官方包生态** —— 2D 套件、Spine、Timeline、VFX、地形、导航、UI、热更新……
 
+## 实机画面
+
+编辑器与真实工程的第一手画面（更多截图见 GitHub 仓库 README 的画廊）：
+
+<img src="docs/readme/editor-overview.gif" width="100%" alt="XEngine 编辑器概览" />
+
+<p><sub>编辑器全景：Vulkan 后端下编辑一个 2D 动作示例工程（Spine 骨骼动画 + 虚拟手柄）。</sub></p>
+
+| 编辑器中的完整 3D 关卡 | 渲染对齐审计 |
+|:-:|:-:|
+| <img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="XEngine 编辑器中打开的大型 3D 关卡" /> | <img src="docs/readme/render-alignment.png" width="100%" alt="地面材质渲染对齐前后的对比" /> |
+| 大型 3D 关卡在编辑器中打开（Vulkan）：实时 GI、地形、植被与 LOD，Inspector 逐对象编辑。 | 地面材质渲染对齐前后的对比（D3D12 Full 与 Scene 视图预览）——像素级审计让 Standard Render Pipeline 始终可信。 |
+
 ## 快速开始
 
 ```csharp
