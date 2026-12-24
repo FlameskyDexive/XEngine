@@ -159,9 +159,11 @@ namespace XEngine.Scribe
             int len = text.Length;
 
             float pixelSize = Settings.PixelSize;
-            // Real font line height (ascent + |descent| + line gap) rather than a flat multiple of the
-            // pixel size, so spacing matches the font's design and stays consistent with RichTextLayout.
-            float lineHeight = GetLineHeight(fontSystem) * Settings.LineHeight;
+            LineMetrics metrics = default;
+            if (Settings.Font != null) metrics.IncludeFont(fontSystem, Settings.Font, pixelSize);
+            if (metrics.Height == 0f) metrics.Ascent = pixelSize;
+            float lineHeight = metrics.Height;
+            float lineAdvance = metrics.Advance(Settings.LineHeight);
             float spaceWidth = GetSpaceWidth(fontSystem);
             float spaceAdvance = spaceWidth + Settings.WordSpacing;
             float tabWidth = spaceWidth * Settings.TabSize;
@@ -186,7 +188,7 @@ namespace XEngine.Scribe
                 {
                     FinalizeLine(ref line, currentY, lineHeight, i, currentX);
                     currentX = 0f;
-                    currentY += lineHeight;
+                    currentY += lineAdvance;
                     i++;
                     line = new Line(new Float2(0, currentY), i);
                     hasTrailingNewline = true;
@@ -216,7 +218,7 @@ namespace XEngine.Scribe
                         // wrap before the run
                         FinalizeLine(ref line, currentY, lineHeight, s, currentX);
                         currentX = 0f;
-                        currentY += lineHeight;
+                        currentY += lineAdvance;
                         line = new Line(new Float2(0, currentY), i);
                     }
                     else
@@ -252,14 +254,14 @@ namespace XEngine.Scribe
                     {
                         FinalizeLine(ref line, currentY, lineHeight, wordStart, currentX);
                         currentX = 0f;
-                        currentY += lineHeight;
+                        currentY += lineAdvance;
                         line = new Line(new Float2(0, currentY), wordStart);
                     }
 
                     // A word too wide for a whole line is split at cluster boundaries.
                     if (wordWidth > maxWidth)
                     {
-                        PlaceLongWord(fontSystem, ref line, ref currentX, ref currentY, lineHeight,
+                        PlaceLongWord(fontSystem, ref line, ref currentX, ref currentY, lineHeight, lineAdvance,
                                       wordGlyphs, pixelSize, Settings.LetterSpacing, maxWidth);
                         i = wordEnd;
                         continue;
@@ -284,7 +286,7 @@ namespace XEngine.Scribe
         // Places an already-shaped word that is too wide for one line, breaking at cluster boundaries
         // (never inside a ligature).
         private void PlaceLongWord(FontSystem fontSystem, ref Line line, ref float currentX,
-            ref float currentY, float lineHeight, List<ShapedGlyph> glyphs, float pixelSize,
+            ref float currentY, float lineHeight, float lineAdvance, List<ShapedGlyph> glyphs, float pixelSize,
             float letterSpacing, float maxWidth)
         {
             for (int g = 0; g < glyphs.Count; g++)
@@ -297,7 +299,7 @@ namespace XEngine.Scribe
                     int clusterIndex = sg.Cluster;
                     FinalizeLine(ref line, currentY, lineHeight, clusterIndex, currentX);
                     currentX = 0f;
-                    currentY += lineHeight;
+                    currentY += lineAdvance;
                     line = new Line(new Float2(0, currentY), clusterIndex);
                 }
 
@@ -337,18 +339,6 @@ namespace XEngine.Scribe
             if (_fontSystem == null || gi.Glyph == null) return 0f;
             var gm = _fontSystem.GetGlyphMetricsByIndex(gi.Glyph.Font, gi.Glyph.GlyphIndex, gi.PixelSize);
             return gm?.OffsetX ?? 0f;
-        }
-
-        // Natural line height of the primary font at the current size (ascent + |descent| + lineGap).
-        // Falls back to the pixel size when there is no font.
-        private float GetLineHeight(FontSystem fontSystem)
-        {
-            var font = Settings.Font;
-            if (font == null)
-                return Settings.PixelSize;
-            fontSystem.GetScaledVMetrics(font, Settings.PixelSize, out float asc, out float desc, out float gap);
-            float h = asc - desc + gap; // descent is negative
-            return h > 0f ? h : Settings.PixelSize;
         }
 
         private float GetSpaceWidth(FontSystem fontSystem)
@@ -513,20 +503,11 @@ namespace XEngine.Scribe
             if (Lines.Count == 0)
                 return 0;
 
-            Line line = Lines[0];
+            // Cursor rows extend to the next line's top, including any gap.
             int lineIndex = 0;
-            for (int li = 0; li < Lines.Count; li++)
-            {
-                var l = Lines[li];
-                if (position.Y < l.Position.Y + l.Height)
-                {
-                    line = l;
-                    lineIndex = li;
-                    break;
-                }
-                line = l;
-                lineIndex = li;
-            }
+            while (lineIndex + 1 < Lines.Count && position.Y >= Lines[lineIndex + 1].Position.Y)
+                lineIndex++;
+            Line line = Lines[lineIndex];
 
             float currentX = 0f;
             int currentIndex = line.StartIndex;
