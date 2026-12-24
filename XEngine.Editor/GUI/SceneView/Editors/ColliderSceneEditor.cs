@@ -17,9 +17,13 @@ using static XEngine.Editor.GUI.SceneView.Editors.ColliderGeometry;
 
 namespace XEngine.Editor.GUI.SceneView.Editors;
 
-/// <summary>Scene handles activated for one specific collider by the Inspector.</summary>
+/// <summary>Scene handles for one collider selected from the Inspector or Scene tools.</summary>
 public partial class ColliderSceneEditor : ISceneViewEditor
 {
+    internal static bool CanEdit(MonoBehaviour component) => !component.IsDisposed &&
+        component is BoxCollider or SphereCollider or CapsuleCollider or ConeCollider or CylinderCollider
+            or MeshCollider or BoxCollider2D or CircleCollider2D or CapsuleCollider2D or PolygonCollider2D or EdgeCollider2D;
+
     /// <summary>For hosts that activate the editor with <see cref="OnActivate"/>.</summary>
     public ColliderSceneEditor() { }
     internal ColliderSceneEditor(MonoBehaviour target) => Target = target;

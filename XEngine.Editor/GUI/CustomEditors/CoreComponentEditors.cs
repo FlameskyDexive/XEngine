@@ -194,16 +194,14 @@ public class ColliderEditor : CustomEditor
             _icon.Draw(canvas, Rect.FromCenterAndSize(rect.Center, new Float2(16, 16)), color, 1f);
     }
 
-    private static readonly ToolIcon EditIcon = new(
+    internal static readonly IOrigamiIcon EditIcon = new ToolIcon(
         "M1.5 10.5 H4.5 V13.5 H1.5 Z M6.5 2.5 H9.5 V5.5 H6.5 Z M11.5 10.5 H14.5 V13.5 H11.5 Z M3.5 10.5 L6.5 5.5 M9.5 5.5 L12.5 10.5");
     private static readonly ToolIcon FitIcon = new(
         "M1.5 5.5 V2.5 H4.5 M11.5 2.5 H14.5 V5.5 M14.5 10.5 V13.5 H11.5 M4.5 13.5 H1.5 V10.5 M4.5 5.5 H11.5 V10.5 H4.5 Z");
 
     internal static void DrawTools(Paper paper, string id, MonoBehaviour component)
     {
-        if (component is not (BoxCollider or SphereCollider or CapsuleCollider or ConeCollider or CylinderCollider
-            or MeshCollider or BoxCollider2D or CircleCollider2D or CapsuleCollider2D or PolygonCollider2D or EdgeCollider2D))
-            return;
+        if (!ColliderSceneEditor.CanEdit(component)) return;
         bool editing = SceneViewPanel.ActiveSceneViewEditor is ColliderSceneEditor active && active.Target == component;
         string label = Loc.Get("inspector.collider.edit");
         EditorGUI.Row(paper, id + "_col_tools", label, () =>

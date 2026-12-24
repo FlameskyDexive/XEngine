@@ -16,6 +16,7 @@ using XEngine.Vector.Spatial;
 using Color = System.Drawing.Color;
 using XEngine.Editor.AnimationEditor;
 using XEngine.Editor.GUI;
+using XEngine.Editor.GUI.CustomEditors;
 using XEngine.Editor.GUI.SceneView;
 using XEngine.Editor.GUI.SceneView.Editors;
 using XEngine.Editor.Core;
@@ -150,7 +151,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     internal static void ToggleColliderEditor(MonoBehaviour component)
     {
-        if (component.IsDisposed || component.Scene != Scene.Current ||
+        if (!ColliderSceneEditor.CanEdit(component) || component.Scene != Scene.Current ||
             Selection.Count != 1 || !Selection.IsSelected(component.GameObject) ||
             component.GameObject.GetComponentByIdentifier(component.Identifier) != component) return;
         bool editing = ActiveSceneViewEditor is ColliderSceneEditor current && current.Target == component;
@@ -409,7 +410,8 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             DockZone = OverlayDockZone.LeftColumn,
             DockSection = OverlayDockSection.Before,
             DockIndex = 0,
-            CollapsedIconProvider = dpi => SceneTransformToolIcons.Get(CurrentToolIcon, false, dpi),
+            CollapsedIconProvider = dpi => ActiveSceneViewEditor is ColliderSceneEditor
+                ? ColliderEditor.EditIcon : SceneTransformToolIcons.Get(CurrentToolIcon, false, dpi),
             ObserveCollapsedTrigger = (paper, trigger) => ToolsPopup.Observe(paper, trigger),
             ToggleCollapsedPopup = () => ToolsPopup.Toggle(),
             CompactHandle = true,
@@ -509,8 +511,61 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     {
         var sceneEditor = ActiveSceneViewEditor;
         bool suppressDefault = sceneEditor != null && sceneEditor.DrawToolbar(paper, "sv_sce", font);
+        var selected = Selection.Count == 1 ? Selection.Selected[0] as GameObject : null;
+        bool showCollider = selected is { IsDisposed: false } && selected.Scene == Scene.Current && HasEditableCollider(selected);
+        bool editing = sceneEditor is ColliderSceneEditor;
         if (!suppressDefault)
-            DrawDefaultToolbar(paper, font, horizontal);
+            DrawDefaultToolbar(paper, horizontal, showCollider, editing);
+        if (showCollider)
+            ToolButton(paper, "sv_collider_btn", ColliderEditor.EditIcon, horizontal, editing, false, true)
+                .Tooltip(Loc.Get(editing ? "inspector.collider.finish" : "inspector.collider.edit"))
+                .OnClick((panel: this, selected, horizontal), static (state, e) =>
+                {
+                    if (state.horizontal) state.panel._toolsPopup?.Close();
+                    state.panel.ChooseCollider(state.selected!, e.PointerPosition);
+                });
+    }
+
+    // Re-read the components even when selection hasn't changed (Add Component, Remove, Undo).
+    private readonly List<MonoBehaviour> _toolComponents = new();
+
+    private bool HasEditableCollider(GameObject selected)
+    {
+        selected.GetComponents(_toolComponents);
+        bool found = _toolComponents.Exists(static component => ColliderSceneEditor.CanEdit(component));
+        _toolComponents.Clear();
+        return found;
+    }
+
+    private void ChooseCollider(GameObject selected, Float2 pointer)
+    {
+        if (selected.IsDisposed || Selection.Count != 1 || !Selection.IsSelected(selected)) return;
+        if (ActiveSceneViewEditor is ColliderSceneEditor active && active.Target.GameObject == selected)
+        {
+            ToggleColliderEditor(active.Target);
+            return;
+        }
+
+        selected.GetComponents(_toolComponents);
+        _toolComponents.RemoveAll(static component => !ColliderSceneEditor.CanEdit(component));
+        if (_toolComponents.Count == 1)
+            ToggleColliderEditor(_toolComponents[0]);
+        else if (_toolComponents.Count > 1)
+        {
+            // Keep menu actions bound to component instances, including repeated shapes.
+            var choices = _toolComponents.ToArray();
+            Origami.ContextMenu(pointer.X, pointer.Y, menu =>
+            {
+                menu.Header(Loc.Get("inspector.collider.edit"));
+                for (int i = 0; i < choices.Length; i++)
+                {
+                    var component = choices[i];
+                    menu.Item($"{i + 1}. {PropertyGridUtils.NicifyName(component.GetType().Name)}",
+                        () => ToggleColliderEditor(component));
+                }
+            });
+        }
+        _toolComponents.Clear();
     }
 
     private void DrawGridSnapOverlay(Paper paper, Scribe.FontFile font)
@@ -645,34 +700,40 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         return cameras.Count > 0 ? cameras[0] : null;
     }
 
-    private void DrawDefaultToolbar(Paper paper, Scribe.FontFile font, bool horizontal = false)
+    private void DrawDefaultToolbar(Paper paper, bool horizontal, bool showCollider, bool editingCollider)
     {
-        var chrome = EditorTheme.SceneViewChrome;
         Tool("sv_move_btn", SceneTransformToolIcon.Move, Gizmo.TransformGizmoMode.Translate, true, false);
         Tool("sv_rotate_btn", SceneTransformToolIcon.Rotate, Gizmo.TransformGizmoMode.Rotate, false, false);
         Tool("sv_scale_btn", SceneTransformToolIcon.Scale, Gizmo.TransformGizmoMode.ScaleAll, false, false);
-        Tool("sv_universal_btn", SceneTransformToolIcon.Transform, Gizmo.TransformGizmoMode.Universal, false, true);
+        Tool("sv_universal_btn", SceneTransformToolIcon.Transform, Gizmo.TransformGizmoMode.Universal, false, !showCollider);
 
         void Tool(string id, SceneTransformToolIcon icon, Gizmo.TransformGizmoMode mode, bool first, bool last)
         {
-            bool active = _gizmoMode == mode;
-            var button = paper.Box(id).Size(horizontal ? 32 : 37, chrome.ControlHeight)
-                .BackgroundColor(active ? chrome.ButtonChecked : chrome.ButtonNormal)
-                .Hovered.BackgroundColor(active ? chrome.ButtonCheckedHover : chrome.ButtonHover).End()
-                .Icon(paper, SceneTransformToolIcons.Get(icon, active, paper.DpiScale),
-                    active ? EditorTheme.Accent : EditorTheme.Ink300, size: 16)
+            bool active = !editingCollider && _gizmoMode == mode;
+            ToolButton(paper, id, SceneTransformToolIcons.Get(icon, active, paper.DpiScale), horizontal, active, first, last)
                 .OnClick((panel: this, mode), static (state, _) => state.panel.SetGizmoMode(state.mode));
-            if (horizontal)
-            {
-                if (first) button.RoundedLeft(2);
-                if (last) button.RoundedRight(2);
-            }
-            else
-            {
-                if (first) button.RoundedTop(3);
-                if (last) button.RoundedBottom(3);
-            }
         }
+    }
+
+    private static ElementBuilder ToolButton(Paper paper, string id, IOrigamiIcon icon, bool horizontal,
+        bool active, bool first, bool last)
+    {
+        var chrome = EditorTheme.SceneViewChrome;
+        var button = paper.Box(id).Size(horizontal ? 32 : 37, chrome.ControlHeight)
+            .BackgroundColor(active ? chrome.ButtonChecked : chrome.ButtonNormal)
+            .Hovered.BackgroundColor(active ? chrome.ButtonCheckedHover : chrome.ButtonHover).End()
+            .Icon(paper, icon, active ? EditorTheme.Accent : EditorTheme.Ink300, size: 16);
+        if (horizontal)
+        {
+            if (first) button.RoundedLeft(2);
+            if (last) button.RoundedRight(2);
+        }
+        else
+        {
+            if (first) button.RoundedTop(3);
+            if (last) button.RoundedBottom(3);
+        }
+        return button;
     }
 
     private void DrawViewport(Paper paper, Scribe.FontFile font, float width, float height)
