@@ -12,6 +12,19 @@
     </ItemGroup>
   </Target>
 
+  <!-- AssignTargetPath can mistake files under a symlink for external files and
+       drop their directories. Preserve names such as Resources/Inter-Regular.ttf. -->
+  <Target Name="XEnginePreserveResourcePaths" BeforeTargets="AssignTargetPaths"
+          Condition="'$(OS)' != 'Windows_NT' and '$(MSBuildProjectDirectory)' != '$([System.IO.Path]::GetFullPath(`.`))'">
+    <ItemGroup>
+      <EmbeddedResource Condition="'%(EmbeddedResource.TargetPath)' == '' and '%(EmbeddedResource.Link)' == ''
+                                   and '%(EmbeddedResource.LogicalName)' == ''
+                                   and $([System.String]::Copy('%(EmbeddedResource.FullPath)').StartsWith('$(MSBuildProjectDirectory)/'))">
+        <TargetPath>$([MSBuild]::MakeRelative('$(MSBuildProjectDirectory)', '%(EmbeddedResource.FullPath)'))</TargetPath>
+      </EmbeddedResource>
+    </ItemGroup>
+  </Target>
+
   <!-- On Unix, a symlinked checkout can give MSBuild two names for each output.
        IncrementalClean resolves relative paths from the physical working directory,
        but CopyRefAssembly records the logical absolute path. Track both so a build
