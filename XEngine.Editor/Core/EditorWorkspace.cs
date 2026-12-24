@@ -33,6 +33,7 @@ public sealed class EditorWorkspace
 {
     private const float FloatingWidth = 480f;
     private const float FloatingHeight = 320f;
+    // BringToFront changes this order. Only host ID 0 identifies the main window.
     private readonly List<EditorSurfaceHost> _hosts = new();
     private readonly HashSet<DockPanel> _ownedPanels = new();
 
@@ -113,8 +114,7 @@ public sealed class EditorWorkspace
         transferredPanelCount = 0;
         EditorSurfaceHost? host = FindHost(id);
         EditorSurfaceHost? fallback = FindHost(fallbackHostId);
-        if (host == null || fallback == null || ReferenceEquals(host, fallback)
-            || (_hosts.Count > 0 && ReferenceEquals(host, _hosts[0])))
+        if (host == null || host.Id == 0 || fallback == null || ReferenceEquals(host, fallback))
             return false;
 
         List<DockPanel> panels = new();
@@ -148,7 +148,7 @@ public sealed class EditorWorkspace
     {
         destroyedPanelCount = 0;
         EditorSurfaceHost? host = FindHost(id);
-        if (host == null || (_hosts.Count > 0 && ReferenceEquals(host, _hosts[0])) || host.Id == 0)
+        if (host == null || host.Id == 0)
             return false;
 
         List<DockPanel> panels = new();

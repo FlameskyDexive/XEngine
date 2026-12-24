@@ -583,7 +583,7 @@ public sealed class EventSystem : MonoBehaviour
             ResolveStandalonePointer(
                 new Int2(rawSize.X, rawSize.Y),
                 new Int2(rawFb.X, rawFb.Y),
-                Input.MousePosition,
+                Input.WindowMousePosition,
                 out pos,
                 out winSize);
             gated = false;

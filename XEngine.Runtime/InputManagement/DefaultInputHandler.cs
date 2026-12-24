@@ -40,6 +40,25 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
 
     private Int2 _currentMousePos;
     private Int2 _prevMousePos;
+    private Float2 _mouseScale = Float2.One;
+
+    // GLFW reports window points. Convert before rounding or queuing a click so
+    // Retina half-points survive and gameplay sees pixels like GameViewInputHandler.
+    private void UpdateMouseScale()
+    {
+        if (!OperatingSystem.IsMacOS() || !Application.IsPlayerBuild || Window.InternalWindow == null)
+            return;
+
+        var size = Window.Size;
+        var fb = Window.FramebufferSize;
+        _mouseScale = new Float2(
+            size.X > 0 && fb.X > 0 ? (float)fb.X / size.X : 1f,
+            size.Y > 0 && fb.Y > 0 ? (float)fb.Y / size.Y : 1f);
+    }
+
+    internal Int2 WindowMousePosition => (Int2)((Float2)_currentMousePos / _mouseScale);
+    internal Int2 ToPlayerPixels(Float2 point) => _mouseScale == Float2.One ? (Int2)point :
+        new Int2((int)MathF.Round(point.X * _mouseScale.X), (int)MathF.Round(point.Y * _mouseScale.Y));
 
     public Int2 PrevMousePosition => _prevMousePos;
     public Int2 MousePosition
@@ -47,19 +66,11 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
         get => _currentMousePos;
         set
         {
-            _prevMousePos = value;
-            _currentMousePos = value;
-            Mice[0].Position = (Float2)value;
+            _prevMousePos = _currentMousePos = value;
+            Mice[0].Position = (Float2)value / _mouseScale;
         }
     }
-    public Float2 MouseDelta
-    {
-        get
-        {
-            Int2 delta = _currentMousePos - _prevMousePos;
-            return new Float2(delta.X, delta.Y); // Invert Y to match gamepad (up = positive)
-        }
-    }
+    public Float2 MouseDelta => (Float2)(MousePosition - PrevMousePosition);
     public float MouseWheelDelta => Mice[0].ScrollWheels[0].Y;
 
     // Enum.GetValues allocates a fresh array per call; these tables are per-frame hot.
@@ -140,8 +151,8 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
     public DefaultInputHandler(IInputContext context)
     {
         Context = context;
-        _prevMousePos = (Int2)(Float2)Mice[0].Position;
-        _currentMousePos = (Int2)(Float2)Mice[0].Position;
+        UpdateMouseScale();
+        _prevMousePos = _currentMousePos = ToPlayerPixels((Float2)Mice[0].Position);
 
         // initialize key states
         foreach (KeyCode key in s_allKeys)
@@ -353,7 +364,7 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
     private void SubscribeMouse(IMouse mouse)
     {
         if (!_subscribedMice.Add(mouse)) return;
-        _eventMousePositions[mouse] = (Int2)(Float2)mouse.Position;
+        _eventMousePositions[mouse] = ToPlayerPixels((Float2)mouse.Position);
         mouse.MouseDown += OnMouseDown;
         mouse.MouseUp += OnMouseUp;
         mouse.MouseMove += OnMouseMove;
@@ -391,7 +402,7 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
         => RecordDeviceMouseTransition(mouse, button, false);
 
     private void OnMouseMove(IMouse mouse, System.Numerics.Vector2 position)
-        => _eventMousePositions[mouse] = (Int2)(Float2)position;
+        => _eventMousePositions[mouse] = ToPlayerPixels((Float2)position);
 
     private void RecordDeviceMouseTransition(IMouse mouse, Silk.NET.Input.MouseButton button, bool pressed)
     {
@@ -406,7 +417,7 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
         // mouse.Position may already report a later queued move. MouseMove callbacks give us
         // the position preceding this button callback in the device's ordered event stream.
         RecordMouseTransition((MouseButton)button, pressed,
-            _eventMousePositions.TryGetValue(mouse, out Int2 position) ? position : (Int2)(Float2)mouse.Position);
+            _eventMousePositions.TryGetValue(mouse, out Int2 position) ? position : ToPlayerPixels((Float2)mouse.Position));
     }
 
     private void RecordMouseTransition(MouseButton button, bool pressed, Int2 position)
@@ -442,8 +453,9 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
         _inputString = string.Empty;
         pressedChars.Clear();
 
+        UpdateMouseScale();
         _prevMousePos = _currentMousePos;
-        _polledMousePos = (Int2)(Float2)Mice[0].Position;
+        _polledMousePos = ToPlayerPixels((Float2)Mice[0].Position);
         _currentMousePos = _polledMousePos;
         long firstSequence = long.MaxValue;
         uint pendingButtons = _pendingMouseTransitionButtons;

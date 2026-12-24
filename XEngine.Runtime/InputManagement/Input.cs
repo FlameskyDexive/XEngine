@@ -49,6 +49,22 @@ public static class Input
     }
 
     // Mouse
+    // Paper and EventSystem already convert window points to their own surfaces.
+    internal static Int2 WindowMousePosition
+    {
+        get
+        {
+#if !XENGINE_MOBILE
+            if (Current is DefaultInputHandler handler)
+            {
+                if (CursorLocked) return WindowLockCenter;
+                if (!InputInjector.HasMousePosition) return handler.WindowMousePosition;
+            }
+#endif
+            return MousePosition;
+        }
+    }
+
     public static Int2 PrevMousePosition => CursorLocked
         ? CursorLockCenter
         : InputInjector.HasMousePosition ? InputInjector.PreviousMousePosition : Current.PrevMousePosition;
@@ -146,7 +162,19 @@ public static class Input
     /// The screen-space center point where the cursor is locked to,
     /// as defined by the topmost lock context.
     /// </summary>
-    public static Int2 CursorLockCenter => _lockContextStack.Count > 0
+    public static Int2 CursorLockCenter
+    {
+        get
+        {
+#if !XENGINE_MOBILE
+            if (Current is DefaultInputHandler handler)
+                return handler.ToPlayerPixels((Float2)WindowLockCenter);
+#endif
+            return WindowLockCenter;
+        }
+    }
+
+    private static Int2 WindowLockCenter => _lockContextStack.Count > 0
         ? _lockContextStack.Peek().GetLockCenter()
         : new Int2(Window.InternalWindow.Size.X / 2, Window.InternalWindow.Size.Y / 2);
 

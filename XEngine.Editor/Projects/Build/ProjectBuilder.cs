@@ -257,6 +257,9 @@ public static class ProjectBuilder
     }
 
     public static BuildProgress StartBuildAsync(BuildInvocationContext context, bool andRun)
+        => StartBuildAsync(context, andRun, null);
+
+    internal static BuildProgress StartBuildAsync(BuildInvocationContext context, bool andRun, DesktopBuildOutput? overwrite)
     {
         ArgumentNullException.ThrowIfNull(context);
 
@@ -274,7 +277,7 @@ public static class ProjectBuilder
             {
                 System.Threading.Tasks.Task task = System.Threading.Tasks.Task.Run(() =>
                 {
-                    ProcessBuild(context, pipeline, destination, progress, andRun, buildScope);
+                    ProcessBuild(context, pipeline, destination, progress, andRun, buildScope, overwrite);
                 });
 
                 if (Program.BuildMode)
@@ -284,7 +287,7 @@ public static class ProjectBuilder
             }
             else
             {
-                ProcessBuild(context, pipeline, destination, progress, andRun, buildScope);
+                ProcessBuild(context, pipeline, destination, progress, andRun, buildScope, overwrite);
             }
         }
         catch
@@ -306,11 +309,11 @@ public static class ProjectBuilder
     }
 
     private static void ProcessBuild(BuildInvocationContext context, BuildPipeline pipeline,
-        string outputPath, BuildProgress progress, bool andRun, IDisposable buildScope)
-        => ProcessBuildCore(context, context.Project.RootPath, context.Settings, pipeline, outputPath, progress, andRun, buildScope);
+        string outputPath, BuildProgress progress, bool andRun, IDisposable buildScope, DesktopBuildOutput? overwrite)
+        => ProcessBuildCore(context, context.Project.RootPath, context.Settings, pipeline, outputPath, progress, andRun, buildScope, overwrite);
 
     private static void ProcessBuildCore(BuildInvocationContext? context, string projectPath, BuildSettings settings,
-        BuildPipeline pipeline, string outputPath, BuildProgress progress, bool andRun, IDisposable buildScope)
+        BuildPipeline pipeline, string outputPath, BuildProgress progress, bool andRun, IDisposable buildScope, DesktopBuildOutput? overwrite = null)
     {
         using (buildScope)
         {
@@ -351,6 +354,10 @@ public static class ProjectBuilder
                     cacheManager.FlushTargetAsync(context.CacheSpec.TargetKey).GetAwaiter().GetResult();
                 }
 
+                // Keep the previous player intact until packaging and post-processing both succeed.
+                using var staging = overwrite?.BeginStaging(context!);
+                if (staging != null)
+                    context = context!.WithOutputDirectory(staging.Folder);
                 result = context != null
                     ? pipeline.BuildAsync(context, progress).GetAwaiter().GetResult()
                     : pipeline.BuildAsync(projectPath, settings, outputPath, progress).GetAwaiter().GetResult();
@@ -367,6 +374,11 @@ public static class ProjectBuilder
                         result.Success = false;
                         result.Errors = string.Join(Environment.NewLine, postErrors);
                     }
+                }
+                if (staging != null)
+                {
+                    if (result.Success) staging.Publish();
+                    result.OutputPath = overwrite!.Folder;
                 }
                 if (andRun && result.Success)
                     result = LaunchBuildResult(projectPath, pipeline, result, settings, progress);

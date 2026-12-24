@@ -2650,12 +2650,24 @@ internal sealed class StandardRenderPipeline : RenderPipeline
                 && (publishTargetColorEncoding || QualitySettings.ColorSpace == ColorSpace.Gamma));
     }
 
+    private static ColorSpace OverlayColorSpace(RenderTexture? target)
+    {
+        if (QualitySettings.ColorSpace == ColorSpace.Gamma) return ColorSpace.Gamma;
+
+        // Metal's sRGB drawable encodes on write. Keep the existing direct overlay
+        // output on other backends, which have their own presentation paths.
+        if (target == null)
+            return Graphics.BackendDevice is { Backend: GraphicsBackend.Metal, IsSwapchainSrgb: true }
+                ? ColorSpace.Linear : ColorSpace.Gamma;
+
+        TextureImageFormat format = target.MainTexture.ImageFormat;
+        return TextureSamplingMetadata.IsHardwareSrgb(format) || format is TextureImageFormat.Float4 or TextureImageFormat.Float3
+            ? ColorSpace.Linear : ColorSpace.Gamma;
+    }
+
     private void RenderCustomOverlays(CameraSnapshot css, Camera camera, RenderTexture? targetRT, in RenderingData data, bool isPresentation)
     {
-        bool targetNeedsLinear = QualitySettings.ColorSpace == ColorSpace.Linear && targetRT != null &&
-            (TextureSamplingMetadata.IsHardwareSrgb(targetRT.MainTexture.ImageFormat)
-             || targetRT.MainTexture.ImageFormat is TextureImageFormat.Float4 or TextureImageFormat.Float3);
-        GlobalUniforms.SetColorSpace(targetNeedsLinear ? ColorSpace.Linear : ColorSpace.Gamma);
+        GlobalUniforms.SetColorSpace(OverlayColorSpace(targetRT));
 
         int vpX;
         int vpY;
@@ -3023,13 +3035,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             // Items arrive in per-canvas hierarchy order; stable-sort by SortKey across canvases.
             s_uiTmp.Sort(static (a, b) => a.SortKey.CompareTo(b.SortKey));
 
-            // Match _ColorSpaceParams to the overlay target's encoding: HDR or hardware-sRGB targets
-            // expect linear output in Linear mode, whereas plain display-referred LDR targets (after
-            // tonemapping / _EncodeSrgb) expect display sRGB directly.
-            bool targetNeedsLinear = QualitySettings.ColorSpace == ColorSpace.Linear && targetRT != null &&
-                (TextureSamplingMetadata.IsHardwareSrgb(targetRT.MainTexture.ImageFormat)
-                 || targetRT.MainTexture.ImageFormat is TextureImageFormat.Float4 or TextureImageFormat.Float3);
-            GlobalUniforms.SetColorSpace(targetNeedsLinear ? ColorSpace.Linear : ColorSpace.Gamma);
+            GlobalUniforms.SetColorSpace(OverlayColorSpace(targetRT));
 
             // RectTransform layout is bottom-left / +Y-up.
             Float4x4 uiProjection = UsesPresentationProjection(targetRT, data.PublishTargetColorEncoding)

@@ -356,42 +356,77 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         EditorRegistries.SaveSettings();
     }
 
-    private void TryStartBuild(bool andRun)
+    private void TryStartBuild(Paper paper, bool andRun, BuildProfileHandle? profile = null)
     {
-        if (IsBuildRunning)
+        if (IsBuildRunning || PlayerBuildLifecycle.IsPlayerBuildInProgress)
         {
             Toasts.Warning(Loc.Get("build.toast_build_running"), Loc.Get("build.toast_build_running_msg"));
             return;
         }
 
-        ResolvedBuildOptions options = ResolvedBuildOptions.From(_buildSettings);
-        if (options.Scenes.Count(s => s.Enabled && s.SceneGuid != Guid.Empty) == 0)
+        if (Project.Current is not { } project) return;
+        var context = profile is { } handle
+            ? BuildInvocationContext.FromProfile(project, _buildSettings, handle)
+            : BuildInvocationContext.FromActive(project, _buildSettings);
+        if (!context.Options.Scenes.Any(s => s.Enabled && s.SceneGuid != Guid.Empty))
         {
             Toasts.Warning(Loc.Get("build.toast_no_scenes"), Loc.Get("build.toast_no_scenes_msg"));
             return;
         }
 
-        // Pass null so the pipeline resolves output from the profile; passing the shared
-        // OutputDirectory here would make OverrideOutputDirectory a no-op.
-        TrackBuild(ProjectBuilder.StartBuildAsync(andRun, null));
+        if (string.Equals(context.PipelineId, "xengine.desktop", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var output = DesktopBuildOutput.Resolve(context);
+                if (!DesktopBuildPipeline.IsUsableOutputDirectory(context.Options.OutputDirectory, output.Folder))
+                {
+                    if (output.HasPlayer(output.Folder))
+                        ConfirmOverwrite(paper, output.PlayerPath, () =>
+                        {
+                            if (!ReferenceEquals(Project.Current, project) || IsBuildRunning ||
+                                PlayerBuildLifecycle.IsPlayerBuildInProgress) return;
+                            TrackBuild(ProjectBuilder.StartBuildAsync(context, andRun, output));
+                        });
+                    else
+                        Toasts.Warning(Loc.Get("build.output_dir"), Loc.Get("build.choose_empty_output"));
+                    return;
+                }
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                Toasts.Warning(Loc.Get("build.output_dir"), ex.Message);
+                return;
+            }
+        }
+
+        TrackBuild(ProjectBuilder.StartBuildAsync(context, andRun));
     }
 
-    private void TryStartBuildForProfile(BuildProfileHandle handle, bool andRun)
+    private static void ConfirmOverwrite(Paper paper, string playerPath, Action onOverwrite)
     {
-        if (IsBuildRunning)
+        var dialog = new DialogModal
         {
-            Toasts.Warning(Loc.Get("build.toast_build_running"), Loc.Get("build.toast_build_running_msg"));
-            return;
-        }
-
-        ResolvedBuildOptions options = ResolvedBuildOptions.From(_buildSettings, handle.Profile);
-        if (options.Scenes.Count(s => s.Enabled && s.SceneGuid != Guid.Empty) == 0)
+            Title = Loc.Get("build.overwrite_title"),
+            Width = 480,
+            DrawContent = p =>
+            {
+                p.Box("bp_existing_player").Width(UnitValue.Stretch()).Height(UnitValue.Auto)
+                    .Text(playerPath, EditorTheme.DefaultFont).FontSize(EditorTheme.FontSize)
+                    .TextColor(EditorTheme.Ink500).Wrap(TextWrapMode.Wrap);
+                p.Box("bp_overwrite_message").Width(UnitValue.Stretch()).Height(UnitValue.Auto)
+                    .Text(Loc.Get("build.overwrite_message"), EditorTheme.DefaultFont)
+                    .FontSize(EditorTheme.FontSize).TextColor(EditorTheme.Ink400).Wrap(TextWrapMode.Wrap);
+            }
+        };
+        dialog.Button(Loc.Get("common.cancel"), () => Modal.Remove(dialog));
+        dialog.Button(Loc.Get("project.overwrite"), () =>
         {
-            Toasts.Warning(Loc.Get("build.toast_no_scenes"), Loc.Get("build.toast_no_scenes_msg"));
-            return;
-        }
-
-        TrackBuild(ProjectBuilder.StartBuildAsync(handle, andRun, outputPath: null));
+            if (!Modal.IsTopmost(dialog, paper)) return;
+            Modal.Remove(dialog);
+            onOverwrite();
+        }, OrigamiVariant.Warning);
+        Modal.Push(dialog, paper);
     }
 
     private static void TrackBuild(BuildProgress? progress)
@@ -551,7 +586,7 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                 .Text(EditorIcons.Hammer, font).TextColor(EditorTheme.Ink400)
                 .Hovered.TextColor(EditorTheme.Accent).End()
                 .FontSize(10f).Alignment(TextAlignment.MiddleCenter)
-                .OnClick(handle, (h, _) => TryStartBuildForProfile(h, andRun: false));
+                .OnClick(handle, (h, _) => TryStartBuild(paper, andRun: false, profile: h));
 
             paper.Box($"bp_prof_{key}_rm").Width(22).Height(24).Rounded(6)
                 .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
@@ -815,11 +850,11 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                 paper.Box("bp_log_gap").Width(8).Height(1).IsNotInteractable();
             }
 
-            EditorGUI.Chip(paper, "bp_ftr_build", $"{EditorIcons.Hammer}  {Loc.Get("build.build")}", () => TryStartBuild(false));
+            EditorGUI.Chip(paper, "bp_ftr_build", $"{EditorIcons.Hammer}  {Loc.Get("build.build")}", () => TryStartBuild(paper, false));
 
             paper.Box("bp_ftr_bgap").Width(8).Height(1).Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne).IsNotInteractable();
 
-            EditorGUI.CtaButton(paper, "bp_ftr_buildrun", $"{EditorIcons.Play}  {Loc.Get("build.build_run")}", EditorTheme.Accent, () => TryStartBuild(true));
+            EditorGUI.CtaButton(paper, "bp_ftr_buildrun", $"{EditorIcons.Play}  {Loc.Get("build.build_run")}", EditorTheme.Accent, () => TryStartBuild(paper, true));
         }
     }
 

@@ -812,7 +812,7 @@ public abstract class Game
 
     protected virtual Float2 GetPaperMousePosition()
     {
-        var p = Input.MousePosition;
+        var p = Input.WindowMousePosition;
         var fb = Window.InternalWindow.FramebufferSize;
         var win = Window.InternalWindow.Size;
         float cs = Math.Max(0.01f, Window.ContentScale);

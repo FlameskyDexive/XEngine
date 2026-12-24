@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -60,10 +61,14 @@ public class DesktopBuildPipeline : BuildPipeline
 
         var project = context.Project;
         var settings = context.Settings;
-        string? outputDirectory = context.OutputDirectoryOverride;
-
         try
         {
+            ResolvedBuildOptions options = context.Options;
+            string rawOutput = options.OutputDirectory;
+            string outputDirectory = Path.GetFullPath(rawOutput, project.RootPath);
+            if (!IsUsableOutputDirectory(rawOutput, outputDirectory))
+                return new BuildResult { Success = false, Errors = $"Build output directory '{rawOutput}' must be empty." };
+
             // 0. Compile user scripts (all user assemblies: default + asmdef-defined).
             progress?.Log("Compiling scripts...", 0.03f);
             var compileResult = ScriptCompiler.CompileForPlayer(project, progress);
@@ -73,7 +78,6 @@ public class DesktopBuildPipeline : BuildPipeline
 
             // 1. Validate
             progress?.Log("Validating project...", 0.05f);
-            ResolvedBuildOptions options = context.Options;
             var enabledScenes = options.Scenes.Where(s => s.Enabled && s.SceneGuid != Guid.Empty).ToList();
             if (enabledScenes.Count == 0)
             {
@@ -86,29 +90,13 @@ public class DesktopBuildPipeline : BuildPipeline
             // User game-side assemblies to ship (default + asmdef, in dependency order).
             var buildAssemblies = ScriptCompiler.GetBuildAssemblies(project, targetPlatform);
 
-            string rawOutput = options.OutputDirectory;
-            outputDirectory = Path.IsPathRooted(rawOutput)
-                ? rawOutput
-                : Path.Combine(project.RootPath, rawOutput);
-
-            // The build never deletes files - it requires an empty (or new) output directory. This
-            // makes clobbering the project root / Assets / any existing data impossible by construction.
+            // Compilation may have taken a while. Do not sweep new files into the app.
             if (!IsUsableOutputDirectory(rawOutput, outputDirectory))
-                return new BuildResult
-                {
-                    Success = false,
-                    Errors = $"Build output directory '{rawOutput}' must be empty. " +
-                             "The build does not delete existing files - empty the folder or choose another."
-                };
-
+                return new BuildResult { Success = false, Errors = $"Output directory changed during compilation: {outputDirectory}" };
             Directory.CreateDirectory(outputDirectory);
 
             string contentDir = Path.Combine(outputDirectory, "Content");
             string settingsDir = Path.Combine(contentDir, "Settings");
-
-            // Clean previous build output
-            if (Directory.Exists(contentDir))
-                try { Directory.Delete(contentDir, true); } catch { }
 
             // 1b. Always save current scene before building (build uses the cache which comes from the .scene file)
             if (EditorSceneManager.CurrentScenePath != null)
@@ -287,7 +275,7 @@ public class DesktopBuildPipeline : BuildPipeline
             // 4c. Copy managed plugins (to runtimes/, where the managed resolver probes) and native
             //     plugins (to runtimes/{rid}/native, where the native resolver probes), filtered to
             //     this platform and excluding editor-only plugins.
-            CopyPlugins(project, outputDirectory, targetPlatform, progress);
+            CopyPlugins(project, outputDirectory, targetPlatform, desktopProfile.RuntimeIdentifier, progress);
 
             // 4d. Organize assemblies - move dependency DLLs to runtimes/ subfolder
             OrganizePublishOutput(outputDirectory, project.Name, userAssemblyFiles);
@@ -1013,13 +1001,11 @@ public class DesktopBuildPipeline : BuildPipeline
     }
 
     /// <summary>
-    /// Whether the build may use the resolved output directory. The build never deletes files, so the
-    /// directory must be specified (non-empty path) and either not yet exist or be empty. This makes
-    /// clobbering the project root, Assets/, or any existing data impossible.
+    /// Direct builds without explicit overwrite confirmation require a new or empty directory.
     /// </summary>
     public static bool IsUsableOutputDirectory(string rawOutput, string resolvedOutput)
     {
-        if (string.IsNullOrWhiteSpace(rawOutput))
+        if (string.IsNullOrWhiteSpace(rawOutput) || File.Exists(resolvedOutput))
             return false;
         if (!Directory.Exists(resolvedOutput))
             return true; // will be created
@@ -1084,7 +1070,7 @@ public class DesktopBuildPipeline : BuildPipeline
         return count;
     }
 
-    private static void CopyPlugins(Project project, string outputDir, string platform, BuildProgress? progress)
+    private static void CopyPlugins(Project project, string outputDir, string platform, string targetRid, BuildProgress? progress)
     {
         string runtimesDir = Path.Combine(outputDir, "runtimes");
         int managed = 0, native = 0;
@@ -1109,7 +1095,19 @@ public class DesktopBuildPipeline : BuildPipeline
             }
             else
             {
-                string nativeDir = Path.Combine(runtimesDir, plugin.RuntimeIdentifierFor(platform), "native");
+                string rid = plugin.RuntimeIdentifierFor(platform);
+                // Plugin metadata defaults to x64 even for universal macOS binaries. The
+                // player probes its own RID, so use the actual Mach-O slices when available.
+                if (platform == BuildPlatforms.MacOS && SupportsMacTarget(plugin.AbsolutePath, targetRid) is bool supported)
+                {
+                    if (!supported)
+                    {
+                        progress?.Log($"Skipping native plugin '{plugin.FileName}' without a {targetRid} slice.");
+                        continue;
+                    }
+                    rid = targetRid;
+                }
+                string nativeDir = Path.Combine(runtimesDir, rid, "native");
                 Directory.CreateDirectory(nativeDir);
                 dest = Path.Combine(nativeDir, plugin.FileName);
                 native++;
@@ -1122,6 +1120,44 @@ public class DesktopBuildPipeline : BuildPipeline
 
         if (managed + native > 0)
             progress?.Log($"Copied {managed} managed and {native} native plugin(s).");
+    }
+
+    // Read the header directly so cross-builds don't require Apple's lipo tool.
+    // Return null for unrecognized formats to retain their existing metadata-based layout.
+    private static bool? SupportsMacTarget(string path, string targetRid)
+    {
+        uint cpu = targetRid switch
+        {
+            "osx-arm64" => 0x0100000C,
+            "osx-x64" => 0x01000007,
+            _ => 0
+        };
+        if (cpu == 0) return null;
+
+        using var file = File.OpenRead(path);
+        Span<byte> header = stackalloc byte[8];
+        if (file.Length < header.Length) return null;
+        file.ReadExactly(header);
+        if (BinaryPrimitives.ReadUInt32LittleEndian(header) == 0xFEEDFACF) // MH_MAGIC_64
+            return BinaryPrimitives.ReadUInt32LittleEndian(header[4..]) == cpu;
+
+        // Universal binaries store a big-endian fat_arch or fat_arch_64 table.
+        int stride = BinaryPrimitives.ReadUInt32BigEndian(header) switch
+        {
+            0xCAFEBABE => 20,
+            0xCAFEBABF => 32,
+            _ => 0
+        };
+        uint count = BinaryPrimitives.ReadUInt32BigEndian(header[4..]);
+        if (stride == 0 || count == 0 || count > (file.Length - header.Length) / stride) return null;
+
+        Span<byte> entry = stackalloc byte[32];
+        for (uint i = 0; i < count; i++)
+        {
+            file.ReadExactly(entry[..stride]);
+            if (BinaryPrimitives.ReadUInt32BigEndian(entry) == cpu) return true;
+        }
+        return false;
     }
 
     /// <summary>

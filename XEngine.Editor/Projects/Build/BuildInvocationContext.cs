@@ -51,6 +51,20 @@ public sealed class BuildInvocationContext
 
     public bool CompressMeshVertexData => BuildMeshVertexCompression.IsEnabled(Profile);
 
+    // Preserve the exact options confirmed by the user, including a non-active profile.
+    internal BuildInvocationContext WithOutputDirectory(string folder) => new()
+    {
+        Project = Project,
+        Settings = Settings,
+        Profile = Profile,
+        PipelineId = PipelineId,
+        TargetPlatform = TargetPlatform,
+        Options = Options with { OutputDirectory = folder },
+        OutputDirectoryOverride = folder,
+        CacheSpec = CacheSpec,
+        CacheStore = CacheStore,
+    };
+
     public static BuildInvocationContext FromActive(
         Project project,
         BuildSettings settings,
