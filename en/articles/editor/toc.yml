@@ -1,0 +1,28 @@
+- name: Editor overview
+  href: overview.md
+- name: Scene view
+  href: scene-view.md
+- name: Game view
+  href: game-view.md
+- name: Hierarchy window
+  href: hierarchy.md
+- name: Inspector window
+  href: inspector.md
+- name: Project browser
+  href: project-browser.md
+- name: Console window
+  href: console.md
+- name: Preferences & Project Settings
+  href: preferences-and-settings.md
+- name: Lighting window
+  href: lighting-window.md
+- name: Package Manager
+  href: package-manager.md
+- name: Animator window
+  href: animator-window.md
+- name: Timeline window
+  href: timeline-window.md
+- name: Shader Graph window
+  href: shader-graph-window.md
+- name: Effect Graph (VFX) window
+  href: effect-graph-window.md

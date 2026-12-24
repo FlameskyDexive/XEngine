@@ -1,0 +1,1696 @@
+XEngine.Runtime.AssetImporting.DefaultModelTextureResolver:
+  summary: |
+    模型导入未提供自有解析器时所使用的 <xref href="XEngine.Runtime.AssetImporting.IModelTextureResolver" data-throw-if-not-resolved="false"></xref>，即所有真正直接在运行时加载、且没有单独资产跟踪系统可接管解析的场景。它会立即解码并上传到 GPU，与本解析器出现之前模型引用纹理的一贯加载方式保持一致。
+XEngine.Runtime.AssetImporting.DefaultModelTextureResolver.ResolveEmbedded(System.String,System.Byte[],System.String):
+  summary: |
+    解析直接内嵌在模型文件中的纹理（GLB bufferView、FBX Video::Clip 内容、data: URI——没有独立文件的纹理）。
+XEngine.Runtime.AssetImporting.DefaultModelTextureResolver.ResolveExternal(System.String):
+  summary: |
+    解析以同目录旁文件形式引用的纹理。<code class="paramref">sourcePath</code> 始终是已解析、确实存在的绝对路径。
+XEngine.Runtime.AssetImporting.IModelTextureResolver:
+  summary: |
+    在导入期间把模型的纹理引用转换为 <xref href="XEngine.Runtime.AssetRef%601" data-throw-if-not-resolved="false"></xref> 的策略。模型引用的每个（去重后的）纹理只调用一次，调用方会缓存结果并在引用同一纹理的所有材质槽之间复用。
+
+    <p></p>
+
+    默认实现（未提供其他实现时使用）会立即解码并上传 GPU——适用于没有单独资产跟踪步骤、直接在运行时加载的场景。编辑器则提供自己的实现，从不自行解码其他资产的像素数据：外部引用的纹理纯粹按路径解析，对齐资产数据库中该文件已有的 GUID；内嵌纹理则注册为正式的子资产，交给资产数据库拥有并缓存——因此导入模型绝不会增长或复制任何其他资产的像素数据。
+XEngine.Runtime.AssetImporting.IModelTextureResolver.ResolveEmbedded(System.String,System.Byte[],System.String):
+  summary: |
+    解析直接内嵌在模型文件中的纹理（GLB bufferView、FBX Video::Clip 内容、data: URI——没有独立文件的纹理）。
+XEngine.Runtime.AssetImporting.IModelTextureResolver.ResolveExternal(System.String):
+  summary: |
+    解析以同目录旁文件形式引用的纹理。<code class="paramref">sourcePath</code> 始终是已解析、确实存在的绝对路径。
+XEngine.Runtime.AssetImporting.LightmapUVGenerator:
+  summary: |
+    通过对网格运行 XEngine.Unwrapper，生成适合光照贴图的第二套 UV（UV2），并把得到的图集 UV 写入 <xref href="XEngine.Runtime.Resources.Mesh.UV2" data-throw-if-not-resolved="false"></xref>。
+
+    <p>展 UV 工具产出的是<b>逐角点</b> UV（每个三角形角点一个），且图表（chart）之间存在接缝，而网格存储的是<b>逐顶点</b>属性。因此凡是共享原顶点、但光照贴图 UV 不一致的角点处都要拆分顶点，并把其余所有属性（位置、法线、uv、切线、颜色、骨骼数据）复制到新顶点上。索引缓冲区长度和三角形顺序保持不变，所以现有子网格区间依然有效。</p>
+XEngine.Runtime.AssetImporting.LightmapUVGenerator.Generate(XEngine.Runtime.Resources.Mesh):
+  summary: |
+    对 <code class="paramref">mesh</code> 展开 UV 并把结果写入其 UV2 通道。尽力而为：失败时（退化几何等）记录警告并保持网格不变。
+XEngine.Runtime.AssetImporting.ModelBlendShapeNormalImportMode:
+  summary: |
+    可选的 FBX 变形法线处理策略。Legacy/null 保持已创作的增量（delta）流不变；显式模式在去重之前先遵循源导入器的处理方式。
+XEngine.Runtime.AssetImporting.ModelImportIndexFormat:
+  summary: |
+    导入模型网格的索引缓冲区位宽。null 保持直接运行时导入器按源位宽处理的行为；编辑器导入使用 Auto。
+XEngine.Runtime.AssetImporting.ModelImportResult:
+  summary: |
+    模型导入的结果：包含已就绪、可交由资产数据库处理的实时对象。
+XEngine.Runtime.AssetImporting.ModelImportResult.FlattenedSourceRootPathPrefix:
+  summary: |
+    隐式导入器根被移除后成为 Prefab 根的源根节点名称。编辑器用它重新映射旧的、相对于根的 Avatar 路径。
+XEngine.Runtime.AssetImporting.ModelImportResult.SourceUnitOrigin:
+  summary: |
+    源单位的来源，用于区分文件声明与导入器假设。
+XEngine.Runtime.AssetImporting.ModelImportResult.SourceUnitToMeters:
+  summary: |
+    每源单位对应的米数（已知且有效时）；与 ConvertFileUnits 和 UnitScale 相互独立。
+XEngine.Runtime.AssetImporting.ModelImporter:
+  summary: |
+    将 .gltf / .glb / .obj 加载为完整烘焙好的 <xref href="XEngine.Runtime.AssetImporting.ModelImportResult" data-throw-if-not-resolved="false"></xref>。由 XEngine.Clay 库支撑（原先树内的 GltfImporter / ObjImporter 已退役，统一由该路径承担）。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.AnimationType:
+  summary: |
+    来自模型导入器 meta 的骨架动画类型。0 = Generic，1 = Humanoid，2 = Legacy，默认 Generic。Generic/Humanoid 挂载 <xref href="XEngine.Runtime.Animator" data-throw-if-not-resolved="false"></xref>；Legacy 挂载 <xref href="XEngine.Runtime.AnimationComponent" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.BakeAxisConversion:
+  summary: |
+    显式 FBX 轴向转换：false 保留源根修正，true 把轴向烘焙进数据。null 保持既有导入不变。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.BlendShapeNormalImportMode:
+  summary: |
+    可选的 FBX 变形法线策略。基础法线为 None 时省略变形法线；基础法线为 Calculate 时变形法线按 Import（计算）处理。null/Legacy 保持既有输出，包括 default(ModelImporterSettings)。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.CalculateBlendShapeNormalsDeltaFromImportedNormals:
+  summary: |
+    对显式计算的 FBX 变形法线，改从已导入的基础法线（而非计算出的源基础法线）求差。null/false 使用计算原点。对 Legacy/null 变形策略无效。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.CalculateTangentSpace:
+  summary: |
+    为法线贴图生成切线向量。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.ConvertFileUnits:
+  summary: |
+    把声明的源单位换算为米。true 保持旧版 FBX 厘米到米的导入行为。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.FlipUVs:
+  summary: |
+    翻转 V 纹理坐标（部分格式使用左上角原点）。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.GenerateColliders:
+  summary: |
+    为每个导入的静态 MeshRenderer 添加非凸 MeshCollider。蒙皮渲染器保持不变，与模型导入器 addCollider 选项的行为一致。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.GenerateLightmapUVs:
+  summary: |
+    通过 XEngine.Unwrapper 为每个网格生成光照贴图 UV（UV2）。默认关闭（速度慢，且部分模型自带 UV2）；内置默认模型会强制开启。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.GenerateNormals:
+  summary: |
+    网格缺少法线时生成法线。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.GenerateSmoothNormals:
+  summary: |
+    使用共享顶点的平滑法线，而非平面（硬边）法线。各面贡献相等。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.ImportBlendShapeDeformPercent:
+  summary: |
+    可选的 FBX BlendShape Deform Percent 导入。null 保持默认启用；false 将渲染器权重初始化为零，而不是采用已创作的通道属性。动画曲线和网格帧保持不变。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.ImportBlendShapes:
+  summary: |
+    可选的源变形目标（morph target）导入。null 保持既有的启用行为，包括 default(ModelImporterSettings)。为 false 时，FBX/glTF/GLB/VRM 中省略变形目标与权重动画，但保留 TRS 和蒙皮。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.ImportCameras:
+  summary: |
+    当格式解析器暴露相机节点时导入源相机。编辑器模型导入默认开启；直接运行时导入保持默认不导入相机。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.ImportLights:
+  summary: |
+    当格式解析器暴露灯光节点时导入源点光源。编辑器模型导入默认开启；直接运行时导入保持默认不导入灯光。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.ImportVisibility:
+  summary: |
+    把 FBX 可见性动画导入到静态/蒙皮渲染器的 Enabled 属性上。直接运行时导入默认关闭；编辑器模型导入与通用惯例保持一致，默认开启。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.IndexFormat:
+  summary: |
+    可选的输出索引缓冲区位宽。null 保持直接运行时导入器按源位宽处理的行为。编辑器模型导入默认 Auto。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.MeshCompression:
+  summary: |
+    导入的 Mesh 数据序列化时应用的压缩。Off 保持旧版原始浮点表示；更高档位选择更强的无损缓存压缩。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.MeshOptimization:
+  summary: |
+    可选的模型网格优化标志，兼容常见导入器约定。null 保持直接运行时导入器的既有行为。新的编辑器 meta 显式启用；旧 meta 保持不变。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.NormalCalculationMode:
+  summary: |
+    生成法线时可选的面贡献权重方式。null 精确保持此前的计算结果。不改变已导入的法线或平滑邻接关系。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.NormalImportMode:
+  summary: |
+    显式法线策略；null/Legacy 表示沿用原始生成标志。null 同时保持 default(ModelImporterSettings) 的兼容性。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.NormalSmoothingAngle:
+  summary: |
+    可选的 [0,180] 范围内的有限角度。显式平滑默认 60 度。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.NormalSmoothingSource:
+  summary: |
+    可选的 FBX/OBJ 平滑来源。两个设置都缺省时保持既有导入器行为；缺少来源但显式给定角度时使用 Prefer Groups。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.PreBakeConvexCollisionMesh:
+  summary: |
+    在导入的 Mesh 资产上持久化凸包点云碰撞数据。null 保持直接运行时导入不变；编辑器模型导入读取惯例格式的模型元数据。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.PreBakeTriangleCollisionMesh:
+  summary: |
+    在导入的 Mesh 资产上持久化过滤后的三角形汤碰撞数据。null 保持直接运行时导入不变；编辑器模型导入读取惯例格式的模型元数据。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.PreserveHierarchy:
+  summary: |
+    即使源只有一个顶层节点，也保留显式的模型导入根。编辑器导入默认关闭，让单一源根直接成为 prefab 根。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.RecalculateNormals:
+  summary: |
+    即使网格已有法线也强制重算法线。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.SkinBoneCount:
+  summary: |
+    每顶点最大蒙皮影响数：1、2 或 4。其他值沿用旧版四影响默认值。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.SortHierarchyByName:
+  summary: |
+    在保留源节点数组及其索引的前提下，按名称对导入的 GameObject 兄弟节点排序。编辑器模型导入默认开启。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.StripBones:
+  summary: |
+    移除未使用的蒙皮调色板条目，同时保留完整的 Transform 层级。缺省时关闭。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.TangentImportMode:
+  summary: |
+    可选的源切线/省略/Mikk 切线策略。计算法线无法保留已导入切线；Import 偏好实际上等同于计算 Mikk 切线。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.TextureResolver:
+  summary: |
+    把模型纹理引用转换为 AssetRef 的策略。null（默认）使用 <xref href="XEngine.Runtime.AssetImporting.DefaultModelTextureResolver" data-throw-if-not-resolved="false"></xref>，它会立即解码并上传 GPU——适用于没有单独资产跟踪步骤的直接运行时加载。编辑器导入器提供自己的解析器，只生成以 GUID 为后盾的 AssetRef，自身不做任何解码。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.UnitScale:
+  summary: |
+    应用到所有顶点位置的统一缩放。
+XEngine.Runtime.AssetImporting.ModelImporterSettings.WeldVertices:
+  summary: |
+    合并源属性完全一致的顶点。禁用可保留源顶点展开。近似相等的法线或 UV 接缝仍保持彼此分离。
+XEngine.Runtime.AssetImporting.ModelMeshOptimizationPolicy:
+  summary: |
+    模型网格顺序优化的带版本源元数据契约。缺少策略即为旧版；早期编辑器会忽略该元数据中的标志。
+XEngine.Runtime.AssetImporting.ModelMeshOptimizationPolicy.Read(XEngine.Echo.EchoObject):
+  summary: |
+    返回显式标志；旧版导入顺序返回 null。无效的启用设置会"失败关闭"（fail closed），因此未来版本或损坏的策略绝不会被静默地重新解释。
+XEngine.Runtime.AssetImporting.ModelNormalCalculationMode:
+  summary: |
+    生成模型法线时各面的贡献方式。旧版硬边算法（0）为特例，不在这些权重公式表示范围之内。
+XEngine.Runtime.AssetImporting.ModelNormalImportMode:
+  summary: |
+    法线流策略。Legacy 保留原始生成标志。
+XEngine.Runtime.AssetImporting.ModelNormalSmoothingSource:
+  summary: |
+    显式的 FBX/OBJ 法线平滑来源。None 保留相互独立的源多边形；它与 NormalImportMode.None（省略法线流）相互独立。
+XEngine.Runtime.AssetImporting.ModelRigBinding:
+  summary: |
+    根据 Rig 页面的 Animation Type 决定模型根挂载的动画组件。Generic / Humanoid → <xref href="XEngine.Runtime.Animator" data-throw-if-not-resolved="false"></xref>（控制器留空，<xref href="XEngine.Runtime.Animator.Clip" data-throw-if-not-resolved="false"></xref> 为第一个导入的剪辑）。Legacy → <xref href="XEngine.Runtime.AnimationComponent" data-throw-if-not-resolved="false"></xref> + 剪辑列表。没有剪辑的模型什么都不挂载。
+XEngine.Runtime.AssetImporting.ModelTangentImportMode:
+  summary: |
+    支持的切线流策略。null 保留原始生成标志。旧版计算算法（1 和 4）是另外的、不受支持的策略。
+XEngine.Runtime.AssetImporting.ShaderParser.ParsedPass.Program:
+  summary: |
+    <xref href="XEngine.Runtime.AssetImporting.ShaderParser.ParsedPass.GlslProgram" data-throw-if-not-resolved="false"></xref> 的旧别名。
+
+XEngine.Runtime.AssetStreaming.AssetVirtualFileSystem:
+  summary: |
+    面向跨平台资产路径（如 Assets/Bundles/main.bundle）的挂载表。
+XEngine.Runtime.AssetStreaming.AssetVirtualFileSystem.OpenRead(System.String):
+  summary: |
+    同步打开。桌面 / Android / 打包小游戏文件可以使用。WASM 绝不能调用阻塞式打开（HTTP fetch、缓存物化），请改用 <xref href="XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenReadAsync(System.String%2cSystem.Threading.CancellationToken)" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.AssetStreaming.AssetVirtualFileSystem.OpenReadAsync(System.String,System.Threading.CancellationToken):
+  summary: |
+    异步打开。默认实现针对可寻址（seekable）的本地源，内部包装 <xref href="XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenRead(System.String)" data-throw-if-not-resolved="false"></xref>。浏览器 fetch 与 WASM 缓存物化会重写此方法，且绝不能阻塞 rAF 线程。
+XEngine.Runtime.AssetStreaming.CallbackAssetStreamProvider:
+  summary: |
+    面向平台流 API（如 Android AssetManager）的带校验适配器。
+XEngine.Runtime.AssetStreaming.CallbackAssetStreamProvider.OpenRead(System.String):
+  summary: |
+    同步打开。桌面 / Android / 打包小游戏文件可以使用。WASM 绝不能调用阻塞式打开（HTTP fetch、缓存物化），请改用 <xref href="XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenReadAsync(System.String%2cSystem.Threading.CancellationToken)" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.AssetStreaming.ContentAddressedAssetCache:
+  summary: |
+    把打包流原子地物化为按内容寻址的缓存文件。
+XEngine.Runtime.AssetStreaming.DirectoryAssetStreamProvider:
+  summary: |
+    以单个物理目录为根的只读提供程序。
+XEngine.Runtime.AssetStreaming.DirectoryAssetStreamProvider.OpenRead(System.String):
+  summary: |
+    同步打开。桌面 / Android / 打包小游戏文件可以使用。WASM 绝不能调用阻塞式打开（HTTP fetch、缓存物化），请改用 <xref href="XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenReadAsync(System.String%2cSystem.Threading.CancellationToken)" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.AssetStreaming.HttpAssetStreamProvider:
+  summary: |
+    浏览器（及 CDN）资产来源。<xref href="System.Net.Http.HttpClient" data-throw-if-not-resolved="false"></xref> 在 <code>browser-wasm</code> 上由 fetch 支撑。<xref href="XEngine.Runtime.AssetStreaming.HttpAssetStreamProvider.OpenRead(System.String)" data-throw-if-not-resolved="false"></xref> 总是抛出异常——HTTP 绝不能阻塞 wasm 主线程 / rAF 线程。微信包内文件使用 <xref href="XEngine.Runtime.AssetStreaming.MiniGamePackageFileProvider" data-throw-if-not-resolved="false"></xref>；分包和 CDN 仍可使用本提供程序（运行时 wasm 绝不使用）。
+XEngine.Runtime.AssetStreaming.HttpAssetStreamProvider.OpenRead(System.String):
+  summary: |
+    同步打开。桌面 / Android / 打包小游戏文件可以使用。WASM 绝不能调用阻塞式打开（HTTP fetch、缓存物化），请改用 <xref href="XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenReadAsync(System.String%2cSystem.Threading.CancellationToken)" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.AssetStreaming.HttpAssetStreamProvider.OpenReadAsync(System.String,System.Threading.CancellationToken):
+  summary: |
+    异步打开。默认实现针对可寻址（seekable）的本地源，内部包装 <xref href="XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenRead(System.String)" data-throw-if-not-resolved="false"></xref>。浏览器 fetch 与 WASM 缓存物化会重写此方法，且绝不能阻塞 rAF 线程。
+XEngine.Runtime.AssetStreaming.IAssetStreamProvider:
+  summary: |
+    只读的逻辑资产来源。路径在所有平台上都是相对路径、区分大小写并使用正斜杠，因此包布局不会继承宿主机的路径规则。
+XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenRead(System.String):
+  summary: |
+    同步打开。桌面 / Android / 打包小游戏文件可以使用。WASM 绝不能调用阻塞式打开（HTTP fetch、缓存物化），请改用 <xref href="XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenReadAsync(System.String%2cSystem.Threading.CancellationToken)" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenReadAsync(System.String,System.Threading.CancellationToken):
+  summary: |
+    异步打开。默认实现针对可寻址（seekable）的本地源，内部包装 <xref href="XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenRead(System.String)" data-throw-if-not-resolved="false"></xref>。浏览器 fetch 与 WASM 缓存物化会重写此方法，且绝不能阻塞 rAF 线程。
+XEngine.Runtime.AssetStreaming.IWritableAssetStreamProvider:
+  summary: |
+    还能在其提供程序根目录内进行沙箱化文件写入的资产来源。
+XEngine.Runtime.AssetStreaming.MaterializingAssetStreamProvider:
+  summary: |
+    让选定的不可寻址包流变为可寻址。小负载使用经校验的内存；较大负载则原子地物化到按内容寻址的缓存中。
+XEngine.Runtime.AssetStreaming.MaterializingAssetStreamProvider.OpenRead(System.String):
+  summary: |
+    同步打开。桌面 / Android / 打包小游戏文件可以使用。WASM 绝不能调用阻塞式打开（HTTP fetch、缓存物化），请改用 <xref href="XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenReadAsync(System.String%2cSystem.Threading.CancellationToken)" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.AssetStreaming.MaterializingAssetStreamProvider.OpenReadAsync(System.String,System.Threading.CancellationToken):
+  summary: |
+    异步打开。默认实现针对可寻址（seekable）的本地源，内部包装 <xref href="XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenRead(System.String)" data-throw-if-not-resolved="false"></xref>。浏览器 fetch 与 WASM 缓存物化会重写此方法，且绝不能阻塞 rAF 线程。
+XEngine.Runtime.AssetStreaming.MiniGamePackageFileProvider:
+  summary: |
+    微信 / 抖音的同步包内文件。宿主 JS 通过 <code>getFileSystemManager().readFileSync</code> 或在 <code>downloadFile</code> / <code>loadSubpackage</code> 之后填充。运行时 wasm 本体绝不存放在这里——它始终走 <code>WXWebAssembly.instantiate(path)</code>。
+XEngine.Runtime.AssetStreaming.MiniGamePackageFileProvider.OpenRead(System.String):
+  summary: |
+    同步打开。桌面 / Android / 打包小游戏文件可以使用。WASM 绝不能调用阻塞式打开（HTTP fetch、缓存物化），请改用 <xref href="XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenReadAsync(System.String%2cSystem.Threading.CancellationToken)" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.AssetStreaming.ReadOnlyDirectoryAssetStreamProvider:
+  summary: |
+    目录的只读视图。用于 iOS 打包后的 <code>Content/</code>，使 VFS 的 <code>Assets</code> 挂载点不可写。
+XEngine.Runtime.AssetStreaming.ReadOnlyDirectoryAssetStreamProvider.OpenRead(System.String):
+  summary: |
+    同步打开。桌面 / Android / 打包小游戏文件可以使用。WASM 绝不能调用阻塞式打开（HTTP fetch、缓存物化），请改用 <xref href="XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenReadAsync(System.String%2cSystem.Threading.CancellationToken)" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.AssetStreaming.ZipAssetStreamProvider:
+  summary: |
+    基于 ZIP 兼容包的只读提供程序。构造函数接管输入流的所有权；仅当平台流不可寻址时才将其物化到内存。
+XEngine.Runtime.AssetStreaming.ZipAssetStreamProvider.OpenRead(System.String):
+  summary: |
+    同步打开。桌面 / Android / 打包小游戏文件可以使用。WASM 绝不能调用阻塞式打开（HTTP fetch、缓存物化），请改用 <xref href="XEngine.Runtime.AssetStreaming.IAssetStreamProvider.OpenReadAsync(System.String%2cSystem.Threading.CancellationToken)" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.Audio.AudioBackendCapabilities:
+  summary: |
+    后端能力标志（方案 §3.2）。可移植代码必须以这些标志闸门新的音频路径，并为未报告任何标志的后端保留托管回退。
+XEngine.Runtime.Audio.AudioBackendCapabilities.BusEffects:
+  summary: |
+    支持按总线处理效果（N4）。
+XEngine.Runtime.Audio.AudioBackendCapabilities.BusRouting:
+  summary: |
+    设备节点图中存在按混音组划分的音频节点；源可以挂接到这些节点，组增益在总线上只应用一次。
+XEngine.Runtime.Audio.AudioBackendCapabilities.Metering:
+  summary: |
+    总线节点上提供真实的 Peak/RMS 计量抽头。
+XEngine.Runtime.Audio.AudioBackendCapabilities.ScheduledPlayback:
+  summary: |
+    支持相对设备时钟的采样精确启动时间（N7）。
+XEngine.Runtime.Audio.AudioBackendCapabilities.Sidechain:
+  summary: |
+    支持总线压缩的侧链输入（N4）。
+XEngine.Runtime.Audio.AudioBuffer:
+  summary: |
+    存储音频数据的线程安全类。
+XEngine.Runtime.Audio.AudioContext:
+  summary: |
+    负责管理音频上下文的类。
+XEngine.Runtime.Audio.AudioContext.Configure(XEngine.Runtime.Audio.IAudioBackend):
+  summary: |
+    替换进程级音频后端；若旧后端正在运行则先将其关闭。
+XEngine.Runtime.Audio.AudioContext.Deinitialize:
+  summary: |
+    反初始化当前音频后端。请在关闭应用程序之前调用。
+XEngine.Runtime.Audio.AudioContext.DeltaTime:
+  summary: |
+    自上次调用"Update"以来经过的时间。
+XEngine.Runtime.Audio.AudioContext.GetDevices:
+  summary: |
+    获取可用播放设备数组。枚举设备是相对较慢的操作，不要连续调用。
+XEngine.Runtime.Audio.AudioContext.Initialize(System.UInt32,System.UInt32,System.UInt32,XEngine.Runtime.Audio.DeviceInfo):
+  summary: |
+    初始化当前 <xref href="XEngine.Runtime.Audio.IAudioBackend" data-throw-if-not-resolved="false"></xref>。桌面端使用 miniaudio；WASM 使用 Web Audio 或 InnerAudio，且绝不能 P/Invoke <code>miniaudioex</code>。
+  params:
+    sampleRate: |
+      要使用的采样率。常见采样率为 44100 和 48000。
+    channels: |
+      要使用的声道数。对大多数用途而言 2 是最佳选择（立体声）。
+    periodSizeInFrames: |
+      音频处理的缓冲区大小。该值只是一个"提示"，实际值可能与传入值不同。
+    deviceInfo: |
+      若为 null，则使用默认设备。
+XEngine.Runtime.Audio.AudioContext.MasterVolume:
+  summary: |
+    控制主音量。
+XEngine.Runtime.Audio.AudioContext.SampleRate:
+  summary: |
+    获取已选定的采样率。
+XEngine.Runtime.Audio.AudioContext.TryInitialize(System.UInt32,System.UInt32,System.UInt32,XEngine.Runtime.Audio.DeviceInfo):
+  summary: |
+    当原生后端与进程 ABI 匹配时初始化音频。
+XEngine.Runtime.Audio.AudioContext.Update:
+  summary: |
+    用于计算增量时间，并把消息从音频线程搬到主线程。请在主线程循环中调用此方法。
+XEngine.Runtime.Audio.AudioDuckHandle:
+  summary: |
+    当某个声音（或任意系统）持有时对混音组执行闪避（duck）的请求（方案 N3）。句柄带代次校验：使用已释放的句柄是安全的空操作。再次获取同一组会叠加持有者并采用更深的闪避量；最后一个持有者释放后，该组会在其释放时长内渐变恢复。
+XEngine.Runtime.Audio.AudioEventAsset:
+  summary: |
+    商业级音效提示（cue）资产（对应 Wwise/FMOD 的事件）：打包随机化剪辑变体、音高/音量抖动、防刷屏冷却门限以及最大并发声部限制。
+XEngine.Runtime.Audio.AudioEventAsset.CooldownSeconds:
+  summary: |
+    连续触发之间的最小间隔秒数（防止成群音效叠放导致削波）。
+XEngine.Runtime.Audio.AudioEventAsset.MaxConcurrentVoices:
+  summary: |
+    目标 AudioSource 上允许的最大并发一次性（one-shot）声部数（0 = 不限制）。
+XEngine.Runtime.Audio.AudioEventAsset.TryResolveTrigger(System.Random,System.Single,System.Int32,XEngine.Runtime.Resources.AudioClip@,System.Single@,System.Single@):
+  summary: |
+    评估冷却时间、挑选不重复的剪辑变体，并掷出随机化的音量/音高。
+XEngine.Runtime.Audio.AudioEventPlayer:
+  summary: |
+    通过同级 <xref href="XEngine.Runtime.AudioSource" data-throw-if-not-resolved="false"></xref>、以可叠放的池化一次性声部触发 <xref href="XEngine.Runtime.Audio.AudioEventAsset" data-throw-if-not-resolved="false"></xref> 提示的组件辅助类。
+XEngine.Runtime.Audio.AudioFade:
+  summary: |
+    为支持的曲线计算淡入淡出进度 t∈[0,1]。
+XEngine.Runtime.Audio.AudioFadeCurve:
+  summary: |
+    用于快照过渡与音量自动化（方案 N3）的淡变曲线形状。
+XEngine.Runtime.Audio.AudioFadeCurve.EqualPower:
+  summary: |
+    等功率（Equal-power）：线性域内呈正弦形上升，听感上不会出现电平凹陷。
+XEngine.Runtime.Audio.AudioFadeCurve.Linear:
+  summary: |
+    dB 域内恒定斜率。
+XEngine.Runtime.Audio.AudioFadeCurve.Smooth:
+  summary: |
+    dB 域内的 Smoothstep 缓入缓出。
+XEngine.Runtime.Audio.AudioMixer:
+  summary: |
+    混音器资产：一个带音量/静音/独奏（solo）的组层级，外加用于在各混音状态之间切换的命名快照。AudioSource 按名称引用混音器和组；其有效音量 = 自身音量 × 组链的线性增益（被静音或被 solo 压制的链贡献为零）。
+XEngine.Runtime.Audio.AudioMixer.AnySolo:
+  summary: |
+    任一组处于 solo 状态时为 true：此时未 solo 的组会被压制。
+XEngine.Runtime.Audio.AudioMixer.ApplySnapshot(System.String):
+  summary: |
+    按名称激活快照：把其中各组的 VolumeDB 覆盖值复制到组上。快照不存在时返回 false。
+XEngine.Runtime.Audio.AudioMixer.EnsureGroupIds:
+  summary: |
+    为每个缺少 id 的组（旧版资产）分配 id。幂等。
+XEngine.Runtime.Audio.AudioMixer.GetGroupLinearVolume(System.String):
+  summary: |
+    指定组链贡献的线性增益（各祖先与自身的乘积），遵循静音与 solo 压制。未知组名按 Master 链处理。
+XEngine.Runtime.Audio.AudioMixer.Master:
+  summary: |
+    所有未挂父级的组都归于其下的组，也是混音输出。
+XEngine.Runtime.Audio.AudioMixer.NewGroupId:
+  summary: |
+    生成新的持久化组 id（创建与旧资产迁移时使用）。
+
+XEngine.Runtime.Audio.AudioMixerAutomation:
+  summary: |
+    面向实例的自动化（方案 N3）：快照过渡补间与闪避包络。容量固定，稳态零分配；由实例的主线程更新驱动。
+
+    <p>
+
+    每组的有效音量分层：基础值（资产默认或快照覆盖）在过渡补间运行期间被其偏移，再减去最深的闪避包络削减。每一层都落在 N1/N2 已经消费的同一套有效值上，因此淡变与闪避会自动传播到正在播放的源和原生总线节点。
+
+    </p>
+XEngine.Runtime.Audio.AudioMixerAutomation.AcquireDuck(System.Int32,System.Single,System.Single,System.Single):
+  summary: |
+    在组上获取闪避：持有期间组的有效增益被降低 <code class="paramref">duckDB</code>（attack 以秒计），最后一个持有者释放后在 <code class="paramref">releaseSeconds</code> 内渐变回升。
+XEngine.Runtime.Audio.AudioMixerAutomation.CancelTransition:
+  summary: |
+    在当前位置停止进行中的过渡：补间层冻结在当前值，直到被替换。有效音量不会跳变。
+XEngine.Runtime.Audio.AudioMixerAutomation.GetDuckInfo(System.Int32):
+  summary: |
+    组的闪避状态摘要：当前 dB 削减量（最深的包络）与存活持有者数量（UI 用于显示闪避来源）。
+XEngine.Runtime.Audio.AudioMixerAutomation.IsTransitioning:
+  summary: |
+    快照过渡进行中时为 true。
+XEngine.Runtime.Audio.AudioMixerAutomation.ReleaseDuck(XEngine.Runtime.Audio.AudioDuckHandle@):
+  summary: |
+    释放一次持有。最后一个持有者释放后，闪避在其释放时长内渐变恢复。过期句柄是返回 false 的安全空操作。
+XEngine.Runtime.Audio.AudioMixerAutomation.Tick(System.Single):
+  summary: |
+    推进过渡补间与闪避包络，并重写有效音量。零分配；无需操作的帧不写入任何内容。
+XEngine.Runtime.Audio.AudioMixerAutomation.TransitionTargetSnapshot:
+  summary: |
+    当前过渡正趋向的快照（空闲时为 ""）。
+XEngine.Runtime.Audio.AudioMixerAutomation.TransitionToSnapshot(System.String,System.Single,XEngine.Runtime.Audio.AudioFadeCurve):
+  summary: |
+    在 <code class="paramref">seconds</code> 秒内开始（或替换）到指定快照的过渡。快照未列出的组会渐变回资产默认值。快照不存在时返回 false。取消 = 再启动另一个过渡，或调用 <xref href="XEngine.Runtime.Audio.AudioMixerAutomation.CancelTransition" data-throw-if-not-resolved="false"></xref> 原地冻结。
+XEngine.Runtime.Audio.AudioMixerBusGraph:
+  summary: |
+    <xref href="XEngine.Runtime.Audio.AudioMixerInstance" data-throw-if-not-resolved="false"></xref> 的原生侧（N2）：设备节点图中每个混音组对应一个真实的音频节点，按子 → 父链接，每组与父级之间有一个直通计量节点。组增益只在组节点上应用一次；计量表看到的是路由进该组的一切信号在推子后（post-fader）的总和。
+
+    <p>
+
+    所有构建与拆除都在引擎存活期间于主线程完成；音频回调只运行计量过程（proc），把音频原样复制并通过互锁交换发布 Peak/RMS。当后端没有原生节点图（Web Audio、headless）时，节点图保持未构建状态，源回退到托管逐源增益路径。
+
+    </p>
+XEngine.Runtime.Audio.AudioMixerBusGraph.ApplyGroupGain(System.Int32):
+  summary: |
+    把组的有效线性增益（含静音/solo 压制）应用到其节点上——总线增益触及音频的唯一位置。
+XEngine.Runtime.Audio.AudioMixerBusGraph.AttachSource(System.IntPtr,System.Int32):
+  summary: |
+    把源的链末端节点输出连接到本混音组的总线。节点图未构建时返回 false（调用方回退到端点连接 + 托管增益）。
+XEngine.Runtime.Audio.AudioMixerBusGraph.ClipThreshold:
+  summary: |
+    回调峰值达到或超过该值时，锁存该组的削波指示。
+XEngine.Runtime.Audio.AudioMixerBusGraph.EnsureBuilt(System.Int32):
+  summary: |
+    为实例已编译的拓扑构建（或重建）原生节点图。当前后端无法承载总线图时返回 false。
+XEngine.Runtime.Audio.AudioMixerBusGraph.GetMetering(System.Int32,System.Single@,System.Single@):
+  summary: |
+    该组汇总信号最新的推子后 Peak/RMS（主线程）。
+XEngine.Runtime.Audio.AudioMixerBusGraph.Invalidate:
+  summary: |
+    后端重启：旧的原生节点随上一个引擎一起消亡，但委托必须保持固定（pin），直到新节点图替换它们——仍在途中的设备回调可能还会调用旧的函数指针。
+XEngine.Runtime.Audio.AudioMixerBusGraph.TakeClip(System.Int32):
+  summary: |
+    返回并清除该组的削波锁存。
+XEngine.Runtime.Audio.AudioMixerBusGraph.Teardown:
+  summary: |
+    拆除节点图。请在引擎仍然存活时调用（主线程）。
+XEngine.Runtime.Audio.AudioMixerGroupData:
+  summary: |
+    混音器层级中的单个组：持久化 id、名称、父级、音量以及静音和 solo 标志。
+XEngine.Runtime.Audio.AudioMixerGroupData.Id:
+  summary: |
+    重命名后依然保持的持久化标识。旧版资产上为空；加载时生成，并在下一次编辑器保存时持久化。
+XEngine.Runtime.Audio.AudioMixerGroupData.Parent:
+  summary: |
+    父组名称；组直接挂在混音器输出之下时为空。
+XEngine.Runtime.Audio.AudioMixerInstance:
+  summary: |
+    <xref href="XEngine.Runtime.Audio.AudioMixer" data-throw-if-not-resolved="false"></xref> 资产的运行时孪生（N1）。资产保持纯粹的创作数据；本实例拥有所有运行期变化的东西：编译后的组索引、校验过的层级、快照覆盖与链增益。AudioSource 在此注册，并在其监听的任何内容变化时收到通知，因此播放中的源无需轮询资产即可响应音量/静音/solo/快照编辑。
+
+    <p>
+
+    对资产组的直接修改（旧代码路径、编辑器检视面板编辑）由 <xref href="XEngine.Runtime.Audio.AudioMixerInstance.Tick" data-throw-if-not-resolved="false"></xref> 的逐帧变更检测拾取——一次无稳态分配的指纹扫描。层级校验绝不抛异常：未知父级回退到 Master，父级环在编译期被切断，重名解析到第一个组（id 查找优先）。
+
+    </p>
+XEngine.Runtime.Audio.AudioMixerInstance.ApplySnapshot(System.String):
+  summary: |
+    以实例覆盖的方式激活快照：快照中列出的组获得有效 dB 覆盖；未列出的组保持当前有效值。资产存储的默认值不会被修改（运行时状态不进入资产）。
+XEngine.Runtime.Audio.AudioMixerInstance.AttachSourceEffect(System.IntPtr,System.String):
+  summary: |
+    把源的链末端节点输出连接到指定组的总线。不存在原生节点图时返回 false（调用方保持端点连接 + 托管增益）。
+XEngine.Runtime.Audio.AudioMixerInstance.Automation:
+  summary: |
+    本混音器的快照过渡与闪避包络（N3）。
+XEngine.Runtime.Audio.AudioMixerInstance.Changed:
+  summary: |
+    链增益、静音/solo 或快照变化时触发（主线程）。AudioSource 在此重算其缓存的增益。
+XEngine.Runtime.Audio.AudioMixerInstance.ClearSnapshot:
+  summary: |
+    清除快照覆盖，让所有组回到资产默认值。
+XEngine.Runtime.Audio.AudioMixerInstance.EnsureNativeGraph:
+  summary: |
+    当后端能够承载时构建原生总线图。构建完成后（或不存在原生设备时）是廉价的空操作。
+XEngine.Runtime.Audio.AudioMixerInstance.ForceRecompile:
+  summary: |
+    强制完整重编译并发送通知（批量编辑后的编辑器工具使用）。
+XEngine.Runtime.Audio.AudioMixerInstance.Forget(XEngine.Runtime.Audio.AudioMixer):
+  summary: |
+    丢弃某资产对应的实例（资产已卸载/释放时调用）。
+XEngine.Runtime.Audio.AudioMixerInstance.Get(XEngine.Runtime.Audio.AudioMixer):
+  summary: |
+    返回资产的实时实例，首次使用时编译。
+XEngine.Runtime.Audio.AudioMixerInstance.GetBaseVolumeDB(System.Int32):
+  summary: |
+    基础有效音量（dB）：资产默认或快照覆盖值，未叠加任何过渡补间或闪避削减。
+XEngine.Runtime.Audio.AudioMixerInstance.GetChainGain(System.Int32):
+  summary: |
+    按索引取组完整链的线性增益。
+XEngine.Runtime.Audio.AudioMixerInstance.GetChainGain(System.String):
+  summary: |
+    按名称取组完整链的线性增益。未知名称回退到 Master（并抑制诊断），与旧版资产 API 一致。
+XEngine.Runtime.Audio.AudioMixerInstance.GetEffectiveVolumeDB(System.Int32):
+  summary: |
+    组的最终有效音量（dB）：基础值（默认/覆盖）在过渡补间运行期间被其偏移，再减去当前闪避削减（N3 分层）。
+XEngine.Runtime.Audio.AudioMixerInstance.GetIndex(System.String):
+  summary: |
+    先按持久化 id、再按名称解析组。未知时返回 -1。
+XEngine.Runtime.Audio.AudioMixerInstance.GetMetering(System.Int32,System.Single@,System.Single@):
+  summary: |
+    组汇总信号最新的推子后 Peak/RMS（无原生节点图时为 0）。
+XEngine.Runtime.Audio.AudioMixerInstance.SetGroupVolumeDB(System.Int32,System.Single):
+  summary: |
+    以 dB 设置组的有效音量（写透到资产默认值——属创作编辑），重算各链并通知监听者。
+XEngine.Runtime.Audio.AudioMixerInstance.TakeClip(System.Int32):
+  summary: |
+    返回并清除组的削波锁存（回调峰值 ≥ 0.999）。
+XEngine.Runtime.Audio.AudioMixerInstance.Tick:
+  summary: |
+    对资产执行一次旧版变更检测。<xref href="XEngine.Runtime.Audio.AudioContext.Update" data-throw-if-not-resolved="false"></xref> 每帧调用一次；引擎循环之外的宿主（编辑模式工具、测试）也可以直接驱动它。
+XEngine.Runtime.Audio.AudioMixerInstance.Tick(System.Single):
+  summary: |
+    以显式增量驱动过渡/闪避包络的 tick（测试、工具用）。
+XEngine.Runtime.Audio.AudioMixerInstance.TickAll:
+  summary: |
+    主线程逐帧 tick：拾取对资产组的旧式直接修改。无变化时不产生分配。
+XEngine.Runtime.Audio.AudioMixerInstance.UsesNativeBus:
+  summary: |
+    当前已为本混音器构建原生总线图时为 true：源经由真实的组节点路由，组增益只在总线上应用一次。
+XEngine.Runtime.Audio.AudioMixerInstance.Version:
+  summary: |
+    每次有效状态变化时递增；监听者应改用事件。
+XEngine.Runtime.Audio.AudioMixerMath:
+  summary: |
+    把分贝值钳制到混音器的可用范围内。
+  remarks: |
+    托管优先的混音器：以可序列化资产的形式提供组层级、音量/静音/solo 与命名快照。v1 通过每个 AudioSource 的声音组音量应用组增益（与后端无关的托管数学）；按组的原生 DSP 节点与峰值计量推迟到各后端暴露共享节点图之后再实现。
+XEngine.Runtime.Audio.AudioMixerSnapshotData:
+  summary: |
+    一组可整体激活的按组音量覆盖（一个"混音场景"）。
+XEngine.Runtime.Audio.AudioMixerSnapshotData.Volumes:
+  summary: |
+    组名 → VolumeDB。未列出的组保持各自的 VolumeDB。
+XEngine.Runtime.Audio.BrowserAudioHandler:
+  summary: |
+    当标签页或小游戏进入后台时暂停 Web/Inner 音频。
+XEngine.Runtime.Audio.IAudioBackend:
+  summary: |
+    平台音频设备。桌面/Android/iOS 使用 miniaudio；浏览器使用 Web Audio；微信/抖音包装 InnerAudio。可移植代码应面向 <xref href="XEngine.Runtime.Audio.AudioContext" data-throw-if-not-resolved="false"></xref>，而不是本类型。
+XEngine.Runtime.Audio.IAudioBackend.Capabilities:
+  summary: |
+    当前后端的能力标志。构造后恒定。
+XEngine.Runtime.Audio.InnerAudioBackend:
+  summary: |
+    微信 / 抖音 InnerAudio 适配器。无需 GPU——B7 可以在没有 WebGL 的情况下播放音频。宿主提供 <code>wx.createInnerAudioContext</code> / <code>tt.createInnerAudioContext</code> 回调。
+XEngine.Runtime.Audio.InnerAudioBackend.Capabilities:
+  summary: |
+    当前后端的能力标志。构造后恒定。
+XEngine.Runtime.Audio.MiniAudioBackend:
+  summary: |
+    通过 <code>miniaudioex</code> 的桌面 / Android / iOS 音频输出。WASM 上不使用。
+XEngine.Runtime.Audio.MiniAudioBackend.Capabilities:
+  summary: |
+    当前后端的能力标志。构造后恒定。
+XEngine.Runtime.Audio.WebAudioBackend:
+  summary: |
+    Web Audio 输出。不使用 miniaudio P/Invoke。JS 宿主挂载 ScriptProcessor/AudioWorklet，并以渲染量子调用 <xref href="XEngine.Runtime.Audio.WebAudioBackend.Pump(System.UInt32)" data-throw-if-not-resolved="false"></xref>；这是 B0 实测延迟，并非桌面级音质。
+XEngine.Runtime.Audio.WebAudioBackend.Capabilities:
+  summary: |
+    当前后端的能力标志。构造后恒定。
+XEngine.Runtime.Audio.WebAudioBackend.Pump(System.UInt32):
+  summary: |
+    模拟一个 ScriptProcessor 量子，但不填充 PCM。
+XEngine.Runtime.Audio.WebAudioBackend.Pump(System.UInt32,XEngine.Runtime.Audio.Native.NativeArray{System.Single}):
+  summary: |
+    模拟一个 ScriptProcessor 量子，并把交错 PCM 经 <xref href="XEngine.Runtime.Audio.AudioContext.HandleDeviceData(XEngine.Runtime.Audio.Native.NativeArray%7bSystem.Single%7d%2cSystem.UInt32)" data-throw-if-not-resolved="false"></xref> 转发出去。
+
+XEngine.Runtime.Audio.Diagnostics.AudioAnalysis:
+  summary: |
+    由验收测试脚手架、混音器计量与音频诊断面板共享的低分配分析数学。全部是对交错浮点 PCM 的纯函数，测试无需音频设备即可验证。
+XEngine.Runtime.Audio.Diagnostics.AudioAnalysisResult:
+  summary: |
+    捕获的 PCM 窗口（交错浮点采样）的数值摘要。
+XEngine.Runtime.Audio.Diagnostics.AudioAnalysisResult.CrestFactor:
+  summary: |
+    Peak / Rms；静音时为 inf。脉冲串的波峰因数很高，纯音约为 1.41。
+XEngine.Runtime.Audio.Diagnostics.AudioAnalysisResult.DcOffset:
+  summary: |
+    所有声道的采样均值；非零表示存在直流偏置。
+XEngine.Runtime.Audio.Diagnostics.AudioAnalysisResult.Frames:
+  summary: |
+    被分析窗口的每声道帧数。
+XEngine.Runtime.Audio.Diagnostics.AudioAnalysisResult.FrequencyHz:
+  summary: |
+    通过过零检测估计的单声道合成信号频率（Hz）；低于 20 Hz 时为 0。
+XEngine.Runtime.Audio.Diagnostics.AudioAnalysisResult.Peak:
+  summary: |
+    所有声道中最大的采样绝对值。
+XEngine.Runtime.Audio.Diagnostics.AudioAnalysisResult.Rms:
+  summary: |
+    所有声道的均方根（0 = 静音，1 = 满刻度）。
+XEngine.Runtime.Audio.Diagnostics.AudioCaptureBuffer:
+  summary: |
+    为验收证据记录交错的设备输出。把 DeviceHandler 订阅到 <xref href="XEngine.Runtime.Audio.AudioContext.DataProcess" data-throw-if-not-resolved="false"></xref>，在关注窗口之前调用 <xref href="XEngine.Runtime.Audio.Diagnostics.AudioCaptureBuffer.Begin(System.Int32%2cSystem.Int32)" data-throw-if-not-resolved="false"></xref>、之后调用 <xref href="XEngine.Runtime.Audio.Diagnostics.AudioCaptureBuffer.End" data-throw-if-not-resolved="false"></xref>；随后可把累积的 PCM 写成 16 位 WAV 并加以分析。捕获复制只发生在显式记录窗口内，因此不录制时的稳态运行不会产生每回调分配。
+XEngine.Runtime.Audio.Diagnostics.AudioCaptureBuffer.OnDeviceData(XEngine.Runtime.Audio.Native.NativeArray{System.Single},System.UInt32):
+  summary: |
+    处理器签名与 <xref href="XEngine.Runtime.Audio.AudioContext.DataProcess" data-throw-if-not-resolved="false"></xref> 一致。
+XEngine.Runtime.Audio.Diagnostics.AudioCaptureBuffer.ToInterleavedArray:
+  summary: |
+    复制出捕获的窗口并清空缓冲区。
+XEngine.Runtime.Audio.Diagnostics.AudioCaptureBuffer.TryWriteWav16(System.String,System.ReadOnlySpan{System.Single},System.Int32,System.Int32):
+  summary: |
+    把交错浮点 PCM 写为 16 位 WAV 文件。
+XEngine.Runtime.Audio.Diagnostics.AudioCaptureBuffer.WriteWav16(System.String):
+  summary: |
+    把捕获的窗口写为 16 位 PCM RIFF/WAVE 文件。未捕获到内容或路径不可写时返回 false。
+XEngine.Runtime.Audio.Effects.AudioEffectSerialization:
+  summary: |
+    持久化 Components.AudioSource 的效果链：每个引擎效果被捕获为一个小的参数复合（封闭的"类型名 → 工厂"映射保证裁剪安全），加载时基于当前音频上下文重新构造全新效果并恢复捕获的参数来重建链条。仅运行期存在的状态（延迟缓冲、滤波器内部、移相器游标）被有意不持久化。整体方向是可序列化效果链，但改走 XEngine 自己的多后端效果类型。
+XEngine.Runtime.Audio.Effects.AudioEffectSerialization.DeserializeInto(XEngine.Echo.EchoObject,XEngine.Runtime.Audio.ConcurrentList{XEngine.Runtime.Audio.Effects.IAudioEffect}):
+  summary: |
+    用从序列化数据重建的效果替换目标链。缺失/未知数据会清空链条（旧资产早于效果持久化，直接从空链开始）。
+XEngine.Runtime.Audio.Effects.AudioEffectSerialization.SerializeEffects(XEngine.Runtime.Audio.ConcurrentList{XEngine.Runtime.Audio.Effects.IAudioEffect}):
+  summary: |
+    序列化效果链；没有可持久化内容时返回 null。
+XEngine.Runtime.Audio.Effects.IAudioEffect:
+  summary: |
+    用于实现音频效果的接口。
+XEngine.Runtime.Audio.Native.MarshalHelper.GetFunctionPointerForDelegate``1(``0):
+  summary: |
+    一个可传递给非托管代码的值，非托管代码可用它调用底层托管委托。不抛出异常。
+  params:
+    d: |
+      要传递给非托管代码的委托。
+XEngine.Runtime.Audio.Native.MarshalHelper.PtrToStringUTF8(System.IntPtr):
+  summary: |
+    支持 netstandard 2.0 的辅助方法。把指针转换为 UTF8 字符串。
+  params:
+    p: |
+      指向待转换字符串的指针。
+XEngine.Runtime.Audio.Native.MiniAudioExNative.ma_ex_ohos_get_diag:
+  summary: |
+    仅限 OpenHarmony：最近一次 OHOS 初始化失败阶段（1=通用，69=dlopen，70=符号，71..73=渲染器步骤，100=成功）。
+XEngine.Runtime.Audio.Native.MiniAudioExNative.ma_ex_ohos_get_diag_detail:
+  summary: |
+    仅限 OpenHarmony：最近一次 OHOS 初始化失败的详细信息（dlerror 等）。
+XEngine.Runtime.Audio.Native.MiniAudioExNative.ma_ex_ohos_set_playback_active(System.Int32):
+  summary: |
+    仅限 OpenHarmony：门控 OHAudio 渲染器的写回调（ma_device 在 OHOS 上是惰性的——见 Tools/OpenHarmony/miniaudioex_ohos.c）。非 OHOS 平台绝不会调用。
+XEngine.Runtime.Audio.Native.ma_decoder_config.SetCustomBackendVTables(XEngine.Runtime.Audio.Native.ma_decoding_backend_vtable_ptr[]):
+  summary: |
+    设置 ppCustomBackendVTables 与 customBackendCount 字段。调用方负责通过调用 FreeCustomBackendVTables() 清理内存。
+XEngine.Runtime.Audio.Native.ma_resource_manager_config.SetCustomDecodingBackendVTables(XEngine.Runtime.Audio.Native.ma_decoding_backend_vtable_ptr[]):
+  summary: |
+    设置 ppCustomDecodingBackendVTables 与 customDecodingBackendCount 字段。调用方负责通过调用 FreeCustomDecodingBackendVTables() 清理内存。
+
+XEngine.Runtime.Camera.BuildRenderOrder(System.Collections.Generic.IReadOnlyList{XEngine.Runtime.Camera},System.Collections.Generic.List{XEngine.Runtime.Camera},System.Collections.Generic.List{XEngine.Runtime.Camera},System.Collections.Generic.HashSet{XEngine.Runtime.Camera}):
+  summary: |
+    为 <xref href="XEngine.Runtime.Resources.Scene.Render(XEngine.Runtime.Resources.RenderTexture)" data-throw-if-not-resolved="false"></xref> 排定相机顺序：Base 相机按 <xref href="XEngine.Runtime.Camera.Depth" data-throw-if-not-resolved="false"></xref> 排序，每个 Base 后跟其 <xref href="XEngine.Runtime.Camera.CameraStack" data-throw-if-not-resolved="false"></xref> 中的 Overlay 相机。未被任何 Base 列出的 Overlay 相机会被跳过。默认情形（全部为 Base、堆栈为空）与之前的深度排序列表一致。
+XEngine.Runtime.Camera.CameraStack:
+  summary: |
+    在本 Base 之后按列表顺序绘制的 Overlay 相机。Overlay 相机上忽略此属性。
+XEngine.Runtime.Camera.ClampViewrect(XEngine.Vector.Rect):
+  summary: |
+    把归一化视口矩形钳制到 0–1，并保持非零尺寸，使像素计算不会坍缩。
+XEngine.Runtime.Camera.ComputeViewrectPixels(XEngine.Vector.Rect,System.Int32,System.Int32,System.Single,System.Int32@,System.Int32@,System.UInt32@,System.UInt32@,System.UInt32@,System.UInt32@):
+  summary: |
+    把归一化视口矩形映射到目标尺寸。<code class="paramref">pixelWidth</code> / <code class="paramref">pixelHeight</code> 是缩放后的内部 RT 尺寸；像素矩形值是目标上未缩放的目标区域（最终 blit / 覆盖 UI）。
+XEngine.Runtime.Camera.DrawGizmos:
+  summary: |
+    未选中时只绘制图标。视锥体从近平面延伸到远平面——默认裁剪范围下达 110 个世界单位——若每台相机始终绘制它，会把只有几个单位大小的场景淹没。惯用做法是未选中时显示图标、选中时显示视锥体。
+XEngine.Runtime.Camera.DrawGizmosSelected:
+  summary: |
+    视锥体线框，绘制在 <xref href="XEngine.Runtime.Camera.DrawGizmos" data-throw-if-not-resolved="false"></xref> 已放置的图标之上。
+XEngine.Runtime.Camera.HasPreviousViewProjectionMatrix:
+  summary: |
+    是否存在有效的上一帧视图-投影矩阵（首帧为 false）。
+XEngine.Runtime.Camera.NonJitteredProjectionMatrix:
+  summary: |
+    未抖动的投影矩阵。渲染管线用它计算运动矢量以及其他需要稳定、无抖动投影的操作。未显式设置时，返回由 FOV/纵横比/裁剪平面计算出的基础投影。TAA 效果应设置 ProjectionMatrix（带抖动）而保持本属性为干净值；或在向 ProjectionMatrix 施加抖动之前先显式设置本属性。
+XEngine.Runtime.Camera.OnDisable:
+  summary: |
+    对我们此前渲染的每个图像效果触发 OnDisable，因为相机自身即将消失（被禁用或销毁）。渲染管线不会再有机会替我们做这件事，所以必须在这里完成。
+XEngine.Runtime.Camera.OnDispose:
+  summary: |
+    当 MonoBehaviour 将被销毁时调用。这是对 EngineObject.OnDispose() 的重写，同时也作为虚生命周期方法暴露。
+XEngine.Runtime.Camera.OnEnable:
+  summary: |
+    当对象变为启用且活动时调用。仅在 GameObject 位于场景中且已启用时调用。
+XEngine.Runtime.Camera.PixelRectX:
+  summary: |
+    本相机视口矩形在目标像素中的原点（未缩放的显示像素）。
+XEngine.Runtime.Camera.PreviousViewProjectionMatrix:
+  summary: |
+    上一帧的未抖动视图-投影矩阵。由渲染管线在每帧结束时设置。用于运动矢量与时间重投影。首帧返回单位矩阵。
+XEngine.Runtime.Camera.ProjectionMatrix:
+  summary: |
+    渲染所用的投影矩阵。可能包含 TAA 引入的抖动。设置它会覆盖由 FOV/纵横比/裁剪平面自动计算的投影。除非 NonJitteredProjectionMatrix 已被显式设置，否则它也会被同步更新。
+XEngine.Runtime.Camera.RenderScene:
+  summary: |
+    管线调用期间正在渲染的场景；其余情况为所属场景。效果与渲染扩展应使用本属性而非 GameObject.Scene。
+XEngine.Runtime.Camera.RenderType:
+  summary: |
+    Base 相机渲染场景；Overlay 相机在列于某个 Base 的 <xref href="XEngine.Runtime.Camera.CameraStack" data-throw-if-not-resolved="false"></xref> 中时，叠加到该 Base 的共享颜色缓冲上。
+XEngine.Runtime.Camera.ResetMotionHistory:
+  summary: |
+    清除已保存的上一帧视图-投影矩阵，强制下一帧把自己当作首帧处理（无时间历史）。
+XEngine.Runtime.Camera.ResetNonJitteredProjectionMatrix:
+  summary: |
+    把未抖动投影矩阵重置为自动计算的值。
+XEngine.Runtime.Camera.ResetProjectionMatrix:
+  summary: |
+    把投影矩阵重置为由 FOV/纵横比/裁剪平面自动计算的值，同时重置未抖动投影矩阵。
+XEngine.Runtime.Camera.SavePreviousViewProjectionMatrix:
+  summary: |
+    由渲染管线在帧末调用，把当前未抖动视图-投影矩阵保存为上一帧矩阵，供下一帧计算运动矢量。
+XEngine.Runtime.Camera.TargetDisplay:
+  summary: |
+    本相机渲染到哪个显示器，从 0 开始（界面显示为 "Display 1" 起）。编辑器 Game 视图一次渲染一个显示器；目前玩家构建也只会呈现显示器 0。
+XEngine.Runtime.Camera.TransparencySortMode:
+  summary: |
+    兼容常见约定的透明排序模式。<xref href="XEngine.Runtime.Camera.TransparencySortMode.Default" data-throw-if-not-resolved="false"></xref> 对透视相机按 3D 距离排序，对正交相机沿相机前向轴排序。
+XEngine.Runtime.Camera.UpdateImageEffectLifecycle(System.Collections.Generic.IReadOnlyList{XEngine.Runtime.ImageEffect}):
+  summary: |
+    由渲染管线在每个渲染 tick 调用一次。对上一帧活动、但本帧不在 <code class="paramref">currentlyActive</code> 中的任何效果触发 OnDisable——涵盖被禁用、被移除和热替换的效果。管线无需自行跟踪，只要把即将渲染的内容传入即可。
+XEngine.Runtime.Camera.Viewrect:
+  summary: |
+    相机在目标上的归一化视口（Min/Max，范围 0–1）。默认 (0,0)–(1,1) 为全幅。尺寸驱动 <xref href="XEngine.Runtime.Camera.PixelWidth" data-throw-if-not-resolved="false"></xref> / <xref href="XEngine.Runtime.Camera.PixelHeight" data-throw-if-not-resolved="false"></xref>；最终 blit 的目标区域使用 <xref href="XEngine.Runtime.Camera.PixelRectX" data-throw-if-not-resolved="false"></xref> / <xref href="XEngine.Runtime.Camera.PixelRectY" data-throw-if-not-resolved="false"></xref> / <xref href="XEngine.Runtime.Camera.PixelRectWidth" data-throw-if-not-resolved="false"></xref> / <xref href="XEngine.Runtime.Camera.PixelRectHeight" data-throw-if-not-resolved="false"></xref>，使分屏相机互不覆盖。
+XEngine.Runtime.DirectionalLight.Cascade2Split:
+  summary: |
+    当 <xref href="XEngine.Runtime.DirectionalLight.Cascades" data-throw-if-not-resolved="false"></xref> 为 <xref href="XEngine.Runtime.DirectionalLight.CascadeCount.Two" data-throw-if-not-resolved="false"></xref> 且 <xref href="XEngine.Runtime.DirectionalLight.SplitMode" data-throw-if-not-resolved="false"></xref> 为 <xref href="XEngine.Runtime.DirectionalLight.CascadeSplitMode.Custom" data-throw-if-not-resolved="false"></xref> 时的第一级联分割比例，取值范围 (0, 1)。
+XEngine.Runtime.DirectionalLight.Cascade4Splits:
+  summary: |
+    当 <xref href="XEngine.Runtime.DirectionalLight.Cascades" data-throw-if-not-resolved="false"></xref> 为 <xref href="XEngine.Runtime.DirectionalLight.CascadeCount.Four" data-throw-if-not-resolved="false"></xref> 且 <xref href="XEngine.Runtime.DirectionalLight.SplitMode" data-throw-if-not-resolved="false"></xref> 为 <xref href="XEngine.Runtime.DirectionalLight.CascadeSplitMode.Custom" data-throw-if-not-resolved="false"></xref> 时前三个级联分割比例，取值范围 (0, 1)（默认值：0.06 / 0.20 / 0.46，与 Desktop High 档位一致）。
+XEngine.Runtime.DirectionalLight.CascadeBlendWidth:
+  summary: |
+    级联间平滑过渡宽度，以各级联跨度的比例 [0..0.5] 表示。0 表示禁用混合。
+XEngine.Runtime.DirectionalLight.CascadeSplitMode.Custom:
+  summary: |
+    自定义分割比例（Cascade2Split / Cascade4Splits，例如 0.06 / 0.20 / 0.46）。
+XEngine.Runtime.DirectionalLight.CascadeSplitMode.Linear:
+  summary: |
+    均匀线性分割（1/N, 2/N, …, 1）。保持既有场景调校。
+XEngine.Runtime.DirectionalLight.DrawGizmos:
+  summary: |
+    为渲染及处理 GUI 辅助线（gizmo）而调用。
+XEngine.Runtime.DirectionalLight.GetForwardLightData:
+  summary: |
+    返回该灯光用于前向渲染的数据（位置、颜色、阴影数据等）。
+XEngine.Runtime.DirectionalLight.OnRenderCollect(XEngine.Runtime.Camera,System.Collections.Generic.List{XEngine.Runtime.Rendering.IRenderable},System.Collections.Generic.List{XEngine.Runtime.Rendering.IRenderableLight}):
+  summary: |
+    每帧针对每台相机调用以收集渲染数据。无论是否处于播放模式都会调用。组件把自身的可渲染对象/灯光加入给定列表。传入相机用于 LOD 与基于距离的判断。
+XEngine.Runtime.DirectionalLight.RenderShadows(XEngine.Runtime.Rendering.RenderPipeline,XEngine.Vector.Float3,System.Collections.Generic.IReadOnlyList{XEngine.Runtime.Rendering.IRenderable},XEngine.Runtime.ShadowCasterSet,System.Boolean):
+  summary: |
+    把该灯光的阴影贴图渲染进阴影图集。由渲染管线在阴影通道期间调用。
+  params:
+    pipeline: |
+      当前渲染管线。
+    cameraPosition: |
+      相机在世界空间中的位置。
+    renderables: |
+      所有可能投射阴影的可渲染对象列表。
+XEngine.Runtime.DirectionalLight.ShadowFadeFraction:
+  summary: |
+    在 ShadowDistance 远端边缘按比例 [0..0.5] 让平行光阴影平滑淡出（或交叉淡入 ShadowMask）。0 表示禁用距离淡出。
+XEngine.Runtime.DirectionalLight.ShadowPancakeDepth:
+  summary: |
+    平行光阴影视锥的最小光空间深度跨度（米），确保高大的上游投射物永远不会被近平面裁掉。
+XEngine.Runtime.DirectionalLight.SplitMode:
+  summary: |
+    在均匀线性级联分割与自定义分割比例之间选择。
+
+XEngine.Runtime.GUI.BackdropBlurPlan:
+  summary: |
+    同一 UI 帧内所有背景（backdrop）请求共享的有界双重 Kawase 模糊计划。
+XEngine.Runtime.GUI.BackdropBlurPlan.#ctor(System.Int32,System.Single):
+  summary: |
+    同一 UI 帧内所有背景（backdrop）请求共享的有界双重 Kawase 模糊计划。
+XEngine.Runtime.GUI.IUiCommandLayer:
+  summary: |
+    Paper 渲染器的有序扩展。Encode 不得提交、切换目标或修改源绘制列表；失败时必须回滚自身已完成的编码。宿主对每个成功编码的层恰好调用一次 Complete。
+XEngine.Runtime.GUI.PaperRenderer.SetPresentationSurface(XEngine.Runtime.RHI.PresentationSurfaceId):
+  summary: |
+    把本渲染器的命令缓冲路由到活动的呈现表面。
+XEngine.Runtime.GUI.PaperRenderer.SetRenderTarget(XEngine.Runtime.GraphicsFrameBuffer):
+  summary: |
+    设置接收本渲染器下一批 UI 批次的帧缓冲。目标为 null 时选择窗口后备缓冲。
+XEngine.Runtime.Jobs.JobHandle:
+  summary: |
+    在 <xref href="XEngine.Runtime.Jobs.JobSystem" data-throw-if-not-resolved="false"></xref> 上调度的工作凭据。句柄是廉价的值类型；其指向的批次被池化并盖有版本号，因此批次被回收后对过期句柄执行 Complete（或查询）是安全的空操作，而不是内存损坏。
+XEngine.Runtime.Jobs.JobHandle.CombineDependencies(XEngine.Runtime.Jobs.JobHandle,XEngine.Runtime.Jobs.JobHandle):
+  summary: |
+    两个输入都完成时才完成的句柄。任一侧为 <xref href="XEngine.Runtime.Jobs.JobHandle.Null" data-throw-if-not-resolved="false"></xref> 时返回另一个非空句柄，调用方因此可以自由串联而无需为空依赖写特判。
+XEngine.Runtime.Jobs.JobHandle.Complete:
+  summary: |
+    阻塞调用线程直到批次完成，期间会帮忙执行剩余块而不是干等。把第一个工作者异常在调用方重抛。幂等：批次已被回收的句柄立即返回。
+XEngine.Runtime.Jobs.JobHandle.IsComplete:
+  summary: |
+    仅当句柄指向的批次还有未完成工作时为 false。
+XEngine.Runtime.Jobs.JobHandle.Null:
+  summary: |
+    指向"无"的句柄。对它 Complete 是空操作，且它始终视为已完成。
+XEngine.Runtime.Jobs.JobSystem:
+  summary: |
+    精简的数据并行作业系统：可复用的工作线程池、分块的 parallel-for、依赖句柄，以及一个帮忙清空作业而不是空转的主线程 <code>Complete()</code>。
+
+    <p>刻意不做通用任务调度器。这里只有一个全局批次 FIFO，工作者通过互锁游标从批次中认领块，而调用 <xref href="XEngine.Runtime.Jobs.JobSystem.Complete(XEngine.Runtime.Jobs.JobHandle)" data-throw-if-not-resolved="false"></xref> 的线程也会参与执行。这使得整套系统足够小巧、便于推理，正好服务于它面向的渲染循环消费者（视锥剔除、蒙皮矩阵、动画图求值）——它们全都是"拆分一段平坦索引区间、写入互不重叠的槽位"的形状。</p>
+
+    <p><xref href="XEngine.Runtime.Jobs.JobSystem.Enabled" data-throw-if-not-resolved="false"></xref>（或 <code>XENGINE_JOBS=0</code>）强制所有调度在调用方内联执行：结果相同、无线程。这让"这是不是并行 bug？"变成一个开关即可验证的实验，也为一致性测试提供了可对比的串行参照。</p>
+XEngine.Runtime.Jobs.JobSystem.CallerChunksExecuted:
+  summary: |
+    调用 <xref href="XEngine.Runtime.Jobs.JobSystem.Complete(XEngine.Runtime.Jobs.JobHandle)" data-throw-if-not-resolved="false"></xref> 的线程执行的块数。
+XEngine.Runtime.Jobs.JobSystem.Complete(XEngine.Runtime.Jobs.JobHandle):
+  summary: |
+    阻塞直到句柄的批次完成，先在调用线程上执行其未完成的块，让等待的主线程做有用的工作而不是空转。重抛第一个工作者异常。对已回收的句柄幂等。
+XEngine.Runtime.Jobs.JobSystem.Enabled:
+  summary: |
+    总开关。机器多于一个核心时默认开启，除非设置了 <code>XENGINE_JOBS=0</code>。关闭后所有调度都在调用线程上内联执行。
+XEngine.Runtime.Jobs.JobSystem.ParallelFor(System.Int32,System.Int32,System.Action{System.Int32,System.Int32},XEngine.Runtime.Jobs.JobHandle):
+  summary: |
+    把 <code class="paramref">count</code> 个索引拆成最多 <code class="paramref">batchSize</code> 个一组的块，对每块以半开区间 <code>[start, end)</code> 调用一次 <code class="paramref">body</code>。body 只允许触碰自己区间私有的状态；渲染循环的消费者都写入互不重叠的数组槽位，在 CLR 对象模型下即使 <code>bool[]</code> 也无竞态（字节粒度的写入绝不会波及邻居）。
+  params:
+    dependency: |
+      本工作开始之前不得启动的可选句柄。
+XEngine.Runtime.Jobs.JobSystem.Schedule(System.Action,XEngine.Runtime.Jobs.JobHandle):
+  summary: |
+    在工作线程上运行一个委托，且在 <code class="paramref">dependency</code> 完成之后。
+XEngine.Runtime.Jobs.JobSystem.Shutdown:
+  summary: |
+    停止工作线程。仅供拆解运行时的宿主使用。
+XEngine.Runtime.Jobs.JobSystem.WorkerChunksExecuted:
+  summary: |
+    工作线程执行的块数（诊断 / 测试用）。
+XEngine.Runtime.Jobs.JobSystem.WorkerCount:
+  summary: |
+    线程池中的工作线程数。调用 <xref href="XEngine.Runtime.Jobs.JobSystem.Complete(XEngine.Runtime.Jobs.JobHandle)" data-throw-if-not-resolved="false"></xref> 的线程也会帮忙。
+XEngine.Runtime.MeshFeatures.Generation.SDFFeatureSpec:
+  summary: |
+    注册 SDF 网格特性：读取设置并调用 <xref href="XEngine.Runtime.MeshFeatures.Generation.SDFGenerator" data-throw-if-not-resolved="false"></xref>。由 <xref href="XEngine.Runtime.MeshFeatures.MeshFeatureRegistry" data-throw-if-not-resolved="false"></xref> 通过反射自动发现。
+XEngine.Runtime.MeshFeatures.Generation.SDFFeatureSpec.DisplayName:
+  summary: |
+    检视面板 UI 中显示的易读名称（例如 "Signed Distance Field"）。
+XEngine.Runtime.MeshFeatures.Generation.SDFFeatureSpec.FeatureType:
+  summary: |
+    本特性产出的运行时类型。
+XEngine.Runtime.MeshFeatures.Generation.SDFFeatureSpec.Key:
+  summary: |
+    短而稳定的键（例如 "sdf"）。用于子资产命名与设置键。
+XEngine.Runtime.MeshFeatures.Generation.SDFFeatureSpec.PopulateDefaults(XEngine.Echo.EchoObject):
+  summary: |
+    在给定的导入器设置复合对象下填充默认值。实现应在 <code>settings[Key]</code> 处写入嵌套复合对象，包含各自的配置项（含 <code>enabled</code> 标志，默认 false）。
+XEngine.Runtime.MeshFeatures.Generation.SDFFeatureSpec.TryGenerate(XEngine.Runtime.Resources.Mesh,XEngine.Echo.EchoObject):
+  summary: |
+    读取设置，判断是否生成，返回特性或 null。禁用或跳过生成时返回 null（不算错误）。
+XEngine.Runtime.MeshFeatures.Generation.SDFFeatureSpec.Version:
+  summary: |
+    生成逻辑变化时递增，强制重新导入所有网格。
+XEngine.Runtime.MeshFeatures.Generation.SDFGenerator:
+  summary: |
+    在 CPU 端生成存储于 <xref href="XEngine.Runtime.MeshFeatures.MeshSDF" data-throw-if-not-resolved="false"></xref> 的无符号距离场。对每个体素暴力遍历所有三角形，但每个三角形先做廉价的包围球剔除，远处的三角形不会进入精确最近点计算。
+  remarks: |
+    场为无符号，数值始终 &gt;= 0。对从表面外部进行的球体追踪（raymarch 预览与邻近查询的用例）已经足够。
+XEngine.Runtime.MeshFeatures.Generation.SDFGenerator.Generate(XEngine.Runtime.Resources.Mesh,XEngine.Runtime.MeshFeatures.Generation.SDFGenerator.Options):
+  summary: |
+    为网格构建 <xref href="XEngine.Runtime.MeshFeatures.MeshSDF" data-throw-if-not-resolved="false"></xref>。网格没有可用三角形时返回 null。会阻塞调用线程。
+XEngine.Runtime.MeshFeatures.Generation.SDFGenerator.Options.MaxDistanceFraction:
+  summary: |
+    距离值被钳制在 <code>MaxDistanceFraction × longest_axis</code> 以内。更小的值会显著加快生成，因为更多三角形会被包围球剔除。默认 0.25。
+XEngine.Runtime.MeshFeatures.Generation.SDFGenerator.Options.PaddingFraction:
+  summary: |
+    在源网格 AABB 四周额外加的边距，以最长包围轴的比例表示。默认 0.1。
+XEngine.Runtime.MeshFeatures.Generation.SDFGenerator.Options.Resolution:
+  summary: |
+    每个轴向上的网格分辨率。默认 64。
+XEngine.Runtime.MeshFeatures.IMeshFeature:
+  summary: |
+    标记扩展 <xref href="XEngine.Runtime.Resources.Mesh" data-throw-if-not-resolved="false"></xref> 的生成数据的接口。实现（SDF、BVH、Prism 壳等）由资产管线从源网格生成，并以只读子资产的形式存储在网格父资产之下。
+  remarks: |
+    网格特性在生成之后绝不会被修改。要更改特性，请修改父资产的导入器设置并重新导入，特性会随之重新生成。
+XEngine.Runtime.MeshFeatures.MeshFeatureRegistry:
+  summary: |
+    通过反射发现所有 <xref href="XEngine.Runtime.MeshFeatures.MeshFeatureSpec" data-throw-if-not-resolved="false"></xref> 子类。各 spec 的聚合版本是每个产网格导入器 <code>Version</code> 的一部分，因此任何特性的版本递增都会强制全局重导入。
+XEngine.Runtime.MeshFeatures.MeshFeatureRegistry.AggregateVersion:
+  summary: |
+    所有 spec 的 <xref href="XEngine.Runtime.MeshFeatures.MeshFeatureSpec.Version" data-throw-if-not-resolved="false"></xref> 之和。作为导入器版本的输入。
+XEngine.Runtime.MeshFeatures.MeshFeatureRegistry.ClearCache:
+  summary: |
+    丢弃缓存的 spec 且不重新扫描，使持有用户 <xref href="XEngine.Runtime.MeshFeatures.MeshFeatureSpec" data-throw-if-not-resolved="false"></xref> 类型的可回收 AssemblyLoadContext 能够卸载。新程序集加载后，下一次 <xref href="XEngine.Runtime.MeshFeatures.MeshFeatureRegistry.Initialize" data-throw-if-not-resolved="false"></xref>/<xref href="XEngine.Runtime.MeshFeatures.MeshFeatureRegistry.Reinitialize" data-throw-if-not-resolved="false"></xref> 会重建 spec。
+XEngine.Runtime.MeshFeatures.MeshFeatureRegistry.PopulateDefaultSettings(XEngine.Echo.EchoObject):
+  summary: |
+    对给定复合对象调用每个 spec 的 <xref href="XEngine.Runtime.MeshFeatures.MeshFeatureSpec.PopulateDefaults(XEngine.Echo.EchoObject)" data-throw-if-not-resolved="false"></xref>。产出网格的导入器在构建默认设置块时使用。
+XEngine.Runtime.MeshFeatures.MeshFeatureRegistry.Specs:
+  summary: |
+    所有已注册的特性 spec，按插入顺序。
+XEngine.Runtime.MeshFeatures.MeshFeatureSpec:
+  summary: |
+    网格特性的注册契约。描述如何生成特性，以及其设置如何嵌入网格/模型导入器设置块。
+  remarks: |
+    具体的 <xref href="XEngine.Runtime.MeshFeatures.MeshFeatureSpec" data-throw-if-not-resolved="false"></xref> 子类由 <xref href="XEngine.Runtime.MeshFeatures.MeshFeatureRegistry" data-throw-if-not-resolved="false"></xref> 通过反射发现，且只实例化一次。递增 <xref href="XEngine.Runtime.MeshFeatures.MeshFeatureSpec.Version" data-throw-if-not-resolved="false"></xref> 会让每个网格导入器重新导入（缓存失效依托 <xref href="XEngine.Runtime.MeshFeatures.MeshFeatureRegistry.AggregateVersion" data-throw-if-not-resolved="false"></xref> 暴露的聚合版本）。
+XEngine.Runtime.MeshFeatures.MeshFeatureSpec.DisplayName:
+  summary: |
+    检视面板 UI 中显示的易读名称（例如 "Signed Distance Field"）。
+XEngine.Runtime.MeshFeatures.MeshFeatureSpec.FeatureType:
+  summary: |
+    本特性产出的运行时类型。
+XEngine.Runtime.MeshFeatures.MeshFeatureSpec.Key:
+  summary: |
+    短而稳定的键（例如 "sdf"）。用于子资产命名与设置键。
+XEngine.Runtime.MeshFeatures.MeshFeatureSpec.PopulateDefaults(XEngine.Echo.EchoObject):
+  summary: |
+    在给定的导入器设置复合对象下填充默认值。实现应在 <code>settings[Key]</code> 处写入嵌套复合对象，包含各自的配置项（含 <code>enabled</code> 标志，默认 false）。
+XEngine.Runtime.MeshFeatures.MeshFeatureSpec.TryGenerate(XEngine.Runtime.Resources.Mesh,XEngine.Echo.EchoObject):
+  summary: |
+    读取设置，判断是否生成，返回特性或 null。禁用或跳过生成时返回 null（不算错误）。
+XEngine.Runtime.MeshFeatures.MeshFeatureSpec.Version:
+  summary: |
+    生成逻辑变化时递增，强制重新导入所有网格。
+XEngine.Runtime.MeshFeatures.MeshSDF:
+  summary: |
+    网格的有符号距离场（SDF），存储为单通道浮点 3D 纹理。距离以网格本地单位度量。符号约定：内部为负，外部为正。
+  remarks: |
+    由 <xref href="XEngine.Runtime.MeshFeatures.Generation.SDFGenerator" data-throw-if-not-resolved="false"></xref> 在资产导入期间创建。导入后视为只读；要修改它，请编辑父资产的导入器设置并重新导入。
+
+    体素采样（GPU 着色器）：
+      uvw = (localPos - Bounds.Min) / (Bounds.Max - Bounds.Min);
+      distance = texture(volume, uvw).r;
+XEngine.Runtime.MeshFeatures.MeshSDF.Bounds:
+  summary: |
+    体数据覆盖的、与世界无关的包围盒，以网格本地坐标表示。
+XEngine.Runtime.MeshFeatures.MeshSDF.MaxDistance:
+  summary: |
+    生成时距离值被钳制到该值。对窄带 SDF 以及为可视化做归一化很有用。
+XEngine.Runtime.MeshFeatures.MeshSDF.Padding:
+  summary: |
+    源网格包围盒四周的额外边距，以网格本地单位表示。
+XEngine.Runtime.MeshFeatures.MeshSDF.Resolution:
+  summary: |
+    体素网格分辨率（X/Y/Z 数量）。
+XEngine.Runtime.MeshFeatures.MeshSDF.Volume:
+  summary: |
+    保存有符号距离的 Float3D 纹理，布局与 <xref href="XEngine.Runtime.MeshFeatures.MeshSDF.Resolution" data-throw-if-not-resolved="false"></xref> 一致。
+XEngine.Runtime.Navigation.INavMeshGeometryCollector:
+  summary: |
+    导航网格烘焙的可选场景几何来源。各包注册收集器，使烘焙管线不必对 Terrain（或其他高度场类型）产生编译期依赖。返回 <a href="https://learn.microsoft.com/dotnet/csharp/language-reference/builtin-types/bool">true</a> 会消费该 GameObject 并跳过默认的 MeshRenderer / MeshCollider 路径。
+XEngine.Runtime.Navigation.INavMeshTriangleSink:
+  summary: |
+    可选 NavMesh 包使用的无 Recast 三角形接收器。核心运行时不得引用 Recast 厂商类型；AI Navigation 包用其烘焙几何缓冲实现本接口。
+XEngine.Runtime.Navigation.NavMeshGeometryCollectors:
+  summary: |
+    进程级 <xref href="XEngine.Runtime.Navigation.INavMeshGeometryCollector" data-throw-if-not-resolved="false"></xref> 实现注册表。
+
+XEngine.Runtime.Profiling.ProfilerFrames:
+  summary: |
+    逐帧作用域存储：主循环每个模拟步翻转一次的固定容量双缓冲。写者仅限主线程；编辑器从主线程读取已完成缓冲（面板 OnGUI），因此除驻留表（intern table）的锁之外无需其他同步。
+XEngine.Runtime.Profiling.ProfilerFrames.BeginFrame:
+  summary: |
+    主循环中每个模拟步调用一次：发布刚记录完的帧并开始新帧。
+XEngine.Runtime.Profiling.ProfilerFrames.CompletedFrameIndex:
+  summary: |
+    最后一个已完成帧的单调索引（首次翻转前为 -1）。
+XEngine.Runtime.Profiling.ProfilerFrames.CopyCompletedFrame(XEngine.Runtime.Profiling.ProfilerFrames.Entry[],System.Int64@):
+  summary: |
+    把最后一个已完成帧的作用域复制到调用方缓冲。返回数量。
+XEngine.Runtime.Profiling.ProfilerFrames.MsPerTick:
+  summary: |
+    每个 Stopwatch tick 对应的毫秒数，用于换算记录的时间段。
+XEngine.Runtime.Profiling.ProfilerMarker:
+  summary: |
+    面向分析器层级/时间线视图的命名 CPU 埋点作用域。标记名在构造时（静态初始化期）驻留为 int id；一个被记录的作用域只是预分配表里的两个 Stopwatch 时间戳——热路径零分配。v1 只记录主线程；工作线程是后续扩展。
+XEngine.Runtime.Profiling.ProfilerMarker.Auto:
+  summary: |
+    打开一个作用域，释放返回的结构体即关闭（<code>using</code>）。
+XEngine.Runtime.Profiling.ProfilerMetricSource:
+  summary: |
+    标识单个分析器指标的生产者。
+XEngine.Runtime.Profiling.ProfilerScope:
+  summary: |
+    存活中的标记作用域；<xref href="XEngine.Runtime.Profiling.ProfilerScope.Dispose" data-throw-if-not-resolved="false"></xref> 盖上结束时间。
+XEngine.Runtime.Profiling.ProfilerTelemetryCapabilities:
+  summary: |
+    随每个分析器帧一起通告的能力。
+XEngine.Runtime.Profiling.ProfilerTelemetryCommandLine:
+  summary: |
+    解析直连 IP 的玩家开关，不解析主机名也不打开连接。
+XEngine.Runtime.Profiling.ProfilerTelemetryCommandLine.TryGetEndpoint(System.String[],System.Net.IPEndPoint@):
+  summary: |
+    查找 <code>--profiler-udp=&lt;IP:port&gt;</code> 或分离式开关值。
+XEngine.Runtime.Profiling.ProfilerTelemetryCommandLine.TryParseEndpoint(System.String,System.Net.IPEndPoint@):
+  summary: |
+    解析 IPv4 <code>address:port</code> 与方括号 IPv6 <code>[address]:port</code> 端点。
+XEngine.Runtime.Profiling.ProfilerTelemetryFrame:
+  summary: |
+    一份可移植的分析器采样。来源为 <xref href="XEngine.Runtime.Profiling.ProfilerMetricSource.Unavailable" data-throw-if-not-resolved="false"></xref> 的值为零，绝不能当作实测的平台值展示。
+XEngine.Runtime.Profiling.ProfilerTelemetryFrame.#ctor(System.Int64,System.UInt64,System.Single,System.Single,System.Int64,System.Int64,System.Int64,System.Int64,XEngine.Runtime.RHI.GraphicsBackend,XEngine.Runtime.Profiling.ProfilerTelemetryTarget,XEngine.Runtime.Profiling.ProfilerTelemetryCapabilities,XEngine.Runtime.Profiling.ProfilerMetricSource,XEngine.Runtime.Profiling.ProfilerMetricSource,XEngine.Runtime.Profiling.ProfilerMetricSource,XEngine.Runtime.Profiling.ProfilerMetricSource,XEngine.Runtime.Profiling.ProfilerMetricSource):
+  summary: |
+    一份可移植的分析器采样。来源为 <xref href="XEngine.Runtime.Profiling.ProfilerMetricSource.Unavailable" data-throw-if-not-resolved="false"></xref> 的值为零，绝不能当作实测的平台值展示。
+XEngine.Runtime.Profiling.ProfilerTelemetryProtocol:
+  summary: |
+    分析器帧的定长带版本线上格式。帧大小限制在一个数据报之内，同时约束网络内存与解析工作量；接收方同一时刻只接受一个架构版本。
+XEngine.Runtime.Profiling.ProfilerTelemetryProtocol.TryRead(System.ReadOnlySpan{System.Byte},XEngine.Runtime.Profiling.ProfilerTelemetryFrame@):
+  summary: |
+    校验并读取完整数据包。过短、超长与未知版本的数据会被拒绝。
+XEngine.Runtime.Profiling.ProfilerTelemetryProtocol.TryWrite(XEngine.Runtime.Profiling.ProfilerTelemetryFrame@,System.Span{System.Byte},System.Int32@):
+  summary: |
+    无分配地写出一个完整定长数据包。
+XEngine.Runtime.Profiling.ProfilerTelemetryPublisher:
+  summary: |
+    面向直连 IP 分析器采集的限速玩家端发布器。
+XEngine.Runtime.Profiling.ProfilerTelemetryPublisher.TryPublish:
+  summary: |
+    有界采集节奏到期时发布一帧采样。
+XEngine.Runtime.Profiling.ProfilerTelemetryReceiver:
+  summary: |
+    面向定长分析器数据报的非阻塞直连 IP 接收器。
+XEngine.Runtime.Profiling.ProfilerTelemetrySampler:
+  summary: |
+    采集可移植的玩家分析器帧。没有可移植运行时查询的指标被保留为显式的"不可用"字段，确保设备采集绝不从无关计数器编造数值。
+XEngine.Runtime.Profiling.ProfilerTelemetrySampler.Capture(System.UInt64):
+  summary: |
+    使用当前玩家的原生目标标识采集一帧。
+XEngine.Runtime.Profiling.ProfilerTelemetrySampler.Capture(System.UInt64,XEngine.Runtime.Profiling.ProfilerTelemetryTarget):
+  summary: |
+    以显式目标标识采集一帧，主要供宿主集成使用。
+XEngine.Runtime.Profiling.ProfilerTelemetrySender:
+  summary: |
+    有界分析器数据报协议的非阻塞直连 IP 发送器。发送失败只丢弃当前采样；分析绝不能拖累玩法或渲染。
+XEngine.Runtime.Profiling.ProfilerTelemetryTarget:
+  summary: |
+    标识上报分析器帧的运行时。
+XEngine.Runtime.RasterizerState.AlphaBlendFactor(XEngine.Runtime.RasterizerState.Blending):
+  summary: |
+    Alpha 通道所用的混合因子：一个状态为两个通道指定一对因子，其中依赖颜色的因子（Multiply 混合的 DstColor）会被替换为其 Alpha 对应项。D3D12 拒绝 Alpha 通道使用依赖颜色的因子，何况颜色本来也不是 alpha。
+XEngine.Runtime.RasterizerState.FillModeKind:
+  summary: |
+    三角形填充：实心光栅化（默认）或线框（编辑器调试视图）。GL 映射到 glPolygonMode，D3D12/Vulkan 映射到管线的 fill/polygon mode；不具备该能力的后端（WebGL2/WebGPU）忽略之并保持实心。
+XEngine.Runtime.RuleTile:
+  summary: |
+    依据邻居规则挑选输出瓦片。第一个匹配的规则胜出。
+XEngine.Runtime.Tilemap:
+  summary: |
+    稀疏的 32×32 单元区块。设置某个单元只会分配/弄脏对应区块。
+XEngine.Runtime.Utils.Boolean32Matrix:
+  summary: |
+    使用位运算表示 32x32 布尔矩阵，以实现高效存储与运算。每行存储为一个 uint，其中每个位代表一个列的值。
+XEngine.Runtime.Utils.Boolean32Matrix.#ctor(System.Boolean):
+  summary: |
+    创建一个新的 Boolean32Matrix，把所有值设为指定状态。
+XEngine.Runtime.Utils.Boolean32Matrix.GetColumn(System.Int32):
+  summary: |
+    以 bool 数组获取某列的全部值。
+XEngine.Runtime.Utils.Boolean32Matrix.GetRow(System.Int32):
+  summary: |
+    以 bool 数组获取某行的全部值。
+XEngine.Runtime.Utils.Boolean32Matrix.IsSymmetric:
+  summary: |
+    矩阵对称（所有位置满足 value[row,col] == value[col,row]）时返回 true。
+XEngine.Runtime.Utils.Boolean32Matrix.Item(System.Int32,System.Int32):
+  summary: |
+    获取或设置指定行、列处的值。
+XEngine.Runtime.Utils.Boolean32Matrix.MakeSymmetric:
+  summary: |
+    把上三角复制到下三角，使矩阵对称。
+XEngine.Runtime.Utils.Boolean32Matrix.SetAll(System.Boolean):
+  summary: |
+    把矩阵中的所有值设为指定值。
+XEngine.Runtime.Utils.Boolean32Matrix.SetColumn(System.Int32,System.Boolean):
+  summary: |
+    把某列的所有值设为指定值。
+XEngine.Runtime.Utils.Boolean32Matrix.SetRow(System.Int32,System.Boolean):
+  summary: |
+    把某行的所有值设为指定值。
+XEngine.Runtime.Utils.Boolean32Matrix.SetSymmetric(System.Int32,System.Int32,System.Boolean):
+  summary: |
+    在矩阵中设置对称值（同时写入 [row,col] 与 [col,row]）。
+XEngine.Runtime.Utils.TinyMathParser:
+  summary: |
+    一个可求值基本算术表达式的简单数学解析器。支持加、减、乘、除与幂运算，也支持括号和变量，并采用 C 语言的运算符优先级。
+
+    注意：忽略空白字符。变量区分大小写。变量必须在解析之前于 Variables 字典中定义。
+XEngine.Runtime.VertexFormat.GetBindingIndex(System.Byte):
+  summary: |
+    返回源流对应的紧凑后端绑定点索引。
+XEngine.Runtime.VertexFormat.GetStreamStride(System.Byte):
+  summary: |
+    返回源流的字节步长。
+XEngine.Runtime.VertexFormat.LayoutId:
+  summary: |
+    此顶点声明"内容"（语义、类型、数量、偏移、源流、步长、divisor、归一化、总大小）的驻留标识。描述相同布局的两个格式共享同一个 id，因此管线状态缓存可以用声明本身作键而不必用顶点数组对象——布局相同的网格于是可以共享 PSO。驻留采用精确内容相等（无哈希捷径），不同布局绝不冲突。
+XEngine.Runtime.VertexFormat.Size:
+  summary: |
+    所有流合计的每顶点总字节数。单流布局下即为该流的步长。
+XEngine.Runtime.VertexFormat.Streams:
+  summary: |
+    按源流升序排列的逐顶点流。绑定点索引紧凑且从零开始。
+XEngine.Runtime.VertexFormat.VertexType:
+  summary: |
+    顶点属性的分量类型。
+
+    <p>
+
+    数值与 OpenGL 的 <code>GL_BYTE</code> / <code>GL_UNSIGNED_BYTE</code> / <code>GL_SHORT</code> / <code>GL_INT</code> / <code>GL_FLOAT</code> 一致，因此 OpenGL 路径可以直接原样透传。<xref href="XEngine.Runtime.VertexFormat" data-throw-if-not-resolved="false"></xref> 构造函数中的步长逻辑已包含整数顶点数据所用的 OpenGL 无符号整型值。
+
+    </p>
+
+    <p>
+
+    其他后端不得把这些值当作原生 API 枚举——应通过 <code>VertexTypeMapper</code> 表映射（OpenGL：恒等；Vulkan/D3D12：映射到 <code>VkFormat</code> / <code>DXGI_FORMAT</code>）。在同步更新 Size 计算和任何已序列化网格数据之前，不要改动这些编号。
+
+    </p>
+
+XEngine.Runtime.Rigidbody3D.AddForce(XEngine.Vector.Float3,XEngine.Runtime.ForceMode):
+  summary: |
+    对刚体施加线性作用，具体含义由 <code class="paramref">mode</code> 解释。
+  remarks: |
+    即时模式当场改变速度并唤醒刚体；持续模式则排入力累加器，模拟在一个步结束时把它转化为速度增量，并在下一步积分——因此排队的力会在调用后的两步才反映到 <xref href="XEngine.Runtime.Rigidbody3D.LinearVelocity" data-throw-if-not-resolved="false"></xref>，而不是一步。这是内核的流水线行为，重力也以同样方式到达。非动态刚体会忽略此调用——模拟是移动它们，而不是推它们。
+XEngine.Runtime.Rigidbody3D.AddRelativeForce(XEngine.Vector.Float3,XEngine.Runtime.ForceMode):
+  summary: |
+    在本刚体的本地空间中施加力。
+XEngine.Runtime.Rigidbody3D.AddRelativeTorque(XEngine.Vector.Float3,XEngine.Runtime.ForceMode):
+  summary: |
+    在本刚体的本地空间中施加扭矩。
+XEngine.Runtime.Rigidbody3D.AddTorque(XEngine.Vector.Float3,XEngine.Runtime.ForceMode):
+  summary: |
+    对刚体施加角向作用，具体含义由 <code class="paramref">mode</code> 解释。
+  remarks: |
+    <xref href="XEngine.Runtime.Rigidbody3D.AddForce(XEngine.Vector.Float3%2cXEngine.Runtime.ForceMode)" data-throw-if-not-resolved="false"></xref> 的角向对应版本，惯量张量扮演质量在其中的角色。因此与质量无关的模式需要张量本身而非其逆，且在无法求逆时放弃——旋转被 <xref href="XEngine.Runtime.Rigidbody3D.Constraints" data-throw-if-not-resolved="false"></xref> 完全锁死的刚体正是这种情况。
+XEngine.Runtime.Rigidbody3D.AffectedByGravity:
+  summary: |
+    获取或设置一个值，指示此 Rigidbody3D 是否受重力影响。
+XEngine.Runtime.Rigidbody3D.AngularDamping:
+  summary: |
+    获取或设置此 Rigidbody3D 的角阻尼。值越大，旋转衰减越快。范围：0 到 1。
+XEngine.Runtime.Rigidbody3D.AngularDrag:
+  summary: |
+    获取或设置此 Rigidbody3D 的角阻尼。值越大，旋转衰减越快。范围：0 到 1。
+  remarks: |
+    <xref href="XEngine.Runtime.Rigidbody3D.AngularDamping" data-throw-if-not-resolved="false"></xref> 的惯用别名。
+XEngine.Runtime.Rigidbody3D.AngularSleepThreshold:
+  summary: |
+    获取或设置进入休眠的角速度阈值（弧度/秒）。
+XEngine.Runtime.Rigidbody3D.AngularVelocity:
+  summary: |
+    获取或设置此 Rigidbody3D 的角速度。
+XEngine.Runtime.Rigidbody3D.ApplyAngularImpulse(XEngine.Vector.Float3):
+  summary: |
+    对刚体施加角冲量，立即影响角速度。
+XEngine.Runtime.Rigidbody3D.ApplyImpulse(XEngine.Vector.Float3):
+  summary: |
+    对刚体施加冲量，立即影响速度。
+XEngine.Runtime.Rigidbody3D.ApplyImpulse(XEngine.Vector.Float3,XEngine.Vector.Float3):
+  summary: |
+    在指定位置施加冲量，立即影响速度。
+XEngine.Runtime.Rigidbody3D.BeginCollide:
+  summary: |
+    本刚体开始与另一刚体碰撞时触发的事件。
+XEngine.Runtime.Rigidbody3D.CenterOfMass:
+  summary: |
+    获取世界空间中的质心。
+XEngine.Runtime.Rigidbody3D.CollisionDetectionMode:
+  summary: |
+    获取或设置本刚体在一个步长内避免穿透障碍物的检测强度。
+XEngine.Runtime.Rigidbody3D.Constraints:
+  summary: |
+    获取或设置本刚体不允许沿其移动的世界空间轴。
+  remarks: |
+    冻结的轴会抵抗一切运动来源——重力、力、接触、关节以及直接赋值的速度——而不是一个与它们相互竞争的力。
+XEngine.Runtime.Rigidbody3D.ContactInfo:
+  summary: |
+    碰撞接触点的信息。
+XEngine.Runtime.Rigidbody3D.DeactivationTime:
+  summary: |
+    获取或设置去激活时间（秒）。速度在该时长内持续低于阈值时，刚体进入休眠。
+XEngine.Runtime.Rigidbody3D.Drag:
+  summary: |
+    获取或设置此 Rigidbody3D 的线性阻尼。值越大，线运动衰减越快。范围：0 到 1。
+  remarks: |
+    <xref href="XEngine.Runtime.Rigidbody3D.LinearDamping" data-throw-if-not-resolved="false"></xref> 的惯用别名。
+XEngine.Runtime.Rigidbody3D.DrawGizmos:
+  summary: |
+    为渲染及处理 GUI 辅助线（gizmo）而调用。
+XEngine.Runtime.Rigidbody3D.EnableGyroscopicForces:
+  summary: |
+    获取或设置此 Rigidbody3D 是否启用陀螺力。对具有高惯量各向异性的旋转物体（如螺旋桨）很有用。
+XEngine.Runtime.Rigidbody3D.EnableSpeculativeContacts:
+  summary: |
+    获取或设置一个值，指示是否启用预测性接触。
+  remarks: |
+    是 <xref href="XEngine.Runtime.Rigidbody3D.CollisionDetectionMode" data-throw-if-not-resolved="false"></xref> 的视图，这个开关后来演化成了它。设置它会选择 <xref href="XEngine.Runtime.CollisionDetectionMode.ContinuousSpeculative" data-throw-if-not-resolved="false"></xref>——对每个碰撞对象做扫掠——这正是该布尔值一贯的含义。
+XEngine.Runtime.Rigidbody3D.EndCollide:
+  summary: |
+    本刚体停止与另一刚体碰撞时触发的事件。
+XEngine.Runtime.Rigidbody3D.Friction:
+  summary: |
+    获取或设置此 Rigidbody3D 的摩擦力。
+XEngine.Runtime.Rigidbody3D.GetPointVelocity(XEngine.Vector.Float3):
+  summary: |
+    获取此刚体上某个世界空间点的速度。
+XEngine.Runtime.Rigidbody3D.InertiaTensor:
+  summary: |
+    获取此刚体的惯量张量（逆）。
+XEngine.Runtime.Rigidbody3D.Interpolation:
+  summary: |
+    获取或设置在固定物理步之间如何平滑 Transform。
+XEngine.Runtime.Rigidbody3D.IsActive:
+  summary: |
+    获取此 Rigidbody3D 当前是否处于激活状态（未休眠）。
+XEngine.Runtime.Rigidbody3D.IsKinematic:
+  summary: |
+    获取或设置本刚体是否由脚本而非模拟驱动。
+  remarks: |
+    <xref href="XEngine.Runtime.Rigidbody3D.MotionType" data-throw-if-not-resolved="false"></xref> 的布尔式写法，但后者有本布尔无法表达的第三种状态。清除此开关会把刚体恢复为 <xref href="Jitter2.Dynamics.MotionType.Dynamic" data-throw-if-not-resolved="false"></xref>，因此它不会把 <xref href="Jitter2.Dynamics.MotionType.Static" data-throw-if-not-resolved="false"></xref> 刚体先变成运动学再变回去——若这种区分很重要，请直接读取 <xref href="XEngine.Runtime.Rigidbody3D.MotionType" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.Rigidbody3D.IsSleeping:
+  summary: |
+    本刚体当前是否处于休眠。
+  remarks: |
+    <xref href="XEngine.Runtime.Rigidbody3D.IsActive" data-throw-if-not-resolved="false"></xref> 的反义写法。尚无模拟体的刚体读作休眠——对需要决定是否轻推它的代码而言，这是两种答案中更安全的一种。
+XEngine.Runtime.Rigidbody3D.LinearDamping:
+  summary: |
+    获取或设置此 Rigidbody3D 的线性阻尼。值越大，线运动衰减越快。范围：0 到 1。
+XEngine.Runtime.Rigidbody3D.LinearSleepThreshold:
+  summary: |
+    获取或设置进入休眠的线速度阈值。
+XEngine.Runtime.Rigidbody3D.LinearVelocity:
+  summary: |
+    获取或设置此 Rigidbody3D 的线速度。
+XEngine.Runtime.Rigidbody3D.Mass:
+  summary: |
+    获取或设置此 Rigidbody3D 的质量。
+XEngine.Runtime.Rigidbody3D.MotionType:
+  summary: |
+    本刚体如何参与模拟：<xref href="Jitter2.Dynamics.MotionType.Dynamic" data-throw-if-not-resolved="false"></xref>、<xref href="Jitter2.Dynamics.MotionType.Kinematic" data-throw-if-not-resolved="false"></xref> 或 <xref href="Jitter2.Dynamics.MotionType.Static" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.Rigidbody3D.MovePosition(XEngine.Vector.Float3):
+  summary: |
+    把刚体移动到新位置（传送）。
+XEngine.Runtime.Rigidbody3D.MoveRotation(XEngine.Vector.Quaternion):
+  summary: |
+    把刚体旋转到新朝向（传送）。
+XEngine.Runtime.Rigidbody3D.OnDisable:
+  summary: |
+    当对象被禁用或不再活动时调用。仅在 GameObject 位于场景中并变为禁用时调用。
+XEngine.Runtime.Rigidbody3D.OnEnable:
+  summary: |
+    当对象变为启用且活动时调用。仅在 GameObject 位于场景中且已启用时调用。
+XEngine.Runtime.Rigidbody3D.Position:
+  summary: |
+    获取或设置模拟位置，绕过 Transform。
+  remarks: |
+    即惯用的 <code>Rigidbody.position</code>。读取它得到的是求解器最近产生的位姿；当 <xref href="XEngine.Runtime.Rigidbody3D.Interpolation" data-throw-if-not-resolved="false"></xref> 正在平滑时，它与 <code>Transform.Position</code> 并不相同。写入它等于传送，因此会丢弃插值历史，而不是让刚体沿着一条它从未走过的路径滑行。
+XEngine.Runtime.Rigidbody3D.Restitution:
+  summary: |
+    获取或设置此 Rigidbody3D 的弹性系数（restitution）。
+XEngine.Runtime.Rigidbody3D.Rotation:
+  summary: |
+    获取或设置模拟旋转，绕过 Transform。
+  remarks: |
+    即惯用的 <code>Rigidbody.rotation</code>。为何它与读取 Transform 不同，见 <xref href="XEngine.Runtime.Rigidbody3D.Position" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.Rigidbody3D.SetActive(System.Boolean):
+  summary: |
+    设置此刚体的激活状态（唤醒或休眠）。
+  remarks: |
+    在下一步开始时生效而非立即生效，因为激活按模拟岛执行：无法只唤醒一个刚体而不唤醒它所依靠的一切。
+XEngine.Runtime.Rigidbody3D.Sleep:
+  summary: |
+    请求模拟停止跟踪本刚体，直到有东西扰动它。
+  remarks: |
+    对 <code>SetActive(false)</code> 的惯用命名。推迟到下一步生效——见 <xref href="XEngine.Runtime.Rigidbody3D.SetActive(System.Boolean)" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.Rigidbody3D.Torque:
+  summary: |
+    获取或设置此 Rigidbody3D 的扭矩。
+XEngine.Runtime.Rigidbody3D.Update:
+  summary: |
+    每帧调用。
+XEngine.Runtime.Rigidbody3D.UseGravity:
+  summary: |
+    获取或设置一个值，指示此 Rigidbody3D 是否受重力影响。
+  remarks: |
+    <xref href="XEngine.Runtime.Rigidbody3D.AffectedByGravity" data-throw-if-not-resolved="false"></xref> 的惯用别名。
+XEngine.Runtime.Rigidbody3D.Velocity:
+  summary: |
+    获取或设置此 Rigidbody3D 的线速度。
+  remarks: |
+    <xref href="XEngine.Runtime.Rigidbody3D.LinearVelocity" data-throw-if-not-resolved="false"></xref> 的惯用别名。
+XEngine.Runtime.Rigidbody3D.WakeUp:
+  summary: |
+    请求模拟恢复跟踪本刚体。
+  remarks: |
+    对 <code>SetActive(true)</code> 的惯用命名。推迟到下一步生效——见 <xref href="XEngine.Runtime.Rigidbody3D.SetActive(System.Boolean)" data-throw-if-not-resolved="false"></xref>。
+
+XEngine.Runtime.Video.FFmpegNativeLoader:
+  summary: |
+    定位并加载按 RID 随库分发的 FFmpeg 共享库，位于 <code>Libraries/{rid}/native/</code>（构建输出中复制为 <code>runtimes/{rid}/native/</code>）。每个库先用 <xref href="System.Runtime.InteropServices.NativeLibrary" data-throw-if-not-resolved="false"></xref> 预加载，使 FFmpeg.AutoGen 的 DllImport 无论操作系统搜索路径规则如何，都能解析到已加载的模块。线程安全、幂等；每个进程只加载一次。
+XEngine.Runtime.Video.FFmpegNativeLoader.EnsureLoaded:
+  summary: |
+    每个进程加载一次 FFmpeg。找不到库或其 ABI 与固定的主版本不匹配时，抛出带 <xref href="XEngine.Runtime.Video.VideoErrorCode.NativeLoadFailed" data-throw-if-not-resolved="false"></xref> 的 <xref href="XEngine.Runtime.Video.VideoException" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.Video.FFmpegNativeLoader.GetRuntimeIdentifier:
+  summary: |
+    当前平台的微软风格 RID，例如 "win-x64"、"linux-x64"、"osx-arm64"。OpenHarmony 玩家构建报告 "openharmony-&lt;arch&gt;"，使按 RID 的负载目录对齐构建管线暂存的 <code>Libraries/openharmony-{arch}/native</code> 布局，而不是基于 musl 的宿主会报告的笼统 "linux-arm64"。
+XEngine.Runtime.Video.FFmpegNativeLoader.PathEnvironmentVariable:
+  summary: |
+    环境变量覆盖，指向包含 FFmpeg 共享库的目录。
+XEngine.Runtime.Video.FFmpegNativeLoader.ProbeRootPath:
+  summary: |
+    候选目录（按探测顺序）：环境变量覆盖、标准引擎布局（应用程序旁的 <code>runtimes/{rid}/native</code>）、应用程序目录。第一个包含主库的目录胜出。
+XEngine.Runtime.Video.FFmpegNativeLoader.RootPath:
+  summary: |
+    库的加载来源目录；成功加载之前为 null。
+XEngine.Runtime.Video.FFmpegNativeLoader.TryEnsureLoaded:
+  summary: |
+    FFmpeg 库可以加载时返回 true。绝不抛异常；以与 <xref href="XEngine.Runtime.Video.FFmpegNativeLoader.EnsureLoaded" data-throw-if-not-resolved="false"></xref> 相同的方式缓存成功结果。
+XEngine.Runtime.Video.FFmpegNativeLoader.VersionInfo:
+  summary: |
+    FFmpeg 版本字符串（例如 "8.1"）；成功加载之前为 null。
+XEngine.Runtime.Video.IAudioPcmSink:
+  summary: |
+    从播放管线接收已解码、已按速度调整的音频 PCM（float32、交错、引擎采样率/声道数）。由会话的 PCM 环实现；解码器在解码工作线程上推送数据块。
+XEngine.Runtime.Video.IAudioPcmSink.Clear(System.Double):
+  summary: |
+    丢弃缓冲的 PCM 并重新锚定播放头（seek / 循环回绕）。
+XEngine.Runtime.Video.IAudioPcmSink.TryWrite(System.Single[],System.Int32,System.Double,System.Single):
+  summary: |
+    写入交错 PCM。<code class="paramref">mediaPtsSeconds</code> 是块内首帧在媒体时间轴上的时间；<code class="paramref">chunkSpeed</code> 是该块生成时的播放速度（块内每个输出秒推进 chunkSpeed× 的媒体秒）。接收器已满时返回 false——生产方应停止解码音频，直到消费方排空。
+XEngine.Runtime.Video.IVideoDecoder:
+  summary: |
+    引擎自有的抽象，把 FFmpeg 原生类型与播放会话、导入器及预览层隔离开。实现按约定单线程：一个实例只在一个线程上打开、读取、seek 和释放（由会话的解码工作线程独占）。
+XEngine.Runtime.Video.IVideoDecoder.ConfigureAudio(XEngine.Runtime.Video.IAudioPcmSink,System.Int32,System.Int32):
+  summary: |
+    启用音频输出管线：解码后的音频被转换为 <code class="paramref">targetSampleRate</code>/<code class="paramref">targetChannels</code> 的交错 float32 并写入 <code class="paramref">sink</code>。请在 <xref href="XEngine.Runtime.Video.IVideoDecoder.Open(System.String%2cSystem.Threading.CancellationToken)" data-throw-if-not-resolved="false"></xref> 之前调用。
+XEngine.Runtime.Video.IVideoDecoder.DecodeFirstFrame(System.Threading.CancellationToken):
+  summary: |
+    解码、转换为 RGBA8 并返回第一个可呈现的视频帧。供探测/导入器使用的便捷方法；播放请用 <xref href="XEngine.Runtime.Video.IVideoDecoder.DecodeNextFrame(System.Threading.CancellationToken%2cSystem.Buffers.ArrayPool%7bSystem.Byte%7d)" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.Video.IVideoDecoder.DecodeNextFrame(System.Threading.CancellationToken,System.Buffers.ArrayPool{System.Byte}):
+  summary: |
+    流式解码：返回下一个可呈现的视频帧，其像素缓冲从 <code class="paramref">pool</code> 租借（调用方 Dispose 即归还），流结束时返回 null。阻塞；取消通过解复用器中断回调中止。
+XEngine.Runtime.Video.IVideoDecoder.HasAudio:
+  summary: |
+    音频输出处于激活状态（存在音频流且已配置接收器）时为 true。
+XEngine.Runtime.Video.IVideoDecoder.Metadata:
+  summary: |
+    <xref href="XEngine.Runtime.Video.IVideoDecoder.Open(System.String%2cSystem.Threading.CancellationToken)" data-throw-if-not-resolved="false"></xref> 的探测结果。仅在成功打开之后有效。
+XEngine.Runtime.Video.IVideoDecoder.Open(System.String,System.Threading.CancellationToken):
+  summary: |
+    打开媒体并探测其流。阻塞；必须通过解复用器中断回调响应取消（同时执行无进展超时）。成功打开后，<xref href="XEngine.Runtime.Video.IVideoDecoder.Metadata" data-throw-if-not-resolved="false"></xref> 会被填充。
+XEngine.Runtime.Video.IVideoDecoder.Seek(System.Double,System.Threading.CancellationToken):
+  summary: |
+    对解复用器执行 seek（关键帧精度）并清空编解码器状态，使下一次 <xref href="XEngine.Runtime.Video.IVideoDecoder.DecodeNextFrame(System.Threading.CancellationToken%2cSystem.Buffers.ArrayPool%7bSystem.Byte%7d)" data-throw-if-not-resolved="false"></xref> 产出 <code class="paramref">seconds</code> 处及之后的帧。
+XEngine.Runtime.Video.IVideoDecoder.SetAudioSpeed(System.Single):
+  summary: |
+    音频管线保持音高的播放速度（0.5–2.0）。
+XEngine.Runtime.Video.IVideoDecoderFactory:
+  summary: |
+    在解码工作线程上创建会话的解码器。会话的 PCM 接收器与引擎音频格式随参数传入，使音频解码在 Open 之前就连接完毕。
+XEngine.Runtime.Video.PooledVideoFrame:
+  summary: |
+    解码出的 RGBA 帧，其像素缓冲从 <xref href="System.Buffers.ArrayPool%601" data-throw-if-not-resolved="false"></xref> 租借。播放会话把它们交给呈现者；接收方必须通过 <xref href="XEngine.Runtime.Video.PooledVideoFrame.Dispose" data-throw-if-not-resolved="false"></xref> 归还（丢弃迟到帧也以同样方式归还），让池保持稳态呈现路径零分配。
+XEngine.Runtime.Video.PooledVideoFrame.ByteCount:
+  summary: |
+    <xref href="XEngine.Runtime.Video.PooledVideoFrame.Data" data-throw-if-not-resolved="false"></xref> 中的有效字节数（租借数组可能更长）。
+XEngine.Runtime.Video.PooledVideoFrame.Data:
+  summary: |
+    RGBA8 像素，自顶向下，stride == Width * 4。Dispose 之前有效。
+XEngine.Runtime.Video.PooledVideoFrame.PtsSeconds:
+  summary: |
+    媒体时间轴上的呈现时间戳（秒）。
+XEngine.Runtime.Video.VideoAudioOutputMode:
+  summary: |
+    解码出的音频去向。
+XEngine.Runtime.Video.VideoAudioOutputMode.AudioSource:
+  summary: |
+    PCM 经专用 AudioSource 路由（指定的目标，或在此 GameObject 上创建的一个）。
+XEngine.Runtime.Video.VideoAudioOutputMode.None:
+  summary: |
+    静音播放（且无音频时钟）。
+XEngine.Runtime.Video.VideoClip:
+  summary: |
+    导入的视频媒体资产。由编辑器的 <code>VideoImporter</code> 从 <code>.mp4/.mov/.m4v/.webm/.mkv</code> 源文件生成。VideoClip 本身保持很小：它序列化探测元数据、一张懒解码的 PNG 封面，以及以源资产 GUID + 内容哈希寻址的源引用——绝不包含媒体字节，也绝不包含开发者机器上的绝对路径。源文件是构建会复制到 <code>Content/payload/{guid}{ext}</code> 的流式负载；播放时通过 <xref href="XEngine.Runtime.Video.VideoClip.TryGetPayloadPath(System.String%40)" data-throw-if-not-resolved="false"></xref> 解析。
+XEngine.Runtime.Video.VideoClip.CodedSize:
+  summary: |
+    编码（存储）帧尺寸——不应用旋转。
+XEngine.Runtime.Video.VideoClip.Container:
+  summary: |
+    解复用器容器名（例如 "mov,mp4,m4a,3gp,3g2,mj2"）。
+XEngine.Runtime.Video.VideoClip.ContentHash:
+  summary: |
+    源负载的 SHA-256（十六进制编码）。媒体的构建/去重标识。
+XEngine.Runtime.Video.VideoClip.Cover:
+  summary: |
+    从导入的 PNG 懒解码的封面帧（在消费者真正显示之前不占用 GPU 内存）。源无法产出首帧时为 null。
+XEngine.Runtime.Video.VideoClip.DisplaySize:
+  summary: |
+    显示尺寸——已应用采样纵横比与旋转。输出纹理以此为准。
+XEngine.Runtime.Video.VideoClip.Fps:
+  summary: |
+    平均帧率（fps）；未知时为 0。
+XEngine.Runtime.Video.VideoClip.PayloadFileName:
+  summary: |
+    构建写入 Content/payload/ 时的负载文件名。
+XEngine.Runtime.Video.VideoClip.RotationDegrees:
+  summary: |
+    归一化为 0 / 90 / 180 / 270 的旋转元数据。
+XEngine.Runtime.Video.VideoClip.SameMedia(XEngine.Runtime.Video.VideoClip):
+  summary: |
+    本剪辑与 <code class="paramref">other</code> 携带相同媒体负载时为 true。
+XEngine.Runtime.Video.VideoClip.SourceExtension:
+  summary: |
+    源文件扩展名（含点，例如 ".mp4"）。
+XEngine.Runtime.Video.VideoClip.SourceGuid:
+  summary: |
+    源媒体资产的 GUID（负载地址，跨机器稳定）。
+XEngine.Runtime.Video.VideoClip.TryGetPayloadPath(System.String@):
+  summary: |
+    解析用于解码的源媒体文件。玩家端在可执行文件旁的 <code>Content/payload/{guid}{ext}</code> 中查找；编辑器依次回退到后端当前的源文件、记录的源路径。媒体不可用时返回 false。
+XEngine.Runtime.Video.VideoErrorCode:
+  summary: |
+    视频加载、解码与播放的粗粒度失败分类。刻意保持少量：消费者依据它们分支决定重试/反馈行为，更细的诊断随 VideoException.Message 携带。
+XEngine.Runtime.Video.VideoErrorCode.AudioOutputFailed:
+  summary: |
+    音频设备或音频路由拒绝了该流。
+XEngine.Runtime.Video.VideoErrorCode.Canceled:
+  summary: |
+    操作被取消（卸载、源切换、释放）。
+XEngine.Runtime.Video.VideoErrorCode.DecodeFailed:
+  summary: |
+    解码帧失败。
+XEngine.Runtime.Video.VideoErrorCode.InvalidData:
+  summary: |
+    流数据损坏，无法解码。
+XEngine.Runtime.Video.VideoErrorCode.NativeLoadFailed:
+  summary: |
+    无法定位或加载 FFmpeg 原生库。
+XEngine.Runtime.Video.VideoErrorCode.None:
+  summary: |
+    无失败。
+XEngine.Runtime.Video.VideoErrorCode.OpenFailed:
+  summary: |
+    媒体无法打开（文件缺失、容器不受支持、连接被拒绝）。
+XEngine.Runtime.Video.VideoErrorCode.Timeout:
+  summary: |
+    打开或解码在配置的超时时间内毫无进展。
+XEngine.Runtime.Video.VideoErrorCode.UnsupportedStream:
+  summary: |
+    媒体使用了本构建无法解码的流配置。
+XEngine.Runtime.Video.VideoErrorCode.VideoStreamNotFound:
+  summary: |
+    媒体没有可解码的视频流。
+XEngine.Runtime.Video.VideoException:
+  summary: |
+    携带 <xref href="XEngine.Runtime.Video.VideoErrorCode" data-throw-if-not-resolved="false"></xref> 的异常，调用方无需解析消息文本即可按失败类别分支。
+XEngine.Runtime.Video.VideoFrame:
+  summary: |
+    描述一帧解码出的视频：8 位 RGBA 像素、自顶向下行序、紧密排列（stride == width * 4）。由 <xref href="XEngine.Runtime.Video.IVideoDecoder" data-throw-if-not-resolved="false"></xref> 产出；消费者无需进一步转换即可上传到纹理。
+XEngine.Runtime.Video.VideoFrame.Data:
+  summary: |
+    RGBA8 像素数据，自顶向下，stride == Width * 4。
+XEngine.Runtime.Video.VideoFrame.PtsSeconds:
+  summary: |
+    媒体时间轴上的呈现时间戳（秒）（无时间戳的流为 0）。
+XEngine.Runtime.Video.VideoMediaInfo:
+  summary: |
+    描述解码后流集合的探测结果。尺寸是"显示"尺寸（已应用采样纵横比；90/270 时通过交换宽高应用旋转），输出纹理应以此为准。
+XEngine.Runtime.Video.VideoMediaInfo.Audio:
+  summary: |
+    音频流；媒体无声时为 null。
+XEngine.Runtime.Video.VideoMediaInfo.CanSeek:
+  summary: |
+    解复用器可 seek 时为 true（正常的字节可寻址输入且索引存在）。
+XEngine.Runtime.Video.VideoMediaInfo.Container:
+  summary: |
+    解复用器报告的容器/协议标识（例如 "mov,mp4,m4a,3gp,3g2,mj2"、"http"）。
+XEngine.Runtime.Video.VideoMediaInfo.DurationSeconds:
+  summary: |
+    媒体总时长（秒）（格式级；回退到视频流）。
+XEngine.Runtime.Video.VideoMediaInfo.StartTimeSeconds:
+  summary: |
+    首帧的时间轴时间戳（秒）（通常为 0；某些流非零）。
+
+XEngine.Runtime.Video.VideoPcmRing:
+  summary: |
+    连接解码工作线程与音频设备回调的有界 PCM 环（按模块计划约 500ms 媒体）。同时兼任会话的主时钟：播放头跟踪设备将消费的下一帧的媒体时间，因此媒体时钟精确按音频消费速率推进——环被饿死时立即冻结（不会出现静音时钟漂移）。
+
+    块携带其首帧的媒体时间戳（解码器把播放速度烘焙进映射）；播放头在块内按块速度插值。
+XEngine.Runtime.Video.VideoPcmRing.#ctor(System.Int32,System.Int32,System.Double):
+  params:
+    capacitySeconds: |
+      输出 PCM 的环时长（秒）（按计划为 0.5）。
+XEngine.Runtime.Video.VideoPcmRing.BufferedFrames:
+  summary: |
+    设备可用的缓冲帧数。
+XEngine.Runtime.Video.VideoPcmRing.Clear(System.Double):
+  summary: |
+    丢弃缓冲的 PCM 并重新锚定播放头（seek / 循环回绕）。
+XEngine.Runtime.Video.VideoPcmRing.PlayheadMediaSeconds:
+  summary: |
+    设备将消费的下一帧的媒体时间——音频主时钟读数。仅在 PCM 真正交付给调用方时推进。
+XEngine.Runtime.Video.VideoPcmRing.Read(System.Single[],System.Int32):
+  summary: |
+    设备回调：最多把 <code class="paramref">frames</code> 帧消费到 <code class="paramref">destination</code> 中，并推进播放头。返回实际交付的帧数；0 表示饥饿（调用方播放静音，时钟冻结）。
+XEngine.Runtime.Video.VideoPcmRing.TryWrite(System.Single[],System.Int32,System.Double,System.Single):
+  summary: |
+    写入交错 PCM。<code class="paramref">mediaPtsSeconds</code> 是块内首帧在媒体时间轴上的时间；<code class="paramref">chunkSpeed</code> 是该块生成时的播放速度（块内每个输出秒推进 chunkSpeed× 的媒体秒）。接收器已满时返回 false——生产方应停止解码音频，直到消费方排空。
+XEngine.Runtime.Video.VideoPlaybackSession:
+  summary: |
+    面向单个视频源的播放引擎：状态机、有界帧队列、XTask 驱动的解码工作线程、媒体时钟、seek 与循环。会话独占一个 <xref href="XEngine.Runtime.Video.IVideoDecoder" data-throw-if-not-resolved="false"></xref>（通过解码器工厂在解码线程上创建），并在每次 <xref href="XEngine.Runtime.Video.VideoPlaybackSession.Pump" data-throw-if-not-resolved="false"></xref> tick 时通过 <xref href="XEngine.Runtime.Video.VideoPlaybackSession.FramePresented" data-throw-if-not-resolved="false"></xref> 呈现帧——所有者（VideoPlayer 组件 / 预览会话）在主线程驱动泵，并在回调内消费帧（会话随后立即释放该帧）。
+
+    线程模型：控制 API（Prepare/Play/Pause/Stop/Seek/Pump）在主线程调用；解码工作线程是拥有解码器的线程池纤程。迟到的结果按会话代次丢弃：Stop/Seek 会提升代次并排空队列，因此过期帧绝不会呈现。
+
+    媒体时钟：启用音频主时钟（<xref href="XEngine.Runtime.Video.VideoPlaybackSession.EnableAudioClock(System.Int32%2cSystem.Int32)" data-throw-if-not-resolved="false"></xref>）且媒体带音频时，时钟取 PCM 环的消费位置；否则使用按 <xref href="XEngine.Runtime.Video.VideoPlaybackSession.PlaybackSpeed" data-throw-if-not-resolved="false"></xref> 缩放的单调实时时钟（忽略 TimeScale）。
+XEngine.Runtime.Video.VideoPlaybackSession.#ctor(XEngine.Runtime.Video.IVideoDecoderFactory,System.Func{System.Double},System.Buffers.ArrayPool{System.Byte}):
+  summary: |
+    测试/预览接缝：可插拔解码器（用于确定性测试的假解码器）。
+XEngine.Runtime.Video.VideoPlaybackSession.CurrentTimeSeconds:
+  summary: |
+    当前的媒体时间轴位置（秒）（暂停/缓冲时冻结）。
+XEngine.Runtime.Video.VideoPlaybackSession.Diagnostics:
+  summary: |
+    供诊断浮层与回归检查使用的即时计数器。
+XEngine.Runtime.Video.VideoPlaybackSession.DisableAudioClock:
+  summary: |
+    音频时钟回退（设备故障）：放弃 PCM 环；会话改用实时时钟并保持静音。
+XEngine.Runtime.Video.VideoPlaybackSession.DurationSeconds:
+  summary: |
+    媒体总时长（秒）（未准备时为 0）。
+XEngine.Runtime.Video.VideoPlaybackSession.EnableAudioClock(System.Int32,System.Int32):
+  summary: |
+    启用音频主时钟：解码出的 PCM 进入会话自有的环，媒体时钟跟随音频消费位置。请在 PrepareAsync 之前用引擎音频设备的采样率/声道数（AudioContext.SampleRate/Channels）调用。
+XEngine.Runtime.Video.VideoPlaybackSession.FramePresented:
+  summary: |
+    由 <xref href="XEngine.Runtime.Video.VideoPlaybackSession.Pump" data-throw-if-not-resolved="false"></xref> 触发，携带一帧到期待呈现的帧。回调必须在返回之前消费（上传/复制）该帧——会话随后会将其释放。
+XEngine.Runtime.Video.VideoPlaybackSession.FrameQueueCapacity:
+  summary: |
+    有界视频帧队列大小（模块计划：初始 4 帧）。
+XEngine.Runtime.Video.VideoPlaybackSession.HasAudioClock:
+  summary: |
+    音频主时钟已启用且媒体带音频时为 true。
+XEngine.Runtime.Video.VideoPlaybackSession.IsLooping:
+  summary: |
+    为 true 时，播放到结尾会跳回开头并继续播放。
+XEngine.Runtime.Video.VideoPlaybackSession.Metadata:
+  summary: |
+    探测元数据；准备到达 <xref href="XEngine.Runtime.Video.VideoPlaybackState.Ready" data-throw-if-not-resolved="false"></xref> 后有效。
+XEngine.Runtime.Video.VideoPlaybackSession.Play:
+  summary: |
+    开始（或恢复）呈现。播放期间的重复调用会合并；Ended 之后再播放会把解码器倒回并从头重新开始。
+XEngine.Runtime.Video.VideoPlaybackSession.PlaybackEnded:
+  summary: |
+    非循环播放到达媒体结尾时触发一次。
+XEngine.Runtime.Video.VideoPlaybackSession.PlaybackFailed:
+  summary: |
+    终态失败时触发；会话转入 <xref href="XEngine.Runtime.Video.VideoPlaybackState.Error" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.Video.VideoPlaybackSession.PlaybackSpeed:
+  summary: |
+    按模块计划为 0.5–2.0；会重置时钟基准，使变速绝不跳时间。
+XEngine.Runtime.Video.VideoPlaybackSession.PrepareAsync(System.String,System.Threading.CancellationToken):
+  summary: |
+    在解码工作线程上打开源并预热帧队列。在已准备好另一源的情况下再次准备会执行完整源切换（工作线程排空后关闭前一个解码器）。对在途源的重复准备会并入正在进行的准备。
+XEngine.Runtime.Video.VideoPlaybackSession.Pump:
+  summary: |
+    一次呈现 tick：对照媒体时钟呈现 PTS 到期的帧、丢弃迟到帧、处理缓冲饥饿与流结束/循环。由所有者的主线程循环调用（或测试中注入时钟调用）。
+XEngine.Runtime.Video.VideoPlaybackSession.QueuedFrameCount:
+  summary: |
+    当前排队的帧数（测试/诊断面板用）。
+XEngine.Runtime.Video.VideoPlaybackSession.ReadPcm(System.Single[],System.Int32):
+  summary: |
+    设备回调辅助：从会话环中排空已交付的 PCM。
+XEngine.Runtime.Video.VideoPlaybackSession.SeekAsync(System.Double,System.Threading.CancellationToken):
+  summary: |
+    seek 到媒体时间轴的 <code class="paramref">seconds</code> 处。连续的 seek 相互替换：只有最新的请求执行，更早的等待任务以取消状态完成（代次失效）。
+XEngine.Runtime.Video.VideoPlaybackSession.Snapshot:
+  summary: |
+    播放诊断计数器的快照。
+XEngine.Runtime.Video.VideoPlaybackSession.StateChanged:
+  summary: |
+    状态每次变化时触发（可能在解码工作线程上触发）。
+XEngine.Runtime.Video.VideoPlaybackSession.Stop:
+  summary: |
+    停止播放并重置到起始位置。媒体保持已准备状态：下一次 <xref href="XEngine.Runtime.Video.VideoPlaybackSession.Play" data-throw-if-not-resolved="false"></xref> 无需重新打开即可再次开始（与常见视频播放器的行为对齐）。
+XEngine.Runtime.Video.VideoPlaybackState:
+  summary: |
+    播放会话状态机：<code>Idle → Preparing → Ready → Playing/Paused/Buffering/Seeking → Ended</code>，外加 <xref href="XEngine.Runtime.Video.VideoPlaybackState.Error" data-throw-if-not-resolved="false"></xref> 与 <xref href="XEngine.Runtime.Video.VideoPlaybackState.Disposed" data-throw-if-not-resolved="false"></xref> 两个终态。
+XEngine.Runtime.Video.VideoPlaybackState.Buffering:
+  summary: |
+    帧队列饥饿；媒体时钟冻结直到数据到达（N3 中由音频时钟驱动）。
+XEngine.Runtime.Video.VideoPlaybackState.Disposed:
+  summary: |
+    会话已被释放。
+XEngine.Runtime.Video.VideoPlaybackState.Ended:
+  summary: |
+    媒体播放到结尾（循环会话回到 Playing）。
+XEngine.Runtime.Video.VideoPlaybackState.Error:
+  summary: |
+    终态失败；详情见会话的错误事件。
+XEngine.Runtime.Video.VideoPlaybackState.Idle:
+  summary: |
+    未加载媒体。
+XEngine.Runtime.Video.VideoPlaybackState.Paused:
+  summary: |
+    播放挂起；媒体时钟冻结。
+XEngine.Runtime.Video.VideoPlaybackState.Playing:
+  summary: |
+    对照媒体时钟呈现帧。
+XEngine.Runtime.Video.VideoPlaybackState.Preparing:
+  summary: |
+    打开/探测源并预热帧队列。
+XEngine.Runtime.Video.VideoPlaybackState.Ready:
+  summary: |
+    媒体就绪；海报帧可用；停在起始位置。
+XEngine.Runtime.Video.VideoPlaybackState.Seeking:
+  summary: |
+    一次 seek 正在进行；旧代次的帧被丢弃。
+XEngine.Runtime.Video.VideoPlayer:
+  summary: |
+    包装 <xref href="XEngine.Runtime.Video.VideoPlaybackSession" data-throw-if-not-resolved="false"></xref> 的场景组件：播放 VideoClip 或 URL，并把帧呈现到纹理、渲染纹理或渲染器的材质属性。播放运行在会话的解码工作线程上；本组件在 <xref href="XEngine.Runtime.Video.VideoPlayer.Update" data-throw-if-not-resolved="false"></xref> 中驱动呈现，并在主线程上传已呈现的帧。每个播放器独占一个会话（播放器之间不共享状态）。
+XEngine.Runtime.Video.VideoPlayer.Clip:
+  summary: |
+    导入的媒体资产（<xref href="XEngine.Runtime.Video.VideoPlayer.Source" data-throw-if-not-resolved="false"></xref> 为 Clip 时使用）。
+XEngine.Runtime.Video.VideoPlayer.Ended:
+  summary: |
+    非循环播放到达结尾时触发一次。
+XEngine.Runtime.Video.VideoPlayer.Length:
+  summary: |
+    媒体时长（秒）（未准备时为 0）。
+XEngine.Runtime.Video.VideoPlayer.Mute:
+  summary: |
+    静音音频输出，但不改动 <xref href="XEngine.Runtime.Video.VideoPlayer.Volume" data-throw-if-not-resolved="false"></xref>。
+XEngine.Runtime.Video.VideoPlayer.OnDisable:
+  summary: |
+    当对象被禁用或不再活动时调用。仅在 GameObject 位于场景中并变为禁用时调用。
+XEngine.Runtime.Video.VideoPlayer.OnDispose:
+  summary: |
+    当 MonoBehaviour 将被销毁时调用。这是对 EngineObject.OnDispose() 的重写，同时也作为虚生命周期方法暴露。
+XEngine.Runtime.Video.VideoPlayer.OnEnable:
+  summary: |
+    当对象变为启用且活动时调用。仅在 GameObject 位于场景中且已启用时调用。
+XEngine.Runtime.Video.VideoPlayer.Play:
+  summary: |
+    开始播放；空闲时自动准备会话。
+XEngine.Runtime.Video.VideoPlayer.PlaybackFailed:
+  summary: |
+    终态播放失败时触发，携带错误码与诊断消息。
+XEngine.Runtime.Video.VideoPlayer.PrepareAsync(System.Threading.CancellationToken):
+  summary: |
+    准备当前源（打开媒体、预热队列）。Play 也会自动准备。
+XEngine.Runtime.Video.VideoPlayer.SeekAsync(System.Double,System.Threading.CancellationToken):
+  summary: |
+    seek 到 <code class="paramref">seconds</code>（媒体时间）。播放状态保持不变。
+XEngine.Runtime.Video.VideoPlayer.StateChanged:
+  summary: |
+    播放状态每次变化时触发。
+XEngine.Runtime.Video.VideoPlayer.TargetAudioSource:
+  summary: |
+    <xref href="XEngine.Runtime.Video.VideoAudioOutputMode.AudioSource" data-throw-if-not-resolved="false"></xref> 模式使用的音频源；未设置时会自动创建。
+XEngine.Runtime.Video.VideoPlayer.TargetRenderTexture:
+  summary: |
+    <xref href="XEngine.Runtime.Video.VideoRenderMode.RenderTexture" data-throw-if-not-resolved="false"></xref> 模式下接收帧的渲染纹理。
+XEngine.Runtime.Video.VideoPlayer.TargetRenderer:
+  summary: |
+    <xref href="XEngine.Runtime.Video.VideoRenderMode.MaterialOverride" data-throw-if-not-resolved="false"></xref> 模式下材质属性接收帧的渲染器。
+XEngine.Runtime.Video.VideoPlayer.TargetTexture:
+  summary: |
+    <xref href="XEngine.Runtime.Video.VideoRenderMode.TextureOnly" data-throw-if-not-resolved="false"></xref> 模式下接收帧的外部纹理。
+XEngine.Runtime.Video.VideoPlayer.Texture:
+  summary: |
+    最近一帧上传到的纹理（首帧之前为 null）。
+XEngine.Runtime.Video.VideoPlayer.Time:
+  summary: |
+    当前媒体时间（秒）。
+XEngine.Runtime.Video.VideoPlayer.Update:
+  summary: |
+    每帧调用。
+XEngine.Runtime.Video.VideoPlayer.Url:
+  summary: |
+    原始媒体 URL/文件路径（<xref href="XEngine.Runtime.Video.VideoPlayer.Source" data-throw-if-not-resolved="false"></xref> 为 Url 时使用）。
+XEngine.Runtime.Video.VideoPlayer.Volume:
+  summary: |
+    应用到音频输出源的音量（0–1）。
+XEngine.Runtime.Video.VideoRenderMode:
+  summary: |
+    解码视频帧的呈现方式。
+XEngine.Runtime.Video.VideoRenderMode.MaterialOverride:
+  summary: |
+    帧上传到绑定目标渲染器材质属性的内部纹理。
+XEngine.Runtime.Video.VideoRenderMode.RenderTexture:
+  summary: |
+    帧上传到 <xref href="XEngine.Runtime.Video.VideoPlayer.TargetRenderTexture" data-throw-if-not-resolved="false"></xref>.MainTexture。
+XEngine.Runtime.Video.VideoRenderMode.TextureOnly:
+  summary: |
+    帧上传到引擎创建的 Texture2D（见 <xref href="XEngine.Runtime.Video.VideoPlayer.Texture" data-throw-if-not-resolved="false"></xref>）。
+XEngine.Runtime.Video.VideoSource:
+  summary: |
+    在导入的 <xref href="XEngine.Runtime.Video.VideoClip" data-throw-if-not-resolved="false"></xref> 资产与原始 URL 源之间选择。
+XEngine.Runtime.Video.VideoStreamInfo.Codec:
+  summary: |
+    解码器名称（例如 "h264"、"vp9"）。
+XEngine.Runtime.Video.VideoStreamInfo.DisplaySize:
+  summary: |
+    应用旋转后的显示尺寸：旋转 ±90 时交换 Width/Height。
+XEngine.Runtime.Video.VideoStreamInfo.Fps:
+  summary: |
+    平均帧率（帧/秒）；未知时为 0。
+XEngine.Runtime.Video.VideoStreamInfo.Height:
+  summary: |
+    显示高度（像素）（不应用旋转）。
+XEngine.Runtime.Video.VideoStreamInfo.Profile:
+  summary: |
+    编解码器 profile 字符串（有上报时）。
+XEngine.Runtime.Video.VideoStreamInfo.RotationDegrees:
+  summary: |
+    旋转元数据（度），归一化为 0 / 90 / 180 / 270 之一（缺省为 0）。
+XEngine.Runtime.Video.VideoStreamInfo.SampleAspectNum:
+  summary: |
+    采样（像素）纵横比的分子/分母；方形时为 1/1。
+XEngine.Runtime.Video.VideoStreamInfo.Width:
+  summary: |
+    显示宽度（像素）：按采样纵横比校正后的存储宽度（不应用旋转）。

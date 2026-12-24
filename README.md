@@ -24,6 +24,14 @@
 
 <div align="center"><sub>XEngine Editor V1.2.0f2 · Vulkan backend · 2D action project with Spine 3.8 skeletal animation and virtual controls</sub></div>
 
+<img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="A full-scale 3D level open in the XEngine editor" />
+
+<div align="center"><sub>A full-scale 3D level open in the editor over Vulkan: real-time GI, terrain, vegetation and LODs, with per-object Inspector authoring.</sub></div>
+
+<img src="docs/readme/render-alignment.png" width="100%" alt="Ground materials before and after the rendering alignment pass" />
+
+<div align="center"><sub>Rendering alignment audit: ground materials before vs after the fix, in D3D12 Full and Scene-view preview — pixel-level audits keep the Standard Render Pipeline honest.</sub></div>
+
 ---
 
 ## 🎮 What is XEngine
@@ -131,6 +139,9 @@ XEngine.sln                            # abbreviated — open it for the full pr
 
 ## 🚀 Getting started
 
+**Documentation** — usage guides, the editor manual and the API reference live at
+<https://flameskydexive.github.io/XEngine/> (Chinese).
+
 - [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) and a GPU with Vulkan,
   D3D12 or OpenGL 4.1+ support (IDE: Visual Studio 17.8+, VS Code or Rider)
 
@@ -139,11 +150,6 @@ dotnet restore XEngine.sln
 dotnet build XEngine.sln -c Debug
 dotnet run --project XEngine.Editor                 # or: --graphics=vulkan|d3d12|opengl
 ```
-
-On macOS with Homebrew's `vulkan-loader` and `molten-vk` installed, run
-`sh Tools/run-editor-vulkan-macos.sh` from the repository root to build the editor and open
-the built-in project picker with Vulkan. Append `--project "/path/to/project"` to open a project
-directly. Build and session logs are written to `Build/Logs/vulkan-*.log`.
 
 **Connect an AI agent** — point any MCP client at the offline host (`xengine-cli`), or start the
 editor with `--serve` to expose the runtime tools as well. Skills in `cli/skills/` document each

@@ -24,6 +24,14 @@
 
 <div align="center"><sub>XEngine 编辑器 V1.2.0f2 · Vulkan 后端 · 基于 Spine 3.8 骨骼动画与虚拟手柄的 2D 动作示例工程</sub></div>
 
+<img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="XEngine 编辑器中打开的大型 3D 关卡" />
+
+<div align="center"><sub>编辑器中的完整 3D 关卡（Vulkan）：实时 GI、地形、植被与 LOD，Inspector 逐对象编辑。</sub></div>
+
+<img src="docs/readme/render-alignment.png" width="100%" alt="地面材质渲染对齐前后的对比" />
+
+<div align="center"><sub>渲染对齐审计：地面材质修复前后对比（D3D12 Full 与 Scene 视图预览）——像素级审计让 Standard Render Pipeline 始终可信。</sub></div>
+
 ---
 
 ## 🎮 XEngine 是什么
@@ -126,6 +134,8 @@ XEngine.sln                            # 缩略图 —— 打开可见完整工�
 
 ## 🚀 快速开始
 
+**官方文档** —— 使用指南、编辑器手册与 API 参考见 <https://flameskydexive.github.io/XEngine/>。
+
 - [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) 与支持 Vulkan、D3D12 或
   OpenGL 4.1+ 的 GPU（IDE：Visual Studio 17.8+、VS Code 或 Rider）
 
@@ -134,10 +144,6 @@ dotnet restore XEngine.sln
 dotnet build XEngine.sln -c Debug
 dotnet run --project XEngine.Editor                 # 或：--graphics=vulkan|d3d12|opengl
 ```
-
-在 macOS 上，安装了 Homebrew 的 `vulkan-loader` 和 `molten-vk` 后，可在仓库根目录运行
-`sh Tools/run-editor-vulkan-macos.sh`。脚本会编译编辑器并通过 Vulkan 打开内置项目选择器。
-追加 `--project "/项目路径"` 可直接打开项目。构建和运行日志保存在 `Build/Logs/vulkan-*.log`。
 
 **接入 AI Agent** —— 把任意 MCP 客户端指向离线 Host（`xengine-cli`），或以 `--serve` 启动编辑器
 同时开放运行时工具。`cli/skills/` 记录了每个工作流。NuGet 依赖来自 nuget.org；配套库以源码形式
