@@ -24,6 +24,14 @@
 
 <div align="center"><sub>XEngine 编辑器 V1.2.0f2 · Vulkan 后端 · 基于 Spine 3.8 骨骼动画与虚拟手柄的 2D 动作示例工程</sub></div>
 
+<img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="XEngine 编辑器中打开的大型 3D 关卡" />
+
+<div align="center"><sub>编辑器中的完整 3D 关卡（Vulkan）：实时 GI、地形、植被与 LOD，Inspector 逐对象编辑。</sub></div>
+
+<img src="docs/readme/render-alignment.png" width="100%" alt="地面材质渲染对齐前后的对比" />
+
+<div align="center"><sub>渲染对齐审计：地面材质修复前后对比（D3D12 Full 与 Scene 视图预览）——像素级审计让 Standard Render Pipeline 始终可信。</sub></div>
+
 ---
 
 ## 🎮 XEngine 是什么
@@ -88,11 +96,6 @@ public class Spinner : MonoBehaviour
 |:-:|:-:|
 | <img src="docs/readme/animator-window.jpg" width="100%" alt="Animator 窗口与场景、Game、Inspector 停靠" /> | <img src="docs/readme/device-simulator.png" width="100%" alt="编辑器内设备模拟器" /> |
 | Animator 状态机与 Scene、Game、Hierarchy、Inspector 停靠。 | 真机分辨率预览带安全区；在偏好设置或 `--graphics=vulkan\|d3d12\|opengl` 切换后端。 |
-
-| 编辑器中的完整 3D 关卡 | 渲染对齐审计 |
-|:-:|:-:|
-| <img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="XEngine 编辑器中打开的大型 3D 关卡" /> | <img src="docs/readme/render-alignment.png" width="100%" alt="地面材质渲染对齐前后的对比" /> |
-| 编辑器中打开的大型 3D 关卡（Vulkan）：实时 GI、地形、植被与 LOD，右侧 Inspector 逐对象编辑。 | 地面材质渲染对齐前后的对比（D3D12 Full 与 Scene 视图预览）——像素级审计让 Standard Render Pipeline 始终可信。 |
 
 ## 🌍 平台支持
 

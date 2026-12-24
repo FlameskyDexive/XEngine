@@ -24,6 +24,14 @@
 
 <div align="center"><sub>XEngine Editor V1.2.0f2 · Vulkan backend · 2D action project with Spine 3.8 skeletal animation and virtual controls</sub></div>
 
+<img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="A full-scale 3D level open in the XEngine editor" />
+
+<div align="center"><sub>A full-scale 3D level open in the editor over Vulkan: real-time GI, terrain, vegetation and LODs, with per-object Inspector authoring.</sub></div>
+
+<img src="docs/readme/render-alignment.png" width="100%" alt="Ground materials before and after the rendering alignment pass" />
+
+<div align="center"><sub>Rendering alignment audit: ground materials before vs after the fix, in D3D12 Full and Scene-view preview — pixel-level audits keep the Standard Render Pipeline honest.</sub></div>
+
 ---
 
 ## 🎮 What is XEngine
@@ -93,11 +101,6 @@ across 4,200 C# files and 38 built-in packages. Full module inventory: **[docs/f
 |:-:|:-:|
 | <img src="docs/readme/animator-window.jpg" width="100%" alt="Animator window docked with scene, game and inspector views" /> | <img src="docs/readme/device-simulator.png" width="100%" alt="In-editor device simulator" /> |
 | Animator state machine docked with Scene, Game, Hierarchy and Inspector. | Real-device-resolution preview with safe area; pick a backend in Preferences or `--graphics=vulkan\|d3d12\|opengl`. |
-
-| Full-scale 3D scene in the editor | Rendering alignment audit |
-|:-:|:-:|
-| <img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="A full-scale 3D level open in the XEngine editor" /> | <img src="docs/readme/render-alignment.png" width="100%" alt="Ground materials before and after the rendering alignment pass" /> |
-| A full-scale 3D level open in the editor over Vulkan: real-time GI, terrain, vegetation, LODs and per-object inspector authoring. | Ground materials before vs after a rendering alignment pass, in D3D12 Full and Scene-view preview — pixel-level audits keep the Standard Render Pipeline honest. |
 
 ## 🌍 Platform support
 
