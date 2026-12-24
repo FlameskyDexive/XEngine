@@ -31,22 +31,26 @@ internal sealed class UIRenderTree
     public IReadOnlyList<UIRenderItem> Items => _items;
     public int Count => _items.Count;
 
-    public void AppendNodes(List<CanvasRenderNode> destination)
+    public void AppendNodes(List<CanvasRenderNode> destination, Camera? visibilityCamera = null)
     {
         for (int i = 0; i < _items.Count; i++)
         {
             UIRenderItem item = _items[i];
+            if (visibilityCamera != null && Scene.RenderCollectFilter?.Invoke(item.Owner.GameObject, visibilityCamera) == false)
+                continue;
             item.Node.RefreshSubmission(item.Mesh, item.Material, item.Model,
                 item.SortKey, item.Surface, item.ClipState);
             destination.Add(item.Node);
         }
     }
 
-    public void AppendNodes(List<IRenderable> destination)
+    public void AppendNodes(List<IRenderable> destination, Camera? visibilityCamera = null)
     {
         for (int i = 0; i < _items.Count; i++)
         {
             UIRenderItem item = _items[i];
+            if (visibilityCamera != null && Scene.RenderCollectFilter?.Invoke(item.Owner.GameObject, visibilityCamera) == false)
+                continue;
             item.Node.RefreshSubmission(item.Mesh, item.Material, item.Model,
                 item.SortKey, item.Surface, item.ClipState);
             destination.Add(item.Node);
