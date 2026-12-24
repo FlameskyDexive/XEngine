@@ -1,18 +1,34 @@
-# xengine-cli 与 MCP
+# xengine 与 MCP
 
-`xengine-cli` 是引擎自带的 AI 工具层：同一个二进制既提供**一次性命令**，也以
-**MCP over stdio** 方式向 AI agent 暴露整套类型化工具面。人可以直接敲命令，agent 可以通过
-MCP 调用同样的能力。
+用 `xengine` 创建、打开和操作工程。旧脚本可以继续调用 `xengine-cli`。编辑器和 CLI 都支持独立启动。
 
-## 两种连接模式
+## 快速开始
 
-| 模式 | 启动方式 | 适用场景 |
-|---|---|---|
-| **离线 Host** | `xengine-cli serve` | 无需引擎运行：直接读写 `.scene`/`.meta`/日志/代码文件 |
-| **编辑器内服务** | `XEngine.Editor --serve` | 驱动**运行中**的编辑器：运行时状态、日志、Play 模式、实时场景 |
+```bash
+xengine create MoonDemo --open
+cd MoonDemo
+xengine status
+xengine scene-list
+xengine command runtime_state
+xengine play
+xengine screenshot
+xengine stop
+xengine close
+```
 
-两种模式暴露的工具面不同：离线 Host 擅长资产与场景的结构化编辑；`--serve` 额外开放
-`runtime_state` / `runtime_logs` / `runtime_playmode` / `runtime_live_scene` 等运行时工具。
+在已有工程根目录或子目录运行 `xengine open` 即可打开或复用编辑器。工程外可以用 `xengine open ./MoonDemo` 或 `xengine open ./MoonDemo/MoonDemo.xengine`。通用命令可用 `-p`、`--project` 或 `--project-path` 指定目标。省略路径时优先采用环境变量 `XENGINE_PROJECT_ROOT`，再向上查找最近的工程。
+
+`xengine command` 列出可用工具，`xengine tool describe 名称` 查看参数，`xengine command 名称` 调用工具。查询编译和导入状态用 `xengine status`。有未保存修改时，关闭和重启会保留现场。
+
+## MCP 连接
+
+| 启动方式 | 行为 |
+|---|---|
+| `xengine serve --editor-mode auto` | 客户端连接时启动或复用编辑器 |
+| `xengine serve --editor-mode attach` | 仅连接已有编辑器 |
+| `xengine serve` | 离线文件工具 |
+
+旧版 `XEngine.Editor --serve` 继续支持 stdio。旧代理占用工程时，请先保存并正常退出，再运行 `xengine open`。不要删除工程锁。
 
 ## 版本（edition）
 
@@ -27,14 +43,11 @@ MCP 调用同样的能力。
 ## 游戏开发常用命令
 
 ```bash
-xengine-cli doctor                  # 环境自检
-xengine-cli game-init --create-project --editor <XEngine.Editor.exe>   # 创建项目
-xengine-cli scene-list --project <p>            # 场景与层级
-xengine-cli scene-object-create --project <p> … # 创建/修改对象
-xengine-cli asset-search --project <p> …        # 资产检索
-xengine-cli build --project <p>                 # 无头构建
-xengine-cli run-headless --project <p>          # 运行构建产物
-xengine-cli package-search / package-install    # 包管理
+xengine doctor
+xengine command runtime_logs '{}'
+xengine asset-search
+xengine build --output ./Builds
+xengine run-headless --player "$PLAYER"
 ```
 
 完整的命令面见引擎仓库 `cli/skills/README.md` 的工具总表。
@@ -42,9 +55,9 @@ xengine-cli package-search / package-install    # 包管理
 ## Agent 脚手架（harness）
 
 创建游戏工程时会自动种入 agent 脚手架；已有工程可用
-`xengine-cli harness-install / harness-status / harness-upgrade` 管理：
+`xengine harness upgrade --dry-run` 管理：
 
-- `.mcp.json` —— 离线 Host（及可选的实时 `xengine-live` 服务）的 MCP 接线；
+- `.mcp.json` —— 注册统一的 `xengine` 服务；
 - `AGENTS.md` —— 工程级 agent 指南（Echo 资产格式、操作日志、AssetBundle 收集规则等）；
 - `.xengine/harness/skills/` —— 与工程匹配的创作技能文档；
 - `.xengine/harness.json` —— 版本与来源记录。

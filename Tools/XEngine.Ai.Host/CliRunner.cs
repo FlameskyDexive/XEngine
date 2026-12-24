@@ -22,6 +22,10 @@ internal static class CliRunner
         var sw = Stopwatch.StartNew();
         try
         {
+            string name = command == HostCommand.BuildProject ? "build_project" :
+                JsonNamingPolicy.SnakeCaseLower.ConvertName(toolName);
+            using var gate = command == HostCommand.HarnessUpgrade && args.Contains("--dry-run")
+                ? null : await ToolRouter.GuardWriteAsync(services.GetRequiredService<ProjectDescriptor>(), name, CancellationToken.None);
             object result = await InvokeCommand(command, args, services);
             JsonOutput.Write(result);
             TelemetrySink.EmitOk(toolName, sw.ElapsedMilliseconds);
@@ -307,7 +311,8 @@ internal static class CliRunner
                     "xengine-cli.script-delete", GetOptionalOption(args, "--intent"), GetRequiredOption(args, "--idempotency-key"))).ConfigureAwait(false),
             HostCommand.ScriptApplyEdits => await ScriptApplyEditsAsync(args, services).ConfigureAwait(false),
             HostCommand.BuildProject => await BuildRunner.BuildAsync(
-                GetRequiredOption(args, "--editor"),
+                GetOptionalOption(args, "--editor") ?? new EditorOptions(
+                    services.GetRequiredService<ProjectDescriptor>().ProjectRoot, EngineRoot: GetOptionalOption(args, "--engine-root")).ResolveEditor(),
                 services.GetRequiredService<ProjectDescriptor>().ProjectRoot,
                 GetRequiredOption(args, "--output"),
                 GetOptionalOption(args, "--build-profile"),

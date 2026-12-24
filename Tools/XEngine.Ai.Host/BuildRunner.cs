@@ -37,6 +37,8 @@ internal static class BuildRunner
         string? platform = null,
         CancellationToken cancellationToken = default)
     {
+        if (ProjectGate.Occupied(projectRoot))
+            throw new EditorFailure("PROJECT_BUSY", "build", "Save and close the editor before building.");
         string args = BuildArguments(projectRoot, outputDir, buildProfile, platform);
         return await RunAsync(editorExe, args, "build", outputDir, cancellationToken);
     }
@@ -202,12 +204,12 @@ internal static class BuildRunner
         process.Start();
 
         // Read both streams fully (prevents deadlock when the child fills its stdout/stderr pipe).
-        string stdout = await process.StandardOutput.ReadToEndAsync(cancellationToken);
-        string stderr = await process.StandardError.ReadToEndAsync(cancellationToken);
+        var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
         await process.WaitForExitAsync(cancellationToken);
         sw.Stop();
 
-        string combined = stdout + "\n" + stderr;
+        string combined = await stdout + "\n" + await stderr;
         string tail = combined.Length > TailBytes ? combined[(combined.Length - TailBytes)..] : combined;
 
         return new ProcessRunResult(

@@ -4,7 +4,7 @@ namespace XEngine.Ai.Host;
 
 /// <summary>
 /// Parsed Host options. <c>--project</c> selects the target XEngine project root; falls back to
-/// the <c>XENGINE_PROJECT_ROOT</c> env var, then the current directory (XMcp pattern).
+/// the <c>XENGINE_PROJECT_ROOT</c> env var, then the nearest project containing the working directory.
 /// <c>--edition</c> pins the tool surface (<c>engine-dev</c> | <c>user</c>); omitted/`auto` means
 /// the Program resolves it from the project layout via <see cref="AiEditionDetector.Detect"/>.
 /// </summary>
@@ -40,15 +40,34 @@ internal sealed record HostOptions(string ProjectRoot, AiEdition? Edition = null
                 throw new ArgumentException("--project requires a project path argument.");
             }
 
-            projectRoot = args[index + 1];
+            if (string.IsNullOrWhiteSpace(args[index + 1]) || args[index + 1].StartsWith("--", StringComparison.Ordinal))
+                throw new ArgumentException("--project requires a project path argument.");
+            // Project-local launchers may append their bound root after the user's arguments.
+            // Compare actual targets, retaining the first path for command-specific validation.
+            string path = args[index + 1];
+            if (projectRoot != null && ProjectIdentity.ResolveRoot(projectRoot) != ProjectIdentity.ResolveRoot(path))
+                throw new ArgumentException("Conflicting --project paths. Specify only one project.");
+            projectRoot ??= path;
             // Keep scanning: --edition may appear after --project.
             ++index;
         }
 
         projectRoot ??= Environment.GetEnvironmentVariable("XENGINE_PROJECT_ROOT");
-        projectRoot ??= Environment.CurrentDirectory;
+        if (string.IsNullOrWhiteSpace(projectRoot)) projectRoot = FindContainingProject(Environment.CurrentDirectory);
 
         return new HostOptions(Path.GetFullPath(projectRoot), edition);
+    }
+
+    private static string FindContainingProject(string cwd)
+    {
+        // Search ancestors only. Never pick a sibling or an unrelated open editor.
+        var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = 0 };
+        for (var dir = new DirectoryInfo(cwd); dir != null; dir = dir.Parent)
+        {
+            if (dir.EnumerateFiles("*.xengine", options).Any()) return dir.FullName;
+            if (File.Exists(Path.Combine(dir.FullName, "XEngine.sln"))) break;
+        }
+        return cwd;
     }
 }
 
@@ -58,6 +77,7 @@ internal sealed record HostOptions(string ProjectRoot, AiEdition? Edition = null
 /// </summary>
 internal enum HostCommand
 {
+    EditorCli,
     Serve,
     Health,
     Inspect,
@@ -198,7 +218,63 @@ internal enum HostCommand
 
 internal static class HostCommandParser
 {
-    public static HostCommand Parse(IReadOnlyList<string> args)
+    // Expand terminal shortcuts before parsing. They share the same project checks,
+    // cancellation, edition filtering and tools as their long forms.
+    public static string[] ExpandShortcuts(string[] args)
+    {
+        args = Array.ConvertAll(args, a => a == "--project-path" ? "--project" : a);
+        int index = CommandIndex(args);
+        if (index < 0) return args;
+        string verb = args[index];
+        string? next = args.ElementAtOrDefault(index + 1);
+        bool positional = next != null && !next.StartsWith('-');
+        string[] expanded = verb switch
+        {
+            "open" or "create" or "close" or "info" => ["project", verb],
+            "projects" => ["project"],
+            "status" or "attach" or "wait" or "restart" or "logs" or "screenshot" => ["editor", verb],
+            "play" when next is not ("enter" or "exit") => ["play", "enter"],
+            "stop" => ["play", "exit"],
+            "command" when positional => ["tool", "call"],
+            "command" or "list" => ["tool", "list"],
+            "harness" when positional => ["harness-" + next],
+            _ => [verb]
+        };
+        int skip = verb == "harness" && positional ? 2 : 1;
+        string[] result = [.. args[..index], .. expanded, .. args[(index + skip)..]];
+        if (expanded[0] is "project" or "editor" or "play")
+        {
+            // A path after options is still a target. Never silently fall back to the
+            // current directory when the caller named another project.
+            int pathIndex = -1;
+            for (int i = index + 2; i < result.Length; i++)
+            {
+                if (result[i] is "--open" or "--focus" or "--dry-run" or "--json") continue;
+                if (result[i].StartsWith('-'))
+                {
+                    if (result[i] is not ("--project" or "-p" or "--under" or "--edition" or "--engine-root" or
+                        "--editor" or "--graphics" or "--wait" or "--state" or "--if-dirty" or "--editor-mode" or
+                        "--timeout" or "--idempotency-key" or "--intent" or "--args" or "--args-file"))
+                        throw new EditorFailure(AiError.Codes.InvalidArguments, "parse", $"Unknown option '{result[i]}'. See xengine --help.");
+                    if (++i >= result.Length || result[i].StartsWith("--"))
+                        throw new EditorFailure(AiError.Codes.InvalidArguments, "parse", $"Missing value for {result[i - 1]}.");
+                    continue;
+                }
+                if (pathIndex >= 0) throw new EditorFailure(AiError.Codes.InvalidArguments, "parse", "Specify a single project path.");
+                pathIndex = i;
+            }
+            if (pathIndex >= 0)
+            {
+                string option = result[index + 1] == "list" ? "--under" : "--project";
+                result = [.. result[..pathIndex], option, .. result[pathIndex..]];
+            }
+        }
+        if (verb == "command" && positional && result.Length > index + 3 && !result[index + 3].StartsWith('-'))
+            result = [.. result[..(index + 3)], "--args", .. result[(index + 3)..]];
+        return result;
+    }
+
+    public static int CommandIndex(IReadOnlyList<string> args)
     {
         for (int index = 0; index < args.Count; ++index)
         {
@@ -207,6 +283,7 @@ internal static class HostCommandParser
             if (string.Equals(args[index], "--project", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(args[index], "-p", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(args[index], "--edition", StringComparison.OrdinalIgnoreCase)
+                || args[index] is "--editor" or "--graphics" or "--wait" or "--state" or "--timeout" or "--editor-mode"
                 || string.Equals(args[index], "--engine-root", StringComparison.OrdinalIgnoreCase))
             {
                 ++index;
@@ -218,8 +295,19 @@ internal static class HostCommandParser
                 continue;
             }
 
+            return index;
+        }
+        return -1;
+    }
+
+    public static HostCommand Parse(IReadOnlyList<string> args)
+    {
+        int index = CommandIndex(args);
+        if (index >= 0)
+        {
             return args[index].ToLowerInvariant() switch
             {
+                "project" or "tool" or "play" or "editor" => HostCommand.EditorCli,
                 "serve" => HostCommand.Serve,
                 "health" => HostCommand.Health,
                 "inspect" => HostCommand.Inspect,
@@ -354,7 +442,7 @@ internal static class HostCommandParser
                 "harness-status" => HostCommand.HarnessStatus,
                 "harness-upgrade" => HostCommand.HarnessUpgrade,
                 "three-authoring" => HostCommand.ThreeAuthoring,
-                _ => throw new ArgumentException($"Unknown xengine-cli command: {args[index]}"),
+                _ => throw new ArgumentException($"Unknown xengine command: {args[index]}"),
             };
         }
 

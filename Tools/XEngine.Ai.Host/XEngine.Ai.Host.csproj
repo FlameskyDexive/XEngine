@@ -62,6 +62,7 @@
          .scene/.prefab/.asset files directly from their on-disk tag trees WITHOUT depending on the
          engine — keeping the CLI Host engine-agnostic. -->
     <ProjectReference Include="..\..\ThirdParty\Echo\Echo\Echo.csproj" />
+    <Compile Include="../../XEngine.Editor/Projects/ProjectEngineVersion.cs" Link="ProjectEngineVersion.cs" />
     <!-- Shared pure Echo metadata contract; no XEngine.Runtime assembly dependency. -->
     <Compile Include="..\..\XEngine.Runtime\AssetImporting\ModelMeshOptimizationPolicy.cs" Link="ModelMeshOptimizationPolicy.cs" />
     <!-- Provenance layer (engine-agnostic, depends only on Echo): the scene-write tools (B2) emit
@@ -116,4 +117,13 @@
     <Compile Include="..\..\Packages\com.xengine.2d.psdimporter\Editor\PsdPlugin\**\*.cs" Link="PsdPlugin\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <!-- Keep the apphost's embedded xengine-cli.dll path and existing launchers compatible. -->
+  <Target Name="BuildXEngineCommand" AfterTargets="Build" Condition="'$(UseAppHost)' == 'true'">
+    <Copy SourceFiles="$(TargetDir)$(AssemblyName)$(_NativeExecutableExtension)"
+          DestinationFiles="$(TargetDir)xengine$(_NativeExecutableExtension)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishXEngineCommand" AfterTargets="Publish" Condition="'$(UseAppHost)' == 'true'">
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName)$(_NativeExecutableExtension)"
+          DestinationFiles="$(PublishDir)xengine$(_NativeExecutableExtension)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

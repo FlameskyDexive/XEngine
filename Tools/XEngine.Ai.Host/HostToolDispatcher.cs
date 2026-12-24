@@ -24,6 +24,10 @@ internal sealed class HostToolDispatcher : WorkflowToolDispatcher
     {
         var project = _services.GetRequiredService<ProjectDescriptor>();
 
+        if (tool.StartsWith("runtime_", StringComparison.Ordinal))
+            return await _services.GetRequiredService<ToolRouter>().RunCliAsync(tool,
+                arguments.Deserialize<Dictionary<string, JsonElement>>() ?? new(), cancellationToken);
+        using var gate = await ToolRouter.GuardWriteAsync(project, tool, cancellationToken);
         switch (tool)
         {
             case "build_project":

@@ -44,6 +44,8 @@ public static class Program
     public static bool RefreshAssetsMode { get; private set; }
 
     /// <summary>When set, starts the in-process MCP server for live editor inspection.</summary>
+    public static bool Ipc { get; private set; }
+    public static bool AllowEval { get; private set; }
     public static bool Serve { get; private set; }
 
     /// <summary>Successful Metal toolchain probe details, logged after the editor log starts.</summary>
@@ -234,9 +236,11 @@ public static class Program
         (["--hub-info"], (_) => HubInfo = true, 0,
             "Prints engine version/protocol/capabilities as JSON and exits (XHub capability probe)"),
 
-        (["--hub-command"], (_) => HubCommand = true, 0,
+        (["--project-command", "--hub-command"], (_) => HubCommand = true, 0,
             "Reads one JSON request from stdin, executes it, reports NDJSON events on stdout, exits"),
 
+        (["--ipc"], (_) => Ipc = true, 0, "Enable local project IPC."),
+        (["--allow-eval"], (_) => AllowEval = true, 0, "Enable runtime_eval on local IPC."),
         (["--serve"], (_) => Serve = true, 0,
             "Starts the in-process MCP server for live editor inspection"),
 
@@ -768,6 +772,7 @@ public static class Program
                 arg.Equals("-help", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("-h", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--hub-info", StringComparison.OrdinalIgnoreCase) ||
+                arg.Equals("--project-command", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--hub-command", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--refresh-assets", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--buildmode", StringComparison.OrdinalIgnoreCase) ||
@@ -822,8 +827,14 @@ public static class Program
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetConsoleWindow();
 
+    [DllImport("libc")]
+    private static extern int setsid();
+
     public static void Main(string[] args)
     {
+        // A CLI-launched GUI owns its process group. Leave legacy stdio and build jobs alone.
+        if (!OperatingSystem.IsWindows() && Array.IndexOf(args, "--ipc") >= 0)
+            _ = setsid();
         BundledDotnet.Configure();
         RegisterMiniAudioExResolver();
 

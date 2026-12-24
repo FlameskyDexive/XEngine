@@ -38,6 +38,16 @@ public static class ScriptAssemblyManager
     /// <summary>True while a watcher-triggered background compile is running (Unity's
     /// isCompiling): blocks Play-mode entry and shows the compiling progress card.</summary>
     public static bool IsCompiling => _isCompiling;
+    internal static string? LastCompileError { get; private set; }
+    private static string CompileError(ScriptCompiler.CompileResult result)
+    {
+        string text = string.IsNullOrWhiteSpace(result.Errors) ? result.Output : result.Errors;
+        if (string.IsNullOrWhiteSpace(text)) return "Compilation failed. See Logs/Editor.log.";
+        return text.Length > 4096 ? text[^4096..] : text;
+    }
+
+    private static long _reloadRequestedAt;
+    internal static bool IsReloadPending => _pendingHotReload;
 
     private static AssemblyLoadContext? s_scriptContext;
     private static readonly List<Assembly> s_scriptAssemblies = [];
@@ -75,6 +85,15 @@ public static class ScriptAssemblyManager
         // before the blocking save/unload/GC/restore sequence runs.
         if (_pendingHotReload)
         {
+            if (EditorApplication.Instance?.Ipc?.PrepareReload() == false)
+            {
+                if (Environment.TickCount64 - _reloadRequestedAt < 10000) return;
+                _pendingHotReload = false;
+                LastCompileError = "An editor tool did not finish during reload. Save the script again after it completes.";
+                Runtime.Debug.LogError(LastCompileError);
+                GUI.Popups.BusyDialog.Close();
+                return;
+            }
             _pendingHotReload = false;
             try
             {
@@ -111,6 +130,7 @@ public static class ScriptAssemblyManager
 
             var result = _pendingResult.Value;
             _pendingResult = null;
+            LastCompileError = result.Success ? null : CompileError(result);
             _isCompiling = false;
             _restartDeferred = false;
             Core.Progress.EditorProgress.Finish(_updateCompileProgress, success: result.Success);
@@ -139,6 +159,7 @@ public static class ScriptAssemblyManager
                     // Show the busy dialog and defer the blocking reload to the next frame so it
                     // gets presented first (Unity's "Reloading…" phase; the GC loop pumps OS
                     // messages so the window stays movable throughout).
+                    _reloadRequestedAt = Environment.TickCount64;
                     _pendingHotReload = true;
                     GUI.Popups.BusyDialog.Show(Loc.Get("progress.reload.title"));
                     return;
@@ -167,7 +188,7 @@ public static class ScriptAssemblyManager
         // Only compile when the editor window is focused (don't spam while user is editing
         // externally). A --serve launch is driven by an agent over MCP and may stay unfocused or
         // minimized forever, so the focus gate would postpone its recompiles indefinitely.
-        if (!Window.IsFocused && !Program.Serve) return;
+        if (!Window.IsFocused && !Program.Serve && EditorApplication.Instance?.Ipc == null) return;
 
         // Only compile when not Playing
         if (Application.IsPlaying) return;
@@ -267,6 +288,7 @@ public static class ScriptAssemblyManager
     {
         if (_startupLoadState == StartupLoadState.Idle)
         {
+            LastCompileError = null;
             if (!ScriptCompiler.IsCompilationStale(project))
             {
                 Core.StartupTrace.Time("Scripts.LoadAssemblies", () => LoadAssembliesCore(project));
@@ -322,6 +344,7 @@ public static class ScriptAssemblyManager
             {
                 // Historical failure behavior: log and keep editing without script assemblies —
                 // LoadAssembliesCore would re-run the same compile synchronously otherwise.
+                LastCompileError = result.HasValue ? CompileError(result.Value) : "Startup compilation failed";
                 Runtime.Debug.LogError($"[ScriptAssemblyManager] Startup compilation failed: {result?.Errors}");
             }
             return true;

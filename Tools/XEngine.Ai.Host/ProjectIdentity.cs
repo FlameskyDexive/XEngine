@@ -14,9 +14,12 @@ internal static class ProjectIdentity
     public static ProjectDescriptor Inspect(string projectRoot)
     {
         string normalizedRoot = NormalizeRoot(projectRoot);
-        string engineVersion = ReadEngineVersion(normalizedRoot);
+        // The marker version is the legacy journal key (often 0.0.1). ProjectVersion
+        // records the actual editor release, which can change without changing that key.
+        string markerVersion = ReadEngineVersion(normalizedRoot);
+        string engineVersion = XEngine.Editor.Projects.ProjectEngineVersion.Read(normalizedRoot) ?? markerVersion;
         string? solutionPath = FindSolution(normalizedRoot);
-        string fingerprint = ComputeFingerprint(normalizedRoot, engineVersion);
+        string fingerprint = ComputeFingerprint(normalizedRoot, markerVersion);
 
         return new ProjectDescriptor(
             ProjectId: fingerprint[..16],
@@ -27,19 +30,43 @@ internal static class ProjectIdentity
             Fingerprint: fingerprint);
     }
 
-    public static string NormalizeRoot(string projectRoot)
+    // Also used before creation, when the target directory may not yet exist.
+    internal static string ResolveRoot(string projectRoot)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
 
-        string fullPath = Path.GetFullPath(projectRoot)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string fullPath = EditorInstance.PhysicalPath(projectRoot);
+        if (File.Exists(fullPath) && fullPath.EndsWith(".xengine", StringComparison.OrdinalIgnoreCase))
+            fullPath = Path.GetDirectoryName(fullPath)!;
+        return fullPath;
+    }
 
+    public static string NormalizeRoot(string projectRoot)
+    {
+        string fullPath = ResolveRoot(projectRoot);
         if (!Directory.Exists(fullPath))
         {
             throw new DirectoryNotFoundException($"Project directory not found: {fullPath}");
         }
 
         return fullPath;
+    }
+
+    public static ProjectDescriptor RequireProject(string path)
+    {
+        var project = Inspect(path);
+        string root = project.ProjectRoot;
+        var markers = Directory.GetFiles(root, "*.xengine");
+        if (markers.Length != 1 || project.EngineVersion == "unknown" ||
+            new[] { "Assets", "ProjectSettings", "Packages" }.Any(d => !Directory.Exists(Path.Combine(root, d))))
+            throw new ArgumentException($"Expected one XEngine marker and Assets, ProjectSettings, Packages in '{root}'.");
+        using var doc = JsonDocument.Parse(File.ReadAllText(markers[0]));
+        if (new FileInfo(markers[0]).LinkTarget != null ||
+            !doc.RootElement.TryGetProperty("version", out var version) || string.IsNullOrWhiteSpace(version.GetString()) ||
+            !doc.RootElement.TryGetProperty("engine", out var engine) || engine.GetString() != "XEngine" ||
+            !doc.RootElement.TryGetProperty("name", out var name) || string.IsNullOrWhiteSpace(name.GetString()))
+            throw new ArgumentException($"Invalid XEngine project marker in '{root}'.");
+        return project;
     }
 
     public static string ComputeFingerprint(string normalizedRoot, string? engineVersion)

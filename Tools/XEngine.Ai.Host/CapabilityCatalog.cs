@@ -18,6 +18,9 @@ internal sealed class CapabilityCatalog
     private readonly ProjectDescriptor _project;
     private readonly AiEdition _edition;
     private readonly Assembly _toolsAssembly;
+    private readonly bool _offline;
+    public CapabilityCatalog(ProjectDescriptor project, AiEdition edition, EditorOptions options)
+        : this(project, edition) => _offline = options.Mode == "off";
 
     public CapabilityCatalog(ProjectDescriptor project) : this(project, AiEdition.EngineDev) { }
 
@@ -37,10 +40,19 @@ internal sealed class CapabilityCatalog
         // Reflect only the tool types visible to THIS edition (same filter the MCP registration
         // uses), so the snapshot can't advertise tools the server never registered.
         CapabilityToolDescriptor[] tools = ReflectTools(ToolTypeCatalog.Collect(_toolsAssembly, _edition));
-        // ★ P2-6: append the static runtime_* descriptors (in-process tools the Host can't reflect)
-        // so the AI knows they exist and that they require a running editor. All runtime_* tools are
-        // game-dev surface → visible in every edition.
-        tools = tools.Concat(RuntimeToolDescriptors()).OrderBy(t => t.Name, StringComparer.Ordinal).ToArray();
+        if (_offline)
+            tools = tools.Where(t => !ToolRouter.Controls.IsControl(t.Name)).ToArray();
+        var probe = _offline ? new HealthService.Probe(null, []) : HealthService.ProbeAsync(_project).GetAwaiter().GetResult();
+        var available = probe.Tools.ToDictionary(t => t.Name, StringComparer.Ordinal);
+        var live = RuntimeToolNames.Union(available.Keys, StringComparer.Ordinal).Select(name =>
+        {
+            var (group, risk) = MetadataFor(name);
+            bool registered = available.TryGetValue(name, out var tool);
+            return new CapabilityToolDescriptor(name, group, tool?.Description ?? "Requires a running editor and the corresponding package.",
+                risk, true, false, true, name == "runtime_eval", ProtocolConstants.CurrentVersion, registered,
+                registered && probe.Instance != null && ToolRouter.Callable(probe.Instance, name));
+        });
+        tools = tools.Concat(live).OrderBy(t => t.Name, StringComparer.Ordinal).ToArray();
 
         CapabilityPackDescriptor[] packs = BuildPacks(tools);
 
@@ -131,25 +143,14 @@ internal sealed class CapabilityCatalog
         "runtime_vfx_state", "runtime_vfx_preview",
     };
 
-    private static IEnumerable<CapabilityToolDescriptor> RuntimeToolDescriptors() =>
-        RuntimeToolNames.Select(name =>
-        {
-            (string group, RiskLevel risk) = MetadataFor(name);
-            return new CapabilityToolDescriptor(
-                Name: name,
-                Group: group,
-                Description: "In-process only (editor --serve). Touches live engine state — requires a running editor.",
-                RiskLevel: risk,
-                RequiresEngine: true,
-                SupportsDryRun: false,
-                SupportsCancel: false,
-                MayReloadScripts: name == "runtime_eval",
-                Version: HostVersion);
-        });
-
     /// <summary>Group + risk classification by tool name prefix. New tools default to misc/ReadOnly.</summary>
-    private static (string group, RiskLevel risk) MetadataFor(string name)
+    internal static (string group, RiskLevel risk) MetadataFor(string name)
     {
+        if (name is "tool_call" or "runtime_eval") return ("editor", RiskLevel.ProcessControl);
+        if (name is "harness_upgrade" or "harness_install") return ("harness", RiskLevel.SafeWrite);
+        if (name is "project_open" or "project_close") return ("editor", RiskLevel.ProcessControl);
+        if (name is "runtime_state" or "runtime_stats" or "runtime_logs" or "runtime_live_scene" or "runtime_health")
+            return ("runtime", RiskLevel.ReadOnly);
         if (name == "game_inspect") return ("game", RiskLevel.ReadOnly);
         if (name == "game_init" || name == "game_assemble" || name == "game_verify" || name == "game_package")
             return ("game", RiskLevel.SafeWrite);

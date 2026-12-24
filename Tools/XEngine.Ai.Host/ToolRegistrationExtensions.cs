@@ -27,12 +27,13 @@ internal static class ToolRegistrationExtensions
             {
                 if (method.GetCustomAttribute<McpServerToolAttribute>() is null) continue;
 
-                builder.Services.AddSingleton((Func<IServiceProvider, McpServerTool>)(method.IsStatic
+                Func<IServiceProvider, McpServerTool> factory = method.IsStatic
                     ? services => McpServerTool.Create(method, options: new McpServerToolCreateOptions { Services = services })
                     : services => McpServerTool.Create(
                         method,
                         _ => ActivatorUtilities.CreateInstance(services, toolType),
-                        new McpServerToolCreateOptions { Services = services })));
+                        new McpServerToolCreateOptions { Services = services });
+                builder.Services.AddKeyedSingleton<McpServerTool>("offline", (sp, _) => factory(sp));
             }
         }
 
