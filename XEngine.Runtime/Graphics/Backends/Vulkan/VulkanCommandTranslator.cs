@@ -1579,6 +1579,27 @@ internal sealed unsafe class VulkanCommandTranslator
         if (sourceImage.Image.Handle == destinationImage.Image.Handle)
             throw new InvalidOperationException("Vulkan depth framebuffer blit source and destination textures must differ.");
 
+        int width = srcWidth - srcX;
+        int height = srcHeight - srcY;
+        bool directCopy = false;
+        // Preserve the original blit path unless a Windows D24 image actually fell
+        // back to D32. D32S8 can support transfers without supporting BLIT_DST.
+        if (OperatingSystem.IsWindows() &&
+            (sourceImage.Format != VulkanFormats.ToVkFormat(sourceImage.EngineFormat) ||
+             destinationImage.Format != VulkanFormats.ToVkFormat(destinationImage.EngineFormat)))
+        {
+            if (sourceImage.SampleCount != destinationImage.SampleCount)
+                throw new NotSupportedException("Vulkan depth copies require matching sample counts.");
+            directCopy = width == dstWidth - dstX && height == dstHeight - dstY;
+            if (!directCopy)
+            {
+                const FormatFeatureFlags blit = FormatFeatureFlags.BlitSrcBit | FormatFeatureFlags.BlitDstBit;
+                _device.Vk.GetPhysicalDeviceFormatProperties(_device.PhysicalDevice, sourceImage.Format, out FormatProperties properties);
+                if (sourceImage.IsMultisampled || (properties.OptimalTilingFeatures & blit) != blit)
+                    throw new NotSupportedException($"Vulkan cannot scale or flip depth images with format {sourceImage.Format} and {sourceImage.SampleCount} samples.");
+            }
+        }
+
         ImageLayout sourceLayout = sourceImage.Layout;
         ImageLayout destinationLayout = destinationImage.Layout;
         GetDepthLayoutSynchronization(sourceLayout, out AccessFlags sourceAccess, out PipelineStageFlags sourceStage);
@@ -1617,32 +1638,30 @@ internal sealed unsafe class VulkanCommandTranslator
             2,
             barriers);
 
-        var blit = new ImageBlit
+        var depth = new ImageSubresourceLayers { AspectMask = ImageAspectFlags.DepthBit, LayerCount = 1 };
+        if (directCopy)
         {
-            SrcSubresource = new ImageSubresourceLayers
+            var copy = new ImageCopy
             {
-                AspectMask = ImageAspectFlags.DepthBit,
-                LayerCount = 1,
-            },
-            DstSubresource = new ImageSubresourceLayers
-            {
-                AspectMask = ImageAspectFlags.DepthBit,
-                LayerCount = 1,
-            },
-        };
-        blit.SrcOffsets[0] = new Offset3D(srcX, srcY, 0);
-        blit.SrcOffsets[1] = new Offset3D(srcWidth, srcHeight, 1);
-        blit.DstOffsets[0] = new Offset3D(dstX, dstY, 0);
-        blit.DstOffsets[1] = new Offset3D(dstWidth, dstHeight, 1);
-        _device.Vk.CmdBlitImage(
-            vkCmd,
-            sourceImage.Image,
-            ImageLayout.TransferSrcOptimal,
-            destinationImage.Image,
-            ImageLayout.TransferDstOptimal,
-            1,
-            &blit,
-            Filter.Nearest);
+                SrcSubresource = depth,
+                DstSubresource = depth,
+                SrcOffset = new Offset3D(Math.Min(srcX, srcWidth), Math.Min(srcY, srcHeight), 0),
+                DstOffset = new Offset3D(Math.Min(dstX, dstWidth), Math.Min(dstY, dstHeight), 0),
+                Extent = new Extent3D((uint)Math.Abs(width), (uint)Math.Abs(height), 1),
+            };
+            _device.Vk.CmdCopyImage(vkCmd, sourceImage.Image, ImageLayout.TransferSrcOptimal,
+                destinationImage.Image, ImageLayout.TransferDstOptimal, 1, &copy);
+        }
+        else
+        {
+            var blit = new ImageBlit { SrcSubresource = depth, DstSubresource = depth };
+            blit.SrcOffsets[0] = new Offset3D(srcX, srcY, 0);
+            blit.SrcOffsets[1] = new Offset3D(srcWidth, srcHeight, 1);
+            blit.DstOffsets[0] = new Offset3D(dstX, dstY, 0);
+            blit.DstOffsets[1] = new Offset3D(dstWidth, dstHeight, 1);
+            _device.Vk.CmdBlitImage(vkCmd, sourceImage.Image, ImageLayout.TransferSrcOptimal,
+                destinationImage.Image, ImageLayout.TransferDstOptimal, 1, &blit, Filter.Nearest);
+        }
 
         barriers[0] = CreateMipBarrier(
             sourceImage.Image,
@@ -2448,6 +2467,29 @@ internal sealed unsafe class VulkanCommandTranslator
         _ => BufferUsageFlags.TransferDstBit,
     };
 
+    private Format ResolveWindowsDepth24Format(Format requested, ImageUsageFlags usage, SampleCountFlags samples)
+    {
+        // Both 24-bit formats are optional. Some drivers accept vkCreateImage for
+        // unsupported formats and fault only when a shader samples the image.
+        bool Supports(Format candidate)
+        {
+            Result result = _device.Vk.GetPhysicalDeviceImageFormatProperties(
+                _device.PhysicalDevice, candidate, ImageType.Type2D, ImageTiling.Optimal,
+                usage, 0, out ImageFormatProperties properties);
+            if (result == Result.ErrorFormatNotSupported)
+                return false;
+            VulkanGraphicsDevice.Check(result, "vkGetPhysicalDeviceImageFormatProperties");
+            return (properties.SampleCounts & samples) != 0;
+        }
+
+        if (Supports(requested))
+            return requested;
+        Format fallback = requested == Format.D24UnormS8Uint ? Format.D32SfloatS8Uint : Format.D32Sfloat;
+        if (Supports(fallback))
+            return fallback;
+        throw new NotSupportedException($"Vulkan has no compatible depth format for {requested} with {samples} and usage {usage}.");
+    }
+
     private void AllocateTexture2D(VkCommandBuffer vkCmd, GraphicsTexture tex, int mip, uint width, uint height, ReadOnlySpan<byte> data)
     {
         if (tex.Handle == 0 || !_device.Images.TryGetValue(tex.Handle, out VkImageResource? res))
@@ -2483,10 +2525,7 @@ internal sealed unsafe class VulkanCommandTranslator
             return;
         }
 
-        if (res.Image.Handle != 0)
-            _submissionTransientImages!.Add(res.CloneForRetirement());
-
-        Format format = VulkanFormats.ToVkFormat(tex.ImageFormat);
+        Format requestedFormat = VulkanFormats.ToVkFormat(tex.ImageFormat);
         uint sampleCount = tex.SampleCount < 1 ? 1 : tex.SampleCount;
         // A multisample image is a render target only: exactly one mip level, never uploaded to,
         // never sampled — it is resolved into a single-sample image first.
@@ -2498,13 +2537,22 @@ internal sealed unsafe class VulkanCommandTranslator
             if (data.Length > 0)
                 throw new NotSupportedException("Vulkan multisample textures cannot be uploaded to; resolve into a single-sample texture instead.");
         }
-        ImageUsageFlags usage = VulkanFormats.IsDepth(tex.ImageFormat)
+        bool isDepth = VulkanFormats.IsDepth(tex.ImageFormat);
+        ImageUsageFlags usage = isDepth
             ? ImageUsageFlags.DepthStencilAttachmentBit | ImageUsageFlags.SampledBit |
               ImageUsageFlags.TransferSrcBit | ImageUsageFlags.TransferDstBit
             : compressed
                 ? ImageUsageFlags.SampledBit | ImageUsageFlags.TransferSrcBit | ImageUsageFlags.TransferDstBit
             : ImageUsageFlags.ColorAttachmentBit | ImageUsageFlags.SampledBit |
               ImageUsageFlags.TransferSrcBit | ImageUsageFlags.TransferDstBit;
+
+        SampleCountFlags samples = VulkanFormats.ToSampleCount(sampleCount);
+        Format format = OperatingSystem.IsWindows() && requestedFormat is Format.X8D24UnormPack32 or Format.D24UnormS8Uint
+            ? ResolveWindowsDepth24Format(requestedFormat, usage, samples)
+            : requestedFormat;
+
+        if (res.Image.Handle != 0)
+            _submissionTransientImages!.Add(res.CloneForRetirement());
 
         var imageInfo = new ImageCreateInfo
         {
@@ -2514,7 +2562,7 @@ internal sealed unsafe class VulkanCommandTranslator
             Extent = new Extent3D(width, height, 1),
             MipLevels = mipLevels,
             ArrayLayers = 1,
-            Samples = VulkanFormats.ToSampleCount(sampleCount),
+            Samples = samples,
             Tiling = ImageTiling.Optimal,
             Usage = usage,
             SharingMode = SharingMode.Exclusive,
@@ -2538,7 +2586,7 @@ internal sealed unsafe class VulkanCommandTranslator
 
         // res.View is bound for shader sampling (SRV); Vulkan forbids combining DepthBit | StencilBit
         // on a sampled ImageView. Framebuffer attachments build their own view with VulkanFormats.AspectFor.
-        ImageAspectFlags aspect = VulkanFormats.IsDepth(tex.ImageFormat)
+        ImageAspectFlags aspect = isDepth
             ? ImageAspectFlags.DepthBit
             : ImageAspectFlags.ColorBit;
         var viewInfo = new ImageViewCreateInfo
@@ -2607,7 +2655,8 @@ internal sealed unsafe class VulkanCommandTranslator
                 Image = res.Image,
                 SubresourceRange = new ImageSubresourceRange
                 {
-                    AspectMask = aspect,
+                    // The D32S8 fallback transitions both aspects, while sampling only depth.
+                    AspectMask = format != requestedFormat ? VulkanFormats.AspectFor(tex.ImageFormat) : aspect,
                     LevelCount = mipLevels,
                     LayerCount = 1,
                 },
