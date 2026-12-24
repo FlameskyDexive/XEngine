@@ -74,7 +74,7 @@ namespace XEngine.Scribe
         public FontFile Font;
         public float LetterSpacing;
         public float WordSpacing;
-        public float LineHeight; // multiplier (1.0 = normal, 1.2 = 20% larger)
+        public float LineHeight; // multiplier on the advance between successive lines
         public int TabSize; // in characters
         public TextWrapMode WrapMode;
         public TextAlignment Alignment;
@@ -130,6 +130,27 @@ namespace XEngine.Scribe
             PixelSize = pixelSize;
             CharIndex = charIndex;
             CharCount = charCount < 1 ? 1 : charCount;
+        }
+    }
+
+    // A line occupies the space from ascender to descender. Only its advance includes leading.
+    internal struct LineMetrics
+    {
+        public float Ascent;
+        public float Descent; // positive distance below the baseline
+        private float _gap;
+
+        public readonly float Height => Ascent + Descent;
+
+        public readonly float Advance(float multiplier)
+            => (Height + _gap > 0f ? Height + _gap : Height) * multiplier;
+
+        public void IncludeFont(FontSystem system, FontFile font, float pixelSize)
+        {
+            system.GetScaledVMetrics(font, pixelSize, out float asc, out float desc, out float gap);
+            _gap = Height == 0f ? gap : Math.Max(_gap, gap);
+            Ascent = Math.Max(Ascent, asc);
+            Descent = Math.Max(Descent, -desc);
         }
     }
 

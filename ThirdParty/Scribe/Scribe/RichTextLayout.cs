@@ -44,7 +44,7 @@ namespace XEngine.Scribe
         public float Y;          // line-top y
         public float MaxAscent;  // baseline = Y + MaxAscent
         public float MaxDescent;
-        public float Height;     // (MaxAscent + MaxDescent) * settings.LineHeight
+        public float Height;     // MaxAscent + MaxDescent, excluding interline spacing
         public float Width;
     }
 
@@ -165,10 +165,7 @@ namespace XEngine.Scribe
             }
 
             _lines[keepLines - 1] = last;
-            float maxW = 0f;
-            for (int i = 0; i < _lines.Count; i++)
-                if (_lines[i].Width > maxW) maxW = _lines[i].Width;
-            _size = new Float2(maxW, last.Y + last.Height);
+            CalculateSize();
         }
 
         public RichTextLayout(string source, RichTextLayoutSettings settings)
@@ -292,12 +289,11 @@ namespace XEngine.Scribe
 
             bool wrap = _settings.WrapMode == TextWrapMode.Wrap && _settings.MaxWidth > 0f;
             float maxWidth = _settings.MaxWidth;
-            float lineHeightMul = _settings.LineHeight;
 
             // Per-line accumulator
             int lineFirstGlyph = 0;
             int lineCharStart = 0;
-            float lineMaxAsc = 0f, lineMaxDesc = 0f;
+            LineMetrics metrics = default;
             float pen = 0f;
             float yTop = 0f;
 
@@ -313,8 +309,7 @@ namespace XEngine.Scribe
 
                 if (ch == '\n')
                 {
-                    FinishLine(ref lineFirstGlyph, lineCharStart, i, ref lineMaxAsc, ref lineMaxDesc,
-                               pen, ref yTop, lineHeightMul);
+                    FinishLine(ref lineFirstGlyph, lineCharStart, i, ref metrics, pen, ref yTop);
                     lineCharStart = i + 1;
                     pen = 0f;
                     prevGlyphIdx = 0; prevFont = null; prevPixelSize = 0f;
@@ -346,8 +341,7 @@ namespace XEngine.Scribe
 
                     if (wrap && pen + run > maxWidth && _glyphs.Count > lineFirstGlyph)
                     {
-                        FinishLine(ref lineFirstGlyph, lineCharStart, s, ref lineMaxAsc, ref lineMaxDesc,
-                                   pen, ref yTop, lineHeightMul);
+                        FinishLine(ref lineFirstGlyph, lineCharStart, s, ref metrics, pen, ref yTop);
                         lineCharStart = i; // spaces consumed by the wrap
                         pen = 0f;
                     }
@@ -373,8 +367,7 @@ namespace XEngine.Scribe
                     float wordWidth = MeasureWordWidth(fontSystem, wordStart, wordEnd);
                     if (pen + wordWidth > maxWidth && _glyphs.Count > lineFirstGlyph)
                     {
-                        FinishLine(ref lineFirstGlyph, lineCharStart, wordStart, ref lineMaxAsc, ref lineMaxDesc,
-                                   pen, ref yTop, lineHeightMul);
+                        FinishLine(ref lineFirstGlyph, lineCharStart, wordStart, ref metrics, pen, ref yTop);
                         lineCharStart = wordStart;
                         pen = 0f;
                         prevGlyphIdx = 0; prevFont = null; prevPixelSize = 0f;
@@ -383,9 +376,8 @@ namespace XEngine.Scribe
                     // If the word itself is wider than maxWidth, hard-break inside it.
                     if (wordWidth > maxWidth)
                     {
-                        i = LayoutWordChar(fontSystem, wordStart, wordEnd, ref pen, ref lineMaxAsc, ref lineMaxDesc,
-                                          ref lineFirstGlyph, ref lineCharStart, ref yTop, lineHeightMul,
-                                          maxWidth);
+                        i = LayoutWordChar(fontSystem, wordStart, wordEnd, ref pen, ref metrics,
+                                          ref lineFirstGlyph, ref lineCharStart, ref yTop, maxWidth);
                         prevGlyphIdx = 0; prevFont = null; prevPixelSize = 0f;
                         continue;
                     }
@@ -394,33 +386,28 @@ namespace XEngine.Scribe
                 // Place the entire word as a unit (fits on the current line).
                 for (int j = wordStart; j < wordEnd; j++)
                 {
-                    PlaceGlyph(fontSystem, j, ref pen, ref lineMaxAsc, ref lineMaxDesc,
+                    PlaceGlyph(fontSystem, j, ref pen, ref metrics,
                                ref prevGlyphIdx, ref prevFont, ref prevPixelSize);
                 }
                 i = wordEnd;
             }
 
             // Final line - always emit even if empty so trailing newlines reserve a line.
-            FinishLine(ref lineFirstGlyph, lineCharStart, len, ref lineMaxAsc, ref lineMaxDesc,
-                       pen, ref yTop, lineHeightMul, forceEmit: true);
+            FinishLine(ref lineFirstGlyph, lineCharStart, len, ref metrics, pen, ref yTop);
 
-            // Compute layout size + apply alignment
+            CalculateSize();
             ApplyAlignment();
-            float maxLineWidth = 0f;
-            foreach (var ln in _lines) if (ln.Width > maxLineWidth) maxLineWidth = ln.Width;
-            float totalH = _lines.Count > 0 ? _lines[_lines.Count - 1].Y + _lines[_lines.Count - 1].Height : 0f;
-            _size = new Float2(maxLineWidth, totalH);
         }
 
         // Place a single visible-character glyph onto the current line, updating per-line metrics.
         private void PlaceGlyph(FontSystem fontSystem, int charIndex, ref float pen,
-            ref float lineMaxAsc, ref float lineMaxDesc,
+            ref LineMetrics metrics,
             ref int prevGlyphIdx, ref FontFile prevFont, ref float prevPixelSize)
         {
             char c = _parsed.VisibleText[charIndex];
             if (c == '\uFFFC')
             {
-                PlaceSprite(charIndex, ref pen, ref lineMaxAsc, ref lineMaxDesc);
+                PlaceSprite(charIndex, ref pen, ref metrics);
                 prevGlyphIdx = 0; prevFont = null; prevPixelSize = 0f;
                 return;
             }
@@ -442,11 +429,7 @@ namespace XEngine.Scribe
                 pen += fontSystem.GetKerningByGlyph(g.Font, prevGlyphIdx, g.GlyphIndex, cs.PixelSize);
             }
 
-            // Per-glyph ascender / descender for line metrics
-            fontSystem.GetScaledVMetrics(g.Font, cs.PixelSize, out var asc, out var desc, out var lg);
-            float descPositive = -desc; // stb returns negative descent
-            if (asc > lineMaxAsc) lineMaxAsc = asc;
-            if (descPositive > lineMaxDesc) lineMaxDesc = descPositive;
+            metrics.IncludeFont(fontSystem, g.Font, cs.PixelSize);
 
             float advance = gm.AdvanceWidth + _settings.LetterSpacing;
 
@@ -470,14 +453,14 @@ namespace XEngine.Scribe
             prevPixelSize = cs.PixelSize;
         }
 
-        private void PlaceSprite(int charIndex, ref float pen, ref float lineMaxAsc, ref float lineMaxDesc)
+        private void PlaceSprite(int charIndex, ref float pen, ref LineMetrics metrics)
         {
             var cs = ResolveCharStyle(charIndex);
             if (!TryResolveSprite(charIndex, cs.PixelSize, cs.Color, out RichSpriteMetrics m))
             {
                 // Unresolved sprite still advances a thin gap so layout stays stable.
                 float fallback = cs.PixelSize;
-                if (fallback > lineMaxAsc) lineMaxAsc = fallback;
+                metrics.Ascent = Math.Max(metrics.Ascent, fallback);
                 _glyphs.Add(new RichGlyph {
                     IsSprite = true,
                     Position = new Float2(pen, -fallback),
@@ -499,8 +482,8 @@ namespace XEngine.Scribe
             float ascent = -m.BearingY;
             if (ascent < 0f) ascent = m.Height;
             float descent = Math.Max(0f, m.Height - ascent);
-            if (ascent > lineMaxAsc) lineMaxAsc = ascent;
-            if (descent > lineMaxDesc) lineMaxDesc = descent;
+            metrics.Ascent = Math.Max(metrics.Ascent, ascent);
+            metrics.Descent = Math.Max(metrics.Descent, descent);
 
             _glyphs.Add(new RichGlyph {
                 IsSprite = true,
@@ -555,9 +538,9 @@ namespace XEngine.Scribe
 
         // Char-by-char layout of a long word that exceeds maxWidth, breaking at any glyph.
         private int LayoutWordChar(FontSystem fontSystem, int start, int end,
-            ref float pen, ref float lineMaxAsc, ref float lineMaxDesc,
+            ref float pen, ref LineMetrics metrics,
             ref int lineFirstGlyph, ref int lineCharStart, ref float yTop,
-            float lineHeightMul, float maxWidth)
+            float maxWidth)
         {
             int prevGlyphIdx = 0; FontFile prevFont = null; float prevPixelSize = 0f;
             for (int j = start; j < end; j++)
@@ -570,12 +553,11 @@ namespace XEngine.Scribe
                     float adv = sm.Width + _settings.LetterSpacing;
                     if (pen + adv > maxWidth && _glyphs.Count > lineFirstGlyph)
                     {
-                        FinishLine(ref lineFirstGlyph, lineCharStart, j, ref lineMaxAsc, ref lineMaxDesc,
-                                   pen, ref yTop, lineHeightMul);
+                        FinishLine(ref lineFirstGlyph, lineCharStart, j, ref metrics, pen, ref yTop);
                         lineCharStart = j;
                         pen = 0f;
                     }
-                    PlaceSprite(j, ref pen, ref lineMaxAsc, ref lineMaxDesc);
+                    PlaceSprite(j, ref pen, ref metrics);
                     prevGlyphIdx = 0; prevFont = null; prevPixelSize = 0f;
                     continue;
                 }
@@ -594,8 +576,7 @@ namespace XEngine.Scribe
 
                 if (pen + k + advG > maxWidth && _glyphs.Count > lineFirstGlyph)
                 {
-                    FinishLine(ref lineFirstGlyph, lineCharStart, j, ref lineMaxAsc, ref lineMaxDesc,
-                               pen, ref yTop, lineHeightMul);
+                    FinishLine(ref lineFirstGlyph, lineCharStart, j, ref metrics, pen, ref yTop);
                     lineCharStart = j;
                     pen = 0f;
                     prevGlyphIdx = 0; prevFont = null; prevPixelSize = 0f;
@@ -603,10 +584,7 @@ namespace XEngine.Scribe
                 }
                 pen += k;
 
-                fontSystem.GetScaledVMetrics(g.Font, cs.PixelSize, out var asc, out var desc, out var _);
-                float descPositive = -desc;
-                if (asc > lineMaxAsc) lineMaxAsc = asc;
-                if (descPositive > lineMaxDesc) lineMaxDesc = descPositive;
+                metrics.IncludeFont(fontSystem, g.Font, cs.PixelSize);
 
                 _glyphs.Add(new RichGlyph {
                     Glyph = g,
@@ -678,34 +656,21 @@ namespace XEngine.Scribe
         }
 
         // Finalize the in-progress line: assign baseline Y to all its glyphs, record the line, and
-        // advance yTop. forceEmit emits even when the line has no glyphs (trailing newline).
+        // advance yTop. Empty lines (including trailing newlines) still reserve a row.
         private void FinishLine(ref int lineFirstGlyph, int charStart, int charEnd,
-            ref float lineMaxAsc, ref float lineMaxDesc, float pen, ref float yTop,
-            float lineHeightMul, bool forceEmit = false)
+            ref LineMetrics metrics, float pen, ref float yTop)
         {
             int glyphCount = _glyphs.Count - lineFirstGlyph;
 
-            // Default line metrics (empty line still occupies a row).
-            float asc = lineMaxAsc, desc = lineMaxDesc;
-            if (asc == 0f && desc == 0f)
+            if (metrics.Height == 0f && _settings.RegularFont != null)
+                metrics.IncludeFont(_fontSystem, _settings.RegularFont, _settings.PixelSize);
+            if (metrics.Height == 0f)
             {
-                if (_settings.RegularFont != null)
-                {
-                    float scale = _settings.RegularFont.ScaleForSize(_settings.PixelSize);
-                    asc = _settings.RegularFont.Ascent * scale;
-                    desc = -_settings.RegularFont.Descent * scale;
-                }
-                else
-                {
-                    asc = _settings.PixelSize * 0.8f;
-                    desc = _settings.PixelSize * 0.2f;
-                }
+                metrics.Ascent = _settings.PixelSize * 0.8f;
+                metrics.Descent = _settings.PixelSize * 0.2f;
             }
-            if (!forceEmit && glyphCount == 0) { /* still emit so blank lines reserve space */ }
 
-            float baseHeight = asc + desc;
-            float lineHeight = baseHeight * lineHeightMul;
-            float baselineY = yTop + asc + (lineHeight - baseHeight) * 0.5f;
+            float baselineY = yTop + metrics.Ascent;
 
             // Bake baseline into each glyph's Y position.
             for (int g = lineFirstGlyph; g < _glyphs.Count; g++)
@@ -723,22 +688,21 @@ namespace XEngine.Scribe
                 CharStart = charStart,
                 CharEnd = charEnd,
                 Y = yTop,
-                MaxAscent = asc,
-                MaxDescent = desc,
-                Height = lineHeight,
+                MaxAscent = metrics.Ascent,
+                MaxDescent = metrics.Descent,
+                Height = metrics.Height,
                 Width = lineWidth,
             });
 
             lineFirstGlyph = _glyphs.Count;
-            yTop += lineHeight;
-            lineMaxAsc = 0f;
-            lineMaxDesc = 0f;
+            yTop += metrics.Advance(_settings.LineHeight);
+            metrics = default;
         }
 
         private void ApplyAlignment()
         {
             if (_settings.Alignment == TextAlignment.Left) return;
-            float refWidth = _settings.MaxWidth > 0 ? _settings.MaxWidth : ComputeMaxLineWidth();
+            float refWidth = _settings.MaxWidth > 0 ? _settings.MaxWidth : _size.X;
 
             for (int li = 0; li < _lines.Count; li++)
             {
@@ -759,11 +723,16 @@ namespace XEngine.Scribe
             }
         }
 
-        private float ComputeMaxLineWidth()
+        private void CalculateSize()
         {
-            float w = 0f;
-            for (int i = 0; i < _lines.Count; i++) if (_lines[i].Width > w) w = _lines[i].Width;
-            return w;
+            float width = 0f, height = 0f;
+            foreach (var line in _lines)
+            {
+                width = Math.Max(width, line.Width);
+                // With tight spacing a tall earlier line can extend below the last line.
+                height = Math.Max(height, line.Y + line.Height);
+            }
+            _size = new Float2(width, height);
         }
 
         // -----------------------------------------------------------------------------------

@@ -162,7 +162,7 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
     }
 
     [SerializeField] private float _lineSpacing = 1.0f;
-    /// <summary>Line height multiplier (1.0 = normal, 1.25 = 25% taller lines).</summary>
+    /// <summary>Multiplier on the distance between lines. Has no effect on a single line.</summary>
     public float LineSpacing
     {
         get => _lineSpacing;
@@ -668,12 +668,11 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
         float h = rect.Size.Y;
         float pixelSize = ResolveBitmapPixelSize(_text, w, h, bmp);
         float scale = pixelSize / Maths.Max(bmp.Size, 1f);
-        float lineHeight = Maths.Max(bmp.LineHeight, bmp.Size) * scale * _lineSpacing;
         float invScaleW = 1f / Maths.Max(bmp.ScaleW, 1f);
         float invScaleH = 1f / Maths.Max(bmp.ScaleH, 1f);
 
         List<(int start, int length, float width)> lines = BuildBitmapLines(_text, bmp, scale, ResolveMaxWidth(w));
-        float totalHeight = lines.Count * lineHeight;
+        float totalHeight = BitmapLayoutHeight(bmp, scale, lines.Count, out float lineHeight, out float lineAdvance);
         float verticalOffset = ComputeVerticalOffset(_alignment, h, totalHeight);
 
         float originX = -pivot.X * w;
@@ -690,7 +689,7 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
         for (int lineIdx = 0; lineIdx < lines.Count; lineIdx++)
         {
             (int start, int length, float lineWidth) = lines[lineIdx];
-            float lineTop = originY - verticalOffset - lineIdx * lineHeight;
+            float lineTop = originY - verticalOffset - lineIdx * lineAdvance;
             float lineBot = lineTop - lineHeight;
             if (clipY && lineBot < minY - 0.5f)
                 break;
@@ -763,15 +762,23 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
         return best;
     }
 
+    private float BitmapLayoutHeight(BitmapFontData bmp, float scale, int lineCount,
+        out float lineHeight, out float lineAdvance)
+    {
+        // BMFont has no separate descent. Use the nominal size for the row and lineHeight for the advance.
+        lineHeight = (bmp.Size > 0f ? bmp.Size : bmp.LineHeight) * scale;
+        lineAdvance = Maths.Max(bmp.LineHeight, bmp.Size) * scale * _lineSpacing;
+        return lineCount == 0 ? 0f : lineHeight + (lineCount - 1) * lineAdvance;
+    }
+
     private Float2 MeasureBitmapLayout(string text, float pixelSize, float maxWidth, BitmapFontData bmp)
     {
         float scale = pixelSize / Maths.Max(bmp.Size, 1f);
-        float lineHeight = Maths.Max(bmp.LineHeight, bmp.Size) * scale * _lineSpacing;
         List<(int start, int length, float width)> lines = BuildBitmapLines(text, bmp, scale, maxWidth);
         float maxW = 0f;
         for (int i = 0; i < lines.Count; i++)
             if (lines[i].width > maxW) maxW = lines[i].width;
-        return new Float2(maxW, lines.Count * lineHeight);
+        return new Float2(maxW, BitmapLayoutHeight(bmp, scale, lines.Count, out _, out _));
     }
 
     private List<(int start, int length, float width)> BuildBitmapLines(string text, BitmapFontData bmp, float scale, float maxWidth)
