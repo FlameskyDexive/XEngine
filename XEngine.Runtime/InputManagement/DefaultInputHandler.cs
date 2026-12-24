@@ -130,23 +130,9 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
     /// </summary>
     internal void RemoveCollectibleBoundSubscribers()
     {
-        OnKeyEvent = (Action<KeyCode, bool>?)RemoveCollectibleBound(OnKeyEvent);
-        OnMouseEvent = (Action<MouseButton, float, float, bool, bool>?)RemoveCollectibleBound(OnMouseEvent);
-        OnTextInput = (Action<TextInputState>?)RemoveCollectibleBound(OnTextInput);
-    }
-
-    private static Delegate? RemoveCollectibleBound(Delegate? multicast)
-    {
-        if (multicast == null) return null;
-
-        Delegate? kept = null;
-        foreach (Delegate single in multicast.GetInvocationList())
-        {
-            bool collectible = (single.Target?.GetType().Assembly ?? single.Method.DeclaringType?.Assembly)?.IsCollectible == true;
-            if (!collectible)
-                kept = Delegate.Combine(kept, single);
-        }
-        return kept;
+        OnKeyEvent = (Action<KeyCode, bool>?)Input.RemoveCollectibleBound(OnKeyEvent);
+        OnMouseEvent = (Action<MouseButton, float, float, bool, bool>?)Input.RemoveCollectibleBound(OnMouseEvent);
+        OnTextInput = (Action<TextInputState>?)Input.RemoveCollectibleBound(OnTextInput);
     }
 
     public bool IsAnyKeyDown => isKeyPressed.ContainsValue(true);

@@ -347,7 +347,7 @@ public static class Window
     }
 
     private static bool isFocused = true;
-    private static DefaultInputHandler WindowInputHandler;
+    internal static DefaultInputHandler? WindowInputHandler { get; private set; }
 
     public static bool IsFocused
     {
@@ -755,7 +755,8 @@ public static class Window
         // otherwise race scene unload and try to submit GPU work after the render thread exits).
         AssetLoader.Stop();
         Closing?.Invoke();
-        WindowInputHandler.Dispose();
+        WindowInputHandler?.Dispose();
+        WindowInputHandler = null;
         Graphics.Dispose();
     }
 }
