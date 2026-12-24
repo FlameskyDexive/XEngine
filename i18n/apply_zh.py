@@ -27,6 +27,15 @@ import sys
 import yaml
 
 
+# docfx emits `name.vb: =` for operator overloads; the bare `=` resolves to the YAML
+# "value" tag which SafeLoader has no constructor for. Treat it as a plain string.
+def _value_constructor(loader, node):
+    return loader.construct_scalar(node)
+
+
+yaml.SafeLoader.add_constructor("tag:yaml.org,2002:value", _value_constructor)
+
+
 def load_maps(i18n_dir):
     maps = {}
     if not os.path.isdir(i18n_dir):
