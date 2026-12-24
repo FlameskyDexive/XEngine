@@ -11,6 +11,26 @@ graphs and shaders, run projects and verify results.
 > 本站默认语言为中文；右上角 **中文 / English** 可切换语言。 The site defaults to Chinese;
 > use the **中文 / English** switch in the top-right corner to change language.
 
+## Showcase
+
+First-hand captures of the editor and real projects (more screenshots live in the GitHub
+README gallery):
+
+<img src="docs/readme/editor-overview.gif" width="100%" alt="XEngine editor overview" />
+
+<p><sub>The editor in full: authoring a 2D action sample project on the Vulkan backend
+(Spine skeletal animation + virtual gamepad).</sub></p>
+
+<img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="A full-scale 3D level open in the XEngine editor" />
+
+<p><sub>A full-scale 3D level open in the editor over Vulkan: real-time GI, terrain,
+vegetation and LODs, with per-object Inspector authoring.</sub></p>
+
+<img src="docs/readme/render-alignment.png" width="100%" alt="Ground materials before and after the rendering alignment pass" />
+
+<p><sub>Rendering alignment audit: ground materials before vs after the fix, in D3D12 Full
+and Scene-view preview — pixel-level audits keep the Standard Render Pipeline honest.</sub></p>
+
 ## Highlights
 
 - **One RHI, six graphics backends** — D3D12 · Vulkan · OpenGL · Metal · WebGPU · WebGL2
@@ -25,21 +45,6 @@ graphs and shaders, run projects and verify results.
   `--serve` runtime surface, fully typed, risk-rated and previewable.
 - **Official package ecosystem** — 2D suite, Spine, Timeline, VFX, terrain, navigation, UI,
   hot update, and more.
-
-## Showcase
-
-First-hand captures of the editor and real projects (more screenshots live in the GitHub
-README gallery):
-
-<img src="docs/readme/editor-overview.gif" width="100%" alt="XEngine editor overview" />
-
-<p><sub>The editor in full: authoring a 2D action sample project on the Vulkan backend
-(Spine skeletal animation + virtual gamepad).</sub></p>
-
-| A full-scale 3D level in the editor | Rendering alignment audit |
-|:-:|:-:|
-| <img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="A full-scale 3D level open in the XEngine editor" /> | <img src="docs/readme/render-alignment.png" width="100%" alt="Ground materials before and after the rendering alignment pass" /> |
-| A full-scale 3D level open in the editor over Vulkan: real-time GI, terrain, vegetation and LODs, with per-object Inspector authoring. | Ground materials before vs after a rendering alignment pass, in D3D12 Full and Scene-view preview — pixel-level audits keep the Standard Render Pipeline honest. |
 
 ## Quick start
 
