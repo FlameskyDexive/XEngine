@@ -97,6 +97,14 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
 
     internal Dictionary<uint, MetalBufferResource> Buffers { get; } = new();
     internal Dictionary<uint, MetalTextureResource> Textures { get; } = new();
+    // Sampler-only state shared by the cookie atlas, GI and image-based lighting.
+    internal MetalTextureResource LinearClampSampler { get; } = new()
+    {
+        WrapS = TextureWrap.ClampToEdge,
+        WrapT = TextureWrap.ClampToEdge,
+        WrapR = TextureWrap.ClampToEdge,
+        MinFilter = TextureMin.LinearMipmapLinear,
+    };
     internal Dictionary<uint, MetalVertexArrayResource> VertexArrays { get; } = new();
     internal Dictionary<uint, MetalFramebufferResource> Framebuffers { get; } = new();
     internal int ScratchWidth => _activeSurface.IsValid ? _frameWidth : _scratchWidth;
@@ -650,6 +658,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
             foreach (MetalTextureResource texture in Textures.Values)
                 texture.Release();
             Textures.Clear();
+            LinearClampSampler.ReleaseSampler();
             VertexArrays.Clear();
             Framebuffers.Clear();
             ReleasePipelines_NoLock();

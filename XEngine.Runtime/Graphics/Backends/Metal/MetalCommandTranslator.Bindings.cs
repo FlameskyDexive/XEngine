@@ -315,10 +315,7 @@ internal sealed unsafe partial class MetalCommandTranslator
 
         foreach (ShaderBindingSlot slot in layout.Samplers)
         {
-            ShaderBindingSlot textureSlot = FindTextureForSampler(layout.Textures, slot.Slot);
-            MetalTextureResource? samplerResource = TryGetBoundTextureResource(textureSlot.Name, out _)
-                ? ResolveResource(textureSlot.Name, "unavailable")
-                : EnsureWhiteTextureFallback(textureSlot.ResourceShape);
+            MetalTextureResource? samplerResource = ResolveSamplerResource(layout.Textures, slot);
             if (samplerResource == null)
                 continue;
 
@@ -463,14 +460,21 @@ internal sealed unsafe partial class MetalCommandTranslator
             $"Metal resource '{slot.Name}' has no physical binding for {stage}.");
     }
 
-    private static ShaderBindingSlot FindTextureForSampler(ShaderBindingSlot[] textures, int samplerSlot)
+    private MetalTextureResource? ResolveSamplerResource(ShaderBindingSlot[] textures, ShaderBindingSlot sampler)
     {
-        for (int i = 0; i < textures.Length; i++)
+        // GiProbes and ImageBasedLighting reuse this sampler on Metal. Slang can
+        // strip the cookie atlas texture while keeping the sampler (e.g. DIRECTIONAL_ONLY).
+        if (sampler.Name == "_LightCookieAtlasSampler")
+            return _device.LinearClampSampler;
+
+        foreach (ShaderBindingSlot texture in textures)
         {
-            if (textures[i].Slot == samplerSlot)
-                return textures[i];
+            if (texture.Slot == sampler.Slot)
+                return TryGetBoundTextureResource(texture.Name, out _)
+                    ? ResolveResource(texture.Name, "unavailable")
+                    : EnsureWhiteTextureFallback(texture.ResourceShape);
         }
-        throw new NotSupportedException($"Metal sampler slot s{samplerSlot} has no texture at matching t{samplerSlot}.");
+        throw new NotSupportedException($"Metal sampler slot s{sampler.Slot} has no texture at matching t{sampler.Slot}.");
     }
 
     /// <summary>
