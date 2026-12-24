@@ -17,6 +17,7 @@ using Color = System.Drawing.Color;
 using XEngine.Editor.AnimationEditor;
 using XEngine.Editor.GUI;
 using XEngine.Editor.GUI.SceneView;
+using XEngine.Editor.GUI.SceneView.Editors;
 using XEngine.Editor.Core;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Theming;
@@ -88,6 +89,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     // Release them before a hot-reload so they don't pin the script AssemblyLoadContext.
     public void OnScriptReloadCleanup()
     {
+        if (ActiveSceneViewEditor is ColliderSceneEditor) DeactivateSceneViewEditor();
         StopTransformDrag();
         _editorCamera?.ReleaseSceneReferences();
         ActiveCamera = null;
@@ -146,9 +148,33 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     public static ISceneViewEditor? ActiveSceneViewEditor { get; private set; }
     public static GameObject? ActiveSceneViewTarget { get; private set; }
 
+    internal static void ToggleColliderEditor(MonoBehaviour component)
+    {
+        if (component.IsDisposed || component.Scene != Scene.Current ||
+            Selection.Count != 1 || !Selection.IsSelected(component.GameObject) ||
+            component.GameObject.GetComponentByIdentifier(component.Identifier) != component) return;
+        bool editing = ActiveSceneViewEditor is ColliderSceneEditor current && current.Target == component;
+        DeactivateSceneViewEditor();
+        if (!editing)
+        {
+            foreach (var panel in s_openPanels)
+            {
+                panel.StopTransformDrag();
+                panel._gizmoActive = false;
+            }
+            ActiveSceneViewTarget = component.GameObject;
+            ActiveSceneViewEditor = new ColliderSceneEditor(component);
+        }
+        InvalidateAll();
+    }
+
     public static void UpdateSceneViewEditor()
     {
         var selectedGO = Selection.GetSelected<GameObject>().FirstOrDefault();
+        if (ActiveSceneViewEditor is ColliderSceneEditor edit &&
+            (Selection.Count != 1 || edit.Target.IsDisposed || edit.Target.Scene != Scene.Current ||
+             selectedGO?.GetComponentByIdentifier(edit.Target.Identifier) != edit.Target))
+            DeactivateSceneViewEditor();
         if (selectedGO == null || selectedGO == ActiveSceneViewTarget)
         {
             if (selectedGO == null && ActiveSceneViewEditor != null) DeactivateSceneViewEditor();
@@ -456,6 +482,15 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 () => _previewMatchGameAspect = !_previewMatchGameAspect, () => _previewMatchGameAspect),
         });
 
+        _overlays.Add(new SceneOverlay("collider", Loc.Get("inspector.collider.edit"),
+            EditorIcons.VectorSquare, (paper, _) => (ActiveSceneViewEditor as ColliderSceneEditor)?.DrawFields(paper))
+        {
+            IsAvailable = () => ActiveSceneViewEditor is ColliderSceneEditor,
+            ShowInOverlayBar = false,
+            Corner = OverlayCorner.BottomLeft,
+            Offset = new Float2(54, 48),
+            Width = 286,
+        });
         _overlays.CaptureDefaults();
     }
 
@@ -711,6 +746,8 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                     Float2 viewSize = new Float2(width, height);
                     Ray mouseRay = cam.ScreenPointToRay(mouseLocal, viewSize);
                     Rect viewport = new Rect(0, 0, (float)viewSize.X, (float)viewSize.Y);
+                    if (activeSceneEditor is ColliderSceneEditor colliderEditor)
+                        colliderEditor.Snap = _settings.MoveSnapEnabled || Input.IsCtrlPressed ? _settings.MoveSnapSizes : Float3.Zero;
                     sceneEditorConsumedInput = activeSceneEditor.OnSceneInput(cam, scene, viewport, mouseRay, mouseLocal, isHovered);
                 }
             }
@@ -859,7 +896,11 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                     {
                         paper.DrawForeground(ref handle, (canvas2, r2) =>
                         {
-                            sceneEditorOverlay.DrawOverlay(canvas2, r2);
+                            // A shared tool may receive input from several views before Paper paints.
+                            if (sceneEditorOverlay is ColliderSceneEditor collider)
+                                collider.DrawOverlayForCamera(canvas2, r2, _editorCamera.Camera);
+                            else
+                                sceneEditorOverlay.DrawOverlay(canvas2, r2);
                         });
                     }
 
@@ -1698,6 +1739,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     private void SetGizmoMode(Gizmo.TransformGizmoMode mode)
     {
+        if (ActiveSceneViewEditor is ColliderSceneEditor) DeactivateSceneViewEditor();
         StopTransformDrag();
         _gizmoMode = mode;
         _transformGizmo?.SetMode(mode);
@@ -1878,6 +1920,9 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     public override void OnClosed()
     {
+        if (ActiveSceneViewEditor is ColliderSceneEditor edit &&
+            (s_openPanels.Count <= 1 || edit.OwnsDrag(_editorCamera?.Camera)))
+            DeactivateSceneViewEditor();
         StopTransformDrag();
         _debugModePopup?.Release();
         _drawModesPopup?.Release();

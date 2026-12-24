@@ -208,6 +208,49 @@ public static partial class Undo
             components: group.Objects);
     }
 
+    // Scene handles have no Paper field to own the pointer. Keep one before/after pair
+    // for the whole gesture and let save, undo and scene teardown finish it too.
+    internal sealed class ComponentDrag : IInputEditSession
+    {
+        private readonly MonoBehaviour _target;
+        private readonly ComponentNumericDelta _delta;
+        internal bool Active { get; private set; } = true;
+
+        internal ComponentDrag(MonoBehaviour target)
+        {
+            _target = target;
+            _delta = new(target);
+            _delta.CaptureBefore();
+            TrackAssetEdit(this);
+            TrackAssetFieldOwner(this, candidate => ReferenceEquals(candidate, target));
+        }
+
+        public void Apply(Action mutation)
+        {
+            if (Active && !_target.IsDisposed) mutation();
+        }
+
+        public void Complete(bool cancel)
+        {
+            if (!Active) return;
+            Active = false;
+            // Only discard this drag's duplicate Inspector snapshot. Unrelated edits
+            // stay grouped until the normal end-of-frame flush.
+            _pendingSnapshots.Remove(_target);
+            UntrackAssetEdit(this);
+            if (!IsLiveComponent(_target)) return;
+            _delta.CaptureAfter();
+            if (!_delta.Changed) return;
+            if (cancel) _delta.Cancel();
+            else if (!Application.IsPlaying)
+            {
+                PushStep(new UndoStep("Edit Collider", [_delta.Record()]));
+                EditorSceneManager.MarkDirty();
+                _delta.Notify(CurrentProvenance);
+            }
+        }
+    }
+
     private sealed class ComponentNumericDelta(MonoBehaviour target)
     {
         internal EchoObject? Before, After;
