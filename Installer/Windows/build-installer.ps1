@@ -13,6 +13,7 @@ param(
     [string]$Version = "",
     [string]$Configuration = "Release",
     [string]$IsccPath = "",
+    [string]$DotnetVersion = "",
     [switch]$SkipPublish
 )
 
@@ -63,7 +64,7 @@ if (-not $SkipPublish) {
     }
 
     # Bundle the verified .NET 10 SDK (matches .github/workflows/release.yml layout).
-    $dotnetVersion = (& dotnet --version).Trim()
+    $dotnetVersion = if ([string]::IsNullOrWhiteSpace($DotnetVersion)) { (& dotnet --version).Trim() } else { $DotnetVersion.Trim() }
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($dotnetVersion)) {
         throw "could not determine dotnet SDK version for staging"
     }

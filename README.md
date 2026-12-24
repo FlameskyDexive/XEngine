@@ -8,21 +8,21 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-[![Release](https://img.shields.io/badge/release-V1.2.1f1-blue?style=flat-square)](#-project-status)
+[![Release](https://img.shields.io/badge/release-V1.2.1f2-blue?style=flat-square)](#-project-status)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
 [![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-graphics--rendering)
 
-🎉 **V1.2.1f1 — officially open source under MIT.** Third official release.
+🎉 **V1.2.1f2 — officially open source under MIT.** Third official release.
 
 </div>
 
 ---
 
-<img src="docs/readme/editor-overview.gif" width="100%" alt="XEngine Editor V1.2.1f1 — Vulkan backend, 2D action project with Spine 3.8 skeletal animation and virtual controls" />
+<img src="docs/readme/editor-overview.gif" width="100%" alt="XEngine Editor V1.2.1f2 — Vulkan backend, 2D action project with Spine 3.8 skeletal animation and virtual controls" />
 
-<div align="center"><sub>XEngine Editor V1.2.1f1 · Vulkan backend · 2D action project with Spine 3.8 skeletal animation and virtual controls</sub></div>
+<div align="center"><sub>XEngine Editor V1.2.1f2 · Vulkan backend · 2D action project with Spine 3.8 skeletal animation and virtual controls</sub></div>
 
 <img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="A full-scale 3D level open in the XEngine editor" />
 
@@ -163,7 +163,7 @@ workflow. NuGet dependencies resolve from nuget.org; companion libraries are ven
 
 ## 📌 Project status
 
-**V1.2.1f1 — third official open source release.** Runtime, editor, renderer, physics, audio,
+**V1.2.1f2 — third official open source release.** Runtime, editor, renderer, physics, audio,
 animation, UI, asset pipeline, standalone packaging, and AI tooling are open source (test suites are
 kept outside the public source snapshot). Release artifacts include Windows `.exe` installer / `.zip`,
 Linux `.zip`, and macOS `.app.zip` editor builds with prebuilt Android Runtime payloads. APIs may still

@@ -79,9 +79,13 @@ jobs:
           submodules: false
 
       - name: Setup .NET
+        id: dotnet
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+
+      - name: Log selected .NET SDK
+        run: echo "dotnet-version=${{ steps.dotnet.outputs.dotnet-version }} active=$(dotnet --version)"
 
       - name: Publish (${{ matrix.runtime }})
         run: >
@@ -116,7 +120,7 @@ jobs:
         run: >
           python3 Tools/stage_dotnet_sdk.py
           --rid ${{ matrix.runtime }}
-          --version "$(dotnet --version)"
+          --version "${{ steps.dotnet.outputs.dotnet-version }}"
           --destination ./publish/${{ matrix.runtime }}/XEngine/dotnet
 
       - name: Stage prebuilt Android Runtime payloads (${{ matrix.runtime }})
@@ -234,9 +238,13 @@ jobs:
           submodules: false
 
       - name: Setup .NET
+        id: dotnet
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+
+      - name: Log selected .NET SDK
+        run: echo "dotnet-version=${{ steps.dotnet.outputs.dotnet-version }} active=$(dotnet --version)"
 
       - name: Install Inno Setup
         shell: pwsh
@@ -254,6 +262,7 @@ jobs:
         run: >
           powershell -ExecutionPolicy Bypass -File Installer/Windows/build-installer.ps1
           -Version '${{ steps.version.outputs.version }}'
+          -DotnetVersion '${{ steps.dotnet.outputs.dotnet-version }}'
 
       - name: Upload to release
         shell: pwsh
@@ -291,9 +300,13 @@ jobs:
           ref: ${{ env.RELEASE_TAG }}
 
       - name: Setup .NET
+        id: dotnet
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+
+      - name: Log selected .NET SDK
+        run: echo "dotnet-version=${{ steps.dotnet.outputs.dotnet-version }} active=$(dotnet --version)"
 
       - name: Install Inno Setup
         shell: pwsh

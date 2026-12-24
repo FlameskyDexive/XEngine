@@ -6,10 +6,10 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>1.2.1-f1</Version>
+    <Version>1.2.1-f2</Version>
     <!-- Displayed by the editor (title / launcher) via AssemblyInformationalVersionAttribute;
          free-form because NuGet rejects the compact "a1" prerelease form without a hyphen. -->
-    <InformationalVersion>V1.2.1f1</InformationalVersion>
+    <InformationalVersion>V1.2.1f2</InformationalVersion>
     <NoWarn>8600;8601;8618;8602;8603;8604;8625</NoWarn>
     <ApplicationIcon>xengine.ico</ApplicationIcon>
     <!--
