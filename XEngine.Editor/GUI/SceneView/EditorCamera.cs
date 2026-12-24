@@ -61,6 +61,13 @@ public class EditorCamera : IDisposable
     private float _pitch = 15f;
     private float _moveSpeed = 5f;
     private double _speedChangedTime;
+    private bool _is2DMode;
+    private bool _hasSaved3DPose;
+    private Float3 _saved3DPosition;
+    private float _saved3DYaw;
+    private float _saved3DPitch;
+    private float _saved3DOrbitDistance;
+    private Float3 _saved3DOrbitPivot;
 
     /// <summary>Current fly speed.</summary>
     public float MoveSpeed => _moveSpeed;
@@ -466,6 +473,9 @@ public class EditorCamera : IDisposable
     /// </summary>
     public bool ProcessInput(float dt, bool isHovered, Float2 mousePos, Float2 panelOrigin, Float2 panelSize)
     {
+        if (_is2DMode)
+            return Process2DInput(isHovered, panelSize);
+
         bool rmbHeld = Input.GetMouseButton(1);
         if (_lookLocked && !Input.CursorLocked)
         {
@@ -610,6 +620,61 @@ public class EditorCamera : IDisposable
         return consumed;
     }
 
+    private bool Process2DInput(bool isHovered, Float2 panelSize)
+    {
+        ReleaseLookLock();
+        _wasOrbiting = false;
+
+        if (!isHovered)
+            return false;
+
+        bool consumed = false;
+        float scroll = Input.MouseWheelDelta;
+        if (scroll != 0f)
+        {
+            DollyByScroll(scroll);
+            consumed = true;
+        }
+
+        // Alt + RMB drag zooms ortho size in 2D mode without tilting out of the XY plane.
+        bool altRmb = Input.IsAltPressed && Input.GetMouseButton(1);
+        if (altRmb)
+        {
+            Float2 delta = Input.MouseDelta;
+            float zoomInput = (delta.X - delta.Y) * 0.05f;
+            if (zoomInput != 0f)
+            {
+                DollyByScroll(zoomInput);
+                consumed = true;
+            }
+        }
+        // MMB or RMB drag pans in exact screen-to-world XY units (Unity 2D navigation).
+        else if (Input.GetMouseButton(1) || Input.GetMouseButton(2))
+        {
+            Float2 delta = Input.MouseDelta;
+            if (delta.X != 0f || delta.Y != 0f)
+            {
+                float worldPerPixel = _camera.OrthographicSize / MathF.Max(1f, panelSize.Y);
+                Float3 right = _cameraObject.Transform.Right;
+                Float3 up = _cameraObject.Transform.Up;
+                _position -= right * (delta.X * worldPerPixel);
+                _position += up * (delta.Y * worldPerPixel);
+                _orbitPivot = _position + _cameraObject.Transform.Forward * _orbitDistance;
+                UpdateTransform();
+                consumed = true;
+            }
+        }
+
+        // F = focus on selection while staying aligned to XY.
+        if (ShortcutManager.IsPressed("Scene/Focus"))
+        {
+            FocusSelection();
+            consumed = true;
+        }
+
+        return consumed;
+    }
+
     private void BeginLookLock()
     {
         Input.PushLockContext(_lockContext);
@@ -679,16 +744,20 @@ public class EditorCamera : IDisposable
     public void FocusSelection()
     {
         // Overlay UI is laid out in world space only while this override is on (the Scene view
-        // render path also sets it). Framing from the Hierarchy would otherwise see identity-scale
-        // screen verts and fly the camera to the origin.
+        // render path also sets it). Push the Scene RT size too so ConstantPixelSize canvases
+        // match the Scene view layout rather than falling back to the host window size.
         bool prevWorldSpace = GameCanvas.EditorWorldSpaceOverride;
+        Float2? prevScreenOverride = GameCanvas.ScreenSizeOverride;
         GameCanvas.EditorWorldSpaceOverride = true;
+        if (_renderTarget != null && _renderTarget.Width > 0 && _renderTarget.Height > 0)
+            GameCanvas.ScreenSizeOverride = new Float2(_renderTarget.Width, _renderTarget.Height);
         try
         {
             FocusSelectionCore();
         }
         finally
         {
+            GameCanvas.ScreenSizeOverride = prevScreenOverride;
             GameCanvas.EditorWorldSpaceOverride = prevWorldSpace;
         }
     }
@@ -699,6 +768,8 @@ public class EditorCamera : IDisposable
         Float3 max = new(float.MinValue);
         bool anyBounds = false;
         int goCount = 0;
+        bool allUi = true;
+        GameCanvas? primaryUiCanvas = null;
         Float3 positionSum = Float3.Zero;
 
         foreach (var go in Selection.GetSelected<GameObject>())
@@ -706,6 +777,12 @@ public class EditorCamera : IDisposable
             goCount++;
             positionSum += go.Transform.Position;
             AccumulateRendererBounds(go, ref min, ref max, ref anyBounds);
+
+            GameCanvas? canvas = go.GetComponent<GameCanvas>() ?? go.GetComponentInParent<GameCanvas>(includeSelf: true);
+            if (canvas != null && (go.RectTransform != null || ReferenceEquals(go, canvas.GameObject)))
+                primaryUiCanvas ??= canvas;
+            else
+                allUi = false;
         }
         if (goCount == 0) return;
 
@@ -725,6 +802,27 @@ public class EditorCamera : IDisposable
             radius = 0.5f;
         }
 
+        // When double-clicking/framing UI in 3D mode while viewing edge-on or from behind the
+        // canvas plane, turn the camera to face the canvas front so the UI is immediately visible.
+        if (allUi && primaryUiCanvas != null && !_is2DMode)
+        {
+            Float4x4 c2w = primaryUiCanvas.CanvasToWorld;
+            Float3 originW = Float4x4.TransformPoint(Float3.Zero, c2w);
+            Float3 rightW = Float4x4.TransformPoint(Float3.UnitX, c2w) - originW;
+            Float3 upW = Float4x4.TransformPoint(Float3.UnitY, c2w) - originW;
+            Float3 canvasNormal = Float3.Cross(rightW, upW);
+            float nLenSq = Float3.LengthSquared(canvasNormal);
+            if (nLenSq > 1e-10f)
+            {
+                Float3 uiForward = canvasNormal / MathF.Sqrt(nLenSq);
+                if (Float3.Dot(GetForwardFromAngles(), uiForward) < 0.25f)
+                {
+                    _yaw = MathF.Atan2(uiForward.X, uiForward.Z) * (180f / MathF.PI);
+                    _pitch = Math.Clamp(MathF.Asin(Math.Clamp(-uiForward.Y, -1f, 1f)) * (180f / MathF.PI), -89f, 89f);
+                }
+            }
+        }
+
         // Distance that fits the object in the vertical FOV, with a little padding.
         float fovRad = _camera.FieldOfView * MathF.PI / 180f;
         float dist = radius / MathF.Tan(fovRad * 0.5f) + radius;
@@ -738,7 +836,7 @@ public class EditorCamera : IDisposable
 
         // An orthographic camera doesn't zoom by moving, so framing must also size the ortho
         // volume: fit the selection's extents (projected onto the view axes) into the vertical
-        // extent, accounting for the viewport aspect, with ~10% padding.
+        // extent, accounting for the viewport aspect, with comfortable padding for Rect handles.
         if (IsOrthographic)
         {
             Float3 halfExtents = anyBounds ? (max - min) * 0.5f : new Float3(radius);
@@ -758,13 +856,84 @@ public class EditorCamera : IDisposable
             // OrthographicSize is the FULL vertical extent (see Camera.GetProjectionMatrix:
             // CreateOrtho(size * aspect, size)), so fit twice the vertical half-extent.
             float halfVertical = MathF.Max(radiusY, radiusX / MathF.Max(aspect, 0.01f));
-            _camera.OrthographicSize = MathF.Max(0.1f, 2f * halfVertical * 1.1f);
+            _camera.OrthographicSize = MathF.Max(0.1f, 2f * halfVertical * (allUi ? 1.25f : 1.1f));
             SyncClipPlanes();
+            _poseVersion++;
         }
     }
 
+    /// <summary>True when the editor camera is locked in Unity-style 2D mode (ortho, XY plane, no orbit).</summary>
+    public bool Is2DMode => _is2DMode;
+
     /// <summary>True when the editor camera is orthographic (2D mode or the view-cube Iso projection).</summary>
     public bool IsOrthographic => _camera.ProjectionMode == Camera.ProjectionType.Orthographic;
+
+    /// <summary>
+    /// Enters or exits 2D mode. Entering snapshots the 3D pose, switches to orthographic projection,
+    /// and squares up down +Z onto the XY plane (even if Iso was already enabled). Exiting restores
+    /// the saved 3D pose and respects <paramref name="viewOrthographic"/>.
+    /// </summary>
+    public void Set2DMode(bool is2D, bool viewOrthographic)
+    {
+        if (is2D == _is2DMode)
+        {
+            if (!is2D)
+                SetProjectionOrthographic(viewOrthographic);
+            else if (_camera.ProjectionMode != Camera.ProjectionType.Orthographic)
+            {
+                _camera.ProjectionMode = Camera.ProjectionType.Orthographic;
+                SyncClipPlanes();
+                _poseVersion++;
+            }
+            return;
+        }
+
+        if (is2D)
+        {
+            ReleaseLookLock();
+            _wasOrbiting = false;
+            _saved3DPosition = _position;
+            _saved3DYaw = _yaw;
+            _saved3DPitch = _pitch;
+            _saved3DOrbitDistance = _orbitDistance;
+            _saved3DOrbitPivot = _orbitPivot;
+            _hasSaved3DPose = true;
+            _is2DMode = true;
+
+            Float3 pivot = _position + GetForwardFromAngles() * _orbitDistance;
+            if (_camera.ProjectionMode != Camera.ProjectionType.Orthographic)
+            {
+                float fovRad = _camera.FieldOfView * MathF.PI / 180f;
+                _camera.OrthographicSize = MathF.Max(MinOrbitDistance, 2f * _orbitDistance * MathF.Tan(fovRad * 0.5f));
+                _camera.ProjectionMode = Camera.ProjectionType.Orthographic;
+            }
+
+            _orbitPivot = pivot;
+            _yaw = 0f;
+            _pitch = 0f;
+            _position = pivot - GetForwardFromAngles() * MathF.Max(_orbitDistance, MinOrbitDistance);
+            SyncClipPlanes();
+            UpdateTransform();
+            return;
+        }
+
+        _is2DMode = false;
+        if (_hasSaved3DPose)
+        {
+            _position = _saved3DPosition;
+            _yaw = _saved3DYaw;
+            _pitch = _saved3DPitch;
+            _orbitDistance = _saved3DOrbitDistance;
+            _orbitPivot = _saved3DOrbitPivot;
+            _hasSaved3DPose = false;
+        }
+
+        _camera.ProjectionMode = viewOrthographic
+            ? Camera.ProjectionType.Orthographic
+            : Camera.ProjectionType.Perspective;
+        SyncClipPlanes();
+        UpdateTransform();
+    }
 
     /// <summary>
     /// Switch projection without snapping the view. The view cube's Perspective/Iso toggle uses this;
@@ -849,7 +1018,10 @@ public class EditorCamera : IDisposable
         }
 
         foreach (var child in go.Children)
+        {
+            if (!child.Enabled) continue;
             AccumulateRendererBounds(child, ref min, ref max, ref any);
+        }
     }
 
     private static void Encapsulate(ref Float3 min, ref Float3 max, Float3 a, Float3 b)

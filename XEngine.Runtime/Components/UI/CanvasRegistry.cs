@@ -113,19 +113,6 @@ public static class CanvasRegistry
         return s_canvases.TryGetValue(scene, out List<GameCanvas>? list) ? list : s_empty;
     }
 
-    // Scene View projects every surface into world space. Its camera controls visibility,
-    // but must not replace or restrict a ScreenSpaceCamera canvas's game camera.
-    internal static void CollectSceneViewRenderNodes(Scene scene, Camera camera, List<CanvasRenderNode> destination)
-    {
-        var canvases = GetCanvases(scene);
-        for (int i = 0; i < canvases.Count; i++)
-        {
-            GameCanvas canvas = canvases[i];
-            canvas.CollectRenderNodes(UIRenderTree.ToSurface(canvas.RenderMode), destination,
-                camera: null, visibilityCamera: camera);
-        }
-    }
-
     /// <summary>Collects attached Canvas nodes for one render surface in stable canvas order.</summary>
     public static void CollectRenderNodes(Scene scene, UISurface surface, List<CanvasRenderNode> destination)
         => CollectRenderNodes(scene, surface, destination, camera: null);

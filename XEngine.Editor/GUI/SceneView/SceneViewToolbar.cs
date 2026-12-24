@@ -34,27 +34,40 @@ internal static class SceneViewToolbar
         using (paper.Row("sv_tb").Height(height)
             .Padding(Chrome.ToolbarPadding, Chrome.ToolbarPadding, 0, 0)
             .RowBetween(Chrome.ControlGap).BackgroundColor(Chrome.ToolbarBackground).Clip().Enter())
-            DrawViewOptionsControls(paper, font, panel, settings, overlays);
+            DrawViewOptionsControls(paper, font, panel, settings, overlays, stretchSpacer: true);
     }
 
     /// <summary>The movable Unity 7 View Options toolbar group.</summary>
     public static void DrawViewOptionsBody(Paper paper, Scribe.FontFile font, SceneViewPanel panel,
         SceneViewSettings settings, SceneOverlayHost overlays)
     {
-        using (paper.Row("sv_view_options_body").Height(ControlHeight).RowBetween(Chrome.ControlGap).Enter())
-            DrawViewOptionsControls(paper, font, panel, settings, overlays);
+        // Auto width is required because this body is hosted inside SceneOverlay's Auto-width
+        // horizontal toolbar; a default Stretch row collapses the entire group to ~34px and clips
+        // the 2D, lighting, audio, FX, and gizmos controls.
+        using (paper.Row("sv_view_options_body").Width(UnitValue.Auto).Height(ControlHeight).RowBetween(Chrome.ControlGap).Enter())
+            DrawViewOptionsControls(paper, font, panel, settings, overlays, stretchSpacer: false);
     }
 
     private static void DrawViewOptionsControls(Paper paper, Scribe.FontFile font, SceneViewPanel panel,
-        SceneViewSettings settings, SceneOverlayHost overlays)
+        SceneViewSettings settings, SceneOverlayHost overlays, bool stretchSpacer)
     {
-        IconToggle(paper, "sv_tb_2d", SceneToolbarControlIcons.Get(SceneToolbarControl.TwoD, settings.Is2D, paper.DpiScale), settings.Is2D, Loc.Get("scene.2d_tooltip"),
-            () =>
-        {
-            settings.Is2D = !settings.Is2D;
-            // Is2D temporarily overrides projection; keep the independent view-cube Iso choice.
-            panel.InvalidateRender();
-        });
+        // Unity-style crisp "2D" label toggle so 2D mode is immediately recognizable on the toolbar.
+        Color twoDText = settings.Is2D
+            ? (EditorTheme.IsLight ? EditorTheme.Ink500 : Color.White)
+            : EditorTheme.Ink400;
+        paper.Box("sv_tb_2d").Width(32).Height(ControlHeight).Rounded(2)
+            .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
+            .BackgroundColor(settings.Is2D ? ButtonChecked : ButtonNormal)
+            .Hovered.BackgroundColor(settings.Is2D ? ButtonCheckedHover : ButtonHover).End()
+            .Text("2D", font).TextColor(twoDText).FontSize(12f)
+            .Alignment(TextAlignment.MiddleCenter)
+            .Tooltip(Loc.Get("scene.2d_tooltip"))
+            .OnClick(0, (_, _) =>
+            {
+                settings.Is2D = !settings.Is2D;
+                // Is2D temporarily overrides projection; keep the independent view-cube Iso choice.
+                panel.InvalidateRender();
+            });
         IconToggle(paper, "sv_tb_lighting",
             SceneToolbarControlIcons.GetLighting(settings.SceneLightingEnabled, paper.DpiScale),
             settings.SceneLightingEnabled, "Scene lighting", () =>
@@ -75,9 +88,12 @@ internal static class SceneViewToolbar
 
         GizmoDropdownToggle(paper, font, panel, settings);
 
-        // Keep the overlay-menu action on the trailing edge of the group, matching Unity's
-        // toolbar spacing and preserving the compact group geometry at narrow widths.
-        paper.Box("sv_tb_spacer");
+        // Keep the overlay-menu action on the trailing edge of the fixed strip while keeping the
+        // dockable overlay compact (a Stretch child inside Auto-width would collapse the toolbar).
+        if (stretchSpacer)
+            paper.Box("sv_tb_spacer");
+        else
+            paper.Box("sv_tb_spacer").Size(0, ControlHeight).IsNotInteractable();
 
         IconToggle(paper, "sv_tb_overlays", SceneViewIcons.Overlays, false,
             Loc.Get("overlay.menu"), () => Origami.ContextMenu(
@@ -500,7 +516,7 @@ internal static class SceneViewToolbar
     private static void IconToggle(Paper paper, string id, IOrigamiIcon icon,
         bool active, string tooltip, Action onClick, Color? checkedHover = null)
     {
-        Color color = active ? EditorTheme.Ink500 : EditorTheme.Ink300;
+        Color color = active ? (EditorTheme.IsLight ? EditorTheme.Ink500 : Color.White) : EditorTheme.Ink300;
         paper.Box(id).Width(32).Height(ControlHeight).Rounded(2)
             .Margin(0, 0, UnitValue.StretchOne, UnitValue.StretchOne)
             .BackgroundColor(active ? ButtonChecked : ButtonNormal)

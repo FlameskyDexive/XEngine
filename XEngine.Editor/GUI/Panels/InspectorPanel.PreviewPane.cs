@@ -23,6 +23,8 @@ public partial class InspectorPanel
     private readonly InspectorPreviewPaneState _previewPane = new();
     private Paper? _previewPanePaper;
     private EngineObject? _previewPaneSubject;
+    private MonoBehaviour? _previewPaneComponent;
+    private CustomEditor? _previewPaneComponentEditor;
     private float _previewFittedBody;
     private string _previewPaneTitle = "Preview";
     private string? _previewSourceName, _previewSourcePath;
@@ -38,9 +40,14 @@ public partial class InspectorPanel
     private Action<ContextBuilder>? _previewSettingsMenu;
 
     private void BindPreviewPane(Paper paper, EngineObject? subject, object? active)
+        => BindPreviewPaneCore(paper, subject, component: null, componentEditor: null, active);
+
+    private void BindPreviewPaneCore(Paper paper, EngineObject? subject, MonoBehaviour? component,
+        CustomEditor? componentEditor, object? active)
     {
         bool paperChanged = !ReferenceEquals(_previewPanePaper, paper);
-        bool subjectChanged = !ReferenceEquals(_previewPaneSubject, subject);
+        bool subjectChanged = !ReferenceEquals(_previewPaneSubject, subject)
+            || !ReferenceEquals(_previewPaneComponent, component);
         if (paperChanged || subjectChanged)
             CancelPreviewResize();
         if (subjectChanged)
@@ -61,12 +68,24 @@ public partial class InspectorPanel
         bool changed = paperChanged || subjectChanged;
         _previewPanePaper = paper;
         _previewPaneSubject = subject;
+        _previewPaneComponent = component;
+        _previewPaneComponentEditor = componentEditor;
         // Unity gives the material pane its own height (200 pt with the toolbar): an editor may set the
         // default for its asset, other previews keep the XEngine default. A height the user dragged
         // always wins.
-        _previewPane.UseDefaultBodyHeight(subject != null && ResolveAssetEditor(subject)?.PreviewBodyHeight(subject) is { } editorHeight
-            ? editorHeight : InspectorPreviewPaneState.DefaultBodyHeight);
+        float? editorHeight = subject != null
+            ? ResolveAssetEditor(subject)?.PreviewBodyHeight(subject)
+            : component != null ? componentEditor?.PreviewBodyHeight(component) : null;
+        _previewPane.UseDefaultBodyHeight(editorHeight ?? InspectorPreviewPaneState.DefaultBodyHeight);
         _texturePreviewSubject = subject as Texture2D;
+        if (component != null && componentEditor != null)
+        {
+            string title = componentEditor.GetPreviewTitle(component);
+            _previewSourceName = title;
+            _previewSourcePath = null;
+            _previewPaneTitle = string.IsNullOrEmpty(title) ? component.GetType().Name : title;
+            return;
+        }
         string? sourceName = (active as ContentItem)?.Name ?? subject?.Name;
         string? sourcePath = (active as ContentItem)?.RelativePath;
         if (!changed && sourceName == _previewSourceName && sourcePath == _previewSourcePath) return;
@@ -89,6 +108,7 @@ public partial class InspectorPanel
     {
         CancelPreviewResize();
         _previewPanePaper = null; _previewPaneSubject = null;
+        _previewPaneComponent = null; _previewPaneComponentEditor = null;
         _previewSourceName = null; _previewSourcePath = null; _previewPaneTitle = "Preview";
         _meshPreviewSummaryMesh = null;
         _meshPreviewSummary = string.Empty;
@@ -116,7 +136,7 @@ public partial class InspectorPanel
             .OnClick(_previewClick ??= PreviewGripClick)
             .StopEventPropagation();
 
-    private void DrawPreviewPaneHeader(Paper paper, float width, float height, EngineObject asset,
+    private void DrawPreviewPaneHeader(Paper paper, float width, float height, EngineObject? asset,
         PreviewRenderer? meshPreview)
     {
         // FBX/root previews use a compact overflow action beside the title and resize grip.
@@ -126,9 +146,9 @@ public partial class InspectorPanel
         Texture2D? textureAsset = asset as Texture2D;
         bool textureActions = textureAsset is { IsDisposed: false } && !meshActions;
         PreviewRenderer? current = _previewWidget?.Current;
-        AssetImporterEditor? editor = ResolveAssetEditor(asset);
-        float editorActions = editor?.PreviewHeaderActionsWidth(asset, current) ?? 0f;
-        bool actions = ShouldDrawStandardPreviewSettingsButton(asset != null, meshActions);
+        AssetImporterEditor? editor = asset != null ? ResolveAssetEditor(asset) : null;
+        float editorActions = asset != null ? editor?.PreviewHeaderActionsWidth(asset, current) ?? 0f : 0f;
+        bool actions = ShouldDrawStandardPreviewSettingsButton(asset != null || _previewPaneComponent != null, meshActions);
         float settingsWidth = meshActions
             ? MeshPreviewHeaderControlsWidth(width, meshPreview!)
             : textureActions
@@ -173,7 +193,7 @@ public partial class InspectorPanel
             if (!actions && editorActions <= 0f) return;
             using (paper.Row("insp_preview_settings").Width(settingsWidth).Height(height).ColBetween(2).Clip().Enter())
             {
-                if (editorActions > 0f)
+                if (editorActions > 0f && asset != null)
                     editor!.OnPreviewHeaderGUI(paper, "insp_preview", asset, current, height);
                 if (actions)
                     EditorToolbar.IconButton(paper, "insp_preview_settings_button", EditorIcons.EllipsisVertical_I,

@@ -615,10 +615,10 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
                     })
                     .OnDoubleClick(e =>
                     {
-                        // Focus the scene view camera on the double-clicked object
+                        // Focus the scene view camera on the double-clicked object (revealing Scene if tabbed behind Game).
                         var go = (GameObject)e.Node.UserData!;
                         Selection.Select(go);
-                        SceneViewPanel.FrameActiveSelection();
+                        SceneViewPanel.FrameActiveSelection(focusPanel: true);
                     })
                     .OnRightClick(e =>
                     {

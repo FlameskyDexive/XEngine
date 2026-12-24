@@ -3123,11 +3123,14 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         try
         {
             s_uiTmp.Clear();
-            if (data.IsSceneView)
-                CanvasRegistry.CollectSceneViewRenderNodes(css.Scene, _frameContext.Camera, s_uiTmp);
-            else
-                CanvasRegistry.CollectRenderNodes(css.Scene, surface, s_uiTmp,
-                    surface == UISurface.Camera ? _frameContext.Camera : null);
+            Camera? filterCamera = surface == UISurface.Camera ? _frameContext.Camera : null;
+            CanvasRegistry.CollectRenderNodes(css.Scene, surface, s_uiTmp, filterCamera);
+            if (data.IsSceneView && surface == UISurface.World)
+            {
+                // The scene view shows every canvas in world space, regardless of RenderMode.
+                CanvasRegistry.CollectRenderNodes(css.Scene, UISurface.Camera, s_uiTmp);
+                CanvasRegistry.CollectRenderNodes(css.Scene, UISurface.Overlay, s_uiTmp);
+            }
             if (s_uiTmp.Count == 0) return;
 
             s_uiTmp.Sort(static (a, b) => a.SortKey.CompareTo(b.SortKey));

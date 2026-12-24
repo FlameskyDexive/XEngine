@@ -151,7 +151,8 @@ namespace XEngine.PaperUI
         // Set when a press completes a double-click, so the release that follows does not re-arm the
         // window; without this a third click keeps chaining into further double-clicks.
         private bool[] _pointerDoubleClickConsumed;
-        private const float MaxDoubleClickTime = 0.25f;
+        private const float MaxDoubleClickTime = 0.45f;
+        private const float MaxDoubleClickDistSq = 25f; // 5px radius (Windows default double-click slop)
 
         #endregion
 
@@ -409,7 +410,7 @@ namespace XEngine.PaperUI
                 // If this press falls inside the armed window near the last click, it completes a
                 // double-click. Flag it and disarm now so the matching release does not re-arm.
                 if (justPressed && _time < _pointerLastClickTime[i] &&
-                    Float2.LengthSquared(PointerPos - _pointerLastClickPos[i]) < 2)
+                    Float2.LengthSquared(PointerPos - _pointerLastClickPos[i]) < MaxDoubleClickDistSq)
                 {
                     _pointerDoubleClickConsumed[i] = true;
                     _pointerLastClickTime[i] = 0.0f;
@@ -673,7 +674,7 @@ namespace XEngine.PaperUI
         /// <summary> Checks whether the specified mouse button was double-clicked within the time and distance thresholds. </summary>
         public bool IsPointerDoubleClick(PaperMouseBtn btn) =>
             IsPointerPressed(btn) && _time < _pointerLastClickTime[(int)btn] &&
-            Float2.LengthSquared(PointerPos - _pointerLastClickPos[(int)btn]) < 2; // squared distance threshold of 2 pixels
+            Float2.LengthSquared(PointerPos - _pointerLastClickPos[(int)btn]) < MaxDoubleClickDistSq;
 
         /// <summary>
         /// Gets the position where a mouse button was clicked.

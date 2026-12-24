@@ -4,6 +4,7 @@
 using System;
 
 using XEngine.Editor.Core;
+using XEngine.Editor.GUI.Panels;
 using XEngine.Editor.GUI.SceneView;
 using XEngine.OrigamiUI.Gizmo;
 using XEngine.PaperUI;
@@ -15,11 +16,9 @@ using XEngine.Vector.Geometry;
 
 namespace XEngine.Editor;
 
-[SceneViewEditorFor(typeof(UIBehaviour))]
+[SceneViewEditorFor(typeof(RectTransform))]
 public sealed class UISceneEditor : ISceneViewEditor
 {
-    private Texture2D _handleTexture = Texture2D.ParseDefault(DefaultTexture.Handle);
-
     /// <summary>The grabbable handles, plus <see cref="Move"/> for the rect body.</summary>
     private enum Handle
     {
@@ -63,18 +62,39 @@ public sealed class UISceneEditor : ISceneViewEditor
     //  Constants / colors
     // ================================================================
 
-    private static readonly Color ResizeColor = new(0.80f, 0.75f, 0.80f, 1.00f);  // green
-    private static readonly Color PivotColor  = new(0.20f, 0.80f, 1.00f, 1.00f);  // cyan
-    private static readonly Color AnchorColor = new(1.00f, 0.85f, 0.20f, 1.00f);  // amber
-    private static readonly Color MoveColor   = new(0.40f, 1.00f, 0.60f, 1.00f);  // bright green
-    private static readonly Color HotColor    = new(1.00f, 1.00f, 1.00f, 1.00f);  // hovered / active
+    private static readonly Color32 OutlineColor        = Color32.FromArgb(235, 148, 200, 255);
+    private static readonly Color32 SubtleOutlineColor  = Color32.FromArgb(165, 185, 215, 255);
+    private static readonly Color32 CornerFillColor     = Color32.FromArgb(255, 66, 150, 250);
+    private static readonly Color32 CornerBorderColor   = Color32.FromArgb(220, 18, 42, 76);
+    private static readonly Color32 PivotColor          = Color32.FromArgb(255, 80, 215, 255);
+    private static readonly Color32 AnchorColor         = Color32.FromArgb(235, 255, 212, 64);
+    private static readonly Color32 MoveColor           = Color32.FromArgb(255, 102, 235, 160);
+    private static readonly Color32 HotColor            = Color32.FromArgb(255, 255, 255, 255);
 
     private const float MinRectSize = 1f;
+    private const float CornerHitRadius = 10f;
+    private const float PointHitRadius = 9f;
+    private const float EdgeHitRadius = 7f;
+    private const float CornerDrawRadius = 4.5f;
+    private const float PivotDrawRadius = 5f;
+    private const float AnchorDrawSize = 8f;
 
-    private UIBehaviour? _target;
+    private GameObject? _targetGo;
+    private RectTransform? _targetRect;
 
     private Handle _hover = Handle.None;
     private Handle _active = Handle.None;
+
+    // Projected viewport-local screen coordinates captured during OnSceneInput for DrawOverlay.
+    private bool _overlayValid;
+    private bool _overlayFullHandles;
+    private Float2 _sBL, _sBR, _sTR, _sTL;
+    private Float2 _sPivot;
+    private Float2 _sAnchorBL, _sAnchorBR, _sAnchorTR, _sAnchorTL;
+    private Float2 _sRightDir = Float2.UnitX;
+    private Float2 _sUpDir = -Float2.UnitY;
+    private bool _hasScreenCorners, _hasScreenPivot, _hasScreenAnchors;
+    private bool _anchorsStretched;
 
     // Drag anchoring - captured the frame a handle is grabbed.
     private Float2 _dragStartDesign;
@@ -102,39 +122,103 @@ public sealed class UISceneEditor : ISceneViewEditor
 
     public int Priority => 0;
 
+    internal GameObject? ActiveOverlayTarget => _overlayValid ? _targetGo : null;
+
     public void OnActivate(GameObject target)
     {
-        _target = target.GetComponent<UIBehaviour>();
+        _targetGo = target;
+        _targetRect = target.RectTransform;
     }
 
     public void OnDeactivate()
     {
-        _target = null;
+        if (ReferenceEquals(UIGizmos.SuppressedRectGizmoTarget, _targetGo))
+            UIGizmos.SuppressedRectGizmoTarget = null;
+        _targetGo = null;
+        _targetRect = null;
         _hover = Handle.None;
         _active = Handle.None;
         _consumePress = false;
+        _overlayValid = false;
     }
 
-    // The transform gizmo is meaningless for a RectTransform (its layout is driven by
-    // anchors / pivot / size-delta, not Transform.Position), so this editor takes over
-    // the transform tools entirely for UI. The default toolbar buttons are left visible
-    // but inert; the scene handles are the tool.
     public bool DrawToolbar(Paper paper, string id, XEngine.Scribe.FontFile font) => false;
 
-    // The rect handles fully replace the transform gizmo while a UI element is selected; the
-    // gizmo must stay hidden even on idle frames where this editor doesn't consume the input.
-    public bool SuppressesTransformGizmo => true;
+    // Full interactive Rect handles replace the Transform gizmo when the Rect Tool is active
+    // on a UI element under a GameCanvas. On Move/Rotate/Scale/Transform tools (or on non-canvas
+    // objects / root canvases), the gizmo stays visible.
+    public bool SuppressesTransformGizmo => SceneViewPanel.ActiveIsRectTool && TryResolveCanvas(out _, out _);
+
+    private bool TryResolveCanvas(out GameCanvas canvas, out RectTransform rt)
+    {
+        canvas = null!;
+        rt = null!;
+        if (_targetGo == null || _targetGo.IsDisposed)
+            return false;
+
+        RectTransform? rect = _targetRect ?? _targetGo.RectTransform;
+        if (rect == null)
+            return false;
+
+        GameCanvas? owner = _targetGo.GetComponentInParent<GameCanvas>(includeSelf: true);
+        if (owner == null || ReferenceEquals(_targetGo, owner.GameObject))
+            return false;
+
+        canvas = owner;
+        rt = rect;
+        return true;
+    }
+
+    /// <summary>
+    /// Refreshes screen-space handle coordinates after camera navigation / gizmo edits so the
+    /// overlay stays locked to the rendered UI with zero frame lag.
+    /// </summary>
+    internal void RefreshOverlay(Camera camera, Rect viewport)
+    {
+        _overlayValid = false;
+        _overlayFullHandles = SceneViewPanel.ActiveIsRectTool;
+
+        if (!TryResolveCanvas(out GameCanvas canvas, out RectTransform rt))
+            return;
+
+        RenderTexture? sceneRT = camera.Target;
+        Float2? prevScreenOverride = GameCanvas.ScreenSizeOverride;
+        if (sceneRT != null && sceneRT.Width > 0 && sceneRT.Height > 0)
+            GameCanvas.ScreenSizeOverride = new Float2(sceneRT.Width, sceneRT.Height);
+
+        try
+        {
+            canvas.RebuildIfDirty();
+            Rect cr = rt.ComputedRect;
+            if (cr.Size.X <= 0f || cr.Size.Y <= 0f)
+                return;
+
+            Float4x4 frameToWorld = canvas.CanvasToWorld * canvas.BuildRectModel(rt);
+            Float2 pivotCanvasPos = new(cr.Min.X + rt.Pivot.X * cr.Size.X, cr.Min.Y + rt.Pivot.Y * cr.Size.Y);
+            Rect parentRect = ResolveParentRect(rt, canvas);
+            Float4x4 parentFrameToWorld = BuildParentFrameToWorld(rt, canvas, out Float2 parentPivotCanvasPos);
+
+            Float4x4 vp = BuildViewProjection(camera, viewport);
+            CaptureOverlayProjection(viewport, vp, rt, cr, parentRect, frameToWorld, pivotCanvasPos, parentFrameToWorld, parentPivotCanvasPos);
+        }
+        finally
+        {
+            GameCanvas.ScreenSizeOverride = prevScreenOverride;
+        }
+    }
 
     public bool OnSceneInput(Camera camera, Scene scene, Rect viewport, Ray mouseRay, Float2 mousePos, bool viewportHovered)
     {
-        if (_target == null)
-            return false;
-
-        // Revert overlay preview if play mode starts while we're active.
-        if (Application.IsPlaying)
+        _overlayValid = false;
+        if (!TryResolveCanvas(out GameCanvas canvas, out RectTransform rt))
         {
+            _hover = Handle.None;
+            _active = Handle.None;
             return false;
         }
+
+        bool rectToolActive = SceneViewPanel.ActiveIsRectTool;
+        _overlayFullHandles = rectToolActive;
 
         // One-shot press latch: a release always clears it, no matter which path returns below,
         // and the release frame of a handled press is consumed so the viewport's OnClick (fired
@@ -144,13 +228,10 @@ public sealed class UISceneEditor : ISceneViewEditor
         if (leftReleased)
             _consumePress = false;
 
-        RectTransform? rt = _target.GameObject.RectTransform;
-        GameCanvas? canvas = _target.GetCanvas();
-        if (rt == null || canvas == null)
+        if (!rectToolActive)
         {
             _hover = Handle.None;
             _active = Handle.None;
-            return false;
         }
 
         RenderTexture? sceneRT = camera.Target;
@@ -171,12 +252,10 @@ public sealed class UISceneEditor : ISceneViewEditor
                 return false;
             }
 
-            // Work in the element's own model frame (BuildItemModel = CanvasToWorld * BuildRectModel),
+            // Work in the element's own model frame (CanvasToWorld * BuildRectModel),
             // so the outline, handles and drag follow the element's (and its parents') rotation and
-            // scale rather than the flat canvas plane. The element's pivot-centered local space maps to
-            // the canvas layout rect by a translation of the pivot position, so the mouse hit is shifted
-            // by that pivot and the existing canvas-space hit-test / drag math is reused unchanged.
-            Float4x4 frameToWorld = canvas.BuildItemModel(_target);
+            // scale rather than the flat canvas plane.
+            Float4x4 frameToWorld = canvas.CanvasToWorld * canvas.BuildRectModel(rt);
             Float4x4 worldToFrame = frameToWorld.Invert();
             Float2 pivotCanvasPos = new(cr.Min.X + rt.Pivot.X * cr.Size.X, cr.Min.Y + rt.Pivot.Y * cr.Size.Y);
 
@@ -190,17 +269,14 @@ public sealed class UISceneEditor : ISceneViewEditor
             upW = Float3.Normalize(upW);
             Float3 normalW = Float3.Normalize(Float3.Cross(rightW, upW));
 
-            Rect parentRect = ResolveParentRect(rt, canvas.RootRect);
+            Rect parentRect = ResolveParentRect(rt, canvas);
+            Float4x4 parentFrameToWorld = BuildParentFrameToWorld(rt, canvas, out Float2 parentPivotCanvasPos);
 
-            Float3 camPos = camera.GameObject.Transform.Position;
-            Float3 centerW = Float4x4.TransformPoint(
-                new Float3(cr.Min.X + cr.Size.X * 0.5f - pivotCanvasPos.X, cr.Min.Y + cr.Size.Y * 0.5f - pivotCanvasPos.Y, 0), frameToWorld);
-            float handleWorld = Maths.Max(Float3.Distance(camPos, centerW) * 0.018f, worldPerPixel * 4f);
-            float pickRadius = handleWorld / worldPerPixel; // design pixels
+            Float4x4 vp = BuildViewProjection(camera, viewport);
+            CaptureOverlayProjection(viewport, vp, rt, cr, parentRect, frameToWorld, pivotCanvasPos, parentFrameToWorld, parentPivotCanvasPos);
 
-            // Draw the rect outline + handles every frame, BEFORE any input-related early-out, so they
-            // never flicker off while navigating the camera or when the pointer leaves the canvas plane.
-            DrawHandles(rt, parentRect, frameToWorld, pivotCanvasPos, rightW, upW, handleWorld);
+            if (!rectToolActive)
+                return false;
 
             // Camera navigation (RMB/MMB) takes over: don't hit-test or drag while orbiting / panning.
             bool camNav = Input.GetMouseButton(1) || Input.GetMouseButton(2);
@@ -225,8 +301,6 @@ public sealed class UISceneEditor : ISceneViewEditor
                 return false;
             }
             Float3 worldHit = mouseRay.Origin + mouseRay.Direction * tHit;
-            // Map the world hit into the element's local frame, then shift by the pivot so it lands in
-            // the same canvas layout space HitTest / ApplyDrag operate in (un-rotated, un-scaled).
             Float3 localHit = Float4x4.TransformPoint(worldHit, hitWorldToFrame);
             Float2 designHit = new(localHit.X + hitPivot.X, localHit.Y + hitPivot.Y);
 
@@ -238,33 +312,26 @@ public sealed class UISceneEditor : ISceneViewEditor
             // ---- Begin a drag ----
             if (_active == Handle.None)
             {
-                _hover = HitTest(rt, cr, parentRect, designHit, pickRadius);
+                _hover = HitTestScreen(cr, designHit, mousePos);
 
                 if (leftPressed && viewportHovered && !camNav)
                 {
                     handledPress = true;
                     if (_hover != Handle.None && _hover != Handle.Move)
                     {
-                        // A resize/pivot/anchor handle on the selected element always wins - clicking it
-                        // edits the element (e.g. resizing something behind a panel), never re-selects.
                         BeginDrag(_hover, designHit, cr, rt);
                         _moveIsClick = false;
                     }
                     else if (_hover == Handle.Move)
                     {
-                        // Inside the selected element's body (Move covers the whole rect): tentatively
-                        // grab Move. Release decides - a drag past ClickThreshold moves the element, a
-                        // click in place re-selects whatever is under the cursor. This lets you drag-move
-                        // a selected element even when another one is drawn in front of it.
                         BeginDrag(Handle.Move, designHit, cr, rt);
                         _moveIsClick = true;
                         _dragStartMouse = mousePos;
                     }
                     else
                     {
-                        // Outside the selected rect: select the top-most element under the cursor.
                         GameObject? topMost = UIPicker.Pick(scene, mouseRay);
-                        if (topMost != null && !ReferenceEquals(topMost, _target.GameObject))
+                        if (topMost != null && !ReferenceEquals(topMost, _targetGo))
                         {
                             if (Input.IsCtrlPressed) Selection.ToggleSelection(topMost);
                             else Selection.Select(topMost);
@@ -277,7 +344,6 @@ public sealed class UISceneEditor : ISceneViewEditor
                 }
             }
 
-            // A drag just began this frame: freeze the coordinate frame for the rest of it.
             if (activeBefore == Handle.None && _active != Handle.None)
             {
                 _dragWorldToFrame = worldToFrame;
@@ -290,8 +356,6 @@ public sealed class UISceneEditor : ISceneViewEditor
             {
                 if (leftDown)
                 {
-                    // A pending Move stays put until the pointer travels past the click threshold; once
-                    // it does, it becomes a real drag and starts moving the element.
                     if (_active == Handle.Move && _moveIsClick && Distance(mousePos, _dragStartMouse) > ClickThreshold)
                         _moveIsClick = false;
 
@@ -299,15 +363,20 @@ public sealed class UISceneEditor : ISceneViewEditor
                     {
                         ApplyDrag(rt, parentRect, designHit);
                         canvas.RebuildIfDirty();
-                        EditorSceneManager.MarkDirty();
+                        if (!Application.IsPlaying)
+                            EditorSceneManager.MarkDirty();
+                        // Refresh overlay projection after edit so handles track the cursor on this same frame.
+                        CaptureOverlayProjection(viewport, vp, rt, rt.ComputedRect, parentRect,
+                            canvas.CanvasToWorld * canvas.BuildRectModel(rt),
+                            new Float2(rt.ComputedRect.Min.X + rt.Pivot.X * rt.ComputedRect.Size.X,
+                                       rt.ComputedRect.Min.Y + rt.Pivot.Y * rt.ComputedRect.Size.Y),
+                            parentFrameToWorld, parentPivotCanvasPos);
                     }
                 }
                 else if (_active == Handle.Move && _moveIsClick)
                 {
-                    // Released without dragging: treat as a selection click, not a move -> select the
-                    // top-most element under the cursor (the one in front), leaving the rect untouched.
                     GameObject? topMost = UIPicker.Pick(scene, mouseRay);
-                    if (topMost != null && !ReferenceEquals(topMost, _target.GameObject))
+                    if (topMost != null && !ReferenceEquals(topMost, _targetGo))
                     {
                         if (Input.IsCtrlPressed) Selection.ToggleSelection(topMost);
                         else Selection.Select(topMost);
@@ -317,7 +386,8 @@ public sealed class UISceneEditor : ISceneViewEditor
                 }
                 else
                 {
-                    RegisterUndo(_target.GameObject, _dragStartState, LayoutState.Capture(rt));
+                    if (!Application.IsPlaying && _targetGo != null)
+                        RegisterUndo(_targetGo, _dragStartState, LayoutState.Capture(rt));
                     _active = Handle.None;
                 }
             }
@@ -325,11 +395,6 @@ public sealed class UISceneEditor : ISceneViewEditor
             if (handledPress)
                 _consumePress = true;
 
-            // Consume only input this editor actually used: an active drag (including the frame it
-            // begins and the mouse-up frame that ends it - the state machine must see the release),
-            // a handled left-press, or the hold/release that matches a handled press. Plain hover,
-            // wheel scroll and keyboard are NOT consumed, so camera navigation (wheel dolly) and the
-            // Scene/Focus 'F' shortcut keep working while a UI element is selected.
             return activeBefore != Handle.None
                 || _active != Handle.None
                 || handledPress
@@ -343,59 +408,137 @@ public sealed class UISceneEditor : ISceneViewEditor
     }
 
     // ================================================================
-    //  Hit testing
+    //  Screen-space projection & hit testing
     // ================================================================
 
-    private static Handle HitTest(RectTransform rt, Rect cr, Rect parentRect, Float2 p, float radius)
+    private static Float4x4 BuildViewProjection(Camera camera, Rect viewport)
     {
-        Float2 min = cr.Min, max = cr.Max;
-        Float2 midBottom = new((min.X + max.X) * 0.5f, min.Y);
-        Float2 midTop = new((min.X + max.X) * 0.5f, max.Y);
-        Float2 midLeft = new(min.X, (min.Y + max.Y) * 0.5f);
-        Float2 midRight = new(max.X, (min.Y + max.Y) * 0.5f);
+        if (camera.Target.IsValid() || Window.InternalWindow != null)
+        {
+            camera.UpdateRenderData();
+            return camera.ProjectionMatrix * camera.GetViewMatrix();
+        }
 
-        Float2 pivot = new(min.X + rt.Pivot.X * cr.Size.X, min.Y + rt.Pivot.Y * cr.Size.Y);
+        // Headless fallback (e.g. unit tests without a graphics surface or RenderTexture).
+        float aspect = viewport.Size.Y > 0f ? MathF.Max(0.0001f, viewport.Size.X / viewport.Size.Y) : 16f / 9f;
+        Float4x4 proj = camera.ProjectionMode == Camera.ProjectionType.Orthographic
+            ? Float4x4.CreateOrtho(camera.OrthographicSize * aspect, camera.OrthographicSize,
+                camera.NearClipPlane, camera.FarClipPlane)
+            : Float4x4.CreatePerspectiveFov(Maths.ToRadians(Maths.Clamp(camera.FieldOfView, 1f, 179f)),
+                aspect, camera.NearClipPlane, camera.FarClipPlane);
+        return proj * camera.GetViewMatrix();
+    }
+
+    private void CaptureOverlayProjection(Rect viewport, Float4x4 vp, RectTransform rt, Rect cr, Rect parentRect,
+        Float4x4 frameToWorld, Float2 pivotCanvasPos, Float4x4 parentFrameToWorld, Float2 parentPivotCanvasPos)
+    {
+        Float3 ToWorld(Float2 d) => Float4x4.TransformPoint(new Float3(d.X - pivotCanvasPos.X, d.Y - pivotCanvasPos.Y, 0), frameToWorld);
+        Float3 ParentToWorld(Float2 d) => Float4x4.TransformPoint(new Float3(d.X - parentPivotCanvasPos.X, d.Y - parentPivotCanvasPos.Y, 0), parentFrameToWorld);
+
+        Float2? bl = GizmoUtils.WorldToScreen(viewport, vp, ToWorld(cr.Min));
+        Float2? br = GizmoUtils.WorldToScreen(viewport, vp, ToWorld(new Float2(cr.Max.X, cr.Min.Y)));
+        Float2? tr = GizmoUtils.WorldToScreen(viewport, vp, ToWorld(cr.Max));
+        Float2? tl = GizmoUtils.WorldToScreen(viewport, vp, ToWorld(new Float2(cr.Min.X, cr.Max.Y)));
+        _hasScreenCorners = bl.HasValue && br.HasValue && tr.HasValue && tl.HasValue;
+        if (_hasScreenCorners)
+        {
+            _sBL = bl!.Value; _sBR = br!.Value; _sTR = tr!.Value; _sTL = tl!.Value;
+            Float2 rVec = _sBR - _sBL;
+            Float2 uVec = _sTL - _sBL;
+            _sRightDir = Float2.LengthSquared(rVec) > 1e-4f ? Float2.Normalize(rVec) : Float2.UnitX;
+            _sUpDir = Float2.LengthSquared(uVec) > 1e-4f ? Float2.Normalize(uVec) : -Float2.UnitY;
+        }
+
+        Float2 pivot = new(cr.Min.X + rt.Pivot.X * cr.Size.X, cr.Min.Y + rt.Pivot.Y * cr.Size.Y);
+        Float2? sp = GizmoUtils.WorldToScreen(viewport, vp, ToWorld(pivot));
+        _hasScreenPivot = sp.HasValue;
+        if (sp.HasValue) _sPivot = sp.Value;
 
         float aMinX = parentRect.Min.X + rt.AnchorMin.X * parentRect.Size.X;
         float aMaxX = parentRect.Min.X + rt.AnchorMax.X * parentRect.Size.X;
         float aMinY = parentRect.Min.Y + rt.AnchorMin.Y * parentRect.Size.Y;
         float aMaxY = parentRect.Min.Y + rt.AnchorMax.Y * parentRect.Size.Y;
-
-        Handle best = Handle.None;
-        float bestDist = radius;
-
-        void Test(Handle h, Float2 c)
+        Float2? abl = GizmoUtils.WorldToScreen(viewport, vp, ParentToWorld(new Float2(aMinX, aMinY)));
+        Float2? abr = GizmoUtils.WorldToScreen(viewport, vp, ParentToWorld(new Float2(aMaxX, aMinY)));
+        Float2? atr = GizmoUtils.WorldToScreen(viewport, vp, ParentToWorld(new Float2(aMaxX, aMaxY)));
+        Float2? atl = GizmoUtils.WorldToScreen(viewport, vp, ParentToWorld(new Float2(aMinX, aMaxY)));
+        _hasScreenAnchors = abl.HasValue && abr.HasValue && atr.HasValue && atl.HasValue;
+        if (_hasScreenAnchors)
         {
-            float d = Distance(p, c);
-            if (d < bestDist)
+            _sAnchorBL = abl!.Value; _sAnchorBR = abr!.Value; _sAnchorTR = atr!.Value; _sAnchorTL = atl!.Value;
+        }
+        _anchorsStretched = MathF.Abs(rt.AnchorMin.X - rt.AnchorMax.X) > 1e-4f
+            || MathF.Abs(rt.AnchorMin.Y - rt.AnchorMax.Y) > 1e-4f;
+
+        _overlayValid = _hasScreenCorners;
+    }
+
+    private Handle HitTestScreen(Rect cr, Float2 designHit, Float2 mousePos)
+    {
+        if (_hasScreenCorners)
+        {
+            Handle best = Handle.None;
+            float bestDist = CornerHitRadius;
+            void TestCorner(Handle h, Float2 c)
             {
-                bestDist = d;
-                best = h;
+                float d = Distance(mousePos, c);
+                if (d < bestDist) { bestDist = d; best = h; }
             }
+            TestCorner(Handle.ResizeBL, _sBL);
+            TestCorner(Handle.ResizeBR, _sBR);
+            TestCorner(Handle.ResizeTR, _sTR);
+            TestCorner(Handle.ResizeTL, _sTL);
+            if (best != Handle.None) return best;
         }
 
-        Test(Handle.ResizeBL, min);
-        Test(Handle.ResizeBR, new Float2(max.X, min.Y));
-        Test(Handle.ResizeTR, max);
-        Test(Handle.ResizeTL, new Float2(min.X, max.Y));
-        Test(Handle.ResizeB, midBottom);
-        Test(Handle.ResizeT, midTop);
-        Test(Handle.ResizeL, midLeft);
-        Test(Handle.ResizeR, midRight);
-        Test(Handle.Pivot, pivot);
-        Test(Handle.AnchorBL, new Float2(aMinX, aMinY));
-        Test(Handle.AnchorBR, new Float2(aMaxX, aMinY));
-        Test(Handle.AnchorTR, new Float2(aMaxX, aMaxY));
-        Test(Handle.AnchorTL, new Float2(aMinX, aMaxY));
+        if (_hasScreenPivot && Distance(mousePos, _sPivot) < PointHitRadius)
+            return Handle.Pivot;
 
-        if (best != Handle.None)
-            return best;
+        if (_hasScreenCorners)
+        {
+            Handle edge = Handle.None;
+            float edgeDist = EdgeHitRadius;
+            void TestEdge(Handle h, Float2 a, Float2 b)
+            {
+                float d = DistanceToSegment(mousePos, a, b);
+                if (d < edgeDist) { edgeDist = d; edge = h; }
+            }
+            TestEdge(Handle.ResizeB, _sBL, _sBR);
+            TestEdge(Handle.ResizeT, _sTL, _sTR);
+            TestEdge(Handle.ResizeL, _sBL, _sTL);
+            TestEdge(Handle.ResizeR, _sBR, _sTR);
+            if (edge != Handle.None) return edge;
+        }
 
-        // Inside the rect body - move.
-        if (p.X >= min.X && p.X <= max.X && p.Y >= min.Y && p.Y <= max.Y)
+        if (_hasScreenAnchors)
+        {
+            Handle anchor = Handle.None;
+            float anchorDist = PointHitRadius;
+            void TestAnchor(Handle h, Float2 c)
+            {
+                float d = Distance(mousePos, c);
+                if (d < anchorDist) { anchorDist = d; anchor = h; }
+            }
+            TestAnchor(Handle.AnchorBL, _sAnchorBL);
+            TestAnchor(Handle.AnchorBR, _sAnchorBR);
+            TestAnchor(Handle.AnchorTR, _sAnchorTR);
+            TestAnchor(Handle.AnchorTL, _sAnchorTL);
+            if (anchor != Handle.None) return anchor;
+        }
+
+        if (designHit.X >= cr.Min.X && designHit.X <= cr.Max.X && designHit.Y >= cr.Min.Y && designHit.Y <= cr.Max.Y)
             return Handle.Move;
 
         return Handle.None;
+    }
+
+    private static float DistanceToSegment(Float2 p, Float2 a, Float2 b)
+    {
+        Float2 ab = b - a;
+        float lenSq = Float2.LengthSquared(ab);
+        if (lenSq < 1e-6f) return Distance(p, a);
+        float t = Maths.Clamp(Float2.Dot(p - a, ab) / lenSq, 0f, 1f);
+        return Distance(p, a + ab * t);
     }
 
     // ================================================================
@@ -532,73 +675,124 @@ public sealed class UISceneEditor : ISceneViewEditor
     }
 
     // ================================================================
-    //  Drawing
+    //  Screen-space overlay drawing (Unity Rect Tool parity)
     // ================================================================
 
-    private void DrawHandles(RectTransform rt, Rect parentRect, Float4x4 frameToWorld, Float2 pivotCanvasPos, Float3 rightW, Float3 upW, float handleWorld)
+    public void DrawOverlay(Quill.Canvas canvas, Rect viewport)
     {
-        Rect cr = rt.ComputedRect;
-        float half = handleWorld * 0.5f;
+        if (!_overlayValid || !_hasScreenCorners) return;
 
-        // Canvas layout point -> element local (subtract pivot) -> world (element model). Follows rotation/scale.
-        Float3 ToWorld(Float2 d) => Float4x4.TransformPoint(new Float3(d.X - pivotCanvasPos.X, d.Y - pivotCanvasPos.Y, 0), frameToWorld);
+        Float2 o = new((float)viewport.Min.X, (float)viewport.Min.Y);
+        Float2 bl = o + _sBL, br = o + _sBR, tr = o + _sTR, tl = o + _sTL;
 
-        // Rect outline - brightened while moving.
-        bool moving = _active == Handle.Move || (_active == Handle.None && _hover == Handle.Move);
-        Color outline = moving ? MoveColor : ResizeColor;
-        Float3 bl = ToWorld(cr.Min);
-        Float3 br = ToWorld(new Float2(cr.Max.X, cr.Min.Y));
-        Float3 tr = ToWorld(cr.Max);
-        Float3 tl = ToWorld(new Float2(cr.Min.X, cr.Max.Y));
-        Debug.DrawLine(bl, br, outline);
-        Debug.DrawLine(br, tr, outline);
-        Debug.DrawLine(tr, tl, outline);
-        Debug.DrawLine(tl, bl, outline);
+        bool moving = _overlayFullHandles && (_active == Handle.Move || (_active == Handle.None && _hover == Handle.Move));
+        Color32 outline = !_overlayFullHandles ? SubtleOutlineColor : moving ? MoveColor : OutlineColor;
+        canvas.BeginPath();
+        canvas.MoveTo(bl.X, bl.Y);
+        canvas.LineTo(br.X, br.Y);
+        canvas.LineTo(tr.X, tr.Y);
+        canvas.LineTo(tl.X, tl.Y);
+        canvas.ClosePath();
+        canvas.SetStrokeColor(outline);
+        canvas.SetStrokeWidth(_overlayFullHandles ? 1.5f : 1.1f);
+        canvas.Stroke();
 
-        // Resize handles - corners full size, edge mid-points slightly smaller.
-        Float2 mid = (cr.Min + cr.Max) * 0.5f;
-        DrawHandle(Handle.ResizeBL, bl, rightW, upW, half);
-        DrawHandle(Handle.ResizeBR, br, rightW, upW, half);
-        DrawHandle(Handle.ResizeTR, tr, rightW, upW, half);
-        DrawHandle(Handle.ResizeTL, tl, rightW, upW, half);
-        DrawHandle(Handle.ResizeB, ToWorld(new Float2(mid.X, cr.Min.Y)), rightW, upW, half * 0.8f);
-        DrawHandle(Handle.ResizeT, ToWorld(new Float2(mid.X, cr.Max.Y)), rightW, upW, half * 0.8f);
-        DrawHandle(Handle.ResizeL, ToWorld(new Float2(cr.Min.X, mid.Y)), rightW, upW, half * 0.8f);
-        DrawHandle(Handle.ResizeR, ToWorld(new Float2(cr.Max.X, mid.Y)), rightW, upW, half * 0.8f);
+        if (!_overlayFullHandles)
+            return;
 
-        // Pivot.
-        Float2 pivot = new(cr.Min.X + rt.Pivot.X * cr.Size.X, cr.Min.Y + rt.Pivot.Y * cr.Size.Y);
-        DrawHandle(Handle.Pivot, ToWorld(pivot), rightW, upW, half * 0.9f);
+        // Highlight hovered/active edge segment.
+        Handle hotEdge = _active != Handle.None ? _active : _hover;
+        void DrawHotEdge(Handle h, Float2 a, Float2 b)
+        {
+            if (hotEdge != h) return;
+            canvas.BeginPath();
+            canvas.MoveTo(a.X, a.Y);
+            canvas.LineTo(b.X, b.Y);
+            canvas.SetStrokeColor(HotColor);
+            canvas.SetStrokeWidth(2.6f);
+            canvas.Stroke();
+        }
+        DrawHotEdge(Handle.ResizeB, bl, br);
+        DrawHotEdge(Handle.ResizeT, tl, tr);
+        DrawHotEdge(Handle.ResizeL, bl, tl);
+        DrawHotEdge(Handle.ResizeR, br, tr);
 
-        // Anchor handles, in the parent's design space.
-        float aMinX = parentRect.Min.X + rt.AnchorMin.X * parentRect.Size.X;
-        float aMaxX = parentRect.Min.X + rt.AnchorMax.X * parentRect.Size.X;
-        float aMinY = parentRect.Min.Y + rt.AnchorMin.Y * parentRect.Size.Y;
-        float aMaxY = parentRect.Min.Y + rt.AnchorMax.Y * parentRect.Size.Y;
-        DrawHandle(Handle.AnchorBL, ToWorld(new Float2(aMinX, aMinY)), rightW, upW, half * 0.85f);
-        DrawHandle(Handle.AnchorBR, ToWorld(new Float2(aMaxX, aMinY)), rightW, upW, half * 0.85f);
-        DrawHandle(Handle.AnchorTR, ToWorld(new Float2(aMaxX, aMaxY)), rightW, upW, half * 0.85f);
-        DrawHandle(Handle.AnchorTL, ToWorld(new Float2(aMinX, aMaxY)), rightW, upW, half * 0.85f);
+        // Anchor triangles in parent space.
+        if (_hasScreenAnchors)
+        {
+            Float2 abl = o + _sAnchorBL, abr = o + _sAnchorBR, atr = o + _sAnchorTR, atl = o + _sAnchorTL;
+            bool draggingAnchor = _active is Handle.AnchorBL or Handle.AnchorBR or Handle.AnchorTR or Handle.AnchorTL;
+            if (_anchorsStretched || draggingAnchor)
+            {
+                canvas.BeginPath();
+                canvas.MoveTo(abl.X, abl.Y);
+                canvas.LineTo(abr.X, abr.Y);
+                canvas.LineTo(atr.X, atr.Y);
+                canvas.LineTo(atl.X, atl.Y);
+                canvas.ClosePath();
+                canvas.SetStrokeColor(Color32.FromArgb(110, 255, 212, 64));
+                canvas.SetStrokeWidth(1f);
+                canvas.Stroke();
+            }
+            DrawAnchorTriangle(canvas, Handle.AnchorBL, abl, +1f, +1f);
+            DrawAnchorTriangle(canvas, Handle.AnchorBR, abr, -1f, +1f);
+            DrawAnchorTriangle(canvas, Handle.AnchorTR, atr, -1f, -1f);
+            DrawAnchorTriangle(canvas, Handle.AnchorTL, atl, +1f, -1f);
+        }
+
+        // Pivot circle + crosshair.
+        if (_hasScreenPivot)
+        {
+            Float2 p = o + _sPivot;
+            bool hot = IsHot(Handle.Pivot);
+            float r = hot ? PivotDrawRadius * 1.25f : PivotDrawRadius;
+            Color32 col = hot ? HotColor : PivotColor;
+            canvas.SetStrokeColor(col);
+            canvas.SetStrokeWidth(1.5f);
+            canvas.BeginPath();
+            canvas.Circle(p.X, p.Y, r);
+            canvas.Stroke();
+            float tick = r + 3f;
+            canvas.BeginPath();
+            canvas.MoveTo(p.X - tick, p.Y); canvas.LineTo(p.X + tick, p.Y);
+            canvas.MoveTo(p.X, p.Y - tick); canvas.LineTo(p.X, p.Y + tick);
+            canvas.Stroke();
+        }
+
+        // 4 crisp blue corner handles (matching Unity's Rect Tool).
+        DrawCornerDot(canvas, Handle.ResizeBL, bl);
+        DrawCornerDot(canvas, Handle.ResizeBR, br);
+        DrawCornerDot(canvas, Handle.ResizeTR, tr);
+        DrawCornerDot(canvas, Handle.ResizeTL, tl);
     }
 
-    private void DrawHandle(Handle handle, Float3 centerW, Float3 rightW, Float3 upW, float half)
-    {
-        Color baseColor = handle switch
-        {
-            Handle.Pivot => PivotColor,
-            Handle.AnchorBL or Handle.AnchorBR or Handle.AnchorTR or Handle.AnchorTL => AnchorColor,
-            _ => ResizeColor,
-        };
-        bool hot = _active == handle || (_active == Handle.None && _hover == handle);
-        Color color = hot ? HotColor : baseColor;
-        float s = hot ? half * 1.3f : half;
+    private bool IsHot(Handle h) => _active == h || (_active == Handle.None && _hover == h);
 
-        // The billboard's scale is its full world size, and `s` is the half-size the caller derived
-        // from camera distance — the same quantity DrawHandles turns into `pickRadius`. A literal
-        // world size here (this used to pass 7.5) made handles the size of the whole scene in a
-        // canvas whose design pixels are world units, and left them nowhere near their hit test.
-        // Not a component icon: the Gizmos window's 3D Icons settings must not resize a hit target.
-        Debug.DrawIcon(_handleTexture, centerW, s * 2f, color, isComponentIcon: false);
+    private void DrawCornerDot(Quill.Canvas canvas, Handle handle, Float2 center)
+    {
+        bool hot = IsHot(handle);
+        float r = hot ? CornerDrawRadius * 1.3f : CornerDrawRadius;
+        canvas.CircleFilled(center.X, center.Y, r, hot ? HotColor : CornerFillColor, 16);
+        canvas.SetStrokeColor(CornerBorderColor);
+        canvas.SetStrokeWidth(1.1f);
+        canvas.BeginPath();
+        canvas.Circle(center.X, center.Y, r);
+        canvas.Stroke();
+    }
+
+    private void DrawAnchorTriangle(Quill.Canvas canvas, Handle handle, Float2 corner, float sx, float sy)
+    {
+        bool hot = IsHot(handle);
+        float s = hot ? AnchorDrawSize * 1.3f : AnchorDrawSize;
+        Float2 b = corner + _sRightDir * (sx * s);
+        Float2 c = corner + _sUpDir * (sy * s);
+        canvas.BeginPath();
+        canvas.MoveTo(corner.X, corner.Y);
+        canvas.LineTo(b.X, b.Y);
+        canvas.LineTo(c.X, c.Y);
+        canvas.ClosePath();
+        canvas.SetFillColor(hot ? HotColor : AnchorColor);
+        canvas.Fill();
     }
 
     // ================================================================
@@ -613,13 +807,34 @@ public sealed class UISceneEditor : ISceneViewEditor
         _dragStartState = LayoutState.Capture(rt);
     }
 
-    private static Rect ResolveParentRect(RectTransform rt, Rect canvasRootRect)
+    internal static Rect ResolveParentRect(RectTransform rt, GameCanvas canvas)
     {
-        RectTransform? parent = rt.GameObject.Parent?.RectTransform;
-        // A top-level element's parent is the canvas, which has no RectTransform. Anchor against the
-        // canvas ROOT rect - never the element's own rect, which would move/resize with the element
-        // and feed back into layout (the anchor reference shifting each frame = the drag jitter).
-        return parent != null ? parent.ComputedRect : canvasRootRect;
+        // A Canvas GameObject may carry a RectTransform (e.g. XGUI's Canvas template) whose
+        // ComputedRect is never laid out (0x0). Always fall back to canvas.RootRect for direct
+        // children of the canvas so anchor/pivot/drag math stays valid.
+        GameObject? parentGo = rt.GameObject.Parent;
+        if (parentGo != null && !ReferenceEquals(parentGo, canvas.GameObject))
+        {
+            RectTransform? parent = parentGo.RectTransform;
+            if (parent != null && parent.ComputedRect.Size.X > 0f && parent.ComputedRect.Size.Y > 0f)
+                return parent.ComputedRect;
+        }
+        return canvas.RootRect;
+    }
+
+    private static Float4x4 BuildParentFrameToWorld(RectTransform rt, GameCanvas canvas, out Float2 parentPivotCanvasPos)
+    {
+        GameObject? parentGo = rt.GameObject.Parent;
+        if (parentGo != null && !ReferenceEquals(parentGo, canvas.GameObject)
+            && parentGo.RectTransform is { } prt
+            && prt.ComputedRect.Size.X > 0f && prt.ComputedRect.Size.Y > 0f)
+        {
+            Rect pcr = prt.ComputedRect;
+            parentPivotCanvasPos = new Float2(pcr.Min.X + prt.Pivot.X * pcr.Size.X, pcr.Min.Y + prt.Pivot.Y * pcr.Size.Y);
+            return canvas.CanvasToWorld * canvas.BuildRectModel(prt);
+        }
+        parentPivotCanvasPos = Float2.Zero;
+        return canvas.CanvasToWorld;
     }
 
     private void RegisterUndo(GameObject go, LayoutState before, LayoutState after)

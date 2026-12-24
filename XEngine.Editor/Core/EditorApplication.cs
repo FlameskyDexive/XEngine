@@ -3235,7 +3235,7 @@ public partial class EditorApplication : Game
     //  Tab Focus Helpers
     // ================================================================
 
-    private void FocusPanel(Type panelType)
+    internal void FocusPanel(Type panelType)
     {
         for (int i = 0; i < _workspace.Hosts.Count; i++)
         {

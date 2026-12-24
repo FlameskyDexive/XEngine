@@ -34,6 +34,12 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     /// open). Tracked so the in-process MCP screenshot tool can find the active render target without
     /// walking the DockSpace.</summary>
     public static GameViewPanel? ActiveInstance { get; private set; }
+    private static long s_lastPaintedFrame = long.MinValue;
+
+    /// <summary>True only when GameView is actively visible and painted this or the previous frame
+    /// (false when GameView is tabbed behind SceneView).</summary>
+    internal static bool IsPaintedRecently =>
+        ActiveInstance != null && (Time.FrameCount - s_lastPaintedFrame) <= 1;
 
     /// <summary>Number of complete GameView frames rendered by this view.</summary>
     public long RenderedFrameCount { get; private set; }
@@ -310,6 +316,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
 
             EnsureRT(rtW, rtH);
             ActiveInstance = this; // ★ runtime_screenshot: keep a ref to the live panel
+            s_lastPaintedFrame = Time.FrameCount;
 
             // While a dock splitter is being dragged, keep rendering to the previous target until
             // the requested size settles. This avoids a synchronous GPU allocation for every pixel
@@ -916,7 +923,11 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
         _captureRequests.Complete(null);
         InvalidateRT();
         UnregisterOpenGameView();
-        if (ReferenceEquals(ActiveInstance, this)) ActiveInstance = null; // ★ runtime_screenshot
+        if (ReferenceEquals(ActiveInstance, this))
+        {
+            ActiveInstance = null; // ★ runtime_screenshot
+            s_lastPaintedFrame = long.MinValue;
+        }
         _gamePaperRenderer?.Dispose();
         _gamePaperRenderer = null;
         _gamePaper = null;

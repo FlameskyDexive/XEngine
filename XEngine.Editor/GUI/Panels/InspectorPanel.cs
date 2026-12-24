@@ -110,6 +110,7 @@ public partial class InspectorPanel : DockPanel, IScriptReloadCleanup
     internal TexturePreviewState TexturePreview => _texturePreview;
     private readonly TooltipContent _previewClipNameTooltip = new() { Title = "Animation clip" };
     private static readonly List<GameObject> s_selectedGameObjects = new();
+    private static readonly List<MonoBehaviour> s_previewComponentsScratch = new();
     private Guid _previewAvatarKey;
     // Last package asset editor that drew into the preview bar; its render resources must be
     // released on hot-reload (the editor singleton itself lives in EditorRegistries' cache).
@@ -138,6 +139,7 @@ public partial class InspectorPanel : DockPanel, IScriptReloadCleanup
         _lockedSelection.Clear();
         _lockedHasContentItem = false;
         _lockedContentProject = null;
+        s_previewComponentsScratch.Clear();
         _previewWidget?.Dispose();
         _previewWidget = null;
         _customPreviewEditor?.OnPreviewCleanup();
@@ -400,11 +402,20 @@ public partial class InspectorPanel : DockPanel, IScriptReloadCleanup
             active = Selection.ActiveObject;
         }
 
-        // Determine whether a previewable asset is selected.
+        // Determine whether a previewable asset (or a GameObject component with a lightweight
+        // 2D preview such as UI Image / RawImage) is selected.
         var previewAsset = TryGetPreviewAsset(active);
-        bool showPreview = previewAsset != null;
-        BindPreviewPane(paper, previewAsset, active);
-        if (!showPreview && _previewWidget != null)
+        MonoBehaviour? previewComponent = null;
+        CustomEditor? previewComponentEditor = null;
+        bool singleGameObject = active is GameObject activeGo
+            && !activeGo.IsDisposed
+            && (_locked ? CountLockedGameObjects() == 1 : Selection.Count == 1);
+        bool showComponentPreview = previewAsset == null
+            && singleGameObject
+            && TryGetComponentPreview(active, out previewComponent, out previewComponentEditor);
+        bool showPreview = previewAsset != null || showComponentPreview;
+        BindPreviewPaneCore(paper, previewAsset, previewComponent, previewComponentEditor, active);
+        if (previewAsset == null && _previewWidget != null)
         {
             _previewWidget.Dispose();
             _previewWidget = null;
@@ -601,7 +612,12 @@ public partial class InspectorPanel : DockPanel, IScriptReloadCleanup
 
             // Universal preview bar at the bottom (collapsible).
             if (showPreview && fit.FooterHeight > 0f)
-                DrawPreviewBar(paper, width, fit, previewAsset!);
+            {
+                if (previewAsset != null)
+                    DrawPreviewBar(paper, width, fit, previewAsset);
+                else if (previewComponent != null && previewComponentEditor != null)
+                    DrawComponentPreviewBar(paper, width, fit, previewComponent, previewComponentEditor);
+            }
             if (materialLabels != null && fit.LabelsHeight > 0f)
                 DrawMaterialLabelsStrip(paper, width, fit.LabelsHeight, materialLabels);
         } // end Column
@@ -658,6 +674,61 @@ public partial class InspectorPanel : DockPanel, IScriptReloadCleanup
     /// </summary>
     internal static bool ShouldPreviewSelection(object? active)
         => active is not GameObject and not null;
+
+    private int CountLockedGameObjects()
+    {
+        int count = 0;
+        for (int i = 0; i < _lockedSelection.Count; i++)
+            if (_lockedSelection[i] is GameObject) count++;
+        return count;
+    }
+
+    internal static bool TryGetComponentPreview(object? active, out MonoBehaviour? component, out CustomEditor? editor)
+    {
+        component = null;
+        editor = null;
+        if (active is not GameObject go || go.IsDisposed)
+            return false;
+
+        go.GetComponents(s_previewComponentsScratch);
+        try
+        {
+            for (int i = 0; i < s_previewComponentsScratch.Count; i++)
+            {
+                var c = s_previewComponentsScratch[i];
+                if (c.HideFlags.HasFlag(HideFlags.Hide)) continue;
+                var custom = EditorRegistries.GetCustomEditor(c.GetType());
+                if (custom != null && custom.HasPreview(c))
+                {
+                    component = c;
+                    editor = custom;
+                    return true;
+                }
+            }
+        }
+        finally
+        {
+            s_previewComponentsScratch.Clear();
+        }
+        return false;
+    }
+
+    private void DrawComponentPreviewBar(Paper paper, float width, PreviewPaneFit fit,
+        MonoBehaviour component, CustomEditor editor)
+    {
+        var assetChrome = EditorTheme.AssetInspectorChrome;
+        float contentH = fit.BodyHeight;
+        using (paper.Column("insp_preview_bar").Width(width).Height(fit.FooterHeight).Clip()
+            .BackgroundColor(assetChrome.PreviewBackground)
+            .BorderColor(assetChrome.PreviewBorder).BorderWidth(assetChrome.PreviewBorderWidth)
+            .Rounded(assetChrome.PreviewRadius).Enter())
+        {
+            DrawPreviewPaneHeader(paper, width, fit.HeaderHeight, asset: null, meshPreview: null);
+            if (!_previewPane.Expanded || !fit.HasBody || width < 1f) return;
+            using (paper.Row("insp_preview_content").Width(width).Height(contentH).Enter())
+                editor.OnPreviewGUI(paper, "insp_pv_comp", component, width, contentH);
+        }
+    }
 
     /// <summary>Resolves the currently inspected asset (locked selection or live selection) to a
     /// previewable EngineObject, or null.</summary>

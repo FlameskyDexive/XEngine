@@ -348,12 +348,21 @@ public sealed partial class SceneOverlayHost
         {
             int lane = TopToolbarLane(overlay);
             overlay.DockSection = local.X < width * .5f ? OverlayDockSection.Before : OverlayDockSection.After;
+            float dropX = local.X + _toolbarScroll;
+            // Detaching an After group shifts remaining After groups right by its width while dragging,
+            // so dropping in the vacated slot immediately to the left of an After neighbor still targets After.
+            float afterLead = _toolbarDragStart.zone == OverlayDockZone.TopToolbar
+                && _toolbarDragStart.section == OverlayDockSection.After
+                ? overlay.MeasuredSize.X + 3f : 0f;
             foreach (var other in _toolbarOrder)
-                if (other != overlay && TopToolbarLane(other) == lane && local.X + _toolbarScroll >= other.DockX &&
-                    local.X + _toolbarScroll < other.DockX + other.MeasuredSize.X)
+                if (other != overlay && TopToolbarLane(other) == lane)
                 {
-                    overlay.DockSection = other.DockSection;
-                    break;
+                    float left = other.DockSection == OverlayDockSection.After ? other.DockX - afterLead : other.DockX;
+                    if (dropX >= left && dropX < other.DockX + other.MeasuredSize.X)
+                    {
+                        overlay.DockSection = other.DockSection;
+                        break;
+                    }
                 }
             SceneOverlay? previous = null, next = null;
             foreach (var other in _toolbarOrder)

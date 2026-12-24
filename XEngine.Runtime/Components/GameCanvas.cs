@@ -359,13 +359,11 @@ public class GameCanvas : MonoBehaviour
             MarkDirty(UIDirtyFlags.Hierarchy);
     }
 
-    private void AppendRegisteredRendererNodes(UISurface surface, List<CanvasRenderNode> destination, Camera? visibilityCamera)
+    internal void AppendRegisteredRendererNodes(UISurface surface, List<CanvasRenderNode> destination)
     {
         for (int i = 0; i < _registeredRenderers.Count; i++)
         {
             CanvasRenderer renderer = _registeredRenderers[i];
-            if (visibilityCamera != null && Resources.Scene.RenderCollectFilter?.Invoke(renderer.GameObject, visibilityCamera) == false)
-                continue;
             renderer.PrepareForCanvas(this, i);
             CanvasRenderNode node = renderer.RenderNode;
             if (node.IsAttached && node.Surface == surface)
@@ -379,13 +377,11 @@ public class GameCanvas : MonoBehaviour
         }
     }
 
-    internal void AppendRegisteredRendererNodes(UISurface surface, List<IRenderable> destination, Camera? visibilityCamera = null)
+    internal void AppendRegisteredRendererNodes(UISurface surface, List<IRenderable> destination)
     {
         for (int i = 0; i < _registeredRenderers.Count; i++)
         {
             CanvasRenderer renderer = _registeredRenderers[i];
-            if (visibilityCamera != null && Resources.Scene.RenderCollectFilter?.Invoke(renderer.GameObject, visibilityCamera) == false)
-                continue;
             renderer.PrepareForCanvas(this, i);
             CanvasRenderNode node = renderer.RenderNode;
             if (node.IsAttached && node.Surface == surface)
@@ -416,13 +412,8 @@ public class GameCanvas : MonoBehaviour
     /// <summary>Collects render nodes for <paramref name="surface"/>, optionally filtering
     /// <see cref="RenderMode.ScreenSpaceCamera"/> canvases by <paramref name="camera"/>.</summary>
     public int CollectRenderNodes(UISurface surface, List<CanvasRenderNode> destination, Camera? camera)
-        => CollectRenderNodes(surface, destination, camera, visibilityCamera: null);
-
-    internal int CollectRenderNodes(UISurface surface, List<CanvasRenderNode> destination, Camera? camera, Camera? visibilityCamera)
     {
         if (!EnabledInHierarchy || UIRenderTree.ToSurface(RenderMode) != surface) return 0;
-        if (visibilityCamera != null && Resources.Scene.RenderCollectFilter?.Invoke(GameObject, visibilityCamera) == false)
-            return 0;
         if (surface == UISurface.Camera && camera != null && _renderCamera != null && !ReferenceEquals(_renderCamera, camera))
             return 0;
         if (camera != null)
@@ -430,8 +421,8 @@ public class GameCanvas : MonoBehaviour
         int before = destination.Count;
         RebuildIfDirty();
         Tree.RefreshTransforms();
-        Tree.AppendNodes(destination, visibilityCamera);
-        AppendRegisteredRendererNodes(surface, destination, visibilityCamera);
+        Tree.AppendNodes(destination);
+        AppendRegisteredRendererNodes(surface, destination);
         int added = destination.Count - before;
         RenderStats.RecordCanvasCollection(added);
         return added;
@@ -471,8 +462,8 @@ public class GameCanvas : MonoBehaviour
         if (RenderMode != RenderMode.WorldSpace) return;
         RebuildIfDirty();
         Tree.RefreshTransforms();
-        Tree.AppendNodes(renderables, camera);
-        AppendRegisteredRendererNodes(UISurface.World, renderables, camera);
+        Tree.AppendNodes(renderables);
+        AppendRegisteredRendererNodes(UISurface.World, renderables);
     }
 
     // ============================================================
@@ -1143,14 +1134,23 @@ public class GameCanvas : MonoBehaviour
     }
 
     /// <summary>World-space AABB of a RectTransform laid out under this canvas (covers grouping
-    /// nodes that carry a RectTransform but no UIBehaviour).</summary>
+    /// nodes that carry a RectTransform but no UIBehaviour, respecting rotation, scale, and Z).</summary>
     internal bool TryGetWorldAabb(RectTransform rt, out Float3 min, out Float3 max)
     {
         min = default;
         max = default;
         if (rt == null) return false;
         RebuildIfDirty();
-        return TryTransformRectAabb(rt.ComputedRect, CanvasToWorld, out min, out max);
+        Rect cr = rt.ComputedRect;
+        if (cr.Size.X <= 0f || cr.Size.Y <= 0f) return false;
+
+        Float2 pivot = rt.Pivot;
+        Rect pivotLocal = new Rect(
+            -pivot.X * cr.Size.X,
+            -pivot.Y * cr.Size.Y,
+            (1f - pivot.X) * cr.Size.X,
+            (1f - pivot.Y) * cr.Size.Y);
+        return TryTransformRectAabb(pivotLocal, CanvasToWorld * BuildRectModel(rt), out min, out max);
     }
 
     private static bool TryTransformRectAabb(Rect rect, Float4x4 matrix, out Float3 min, out Float3 max)

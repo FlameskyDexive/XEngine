@@ -6,13 +6,13 @@ using Color = System.Drawing.Color;
 
 namespace XEngine.Editor.GUI.SceneView;
 
-internal enum SceneTransformToolIcon { Move, Rotate, Scale, Transform }
+internal enum SceneTransformToolIcon { Move, Rotate, Scale, Rect, Transform }
 
 /// <summary>Original monochrome vector transform-tool glyphs (Resources/Icons/svg/Chrome),
 /// cached per state; the caller tints — active tools use the theme accent.</summary>
 internal static class SceneTransformToolIcons
 {
-    private static readonly IOrigamiIcon?[] Icons = new IOrigamiIcon?[8];
+    private static readonly IOrigamiIcon?[] Icons = new IOrigamiIcon?[10];
     internal static string ResourceName(SceneTransformToolIcon tool, bool active, float dpi)
         => "Chrome." + tool + "Tool";
 
@@ -29,6 +29,7 @@ internal static class SceneTransformToolIcons
             SceneTransformToolIcon.Move => "MoveTool",
             SceneTransformToolIcon.Rotate => "RotateTool",
             SceneTransformToolIcon.Scale => "ScaleTool",
+            SceneTransformToolIcon.Rect => "RectTool",
             _ => "TransformTool",
         };
         return EditorVectorIcon.TryLoad("Chrome." + name, EditorTheme.Ink300)
