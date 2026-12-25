@@ -477,10 +477,10 @@ public class EditorCamera : IDisposable
     /// Right-click + mouse look, WASD to move, middle mouse to pan, scroll to zoom/speed.
     /// </summary>
     public bool ProcessInput(float dt, bool isHovered, Float2 mousePos, Float2 panelOrigin, Float2 panelSize,
-        bool handToolActive = false)
+        bool handToolActive = false, bool allowFocusShortcut = true)
     {
         if (_is2DMode)
-            return Process2DInput(isHovered, mousePos, panelOrigin, panelSize, handToolActive);
+            return Process2DInput(isHovered, mousePos, panelOrigin, panelSize, handToolActive, allowFocusShortcut);
 
         if (_lookLocked && !Window.IsFocused)
             ReleaseLookLock();
@@ -651,7 +651,7 @@ public class EditorCamera : IDisposable
         }
 
         // F = focus on selection
-        if (isHovered && !rmbHeld && ShortcutManager.IsPressed("Scene/Focus"))
+        if (allowFocusShortcut && isHovered && !rmbHeld && ShortcutManager.IsPressed("Scene/Focus"))
         {
             FocusSelection();
             consumed = true;
@@ -661,7 +661,7 @@ public class EditorCamera : IDisposable
     }
 
     private bool Process2DInput(bool isHovered, Float2 mousePos, Float2 panelOrigin, Float2 panelSize,
-        bool handToolActive)
+        bool handToolActive, bool allowFocusShortcut)
     {
         ReleaseLookLock();
         _isOrbiting = false;
@@ -716,7 +716,7 @@ public class EditorCamera : IDisposable
         }
 
         // F = focus on selection while staying aligned to XY.
-        if (isHovered && !panHeld && ShortcutManager.IsPressed("Scene/Focus"))
+        if (allowFocusShortcut && isHovered && !panHeld && ShortcutManager.IsPressed("Scene/Focus"))
         {
             FocusSelection();
             consumed = true;

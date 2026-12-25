@@ -121,6 +121,15 @@ internal sealed class RubberBandSelector
                 var wb = smr.SharedMesh.Res.bounds.TransformBy(go.Transform.LocalToWorldMatrix);
                 bMin = wb.Min; bMax = wb.Max; hasBounds = true;
             }
+            else
+            {
+                var sr = go.GetComponent<SpriteRenderer>();
+                if (sr != null && sr.EnabledInHierarchy && sr.Sprite.Res != null)
+                {
+                    var wb = sr.WorldBounds;
+                    bMin = wb.Min; bMax = wb.Max; hasBounds = true;
+                }
+            }
         }
 
         bool any = false;

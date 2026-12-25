@@ -32,6 +32,9 @@ internal static class GizmosWindow
     private static object? _owner;
     private static string _search = "";
 
+    /// <summary>True when any Gizmos popover is currently open.</summary>
+    public static bool IsAnyOpen => _owner != null;
+
     /// <summary>Whether the window is currently open for <paramref name="owner"/>'s toolbar.</summary>
     public static bool IsOpenFor(object? owner) => owner != null && ReferenceEquals(_owner, owner);
 

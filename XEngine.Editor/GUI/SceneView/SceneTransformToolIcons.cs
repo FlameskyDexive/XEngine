@@ -6,15 +6,15 @@ using Color = System.Drawing.Color;
 
 namespace XEngine.Editor.GUI.SceneView;
 
-internal enum SceneTransformToolIcon { Move, Rotate, Scale, Rect, Transform }
+internal enum SceneTransformToolIcon { Move, Rotate, Scale, Rect, Transform, Hand }
 
 /// <summary>Original monochrome vector transform-tool glyphs (Resources/Icons/svg/Chrome),
 /// cached per state; the caller tints — active tools use the theme accent.</summary>
 internal static class SceneTransformToolIcons
 {
-    private static readonly IOrigamiIcon?[] Icons = new IOrigamiIcon?[10];
+    private static readonly IOrigamiIcon?[] Icons = new IOrigamiIcon?[12];
     internal static string ResourceName(SceneTransformToolIcon tool, bool active, float dpi)
-        => "Chrome." + tool + "Tool";
+        => tool == SceneTransformToolIcon.Hand ? "Chrome.HandTool" : "Chrome." + tool + "Tool";
 
     internal static IOrigamiIcon Get(SceneTransformToolIcon tool, bool active, float dpi)
     {
@@ -24,6 +24,8 @@ internal static class SceneTransformToolIcons
 
     private static IOrigamiIcon Create(SceneTransformToolIcon tool)
     {
+        if (tool == SceneTransformToolIcon.Hand)
+            return SceneViewIcons.Glyph(EditorIcons.Hand);
         string name = tool switch
         {
             SceneTransformToolIcon.Move => "MoveTool",

@@ -216,7 +216,9 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         Runtime.UI.UIGizmos.SuppressedRectGizmoTarget = null;
     }
     private Gizmo.TransformGizmoMode _gizmoMode = Gizmo.TransformGizmoMode.Translate;
+    private bool _handToolActive;
     private bool _rectToolActive;
+    internal bool IsHandToolActive => _handToolActive;
     internal bool IsRectToolActive => _rectToolActive;
     public static bool ActiveIsRectTool => ActiveInstance?._rectToolActive == true;
     private Rect _viewportAbsoluteRect; // Cached absolute screen rect from layout
@@ -583,15 +585,17 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     // The active scene-view editor may replace the default gizmo-mode buttons with its own toolbar.
     private void DrawToolsOverlay(Paper paper, Scribe.FontFile font) => DrawToolsContent(paper, font, false);
 
-    internal SceneTransformToolIcon CurrentToolIcon => _rectToolActive
-        ? SceneTransformToolIcon.Rect
-        : _gizmoMode switch
-        {
-            Gizmo.TransformGizmoMode.Rotate => SceneTransformToolIcon.Rotate,
-            Gizmo.TransformGizmoMode.ScaleAll => SceneTransformToolIcon.Scale,
-            Gizmo.TransformGizmoMode.Universal => SceneTransformToolIcon.Transform,
-            _ => SceneTransformToolIcon.Move,
-        };
+    internal SceneTransformToolIcon CurrentToolIcon => _handToolActive
+        ? SceneTransformToolIcon.Hand
+        : _rectToolActive
+            ? SceneTransformToolIcon.Rect
+            : _gizmoMode switch
+            {
+                Gizmo.TransformGizmoMode.Rotate => SceneTransformToolIcon.Rotate,
+                Gizmo.TransformGizmoMode.ScaleAll => SceneTransformToolIcon.Scale,
+                Gizmo.TransformGizmoMode.Universal => SceneTransformToolIcon.Transform,
+                _ => SceneTransformToolIcon.Move,
+            };
 
     internal void DrawToolsContent(Paper paper, Scribe.FontFile font, bool horizontal)
     {
@@ -788,15 +792,17 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     private void DrawDefaultToolbar(Paper paper, bool horizontal, bool showCollider, bool editingCollider)
     {
-        Tool("sv_move_btn", SceneTransformToolIcon.Move, !editingCollider && !_rectToolActive && _gizmoMode == Gizmo.TransformGizmoMode.Translate,
-            (panel: this, mode: Gizmo.TransformGizmoMode.Translate), static (s, _) => s.panel.SetGizmoMode(s.mode), true, false);
-        Tool("sv_rotate_btn", SceneTransformToolIcon.Rotate, !editingCollider && !_rectToolActive && _gizmoMode == Gizmo.TransformGizmoMode.Rotate,
+        Tool("sv_hand_btn", SceneTransformToolIcon.Hand, !editingCollider && _handToolActive,
+            (panel: this, mode: Gizmo.TransformGizmoMode.Translate), static (s, _) => s.panel.SetHandTool(), true, false);
+        Tool("sv_move_btn", SceneTransformToolIcon.Move, !editingCollider && !_handToolActive && !_rectToolActive && _gizmoMode == Gizmo.TransformGizmoMode.Translate,
+            (panel: this, mode: Gizmo.TransformGizmoMode.Translate), static (s, _) => s.panel.SetGizmoMode(s.mode), false, false);
+        Tool("sv_rotate_btn", SceneTransformToolIcon.Rotate, !editingCollider && !_handToolActive && !_rectToolActive && _gizmoMode == Gizmo.TransformGizmoMode.Rotate,
             (panel: this, mode: Gizmo.TransformGizmoMode.Rotate), static (s, _) => s.panel.SetGizmoMode(s.mode), false, false);
-        Tool("sv_scale_btn", SceneTransformToolIcon.Scale, !editingCollider && !_rectToolActive && _gizmoMode == Gizmo.TransformGizmoMode.ScaleAll,
+        Tool("sv_scale_btn", SceneTransformToolIcon.Scale, !editingCollider && !_handToolActive && !_rectToolActive && _gizmoMode == Gizmo.TransformGizmoMode.ScaleAll,
             (panel: this, mode: Gizmo.TransformGizmoMode.ScaleAll), static (s, _) => s.panel.SetGizmoMode(s.mode), false, false);
-        Tool("sv_rect_btn", SceneTransformToolIcon.Rect, !editingCollider && _rectToolActive,
+        Tool("sv_rect_btn", SceneTransformToolIcon.Rect, !editingCollider && !_handToolActive && _rectToolActive,
             (panel: this, mode: Gizmo.TransformGizmoMode.Translate), static (s, _) => s.panel.SetRectTool(), false, false);
-        Tool("sv_universal_btn", SceneTransformToolIcon.Transform, !editingCollider && !_rectToolActive && _gizmoMode == Gizmo.TransformGizmoMode.Universal,
+        Tool("sv_universal_btn", SceneTransformToolIcon.Transform, !editingCollider && !_handToolActive && !_rectToolActive && _gizmoMode == Gizmo.TransformGizmoMode.Universal,
             (panel: this, mode: Gizmo.TransformGizmoMode.Universal), static (s, _) => s.panel.SetGizmoMode(s.mode), false, !showCollider);
 
         void Tool(string id, SceneTransformToolIcon icon, bool active,
@@ -891,11 +897,12 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         bool isHovered = IsViewportHovered(paper);
         bool prevWorldSpace = GameCanvas.EditorWorldSpaceOverride;
         GameCanvas.EditorWorldSpaceOverride = true;
+        bool shortcutsBlocked = paper.WantsCaptureKeyboard || GizmosWindow.IsAnyOpen || ContextMenu.IsOpen || Modal.IsOpen;
         try
         {
             var activeSceneEditor = ActiveSceneViewEditor;
-            sceneEditorSuppressesGizmo = activeSceneEditor?.SuppressesTransformGizmo == true;
-            if (activeSceneEditor != null && _editorCamera != null)
+            sceneEditorSuppressesGizmo = _handToolActive || activeSceneEditor?.SuppressesTransformGizmo == true;
+            if (activeSceneEditor != null && _editorCamera != null && !_handToolActive)
             {
                 var cam = _editorCamera.Camera;
                 if (cam != null)
@@ -915,7 +922,9 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 isHovered,
                 paper.PointerPos,
                 new Float2((float)_viewportAbsoluteRect.Min.X, (float)_viewportAbsoluteRect.Min.Y),
-                new Float2(width, height)))
+                new Float2(width, height),
+                handToolActive: _handToolActive,
+                allowFocusShortcut: !shortcutsBlocked))
             {
                 cameraMoved = true;
                 _renderSchedule.Invalidate();
@@ -923,6 +932,11 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
             if (!sceneEditorConsumedInput && !sceneEditorSuppressesGizmo)
                 gizmoMoved = UpdateTransformGizmo(paper, scene, width, height);
+            else if (_handToolActive)
+            {
+                _gizmoActive = false;
+                StopTransformDrag();
+            }
 
             // Re-project UI Rect Tool handles AFTER camera navigation & gizmo transforms so the
             // screen-space blue outline and 4 corner dots stay locked to the rendered UI with 0 lag.
@@ -1089,20 +1103,22 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 .OnClick(0, (_, e) =>
                 {
                     if (_skipNextClick) { _skipNextClick = false; return; }
-                    if (!Input.IsAltPressed && !sceneEditorConsumedInput)
-                    {
-                        Float2 localPos = new Float2((float)e.RelativePosition.X, (float)e.RelativePosition.Y);
-                        Float2 panelSize = new Float2(width, height);
-                        PickObject(scene, localPos, panelSize);
-                    }
+                    if (_handToolActive || Input.IsAltPressed || sceneEditorConsumedInput) return;
+                    if (_transformGizmo != null && _gizmoActive && _transformGizmo.IsOver) return;
+                    if (_viewManipulator != null && _viewManipulator.IsOver) return;
+
+                    Float2 localPos = new Float2((float)e.RelativePosition.X, (float)e.RelativePosition.Y);
+                    Float2 panelSize = new Float2(width, height);
+                    PickObject(scene, localPos, panelSize);
                 })
                 .OnDragStart(e =>
                 {
-                    // Marquee only from empty space: not while orbiting (Alt), flying (RMB), panning
-                    // (MMB), over a transform-gizmo handle, or when a scene editor owns the input.
-                    if (Input.IsAltPressed || sceneEditorConsumedInput) return;
+                    // Marquee only from empty space: not in Hand tool, not while orbiting (Alt),
+                    // flying (RMB), panning (MMB), over a gizmo/ViewCube handle, or when a scene editor owns input.
+                    if (_handToolActive || Input.IsAltPressed || sceneEditorConsumedInput) return;
                     if (Input.GetMouseButton(1) || Input.GetMouseButton(2)) return;
                     if (_transformGizmo != null && _gizmoActive && _transformGizmo.IsOver) return;
+                    if (_viewManipulator != null && _viewManipulator.IsOver) return;
                     _rubberBand.Begin(new Float2((float)e.StartPosition.X, (float)e.StartPosition.Y));
                 })
                 .OnDragging(e =>
@@ -1122,8 +1138,8 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                     _skipNextClick = true;
                 });
 
-            // Scene view keyboard shortcuts (only when hovered and not right-click flying)
-            if (isHovered && !ShortcutManager.IsRebinding && !Input.GetMouseButton(1))
+            // Scene view keyboard shortcuts (only when hovered, not flying, and no text input/popup owns keyboard)
+            if (isHovered && !shortcutsBlocked && !ShortcutManager.IsRebinding && !Input.GetMouseButton(1))
             {
                 if (ShortcutManager.IsPressed("Scene/Delete"))
                 {
@@ -1159,7 +1175,9 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 }
 
                 // Gizmo tool switching
-                if (ShortcutManager.IsPressed("Scene/ToolTranslate"))
+                if (ShortcutManager.IsPressed("Scene/ToolHand"))
+                    SetHandTool();
+                else if (ShortcutManager.IsPressed("Scene/ToolTranslate"))
                     SetGizmoMode(Gizmo.TransformGizmoMode.Translate);
                 else if (ShortcutManager.IsPressed("Scene/ToolRotate"))
                     SetGizmoMode(Gizmo.TransformGizmoMode.Rotate);
@@ -1324,13 +1342,56 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             overlay.Width = CameraPreviewFrameSize.X;
     }
 
-    private static bool HitRenderer(GameObject go, Ray ray, out float distance)
+    internal static bool HitRenderable(GameObject go, Ray ray, out float distance)
     {
-        if (go.GetComponent<MeshRenderer>() is { EnabledInHierarchy: true } mesh && mesh.Raycast(ray, out distance))
+        var meshRenderer = go.GetComponent<MeshRenderer>();
+        if (meshRenderer != null && meshRenderer.EnabledInHierarchy && meshRenderer.Raycast(ray, out distance))
             return true;
-        distance = 0;
-        return go.GetComponent<SpriteRenderer>() is { EnabledInHierarchy: true } sprite
-            && SceneView.Editors.SpriteSceneEditor.Raycast(sprite, ray, out distance);
+
+        var skinned = go.GetComponent<SkinnedMeshRenderer>();
+        if (skinned != null && skinned.EnabledInHierarchy && skinned.SharedMesh.Res != null)
+        {
+            AABB worldBounds = skinned.SharedMesh.Res.bounds.TransformBy(go.Transform.LocalToWorldMatrix);
+            if (RayIntersectsAabb(ray, worldBounds, out distance))
+                return true;
+        }
+
+        if (go.GetComponent<SpriteRenderer>() is { EnabledInHierarchy: true } sprite
+            && SceneView.Editors.SpriteSceneEditor.Raycast(sprite, ray, out distance))
+            return true;
+
+        distance = float.MaxValue;
+        return false;
+    }
+
+    internal static bool RayIntersectsAabb(Ray ray, AABB bounds, out float distance)
+    {
+        float tMin = 0f;
+        float tMax = float.MaxValue;
+
+        if (!SlabIntersect(ray.Origin.X, ray.Direction.X, bounds.Min.X, bounds.Max.X, ref tMin, ref tMax)
+            || !SlabIntersect(ray.Origin.Y, ray.Direction.Y, bounds.Min.Y, bounds.Max.Y, ref tMin, ref tMax)
+            || !SlabIntersect(ray.Origin.Z, ray.Direction.Z, bounds.Min.Z, bounds.Max.Z, ref tMin, ref tMax))
+        {
+            distance = float.MaxValue;
+            return false;
+        }
+
+        distance = tMin >= 0f ? tMin : 0f;
+        return true;
+
+        static bool SlabIntersect(float origin, float dir, float min, float max, ref float tMin, ref float tMax)
+        {
+            if (MathF.Abs(dir) < 1e-8f)
+                return origin >= min && origin <= max;
+            float inv = 1f / dir;
+            float t1 = (min - origin) * inv;
+            float t2 = (max - origin) * inv;
+            if (t1 > t2) (t1, t2) = (t2, t1);
+            if (t1 > tMin) tMin = t1;
+            if (t2 < tMax) tMax = t2;
+            return tMin <= tMax;
+        }
     }
 
     internal static GameObject? PickObjectAt(Scene scene, EditorCamera camera, Float2 screenPos, Float2 panelSize)
@@ -1345,7 +1406,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             if (go.HideFlags.HasFlag(HideFlags.Hide)) continue;
             if (!SceneVisibilityManager.IsPickingEnabledInHierarchy(go)) continue;
 
-            if (HitRenderer(go, ray, out float dist) && dist < bestDist)
+            if (HitRenderable(go, ray, out float dist) && dist < bestDist)
             {
                 bestDist = dist;
                 bestHit = go;
@@ -1425,7 +1486,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             if (go.HideFlags.HasFlag(HideFlags.Hide)) continue;
             if (!SceneVisibilityManager.IsPickingEnabledInHierarchy(go)) continue;
 
-            if (HitRenderer(go, ray, out float dist))
+            if (HitRenderable(go, ray, out float dist))
                 hits.Add((go, dist));
         }
         hits.Sort(static (a, b) => a.dist.CompareTo(b.dist));
@@ -1747,15 +1808,11 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         {
             if (go.HideFlags.HasFlag(HideFlags.Hide)) continue;
 
-            var meshRenderer = go.GetComponent<MeshRenderer>();
-            if (meshRenderer != null && meshRenderer.Raycast(ray, out float dist))
+            if (HitRenderable(go, ray, out float dist) && dist < bestDist)
             {
-                if (dist < bestDist)
-                {
-                    bestDist = dist;
-                    bestPos = ray.Origin + ray.Direction * dist;
-                    hit = true;
-                }
+                bestDist = dist;
+                bestPos = ray.Origin + ray.Direction * dist;
+                hit = true;
             }
 
         }
@@ -1904,10 +1961,21 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     //  Transform Gizmo
     // ================================================================
 
+    private void SetHandTool()
+    {
+        if (ActiveSceneViewEditor is ColliderSceneEditor) DeactivateSceneViewEditor();
+        StopTransformDrag();
+        _rectToolActive = false;
+        _handToolActive = true;
+        _gizmoActive = false;
+        _renderSchedule.Invalidate();
+    }
+
     private void SetGizmoMode(Gizmo.TransformGizmoMode mode)
     {
         if (ActiveSceneViewEditor is ColliderSceneEditor) DeactivateSceneViewEditor();
         StopTransformDrag();
+        _handToolActive = false;
         _rectToolActive = false;
         _gizmoMode = mode;
         _transformGizmo?.SetMode(mode);
@@ -1918,6 +1986,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     {
         if (ActiveSceneViewEditor is ColliderSceneEditor) DeactivateSceneViewEditor();
         StopTransformDrag();
+        _handToolActive = false;
         _rectToolActive = true;
         _renderSchedule.Invalidate();
     }
@@ -2080,7 +2149,13 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             _dragSelectionVersion = Selection.ChangeVersion;
             Undo.BeginContinuous(Selection.GetSelected<GameObject>().ToArray(), "Transform");
         }
-        if (!active && _wasGizmoActive) Undo.EndContinuous();
+        if (!active && _wasGizmoActive)
+        {
+            Undo.EndContinuous();
+            // Suppress the viewport OnClick emitted on the same mouse-up that ends a gizmo drag.
+            if (Input.GetMouseButtonUp(0))
+                _skipNextClick = true;
+        }
         _wasGizmoActive = active;
         if (!active) _scaleDrag.Clear();
     }
@@ -2180,13 +2255,21 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 if (_editorCamera == null) return;
                 _viewManipulator.SetRect(r);
 
-                bool blockPicking = _transformGizmo?.IsOver ?? false;
+                bool blockPicking = (_transformGizmo?.IsOver ?? false)
+                    || _rubberBand.Active
+                    || Input.IsAltPressed
+                    || Input.GetMouseButton(1)
+                    || Input.GetMouseButton(2)
+                    || GizmosWindow.IsAnyOpen
+                    || ContextMenu.IsOpen
+                    || Modal.IsOpen;
                 bool clicked = Input.GetMouseButtonDown(0);
                 Float2 mousePos = paper.PointerPos;
 
                 if (_viewManipulator.Update(canvas, font, mousePos, clicked, blockPicking,
                     _editorCamera.IsOrthographic, out var newForward, out bool toggleOrtho))
                 {
+                    _skipNextClick = true;
                     if (toggleOrtho)
                         SetViewOrthographic(!_settings.ViewOrthographic);
                     else
