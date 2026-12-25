@@ -259,7 +259,7 @@ public sealed class ReflectionProbe : MonoBehaviour
         return posOnBox - probePos;
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         GetWorldBounds(out Float3 boxMin, out Float3 boxMax);
         Float3 center = (boxMin + boxMax) * 0.5f;

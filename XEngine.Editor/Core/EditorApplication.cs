@@ -3669,6 +3669,14 @@ public partial class EditorApplication : Game
     /// </summary>
     internal void RecordEditorGizmos(Runtime.Resources.Scene? scene)
     {
+        bool anyViewportNeedsGizmos = SceneViewPanel.AnyShowsGizmos || GameViewPanel.AnyShowsGizmos;
+        var activeCollider = SceneViewPanel.ActiveSceneViewEditor as GUI.SceneView.Editors.ColliderSceneEditor;
+        var activeColliderTarget = activeCollider?.Target is { IsDisposed: false } editTarget && editTarget.GameObject != null
+            ? editTarget
+            : null;
+        if (!anyViewportNeedsGizmos && activeColliderTarget == null)
+            return;
+
         // Editor gizmos are a scene-view concept, and the scene view edits UI in world space, so queue
         // them with the world-space canvas override active - otherwise the canvas wireframe would be
         // laid out at the screen/RT size and disagree with the world-space UI it's drawn around.
@@ -3676,6 +3684,15 @@ public partial class EditorApplication : Game
         GameCanvas.EditorWorldSpaceOverride = true;
         try
         {
+            if (!anyViewportNeedsGizmos)
+            {
+                // Keep only the actively edited collider visible when Gizmos is toggled off.
+                Runtime.Debug.BeginGizmoObject(activeColliderTarget!);
+                try { activeColliderTarget!.DrawGizmosSelected(); }
+                finally { Runtime.Debug.EndGizmoObject(); }
+                return;
+            }
+
             // Always allow gizmos in editor (even when not playing)
             if (scene != null)
             {

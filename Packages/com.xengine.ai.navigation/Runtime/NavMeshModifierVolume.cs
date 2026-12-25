@@ -40,7 +40,7 @@ public sealed class NavMeshModifierVolume : MonoBehaviour
         };
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         Debug.PushMatrix(Transform.LocalToWorldMatrix);
         Debug.DrawWireCube(Center, Size * 0.5f, NavMeshGeometry.AreaColor(Area, 0.9f));

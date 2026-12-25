@@ -615,6 +615,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     /// </summary>
     private void RenderSelectionOutline(ScriptableRenderContext ctx)
     {
+        if (!ctx.RenderingData.DisplayGizmos)
+            return;
         var targets = ctx.RenderingData.SelectionOutlineTargets;
         RenderTexture? colorRT = ctx.ColorRT;
         if (targets == null || targets.Count == 0 || colorRT == null || !colorRT.IsValid())

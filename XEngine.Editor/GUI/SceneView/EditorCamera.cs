@@ -88,6 +88,8 @@ public class EditorCamera : IDisposable
     /// <summary>Bumps whenever the editor camera moves, so a Scene view that caches its RT knows to redraw.</summary>
     public int PoseVersion => _poseVersion;
     public bool ShowGizmos { get; set; } = true;
+    /// <summary>Keeps the active Edit Collider wireframe visible when scene gizmos are toggled off.</summary>
+    public bool ForceActiveColliderGizmo { get; set; }
     public bool ShowGrid { get; set; } = true;
     private float _gridSize = 1f;
     /// <summary>Compatibility scalar; assigning it refreshes the linked legacy grid parameters.</summary>
@@ -249,7 +251,7 @@ public class EditorCamera : IDisposable
     {
         var renderData = new RenderingData
         {
-            DisplayGizmos = ShowGizmos,
+            DisplayGizmos = ShowGizmos || ForceActiveColliderGizmo,
             DisplayGrid = ShowGrid,
             EditorGrid = EditorGrid,
             IsSceneView = true,

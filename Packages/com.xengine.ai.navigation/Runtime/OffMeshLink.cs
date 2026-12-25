@@ -37,7 +37,7 @@ public sealed class OffMeshLink : MonoBehaviour
 
     public override void OnDisable() => NavMeshWorld.Instance.UnregisterLink(this);
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (!Activated) return;
         Color color = NavMeshGeometry.AreaColor(Area, 1f);

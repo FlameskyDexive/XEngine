@@ -42,7 +42,7 @@ public sealed class CircleCollider2D : Collider2D
         return B2Shapes.b2CreateCircleShape(bodyId, ref def, ref circle);
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (!TryPushColliderGizmoMatrix())
             return;

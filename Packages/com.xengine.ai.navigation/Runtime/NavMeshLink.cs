@@ -19,7 +19,7 @@ public sealed class NavMeshLink : MonoBehaviour
     public Float3 StartWorld => Transform.TransformPoint(StartPoint);
     public Float3 EndWorld => Transform.TransformPoint(EndPoint);
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (!Activated) return;
         Color color = NavMeshGeometry.AreaColor(Area, 1f);

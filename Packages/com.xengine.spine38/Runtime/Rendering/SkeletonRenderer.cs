@@ -255,7 +255,7 @@ public class SkeletonRenderer : MonoBehaviour
         }
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (_skeleton == null || Transform == null)
             return;

@@ -146,7 +146,7 @@ public class SpringJoint : PhysicsConstraint
     /// The spring is the gap between its two anchors: draw both ends, the span, and where the
     /// min/max limits sit along it.
     /// </summary>
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (Transform == null) return;
         Float3 a = Transform.TransformPoint(anchor);

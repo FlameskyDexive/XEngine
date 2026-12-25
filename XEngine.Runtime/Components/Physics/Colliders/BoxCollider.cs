@@ -33,7 +33,7 @@ public sealed class BoxCollider : Collider
         return [new BoxShape(extents.X, extents.Y, extents.Z)];
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         Float4x4 matrix = Float4x4.CreateTRS(Transform.Position, Transform.Rotation * Quaternion.FromEuler(Rotation), ClampScale(Transform.LossyScale));
         Debug.PushMatrix(matrix);

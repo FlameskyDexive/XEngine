@@ -72,7 +72,7 @@ public sealed class Volume : MonoBehaviour
         return Weight * falloff;
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (IsGlobal)
         {

@@ -55,7 +55,7 @@ public sealed class FogVolume : MonoBehaviour
 
     public override void OnDisable() => VolumeManager.Instance.UnregisterFogVolume(this);
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         var color = new Color(0.4f, 0.7f, 1f, 1f);
 

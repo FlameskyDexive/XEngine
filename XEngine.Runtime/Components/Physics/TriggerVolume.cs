@@ -127,7 +127,7 @@ public sealed class TriggerVolume : MonoBehaviour
 
     private static float MaxComponent(Float3 v) => Maths.Max(Maths.Abs(v.X), Maths.Max(Maths.Abs(v.Y), Maths.Abs(v.Z)));
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         Color color = _current.Count > 0 ? new Color(1f, 0.85f, 0f, 1f) : new Color(0f, 1f, 0.4f, 1f);
         Float3 worldCenter = Transform.TransformPoint(Center);

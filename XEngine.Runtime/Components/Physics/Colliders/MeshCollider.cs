@@ -120,7 +120,7 @@ public sealed class MeshCollider : Collider
         }
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         var m = mesh.Res;
         if (m == null)

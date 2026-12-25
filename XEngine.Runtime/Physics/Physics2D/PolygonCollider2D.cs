@@ -210,7 +210,7 @@ public sealed class PolygonCollider2D : Collider2D
         ClearShapeId();
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         int pathCount = PathCount;
         if (pathCount <= 0)

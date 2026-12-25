@@ -109,7 +109,7 @@ public class BallSocketConstraint : PhysicsConstraint
     /// <summary>
     /// A ball socket pins a single point: mark it, and tie it visually to the other body.
     /// </summary>
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (Transform == null) return;
         float scale = GizmoScale;

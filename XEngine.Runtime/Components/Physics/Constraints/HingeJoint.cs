@@ -172,7 +172,7 @@ public class HingeJoint : PhysicsJoint
     /// <summary>
     /// A hinge is its axis: draw the shaft through the anchor plus a disc for the rotation plane.
     /// </summary>
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (Transform == null) return;
         float scale = GizmoScale;

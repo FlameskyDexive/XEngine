@@ -589,7 +589,7 @@ public class CharacterController : MonoBehaviour
             _triggerOverlaps.Add(current);
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (GameObject.Scene.Physics == null) return;
 

@@ -41,6 +41,9 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     internal static bool IsPaintedRecently =>
         ActiveInstance != null && (Time.FrameCount - s_lastPaintedFrame) <= 1;
 
+    /// <summary>True when the active Game view has Gizmos toggled on.</summary>
+    internal static bool AnyShowsGizmos => ActiveInstance?._showGizmos == true;
+
     /// <summary>Number of complete GameView frames rendered by this view.</summary>
     public long RenderedFrameCount { get; private set; }
 

@@ -116,7 +116,7 @@ public sealed class EdgeCollider2D : Collider2D
         ClearShapeId();
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (points == null || points.Length < 2)
             return;

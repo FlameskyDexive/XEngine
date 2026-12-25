@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using XEngine.Editor.Core;
+using XEngine.Editor.GUI.Panels;
 using XEngine.PaperUI;
 using XEngine.Runtime;
 using XEngine.Runtime.Resources;
@@ -39,7 +40,7 @@ public class LightSceneEditor : ISceneViewEditor
 
     public bool OnSceneInput(Camera camera, Scene scene, Rect viewport, Ray mouseRay, Float2 mousePos, bool viewportHovered)
     {
-        if (_light == null || !viewportHovered) return false;
+        if (_light == null || !viewportHovered || SceneViewPanel.ActiveInstance?.Settings.ShowGizmos == false) return false;
 
         Transform t = _light.Transform;
         Float3 origin = t.Position;
@@ -53,7 +54,6 @@ public class LightSceneEditor : ISceneViewEditor
             float range = point.Range;
             changed = Handles.RadiusHandle(RangeHandleId, camera, mouseRay, origin, right, ref range, out hot, 0.01f);
             if (changed) { ArmUndo(); point.Range = range; }
-            Debug.DrawWireSphere(origin, point.Range, point.Color, 24);
         }
         else if (_light is SpotLight spot)
         {
@@ -75,7 +75,6 @@ public class LightSceneEditor : ISceneViewEditor
 
             changed = rangeChanged || rimChanged;
             hot = rangeHot || angleHot;
-            Debug.DrawWireCone(origin, forward, HandleMath.ConeRimRadius(spot.Range, spot.SpotAngle), spot.Color, 24);
         }
         else
         {

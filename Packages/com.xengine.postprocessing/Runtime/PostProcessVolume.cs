@@ -104,7 +104,7 @@ public sealed class PostProcessVolume : MonoBehaviour
         return weight * falloff;
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (isGlobal)
         {

@@ -87,7 +87,7 @@ public sealed class NavMeshObstacle : MonoBehaviour
         ApplyCarve();
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         Color color = Carve == NavMeshObstacleCarveMode.Ignore
             ? new Color(0.5f, 0.5f, 0.55f, 0.8f)

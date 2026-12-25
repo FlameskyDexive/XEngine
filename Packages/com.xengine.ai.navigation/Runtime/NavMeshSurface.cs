@@ -90,8 +90,9 @@ public sealed class NavMeshSurface : MonoBehaviour
         NavMeshData = default;
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
+        Debug.DrawWireCube(Transform.Position, new Float3(0.35f, 0.35f, 0.35f), new Color(0.3f, 0.9f, 1f, 1f));
         if (!ShowNavMesh) return;
         NavMeshData? data = BakedData;
         if (data == null) return;
@@ -99,11 +100,6 @@ public sealed class NavMeshSurface : MonoBehaviour
         NavMeshVisualizer.Draw(_viz, DrawMode);
         if (_previewPath is { Length: > 1 })
             NavMeshVisualizer.DrawPath(_previewPath, new Color(1f, 0.85f, 0.15f, 1f));
-    }
-
-    public override void DrawGizmosSelected()
-    {
-        Debug.DrawWireCube(Transform.Position, new Float3(0.35f, 0.35f, 0.35f), new Color(0.3f, 0.9f, 1f, 1f));
     }
 
     private bool IncludeObject(GameObject go) => !NavMeshModifier.ShouldIgnore(go);

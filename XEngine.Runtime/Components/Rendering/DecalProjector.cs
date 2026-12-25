@@ -105,7 +105,10 @@ public sealed class DecalProjector : MonoBehaviour
     {
         var icon = Resources.Texture2D.LoadDefault(Resources.DefaultTexture.IconDecal);
         if (icon != null) Debug.DrawIcon(icon, Transform.Position, 0.5f, Color.White);
+    }
 
+    public override void DrawGizmosSelected()
+    {
         Float3 lossy = Transform.LossyScale;
         Float3 size = new(
             MathF.Abs(lossy.X) * Size.X,

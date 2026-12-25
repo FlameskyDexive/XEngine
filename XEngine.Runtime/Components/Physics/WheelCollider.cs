@@ -504,7 +504,7 @@ public sealed class WheelCollider : MonoBehaviour
         }
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         Float3 center = GetWheelCenter();
         Float3 up = Transform.Up;

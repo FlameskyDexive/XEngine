@@ -174,7 +174,7 @@ public class DistanceLimitConstraint : PhysicsConstraint
     /// The limit is about the gap between the two anchors: draw the span and mark the target and
     /// min/max distances along it.
     /// </summary>
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (Transform == null) return;
         Float3 a = Transform.TransformPoint(anchor);

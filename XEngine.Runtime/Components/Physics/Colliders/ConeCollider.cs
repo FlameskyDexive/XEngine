@@ -43,7 +43,7 @@ public sealed class ConeCollider : Collider
 
     public override RigidBodyShape[] CreateShapes() => [new ConeShape(ClampExtent(radius), ClampExtent(height))];
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         Float4x4 matrix = Float4x4.CreateTRS(Transform.Position, Transform.Rotation * Quaternion.FromEuler(Rotation), ClampScale(Transform.LossyScale));
         Debug.PushMatrix(matrix);

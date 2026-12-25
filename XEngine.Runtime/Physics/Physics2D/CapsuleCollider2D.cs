@@ -66,7 +66,7 @@ public sealed class CapsuleCollider2D : Collider2D
         return B2Shapes.b2CreateCapsuleShape(bodyId, ref def, ref capsule);
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         bool vertical = direction == CapsuleDirection2D.Vertical;
         float r = Maths.Max(radius, 0.01f);

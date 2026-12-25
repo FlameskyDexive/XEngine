@@ -60,7 +60,7 @@ public sealed class BoxCollider2D : Collider2D
         return B2Shapes.b2CreatePolygonShape(bodyId, ref def, ref polygon);
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (!TryPushColliderGizmoMatrix())
             return;

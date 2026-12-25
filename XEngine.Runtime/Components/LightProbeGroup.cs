@@ -27,13 +27,6 @@ public class LightProbeGroup : MonoBehaviour
             yield return Float4x4.TransformPoint(p, m);
     }
 
-    public override void DrawGizmos()
-    {
-        var m = Transform.LocalToWorldMatrix;
-        foreach (var p in ProbePositions)
-            Debug.DrawWireSphere(Float4x4.TransformPoint(p, m), 0.1f, new Color(1f, 0.82f, 0.2f, 0.7f), 6);
-    }
-
     public override void DrawGizmosSelected()
     {
         var m = Transform.LocalToWorldMatrix;

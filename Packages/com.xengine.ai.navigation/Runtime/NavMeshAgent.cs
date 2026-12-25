@@ -281,7 +281,7 @@ public sealed class NavMeshAgent : MonoBehaviour
         Steer(dt, query, filter);
     }
 
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         Color color = new(0.2f, 0.95f, 0.45f, 1f);
         Debug.DrawSphere(Transform.Position + new Float3(0f, Height * 0.5f, 0f), Radius, color, 10);

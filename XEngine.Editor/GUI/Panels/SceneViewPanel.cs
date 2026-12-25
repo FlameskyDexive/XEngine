@@ -125,6 +125,20 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         ActiveInstance?.InvalidateRender();
     }
 
+    /// <summary>True when any open Scene view has Gizmos toggled on.</summary>
+    internal static bool AnyShowsGizmos
+    {
+        get
+        {
+            for (int i = 0; i < s_openPanels.Count; i++)
+            {
+                if (s_openPanels[i]._settings.ShowGizmos)
+                    return true;
+            }
+            return ActiveInstance?._settings.ShowGizmos == true;
+        }
+    }
+
     /// <summary>True when any open Scene view has Unity 7-style Always Refresh enabled.</summary>
     internal static bool AnyAlwaysRefreshEnabled
     {
@@ -344,6 +358,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         }
         _editorCamera.EditorGrid = CreateGridParameters();
         _editorCamera.ShowGizmos = _settings.ShowGizmos;
+        _editorCamera.ForceActiveColliderGizmo = ActiveSceneViewEditor is ColliderSceneEditor;
         _editorCamera.UseSceneEffects = _settings.EffectsEnabled;
         _editorCamera.DebugView = _settings.DrawMode;
         _editorCamera.SceneLightingEnabled = _settings.SceneLightingEnabled;
@@ -1799,7 +1814,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         if (_editorCamera == null) return;
         long selVer = Selection.ChangeVersion;
         long structVer = scene.StructureVersion;
-        bool outlineEnabled = GizmoSettings.SelectionOutline;
+        bool outlineEnabled = _settings.ShowGizmos && GizmoSettings.SelectionOutline;
         if (_cachedOutlineSelectionVersion != selVer
             || _cachedOutlineSceneStructureVersion != structVer
             || _cachedOutlineEnabled != outlineEnabled)
@@ -1823,7 +1838,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     private void DrawSelectionGizmos()
     {
-        if (!GizmoSettings.SelectionWire) return;
+        if (!_settings.ShowGizmos || !GizmoSettings.SelectionWire) return;
 
         foreach (var obj in Selection.Selected)
         {

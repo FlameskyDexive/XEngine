@@ -69,7 +69,7 @@ public class FixedJoint : PhysicsJoint
     }
 
     /// <summary>A weld has no motion to show: mark the welded anchor point.</summary>
-    public override void DrawGizmos()
+    public override void DrawGizmosSelected()
     {
         if (Transform == null) return;
         DrawAnchorMarker(Transform.TransformPoint(anchor), GizmoScale, Color.Yellow);
