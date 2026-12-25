@@ -319,6 +319,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     {
         _renderSchedule.Invalidate();
         _cameraPreviewSchedule.Invalidate();
+        _lastCameraPreviewRenderTime = double.NegativeInfinity;
     }
 
     /// <summary>Shared per-view background toggle used by the FX menu and view manipulator.</summary>
@@ -1028,7 +1029,10 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 && (cameraMoved || (_hasLastPreviewEditorPoseVersion && poseVersion != _lastPreviewEditorPoseVersion));
             _lastPreviewEditorPoseVersion = poseVersion;
             _hasLastPreviewEditorPoseVersion = true;
-            RenderCameraPreviewCore(deferContinuousWhileNavigating: navigatingEditorCamera);
+            using var previewScope = EditorProfiler.BeginCpuScope("CameraPreview");
+            RenderCameraPreviewCore(
+                deferContinuousWhileNavigating: navigatingEditorCamera,
+                editIdleIntervalSeconds: EditModeIdleCameraPreviewIntervalSeconds);
         }
 
         if (rt is { IsDisposed: false, MainTexture: { IsDisposed: false } displayTexture })
@@ -1316,12 +1320,14 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
             && p.Y >= (float)_viewportAbsoluteRect.Min.Y && p.Y < (float)_viewportAbsoluteRect.Max.Y;
     }
 
+    private const double EditModeIdleCameraPreviewIntervalSeconds = 0.25;
+    private double _lastCameraPreviewRenderTime = double.NegativeInfinity;
     private int _lastPreviewEditorPoseVersion;
     private bool _hasLastPreviewEditorPoseVersion;
 
-    private void RenderCameraPreview() => RenderCameraPreviewCore(deferContinuousWhileNavigating: false);
+    private void RenderCameraPreview() => RenderCameraPreviewCore(deferContinuousWhileNavigating: false, editIdleIntervalSeconds: 0.0);
 
-    private void RenderCameraPreviewCore(bool deferContinuousWhileNavigating)
+    internal void RenderCameraPreviewCore(bool deferContinuousWhileNavigating, double editIdleIntervalSeconds = 0.0)
     {
         var overlay = _overlays.Find("cameras");
         if (overlay is not { Visible: true, Collapsed: false })
@@ -1341,21 +1347,39 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
         _cameraPreview ??= new CameraPreview();
         Scene? previewScene = camera.GameObject?.Scene;
-        bool continuous = Runtime.Application.IsPlaying
+        bool isPlaying = Runtime.Application.IsPlaying;
+        bool continuous = isPlaying
             || (!deferContinuousWhileNavigating && !EditorSettings.Instance.OnDemandRendering);
+        double now = Time.UnscaledTotalTime;
+        // In Edit Mode with OnDemandRendering off, rendering the full scene a second time for the
+        // small Camera Preview overlay on every idle frame nearly halves SceneView FPS. Any scene,
+        // transform, quality, size, or camera change still renders immediately (0-frame lag via
+        // _cameraPreviewSchedule); only unchanged idle continuous refreshes are rate-limited to 4 Hz
+        // so async asset completion is picked up without burning GPU/CPU every frame.
+        // Keep the schedule's `continuous` flag stable (false) while throttled so EditorViewportRenderSchedule
+        // does not treat per-frame throttle transitions as OnDemand mode flips.
+        bool useEditIdleThrottle = !isPlaying && editIdleIntervalSeconds > 0.0;
         long previewSceneVersion = previewScene != null
             ? EditorSceneManager.ChangeVersion ^ ((long)previewScene.StructureVersion << 24)
             : EditorSceneManager.ChangeVersion;
         bool previewDue = previewScene != null && _cameraPreviewSchedule.ShouldRender(
-            continuous,
+            continuous && !useEditIdleThrottle,
             previewScene,
             previewSceneVersion,
             QualitySettings.Version,
             previewWidth,
             previewHeight,
             camera.InstanceID + ((long)camera.Transform.Version << 20));
+        if (!previewDue && previewScene != null && useEditIdleThrottle && continuous
+            && (now - _lastCameraPreviewRenderTime) >= editIdleIntervalSeconds)
+        {
+            previewDue = true;
+        }
         if (previewDue || _cameraPreview.LastCamera != camera || _cameraPreview.Texture == null)
+        {
             _cameraPreview.Render(camera, previewWidth, previewHeight);
+            _lastCameraPreviewRenderTime = now;
+        }
     }
 
     private float CameraPreviewAspect()

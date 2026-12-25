@@ -241,20 +241,33 @@ public partial class DirectionalLight : Light
                 bool[] culledRenderableIndices = pipeline.CullRenderables(renderables, frustum, LayerMask.Everything);
                 RenderPipeline.FilterCulledByCasterSet(culledRenderableIndices, renderables, casterSet);
 
-                // Upload this cascade's matrices BEFORE its CB encodes draws. Each
-                // cascade is its own submitted CB so all four don't get batched and
-                // executed against just the last cascade's matrices.
-                pipeline.AssignCameraMatrices(view, proj);
+                bool hasAnyCaster = false;
+                for (int ri = 0; ri < renderables.Count; ri++)
+                {
+                    if (!culledRenderableIndices[ri])
+                    {
+                        hasAnyCaster = true;
+                        break;
+                    }
+                }
 
-                using var cmd = Graphics.GetCommandBuffer(s_cascadeCommandBufferNames[cascadeIndex]);
-                cmd.SetRenderTarget(ShadowAtlas.GetAtlas().frameBuffer);
-                cmd.SetViewport(atlasX, atlasY, (uint)res, (uint)res);
-                pipeline.DrawRenderables(cmd, renderables, "LightMode", "ShadowCaster", new ViewerData(GetLightPosition(), forward, right, up), culledRenderableIndices, false);
-                Graphics.Submit(cmd);
+                if (hasAnyCaster)
+                {
+                    // Upload this cascade's matrices BEFORE its CB encodes draws. Each
+                    // cascade is its own submitted CB so all four don't get batched and
+                    // executed against just the last cascade's matrices.
+                    pipeline.AssignCameraMatrices(view, proj);
+
+                    using var cmd = Graphics.GetCommandBuffer(s_cascadeCommandBufferNames[cascadeIndex]);
+                    cmd.SetRenderTarget(ShadowAtlas.GetAtlas().frameBuffer);
+                    cmd.SetViewport(atlasX, atlasY, (uint)res, (uint)res);
+                    pipeline.DrawRenderables(cmd, renderables, "LightMode", "ShadowCaster", new ViewerData(GetLightPosition(), forward, right, up), culledRenderableIndices, false);
+                    Graphics.Submit(cmd);
+                }
 
                 if (!reuseTiles)
                 {
-                    // Store cascade data for shader
+                    // Store cascade data for shader (even when empty, the tile is cleared to far depth).
                     _cascadeShadowMatrices[cascadeIndex] = proj * view;
                     _cascadeAtlasParams[cascadeIndex] = new Float4(atlasX, atlasY, res, cascadeDistance);
                     _cascadeViews[cascadeIndex] = view;

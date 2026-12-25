@@ -2867,13 +2867,28 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         => clearFlags is CameraClearFlags.Depth or CameraClearFlags.Nothing
             || requirements != RenderFeatureRequirements.None;
 
-    /// <summary>Full-atlas depth copy between the shadow atlas and its static-layer cache.</summary>
+    /// <summary>Depth copy between the shadow atlas and its static-layer cache, scoped to the
+    /// allocated tile bounding box on backends that support sub-rect depth copies.</summary>
     private static void BlitShadowAtlasDepth(RenderTexture source, RenderTexture destination, string name)
     {
         int size = ShadowAtlas.GetSize();
+        int blitW = size;
+        int blitH = size;
+        GraphicsBackend backend = Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null;
+        // D3D12 CopyTextureRegion forbids non-null srcBox on depth-stencil formats; Vulkan/OpenGL/Null
+        // support sub-rect depth copies cleanly, avoiding copying unused padding of the 4096^2 atlas.
+        if (backend is GraphicsBackend.Vulkan or GraphicsBackend.OpenGL or GraphicsBackend.Null)
+        {
+            Int2 used = ShadowAtlas.GetUsedBounds();
+            if (used.X > 0 && used.Y > 0)
+            {
+                blitW = Maths.Clamp(used.X, 1, size);
+                blitH = Maths.Clamp(used.Y, 1, size);
+            }
+        }
         using var cmd = Graphics.GetCommandBuffer(name);
         cmd.SetRenderTargets(destination.frameBuffer, source.frameBuffer);
-        cmd.BlitFramebuffer(0, 0, size, size, 0, 0, size, size, ClearFlags.Depth, BlitFilter.Nearest);
+        cmd.BlitFramebuffer(0, 0, blitW, blitH, 0, 0, blitW, blitH, ClearFlags.Depth, BlitFilter.Nearest);
         Graphics.Submit(cmd);
     }
 

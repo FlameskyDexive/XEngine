@@ -42,6 +42,8 @@ public static class ShadowAtlas
     }
 
     private static List<FreeRect> freeRects = [];
+    private static int usedMaxX;
+    private static int usedMaxY;
 
     /// <summary>True when the GPU atlas texture has been created.</summary>
     public static bool IsInitialized => atlas.IsValid();
@@ -78,6 +80,8 @@ public static class ShadowAtlas
         // Initialize with one large free rectangle covering the entire atlas
         freeRects.Clear();
         freeRects.Add(new FreeRect(0, 0, size, size));
+        usedMaxX = 0;
+        usedMaxY = 0;
     }
 
     private static int ResolveSize()
@@ -100,6 +104,13 @@ public static class ShadowAtlas
     public static int GetMinShadowSize() => 32; // Minimum shadow resolution
     public static int GetSize() => size;
     public static RenderTexture? GetAtlas() => atlas;
+
+    /// <summary>Tight bounding rectangle <c>(0, 0, width, height)</c> covering all tiles reserved
+    /// in the current packing epoch, or the full atlas extent if no tiles were reserved yet.</summary>
+    public static Int2 GetUsedBounds() =>
+        usedMaxX > 0 && usedMaxY > 0
+            ? new Int2(Maths.Min(usedMaxX, size), Maths.Min(usedMaxY, size))
+            : new Int2(size, size);
 
     // ---- Layered static/dynamic shadow cache ----
     // The static caster layer renders once per static cache key into the main atlas, is copied
@@ -270,6 +281,8 @@ public static class ShadowAtlas
         // Remove the used rectangle and add the new free rectangles
         freeRects.RemoveAt(bestIndex);
         freeRects.AddRange(newRects);
+        usedMaxX = Maths.Max(usedMaxX, placedX + width);
+        usedMaxY = Maths.Max(usedMaxY, placedY + height);
 
         // TODO: Merge adjacent rectangles to reduce fragmentation
 
@@ -293,6 +306,8 @@ public static class ShadowAtlas
         // Reset to initial state with one large free rectangle
         freeRects.Clear();
         freeRects.Add(new FreeRect(0, 0, size, size));
+        usedMaxX = 0;
+        usedMaxY = 0;
     }
 
     internal static void Dispose()
@@ -303,6 +318,8 @@ public static class ShadowAtlas
         atlas?.Dispose();
         atlas = null;
         size = 0;
+        usedMaxX = 0;
+        usedMaxY = 0;
         freeRects.Clear();
         InvalidateShadowCache();
     }
