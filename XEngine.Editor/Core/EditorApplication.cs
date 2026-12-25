@@ -882,7 +882,7 @@ public partial class EditorApplication : Game
                 paper.Box("hdr_brand_ico").Width(14).Height(clH).IsNotInteractable()
                     .Icon(paper, EditorIcons.XEngineLogo, EditorTheme.Ink500, size: 13f);
                 paper.Box("hdr_brand_txt").Width(UnitValue.Auto).Height(clH).IsNotInteractable()
-                    .Text("XEngine", font).TextColor(EditorTheme.Ink500).FontSize(EditorTheme.FontSizeSmall)
+                    .Text("Engine", font).TextColor(EditorTheme.Ink500).FontSize(EditorTheme.FontSizeSmall)
                     .Alignment(TextAlignment.MiddleLeft);
                 paper.Box("hdr_brand_chv").Width(10).Height(clH).IsNotInteractable()
                     .Text(EditorIcons.ChevronDown, font).TextColor(EditorTheme.Ink300).FontSize(9f)
@@ -1640,10 +1640,10 @@ public partial class EditorApplication : Game
             }));
     }
 
-    // The intro brand lockup: the raster XEngine mark sits left of the wordmark, centered as one unit.
+    // The intro brand lockup: the raster X mark sits left of "ENGINE", centered as one unit.
     private static void DrawIntroBrand(XEngine.Quill.Canvas canvas, float cx, float cy, byte alpha, Scribe.FontFile? font)
     {
-        const string word = "XENGINE";
+        const string word = "ENGINE";
         const float letterSpacing = 10f, gap = 8f;
         var tint = System.Drawing.Color.FromArgb(alpha, 230, 230, 230);
 

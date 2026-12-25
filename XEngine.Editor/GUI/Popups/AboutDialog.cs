@@ -58,7 +58,7 @@ public static class AboutDialog
                         EditorBranding.Draw(canvas, rect)));
                 var nameFont = EditorTheme.DefaultFont;
                 paper.Box("about_name_t").Width(UnitValue.Auto).Height(UnitValue.Stretch()).IsNotInteractable()
-                    .Text("XEngine", nameFont).FontSize(24)
+                    .Text("Engine", nameFont).FontSize(24)
                     .Alignment(TextAlignment.MiddleLeft);
                 if (!string.IsNullOrEmpty(GitInfo.Branch))
                     paper.Box("about_branch_t").Width(UnitValue.Auto).Height(UnitValue.Stretch())
