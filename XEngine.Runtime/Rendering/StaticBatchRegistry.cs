@@ -744,6 +744,17 @@ internal sealed class StaticBatchRegistry
         Material material = group.Material;
         if (mesh == null || material == null || material.TransparentSurface)
             return false;
+        // Shaders that declare "DisableBatching" = "True" rely on object-space vertex coordinates
+        // (e.g. local-space wind sway or vertex billboards) and must NOT be baked into world space.
+        if (material.Shader != null)
+        {
+            var passes = material.Shader.PassArray;
+            for (int p = 0; p < passes.Length; p++)
+            {
+                if (passes[p].DisableBatching)
+                    return false;
+            }
+        }
         // Keep unreadable multi-instance groups on zero-duplication same-mesh GPU instancing
         // (matching StaticRegistryFallsBackToSameMeshInstancingWhenMeshIsUnreadable), while letting
         // distinct unreadable singleton meshes combine via engine-owned backing streams.

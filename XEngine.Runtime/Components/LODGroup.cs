@@ -408,19 +408,28 @@ public sealed class LODGroup : MonoBehaviour
     /// <summary>Leaves only this level's renderers visible (-1 shows every level again).</summary>
     internal void ShowLevel(int level, bool notifyStaticBatches = true, Camera? camera = null)
     {
-        if (level == AppliedLevel) return;
+        if (level == AppliedLevel && FadingInLevel < 0) return;
         int count = Levels.Count;
         if (level < 0)
         {
             ShowAll(notifyStaticBatches, camera);
             return;
         }
-        if (level < count) SetHidden(Levels[level], false);   // the new level may still be hidden
+        // Hide non-target levels BEFORE showing the target level so a renderer shared across
+        // two LOD levels remains visible instead of being re-hidden by the second pass.
         for (int i = 0; i < count; i++)
         {
             if (i == level) continue;
             SetHidden(Levels[i], true);
+            SetFade(Levels[i], 0f);
         }
+        if (level < count)
+        {
+            SetHidden(Levels[level], false);
+            SetFade(Levels[level], 0f);
+        }
+        FadingInLevel = -1;
+        CrossFadeProgress = 0f;
         AppliedLevel = level;
         if (notifyStaticBatches && camera == null)
         {

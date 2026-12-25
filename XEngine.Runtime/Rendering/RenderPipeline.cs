@@ -707,7 +707,7 @@ public abstract class RenderPipeline : EngineObject
 
     // DrawRenderables scratch, reused across passes (encode is sequential, never re-entrant).
     private readonly List<RenderBatch> _batches = new();
-    private readonly Dictionary<(ulong MaterialHash, ulong PropertyHash, int Pass, Mesh Mesh, bool Skinned), int> _batchLookup = new();
+    private readonly Dictionary<(ulong MaterialHash, ulong PropertyHash, int Pass, Mesh Mesh, int SubMesh, bool Skinned), int> _batchLookup = new();
 
     // Pre-pass dynamic instance ring buffer: all non-static instanced batches in a pass pack their
     // InstanceData here and emit AT MOST ONE cmd.UpdateBuffer BEFORE Phase 2 draw calls begin,
@@ -1119,7 +1119,7 @@ public abstract class RenderPipeline : EngineObject
         // per-batch index lists are reused across calls (encode is sequential, never re-entrant)
         // so a multi-pass frame doesn't allocate a fresh dictionary + lists for every pass.
         List<RenderBatch> batches = _batches;
-        Dictionary<(ulong MaterialHash, ulong PropertyHash, int Pass, Mesh Mesh, bool Skinned), int> batchLookup = _batchLookup;
+        Dictionary<(ulong MaterialHash, ulong PropertyHash, int Pass, Mesh Mesh, int SubMesh, bool Skinned), int> batchLookup = _batchLookup;
         batches.Clear();
         batchLookup.Clear();
         _vgBatches.Clear();
@@ -1311,8 +1311,10 @@ public abstract class RenderPipeline : EngineObject
 
 
                 // Found matching pass - add to appropriate batch
-                // Each pass and skinning mode gets its own batch.
-                var batchKey = (materialHash, propertyHash, passIndex, mesh, isSkinned);
+                // Each pass, submesh, and skinning mode gets its own batch.
+                int subMeshIndex = renderable.GetSubMeshIndex();
+                var batchKey = (materialHash, propertyHash, passIndex, mesh, subMeshIndex, isSkinned);
+                bool passSupportsInstancing = pass.SupportsGpuInstancing;
                 // Transparent renderables are already depth-sorted; only adjacent compatible
                 // batches may merge unless the pass is strictly commutative additive (SrcAlpha/One + One,
                 // ZWrite Off, GPU_INSTANCING-capable), which is order-independent and safely batches.
@@ -1376,8 +1378,8 @@ public abstract class RenderPipeline : EngineObject
                         MinDistanceSq = distSq,
                         IsSkinned = isSkinned,
                         RenderableIndices = indices,
-                        IsStaticBatch = staticCandidate || (commutativeAdditive && owner!.IsStatic),
-                        IsDynamicBatch = dynamicCandidate || (commutativeAdditive && !owner!.IsStatic),
+                        IsStaticBatch = (staticCandidate && passSupportsInstancing) || (commutativeAdditive && owner!.IsStatic),
+                        IsDynamicBatch = (dynamicCandidate && passSupportsInstancing) || (commutativeAdditive && !owner!.IsStatic),
                         ForceTwoSidedCull = twoSidedShadow,
                         MaskInteraction = overrideMaterial == null ? renderable.MaskInteraction : SpriteMaskInteraction.None,
                         HasRasterStateOverride = overrideMaterial == null && renderable.HasRasterStateOverride

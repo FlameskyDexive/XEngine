@@ -107,7 +107,7 @@ public class InstancedMeshRenderable : IRenderable, IRenderableDebugInfo
 
             for (int i = 0; i < _instanceCount; i++)
             {
-                InstanceData instance = instanceData[i];
+                InstanceData instance = instanceData[_instanceDataOffset + i];
                 AABB instanceBounds = meshBounds.TransformBy((Float4x4)instance.GetMatrix());
                 min = new Float3(
                     Maths.Min(min.X, instanceBounds.Min.X),

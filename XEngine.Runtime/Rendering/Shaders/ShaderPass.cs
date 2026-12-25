@@ -88,6 +88,25 @@ public sealed class ShaderPass
     // 1 or 0 once decided, -1 before: see OpaqueOnly.
     [SerializeIgnore] private int _opaqueOnly = -1;
     [SerializeIgnore] private int _supportsGpuInstancing = -1;
+    [SerializeIgnore] private int _disableBatching = -1;
+
+    /// <summary>
+    /// True when this pass declares <c>"DisableBatching" = "True"</c> (Unity convention for shaders
+    /// that depend on object-space vertex positions, e.g. local-space foliage sway or billboards).
+    /// Static mesh combining skips these passes so vertices stay in local space (GPU instancing remains eligible).
+    /// </summary>
+    internal bool DisableBatching
+    {
+        get
+        {
+            if (_disableBatching >= 0)
+                return _disableBatching == 1;
+            bool disabled = _tags.TryGetValue("DisableBatching", out string? value)
+                && value.Equals("True", StringComparison.OrdinalIgnoreCase);
+            _disableBatching = disabled ? 1 : 0;
+            return disabled;
+        }
+    }
 
     /// <summary>
     /// True when this pass's vertex shader declares GPU instancing attributes or hooks
