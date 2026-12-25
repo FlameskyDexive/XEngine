@@ -82,6 +82,9 @@ public class EditorCamera : IDisposable
     private float _orbitDistance = 10f;
     private Float3 _orbitPivot;
     private bool _wasOrbiting;
+    private bool _isOrbiting;
+    private bool _isPanning;
+    private bool _wasAltRmb;
 
     private int _poseVersion;
 
@@ -473,10 +476,21 @@ public class EditorCamera : IDisposable
     /// Process input for the editor camera. Call each frame with delta time.
     /// Right-click + mouse look, WASD to move, middle mouse to pan, scroll to zoom/speed.
     /// </summary>
-    public bool ProcessInput(float dt, bool isHovered, Float2 mousePos, Float2 panelOrigin, Float2 panelSize)
+    public bool ProcessInput(float dt, bool isHovered, Float2 mousePos, Float2 panelOrigin, Float2 panelSize,
+        bool handToolActive = false)
     {
         if (_is2DMode)
-            return Process2DInput(isHovered, panelSize);
+            return Process2DInput(isHovered, mousePos, panelOrigin, panelSize, handToolActive);
+
+        if (_lookLocked && !Window.IsFocused)
+            ReleaseLookLock();
+        if (!Window.IsFocused)
+        {
+            _isOrbiting = false;
+            _wasOrbiting = false;
+            _isPanning = false;
+            _wasAltRmb = false;
+        }
 
         bool rmbHeld = Input.GetMouseButton(1);
         if (_lookLocked && !Input.CursorLocked)
@@ -488,9 +502,24 @@ public class EditorCamera : IDisposable
         Float2 tail = finishing ? _sceneLook.Finish() : Float2.Zero;
         if (finishing) ReleaseLookLock();
 
+        bool altHeld = Input.IsAltPressed;
+        bool lmbHeld = Input.GetMouseButton(0);
+        bool mmbHeld = Input.GetMouseButton(2);
+        bool lmbDown = Input.GetMouseButtonDown(0);
+        bool mmbDown = Input.GetMouseButtonDown(2);
+
+        if (_isOrbiting && (!altHeld || !lmbHeld))
+            _isOrbiting = false;
+        if (_isPanning && !mmbHeld && !(handToolActive && lmbHeld && !altHeld))
+            _isPanning = false;
+
         bool looking = _lookLocked || rmbHeld || tail.X != 0 || tail.Y != 0;
-        if (!isHovered && !looking)
+        if (!isHovered && !looking && !_isOrbiting && !_isPanning)
+        {
+            _wasOrbiting = false;
+            _wasAltRmb = false;
             return false;
+        }
 
         _lockContext.PanelOrigin = panelOrigin;
         _lockContext.PanelSize = panelSize;
@@ -504,28 +533,28 @@ public class EditorCamera : IDisposable
         if (_lookLocked)
             lookDelta = beginLook ? Input.MouseDelta : _sceneLook.Read(Input.MouseDelta);
 
-        if (isHovered)
+        // Scroll to dolly forward/back (also adjusts orbit distance). Orthographic views
+        // must change OrthographicSize — moving along forward does not zoom an ortho camera.
+        if (isHovered && scroll != 0 && !rmbHeld)
         {
-            // Scroll to dolly forward/back (also adjusts orbit distance). Orthographic views
-            // must change OrthographicSize — moving along forward does not zoom an ortho camera.
-            if (scroll != 0 && !rmbHeld)
-            {
-                DollyByScroll(scroll);
-                consumed = true;
-            }
+            Float2 localMouse = mousePos - panelOrigin;
+            DollyByScroll(scroll, localMouse, panelSize);
+            consumed = true;
+        }
 
-            // Alt + Left mouse = orbit around a pivot captured when the gesture starts. Orbiting the
-            // selection (when present) keeps the thing you care about centered, otherwise a point ahead.
-            bool orbiting = Input.IsAltPressed && Input.GetMouseButton(0);
-            if (orbiting && !_wasOrbiting)
+        // Alt + Left mouse = orbit around a pivot captured when the gesture starts.
+        // Latched on button-down inside the viewport so dragging outside the edge continues smoothly.
+        if (!_isOrbiting && isHovered && altHeld && lmbDown && !rmbHeld && !mmbHeld)
+        {
+            _isOrbiting = true;
+            _orbitPivot = ComputeOrbitPivot();
+            _orbitDistance = MathF.Max(MinOrbitDistance, Float3.Length(_orbitPivot - _position));
+        }
+        if (_isOrbiting)
+        {
+            Float2 delta = Input.MouseDelta;
+            if (delta.X != 0f || delta.Y != 0f)
             {
-                _orbitPivot = ComputeOrbitPivot();
-                _orbitDistance = MathF.Max(0.1f, Float3.Length(_orbitPivot - _position));
-            }
-            if (orbiting)
-            {
-                Float2 delta = Input.MouseDelta;
-
                 _yaw += delta.X * 0.3f;
                 _pitch += delta.Y * 0.3f;
                 _pitch = MathF.Max(-89f, MathF.Min(89f, _pitch));
@@ -534,39 +563,43 @@ public class EditorCamera : IDisposable
                 UpdateTransform();
                 _position = _orbitPivot - _cameraObject.Transform.Forward * _orbitDistance;
                 UpdateTransform();
-                consumed = true;
             }
-            _wasOrbiting = orbiting;
+            consumed = true;
+        }
+        _wasOrbiting = _isOrbiting;
 
-            // Alt + Right mouse = dolly zoom
-            if (Input.IsAltPressed && rmbHeld && _lookLocked)
-            {
-                Float2 delta = lookDelta;
-                float zoomDelta = (delta.X + delta.Y) * 0.02f * _orbitDistance;
-                Float3 forward = GetForwardFromAngles();
-                _position += forward * zoomDelta;
-                _orbitDistance = MathF.Max(0.1f, _orbitDistance - zoomDelta);
-                UpdateTransform();
-                consumed = true;
-            }
-
-            // Middle mouse = pan
-            if (Input.GetMouseButton(2))
-            {
-                Float2 delta = Input.MouseDelta;
-                float panScale = 0.01f * _moveSpeed;
-                Float3 right = _cameraObject.Transform.Right;
-                Float3 up = _cameraObject.Transform.Up;
-                _position -= right * delta.X * panScale;
-                _position += up * delta.Y * panScale;
-                UpdateTransform();
-                consumed = true;
-            }
+        // Alt + Right mouse = dolly zoom (mutually exclusive with RMB look rotation!).
+        bool altRmb = altHeld && rmbHeld && _lookLocked;
+        if (altRmb)
+        {
+            float zoomDelta = (lookDelta.X + lookDelta.Y) * 0.02f * MathF.Max(_orbitDistance, MinOrbitDistance);
+            ApplyDollyZoom(zoomDelta);
+            _wasAltRmb = true;
+            consumed = true;
         }
 
-        // Right mouse = look + WASD. Unlock is level-triggered above so a skipped GUI frame
-        // (AnimatedBackground off, hover lost while Silk CursorMode.Disabled) cannot stick.
-        if (lookDelta.X != 0 || lookDelta.Y != 0)
+        // Middle mouse (or Hand tool + LMB) = pan, latched across viewport edge.
+        if (!_isPanning && isHovered && !_isOrbiting && (mmbDown || (handToolActive && lmbDown && !altHeld)))
+            _isPanning = true;
+        if (_isPanning && !_isOrbiting)
+        {
+            Float2 delta = Input.MouseDelta;
+            if (delta.X != 0f || delta.Y != 0f)
+            {
+                float panScale = ComputePanWorldPerPixel(panelSize.Y);
+                Float3 right = _cameraObject.Transform.Right;
+                Float3 up = _cameraObject.Transform.Up;
+                _position -= right * (delta.X * panScale);
+                _position += up * (delta.Y * panScale);
+                _orbitPivot = _position + _cameraObject.Transform.Forward * _orbitDistance;
+                UpdateTransform();
+            }
+            consumed = true;
+        }
+
+        // Right mouse = look + WASD. Never rotate during or on the tail frame of Alt+RMB dolly zoom.
+        bool suppressLookRotation = altRmb || (finishing && _wasAltRmb);
+        if (!suppressLookRotation && (lookDelta.X != 0 || lookDelta.Y != 0))
         {
             _yaw += lookDelta.X * 0.2f;
             _pitch += lookDelta.Y * 0.2f;
@@ -577,8 +610,12 @@ public class EditorCamera : IDisposable
                 consumed = true;
             }
         }
-        if (rmbHeld && _lookLocked)
+        if (finishing)
+            _wasAltRmb = false;
+
+        if (rmbHeld && _lookLocked && !altRmb)
         {
+            _wasAltRmb = false;
             // WASD movement
             Float3 forward = _cameraObject.Transform.Forward;
             Float3 right = _cameraObject.Transform.Right;
@@ -598,6 +635,7 @@ public class EditorCamera : IDisposable
             {
                 move = Float3.Normalize(move) * speed;
                 _position += move;
+                _orbitPivot = _position + forward * _orbitDistance;
             }
 
             // Scroll adjusts move speed while RMB held
@@ -613,7 +651,7 @@ public class EditorCamera : IDisposable
         }
 
         // F = focus on selection
-        if (isHovered && ShortcutManager.IsPressed("Scene/Focus"))
+        if (isHovered && !rmbHeld && ShortcutManager.IsPressed("Scene/Focus"))
         {
             FocusSelection();
             consumed = true;
@@ -622,19 +660,29 @@ public class EditorCamera : IDisposable
         return consumed;
     }
 
-    private bool Process2DInput(bool isHovered, Float2 panelSize)
+    private bool Process2DInput(bool isHovered, Float2 mousePos, Float2 panelOrigin, Float2 panelSize,
+        bool handToolActive)
     {
         ReleaseLookLock();
+        _isOrbiting = false;
         _wasOrbiting = false;
+        _wasAltRmb = false;
 
-        if (!isHovered)
+        bool panHeld = Input.GetMouseButton(1) || Input.GetMouseButton(2)
+            || (handToolActive && Input.GetMouseButton(0) && !Input.IsAltPressed);
+        if (_isPanning && !panHeld)
+            _isPanning = false;
+        if (!_isPanning && isHovered && panHeld)
+            _isPanning = true;
+
+        if (!isHovered && !_isPanning)
             return false;
 
         bool consumed = false;
         float scroll = Input.MouseWheelDelta;
-        if (scroll != 0f)
+        if (isHovered && scroll != 0f)
         {
-            DollyByScroll(scroll);
+            DollyByScroll(scroll, mousePos - panelOrigin, panelSize);
             consumed = true;
         }
 
@@ -650,31 +698,55 @@ public class EditorCamera : IDisposable
                 consumed = true;
             }
         }
-        // MMB or RMB drag pans in exact screen-to-world XY units (Unity 2D navigation).
-        else if (Input.GetMouseButton(1) || Input.GetMouseButton(2))
+        // MMB, RMB, or Hand tool + LMB drag pans in exact screen-to-world XY units (latched).
+        else if (_isPanning)
         {
             Float2 delta = Input.MouseDelta;
             if (delta.X != 0f || delta.Y != 0f)
             {
-                float worldPerPixel = _camera.OrthographicSize / MathF.Max(1f, panelSize.Y);
+                float worldPerPixel = ComputePanWorldPerPixel(panelSize.Y);
                 Float3 right = _cameraObject.Transform.Right;
                 Float3 up = _cameraObject.Transform.Up;
                 _position -= right * (delta.X * worldPerPixel);
                 _position += up * (delta.Y * worldPerPixel);
                 _orbitPivot = _position + _cameraObject.Transform.Forward * _orbitDistance;
                 UpdateTransform();
-                consumed = true;
             }
+            consumed = true;
         }
 
         // F = focus on selection while staying aligned to XY.
-        if (ShortcutManager.IsPressed("Scene/Focus"))
+        if (isHovered && !panHeld && ShortcutManager.IsPressed("Scene/Focus"))
         {
             FocusSelection();
             consumed = true;
         }
 
         return consumed;
+    }
+
+    /// <summary>World units moved per logical screen pixel during pan (exact for ortho, distance-scaled for persp).</summary>
+    internal float ComputePanWorldPerPixel(float panelHeight)
+    {
+        float h = MathF.Max(1f, panelHeight);
+        if (IsOrthographic)
+            return _camera.OrthographicSize / h;
+        float fovRad = _camera.FieldOfView * MathF.PI / 180f;
+        float worldHeight = 2f * MathF.Max(_orbitDistance, MinOrbitDistance) * MathF.Tan(fovRad * 0.5f);
+        return worldHeight / h;
+    }
+
+    /// <summary>Clamped dolly zoom along camera forward so the camera never creeps past <see cref="MinOrbitDistance"/>.</summary>
+    internal void ApplyDollyZoom(float zoomDelta)
+    {
+        if (zoomDelta == 0f || !float.IsFinite(zoomDelta)) return;
+        float nextDist = Math.Clamp(_orbitDistance - zoomDelta, MinOrbitDistance, MaxOrbitDistance);
+        float actualDolly = _orbitDistance - nextDist;
+        if (actualDolly == 0f) return;
+        _position += GetForwardFromAngles() * actualDolly;
+        _orbitDistance = nextDist;
+        _orbitPivot = _position + GetForwardFromAngles() * _orbitDistance;
+        UpdateTransform();
     }
 
     private void BeginLookLock()
@@ -696,27 +768,38 @@ public class EditorCamera : IDisposable
     }
 
     /// <summary>
-    /// Wheel zoom. Perspective dollies along the view forward; isometric/2D scales the ortho size.
+    /// Wheel zoom. Perspective dollies along the view forward (clamped to never pierce pivot);
+    /// orthographic/2D scales the ortho size, anchoring under <paramref name="mouseLocal"/> when supplied.
     /// </summary>
-    internal void DollyByScroll(float scroll)
+    internal void DollyByScroll(float scroll, Float2? mouseLocal = null, Float2? panelSize = null)
     {
         if (scroll == 0f) return;
 
         if (IsOrthographic)
         {
+            float oldSize = _camera.OrthographicSize;
             float factor = MathF.Max(0.05f, 1f - scroll * 0.1f);
+            float newSize = Math.Clamp(oldSize * factor, MinOrbitDistance, MaxOrbitDistance);
             _orbitDistance = Math.Clamp(_orbitDistance * factor, MinOrbitDistance, MaxOrbitDistance);
-            _camera.OrthographicSize = Math.Clamp(_camera.OrthographicSize * factor, MinOrbitDistance, MaxOrbitDistance);
+            _camera.OrthographicSize = newSize;
+
+            if (mouseLocal is { } local && panelSize is { X: > 1f, Y: > 1f } size)
+            {
+                // Anchor the world point under the cursor so zoom-to-cursor matches Unity 2D/Iso.
+                float offsetX = local.X - size.X * 0.5f;
+                float offsetY = size.Y * 0.5f - local.Y;
+                float deltaScale = (oldSize - newSize) / size.Y;
+                _position += _cameraObject.Transform.Right * (offsetX * deltaScale)
+                    + _cameraObject.Transform.Up * (offsetY * deltaScale);
+                _orbitPivot = _position + _cameraObject.Transform.Forward * _orbitDistance;
+            }
+
             SyncClipPlanes();
             UpdateTransform();
             return;
         }
 
-        Float3 forward = GetForwardFromAngles();
-        float dolly = scroll * _orbitDistance * 0.1f;
-        _position += forward * dolly;
-        _orbitDistance = Math.Clamp(_orbitDistance - dolly, MinOrbitDistance, MaxOrbitDistance);
-        UpdateTransform();
+        ApplyDollyZoom(scroll * _orbitDistance * 0.1f);
     }
 
     /// <summary>
@@ -736,6 +819,11 @@ public class EditorCamera : IDisposable
             count++;
             positionSum += go.Transform.Position;
             AccumulateRendererBounds(go, ref min, ref max, ref anyBounds);
+        }
+        if (!anyBounds)
+        {
+            foreach (var go in Selection.GetSelected<GameObject>())
+                AccumulateColliderBounds(go, ref min, ref max, ref anyBounds);
         }
 
         if (anyBounds) return (min + max) * 0.5f;
@@ -787,6 +875,12 @@ public class EditorCamera : IDisposable
                 allUi = false;
         }
         if (goCount == 0) return;
+
+        if (!anyBounds)
+        {
+            foreach (var go in Selection.GetSelected<GameObject>())
+                AccumulateColliderBounds(go, ref min, ref max, ref anyBounds);
+        }
 
         // Frame size is driven by renderer bounds when any are present; otherwise fall
         // back to the Transform position(s) so even empty GOs (lights, cameras) focus.
@@ -968,9 +1062,9 @@ public class EditorCamera : IDisposable
         float yaw = MathF.Atan2(dir.X, dir.Z) * (180f / MathF.PI);
         float pitch = MathF.Asin(Math.Clamp(-dir.Y, -1f, 1f)) * (180f / MathF.PI);
         _yaw = yaw;
-        _pitch = Math.Clamp(pitch, -90f, 90f);
+        _pitch = Math.Clamp(pitch, -89f, 89f);
         _orbitPivot = pivot;
-        _position = pivot - GetForwardFromAngles() * MathF.Max(_orbitDistance, 0.1f);
+        _position = pivot - GetForwardFromAngles() * MathF.Max(_orbitDistance, MinOrbitDistance);
         UpdateTransform();
     }
 
@@ -1030,6 +1124,61 @@ public class EditorCamera : IDisposable
         {
             if (!child.Enabled) continue;
             AccumulateRendererBounds(child, ref min, ref max, ref any);
+        }
+    }
+
+    private static void AccumulateColliderBounds(GameObject go, ref Float3 min, ref Float3 max, ref bool any)
+    {
+        var collider = go.GetComponent<Collider>();
+        if (collider != null)
+        {
+            Float3 localHalf;
+            switch (collider)
+            {
+                case BoxCollider box:
+                    localHalf = box.Size * 0.5f;
+                    break;
+                case SphereCollider sphere:
+                    localHalf = new Float3(sphere.Radius);
+                    break;
+                case CapsuleCollider capsule:
+                    localHalf = new Float3(capsule.Radius, MathF.Max(capsule.Height * 0.5f, capsule.Radius), capsule.Radius);
+                    break;
+                case CylinderCollider cyl:
+                    localHalf = new Float3(cyl.Radius, cyl.Height * 0.5f, cyl.Radius);
+                    break;
+                case ConeCollider cone:
+                    localHalf = new Float3(cone.Radius, cone.Height * 0.5f, cone.Radius);
+                    break;
+                case MeshCollider mc when mc.Mesh.Res != null:
+                {
+                    var wbMesh = mc.Mesh.Res.bounds.TransformBy(go.Transform.LocalToWorldMatrix);
+                    Encapsulate(ref min, ref max, wbMesh.Min, wbMesh.Max);
+                    any = true;
+                    goto Children;
+                }
+                default:
+                    goto Children;
+            }
+            var localBox = new AABB(collider.Center - localHalf, collider.Center + localHalf);
+            var wb = localBox.TransformBy(go.Transform.LocalToWorldMatrix);
+            Encapsulate(ref min, ref max, wb.Min, wb.Max);
+            any = true;
+        }
+        else if (go.GetComponent<CharacterController>() is { } cc)
+        {
+            float halfH = MathF.Max(cc.Height * 0.5f, cc.Radius);
+            Float3 center = go.Transform.Position + new Float3(0f, halfH, 0f);
+            Float3 ext = new(cc.Radius, halfH, cc.Radius);
+            Encapsulate(ref min, ref max, center - ext, center + ext);
+            any = true;
+        }
+
+    Children:
+        foreach (var child in go.Children)
+        {
+            if (!child.Enabled) continue;
+            AccumulateColliderBounds(child, ref min, ref max, ref any);
         }
     }
 

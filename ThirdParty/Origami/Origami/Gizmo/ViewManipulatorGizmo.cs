@@ -58,6 +58,16 @@ public class ViewManipulatorGizmo
     }
 
     private readonly Handle[] _handles = new Handle[Axes.Length];
+    private readonly (Float3 dir, string label, Color32 color, bool negative)[] _axesBuffer =
+    [
+        (Float3.UnitX, "X", new Color32(226, 55, 56, 255), false),
+        (Float3.UnitY, "Y", new Color32(94, 234, 141, 255), false),
+        (Float3.UnitZ, "Z", new Color32(39, 117, 255, 255), false),
+        (-Float3.UnitX, "", new Color32(226, 55, 56, 180), true),
+        (-Float3.UnitY, "", new Color32(94, 234, 141, 180), true),
+        (-Float3.UnitZ, "", new Color32(39, 117, 255, 180), true),
+    ];
+    private readonly List<Float2> _screenPts = new(4);
 
     private Rect _rect;
     private Float3 _camForward = Float3.UnitZ;
@@ -124,32 +134,36 @@ public class ViewManipulatorGizmo
 
         DrawCube(canvas, cubeRect, vp);
 
-        var axes = new (Float3 dir, string label, Color32 color, bool negative)[]
-        {
-            (Float3.UnitX, "X", new Color32(226, 55, 56, 255), false),
-            (Float3.UnitY, "Y", new Color32(94, 234, 141, 255), false),
-            (Float3.UnitZ, "Z", new Color32(39, 117, 255, 255), false),
-            (-Float3.UnitX, "", new Color32(226, 55, 56, 180), true),
-            (-Float3.UnitY, "", new Color32(94, 234, 141, 180), true),
-            (-Float3.UnitZ, "", new Color32(39, 117, 255, 180), true),
-        };
+        // Reset and insertion-sort the 6 axes back-to-front with zero allocations.
+        _axesBuffer[0] = (Float3.UnitX, "X", new Color32(226, 55, 56, 255), false);
+        _axesBuffer[1] = (Float3.UnitY, "Y", new Color32(94, 234, 141, 255), false);
+        _axesBuffer[2] = (Float3.UnitZ, "Z", new Color32(39, 117, 255, 255), false);
+        _axesBuffer[3] = (-Float3.UnitX, "", new Color32(226, 55, 56, 180), true);
+        _axesBuffer[4] = (-Float3.UnitY, "", new Color32(94, 234, 141, 180), true);
+        _axesBuffer[5] = (-Float3.UnitZ, "", new Color32(39, 117, 255, 180), true);
 
-        Array.Sort(axes, (a, b) =>
+        for (int i = 1; i < _axesBuffer.Length; i++)
         {
-            float da = Float3.Dot(a.dir, -_camForward);
-            float db = Float3.Dot(b.dir, -_camForward);
-            return da.CompareTo(db);
-        });
+            var key = _axesBuffer[i];
+            float keyDepth = Float3.Dot(key.dir, -_camForward);
+            int j = i - 1;
+            while (j >= 0 && Float3.Dot(_axesBuffer[j].dir, -_camForward) > keyDepth)
+            {
+                _axesBuffer[j + 1] = _axesBuffer[j];
+                j--;
+            }
+            _axesBuffer[j + 1] = key;
+        }
 
         int hoverAxis = -1;
         Float3 hoverForward = _camForward;
         float hoverBest = float.MaxValue;
 
-        for (int i = 0; i < axes.Length; i++)
+        Float2? originN = GizmoUtils.WorldToScreen(cubeRect, vp, Float3.Zero);
+        for (int i = 0; i < _axesBuffer.Length; i++)
         {
-            var (dir, label, color, negative) = axes[i];
+            var (dir, label, color, negative) = _axesBuffer[i];
             Float2? tipN = GizmoUtils.WorldToScreen(cubeRect, vp, dir);
-            Float2? originN = GizmoUtils.WorldToScreen(cubeRect, vp, Float3.Zero);
             if (tipN == null || originN == null) continue;
 
             Float2 origin = originN.Value;
@@ -157,7 +171,7 @@ public class ViewManipulatorGizmo
             DrawAxis(canvas, font, origin, tip, label, color, negative);
 
             if (blockPicking) continue;
-            float hitR = negative ? 7f : 12f;
+            float hitR = negative ? 8f : 12f;
             float dist = Float2.Length(mousePos - tip);
             if (dist < hitR && dist < hoverBest)
             {
@@ -182,14 +196,13 @@ public class ViewManipulatorGizmo
             hoveringCaption = true;
 
         float distToCenter = Float2.Length(mousePos - center);
-        bool overWidget = distToCenter < radius + 10f || hoveringCaption || hoverAxis >= 0
-            || GizmoUtils.IsPointInPolygon(mousePos, RectCorners(_rect));
+        bool overWidget = distToCenter <= radius + 8f || hoveringCaption || hoverAxis >= 0;
         if (overWidget && !blockPicking)
             _isHovering = true;
 
         if (hoverAxis >= 0)
         {
-            Float2? tip = GizmoUtils.WorldToScreen(cubeRect, vp, axes[hoverAxis].dir);
+            Float2? tip = GizmoUtils.WorldToScreen(cubeRect, vp, _axesBuffer[hoverAxis].dir);
             if (tip != null)
                 canvas.CircleFilled((float)tip.Value.X, (float)tip.Value.Y, 13f,
                     Color32.FromArgb(50, 255, 255, 255), 24);
@@ -258,21 +271,21 @@ public class ViewManipulatorGizmo
             float dot = Float3.Dot(faceNormals[i], -_camForward);
             if (dot <= 0.01f) continue;
 
-            var screenPts = new List<Float2>();
+            _screenPts.Clear();
             foreach (int vi in faces[i])
             {
                 var sp = GizmoUtils.WorldToScreen(viewport, vp, cubeVerts[vi]);
-                if (sp != null) screenPts.Add(sp.Value);
+                if (sp != null) _screenPts.Add(sp.Value);
             }
-            if (screenPts.Count < 3) continue;
+            if (_screenPts.Count < 3) continue;
 
             byte alpha = (byte)(160 + (int)(dot * 80));
             var col = new Color32(faceColors[i].R, faceColors[i].G, faceColors[i].B, alpha);
 
             canvas.BeginPath();
-            canvas.MoveTo((float)screenPts[0].X, (float)screenPts[0].Y);
-            for (int j = 1; j < screenPts.Count; j++)
-                canvas.LineTo((float)screenPts[j].X, (float)screenPts[j].Y);
+            canvas.MoveTo((float)_screenPts[0].X, (float)_screenPts[0].Y);
+            for (int j = 1; j < _screenPts.Count; j++)
+                canvas.LineTo((float)_screenPts[j].X, (float)_screenPts[j].Y);
             canvas.ClosePath();
             canvas.SetFillColor(col);
             canvas.Fill();

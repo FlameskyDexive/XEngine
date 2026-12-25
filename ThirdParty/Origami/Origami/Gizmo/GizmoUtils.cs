@@ -221,19 +221,76 @@ public static class GizmoUtils
 
     public static PickResult PickArrow(TransformGizmo gizmo, Ray ray, GizmoDirection direction, TransformGizmoMode mode)
     {
-        const float rayLength = 1e+14f;
         var normal = GizmoNormal(gizmo, direction) * AxisSign(gizmo, direction);
-        var (start, end, length) = ArrowParams(gizmo, normal, mode);
+        var (start, end, _) = ArrowParams(gizmo, normal, mode);
 
         start += gizmo.Translation;
         end += gizmo.Translation;
 
-        var (rayT, subGizmoT) = SegmentToSegment(ray.Origin, ray.Origin + ray.Direction * rayLength, start, end);
-        var rayPoint = ray.Origin + ray.Direction * rayLength * rayT;
-        var subGizmoPoint = start + normal * length * subGizmoT;
+        float dirLen = Float3.Length(ray.Direction);
+        if (dirLen < 1e-8f) return PickResult.None;
+        Float3 rayDir = ray.Direction / dirLen;
+
+        // Exact infinite-ray vs finite-segment closest approach (no 1e14 rayLength precision loss).
+        var (rayT, segT) = RayToSegment(ray.Origin, rayDir, start, end);
+        var rayPoint = ray.Origin + rayDir * rayT;
+        var subGizmoPoint = start + (end - start) * segT;
         var dist = Float3.Length(rayPoint - subGizmoPoint);
 
         return new PickResult { SubGizmoPoint = subGizmoPoint, T = rayT, Picked = dist <= gizmo.FocusDistance };
+    }
+
+    /// <summary>Closest parameters between ray <c>origin + dir * t (t >= 0)</c> and segment <c>[segA, segB]</c>.</summary>
+    public static (float RayT, float SegT) RayToSegment(Float3 rayOrigin, Float3 rayDirNormalized, Float3 segA, Float3 segB)
+    {
+        Float3 seg = segB - segA;
+        float segLenSq = Float3.Dot(seg, seg);
+        if (segLenSq < 1e-10f)
+        {
+            float t0 = MathF.Max(0f, Float3.Dot(segA - rayOrigin, rayDirNormalized));
+            return (t0, 0f);
+        }
+
+        Float3 w0 = rayOrigin - segA;
+        float b = Float3.Dot(rayDirNormalized, seg);
+        float d = Float3.Dot(rayDirNormalized, w0);
+        float e = Float3.Dot(seg, w0);
+        float denom = segLenSq - b * b;
+
+        float rayT;
+        float segT;
+        if (denom < 1e-8f * segLenSq)
+        {
+            // Parallel ray and segment: choose the closest point at or in front of the ray origin.
+            float tA = Float3.Dot(segA - rayOrigin, rayDirNormalized);
+            float tB = Float3.Dot(segB - rayOrigin, rayDirNormalized);
+            if (tA < 0f && tB < 0f)
+                return tA >= tB ? (0f, 0f) : (0f, 1f);
+            if (tA >= 0f && tB >= 0f)
+                return tA <= tB ? (tA, 0f) : (tB, 1f);
+            return (0f, Math.Clamp(e / segLenSq, 0f, 1f));
+        }
+
+        rayT = (b * e - segLenSq * d) / denom;
+        segT = (e - b * d) / denom;
+
+        if (rayT < 0f)
+        {
+            rayT = 0f;
+            segT = Math.Clamp(e / segLenSq, 0f, 1f);
+        }
+        else if (segT < 0f)
+        {
+            segT = 0f;
+            rayT = MathF.Max(0f, -d);
+        }
+        else if (segT > 1f)
+        {
+            segT = 1f;
+            rayT = MathF.Max(0f, b - d);
+        }
+
+        return (rayT, segT);
     }
 
     public static PickResult PickPlane(TransformGizmo gizmo, Ray ray, GizmoDirection direction)

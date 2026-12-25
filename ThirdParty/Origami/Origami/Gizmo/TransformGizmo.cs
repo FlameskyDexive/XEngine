@@ -136,6 +136,7 @@ public class TransformGizmo
     internal Float4x4 Model;
 
     private readonly List<ISubGizmo> _subGizmos = [];
+    private readonly List<(ISubGizmo Gizmo, float T)> _pickResults = new(8);
     internal TransformGizmoMode Mode;
     internal readonly GizmoDraw3D Draw3D = new();
 
@@ -260,17 +261,19 @@ public class TransformGizmo
         if (_focusedGizmo == null && !blockPicking)
         {
             _hoveredGizmo = null;
+            _pickResults.Clear();
 
-            List<(ISubGizmo, float)> pickResults = [];
             foreach (var subGizmo in _subGizmos)
             {
                 if (subGizmo.Pick(ray, screenPos, out float t))
-                    pickResults.Add((subGizmo, t));
+                    _pickResults.Add((subGizmo, t));
             }
 
-            if (pickResults.Count > 0)
+            if (_pickResults.Count > 0)
             {
-                _hoveredGizmo = pickResults[0].Item1;
+                // Pick the geometrically nearest handle along the ray instead of creation order.
+                _pickResults.Sort(static (a, b) => a.T.CompareTo(b.T));
+                _hoveredGizmo = _pickResults[0].Gizmo;
                 _hoveredGizmo.SetFocused(true);
 
                 if (IsMouseDown)
