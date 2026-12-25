@@ -40,6 +40,7 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
 
     private Int2 _currentMousePos;
     private Int2 _prevMousePos;
+    private bool _suppressNextMouseDelta;
     private Float2 _mouseScale = Float2.One;
 
     // GLFW reports window points. Convert before rounding or queuing a click so
@@ -66,8 +67,12 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
         get => _currentMousePos;
         set
         {
-            _prevMousePos = _currentMousePos = value;
-            Mice[0].Position = (Float2)value / _mouseScale;
+            _prevMousePos = _currentMousePos = _polledMousePos = value;
+            if (Mice.Count > 0)
+            {
+                Mice[0].Position = (Float2)value / _mouseScale;
+                _eventMousePositions[Mice[0]] = value;
+            }
         }
     }
     public Float2 MouseDelta => (Float2)(MousePosition - PrevMousePosition);
@@ -455,19 +460,30 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
 
         UpdateMouseScale();
         _prevMousePos = _currentMousePos;
-        _polledMousePos = ToPlayerPixels((Float2)Mice[0].Position);
+        _polledMousePos = Mice.Count > 0 ? ToPlayerPixels((Float2)Mice[0].Position) : _currentMousePos;
         _currentMousePos = _polledMousePos;
-        long firstSequence = long.MaxValue;
-        uint pendingButtons = _pendingMouseTransitionButtons;
-        while (pendingButtons != 0)
+        bool suppressed = _suppressNextMouseDelta;
+        if (suppressed)
         {
-            int i = System.Numerics.BitOperations.TrailingZeroCount(pendingButtons);
-            pendingButtons &= pendingButtons - 1;
-            MouseTransition pending = _pendingMouseTransitions[i].Peek();
-            if (pending.Sequence < firstSequence)
+            _suppressNextMouseDelta = false;
+            _prevMousePos = _currentMousePos;
+            if (Mice.Count > 0)
+                _eventMousePositions[Mice[0]] = _currentMousePos;
+        }
+        else
+        {
+            long firstSequence = long.MaxValue;
+            uint pendingButtons = _pendingMouseTransitionButtons;
+            while (pendingButtons != 0)
             {
-                firstSequence = pending.Sequence;
-                _currentMousePos = pending.Position;
+                int i = System.Numerics.BitOperations.TrailingZeroCount(pendingButtons);
+                pendingButtons &= pendingButtons - 1;
+                MouseTransition pending = _pendingMouseTransitions[i].Peek();
+                if (pending.Sequence < firstSequence)
+                {
+                    firstSequence = pending.Sequence;
+                    _currentMousePos = pending.Position;
+                }
             }
         }
         if (!_prevMousePos.Equals(_currentMousePos))
@@ -628,7 +644,25 @@ public class DefaultInputHandler : IInputHandler, ITextInputService, IDisposable
 
     public bool GetMouseButtonUp(int button) => !Down(isMousePressed, (MouseButton)button) && Down(wasMousePressed, (MouseButton)button);
 
-    public void SetCursorVisible(bool visible, int miceIndex = 0) => Mice[miceIndex].Cursor.CursorMode = visible ? CursorMode.Normal : CursorMode.Disabled;
+    public void SetCursorVisible(bool visible, int miceIndex = 0)
+    {
+        if ((uint)miceIndex >= (uint)Mice.Count)
+            return;
+        IMouse mouse = Mice[miceIndex];
+        ICursor cursor = mouse.Cursor;
+        CursorMode desired = visible
+            ? CursorMode.Normal
+            : (cursor.IsSupported(CursorMode.Raw) ? CursorMode.Raw : CursorMode.Disabled);
+        if (cursor.CursorMode == desired)
+            return;
+        cursor.CursorMode = desired;
+        Int2 synced = ToPlayerPixels((Float2)mouse.Position);
+        _prevMousePos = synced;
+        _currentMousePos = synced;
+        _polledMousePos = synced;
+        _eventMousePositions[mouse] = synced;
+        _suppressNextMouseDelta = true;
+    }
 
     public void SetCursorShape(PaperCursor shape, int miceIndex = 0)
     {

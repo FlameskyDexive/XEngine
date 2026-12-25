@@ -15,6 +15,9 @@ public class CursorLockContext
     /// <summary>Whether cursor locking is allowed in this context.</summary>
     public bool AllowLock { get; set; } = true;
 
+    /// <summary>When true, locking under this context does not fire <see cref="Input.OnCursorLocked"/> toasts (used by SceneView navigation).</summary>
+    public bool SuppressLockToast { get; set; }
+
     /// <summary>
     /// Returns the screen-space position the cursor should be locked to.
     /// Override for custom centering behavior (e.g., center of a panel instead of window).

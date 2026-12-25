@@ -229,6 +229,8 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     // Shift+F focus lock: keep framing the selection until the user navigates the camera.
     private bool _followSelection;
+    private bool _hasFollowCenter;
+    private Float3 _followLastTargetCenter;
 
     // Click-through cycling: repeated clicks on roughly the same point step through overlapping hits.
     private Float2 _lastPickPos = new(-10000f, -10000f);
@@ -260,18 +262,26 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         if (!s_openPanels.Contains(this))
             s_openPanels.Add(this);
 
-        // Shift+F focus lock: any camera navigation breaks the follow; otherwise keep framing.
+        // Shift+F focus lock (Unity parity): track only target translation delta so user can keep
+        // orbiting and zooming freely; panning/flying breaks lock cleanly.
         if (_followSelection)
         {
-            if (Input.GetMouseButton(1) || Input.GetMouseButton(2)
-                || (Input.IsAltPressed && Input.GetMouseButton(0)))
+            if (_editorCamera.IsNavigating && !_editorCamera.IsOrbiting)
+            {
                 _followSelection = false;
+                _hasFollowCenter = false;
+            }
+            else if (TryComputeSelectionCenter(out Float3 currentCenter))
+            {
+                if (_hasFollowCenter)
+                    _editorCamera.TranslatePivot(currentCenter - _followLastTargetCenter);
+                _followLastTargetCenter = currentCenter;
+                _hasFollowCenter = true;
+            }
             else
             {
-                bool anySelected = false;
-                foreach (var _ in Selection.GetSelected<GameObject>()) { anySelected = true; break; }
-                if (anySelected) _editorCamera.FocusSelection();
-                else _followSelection = false;
+                _followSelection = false;
+                _hasFollowCenter = false;
             }
         }
 
@@ -902,7 +912,8 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
         {
             var activeSceneEditor = ActiveSceneViewEditor;
             sceneEditorSuppressesGizmo = _handToolActive || activeSceneEditor?.SuppressesTransformGizmo == true;
-            if (activeSceneEditor != null && _editorCamera != null && !_handToolActive)
+            if (activeSceneEditor != null && _editorCamera != null && !_handToolActive
+                && !_editorCamera.IsNavigating && !Input.IsAltPressed)
             {
                 var cam = _editorCamera.Camera;
                 if (cam != null)
@@ -1103,6 +1114,7 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 .OnClick(0, (_, e) =>
                 {
                     if (_skipNextClick) { _skipNextClick = false; return; }
+                    if (_editorCamera != null && _editorCamera.ConsumeSuppressViewportClick()) return;
                     if (_handToolActive || Input.IsAltPressed || sceneEditorConsumedInput) return;
                     if (_transformGizmo != null && _gizmoActive && _transformGizmo.IsOver) return;
                     if (_viewManipulator != null && _viewManipulator.IsOver) return;
@@ -1138,8 +1150,11 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                     _skipNextClick = true;
                 });
 
-            // Scene view keyboard shortcuts (only when hovered, not flying, and no text input/popup owns keyboard)
-            if (isHovered && !shortcutsBlocked && !ShortcutManager.IsRebinding && !Input.GetMouseButton(1))
+            // Scene view keyboard shortcuts (only when hovered, no mouse button/camera nav/gizmo drag active, and no text input/popup owns keyboard)
+            bool mouseOrNavBusy = Input.GetMouseButton(0) || Input.GetMouseButton(1) || Input.GetMouseButton(2)
+                || (_editorCamera?.IsNavigating ?? false)
+                || (_transformGizmo?.IsDragging ?? false);
+            if (isHovered && !shortcutsBlocked && !ShortcutManager.IsRebinding && !mouseOrNavBusy)
             {
                 if (ShortcutManager.IsPressed("Scene/Delete"))
                 {
@@ -1168,10 +1183,34 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                 {
                     AlignSelectionWithView();
                 }
+                else if (ShortcutManager.IsPressed("Scene/MoveToView"))
+                {
+                    MoveSelectionToView();
+                }
+                else if (ShortcutManager.IsPressed("Scene/Toggle2D"))
+                {
+                    _settings.Is2D = !_settings.Is2D;
+                    _editorCamera?.Set2DMode(_settings.Is2D, _settings.ViewOrthographic);
+                    InvalidateRender();
+                }
                 else if (ShortcutManager.IsPressed("Scene/FocusLock"))
                 {
-                    _followSelection = true;
-                    _editorCamera?.FocusSelection();
+                    _followSelection = !_followSelection;
+                    _hasFollowCenter = false;
+                    if (_followSelection && _editorCamera != null)
+                    {
+                        _editorCamera.FocusSelection();
+                        if (TryComputeSelectionCenter(out Float3 center))
+                        {
+                            _followLastTargetCenter = center;
+                            _hasFollowCenter = true;
+                        }
+                        else
+                        {
+                            _followSelection = false;
+                        }
+                        InvalidateRender();
+                    }
                 }
 
                 // Gizmo tool switching
@@ -1263,9 +1302,9 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
     /// </summary>
     private bool IsViewportHovered(Paper paper)
     {
-        // Silk CursorMode.Disabled warps the OS pointer; keep look-mode input alive even when
-        // Paper's hover id is no longer the viewport.
-        if (Input.CursorLocked)
+        // Keep active SceneView camera gestures alive even when cursor-lock warps the OS pointer
+        // or the pointer drags outside the viewport bounds — but never react to GameView's global CursorLocked.
+        if (_editorCamera != null && (_editorCamera.IsLookLocked || _editorCamera.IsNavigating))
             return true;
         if (_viewportElementId != 0 && paper.HoveredElementId == _viewportElementId)
             return true;
@@ -1508,27 +1547,80 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
 
     /// <summary>Ctrl+Shift+F: move every selected object to the editor camera's position and
     /// orientation (Unity's Align With View), as a single undo step.</summary>
+    private static bool TryComputeSelectionCenter(out Float3 center)
+    {
+        Float3 sum = Float3.Zero;
+        int count = 0;
+        foreach (var go in Selection.GetSelected<GameObject>())
+        {
+            sum += go.Transform.Position;
+            count++;
+        }
+        if (count == 0)
+        {
+            center = Float3.Zero;
+            return false;
+        }
+        center = sum / count;
+        return true;
+    }
+
+    private void MoveSelectionToView()
+    {
+        var cam = _editorCamera;
+        if (cam == null) return;
+        Float3 targetPos = cam.Pivot;
+
+        var snapshots = new List<(Guid id, Float3 pos)>();
+        foreach (var go in Selection.GetSelected<GameObject>())
+            snapshots.Add((go.Identifier, go.Transform.Position));
+        if (snapshots.Count == 0) return;
+
+        Undo.RegisterAction("Move To View",
+            undo: () =>
+            {
+                foreach (var (id, pos) in snapshots)
+                {
+                    var g = Undo.FindGO(id);
+                    if (g != null) g.Transform.Position = pos;
+                }
+            },
+            redo: () =>
+            {
+                foreach (var (id, _) in snapshots)
+                {
+                    var g = Undo.FindGO(id);
+                    if (g != null) g.Transform.Position = targetPos;
+                }
+            });
+
+        foreach (var go in Selection.GetSelected<GameObject>())
+            go.Transform.Position = targetPos;
+        EditorSceneManager.MarkDirty();
+        _renderSchedule.Invalidate();
+    }
+
     private void AlignSelectionWithView()
     {
         var cam = _editorCamera;
         if (cam == null) return;
-        var targetEuler = new Float3(cam.Pitch, cam.Yaw, 0);
+        var targetRot = cam.Camera.GameObject.Transform.Rotation;
         var targetPos = cam.Position;
 
-        var snapshots = new List<(Guid id, Float3 pos, Float3 euler)>();
+        var snapshots = new List<(Guid id, Float3 pos, Quaternion rot)>();
         foreach (var go in Selection.GetSelected<GameObject>())
-            snapshots.Add((go.Identifier, go.Transform.Position, go.Transform.LocalEulerAngles));
+            snapshots.Add((go.Identifier, go.Transform.Position, go.Transform.Rotation));
         if (snapshots.Count == 0) return;
 
         Undo.RegisterAction("Align With View",
             undo: () =>
             {
-                foreach (var (id, pos, euler) in snapshots)
+                foreach (var (id, pos, rot) in snapshots)
                 {
                     var g = Undo.FindGO(id);
                     if (g == null) continue;
                     g.Transform.Position = pos;
-                    g.Transform.LocalEulerAngles = euler;
+                    g.Transform.Rotation = rot;
                 }
             },
             redo: () =>
@@ -1538,14 +1630,14 @@ public class SceneViewPanel : DockPanel, IScriptReloadCleanup
                     var g = Undo.FindGO(id);
                     if (g == null) continue;
                     g.Transform.Position = targetPos;
-                    g.Transform.LocalEulerAngles = targetEuler;
+                    g.Transform.Rotation = targetRot;
                 }
             });
 
         foreach (var go in Selection.GetSelected<GameObject>())
         {
             go.Transform.Position = targetPos;
-            go.Transform.LocalEulerAngles = targetEuler;
+            go.Transform.Rotation = targetRot;
         }
         EditorSceneManager.MarkDirty();
         _renderSchedule.Invalidate();

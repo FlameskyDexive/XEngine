@@ -99,7 +99,7 @@ public static class Handles
         Float3 dir = Float3.Normalize(axis);
         Float3 handlePos = center + dir * value;
         float size = HandleSize(camera, handlePos);
-        bool block = Input.GetMouseButton(1) || Input.GetMouseButton(2); // camera fly / pan owns the mouse
+        bool block = Input.GetMouseButton(1) || Input.GetMouseButton(2) || Input.IsAltPressed; // camera fly / pan / orbit owns the mouse
         bool hovered = !block && HandleMath.DistanceToRay(handlePos, mouseRay) <= size * 1.6f;
 
         if (_activeScalarDrag == null && hovered && Input.GetMouseButtonDown(0))
@@ -156,7 +156,7 @@ public static class Handles
         g.IsMouseDown = Input.GetMouseButtonDown(0);
         g.IsMouseUp = Input.GetMouseButtonUp(0);
         g.IsMouseHeld = Input.GetMouseButton(0);
-        bool block = Input.GetMouseButton(1) || Input.GetMouseButton(2); // don't pick while flying the camera
+        bool block = Input.GetMouseButton(1) || Input.GetMouseButton(2) || Input.IsAltPressed; // don't pick while flying/orbiting the camera
 
         var result = g.Update(mouseRay, mousePos, block);
         _pending.Add(g);

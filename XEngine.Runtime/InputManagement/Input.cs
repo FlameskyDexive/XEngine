@@ -257,7 +257,8 @@ public static class Input
 
         CursorLocked = true;
         SetCursorVisible(false);
-        OnCursorLocked?.Invoke();
+        if (_lockContextStack.Count == 0 || !_lockContextStack.Peek().SuppressLockToast)
+            OnCursorLocked?.Invoke();
     }
 
     /// <summary>

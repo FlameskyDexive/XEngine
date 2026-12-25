@@ -1953,18 +1953,18 @@ public class HierarchyPanel : DockPanel, IScriptReloadCleanup
             {
                 builder.Item(Loc.Get("hierarchy.move_to_view"), () =>
                 {
+                    Quaternion camWorldRot = cam.Camera.GameObject.Transform.Rotation;
                     foreach (var go in selectedGOs)
                     {
                         go.Transform.Position = cam.Position;
-                        go.Transform.LocalEulerAngles = new Float3(cam.Pitch, cam.Yaw, 0);
+                        go.Transform.Rotation = camWorldRot;
                     }
                     EditorSceneManager.MarkDirty();
                 }, icon: EditorIcons.ArrowRight);
 
                 builder.Item(Loc.Get("hierarchy.move_view_to"), () =>
                 {
-                    cam.SetPosition(firstSelected!.Transform.Position);
-                    cam.SetOrientation((float)firstSelected!.Transform.LocalEulerAngles.Y, (float)firstSelected!.Transform.LocalEulerAngles.X);
+                    cam.MoveViewTo(firstSelected!.Transform.Position, firstSelected!.Transform.Forward);
                 }, icon: EditorIcons.Eye);
 
                 builder.Separator();

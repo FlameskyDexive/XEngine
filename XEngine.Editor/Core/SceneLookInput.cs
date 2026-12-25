@@ -130,11 +130,21 @@ internal sealed class SceneLookInput
     private Float2 UseRelative(Float2 raw)
     {
         _relative = true;
-        Float2 result = raw + _pending;
+        // Samples buffered while testing for remote-desktop absolute offsets hold raw distances
+        // from the window center (often hundreds of pixels from pre-warp WM_MOUSEMOVE). Never
+        // dump a large center-offset spike into the camera when falling back to relative mode.
+        Float2 pending = _pending;
         _pending = Float2.Zero;
-        return result;
+        if (_samples > 0 && MathF.Max(MathF.Abs(pending.X), MathF.Abs(pending.Y)) > MaxStepPixels)
+            return raw;
+        return raw + pending;
     }
 
-    // Preserve short flicks that end before classification completes.
-    internal Float2 Finish() => _pending;
+    // Preserve only small genuine flicks that end before classification completes; drop pre-warp spikes.
+    internal Float2 Finish()
+    {
+        if (_samples > 0 && MathF.Max(MathF.Abs(_pending.X), MathF.Abs(_pending.Y)) > MaxStepPixels)
+            return Float2.Zero;
+        return _pending;
+    }
 }

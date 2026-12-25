@@ -278,8 +278,8 @@ public sealed class UISceneEditor : ISceneViewEditor
             if (!rectToolActive)
                 return false;
 
-            // Camera navigation (RMB/MMB) takes over: don't hit-test or drag while orbiting / panning.
-            bool camNav = Input.GetMouseButton(1) || Input.GetMouseButton(2);
+            // Camera navigation (RMB/MMB/Alt-orbit) takes over: don't hit-test or drag while orbiting / panning.
+            bool camNav = Input.GetMouseButton(1) || Input.GetMouseButton(2) || Input.IsAltPressed;
             if (camNav && _active == Handle.None)
             {
                 _hover = Handle.None;

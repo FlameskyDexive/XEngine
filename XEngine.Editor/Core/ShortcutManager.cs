@@ -304,6 +304,8 @@ internal static class BuiltInShortcuts
         ShortcutManager.Register("Scene/Focus", "Focus Selection", KeyCode.F);
         ShortcutManager.Register("Scene/FocusLock", "Focus Selection (Locked)", KeyCode.F, shift: true);
         ShortcutManager.Register("Scene/AlignWithView", "Align Selection With View", KeyCode.F, ctrl: true, shift: true);
+        ShortcutManager.Register("Scene/MoveToView", "Move Selection To View", KeyCode.F, ctrl: true, alt: true);
+        ShortcutManager.Register("Scene/Toggle2D", "Toggle 2D Mode", KeyCode.Number2);
         ShortcutManager.Register("Scene/Delete", "Delete Selected", KeyCode.Delete);
         ShortcutManager.Register("Scene/Duplicate", "Duplicate Selected", KeyCode.D, ctrl: true);
         ShortcutManager.Register("Scene/Copy", "Copy Selected", KeyCode.C, ctrl: true);

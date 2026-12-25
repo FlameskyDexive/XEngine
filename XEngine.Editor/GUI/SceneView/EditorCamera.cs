@@ -22,6 +22,11 @@ namespace XEngine.Editor.GUI.SceneView;
 /// </summary>
 public class SceneViewLockContext : CursorLockContext
 {
+    public SceneViewLockContext()
+    {
+        SuppressLockToast = true;
+    }
+
     /// <summary>Panel origin in Paper-logical coordinates.</summary>
     public Float2 PanelOrigin;
     /// <summary>Panel size in Paper-logical coordinates.</summary>
@@ -75,16 +80,40 @@ public class EditorCamera : IDisposable
     /// <summary>Time (UnscaledTotalTime) when move speed last changed via scroll. Used for HUD indicators.</summary>
     public double SpeedChangedTime => _speedChangedTime;
 
-    // Orbit distance and the pivot captured at the start of an orbit gesture.
+    // Orbit distance and canonical SceneView pivot (Unity invariant: _position = _orbitPivot - Forward * _orbitDistance).
     internal const float MinOrbitDistance = 0.1f;
     internal const float MaxOrbitDistance = 100_000f;
     internal const float MaxClipExtent = 1_000_000f;
+    internal const float MaxNavigationDeltaSeconds = 0.05f;
+
+    private enum NavigationMode
+    {
+        None = 0,
+        Orbit = 1,
+        Pan = 2,
+        FlyLook = 3,
+        DollyZoom = 4,
+        WaitRmbRelease = 5,
+    }
+
     private float _orbitDistance = 10f;
     private Float3 _orbitPivot;
-    private bool _wasOrbiting;
-    private bool _isOrbiting;
-    private bool _isPanning;
-    private bool _wasAltRmb;
+    private NavigationMode _navMode = NavigationMode.None;
+    private bool _suppressNextViewportClick;
+
+    public bool IsLookLocked => _lookLocked;
+    public bool IsNavigating => _navMode != NavigationMode.None;
+    public bool IsOrbiting => _navMode == NavigationMode.Orbit;
+    public Float3 Pivot => _orbitPivot;
+    public float OrbitDistance => _orbitDistance;
+
+    /// <summary>Consumes and clears the post-navigation click-suppression flag (prevents Alt-up-before-LMB-up from picking).</summary>
+    internal bool ConsumeSuppressViewportClick()
+    {
+        if (!_suppressNextViewportClick) return false;
+        _suppressNextViewportClick = false;
+        return true;
+    }
 
     private int _poseVersion;
 
@@ -127,20 +156,55 @@ public class EditorCamera : IDisposable
     public float Pitch => _pitch;
     public Float3 Forward => _cameraObject.Transform.Forward;
 
-    /// <summary>Set the camera position directly.</summary>
+    /// <summary>Set the camera position directly while maintaining the pivot invariant.</summary>
     public void SetPosition(Float3 position)
     {
         _position = position;
+        _orbitPivot = _position + GetForwardFromAngles() * _orbitDistance;
         UpdateTransform();
     }
 
-    /// <summary>Restore full navigation state (position + yaw/pitch). Pitch is clamped.</summary>
+    /// <summary>Restore full navigation state (position + yaw/pitch). Pitch is unwrapped and clamped.</summary>
     public void SetPose(Float3 position, float yaw, float pitch)
     {
         _position = position;
         _yaw = yaw;
-        _pitch = MathF.Max(-89f, MathF.Min(89f, pitch));
+        _pitch = NormalizePitch(pitch);
+        _orbitPivot = _position + GetForwardFromAngles() * _orbitDistance;
+        SyncClipPlanes();
         UpdateTransform();
+    }
+
+    /// <summary>Align the SceneView camera to a world-space position and forward direction (Unity Move View To).</summary>
+    public void MoveViewTo(Float3 position, Float3 worldForward)
+    {
+        Float3 dir = Float3.LengthSquared(worldForward) > 1e-8f
+            ? Float3.Normalize(worldForward)
+            : GetForwardFromAngles();
+        _position = position;
+        _yaw = MathF.Atan2(dir.X, dir.Z) * (180f / MathF.PI);
+        _pitch = Math.Clamp(MathF.Asin(Math.Clamp(-dir.Y, -1f, 1f)) * (180f / MathF.PI), -89f, 89f);
+        _orbitPivot = _position + GetForwardFromAngles() * _orbitDistance;
+        SyncClipPlanes();
+        UpdateTransform();
+    }
+
+    /// <summary>Shifts both camera position and pivot by <paramref name="delta"/> (used by Shift+F locked target tracking).</summary>
+    public void TranslatePivot(Float3 delta)
+    {
+        if (Float3.LengthSquared(delta) < 1e-10f) return;
+        _position += delta;
+        _orbitPivot += delta;
+        UpdateTransform();
+    }
+
+    private static float NormalizePitch(float pitch)
+    {
+        if (!float.IsFinite(pitch)) return 0f;
+        float p = pitch % 360f;
+        if (p > 180f) p -= 360f;
+        else if (p < -180f) p += 360f;
+        return Math.Clamp(p, -89f, 89f);
     }
 
     public EditorCamera()
@@ -153,6 +217,7 @@ public class EditorCamera : IDisposable
         _camera.FieldOfView = 60f;
         _camera.NearClipPlane = 0.1f;
         _camera.FarClipPlane = 1000f;
+        _orbitPivot = _position + GetForwardFromAngles() * _orbitDistance;
         SyncClipPlanes();
         _camera.ClearFlags = CameraClearFlags.SolidColor;
         _camera.ClearColor = new Color(0.22f, 0.22f, 0.22f, 1f);
@@ -480,178 +545,273 @@ public class EditorCamera : IDisposable
         bool handToolActive = false, bool allowFocusShortcut = true)
     {
         if (_is2DMode)
-            return Process2DInput(isHovered, mousePos, panelOrigin, panelSize, handToolActive, allowFocusShortcut);
+            return Process2DInput(dt, isHovered, mousePos, panelOrigin, panelSize, handToolActive, allowFocusShortcut);
 
-        if (_lookLocked && !Window.IsFocused)
-            ReleaseLookLock();
-        if (!Window.IsFocused)
+        float navDt = MathF.Min(MathF.Max(dt, 0f), MaxNavigationDeltaSeconds);
+        bool windowFocused = Window.InternalWindow == null || Window.IsFocused;
+        if (!windowFocused)
         {
-            _isOrbiting = false;
-            _wasOrbiting = false;
-            _isPanning = false;
-            _wasAltRmb = false;
+            if (_lookLocked) ReleaseLookLock();
+            _navMode = NavigationMode.None;
+            return false;
         }
 
+        bool altHeld = Input.IsAltPressed;
+        bool lmbHeld = Input.GetMouseButton(0);
         bool rmbHeld = Input.GetMouseButton(1);
+        bool mmbHeld = Input.GetMouseButton(2);
+        bool lmbDown = Input.GetMouseButtonDown(0);
+        bool rmbDown = Input.GetMouseButtonDown(1);
+        bool mmbDown = Input.GetMouseButtonDown(2);
+
         if (_lookLocked && !Input.CursorLocked)
         {
             _sceneLook.End();
             _lookLocked = false;
+            if (_navMode is NavigationMode.FlyLook or NavigationMode.DollyZoom)
+                _navMode = NavigationMode.None;
         }
-        bool finishing = _lookLocked && !rmbHeld;
-        Float2 tail = finishing ? _sceneLook.Finish() : Float2.Zero;
-        if (finishing) ReleaseLookLock();
 
-        bool altHeld = Input.IsAltPressed;
-        bool lmbHeld = Input.GetMouseButton(0);
-        bool mmbHeld = Input.GetMouseButton(2);
-        bool lmbDown = Input.GetMouseButtonDown(0);
-        bool mmbDown = Input.GetMouseButtonDown(2);
-
-        if (_isOrbiting && (!altHeld || !lmbHeld))
-            _isOrbiting = false;
-        if (_isPanning && !mmbHeld && !(handToolActive && lmbHeld && !altHeld))
-            _isPanning = false;
-
-        bool looking = _lookLocked || rmbHeld || tail.X != 0 || tail.Y != 0;
-        if (!isHovered && !looking && !_isOrbiting && !_isPanning)
+        // End active navigation gesture when its owning button/modifier ends.
+        bool finishingFly = false;
+        Float2 tail = Float2.Zero;
+        switch (_navMode)
         {
-            _wasOrbiting = false;
-            _wasAltRmb = false;
-            return false;
+            case NavigationMode.Orbit:
+                if (!lmbHeld || !altHeld)
+                {
+                    // If Alt was released while LMB is still down, suppress the ensuing LMB click pick.
+                    if (lmbHeld) _suppressNextViewportClick = true;
+                    _navMode = NavigationMode.None;
+                }
+                break;
+
+            case NavigationMode.Pan:
+                if (!mmbHeld && !(handToolActive && lmbHeld && !altHeld))
+                    _navMode = NavigationMode.None;
+                break;
+
+            case NavigationMode.DollyZoom:
+                if (!rmbHeld)
+                {
+                    if (_lookLocked) ReleaseLookLock();
+                    _navMode = NavigationMode.None;
+                }
+                else if (!altHeld)
+                {
+                    // Releasing Alt before RMB exits dolly zoom cleanly without snapping into FlyLook.
+                    if (_lookLocked) ReleaseLookLock();
+                    _navMode = NavigationMode.WaitRmbRelease;
+                }
+                break;
+
+            case NavigationMode.FlyLook:
+                if (!rmbHeld)
+                {
+                    finishingFly = _lookLocked;
+                    tail = finishingFly ? _sceneLook.Finish() : Float2.Zero;
+                    if (_lookLocked) ReleaseLookLock();
+                    _navMode = NavigationMode.None;
+                }
+                break;
+
+            case NavigationMode.WaitRmbRelease:
+                if (!rmbHeld)
+                    _navMode = NavigationMode.None;
+                break;
         }
+
+        if (_navMode == NavigationMode.None && !isHovered && !finishingFly)
+            return false;
 
         _lockContext.PanelOrigin = panelOrigin;
         _lockContext.PanelSize = panelSize;
 
         bool consumed = false;
+        bool gestureStarted = false;
         float scroll = Input.MouseWheelDelta;
 
-        bool beginLook = isHovered && rmbHeld && Input.GetMouseButtonDown(1) && !_lookLocked && !Input.CursorLocked;
-        if (beginLook) BeginLookLock();
-        Float2 lookDelta = tail;
-        if (_lookLocked)
-            lookDelta = beginLook ? Input.MouseDelta : _sceneLook.Read(Input.MouseDelta);
+        // Latch at most one mutually exclusive navigation gesture on button-down inside viewport.
+        if (_navMode == NavigationMode.None && isHovered)
+        {
+            if (rmbDown && altHeld && !Input.CursorLocked)
+            {
+                _navMode = NavigationMode.DollyZoom;
+                BeginLookLock(zooming: true);
+                gestureStarted = true;
+            }
+            else if (rmbDown && !altHeld && !Input.CursorLocked)
+            {
+                _navMode = NavigationMode.FlyLook;
+                BeginLookLock(zooming: false);
+                gestureStarted = true;
+            }
+            else if (altHeld && lmbDown && !rmbHeld && !mmbHeld)
+            {
+                // Unity alignment: Alt+LMB always orbits around the SceneView's current pivot
+                // without hijacking the pivot to Selection (which caused multi-hundred-meter teleports).
+                _navMode = NavigationMode.Orbit;
+                _suppressNextViewportClick = true;
+                gestureStarted = true;
+            }
+            else if (mmbDown || (handToolActive && lmbDown && !altHeld))
+            {
+                _navMode = NavigationMode.Pan;
+                gestureStarted = true;
+            }
+        }
 
-        // Scroll to dolly forward/back (also adjusts orbit distance). Orthographic views
-        // must change OrthographicSize — moving along forward does not zoom an ortho camera.
-        if (isHovered && scroll != 0 && !rmbHeld)
+        // Scroll wheel zooms when not flying (in FlyLook, scroll adjusts fly speed below).
+        if (isHovered && scroll != 0f && _navMode is NavigationMode.None or NavigationMode.Orbit or NavigationMode.Pan)
         {
             Float2 localMouse = mousePos - panelOrigin;
             DollyByScroll(scroll, localMouse, panelSize);
             consumed = true;
         }
 
-        // Alt + Left mouse = orbit around a pivot captured when the gesture starts.
-        // Latched on button-down inside the viewport so dragging outside the edge continues smoothly.
-        if (!_isOrbiting && isHovered && altHeld && lmbDown && !rmbHeld && !mmbHeld)
+        if (finishingFly)
         {
-            _isOrbiting = true;
-            _orbitPivot = ComputeOrbitPivot();
-            _orbitDistance = MathF.Max(MinOrbitDistance, Float3.Length(_orbitPivot - _position));
-        }
-        if (_isOrbiting)
-        {
-            Float2 delta = Input.MouseDelta;
-            if (delta.X != 0f || delta.Y != 0f)
+            if (tail.X != 0f || tail.Y != 0f)
             {
-                _yaw += delta.X * 0.3f;
-                _pitch += delta.Y * 0.3f;
-                _pitch = MathF.Max(-89f, MathF.Min(89f, _pitch));
-
-                // Reposition so the pivot stays fixed and centered, using the transform's actual forward.
-                UpdateTransform();
-                _position = _orbitPivot - _cameraObject.Transform.Forward * _orbitDistance;
-                UpdateTransform();
-            }
-            consumed = true;
-        }
-        _wasOrbiting = _isOrbiting;
-
-        // Alt + Right mouse = dolly zoom (mutually exclusive with RMB look rotation!).
-        bool altRmb = altHeld && rmbHeld && _lookLocked;
-        if (altRmb)
-        {
-            float zoomDelta = (lookDelta.X + lookDelta.Y) * 0.02f * MathF.Max(_orbitDistance, MinOrbitDistance);
-            ApplyDollyZoom(zoomDelta);
-            _wasAltRmb = true;
-            consumed = true;
-        }
-
-        // Middle mouse (or Hand tool + LMB) = pan, latched across viewport edge.
-        if (!_isPanning && isHovered && !_isOrbiting && (mmbDown || (handToolActive && lmbDown && !altHeld)))
-            _isPanning = true;
-        if (_isPanning && !_isOrbiting)
-        {
-            Float2 delta = Input.MouseDelta;
-            if (delta.X != 0f || delta.Y != 0f)
-            {
-                float panScale = ComputePanWorldPerPixel(panelSize.Y);
-                Float3 right = _cameraObject.Transform.Right;
-                Float3 up = _cameraObject.Transform.Up;
-                _position -= right * (delta.X * panScale);
-                _position += up * (delta.Y * panScale);
-                _orbitPivot = _position + _cameraObject.Transform.Forward * _orbitDistance;
-                UpdateTransform();
-            }
-            consumed = true;
-        }
-
-        // Right mouse = look + WASD. Never rotate during or on the tail frame of Alt+RMB dolly zoom.
-        bool suppressLookRotation = altRmb || (finishing && _wasAltRmb);
-        if (!suppressLookRotation && (lookDelta.X != 0 || lookDelta.Y != 0))
-        {
-            _yaw += lookDelta.X * 0.2f;
-            _pitch += lookDelta.Y * 0.2f;
-            _pitch = MathF.Max(-89f, MathF.Min(89f, _pitch));
-            if (finishing)
-            {
+                _yaw += tail.X * 0.2f;
+                _pitch = Math.Clamp(_pitch + tail.Y * 0.2f, -89f, 89f);
+                _orbitPivot = _position + GetForwardFromAngles() * _orbitDistance;
                 UpdateTransform();
                 consumed = true;
             }
         }
-        if (finishing)
-            _wasAltRmb = false;
 
-        if (rmbHeld && _lookLocked && !altRmb)
+        switch (_navMode)
         {
-            _wasAltRmb = false;
-            // WASD movement
+            case NavigationMode.Orbit:
+            {
+                // Drop stale pre-click MouseDelta on the button-down frame.
+                Float2 delta = gestureStarted ? Float2.Zero : Input.MouseDelta;
+                if (delta.X != 0f || delta.Y != 0f)
+                {
+                    _yaw += delta.X * 0.3f;
+                    _pitch = Math.Clamp(_pitch + delta.Y * 0.3f, -89f, 89f);
+                    _position = _orbitPivot - GetForwardFromAngles() * MathF.Max(_orbitDistance, MinOrbitDistance);
+                    UpdateTransform();
+                }
+                consumed = true;
+                break;
+            }
+
+            case NavigationMode.Pan:
+            {
+                Float2 delta = gestureStarted ? Float2.Zero : Input.MouseDelta * GetWindowToPaperScale();
+                if (delta.X != 0f || delta.Y != 0f)
+                {
+                    float panScale = ComputePanWorldPerPixel(panelSize.Y);
+                    Float3 right = _cameraObject.Transform.Right;
+                    Float3 up = _cameraObject.Transform.Up;
+                    Float3 shift = -right * (delta.X * panScale) + up * (delta.Y * panScale);
+                    _position += shift;
+                    _orbitPivot += shift;
+                    UpdateTransform();
+                }
+                consumed = true;
+                break;
+            }
+
+            case NavigationMode.DollyZoom:
+            {
+                Float2 rawDelta = _lookLocked ? _sceneLook.Read(Input.MouseDelta) : Input.MouseDelta;
+                Float2 delta = gestureStarted ? Float2.Zero : rawDelta;
+                float combined = delta.X + delta.Y;
+                if (combined != 0f)
+                {
+                    if (IsOrthographic)
+                    {
+                        DollyByScroll(combined * 0.05f);
+                    }
+                    else
+                    {
+                        float zoomDelta = combined * 0.02f * MathF.Max(_orbitDistance, MinOrbitDistance);
+                        ApplyDollyZoom(zoomDelta);
+                    }
+                }
+                consumed = true;
+                break;
+            }
+
+            case NavigationMode.FlyLook:
+            {
+                Float2 rawDelta = _lookLocked ? _sceneLook.Read(Input.MouseDelta) : Input.MouseDelta;
+                Float2 delta = gestureStarted ? Float2.Zero : rawDelta;
+                if (delta.X != 0f || delta.Y != 0f)
+                {
+                    _yaw += delta.X * 0.2f;
+                    _pitch = Math.Clamp(_pitch + delta.Y * 0.2f, -89f, 89f);
+                    // Update transform BEFORE reading Forward/Right for same-frame WASD!
+                    UpdateTransform();
+                    _orbitPivot = _position + _cameraObject.Transform.Forward * _orbitDistance;
+                }
+
+                Float3 forward = _cameraObject.Transform.Forward;
+                Float3 right = _cameraObject.Transform.Right;
+                Float3 move = Float3.Zero;
+
+                if (Input.GetKey(KeyCode.W)) move += forward;
+                if (Input.GetKey(KeyCode.S)) move -= forward;
+                if (Input.GetKey(KeyCode.D)) move += right;
+                if (Input.GetKey(KeyCode.A)) move -= right;
+                if (Input.GetKey(KeyCode.E)) move += Float3.UnitY;
+                if (Input.GetKey(KeyCode.Q)) move -= Float3.UnitY;
+
+                float speed = _moveSpeed * navDt;
+                if (Input.IsShiftPressed) speed *= 3f;
+
+                if (Float3.LengthSquared(move) > 0f)
+                {
+                    move = Float3.Normalize(move) * speed;
+                    _position += move;
+                    _orbitPivot = _position + forward * _orbitDistance;
+                    UpdateTransform();
+                }
+
+                // Scroll adjusts fly speed while RMB is held.
+                if (scroll != 0f)
+                {
+                    _moveSpeed *= 1f + scroll * 0.15f;
+                    _moveSpeed = MathF.Max(0.5f, MathF.Min(100f, _moveSpeed));
+                    _speedChangedTime = Runtime.Time.UnscaledTotalTime;
+                }
+
+                consumed = true;
+                break;
+            }
+
+            case NavigationMode.WaitRmbRelease:
+                consumed = true;
+                break;
+        }
+
+        // Unity alignment: Arrow keys move the SceneView camera when hovered and not typing/in a popup.
+        if (allowFocusShortcut && isHovered && _navMode == NavigationMode.None && !Input.IsCtrlPressed && !altHeld)
+        {
+            Float3 arrowMove = Float3.Zero;
             Float3 forward = _cameraObject.Transform.Forward;
             Float3 right = _cameraObject.Transform.Right;
-            Float3 move = Float3.Zero;
+            if (Input.GetKey(KeyCode.Up)) arrowMove += forward;
+            if (Input.GetKey(KeyCode.Down)) arrowMove -= forward;
+            if (Input.GetKey(KeyCode.Right)) arrowMove += right;
+            if (Input.GetKey(KeyCode.Left)) arrowMove -= right;
 
-            if (Input.GetKey(KeyCode.W)) move += forward;
-            if (Input.GetKey(KeyCode.S)) move -= forward;
-            if (Input.GetKey(KeyCode.D)) move += right;
-            if (Input.GetKey(KeyCode.A)) move -= right;
-            if (Input.GetKey(KeyCode.E) || Input.GetKey(KeyCode.Space)) move += Float3.UnitY;
-            if (Input.GetKey(KeyCode.Q)) move -= Float3.UnitY;
-
-            float speed = _moveSpeed * dt;
-            if (Input.IsShiftPressed) speed *= 3f;
-
-            if (Float3.LengthSquared(move) > 0)
+            if (Float3.LengthSquared(arrowMove) > 0f)
             {
-                move = Float3.Normalize(move) * speed;
-                _position += move;
-                _orbitPivot = _position + forward * _orbitDistance;
+                float speed = _moveSpeed * navDt * (Input.IsShiftPressed ? 3f : 1f);
+                Float3 shift = Float3.Normalize(arrowMove) * speed;
+                _position += shift;
+                _orbitPivot += shift;
+                UpdateTransform();
+                consumed = true;
             }
-
-            // Scroll adjusts move speed while RMB held
-            if (scroll != 0)
-            {
-                _moveSpeed *= 1f + scroll * 0.15f;
-                _moveSpeed = MathF.Max(0.5f, MathF.Min(100f, _moveSpeed));
-                _speedChangedTime = Runtime.Time.UnscaledTotalTime;
-            }
-
-            UpdateTransform();
-            consumed = true;
         }
 
         // F = focus on selection
-        if (allowFocusShortcut && isHovered && !rmbHeld && ShortcutManager.IsPressed("Scene/Focus"))
+        if (allowFocusShortcut && isHovered && _navMode == NavigationMode.None && ShortcutManager.IsPressed("Scene/Focus"))
         {
             FocusSelection();
             consumed = true;
@@ -660,22 +820,64 @@ public class EditorCamera : IDisposable
         return consumed;
     }
 
-    private bool Process2DInput(bool isHovered, Float2 mousePos, Float2 panelOrigin, Float2 panelSize,
+    private bool Process2DInput(float dt, bool isHovered, Float2 mousePos, Float2 panelOrigin, Float2 panelSize,
         bool handToolActive, bool allowFocusShortcut)
     {
         ReleaseLookLock();
-        _isOrbiting = false;
-        _wasOrbiting = false;
-        _wasAltRmb = false;
 
-        bool panHeld = Input.GetMouseButton(1) || Input.GetMouseButton(2)
-            || (handToolActive && Input.GetMouseButton(0) && !Input.IsAltPressed);
-        if (_isPanning && !panHeld)
-            _isPanning = false;
-        if (!_isPanning && isHovered && panHeld)
-            _isPanning = true;
+        bool windowFocused = Window.InternalWindow == null || Window.IsFocused;
+        if (!windowFocused)
+        {
+            _navMode = NavigationMode.None;
+            return false;
+        }
 
-        if (!isHovered && !_isPanning)
+        float navDt = MathF.Min(MathF.Max(dt, 0f), MaxNavigationDeltaSeconds);
+        bool altHeld = Input.IsAltPressed;
+        bool lmbHeld = Input.GetMouseButton(0);
+        bool rmbHeld = Input.GetMouseButton(1);
+        bool mmbHeld = Input.GetMouseButton(2);
+        bool lmbDown = Input.GetMouseButtonDown(0);
+        bool rmbDown = Input.GetMouseButtonDown(1);
+        bool mmbDown = Input.GetMouseButtonDown(2);
+        bool panHeld = rmbHeld || mmbHeld || (handToolActive && lmbHeld && !altHeld);
+        bool panDown = rmbDown || mmbDown || (handToolActive && lmbDown && !altHeld);
+
+        // Terminate active 2D gestures cleanly.
+        if (_navMode == NavigationMode.DollyZoom)
+        {
+            if (!rmbHeld) _navMode = NavigationMode.None;
+            else if (!altHeld) _navMode = NavigationMode.WaitRmbRelease;
+        }
+        else if (_navMode == NavigationMode.WaitRmbRelease)
+        {
+            if (!rmbHeld) _navMode = NavigationMode.None;
+        }
+        else if (_navMode == NavigationMode.Pan)
+        {
+            if (!panHeld) _navMode = NavigationMode.None;
+        }
+        else if (_navMode != NavigationMode.None)
+        {
+            _navMode = NavigationMode.None;
+        }
+
+        bool gestureStarted = false;
+        if (_navMode == NavigationMode.None && isHovered)
+        {
+            if (altHeld && (rmbDown || (rmbHeld && Window.InternalWindow == null)))
+            {
+                _navMode = NavigationMode.DollyZoom;
+                gestureStarted = rmbDown;
+            }
+            else if (panDown || (panHeld && !altHeld && Window.InternalWindow == null))
+            {
+                _navMode = NavigationMode.Pan;
+                gestureStarted = panDown;
+            }
+        }
+
+        if (!isHovered && _navMode == NavigationMode.None)
             return false;
 
         bool consumed = false;
@@ -686,43 +888,76 @@ public class EditorCamera : IDisposable
             consumed = true;
         }
 
-        // Alt + RMB drag zooms ortho size in 2D mode without tilting out of the XY plane.
-        bool altRmb = Input.IsAltPressed && Input.GetMouseButton(1);
-        if (altRmb)
+        // Alt + RMB drag zooms ortho size in 2D mode (same drag sign as 3D: right/down = zoom in).
+        if (_navMode == NavigationMode.DollyZoom)
         {
-            Float2 delta = Input.MouseDelta;
-            float zoomInput = (delta.X - delta.Y) * 0.05f;
+            Float2 delta = gestureStarted ? Float2.Zero : Input.MouseDelta;
+            float zoomInput = (delta.X + delta.Y) * 0.05f;
             if (zoomInput != 0f)
-            {
                 DollyByScroll(zoomInput);
-                consumed = true;
-            }
+            consumed = true;
         }
-        // MMB, RMB, or Hand tool + LMB drag pans in exact screen-to-world XY units (latched).
-        else if (_isPanning)
+        // MMB, RMB, or Hand tool + LMB drag pans in exact screen-to-world XY units.
+        else if (_navMode == NavigationMode.Pan)
         {
-            Float2 delta = Input.MouseDelta;
+            Float2 delta = gestureStarted ? Float2.Zero : Input.MouseDelta * GetWindowToPaperScale();
             if (delta.X != 0f || delta.Y != 0f)
             {
                 float worldPerPixel = ComputePanWorldPerPixel(panelSize.Y);
                 Float3 right = _cameraObject.Transform.Right;
                 Float3 up = _cameraObject.Transform.Up;
-                _position -= right * (delta.X * worldPerPixel);
-                _position += up * (delta.Y * worldPerPixel);
-                _orbitPivot = _position + _cameraObject.Transform.Forward * _orbitDistance;
+                Float3 shift = -right * (delta.X * worldPerPixel) + up * (delta.Y * worldPerPixel);
+                _position += shift;
+                _orbitPivot += shift;
                 UpdateTransform();
             }
             consumed = true;
         }
+        else if (_navMode == NavigationMode.WaitRmbRelease)
+        {
+            consumed = true;
+        }
+
+        // Arrow keys pan in 2D mode.
+        if (allowFocusShortcut && isHovered && _navMode == NavigationMode.None && !Input.IsCtrlPressed && !altHeld)
+        {
+            Float3 move2D = Float3.Zero;
+            if (Input.GetKey(KeyCode.Right)) move2D += _cameraObject.Transform.Right;
+            if (Input.GetKey(KeyCode.Left)) move2D -= _cameraObject.Transform.Right;
+            if (Input.GetKey(KeyCode.Up)) move2D += _cameraObject.Transform.Up;
+            if (Input.GetKey(KeyCode.Down)) move2D -= _cameraObject.Transform.Up;
+            if (Float3.LengthSquared(move2D) > 0f)
+            {
+                float speed = MathF.Max(1f, _camera.OrthographicSize * 0.5f) * navDt * (Input.IsShiftPressed ? 3f : 1f);
+                Float3 shift = Float3.Normalize(move2D) * speed;
+                _position += shift;
+                _orbitPivot += shift;
+                UpdateTransform();
+                consumed = true;
+            }
+        }
 
         // F = focus on selection while staying aligned to XY.
-        if (allowFocusShortcut && isHovered && !panHeld && ShortcutManager.IsPressed("Scene/Focus"))
+        if (allowFocusShortcut && isHovered && _navMode == NavigationMode.None && ShortcutManager.IsPressed("Scene/Focus"))
         {
             FocusSelection();
             consumed = true;
         }
 
         return consumed;
+    }
+
+    private static float GetWindowToPaperScale()
+    {
+        var win = Window.InternalWindow;
+        if (win == null) return 1f;
+        var winSize = win.Size;
+        if (winSize.X <= 0) return 1f;
+        var fb = win.FramebufferSize;
+        float cs = Math.Max(0.01f, Window.ContentScale);
+        float us = Math.Max(0.01f, EditorTheme.UserScale);
+        float csFbWin = (float)fb.X / winSize.X;
+        return csFbWin / (cs * us);
     }
 
     /// <summary>World units moved per logical screen pixel during pan (exact for ortho, distance-scaled for persp).</summary>
@@ -743,18 +978,18 @@ public class EditorCamera : IDisposable
         float nextDist = Math.Clamp(_orbitDistance - zoomDelta, MinOrbitDistance, MaxOrbitDistance);
         float actualDolly = _orbitDistance - nextDist;
         if (actualDolly == 0f) return;
-        _position += GetForwardFromAngles() * actualDolly;
         _orbitDistance = nextDist;
-        _orbitPivot = _position + GetForwardFromAngles() * _orbitDistance;
+        _position = _orbitPivot - GetForwardFromAngles() * _orbitDistance;
+        SyncClipPlanes();
         UpdateTransform();
     }
 
-    private void BeginLookLock()
+    private void BeginLookLock(bool zooming)
     {
         Input.PushLockContext(_lockContext);
         Input.LockCursor();
         _lookLocked = true;
-        _sceneLook.Begin(Input.IsAltPressed);
+        _sceneLook.Begin(zooming);
     }
 
     /// <summary>Show the cursor and pop the scene-view lock context if this camera holds it.</summary>
@@ -769,18 +1004,20 @@ public class EditorCamera : IDisposable
 
     /// <summary>
     /// Wheel zoom. Perspective dollies along the view forward (clamped to never pierce pivot);
-    /// orthographic/2D scales the ortho size, anchoring under <paramref name="mouseLocal"/> when supplied.
+    /// orthographic/2D scales the ortho size, anchoring under <paramref name="mouseLocal"/> when supplied
+    /// while preserving the canonical <c>_position = _orbitPivot - Forward * _orbitDistance</c> invariant.
     /// </summary>
     internal void DollyByScroll(float scroll, Float2? mouseLocal = null, Float2? panelSize = null)
     {
-        if (scroll == 0f) return;
+        if (scroll == 0f || !float.IsFinite(scroll)) return;
 
         if (IsOrthographic)
         {
             float oldSize = _camera.OrthographicSize;
             float factor = MathF.Max(0.05f, 1f - scroll * 0.1f);
             float newSize = Math.Clamp(oldSize * factor, MinOrbitDistance, MaxOrbitDistance);
-            _orbitDistance = Math.Clamp(_orbitDistance * factor, MinOrbitDistance, MaxOrbitDistance);
+            float actualRatio = oldSize > 1e-6f ? newSize / oldSize : factor;
+            _orbitDistance = Math.Clamp(_orbitDistance * actualRatio, MinOrbitDistance, MaxOrbitDistance);
             _camera.OrthographicSize = newSize;
 
             if (mouseLocal is { } local && panelSize is { X: > 1f, Y: > 1f } size)
@@ -789,46 +1026,18 @@ public class EditorCamera : IDisposable
                 float offsetX = local.X - size.X * 0.5f;
                 float offsetY = size.Y * 0.5f - local.Y;
                 float deltaScale = (oldSize - newSize) / size.Y;
-                _position += _cameraObject.Transform.Right * (offsetX * deltaScale)
+                Float3 cursorShift = _cameraObject.Transform.Right * (offsetX * deltaScale)
                     + _cameraObject.Transform.Up * (offsetY * deltaScale);
-                _orbitPivot = _position + _cameraObject.Transform.Forward * _orbitDistance;
+                _orbitPivot += cursorShift;
             }
 
+            _position = _orbitPivot - GetForwardFromAngles() * _orbitDistance;
             SyncClipPlanes();
             UpdateTransform();
             return;
         }
 
         ApplyDollyZoom(scroll * _orbitDistance * 0.1f);
-    }
-
-    /// <summary>
-    /// Pivot for an orbit gesture: the selection's bounds/position center when something is selected,
-    /// otherwise a point ahead of the camera at the current orbit distance.
-    /// </summary>
-    private Float3 ComputeOrbitPivot()
-    {
-        Float3 min = new(float.MaxValue);
-        Float3 max = new(float.MinValue);
-        bool anyBounds = false;
-        int count = 0;
-        Float3 positionSum = Float3.Zero;
-
-        foreach (var go in Selection.GetSelected<GameObject>())
-        {
-            count++;
-            positionSum += go.Transform.Position;
-            AccumulateRendererBounds(go, ref min, ref max, ref anyBounds);
-        }
-        if (!anyBounds)
-        {
-            foreach (var go in Selection.GetSelected<GameObject>())
-                AccumulateColliderBounds(go, ref min, ref max, ref anyBounds);
-        }
-
-        if (anyBounds) return (min + max) * 0.5f;
-        if (count > 0) return positionSum / count;
-        return _position + _cameraObject.Transform.Forward * _orbitDistance;
     }
 
     public void FocusSelection()
@@ -928,6 +1137,7 @@ public class EditorCamera : IDisposable
         _orbitDistance = dist;
         _orbitPivot = target;
         _position = target - GetForwardFromAngles() * dist;
+        SyncClipPlanes();
         UpdateTransform();
 
         // An orthographic camera doesn't zoom by moving, so framing must also size the ortho
@@ -987,7 +1197,7 @@ public class EditorCamera : IDisposable
         if (is2D)
         {
             ReleaseLookLock();
-            _wasOrbiting = false;
+            _navMode = NavigationMode.None;
             _saved3DPosition = _position;
             _saved3DYaw = _yaw;
             _saved3DPitch = _pitch;
@@ -1039,14 +1249,20 @@ public class EditorCamera : IDisposable
     {
         var mode = orthographic ? Camera.ProjectionType.Orthographic : Camera.ProjectionType.Perspective;
         if (_camera.ProjectionMode == mode) return;
+        float fovRad = _camera.FieldOfView * MathF.PI / 180f;
+        float halfTan = MathF.Max(1e-4f, MathF.Tan(fovRad * 0.5f));
         _camera.ProjectionMode = mode;
         if (orthographic)
         {
-            float fovRad = _camera.FieldOfView * MathF.PI / 180f;
-            _camera.OrthographicSize = MathF.Max(0.1f, 2f * _orbitDistance * MathF.Tan(fovRad * 0.5f));
+            _camera.OrthographicSize = MathF.Max(0.1f, 2f * _orbitDistance * halfTan);
+        }
+        else
+        {
+            _orbitDistance = Math.Clamp(_camera.OrthographicSize / (2f * halfTan), MinOrbitDistance, MaxOrbitDistance);
+            _position = _orbitPivot - GetForwardFromAngles() * _orbitDistance;
         }
         SyncClipPlanes();
-        _poseVersion++;
+        UpdateTransform();
     }
 
     /// <summary>
@@ -1231,14 +1447,20 @@ public class EditorCamera : IDisposable
             return;
         }
 
-        _camera.NearClipPlane = 0.1f;
-        _camera.FarClipPlane = Math.Clamp(MathF.Max(1000f, _orbitDistance * 100f), 1000f, MaxClipExtent);
+        // Dynamic perspective near plane (Unity SceneView parity): scales with orbit distance so
+        // 24-bit forward-Z depth retains millimeter precision across 500–2000m scenes instead of
+        // collapsing to multi-centimeter Z-fighting at fixed near = 0.1m.
+        float near = Math.Clamp(_orbitDistance * 0.005f, 0.05f, 2.0f);
+        float far = Math.Clamp(MathF.Max(near * 2000f, _orbitDistance * 100f), 1000f, MaxClipExtent);
+        _camera.NearClipPlane = near;
+        _camera.FarClipPlane = far;
     }
 
     public void SetOrientation(float yaw, float pitch)
     {
         _yaw = yaw;
-        _pitch = MathF.Max(-89f, MathF.Min(89f, pitch));
+        _pitch = NormalizePitch(pitch);
+        _orbitPivot = _position + GetForwardFromAngles() * _orbitDistance;
         UpdateTransform();
     }
 
