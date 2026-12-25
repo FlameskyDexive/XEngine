@@ -63,6 +63,12 @@
           <TextBlock Classes="navLabel" VerticalAlignment="Center" FontSize="13"
                      Text="{Binding Label}" />
         </StackPanel>
+        <Ellipse Width="7" Height="7"
+                 HorizontalAlignment="Right" VerticalAlignment="Center"
+                 Margin="0,0,14,0"
+                 Fill="{DynamicResource HubAccentBrush}"
+                 IsVisible="{Binding HasBadge}"
+                 ToolTip.Tip="{ReflectionBinding [nav.updateBadgeTooltip], Source={x:Static loc:Loc.Instance}}" />
       </Panel>
     </DataTemplate>
   </Window.Resources>
@@ -86,9 +92,21 @@
                    ItemsSource="{Binding BottomNavItems}"
                    SelectedIndex="{Binding BottomNavIndex}"
                    ItemContainerTheme="{StaticResource NavListBoxItemTheme}" />
-          <TextBlock Margin="16,8,0,0" FontSize="11"
-                     Foreground="{DynamicResource HubTextSecondaryBrush}"
-                     Text="{x:Static services:VersionInfo.DisplayVersion}" />
+          <Button Command="{Binding OpenUpdatesCommand}"
+                  Background="Transparent" BorderThickness="0"
+                  Padding="16,6,12,2" Margin="0,2,0,0"
+                  HorizontalAlignment="Left"
+                  Cursor="Hand">
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <TextBlock FontSize="11"
+                         Foreground="{DynamicResource HubTextSecondaryBrush}"
+                         Text="{x:Static services:VersionInfo.DisplayVersion}" />
+              <Ellipse Width="6" Height="6" VerticalAlignment="Center"
+                       Fill="{DynamicResource HubAccentBrush}"
+                       IsVisible="{Binding HasUpdateAvailable}"
+                       ToolTip.Tip="{ReflectionBinding [nav.updateBadgeTooltip], Source={x:Static loc:Loc.Instance}}" />
+            </StackPanel>
+          </Button>
         </StackPanel>
 
         <!-- Main nav -->
@@ -110,6 +128,7 @@
       <ContentControl Content="{Binding CurrentPage}" Margin="24,20,24,12" Focusable="False">
         <!-- Page VM → view mapping -->
         <ContentControl.DataTemplates>
+          <DataTemplate DataType="vm:GamesViewModel"><views:GamesPage /></DataTemplate>
           <DataTemplate DataType="vm:ProjectsViewModel"><views:ProjectsPage /></DataTemplate>
           <DataTemplate DataType="vm:InstallationsViewModel"><views:InstallationsPage /></DataTemplate>
           <DataTemplate DataType="vm:TemplatesViewModel"><views:TemplatesPage /></DataTemplate>

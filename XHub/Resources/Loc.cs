@@ -19,6 +19,7 @@ public sealed class Loc : INotifyPropertyChanged
     {
         // ── Shell / navigation ─────────────────────────────────────
         ["app.name"] = "XHub",
+        ["nav.games"] = "游戏库",
         ["nav.projects"] = "项目",
         ["nav.installations"] = "引擎版本",
         ["nav.templates"] = "模板",
@@ -55,6 +56,13 @@ public sealed class Loc : INotifyPropertyChanged
         ["modules.canceled"] = "已取消。",
         ["modules.diagnostics"] = "诊断信息",
         ["modules.diagnostics.refresh"] = "刷新",
+
+        // ── Games Library page ─────────────────────────────────────
+        ["games.title"] = "游戏库",
+        ["games.subtitle"] = "由 XEngine 驱动开发的游戏作品",
+        ["games.status.inDev"] = "开发中",
+        ["games.status.released"] = "已上线",
+        ["games.comingSoon"] = "游戏开发中，敬请期待",
 
         // ── Projects page ──────────────────────────────────────────
         ["projects.title"] = "项目",
@@ -218,6 +226,19 @@ public sealed class Loc : INotifyPropertyChanged
         ["settings.locations.error.editors"] = "编辑器安装位置必须是绝对路径，且不能是盘符根目录。",
         ["settings.locations.error.downloads"] = "下载缓存位置必须是绝对路径，且不能是盘符根目录。",
         ["settings.about"] = "关于",
+        ["settings.update.title"] = "版本更新",
+        ["settings.update.check"] = "检查更新",
+        ["settings.update.checking"] = "正在检查更新…",
+        ["settings.update.upToDate"] = "已是最新版本",
+        ["settings.update.available"] = "发现新版本：{0}",
+        ["settings.update.install"] = "下载并安装",
+        ["settings.update.downloading"] = "正在下载更新… {0}%",
+        ["settings.update.installing"] = "正在安装并重启…",
+        ["settings.update.cancel"] = "取消",
+        ["settings.update.notes"] = "发行说明",
+        ["settings.update.failed"] = "检查或下载失败：{0}",
+        ["settings.update.openRelease"] = "打开发行页",
+        ["nav.updateBadgeTooltip"] = "发现新版本",
         ["settings.logs"] = "日志目录",
         ["settings.logs.hint"] = "在资源管理器中打开 XHub 日志文件夹。",
 
@@ -229,6 +250,7 @@ public sealed class Loc : INotifyPropertyChanged
     {
         // ── Shell / navigation ─────────────────────────────────────
         ["app.name"] = "XHub",
+        ["nav.games"] = "Games",
         ["nav.projects"] = "Projects",
         ["nav.installations"] = "Engine Versions",
         ["nav.templates"] = "Templates",
@@ -265,6 +287,13 @@ public sealed class Loc : INotifyPropertyChanged
         ["modules.canceled"] = "Canceled.",
         ["modules.diagnostics"] = "Diagnostics",
         ["modules.diagnostics.refresh"] = "Refresh",
+
+        // ── Games Library page ─────────────────────────────────────
+        ["games.title"] = "Game Library",
+        ["games.subtitle"] = "Games built with XEngine",
+        ["games.status.inDev"] = "In Development",
+        ["games.status.released"] = "Released",
+        ["games.comingSoon"] = "Game in development — stay tuned",
 
         // ── Projects page ──────────────────────────────────────────
         ["projects.title"] = "Projects",
@@ -428,6 +457,19 @@ public sealed class Loc : INotifyPropertyChanged
         ["settings.locations.error.editors"] = "The editors location must be an absolute path and not a drive root.",
         ["settings.locations.error.downloads"] = "The download cache location must be an absolute path and not a drive root.",
         ["settings.about"] = "About",
+        ["settings.update.title"] = "Updates",
+        ["settings.update.check"] = "Check for Updates",
+        ["settings.update.checking"] = "Checking for updates…",
+        ["settings.update.upToDate"] = "Up to date",
+        ["settings.update.available"] = "Update available: {0}",
+        ["settings.update.install"] = "Download & Install",
+        ["settings.update.downloading"] = "Downloading update… {0}%",
+        ["settings.update.installing"] = "Installing and restarting…",
+        ["settings.update.cancel"] = "Cancel",
+        ["settings.update.notes"] = "Release Notes",
+        ["settings.update.failed"] = "Update failed: {0}",
+        ["settings.update.openRelease"] = "Open Release Page",
+        ["nav.updateBadgeTooltip"] = "Update available",
         ["settings.logs"] = "Log directory",
         ["settings.logs.hint"] = "Open the XHub log folder in the file manager.",
 

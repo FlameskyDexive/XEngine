@@ -17,9 +17,8 @@
 #endif
 
 [Setup]
-; Version-scoped AppId: XHub installs side-by-side with editor releases and never collides
-; with the XEngine_Editor_* entries from XEngine.iss.
-AppId=XEngine_XHub_{#Version}
+; Fixed AppId so silent in-place upgrades replace the single installed-apps entry cleanly.
+AppId=XEngine_XHub
 AppName=XHub {#Version}
 AppVersion={#Version}
 AppPublisher=XEngine

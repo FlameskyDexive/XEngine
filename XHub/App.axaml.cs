@@ -35,7 +35,10 @@ public class App : Application
             desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
 
             Hub = new MainWindowViewModel(Settings, new ProjectLibrary(), new Views.DialogService(),
-                feedOverride: Program.Options?.FeedOverride);
+                feedOverride: Program.Options?.FeedOverride,
+                updateFeedOverride: Program.Options?.UpdateFeedOverride,
+                requestShutdown: () => Dispatcher.UIThread.Post(() => desktop.Shutdown()),
+                gamesFeedOverride: Program.Options?.GamesFeedOverride);
             desktop.MainWindow = new MainWindow { DataContext = Hub };
 
             var request = Program.Options;
@@ -50,11 +53,14 @@ public class App : Application
                 }, DispatcherPriority.Loaded);
             }
 
-            // Background path liveness probe for the projects list (§3.1) + install probing (§3.3).
+            // Background path liveness probe for the projects list (§3.1) + install probing (§3.3)
+            // + silent XHub self-update check + optional remote game catalog refresh.
             Dispatcher.UIThread.Post(() =>
             {
+                Hub.Games.StartRefresh();
                 Hub.Projects.StartLivenessProbe();
                 Hub.Installations.StartProbe();
+                Hub.Settings.StartUpdateCheck();
             }, DispatcherPriority.Background);
         }
 

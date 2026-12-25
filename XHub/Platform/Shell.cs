@@ -27,4 +27,26 @@ public static class Shell
         }
         throw new PlatformNotSupportedException();
     }
+
+    /// <summary>Opens an HTTP/HTTPS URL in the system default browser.</summary>
+    public static void OpenUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        if (OperatingSystem.IsWindows())
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            return;
+        }
+        if (OperatingSystem.IsMacOS())
+        {
+            Process.Start("open", url);
+            return;
+        }
+        if (OperatingSystem.IsLinux())
+        {
+            Process.Start("xdg-open", url);
+            return;
+        }
+        throw new PlatformNotSupportedException();
+    }
 }

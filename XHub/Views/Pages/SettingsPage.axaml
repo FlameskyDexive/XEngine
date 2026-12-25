@@ -72,19 +72,59 @@
           </StackPanel>
         </Border>
 
-        <!-- About -->
-        <TextBlock Classes="sectionHeader" Margin="0,8,0,0"
+        <!-- About & Updates -->
+        <TextBlock Classes="sectionHeader" Margin="0,4,0,0"
                    Text="{ReflectionBinding [settings.about], Source={x:Static loc:Loc.Instance}}" />
         <Border Classes="hubCard">
-          <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
-            <TextBlock Text="{Binding HubVersion}" FontWeight="Medium" VerticalAlignment="Center" />
-            <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
-              <TextBlock Classes="settingHint" Text="{Binding LogsDirectory}" VerticalAlignment="Center" />
-            </StackPanel>
-            <Button Grid.Column="1" Grid.RowSpan="2" Classes="accent" VerticalAlignment="Center"
-                    Command="{Binding OpenLogsDirectoryCommand}"
-                    Content="{ReflectionBinding [settings.logs], Source={x:Static loc:Loc.Instance}}" />
-          </Grid>
+          <StackPanel Spacing="10">
+            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <TextBlock Text="{ReflectionBinding [settings.update.title], Source={x:Static loc:Loc.Instance}}"
+                           FontWeight="Medium" VerticalAlignment="Center" />
+                <Ellipse Width="7" Height="7" VerticalAlignment="Center"
+                         Fill="{DynamicResource HubAccentBrush}"
+                         IsVisible="{Binding HasUpdate}"
+                         ToolTip.Tip="{ReflectionBinding [nav.updateBadgeTooltip], Source={x:Static loc:Loc.Instance}}" />
+              </StackPanel>
+              <TextBlock Grid.Row="1" Classes="settingHint" Margin="0,3,0,0"
+                         Text="{Binding UpdateStatusText}" />
+              <StackPanel Grid.Column="1" Grid.RowSpan="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button Content="{ReflectionBinding [settings.update.notes], Source={x:Static loc:Loc.Instance}}"
+                        Command="{Binding OpenUpdateNotesCommand}"
+                        IsVisible="{Binding HasNotesUrl}" />
+                <Button Content="{ReflectionBinding [settings.update.check], Source={x:Static loc:Loc.Instance}}"
+                        Command="{Binding CheckForUpdatesCommand}"
+                        IsEnabled="{Binding CanCheckForUpdates}" />
+                <Button Classes="accent"
+                        Content="{ReflectionBinding [settings.update.install], Source={x:Static loc:Loc.Instance}}"
+                        Command="{Binding DownloadAndInstallUpdateCommand}"
+                        IsVisible="{Binding CanInstallUpdate}" />
+                <Button Classes="accent"
+                        Content="{ReflectionBinding [settings.update.openRelease], Source={x:Static loc:Loc.Instance}}"
+                        Command="{Binding OpenUpdateNotesCommand}"
+                        IsVisible="{Binding CanOpenReleasePage}" />
+                <Button Content="{ReflectionBinding [settings.update.cancel], Source={x:Static loc:Loc.Instance}}"
+                        Command="{Binding CancelUpdateDownloadCommand}"
+                        IsVisible="{Binding IsDownloadingUpdate}" />
+              </StackPanel>
+            </Grid>
+
+            <ProgressBar Minimum="0" Maximum="100" Height="6"
+                         Value="{Binding DownloadProgress}"
+                         IsVisible="{Binding IsDownloadingUpdate}" />
+
+            <Border Height="1" Background="{DynamicResource HubBorderBrush}" />
+
+            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+              <TextBlock Text="{Binding HubVersion}" FontWeight="Medium" VerticalAlignment="Center" />
+              <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="10" Margin="0,4,0,0">
+                <TextBlock Classes="settingHint" Text="{Binding LogsDirectory}" VerticalAlignment="Center" />
+              </StackPanel>
+              <Button Grid.Column="1" Grid.RowSpan="2" VerticalAlignment="Center"
+                      Command="{Binding OpenLogsDirectoryCommand}"
+                      Content="{ReflectionBinding [settings.logs], Source={x:Static loc:Loc.Instance}}" />
+            </Grid>
+          </StackPanel>
         </Border>
 
       </StackPanel>

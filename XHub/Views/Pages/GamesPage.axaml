@@ -1,0 +1,101 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="clr-namespace:XHub.Resources;assembly=XHub"
+             xmlns:vm="clr-namespace:XHub.ViewModels"
+             x:Class="XHub.Views.GamesPage"
+             x:DataType="vm:GamesViewModel"
+             x:Name="Root">
+  <Grid RowDefinitions="Auto,*">
+    <!-- Header -->
+    <StackPanel Spacing="4">
+      <TextBlock Classes="pageTitle"
+                 Text="{ReflectionBinding [games.title], Source={x:Static loc:Loc.Instance}}" />
+      <TextBlock Classes="settingHint"
+                 Text="{ReflectionBinding [games.subtitle], Source={x:Static loc:Loc.Instance}}" />
+    </StackPanel>
+
+    <!-- Scrollable game cards grid + floating toast overlay -->
+    <Panel Grid.Row="1" Margin="0,18,0,0">
+      <ScrollViewer HorizontalScrollBarVisibility="Disabled"
+                    VerticalScrollBarVisibility="Auto">
+        <ItemsControl ItemsSource="{Binding Items}" Padding="0,0,4,16">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <WrapPanel Orientation="Horizontal" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:GameItemViewModel">
+              <Button Classes="gameCardButton"
+                      Margin="0,0,18,18"
+                      Padding="0"
+                      Background="Transparent"
+                      BorderThickness="0"
+                      Cursor="Hand"
+                      Command="{Binding #Root.((vm:GamesViewModel)DataContext).OpenGameCommand}"
+                      CommandParameter="{Binding}">
+                <Border Classes="hubCard gameCard" Width="360" Padding="0" ClipToBounds="True">
+                  <StackPanel>
+                    <!-- 16:9 cover artwork -->
+                    <Border Height="202" Background="#141418" ClipToBounds="True">
+                      <Panel>
+                        <Image Source="{Binding CoverBitmap}"
+                               Stretch="UniformToFill" />
+                        <!-- Subtle bottom gradient for crisp transition into card body -->
+                        <Border VerticalAlignment="Bottom" Height="44">
+                          <Border.Background>
+                            <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                              <GradientStop Color="#00000000" Offset="0" />
+                              <GradientStop Color="#991A1A20" Offset="1" />
+                            </LinearGradientBrush>
+                          </Border.Background>
+                        </Border>
+                        <!-- Status pill in top-right corner -->
+                        <Border HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Margin="10"
+                                CornerRadius="4" Padding="8,3"
+                                Background="#CC1A1A22"
+                                BorderBrush="#44FFFFFF" BorderThickness="1">
+                          <TextBlock Text="{Binding StatusLabel}"
+                                     FontSize="11" FontWeight="Medium"
+                                     Foreground="#E9E9EE" />
+                        </Border>
+                      </Panel>
+                    </Border>
+
+                    <!-- Card footer -->
+                    <StackPanel Margin="14,12,14,14" Spacing="4">
+                      <TextBlock Text="{Binding Name}"
+                                 FontSize="16" FontWeight="SemiBold"
+                                 Foreground="{DynamicResource HubTextPrimaryBrush}" />
+                      <TextBlock Text="{Binding Subtitle}"
+                                 FontSize="12"
+                                 Foreground="{DynamicResource HubTextSecondaryBrush}"
+                                 TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+              </Button>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+
+      <!-- Floating toast notification ("游戏开发中，敬请期待") -->
+      <Border HorizontalAlignment="Center"
+              VerticalAlignment="Bottom"
+              Margin="0,0,0,28"
+              Padding="18,10"
+              CornerRadius="8"
+              Background="#EE202028"
+              BorderBrush="{DynamicResource HubAccentBrush}"
+              BorderThickness="1"
+              IsHitTestVisible="False"
+              IsVisible="{Binding IsToastVisible}">
+        <TextBlock Text="{Binding ToastMessage}"
+                   FontSize="13" FontWeight="Medium"
+                   Foreground="{DynamicResource HubTextPrimaryBrush}" />
+      </Border>
+    </Panel>
+  </Grid>
+</UserControl>

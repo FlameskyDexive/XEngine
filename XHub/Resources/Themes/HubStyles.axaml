@@ -150,4 +150,16 @@
     <Setter Property="Foreground" Value="{DynamicResource HubAccentBrush}" />
     <Setter Property="Opacity" Value="1" />
   </Style>
+
+  <!-- Game Library card button hover highlight -->
+  <Style Selector="Button.gameCardButton:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.gameCardButton:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.gameCardButton:pointerover Border.gameCard">
+    <Setter Property="BorderBrush" Value="{DynamicResource HubAccentBrush}" />
+    <Setter Property="Background" Value="{DynamicResource HubCardHoverBrush}" />
+  </Style>
 </Styles>

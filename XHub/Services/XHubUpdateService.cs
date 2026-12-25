@@ -1,0 +1,394 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using XHub.Infrastructure;
+using XHub.Platform;
+
+namespace XHub.Services;
+
+public enum XHubUpdateState
+{
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    ReadyToInstall,
+    Installing,
+    Failed,
+}
+
+public sealed record XHubUpdateInfo(
+    string Version,
+    string CanonicalVersion,
+    string DisplayVersion,
+    string DownloadUrl,
+    long Size,
+    string AssetName,
+    string NotesUrl,
+    DateTime PublishedAtUtc,
+    string Sha256 = "");
+
+public sealed record XHubUpdateCheckResult(
+    bool Succeeded,
+    XHubUpdateInfo? Update,
+    string ErrorMessage = "");
+
+/// <summary>
+/// Checks GitHub Releases for newer XHub installer assets (<c>XHubSetup-&lt;ver&gt;-win-x64.exe</c>),
+/// downloads the installer with progress/integrity checks, and performs an out-of-process silent
+/// upgrade and relaunch on Windows.
+/// </summary>
+public sealed class XHubUpdateService : IDisposable
+{
+    public const string DefaultFeedUrl = ReleaseFeedService.GitHubReleasesUrl;
+
+    private static readonly Regex WindowsInstallerRegex = new(
+        @"^XHubSetup-(?<ver>[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?)-win-x64\.exe$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private readonly HttpClient _http;
+    private readonly bool _ownsHttp;
+    private readonly string _feedUrl;
+    private readonly string _updatesDir;
+    private readonly EngineVersion _currentVersion;
+
+    public XHubUpdateService(
+        string? feedOverride = null,
+        HttpClient? http = null,
+        string? updatesDir = null,
+        EngineVersion? currentVersion = null)
+    {
+        _feedUrl = feedOverride
+            ?? Environment.GetEnvironmentVariable("XHUB_UPDATE_FEED_URL")
+            ?? DefaultFeedUrl;
+        _ownsHttp = http == null;
+        _http = http ?? new HttpClient();
+        _http.DefaultRequestHeaders.UserAgent.TryParseAdd(
+            $"XEngine-XHub/{(currentVersion ?? VersionInfo.CurrentVersion).Canonical}");
+        if (_http.Timeout == TimeSpan.FromSeconds(100))
+            _http.Timeout = TimeSpan.FromSeconds(30);
+        _updatesDir = updatesDir ?? AppPaths.UpdatesDir;
+        _currentVersion = currentVersion ?? VersionInfo.CurrentVersion;
+    }
+
+    public EngineVersion CurrentVersion => _currentVersion;
+
+    public static bool CanSelfInstall => OperatingSystem.IsWindows();
+
+    /// <summary>Checks the release feed for an XHub version newer than <see cref="CurrentVersion"/>.</summary>
+    public async Task<XHubUpdateCheckResult> CheckForUpdateAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, _feedUrl);
+            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+            using HttpResponseMessage response = await _http.SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                string msg = $"HTTP {(int)response.StatusCode}";
+                HubLog.Warning($"XHub update check failed: {msg}");
+                return new XHubUpdateCheckResult(false, null, msg);
+            }
+
+            string json = await response.Content.ReadAsStringAsync(ct);
+            XHubUpdateInfo? latest = ParseLatestUpdate(json, _currentVersion);
+            return new XHubUpdateCheckResult(true, latest);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return new XHubUpdateCheckResult(false, null, "Canceled");
+        }
+        catch (Exception ex)
+        {
+            HubLog.Warning($"XHub update check failed: {ex.Message}");
+            return new XHubUpdateCheckResult(false, null, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Parses a GitHub Releases JSON array and returns the highest semantic
+    /// <c>XHubSetup-*-win-x64.exe</c> asset strictly newer than <paramref name="currentVersion"/>.
+    /// Draft releases and editor-only releases are ignored.
+    /// </summary>
+    internal static XHubUpdateInfo? ParseLatestUpdate(string releasesJson, EngineVersion currentVersion)
+    {
+        if (string.IsNullOrWhiteSpace(releasesJson))
+            return null;
+
+        using JsonDocument doc = JsonDocument.Parse(releasesJson);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            return null;
+
+        XHubUpdateInfo? best = null;
+        EngineVersion? bestVersion = null;
+
+        foreach (JsonElement release in doc.RootElement.EnumerateArray())
+        {
+            if (release.TryGetProperty("draft", out JsonElement draft) && draft.ValueKind == JsonValueKind.True)
+                continue;
+
+            if (!release.TryGetProperty("assets", out JsonElement assets) || assets.ValueKind != JsonValueKind.Array)
+                continue;
+
+            string notesUrl = GetString(release, "html_url");
+            DateTime publishedAt = DateTime.MinValue;
+            if (release.TryGetProperty("published_at", out JsonElement pubEl)
+                && pubEl.ValueKind == JsonValueKind.String
+                && pubEl.TryGetDateTime(out DateTime parsedDate))
+            {
+                publishedAt = parsedDate.ToUniversalTime();
+            }
+
+            foreach (JsonElement asset in assets.EnumerateArray())
+            {
+                string name = GetString(asset, "name");
+                Match match = WindowsInstallerRegex.Match(name);
+                if (!match.Success)
+                    continue;
+
+                string rawVersion = match.Groups["ver"].Value;
+                if (!EngineVersion.TryParse(rawVersion, out EngineVersion candidateVersion))
+                    continue;
+
+                if (candidateVersion.CompareTo(currentVersion) <= 0)
+                    continue;
+
+                if (bestVersion != null && candidateVersion.CompareTo(bestVersion) <= 0)
+                    continue;
+
+                string downloadUrl = GetString(asset, "browser_download_url");
+                if (string.IsNullOrWhiteSpace(downloadUrl))
+                    continue;
+
+                long size = 0;
+                if (asset.TryGetProperty("size", out JsonElement sizeEl) && sizeEl.ValueKind == JsonValueKind.Number)
+                    size = sizeEl.GetInt64();
+
+                // GitHub API exposes "digest": "sha256:<hex>" on newer releases.
+                string sha256 = ExtractSha256(GetString(asset, "digest"));
+
+                bestVersion = candidateVersion;
+                best = new XHubUpdateInfo(
+                    Version: rawVersion,
+                    CanonicalVersion: candidateVersion.Canonical,
+                    DisplayVersion: $"XHub {candidateVersion.Canonical}",
+                    DownloadUrl: downloadUrl,
+                    Size: size,
+                    AssetName: name,
+                    NotesUrl: notesUrl,
+                    PublishedAtUtc: publishedAt,
+                    Sha256: sha256);
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>Downloads the installer to the updates cache directory with progress and integrity checks.</summary>
+    public async Task<string> DownloadUpdateAsync(
+        XHubUpdateInfo update,
+        IProgress<(long BytesDone, long BytesTotal)>? progress = null,
+        CancellationToken ct = default)
+    {
+        Directory.CreateDirectory(_updatesDir);
+        string safeName = Path.GetFileName(update.AssetName);
+        string finalPath = Path.Combine(_updatesDir, safeName);
+        string tempPath = finalPath + ".part";
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, update.DownloadUrl);
+            using HttpResponseMessage response = await _http.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException($"HTTP {(int)response.StatusCode}");
+
+            long totalBytes = response.Content.Headers.ContentLength ?? update.Size;
+            long bytesDone = 0;
+
+            await using (Stream source = await response.Content.ReadAsStreamAsync(ct))
+            await using (var target = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true))
+            {
+                byte[] buffer = new byte[64 * 1024];
+                var sw = Stopwatch.StartNew();
+                TimeSpan lastEmit = TimeSpan.Zero;
+                progress?.Report((0, totalBytes));
+
+                while (true)
+                {
+                    int read = await source.ReadAsync(buffer, ct);
+                    if (read == 0) break;
+                    await target.WriteAsync(buffer.AsMemory(0, read), ct);
+                    bytesDone += read;
+
+                    if (sw.Elapsed - lastEmit >= TimeSpan.FromMilliseconds(120))
+                    {
+                        progress?.Report((bytesDone, totalBytes));
+                        lastEmit = sw.Elapsed;
+                    }
+                }
+            }
+
+            if (bytesDone <= 0)
+                throw new InvalidOperationException("Downloaded installer is empty.");
+
+            if (update.Size > 0 && bytesDone != update.Size)
+                throw new InvalidOperationException($"Size mismatch: expected {update.Size}, got {bytesDone}.");
+
+            if (!string.IsNullOrWhiteSpace(update.Sha256))
+            {
+                string actualHash = await ComputeSha256Async(tempPath, ct);
+                if (!string.Equals(actualHash, update.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"SHA-256 mismatch: expected {update.Sha256}, got {actualHash}.");
+            }
+
+            progress?.Report((bytesDone, totalBytes > 0 ? totalBytes : bytesDone));
+            File.Move(tempPath, finalPath, overwrite: true);
+            return finalPath;
+        }
+        catch
+        {
+            TryDeleteFile(tempPath);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Spawns a detached helper script that waits for the current XHub process to exit, runs the
+    /// downloaded Inno Setup installer silently into the current install directory, and relaunches
+    /// <c>XHub.exe</c>. Caller should immediately shut down the application after returning true.
+    /// </summary>
+    public bool ApplyUpdateAndRestart(string installerPath)
+    {
+        if (!OperatingSystem.IsWindows())
+            return false;
+
+        if (!File.Exists(installerPath))
+            throw new FileNotFoundException("Downloaded installer not found.", installerPath);
+
+        string installDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string exePath = Path.Combine(installDir, "XHub.exe");
+        int pid = Environment.ProcessId;
+
+        Directory.CreateDirectory(_updatesDir);
+        string scriptPath = Path.Combine(_updatesDir, $"apply-update-{Guid.NewGuid():N}.ps1");
+
+        string escapedInstaller = EscapePowerShellSingleQuoted(installerPath);
+        string escapedInstallDir = EscapePowerShellSingleQuoted(installDir);
+        string escapedExePath = EscapePowerShellSingleQuoted(exePath);
+        string escapedScriptPath = EscapePowerShellSingleQuoted(scriptPath);
+
+        string script = $$"""
+            $ErrorActionPreference = 'Stop'
+            $targetPid = {{pid}}
+            $installer = '{{escapedInstaller}}'
+            $installDir = '{{escapedInstallDir}}'
+            $exePath = '{{escapedExePath}}'
+            $selfScript = '{{escapedScriptPath}}'
+
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((Get-Date) -lt $deadline) {
+                $proc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+                if (-not $proc) { break }
+                Start-Sleep -Milliseconds 200
+            }
+
+            $args = @(
+                '/VERYSILENT',
+                '/SUPPRESSMSGBOXES',
+                '/NORESTART',
+                '/CLOSEAPPLICATIONS',
+                '/FORCECLOSEAPPLICATIONS',
+                "/DIR=$installDir"
+            )
+            $setup = Start-Process -FilePath $installer -ArgumentList $args -Wait -PassThru
+            if ($setup.ExitCode -eq 0 -and (Test-Path $exePath)) {
+                Start-Process -FilePath $exePath -WorkingDirectory $installDir
+                Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+            }
+            Remove-Item -LiteralPath $selfScript -Force -ErrorAction SilentlyContinue
+            """;
+
+        File.WriteAllText(scriptPath, script, Encoding.UTF8);
+
+        string shellExe = ResolvePowerShellExecutable();
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = shellExe,
+            Arguments = $"-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{scriptPath}\"",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = _updatesDir,
+        };
+
+        Process? spawned = Process.Start(startInfo);
+        if (spawned == null)
+        {
+            TryDeleteFile(scriptPath);
+            return false;
+        }
+
+        HubLog.Info($"Launched XHub updater helper (pid {spawned.Id}) for {installerPath}");
+        return true;
+    }
+
+    private static string ResolvePowerShellExecutable()
+    {
+        string systemPowerShell = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "WindowsPowerShell", "v1.0", "powershell.exe");
+        return File.Exists(systemPowerShell) ? systemPowerShell : "powershell.exe";
+    }
+
+    private static string EscapePowerShellSingleQuoted(string value) => value.Replace("'", "''");
+
+    private static string ExtractSha256(string digest)
+    {
+        if (string.IsNullOrWhiteSpace(digest))
+            return "";
+        const string prefix = "sha256:";
+        if (digest.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return digest[prefix.Length..].Trim();
+        return "";
+    }
+
+    private static string GetString(JsonElement element, string name) =>
+        element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? ""
+            : "";
+
+    private static async Task<string> ComputeSha256Async(string path, CancellationToken ct)
+    {
+        await using FileStream stream = File.OpenRead(path);
+        using var sha = SHA256.Create();
+        byte[] hash = await sha.ComputeHashAsync(stream, ct);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception ex)
+        {
+            HubLog.Warning($"Failed to delete temp file {path}: {ex.Message}");
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_ownsHttp)
+            _http.Dispose();
+    }
+}

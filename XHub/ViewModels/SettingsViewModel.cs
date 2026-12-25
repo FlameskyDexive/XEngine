@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -20,12 +21,22 @@ public partial class SettingsViewModel : ViewModelBase
 {
     private readonly SettingsService _settings;
     private readonly IDialogService _dialogs;
+    private readonly XHubUpdateService _updater;
+    private readonly Action? _requestShutdown;
     private readonly IReadOnlyList<LanguageOption> _languages;
+    private CancellationTokenSource? _downloadCts;
+    private bool _updateCheckStarted;
 
-    public SettingsViewModel(SettingsService settings, IDialogService? dialogs = null)
+    public SettingsViewModel(
+        SettingsService settings,
+        IDialogService? dialogs = null,
+        XHubUpdateService? updater = null,
+        Action? requestShutdown = null)
     {
         _settings = settings;
         _dialogs = dialogs ?? new NullDialogService();
+        _updater = updater ?? new XHubUpdateService();
+        _requestShutdown = requestShutdown;
         _languages =
         [
             new LanguageOption(HubLanguage.System, Loc.Instance["common.system"]),
@@ -35,6 +46,12 @@ public partial class SettingsViewModel : ViewModelBase
         _selectedLanguageIndex = IndexOf(settings.Current.Language);
         _editorsRoot = settings.Current.EditorsRootOverride;
         _downloadsRoot = settings.Current.DownloadsRootOverride;
+
+        Loc.Instance.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName is "" or "Item[]" or null)
+                OnPropertyChanged(nameof(UpdateStatusText));
+        };
     }
 
     public IReadOnlyList<LanguageOption> Languages => _languages;
@@ -59,6 +76,181 @@ public partial class SettingsViewModel : ViewModelBase
     public string HubVersion => VersionInfo.DisplayVersion;
 
     public string LogsDirectory => AppPaths.LogsDir;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCheckingUpdate))]
+    [NotifyPropertyChangedFor(nameof(IsDownloadingUpdate))]
+    [NotifyPropertyChangedFor(nameof(IsInstallingUpdate))]
+    [NotifyPropertyChangedFor(nameof(CanCheckForUpdates))]
+    [NotifyPropertyChangedFor(nameof(CanInstallUpdate))]
+    [NotifyPropertyChangedFor(nameof(CanOpenReleasePage))]
+    [NotifyPropertyChangedFor(nameof(UpdateStatusText))]
+    private XHubUpdateState _updateState = XHubUpdateState.Idle;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasUpdate))]
+    [NotifyPropertyChangedFor(nameof(CanInstallUpdate))]
+    [NotifyPropertyChangedFor(nameof(CanOpenReleasePage))]
+    [NotifyPropertyChangedFor(nameof(HasNotesUrl))]
+    [NotifyPropertyChangedFor(nameof(UpdateStatusText))]
+    private XHubUpdateInfo? _availableUpdate;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(UpdateStatusText))]
+    private double _downloadProgress;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(UpdateStatusText))]
+    private string _updateErrorDetail = "";
+
+    public bool HasUpdate => AvailableUpdate != null;
+    public bool IsCheckingUpdate => UpdateState == XHubUpdateState.Checking;
+    public bool IsDownloadingUpdate => UpdateState == XHubUpdateState.Downloading;
+    public bool IsInstallingUpdate => UpdateState == XHubUpdateState.Installing;
+    public bool CanCheckForUpdates => UpdateState is not (XHubUpdateState.Checking or XHubUpdateState.Downloading or XHubUpdateState.Installing);
+    public bool CanInstallUpdate => HasUpdate && XHubUpdateService.CanSelfInstall
+        && UpdateState is XHubUpdateState.Available or XHubUpdateState.Failed;
+    public bool CanOpenReleasePage => HasUpdate && !XHubUpdateService.CanSelfInstall
+        && !string.IsNullOrWhiteSpace(AvailableUpdate?.NotesUrl);
+    public bool HasNotesUrl => !string.IsNullOrWhiteSpace(AvailableUpdate?.NotesUrl);
+
+    public string UpdateStatusText => UpdateState switch
+    {
+        XHubUpdateState.Checking => Loc.Instance["settings.update.checking"],
+        XHubUpdateState.UpToDate => Loc.Instance["settings.update.upToDate"],
+        XHubUpdateState.Available when AvailableUpdate != null =>
+            string.Format(Loc.Instance["settings.update.available"], AvailableUpdate.DisplayVersion),
+        XHubUpdateState.Downloading =>
+            string.Format(Loc.Instance["settings.update.downloading"], (int)Math.Round(DownloadProgress)),
+        XHubUpdateState.ReadyToInstall or XHubUpdateState.Installing =>
+            Loc.Instance["settings.update.installing"],
+        XHubUpdateState.Failed =>
+            string.Format(Loc.Instance["settings.update.failed"], UpdateErrorDetail),
+        _ => HubVersion,
+    };
+
+    /// <summary>Starts the silent background update check once at launch.</summary>
+    public void StartUpdateCheck()
+    {
+        if (_updateCheckStarted) return;
+        _updateCheckStarted = true;
+        _ = CheckForUpdatesCoreAsync(silent: true);
+    }
+
+    [RelayCommand]
+    public Task CheckForUpdatesAsync() => CheckForUpdatesCoreAsync(silent: false);
+
+    private async Task CheckForUpdatesCoreAsync(bool silent)
+    {
+        if (UpdateState is XHubUpdateState.Checking or XHubUpdateState.Downloading or XHubUpdateState.Installing)
+            return;
+
+        UpdateState = XHubUpdateState.Checking;
+        UpdateErrorDetail = "";
+
+        XHubUpdateCheckResult result = await _updater.CheckForUpdateAsync();
+        if (!result.Succeeded)
+        {
+            if (silent)
+            {
+                // Startup check stays quiet when offline so no error noise appears on launch.
+                UpdateState = HasUpdate ? XHubUpdateState.Available : XHubUpdateState.Idle;
+                return;
+            }
+            UpdateErrorDetail = result.ErrorMessage;
+            UpdateState = XHubUpdateState.Failed;
+            return;
+        }
+
+        AvailableUpdate = result.Update;
+        UpdateState = result.Update != null ? XHubUpdateState.Available : XHubUpdateState.UpToDate;
+        if (result.Update != null)
+            HubLog.Info($"XHub update available: {result.Update.DisplayVersion} (current: {VersionInfo.DisplayVersion})");
+    }
+
+    [RelayCommand]
+    private async Task DownloadAndInstallUpdateAsync()
+    {
+        XHubUpdateInfo? update = AvailableUpdate;
+        if (update == null) return;
+
+        if (!XHubUpdateService.CanSelfInstall)
+        {
+            OpenUpdateNotes();
+            return;
+        }
+
+        if (UpdateState is XHubUpdateState.Downloading or XHubUpdateState.Installing)
+            return;
+
+        _downloadCts?.Dispose();
+        _downloadCts = new CancellationTokenSource();
+        CancellationToken ct = _downloadCts.Token;
+
+        UpdateErrorDetail = "";
+        DownloadProgress = 0;
+        UpdateState = XHubUpdateState.Downloading;
+
+        try
+        {
+            var progress = new Progress<(long BytesDone, long BytesTotal)>(p =>
+            {
+                DownloadProgress = p.BytesTotal > 0
+                    ? Math.Clamp(p.BytesDone * 100.0 / p.BytesTotal, 0, 100)
+                    : 0;
+            });
+
+            string installerPath = await _updater.DownloadUpdateAsync(update, progress, ct);
+            UpdateState = XHubUpdateState.Installing;
+
+            if (_updater.ApplyUpdateAndRestart(installerPath))
+            {
+                _requestShutdown?.Invoke();
+            }
+            else
+            {
+                UpdateErrorDetail = "Installer launch failed.";
+                UpdateState = XHubUpdateState.Failed;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            DownloadProgress = 0;
+            UpdateState = HasUpdate ? XHubUpdateState.Available : XHubUpdateState.Idle;
+        }
+        catch (Exception ex)
+        {
+            HubLog.Warning($"XHub update download/install failed: {ex.Message}");
+            UpdateErrorDetail = ex.Message;
+            UpdateState = XHubUpdateState.Failed;
+        }
+        finally
+        {
+            _downloadCts?.Dispose();
+            _downloadCts = null;
+        }
+    }
+
+    [RelayCommand]
+    private void CancelUpdateDownload()
+    {
+        _downloadCts?.Cancel();
+    }
+
+    [RelayCommand]
+    private void OpenUpdateNotes()
+    {
+        string? url = AvailableUpdate?.NotesUrl;
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try
+        {
+            Shell.OpenUrl(url);
+        }
+        catch (Exception ex)
+        {
+            HubLog.Error($"Failed to open update notes URL: {url}", ex);
+        }
+    }
 
     partial void OnSelectedLanguageIndexChanged(int value)
     {

@@ -23,11 +23,14 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public MainWindowViewModel(SettingsService settings, ProjectLibrary? projectLibrary = null,
         IDialogService? dialogs = null, InstallationLibrary? installationLibrary = null,
-        string? feedOverride = null)
+        string? feedOverride = null, string? updateFeedOverride = null,
+        XHubUpdateService? updateService = null, Action? requestShutdown = null,
+        string? gamesFeedOverride = null, GameCatalogService? gameCatalogService = null)
     {
         _settings = settings;
         _dialogs = dialogs ?? new NullDialogService();
         IDialogService dialogsResolved = _dialogs;
+        Games = new GamesViewModel(gameCatalogService ?? new GameCatalogService(gamesFeedOverride));
         Installations = new InstallationsViewModel(
             installationLibrary ?? new InstallationLibrary(), dialogsResolved);
         ProjectLibrary library = projectLibrary ?? new ProjectLibrary();
@@ -42,8 +45,30 @@ public partial class MainWindowViewModel : ViewModelBase
         Templates = new TemplatesViewModel(dialogsResolved, Creator, library, Installations.Library,
             onProjectCreated: OpenCreatedProjectAsync);
         Downloads = new DownloadsViewModel(Installer, dialogsResolved);
-        Settings = new SettingsViewModel(settings, dialogsResolved);
+        XHubUpdateService updater = updateService ?? new XHubUpdateService(updateFeedOverride);
+        Settings = new SettingsViewModel(settings, dialogsResolved, updater, requestShutdown);
+        Settings.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(SettingsViewModel.HasUpdate))
+                SyncUpdateBadge();
+        };
+        SyncUpdateBadge();
     }
+
+    private void SyncUpdateBadge()
+    {
+        foreach (NavItemViewModel item in BottomNavItems)
+        {
+            if (item.Page == HubPageId.Settings)
+                item.HasBadge = Settings.HasUpdate;
+        }
+        OnPropertyChanged(nameof(HasUpdateAvailable));
+    }
+
+    public bool HasUpdateAvailable => Settings.HasUpdate;
+
+    [RelayCommand]
+    public void OpenUpdates() => SelectedPage = HubPageId.Settings;
 
     private EditorInstaller Installer { get; }
 
@@ -73,9 +98,11 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public Loc Loc => Loc.Instance;
 
-    /// <summary>Main nav group: Projects / Installations / Templates (indices match <see cref="HubPageId"/>).</summary>
+    /// <summary>Main nav group: Games / Projects / Installations / Templates (indices match <see cref="HubPageId"/>).</summary>
     public IReadOnlyList<NavItemViewModel> MainNavItems { get; } =
     [
+        new NavItemViewModel(HubPageId.Games, "nav.games",
+            "M6,8 L18,8 C20.2,8 22,9.8 22,12 L22,14.5 C22,16.4 20.4,18 18.5,18 C17.4,18 16.4,17.5 15.7,16.6 L14.5,15 L9.5,15 L8.3,16.6 C7.6,17.5 6.6,18 5.5,18 C3.6,18 2,16.4 2,14.5 L2,12 C2,9.8 3.8,8 6,8 Z M7,10.5 L7,13.5 L8.5,13.5 L8.5,10.5 Z M5.5,11.2 L5.5,12.8 L10,12.8 L10,11.2 Z M15.5,11 A1,1 0 1,0 15.5,13 A1,1 0 1,0 15.5,11 Z M18,10 A1,1 0 1,0 18,12 A1,1 0 1,0 18,10 Z"),
         new NavItemViewModel(HubPageId.Projects, "nav.projects",
             "M3,5 C3,3.9 3.9,3 5,3 L9.6,3 C10.1,3 10.6,3.2 11,3.6 L12.4,5 L19,5 C20.1,5 21,5.9 21,7 L21,17 C21,18.1 20.1,19 19,19 L5,19 C3.9,19 3,18.1 3,17 Z"),
         new NavItemViewModel(HubPageId.Installations, "nav.installations",
@@ -93,6 +120,7 @@ public partial class MainWindowViewModel : ViewModelBase
             "M4,6 L20,6 L20,7.6 L4,7.6 Z M7,4.8 L9.5,4.8 L9.5,8.8 L7,8.8 Z M4,11.2 L20,11.2 L20,12.8 L4,12.8 Z M14,10 L16.5,10 L16.5,14 L14,14 Z M4,16.4 L20,16.4 L20,18 L4,18 Z M9,15.2 L11.5,15.2 L11.5,19.2 L9,19.2 Z"),
     ];
 
+    public GamesViewModel Games { get; }
     public ProjectsViewModel Projects { get; }
     public InstallationsViewModel Installations { get; }
     public TemplatesViewModel Templates { get; }
@@ -101,7 +129,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CurrentPage))]
-    private HubPageId _selectedPage = HubPageId.Projects;
+    private HubPageId _selectedPage = HubPageId.Games;
 
     /// <summary>Selected index inside the main nav ListBox (-1 = none of them).</summary>
     [ObservableProperty]
@@ -115,7 +143,7 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         // Keep both nav groups consistent without re-entering OnSelectedPageChanged: writing the
         // index properties only updates the ListBox visuals.
-        _mainNavIndex = value is HubPageId.Projects or HubPageId.Installations or HubPageId.Templates
+        _mainNavIndex = value is HubPageId.Games or HubPageId.Projects or HubPageId.Installations or HubPageId.Templates
             ? (int)value : -1;
         _bottomNavIndex = value is HubPageId.Downloads or HubPageId.Settings
             ? (int)value - (int)HubPageId.Downloads : -1;
@@ -141,11 +169,12 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public ViewModelBase CurrentPage => SelectedPage switch
     {
+        HubPageId.Projects => Projects,
         HubPageId.Installations => Installations,
         HubPageId.Templates => Templates,
         HubPageId.Downloads => Downloads,
         HubPageId.Settings => Settings,
-        _ => Projects,
+        _ => Games,
     };
 
     /// <summary>

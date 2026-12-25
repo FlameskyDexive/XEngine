@@ -17,6 +17,8 @@ public sealed class CliOptions
     public string? InstallationId { get; private set; }
     public string? SearchSeed { get; private set; }
     public string? FeedOverride { get; private set; }
+    public string? UpdateFeedOverride { get; private set; }
+    public string? GamesFeedOverride { get; private set; }
     public string? InstallVersion { get; private set; }
     public bool Modules { get; private set; }
     public bool RegisterFileAssociation { get; private set; }
@@ -53,6 +55,12 @@ public sealed class CliOptions
                     break;
                 case "--feed" when i + 1 < args.Length:
                     options.FeedOverride = args[++i];
+                    break;
+                case "--update-feed" when i + 1 < args.Length:
+                    options.UpdateFeedOverride = args[++i];
+                    break;
+                case "--games-feed" when i + 1 < args.Length:
+                    options.GamesFeedOverride = args[++i];
                     break;
                 case "--install" when i + 1 < args.Length:
                     options.InstallVersion = args[++i];
@@ -102,12 +110,13 @@ public sealed class CliOptions
 
     private static HubPageId ParsePage(string value) => value.Trim().ToLowerInvariant() switch
     {
+        "games" or "game" or "library" or "游戏库" => HubPageId.Games,
         "projects" or "project" or "项目" => HubPageId.Projects,
         "installations" or "versions" or "installers" or "engines" => HubPageId.Installations,
         "templates" or "template" => HubPageId.Templates,
         "downloads" or "download" or "tasks" => HubPageId.Downloads,
         "settings" or "设置" => HubPageId.Settings,
-        _ => HubPageId.Projects,
+        _ => HubPageId.Games,
     };
 
     private static HubLanguage ParseLanguage(string value) => value.Trim().ToLowerInvariant() switch
@@ -121,14 +130,54 @@ public sealed class CliOptions
 /// <summary>Primary navigation ids shared by the shell, CLI deep links and IPC forwarding.</summary>
 public enum HubPageId
 {
-    Projects = 0,
-    Installations = 1,
-    Templates = 2,
-    Downloads = 3,
-    Settings = 4,
+    Games = 0,
+    Projects = 1,
+    Installations = 2,
+    Templates = 3,
+    Downloads = 4,
+    Settings = 5,
 }
 
 public static class VersionInfo
 {
-    public const string DisplayVersion = "XHub 0.1.2";
+    private static readonly EngineVersion? s_currentVersion = ResolveCurrentVersion();
+
+    /// <summary>Semantic version of the running XHub binary (derived from assembly metadata).</summary>
+    public static EngineVersion CurrentVersion => s_currentVersion ?? FallbackVersion();
+
+    /// <summary>Display label such as "XHub 0.1.3".</summary>
+    public static string DisplayVersion { get; } = $"XHub {CurrentVersion.Canonical}";
+
+    private static EngineVersion? ResolveCurrentVersion()
+    {
+        var assembly = typeof(VersionInfo).Assembly;
+        object[] attrs = assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false);
+        if (attrs.Length > 0 && attrs[0] is System.Reflection.AssemblyInformationalVersionAttribute info
+            && !string.IsNullOrWhiteSpace(info.InformationalVersion))
+        {
+            string raw = info.InformationalVersion.Trim();
+            int plus = raw.IndexOf('+');
+            if (plus >= 0) raw = raw[..plus].Trim();
+            if (raw.StartsWith("XHub ", StringComparison.OrdinalIgnoreCase))
+                raw = raw[5..].Trim();
+            if (EngineVersion.TryParse(raw, out EngineVersion parsed))
+                return parsed;
+        }
+
+        Version? asmVer = assembly.GetName().Version;
+        if (asmVer != null)
+        {
+            int patch = Math.Max(0, asmVer.Build);
+            if (EngineVersion.TryParse($"{asmVer.Major}.{asmVer.Minor}.{patch}", out EngineVersion parsed))
+                return parsed;
+        }
+
+        return null;
+    }
+
+    private static EngineVersion FallbackVersion()
+    {
+        EngineVersion.TryParse("0.0.0", out EngineVersion fallback);
+        return fallback;
+    }
 }

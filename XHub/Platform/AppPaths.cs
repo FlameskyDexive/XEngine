@@ -24,6 +24,12 @@ public static class AppPaths
     public static string InstallationsFile => Path.Combine(Root, "installations.json");
     public static string OperationsFile => Path.Combine(Root, "operations.json");
 
+    /// <summary>Downloaded XHub installer packages for self-update.</summary>
+    public static string UpdatesDir => Path.Combine(Root, "updates");
+
+    /// <summary>Cached cover images fetched from remote game catalog manifests.</summary>
+    public static string GamesCacheDir => Path.Combine(Root, "games-cache");
+
     /// <summary>Download cache for editor packages (partial files live here, §5).</summary>
     public static string DownloadCache =>
         _downloadsRootOverride ?? Path.Combine(Root, "downloads");

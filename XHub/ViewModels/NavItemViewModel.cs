@@ -11,6 +11,7 @@ public sealed class NavItemViewModel : ViewModelBase
 {
     private readonly string _iconPath;
     private Geometry? _icon;
+    private bool _hasBadge;
 
     public NavItemViewModel(HubPageId page, string key, string iconPath)
     {
@@ -36,6 +37,13 @@ public sealed class NavItemViewModel : ViewModelBase
 
     /// <summary>Raw path markup for the glyph (tests assert on this; parsing needs a UI thread).</summary>
     public string IconPath => _iconPath;
+
+    /// <summary>Shows a small accent dot indicator on the sidebar item (e.g. update available).</summary>
+    public bool HasBadge
+    {
+        get => _hasBadge;
+        set => SetProperty(ref _hasBadge, value);
+    }
 
     /// <summary>
     /// Parsed on first use on the UI thread — parallel unit tests have no UI-thread affinity,
