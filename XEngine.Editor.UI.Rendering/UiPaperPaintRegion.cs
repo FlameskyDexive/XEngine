@@ -145,9 +145,16 @@ public sealed class UiPaperPaintRegion : IDisposable
             if (!ReferenceEquals(owner._marker, this)) throw new InvalidOperationException("Stale retained region draw list; rebuild the Paper host.");
             layer.Validate(context);
         }
-        public UiRenderStats Encode(CommandBuffer command, in UiCommandLayerContext context)
+        public void EncodeUploads(CommandBuffer command, in UiCommandLayerContext context)
         {
             Validate(context);
+            if (owner._disposed) return;
+            layer.EncodeUploads(command, context);
+            _encoded = true; owner._encoding = true;
+        }
+        public UiRenderStats Encode(CommandBuffer command, in UiCommandLayerContext context)
+        {
+            if (!_encoded) Validate(context);
             if (owner._disposed) return default;
             var result = layer.Encode(command, context);
             _encoded = true; owner._encoding = true;

@@ -17,23 +17,66 @@ namespace XEngine.Runtime.Rendering;
 internal static class TextureSamplingMetadata
 {
     internal const string Suffix = "_SrgbDecode";
-    private sealed record SamplingPresence(bool Value);
-    private static readonly ConditionalWeakTable<CompiledShaderBytecode, SamplingPresence> s_presence = new();
+    private static readonly ConditionalWeakTable<CompiledShaderBytecode, string[]> s_companions = new();
 
-    internal static bool HasUniforms(CompiledShaderBytecode? bytecode) => bytecode != null &&
-        s_presence.GetValue(bytecode, static code =>
+    internal static string[] GetCompanionTextureNames(CompiledShaderBytecode? bytecode) => bytecode == null
+        ? Array.Empty<string>()
+        : s_companions.GetValue(bytecode, static code =>
         {
             var buffers = code.BindingLayout?.Buffers;
-            if (buffers != null)
-                for (int i = 0; i < buffers.Length; i++)
+            if (buffers == null)
+                return Array.Empty<string>();
+            List<string>? names = null;
+            for (int i = 0; i < buffers.Length; i++)
+            {
+                var fields = buffers[i].UniformFields;
+                for (int j = 0; j < fields.Length; j++)
                 {
-                    var fields = buffers[i].UniformFields;
-                    for (int j = 0; j < fields.Length; j++)
-                        if (IsCompanion(fields[j]))
-                            return new SamplingPresence(true);
+                    if (!IsCompanion(fields[j]))
+                        continue;
+                    if (TryGetTextureName(fields[j].Name, out string texName))
+                    {
+                        names ??= new List<string>(2);
+                        if (!names.Contains(texName))
+                            names.Add(texName);
+                        // Modern backends alias an absent _Lightmap to _MainTex (RefreshModernAliases),
+                        // so a shader declaring _Lightmap_SrgbDecode also depends on _MainTex overrides.
+                        if (string.Equals(texName, "_Lightmap", StringComparison.Ordinal) && !names.Contains("_MainTex"))
+                            names.Add("_MainTex");
+                    }
                 }
-            return new SamplingPresence(false);
-        }).Value;
+            }
+            return names != null ? names.ToArray() : Array.Empty<string>();
+        });
+
+    internal static bool HasUniforms(CompiledShaderBytecode? bytecode)
+        => GetCompanionTextureNames(bytecode).Length > 0;
+
+    [HotPath]
+    internal static bool IsCompanionTexture(CompiledShaderBytecode? bytecode, string textureName)
+    {
+        string[] companions = GetCompanionTextureNames(bytecode);
+        for (int i = 0; i < companions.Length; i++)
+        {
+            if (string.Equals(companions[i], textureName, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    [HotPath]
+    internal static bool HasCompanionTextureOverride(CompiledShaderBytecode? bytecode, PropertyState? instance)
+    {
+        if (instance == null || instance._textures.Count == 0)
+            return false;
+        string[] companions = GetCompanionTextureNames(bytecode);
+        for (int i = 0; i < companions.Length; i++)
+        {
+            if (instance._textures.ContainsKey(companions[i]))
+                return true;
+        }
+        return false;
+    }
 
     internal static bool IsCompanion(ShaderUniformField field) =>
         field.ScalarType == ShaderScalarType.Float32 && field.Rows == 1 &&

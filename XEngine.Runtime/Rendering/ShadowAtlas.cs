@@ -108,6 +108,8 @@ public static class ShadowAtlas
     private static RenderTexture? staticCacheAtlas;
     private static ulong staticCacheKey;
     private static bool staticCacheValid;
+    private static ulong staticAtlasCleanKey;
+    private static bool staticAtlasCleanValid;
 
     public static bool IsStaticCacheValid(ulong key) =>
         staticCacheValid && staticCacheKey == key && key != 0 && staticCacheAtlas.IsValid() && atlas.IsValid();
@@ -118,7 +120,22 @@ public static class ShadowAtlas
         staticCacheValid = key != 0;
     }
 
-    public static void InvalidateStaticCache() => staticCacheValid = false;
+    public static bool IsStaticLayerCleanInAtlas(ulong key) =>
+        staticAtlasCleanValid && staticAtlasCleanKey == key && key != 0 && atlas.IsValid();
+
+    public static void MarkStaticLayerCleanInAtlas(ulong key)
+    {
+        staticAtlasCleanKey = key;
+        staticAtlasCleanValid = key != 0;
+    }
+
+    public static void MarkAtlasDirtyByDynamicCasters() => staticAtlasCleanValid = false;
+
+    public static void InvalidateStaticCache()
+    {
+        staticCacheValid = false;
+        staticAtlasCleanValid = false;
+    }
 
     /// <summary>The depth texture holding the cached static caster layer, matching the main
     /// atlas size. Created on first use; recreated when the atlas size changes.</summary>

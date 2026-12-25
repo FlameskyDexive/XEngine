@@ -86,6 +86,7 @@ internal sealed unsafe class VulkanCommandTranslator
     private bool _standardReflectionProbesDirty;
     private bool _standardLightCookiesDirty;
     private bool _hasDirectTextureOverrides;
+    private bool _hasObjectSamplingOverride;
     private DescriptorSet _currentDescriptorSet;
     private bool _descriptorDirty;
     private bool _usingPersistentFrameArena;
@@ -313,6 +314,7 @@ internal sealed unsafe class VulkanCommandTranslator
         _materialShader = null;
         _instanceMaterialOverrides = null;
         _hasDirectTextureOverrides = false;
+        _hasObjectSamplingOverride = false;
         _materialUniformsDirty = true;
         _hasPendingCustomClear = false;
         _currentShader = null;
@@ -527,25 +529,20 @@ internal sealed unsafe class VulkanCommandTranslator
                 {
                     var properties = (Rendering.PropertyState?)objects[ReadU16(stream, ref pos)];
                     ApplyObjectProperties(properties);
-                    bool nextHasTextures = properties != null &&
-                        (properties._textures.Count > 0 || properties._textures3D.Count > 0 ||
-                         properties._textures2DArray.Count > 0 || properties._texturesCube.Count > 0);
-                    bool prevHadTextures = _instanceTextureState != null;
-                    _instanceTextureState = nextHasTextures ? properties : null;
                     Rendering.PropertyState? overrides =
                         properties != null && (Rendering.MaterialUniformPacking.HasMaterialBlockOverrides(properties)
-                            || (_usesTextureSampling && properties._textures.Count > 0))
+                            || (_usesTextureSampling && Rendering.TextureSamplingMetadata.HasCompanionTextureOverride(_currentShader?.Bytecode, properties)))
                             ? properties
+                            : null;
+                    _instanceTextureState = overrides != null &&
+                        (overrides._textures.Count > 0 || overrides._textures3D.Count > 0 ||
+                         overrides._textures2DArray.Count > 0 || overrides._texturesCube.Count > 0)
+                            ? overrides
                             : null;
                     if (overrides != null || _instanceMaterialOverrides != null)
                     {
                         _instanceMaterialOverrides = overrides;
                         _materialUniformsDirty = true;
-                    }
-                    if (nextHasTextures || prevHadTextures)
-                    {
-                        ApplyMaterialTextureBindings();
-                        _descriptorDirty = true;
                     }
                     break;
                 }
@@ -555,16 +552,23 @@ internal sealed unsafe class VulkanCommandTranslator
                     if (ReferenceEquals(_materialProperties, nextProps)
                         && _materialShader == null
                         && _instanceMaterialOverrides == null
-                        && _instanceTextureState == null
-                        && _objectTextureNames.Count == 0
+                        && !_hasObjectSamplingOverride
                         && !_hasDirectTextureOverrides
                         && nextProps is { SnapshotId: > 0 })
+                    {
+                        if (_objectTextureNames.Count > 0)
+                        {
+                            ClearObjectTextureBindings();
+                            _descriptorDirty = true;
+                        }
                         break;
+                    }
                     _materialProperties = nextProps;
                     _materialShader = null;
                     _instanceMaterialOverrides = null;
                     _instanceTextureState = null;
                     _hasDirectTextureOverrides = false;
+                    _hasObjectSamplingOverride = false;
                     _materialUniformsDirty = true;
                     _descriptorDirty = true;
                     ApplyMaterialTextureBindings();
@@ -577,16 +581,23 @@ internal sealed unsafe class VulkanCommandTranslator
                     if (ReferenceEquals(_materialProperties, nextProps)
                         && ReferenceEquals(_materialShader, nextShader)
                         && _instanceMaterialOverrides == null
-                        && _instanceTextureState == null
-                        && _objectTextureNames.Count == 0
+                        && !_hasObjectSamplingOverride
                         && !_hasDirectTextureOverrides
                         && nextProps is { SnapshotId: > 0 })
+                    {
+                        if (_objectTextureNames.Count > 0)
+                        {
+                            ClearObjectTextureBindings();
+                            _descriptorDirty = true;
+                        }
                         break;
+                    }
                     _materialProperties = nextProps;
                     _materialShader = nextShader;
                     _instanceMaterialOverrides = null;
                     _instanceTextureState = null;
                     _hasDirectTextureOverrides = false;
+                    _hasObjectSamplingOverride = false;
                     _materialUniformsDirty = true;
                     _descriptorDirty = true;
                     ApplyMaterialTextureBindings();
@@ -780,12 +791,7 @@ internal sealed unsafe class VulkanCommandTranslator
                 case CommandOpcode.ClearInstanceProperties:
                 {
                     ClearObjectTextureBindings();
-                    // An empty/object-only instance must not reset later direct bindings.
-                    bool hadInstanceTextures = _instanceTextureState != null &&
-                        (_instanceTextureState._textures.Count > 0 || _instanceTextureState._textures3D.Count > 0 ||
-                         _instanceTextureState._textures2DArray.Count > 0 || _instanceTextureState._texturesCube.Count > 0);
                     _instanceTextureState = null;
-                    if (hadInstanceTextures) ApplyMaterialTextureBindings();
                     _objectUniforms = Rendering.ObjectUniformsData.Identity;
                     _objectUniformsDirty = true;
                     _descriptorDirty = true;
@@ -4691,11 +4697,50 @@ internal sealed unsafe class VulkanCommandTranslator
                     continue;
 
                 _textures[entry.Key] = texture;
-                if (_usesTextureSampling)
+                if (_usesTextureSampling && Rendering.TextureSamplingMetadata.IsCompanionTexture(_currentShader?.Bytecode, entry.Key))
+                {
                     _textureDecodeOverrides[entry.Key] = Rendering.TextureSamplingMetadata.ResolveBound(
                         entry.Key, texture, _materialProperties, _materialShader, properties);
+                    _hasObjectSamplingOverride = true;
+                }
                 _objectTextureNames.Add(entry.Key);
                 addedObjectTextures = true;
+            }
+            if (properties._textures3D.Count > 0)
+            {
+                foreach (KeyValuePair<string, AssetRef<Resources.Texture3D>> entry in properties._textures3D)
+                {
+                    GraphicsTexture? texture = properties.ResolveTextureHandle(
+                        properties._textures3D, TextureType.Texture3D, entry.Key);
+                    if (texture == null) continue;
+                    _textures[entry.Key] = texture;
+                    _objectTextureNames.Add(entry.Key);
+                    addedObjectTextures = true;
+                }
+            }
+            if (properties._textures2DArray.Count > 0)
+            {
+                foreach (KeyValuePair<string, AssetRef<Resources.Texture2DArray>> entry in properties._textures2DArray)
+                {
+                    GraphicsTexture? texture = properties.ResolveTextureHandle(
+                        properties._textures2DArray, TextureType.Texture2DArray, entry.Key);
+                    if (texture == null) continue;
+                    _textures[entry.Key] = texture;
+                    _objectTextureNames.Add(entry.Key);
+                    addedObjectTextures = true;
+                }
+            }
+            if (properties._texturesCube.Count > 0)
+            {
+                foreach (KeyValuePair<string, AssetRef<Resources.Cubemap>> entry in properties._texturesCube)
+                {
+                    GraphicsTexture? texture = properties.ResolveTextureHandle(
+                        properties._texturesCube, TextureType.TextureCubeMap, entry.Key);
+                    if (texture == null) continue;
+                    _textures[entry.Key] = texture;
+                    _objectTextureNames.Add(entry.Key);
+                    addedObjectTextures = true;
+                }
             }
         }
         bool objectChanged = !_transientUniformBuffers.ContainsKey("ObjectUniforms")
@@ -4853,8 +4898,7 @@ internal sealed unsafe class VulkanCommandTranslator
 
         bool canCache = _materialProperties is { SnapshotId: > 0 }
             && _instanceMaterialOverrides == null
-            && _instanceTextureState == null
-            && _objectTextureNames.Count == 0
+            && !_hasObjectSamplingOverride
             && !_hasDirectTextureOverrides;
         long snapshotId = canCache ? _materialProperties!.SnapshotId : 0;
         int variantId = _currentShader?.Id ?? 0;
@@ -5445,17 +5489,34 @@ internal sealed unsafe class VulkanCommandTranslator
 
     private void ClearObjectTextureBindings()
     {
+        if (_objectTextureNames.Count == 0)
+        {
+            _hasObjectSamplingOverride = false;
+            return;
+        }
         foreach (string name in _objectTextureNames)
         {
-            _textureDecodeOverrides.Remove(name);
+            bool affectsSampling = _usesTextureSampling
+                && Rendering.TextureSamplingMetadata.IsCompanionTexture(_currentShader?.Bytecode, name);
+            if (affectsSampling)
+                _textureDecodeOverrides.Remove(name);
             if (_materialTextures.TryGetValue(name, out GraphicsTexture materialTexture))
                 _textures[name] = materialTexture;
             else if (Rendering.PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture)
                 && globalTexture.GetLiveHandle() is { } globalHandle)
                 _textures[name] = globalHandle;
+            else if (Rendering.PropertyState.s_globalTextures3D.TryGetValue(name, out Resources.Texture3D globalTex3D)
+                && globalTex3D.IsValid())
+                _textures[name] = globalTex3D.Handle;
+            else if (Rendering.PropertyState.s_globalTextures2DArray.TryGetValue(name, out Resources.Texture2DArray globalTexArr)
+                && globalTexArr.IsValid())
+                _textures[name] = globalTexArr.Handle;
+            else if (Rendering.PropertyState.s_globalTexturesCube.TryGetValue(name, out Resources.Cubemap globalCube)
+                && globalCube.IsValid())
+                _textures[name] = globalCube.Handle;
             else
                 _textures.Remove(name);
-            if (_usesTextureSampling)
+            if (affectsSampling)
             {
                 TryGetBoundTexture(name, out GraphicsTexture restored);
                 _textureDecodeOverrides[name] = Rendering.TextureSamplingMetadata.ResolveBound(
@@ -5465,6 +5526,7 @@ internal sealed unsafe class VulkanCommandTranslator
         }
 
         _objectTextureNames.Clear();
+        _hasObjectSamplingOverride = false;
     }
 
     /// <summary>Drops the current transient uniform arena so the next allocation starts a fresh

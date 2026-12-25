@@ -48,6 +48,70 @@ public class InstancedMeshRenderable : IRenderable, IRenderableDebugInfo
     private int _residentFlippedInstanceCount;
     private bool _residentPrePartitioned;
 
+    /// <summary>Pool constructor used by <see cref="RenderPipeline"/> for frame-scoped dynamic batches.</summary>
+    internal InstancedMeshRenderable()
+    {
+        _mesh = null!;
+        _material = null!;
+        _sharedProperties = null!;
+        _instanceData = null!;
+    }
+
+    internal void ResetForDynamicBatch(
+        Mesh mesh,
+        Material material,
+        InstanceData[] instanceData,
+        Float3 sortPosition,
+        int layerIndex,
+        PropertyState sharedProperties,
+        int subMeshIndex,
+        uint renderingLayerMask,
+        int instanceCount,
+        ShadowCastingMode shadowCastingMode,
+        bool receiveShadows,
+        bool useMeshBlendShapes)
+    {
+        DebugName = null;
+        _mesh = mesh;
+        _material = material;
+        _instanceData = instanceData;
+        _layerIndex = layerIndex;
+        _sharedProperties = sharedProperties;
+        _sortPosition = sortPosition;
+        _subMeshIndex = subMeshIndex;
+        _renderingLayerMask = renderingLayerMask;
+        _staticForShadows = false;
+        _shadowCasterVersion = 0;
+        _shadowCastingMode = shadowCastingMode;
+        _receiveShadows = receiveShadows;
+        _sortKey = default;
+        _maskInteraction = SpriteMaskInteraction.None;
+        _instanceDataOffset = 0;
+        _instanceCount = instanceData == null ? 0 : Maths.Min(instanceCount, instanceData.Length);
+        _bounds = default;
+        _residentInstanceBuffer = null;
+        _residentInstanceDevice = null;
+        _residentNormalFirstInstance = 0;
+        _residentNormalInstanceCount = 0;
+        _residentFlippedFirstInstance = 0;
+        _residentFlippedInstanceCount = 0;
+        _residentPrePartitioned = false;
+        UseMeshSkinning = false;
+        UseMeshBlendShapes = useMeshBlendShapes;
+    }
+
+    internal void ReleasePooledReferences()
+    {
+        DebugName = null;
+        _mesh = null!;
+        _material = null!;
+        _sharedProperties = null!;
+        _instanceData = null!;
+        _instanceCount = 0;
+        _residentInstanceBuffer = null;
+        _residentInstanceDevice = null;
+    }
+
     /// <param name="mesh">Source mesh whose vertex/index buffers are reused for every instance.</param>
     /// <param name="material">Material applied to all instances.</param>
     /// <param name="instanceData">Per-instance transform/colour data uploaded as the instance buffer.</param>

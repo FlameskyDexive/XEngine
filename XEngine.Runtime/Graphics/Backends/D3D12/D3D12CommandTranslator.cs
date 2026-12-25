@@ -94,6 +94,7 @@ internal sealed unsafe class D3D12CommandTranslator
     private bool _standardLightCookiesDirty;
     private bool _texturesDirty = true;
     private bool _hasDirectTextureOverrides;
+    private bool _hasObjectSamplingOverride;
     private D3D12ShaderLayoutResource? _lastTextureLayout;
     private GpuDescriptorHandle _cachedSrvTableGpu;
     private GpuDescriptorHandle _cachedSamplerTableGpu;
@@ -298,6 +299,7 @@ internal sealed unsafe class D3D12CommandTranslator
         _materialUniformsDirty = true;
         _texturesDirty = true;
         _hasDirectTextureOverrides = false;
+        _hasObjectSamplingOverride = false;
         _lastTextureLayout = null;
         _submissionTransientResources = transientResources;
         if (!preserveUniformArena)
@@ -475,13 +477,9 @@ internal sealed unsafe class D3D12CommandTranslator
                 {
                     var properties = (Rendering.PropertyState?)objects[ReadU16(stream, ref pos)];
                     ApplyObjectProperties(properties);
-                    // Material-block keys in the instance state (per-draw _MainColor, clip
-                    // uniforms...) must override the packed material cbuffer. Repack only when
-                    // this draw carries such keys or the previous one did - the common 3D batch
-                    // case (object-block-only states) keeps the packed buffer untouched.
                     Rendering.PropertyState? overrides =
                         properties != null && (Rendering.MaterialUniformPacking.HasMaterialBlockOverrides(properties)
-                            || (_usesTextureSampling && properties._textures.Count > 0))
+                            || (_usesTextureSampling && Rendering.TextureSamplingMetadata.HasCompanionTextureOverride(_currentShader?.Bytecode, properties)))
                             ? properties
                             : null;
                     if (overrides != null || _instanceMaterialOverrides != null)
@@ -497,14 +495,18 @@ internal sealed unsafe class D3D12CommandTranslator
                     if (ReferenceEquals(_materialProperties, nextProps)
                         && _materialShader == null
                         && _instanceMaterialOverrides == null
-                        && _objectTextureNames.Count == 0
+                        && !_hasObjectSamplingOverride
                         && !_hasDirectTextureOverrides
                         && nextProps is { SnapshotId: > 0 })
+                    {
+                        ClearObjectTextureBindings();
                         break;
+                    }
                     _materialProperties = nextProps;
                     _materialShader = null;
                     _instanceMaterialOverrides = null;
                     _hasDirectTextureOverrides = false;
+                    _hasObjectSamplingOverride = false;
                     _materialUniformsDirty = true;
                     ApplyMaterialTextureBindings();
                     break;
@@ -516,14 +518,18 @@ internal sealed unsafe class D3D12CommandTranslator
                     if (ReferenceEquals(_materialProperties, nextProps)
                         && ReferenceEquals(_materialShader, nextShader)
                         && _instanceMaterialOverrides == null
-                        && _objectTextureNames.Count == 0
+                        && !_hasObjectSamplingOverride
                         && !_hasDirectTextureOverrides
                         && nextProps is { SnapshotId: > 0 })
+                    {
+                        ClearObjectTextureBindings();
                         break;
+                    }
                     _materialProperties = nextProps;
                     _materialShader = nextShader;
                     _instanceMaterialOverrides = null;
                     _hasDirectTextureOverrides = false;
+                    _hasObjectSamplingOverride = false;
                     _materialUniformsDirty = true;
                     ApplyMaterialTextureBindings();
                     break;
@@ -3042,10 +3048,49 @@ internal sealed unsafe class D3D12CommandTranslator
 
                 _textures[entry.Key] = texture;
                 _texturesDirty = true;
-                if (_usesTextureSampling)
+                if (_usesTextureSampling && Rendering.TextureSamplingMetadata.IsCompanionTexture(_currentShader?.Bytecode, entry.Key))
+                {
                     _textureDecodeOverrides[entry.Key] = Rendering.TextureSamplingMetadata.ResolveBound(
                         entry.Key, texture, _materialProperties, _materialShader, properties);
+                    _hasObjectSamplingOverride = true;
+                }
                 _objectTextureNames.Add(entry.Key);
+            }
+            if (properties._textures3D.Count > 0)
+            {
+                foreach (var entry in properties._textures3D)
+                {
+                    GraphicsTexture? texture = properties.ResolveTextureHandle(
+                        properties._textures3D, TextureType.Texture3D, entry.Key);
+                    if (texture == null) continue;
+                    _textures[entry.Key] = texture;
+                    _texturesDirty = true;
+                    _objectTextureNames.Add(entry.Key);
+                }
+            }
+            if (properties._textures2DArray.Count > 0)
+            {
+                foreach (var entry in properties._textures2DArray)
+                {
+                    GraphicsTexture? texture = properties.ResolveTextureHandle(
+                        properties._textures2DArray, TextureType.Texture2DArray, entry.Key);
+                    if (texture == null) continue;
+                    _textures[entry.Key] = texture;
+                    _texturesDirty = true;
+                    _objectTextureNames.Add(entry.Key);
+                }
+            }
+            if (properties._texturesCube.Count > 0)
+            {
+                foreach (var entry in properties._texturesCube)
+                {
+                    GraphicsTexture? texture = properties.ResolveTextureHandle(
+                        properties._texturesCube, TextureType.TextureCubeMap, entry.Key);
+                    if (texture == null) continue;
+                    _textures[entry.Key] = texture;
+                    _texturesDirty = true;
+                    _objectTextureNames.Add(entry.Key);
+                }
             }
         }
         if (!_transientUniformBuffers.ContainsKey("ObjectUniforms")
@@ -3059,18 +3104,30 @@ internal sealed unsafe class D3D12CommandTranslator
     private void ClearObjectTextureBindings()
     {
         if (_objectTextureNames.Count == 0)
+        {
+            _hasObjectSamplingOverride = false;
             return;
+        }
         _texturesDirty = true;
         foreach (string name in _objectTextureNames)
         {
-            _textureDecodeOverrides.Remove(name);
+            bool affectsSampling = _usesTextureSampling
+                && Rendering.TextureSamplingMetadata.IsCompanionTexture(_currentShader?.Bytecode, name);
+            if (affectsSampling)
+                _textureDecodeOverrides.Remove(name);
             if (_materialTextures.TryGetValue(name, out GraphicsTexture materialTexture))
                 _textures[name] = materialTexture;
             else if (Rendering.PropertyState.s_globalTextures.TryGetValue(name, out Resources.Texture2D globalTexture) && globalTexture.IsValid())
                 _textures[name] = globalTexture.Handle;
+            else if (Rendering.PropertyState.s_globalTextures3D.TryGetValue(name, out Resources.Texture3D globalTex3D) && globalTex3D.IsValid())
+                _textures[name] = globalTex3D.Handle;
+            else if (Rendering.PropertyState.s_globalTextures2DArray.TryGetValue(name, out Resources.Texture2DArray globalTexArr) && globalTexArr.IsValid())
+                _textures[name] = globalTexArr.Handle;
+            else if (Rendering.PropertyState.s_globalTexturesCube.TryGetValue(name, out Resources.Cubemap globalCube) && globalCube.IsValid())
+                _textures[name] = globalCube.Handle;
             else
                 _textures.Remove(name);
-            if (_usesTextureSampling)
+            if (affectsSampling)
             {
                 TryGetBoundTexture(name, out GraphicsTexture restored);
                 _textureDecodeOverrides[name] = Rendering.TextureSamplingMetadata.ResolveBound(
@@ -3080,6 +3137,7 @@ internal sealed unsafe class D3D12CommandTranslator
         }
 
         _objectTextureNames.Clear();
+        _hasObjectSamplingOverride = false;
     }
 
     private void EnsureStandardLightingBuffer(ShaderBindingSlot[] buffers)
@@ -3200,7 +3258,7 @@ internal sealed unsafe class D3D12CommandTranslator
 
         bool canCache = _materialProperties is { SnapshotId: > 0 }
             && _instanceMaterialOverrides == null
-            && _objectTextureNames.Count == 0
+            && !_hasObjectSamplingOverride
             && !_hasDirectTextureOverrides;
         long snapshotId = canCache ? _materialProperties!.SnapshotId : 0;
         int variantId = _currentShader?.Id ?? 0;

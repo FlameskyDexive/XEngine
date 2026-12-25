@@ -10,6 +10,9 @@ public readonly record struct UiCommandLayerContext(int Width, int Height, Canva
 public interface IUiCommandLayer : ICanvasRenderLayer
 {
     void Validate(in UiCommandLayerContext context);
+    /// <summary>Optional pre-pass hook invoked BEFORE host draw calls open a Vulkan render pass,
+    /// allowing retained layers to flush buffer updates without splitting the active swapchain pass.</summary>
+    void EncodeUploads(CommandBuffer command, in UiCommandLayerContext context) { }
     UiRenderStats Encode(CommandBuffer command, in UiCommandLayerContext context);
     void Complete(bool submitted);
 }

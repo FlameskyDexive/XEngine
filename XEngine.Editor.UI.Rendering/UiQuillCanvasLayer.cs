@@ -17,9 +17,16 @@ public sealed class UiQuillCanvasLayer(UiQuillPaintIsland island, int width, int
             throw new InvalidOperationException("Layer geometry context changed; recapture and replace the marker owner.");
         if (island.NeedsRecapture) throw new InvalidOperationException("Layer font atlas changed; repaint first.");
     }
+    public void EncodeUploads(CommandBuffer command, in UiCommandLayerContext context)
+    {
+        Validate(context);
+        _pending = island.EncodeUploads(command, context.Width, context.Height);
+    }
     public UiRenderStats Encode(CommandBuffer command, in UiCommandLayerContext context)
     {
-        Validate(context); _pending = island.Encode(command, context.Width, context.Height);
+        if (!_pending.IsValid)
+            Validate(context);
+        _pending = island.Encode(command, context.Width, context.Height);
         var stats = _pending.Stats;
         return new UiRenderStats { UiDrawCalls = stats.Draws, VertexUploadBytes = stats.VertexBytes,
             IndexUploadBytes = stats.IndexBytes, BrushUploadBytes = stats.BrushBytes };

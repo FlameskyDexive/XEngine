@@ -45,6 +45,8 @@ public sealed class UiQuillPaintCache : IDisposable
     private float _dpi;
     private bool _disposed;
     private bool _encodingOpen;
+    private bool _uploadsPrepared;
+    private long _preparedBrushBytes;
     private ulong _encodingSerial;
     private UiUploadTicket _vertexTicket, _indexTicket;
     private Canvas? _textSource;
@@ -171,19 +173,48 @@ public sealed class UiQuillPaintCache : IDisposable
     /// textures, raster state and bindings are changed; the host restores its own state
     /// before later foreign draws. On failure discard the whole command buffer.
     /// Do not mutate borrowed resources between encoding and submission.</summary>
-    public UiPaintEncoding Encode(CommandBuffer command, int width, int height, bool visible = true)
+    /// <summary>Encode only pending vertex/index/brush buffer uploads before the host opens its
+    /// swapchain render pass, preventing Vulkan mid-pass EndRenderPass splits.</summary>
+    public UiPaintEncoding EncodeUploads(CommandBuffer command, int width, int height, bool visible = true)
     {
         CheckAlive(); ArgumentNullException.ThrowIfNull(command);
         if (!visible || _callCount == 0 || width <= 0 || height <= 0) return default;
         RequireNoEncoding();
         if (NeedsRecapture) throw new InvalidOperationException("Retained text atlas changed; repaint before encoding.");
-        _encodingSerial = checked(_encodingSerial + 1); _encodingOpen = true;
+        _encodingSerial = checked(_encodingSerial + 1); _encodingOpen = true; _uploadsPrepared = true;
         long brushBytes = 0;
         try
         {
             _vertexTicket = _vertices.EncodePending(command); _indexTicket = _indices.EncodePending(command);
             for (int page = 0; page < _pageCount; page++)
             { _brushTickets[page] = _brushes[page]!.EncodePending(command); brushBytes += _brushTickets[page].Bytes; }
+            _preparedBrushBytes = brushBytes;
+            return new(this, _encodingSerial, new(_callCount, _vertexTicket.Bytes, _indexTicket.Bytes, brushBytes));
+        }
+        catch { CompleteEncodingCore(false); throw; }
+    }
+
+    public UiPaintEncoding Encode(CommandBuffer command, int width, int height, bool visible = true)
+    {
+        CheckAlive(); ArgumentNullException.ThrowIfNull(command);
+        if (!visible || _callCount == 0 || width <= 0 || height <= 0) return default;
+        bool alreadyPrepared = _uploadsPrepared && _encodingOpen;
+        long brushBytes = _preparedBrushBytes;
+        if (!alreadyPrepared)
+        {
+            RequireNoEncoding();
+            if (NeedsRecapture) throw new InvalidOperationException("Retained text atlas changed; repaint before encoding.");
+            _encodingSerial = checked(_encodingSerial + 1); _encodingOpen = true;
+            brushBytes = 0;
+        }
+        try
+        {
+            if (!alreadyPrepared)
+            {
+                _vertexTicket = _vertices.EncodePending(command); _indexTicket = _indices.EncodePending(command);
+                for (int page = 0; page < _pageCount; page++)
+                { _brushTickets[page] = _brushes[page]!.EncodePending(command); brushBytes += _brushTickets[page].Bytes; }
+            }
             command.SetRasterState(new RasterizerState { DepthTest = false, DepthWrite = false, DoBlend = true,
                 BlendSrc = RasterizerState.Blending.One, BlendDst = RasterizerState.Blending.OneMinusSrcAlpha,
                 Blend = RasterizerState.BlendMode.Add, CullFace = RasterizerState.PolyFace.None });
@@ -234,7 +265,10 @@ public sealed class UiQuillPaintCache : IDisposable
         finally
         {
             _vertexTicket = _indexTicket = default;
-            Array.Clear(_brushTickets, 0, _pageCount); _encodingOpen = false;
+            Array.Clear(_brushTickets, 0, _pageCount);
+            _encodingOpen = false;
+            _uploadsPrepared = false;
+            _preparedBrushBytes = 0;
         }
     }
 

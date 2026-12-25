@@ -89,6 +89,26 @@ public sealed class ShaderPass
     [SerializeIgnore] private int _opaqueOnly = -1;
     [SerializeIgnore] private int _supportsGpuInstancing = -1;
     [SerializeIgnore] private int _disableBatching = -1;
+    [SerializeIgnore] private int _supportsDirectionalOnly = -1;
+
+    /// <summary>
+    /// True when this pass consumes the <c>DIRECTIONAL_ONLY</c> keyword to strip local-light BVH
+    /// traversal when a scene has zero point/spot lights (Default/Standard or any custom shader
+    /// that opts in via <c>#ifdef DIRECTIONAL_ONLY</c> / <c>#ifndef DIRECTIONAL_ONLY</c>).
+    /// </summary>
+    internal bool SupportsDirectionalOnly
+    {
+        get
+        {
+            if (_supportsDirectionalOnly >= 0)
+                return _supportsDirectionalOnly == 1;
+            bool supported = (_shaderName == "Default/Standard" && Name == "Standard")
+                || (!string.IsNullOrEmpty(_hlslFragmentSource) && _hlslFragmentSource.Contains("DIRECTIONAL_ONLY", StringComparison.Ordinal))
+                || (!string.IsNullOrEmpty(_fragmentSource) && _fragmentSource.Contains("DIRECTIONAL_ONLY", StringComparison.Ordinal));
+            _supportsDirectionalOnly = supported ? 1 : 0;
+            return supported;
+        }
+    }
 
     /// <summary>
     /// True when this pass declares <c>"DisableBatching" = "True"</c> (Unity convention for shaders
@@ -312,7 +332,7 @@ public sealed class ShaderPass
 
     internal void UpdateLightingVariant(Resources.Material material, GraphicsBackend backend)
     {
-        if (_shaderName != "Default/Standard" || Name != "Standard")
+        if (!SupportsDirectionalOnly)
             return;
         // Lock-free ConcurrentDictionary read so main-thread draw encoding never races with
         // render-thread global uniform mutations or ClearAllGlobals().

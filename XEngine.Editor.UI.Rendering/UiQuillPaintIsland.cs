@@ -90,6 +90,13 @@ public sealed class UiQuillPaintIsland : IDisposable
     public void Clear()
     { ObjectDisposedException.ThrowIf(_disposed, this); _cache?.Clear(); }
 
+    public UiPaintEncoding EncodeUploads(CommandBuffer command, int width, int height, bool visible = true)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(command);
+        return _cache?.EncodeUploads(command, width, height, visible) ?? default;
+    }
+
     public UiPaintEncoding Encode(CommandBuffer command, int width, int height, bool visible = true)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

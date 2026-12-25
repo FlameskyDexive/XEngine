@@ -708,6 +708,28 @@ public abstract class RenderPipeline : EngineObject
     // DrawRenderables scratch, reused across passes (encode is sequential, never re-entrant).
     private readonly List<RenderBatch> _batches = new();
     private readonly Dictionary<(ulong MaterialHash, ulong PropertyHash, int Pass, Mesh Mesh, int SubMesh, bool Skinned), int> _batchLookup = new();
+    private readonly List<InstancedMeshRenderable> _pooledInstancedRenderables = new(64);
+    private int _pooledInstancedCursor;
+
+    private InstancedMeshRenderable RentDynamicInstancedRenderable(
+        Mesh mesh, Material material, InstanceData[] instanceData, Float3 sortPosition, int layerIndex,
+        PropertyState sharedProperties, int subMeshIndex, uint renderingLayerMask, int instanceCount,
+        ShadowCastingMode shadowCastingMode, bool receiveShadows, bool useMeshBlendShapes)
+    {
+        InstancedMeshRenderable instanced;
+        if (_pooledInstancedCursor < _pooledInstancedRenderables.Count)
+            instanced = _pooledInstancedRenderables[_pooledInstancedCursor++];
+        else
+        {
+            instanced = new InstancedMeshRenderable();
+            _pooledInstancedRenderables.Add(instanced);
+            _pooledInstancedCursor++;
+        }
+        instanced.ResetForDynamicBatch(mesh, material, instanceData, sortPosition, layerIndex,
+            sharedProperties, subMeshIndex, renderingLayerMask, instanceCount,
+            shadowCastingMode, receiveShadows, useMeshBlendShapes);
+        return instanced;
+    }
 
     // Pre-pass dynamic instance ring buffer: all non-static instanced batches in a pass pack their
     // InstanceData here and emit AT MOST ONE cmd.UpdateBuffer BEFORE Phase 2 draw calls begin,
@@ -1124,6 +1146,7 @@ public abstract class RenderPipeline : EngineObject
         batchLookup.Clear();
         _vgBatches.Clear();
         _indexListRented = 0;
+        _pooledInstancedCursor = 0;
 
         for (int renderIndex = 0; renderIndex < renderables.Count; renderIndex++)
         {
@@ -1425,7 +1448,7 @@ public abstract class RenderPipeline : EngineObject
                     lightmapScaleOffset);
             }
 
-            InstancedMeshRenderable instanced = new(
+            InstancedMeshRenderable instanced = RentDynamicInstancedRenderable(
                 mesh,
                 batch.Material,
                 instances,
@@ -1436,11 +1459,8 @@ public abstract class RenderPipeline : EngineObject
                 renderingLayerMask: first.GetRenderingLayerMask(),
                 instanceCount: count,
                 shadowCastingMode: first.ShadowCastingMode,
-                receiveShadows: first.ReceiveShadows)
-            {
-                UseMeshSkinning = false,
-                UseMeshBlendShapes = first.UseMeshBlendShapes,
-            };
+                receiveShadows: first.ReceiveShadows,
+                useMeshBlendShapes: first.UseMeshBlendShapes);
 
             batch.IsInstanced = true;
             batch.InstancedRenderable = instanced;
@@ -1741,7 +1761,10 @@ public abstract class RenderPipeline : EngineObject
                     batch.PrepackedRunStart, batch.PrepackedRunCount, depthPriming,
                     ref lastBoundVariant, ref lastBoundMaterial, ref lastBoundMaterialVersion);
                 if (batch.OwnsRentedInstanceData && instancedRenderable is InstancedMeshRenderable owned)
+                {
                     ArrayPool<InstanceData>.Shared.Return(owned.InstanceDataBuffer);
+                    owned.ReleasePooledReferences();
+                }
                 continue;
             }
 

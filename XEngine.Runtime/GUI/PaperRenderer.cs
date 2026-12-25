@@ -269,22 +269,33 @@ public class PaperRenderer : ICanvasRenderer
         bool submitted = false;
         try
         {
+        // Pre-pass: validate and flush buffer updates for all retained layers BEFORE any draw call
+        // opens the Vulkan swapchain RenderPass, avoiding mid-pass EndRenderPass/LOAD_OP_LOAD splits.
+        for (int drawIndex = 0; drawIndex < drawCalls.Count; drawIndex++)
+        {
+            DrawCall drawCall = drawCalls[drawIndex];
+            if (drawCall.RenderLayer == null) continue;
+            if (drawCall.RenderLayer is not IUiCommandLayer layer)
+                throw new NotSupportedException("Paper requires an IUiCommandLayer implementation.");
+            if (pendingCount == MaximumRenderLayers)
+                throw new InvalidOperationException("Paper render-layer capacity exceeded.");
+            for (int i = 0; i < pendingCount; i++)
+                if (ReferenceEquals(_pendingLayers[i], layer))
+                    throw new InvalidOperationException("Duplicate layer in the submitted draw list.");
+            var context = new UiCommandLayerContext(_fbWidth, _fbHeight, drawCall.LayerContext);
+            layer.Validate(context);
+            layer.EncodeUploads(cmd, context);
+            _pendingLayers[pendingCount++] = layer;
+        }
+
         for (int drawIndex = 0; drawIndex < drawCalls.Count; drawIndex++)
         {
             DrawCall drawCall = drawCalls[drawIndex];
             if (drawCall.RenderLayer != null)
             {
-                if (drawCall.RenderLayer is not IUiCommandLayer layer)
-                    throw new NotSupportedException("Paper requires an IUiCommandLayer implementation.");
-                if (pendingCount == MaximumRenderLayers)
-                    throw new InvalidOperationException("Paper render-layer capacity exceeded.");
-                for (int i = 0; i < pendingCount; i++)
-                    if (ReferenceEquals(_pendingLayers[i], layer))
-                        throw new InvalidOperationException("Duplicate layer in the submitted draw list.");
+                var layer = (IUiCommandLayer)drawCall.RenderLayer;
                 var context = new UiCommandLayerContext(_fbWidth, _fbHeight, drawCall.LayerContext);
-                layer.Validate(context);
                 UiRenderStats stats = layer.Encode(cmd, context);
-                _pendingLayers[pendingCount++] = layer;
                 _currentUiStats.UiDrawCalls += stats.UiDrawCalls - 1;
                 _currentUiStats.VertexUploadBytes += stats.VertexUploadBytes;
                 _currentUiStats.IndexUploadBytes += stats.IndexUploadBytes;

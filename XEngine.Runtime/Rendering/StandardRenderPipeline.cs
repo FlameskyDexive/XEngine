@@ -1671,46 +1671,116 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             // render once and populate the whole-atlas cache for zero shadow work on subsequent frames.
             bool hasStaticCaster = false;
             bool hasDynamicCaster = false;
+            bool hasInRangeDynamicCaster = false;
             if (shadowCacheKey == 0)
             {
+                float dirShadowDist = lightSystem.Directional is DirectionalLight dirLight
+                    ? Maths.Min(Maths.Max(0f, dirLight.ShadowDistance), QualitySettings.ShadowDistance)
+                    : 150f;
+                bool filterByDirRange = lightSystem.ShadowCasters.Count == 0 && dirShadowDist > 0f;
+                float dirDistSq = dirShadowDist * dirShadowDist;
                 for (int i = 0; i < renderables.Count; i++)
                 {
-                    if (renderables[i].ShadowCastingMode == ShadowCastingMode.Off) continue;
-                    if (renderables[i].IsStaticForShadows) hasStaticCaster = true;
-                    else hasDynamicCaster = true;
-                    if (hasStaticCaster && hasDynamicCaster) break;
+                    IRenderable r = renderables[i];
+                    if (r.ShadowCastingMode == ShadowCastingMode.Off) continue;
+                    if (r.IsStaticForShadows)
+                    {
+                        hasStaticCaster = true;
+                    }
+                    else
+                    {
+                        hasDynamicCaster = true;
+                        if (!hasInRangeDynamicCaster)
+                        {
+                            if (!filterByDirRange)
+                            {
+                                hasInRangeDynamicCaster = true;
+                            }
+                            else
+                            {
+                                r.GetCullingData(out bool isRend, out AABB bounds);
+                                if (!isRend || DistanceSqPointToAabb(css.CameraPosition, bounds) <= dirDistSq)
+                                    hasInRangeDynamicCaster = true;
+                            }
+                        }
+                    }
+                    if (hasStaticCaster && hasInRangeDynamicCaster) break;
                 }
             }
 
             if (shadowCacheKey == 0 && hasStaticCaster && hasDynamicCaster)
             {
                 ulong staticKey = ComputeShadowCacheKey(lightSystem, css.CameraPosition, renderables, staticSubsetOnly: true);
-                RenderStats.BeginShadowPass();
-                if (!ShadowAtlas.IsStaticCacheValid(staticKey))
+                if (!hasInRangeDynamicCaster)
                 {
-                    ShadowAtlas.Clear();
-                    ShadowAtlas.TryInitialize();
-                    RenderStats.RecordShadowAtlasClear(ShadowAtlas.GetSize());
-
+                    // Zero dynamic shadow casters intersect the active shadow range: keep or restore
+                    // the clean static layer in the main atlas with zero per-frame depth blits.
+                    if (ShadowAtlas.IsStaticLayerCleanInAtlas(staticKey))
                     {
-                        using var shadowSetup = Graphics.GetCommandBuffer("ShadowAtlasClear");
-                        shadowSetup.SetRenderTarget(ShadowAtlas.GetAtlas()!.frameBuffer);
-                        shadowSetup.ClearRenderTarget(ClearFlags.Depth | ClearFlags.Stencil, new Color(0, 0, 0, 1));
-                        Graphics.Submit(shadowSetup);
+                        RenderStats.RecordShadowPassCached();
                     }
-
-                    lightSystem.RenderShadows(this, css.CameraPosition, renderables, ShadowCasterSet.StaticOnly);
-                    BlitShadowAtlasDepth(ShadowAtlas.GetAtlas()!, ShadowAtlas.EnsureStaticCache(), "ShadowStaticCacheStore");
-                    ShadowAtlas.MarkStaticCacheValid(staticKey);
+                    else if (ShadowAtlas.IsStaticCacheValid(staticKey))
+                    {
+                        RenderStats.BeginShadowPass();
+                        BlitShadowAtlasDepth(ShadowAtlas.GetStaticCacheAtlas()!, ShadowAtlas.GetAtlas()!, "ShadowStaticCacheRestore");
+                        ShadowAtlas.MarkStaticLayerCleanInAtlas(staticKey);
+                        RenderStats.EndShadowPass();
+                    }
+                    else
+                    {
+                        ShadowAtlas.Clear();
+                        ShadowAtlas.TryInitialize();
+                        RenderStats.RecordShadowAtlasClear(ShadowAtlas.GetSize());
+                        {
+                            using var shadowSetup = Graphics.GetCommandBuffer("ShadowAtlasClear");
+                            shadowSetup.SetRenderTarget(ShadowAtlas.GetAtlas()!.frameBuffer);
+                            shadowSetup.ClearRenderTarget(ClearFlags.Depth | ClearFlags.Stencil, new Color(0, 0, 0, 1));
+                            Graphics.Submit(shadowSetup);
+                        }
+                        RenderStats.BeginShadowPass();
+                        lightSystem.RenderShadows(this, css.CameraPosition, renderables, ShadowCasterSet.StaticOnly);
+                        ShadowAtlas.MarkStaticLayerCleanInAtlas(staticKey);
+                        RenderStats.EndShadowPass();
+                    }
                 }
                 else
                 {
-                    BlitShadowAtlasDepth(ShadowAtlas.GetStaticCacheAtlas()!, ShadowAtlas.GetAtlas()!, "ShadowStaticCacheRestore");
-                }
+                    RenderStats.BeginShadowPass();
+                    if (!ShadowAtlas.IsStaticCacheValid(staticKey))
+                    {
+                        if (ShadowAtlas.IsStaticLayerCleanInAtlas(staticKey))
+                        {
+                            BlitShadowAtlasDepth(ShadowAtlas.GetAtlas()!, ShadowAtlas.EnsureStaticCache(), "ShadowStaticCacheStore");
+                            ShadowAtlas.MarkStaticCacheValid(staticKey);
+                        }
+                        else
+                        {
+                            ShadowAtlas.Clear();
+                            ShadowAtlas.TryInitialize();
+                            RenderStats.RecordShadowAtlasClear(ShadowAtlas.GetSize());
 
-                lightSystem.RenderShadows(this, css.CameraPosition, renderables, ShadowCasterSet.DynamicOnly, reuseTiles: true);
-                RenderStats.EndShadowPass();
-                // The whole-atlas cache stays invalid: dynamic casters re-render every frame.
+                            {
+                                using var shadowSetup = Graphics.GetCommandBuffer("ShadowAtlasClear");
+                                shadowSetup.SetRenderTarget(ShadowAtlas.GetAtlas()!.frameBuffer);
+                                shadowSetup.ClearRenderTarget(ClearFlags.Depth | ClearFlags.Stencil, new Color(0, 0, 0, 1));
+                                Graphics.Submit(shadowSetup);
+                            }
+
+                            lightSystem.RenderShadows(this, css.CameraPosition, renderables, ShadowCasterSet.StaticOnly);
+                            BlitShadowAtlasDepth(ShadowAtlas.GetAtlas()!, ShadowAtlas.EnsureStaticCache(), "ShadowStaticCacheStore");
+                            ShadowAtlas.MarkStaticCacheValid(staticKey);
+                        }
+                    }
+                    else if (!ShadowAtlas.IsStaticLayerCleanInAtlas(staticKey))
+                    {
+                        BlitShadowAtlasDepth(ShadowAtlas.GetStaticCacheAtlas()!, ShadowAtlas.GetAtlas()!, "ShadowStaticCacheRestore");
+                    }
+
+                    ShadowAtlas.MarkAtlasDirtyByDynamicCasters();
+                    lightSystem.RenderShadows(this, css.CameraPosition, renderables, ShadowCasterSet.DynamicOnly, reuseTiles: true);
+                    RenderStats.EndShadowPass();
+                    // The whole-atlas cache stays invalid: dynamic casters re-render every frame.
+                }
             }
             else
             {
