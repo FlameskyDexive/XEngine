@@ -405,7 +405,8 @@ public sealed class BundleCollectorPanel : DockPanel
                 return;
             }
 
-            using (paper.Column("bc_group_fields").Height(120).Padding(4, 4, 2, 0).Enter())
+            const float groupFieldsHeight = 150f;
+            using (paper.Column("bc_group_fields").Height(groupFieldsHeight).Padding(4, 4, 2, 0).Enter())
             {
                 EditorGUI.SettingsToggle(paper, "bc_grp_enabled", "Group Active",
                     group.Enabled, v => { group.Enabled = v; MarkDirty(); },
@@ -420,6 +421,12 @@ public sealed class BundleCollectorPanel : DockPanel
                         group.Tags = new List<string>(v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
                         MarkDirty();
                     }).Show());
+                EditorGUI.SettingsRow(paper, "bc_grp_scenes", "Build Scenes", () =>
+                    Origami.TextField(paper, "bc_grp_scenes_v", string.Join(',', group.BuildScenes), v =>
+                    {
+                        group.BuildScenes = new List<string>(v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                        MarkDirty();
+                    }).Show());
             }
 
             using (paper.Row("bc_col_btns").Height(28).Margin(0, 0, 2, 0).Enter())
@@ -432,7 +439,7 @@ public sealed class BundleCollectorPanel : DockPanel
                 });
             }
 
-            float listH = MathF.Max(80f, height - 26f - 120f - 28f);
+            float listH = MathF.Max(80f, height - 26f - groupFieldsHeight - 28f);
             Origami.ScrollView(paper, "bc_col_list", width, listH).Body(() =>
             {
                 // Everything that actually lands in this group's bundles — direct collectors plus

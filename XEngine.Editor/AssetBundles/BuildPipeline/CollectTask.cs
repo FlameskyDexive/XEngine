@@ -53,9 +53,15 @@ public sealed class CollectTask : IBuildTask
         var collection = new BundleBuildCollection();
         context.Set(collection);
 
+        Runtime.Debug.Log($"[CollectTask] Scene filter: {(content.SceneGuids == null ? "null" : string.Join(",", content.SceneGuids.Select(id => db.GuidToPath(id) ?? id.ToString("D"))))}");
         foreach (var group in content.Package.Groups)
         {
             if (!group.Enabled) continue;
+            Runtime.Debug.Log($"[CollectTask] Group '{group.GroupName}' BuildScenes={group.BuildScenes.Count} [{string.Join(",", group.BuildScenes)}]");
+            if (content.SceneGuids != null && group.BuildScenes.Count > 0 &&
+                !content.SceneGuids.Any(id => db.GuidToPath(id) is { } path &&
+                    group.BuildScenes.Any(scene => PathMatches(path, scene))))
+                continue;
             foreach (var collector in group.Collectors)
             {
                 CollectCollector(collection, collector, group, content.Package, db);

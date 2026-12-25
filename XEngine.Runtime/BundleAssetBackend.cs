@@ -34,6 +34,17 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
     public override Dictionary<string, Guid> ResourcesMap { get; }
     public override Guid DefaultSceneGuid { get; protected set; }
 
+    // Streaming payloads (e.g. MP4) live outside the bundles. Editor simulation has no
+    // player payload folder, so resolve only media present in the simulated manifest.
+    internal AssetBackendBase? SimulationSource { get; set; }
+
+    public override bool TryGetSourcePath(Guid assetId, out string path)
+    {
+        if (SimulationSource != null && _locator.TryResolve(assetId, out _, out _))
+            return SimulationSource.TryGetSourcePath(assetId, out path);
+        return base.TryGetSourcePath(assetId, out path);
+    }
+
     /// <summary>
     /// Resolves a packaged project path (or an addressable location) to the manifest GUID. This is
     /// intentionally a small runtime view rather than the editor's <c>AssetEntry</c> type: player

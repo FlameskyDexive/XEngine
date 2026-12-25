@@ -96,6 +96,10 @@ public static class AssetBundleBuilder
 
     /// <summary>Collects one package's full bundle assignment for reuse by the write phase.</summary>
     public static BundleBuildCollection CollectBuildCollection(AssetBundleCollectorPackage package)
+        => CollectBuildCollection(package, null);
+
+    internal static BundleBuildCollection CollectBuildCollection(
+        AssetBundleCollectorPackage package, IReadOnlyList<Guid>? sceneGuids)
     {
         if (package == null) throw new ArgumentNullException(nameof(package));
 
@@ -107,6 +111,7 @@ public static class AssetBundleBuilder
         {
             Package = package,
             AssetDatabase = db,
+            SceneGuids = sceneGuids,
         });
         var code = new CollectTask().Run(context);
         if (!context.TryGet(out BundleBuildCollection collection))
