@@ -1310,7 +1310,13 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
             return cached;
 
         RasterizerState raster = key.RasterState;
-        if ((raster.DepthTest || raster.DepthWrite) && targetFormats.DepthFormat == Format.Unknown)
+        // ZTest Always with ZWrite Off passes unconditionally and writes nothing, so it is valid on
+        // depthless post-process targets (e.g. Default/Gizmos and Default/GizmoIcon in ExecuteFinal).
+        bool effectiveDepthTest = raster.DepthTest
+            && !(targetFormats.DepthFormat == Format.Unknown
+                && !raster.DepthWrite
+                && raster.Depth == RasterizerState.DepthMode.Always);
+        if ((effectiveDepthTest || raster.DepthWrite) && targetFormats.DepthFormat == Format.Unknown)
             throw new InvalidOperationException("D3D12 depth testing requires a depth framebuffer attachment.");
         if (raster.StencilEnabled && !D3D12Formats.HasStencil(targetFormats.DepthFormat))
             throw new InvalidOperationException("D3D12 stencil testing requires a stencil-capable framebuffer attachment.");
@@ -1343,7 +1349,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
                 0,
                 ConservativeRasterizationMode.Off),
             DepthStencilState = new DepthStencilDescription(
-                raster.DepthTest,
+                effectiveDepthTest,
                 raster.DepthWrite,
                 D3D12Formats.ToComparison(raster.Depth),
                 raster.StencilEnabled,
