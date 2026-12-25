@@ -454,5 +454,5 @@ jobs:
           if [ "${{ steps.meta.outputs.prerelease }}" = "true" ]; then
             gh release edit "$TAG" --notes-file ./release-body.md --draft=false --prerelease
           else
-            gh release edit "$TAG" --notes-file ./release-body.md --draft=false --latest
+            gh release edit "$TAG" --notes-file ./release-body.md --draft=false --prerelease=false --latest
           fi
