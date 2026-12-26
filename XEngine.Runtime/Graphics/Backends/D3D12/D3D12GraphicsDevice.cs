@@ -2540,6 +2540,27 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
                 QueryMaxSampleCount(Format.R16G16B16A16_Float));
         int depthSamples = _device == null ? 1 : QueryMaxSampleCount(Format.D24_UNorm_S8_UInt);
 
+        string rawAdapterName = "Unknown";
+        uint vendorId = 0;
+        uint deviceId = 0;
+        bool isSoftware = false;
+        if (_adapter != null)
+        {
+            try
+            {
+                AdapterDescription1 desc = _adapter.Description1;
+                if (!string.IsNullOrWhiteSpace(desc.Description))
+                    rawAdapterName = desc.Description.TrimEnd('\0', ' ');
+                vendorId = unchecked((uint)desc.VendorId);
+                deviceId = unchecked((uint)desc.DeviceId);
+                isSoftware = (desc.Flags & AdapterFlags.Software) != 0;
+            }
+            catch { }
+        }
+        string backendName = string.Equals(rawAdapterName, "Unknown", StringComparison.Ordinal)
+            ? "Direct3D 12"
+            : $"Direct3D 12 ({rawAdapterName})";
+
         _capabilities = new GraphicsDeviceCapabilities
         {
             SupportedColorSampleCounts = SampleCountMask(colorSamples),
@@ -2554,7 +2575,20 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
             SupportsWireframeRasterization = true,
             SupportsTimestampQueries = _timestampQueryHeap != null,
             HardwareSupportsTimestampQueries = _timestampFrequency > 0,
-            BackendName = "Direct3D 12",
+            BackendName = backendName,
+            Baseline = new GraphicsCapabilityBaseline
+            {
+                Backend = "Direct3D 12",
+                DeviceName = rawAdapterName,
+                DeviceType = isSoftware ? "software" : "hardware",
+                VendorId = vendorId,
+                DeviceId = deviceId,
+                ApiVersionName = "12.0",
+                CapabilityTier = "baseline",
+                MaxTextureSize = 16384,
+                SupportsSamplerAnisotropy = true,
+                SupportsPipelineCache = true,
+            },
         };
     }
 

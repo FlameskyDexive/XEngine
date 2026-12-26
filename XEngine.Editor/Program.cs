@@ -980,6 +980,10 @@ public static class Program
         if (HubSessionId != null)
             Projects.HubSession.Activate(HubSessionId);
 
+        // Install crash capture as early as possible so early startup, graphics init,
+        // Metal toolchain checks, --buildmode, and --refresh-assets failures are all captured.
+        Core.BugReport.CrashHandler.Install();
+
         // §6 launcher replacement: a project-less GUI launch hands off to XHub. Explicit tool
         // modes (--buildmode / --refresh-assets / --serve / toolchain CLIs / --project / the
         // hub CLI probes --hub-info & --hub-command) keep their existing paths and are never
@@ -1136,6 +1140,10 @@ public static class Program
             MetalToolchainDiagnostic = metalToolchainDiagnostic;
         }
 
+        // Track this interactive session with a clean-shutdown sentinel so native crashes,
+        // GPU driver crashes, or stack overflows are detected on the next launch.
+        Core.BugReport.CrashSessionSentinel.BeginSession(StartupProjectPath);
+
         var editor = new EditorApplication();
         // ★ Layer 2 (B3-cont): --serve starts the in-process MCP server so an AI agent can drive a
         // LIVE editor instance (runtime_state/logs/playmode/live_scene tools). Actual start happens
@@ -1143,6 +1151,7 @@ public static class Program
         // runtime tools (McpServerToolType scan) are registered from the first moment.
         editor.Run("XEngine Editor", 1920, 1080);
 
+        Core.BugReport.CrashSessionSentinel.MarkCleanExit();
         Projects.HubSession.Emit(Projects.HubSession.Closing, new { exitCode = Environment.ExitCode });
 
         // Flush and close the persistent editor log (Unity Editor.log counterpart).

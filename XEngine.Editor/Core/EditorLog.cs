@@ -45,11 +45,15 @@ public static class EditorLog
 
     private static readonly object _fileLock = new();
     private static string? _logPath;
+    private static string? _previousLogPath;
     private static StreamWriter? _writer;
     private static bool _initialized;
 
     /// <summary>The active log file path, or null before Initialize / after Shutdown.</summary>
     public static string? LogPath => _logPath;
+
+    /// <summary>The rotated previous session's log file path (<c>Editor-prev.log</c>), if present.</summary>
+    public static string? PreviousLogPath => _previousLogPath;
 
     /// <summary>Wire <see cref="Debug.OnLog"/> to the file writer. Call once at editor startup
     /// (before any subsystem that logs). Safe to call multiple times.</summary>
@@ -81,6 +85,7 @@ public static class EditorLog
                 File.Delete(prev);
                 File.Move(_logPath, prev);
             }
+            _previousLogPath = File.Exists(prev) ? prev : null;
 
             _writer = new StreamWriter(new FileStream(_logPath, FileMode.Create, FileAccess.Write,
                 FileShare.Read), new UTF8Encoding(false)) { AutoFlush = true };
@@ -114,6 +119,61 @@ public static class EditorLog
         if (!_initialized) return;
         Debug.OnLog -= OnLog;
         Debug.OnLog += OnLog;
+    }
+
+    /// <summary>Best-effort flush of the active log stream (used on fatal crashes).</summary>
+    public static void Flush()
+    {
+        if (!System.Threading.Monitor.TryEnter(_fileLock)) return;
+        try { _writer?.Flush(); }
+        catch { /* best-effort */ }
+        finally { System.Threading.Monitor.Exit(_fileLock); }
+    }
+
+    /// <summary>
+    /// Reads the trailing <paramref name="maxBytes"/> of a log file using shared-read access so
+    /// the active <c>Editor.log</c> can be snapshotted safely during a crash or bug report.
+    /// </summary>
+    public static string ReadTail(string? path, int maxBytes = 256 * 1024)
+    {
+        if (string.IsNullOrWhiteSpace(path) || maxBytes <= 0 || !File.Exists(path))
+            return string.Empty;
+
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            long len = fs.Length;
+            if (len <= 0) return string.Empty;
+
+            bool truncated = len > maxBytes;
+            if (truncated)
+                fs.Seek(len - maxBytes, SeekOrigin.Begin);
+
+            int toRead = (int)Math.Min(len, maxBytes);
+            byte[] buffer = new byte[toRead];
+            int totalRead = 0;
+            while (totalRead < toRead)
+            {
+                int n = fs.Read(buffer, totalRead, toRead - totalRead);
+                if (n <= 0) break;
+                totalRead += n;
+            }
+
+            string text = Encoding.UTF8.GetString(buffer, 0, totalRead);
+            if (truncated)
+            {
+                int nl = text.IndexOf('\n');
+                if (nl >= 0 && nl + 1 < text.Length)
+                    text = text[(nl + 1)..];
+                text = $"--- truncated (showing last {totalRead / 1024} KB of {len / 1024} KB) ---\n" + text;
+            }
+            return text;
+        }
+        catch
+        {
+            return string.Empty;
+        }
     }
 
     /// <summary>Flush and close the log file. Call on editor exit (after the last log entry).</summary>

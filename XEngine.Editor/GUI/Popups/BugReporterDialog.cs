@@ -20,6 +20,7 @@ public sealed class BugReportPrefill
     public int CategoryIndex;
     public string Description = "";
     public string? CrashFilePath;
+    public CrashRecord? CrashRecord;
 }
 
 /// <summary>

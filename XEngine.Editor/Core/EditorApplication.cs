@@ -1686,6 +1686,9 @@ public partial class EditorApplication : Game
         for (int i = 0; i < ProjectOpenProgress.StepCount; i++)
             ExecuteProjectOpenStep(i, frameSliced: false);
 
+        // Relocate the active crash sentinel into the opened project's Logs/Crashes/.
+        Core.BugReport.CrashSessionSentinel.UpdateProject(Project.Current.RootPath, Project.Current.Name);
+
         // A crash record from the previous session prompts once the project is up.
         Core.BugReport.CrashHandler.PromptUnreportedCrashes();
     }
@@ -1778,6 +1781,9 @@ public partial class EditorApplication : Game
                     engineVersion = CanonicalEngineVersion,
                 });
                 ProjectLauncher.Close();
+
+                // Relocate the active crash sentinel into the opened project's Logs/Crashes/.
+                Core.BugReport.CrashSessionSentinel.UpdateProject(Project.Current.RootPath, Project.Current.Name);
 
                 // A crash record from the previous session prompts once the project is up.
                 Core.BugReport.CrashHandler.PromptUnreportedCrashes();
