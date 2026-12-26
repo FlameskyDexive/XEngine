@@ -127,8 +127,14 @@ internal static class DesktopPackageSizeReport
     internal static DesktopPackageSizeSnapshot MeasureAndWrite(
         string outputDirectory,
         string reportPath,
-        string? executableName = null,
-        DesktopBuildProfile? profile = null)
+        string? executableName = null)
+        => MeasureAndWrite(null, outputDirectory, reportPath, executableName);
+
+    internal static DesktopPackageSizeSnapshot MeasureAndWrite(
+        DesktopBuildProfile? profile,
+        string outputDirectory,
+        string reportPath,
+        string? executableName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reportPath);
         DesktopPackageSizeSnapshot snapshot = Measure(outputDirectory, executableName);
@@ -147,7 +153,7 @@ internal static class DesktopPackageSizeReport
             // A macOS bundle is replaced as a unit. Flat CoreCLR players share a directory
             // with other files and need an inventory when switching to NativeAOT or single file.
             coreClrFiles = profile is { IsNativeAot: false, Platform: not BuildTarget.MacOS } && executableName != null
-                ? DesktopBuildOutput.InventoryCoreClrFiles(outputDirectory, executableName) : null,
+                ? DesktopBuildOutput.InventoryCoreClrFiles(outputDirectory) : null,
             totalBytes = snapshot.TotalBytes,
             totalMegabytes = Math.Round(snapshot.TotalBytes / (1024.0 * 1024.0), 3),
             totalFiles = snapshot.TotalFiles,

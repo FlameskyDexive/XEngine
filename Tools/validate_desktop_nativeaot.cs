@@ -88,10 +88,11 @@ static void TestOverwrite(string folder, BuildTarget platform)
     string Old(string path) => Path.Combine(folder, path);
     Directory.CreateDirectory(Old("runtimes"));
     File.WriteAllText(output.PlayerPath, "old");
-    foreach (var path in new[] { runtime, "Game.dll", "Game.runtimeconfig.json", "runtimes/System.Xml.dll", "Modified.dll" })
+    foreach (var path in new[] { runtime, "Original.dll", "Original.runtimeconfig.json", "Original.deps.json", "runtimes/System.Xml.dll", "Modified.dll" })
         File.WriteAllText(Old(path), "old");
-    DesktopPackageSizeReport.MeasureAndWrite(folder, Old(DesktopPackageSizeReport.FileName), "Game",
-        new DesktopBuildProfile { Platform = platform, SelfContained = true, PublishSingleFile = false });
+    DesktopPackageSizeReport.MeasureAndWrite(
+        new DesktopBuildProfile { Platform = platform, SelfContained = true, PublishSingleFile = false },
+        folder, Old(DesktopPackageSizeReport.FileName), exe);
     File.WriteAllText(Old("Modified.dll"), "edited");
     File.WriteAllText(Old("Unrelated.dll"), "other");
     File.WriteAllText(Old("notes.txt"), "notes");
@@ -114,12 +115,14 @@ static void TestOverwrite(string folder, BuildTarget platform)
     using (var staging = new DesktopBuildOutput.Staging(output))
     {
         File.WriteAllText(Path.Combine(staging.Folder, exe), "new");
-        DesktopPackageSizeReport.MeasureAndWrite(staging.Folder, Path.Combine(staging.Folder, DesktopPackageSizeReport.FileName),
-            "Game", new DesktopBuildProfile { Platform = platform, RuntimeBackend = DesktopRuntimeBackend.NativeAOT });
+        DesktopPackageSizeReport.MeasureAndWrite(
+            new DesktopBuildProfile { Platform = platform, RuntimeBackend = DesktopRuntimeBackend.NativeAOT },
+            staging.Folder, Path.Combine(staging.Folder, DesktopPackageSizeReport.FileName), exe);
         staging.Publish();
     }
     DesktopBuildPipeline.ValidateNativeAotOutput(folder, "Game", platform);
     Check(File.ReadAllText(output.PlayerPath) == "new" && !File.Exists(Old("runtimes/System.Xml.dll"))
+        && !File.Exists(Old("Original.dll")) && !File.Exists(Old("Original.deps.json")) && !File.Exists(Old("Original.runtimeconfig.json"))
         && File.ReadAllText(Old("Unrelated.dll")) == "other" && File.ReadAllText(Old("Modified.dll")) == "edited"
         && File.ReadAllText(Old("notes.txt")) == "notes", "Unexpected files after overwrite.");
 

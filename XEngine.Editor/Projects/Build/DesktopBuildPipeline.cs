@@ -484,10 +484,10 @@ public class DesktopBuildPipeline : BuildPipeline
 
             // 7c. Measure package size breakdown and write package-size-report.json outside macOS .app bundle.
             DesktopPackageSizeSnapshot sizeSnapshot = DesktopPackageSizeReport.MeasureAndWrite(
+                desktopProfile,
                 outputDirectory,
                 Path.Combine(outputDirectory, DesktopPackageSizeReport.FileName),
-                project.Name,
-                desktopProfile);
+                project.Name);
             string sizeSummary = sizeSnapshot.FormatSummary();
             progress?.Log(sizeSummary, 0.96f);
             Runtime.Debug.Log(sizeSummary);

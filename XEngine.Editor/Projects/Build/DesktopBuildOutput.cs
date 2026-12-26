@@ -44,7 +44,7 @@ internal sealed record DesktopBuildOutput(string Folder, string Executable, stri
 
     // Only consider actual files directly in the two CoreCLR publish locations. Never
     // construct a filesystem path from untrusted entries in a previous build report.
-    private static IEnumerable<string> CoreClrFiles(string folder, string name)
+    private static IEnumerable<string> CoreClrFiles(string folder)
     {
         foreach (string directory in new[] { folder, Path.Combine(folder, "runtimes") })
         {
@@ -53,9 +53,11 @@ internal sealed record DesktopBuildOutput(string Folder, string Executable, stri
             foreach (string path in Directory.GetFiles(directory))
             {
                 string file = Path.GetFileName(path);
+                // A renamed launcher still uses the original managed assembly name for these files.
                 if (!file.Contains('\\') &&
                     (Path.GetExtension(file) is ".dll" or ".pdb" or ".so" ||
-                     file == name + ".deps.json" || file == name + ".runtimeconfig.json") &&
+                     file.EndsWith(".deps.json", StringComparison.Ordinal) ||
+                     file.EndsWith(".runtimeconfig.json", StringComparison.Ordinal)) &&
                     !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
                     yield return path;
             }
@@ -68,10 +70,10 @@ internal sealed record DesktopBuildOutput(string Folder, string Executable, stri
         return Convert.ToHexString(SHA256.HashData(stream));
     }
 
-    internal static SortedDictionary<string, string> InventoryCoreClrFiles(string folder, string name)
+    internal static SortedDictionary<string, string> InventoryCoreClrFiles(string folder)
     {
         var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        foreach (string path in CoreClrFiles(folder, name))
+        foreach (string path in CoreClrFiles(folder))
             files.Add(Path.GetRelativePath(folder, path).Replace('\\', '/'), FileDigest(path));
         return files;
     }
@@ -161,7 +163,7 @@ internal sealed record DesktopBuildOutput(string Folder, string Executable, stri
                     !root.TryGetProperty("coreClrFiles", out var files) || files.ValueKind != JsonValueKind.Object)
                     return;
 
-                foreach (string path in CoreClrFiles(_output.Folder, name))
+                foreach (string path in CoreClrFiles(_output.Folder))
                 {
                     string relative = Path.GetRelativePath(_output.Folder, path);
                     if (!Path.Exists(Path.Combine(Folder, relative)) &&
