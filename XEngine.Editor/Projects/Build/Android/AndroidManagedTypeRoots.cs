@@ -54,7 +54,7 @@ internal static class AndroidManagedTypeRootCollector
     {
         ArgumentNullException.ThrowIfNull(dependencies);
         EditorAssetBackend database = EditorAssetBackend.Instance
-            ?? throw new InvalidOperationException("Android managed type root collection requires an initialized asset database.");
+            ?? throw new InvalidOperationException("Player managed type root collection requires an initialized asset database.");
 
         var allowedAssemblies = CreateAllowedAssemblySet(dependencies);
         var builders = new Dictionary<string, TypeRootBuilder>(StringComparer.Ordinal);
@@ -117,7 +117,7 @@ internal static class AndroidManagedTypeRootCollector
             catch (Exception exception)
             {
                 throw new InvalidDataException(
-                    $"Android managed type root collection could not parse Echo asset '{entry.Path}'.",
+                    $"Player managed type root collection could not parse Echo asset '{entry.Path}'.",
                     exception);
             }
 
@@ -191,7 +191,7 @@ internal static class AndroidManagedTypeRootCollector
         if (resolved == null)
         {
             throw new InvalidDataException(
-                $"Android asset '{reason.AssetPath}' references unresolved serialized type '{assemblyQualifiedName}'.");
+                $"Player asset '{reason.AssetPath}' references unresolved serialized type '{assemblyQualifiedName}'.");
         }
 
         AddType(resolved, reason, allowedAssemblies, builders, includeSerializedFieldTypes: true);
@@ -240,8 +240,8 @@ internal static class AndroidManagedTypeRootCollector
             if (!allowedAssemblies.Contains(assemblyName) && !IsFrameworkAssembly(assemblyName))
             {
                 throw new InvalidDataException(
-                    $"Android asset '{reason.AssetPath}' requires serialized type '{type.FullName}' from " +
-                    $"assembly '{assemblyName}', but that assembly is absent from the Android managed dependency closure.");
+                    $"Player asset '{reason.AssetPath}' requires serialized type '{type.FullName}' from " +
+                    $"assembly '{assemblyName}', but that assembly is absent from the player managed dependency closure.");
             }
 
             string typeName = type.FullName
@@ -350,7 +350,7 @@ internal static class AndroidManagedTypeRootCollector
                 if (meshFeature && !HasPublicParameterlessConstructor(type))
                 {
                     throw new InvalidDataException(
-                        $"Android mesh feature '{type.FullName}' in '{input.Name}' must have a public parameterless constructor.");
+                        $"Player mesh feature '{type.FullName}' in '{input.Name}' must have a public parameterless constructor.");
                 }
 
                 if (preserve)
@@ -455,7 +455,7 @@ internal static class AndroidManagedTypeRootCollector
                 details.Append(loaderExceptions[i]!.Message);
             }
             throw new InvalidDataException(
-                $"Android dynamic type inspection could not load every type in '{input.Name}': {details}",
+                $"Player dynamic type inspection could not load every type in '{input.Name}': {details}",
                 exception);
         }
     }
@@ -555,7 +555,7 @@ internal static class AndroidManagedTypeRootCollector
         // in embed roots or Library/PackageCache and only the asset database can map them to disk.
         string sourcePath = database.GetEntryAbsolutePath(entry);
         if (!File.Exists(sourcePath))
-            throw new FileNotFoundException($"Collected Android asset source is missing: '{entry.Path}'.", sourcePath);
+            throw new FileNotFoundException($"Collected player asset source is missing: '{entry.Path}'.", sourcePath);
         return sourcePath;
     }
 
