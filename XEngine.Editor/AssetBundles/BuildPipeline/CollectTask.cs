@@ -7,6 +7,8 @@ using System.IO;
 using System.Linq;
 
 using XEngine.Editor.AssetBundles.Collector;
+using XEngine.Editor.Build;
+using XEngine.Editor.Build.Profiles;
 using XEngine.Editor.Importers;
 
 using EditorAssetBackend = XEngine.Editor.EditorAssetBackend;
@@ -22,7 +24,7 @@ namespace XEngine.Editor.AssetBundles.BuildPipeline;
 /// </summary>
 public sealed class CollectTask : IBuildTask
 {
-    public int Version => 1;
+    public int Version => 2;
     public string Name => "Collect";
 
     /// <summary>Carrier for collect-phase warnings (e.g. empty package) surfaced into the build summary.</summary>
@@ -141,7 +143,7 @@ public sealed class CollectTask : IBuildTask
         for (int i = 0; i < collected.Count; i++)
             rootGuids[i] = collected[i].guid;
 
-        var dependencies = db.Dependencies.GetTransitiveDependencies(rootGuids);
+        var dependencies = AssetCollector.CollectPlayerDependencies(db, rootGuids);
         var sortedDependencies = new List<Guid>(dependencies);
         sortedDependencies.Sort(CompareGuid);
         for (int i = 0; i < sortedDependencies.Count; i++)
@@ -290,7 +292,7 @@ public sealed class CollectTask : IBuildTask
     /// </summary>
     internal static bool IsInCollectorScope(AssetEntry entry, AssetBundleCollector collector, AssetBundleCollectorPackage package)
     {
-        if (entry.IsFolder) return false;
+        if (entry.IsFolder || BuildProfileRegistry.IsProfilePath(entry.Path)) return false;
         if (!PathMatches(entry.Path, collector.CollectPath)) return false;
         if (IsIgnoredExtension(package, entry.Path)) return false;
         return TypeFilterMatches(entry, collector.AssetTypeFilter);

@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
+using XEngine.Editor.Build.Profiles;
+
 namespace XEngine.Editor.Build;
 
 /// <summary>
@@ -23,6 +25,12 @@ public static class AssetCollector
         public Dictionary<string, Guid> ResourcesMap; // load path -> guid
         public Dictionary<Guid, AssetRetentionReason> RetentionReasons;
     }
+
+    // Profiles are editor inputs. Following their references would also pull in scenes
+    // and settings from other build targets. Keep the editor's own dependency graph intact.
+    internal static HashSet<Guid> CollectPlayerDependencies(EditorAssetBackend db, IEnumerable<Guid> roots)
+        => db.Dependencies.GetTransitiveDependencies(roots,
+            guid => !BuildProfileRegistry.IsProfilePath(db.GuidToPathIncludingSubAssets(guid)));
 
     /// <summary>
     /// Collect all assets needed for a set of scenes.
@@ -58,9 +66,7 @@ public static class AssetCollector
                 for (int i = 0; i < settingsGuids.Count; i++)
                     if (settingsGuids[i] != Guid.Empty)
                         roots.Add(settingsGuids[i]);
-            allAssets = db.Dependencies.GetTransitiveDependencies(roots);
-            foreach (var root in roots)
-                allAssets.Add(root);
+            allAssets = CollectPlayerDependencies(db, roots);
         }
         else
         {
@@ -68,6 +74,7 @@ public static class AssetCollector
             foreach (var entry in db.GetAllEntries())
             {
                 if (entry.IsFolder) continue;
+                if (BuildProfileRegistry.IsProfilePath(entry.Path)) continue;
                 allAssets.Add(entry.Guid);
                 if (entry.SubAssets != null)
                     foreach (var sub in entry.SubAssets)
@@ -78,7 +85,7 @@ public static class AssetCollector
         // Always include Resources/ folder assets regardless of dependency mode
         foreach (var entry in db.GetAllEntries())
         {
-            if (entry.IsFolder) continue;
+            if (entry.IsFolder || BuildProfileRegistry.IsProfilePath(entry.Path)) continue;
             if (IsResourcesAsset(entry.Path))
             {
                 allAssets.Add(entry.Guid);
@@ -101,7 +108,7 @@ public static class AssetCollector
         // Resources assets are build entry points just like scenes - in DependenciesOnly mode their
         // own transitive dependencies must be collected too, or they ship with broken references.
         if (dependenciesOnly && resourceGuids.Count > 0)
-            allAssets.UnionWith(db.Dependencies.GetTransitiveDependencies(resourceGuids));
+            allAssets.UnionWith(CollectPlayerDependencies(db, resourceGuids));
 
         // Ensure sub-assets of all collected parents are included, and walk what those sub-assets
         // themselves reference too - not just their GUID. Repeats until nothing new turns up, since
@@ -121,7 +128,7 @@ public static class AssetCollector
             }
 
             if (newSubAssetGuids.Count > 0)
-                allAssets.UnionWith(db.Dependencies.GetTransitiveDependencies(newSubAssetGuids));
+                allAssets.UnionWith(CollectPlayerDependencies(db, newSubAssetGuids));
 
         } while (allAssets.Count > previousCount);
 

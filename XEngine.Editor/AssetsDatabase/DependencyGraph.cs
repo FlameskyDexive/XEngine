@@ -137,12 +137,17 @@ public class DependencyGraph
 
     /// <summary>Get all assets that the given roots transitively depend on (forward walk).</summary>
     public HashSet<Guid> GetTransitiveDependencies(IEnumerable<Guid> roots)
+        => GetTransitiveDependencies(roots, include: null);
+
+    /// <summary>Excluded nodes also stop traversal of their outgoing edges.</summary>
+    internal HashSet<Guid> GetTransitiveDependencies(IEnumerable<Guid> roots, Predicate<Guid>? include)
     {
         var visited = new HashSet<Guid>();
         var queue = new Queue<Guid>(roots);
         while (queue.Count > 0)
         {
             Guid current = queue.Dequeue();
+            if (include != null && !include(current)) continue;
             if (!visited.Add(current)) continue;
             foreach (Guid dep in GetDependencies(current))
                 queue.Enqueue(dep);
