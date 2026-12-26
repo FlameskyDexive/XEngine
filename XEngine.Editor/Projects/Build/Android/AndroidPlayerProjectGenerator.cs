@@ -713,6 +713,7 @@ internal static partial class AndroidPlayerProjectGenerator
                 protected override void OnCreate(Bundle? savedInstanceState)
                 {
                     base.OnCreate(savedInstanceState);
+                    XEngine.Runtime.Application.IsPlayerBuild = true;
                     XEnginePlayerRoots.Preserve();
                     LogDeploymentBuildId(Intent);
 

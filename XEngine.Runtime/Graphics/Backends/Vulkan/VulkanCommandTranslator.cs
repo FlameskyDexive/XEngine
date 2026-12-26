@@ -32,11 +32,6 @@ internal sealed unsafe class VulkanCommandTranslator
     private const int MaxInlineBufferUpdateSize = 64 * 1024;
 
     private readonly VulkanGraphicsDevice _device;
-    // Mali drivers (HarmonyOS) do not correctly handle negative viewport height even with
-    // VK_KHR_maintenance1 enabled — the image renders upside-down. Desktop drivers (Intel Arc,
-    // NVIDIA, AMD) handle it fine. Detect at construction time so we use positive height on Mali
-    // and negative height (the original behavior) everywhere else, keeping desktop unchanged.
-    private readonly bool _usePositiveViewportHeight;
     private readonly HashSet<CommandOpcode> _warnedOpcodes = new();
     private bool _warnedDrawNoPso;
     private bool _inRenderPass;
@@ -241,10 +236,6 @@ internal sealed unsafe class VulkanCommandTranslator
     public VulkanCommandTranslator(VulkanGraphicsDevice device)
     {
         _device = device;
-        // Mali drivers report themselves via the device name; check for known Mali prefixes.
-        // These do not correctly handle negative viewport height and need positive height +
-        // shader-level _FlipY instead.
-        _usePositiveViewportHeight = device.UsesPositiveViewportHeight;
     }
 
     /// <summary>
@@ -405,9 +396,10 @@ internal sealed unsafe class VulkanCommandTranslator
                     uint w = ReadU32(stream, ref pos);
                     uint h = ReadU32(stream, ref pos);
                     Viewport vp;
-                    if (_usePositiveViewportHeight)
+                    if (_device.UsesPositiveViewportHeight)
                     {
-                        // Mali path: positive height, Blit/Tonemapper _FlipY handles the flip.
+                        // Positive-height path: matches CreateGraphicsPipeline FrontFace and
+                        // ShadowAtlas Y-scale; never diverges even if IsPlayerBuild flips after init.
                         vp = new Viewport { X = x, Y = y, Width = w, Height = h, MinDepth = 0f, MaxDepth = 1f };
                     }
                     else

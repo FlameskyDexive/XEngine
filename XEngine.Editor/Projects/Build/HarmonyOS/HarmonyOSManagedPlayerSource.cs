@@ -405,6 +405,7 @@ internal static class HarmonyOSManagedPlayerSource
                             // are verified at build time and the HAP is install-signed, so skip
                             // the in-process checksum here.
                             ShaderArtifactCatalog.VerifyChecksumOnRead = false;
+                            Application.IsPlayerBuild = true;
                             Application.ConfigureRuntimePlatform(ApplicationRuntimePlatform.HarmonyOS);
                             XEngine.Runtime.Application.DataPath = contentRoot;
                             // resfile maps into the read-only el1 bundle; derive the writable

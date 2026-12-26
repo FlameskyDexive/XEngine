@@ -201,9 +201,11 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
     public GraphicsBackend Backend => GraphicsBackend.Vulkan;
     public GraphicsDeviceCapabilities Capabilities => _capabilities;
 
-    // Intel Arc drivers rasterize negative-height viewports with the opposite orientation to
-    // NVIDIA/AMD; Android Mali/Maleoon surfaces are composited flipped, so they render upright
-    // with the positive-height convention plus the matching winding and blit _FlipY compensation.
+    // Desktop Intel Arc drivers rasterize negative-height viewports with the opposite orientation
+    // to NVIDIA/AMD, whereas Android emulator Vulkan proxies exposing a host Intel GPU (e.g.
+    // BlueStacks) composite like standard Android Vulkan and render upright with negative height.
+    // Android Mali/Maleoon surfaces are composited flipped, so they render upright with the
+    // positive-height convention plus the matching winding and blit _FlipY compensation.
     // HarmonyOS is excluded from the mobile-driver match: its vkCreateSurfaceOHOS compositor does
     // NOT pre-flip like Android's, so a Mali-G610 there renders upright with the negative-height
     // convention (validated on device — positive convention rendered vertically mirrored).
@@ -215,16 +217,31 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         Application.IsPlayerBuild &&
         UsesPositiveViewportHeightConvention(_capabilities.BackendName);
 
-    internal static bool UsesPositiveViewportHeightConvention(string backendName)
+    internal static bool UsesPositiveViewportHeightConvention(string backendName) =>
+        UsesPositiveViewportHeightConvention(
+            backendName,
+            RuntimeUtils.IsAndroid() ? ApplicationRuntimePlatform.Android : Application.RuntimePlatform);
+
+    internal static bool UsesPositiveViewportHeightConvention(
+        string backendName,
+        ApplicationRuntimePlatform runtimePlatform)
     {
 #if !XENGINE_HARMONYOS
-        if (backendName.Contains("Mali", StringComparison.OrdinalIgnoreCase) ||
-            backendName.Contains("Maleoon", StringComparison.OrdinalIgnoreCase))
+        if (runtimePlatform != ApplicationRuntimePlatform.HarmonyOS &&
+            (backendName.Contains("Mali", StringComparison.OrdinalIgnoreCase) ||
+             backendName.Contains("Maleoon", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
 #endif
-        return backendName.Contains("Intel", StringComparison.OrdinalIgnoreCase);
+#if !XENGINE_ANDROID
+        if (runtimePlatform != ApplicationRuntimePlatform.Android &&
+            backendName.Contains("Intel", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+#endif
+        return false;
     }
     public bool IsInitialized => _initialized;
     public bool IsDeviceLost => _deviceLoss.IsLost;
