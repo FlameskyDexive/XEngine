@@ -1213,6 +1213,31 @@ public partial class EditorApplication : Game
                 .OnClick(0, (_, _) => Origami.ContextMenu(
                     (float)paper.PointerPos.X, (float)paper.PointerPos.Y, BuildLayoutMenu));
 
+            // Pending Crash Report badge (persists until the user sends or dismisses pending crashes)
+            int pendingCrashes = Core.BugReport.CrashHandler.PendingCrashCount;
+            if (pendingCrashes > 0)
+            {
+                string badgeLabel = pendingCrashes == 1
+                    ? Loc.Get("bugreport.badge.single")
+                    : Loc.Get("bugreport.badge.multi", new { count = pendingCrashes });
+                using (paper.Row("hdr_crash_badge").Width(UnitValue.Auto).Height(clH).Rounded(r)
+                    .Padding(7, 7, 0, 0).RowBetween(5)
+                    .BackgroundColor(System.Drawing.Color.FromArgb(46, 245, 158, 11))
+                    .BorderColor(EditorTheme.Amber400).BorderWidth(1)
+                    .Hovered.BackgroundColor(System.Drawing.Color.FromArgb(84, 245, 158, 11)).End()
+                    .Tooltip(Loc.Get("bugreport.badge.tooltip"))
+                    .OnClick(0, (_, _) => GUI.Popups.BugReporterDialog.Open())
+                    .Enter())
+                {
+                    paper.Box("hdr_crash_ico").Width(12).Height(clH).IsNotInteractable()
+                        .Text(EditorIcons.TriangleExclamation, font).TextColor(EditorTheme.Amber400).FontSize(11f)
+                        .Alignment(TextAlignment.MiddleCenter);
+                    paper.Box("hdr_crash_txt").Width(UnitValue.Auto).Height(clH).IsNotInteractable()
+                        .Text(badgeLabel, font).TextColor(EditorTheme.Amber400).FontSize(EditorTheme.FontSizeSmall)
+                        .Alignment(TextAlignment.MiddleLeft);
+                }
+            }
+
             // Help (?) quick button
             paper.Box("hdr_help").Width(24).Height(clH).Rounded(r)
                 .Hovered.BackgroundColor(EditorTheme.Hover).End()
@@ -2343,6 +2368,8 @@ public partial class EditorApplication : Game
         MenuRegistry.Register($"{help}/{Loc.Get("menu.help.report_bug")}",
             () => GUI.Popups.BugReporterDialog.Open(), icon: EditorIcons.Bug);
         MenuRegistry.RegisterSeparator(help);
+        MenuRegistry.Register($"{help}/{Loc.Get("menu.help.diagnostics")}/{Loc.Get("menu.help.open_crashes")}",
+            () => Core.BugReport.CrashHandler.OpenCrashesFolder(), icon: EditorIcons.FolderOpen);
         MenuRegistry.Register($"{help}/{Loc.Get("menu.help.diagnostics")}/{Loc.Get("menu.help.throw_test")}",
             () => Core.BugReport.CrashHandler.ThrowTestException());
 
@@ -3668,6 +3695,11 @@ public partial class EditorApplication : Game
             captureW = 1180;
             captureH = 760;
         }
+        else if (Program.PanelScreenshotType.Contains("BugReporterPanel", StringComparison.Ordinal))
+        {
+            captureW = 650;
+            captureH = 680;
+        }
         var result = EditorRuntimeTools.CapturePanelNow(
             Program.PanelScreenshotType, captureW, captureH, Program.PanelScreenshotOut);
         if (!string.IsNullOrEmpty(result.Error))
@@ -3909,7 +3941,7 @@ public partial class EditorApplication : Game
             UpdateInteractiveScheduling();
 
             double liveNow = Time.UnscaledTotalTime;
-            if (_introClosing || _introTime < IntroDuration)
+            if (_introClosing || _introTime < IntroDuration || Toasts.HasActiveToasts)
                 _frameScheduler.RegisterAnimation(liveNow + 0.1);
 
             _lastLiveMouse = new Int2((int)ReadLiveMouse().X, (int)ReadLiveMouse().Y);
@@ -3931,7 +3963,7 @@ public partial class EditorApplication : Game
         UpdateInteractiveScheduling();
 
         double now = Time.UnscaledTotalTime;
-        if (_introClosing || _introTime < IntroDuration)
+        if (_introClosing || _introTime < IntroDuration || Toasts.HasActiveToasts)
             _frameScheduler.RegisterAnimation(now + 0.1);
 
         bool render = _frameScheduler.ShouldRender(now);

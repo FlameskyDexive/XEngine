@@ -148,7 +148,8 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
     private static readonly string[] s_diagnosticsTerms =
     [
         "diagnostics", "performance", "fps", "status bar", "on demand", "rendering",
-        "incremental", "subtree", "budget", "asset work", "pixel grid", "font"
+        "incremental", "subtree", "budget", "asset work", "pixel grid", "font",
+        "crash", "bug", "report", "sentry", "glitchtip", "dsn", "log", "redact"
     ];
 
     // Per-instance reusable scratch lists (eliminates per-frame LINQ allocations).
@@ -832,6 +833,34 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
         EditorGUI.SettingsRow(paper, "pref_diag_slice", Loc.Get("pref.asset_work_slice_budget"), () =>
             Origami.NumericField(paper, "pref_diag_slice_v", s.AssetWorkSliceBudgetMs,
                 v => { s.AssetWorkSliceBudgetMs = Math.Clamp(v, 2, 100); s.Save(); }).Min(2).Max(100).Width(90).Show());
+
+        EditorGUI.SectionHeader(paper, "pref_diag_crash_hdr", Loc.Get("pref.crash_reporting_hdr"));
+
+        EditorGUI.SettingsToggle(paper, "pref_crash_auto_open", Loc.Get("pref.crash_auto_open"),
+            s.CrashAutoOpenReporter, v => { s.CrashAutoOpenReporter = v; s.Save(); });
+
+        EditorGUI.SettingsToggle(paper, "pref_crash_redact", Loc.Get("pref.crash_redact_paths"),
+            s.CrashRedactUserPaths, v => { s.CrashRedactUserPaths = v; s.Save(); });
+
+        EditorGUI.SettingsToggle(paper, "pref_crash_edlog", Loc.Get("pref.crash_include_editor_log"),
+            s.CrashIncludeEditorLogTail, v => { s.CrashIncludeEditorLogTail = v; s.Save(); });
+
+        EditorGUI.SettingsRow(paper, "pref_crash_dsn", Loc.Get("pref.crash_dsn"), () =>
+            Origami.TextField(paper, "pref_crash_dsn_v", s.BugReportCrashDsn,
+                v => { s.BugReportCrashDsn = v.Trim(); s.Save(); })
+                .Placeholder("https://<key>@<host>/<project-id> (Sentry / GlitchTip)")
+                .Width(UnitValue.Stretch()).Show());
+
+        EditorGUI.SettingsRow(paper, "pref_crash_actions", Loc.Get("pref.crash_tools"), () =>
+        {
+            using (paper.Row("pref_crash_btns").Width(UnitValue.Auto).Height(EditorTheme.RowHeight).RowBetween(8).Enter())
+            {
+                Origami.Button(paper, "pref_open_reporter", Loc.Get("menu.help.report_bug"),
+                    () => Popups.BugReporterDialog.Open()).Width(130).Show();
+                Origami.Button(paper, "pref_open_crashes", Loc.Get("menu.help.open_crashes"),
+                    () => Core.BugReport.CrashHandler.OpenCrashesFolder()).Width(150).Show();
+            }
+        });
 
         EditorGUI.SectionHeader(paper, "pref_diag_inc_hdr", Loc.Get("pref.incremental_ui_caching"));
         DrawStatusBadgeRow(paper, font, "pref_inc_core", "Shell / Hierarchy / Project / Viewports",

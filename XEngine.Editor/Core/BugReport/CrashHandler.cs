@@ -722,11 +722,31 @@ public static class CrashHandler
             Debug.LogWarning(
                 $"[CrashRecovery] Detected {pending.Count} unreported crash(es). Latest: {latest.TextPath} ({latest.ShortSummary()})");
 
-            if (!Program.Serve && string.IsNullOrEmpty(Program.PanelScreenshotType))
+            bool autoOpen = ShouldAutoOpenCrashReporter(
+                Program.Serve,
+                Program.BuildMode,
+                Program.RefreshAssetsMode,
+                Program.PanelScreenshotType,
+                Environment.GetEnvironmentVariable("XENGINE_NO_CRASH_DIALOG"),
+                Theming.EditorSettings.Instance.CrashAutoOpenReporter);
+
+            if (autoOpen)
+            {
+                // BugReporterPanel is a non-blocking floating DockPanel (never pushes a Modal
+                // backdrop), so interactive users immediately see the crash and can send, dismiss,
+                // or keep editing in parallel.
+                GUI.Popups.BugReporterDialog.Open(CreatePrefillForRecord(latest));
+            }
+            else if (!Program.Serve &&
+                     !Program.BuildMode &&
+                     !Program.RefreshAssetsMode &&
+                     string.IsNullOrEmpty(Program.PanelScreenshotType))
             {
                 Toasts.Warning(
                     Loc.Get("bugreport.crash.title"),
-                    $"Previous crash logged ({fileName}). Open Help -> Report a Bug to inspect or send.");
+                    Loc.Get("bugreport.crash.toast_click", new { file = fileName }),
+                    onClick: () => GUI.Popups.BugReporterDialog.Open(CreatePrefillForRecord(latest)),
+                    duration: 8f);
             }
         }
         catch
@@ -816,6 +836,42 @@ public static class CrashHandler
         if (File.Exists(reported)) File.Delete(reported);
         File.Move(path, reported);
         return reported;
+    }
+
+    /// <summary>Opens the active crash logs directory in Explorer / Finder / file manager.</summary>
+    public static void OpenCrashesFolder()
+    {
+        string dir = CrashesDirectory(Project.Current);
+        try { Directory.CreateDirectory(dir); } catch { }
+        Utils.EditorUtils.OpenFileSystemPath(dir);
+    }
+
+    /// <summary>Refreshes in-memory pending &amp; recent crash lists from disk (called when opening BugReporterPanel).</summary>
+    public static IReadOnlyList<CrashRecord> RefreshHistory()
+    {
+        try
+        {
+            string[] dirs = ActiveCrashDirectories(Project.Current);
+            List<CrashRecord> all = LoadCrashHistory(dirs);
+            var pending = new List<CrashRecord>();
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (all[i].Status == CrashReportStatus.Pending)
+                    pending.Add(all[i]);
+            }
+            lock (_stateLock)
+            {
+                _recentHistory = all;
+                _pendingCrashes = pending;
+                if (pending.Count > 0 && _pendingCrashPrefill == null)
+                    _pendingCrashPrefill = CreatePrefillForRecord(pending[0]);
+                return _recentHistory.ToArray();
+            }
+        }
+        catch
+        {
+            return GetRecentHistorySnapshot();
+        }
     }
 
     /// <summary>Diagnostics: raises an unhandled exception on the main thread so the crash

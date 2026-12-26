@@ -29,6 +29,7 @@ public sealed class Toasts
     private string _message = "";
     private ToastType _type = ToastType.Info;
     private float _duration = 3f;
+    private Action? _onClick;
 
     internal Toasts(string title) => _title = title;
 
@@ -53,15 +54,32 @@ public sealed class Toasts
     /// <summary>Set display duration in seconds (default 3).</summary>
     public Toasts Duration(float seconds) { _duration = seconds; return this; }
 
+    /// <summary>Optional click callback; makes the toast interactive and dismisses it on click.</summary>
+    public Toasts OnClick(Action onClick) { _onClick = onClick; return this; }
+
     /// <summary>Fire the toast notification.</summary>
     public void Show()
-        => s_toasts.Add(new ToastEntry { Title = _title, Message = _message, Type = _type, Duration = _duration, Elapsed = 0 });
+        => s_toasts.Add(new ToastEntry
+        {
+            Title = _title,
+            Message = _message,
+            Type = _type,
+            Duration = _duration,
+            Elapsed = 0,
+            OnClick = _onClick,
+        });
+
+    /// <summary>True while at least one toast is actively displayed or fading.</summary>
+    public static bool HasActiveToasts => s_toasts.Count > 0;
+
+    /// <summary>Removes all queued toasts (useful for tests or session teardown).</summary>
+    public static void ClearAll() => s_toasts.Clear();
 
     // ── Static convenience shortcuts ────────────────────────
 
     /// <summary>Fire a toast immediately with the given parameters.</summary>
-    public static void Show(string title, string message, ToastType type = ToastType.Info, float duration = 3f)
-        => new Toasts(title) { _message = message, _type = type, _duration = duration }.Show();
+    public static void Show(string title, string message, ToastType type = ToastType.Info, float duration = 3f, Action? onClick = null)
+        => new Toasts(title) { _message = message, _type = type, _duration = duration, _onClick = onClick }.Show();
 
     /// <summary>Fire an Info toast.</summary>
     public static void Info(string title, string message) => Show(title, message, ToastType.Info);
@@ -71,6 +89,10 @@ public sealed class Toasts
 
     /// <summary>Fire a Warning toast.</summary>
     public static void Warning(string title, string message) => Show(title, message, ToastType.Warning);
+
+    /// <summary>Fire a clickable Warning toast with a longer default duration.</summary>
+    public static void Warning(string title, string message, Action onClick, float duration = 8f)
+        => Show(title, message, ToastType.Warning, duration, onClick);
 
     /// <summary>Fire an Error toast (5s duration).</summary>
     public static void Error(string title, string message) => Show(title, message, ToastType.Error, 5f);
@@ -84,6 +106,7 @@ public sealed class Toasts
         public ToastType Type;
         public float Duration;
         public float Elapsed;
+        public Action? OnClick;
     }
 
     private static readonly List<ToastEntry> s_toasts = [];
@@ -114,7 +137,9 @@ public sealed class Toasts
         if (font == null) return;
         var titleFace = theme.Medium ?? font;   // .w2toast title is weight 500
 
-        float dt = paper.DeltaTime;
+        // Clamp per-frame delta so a long synchronous startup/import frame never expires a
+        // freshly queued toast on its very first frame before the user can see it.
+        float dt = MathF.Min(MathF.Max(0f, paper.DeltaTime), 0.1f);
         float screenW = (float)paper.ScreenRect.Size.X;
         float screenH = (float)paper.ScreenRect.Size.Y;
         float yOffset = screenH - metrics.PaddingLarge;
@@ -162,8 +187,10 @@ public sealed class Toasts
 
             ToastType capType = toast.Type;
             Color capIcon = iconColor, capClose = subColor;
+            ToastEntry capToast = toast;
+            Action? capOnClick = toast.OnClick;
 
-            using (paper.Row($"toast_{i}")
+            var rowBuilder = paper.Row($"toast_{i}")
                 .PositionType(PositionType.SelfDirected)
                 .Position(x, yOffset)
                 .Size(ToastWidth, toastH)
@@ -172,9 +199,24 @@ public sealed class Toasts
                 .Rounded(CardRadius)
                 .DropShadow(0, 14, 40, 0, shadow)
                 .Layer(ToastLayer)
-                .IsNotInteractable()
-                .Padding(PadX, PadX, PadY, PadY).RowBetween(Gap)
-                .Enter())
+                .Padding(PadX, PadX, PadY, PadY).RowBetween(Gap);
+
+            if (capOnClick != null)
+            {
+                rowBuilder
+                    .Hovered.BorderColor(iconColor).End()
+                    .OnClick(0, (_, _) =>
+                    {
+                        s_toasts.Remove(capToast);
+                        capOnClick();
+                    });
+            }
+            else
+            {
+                rowBuilder.IsNotInteractable();
+            }
+
+            using (rowBuilder.Enter())
             {
                 using (paper.Box($"toast_ico_{i}")
                     .Width(BadgeSize).Height(BadgeSize)
