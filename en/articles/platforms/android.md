@@ -36,12 +36,18 @@ Android builds are carried by the `.buildprofile` (Android platform card). Commo
 - **MinSdkVersion / TargetSdkVersion**: defaults 24 / 36.
 - **OutputMode**: `ExportProject` (export a re-workable project) / `Apk` / `Aab` (via
   bundletool).
-- **RuntimeBackend**: CoreCLR (managed runtime) or NativeAOT (native AOT, paired with the
-  [IL Interpreter](../scripting/ilinterpreter.md) for hot updates).
+- **Runtime Backend** selects CoreCLR or NativeAOT. For NativeAOT, select one **NativeAOT ABI**
+  per build, either `arm64-v8a` or `x86_64`. The current `.buildprofile` stores the choice separately
+  from the CoreCLR ABI list. Older single-ABI profiles keep their supported target.
+  See [IL Interpreter](../scripting/ilinterpreter.md) for hot updates.
 - **Texture compression and size budgets**: maximum texture size and compression quality, plus
   per-category package/managed/native/asset/shader size budgets (builds fail when over
   budget).
 - **DeploymentDeviceSerial**: the physical device serial used by Build & Run.
+
+With `ExportProject`, check `runtimeBackend`, `abi` and `runtimeIdentifier` in the generated
+`xengine-android-project.json`. Select `Apk` or `Aab` and complete packaging to verify the
+native libraries and package.
 
 ## Graphics backend
 
