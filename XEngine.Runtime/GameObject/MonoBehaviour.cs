@@ -177,7 +177,7 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
     #region Component API
     // Convenience component-access API mirrored onto the behaviour; it's generally recommended to use the GameObject instead
     /// <inheritdoc cref="GameObject.AddComponent{T}"/>"
-    public T AddComponent<T>() where T : MonoBehaviour, new() => (T)AddComponent(typeof(T));
+    public T AddComponent<T>() where T : MonoBehaviour, new() => GameObject.AddComponent<T>();
     /// <inheritdoc cref="GameObject.AddComponent(Type)"/>"
     public MonoBehaviour AddComponent([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] Type type) => GameObject.AddComponent(type);
     /// <inheritdoc cref="GameObject.RemoveComponent{T}"/>"

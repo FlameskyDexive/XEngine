@@ -573,7 +573,14 @@ public class GameObject : EngineObject, ISerializable
     /// </summary>
     /// <typeparam name="T">The type of component to add.</typeparam>
     /// <returns>The newly added component of type T.</returns>
-    public T AddComponent<T>() where T : MonoBehaviour, new() => AddComponent(typeof(T)) as T;
+    public T AddComponent<T>() where T : MonoBehaviour, new()
+    {
+        AddRequiredComponents(Requirements<T>.Attribute);
+        var component = new T();
+        if (component.IsNotValid()) return null;
+        AttachComponent(component);
+        return component;
+    }
 
     /// <summary>
     /// Adds a component of the specified type to the GameObject.
@@ -584,34 +591,10 @@ public class GameObject : EngineObject, ISerializable
     {
         if (!typeof(MonoBehaviour).IsAssignableFrom(type)) return null;
 
-        RequireComponentAttribute? requireComponentAttribute = type.GetCustomAttribute<RequireComponentAttribute>();
-        if (requireComponentAttribute != null)
-        {
-            foreach (Type requiredComponentType in requireComponentAttribute.types)
-            {
-                if (!typeof(MonoBehaviour).IsAssignableFrom(requiredComponentType))
-                    continue;
-
-                // If there is already a component on the object
-                if (GetComponent(requiredComponentType).IsValid())
-                    continue;
-
-                // Types referenced by [RequireComponent(typeof(...))] are preserved by the typeof() expression.
-#pragma warning disable IL2072
-                AddComponent(requiredComponentType);
-#pragma warning restore IL2072
-            }
-        }
-
+        AddRequiredComponents(type.GetCustomAttribute<RequireComponentAttribute>());
         var newComponent = Activator.CreateInstance(type) as MonoBehaviour;
         if (newComponent.IsNotValid()) return null;
-
-        newComponent.AttachToGameObject(this);
-        _components.Add(newComponent);
-        _componentCache.Add(type, newComponent);
-
-        NotifyComponentAddedToScene(newComponent);
-
+        AttachComponent(newComponent);
         return newComponent;
     }
 
@@ -622,27 +605,33 @@ public class GameObject : EngineObject, ISerializable
     public void AddComponent(MonoBehaviour comp)
     {
         ArgumentNullException.ThrowIfNull(comp, nameof(comp));
+        AddRequiredComponents(comp.GetType().GetCustomAttribute<RequireComponentAttribute>());
+        AttachComponent(comp);
+    }
 
-        Type type = comp.GetType();
-        RequireComponentAttribute? requireComponentAttribute = type.GetCustomAttribute<RequireComponentAttribute>();
-        if (requireComponentAttribute != null)
+    // Read inherited requirements once per component type without pinning reloadable
+    // script assemblies in a global Type dictionary.
+    private static class Requirements<T> where T : MonoBehaviour
+    {
+        internal static readonly RequireComponentAttribute? Attribute = typeof(T).GetCustomAttribute<RequireComponentAttribute>();
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2062",
+        Justification = "RequireComponent annotates single dependencies. Desktop and Android builds root constructors from Type[] attributes.")]
+    private void AddRequiredComponents(RequireComponentAttribute? requirements)
+    {
+        if (requirements == null) return;
+
+        for (int i = 0; i < requirements.types.Length; i++)
         {
-            foreach (Type requiredComponentType in requireComponentAttribute.types)
-            {
-                if (!typeof(MonoBehaviour).IsAssignableFrom(requiredComponentType))
-                    continue;
-
-                // If there is already a component on the object
-                if (GetComponent(requiredComponentType).IsValid())
-                    continue;
-
-                // Types referenced by [RequireComponent(typeof(...))] are preserved by the typeof() expression.
-#pragma warning disable IL2072
-                AddComponent(requiredComponentType);
-#pragma warning restore IL2072
-            }
+            Type required = requirements.types[i];
+            if (typeof(MonoBehaviour).IsAssignableFrom(required) && !GetComponent(required).IsValid())
+                AddComponent(required);
         }
+    }
 
+    private void AttachComponent(MonoBehaviour comp)
+    {
         comp.AttachToGameObject(this);
         _components.Add(comp);
         _componentCache.Add(comp.GetType(), comp);

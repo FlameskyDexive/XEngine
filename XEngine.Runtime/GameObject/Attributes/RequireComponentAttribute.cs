@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 
 /// <summary>
 /// Specifies that a GameObject must have certain components in addition to the one where this attribute is applied.
@@ -19,6 +20,14 @@ public class RequireComponentAttribute : Attribute
     /// Gets the array of component types that are required by this component.
     /// </summary>
     public Type[] types { get; }
+
+    // A Type stored in an attribute does not by itself preserve the constructor.
+    // The linker can track a scalar Type, but not the elements of a params array.
+    public RequireComponentAttribute(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] Type type)
+    {
+        types = [type];
+    }
 
     /// <summary>
     /// Initializes a new instance of the RequireComponentAttribute class.

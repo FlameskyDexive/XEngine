@@ -202,7 +202,8 @@ internal static class AndroidManagedTypeRootCollector
         AndroidManagedTypeRootReason reason,
         HashSet<string> allowedAssemblies,
         Dictionary<string, TypeRootBuilder> builders,
-        bool includeSerializedFieldTypes)
+        bool includeSerializedFieldTypes,
+        bool includeBaseTypes = true)
     {
         var pending = new Stack<(Type Type, AndroidManagedTypeRootReason Reason, bool IncludeFields)>();
         var visited = new HashSet<Type>();
@@ -257,7 +258,7 @@ internal static class AndroidManagedTypeRootCollector
             }
 
             Type? baseType = type.BaseType;
-            if (baseType != null && !IsSystemObject(baseType))
+            if (includeBaseTypes && baseType != null && !IsSystemObject(baseType))
                 pending.Push((baseType, currentReason, includeFields));
 
             if (includeFields && fieldsVisited.Add(type))
@@ -338,9 +339,10 @@ internal static class AndroidManagedTypeRootCollector
                 if (type.FullName == null)
                     continue;
 
+                CollectRequiredComponents(type, managedPath, allowedAssemblies, builders);
                 bool preserve = preserveAssembly || HasAttribute(type.CustomAttributes, typeof(PreserveAttribute).FullName!) ||
                     HasPreservedMember(type);
-                bool meshFeature = IsConcreteMeshFeatureSpec(type);
+                bool meshFeature = IsConcreteRuntimeSubclass(type, typeof(XEngine.Runtime.MeshFeatures.MeshFeatureSpec));
                 bool lifecycle = HasScriptLifecycleMember(type);
                 if (!preserve && !meshFeature && !lifecycle)
                     continue;
@@ -367,7 +369,8 @@ internal static class AndroidManagedTypeRootCollector
                         new AndroidManagedTypeRootReason(Guid.Empty, managedPath, "mesh-feature-registry"),
                         allowedAssemblies,
                         builders,
-                        includeSerializedFieldTypes: false);
+                        includeSerializedFieldTypes: false,
+                        includeBaseTypes: false);
                 }
                 if (lifecycle)
                 {
@@ -377,6 +380,30 @@ internal static class AndroidManagedTypeRootCollector
                         allowedAssemblies,
                         builders,
                         includeSerializedFieldTypes: false);
+                }
+            }
+        }
+    }
+
+    // Older binaries and multi-component attributes store a Type[]. The linker
+    // cannot propagate constructor requirements through the array elements.
+    private static void CollectRequiredComponents(
+        Type type, string managedPath, HashSet<string> allowedAssemblies, Dictionary<string, TypeRootBuilder> builders)
+    {
+        foreach (CustomAttributeData attribute in type.CustomAttributes)
+        {
+            if (attribute.AttributeType.FullName != typeof(RequireComponentAttribute).FullName ||
+                attribute.AttributeType.Assembly.GetName().Name != "XEngine.Runtime" ||
+                attribute.ConstructorArguments.Count != 1 ||
+                attribute.ConstructorArguments[0].Value is not IList<CustomAttributeTypedArgument> requirements)
+                continue;
+
+            foreach (CustomAttributeTypedArgument argument in requirements)
+            {
+                if (argument.Value is Type required && IsConcreteRuntimeSubclass(required, typeof(MonoBehaviour)))
+                {
+                    AddType(required, new AndroidManagedTypeRootReason(Guid.Empty, managedPath, "require-component"),
+                        allowedAssemblies, builders, includeSerializedFieldTypes: false, includeBaseTypes: false);
                 }
             }
         }
@@ -462,13 +489,13 @@ internal static class AndroidManagedTypeRootCollector
         return false;
     }
 
-    private static bool IsConcreteMeshFeatureSpec(Type type)
+    private static bool IsConcreteRuntimeSubclass(Type type, Type baseType)
     {
         if (type.IsAbstract || type.IsInterface || type.ContainsGenericParameters)
             return false;
         for (Type? current = type.BaseType; current != null; current = current.BaseType)
         {
-            if (current.FullName == "XEngine.Runtime.MeshFeatures.MeshFeatureSpec" &&
+            if (current.FullName == baseType.FullName &&
                 current.Assembly.GetName().Name == "XEngine.Runtime")
             {
                 return true;
