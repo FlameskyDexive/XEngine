@@ -195,6 +195,24 @@ public static class RenderStats
         /// <summary>Bytes resident in virtual geometry vertex buffers (gauge, not per-frame delta).</summary>
         public long VgResidentBytes;
 
+        // ── Ray tracing (RT-8) ───────────────────────────────
+        /// <summary>Active RT backend: 0=None, 1=Compute SAH BVH, 2=Hardware RayQuery/DXR/KHR.</summary>
+        public int RtActiveBackend;
+        /// <summary>TLAS instance count synchronized this frame.</summary>
+        public int RtInstanceCount;
+        /// <summary>Unique BLAS meshes resident in the acceleration structure.</summary>
+        public int RtUniqueBlasCount;
+        /// <summary>Estimated GPU memory footprint of BLAS + TLAS + geometry tables (bytes).</summary>
+        public long RtAccelStructMemoryBytes;
+        /// <summary>Bitmask of active RT effects (1=Shadows, 2=AO, 4=Reflections, 8=RTGI, 16=Recursive, 32=PathTracing).</summary>
+        public int RtActiveEffectsMask;
+        /// <summary>CPU milliseconds spent in <c>RayTracingSceneManager.SyncScene</c> this frame.</summary>
+        public float RtSceneSyncMs;
+        /// <summary>Native hardware <c>DispatchRays</c> calls submitted this frame.</summary>
+        public int RtDispatchRaysCount;
+        /// <summary>Progressive path tracing accumulated sample count.</summary>
+        public int PathTraceAccumulatedSamples;
+
         // ── Clustered light lists (P3.2) ─────────────────────
         /// <summary>CPU ms spent building per-camera cluster light lists this frame (all cameras).</summary>
         public float LightClusterBuildMs;
@@ -735,6 +753,30 @@ public static class RenderStats
     {
         s_current.ImageEffects++;
         s_current.ImageEffectPasses += passes;
+    }
+
+    /// <summary>Records per-frame ray-tracing scene &amp; effect telemetry (RT-8).</summary>
+    [HotPath]
+    public static void RecordRayTracing(
+        int activeBackend,
+        int instanceCount,
+        int uniqueBlasCount,
+        long accelStructMemoryBytes,
+        int activeEffectsMask,
+        float sceneSyncMs,
+        int dispatchRaysCount = 0,
+        int pathTraceSamples = 0)
+    {
+        if (!s_frameActive) return;
+        s_current.RtActiveBackend = activeBackend;
+        s_current.RtInstanceCount = instanceCount;
+        s_current.RtUniqueBlasCount = uniqueBlasCount;
+        s_current.RtAccelStructMemoryBytes = accelStructMemoryBytes;
+        s_current.RtActiveEffectsMask |= activeEffectsMask;
+        s_current.RtSceneSyncMs += sceneSyncMs;
+        if (dispatchRaysCount > 0) s_current.RtDispatchRaysCount += dispatchRaysCount;
+        if (pathTraceSamples > s_current.PathTraceAccumulatedSamples)
+            s_current.PathTraceAccumulatedSamples = pathTraceSamples;
     }
 
     /// <summary>

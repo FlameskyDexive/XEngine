@@ -24,6 +24,9 @@ internal static class FrameDebuggerOpClassifier
         CommandOpcode.DrawIndexedIndirect or
         CommandOpcode.DispatchCompute or
         CommandOpcode.DispatchIndirect or
+        CommandOpcode.BuildBottomLevelAS or
+        CommandOpcode.BuildTopLevelAS or
+        CommandOpcode.DispatchRays or
         CommandOpcode.ResourceBarrier => true,
         _ => false,
     };

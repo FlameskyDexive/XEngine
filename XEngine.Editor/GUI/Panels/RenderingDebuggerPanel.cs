@@ -25,7 +25,12 @@ public sealed class RenderingDebuggerPanel : DockPanel
     private const float MinContentWidth = 300f;
     private static readonly string[] CategoryTitles =
     [
-        "Lighting", "Passes", "Virtual Geometry", "RTHandle", "Features", "Volume stack", "Volumes", "Physics 3D"
+        "Lighting", "Passes", "Virtual Geometry", "RTHandle", "Features", "Volume stack", "Volumes", "Physics 3D", "Ray Tracing"
+    ];
+
+    private static readonly string[] RayTracingViewNames =
+    [
+        "None", "Ray-Traced Shadows", "Ray-Traced AO", "Ray-Traced Reflections", "Ray-Traced GI", "Path Tracing"
     ];
 
     private string _searchText = string.Empty;
@@ -142,6 +147,23 @@ public sealed class RenderingDebuggerPanel : DockPanel
 
             if (section.Title == "Physics 3D")
                 DrawPhysicsToggles(paper);
+            else if (section.Title == "Ray Tracing")
+                DrawRayTracingControls(paper);
+        }
+    }
+
+    private void DrawRayTracingControls(Paper paper)
+    {
+        bool showAll = string.IsNullOrWhiteSpace(_searchText) || MatchesSearch("Ray Tracing", _searchText);
+        if (showAll || MatchesSearch("Debug View", _searchText))
+        {
+            EditorGUI.SettingsRow(paper, "rd_rt_view", "RT Debug View", () =>
+                Origami.Dropdown(paper, "rd_rt_view_v", (int)RenderingDebugger.ActiveRayTracingView, v =>
+                {
+                    RenderingDebugger.ActiveRayTracingView = (RayTracingDebugView)Math.Clamp(v, 0, RayTracingViewNames.Length - 1);
+                    EditorApplication.Instance?.InvalidateSurface(
+                        EditorSurfaceDirtyReason.SceneCamera | EditorSurfaceDirtyReason.ExplicitRepaint);
+                }, RayTracingViewNames).Show());
         }
     }
 
@@ -239,7 +261,14 @@ public sealed class RenderingDebuggerPanel : DockPanel
                 $"Bodies {physics.Bodies}  active {physics.ActiveBodies}  sleeping {physics.SleepingBodies}",
                 $"Shapes {physics.Shapes}  triggers {physics.Triggers}  overlaps {physics.SensorOverlaps}",
                 $"Contacts {physics.Contacts}"
-            ], ["Draw colliders", "Draw contacts", "Draw sleeping"])
+            ], ["Draw colliders", "Draw contacts", "Draw sleeping"]),
+            new("Ray Tracing",
+            [
+                $"Hardware tier {snapshot.RtHardwareTier}  active backend {snapshot.RtActiveBackend}",
+                $"TLAS instances {snapshot.RtInstanceCount}  unique BLAS {snapshot.RtUniqueBlasCount}  AS memory {(snapshot.RtAccelStructMemoryBytes / 1024)} KB",
+                $"Sync {snapshot.RtSceneSyncMs:F2} ms  DispatchRays {snapshot.RtDispatchRaysCount}  PathTrace spp {snapshot.PathTraceAccumulatedSamples}",
+                $"Active effects mask 0x{snapshot.RtActiveEffectsMask:X}  debug view {snapshot.RtDebugView}"
+            ], ["Debug View", "Hardware", "BLAS", "TLAS", "Path Tracing"])
         ];
 
     internal static int[] GetVisibleSectionIndices(SectionData[] sections, string? searchText)
@@ -274,6 +303,7 @@ public sealed class RenderingDebuggerPanel : DockPanel
         PhysicsDebugger.DrawColliders = false;
         PhysicsDebugger.DrawContacts = false;
         PhysicsDebugger.DrawSleeping = false;
+        RenderingDebugger.ActiveRayTracingView = RayTracingDebugView.None;
         _searchText = string.Empty;
         _selectedCategoryIndex = 0;
         EditorApplication.Instance?.InvalidateSurface(

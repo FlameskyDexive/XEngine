@@ -20,7 +20,7 @@ public static class ShaderGraphCompiler
             throw new ArgumentNullException(nameof(graph));
         graph.OnValidate();
         return ShaderGraphSourceCompiler.CompileToSource(
-            graph.ShaderName, graph.Target, graph.Properties, graph.Nodes, graph.Edges);
+            graph.ShaderName, graph.Target, graph.Properties, graph.Nodes, graph.Edges, graph.SupportsRayTracing);
     }
 
     public static bool TryCompileToShader(ShaderGraphAsset graph, out Shader? shader, out string error)

@@ -8,6 +8,17 @@ using XEngine.Runtime.Resources;
 
 namespace XEngine.Runtime.Rendering;
 
+/// <summary>Ray-tracing debug visualization mode selectable in the Rendering Debugger (RT-8).</summary>
+public enum RayTracingDebugView : byte
+{
+    None = 0,
+    RayTracedShadows = 1,
+    RayTracedAO = 2,
+    RayTracedReflections = 3,
+    RayTracedGI = 4,
+    PathTracing = 5,
+}
+
 /// <summary>One registered <see cref="Volume"/> as shown by the Rendering Debugger (M20).</summary>
 public readonly struct VolumeDebugEntry
 {
@@ -62,12 +73,27 @@ public sealed class RenderingDebugSnapshot
     public int VgDrawCalls;
     public long VgScratchUploadBytes;
     public long VgResidentBytes;
+
+    // Ray tracing (RT-8).
+    public string RtHardwareTier = "Unsupported";
+    public string RtActiveBackend = "None";
+    public int RtInstanceCount;
+    public int RtUniqueBlasCount;
+    public long RtAccelStructMemoryBytes;
+    public int RtActiveEffectsMask;
+    public float RtSceneSyncMs;
+    public int RtDispatchRaysCount;
+    public int PathTraceAccumulatedSamples;
+    public RayTracingDebugView RtDebugView;
 }
 
-/// <summary>Captures pass list, Features, RTHandles, lighting, and Volume stack for M20.</summary>
+/// <summary>Captures pass list, Features, RTHandles, lighting, Ray Tracing, and Volume stack for M20/RT-8.</summary>
 public static class RenderingDebugger
 {
     private static readonly RenderPassEvent[] s_events = new RenderPassEvent[32];
+
+    /// <summary>Active ray-tracing debug visualization overlay (None = normal lit output).</summary>
+    public static RayTracingDebugView ActiveRayTracingView { get; set; } = RayTracingDebugView.None;
 
     internal static RenderingDebugSnapshot Capture(StandardRenderPipeline? pipeline = null)
     {
@@ -133,6 +159,21 @@ public static class RenderingDebugger
             VgDrawCalls = frame.VgDrawCalls,
             VgScratchUploadBytes = frame.VgScratchUploadBytes,
             VgResidentBytes = frame.VgResidentBytes,
+            RtHardwareTier = Graphics.Device?.Capabilities.RayTracing.Tier.ToString() ?? "Unsupported",
+            RtActiveBackend = frame.RtActiveBackend switch
+            {
+                2 => "Hardware",
+                1 => "Compute",
+                _ => "None",
+            },
+            RtInstanceCount = frame.RtInstanceCount,
+            RtUniqueBlasCount = frame.RtUniqueBlasCount,
+            RtAccelStructMemoryBytes = frame.RtAccelStructMemoryBytes,
+            RtActiveEffectsMask = frame.RtActiveEffectsMask,
+            RtSceneSyncMs = frame.RtSceneSyncMs,
+            RtDispatchRaysCount = frame.RtDispatchRaysCount,
+            PathTraceAccumulatedSamples = frame.PathTraceAccumulatedSamples,
+            RtDebugView = ActiveRayTracingView,
         };
     }
 }

@@ -103,6 +103,14 @@ public class LightEditor : CustomEditor
 
         Origami.Separator(paper, id + "_light_sep").Show();
 
+        if (light.UseRayTracedShadows)
+        {
+            string rtShadowInfo = light is DirectionalLight
+                ? $"Ray-Traced Soft Shadows: angular diameter {light.AngularDiameter:F1}°, {light.RayTracedShadowSamples} spp"
+                : $"Ray-Traced Soft Shadows: radius {light.ShapeRadius:F2}m, {light.RayTracedShadowSamples} spp";
+            Origami.Label(paper, id + "_light_rt", rtShadowInfo).Show();
+        }
+
         switch (light)
         {
             case SpotLight spot:

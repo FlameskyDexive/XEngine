@@ -451,6 +451,13 @@ public static partial class EditorRuntimeTools
                     volume.Name, volume.IsGlobal, volume.Weight, volume.Priority, volume.Enabled);
             }
 
+            var rt = new RenderDebugRayTracing(
+                snap.RtHardwareTier, snap.RtActiveBackend,
+                snap.RtInstanceCount, snap.RtUniqueBlasCount,
+                snap.RtAccelStructMemoryBytes, snap.RtActiveEffectsMask,
+                snap.RtSceneSyncMs, snap.RtDispatchRaysCount,
+                snap.PathTraceAccumulatedSamples, snap.RtDebugView.ToString());
+
             return new RenderDebugResult(
                 snap.DrawCalls, snap.RenderablesDrawn, snap.OverdrawProxy,
                 snap.Lights, snap.DirectionalLights, snap.PointLights, snap.SpotLights,
@@ -458,7 +465,7 @@ public static partial class EditorRuntimeTools
                 snap.EnqueuedPasses, snap.ExecutedPasses, snap.CulledGraphPasses,
                 snap.CopyColorPasses, snap.CopyDepthPasses,
                 snap.RtWidth, snap.RtHeight, snap.OpaqueAllocated, snap.PrepassAllocated,
-                snap.PassEvents, snap.Features, snap.VolumeStack, volumes);
+                snap.PassEvents, snap.Features, snap.VolumeStack, volumes, rt);
         });
 
     [McpServerTool(Name = "runtime_frame_debug", UseStructuredContent = true)]
@@ -1173,7 +1180,15 @@ public static partial class EditorRuntimeTools
         int CopyColorPasses, int CopyDepthPasses,
         int RtWidth, int RtHeight, bool OpaqueAllocated, bool PrepassAllocated,
         IReadOnlyList<string> PassEvents, IReadOnlyList<string> Features,
-        IReadOnlyList<string> VolumeStack, IReadOnlyList<RenderDebugVolume> Volumes);
+        IReadOnlyList<string> VolumeStack, IReadOnlyList<RenderDebugVolume> Volumes,
+        RenderDebugRayTracing? RayTracing = null);
+
+    public sealed record RenderDebugRayTracing(
+        string HardwareTier, string ActiveBackend,
+        int InstanceCount, int UniqueBlasCount,
+        long AccelStructMemoryBytes, int ActiveEffectsMask,
+        float SceneSyncMs, int DispatchRaysCount,
+        int PathTraceAccumulatedSamples, string DebugView);
 
     public sealed record RenderDebugVolume(string Name, bool IsGlobal, float Weight, int Priority, bool Enabled);
 

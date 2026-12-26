@@ -395,6 +395,13 @@ public class EnvironmentPanel : DockPanel, IScriptReloadCleanup
 
         EditorGUI.SectionHeader(paper, $"{id}_h_res", Loc.Get("game.resolution"), first: true);
 
+        string[] backendNames = ["Auto (GPU RT / CPU)", "GPU Ray Tracing", "CPU Photonic"];
+        EditorGUI.SettingsRow(paper, $"{id}_backend", "Bake Backend", () =>
+            Origami.Dropdown(paper, $"{id}_backend_v", (int)s.Backend, v =>
+            {
+                if (!baking) { s.Backend = (Scene.LightmapBakeBackend)v; Touch(); }
+            }, backendNames).Show());
+
         EditorGUI.SettingsRow(paper, $"{id}_size", Loc.Get("env.atlas_size"), () =>
             Origami.IntSlider(paper, $"{id}_size_v", s.AtlasSize, v => { if (!baking) { s.AtlasSize = v; Touch(); } }, 256, 4096).Show());
         EditorGUI.SettingsRow(paper, $"{id}_tpu", Loc.Get("env.texels_unit"), () =>
@@ -454,8 +461,11 @@ public class EnvironmentPanel : DockPanel, IScriptReloadCleanup
                         .Text(hasBaked ? EditorIcons.Check : EditorIcons.Sun, font)
                         .TextColor(hasBaked ? EditorTheme.Green400 : EditorTheme.Ink300)
                         .FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleCenter);
+                    string resolvedBackend = LightmapBakeService.ResolveBackend(s.Backend) == Scene.LightmapBakeBackend.GpuRayTracing
+                        ? "GPU RT"
+                        : "CPU";
                     paper.Box($"{id}_info_t").Height(18).IsNotInteractable()
-                        .Text($"{s.AtlasSize}px atlas  ·  {s.Bounces} bounce{(s.Bounces == 1 ? "" : "s")}  ·  {s.TexelsPerUnit:F0} texels/unit", font)
+                        .Text($"{resolvedBackend}  ·  {s.AtlasSize}px atlas  ·  {s.Bounces} bounce{(s.Bounces == 1 ? "" : "s")}  ·  {s.TexelsPerUnit:F0} texels/unit", font)
                         .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft);
                 }
 

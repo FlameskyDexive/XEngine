@@ -14,6 +14,8 @@ public sealed class ShaderGraphAsset : ScriptableObject
 {
     public string ShaderName = "Graph/Unnamed";
     public ShaderGraphTargetKind Target = ShaderGraphTargetKind.Unlit;
+    /// <summary>When true on Lit targets, emits ray-tracing pass metadata tags (RT-8).</summary>
+    public bool SupportsRayTracing = true;
     public List<ShaderGraphProperty> Properties = new();
     public List<ShaderGraphNode> Nodes = new();
     public List<ShaderGraphEdge> Edges = new();

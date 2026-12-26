@@ -59,6 +59,19 @@ public sealed class StandardRenderPipelineAsset : ScriptableObject
     public PipelineUpscalingFilter UpscalingFilter = PipelineUpscalingFilter.Auto;
     /// <summary>Keep destination alpha through post when <see cref="Hdr"/> is on (U17-M10).</summary>
     public bool AllowPostProcessAlphaOutput;
+
+    // ── Ray Tracing (RT-8, Unity 7-aligned pipeline defaults; off = zero GPU cost) ──
+    /// <summary>Master ray-tracing toggle for projects using this render pipeline asset.</summary>
+    public bool EnableRayTracing;
+    /// <summary>Preferred ray-tracing backend: Auto (Hardware -> Compute), Hardware, or Compute.</summary>
+    public RayTracing.RayTracingBackend RayTracingBackend = RayTracing.RayTracingBackend.Auto;
+    /// <summary>Layer bitmask included in the ray-tracing scene acceleration structure (default: all layers).</summary>
+    public uint RayTracingCullingLayerMask = ~0u;
+    /// <summary>Optional world-space culling radius around the active camera (0 = unlimited).</summary>
+    public float RayTracingCullingRadius;
+    /// <summary>Maximum ray recursion depth for recursive reflections/refractions and native DispatchRays pipelines.</summary>
+    public int RayTracingMaxRecursionDepth = 4;
+
     public AssetRef<StandardRenderData> Renderer;
 
     /// <summary>Snap a requested MSAA sample count to 2, 4, or 8.</summary>
@@ -103,6 +116,13 @@ public sealed class StandardRenderPipelineAsset : ScriptableObject
         int filter = (int)UpscalingFilter;
         if (filter < 0 || filter > 4)
             UpscalingFilter = PipelineUpscalingFilter.Auto;
+
+        int rtBackend = (int)RayTracingBackend;
+        if (rtBackend < 0 || rtBackend > 2)
+            RayTracingBackend = RayTracing.RayTracingBackend.Auto;
+        if (!float.IsFinite(RayTracingCullingRadius) || RayTracingCullingRadius < 0f)
+            RayTracingCullingRadius = 0f;
+        RayTracingMaxRecursionDepth = Math.Clamp(RayTracingMaxRecursionDepth, 1, 16);
     }
 
     /// <summary>

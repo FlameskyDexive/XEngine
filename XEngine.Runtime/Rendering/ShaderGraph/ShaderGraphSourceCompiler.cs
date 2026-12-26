@@ -28,6 +28,15 @@ public static class ShaderGraphSourceCompiler
         List<ShaderGraphProperty>? properties,
         List<ShaderGraphNode>? nodes,
         List<ShaderGraphEdge>? edges)
+        => CompileToSource(shaderName, target, properties, nodes, edges, supportsRayTracing: false);
+
+    public static string CompileToSource(
+        string shaderName,
+        ShaderGraphTargetKind target,
+        List<ShaderGraphProperty>? properties,
+        List<ShaderGraphNode>? nodes,
+        List<ShaderGraphEdge>? edges,
+        bool supportsRayTracing)
     {
         var state = new State(
             target,
@@ -65,7 +74,8 @@ public static class ShaderGraphSourceCompiler
         if (target == ShaderGraphTargetKind.Lit)
             EmitLitPass(sb, state, posGlsl, posSlang, albedoGlsl, albedoSlang, alphaGlsl, alphaSlang,
                 normalGlsl, normalSlang, emissionGlsl, emissionSlang,
-                metallicGlsl, metallicSlang, smoothnessGlsl, smoothnessSlang, aoGlsl, aoSlang);
+                metallicGlsl, metallicSlang, smoothnessGlsl, smoothnessSlang, aoGlsl, aoSlang,
+                supportsRayTracing);
         else if (target == ShaderGraphTargetKind.Decal)
             EmitTaggedUnlitPass(sb, state, "Decal", "Decal", posGlsl, posSlang, albedoGlsl, albedoSlang, alphaGlsl, alphaSlang);
         else if (target == ShaderGraphTargetKind.Fullscreen)
@@ -185,9 +195,13 @@ public static class ShaderGraphSourceCompiler
         string emissionGlsl, string emissionSlang,
         string metallicGlsl, string metallicSlang,
         string smoothnessGlsl, string smoothnessSlang,
-        string aoGlsl, string aoSlang)
+        string aoGlsl, string aoSlang,
+        bool supportsRayTracing = false)
     {
-        sb.Append("Pass \"Lit\"\n{\n    Tags { \"RenderOrder\" = \"Opaque\" }\n    Cull Back\n\n");
+        sb.Append("Pass \"Lit\"\n{\n    Tags { \"RenderOrder\" = \"Opaque\"");
+        if (supportsRayTracing)
+            sb.Append(", \"RayTracing\" = \"Supported\"");
+        sb.Append(" }\n    Cull Back\n\n");
         sb.Append("\tGLSLPROGRAM\n\t\tVertex\n\t\t{\n            #include \"").Append(ShaderLibrary.Core).Append("\"\n            #include \"").Append(ShaderLibrary.VertexAttributes).Append("\"\n\n");
         sb.Append("\t\t\tout vec2 texCoord0;\n\t\t\tout vec3 worldPos;\n\t\t\tout vec4 vColor;\n\t\t\tout vec3 vNormal;\n\n");
         sb.Append("\t\t\tvoid main()\n\t\t\t{\n");

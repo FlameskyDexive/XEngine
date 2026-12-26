@@ -405,6 +405,74 @@ public static class CommandBufferDecoder
                 c.VisibleKind = FrameEventKind.UpdateResource;                c.Label = $"ResourceBarrier {kind}";
                 break;
             }
+            case CommandOpcode.CreateAccelerationStructure:
+            {
+                var accel = objects[ReadU16(stream, ref pos)] as GraphicsAccelerationStructure;
+                c.VisibleKind = FrameEventKind.UpdateResource;
+                c.Label = accel != null ? $"CreateAS {accel.Level}" : "CreateAS";
+                break;
+            }
+            case CommandOpcode.DisposeAccelerationStructure:
+            {
+                _ = objects[ReadU16(stream, ref pos)];
+                c.VisibleKind = FrameEventKind.UpdateResource;
+                c.Label = "DisposeAS";
+                break;
+            }
+            case CommandOpcode.BuildBottomLevelAS:
+            {
+                _ = objects[ReadU16(stream, ref pos)];
+                var geoms = objects[ReadU16(stream, ref pos)] as RHI.RayTracingTriangleGeometryDesc[];
+                bool isUpdate = ReadU8(stream, ref pos) != 0;
+                c.VisibleKind = FrameEventKind.Dispatch;
+                c.Label = $"BuildBLAS ({geoms?.Length ?? 0} geoms{(isUpdate ? ", refit" : "")})";
+                break;
+            }
+            case CommandOpcode.BuildTopLevelAS:
+            {
+                _ = objects[ReadU16(stream, ref pos)];
+                var instances = objects[ReadU16(stream, ref pos)] as RHI.RayTracingInstanceDesc[];
+                _ = objects[ReadU16(stream, ref pos)];
+                bool isUpdate = ReadU8(stream, ref pos) != 0;
+                c.VisibleKind = FrameEventKind.Dispatch;
+                c.Label = $"BuildTLAS ({instances?.Length ?? 0} insts{(isUpdate ? ", update" : "")})";
+                break;
+            }
+            case CommandOpcode.SetAccelerationStructure:
+            {
+                string? name = objects[ReadU16(stream, ref pos)] as string;
+                _ = objects[ReadU16(stream, ref pos)];
+                c.VisibleKind = FrameEventKind.UpdateResource;
+                c.Label = $"SetAS {name ?? "?"}";
+                break;
+            }
+            case CommandOpcode.CreateRayTracingPipeline:
+            {
+                var rtPipe = objects[ReadU16(stream, ref pos)] as GraphicsRayTracingPipeline;
+                c.VisibleKind = FrameEventKind.UpdateResource;
+                c.Label = rtPipe != null ? $"CreateRTPipeline {rtPipe.Description.Name}" : "CreateRTPipeline";
+                break;
+            }
+            case CommandOpcode.DisposeRayTracingPipeline:
+            {
+                _ = objects[ReadU16(stream, ref pos)];
+                c.VisibleKind = FrameEventKind.UpdateResource;
+                c.Label = "DisposeRTPipeline";
+                break;
+            }
+            case CommandOpcode.DispatchRays:
+            {
+                var rtPipe = objects[ReadU16(stream, ref pos)] as GraphicsRayTracingPipeline;
+                uint w = ReadU32(stream, ref pos);
+                uint h = ReadU32(stream, ref pos);
+                uint d = ReadU32(stream, ref pos);
+                uint missIdx = ReadU32(stream, ref pos);
+                c.VisibleKind = FrameEventKind.Dispatch;
+                c.Label = rtPipe != null
+                    ? $"DispatchRays {rtPipe.Description.Name} {w}x{h}x{d} (miss={missIdx})"
+                    : $"DispatchRays {w}x{h}x{d} (miss={missIdx})";
+                break;
+            }
             case CommandOpcode.BeginSample:
             {
                 string? label = objects[ReadU16(stream, ref pos)] as string;
