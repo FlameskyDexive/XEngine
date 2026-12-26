@@ -74,6 +74,11 @@
     <Setter Property="Background" Value="{DynamicResource HubAccentPressedBrush}" />
     <Setter Property="Foreground" Value="White" />
   </Style>
+  <Style Selector="Button.accent:disabled /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource HubAccentBrush}" />
+    <Setter Property="Foreground" Value="White" />
+    <Setter Property="Opacity" Value="0.45" />
+  </Style>
 
   <!-- Cards and sections -->
   <Style Selector="Border.hubCard">

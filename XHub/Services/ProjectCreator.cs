@@ -110,7 +110,9 @@ public sealed class ProjectCreator
         EditorCommandClient.CommandOutcome? outcome = await EditorCommandClient.ExecuteAsync(
             installation, "createProject",
             new { parentFolder = stagingParent, projectName },
-            progress, timeoutMs: 180_000);
+            progress, timeoutMs: 180_000, ct: ct);
+        if (ct.IsCancellationRequested)
+            return (false, "CANCELED", "project creation canceled");
         if (outcome == null)
             return (false, "HUB_COMMAND_UNAVAILABLE", "editor did not report a terminal event");
         if (!outcome.Success)

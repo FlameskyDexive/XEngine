@@ -48,6 +48,29 @@ public partial class ProjectsViewModel : ViewModelBase
 
     public IReadOnlyList<ProjectItemViewModel> VisibleItems { get; private set; } = [];
 
+    /// <summary>Finds a project item across the full list (ignoring active search/status filters).</summary>
+    internal ProjectItemViewModel? FindItemByPath(string path)
+    {
+        foreach (ProjectItemViewModel item in _allItems)
+        {
+            if (ProjectPath.SamePath(item.Path, path))
+                return item;
+        }
+        return null;
+    }
+
+    /// <summary>Clears active filters if needed so a newly created/imported project is visible.</summary>
+    internal void EnsureVisibleInList(string path)
+    {
+        foreach (ProjectItemViewModel item in VisibleItems)
+        {
+            if (ProjectPath.SamePath(item.Path, path))
+                return;
+        }
+        SearchText = "";
+        StatusFilterIndex = 0;
+    }
+
     [ObservableProperty]
     private string _searchText = "";
 

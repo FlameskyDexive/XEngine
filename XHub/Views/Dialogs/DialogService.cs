@@ -71,13 +71,41 @@ public sealed class DialogService : IDialogService
         if (owner == null) return null;
 
         var vm = new NewProjectViewModel(creator, library, installations, template, this);
+        return await ShowNewProjectWizardOnOwnerAsync(owner, vm);
+    }
+
+    internal static async Task<Models.ProjectRecord?> ShowNewProjectWizardOnOwnerAsync(
+        Window owner, NewProjectViewModel vm)
+    {
         var wizard = new NewProjectWindow { DataContext = vm };
-        // Cancel closes natively (IsCancel); the create path only resolves Completion — close the
-        // window here so the modal returns and the post-creation launch/nav flow can proceed.
+        bool closed = false;
+        wizard.Closed += (_, _) =>
+        {
+            closed = true;
+            vm.CancelOnClose();
+        };
+
+        // CancelCommand and CreateAsync both resolve Completion; close the window when that
+        // happens while still open so ShowDialog returns promptly. Closing via titlebar X / Alt+F4
+        // fires Closed above, ensuring Completion always resolves and the caller never deadlocks.
         _ = vm.Completion.ContinueWith(
-            (_, w) => Avalonia.Threading.Dispatcher.UIThread.Post(() => ((Window)w!).Close()),
-            wizard);
-        await wizard.ShowDialog(owner);
+            (_, w) => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (!closed)
+                    ((Window)w!).Close();
+            }),
+            wizard,
+            TaskContinuationOptions.ExecuteSynchronously);
+
+        try
+        {
+            await wizard.ShowDialog(owner);
+        }
+        finally
+        {
+            vm.CancelOnClose();
+        }
+
         return await vm.Completion;
     }
 
@@ -86,8 +114,9 @@ public sealed class DialogService : IDialogService
         Window? owner = OwnerWindow();
         if (owner == null) return;
 
-        var vm = new ModulesViewModel(installation, this);
+        using var vm = new ModulesViewModel(installation, this);
         var dialog = new ModulesWindow { DataContext = vm };
+        dialog.Closed += (_, _) => vm.Dispose();
 
         // Automation seam (--modules --screenshot): capture the dialog itself, then quit.
         if (Program.Options?.Modules == true && !string.IsNullOrWhiteSpace(Program.Options.ScreenshotPath))
