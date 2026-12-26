@@ -151,6 +151,8 @@ public static class Program
 
     public static string? BuildPipelineId { get; private set; }
 
+    public static DesktopGraphicsBackends? DesktopGraphicsBackendsOverride { get; private set; }
+
     public static WebSubTarget? WebSubTargetOverride { get; private set; }
 
     public static WebOutputMode? WebOutputModeOverride { get; private set; }
@@ -365,6 +367,9 @@ public static class Program
                 WebSubTargetOverride = inferred;
         }, 1,
             "Selects the build pipeline (desktop, android, ios, harmonyos, web, wechat, or douyin)"),
+
+        (["--graphics-backends"], (args) => DesktopGraphicsBackendsOverride = ParseDesktopGraphicsBackends(args[0]), 1,
+            "Overrides DesktopBuildProfile.GraphicsBackends during --buildmode (comma-separated: auto|vulkan|d3d12|d3d11|metal|opengl|webgpu)"),
 
         (["--web-subtarget"], (args) => WebSubTargetOverride = ParseWebSubTarget(args[0]), 1,
             "Overrides WebBuildProfile.SubTarget during --buildmode (browser|wechat|douyin)"),
@@ -643,6 +648,7 @@ public static class Program
         }
         if (!BuildMode &&
             (!string.IsNullOrWhiteSpace(BuildPipelineId) || !string.IsNullOrWhiteSpace(BuildProfileToken) ||
+             DesktopGraphicsBackendsOverride.HasValue ||
              BuildAndRun || WebSubTargetOverride.HasValue || WebOutputModeOverride.HasValue ||
              HarmonyOSBuildOutputMode.HasValue ||
              !string.IsNullOrWhiteSpace(HarmonyOSBuildLockPath) || !string.IsNullOrWhiteSpace(HarmonyOSDeviceId) ||
@@ -658,6 +664,15 @@ public static class Program
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(editorSettings);
         ApplyBuildProfileSelection(settings);
+
+        if (DesktopGraphicsBackendsOverride.HasValue)
+        {
+            if (!string.Equals(settings.ActivePipelineId, "xengine.desktop", StringComparison.Ordinal))
+                throw new InvalidOperationException("--graphics-backends requires the xengine.desktop pipeline.");
+            DesktopBuildProfile desktopProfile = settings.GetProfile<DesktopBuildProfile>(typeof(DesktopBuildPipeline));
+            desktopProfile.GraphicsBackends = BuildFeatureDetector.FilterDesktopBackends(
+                DesktopGraphicsBackendsOverride.Value, desktopProfile.Platform);
+        }
 
         if (WebSubTargetOverride.HasValue || WebOutputModeOverride.HasValue)
         {
@@ -762,6 +777,55 @@ public static class Program
         if (!Runtime.RHI.GraphicsBackendSelection.TryParseName(name, out Runtime.RHI.GraphicsBackend backend))
             throw new Exception($"Unknown graphics backend '{name}'");
         Runtime.RHI.GraphicsBackendSelection.Preferred = backend;
+    }
+
+    internal static DesktopGraphicsBackends ParseDesktopGraphicsBackends(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            throw new Exception("--graphics-backends requires a non-empty value.");
+        DesktopGraphicsBackends result = DesktopGraphicsBackends.Auto;
+        string[] parts = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+            throw new Exception("--graphics-backends requires at least one backend name.");
+        for (int i = 0; i < parts.Length; i++)
+        {
+            switch (parts[i].ToLowerInvariant())
+            {
+                case "auto":
+                    return DesktopGraphicsBackends.Auto;
+                case "vk":
+                case "vulkan":
+                    result |= DesktopGraphicsBackends.Vulkan;
+                    break;
+                case "d3d12":
+                case "dx12":
+                case "direct3d12":
+                case "directx12":
+                    result |= DesktopGraphicsBackends.Direct3D12;
+                    break;
+                case "d3d11":
+                case "dx11":
+                case "direct3d11":
+                case "directx11":
+                    result |= DesktopGraphicsBackends.Direct3D11;
+                    break;
+                case "mtl":
+                case "metal":
+                    result |= DesktopGraphicsBackends.Metal;
+                    break;
+                case "gl":
+                case "opengl":
+                    result |= DesktopGraphicsBackends.OpenGL;
+                    break;
+                case "wgpu":
+                case "webgpu":
+                    result |= DesktopGraphicsBackends.WebGPU;
+                    break;
+                default:
+                    throw new Exception($"Unknown desktop graphics backend '{parts[i]}' in --graphics-backends.");
+            }
+        }
+        return result;
     }
 
     private static string NormalizeBuildPipelineId(string value) => value.ToLowerInvariant() switch

@@ -101,7 +101,7 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
     internal static readonly string[] ThemeLabels = ["XEngine Dark", "XEngine Light"];
     private static readonly string[] s_fontModeLabels = ["Pixel-Grid (Crisp <= 28px)", "Signed Distance Field (SDF)"];
     private static readonly string[] s_thumbOptions = ["32", "64", "128"];
-    private static readonly string[] s_backendValues = ["auto", "metal", "opengl", "vulkan", "d3d12", "null"];
+    private static readonly string[] s_backendValues = ["auto", "metal", "opengl", "vulkan", "d3d12", "d3d11", "null"];
     private static readonly string[] s_editorValues =
     [
         ExternalCodeEditor.Auto, ExternalCodeEditor.SystemDefault, ExternalCodeEditor.VsCode,
@@ -126,7 +126,7 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
         "hierarchy", "icons", "backend", "graphics", "external editor", "path",
         "arguments", "args", "maintenance", "cache",
         "100%", "110%", "125%", "150%", "32", "64", "128",
-        "Metal", "OpenGL", "Vulkan", "Direct3D12", "Null (headless)",
+        "Metal", "OpenGL", "Vulkan", "Direct3D12", "Direct3D11", "d3d11", "Null (headless)",
         "Visual Studio Code", "Rider", "Visual Studio"
     ];
     private static readonly string[] s_colorTerms =
@@ -138,7 +138,7 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
     [
         "external", "tools", "code editor", "script editor", "vscode", "visual studio",
         "rider", "path", "arguments", "args", "graphics", "backend",
-        "vulkan", "direct3d12", "d3d12", "opengl", "metal"
+        "vulkan", "direct3d12", "d3d12", "direct3d11", "d3d11", "opengl", "metal"
     ];
     private static readonly string[] s_giTerms =
     [
@@ -160,7 +160,7 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
     private string[] _compactLabelArray = Array.Empty<string>();
     private string? _cachedLocale;
     private readonly string[] _hierarchyIconModes = new string[3];
-    private readonly string[] _backendOptions = new string[6];
+    private readonly string[] _backendOptions = new string[7];
     private readonly string[] _editorOptions = new string[6];
 
     private void EnsureLocalizedOptions()
@@ -176,7 +176,8 @@ public class PreferencesPanel : DockPanel, IScriptReloadCleanup
         _backendOptions[2] = "OpenGL";
         _backendOptions[3] = "Vulkan";
         _backendOptions[4] = "Direct3D12";
-        _backendOptions[5] = "Null (headless)";
+        _backendOptions[5] = "Direct3D11";
+        _backendOptions[6] = "Null (headless)";
         _editorOptions[0] = Loc.Get("pref.auto");
         _editorOptions[1] = Loc.Get("pref.system_default");
         _editorOptions[2] = "Visual Studio Code";

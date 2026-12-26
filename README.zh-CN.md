@@ -12,7 +12,7 @@
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
-[![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-图形与渲染)
+[![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20D3D11%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-图形与渲染)
 
 🎉 **V1.2.1f3 —— MIT 协议正式开源，第三个正式版本。**
 
@@ -73,7 +73,7 @@ public class Spinner : MonoBehaviour
   `cli/skills/` 内置 47 份创作技能文档。
 - 📝 **文本优先的资产** —— `.scene`、`.prefab`、`.shadergraph`、`.vfx`、`.timeline`、
   `.volumeprofile` 全部是可 diff 的文本；合并冲突可读，Agent 可精准打补丁。
-- 🎨 **一套 RHI，六个后端** —— D3D12 · Vulkan · OpenGL · Metal · WebGPU · WebGL2 共享同一抽象层，
+- 🎨 **一套 RHI，七个后端** —— D3D12 · D3D11 · Vulkan · OpenGL · Metal · WebGPU · WebGL2 共享同一抽象层，
   配套 Standard Render Pipeline（Forward+、STP、SSGI、DDGI / SurfaceCache 实时 GI、Virtual Geometry、Shader Graph）。
 - ⚡ **实测驱动的性能** —— 零分配 `XTask` 异步、在编译期捕获热路径分配与误用的 Roslyn 分析器
   （PR0001–PR0011）、性能基准工程、字节级截图回归。
@@ -101,7 +101,7 @@ public class Spinner : MonoBehaviour
 
 | 平台 | 状态 | 说明 |
 |---|---|---|
-| **Windows** | ✅ 已发布 | `.exe` 安装包与 `.zip`；编辑器与播放器（D3D12 / Vulkan / OpenGL；`wgpu_native` 仅含 `win-x64`） |
+| **Windows** | ✅ 已发布 | `.exe` 安装包与 `.zip`；编辑器与播放器（D3D12 / D3D11 / Vulkan / OpenGL；`wgpu_native` 仅含 `win-x64`） |
 | **Linux** | ✅ 已发布 | 编辑器 `.zip` 与播放器（Vulkan / OpenGL）；`linux-arm64` 暂缺 FFmpeg |
 | **macOS** | ✅ 已发布 | 编辑器 `.app.zip`（未签名，首次运行需解除 Gatekeeper 隔离属性）；播放器与 Metal 后端接入中 |
 | **Android** | ✅ 已发布 | 编辑器内置预构建 Runtime 载荷（支持 `ExportProject` 与直出 APK / AAB，CoreCLR & NativeAOT）及 `--build-and-run`（Vulkan）；macOS 宿主打包 APK 链路已实现（待 Mac 真机验证） |
@@ -110,7 +110,7 @@ public class Spinner : MonoBehaviour
 | **iOS** | 🔧 进行中 | 构建管线骨架就绪；等待 Metal 后端 |
 | **WASM（独立）** | ⬜ 规划中 | 依赖 WebGPU 后端 |
 
-在桌面构建配置中，**图形后端** 同时适用于 CoreCLR 和 NativeAOT。Windows 可选 Vulkan 或 Direct3D 12，
+在桌面构建配置中，**图形后端** 同时适用于 CoreCLR 和 NativeAOT。Windows 可选 Vulkan、Direct3D 12、Direct3D 11 以及兼容回退组合（Vulkan + D3D11、D3D12 + D3D11），
 Linux 使用 Vulkan，macOS 可选 Metal 或 Vulkan。选择 **自动检测** 时，macOS 在有 Metal 编译器的情况下
 使用 Metal，其余情况使用 Vulkan。如果既找不到匹配的预编译运行库，也找不到引擎源码，构建日志会提示
 播放器将使用编辑器的完整运行库，可能包含额外的图形后端。
@@ -141,7 +141,7 @@ XEngine.sln                            # 缩略图 —— 打开可见完整工�
 
 **官方文档** —— 使用指南、编辑器手册与 API 参考见 <https://flameskydexive.github.io/XEngine/>。
 
-- [.NET 11 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) 与支持 Vulkan、D3D12 或
+- [.NET 11 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) 与支持 Vulkan、D3D12、D3D11 或
   OpenGL 4.1+ 的 GPU（IDE：Visual Studio 17.8+、VS Code 或 Rider）
 
 ```bash
@@ -198,7 +198,7 @@ Linux `.zip` 与 macOS `.app.zip` 编辑器，并内置 Android 预构建 Runtim
 - 设计参考：XEngine 的 AssetBundle 系统与资源管理层参考了以下项目的**设计**（非源码或类型命名），
   并依据 MIT 协议独立重新实现：[YooAsset](https://github.com/tuyoogame/YooAsset)（Apache 2.0）。
 
-主要依赖：Silk.NET、Vortice.Direct3D12、Jitter Physics 2、Box2D.NET、Magick.NET、Slang、
+主要依赖：Silk.NET、Vortice.Direct3D12、Vortice.Direct3D11、Jitter Physics 2、Box2D.NET、Magick.NET、Slang、
 K4os.Compression.LZ4、DotRecast、spine-csharp。完整声明见
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 

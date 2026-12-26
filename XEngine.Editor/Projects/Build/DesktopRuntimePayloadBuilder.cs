@@ -33,9 +33,10 @@ internal static class DesktopRuntimePayloadBuilder
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(runtimeIdentifier);
 
-        var tags = new List<string>(5);
+        var tags = new List<string>(6);
         if (backends.HasFlag(DesktopGraphicsBackends.Vulkan)) tags.Add("vk");
         if (backends.HasFlag(DesktopGraphicsBackends.Direct3D12)) tags.Add("d3d12");
+        if (backends.HasFlag(DesktopGraphicsBackends.Direct3D11)) tags.Add("d3d11");
         if (backends.HasFlag(DesktopGraphicsBackends.OpenGL)) tags.Add("gl");
         if (backends.HasFlag(DesktopGraphicsBackends.Metal)) tags.Add("mtl");
         if (backends.HasFlag(DesktopGraphicsBackends.WebGPU)) tags.Add("wgpu");
@@ -93,6 +94,7 @@ internal static class DesktopRuntimePayloadBuilder
             "-p:IsPlayerRuntimeBuild=true",
             "-p:XEngineIncludeVulkan=" + BoolLiteral(backends.HasFlag(DesktopGraphicsBackends.Vulkan)),
             "-p:XEngineIncludeD3D12=" + BoolLiteral(backends.HasFlag(DesktopGraphicsBackends.Direct3D12)),
+            "-p:XEngineIncludeD3D11=" + BoolLiteral(backends.HasFlag(DesktopGraphicsBackends.Direct3D11)),
             "-p:XEngineIncludeOpenGL=" + BoolLiteral(backends.HasFlag(DesktopGraphicsBackends.OpenGL)),
             "-p:XEngineIncludeMetal=" + BoolLiteral(backends.HasFlag(DesktopGraphicsBackends.Metal)),
             "-p:XEngineIncludeWebGPU=" + BoolLiteral(backends.HasFlag(DesktopGraphicsBackends.WebGPU)),

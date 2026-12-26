@@ -12,7 +12,7 @@
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
-[![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-graphics--rendering)
+[![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20D3D11%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-graphics--rendering)
 
 🎉 **V1.2.1f3 — officially open source under MIT.** Third official release.
 
@@ -76,7 +76,7 @@ across 4,200 C# files and 38 built-in packages. Full module inventory: **[docs/f
 - 📝 **Text-first assets** — `.scene`, `.prefab`, `.shadergraph`, `.vfx`, `.timeline`,
   `.volumeprofile` are all diffable text; merge conflicts are readable and agents can patch
   surgically.
-- 🎨 **One RHI, six backends** — D3D12 · Vulkan · OpenGL · Metal · WebGPU · WebGL2 behind a single
+- 🎨 **One RHI, seven backends** — D3D12 · D3D11 · Vulkan · OpenGL · Metal · WebGPU · WebGL2 behind a single
   abstraction, with the Standard Render Pipeline (Forward+, STP, SSGI, DDGI / SurfaceCache realtime GI,
   Virtual Geometry, Shader Graph).
 - ⚡ **Measured performance** — zero-allocation `XTask` async, Roslyn analyzers (PR0001–PR0011)
@@ -106,7 +106,7 @@ across 4,200 C# files and 38 built-in packages. Full module inventory: **[docs/f
 
 | Platform | Status | Notes |
 |---|---|---|
-| **Windows** | ✅ Shipping | `.exe` installer and `.zip`; editor and player (D3D12 / Vulkan / OpenGL; `wgpu_native` ships on `win-x64`) |
+| **Windows** | ✅ Shipping | `.exe` installer and `.zip`; editor and player (D3D12 / D3D11 / Vulkan / OpenGL; `wgpu_native` ships on `win-x64`) |
 | **Linux** | ✅ Shipping | Editor `.zip` and player (Vulkan / OpenGL); `linux-arm64` omits FFmpeg |
 | **macOS** | ✅ Shipping | Editor `.app.zip` (unsigned — clear Gatekeeper quarantine on first launch); player & Metal backend in bring-up |
 | **Android** | ✅ Shipping | Prebuilt Runtime payloads ship with the editor (`ExportProject` + direct APK / AAB, CoreCLR & NativeAOT) and `--build-and-run` with Vulkan; macOS host APK pipeline implemented (device validation pending on Mac) |
@@ -116,7 +116,7 @@ across 4,200 C# files and 38 built-in packages. Full module inventory: **[docs/f
 | **WASM (standalone)** | ⬜ Planned | Depends on the WebGPU backend |
 
 In a desktop build profile, **Graphics Backend** selects the Player renderer for both CoreCLR and NativeAOT.
-Windows offers Vulkan and Direct3D 12, Linux uses Vulkan, and macOS offers Metal and Vulkan.
+Windows offers Vulkan, Direct3D 12, Direct3D 11, and compatibility fallback bundles (Vulkan + D3D11, D3D12 + D3D11); Linux uses Vulkan, and macOS offers Metal and Vulkan.
 **Auto Detect** uses Metal on macOS when the Metal compiler is available and Vulkan otherwise.
 If a build has neither a matching prebuilt Player runtime nor engine sources, the build log warns that
 the Player will use the full editor runtime and may include extra backends.
@@ -210,7 +210,7 @@ analyzer rule or widen an allow-list without benchmark evidence and matching tes
   reimplemented under MIT with reference to the **design** (not the source or type names) of
   [YooAsset](https://github.com/tuyoogame/YooAsset) (Apache 2.0).
 
-Key dependencies: Silk.NET, Vortice.Direct3D12, Jitter Physics 2, Box2D.NET, Magick.NET, Slang,
+Key dependencies: Silk.NET, Vortice.Direct3D12, Vortice.Direct3D11, Jitter Physics 2, Box2D.NET, Magick.NET, Slang,
 K4os.Compression.LZ4, DotRecast, spine-csharp. Full notices:
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 

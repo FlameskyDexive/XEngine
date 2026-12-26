@@ -164,7 +164,8 @@ public class DesktopBuildPipeline : BuildPipeline
                     + "Install Xcode 16+ for Metal artifacts.", Runtime.LogSeverity.Warning);
 
             DesktopGraphicsBackends targetBackends = BuildFeatureDetector.ResolveDesktopBackends(desktopProfile, hasMetalCompiler);
-            GraphicsBackend primaryBackend = BuildFeatureDetector.ResolvePrimaryDesktopBackend(targetBackends, desktopProfile.Platform);
+            GraphicsBackend[] backendFallbackOrder = BuildFeatureDetector.ResolveDesktopBackendFallbackOrder(targetBackends, desktopProfile.Platform);
+            GraphicsBackend primaryBackend = backendFallbackOrder[0];
             bool includeVideoCodecs = BuildFeatureDetector.ShouldIncludeVideoCodecs(
                 desktopProfile.VideoCodecs,
                 collection.AllAssets,
@@ -178,16 +179,17 @@ public class DesktopBuildPipeline : BuildPipeline
 
             bool packageVulkan = targetBackends.HasFlag(DesktopGraphicsBackends.Vulkan);
             bool packageD3D12 = desktopProfile.Platform == BuildTarget.Windows && targetBackends.HasFlag(DesktopGraphicsBackends.Direct3D12);
+            bool packageD3D11 = desktopProfile.Platform == BuildTarget.Windows && targetBackends.HasFlag(DesktopGraphicsBackends.Direct3D11);
             bool packageMetal = desktopProfile.Platform == BuildTarget.MacOS && hasMetalCompiler && targetBackends.HasFlag(DesktopGraphicsBackends.Metal);
 
-            VulkanShaderVariantCollection? runtimeVariants = (packageVulkan || packageD3D12)
+            VulkanShaderVariantCollection? runtimeVariants = (packageVulkan || packageD3D12 || packageD3D11)
                 ? VulkanShaderVariantCollector.CollectForBuild(collection.AllAssets)
                 : null;
             VulkanShaderVariantCollection? metalRuntimeVariants = packageMetal
                 ? MetalShaderVariantCollector.CollectForBuild(collection.AllAssets)
                 : null;
 
-            int backendMultiplier = (packageVulkan ? 1 : 0) + (packageD3D12 ? 1 : 0);
+            int backendMultiplier = (packageVulkan ? 1 : 0) + (packageD3D12 ? 1 : 0) + (packageD3D11 ? 1 : 0);
             var runtimeSelections = new List<ShaderArtifactBuildSelection>(
                 (runtimeVariants?.Descriptors.Count ?? 0) * backendMultiplier + (metalRuntimeVariants?.Descriptors.Count ?? 0));
             if (runtimeVariants != null)
@@ -200,6 +202,9 @@ public class DesktopBuildPipeline : BuildPipeline
                     if (packageD3D12)
                         runtimeSelections.Add(new(variant.ShaderAssetGuid, variant.PassName,
                             GraphicsBackend.Direct3D12, variant.CanonicalKeywordSet));
+                    if (packageD3D11)
+                        runtimeSelections.Add(new(variant.ShaderAssetGuid, variant.PassName,
+                            GraphicsBackend.Direct3D11, variant.CanonicalKeywordSet));
                 }
             }
             if (metalRuntimeVariants != null)
@@ -293,7 +298,7 @@ public class DesktopBuildPipeline : BuildPipeline
             }
 
             GeneratePlayerSource(project, settings, desktopProfile, defaultScene, buildTempDir,
-                buildAssemblies.Select(b => b.Name).ToList(), options.PackagingMode, primaryBackend);
+                buildAssemblies.Select(b => b.Name).ToList(), options.PackagingMode, backendFallbackOrder);
             GeneratePlayerCsproj(project, settings, desktopProfile, buildTempDir, embeddedAssetPaths, context,
                 targetBackends, includeVideoCodecs, stripDebugSymbols, buildAssemblies, emitPlayerRoots, runtimePayloadDir);
             progress?.Log("Generated player source and project.");
@@ -501,7 +506,7 @@ public class DesktopBuildPipeline : BuildPipeline
 
     private void GeneratePlayerSource(Project project, BuildSettings settings, DesktopBuildProfile desktopProfile,
         Guid defaultSceneGuid, string outputDir, List<string> gameAssemblyNames, AssetPackagingMode packagingMode,
-        GraphicsBackend primaryBackend)
+        GraphicsBackend[] backendFallbackOrder)
     {
         GeneralSettings? general = null;
         try { general = EditorRegistries.GetSettings<GeneralSettings>(); } catch { }
@@ -511,6 +516,9 @@ public class DesktopBuildPipeline : BuildPipeline
 
         // C# array literal of user game assemblies to load at startup (dependency order).
         string gameAssembliesLiteral = string.Join(", ", gameAssemblyNames.Select(n => $"\"{n}\""));
+        string backendInitCode = backendFallbackOrder.Length <= 1
+            ? $"XEngine.Runtime.RHI.GraphicsBackendSelection.Preferred = XEngine.Runtime.RHI.GraphicsBackend.{(backendFallbackOrder.Length == 1 ? backendFallbackOrder[0] : GraphicsBackend.Vulkan)};"
+            : $"XEngine.Runtime.RHI.GraphicsBackendSelection.AutoCandidatesOverride = new[] {{ {string.Join(", ", backendFallbackOrder.Select(b => $"XEngine.Runtime.RHI.GraphicsBackend.{b}"))} }};";
 
         string assetBackendInitialization = packagingMode == AssetPackagingMode.AssetBundle
             ? $$"""
@@ -572,7 +580,7 @@ public class DesktopBuildPipeline : BuildPipeline
             var __args = Environment.GetCommandLineArgs();
             if (XEngine.Runtime.RHI.GraphicsBackendSelection.Parse(__args) == XEngine.Runtime.RHI.GraphicsBackend.Auto)
             {
-                XEngine.Runtime.RHI.GraphicsBackendSelection.Preferred = XEngine.Runtime.RHI.GraphicsBackend.{{primaryBackend}};
+                {{backendInitCode}}
             }
             XEngine.Runtime.RHI.Shaders.ShaderArtifactRuntimeLibrary.Configure(
                 XEngine.Runtime.AssetPackagingMode.{{packagingMode}},
@@ -1091,10 +1099,19 @@ public class DesktopBuildPipeline : BuildPipeline
         sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"'%(Filename)' == 'Origami' Or '%(Filename)' == 'Photonic' Or '%(Filename)' == 'Rosetta'\" />");
         if (!includeVideoCodecs)
             sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"'%(Filename)' == 'FFmpeg.AutoGen'\" />");
-        if (!targetBackends.HasFlag(DesktopGraphicsBackends.Direct3D12))
+        bool includeD3D12 = targetBackends.HasFlag(DesktopGraphicsBackends.Direct3D12);
+        bool includeD3D11 = targetBackends.HasFlag(DesktopGraphicsBackends.Direct3D11);
+        if (!includeD3D12 && !includeD3D11)
         {
             sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"$([System.String]::Copy('%(Filename)').StartsWith('Vortice.', System.StringComparison.OrdinalIgnoreCase))\" />");
             sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"$([System.String]::Copy('%(Filename)').StartsWith('SharpGen.Runtime', System.StringComparison.OrdinalIgnoreCase))\" />");
+        }
+        else
+        {
+            if (!includeD3D12)
+                sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"$([System.String]::Copy('%(Filename)').StartsWith('Vortice.Direct3D12', System.StringComparison.OrdinalIgnoreCase))\" />");
+            if (!includeD3D11)
+                sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"$([System.String]::Copy('%(Filename)').StartsWith('Vortice.Direct3D11', System.StringComparison.OrdinalIgnoreCase))\" />");
         }
         if (!targetBackends.HasFlag(DesktopGraphicsBackends.OpenGL))
             sb.AppendLine("      <ResolvedFileToPublish Remove=\"@(ResolvedFileToPublish)\" Condition=\"$([System.String]::Copy('%(Filename)').StartsWith('Silk.NET.OpenGL', System.StringComparison.OrdinalIgnoreCase))\" />");
@@ -1281,8 +1298,19 @@ public class DesktopBuildPipeline : BuildPipeline
                     shouldRemove = true;
                 }
                 else if (!backends.HasFlag(DesktopGraphicsBackends.Direct3D12) &&
+                    !backends.HasFlag(DesktopGraphicsBackends.Direct3D11) &&
                     (asmName.StartsWith("Vortice.", StringComparison.OrdinalIgnoreCase) ||
                      asmName.StartsWith("SharpGen.Runtime", StringComparison.OrdinalIgnoreCase)))
+                {
+                    shouldRemove = true;
+                }
+                else if (!backends.HasFlag(DesktopGraphicsBackends.Direct3D12) &&
+                    asmName.StartsWith("Vortice.Direct3D12", StringComparison.OrdinalIgnoreCase))
+                {
+                    shouldRemove = true;
+                }
+                else if (!backends.HasFlag(DesktopGraphicsBackends.Direct3D11) &&
+                    asmName.StartsWith("Vortice.Direct3D11", StringComparison.OrdinalIgnoreCase))
                 {
                     shouldRemove = true;
                 }

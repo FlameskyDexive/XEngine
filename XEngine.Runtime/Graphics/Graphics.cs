@@ -440,22 +440,69 @@ public static unsafe class Graphics
         if (Device != null)
             return;
 
-        GraphicsBackend backend = GraphicsBackendSelection.Preferred
+        GraphicsBackend requested = GraphicsBackendSelection.Preferred
             ?? GraphicsBackendSelection.Parse(Environment.GetCommandLineArgs());
 
-        backend = GraphicsBackendSelection.ResolveWindowedAuto(backend);
-
-        IGraphicsDevice created = GraphicsDeviceFactory.Create(new GraphicsDeviceOptions
+        bool vsync = Window.InternalWindow?.VSync ?? true;
+        IGraphicsDevice created;
+        if (requested == GraphicsBackend.Auto)
         {
-            Backend = backend,
-            Debug = debug,
-            EnableValidation = debug,
-            VSync = Window.InternalWindow?.VSync ?? true,
-        });
+            created = CreateWindowedAutoDevice(debug, vsync);
+        }
+        else
+        {
+            created = GraphicsDeviceFactory.Create(new GraphicsDeviceOptions
+            {
+                Backend = requested,
+                Debug = debug,
+                EnableValidation = debug,
+                VSync = vsync,
+            });
+        }
 
         Device = ShouldRunOnRenderThread(created)
             ? new RenderThreadGraphicsDevice(created)
             : created;
+    }
+
+    private static IGraphicsDevice CreateWindowedAutoDevice(bool debug, bool vsync)
+    {
+        GraphicsBackend[] candidates = GraphicsBackendSelection.ResolveWindowedAutoCandidates();
+        Exception? lastError = null;
+        bool hasWindowWithoutGlContext = Window.InternalWindow != null && Window.InternalWindow.GLContext == null;
+
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            GraphicsBackend candidate = candidates[i];
+            if (candidate == GraphicsBackend.OpenGL && hasWindowWithoutGlContext)
+                continue;
+            try
+            {
+                return GraphicsDeviceFactory.Create(new GraphicsDeviceOptions
+                {
+                    Backend = candidate,
+                    Debug = debug,
+                    EnableValidation = debug,
+                    VSync = vsync,
+                });
+            }
+            catch (Exception ex)
+            {
+                lastError = ex;
+                Debug.LogWarning($"Graphics backend {candidate} unavailable during Auto fallback: {ex.Message}");
+            }
+        }
+
+        if (lastError != null)
+            throw lastError;
+
+        return GraphicsDeviceFactory.Create(new GraphicsDeviceOptions
+        {
+            Backend = GraphicsBackend.Auto,
+            Debug = debug,
+            EnableValidation = debug,
+            VSync = vsync,
+        });
     }
 
     /// <summary>

@@ -32,7 +32,14 @@ public class DesktopBuildProfile : PlatformBuildProfile
     // combinations are preserved until the user explicitly chooses a different backend.
     private static readonly BuildTarget[] DesktopTargets = [BuildTarget.Windows, BuildTarget.Linux, BuildTarget.MacOS];
     private static readonly DesktopGraphicsBackends[] WindowsBackends =
-        [DesktopGraphicsBackends.Auto, DesktopGraphicsBackends.Vulkan, DesktopGraphicsBackends.Direct3D12];
+    [
+        DesktopGraphicsBackends.Auto,
+        DesktopGraphicsBackends.Vulkan,
+        DesktopGraphicsBackends.Direct3D12,
+        DesktopGraphicsBackends.Direct3D11,
+        DesktopGraphicsBackends.Vulkan | DesktopGraphicsBackends.Direct3D11,
+        DesktopGraphicsBackends.Direct3D12 | DesktopGraphicsBackends.Direct3D11,
+    ];
     private static readonly DesktopGraphicsBackends[] MacBackends =
         [DesktopGraphicsBackends.Auto, DesktopGraphicsBackends.Metal, DesktopGraphicsBackends.Vulkan];
     private static readonly DesktopGraphicsBackends[] LinuxBackends =
@@ -49,6 +56,9 @@ public class DesktopBuildProfile : PlatformBuildProfile
     {
         DesktopGraphicsBackends.Auto => XEngine.Rosetta.Loc.Get("pref.auto"),
         DesktopGraphicsBackends.Direct3D12 => "Direct3D 12",
+        DesktopGraphicsBackends.Direct3D11 => "Direct3D 11",
+        DesktopGraphicsBackends.Vulkan | DesktopGraphicsBackends.Direct3D11 => "Vulkan + Direct3D 11 (Compat)",
+        DesktopGraphicsBackends.Direct3D12 | DesktopGraphicsBackends.Direct3D11 => "Direct3D 12 + Direct3D 11 (Compat)",
         DesktopGraphicsBackends.Vulkan => "Vulkan",
         DesktopGraphicsBackends.Metal => "Metal",
         _ => backend.ToString(),
