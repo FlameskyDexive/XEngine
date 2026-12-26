@@ -29,11 +29,12 @@ internal static class SurfaceCacheGpu
 
     /// <summary>
     /// True when the active backend supports both Compute Shaders and SLANG StructuredBuffer reads
-    /// in the SurfaceCacheComposite fragment shader (Vulkan, Direct3D12, Metal, WebGPU).
+    /// in the SurfaceCacheComposite fragment shader (Vulkan, Direct3D12, Direct3D11, Metal, WebGPU).
     /// </summary>
     internal static bool IsGpuRayTracingSupported =>
         IsSupported && Graphics.BackendDevice?.Backend is
-            GraphicsBackend.Vulkan or GraphicsBackend.Direct3D12 or GraphicsBackend.Metal or GraphicsBackend.WebGPU;
+            GraphicsBackend.Vulkan or GraphicsBackend.Direct3D12 or GraphicsBackend.Direct3D11
+                or GraphicsBackend.Metal or GraphicsBackend.WebGPU;
 
     internal static bool TryGetUpdateVariant(out RHI.Shaders.ShaderVariant variant)
     {

@@ -437,6 +437,8 @@ public static class Window
                 ContextAPI.Vulkan, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(1, 2)),
             RHI.GraphicsBackend.Direct3D12 => new GraphicsAPI(
                 ContextAPI.None, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(12, 0)),
+            RHI.GraphicsBackend.Direct3D11 => new GraphicsAPI(
+                ContextAPI.None, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(11, 0)),
             _ => GraphicsAPI.None,
         };
     }

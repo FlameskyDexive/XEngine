@@ -10,6 +10,9 @@ using XEngine.Runtime.Backends.Metal;
 #if XENGINE_BACKEND_D3D12
 using XEngine.Runtime.Backends.D3D12;
 #endif
+#if XENGINE_BACKEND_D3D11
+using XEngine.Runtime.Backends.D3D11;
+#endif
 #if XENGINE_BACKEND_OPENGL
 using XEngine.Runtime.Backends.OpenGL;
 #endif
@@ -109,6 +112,11 @@ public static class GraphicsDeviceFactory
 #else
             GraphicsBackend.Direct3D12 => throw new PlatformNotSupportedException("Graphics backend Direct3D12 is not included in this player build."),
 #endif
+#if XENGINE_BACKEND_D3D11
+            GraphicsBackend.Direct3D11 => CreateD3D11(options),
+#else
+            GraphicsBackend.Direct3D11 => throw new PlatformNotSupportedException("Graphics backend Direct3D11 is not included in this player build."),
+#endif
             _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, "Unknown graphics backend."),
         };
 
@@ -136,6 +144,10 @@ public static class GraphicsDeviceFactory
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static IGraphicsDevice CreateD3D12(GraphicsDeviceOptions options) => new D3D12GraphicsDevice(options);
 #endif
+#if XENGINE_BACKEND_D3D11
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IGraphicsDevice CreateD3D11(GraphicsDeviceOptions options) => new D3D11GraphicsDevice(options);
+#endif
 
     private static GraphicsBackend[] AutoCandidates()
     {
@@ -154,6 +166,9 @@ public static class GraphicsDeviceFactory
 #endif
 #if XENGINE_BACKEND_VULKAN
                 GraphicsBackend.Vulkan,
+#endif
+#if XENGINE_BACKEND_D3D11
+                GraphicsBackend.Direct3D11,
 #endif
 #if XENGINE_BACKEND_OPENGL
                 GraphicsBackend.OpenGL,

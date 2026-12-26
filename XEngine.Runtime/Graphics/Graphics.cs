@@ -469,7 +469,7 @@ public static unsafe class Graphics
             return false;
         if (device is not IPresentationSurfaceLifecycle)
             return false;
-        return device.Backend is GraphicsBackend.Direct3D12 or GraphicsBackend.Vulkan
+        return device.Backend is GraphicsBackend.Direct3D12 or GraphicsBackend.Direct3D11 or GraphicsBackend.Vulkan
             || (OperatingSystem.IsMacOS() && device.Backend == GraphicsBackend.Metal);
     }
 
