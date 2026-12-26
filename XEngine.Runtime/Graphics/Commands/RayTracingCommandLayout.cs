@@ -41,6 +41,14 @@ internal static class RayTracingCommandLayout
                 pos += sizeof(ushort); // interned uniform name id
                 _ = objects[ReadU16(stream, ref pos)];
                 return true;
+            case CommandOpcode.CreateRayTracingPipeline:
+            case CommandOpcode.DisposeRayTracingPipeline:
+                _ = objects[ReadU16(stream, ref pos)];
+                return true;
+            case CommandOpcode.DispatchRays:
+                _ = objects[ReadU16(stream, ref pos)];
+                pos += sizeof(uint) * 4; // width, height, depth, missShaderIndex
+                return true;
             default:
                 return false;
         }

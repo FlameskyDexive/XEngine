@@ -985,6 +985,29 @@ internal sealed unsafe class D3D12CommandTranslator
                         _boundAccelerationStructures[name] = accelStruct;
                     break;
                 }
+                case CommandOpcode.CreateRayTracingPipeline:
+                {
+                    var rtPipe = (GraphicsRayTracingPipeline)objects[ReadU16(stream, ref pos)]!;
+                    CreateRayTracingPipeline(rtPipe);
+                    break;
+                }
+                case CommandOpcode.DisposeRayTracingPipeline:
+                {
+                    var rtPipe = (GraphicsRayTracingPipeline)objects[ReadU16(stream, ref pos)]!;
+                    DisposeRayTracingPipeline(rtPipe);
+                    break;
+                }
+                case CommandOpcode.DispatchRays:
+                {
+                    var rtPipe = (GraphicsRayTracingPipeline)objects[ReadU16(stream, ref pos)]!;
+                    uint w = ReadU32(stream, ref pos);
+                    uint h = ReadU32(stream, ref pos);
+                    uint d = ReadU32(stream, ref pos);
+                    uint missIdx = ReadU32(stream, ref pos);
+                    if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
+                    DispatchRays(list, rtPipe, w, h, d, missIdx);
+                    break;
+                }
                 case CommandOpcode.CreateBuffer:
                 {
                     var buf = (GraphicsBuffer)objects[ReadU16(stream, ref pos)]!;
@@ -1575,6 +1598,41 @@ internal sealed unsafe class D3D12CommandTranslator
         if (_device.AccelerationStructures.Remove(accelStruct.Handle, out D3D12AccelerationStructureResource? res))
             RetireResource(res.ResultBuffer);
         accelStruct.Handle = 0;
+    }
+
+    private void CreateRayTracingPipeline(GraphicsRayTracingPipeline pipeline)
+    {
+        if (!_device.Capabilities.SupportsRayTracingPipeline)
+            return;
+        uint handle = _device.AllocateHandle();
+        D3D12RayTracingPipelineResource res = D3D12RayTracingPipelineBuilder.Create(_device, pipeline.Description);
+        pipeline.Handle = handle;
+        _device.RayTracingPipelines[handle] = res;
+    }
+
+    private void DisposeRayTracingPipeline(GraphicsRayTracingPipeline pipeline)
+    {
+        if (pipeline.Handle == 0)
+            return;
+        if (_device.RayTracingPipelines.Remove(pipeline.Handle, out D3D12RayTracingPipelineResource? res))
+            res.Dispose();
+        pipeline.Handle = 0;
+    }
+
+    private void DispatchRays(
+        ID3D12GraphicsCommandList list,
+        GraphicsRayTracingPipeline pipeline,
+        uint width,
+        uint height,
+        uint depth,
+        uint missShaderIndex)
+    {
+        if (pipeline.Handle == 0 || !_device.RayTracingPipelines.TryGetValue(pipeline.Handle, out D3D12RayTracingPipelineResource? res))
+            return;
+        _lastPipelineState = null;
+        list.SetComputeRootSignature(res.Layout.RootSignature);
+        BindShaderResources(list, res.Layout, compute: true);
+        D3D12RayTracingPipelineBuilder.Dispatch(res, list, width, height, depth, missShaderIndex);
     }
 
     private void RetireResource(ID3D12Resource? resource)

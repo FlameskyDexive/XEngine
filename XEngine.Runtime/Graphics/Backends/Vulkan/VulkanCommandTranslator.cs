@@ -1073,6 +1073,29 @@ internal sealed unsafe class VulkanCommandTranslator
                     _descriptorDirty = true;
                     break;
                 }
+                case CommandOpcode.CreateRayTracingPipeline:
+                {
+                    var rtPipe = (GraphicsRayTracingPipeline)objects[ReadU16(stream, ref pos)]!;
+                    CreateRayTracingPipeline(rtPipe);
+                    break;
+                }
+                case CommandOpcode.DisposeRayTracingPipeline:
+                {
+                    var rtPipe = (GraphicsRayTracingPipeline)objects[ReadU16(stream, ref pos)]!;
+                    DisposeRayTracingPipeline(rtPipe);
+                    break;
+                }
+                case CommandOpcode.DispatchRays:
+                {
+                    var rtPipe = (GraphicsRayTracingPipeline)objects[ReadU16(stream, ref pos)]!;
+                    uint w = ReadU32(stream, ref pos);
+                    uint h = ReadU32(stream, ref pos);
+                    uint d = ReadU32(stream, ref pos);
+                    uint missIdx = ReadU32(stream, ref pos);
+                    if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
+                    DispatchRays(vkCmd, rtPipe, w, h, d, missIdx);
+                    break;
+                }
                 case CommandOpcode.CreateBuffer:
                 {
                     var buf = (GraphicsBuffer)objects[ReadU16(stream, ref pos)]!;
@@ -4490,13 +4513,51 @@ internal sealed unsafe class VulkanCommandTranslator
         }
     }
 
+    private void CreateRayTracingPipeline(GraphicsRayTracingPipeline pipeline)
+    {
+        if (!_device.SupportsRayTracingPipeline)
+            return;
+        uint handle = _device.AllocateHandle();
+        VkRayTracingPipelineResource res = VulkanRayTracingPipelineBuilder.Create(_device, pipeline.Description);
+        pipeline.Handle = handle;
+        _device.RayTracingPipelines[handle] = res;
+    }
+
+    private void DisposeRayTracingPipeline(GraphicsRayTracingPipeline pipeline)
+    {
+        if (pipeline.Handle == 0)
+            return;
+        if (_device.RayTracingPipelines.Remove(pipeline.Handle, out VkRayTracingPipelineResource? res))
+            VulkanRayTracingPipelineBuilder.Destroy(_device, res);
+        pipeline.Handle = 0;
+    }
+
+    private void DispatchRays(
+        VkCommandBuffer vkCmd,
+        GraphicsRayTracingPipeline pipeline,
+        uint width,
+        uint height,
+        uint depth,
+        uint missShaderIndex)
+    {
+        if (pipeline.Handle == 0 || !_device.RayTracingPipelines.TryGetValue(pipeline.Handle, out VkRayTracingPipelineResource? res))
+            return;
+
+        EndRenderPassIfNeeded(vkCmd);
+        _lastBoundPipeline = default;
+        _descriptorDirty = true;
+        _device.Vk.CmdBindPipeline(vkCmd, PipelineBindPoint.RayTracingKhr, res.Pipeline);
+        BindDescriptorSetIfNeeded(vkCmd, res.Layout, shader: null, PipelineBindPoint.RayTracingKhr);
+        VulkanRayTracingPipelineBuilder.Dispatch(_device, vkCmd, res, width, height, depth, missShaderIndex);
+    }
+
     private void BindDescriptorSetIfNeeded(
         VkCommandBuffer vkCmd,
         VkShaderLayoutResource layout,
         ShaderVariant? shader,
         PipelineBindPoint bindPoint)
     {
-        ShaderBindingLayout bindingLayout = shader?.Bytecode?.BindingLayout ?? new ShaderBindingLayout();
+        ShaderBindingLayout bindingLayout = shader?.Bytecode?.BindingLayout ?? layout.BindingLayout;
         EnsureGlobalUniformsBuffer(bindingLayout.Buffers);
         EnsureObjectUniformsBuffer(bindingLayout.Buffers);
         EnsureStandardLightingBuffer(bindingLayout.Buffers);
@@ -5958,15 +6019,19 @@ internal sealed unsafe class VulkanCommandTranslator
             throw new InvalidOperationException($"Vulkan draw requires texture '{name}'.");
         if (!_device.Images.TryGetValue(texture.Handle, out VkImageResource? resource))
             throw new InvalidOperationException($"Vulkan texture '{name}' handle {texture.Handle} is not available.");
-        if (resource.Layout == ImageLayout.General && vkCmd.Handle != 0 && bindPoint == PipelineBindPoint.Compute)
+        if (resource.Layout == ImageLayout.General && vkCmd.Handle != 0
+            && (bindPoint == PipelineBindPoint.Compute || bindPoint == PipelineBindPoint.RayTracingKhr))
         {
+            PipelineStageFlags dstStage = PipelineStageFlags.ComputeShaderBit | PipelineStageFlags.FragmentShaderBit;
+            if (_device.SupportsRayTracingPipeline)
+                dstStage |= PipelineStageFlags.RayTracingShaderBitKhr;
             TransitionImageLayout(
                 vkCmd,
                 resource,
                 ImageLayout.ShaderReadOnlyOptimal,
-                PipelineStageFlags.ComputeShaderBit,
+                PipelineStageFlags.ComputeShaderBit | (_device.SupportsRayTracingPipeline ? PipelineStageFlags.RayTracingShaderBitKhr : 0),
                 AccessFlags.ShaderWriteBit,
-                PipelineStageFlags.ComputeShaderBit | PipelineStageFlags.FragmentShaderBit,
+                dstStage,
                 AccessFlags.ShaderReadBit);
         }
         if (resource.View.Handle == 0 || resource.Sampler.Handle == 0 ||
@@ -5990,13 +6055,16 @@ internal sealed unsafe class VulkanCommandTranslator
             throw new InvalidOperationException($"Vulkan storage texture '{name}' was not created with EnableRandomWrite.");
         if (resource.Layout != ImageLayout.General)
         {
+            PipelineStageFlags dstStage = PipelineStageFlags.ComputeShaderBit;
+            if (_device.SupportsRayTracingPipeline)
+                dstStage |= PipelineStageFlags.RayTracingShaderBitKhr;
             TransitionImageLayout(
                 vkCmd,
                 resource,
                 ImageLayout.General,
                 PipelineStageFlags.AllCommandsBit,
                 AccessFlags.MemoryWriteBit | AccessFlags.MemoryReadBit,
-                PipelineStageFlags.ComputeShaderBit,
+                dstStage,
                 AccessFlags.ShaderReadBit | AccessFlags.ShaderWriteBit);
         }
         return resource;

@@ -35,6 +35,8 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
     private static readonly object s_compileLock = new();
     private static Session? s_logicalSession;
     private static Session? s_logicalRayQuerySession;
+    private static Session? s_dxilRtLibSession;
+    private static Session? s_spirvRtLibSession;
     private static Session? s_dxbcSession;
     private static Session? s_physicalSession;
     private static Session? s_wgslSession;
@@ -187,6 +189,224 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
 
         lock (s_compileLock)
             return CompileLocked(request, hasGraphics, hasCompute);
+    }
+
+    /// <summary>
+    /// RT-7: Compiles a multi-entry HLSL/Slang ray-tracing shader library (<c>[shader("raygeneration")]</c>,
+    /// <c>[shader("miss")]</c>, <c>[shader("closesthit")]</c>, optional <c>[shader("anyhit")]</c> /
+    /// <c>[shader("intersection")]</c>) into DXIL (<c>lib_6_5</c>) for D3D12 DXR or unified SPIR-V
+    /// (<c>SPV_KHR_ray_tracing</c>) for Vulkan <c>VK_KHR_ray_tracing_pipeline</c>, returning full reflected
+    /// <see cref="ShaderBindingLayout"/> across <see cref="ShaderStageMask.AllRayTracing"/>.
+    /// </summary>
+    public static RayTracingLibraryCompileResult CompileRayTracingLibrary(RayTracingLibraryCompileRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.Source))
+            return RayTracingLibraryCompileResult.Fail("Ray tracing library source is empty.");
+        if (string.IsNullOrWhiteSpace(request.RayGenEntryPoint))
+            return RayTracingLibraryCompileResult.Fail("RayGenEntryPoint is required.");
+        if (request.TargetBackend is not GraphicsBackend.Direct3D12 and not GraphicsBackend.Vulkan)
+            return RayTracingLibraryCompileResult.Fail($"Native ray tracing pipeline libraries are supported on Direct3D12 and Vulkan (got {request.TargetBackend}).");
+
+        lock (s_compileLock)
+        {
+            string step = "init";
+            try
+            {
+                s_sessionCompileCount++;
+                int compileId = s_sessionCompileCount;
+                Session dxilSession = s_dxilRtLibSession ??= CreateRayTracingLibrarySession(GraphicsBackend.Direct3D12);
+                string preamble = CreatePreprocessorPreamble(request.Keywords, request.ExtraDefines);
+                string fullSource = preamble.Length == 0 ? request.Source : string.Concat(preamble, request.Source);
+                string safeName = string.IsNullOrWhiteSpace(request.Name) ? "rt_library" : request.Name;
+
+                // Collect unique entry points in deterministic order: RayGen -> Misses -> HitGroup shaders.
+                var entries = new List<(string Name, SlangShaderStage Stage)>();
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                void AddUnique(string epName, SlangShaderStage stage)
+                {
+                    if (!string.IsNullOrWhiteSpace(epName) && seen.Add(epName))
+                        entries.Add((epName, stage));
+                }
+
+                AddUnique(request.RayGenEntryPoint, SlangShaderStage.RayGeneration);
+                if (request.MissEntryPoints != null)
+                {
+                    for (int i = 0; i < request.MissEntryPoints.Length; i++)
+                        AddUnique(request.MissEntryPoints[i], SlangShaderStage.Miss);
+                }
+                if (request.HitGroups != null)
+                {
+                    for (int i = 0; i < request.HitGroups.Length; i++)
+                    {
+                        var hg = request.HitGroups[i];
+                        AddUnique(hg.ClosestHitExport, SlangShaderStage.ClosestHit);
+                        if (!string.IsNullOrWhiteSpace(hg.AnyHitExport))
+                            AddUnique(hg.AnyHitExport!, SlangShaderStage.AnyHit);
+                        if (!string.IsNullOrWhiteSpace(hg.IntersectionExport))
+                            AddUnique(hg.IntersectionExport!, SlangShaderStage.Intersection);
+                    }
+                }
+
+                // Step 1: Logical reflection + (on D3D12) whole-program DXIL lib_6_5 emission.
+                step = "load-logical";
+                using Module logicalModule = dxilSession.LoadModuleFromSourceString(
+                    $"xengine_rt_{compileId}_logical",
+                    $"logical/xengine_rt_{compileId}/{safeName}.slang",
+                    fullSource,
+                    out DiagnosticInfo loadDiag);
+                var logicalComponents = new List<ComponentType>(1 + entries.Count) { logicalModule };
+                var logicalEntryDisposables = new List<EntryPoint>(entries.Count);
+                try
+                {
+                    step = "find-logical-entries";
+                    for (int i = 0; i < entries.Count; i++)
+                    {
+                        EntryPoint ep = logicalModule.FindAndCheckEntryPoint(entries[i].Name, entries[i].Stage, out _);
+                        logicalEntryDisposables.Add(ep);
+                        logicalComponents.Add(ep);
+                    }
+
+                    step = "compose-logical";
+                    using ComponentType logicalComposite = dxilSession.CreateCompositeComponentType(
+                        logicalComponents.ToArray(),
+                        out _);
+                    step = "link-logical";
+                    using ComponentType logicalLinked = logicalComposite.Link(out _);
+                    step = "reflect-logical";
+                    SlangStageReflection logicalReflection = RuntimeSlangReflection.ReflectLogical(
+                        logicalLinked,
+                        TargetIndex,
+                        ShaderStageMask.AllRayTracing);
+
+                    if (request.TargetBackend == GraphicsBackend.Direct3D12)
+                    {
+                        step = "emit-dxil";
+                        byte[] dxilLib = logicalLinked.GetTargetCode(TargetIndex, out _).ToArray();
+                        return new RayTracingLibraryCompileResult
+                        {
+                            Success = true,
+                            Format = ShaderBytecodeFormat.Dxil,
+                            LibraryBytecode = dxilLib,
+                            BindingLayout = logicalReflection.BindingLayout,
+                            RayGenEntryPoint = request.RayGenEntryPoint,
+                            MissEntryPoints = request.MissEntryPoints ?? Array.Empty<string>(),
+                            HitGroups = request.HitGroups ?? Array.Empty<RayTracingHitGroupDesc>(),
+                            MaxPayloadSizeBytes = Math.Max(request.MaxPayloadSizeBytes, 4u),
+                            MaxAttributeSizeBytes = Math.Max(request.MaxAttributeSizeBytes, 8u),
+                            MaxRecursionDepth = Math.Clamp(request.MaxRecursionDepth, 1u, 31u),
+                        };
+                    }
+
+                    // Step 2: Vulkan whole-program SPIR-V multi-entry module emission with unified bindings.
+                    step = "load-spirv";
+                    Session physicalSession = s_spirvRtLibSession ??= CreateRayTracingLibrarySession(GraphicsBackend.Vulkan);
+                    using Module physicalModule = physicalSession.LoadModuleFromSourceString(
+                        $"xengine_rt_{compileId}_physical",
+                        $"physical/xengine_rt_{compileId}/{safeName}.slang",
+                        fullSource,
+                        out _);
+                    var physicalComponents = new List<ComponentType>(1 + entries.Count) { physicalModule };
+                    var physicalEntryDisposables = new List<EntryPoint>(entries.Count);
+                    try
+                    {
+                        step = "find-spirv-entries";
+                        for (int i = 0; i < entries.Count; i++)
+                        {
+                            EntryPoint ep = physicalModule.FindAndCheckEntryPoint(entries[i].Name, entries[i].Stage, out _);
+                            physicalEntryDisposables.Add(ep);
+                            physicalComponents.Add(ep);
+                        }
+
+                        step = "compose-spirv";
+                        using ComponentType physicalComposite = physicalSession.CreateCompositeComponentType(
+                            physicalComponents.ToArray(),
+                            out _);
+                        step = "link-spirv";
+                        using ComponentType physicalLinked = physicalComposite.Link(out _);
+                        step = "emit-spirv";
+                        byte[] spirvLib = physicalLinked.GetTargetCode(TargetIndex, out _).ToArray();
+                        step = "reflect-spirv";
+                        ShaderBindingLayout physicalLayout = RuntimeSlangReflection.AttachPhysicalLayout(
+                            logicalReflection.BindingLayout,
+                            physicalLinked,
+                            TargetIndex,
+                            ShaderStageMask.AllRayTracing,
+                            metalPerKindSlots: false);
+
+                        return new RayTracingLibraryCompileResult
+                        {
+                            Success = true,
+                            Format = ShaderBytecodeFormat.SpirV,
+                            LibraryBytecode = spirvLib,
+                            BindingLayout = physicalLayout,
+                            RayGenEntryPoint = request.RayGenEntryPoint,
+                            MissEntryPoints = request.MissEntryPoints ?? Array.Empty<string>(),
+                            HitGroups = request.HitGroups ?? Array.Empty<RayTracingHitGroupDesc>(),
+                            MaxPayloadSizeBytes = Math.Max(request.MaxPayloadSizeBytes, 4u),
+                            MaxAttributeSizeBytes = Math.Max(request.MaxAttributeSizeBytes, 8u),
+                            MaxRecursionDepth = Math.Clamp(request.MaxRecursionDepth, 1u, 31u),
+                        };
+                    }
+                    finally
+                    {
+                        for (int i = 0; i < physicalEntryDisposables.Count; i++)
+                            physicalEntryDisposables[i].Dispose();
+                    }
+                }
+                finally
+                {
+                    for (int i = 0; i < logicalEntryDisposables.Count; i++)
+                        logicalEntryDisposables[i].Dispose();
+                }
+            }
+            catch (CompilationException ex)
+            {
+                string diag = string.IsNullOrWhiteSpace(ex.Diagnostics.Message) ? ex.Message : ex.Diagnostics.Message.Trim();
+                return RayTracingLibraryCompileResult.Fail($"Slang RT library compile failed ({request.TargetBackend} @ {step}): {diag}");
+            }
+            catch (Exception ex)
+            {
+                return RayTracingLibraryCompileResult.Fail($"Slang RT library compile exception ({request.TargetBackend} @ {step}): {ex.Message}");
+            }
+        }
+    }
+
+    private static Session CreateRayTracingLibrarySession(GraphicsBackend backend)
+    {
+        if (backend == GraphicsBackend.Vulkan)
+        {
+            SessionDescription vkDesc = new()
+            {
+                Targets =
+                [
+                    new TargetDescription
+                    {
+                        Format = CompileTarget.Spirv,
+                        Profile = GlobalSession.FindProfile("spirv_1_5"),
+                        Flags = TargetFlags.GenerateWholeProgram | TargetFlags.GenerateSpirvDirectly,
+                        CompilerOptionEntries = CreateSpirvBindingNamespaceOptions(),
+                    },
+                ],
+                DefaultMatrixLayoutMode = GetMatrixLayoutMode(),
+            };
+            return GlobalSession.CreateSession(vkDesc);
+        }
+
+        SessionDescription dxDesc = new()
+        {
+            Targets =
+            [
+                new TargetDescription
+                {
+                    Format = OperatingSystem.IsWindows() ? CompileTarget.Dxil : CompileTarget.Hlsl,
+                    Profile = GlobalSession.FindProfile("sm_6_5"),
+                    Flags = TargetFlags.GenerateWholeProgram,
+                },
+            ],
+            DefaultMatrixLayoutMode = GetMatrixLayoutMode(),
+        };
+        return GlobalSession.CreateSession(dxDesc);
     }
 
     private static ShaderCompileResult CompileLocked(ShaderCompileRequest request, bool hasGraphics, bool hasCompute)

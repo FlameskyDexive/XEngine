@@ -50,12 +50,14 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
     private KhrSurface? _khrSurface;
     private KhrSwapchain? _khrSwapchain;
     private KhrAccelerationStructure? _khrAccelerationStructure;
+    private KhrRayTracingPipeline? _khrRayTracingPipeline;
     private bool _supportsBufferDeviceAddress;
     private bool _supportsAccelerationStructure;
     private bool _supportsRayQuery;
     private bool _supportsRayTracingPipeline;
     private RayTracingCapabilities _rayTracingCapabilities = RayTracingCapabilities.Unsupported;
     private readonly Dictionary<uint, VkAccelerationStructureResource> _accelerationStructures = new();
+    private readonly Dictionary<uint, VkRayTracingPipelineResource> _rayTracingPipelines = new();
     private readonly List<VkAccelerationStructureResource> _retiredAccelerationStructures = new();
     private PipelineCache _pipelineCache;
     private string? _pipelineCachePath;
@@ -466,6 +468,8 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         DrainRetiredAccelerationStructures();
         foreach (var kv in _accelerationStructures) DestroyAccelerationStructure(kv.Value);
         _accelerationStructures.Clear();
+        foreach (var kv in _rayTracingPipelines) VulkanRayTracingPipelineBuilder.Destroy(this, kv.Value);
+        _rayTracingPipelines.Clear();
         foreach (var kv in _images) DestroyImage(kv.Value);
         _images.Clear();
         foreach (var kv in _framebuffers) DestroyFramebuffer(kv.Value);
@@ -1494,10 +1498,13 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
     }
 
     internal KhrAccelerationStructure? KhrAccelerationStructure => _khrAccelerationStructure;
+    internal KhrRayTracingPipeline? KhrRayTracingPipeline => _khrRayTracingPipeline;
+    internal PipelineCache PipelineCache => _pipelineCache;
     internal bool SupportsAccelerationStructure => _supportsAccelerationStructure;
     internal bool SupportsRayQuery => _supportsRayQuery;
     internal bool SupportsRayTracingPipeline => _supportsRayTracingPipeline;
     internal Dictionary<uint, VkAccelerationStructureResource> AccelerationStructures => _accelerationStructures;
+    internal Dictionary<uint, VkRayTracingPipelineResource> RayTracingPipelines => _rayTracingPipelines;
 
     internal ulong GetBufferDeviceAddress(Buffer buffer)
     {
@@ -2087,6 +2094,13 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             return cached;
 
         ShaderBindingLayout bindingLayout = variant.Bytecode?.BindingLayout ?? new ShaderBindingLayout();
+        VkShaderLayoutResource resource = CreateShaderLayout(bindingLayout);
+        _shaderLayouts.Add(variant.Id, resource);
+        return resource;
+    }
+
+    internal VkShaderLayoutResource CreateShaderLayout(ShaderBindingLayout bindingLayout)
+    {
         ShaderDescriptorLayoutPlan plan = ShaderDescriptorLayoutPlan.Create(bindingLayout);
         plan.EnsureSingleBindGroup(0);
         // Promote uniform buffers to VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC so per-draw
@@ -2217,12 +2231,12 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             DescriptorSetLayout = descriptorSetLayout,
             PipelineLayout = pipelineLayout,
             Plan = plan,
+            BindingLayout = bindingLayout,
             SamplerToTextureBindingIndex = samplerToTextureIndex,
             SamplerTextureNames = samplerTextureNames,
             IsDynamicUniformBinding = isDynamicUniform,
             DynamicUniformBindingOrder = dynamicOrder,
         };
-        _shaderLayouts.Add(variant.Id, resource);
         return resource;
     }
 
@@ -2868,7 +2882,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         _headlessRenderPass = default;
     }
 
-    private ShaderModule CreateShaderModule(byte[] bytecode, string stage)
+    internal ShaderModule CreateShaderModule(byte[] bytecode, string stage)
     {
         if (bytecode.Length == 0 || (bytecode.Length & 3) != 0)
             throw new InvalidOperationException($"Vulkan {stage} SPIR-V bytecode must be non-empty and 4-byte aligned.");
@@ -3436,6 +3450,17 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             {
                 Tier = RayTracingHardwareTier.ComputeFallback,
                 SupportsComputeRayTracing = true,
+            };
+        }
+        else if (_supportsRayTracingPipeline && !_vk.TryGetDeviceExtension(_instance, _device, out _khrRayTracingPipeline))
+        {
+            _supportsRayTracingPipeline = false;
+            _rayTracingCapabilities = new RayTracingCapabilities
+            {
+                Tier = RayTracingHardwareTier.InlineRayQuery,
+                SupportsComputeRayTracing = true,
+                MaxRayRecursionDepth = 1,
+                MinAccelerationStructureScratchOffsetAlignment = _rayTracingCapabilities.MinAccelerationStructureScratchOffsetAlignment,
             };
         }
 
@@ -5258,6 +5283,7 @@ internal sealed class VkShaderLayoutResource
     public DescriptorSetLayout DescriptorSetLayout;
     public PipelineLayout PipelineLayout;
     public ShaderDescriptorLayoutPlan Plan = null!;
+    public ShaderBindingLayout BindingLayout = new();
     public int[] SamplerToTextureBindingIndex = [];
     public string[] SamplerTextureNames = [];
     public bool[] IsDynamicUniformBinding = [];

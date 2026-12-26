@@ -800,6 +800,42 @@ public sealed class CommandBuffer : IDisposable
         Write(PushObject(accelStruct));
     }
 
+    /// <summary>Creates a native hardware ray-tracing pipeline state object and Shader Binding Table (RT-7).</summary>
+    public void EncodeCreateRayTracingPipeline(GraphicsRayTracingPipeline pipeline)
+    {
+        ArgumentNullException.ThrowIfNull(pipeline);
+        WriteHeader(CommandOpcode.CreateRayTracingPipeline);
+        Write(PushObject(pipeline));
+    }
+
+    /// <summary>Disposes a native hardware ray-tracing pipeline state object and its SBT (RT-7).</summary>
+    public void EncodeDisposeRayTracingPipeline(GraphicsRayTracingPipeline pipeline)
+    {
+        ArgumentNullException.ThrowIfNull(pipeline);
+        WriteHeader(CommandOpcode.DisposeRayTracingPipeline);
+        Write(PushObject(pipeline));
+    }
+
+    /// <summary>
+    /// Dispatches a native hardware ray-tracing pipeline (<c>ID3D12GraphicsCommandList4.DispatchRays</c> on D3D12 /
+    /// <c>vkCmdTraceRaysKHR</c> on Vulkan) over a <paramref name="width"/> × <paramref name="height"/> × <paramref name="depth"/> ray grid.
+    /// </summary>
+    public void DispatchRays(
+        GraphicsRayTracingPipeline pipeline,
+        uint width,
+        uint height,
+        uint depth = 1,
+        uint missShaderIndex = 0)
+    {
+        ArgumentNullException.ThrowIfNull(pipeline);
+        WriteHeader(CommandOpcode.DispatchRays);
+        Write(PushObject(pipeline));
+        Write(width);
+        Write(height);
+        Write(depth);
+        Write(missShaderIndex);
+    }
+
     // ─────────────────────── High-level draws (encoder sugar) ───────────────────────
 
     /// <summary>Encode a single mesh draw. Sets the mesh-attribute keywords on

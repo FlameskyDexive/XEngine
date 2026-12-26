@@ -157,6 +157,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
     private readonly Dictionary<uint, D3D12FramebufferResource> _framebuffers = new();
     private readonly Dictionary<uint, D3D12VertexArrayResource> _vertexArrays = new();
     private readonly Dictionary<uint, D3D12AccelerationStructureResource> _accelerationStructures = new();
+    private readonly Dictionary<uint, D3D12RayTracingPipelineResource> _rayTracingPipelines = new();
     private readonly Dictionary<int, D3D12ShaderLayoutResource> _shaderLayouts = new();
     private readonly Dictionary<D3D12GraphicsPipelineKey, ID3D12PipelineState> _graphicsPipelines = new();
     private readonly Dictionary<int, ID3D12PipelineState> _computePipelines = new();
@@ -251,6 +252,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
     internal Dictionary<uint, D3D12FramebufferResource> Framebuffers => _framebuffers;
     internal Dictionary<uint, D3D12VertexArrayResource> VertexArrays => _vertexArrays;
     internal Dictionary<uint, D3D12AccelerationStructureResource> AccelerationStructures => _accelerationStructures;
+    internal Dictionary<uint, D3D12RayTracingPipelineResource> RayTracingPipelines => _rayTracingPipelines;
     internal ID3D12DescriptorHeap CbvSrvUavHeap => _cbvSrvUavHeap!;
     internal ID3D12DescriptorHeap SamplerHeap => _samplerHeap!;
 
@@ -622,6 +624,9 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
         foreach (var kv in _accelerationStructures)
             kv.Value.ResultBuffer?.Dispose();
         _accelerationStructures.Clear();
+        foreach (var kv in _rayTracingPipelines)
+            kv.Value.Dispose();
+        _rayTracingPipelines.Clear();
         foreach (var kv in _textures)
             kv.Value.Resource?.Dispose();
         _textures.Clear();
@@ -1200,6 +1205,13 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
             return cached;
 
         ShaderBindingLayout bindingLayout = variant.Bytecode?.BindingLayout ?? new ShaderBindingLayout();
+        D3D12ShaderLayoutResource resource = CreateShaderLayout(bindingLayout, variant.Bytecode is { HasGraphics: true });
+        _shaderLayouts.Add(variant.Id, resource);
+        return resource;
+    }
+
+    internal D3D12ShaderLayoutResource CreateShaderLayout(ShaderBindingLayout bindingLayout, bool hasGraphics)
+    {
         int srvCount = 0;
         int uavCount = 0;
         for (int i = 0; i < bindingLayout.Textures.Length; i++)
@@ -1295,7 +1307,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
             parameters[index++] = new RootParameter(new RootDescriptorTable(samplerRanges), ShaderVisibility.All);
         }
 
-        RootSignatureFlags flags = variant.Bytecode is { HasGraphics: true }
+        RootSignatureFlags flags = hasGraphics
             ? RootSignatureFlags.AllowInputAssemblerInputLayout
             : RootSignatureFlags.None;
         var description = new RootSignatureDescription(flags, parameters, []);
@@ -1338,7 +1350,6 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
             SamplerToTextureIndex = samplerToTextureIndex,
             SamplerTextureNames = samplerTextureNames,
         };
-        _shaderLayouts.Add(variant.Id, resource);
         return resource;
     }
 

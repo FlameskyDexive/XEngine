@@ -140,4 +140,9 @@ internal enum CommandOpcode : ushort
     BuildBottomLevelAS,
     BuildTopLevelAS,
     SetAccelerationStructure,
+
+    // RT-7 — native hardware ray-tracing pipeline & Shader Binding Table dispatch (append-only).
+    CreateRayTracingPipeline,
+    DisposeRayTracingPipeline,
+    DispatchRays,
 }
