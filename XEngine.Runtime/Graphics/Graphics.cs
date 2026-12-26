@@ -469,7 +469,11 @@ public static unsafe class Graphics
     {
         GraphicsBackend[] candidates = GraphicsBackendSelection.ResolveWindowedAutoCandidates();
         Exception? lastError = null;
+#if !XENGINE_MOBILE
         bool hasWindowWithoutGlContext = Window.InternalWindow != null && Window.InternalWindow.GLContext == null;
+#else
+        const bool hasWindowWithoutGlContext = false;
+#endif
 
         for (int i = 0; i < candidates.Length; i++)
         {
