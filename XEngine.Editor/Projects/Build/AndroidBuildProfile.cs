@@ -18,6 +18,7 @@ using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
+using XEngine.Rosetta;
 
 namespace XEngine.Editor.Projects.Build;
 
@@ -43,6 +44,9 @@ public class AndroidBuildProfile : PlatformBuildProfile
     public List<string> TargetAbis = ["arm64-v8a"];
 
     public AndroidOutputMode OutputMode = AndroidOutputMode.ExportProject;
+
+    /// <summary>APK or AAB file name without the extension. Empty follows the project name.</summary>
+    public string OutputName = "";
 
     /// <summary>
     /// Runtime packaging backend. CoreCLR produces a net11.0-android player; NativeAOT cross-compiles
@@ -128,13 +132,18 @@ public class AndroidBuildProfile : PlatformBuildProfile
     public override void OnGUI(Paper paper, Action? onChanged)
     {
         Action persist = onChanged ?? EditorRegistries.SaveSettings;
+
+        EditorGUI.SettingsRow(paper, "and_output_mode", Loc.Get("build.output_mode"), () =>
+            Origami.EnumDropdown(paper, "and_output_mode_v", OutputMode,
+                value => { OutputMode = value; persist(); }).Show(), separator: false);
+
+        if (OutputMode != AndroidOutputMode.ExportProject)
+            PlayerOutputName.Draw(paper, OutputName, value => { OutputName = value; persist(); });
+
+        EditorGUI.SectionHeader(paper, "and_toolchain_h", Loc.Get("build.toolchain"));
         DrawToolchainSettings(paper);
 
         EditorGUI.SectionHeader(paper, "and_output_h", "Application");
-
-        EditorGUI.SettingsRow(paper, "and_output_mode", "Output Mode", () =>
-            Origami.EnumDropdown(paper, "and_output_mode_v", OutputMode,
-                value => { OutputMode = value; persist(); }).Show(), separator: false);
 
         EditorGUI.SettingsRow(paper, "and_runtime_backend", "Runtime Backend", () =>
             Origami.EnumDropdown(paper, "and_runtime_backend_v", RuntimeBackend,
@@ -613,6 +622,7 @@ public class AndroidBuildProfile : PlatformBuildProfile
         TargetAbis = ["arm64-v8a"];
         NativeAotAbi = string.Empty;
         OutputMode = AndroidOutputMode.ExportProject;
+        OutputName = "";
         RuntimeBackend = AndroidRuntimeBackend.CoreCLR;
         ManagedStripping = AndroidManagedStrippingMode.Safe;
         ApplicationId = "com.xengine.game";

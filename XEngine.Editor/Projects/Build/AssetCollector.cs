@@ -59,6 +59,10 @@ public static class AssetCollector
         var resourcesMap = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
         var resourceGuids = new List<Guid>();
 
+        // Broad asset scans must not add unselected scenes back as build roots.
+        bool SkipScene(AssetEntry entry) => entry.Path.EndsWith(".scene", StringComparison.OrdinalIgnoreCase)
+            && !sceneGuids.Contains(entry.Guid);
+
         if (dependenciesOnly)
         {
             var roots = new List<Guid>(sceneGuids);
@@ -73,7 +77,7 @@ public static class AssetCollector
             // All assets
             foreach (var entry in db.GetAllEntries())
             {
-                if (entry.IsFolder) continue;
+                if (entry.IsFolder || SkipScene(entry)) continue;
                 if (BuildProfileRegistry.IsProfilePath(entry.Path)) continue;
                 allAssets.Add(entry.Guid);
                 if (entry.SubAssets != null)
@@ -86,7 +90,7 @@ public static class AssetCollector
         foreach (var entry in db.GetAllEntries())
         {
             if (entry.IsFolder || BuildProfileRegistry.IsProfilePath(entry.Path)) continue;
-            if (IsResourcesAsset(entry.Path))
+            if (IsResourcesAsset(entry.Path) && !SkipScene(entry))
             {
                 allAssets.Add(entry.Guid);
                 resourceGuids.Add(entry.Guid);

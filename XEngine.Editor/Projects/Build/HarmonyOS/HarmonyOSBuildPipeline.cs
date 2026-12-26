@@ -174,7 +174,7 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
             IReadOnlyList<ShaderArtifactBuildSelection> shaderSelections =
                 VulkanShaderVariantCollector.CreateArtifactSelections(
                     VulkanShaderVariantCollector.CollectForBuild(assets.AllAssets));
-            if (!ShaderImporter.CompileArtifactSelections(project, shaderSelections, preserveBuiltInIndex: true))
+            if (!ShaderImporter.CompileArtifactSelections(project, shaderSelections, preserveBuiltInIndex: true, cancellation: cancellation))
             {
                 return Failure("Failed to compile required HarmonyOS runtime shader variants.", stopwatch.Elapsed);
             }

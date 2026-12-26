@@ -4,6 +4,7 @@
 using System;
 using System.Linq;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace XEngine.Editor.Projects.Build;
 
@@ -13,6 +14,7 @@ public sealed class BuildPostContext
     public required string ProjectPath;
     public required string OutputDirectory;
     public required string Platform;
+    public CancellationToken CancellationToken { get; init; }
     /// <summary>Shared bag so processors can pass data (e.g. manifest paths).</summary>
     public Dictionary<string, string> Data { get; } = new(StringComparer.Ordinal);
 }
@@ -91,13 +93,14 @@ public static class BuildPostProcessor
         var errors = new List<string>();
         foreach (var proc in Discover())
         {
+            context.CancellationToken.ThrowIfCancellationRequested();
             try
             {
                 var issues = proc.Process(context);
                 if (issues is { Count: > 0 })
                     errors.AddRange(issues.Select(i => $"[{proc.Owner}] {i}"));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!context.CancellationToken.IsCancellationRequested)
             {
                 errors.Add($"[{proc.Owner}] post-processor threw: {ex.Message}");
             }

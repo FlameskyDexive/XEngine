@@ -94,6 +94,7 @@ public static class ScriptCompiler
         // avoiding the stale-DLL bug where edits appear to compile but the old code still runs.
         for (int i = 0; i < compileUnits.Count; i++)
         {
+            progress?.CancellationToken.ThrowIfCancellationRequested();
             var unit = compileUnits[i];
             onProgress?.Invoke(new CompileProgress(i, compileUnits.Count, unit.Name));
             Runtime.Debug.Log($"[ScriptCompiler] Compiling {unit.Name} ({unit.Scripts.Count} scripts)...");
@@ -954,6 +955,8 @@ public static class ScriptCompiler
     internal static (int exitCode, string stdout, string stderr) RunDotnetCommand(
         string args, string workingDir, BuildProgress? progress = null)
     {
+        var cancellation = progress?.CancellationToken ?? default;
+        cancellation.ThrowIfCancellationRequested();
         var psi = new ProcessStartInfo
         {
             FileName = "dotnet",
@@ -975,18 +978,24 @@ public static class ScriptCompiler
             Task<string> stdoutTask = ReadOutput(process.StandardOutput, false, progress);
             Task<string> stderrTask = ReadOutput(process.StandardError, true, progress);
 
-            bool exited = process.WaitForExit(120_000); // 120s timeout (multiple assemblies may build)
-            if (!exited)
+            try
             {
-                try { process.Kill(entireProcessTree: true); } catch { }
-                process.WaitForExit();
+                process.WaitForExitAsync(cancellation).WaitAsync(TimeSpan.FromMinutes(2), cancellation)
+                    .GetAwaiter().GetResult();
             }
-
-            Task.WaitAll(stdoutTask, stderrTask);
+            catch (TimeoutException)
+            {
+                return (-1, "", "dotnet build timed out after 120 seconds.");
+            }
+            finally
+            {
+                BuildProcess.Stop(process);
+            }
+            Task.WaitAll([stdoutTask, stderrTask], cancellation);
 
             return (process.ExitCode, stdoutTask.Result, stderrTask.Result);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellation.IsCancellationRequested)
         {
             return (-1, "", $"Failed to run dotnet build: {ex.Message}. Is the .NET SDK installed?");
         }

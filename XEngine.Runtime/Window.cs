@@ -9,6 +9,7 @@ using Silk.NET.Input;
 using Silk.NET.Maths;
 using Silk.NET.Windowing;
 #if !XENGINE_MOBILE
+using Silk.NET.Input.Glfw;
 using Silk.NET.Windowing.Glfw;
 #endif
 
@@ -16,19 +17,15 @@ namespace XEngine.Runtime;
 
 public static class Window
 {
+#if !XENGINE_MOBILE
     static Window()
     {
-        // Silk windowing platforms self-register via a module initializer when their assembly
-        // loads. Player builds trim Silk.NET.Windowing.Glfw out of the startup closure (nothing
-        // references it before Window.Create), so the initializer never runs and Window.Create
-        // throws PlatformNotSupportedException. Force the assembly to load here.
-        try
-        {
-            _ = System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyName(
-                new System.Reflection.AssemblyName("Silk.NET.Windowing.Glfw"));
-        }
-        catch (Exception) { /* non-GLFW platform build (mobile/browser) */ }
+        // NativeAOT cannot discover Silk backends by loading assemblies by name.
+        // Keep both registration entry points reachable before Create and CreateInput.
+        GlfwWindowing.RegisterPlatform();
+        GlfwInput.RegisterPlatform();
     }
+#endif
 
     public static IWindow InternalWindow { get; internal set; }
     public static IInputContext InternalInput { get; internal set; }

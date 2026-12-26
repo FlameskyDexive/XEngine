@@ -4,15 +4,16 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Linq;
 using System.Text.Json.Nodes;
 
 using XEngine.Editor.Build;
+using XEngine.Editor.Build.Android;
 using XEngine.Editor.Build.PlatformCache;
 using XEngine.Editor.Build.Profiles;
 using XEngine.Editor.GUI.Popups;
 using XEngine.Editor.GUI.SceneView;
 using XEngine.Editor.Projects;
+using XEngine.Editor.Projects.Build;
 using XEngine.Editor.GUI;
 using static XEngine.Editor.GUI.EditorGUI;
 using XEngine.OrigamiUI;
@@ -111,7 +112,7 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
 
     private static BuildProgress? _activeProgress;
     private static string? _buildProject;
-    private static (bool Success, TimeSpan Duration, string? LogPath)? _lastBuild;
+    private static (bool Success, bool Canceled, TimeSpan Duration, string? LogPath)? _lastBuild;
 
     private List<BuildPipelineInfo> _buildPlatforms;
     private Guid _restoredActiveProfile;
@@ -128,13 +129,18 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         _buildSettings ??= EditorRegistries.GetSettings<BuildSettings>();
         _buildPlatforms ??= GetBuildPlatforms();
         Instance ??= this;
-        if (_restoredActiveProfile != Guid.Empty && _buildSettings.ActiveProfileGuid != _restoredActiveProfile)
-            BuildProfileRegistry.SetActive(_buildSettings, _restoredActiveProfile, requestRecompile: false);
+        // A layout is only a fallback. Reapplying it every frame undoes profile switches.
+        if (_restoredActiveProfile != Guid.Empty)
+        {
+            if (_buildSettings.ActiveProfileGuid == Guid.Empty && BuildProfileRegistry.Load(_restoredActiveProfile) != null)
+                BuildProfileRegistry.SetActive(_buildSettings, _restoredActiveProfile, requestRecompile: false);
+            _restoredActiveProfile = Guid.Empty;
+        }
 
         if (_activeProgress?.Result is { } result)
         {
             // Keep only the summary when the build ends, even if the panel was closed during it.
-            _lastBuild = (result.Success, result.Duration, result.LogPath);
+            _lastBuild = (result.Success, result.Canceled, result.Duration, result.LogPath);
             _activeProgress = null;
         }
 
@@ -144,12 +150,15 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
             var state = _activeProgress.GetState();
             string message = state?.Message ?? string.Empty;
             int newline = message.IndexOf('\n');
-            BuildState = (newline < 0 ? message : message[..newline]).Trim();
+            BuildState = _activeProgress.CancellationToken.IsCancellationRequested
+                ? Loc.Get("build.canceling")
+                : (newline < 0 ? message : message[..newline]).Trim();
         }
         else if (_lastBuild is { } last && _buildProject == Project.Current?.RootPath)
         {
             BuildProgress = last.Success ? 1f : 0f;
-            BuildState = Loc.Get(last.Success ? "build.succeeded" : "build.failed") + $"  ·  {last.Duration.TotalSeconds:F1}s";
+            string status = last.Canceled ? "build.canceled" : last.Success ? "build.succeeded" : "build.failed";
+            BuildState = Loc.Get(status) + $"  ·  {last.Duration.TotalSeconds:F1}s";
         }
         else
         {
@@ -210,16 +219,29 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
 
     private void DrawScenesColumn(Paper paper, FontFile font, float colW, float bodyH)
     {
-        using (paper.Column("bp_scenes").Width(colW).Height(bodyH).Enter())
+        var active = BuildProfileRegistry.GetActive(_buildSettings);
+        var list = new BuildSceneList(_buildSettings, active);
+        using (paper.Column($"bp_scenes_{active?.Guid:N}").Width(colW).Height(bodyH).Enter())
         {
+            HandleSceneDrop(paper, list);
             HeaderStrip(paper, "bp_scenes_h", Loc.Get("build.scenes_header"), font, () =>
-                EditorGUI.Chip(paper, "bp_scenes_add", $"{EditorIcons.Plus}  {Loc.Get("build.add_open")}", AddOpenScene));
+            {
+                EditorGUI.Chip(paper, "bp_scenes_add", Loc.Get("build.add_open"), () => AddScene(EditorSceneManager.CurrentScenePath));
+                EditorGUI.Chip(paper, "bp_scenes_pick", $"{EditorIcons.Plus}  {Loc.Get("build.add_scene")}", () =>
+                {
+                    Guid profileGuid = _buildSettings.ActiveProfileGuid;
+                    SceneFileCommands.ChooseScenePath(path =>
+                    {
+                        if (_buildSettings.ActiveProfileGuid == profileGuid) AddScene(path);
+                    });
+                }, leftGap: 6);
+            });
 
             Origami.ScrollView(paper, "bp_scenes_list", colW, bodyH - HeaderH - 1)
                 .Padding(8, 8, 8, 8)
                 .Body(() =>
                 {
-                    var scenes = _buildSettings.Scenes;
+                    var scenes = list.Entries;
                     if (scenes.Count == 0)
                     {
                         paper.Box("bp_scenes_empty").Height(40).Margin(6, 6, 6, 0).IsNotInteractable()
@@ -234,15 +256,15 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
 
                     int buildIndex = 0;
                     for (int i = 0; i < scenes.Count; i++)
-                        DrawSceneRow(paper, font, scenes, i, scenes[i].Enabled ? buildIndex++ : -1, listEl);
+                        DrawSceneRow(paper, font, list, i, scenes[i].Enabled ? buildIndex++ : -1, listEl);
                 });
         }
     }
 
-    private void DrawSceneRow(Paper paper, FontFile font, List<SceneBuildEntry> scenes, int i, int buildIndex, ElementHandle listEl)
+    private void DrawSceneRow(Paper paper, FontFile font, BuildSceneList list, int i, int buildIndex, ElementHandle listEl)
     {
         int idx = i;
-        var scene = scenes[i];
+        var scene = list.Entries[i];
         bool on = scene.Enabled;
         var mono = EditorTheme.FontMono ?? font;
 
@@ -279,6 +301,7 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
             grip.OnDragStart(sk, (k, _) => paper.SetElementStorage(listEl, "dragSk", k))
                 .OnDragging(sk, (k, _) =>
                 {
+                    var scenes = list.Entries;
                     int cur = scenes.FindIndex(s => s.SceneGuid.ToString() == k);
                     var cys = paper.GetElementStorage<List<float>>(listEl, "rowCys", null!);
                     if (cur < 0 || cys == null) return;
@@ -290,12 +313,12 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                         float d = MathF.Abs(cys[t] - py);
                         if (d < best) { best = d; target = t; }
                     }
-                    MoveScene(scenes, cur, target);
+                    list.Move(cur, target);
                 })
                 .OnDragEnd(_ =>
                 {
                     paper.SetElementStorage(listEl, "dragSk", (string?)null);
-                    EditorRegistries.SaveSettings();
+                    list.Save();
                 });
 
             paper.Box($"bp_sc_{sk}_idx").Width(20).IsNotInteractable()
@@ -306,8 +329,8 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
             using (paper.Row($"bp_sc_{sk}_sww").Width(UnitValue.Auto).Height(UnitValue.Auto).Margin(4, 4, UnitValue.StretchOne, UnitValue.StretchOne).Enter())
                 Origami.Switch(paper, $"bp_sc_{sk}_sw", scene.Enabled, v =>
                 {
-                    scene.Enabled = v;
-                    EditorRegistries.SaveSettings();
+                    list.SetEnabled(idx, v);
+                    list.Save();
                 }).NoLabel().Show();
 
             paper.Box($"bp_sc_{sk}_nm").IsNotInteractable()
@@ -321,39 +344,46 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                 .FontSize(9f).Alignment(TextAlignment.MiddleCenter)
                 .OnClick(idx, (ci, _) =>
                 {
-                    scenes.RemoveAt(ci);
-                    EditorRegistries.SaveSettings();
+                    list.RemoveAt(ci);
+                    list.Save();
                 });
         }
     }
 
-    // Reorder in-memory only; the drag-end handler persists once so a drag doesn't thrash the disk.
-    private static void MoveScene(List<SceneBuildEntry> scenes, int from, int to)
+    private static void HandleSceneDrop(Paper paper, BuildSceneList list)
     {
-        if (from == to || from < 0 || from >= scenes.Count || to < 0 || to >= scenes.Count) return;
-        var v = scenes[from];
-        scenes.RemoveAt(from);
-        scenes.Insert(to, v);
+        if (!paper.IsParentHovered || DragDrop.Payload is not AssetDragPayload payload ||
+            EditorAssetBackend.Instance is not { } db) return;
+
+        if (DragDrop.IsDragging)
+            DragDrop.SetVisualMode(paper, Array.Exists(payload.AssetGuids, id => BuildSceneList.IsScene(db.GetEntry(id)))
+                ? DragVisualMode.Copy : DragVisualMode.Rejected);
+        if (!DragDrop.IsDropFrameFor(paper)) return;
+
+        bool added = false;
+        foreach (Guid id in payload.AssetGuids)
+            if (db.GetEntry(id) is { } entry) added |= list.TryAdd(entry);
+        DragDrop.EndDrag();
+        if (added) list.Save();
     }
 
-    private void AddOpenScene()
+    private void AddScene(string? path)
     {
-        var db = EditorAssetBackend.Instance;
-        var entry = EditorSceneManager.CurrentScenePath != null ? db?.GetEntry(EditorSceneManager.CurrentScenePath) : null;
-        if (entry == null)
+        var entry = path == null ? null : EditorAssetBackend.Instance?.GetEntry(path);
+        if (entry == null || !BuildSceneList.IsScene(entry))
         {
             Toasts.Warning(Loc.Get("build.toast_not_saved"), Loc.Get("build.toast_not_saved_msg"));
             return;
         }
 
-        if (_buildSettings.Scenes.Any(s => s.SceneGuid == entry.Guid))
+        var list = new BuildSceneList(_buildSettings, BuildProfileRegistry.GetActive(_buildSettings));
+        if (!list.TryAdd(entry))
         {
             Toasts.Warning(Loc.Get("build.toast_already"), Loc.Get("build.toast_already_msg"));
             return;
         }
 
-        _buildSettings.Scenes.Add(new SceneBuildEntry { Path = entry.Path, SceneGuid = entry.Guid });
-        EditorRegistries.SaveSettings();
+        list.Save();
     }
 
     private void TryStartBuild(Paper paper, bool andRun, BuildProfileHandle? profile = null)
@@ -368,7 +398,7 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         var context = profile is { } handle
             ? BuildInvocationContext.FromProfile(project, _buildSettings, handle)
             : BuildInvocationContext.FromActive(project, _buildSettings);
-        if (!context.Options.Scenes.Any(s => s.Enabled && s.SceneGuid != Guid.Empty))
+        if (BuildSceneList.CountEnabled(context.Options.Scenes) == 0)
         {
             Toasts.Warning(Loc.Get("build.toast_no_scenes"), Loc.Get("build.toast_no_scenes_msg"));
             return;
@@ -379,17 +409,14 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
             try
             {
                 var output = DesktopBuildOutput.Resolve(context);
-                if (!DesktopBuildPipeline.IsUsableOutputDirectory(context.Options.OutputDirectory, output.Folder))
+                if (output.RequiresOverwrite())
                 {
-                    if (output.HasPlayer(output.Folder))
-                        ConfirmOverwrite(paper, output.PlayerPath, () =>
-                        {
-                            if (!ReferenceEquals(Project.Current, project) || IsBuildRunning ||
-                                PlayerBuildLifecycle.IsPlayerBuildInProgress) return;
-                            TrackBuild(ProjectBuilder.StartBuildAsync(context, andRun, output));
-                        });
-                    else
-                        Toasts.Warning(Loc.Get("build.output_dir"), Loc.Get("build.choose_empty_output"));
+                    ConfirmOverwrite(paper, output.PlayerPath, () =>
+                    {
+                        if (!ReferenceEquals(Project.Current, project) || IsBuildRunning ||
+                            PlayerBuildLifecycle.IsPlayerBuildInProgress) return;
+                        TrackBuild(ProjectBuilder.StartBuildAsync(context, andRun, output));
+                    });
                     return;
                 }
             }
@@ -734,15 +761,40 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
     private void DrawActiveProfileSettings(Paper paper, FontFile font)
     {
         BuildProfileHandle? active = BuildProfileRegistry.GetActive(_buildSettings);
-        if (active == null) return;
+        if (active == null)
+        {
+            // Just displaying the default name must not create a legacy profile on disk.
+            if (string.IsNullOrWhiteSpace(_buildSettings.ActivePipelineId) || _buildSettings.ActivePipelineId == "xengine.desktop")
+            {
+                var desktop = _buildSettings.PlatformProfiles.Find(p => p is DesktopBuildProfile) as DesktopBuildProfile;
+                PlayerOutputName.Draw(paper, desktop?.OutputName, name =>
+                {
+                    _buildSettings.GetProfileFallback<DesktopBuildProfile>(typeof(DesktopBuildPipeline)).OutputName = name;
+                    EditorRegistries.SaveSettings();
+                });
+            }
+            else if (_buildSettings.ActivePipelineId == "xengine.android" &&
+                _buildSettings.PlatformProfiles.Find(p => p is AndroidBuildProfile) is AndroidBuildProfile android &&
+                android.OutputMode != AndroidOutputMode.ExportProject)
+            {
+                PlayerOutputName.Draw(paper, android.OutputName, name =>
+                {
+                    android.OutputName = name;
+                    EditorRegistries.SaveSettings();
+                });
+            }
+            return;
+        }
 
         BuildProfile profile = active.Value.Profile;
+        void SaveActiveProfile() => BuildProfileRegistry.Save(active.Value);
 
         if (profile.PlatformSettings != null)
         {
             EditorGUI.SectionHeader(paper, "bp_prof_h",
                 BuildProfileRegistry.ResolvePipelineDisplayName(profile.PipelineId), first: true);
-            profile.PlatformSettings.OnGUI(paper, SaveActiveProfile);
+            using (paper.Column($"bp_settings_{active.Value.Guid:N}").Height(UnitValue.Auto).Enter())
+                profile.PlatformSettings.OnGUI(paper, SaveActiveProfile);
         }
 
         EditorGUI.SectionHeader(paper, "bp_prof_ovr_h", Loc.Get("buildprofile.overrides"));
@@ -787,16 +839,6 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         }
     }
 
-    /// <summary>
-    /// Persist the active profile asset. Saving swaps the cached instance, so the next frame re-reads
-    /// the profile through the registry rather than holding on to the one that was just edited.
-    /// </summary>
-    private void SaveActiveProfile()
-    {
-        BuildProfileHandle? active = BuildProfileRegistry.GetActive(_buildSettings);
-        if (active != null) BuildProfileRegistry.Save(active.Value);
-    }
-
     // ---------------------------------------------------------------------
     //  FOOTER summary + build actions / progress
     // ---------------------------------------------------------------------
@@ -810,15 +852,14 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         string leftText = BuildState;
         Color statusColor = EditorTheme.Ink400;
         if (_lastBuild is { } last)
-            statusColor = last.Success ? EditorTheme.Green400 : EditorTheme.Red400;
+            statusColor = last.Canceled ? EditorTheme.Ink400 : last.Success ? EditorTheme.Green400 : EditorTheme.Red400;
         else if (!running)
         {
-            int enabled = 0;
-            foreach (var scene in _buildSettings.Scenes)
-                if (scene.Enabled) enabled++;
             BuildProfileHandle? active = BuildProfileRegistry.GetActive(_buildSettings);
+            int enabled = BuildSceneList.CountEnabled(new BuildSceneList(_buildSettings, active).Entries);
+            var config = active?.Profile.ResolveConfiguration(_buildSettings) ?? _buildSettings.Config;
             string profileName = active?.DisplayName ?? Loc.Get("buildprofile.none");
-            leftText = Loc.Get("build.scene_count", new { count = enabled }) + $"  ·  {profileName}  ·  {_buildSettings.Config}";
+            leftText = Loc.Get("build.scene_count", new { count = enabled }) + $"  ·  {profileName}  ·  {config}";
         }
 
         using (paper.Row("bp_footer").Width(width).Height(FooterH - 1).Padding(16, 16, 0, 0).Enter())
@@ -845,6 +886,13 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                 EditorGUI.Chip(paper, "bp_console", Loc.Get("panel.console"),
                     () => EditorApplication.Instance?.OpenPanel(typeof(ConsolePanel)), leftGap: 8);
                 paper.Box("bp_log_gap").Width(8).Height(1).IsNotInteractable();
+            }
+
+            if (_activeProgress is { } build)
+            {
+                if (build.CanCancel)
+                    EditorGUI.Chip(paper, "bp_ftr_cancel", $"{EditorIcons.Xmark}  {Loc.Get("build.cancel")}", build.Cancel);
+                return;
             }
 
             EditorGUI.Chip(paper, "bp_ftr_build", $"{EditorIcons.Hammer}  {Loc.Get("build.build")}", () => TryStartBuild(paper, false));

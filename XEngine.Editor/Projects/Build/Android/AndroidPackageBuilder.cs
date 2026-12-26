@@ -28,6 +28,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
 
     internal async Task<AndroidPackageBuildResult> BuildAsync(
         AndroidPlayerProjectLayout layout,
+        string artifactPath,
         AndroidToolchainSnapshot toolchain,
         string configuration,
         TimeSpan timeout,
@@ -107,9 +108,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
             r8Mapping = AndroidR8MappingArchive.Create(layout, configuration);
         }
         VerifyPackagedManagedAssets(layout, configuration, runtimeIdentifier);
-        string artifactsDirectory = Path.Combine(layout.RootDirectory, "artifacts");
-        Directory.CreateDirectory(artifactsDirectory);
-        string artifactPath = Path.Combine(artifactsDirectory, layout.AssemblyName + extension);
+        Directory.CreateDirectory(Path.GetDirectoryName(artifactPath)!);
         File.Copy(sourceArtifact, artifactPath, overwrite: true);
         string sizeReportPath = Path.Combine(layout.RootDirectory, "verification", AndroidPackageSizeReport.FileName);
         AndroidPackageSizeSnapshot sizeSnapshot = AndroidPackageSizeReport.MeasureAndWrite(

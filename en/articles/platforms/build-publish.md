@@ -14,6 +14,37 @@ adb / hdc / devicectl is selected automatically per platform). The window is als
 point for each platform's toolchain: one-click platform toolchain installs, the Xcode health
 check, license consent, and more.
 
+Click **Cancel build** beside the progress bar to stop packaging. While **Canceling build**
+is shown, the editor waits for the current step to stop and cleans up temporary files.
+You can retry when **Build canceled** appears. Desktop builds keep the previous player intact,
+and **Build & Run** skips launch. Cancellation closes when final installation or launch begins.
+
+### Player name and scenes
+
+Desktop and Android profiles default **Player Name** to the project name. Clear the field
+to restore the default. On Android, select the `Apk` or `Aab` output mode to edit the name.
+Enter `MyGame` to produce `MyGame.app` on macOS, `MyGame.exe` on Windows, `MyGame` on Linux,
+or `artifacts/MyGame.apk` or `artifacts/MyGame.aab` on Android.
+
+Desktop builds can use an existing folder. For example, you can build `GameTest.app` beside
+`Game.app` and keep the other files in that folder. If `package-size-report.json` is taken,
+the new report includes the player name. The editor asks before replacing an existing player.
+Windows and Linux players can share paths for runtime libraries or assets. If a new player
+would replace an existing file, the build log identifies the conflict and the file stays intact.
+
+Enter the name without an extension. The editor strips any trailing `.app`, `.exe`, `.apk`
+or `.aab` and applies the target extension once. Version numbers stay intact, so
+`MyGame.v1.2.APK` produces `MyGame.v1.2.apk`. The project name, product name and Android
+application ID stay unchanged.
+
+In **Scenes in Build**, use **Choose Scene** to pick a `.scene` file without opening it, or drag
+one or more scenes from the Project panel. **Add Open** adds the current scene. Drag the handles
+to reorder scenes. The first enabled scene starts the player.
+
+Switching profiles restores each profile's scene list, order and enabled states. New profiles
+copy the shared project list. Older profiles that inherit the shared list copy it on the first
+edit. With no profile selected, edits apply to the shared list.
+
 ## Headless builds
 
 ```bash

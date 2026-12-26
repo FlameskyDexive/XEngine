@@ -273,7 +273,8 @@ public static class ProjectBuilder
         IDisposable buildScope = PlayerBuildLifecycle.Begin();
         try
         {
-            if (assetSettings != null && assetSettings.AsyncAssetLoading)
+            // The editor must keep pumping input even when asset loading is synchronous.
+            if (!Program.BuildMode || assetSettings?.AsyncAssetLoading == true)
             {
                 System.Threading.Tasks.Task task = System.Threading.Tasks.Task.Run(() =>
                 {
@@ -318,8 +319,10 @@ public static class ProjectBuilder
         using (buildScope)
         {
             long start = Stopwatch.GetTimestamp();
+            var cancellation = progress.CancellationToken;
             void ReportStage(string message, float value)
             {
+                cancellation.ThrowIfCancellationRequested();
                 BuildProgressLog($"[Build] [{Stopwatch.GetElapsedTime(start).TotalSeconds:F1}s] {message}", value);
                 RequestBuildRepaint();
             }
@@ -351,16 +354,23 @@ public static class ProjectBuilder
                 if (context?.CacheSpec != null && XEngine.Editor.Build.PlatformCache.PlatformCacheManager.Current is { } cacheManager)
                 {
                     progress.Log($"Waiting for platform cache '{context.CacheSpec.DisplayName}'...", 0.02f);
-                    cacheManager.FlushTargetAsync(context.CacheSpec.TargetKey).GetAwaiter().GetResult();
+                    cacheManager.FlushTargetAsync(context.CacheSpec.TargetKey, cancellation).GetAwaiter().GetResult();
                 }
 
-                // Keep the previous player intact until packaging and post-processing both succeed.
-                using var staging = overwrite?.BeginStaging(context!);
+                // Keep compilation and post-processing isolated from existing files in
+                // the destination, including for headless builds.
+                cancellation.ThrowIfCancellationRequested();
+                var desktopOutput = context != null && pipeline.GetType() == typeof(DesktopBuildPipeline)
+                    ? overwrite ?? DesktopBuildOutput.Resolve(context) : null;
+                using var staging = desktopOutput?.BeginStaging(context!, overwrite: overwrite != null);
                 if (staging != null)
-                    context = context!.WithOutputDirectory(staging.Folder);
-                result = context != null
-                    ? pipeline.BuildAsync(context, progress).GetAwaiter().GetResult()
-                    : pipeline.BuildAsync(projectPath, settings, outputPath, progress).GetAwaiter().GetResult();
+                    result = ((DesktopBuildPipeline)pipeline).BuildStagedAsync(context!, staging, progress, cancellation)
+                        .GetAwaiter().GetResult();
+                else
+                    result = context != null
+                        ? pipeline.BuildAsync(context, progress, cancellation).GetAwaiter().GetResult()
+                        : pipeline.BuildAsync(projectPath, settings, outputPath, progress, cancellation).GetAwaiter().GetResult();
+                cancellation.ThrowIfCancellationRequested();
                 if (result.Success)
                 {
                     var postErrors = BuildPostProcessor.RunAll(new BuildPostContext
@@ -368,6 +378,7 @@ public static class ProjectBuilder
                         ProjectPath = projectPath,
                         OutputDirectory = result.OutputPath,
                         Platform = pipeline.Id,
+                        CancellationToken = cancellation,
                     });
                     if (postErrors.Count > 0)
                     {
@@ -375,17 +386,22 @@ public static class ProjectBuilder
                         result.Errors = string.Join(Environment.NewLine, postErrors);
                     }
                 }
+                progress.StopAcceptingCancellation();
+                cancellation.ThrowIfCancellationRequested();
                 if (staging != null)
                 {
                     if (result.Success) staging.Publish();
-                    result.OutputPath = overwrite!.Folder;
+                    result.OutputPath = desktopOutput!.Folder;
                 }
                 if (andRun && result.Success)
-                    result = LaunchBuildResult(projectPath, pipeline, result, settings, progress);
+                    result = LaunchBuildResult(context, projectPath, pipeline, result, settings, progress);
             }
             catch (Exception ex)
             {
-                result = new BuildResult { Success = false, Errors = ex.ToString() };
+                progress.StopAcceptingCancellation();
+                result = cancellation.IsCancellationRequested
+                    ? new BuildResult { Canceled = true }
+                    : new BuildResult { Errors = ex.ToString() };
             }
             finally
             {
@@ -395,16 +411,18 @@ public static class ProjectBuilder
 
             // Include cache preparation, post-processors and Build & Run in the same clock.
             result.Duration = Stopwatch.GetElapsedTime(start);
-            if (!result.Success && string.IsNullOrWhiteSpace(result.Errors))
+            if (!result.Success && !result.Canceled && string.IsNullOrWhiteSpace(result.Errors))
             {
                 string errors = progress.ToString(LogSeverity.Error).Trim();
                 result.Errors = errors.Length > 0 ? errors : $"{pipeline.Id} returned no error details.";
             }
             string elapsed = $"{result.Duration.TotalSeconds:F1}s";
-            string summary = result.Success
+            string summary = result.Canceled
+                ? $"[Build] CANCELED ({elapsed})"
+                : result.Success
                 ? $"[Build] SUCCESS ({elapsed}): {result.AssetCount} assets -> {result.OutputPath}"
                 : $"[Build] FAILED ({elapsed}): {result.Errors}";
-            var severity = result.Success ? LogSeverity.Success : LogSeverity.Error;
+            var severity = result.Canceled ? LogSeverity.Normal : result.Success ? LogSeverity.Success : LogSeverity.Error;
             progress.Log(summary, severity);
             result.LogPath = WriteBuildLog(projectPath, progress, pipeline is DesktopBuildPipeline ? null : result.Log);
             if (Program.BuildMode)
@@ -416,6 +434,7 @@ public static class ProjectBuilder
     }
 
     private static BuildResult LaunchBuildResult(
+        BuildInvocationContext? context,
         string projectPath,
         BuildPipeline pipeline,
         BuildResult result,
@@ -424,6 +443,7 @@ public static class ProjectBuilder
     {
         BuildLaunchResult launch = pipeline.LaunchAsync(new BuildLaunchRequest
         {
+            Context = context,
             ProjectPath = projectPath,
             Settings = settings,
             Build = result,
@@ -445,7 +465,9 @@ public static class ProjectBuilder
             return result;
         }
 
-        string exe = pipeline.GetExecutablePath(result.OutputPath, settings);
+        string exe = result.RelativeExecutablePath is { } relative
+            ? Path.Combine(result.OutputPath, relative)
+            : pipeline.GetExecutablePath(result.OutputPath, settings);
         if (!File.Exists(exe))
         {
             result.Success = false;

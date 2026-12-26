@@ -21,12 +21,17 @@ internal static class SceneFileCommands
 
     internal static void ChooseScene()
     {
-        if (!CanSwitch || Project.Current is not { } project) return;
+        if (CanSwitch) ChooseScenePath(Open);
+    }
+
+    internal static void ChooseScenePath(Action<string> onSelected)
+    {
+        if (Project.Current is not { } project) return;
         EditorApplication.OpenFileDialog(FileDialogMode.Open, path =>
         {
             if (!ReferenceEquals(project, Project.Current) || !TryScenePath(project, path, out var relative)
                 || !relative.EndsWith(".scene", StringComparison.OrdinalIgnoreCase)) return;
-            Open(relative);
+            onSelected(relative);
         }, project.AssetsPath, ["*.scene"], [Loc.Get("editor.filter_scene")]);
     }
 

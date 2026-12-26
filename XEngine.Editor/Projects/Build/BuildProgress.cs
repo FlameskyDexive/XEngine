@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Threading;
 
 using XEngine.Runtime;
 
@@ -35,9 +36,33 @@ public sealed class BuildProgress
 
     private readonly object _lock = new();
     private readonly List<BuildLogEntry> _entries = [];
+    private readonly CancellationTokenSource _cancellation = new();
+    private bool _acceptCancellation = true;
+
+    public CancellationToken CancellationToken => _cancellation.Token;
+    public bool CanCancel
+    {
+        get { lock (_lock) return _acceptCancellation && !_cancellation.IsCancellationRequested; }
+    }
+
+    /// <summary>Request cancellation without blocking the editor on process cleanup.</summary>
+    public void Cancel()
+    {
+        lock (_lock)
+        {
+            if (!_acceptCancellation || _cancellation.IsCancellationRequested) return;
+            _ = _cancellation.CancelAsync();
+        }
+    }
+
+    // Serialize the last cancellation request with committing the output and launching it.
+    internal void StopAcceptingCancellation()
+    {
+        lock (_lock) _acceptCancellation = false;
+    }
 
     /// <summary>
-    /// Whether the build has finished (success or failure).
+    /// Whether the build has finished, including cleanup after cancellation.
     /// </summary>
     public bool IsComplete => Result != null;
 
@@ -99,6 +124,7 @@ public sealed class BuildProgress
     /// </summary>
     public void Complete(BuildResult result)
     {
+        StopAcceptingCancellation();
         if (result.Success) ProgressValue = 1f;
         _result = result;
     }

@@ -57,8 +57,34 @@ public class DesktopBuildPipeline : BuildPipeline
         BuildProgress? progress = null,
         CancellationToken cancellation = default)
     {
+        // Direct callers have no overwrite prompt or post-processors. They still
+        // need a private workspace for pruning files and assembling .app bundles.
+        try
+        {
+            var output = DesktopBuildOutput.Resolve(context);
+            using var staging = output.BeginStaging(context, overwrite: false);
+            var result = await BuildStagedAsync(context, staging, progress, cancellation).ConfigureAwait(false);
+            if (result.Success)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                staging.Publish();
+            }
+            result.OutputPath = output.Folder;
+            return result;
+        }
+        catch (Exception ex)
+        {
+            return new BuildResult { Errors = ex.ToString() };
+        }
+    }
+
+    internal async Task<BuildResult> BuildStagedAsync(
+        BuildInvocationContext context, DesktopBuildOutput.Staging staging,
+        BuildProgress? progress, CancellationToken cancellation)
+    {
         var sw = Stopwatch.StartNew();
 
+        context = context.WithOutputDirectory(staging.Folder);
         var project = context.Project;
         var settings = context.Settings;
         try
@@ -78,10 +104,8 @@ public class DesktopBuildPipeline : BuildPipeline
                 : "CoreCLR (JIT, self-contained)";
             progress?.Log($"[Desktop] {desktopProfile.RuntimeIdentifier} · {deployment}");
             ResolvedBuildOptions options = context.Options;
-            string rawOutput = options.OutputDirectory;
-            string outputDirectory = Path.GetFullPath(rawOutput, project.RootPath);
-            if (!IsUsableOutputDirectory(rawOutput, outputDirectory))
-                return new BuildResult { Success = false, Errors = $"Build output directory '{rawOutput}' must be empty." };
+            DesktopBuildOutput output = DesktopBuildOutput.Resolve(context);
+            string outputDirectory = output.Folder;
 
             // 0. Compile user scripts (all user assemblies: default + asmdef-defined).
             progress?.Log("Compiling scripts...", 0.03f);
@@ -104,9 +128,8 @@ public class DesktopBuildPipeline : BuildPipeline
             var buildAssemblies = ScriptCompiler.GetBuildAssemblies(project, targetPlatform);
 
             // Compilation may have taken a while. Do not sweep new files into the app.
-            if (!IsUsableOutputDirectory(rawOutput, outputDirectory))
-                return new BuildResult { Success = false, Errors = $"Output directory changed during compilation: {outputDirectory}" };
-            Directory.CreateDirectory(outputDirectory);
+            foreach (string entry in Directory.EnumerateFileSystemEntries(outputDirectory))
+                return new BuildResult { Errors = $"Unexpected file in build staging directory: {entry}" };
 
             string contentDir = Path.Combine(outputDirectory, "Content");
             string settingsDir = Path.Combine(contentDir, "Settings");
@@ -148,6 +171,7 @@ public class DesktopBuildPipeline : BuildPipeline
             int reimported = 0;
             foreach (var guid in collection.AllAssets)
             {
+                cancellation.ThrowIfCancellationRequested();
                 string cachePath = Path.Combine(project.CachePath, $"{guid}.asset");
                 if (!File.Exists(cachePath))
                 {
@@ -222,7 +246,7 @@ public class DesktopBuildPipeline : BuildPipeline
                         GraphicsBackend.Metal, variant.CanonicalKeywordSet));
             }
             progress?.Log($"Compiling {runtimeSelections.Count} Desktop runtime shader selection(s)...", 0.31f);
-            if (runtimeSelections.Count > 0 && !ShaderImporter.CompileArtifactSelections(project, runtimeSelections))
+            if (runtimeSelections.Count > 0 && !ShaderImporter.CompileArtifactSelections(project, runtimeSelections, cancellation: cancellation))
                 throw new InvalidOperationException("Failed to compile Desktop runtime shader variants.");
             string shaderPackageDir = Path.Combine(buildTempDir, "Shaders");
             // Import indexes can retain artifacts from other target environments (for example,
@@ -468,18 +492,19 @@ public class DesktopBuildPipeline : BuildPipeline
                 outputDirectory,
                 desktopProfile.RuntimeIdentifier,
                 includeVideoCodecs: includeVideoCodecs,
-                includeWebGpu: targetBackends.HasFlag(DesktopGraphicsBackends.WebGPU));
+                includeWebGpu: targetBackends.HasFlag(DesktopGraphicsBackends.WebGPU),
+                nativeAot: isNativeAot);
             progress?.Log($"Copied {nativeLibrariesCopied} engine native runtime file(s) for {desktopProfile.RuntimeIdentifier}.");
             int removedShaderCompilerFiles = RemoveRuntimeShaderCompilerFiles(outputDirectory);
             progress?.Log(
                 $"Removed {removedShaderCompilerFiles} Runtime shader compiler file(s) from the Player.");
 
-            // 7b. macOS ships as a real .app bundle, not a bare folder of files.
-            if (desktopProfile.Platform == BuildTarget.MacOS)
+            output.NameLauncher(project.Name, desktopProfile.Platform);
+            if (output.Bundle != null)
             {
                 progress?.Log("Bundling macOS .app...", 0.92f);
                 var general = EditorRegistries.GetSettings<GeneralSettings>();
-                BundleMacApp(outputDirectory, project.Name, general.ProductName, general.CompanyName, general.Version);
+                BundleMacApp(output, general);
             }
 
             // 7c. Measure package size breakdown and write package-size-report.json outside macOS .app bundle.
@@ -487,7 +512,7 @@ public class DesktopBuildPipeline : BuildPipeline
                 desktopProfile,
                 outputDirectory,
                 Path.Combine(outputDirectory, DesktopPackageSizeReport.FileName),
-                project.Name);
+                output.RelativeExecutablePath);
             string sizeSummary = sizeSnapshot.FormatSummary();
             progress?.Log(sizeSummary, 0.96f);
             Runtime.Debug.Log(sizeSummary);
@@ -502,6 +527,7 @@ public class DesktopBuildPipeline : BuildPipeline
             {
                 Success = true,
                 OutputPath = outputDirectory,
+                RelativeExecutablePath = output.RelativeExecutablePath,
                 Log = progress?.ToString(),
                 Duration = sw.Elapsed,
                 AssetCount = assetCount
@@ -1084,10 +1110,8 @@ public class DesktopBuildPipeline : BuildPipeline
         sb.AppendLine("      <SpecificVersion>false</SpecificVersion>");
         sb.AppendLine("    </Reference>");
 
-        // Bare <Reference> items do NOT carry XEngine.Runtime's NuGet dependencies, so publish
-        // would otherwise drop the Silk assemblies. Silk.NET.Windowing.Glfw is what registers the
-        // desktop window platform (module initializer) — without it the player dies with
-        // PlatformNotSupportedException at Window.Create. Reference the full engine-side set.
+        // Bare references do not carry XEngine.Runtime's NuGet dependencies. Include both
+        // GLFW backends referenced by Window's explicit window and input registration.
         string[] silkDlls = Directory.GetFiles(runtimeDir, "Silk.NET.*.dll");
         if (silkDlls.Length == 0 && !string.Equals(runtimeDir, engineDir, StringComparison.OrdinalIgnoreCase))
             silkDlls = Directory.GetFiles(engineDir, "Silk.NET.*.dll");
@@ -1364,33 +1388,17 @@ public class DesktopBuildPipeline : BuildPipeline
     public override string GetExecutablePath(string outputPath, BuildSettings settings)
     {
         var profile = settings.GetProfile<DesktopBuildProfile>(GetType());
-        if (profile.Platform == BuildTarget.MacOS)
-        {
-            // BundleMacApp moved the payload into "<ProductName>.app/Contents/MacOS"; the
-            // launcher executable lives inside the bundle (bundle name follows ProductName).
-            string productName = Project.Current.Name;
-            try { productName = EditorRegistries.GetSettings<GeneralSettings>().ProductName; } catch { }
-            string bundle = Path.Combine(outputPath, productName + ".app",
-                "Contents", "MacOS", Project.Current.Name);
-            if (File.Exists(bundle))
-                return bundle;
-            return Path.Combine(outputPath, Project.Current.Name);
-        }
-        string exe = Path.Combine(outputPath,
-            Project.Current!.Name + (profile.Platform == BuildTarget.Windows ? ".exe" : ""));
-        return exe;
+        var output = DesktopBuildOutput.ForProfile(outputPath, Project.Current!.Name, profile);
+        return Path.Combine(outputPath, output.RelativeExecutablePath);
     }
 
     /// <summary>
-    /// Direct builds without explicit overwrite confirmation require a new or empty directory.
+    /// Builds publish individual artifacts into a new or existing directory.
     /// </summary>
     public static bool IsUsableOutputDirectory(string rawOutput, string resolvedOutput)
     {
-        if (string.IsNullOrWhiteSpace(rawOutput) || File.Exists(resolvedOutput))
-            return false;
-        if (!Directory.Exists(resolvedOutput))
-            return true; // will be created
-        return !Directory.EnumerateFileSystemEntries(resolvedOutput).Any();
+        return !string.IsNullOrWhiteSpace(rawOutput) && !string.IsNullOrWhiteSpace(resolvedOutput) &&
+            (!Path.Exists(resolvedOutput) || Directory.Exists(resolvedOutput));
     }
 
     /// <summary>
@@ -1593,7 +1601,8 @@ public class DesktopBuildPipeline : BuildPipeline
         string outputDirectory,
         string runtimeIdentifier,
         bool includeVideoCodecs = false,
-        bool includeWebGpu = false)
+        bool includeWebGpu = false,
+        bool nativeAot = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(engineAssemblyDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
@@ -1642,6 +1651,9 @@ public class DesktopBuildPipeline : BuildPipeline
         if (!Directory.Exists(sourceNativeDirectory))
             return copied;
 
+        // Silk's NativeAOT loader resolves GLFW beside the executable. Keep the other
+        // libraries in their RID directory for the engine's own native resolvers.
+        string? adjacentGlfw = nativeAot ? GlfwLibraryName(runtimeIdentifier) : null;
         foreach (string file in Directory.EnumerateFiles(sourceNativeDirectory, "*", SearchOption.AllDirectories))
         {
             string fileName = Path.GetFileName(file);
@@ -1653,7 +1665,9 @@ public class DesktopBuildPipeline : BuildPipeline
                 continue;
 
             string relative = Path.GetRelativePath(sourceNativeDirectory, file);
-            string destination = Path.Combine(outputRuntimesDirectory, runtimeIdentifier, "native", relative);
+            string destination = relative == adjacentGlfw
+                ? Path.Combine(outputDirectory, relative)
+                : Path.Combine(outputRuntimesDirectory, runtimeIdentifier, "native", relative);
             if (File.Exists(destination))
                 continue;
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
@@ -1664,7 +1678,15 @@ public class DesktopBuildPipeline : BuildPipeline
         return copied;
     }
 
-    // RID-specific publish flattens GLFW/OpenAL and Magick.NET natives into the editor root. Bare
+    private static string? GlfwLibraryName(string runtimeIdentifier) => runtimeIdentifier switch
+    {
+        "osx-arm64" or "osx-x64" => "libglfw.3.dylib",
+        "linux-x64" or "linux-arm64" or "linux-arm" => "libglfw.so.3",
+        "win-x64" or "win-arm64" or "win-x86" => "glfw3.dll",
+        _ => null,
+    };
+
+    // RID-specific publish flattens GLFW into the editor root. Bare
     // assembly references in the generated Player do not propagate those native assets.
     // The deps runtime target proves which RID the flattened payload belongs to; cross-builds
     // must continue using runtimes/<target-rid>/native rather than borrowing the host libraries.
@@ -1678,28 +1700,16 @@ public class DesktopBuildPipeline : BuildPipeline
             || !string.Equals(name.GetString()?.Split('/')[^1], runtimeIdentifier, StringComparison.Ordinal))
             return 0;
 
-        string[] libraries = runtimeIdentifier switch
-        {
-            "osx-arm64" => ["libglfw.3.dylib"],
-            "osx-x64" => ["libglfw.3.dylib"],
-            "linux-x64" => ["libglfw.so.3"],
-            "linux-arm64" => ["libglfw.so.3"],
-            "win-x64" => ["glfw3.dll"],
-            _ => [],
-        };
-        int copied = 0;
-        foreach (string library in libraries)
-        {
-            string source = Path.Combine(engineRoot, library);
-            string ridSource = Path.Combine(engineRoot, "runtimes", runtimeIdentifier, "native", library);
-            string destination = Path.Combine(outputDirectory, library);
-            string nestedDestination = Path.Combine(outputDirectory, "runtimes", runtimeIdentifier, "native", library);
-            if (!File.Exists(source) || File.Exists(ridSource) || File.Exists(destination) || File.Exists(nestedDestination)) continue;
-            Directory.CreateDirectory(outputDirectory);
-            File.Copy(source, destination);
-            copied++;
-        }
-        return copied;
+        string? library = GlfwLibraryName(runtimeIdentifier);
+        if (library == null) return 0;
+        string source = Path.Combine(engineRoot, library);
+        string ridSource = Path.Combine(engineRoot, "runtimes", runtimeIdentifier, "native", library);
+        string destination = Path.Combine(outputDirectory, library);
+        string nestedDestination = Path.Combine(outputDirectory, "runtimes", runtimeIdentifier, "native", library);
+        if (!File.Exists(source) || File.Exists(ridSource) || File.Exists(destination) || File.Exists(nestedDestination)) return 0;
+        Directory.CreateDirectory(outputDirectory);
+        File.Copy(source, destination);
+        return 1;
     }
 
     /// <summary>
@@ -1786,17 +1796,16 @@ public class DesktopBuildPipeline : BuildPipeline
         fileName.StartsWith("dxil.", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Wraps a finished publish output into a real "ProductName.app" bundle: everything moves under
+    /// Wraps a finished publish output into the configured .app bundle: everything moves under
     /// Contents/MacOS unchanged (so relative lookups like "Content/Settings" keep working), plus a
-    /// minimal Contents/Info.plist. Does NOT code-sign or notarize - Gatekeeper will still show an
-    /// "unidentified developer" warning until the user right-clicks Open (or runs `xattr -cr`).
+    /// minimal Contents/Info.plist. On macOS the finished bundle is signed ad hoc.
     /// </summary>
-    private static void BundleMacApp(string outputDir, string executableName, string productName, string companyName, string version)
+    private static void BundleMacApp(DesktopBuildOutput output, GeneralSettings general)
     {
         // Snapshot BEFORE creating the bundle folder so it never sweeps up itself.
-        var existingEntries = Directory.GetFileSystemEntries(outputDir).ToList();
+        var existingEntries = Directory.GetFileSystemEntries(output.Folder);
 
-        string appDir = Path.Combine(outputDir, $"{productName}.app");
+        string appDir = output.PlayerPath;
         string macOsDir = Path.Combine(appDir, "Contents", "MacOS");
         Directory.CreateDirectory(macOsDir);
 
@@ -1811,7 +1820,7 @@ public class DesktopBuildPipeline : BuildPipeline
 
         // Windows can't hold POSIX exec bits - a .app built there will need `chmod +x` once it
         // actually reaches a Mac.
-        string exePath = Path.Combine(macOsDir, executableName);
+        string exePath = Path.Combine(macOsDir, output.Executable);
         if (!OperatingSystem.IsWindows() && File.Exists(exePath))
         {
             try
@@ -1822,7 +1831,7 @@ public class DesktopBuildPipeline : BuildPipeline
             catch { /* best-effort */ }
         }
 
-        string plist = CreateMacInfoPlist(executableName, productName, companyName, version);
+        string plist = CreateMacInfoPlist(output.Executable, general.ProductName, general.CompanyName, general.Version);
         File.WriteAllText(Path.Combine(appDir, "Contents", "Info.plist"), plist);
 
         // Sign only after the bundle metadata and payload are final. Writing Info.plist after

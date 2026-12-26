@@ -103,7 +103,7 @@ static void TestOverwrite(string folder, BuildTarget platform)
     }
     catch (InvalidDataException) { }
 
-    using (var failed = new DesktopBuildOutput.Staging(output))
+    using (var failed = new DesktopBuildOutput.Staging(output, overwrite: true))
     {
         File.WriteAllText(Path.Combine(failed.Folder, exe), "new");
         File.WriteAllText(Path.Combine(failed.Folder, DesktopPackageSizeReport.FileName), "{}");
@@ -112,7 +112,7 @@ static void TestOverwrite(string folder, BuildTarget platform)
         catch (IOException) { }
     }
     Check(File.ReadAllText(output.PlayerPath) == "old" && File.Exists(Old(runtime)), "Rollback lost the old player.");
-    using (var staging = new DesktopBuildOutput.Staging(output))
+    using (var staging = new DesktopBuildOutput.Staging(output, overwrite: true))
     {
         File.WriteAllText(Path.Combine(staging.Folder, exe), "new");
         DesktopPackageSizeReport.MeasureAndWrite(
@@ -129,7 +129,7 @@ static void TestOverwrite(string folder, BuildTarget platform)
     // Older reports have no inventory. They cannot establish ownership of a runtime DLL.
     File.WriteAllText(Old(DesktopPackageSizeReport.FileName), "{}");
     File.WriteAllText(Old(runtime), "untracked");
-    using var legacy = new DesktopBuildOutput.Staging(output);
+    using var legacy = new DesktopBuildOutput.Staging(output, overwrite: true);
     File.WriteAllText(Path.Combine(legacy.Folder, exe), "latest");
     File.WriteAllText(Path.Combine(legacy.Folder, DesktopPackageSizeReport.FileName), "{}");
     legacy.Publish();

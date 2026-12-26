@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 using XEngine.Editor.Build;
 using XEngine.Editor.Projects;
@@ -243,7 +244,8 @@ public class ShaderImporter : AssetImporter
         Project project,
         IReadOnlyList<ShaderArtifactBuildSelection> selections,
         bool allowMissingIndex = false,
-        bool preserveBuiltInIndex = false)
+        bool preserveBuiltInIndex = false,
+        CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(selections);
@@ -271,6 +273,7 @@ public class ShaderImporter : AssetImporter
         BuiltInAssets.Initialize();
         foreach (KeyValuePair<Guid, List<ShaderArtifactBuildSelection>> entry in selectionsByShader)
         {
+            cancellation.ThrowIfCancellationRequested();
             Guid shaderAssetGuid = entry.Key;
             List<ShaderArtifactBuildSelection> required = entry.Value;
             required.Sort(CompareSelections);
@@ -326,6 +329,7 @@ public class ShaderImporter : AssetImporter
             bool changedIndex = false;
             for (int selectionIndex = 0; selectionIndex < required.Count; selectionIndex++)
             {
+                cancellation.ThrowIfCancellationRequested();
                 ShaderArtifactBuildSelection selection = required[selectionIndex];
                 ShaderPass? pass = FindPass(shader, selection.PassName);
                 if (pass == null || !pass.HasHlsl)
