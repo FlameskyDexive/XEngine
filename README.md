@@ -115,6 +115,12 @@ across 4,200 C# files and 38 built-in packages. Full module inventory: **[docs/f
 | **iOS** | 🔧 In progress | Build pipeline skeleton in place; blocked on the Metal backend |
 | **WASM (standalone)** | ⬜ Planned | Depends on the WebGPU backend |
 
+In a desktop build profile, **Graphics Backend** selects the Player renderer for both CoreCLR and NativeAOT.
+Windows offers Vulkan and Direct3D 12, Linux uses Vulkan, and macOS offers Metal and Vulkan.
+**Auto Detect** uses Metal on macOS when the Metal compiler is available and Vulkan otherwise.
+If a build has neither a matching prebuilt Player runtime nor engine sources, the build log warns that
+the Player will use the full editor runtime and may include extra backends.
+
 | HarmonyOS 6.1 device | Android arm64 | WeChat DevTools |
 |:-:|:-:|:-:|
 | <img src="docs/readme/harmonyos-device.jpg" width="100%" alt="XEngine app running on a HarmonyOS 6.1 device" /> | <img src="docs/readme/android-run.png" width="100%" alt="XEngine running on Android with Vulkan and realtime shadows" /> | <img src="docs/readme/wechat-cube.png" width="100%" alt="XEngine rendering in WeChat DevTools" /> |

@@ -133,7 +133,11 @@ internal static class DesktopRuntimePayloadBuilder
 
         string? runtimeProject = FindRuntimeProject(projectRoot, editorDirectory);
         if (runtimeProject == null)
+        {
+            progress?.Log($"[Build] No desktop Player runtime for '{cacheKey}' or engine sources found. " +
+                "Using the full editor runtime, which may include extra graphics backends.", LogSeverity.Warning);
             return null;
+        }
 
         string payloadRoot = Path.Combine(projectRoot, "Library", "XEnginePlayerRuntime");
         string outputDirectory = Path.Combine(payloadRoot, cacheKey);
