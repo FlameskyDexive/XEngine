@@ -149,6 +149,11 @@ internal static class IosManagedPlayerSource
                         softKeyboard: SetSoftKeyboardVisible,
                         platformServices: CreatePlatformServices());
                     _host.PreferredFramesPerSecond = {{fps}};
+                    _host.PreferredFramesPerSecondChanged += fps =>
+                    {
+                        if (_displayLink != null)
+                            _displayLink.PreferredFramesPerSecond = fps;
+                    };
                     view.Host = _host;
                     _game = new IosPlayerGame();
                     _game.InitializePlatformHost({{label}}, 1, 1);

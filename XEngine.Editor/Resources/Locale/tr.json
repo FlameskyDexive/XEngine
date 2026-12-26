@@ -949,7 +949,7 @@
   "settings.physics.use_multithreading": "Çoklu İş Parçacığı Kullan",
   "settings.player.allowed_orientations": "Otomatik Döndürme İçin İzin Verilen Yönler",
   "settings.player.default_orientation": "Varsayılan Yön",
-  "settings.player.fps_limit": "Masaüstü FPS Sınırı (0 = Sınırsız)",
+  "settings.player.fps_limit": "Hedef Kare Hızı (0 = Platform Varsayılanı)",
   "settings.player.keep_screen_awake": "Ekranı Açık Tut",
   "settings.player.landscape_left": "Yatay Sol",
   "settings.player.landscape_right": "Yatay Sağ",

@@ -83,6 +83,8 @@ public static class PlayerSettingsLoader
             using Stream? stream = provider.OpenRead(path);
             if (stream == null)
             {
+                if (!Application.IsEditor)
+                    Screen.SleepTimeout = SleepTimeout.NeverSleep;
                 Debug.LogWarning($"[PlayerSettings] Packaged player settings not found: {path}");
                 return;
             }
@@ -319,9 +321,11 @@ public static class PlayerSettingsLoader
             Screen.AutoRotateToLandscapeRight =
                 !settings.TryGet("AutoRotateToLandscapeRight", out var landscapeRight) || landscapeRight!.BoolValue;
             Screen.Orientation = orientation;
-            PlatformServices.KeepScreenOn = settings.TryGet("KeepScreenOn", out var awake) && awake!.BoolValue;
+            // Default ON for player builds so mobile/desktop games stay awake unless opted out.
+            bool keepAwake = !settings.TryGet("KeepScreenOn", out var awake) || awake!.BoolValue;
+            Screen.SleepTimeout = keepAwake ? SleepTimeout.NeverSleep : SleepTimeout.SystemSetting;
 
-            Debug.Log($"[PlayerSettings] Screen orientation: {orientation}.");
+            Debug.Log($"[PlayerSettings] Screen orientation: {orientation}, keepScreenOn: {keepAwake}, targetFrameRate: {Application.TargetFrameRate}.");
         }
         catch (Exception ex) { Debug.LogWarning($"[PlayerSettings] Failed to apply player settings: {ex.Message}"); }
     }

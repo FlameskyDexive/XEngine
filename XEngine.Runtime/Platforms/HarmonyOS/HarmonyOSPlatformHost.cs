@@ -94,6 +94,7 @@ public sealed class HarmonyOSPlatformHost : IDisposable
     private readonly HarmonyOSAudioHandler _audio;
     private readonly Func<nint, nint, nint>? _createVulkanSurface;
     private HarmonyOSWindowSurface? _surface;
+    private MobileFramePacer _framePacer;
     private long _lastFrameTimeNanos;
     private long _renderedFrames;
     private int _attachCount;
@@ -150,6 +151,7 @@ public sealed class HarmonyOSPlatformHost : IDisposable
             }
             _attachCount++;
             _lastFrameTimeNanos = 0;
+            _framePacer.Reset();
             if (_playerInstanceCount == 0)
                 _playerInstanceCount = 1;
         }
@@ -192,6 +194,7 @@ public sealed class HarmonyOSPlatformHost : IDisposable
             NotifySurfaceDestroyed();
             _surface = null;
             _lastFrameTimeNanos = 0;
+            _framePacer.Reset();
             _detachCount++;
         }
     }
@@ -202,6 +205,7 @@ public sealed class HarmonyOSPlatformHost : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         _resumed = true;
         _lastFrameTimeNanos = 0;
+        _framePacer.Reset();
         _audio.Resume();
         NotifyFocus(true);
     }
@@ -213,6 +217,7 @@ public sealed class HarmonyOSPlatformHost : IDisposable
             return;
         _resumed = false;
         _lastFrameTimeNanos = 0;
+        _framePacer.Reset();
         _audio.Pause();
         _input.FocusLost();
         PlayerPrefs.SaveSilently();
@@ -291,6 +296,8 @@ public sealed class HarmonyOSPlatformHost : IDisposable
     {
         VerifyThread();
         if (_disposed || !_resumed || _surface == null)
+            return;
+        if (!_framePacer.ShouldTick(frameTimeNanos, Application.TargetFrameRate))
             return;
 
         float deltaTime = DefaultDeltaTime;

@@ -64,7 +64,19 @@ public readonly record struct ScreenAutoRotatePolicy(
 }
 
 /// <summary>
-/// Screen orientation control surface:
+/// Standard constants for <see cref="Screen.SleepTimeout"/>.
+/// </summary>
+public static class SleepTimeout
+{
+    /// <summary>Prevent the display from dimming or turning off while the player is active.</summary>
+    public const int NeverSleep = -1;
+
+    /// <summary>Follow the operating system's default screen sleep timeout.</summary>
+    public const int SystemSetting = -2;
+}
+
+/// <summary>
+/// Screen orientation and display power-management control surface:
 /// <list type="bullet">
 /// <item><see cref="Orientation"/> locks the window to a fixed orientation or enables sensor-driven
 /// <see cref="ScreenOrientation.AutoRotation"/>.</item>
@@ -72,9 +84,11 @@ public readonly record struct ScreenAutoRotatePolicy(
 /// on; changing them while auto-rotating immediately re-applies the policy.</item>
 /// <item><see cref="OrientationChanged"/> fires whenever the resolved physical orientation
 /// changes (device rotation, or a resize on hosts that only report window size).</item>
+/// <item><see cref="SleepTimeout"/> controls whether the host keeps the screen awake
+/// (<see cref="global::XEngine.Runtime.SleepTimeout.NeverSleep"/>) or defers to OS power saving
+/// (<see cref="global::XEngine.Runtime.SleepTimeout.SystemSetting"/>).</item>
 /// </list>
-/// The request reaches the OS through <see cref="PlatformServices"/>; desktop/headless hosts keep
-/// the state but cannot rotate a window, so requests are recorded and forgotten there.
+/// Requests reach the OS through <see cref="PlatformServices"/>.
 /// </summary>
 public static class Screen
 {
@@ -83,6 +97,7 @@ public static class Screen
     private static ScreenOrientation s_aspectOrientation = ScreenOrientation.Unknown;
     private static ScreenOrientation s_lastNotifiedOrientation = ScreenOrientation.Unknown;
     private static ScreenAutoRotatePolicy s_autoRotate = ScreenAutoRotatePolicy.All;
+    private static int s_sleepTimeout = global::XEngine.Runtime.SleepTimeout.SystemSetting;
     private static bool s_warnedUnsupported;
 
     /// <summary>Raised with the new resolved orientation whenever <see cref="CurrentOrientation"/> changes.</summary>
@@ -161,6 +176,38 @@ public static class Screen
     public static ScreenAutoRotatePolicy AutoRotatePolicy => s_autoRotate;
 
     /// <summary>
+    /// Display power-saving timeout policy. Assign
+    /// <see cref="global::XEngine.Runtime.SleepTimeout.NeverSleep"/> to keep the screen awake
+    /// while the player is active, or
+    /// <see cref="global::XEngine.Runtime.SleepTimeout.SystemSetting"/> to restore OS sleep rules.
+    /// Synchronized with <see cref="PlatformServices.KeepScreenOn"/>.
+    /// </summary>
+    public static int SleepTimeout
+    {
+        get
+        {
+            bool platformAwake = PlatformServices.KeepScreenOn;
+            if (platformAwake)
+                return global::XEngine.Runtime.SleepTimeout.NeverSleep;
+            return s_sleepTimeout == global::XEngine.Runtime.SleepTimeout.NeverSleep
+                ? global::XEngine.Runtime.SleepTimeout.SystemSetting
+                : s_sleepTimeout;
+        }
+        set
+        {
+            int normalized = value switch
+            {
+                global::XEngine.Runtime.SleepTimeout.NeverSleep => global::XEngine.Runtime.SleepTimeout.NeverSleep,
+                global::XEngine.Runtime.SleepTimeout.SystemSetting => global::XEngine.Runtime.SleepTimeout.SystemSetting,
+                < 0 => global::XEngine.Runtime.SleepTimeout.SystemSetting,
+                _ => value,
+            };
+            s_sleepTimeout = normalized;
+            PlatformServices.KeepScreenOn = normalized == global::XEngine.Runtime.SleepTimeout.NeverSleep;
+        }
+    }
+
+    /// <summary>
     /// Pushes the physical orientation observed by the host (device sensor rotation). Platform
     /// hosts — including generated player glue outside this assembly — call this from their
     /// rotation notifications; it overrides the aspect-derived guess.
@@ -183,6 +230,7 @@ public static class Screen
         s_aspectOrientation = ScreenOrientation.Unknown;
         s_lastNotifiedOrientation = ScreenOrientation.Unknown;
         s_autoRotate = ScreenAutoRotatePolicy.All;
+        s_sleepTimeout = global::XEngine.Runtime.SleepTimeout.SystemSetting;
         s_warnedUnsupported = false;
     }
 

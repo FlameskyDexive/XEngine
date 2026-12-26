@@ -681,6 +681,7 @@ internal static partial class AndroidPlayerProjectGenerator
                 private AndroidPlatformHost? _host;
                 private XEngineAndroidGame? _game;
                 private XEngineSurfaceView? _surfaceView;
+                private Surface? _activeSurface;
                 private nint _nativeWindow;
                 private bool _resumed;
                 private bool _framePosted;
@@ -732,9 +733,13 @@ internal static partial class AndroidPlayerProjectGenerator
                         DispatchPermissionRequest);
                     _platformServicesRegistration = ConfigurePlatformServices();
                     {{(string.IsNullOrWhiteSpace(options.AssetPayloadDirectory)
-                        ? string.Empty
+                        ? "XEngine.Runtime.Screen.SleepTimeout = XEngine.Runtime.SleepTimeout.NeverSleep;"
                         : "PlayerSettingsLoader.ApplyOrientation(_assetProvider!);")}}
-                    _host = new AndroidPlatformHost(ReadClipboard, WriteClipboard, SetSoftKeyboardVisible);
+                    _host = new AndroidPlatformHost(
+                        ReadClipboard,
+                        WriteClipboard,
+                        SetSoftKeyboardVisible,
+                        setTargetFrameRate: ApplySurfaceTargetFrameRate);
                     _game = new XEngineAndroidGame(
                         {{assetBackend}},
                         {{expectedSceneGuid}},
@@ -896,6 +901,7 @@ internal static partial class AndroidPlayerProjectGenerator
                 {
                     if (_nativeWindow != nint.Zero)
                         return;
+                    _activeSurface = holder.Surface;
                     _nativeWindow = AndroidNativeWindow.Acquire(holder.Surface!);
                     _host!.AttachSurface(
                         _nativeWindow,
@@ -952,6 +958,7 @@ internal static partial class AndroidPlayerProjectGenerator
                     _host?.DetachSurface();
                     AndroidNativeWindow.Release(_nativeWindow);
                     _nativeWindow = nint.Zero;
+                    _activeSurface = null;
                 }
 
                 private void HandleSystemBack()
@@ -1160,11 +1167,37 @@ internal static partial class AndroidPlayerProjectGenerator
 
                 private bool SetKeepScreenOn(bool enabled)
                 {
-                    if (enabled)
-                        Window?.AddFlags(WindowManagerFlags.KeepScreenOn);
-                    else
-                        Window?.ClearFlags(WindowManagerFlags.KeepScreenOn);
-                    return Window != null;
+                    if (Window == null)
+                        return false;
+                    RunOnUiThread(() =>
+                    {
+                        if (enabled)
+                            Window?.AddFlags(WindowManagerFlags.KeepScreenOn);
+                        else
+                            Window?.ClearFlags(WindowManagerFlags.KeepScreenOn);
+                    });
+                    return true;
+                }
+
+                private void ApplySurfaceTargetFrameRate(int targetFps)
+                {
+                    if (!OperatingSystem.IsAndroidVersionAtLeast(30))
+                        return;
+                    RunOnUiThread(() =>
+                    {
+                        Surface? surface = _activeSurface;
+                        if (surface == null || !surface.IsValid)
+                            return;
+                        try
+                        {
+                            float rate = targetFps > 0 ? targetFps : 0f;
+                            surface.SetFrameRate(rate, Surface.FrameRateCompatibilityDefault);
+                        }
+                        catch (global::Java.Lang.Exception exception)
+                        {
+                            global::Android.Util.Log.Warn("XEngine", "surface setFrameRate failed: " + exception.Message);
+                        }
+                    });
                 }
 
                 private bool SetEngineScreenOrientation(EngineScreenOrientation requested, ScreenAutoRotatePolicy policy)

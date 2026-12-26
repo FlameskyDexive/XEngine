@@ -949,7 +949,7 @@
   "settings.physics.use_multithreading": "Использовать многопоточность",
   "settings.player.allowed_orientations": "Разрешённые ориентации для автоповорота",
   "settings.player.default_orientation": "Ориентация по умолчанию",
-  "settings.player.fps_limit": "Лимит FPS на ПК (0 = без ограничений)",
+  "settings.player.fps_limit": "Целевая частота кадров (0 = По умолчанию)",
   "settings.player.keep_screen_awake": "Не отключать экран",
   "settings.player.landscape_left": "Альбомная влево",
   "settings.player.landscape_right": "Альбомная вправо",

@@ -1,6 +1,7 @@
 // This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
 using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
@@ -20,7 +21,9 @@ public sealed class PlayerSettings : ProjectSettingsBase
 {
     /// <summary>Orientation the player window requests at startup.</summary>
     public ScreenOrientation DefaultOrientation = ScreenOrientation.AutoRotation;
-    public bool KeepScreenOn;
+    /// <summary>Keep the display awake while the player is running (maps to <see cref="SleepTimeout.NeverSleep"/>).</summary>
+    public bool KeepScreenOn = true;
+    /// <summary>Target player frame rate across desktop and mobile hosts (0 = platform default / unlimited).</summary>
     public int TargetFrameRate;
 
     public bool AutoRotateToPortrait = true;
@@ -40,13 +43,15 @@ public sealed class PlayerSettings : ProjectSettingsBase
         Screen.AutoRotateToLandscapeLeft = AutoRotateToLandscapeLeft;
         Screen.AutoRotateToLandscapeRight = AutoRotateToLandscapeRight;
         Screen.Orientation = DefaultOrientation;
-        PlatformServices.KeepScreenOn = KeepScreenOn;
+        Screen.SleepTimeout = KeepScreenOn ? SleepTimeout.NeverSleep : SleepTimeout.SystemSetting;
+        if (!Runtime.Application.IsEditor)
+            Runtime.Application.TargetFrameRate = Math.Max(0, TargetFrameRate);
     }
 
     public override void ResetToDefaults()
     {
         TargetFrameRate = 0;
-        KeepScreenOn = false;
+        KeepScreenOn = true;
         DefaultOrientation = ScreenOrientation.AutoRotation;
         AutoRotateToPortrait = true;
         AutoRotateToPortraitUpsideDown = true;

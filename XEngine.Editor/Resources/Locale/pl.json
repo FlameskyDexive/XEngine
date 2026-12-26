@@ -949,7 +949,7 @@
   "settings.physics.use_multithreading": "Używaj wielowątkowości",
   "settings.player.allowed_orientations": "Dozwolone orientacje autoobrotu",
   "settings.player.default_orientation": "Domyślna orientacja",
-  "settings.player.fps_limit": "Limit FPS na pulpicie (0 = bez limitu)",
+  "settings.player.fps_limit": "Docelowa liczba klatek na sekundę (0 = Domyślna)",
   "settings.player.keep_screen_awake": "Utrzymuj ekran włączony",
   "settings.player.landscape_left": "Pozioma w lewo",
   "settings.player.landscape_right": "Pozioma w prawo",

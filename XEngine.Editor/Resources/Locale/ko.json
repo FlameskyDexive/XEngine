@@ -949,7 +949,7 @@
   "settings.physics.use_multithreading": "멀티스레딩 사용",
   "settings.player.allowed_orientations": "자동 회전 허용 방향",
   "settings.player.default_orientation": "기본 화면 방향",
-  "settings.player.fps_limit": "데스크톱 FPS 제한 (0 = 무제한)",
+  "settings.player.fps_limit": "목표 프레임 속도 (0 = 플랫폼 기본값)",
   "settings.player.keep_screen_awake": "화면 켜짐 유지",
   "settings.player.landscape_left": "가로 왼쪽",
   "settings.player.landscape_right": "가로 오른쪽",

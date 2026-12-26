@@ -332,6 +332,9 @@ public class IosBuildPipeline : BuildPipeline
             ? "com.xengine.game"
             : profile.ApplicationId;
 
+        int configuredFps = EditorRegistries.GetSettings<PlayerSettings>()?.TargetFrameRate ?? 0;
+        int preferredFps = configuredFps > 0 ? Math.Clamp(configuredFps, 1, 120) : 60;
+
         return new IosPlayerProjectOptions
         {
             ProjectName = productName,
@@ -342,7 +345,7 @@ public class IosBuildPipeline : BuildPipeline
             RuntimeIdentifier = ResolveUseSimulator(profile) ? "iossimulator-arm64" : "ios-arm64",
             DefaultSceneGuid = defaultSceneGuid,
             SupportedOSPlatformVersion = "16.0",
-            PreferredFramesPerSecond = 60,
+            PreferredFramesPerSecond = preferredFps,
             PackagingMode = packagingMode,
             NativeLibraryRoot = FindEngineLibraries(),
             TeamId = signing.TeamId,

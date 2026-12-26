@@ -982,7 +982,7 @@
   "settings.physics.use_multithreading": "使用多线程",
   "settings.player.allowed_orientations": "允许自动旋转的方向",
   "settings.player.default_orientation": "默认方向",
-  "settings.player.fps_limit": "桌面端帧率上限（0 = 不限制）",
+  "settings.player.fps_limit": "目标帧率（0 = 平台默认）",
   "settings.player.keep_screen_awake": "保持屏幕常亮",
   "settings.player.landscape_left": "向左横屏",
   "settings.player.landscape_right": "向右横屏",

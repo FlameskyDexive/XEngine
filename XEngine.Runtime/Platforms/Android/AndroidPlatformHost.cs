@@ -32,8 +32,10 @@ public sealed class AndroidPlatformHost : IDisposable
     private readonly AndroidInputHandler _input;
     private readonly AndroidAudioHandler _audio;
     private readonly Func<nint, nint, nint>? _createVulkanSurface;
+    private readonly Action<int>? _setTargetFrameRate;
     private AndroidWindowSurface? _surface;
     private AndroidInputCoordinateTransform _inputTransform = AndroidInputCoordinateTransform.Create(1, 1, 1, 1);
+    private MobileFramePacer _framePacer;
     private long _lastFrameTimeNanos;
     private long _renderedFrames;
     private int _attachCount;
@@ -52,12 +54,15 @@ public sealed class AndroidPlatformHost : IDisposable
         Func<string>? clipboardGetter = null,
         Action<string>? clipboardSetter = null,
         Action<bool>? softKeyboard = null,
-        Func<nint, nint, nint>? createVulkanSurface = null)
+        Func<nint, nint, nint>? createVulkanSurface = null,
+        Action<int>? setTargetFrameRate = null)
     {
         _createVulkanSurface = createVulkanSurface;
+        _setTargetFrameRate = setTargetFrameRate;
         _input = new AndroidInputHandler(clipboardGetter, clipboardSetter, softKeyboard);
         _audio = new AndroidAudioHandler(AudioContext.SetPlaybackActive, static () => AudioContext.UnderrunCount);
         Input.PushHandler(_input);
+        Application.TargetFrameRateChanged += OnTargetFrameRateChanged;
     }
 
     public AndroidInputHandler InputHandler => _input;
@@ -96,6 +101,8 @@ public sealed class AndroidPlatformHost : IDisposable
             _surface = surface;
             _attachCount++;
             _lastFrameTimeNanos = 0;
+            _framePacer.Reset();
+            _setTargetFrameRate?.Invoke(Application.TargetFrameRate);
             if (!_loaded)
             {
                 Graphics.BeginFrame();
@@ -164,6 +171,7 @@ public sealed class AndroidPlatformHost : IDisposable
         Window.NotifySurfaceDestroyed();
         _surface = null;
         _lastFrameTimeNanos = 0;
+        _framePacer.Reset();
         _detachCount++;
     }
 
@@ -173,6 +181,7 @@ public sealed class AndroidPlatformHost : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         _resumed = true;
         _lastFrameTimeNanos = 0;
+        _framePacer.Reset();
         _audio.Resume();
         Window.NotifyFocus(true);
     }
@@ -184,6 +193,7 @@ public sealed class AndroidPlatformHost : IDisposable
             return;
         _resumed = false;
         _lastFrameTimeNanos = 0;
+        _framePacer.Reset();
         _audio.Pause();
         _input.FocusLost();
         PlayerPrefs.SaveSilently();
@@ -321,6 +331,8 @@ public sealed class AndroidPlatformHost : IDisposable
         VerifyThread();
         if (_disposed || !_resumed || _surface == null)
             return;
+        if (!_framePacer.ShouldTick(frameTimeNanos, Application.TargetFrameRate))
+            return;
 
         float deltaTime = DefaultDeltaTime;
         if (_lastFrameTimeNanos > 0 && frameTimeNanos > _lastFrameTimeNanos)
@@ -355,6 +367,7 @@ public sealed class AndroidPlatformHost : IDisposable
         VerifyThread();
         if (_disposed)
             return;
+        Application.TargetFrameRateChanged -= OnTargetFrameRateChanged;
         Pause();
         DetachSurface();
         Window.NotifyClosing();
@@ -411,6 +424,13 @@ public sealed class AndroidPlatformHost : IDisposable
 
     private void PublishSafeArea() =>
         Window.NotifySafeAreaInsetsChanged(_inputTransform.MapInsets(_viewSafeAreaInsets));
+
+    private void OnTargetFrameRateChanged(int targetFrameRate)
+    {
+        _framePacer.Reset();
+        if (!_disposed && _surface != null)
+            _setTargetFrameRate?.Invoke(targetFrameRate);
+    }
 
     private void VerifyThread()
     {

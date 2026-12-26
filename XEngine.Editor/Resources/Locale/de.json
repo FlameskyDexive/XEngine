@@ -949,7 +949,7 @@
   "settings.physics.use_multithreading": "Multithreading verwenden",
   "settings.player.allowed_orientations": "Erlaubte Ausrichtungen für automatische Drehung",
   "settings.player.default_orientation": "Standardausrichtung",
-  "settings.player.fps_limit": "Desktop-FPS-Limit (0 = Unbegrenzt)",
+  "settings.player.fps_limit": "Ziel-Bildrate (0 = Plattformstandard)",
   "settings.player.keep_screen_awake": "Bildschirm wach halten",
   "settings.player.landscape_left": "Querformat links",
   "settings.player.landscape_right": "Querformat rechts",

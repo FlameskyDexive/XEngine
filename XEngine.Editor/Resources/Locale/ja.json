@@ -949,7 +949,7 @@
   "settings.physics.use_multithreading": "マルチスレッドを使用",
   "settings.player.allowed_orientations": "自動回転で許可する向き",
   "settings.player.default_orientation": "デフォルトの向き",
-  "settings.player.fps_limit": "デスクトップ FPS 上限（0 = 無制限）",
+  "settings.player.fps_limit": "ターゲットフレームレート（0 = プラットフォーム既定）",
   "settings.player.keep_screen_awake": "画面をスリープさせない",
   "settings.player.landscape_left": "横向き（左）",
   "settings.player.landscape_right": "横向き（右）",

@@ -3,6 +3,7 @@
 
 using System;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -143,10 +144,28 @@ public static class PlatformServices
 
     private sealed class FallbackPlatformServices : IPlatformServices
     {
+        private const uint EsContinuous = 0x80000000u;
+        private const uint EsSystemRequired = 0x00000001u;
+        private const uint EsDisplayRequired = 0x00000002u;
+
+        private bool _keepScreenOn;
+
         public string LocaleName => CultureInfo.CurrentCulture.Name;
         public string TimeZoneId => TimeZoneInfo.Local.Id;
         public PlatformNetworkReachability NetworkReachability => PlatformNetworkReachability.Unknown;
-        public bool KeepScreenOn { get; set; }
+
+        public bool KeepScreenOn
+        {
+            get => _keepScreenOn;
+            set
+            {
+                if (_keepScreenOn == value)
+                    return;
+                _keepScreenOn = value;
+                ApplyDesktopKeepScreenOn(value);
+            }
+        }
+
         public bool TryOpenUrl(string url) => false;
         public bool TryVibrate(TimeSpan duration) => false;
         public PlatformPermissionStatus GetPermissionStatus(string permission) => PlatformPermissionStatus.Unsupported;
@@ -157,5 +176,23 @@ public static class PlatformServices
             ValueTask.FromResult(PlatformPermissionStatus.Unsupported);
         public bool TryOpenApplicationSettings() => false;
         public bool TrySetScreenOrientation(ScreenOrientation requested, ScreenAutoRotatePolicy autoRotatePolicy) => false;
+
+        private static void ApplyDesktopKeepScreenOn(bool enabled)
+        {
+            if (!OperatingSystem.IsWindows() || Application.IsEditor || !Application.IsPlayerBuild)
+                return;
+            try
+            {
+                uint flags = enabled ? (EsContinuous | EsDisplayRequired | EsSystemRequired) : EsContinuous;
+                _ = SetThreadExecutionState(flags);
+            }
+            catch
+            {
+                // Ignore if unavailable in restricted desktop sandboxes.
+            }
+        }
+
+        [DllImport("kernel32.dll", SetLastError = false)]
+        private static extern uint SetThreadExecutionState(uint esFlags);
     }
 }

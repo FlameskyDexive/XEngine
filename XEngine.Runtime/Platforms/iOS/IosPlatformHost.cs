@@ -118,9 +118,13 @@ public sealed class IosPlatformHost : IDisposable
     private int _detachCount;
     private int _playerInstanceCount;
     private int _preferredFramesPerSecond = DefaultPreferredFramesPerSecond;
+    private int _defaultPreferredFramesPerSecond = DefaultPreferredFramesPerSecond;
     private bool _resumed;
     private bool _loaded;
     private bool _disposed;
+
+    /// <summary>Raised when <see cref="PreferredFramesPerSecond"/> changes so the host can update <c>CADisplayLink</c>.</summary>
+    public event Action<int>? PreferredFramesPerSecondChanged;
 
     public IosPlatformHost(
         IIosGraphicsHost? graphics = null,
@@ -138,12 +142,38 @@ public sealed class IosPlatformHost : IDisposable
         Input.PushHandler(_input);
         if (platformServices != null)
             _platformServicesRegistration = PlatformServices.Configure(platformServices);
+        if (Application.TargetFrameRate > 0)
+            _preferredFramesPerSecond = ResolvePreferredFramesPerSecond(Application.TargetFrameRate, _defaultPreferredFramesPerSecond);
+        Application.TargetFrameRateChanged += OnTargetFrameRateChanged;
     }
 
     public int PreferredFramesPerSecond
     {
         get => _preferredFramesPerSecond;
-        set => _preferredFramesPerSecond = Math.Clamp(value, 1, 120);
+        set
+        {
+            int clamped = Math.Clamp(value, 1, 120);
+            _defaultPreferredFramesPerSecond = clamped;
+            if (_preferredFramesPerSecond == clamped)
+                return;
+            _preferredFramesPerSecond = clamped;
+            PreferredFramesPerSecondChanged?.Invoke(clamped);
+        }
+    }
+
+    /// <summary>Resolves <see cref="Application.TargetFrameRate"/> into a valid <c>CADisplayLink</c> rate.</summary>
+    internal static int ResolvePreferredFramesPerSecond(int targetFrameRate, int fallback = DefaultPreferredFramesPerSecond)
+        => targetFrameRate > 0 ? Math.Clamp(targetFrameRate, 1, 120) : Math.Clamp(fallback, 1, 120);
+
+    private void OnTargetFrameRateChanged(int targetFrameRate)
+    {
+        if (_disposed)
+            return;
+        int resolved = ResolvePreferredFramesPerSecond(targetFrameRate, _defaultPreferredFramesPerSecond);
+        if (_preferredFramesPerSecond == resolved)
+            return;
+        _preferredFramesPerSecond = resolved;
+        PreferredFramesPerSecondChanged?.Invoke(resolved);
     }
 
     public IosInputHandler InputHandler => _input;
@@ -422,6 +452,7 @@ public sealed class IosPlatformHost : IDisposable
         VerifyThread();
         if (_disposed)
             return;
+        Application.TargetFrameRateChanged -= OnTargetFrameRateChanged;
         Suspend();
         DetachLayer();
         NotifyClosing();

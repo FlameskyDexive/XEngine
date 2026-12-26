@@ -36,6 +36,7 @@ public static class QualitySettings
     private static bool s_heavyImageEffectsEnabled = true;
     private static AntiAliasingMode s_antiAliasing = AntiAliasingMode.Disabled;
     private static ColorSpace s_colorSpace = ColorSpace.Linear;
+    private static int s_vSyncCount = 1;
     private static QualityTier s_tier = QualityTier.Full;
     private static long s_version;
     private static readonly StandardRenderPipelineAsset?[] s_pipelineOverrides = new StandardRenderPipelineAsset?[2];
@@ -237,6 +238,25 @@ public static class QualitySettings
             if (s_colorSpace == value) return;
             s_colorSpace = value;
             GlobalUniforms.SetColorSpace(value);
+            Touch();
+        }
+    }
+
+    /// <summary>
+    /// Number of vertical blanks between presents on desktop players: <c>0</c> disables VSync,
+    /// <c>1</c> syncs every VBlank, <c>2</c> syncs every second VBlank. Clamped to <c>[0, 2]</c>.
+    /// Mobile platforms remain compositor-synchronized and use <see cref="Application.TargetFrameRate"/>.
+    /// </summary>
+    public static int VSyncCount
+    {
+        get => s_vSyncCount;
+        set
+        {
+            int clamped = Math.Clamp(value, 0, 2);
+            if (s_vSyncCount == clamped) return;
+            s_vSyncCount = clamped;
+            if (!Application.IsEditor && Window.InternalWindow != null)
+                Window.VSync = clamped > 0;
             Touch();
         }
     }

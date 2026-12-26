@@ -74,9 +74,28 @@ public static class Application
     /// </summary>
     public static bool IsEditor { get; set; }
 
-    /// <summary>Desktop player frame limit; zero or negative means unlimited.
-    /// Ignored by the editor, including Play mode. Mobile/browser hosts retain platform pacing.</summary>
-    public static int TargetFrameRate { get; set; }
+    private static int _targetFrameRate;
+
+    /// <summary>Raised when <see cref="TargetFrameRate"/> changes so platform hosts can update
+    /// display-link or surface frame-rate hints immediately.</summary>
+    internal static event Action<int>? TargetFrameRateChanged;
+
+    /// <summary>
+    /// Target player frame rate across desktop and mobile hosts (Android, HarmonyOS, iOS).
+    /// Zero or negative (including <c>-1</c>) means platform default / unlimited.
+    /// Ignored by the editor, including Play mode.
+    /// </summary>
+    public static int TargetFrameRate
+    {
+        get => _targetFrameRate;
+        set
+        {
+            if (_targetFrameRate == value)
+                return;
+            _targetFrameRate = value;
+            TargetFrameRateChanged?.Invoke(value);
+        }
+    }
 
     /// <summary>
     /// True when running without a window or graphics device (e.g. a dedicated server, or a build

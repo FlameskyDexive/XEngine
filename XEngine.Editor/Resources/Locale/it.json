@@ -949,7 +949,7 @@
   "settings.physics.use_multithreading": "Usa multithreading",
   "settings.player.allowed_orientations": "Orientamenti consentiti per rotazione automatica",
   "settings.player.default_orientation": "Orientamento predefinito",
-  "settings.player.fps_limit": "Limite FPS desktop (0 = Illimitato)",
+  "settings.player.fps_limit": "Frequenza fotogrammi target (0 = Predefinito)",
   "settings.player.keep_screen_awake": "Mantieni schermo attivo",
   "settings.player.landscape_left": "Orizzontale sinistra",
   "settings.player.landscape_right": "Orizzontale destra",
