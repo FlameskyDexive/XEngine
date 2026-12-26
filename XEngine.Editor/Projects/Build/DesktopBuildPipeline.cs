@@ -450,7 +450,8 @@ public class DesktopBuildPipeline : BuildPipeline
                 outputDirectory,
                 desktopProfile.RuntimeIdentifier,
                 includeVideoCodecs: includeVideoCodecs,
-                includeWebGpu: targetBackends.HasFlag(DesktopGraphicsBackends.WebGPU));
+                includeWebGpu: targetBackends.HasFlag(DesktopGraphicsBackends.WebGPU),
+                nativeAot: isNativeAot);
             progress?.Log($"Copied {nativeLibrariesCopied} engine native runtime file(s) for {desktopProfile.RuntimeIdentifier}.");
             int removedShaderCompilerFiles = RemoveRuntimeShaderCompilerFiles(outputDirectory);
             progress?.Log(
@@ -1044,10 +1045,8 @@ public class DesktopBuildPipeline : BuildPipeline
         sb.AppendLine("      <SpecificVersion>false</SpecificVersion>");
         sb.AppendLine("    </Reference>");
 
-        // Bare <Reference> items do NOT carry XEngine.Runtime's NuGet dependencies, so publish
-        // would otherwise drop the Silk assemblies. Silk.NET.Windowing.Glfw is what registers the
-        // desktop window platform (module initializer) — without it the player dies with
-        // PlatformNotSupportedException at Window.Create. Reference the full engine-side set.
+        // Bare references do not carry XEngine.Runtime's NuGet dependencies. Include both
+        // GLFW backends referenced by Window's explicit window and input registration.
         string[] silkDlls = Directory.GetFiles(runtimeDir, "Silk.NET.*.dll");
         if (silkDlls.Length == 0 && !string.Equals(runtimeDir, engineDir, StringComparison.OrdinalIgnoreCase))
             silkDlls = Directory.GetFiles(engineDir, "Silk.NET.*.dll");
@@ -1553,7 +1552,8 @@ public class DesktopBuildPipeline : BuildPipeline
         string outputDirectory,
         string runtimeIdentifier,
         bool includeVideoCodecs = false,
-        bool includeWebGpu = false)
+        bool includeWebGpu = false,
+        bool nativeAot = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(engineAssemblyDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
@@ -1602,6 +1602,9 @@ public class DesktopBuildPipeline : BuildPipeline
         if (!Directory.Exists(sourceNativeDirectory))
             return copied;
 
+        // Silk's NativeAOT loader resolves GLFW beside the executable. Keep the other
+        // libraries in their RID directory for the engine's own native resolvers.
+        string? adjacentGlfw = nativeAot ? GlfwLibraryName(runtimeIdentifier) : null;
         foreach (string file in Directory.EnumerateFiles(sourceNativeDirectory, "*", SearchOption.AllDirectories))
         {
             string fileName = Path.GetFileName(file);
@@ -1613,7 +1616,9 @@ public class DesktopBuildPipeline : BuildPipeline
                 continue;
 
             string relative = Path.GetRelativePath(sourceNativeDirectory, file);
-            string destination = Path.Combine(outputRuntimesDirectory, runtimeIdentifier, "native", relative);
+            string destination = relative == adjacentGlfw
+                ? Path.Combine(outputDirectory, relative)
+                : Path.Combine(outputRuntimesDirectory, runtimeIdentifier, "native", relative);
             if (File.Exists(destination))
                 continue;
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
@@ -1624,7 +1629,15 @@ public class DesktopBuildPipeline : BuildPipeline
         return copied;
     }
 
-    // RID-specific publish flattens GLFW/OpenAL and Magick.NET natives into the editor root. Bare
+    private static string? GlfwLibraryName(string runtimeIdentifier) => runtimeIdentifier switch
+    {
+        "osx-arm64" or "osx-x64" => "libglfw.3.dylib",
+        "linux-x64" or "linux-arm64" or "linux-arm" => "libglfw.so.3",
+        "win-x64" or "win-arm64" or "win-x86" => "glfw3.dll",
+        _ => null,
+    };
+
+    // RID-specific publish flattens GLFW into the editor root. Bare
     // assembly references in the generated Player do not propagate those native assets.
     // The deps runtime target proves which RID the flattened payload belongs to; cross-builds
     // must continue using runtimes/<target-rid>/native rather than borrowing the host libraries.
@@ -1638,28 +1651,16 @@ public class DesktopBuildPipeline : BuildPipeline
             || !string.Equals(name.GetString()?.Split('/')[^1], runtimeIdentifier, StringComparison.Ordinal))
             return 0;
 
-        string[] libraries = runtimeIdentifier switch
-        {
-            "osx-arm64" => ["libglfw.3.dylib"],
-            "osx-x64" => ["libglfw.3.dylib"],
-            "linux-x64" => ["libglfw.so.3"],
-            "linux-arm64" => ["libglfw.so.3"],
-            "win-x64" => ["glfw3.dll"],
-            _ => [],
-        };
-        int copied = 0;
-        foreach (string library in libraries)
-        {
-            string source = Path.Combine(engineRoot, library);
-            string ridSource = Path.Combine(engineRoot, "runtimes", runtimeIdentifier, "native", library);
-            string destination = Path.Combine(outputDirectory, library);
-            string nestedDestination = Path.Combine(outputDirectory, "runtimes", runtimeIdentifier, "native", library);
-            if (!File.Exists(source) || File.Exists(ridSource) || File.Exists(destination) || File.Exists(nestedDestination)) continue;
-            Directory.CreateDirectory(outputDirectory);
-            File.Copy(source, destination);
-            copied++;
-        }
-        return copied;
+        string? library = GlfwLibraryName(runtimeIdentifier);
+        if (library == null) return 0;
+        string source = Path.Combine(engineRoot, library);
+        string ridSource = Path.Combine(engineRoot, "runtimes", runtimeIdentifier, "native", library);
+        string destination = Path.Combine(outputDirectory, library);
+        string nestedDestination = Path.Combine(outputDirectory, "runtimes", runtimeIdentifier, "native", library);
+        if (!File.Exists(source) || File.Exists(ridSource) || File.Exists(destination) || File.Exists(nestedDestination)) return 0;
+        Directory.CreateDirectory(outputDirectory);
+        File.Copy(source, destination);
+        return 1;
     }
 
     /// <summary>
