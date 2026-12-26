@@ -26,10 +26,6 @@ namespace XEngine.Editor.Projects.Build;
 /// project and the Gradle/APK packaging step. See
 /// <c>docs/superpowers/specs/2026-07-28-android-platform-support-plan.md</c> for the full design.
 /// </summary>
-/// <remarks>
-/// G0 skeleton: only the fields needed for platform registration and define injection are live.
-/// Identification / Rendering / Signing / ABI knobs land in M1-M4 alongside their consumers.
-/// </remarks>
 public class AndroidBuildProfile : PlatformBuildProfile
 {
     private readonly AndroidToolchainImportSession _toolchainImportSession = new();
@@ -53,6 +49,22 @@ public class AndroidBuildProfile : PlatformBuildProfile
     /// the managed closure into a native shared library (libxengine_player.so) hosted via JNI.
     /// </summary>
     public AndroidRuntimeBackend RuntimeBackend = AndroidRuntimeBackend.CoreCLR;
+
+    // Older profiles stored one ABI in TargetAbis. Keep that choice until the user
+    // explicitly selects a NativeAOT ABI, without narrowing a CoreCLR multi-ABI build.
+    public string NativeAotAbi = string.Empty;
+
+    internal IReadOnlyList<string> ResolveTargetAbis()
+    {
+        if (RuntimeBackend != AndroidRuntimeBackend.NativeAOT)
+            return AndroidAbiMapper.Normalize(TargetAbis);
+
+        var abis = AndroidAbiMapper.NormalizeForNativeAot(
+            string.IsNullOrEmpty(NativeAotAbi) ? TargetAbis : [NativeAotAbi]);
+        if (abis.Count != 1)
+            throw new NotSupportedException("Android NativeAOT packages one ABI per build. Select arm64-v8a or x86_64.");
+        return abis;
+    }
 
     /// <summary>
     /// Managed trimming policy. Safe enables conservative ILLink roots for generated Android
@@ -111,18 +123,22 @@ public class AndroidBuildProfile : PlatformBuildProfile
     public string ApprovedShaderVariantTracePath = string.Empty;
 
     public override void OnGUI(Paper paper)
+        => OnGUI(paper, onChanged: null);
+
+    public override void OnGUI(Paper paper, Action? onChanged)
     {
+        Action persist = onChanged ?? EditorRegistries.SaveSettings;
         DrawToolchainSettings(paper);
 
         EditorGUI.SectionHeader(paper, "and_output_h", "Application");
 
         EditorGUI.SettingsRow(paper, "and_output_mode", "Output Mode", () =>
             Origami.EnumDropdown(paper, "and_output_mode_v", OutputMode,
-                value => { OutputMode = value; EditorRegistries.SaveSettings(); }).Show(), separator: false);
+                value => { OutputMode = value; persist(); }).Show(), separator: false);
 
         EditorGUI.SettingsRow(paper, "and_runtime_backend", "Runtime Backend", () =>
             Origami.EnumDropdown(paper, "and_runtime_backend_v", RuntimeBackend,
-                value => { RuntimeBackend = value; EditorRegistries.SaveSettings(); }).Show(), separator: false);
+                value => { RuntimeBackend = value; persist(); }).Show(), separator: false);
 
         EditorGUI.SettingsRow(paper, "and_managed_stripping", "Managed Stripping", () =>
         {
@@ -136,21 +152,31 @@ public class AndroidBuildProfile : PlatformBuildProfile
             else
             {
                 Origami.EnumDropdown(paper, "and_managed_stripping_v", ManagedStripping,
-                    value => { ManagedStripping = value; EditorRegistries.SaveSettings(); }).Show();
+                    value => { ManagedStripping = value; persist(); }).Show();
             }
         }, separator: false);
 
         EditorGUI.SettingsRow(paper, "and_application_id", "Application ID", () =>
             Origami.TextField(paper, "and_application_id_v", ApplicationId,
-                value => { ApplicationId = value; EditorRegistries.SaveSettings(); }).Show(), separator: false);
+                value => { ApplicationId = value; persist(); }).Show(), separator: false);
 
         EditorGUI.SettingsRow(paper, "and_version_code", "Version Code", () =>
             Origami.NumericField<int>(paper, "and_version_code_v", VersionCode,
-                value => { VersionCode = Math.Max(1, value); EditorRegistries.SaveSettings(); })
+                value => { VersionCode = Math.Max(1, value); persist(); })
                 .Min(1).Show(), separator: false);
 
-        EditorGUI.SettingsRow(paper, "and_abis", "Target ABIs", () =>
+        EditorGUI.SettingsRow(paper, "and_abis", RuntimeBackend == AndroidRuntimeBackend.NativeAOT ? "NativeAOT ABI" : "Target ABIs", () =>
         {
+            if (RuntimeBackend == AndroidRuntimeBackend.NativeAOT)
+            {
+                string selected = string.IsNullOrEmpty(NativeAotAbi) && TargetAbis.Count == 1
+                    ? TargetAbis[0] : NativeAotAbi;
+                Origami.Dropdown(paper, "and_aot_abi", selected,
+                    abi => { NativeAotAbi = abi; persist(); }, AndroidAbiMapper.NativeAotAbis)
+                    .Placeholder("Select an ABI").Show();
+                return;
+            }
+
             for (int i = 0; i < TargetAbis.Count; i++)
             {
                 int idx = i;
@@ -167,23 +193,23 @@ public class AndroidBuildProfile : PlatformBuildProfile
 
         EditorGUI.SettingsRow(paper, "and_minsdk", "Min SDK Version", () =>
             Origami.NumericField<int>(paper, "and_minsdk_v", MinSdkVersion,
-                v => { MinSdkVersion = Math.Max(24, v); EditorRegistries.SaveSettings(); })
+                v => { MinSdkVersion = Math.Max(24, v); persist(); })
                 .Min(24).Show(), separator: false);
 
         EditorGUI.SettingsRow(paper, "and_tgtsdk", "Target SDK Version", () =>
             Origami.NumericField<int>(paper, "and_tgtsdk_v", TargetSdkVersion,
-                v => { TargetSdkVersion = Math.Max(MinSdkVersion, v); EditorRegistries.SaveSettings(); })
+                v => { TargetSdkVersion = Math.Max(MinSdkVersion, v); persist(); })
                 .Min(MinSdkVersion).Show(), separator: false);
 
         EditorGUI.SectionHeader(paper, "and_display_h", "Display");
 
         EditorGUI.SettingsRow(paper, "and_orientation", "Screen Orientation", () =>
             Origami.EnumDropdown(paper, "and_orientation_v", ScreenOrientation,
-                value => { ScreenOrientation = value; EditorRegistries.SaveSettings(); }).Show(), separator: false);
+                value => { ScreenOrientation = value; persist(); }).Show(), separator: false);
 
         EditorGUI.SettingsRow(paper, "and_resizable", "Resizable Activity", () =>
             Origami.Checkbox(paper, "and_resizable_v", ResizableActivity,
-                value => { ResizableActivity = value; EditorRegistries.SaveSettings(); }).NoLabel().Show(), separator: false);
+                value => { ResizableActivity = value; persist(); }).NoLabel().Show(), separator: false);
 
         EditorGUI.SectionHeader(paper, "and_permissions_h", "Permissions");
 
@@ -202,7 +228,7 @@ public class AndroidBuildProfile : PlatformBuildProfile
                     Origami.Button(paper, $"and_permission_{i}_remove", EditorIcons.Xmark, () =>
                     {
                         AdditionalPermissions.RemoveAt(index);
-                        EditorRegistries.SaveSettings();
+                        persist();
                     }).Width(32).Tooltip("Remove permission").Show();
                 }
             }
@@ -228,58 +254,58 @@ public class AndroidBuildProfile : PlatformBuildProfile
         }, separator: false);
 
         EditorGUI.SectionHeader(paper, "and_size_budget_h", "Size Budgets (MiB)");
-        DrawSizeBudget(paper, "and_size_package", "Package", MaxPackageSizeMiB, value => MaxPackageSizeMiB = value);
-        DrawSizeBudget(paper, "and_size_managed", "Managed", MaxManagedSizeMiB, value => MaxManagedSizeMiB = value);
-        DrawSizeBudget(paper, "and_size_native", "Native", MaxNativeSizeMiB, value => MaxNativeSizeMiB = value);
-        DrawSizeBudget(paper, "and_size_assets", "Assets", MaxAssetSizeMiB, value => MaxAssetSizeMiB = value);
-        DrawSizeBudget(paper, "and_size_shader", "Shader", MaxShaderSizeMiB, value => MaxShaderSizeMiB = value);
+        DrawSizeBudget("and_size_package", "Package", MaxPackageSizeMiB, value => MaxPackageSizeMiB = value);
+        DrawSizeBudget("and_size_managed", "Managed", MaxManagedSizeMiB, value => MaxManagedSizeMiB = value);
+        DrawSizeBudget("and_size_native", "Native", MaxNativeSizeMiB, value => MaxNativeSizeMiB = value);
+        DrawSizeBudget("and_size_assets", "Assets", MaxAssetSizeMiB, value => MaxAssetSizeMiB = value);
+        DrawSizeBudget("and_size_shader", "Shader", MaxShaderSizeMiB, value => MaxShaderSizeMiB = value);
 
         EditorGUI.SectionHeader(paper, "and_texture_variants_h", "Texture Variants");
         EditorGUI.SettingsRow(paper, "and_texture_format", "Texture Format", () =>
             Origami.EnumDropdown(paper, "and_texture_format_v", TextureFormat,
-                value => { TextureFormat = value; EditorRegistries.SaveSettings(); }).Show(), separator: false);
+                value => { TextureFormat = value; persist(); }).Show(), separator: false);
         EditorGUI.SettingsRow(paper, "and_texture_max_size", "Texture Max Size", () =>
             Origami.NumericField<int>(paper, "and_texture_max_size_v", TextureMaxSize,
-                value => { TextureMaxSize = Math.Max(0, value); EditorRegistries.SaveSettings(); })
+                value => { TextureMaxSize = Math.Max(0, value); persist(); })
                 .Min(0).Show(), separator: false);
         EditorGUI.SettingsRow(paper, "and_texture_quality", "Texture Quality", () =>
             Origami.NumericField<int>(paper, "and_texture_quality_v", TextureCompressionQuality,
-                value => { TextureCompressionQuality = Math.Clamp(value, 0, 100); EditorRegistries.SaveSettings(); })
+                value => { TextureCompressionQuality = Math.Clamp(value, 0, 100); persist(); })
                 .Min(0).Max(100).Show(), separator: false);
 
         EditorGUI.SettingsRow(paper, "and_shader_trace", "Approved Shader Trace", () =>
             Origami.TextField(paper, "and_shader_trace_v", ApprovedShaderVariantTracePath,
-                value => { ApprovedShaderVariantTracePath = value; EditorRegistries.SaveSettings(); }).Show(),
+                value => { ApprovedShaderVariantTracePath = value; persist(); }).Show(),
             separator: false);
 
         EditorGUI.SettingsRow(paper, "and_deploy_serial", "Build & Run Device", () =>
             Origami.TextField(paper, "and_deploy_serial_v", DeploymentDeviceSerial,
-                value => { DeploymentDeviceSerial = value; EditorRegistries.SaveSettings(); }).Show(),
+                value => { DeploymentDeviceSerial = value; persist(); }).Show(),
             separator: false);
-    }
 
-    private static void DrawSizeBudget(Paper paper, string id, string label, int current, Action<int> assign)
-    {
-        EditorGUI.SettingsRow(paper, id, label, () =>
-            Origami.NumericField<int>(paper, id + "_v", current, value =>
-            {
-                assign(Math.Max(0, value));
-                EditorRegistries.SaveSettings();
-            }).Min(0).Show(), separator: false);
-    }
-
-    private void AddPermission()
-    {
-        string permission = _permissionToAdd.Trim();
-        if (!AndroidPlayerProjectGenerator.IsValidPermissionName(permission) ||
-            AdditionalPermissions.Contains(permission))
+        void DrawSizeBudget(string id, string label, int current, Action<int> assign)
         {
-            return;
+            EditorGUI.SettingsRow(paper, id, label, () =>
+                Origami.NumericField<int>(paper, id + "_v", current, value =>
+                {
+                    assign(Math.Max(0, value));
+                    persist();
+                }).Min(0).Show(), separator: false);
         }
 
-        AdditionalPermissions.Add(permission);
-        _permissionToAdd = string.Empty;
-        EditorRegistries.SaveSettings();
+        void AddPermission()
+        {
+            string permission = _permissionToAdd.Trim();
+            if (!AndroidPlayerProjectGenerator.IsValidPermissionName(permission) ||
+                AdditionalPermissions.Contains(permission))
+            {
+                return;
+            }
+
+            AdditionalPermissions.Add(permission);
+            _permissionToAdd = string.Empty;
+            persist();
+        }
     }
 
     private void DrawToolchainSettings(Paper paper)
@@ -585,6 +611,7 @@ public class AndroidBuildProfile : PlatformBuildProfile
     public override void ToDefault()
     {
         TargetAbis = ["arm64-v8a"];
+        NativeAotAbi = string.Empty;
         OutputMode = AndroidOutputMode.ExportProject;
         RuntimeBackend = AndroidRuntimeBackend.CoreCLR;
         ManagedStripping = AndroidManagedStrippingMode.Safe;

@@ -61,6 +61,8 @@ internal static class AndroidAbiMapper
             ["x86_64"] = "linux-bionic-x64",
         };
 
+    internal static IReadOnlyList<string> NativeAotAbis { get; } = new List<string>(s_abiToNativeAotRid.Keys).AsReadOnly();
+
     internal static string ToRuntimeIdentifier(string abi)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(abi);

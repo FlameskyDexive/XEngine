@@ -742,10 +742,7 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         {
             EditorGUI.SectionHeader(paper, "bp_prof_h",
                 BuildProfileRegistry.ResolvePipelineDisplayName(profile.PipelineId), first: true);
-            if (profile.PlatformSettings is DesktopBuildProfile desktop)
-                desktop.OnGUI(paper, SaveActiveProfile);
-            else
-                profile.PlatformSettings.OnGUI(paper);
+            profile.PlatformSettings.OnGUI(paper, SaveActiveProfile);
         }
 
         EditorGUI.SectionHeader(paper, "bp_prof_ovr_h", Loc.Get("buildprofile.overrides"));

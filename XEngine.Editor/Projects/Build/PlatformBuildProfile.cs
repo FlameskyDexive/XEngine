@@ -33,5 +33,8 @@ public class PlatformBuildProfile
 
     public virtual void OnGUI(Paper paper) { }
 
+    /// <summary>Use the owning asset's save callback when editing a .buildprofile in the Build panel.</summary>
+    public virtual void OnGUI(Paper paper, Action? onChanged) => OnGUI(paper);
+
     public virtual void ModifyDefines(List<string> defines) { }
 }

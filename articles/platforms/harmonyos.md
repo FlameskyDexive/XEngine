@@ -26,6 +26,8 @@ HarmonyOS 构建由 `.buildprofile`（HarmonyOS 平台卡）携带，常用项�
 
 - **ApplicationId**：应用包名。
 - **OutputMode**：`ExportProject`（导出 Stage 工程）/ `Hap` / `App`。
+- **Target ABI** 选择 `arm64-v8a` 或 `x86_64`，每个配置保存一个目标架构。HarmonyOS 使用
+  NativeAOT 生成 `libxengine_player.so`，构建日志会显示本次使用的 ABI 和运行时标识。
 - **AbilityName**：入口 Ability（默认 `EntryAbility`）。
 - **RunDeviceId**：Build & Run 的目标设备。
 - **SigningReference**：签名引用（`None` 表示未配置）。

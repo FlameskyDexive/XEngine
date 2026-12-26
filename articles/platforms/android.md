@@ -32,11 +32,17 @@ Android 构建由 `.buildprofile`（Android 平台卡）携带，常用项：
 - **ApplicationId / VersionCode**：包名与版本号。
 - **MinSdkVersion / TargetSdkVersion**：默认 24 / 36。
 - **OutputMode**：`ExportProject`（导出可再加工的工程）/ `Apk` / `Aab`（走 bundletool）。
-- **RuntimeBackend**：CoreCLR（托管运行时）或 NativeAOT（原生 AOT，配合
-  [IL Interpreter](../scripting/ilinterpreter.md) 做热更）。
+- **Runtime Backend** 可选 CoreCLR 或 NativeAOT。选择 NativeAOT 后，在 **NativeAOT ABI**
+  中指定 `arm64-v8a` 或 `x86_64`，每次构建一个架构。该选择保存在当前 `.buildprofile`
+  中，切回 CoreCLR 时会恢复原来的 ABI 列表。已有的单架构配置可沿用支持的 ABI。
+  热更新参见 [IL Interpreter](../scripting/ilinterpreter.md)。
 - **纹理压缩与尺寸预算**：最大纹理尺寸、压缩质量，以及包体/托管/原生/资产/着色器
   分项体积预算（超预算构建报错）。
 - **DeploymentDeviceSerial**：Build & Run 时指定的真机序列号。
+
+使用 `ExportProject` 可以检查生成的 `xengine-android-project.json` 中的
+`runtimeBackend`、`abi` 和 `runtimeIdentifier`。要验证原生库和安装包，还需选择
+`Apk` 或 `Aab` 并完成打包。
 
 ## 图形后端
 

@@ -140,7 +140,7 @@ internal static class HarmonyOSPlayerProjectGenerator
         Directory.CreateDirectory(feedDirectory);
         await WriteTextAsync(
                 projectPath,
-                CreateProject(options, assemblyName, runtimeIdentifier, inputs.ManagedAssemblies),
+                CreateProject(options.BundleLock!.PackageVersion, runtimeIdentifier, inputs.ManagedAssemblies),
                 cancellationToken)
             .ConfigureAwait(false);
         await WriteTextAsync(
@@ -701,13 +701,11 @@ internal static class HarmonyOSPlayerProjectGenerator
             .ConfigureAwait(false);
     }
 
-    private static string CreateProject(
-        HarmonyOSPlayerProjectOptions options,
-        string assemblyName,
+    internal static string CreateProject(
+        string packageVersion,
         string runtimeIdentifier,
         IReadOnlyList<HarmonyOSVerifiedInputFile> managedAssemblies)
     {
-        string packageVersion = options.BundleLock!.PackageVersion;
         var project = new StringBuilder($"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>

@@ -104,7 +104,7 @@ public class DesktopBuildProfile : PlatformBuildProfile
         => OnGUI(paper, onChanged: null);
 
     /// <summary>Draw desktop profile settings; <paramref name="onChanged"/> persists the owning .buildprofile asset when hosted in the Build panel.</summary>
-    public void OnGUI(Paper paper, Action? onChanged)
+    public override void OnGUI(Paper paper, Action? onChanged)
     {
         void Persist()
         {

@@ -28,6 +28,8 @@ HarmonyOS builds are carried by the `.buildprofile` (HarmonyOS platform card). C
 
 - **ApplicationId**: application package name.
 - **OutputMode**: `ExportProject` (export a Stage project) / `Hap` / `App`.
+- **Target ABI** selects `arm64-v8a` or `x86_64` for this profile. HarmonyOS uses NativeAOT
+  to build `libxengine_player.so`. The build log shows the ABI and runtime identifier.
 - **AbilityName**: entry Ability (default `EntryAbility`).
 - **RunDeviceId**: the target device for Build & Run.
 - **SigningReference**: signing reference (`None` means not configured).

@@ -79,20 +79,11 @@ public class AndroidBuildPipeline : BuildPipeline
             string? outputDirectory = context.OutputDirectoryOverride;
 
             AndroidBuildProfile profile = context.GetPlatformProfile<AndroidBuildProfile>(GetType());
-            if (profile.RuntimeBackend == AndroidRuntimeBackend.NativeAOT)
-            {
-                IReadOnlyList<string> nativeAotAbis = AndroidAbiMapper.NormalizeForNativeAot(profile.TargetAbis);
-                if (nativeAotAbis.Count != 1)
-                {
-                    return Failure(
-                        "Android NativeAOT currently packages one ABI per build. Select arm64-v8a or x86_64.",
-                        stopwatch.Elapsed);
-                }
-            }
-            else
-            {
+            bool nativeAot = profile.RuntimeBackend == AndroidRuntimeBackend.NativeAOT;
+            IReadOnlyList<string> targetAbis = profile.ResolveTargetAbis();
+            if (!nativeAot)
                 AndroidTrimmingReport.ValidateRequestedMode(profile.ManagedStripping);
-            }
+            progress?.Log($"[Android] {profile.RuntimeBackend} · {string.Join(", ", targetAbis)} · {profile.OutputMode}");
             ResolvedBuildOptions options = context.Options;
             string rawOutput = options.OutputDirectory;
             string resolvedOutputPath = Path.IsPathRooted(rawOutput)
@@ -118,9 +109,9 @@ public class AndroidBuildPipeline : BuildPipeline
                     stopwatch.Elapsed);
             }
 
-            string runtimeIdentifier = profile.RuntimeBackend == AndroidRuntimeBackend.NativeAOT
-                ? AndroidAbiMapper.ToNativeAotRuntimeIdentifier(profile.TargetAbis[0])
-                : AndroidAbiMapper.ToRuntimeIdentifier(profile.TargetAbis[0]);
+            string runtimeIdentifier = nativeAot
+                ? AndroidAbiMapper.ToNativeAotRuntimeIdentifier(targetAbis[0])
+                : AndroidAbiMapper.ToRuntimeIdentifier(targetAbis[0]);
             string runtimePayloadDirectory = Path.Combine(
                 project.BuildTempPath,
                 "AndroidRuntime",
@@ -176,7 +167,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 profile.ManagedStripping,
                 assets.AllAssets.Count,
                 shaderVariants.Descriptors.Count,
-                profile.TargetAbis,
+                targetAbis,
                 managedTypeRoots.Types.Count);
             Guid defaultSceneGuid = options.Scenes
                 .Where(s => s.Enabled && s.SceneGuid != Guid.Empty)
@@ -214,7 +205,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 AdditionalPermissions = profile.AdditionalPermissions,
                 OutputMode = profile.OutputMode,
                 ManagedStripping = profile.ManagedStripping,
-                TargetAbis = profile.TargetAbis,
+                TargetAbis = targetAbis,
                 ToolchainFingerprint = toolchain.Fingerprint,
                 ToolchainLockPath = lockPath,
                 JavaSdkRoot = toolchain.JavaSdkRoot,
@@ -239,7 +230,7 @@ public class AndroidBuildPipeline : BuildPipeline
                     profile.MaxShaderSizeMiB),
             };
 
-            if (profile.RuntimeBackend == AndroidRuntimeBackend.NativeAOT)
+            if (nativeAot)
             {
                 progress?.Log("[Android] Generating standalone NativeAOT Android project...", 0.2f);
                 AndroidNativeAotProjectLayout nativeAotLayout = await AndroidNativeAotProjectGenerator.GenerateAsync(
@@ -396,7 +387,7 @@ public class AndroidBuildPipeline : BuildPipeline
             AndroidDeploymentResult deployment = await new AndroidDeployer().DeployAsync(
                 artifactPath,
                 profile.ApplicationId,
-                profile.TargetAbis,
+                profile.ResolveTargetAbis(),
                 profile.DeploymentDeviceSerial,
                 toolchain,
                 TimeSpan.FromMinutes(2),
