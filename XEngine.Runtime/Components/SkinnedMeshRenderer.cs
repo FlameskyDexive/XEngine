@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 
 using XEngine.Echo;
 using XEngine.Runtime.Rendering;
+using XEngine.Runtime.Rendering.RayTracing;
 using XEngine.Runtime.Resources;
 using XEngine.Vector;
 
@@ -59,6 +60,12 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
 
     /// <summary>When false, this renderer ignores real-time shadows cast onto it.</summary>
     [SerializeField] public bool ReceiveShadows = true;
+
+    /// <summary>Controls how this skinned renderer participates in scene ray tracing acceleration structures.</summary>
+    [SerializeField] public RayTracingMode RayTracingMode = RayTracingMode.DynamicGeometry;
+
+    /// <summary>Per-submesh ray tracing flags (enabled, closest-hit only, unique any-hit).</summary>
+    [SerializeField] public RayTracingSubMeshFlags RayTracingSubMeshFlags = RayTracingSubMeshFlags.Default;
 
     // Resolved at runtime
     [System.NonSerialized] private Transform? _rootBone;
@@ -498,6 +505,29 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
             ^ (skeletonVersion * 1099511628211UL)
             ^ (meshVersion * 0x517CC1B727220A95UL)
             ^ (_morphVersion * 0x9E3779B97F4A7C15UL);
+    }
+
+    internal Float4x4[]? GetSkinMatricesForRayTracing()
+    {
+        Mesh? mesh = SharedMesh.Res;
+        if (mesh == null || mesh.IsDisposed)
+            return null;
+        if (!_resolved)
+            Resolve(mesh);
+        if (_bones == null || _bones.Length == 0 || mesh.BindPoses == null || mesh.BindPoses.Length == 0)
+            return _skinMatrices;
+
+        if (_skinMatrices == null || _skinMatrices.Length != _bones.Length)
+            _skinMatrices = new Float4x4[_bones.Length];
+
+        ulong poseVersion = ComputeSkeletonVersion();
+        if (poseVersion != _lastSkeletonVersion || _cachedMeshVersion != mesh.Version)
+        {
+            RecomputeSkinning(mesh);
+            _lastSkeletonVersion = poseVersion;
+            _cachedMeshVersion = mesh.Version;
+        }
+        return _skinMatrices;
     }
 
     /// <summary>

@@ -76,6 +76,12 @@ internal sealed class ComputeRayTracingAccelStruct : IRayTracingAccelStruct
         _bvhDirty = true;
     }
 
+    public void UpdateInstanceSkinning(int handle, Float4[] boneIndices, Float4[] boneWeights, ReadOnlySpan<Float4x4> skinMatrices)
+    {
+        _table.QueueInstanceGpuSkinning(handle, boneIndices, boneWeights, skinMatrices, cpuFallbackSkinning: true);
+        _bvhDirty = true;
+    }
+
     public void RemoveInstance(int handle)
     {
         _table.RemoveInstance(handle);

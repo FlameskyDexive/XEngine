@@ -45,6 +45,14 @@ public interface IRayTracingAccelStruct : IDisposable
     /// <summary>Updates deformed vertex positions/normals for a dynamic-geometry instance (enables BLAS refit).</summary>
     void UpdateInstanceGeometry(int handle, Float3[] positions, Float3[]? normals = null);
 
+    /// <summary>
+    /// Updates skeletal skinning matrices for a dynamic-geometry skinned instance.
+    /// On <see cref="RayTracingBackend.Hardware"/>, dispatches <c>RayTracingSkinning.shader</c> directly
+    /// into VRAM and refits the hardware BLAS with zero CPU vertex deformation; on
+    /// <see cref="RayTracingBackend.Compute"/>, skins and runs O(N) SAH BVH refit.
+    /// </summary>
+    void UpdateInstanceSkinning(int handle, Float4[] boneIndices, Float4[] boneWeights, ReadOnlySpan<Float4x4> skinMatrices);
+
     /// <summary>Removes an instance from the acceleration structure.</summary>
     void RemoveInstance(int handle);
 

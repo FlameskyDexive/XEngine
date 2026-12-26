@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 
 using XEngine.Echo;
 using XEngine.Runtime.Rendering;
+using XEngine.Runtime.Rendering.RayTracing;
 using XEngine.Runtime.Resources;
 using XEngine.Vector;
 
@@ -48,6 +49,12 @@ public partial class MeshRenderer : MonoBehaviour
 
     /// <summary>When false, this renderer ignores real-time shadows cast onto it.</summary>
     [SerializeField] public bool ReceiveShadows = true;
+
+    /// <summary>Controls how this renderer participates in scene ray tracing acceleration structures.</summary>
+    [SerializeField] public RayTracingMode RayTracingMode = RayTracingMode.DynamicTransform;
+
+    /// <summary>Per-submesh ray tracing flags (enabled, closest-hit only, unique any-hit).</summary>
+    [SerializeField] public RayTracingSubMeshFlags RayTracingSubMeshFlags = RayTracingSubMeshFlags.Default;
 
     /// <summary>
     /// Runtime per-renderer texture override (e.g. video playback): applied to every

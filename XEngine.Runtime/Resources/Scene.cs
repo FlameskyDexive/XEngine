@@ -19,6 +19,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     // leave their GPU resources awaiting GC after short-lived preview scenes are destroyed.
     [SerializeIgnore] private SceneLightSystem? _renderLightSystem;
     [SerializeIgnore] private SurfaceCacheRayScene? _surfaceCacheRayScene;
+    [SerializeIgnore] private Rendering.RayTracing.RayTracingSceneManager? _rayTracingSceneManager;
 
     internal SceneLightSystem GetOrCreateLightSystem()
     {
@@ -31,6 +32,25 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     {
         EnsureNotDisposed();
         return _surfaceCacheRayScene ??= new SurfaceCacheRayScene();
+    }
+
+    /// <summary>Scene-owned unified ray tracing scene manager (null when ray tracing has not been activated on this scene).</summary>
+    public Rendering.RayTracing.RayTracingSceneManager? RayTracingSceneManager => _rayTracingSceneManager;
+
+    /// <summary>Gets or creates the scene-owned unified ray tracing scene manager.</summary>
+    public Rendering.RayTracing.RayTracingSceneManager GetOrCreateRayTracingSceneManager(
+        Rendering.RayTracing.RayTracingBackend backend = Rendering.RayTracing.RayTracingBackend.Auto,
+        RHI.IGraphicsDevice? device = null)
+    {
+        EnsureNotDisposed();
+        if (_rayTracingSceneManager != null && !_rayTracingSceneManager.IsDisposed)
+        {
+            if (device == null || ReferenceEquals(_rayTracingSceneManager.Device, device))
+                return _rayTracingSceneManager;
+            _rayTracingSceneManager.Dispose();
+            _rayTracingSceneManager = null;
+        }
+        return _rayTracingSceneManager ??= new Rendering.RayTracing.RayTracingSceneManager(backend, device);
     }
 
     #region Scene Manager
@@ -989,6 +1009,8 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         _renderLightSystem = null;
         _surfaceCacheRayScene?.Dispose();
         _surfaceCacheRayScene = null;
+        _rayTracingSceneManager?.Dispose();
+        _rayTracingSceneManager = null;
         _staticBatchRegistry?.Invalidate();
         _staticBatchRegistry = null;
         _skinnedPaletteAtlas?.Dispose();

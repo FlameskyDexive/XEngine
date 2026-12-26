@@ -60,6 +60,10 @@ internal sealed class RayTracingGeometryTable : IDisposable
         public int BlasTriOffset;
         public SahBvhBuilder.BuildResult ComputeBlas;
         public GraphicsAccelerationStructure? HardwareBlas;
+        public Float3[]? BindPositions;
+        public Float3[]? BindNormals;
+        public GpuRtVertex[]? BindGpuVertices;
+        public RayTracingSkinningPass.SkinnedMeshGpuState? GpuSkinning;
     }
 
     internal sealed class InstanceEntry
@@ -255,6 +259,76 @@ internal sealed class RayTracingGeometryTable : IDisposable
             }
         }
         _instancesDirty = true;
+        BumpVersion();
+    }
+
+    public void QueueInstanceGpuSkinning(
+        int handle,
+        Float4[] boneIndices,
+        Float4[] boneWeights,
+        ReadOnlySpan<Float4x4> skinMatrices,
+        bool cpuFallbackSkinning)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_instancesByHandle.TryGetValue(handle, out InstanceEntry? entry))
+            return;
+        MeshEntry mesh = entry.Mesh;
+        if (boneIndices == null || boneWeights == null
+            || boneIndices.Length != mesh.Positions.Length
+            || boneWeights.Length != mesh.Positions.Length
+            || skinMatrices.Length == 0)
+            return;
+
+        if (mesh.BindPositions == null)
+        {
+            mesh.BindPositions = (Float3[])mesh.Positions.Clone();
+            mesh.BindNormals = mesh.Normals != null ? (Float3[])mesh.Normals.Clone() : null;
+        }
+
+        if (cpuFallbackSkinning)
+        {
+            if (mesh.BindNormals != null && mesh.Normals == null)
+                mesh.Normals = new Float3[mesh.Positions.Length];
+
+            RayTracingSkinningPass.SkinOnCpu(
+                mesh.BindPositions,
+                mesh.BindNormals ?? ReadOnlySpan<Float3>.Empty,
+                boneIndices,
+                boneWeights,
+                skinMatrices,
+                mesh.Positions,
+                mesh.Normals ?? Span<Float3>.Empty);
+
+            ComputeLocalBounds(mesh.Positions, out mesh.LocalMin, out mesh.LocalMax);
+            mesh.GeometryDirty = true;
+            _dynamicVerticesDirty = true;
+            for (int i = 0; i < _denseInstances.Count; i++)
+            {
+                InstanceEntry inst = _denseInstances[i];
+                if (ReferenceEquals(inst.Mesh, mesh))
+                    ComputeWorldBounds(mesh.LocalMin, mesh.LocalMax, in inst.LocalToWorld, out inst.WorldMin, out inst.WorldMax);
+            }
+            _instancesDirty = true;
+            BumpVersion();
+            return;
+        }
+
+        mesh.GpuSkinning ??= new RayTracingSkinningPass.SkinnedMeshGpuState();
+        RayTracingSkinningPass.SkinnedMeshGpuState skinState = mesh.GpuSkinning;
+        skinState.SourceBoneIndices = boneIndices;
+        skinState.SourceBoneWeights = boneWeights;
+        if (skinState.PendingMatrices == null || skinState.PendingMatrices.Length != skinMatrices.Length)
+            skinState.PendingMatrices = new Float4x4[skinMatrices.Length];
+        skinMatrices.CopyTo(skinState.PendingMatrices);
+        skinState.PendingDispatch = true;
+
+        if (mesh.BindGpuVertices == null || mesh.BindGpuVertices.Length != mesh.BindPositions.Length)
+        {
+            mesh.BindGpuVertices = new GpuRtVertex[mesh.BindPositions.Length];
+            PackMeshVerticesFromArrays(mesh.BindPositions, mesh.BindNormals, mesh.Uvs, mesh.Indices, mesh.BindGpuVertices);
+        }
+
+        mesh.GeometryDirty = true;
         BumpVersion();
     }
 
@@ -543,6 +617,8 @@ internal sealed class RayTracingGeometryTable : IDisposable
 
     private static void DisposeMeshHardwareBlas(MeshEntry mesh, CommandBuffer? cmd)
     {
+        mesh.GpuSkinning?.Dispose();
+        mesh.GpuSkinning = null;
         if (mesh.HardwareBlas == null)
             return;
         if (cmd != null && mesh.HardwareBlas.Handle != 0)
@@ -558,17 +634,20 @@ internal sealed class RayTracingGeometryTable : IDisposable
     }
 
     private static void PackMeshVertices(MeshEntry mesh, Span<GpuRtVertex> dst)
-    {
-        Float3[] positions = mesh.Positions;
-        Float3[]? normals = mesh.Normals;
-        Float2[]? uvs = mesh.Uvs;
+        => PackMeshVerticesFromArrays(mesh.Positions, mesh.Normals, mesh.Uvs, mesh.Indices, dst);
 
+    private static void PackMeshVerticesFromArrays(
+        Float3[] positions,
+        Float3[]? normals,
+        Float2[]? uvs,
+        uint[] indices,
+        Span<GpuRtVertex> dst)
+    {
         // If caller omitted vertex normals, derive smooth/face normals from the triangle list.
         Float3[]? computedNormals = null;
         if (normals == null)
         {
             computedNormals = new Float3[positions.Length];
-            uint[] indices = mesh.Indices;
             for (int t = 0; t + 2 < indices.Length; t += 3)
             {
                 int i0 = (int)indices[t];

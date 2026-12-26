@@ -20,6 +20,7 @@ internal sealed class HardwareRayTracingAccelStruct : IRayTracingAccelStruct
 {
     private readonly RayTracingGeometryTable _table;
     private readonly AccelerationStructureBuildFlags _tlasFlags;
+    private RayTracingSkinningPass? _skinningPass;
     private GraphicsAccelerationStructure? _tlas;
     private RayTracingInstanceDesc[] _tlasInstances = Array.Empty<RayTracingInstanceDesc>();
     private GraphicsAccelerationStructure[] _tlasBlasRefs = Array.Empty<GraphicsAccelerationStructure>();
@@ -87,6 +88,12 @@ internal sealed class HardwareRayTracingAccelStruct : IRayTracingAccelStruct
         _tlasDirty = true;
     }
 
+    public void UpdateInstanceSkinning(int handle, Float4[] boneIndices, Float4[] boneWeights, ReadOnlySpan<Float4x4> skinMatrices)
+    {
+        _table.QueueInstanceGpuSkinning(handle, boneIndices, boneWeights, skinMatrices, cpuFallbackSkinning: false);
+        _tlasDirty = true;
+    }
+
     public void RemoveInstance(int handle)
     {
         _table.RemoveInstance(handle);
@@ -114,9 +121,28 @@ internal sealed class HardwareRayTracingAccelStruct : IRayTracingAccelStruct
         GraphicsBuffer ib = _table.IndicesBuffer!;
         uint vertexStride = (uint)Unsafe.SizeOf<GpuRtVertex>();
 
+        // Dispatch GPU compute vertex skinning directly into _XEngineRtVertices before BLAS refit.
+        bool anyGpuSkinned = false;
+        List<RayTracingGeometryTable.MeshEntry> meshes = _table.AllMeshes;
+        for (int i = 0; i < meshes.Count; i++)
+        {
+            RayTracingGeometryTable.MeshEntry mesh = meshes[i];
+            if (mesh.GpuSkinning == null || mesh.BindGpuVertices == null)
+                continue;
+            if (geometryReallocated && mesh.GpuSkinning.PendingMatrices != null)
+                mesh.GpuSkinning.PendingDispatch = true;
+            if (!mesh.GpuSkinning.PendingDispatch)
+                continue;
+
+            _skinningPass ??= new RayTracingSkinningPass(_table.Device);
+            if (_skinningPass.DispatchSkinning(cmd, _table, mesh.GpuSkinning, mesh.BindGpuVertices, vb, mesh.VertexOffset))
+                anyGpuSkinned = true;
+        }
+        if (anyGpuSkinned)
+            cmd.ResourceBarrier(GpuBarrierKind.ComputeToAccelStructBuild, vb);
+
         // Ensure every unique mesh has an up-to-date hardware BLAS.
         GraphicsAccelerationStructure? lastBuiltBlas = null;
-        List<RayTracingGeometryTable.MeshEntry> meshes = _table.AllMeshes;
         for (int i = 0; i < meshes.Count; i++)
         {
             RayTracingGeometryTable.MeshEntry mesh = meshes[i];
@@ -239,6 +265,8 @@ internal sealed class HardwareRayTracingAccelStruct : IRayTracingAccelStruct
         _disposed = true;
         _tlas?.Dispose();
         _tlas = null;
+        _skinningPass?.Dispose();
+        _skinningPass = null;
         _table.Dispose();
     }
 }

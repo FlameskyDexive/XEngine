@@ -2327,6 +2327,44 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
         return result;
     }
 
+    internal byte[] ReadBuffer(D3D12BufferResource resource, ulong offset, int length)
+    {
+        if (length <= 0)
+            return Array.Empty<byte>();
+        if (resource.Resource == null)
+            throw new InvalidOperationException("D3D12 buffer has been released.");
+
+        ulong readbackSize = (ulong)length;
+        using ID3D12Resource readback = CreateCommittedBuffer(readbackSize, HeapType.Readback, ResourceStates.CopyDest);
+        using ID3D12CommandAllocator allocator = _device!.CreateCommandAllocator(CommandListType.Direct);
+        using ID3D12GraphicsCommandList list = _device.CreateCommandList<ID3D12GraphicsCommandList>(
+            CommandListType.Direct, allocator, null);
+        if (resource.HeapType == HeapType.Default && resource.State != ResourceStates.CopySource)
+            list.ResourceBarrierTransition(resource.Resource, resource.State, ResourceStates.CopySource);
+        list.CopyBufferRegion(readback, 0, resource.Resource, offset, readbackSize);
+        if (resource.HeapType == HeapType.Default && resource.State != ResourceStates.CopySource)
+            list.ResourceBarrierTransition(resource.Resource, ResourceStates.CopySource, resource.State);
+        list.Close();
+        _queue!.ExecuteCommandList(list);
+        WaitIdle();
+
+        var result = new byte[length];
+        unsafe
+        {
+            byte* mapped = readback.Map<byte>(0);
+            try
+            {
+                fixed (byte* dst = result)
+                    System.Buffer.MemoryCopy(mapped, dst, length, length);
+            }
+            finally
+            {
+                readback.Unmap(0);
+            }
+        }
+        return result;
+    }
+
     /// <summary>Synchronous subresource readback for the GetTextureData / GetTextureDataPtr /
     /// GetTextureCubeFaceData opcodes. The copy below executes on its own immediate list, so any
     /// work still sitting unexecuted in the in-progress frame list would be reordered after the

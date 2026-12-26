@@ -4,6 +4,7 @@
 using System;
 using System.Runtime.CompilerServices;
 
+using XEngine.Runtime.Rendering.RayTracing;
 using XEngine.Runtime.Resources;
 using XEngine.Vector;
 
@@ -28,6 +29,11 @@ public sealed class SurfaceCacheGiContext : IDisposable
     private int _gpuTraceCursor;
     private int _gpuTraceTotal;
     private bool _gpuTraceFilterPending;
+    private RayTracingContext? _unifiedRtContext;
+    private IRayTracingAccelStruct? _unifiedAccelStruct;
+    private IRayTracingShader? _unifiedShader;
+    private uint _unifiedSyncedTlasVersion = uint.MaxValue;
+    private RayTracingBackend? _activeGpuTraceBackend;
     private bool _disposed;
 
     public SurfaceCacheGiContext(in SurfaceCacheSettings settings)
@@ -144,12 +150,21 @@ public sealed class SurfaceCacheGiContext : IDisposable
         _gpuTraceCursor = 0;
         _gpuTraceTotal = 0;
         _gpuTraceFilterPending = false;
+        _unifiedShader?.Dispose();
+        _unifiedShader = null;
+        _unifiedAccelStruct?.Dispose();
+        _unifiedAccelStruct = null;
+        _unifiedRtContext?.Dispose();
+        _unifiedRtContext = null;
+        _unifiedSyncedTlasVersion = uint.MaxValue;
+        _activeGpuTraceBackend = null;
         _hasCameraHistory = false;
         _disposed = true;
     }
 
     internal GraphicsBuffer? GpuPatchBuffer => _gpuPatchBuffer;
     internal int GpuTracedPatchCount => _gpuTracedPatchCount;
+    internal RayTracingBackend? ActiveGpuTraceBackend => _activeGpuTraceBackend;
 
     /// <summary>
     /// Ensures GPU BVH, patch, light, and parameter buffers are ready and dispatches the GPU
@@ -256,10 +271,28 @@ public sealed class SurfaceCacheGiContext : IDisposable
             };
             command.UpdateBuffer(_gpuParamsBuffer, System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref paramData, 1));
 
-            if (!SurfaceCacheGpu.EncodeEstimateCompute(
-                    command, gpuBvh, _gpuParamsBuffer, _gpuLightsBuffer, _gpuPatchBuffer,
-                    _gpuTraceTotal, batchCount, runSpatialFilter: isFinalSlice && _gpuTraceFilterPending))
-                return false;
+            bool preferHardwareUnified = Settings.TraceMode == GiTraceMode.Hardware
+                || (Settings.TraceMode == GiTraceMode.Auto && SurfaceCacheGpu.IsHardwareRayTracingSupported);
+            bool encoded = false;
+            if (preferHardwareUnified && TryEnsureUnifiedHardwareTracer())
+            {
+                SyncSurfaceCacheSceneToUnifiedAccelStruct();
+                encoded = SurfaceCacheGpu.EncodeEstimateUnified(
+                    command, _unifiedShader!, _unifiedAccelStruct!,
+                    _gpuParamsBuffer, _gpuLightsBuffer, _gpuPatchBuffer,
+                    _gpuTraceTotal, batchCount, runSpatialFilter: isFinalSlice && _gpuTraceFilterPending);
+                if (encoded)
+                    _activeGpuTraceBackend = _unifiedRtContext!.ActiveBackend;
+            }
+
+            if (!encoded)
+            {
+                if (!SurfaceCacheGpu.EncodeEstimateCompute(
+                        command, gpuBvh, _gpuParamsBuffer, _gpuLightsBuffer, _gpuPatchBuffer,
+                        _gpuTraceTotal, batchCount, runSpatialFilter: isFinalSlice && _gpuTraceFilterPending))
+                    return false;
+                _activeGpuTraceBackend = RayTracingBackend.Compute;
+            }
 
             _gpuTraceCursor = startPatch + batchCount;
             if (isFinalSlice)
@@ -269,6 +302,71 @@ public sealed class SurfaceCacheGiContext : IDisposable
 
         resolvedPatchCount = _gpuTracedPatchCount;
         return resolvedPatchCount > 0;
+    }
+
+    private bool TryEnsureUnifiedHardwareTracer()
+    {
+        if (_unifiedShader != null && _unifiedAccelStruct != null && _unifiedRtContext != null)
+            return true;
+        if (!SurfaceCacheGpu.IsHardwareRayTracingSupported)
+            return false;
+
+        try
+        {
+            _unifiedRtContext = new RayTracingContext(RayTracingBackend.Hardware);
+            _unifiedAccelStruct = _unifiedRtContext.CreateAccelerationStructure(
+                RHI.AccelerationStructureBuildFlags.PreferFastTrace | RHI.AccelerationStructureBuildFlags.AllowUpdate);
+            _unifiedShader = _unifiedRtContext.CreateDefaultShader(DefaultShader.SurfaceCacheUnified, "EstimateUnified");
+            return true;
+        }
+        catch
+        {
+            _unifiedShader?.Dispose();
+            _unifiedShader = null;
+            _unifiedAccelStruct?.Dispose();
+            _unifiedAccelStruct = null;
+            _unifiedRtContext?.Dispose();
+            _unifiedRtContext = null;
+            return false;
+        }
+    }
+
+    private void SyncSurfaceCacheSceneToUnifiedAccelStruct()
+    {
+        if (_unifiedAccelStruct == null)
+            return;
+        SceneGeometry.EnsureTlasBuilt();
+        if (_unifiedSyncedTlasVersion == SceneGeometry.TlasVersion && _unifiedAccelStruct.InstanceCount > 0)
+            return;
+
+        _unifiedAccelStruct.ClearInstances();
+        SurfaceCacheRayScene.Instance[] instances = SceneGeometry.TlasInstances;
+        for (int i = 0; i < instances.Length; i++)
+        {
+            SurfaceCacheRayScene.Instance inst = instances[i];
+            var mat = new RayTracingMaterialDesc
+            {
+                Albedo = inst.Albedo,
+                Emission = inst.Emission,
+                Roughness = 0.85f,
+                Metallic = 0f,
+                Opacity = inst.Opacity,
+                AlphaClipThreshold = inst.AlphaClipThreshold,
+                AlphaClip = inst.AlphaClip,
+                Ior = 1.5f,
+                Transmission = 0f,
+            };
+            var desc = RayTracingMeshInstanceDesc.Create(
+                inst.Blas.Vertices,
+                inst.Blas.Indices,
+                in inst.LocalToWorld,
+                in mat,
+                meshKey: inst.Blas,
+                customInstanceId: (uint)inst.Id,
+                opaque: !inst.AlphaClip);
+            _unifiedAccelStruct.AddInstance(in desc);
+        }
+        _unifiedSyncedTlasVersion = SceneGeometry.TlasVersion;
     }
 
     internal bool EncodeGpuUpdate(CommandBuffer command)

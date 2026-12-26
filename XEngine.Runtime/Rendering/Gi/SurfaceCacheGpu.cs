@@ -4,6 +4,7 @@
 using System;
 using System.Runtime.InteropServices;
 
+using XEngine.Runtime.Rendering.RayTracing;
 using XEngine.Runtime.Rendering.Shaders;
 using XEngine.Runtime.RHI;
 using XEngine.Runtime.Resources;
@@ -35,6 +36,9 @@ internal static class SurfaceCacheGpu
         IsSupported && Graphics.BackendDevice?.Backend is
             GraphicsBackend.Vulkan or GraphicsBackend.Direct3D12 or GraphicsBackend.Direct3D11
                 or GraphicsBackend.Metal or GraphicsBackend.WebGPU;
+
+    internal static bool IsHardwareRayTracingSupported =>
+        RayTracingContext.IsBackendSupported(RayTracingBackend.Hardware);
 
     internal static bool TryGetUpdateVariant(out RHI.Shaders.ShaderVariant variant)
     {
@@ -135,6 +139,45 @@ internal static class SurfaceCacheGpu
         cmd.SetBuffer("_Lights", lightsBuffer);
         cmd.SetBuffer("_Patches", patchBuffer);
         cmd.DispatchCompute(Math.Max(estimateGroups, 1u), 1, 1);
+
+        if (runSpatialFilter && TryGetUpdateVariant(out RHI.Shaders.ShaderVariant filterVariant))
+        {
+            uint filterGroups = (uint)((totalPatchCount + 63) / 64);
+            cmd.ResourceBarrier(GpuBarrierKind.ComputeToCompute, patchBuffer);
+            cmd.SetComputeShader(filterVariant);
+            cmd.SetBuffer("_Patches", patchBuffer);
+            cmd.SetInt("_PatchCount", totalPatchCount);
+            cmd.DispatchCompute(Math.Max(filterGroups, 1u), 1, 1);
+        }
+
+        cmd.ResourceBarrier(GpuBarrierKind.ComputeToPixel, patchBuffer);
+        return true;
+    }
+
+    /// <summary>
+    /// Dispatches the Unified Ray Tracing Surface Cache GI estimator (<c>SurfaceCacheUnified.shader</c>)
+    /// over either Hardware Inline RayQuery (<see cref="RayTracingBackend.Hardware"/>) or GPU Compute
+    /// 8-bin SAH BVH (<see cref="RayTracingBackend.Compute"/>), followed by optional spatial patch filtering.
+    /// </summary>
+    internal static bool EncodeEstimateUnified(
+        CommandBuffer cmd,
+        IRayTracingShader unifiedShader,
+        IRayTracingAccelStruct accelStruct,
+        GraphicsBuffer paramsBuffer,
+        GraphicsBuffer lightsBuffer,
+        GraphicsBuffer patchBuffer,
+        int totalPatchCount,
+        int batchCount,
+        bool runSpatialFilter)
+    {
+        if (totalPatchCount <= 0 || batchCount <= 0 || accelStruct.InstanceCount == 0)
+            return false;
+
+        accelStruct.Build(cmd);
+        unifiedShader.SetBuffer(cmd, "_Params", paramsBuffer);
+        unifiedShader.SetBuffer(cmd, "_Lights", lightsBuffer);
+        unifiedShader.SetBuffer(cmd, "_Patches", patchBuffer);
+        unifiedShader.Dispatch(cmd, accelStruct, (uint)batchCount, 1u, 1u);
 
         if (runSpatialFilter && TryGetUpdateVariant(out RHI.Shaders.ShaderVariant filterVariant))
         {

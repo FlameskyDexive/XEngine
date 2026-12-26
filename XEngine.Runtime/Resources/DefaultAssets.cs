@@ -79,6 +79,10 @@ public enum DefaultShader
     ScreenEffects,
     /// <summary>E3 — single-pass UberPost combining Bloom composite, Tonemap, and strip LUT grading.</summary>
     UberPost,
+    /// <summary>RT-3 — GPU compute vertex skinning directly into unified ray-tracing vertex buffers for BLAS refit.</summary>
+    RayTracingSkinning,
+    /// <summary>RT-3 — Unified Ray Tracing Surface Cache GI estimator (Hardware RayQuery + Compute SAH BVH).</summary>
+    SurfaceCacheUnified,
 }
 
 /// <summary>

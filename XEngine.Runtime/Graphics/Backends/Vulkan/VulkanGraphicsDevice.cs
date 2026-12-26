@@ -1800,6 +1800,73 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
     internal byte[] ReadTexture2D(VkImageResource resource, int bytesPerPixel) =>
         ReadTexture2D(resource, 0, bytesPerPixel);
 
+    internal byte[] ReadBuffer(VkBufferResource resource, ulong offset, int length)
+    {
+        if (length <= 0)
+            return Array.Empty<byte>();
+        if (resource.Buffer.Handle == 0)
+            throw new InvalidOperationException("Vulkan buffer has been released.");
+
+        CreateBuffer(
+            (ulong)length,
+            BufferUsageFlags.TransferDstBit,
+            MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit,
+            out Buffer readbackBuffer,
+            out DeviceMemory readbackMemory);
+        try
+        {
+            VkCommandBuffer commandBuffer = AllocateTransientCommandBuffer();
+            Fence fence = default;
+            try
+            {
+                BeginOneTimeCommandBuffer(commandBuffer, "vkBeginCommandBuffer(ReadBuffer)");
+                var copy = new BufferCopy
+                {
+                    SrcOffset = offset,
+                    DstOffset = 0,
+                    Size = (ulong)length,
+                };
+                _vk.CmdCopyBuffer(commandBuffer, resource.Buffer, readbackBuffer, 1, &copy);
+                Check(_vk.EndCommandBuffer(commandBuffer), "vkEndCommandBuffer(ReadBuffer)");
+
+                fence = CreateFence(signaled: false);
+                var submit = new SubmitInfo
+                {
+                    SType = StructureType.SubmitInfo,
+                    CommandBufferCount = 1,
+                    PCommandBuffers = &commandBuffer,
+                };
+                CheckDeviceResult(_vk.QueueSubmit(_graphicsQueue, 1, &submit, fence), "vkQueueSubmit(ReadBuffer)");
+                WaitForFence(fence, "vkWaitForFences(ReadBuffer)");
+            }
+            finally
+            {
+                if (fence.Handle != 0)
+                    _vk.DestroyFence(_device, fence, null);
+                FreeTransientCommandBuffer(commandBuffer);
+            }
+
+            var result = new byte[length];
+            void* mapped;
+            Check(_vk.MapMemory(_device, readbackMemory, 0, (ulong)length, 0, &mapped), "vkMapMemory(ReadBuffer)");
+            try
+            {
+                fixed (byte* dst = result)
+                    System.Buffer.MemoryCopy(mapped, dst, length, length);
+            }
+            finally
+            {
+                _vk.UnmapMemory(_device, readbackMemory);
+            }
+            return result;
+        }
+        finally
+        {
+            _vk.DestroyBuffer(_device, readbackBuffer, null);
+            _vk.FreeMemory(_device, readbackMemory, null);
+        }
+    }
+
     internal byte[] ReadTexture2D(VkImageResource resource, uint mipLevel, int bytesPerPixel)
     {
         if (mipLevel >= resource.MipLevels)
