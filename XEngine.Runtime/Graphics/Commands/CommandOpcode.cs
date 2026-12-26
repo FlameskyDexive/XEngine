@@ -133,4 +133,11 @@ internal enum CommandOpcode : ushort
     SetGlobalTexture2DArray,
     SetGlobalFloatArray,
     SetGlobalVectorArray,
+
+    // RT-1 — hardware ray-tracing acceleration structures (append-only).
+    CreateAccelerationStructure,
+    DisposeAccelerationStructure,
+    BuildBottomLevelAS,
+    BuildTopLevelAS,
+    SetAccelerationStructure,
 }

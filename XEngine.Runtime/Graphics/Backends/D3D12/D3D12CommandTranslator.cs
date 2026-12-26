@@ -64,6 +64,7 @@ internal sealed unsafe class D3D12CommandTranslator
     private ShaderVariant? _currentComputeShader;
     private RasterizerState _currentRaster = new();
     private readonly Dictionary<string, GraphicsBuffer> _uniformBuffers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, GraphicsAccelerationStructure> _boundAccelerationStructures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, D3D12TransientUniformBinding> _transientUniformBuffers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, GraphicsTexture> _textures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, float> _textureDecodeOverrides = new(StringComparer.Ordinal);
@@ -940,6 +941,48 @@ internal sealed unsafe class D3D12CommandTranslator
                     RecordResourceBarrier(list, kind, resource);
                     break;
                 }
+                case CommandOpcode.CreateAccelerationStructure:
+                {
+                    var accelStruct = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
+                    CreateAccelerationStructure(accelStruct);
+                    break;
+                }
+                case CommandOpcode.DisposeAccelerationStructure:
+                {
+                    var accelStruct = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
+                    DisposeAccelerationStructure(accelStruct);
+                    break;
+                }
+                case CommandOpcode.BuildBottomLevelAS:
+                {
+                    var blas = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
+                    var geometries = (RayTracingTriangleGeometryDesc[])objects[ReadU16(stream, ref pos)]!;
+                    bool isUpdate = ReadU8(stream, ref pos) != 0;
+                    if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
+                    D3D12RayTracing.BuildBottomLevel(
+                        _device, list, blas, geometries, isUpdate, _submissionTransientResources!, TransitionBuffer);
+                    break;
+                }
+                case CommandOpcode.BuildTopLevelAS:
+                {
+                    var tlas = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
+                    var instances = (RayTracingInstanceDesc[])objects[ReadU16(stream, ref pos)]!;
+                    bool isUpdate = ReadU8(stream, ref pos) != 0;
+                    if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
+                    D3D12RayTracing.BuildTopLevel(
+                        _device, list, tlas, instances, isUpdate, _submissionTransientResources!);
+                    break;
+                }
+                case CommandOpcode.SetAccelerationStructure:
+                {
+                    string name = (string)objects[ReadU16(stream, ref pos)]!;
+                    var accelStruct = objects[ReadU16(stream, ref pos)] as GraphicsAccelerationStructure;
+                    if (accelStruct == null)
+                        _boundAccelerationStructures.Remove(name);
+                    else
+                        _boundAccelerationStructures[name] = accelStruct;
+                    break;
+                }
                 case CommandOpcode.CreateBuffer:
                 {
                     var buf = (GraphicsBuffer)objects[ReadU16(stream, ref pos)]!;
@@ -1510,6 +1553,26 @@ internal sealed unsafe class D3D12CommandTranslator
             RetireResource(res.Resource);
         buf.Handle = 0;
         InvalidateTrackedInputAssembly();
+    }
+
+    private void CreateAccelerationStructure(GraphicsAccelerationStructure accelStruct)
+    {
+        uint handle = _device.AllocateHandle();
+        accelStruct.Handle = handle;
+        _device.AccelerationStructures[handle] = new D3D12AccelerationStructureResource
+        {
+            Level = accelStruct.Level,
+            BuildFlags = accelStruct.BuildFlags,
+        };
+    }
+
+    private void DisposeAccelerationStructure(GraphicsAccelerationStructure accelStruct)
+    {
+        if (accelStruct.Handle == 0)
+            return;
+        if (_device.AccelerationStructures.Remove(accelStruct.Handle, out D3D12AccelerationStructureResource? res))
+            RetireResource(res.ResultBuffer);
+        accelStruct.Handle = 0;
     }
 
     private void RetireResource(ID3D12Resource? resource)
@@ -3055,6 +3118,23 @@ internal sealed unsafe class D3D12CommandTranslator
                 if (rootIndex < (uint)_lastRootCbvAddresses.Length)
                     _lastRootCbvAddresses[rootIndex] = address;
             }
+            return;
+        }
+
+        if (binding.Kind == ShaderBindingKind.AccelerationStructure)
+        {
+            if (!_boundAccelerationStructures.TryGetValue(binding.Name, out GraphicsAccelerationStructure? tlas)
+                || tlas.Handle == 0
+                || !_device.AccelerationStructures.TryGetValue(tlas.Handle, out D3D12AccelerationStructureResource? asRes)
+                || asRes.ResultBuffer == null)
+            {
+                throw new InvalidOperationException($"D3D12 requires built acceleration structure '{binding.Name}'.");
+            }
+            ulong tlasAddress = asRes.ResultBuffer.GPUVirtualAddress;
+            if (compute)
+                list.SetComputeRootShaderResourceView(rootIndex, tlasAddress);
+            else
+                list.SetGraphicsRootShaderResourceView(rootIndex, tlasAddress);
             return;
         }
 

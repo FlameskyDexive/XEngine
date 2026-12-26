@@ -602,6 +602,12 @@ public static unsafe class Graphics
     public static GraphicsTexture CreateTexture(TextureType type, TextureImageFormat format, uint sampleCount, bool enableRandomWrite)
         => new GraphicsTexture(type, format, sampleCount, enableRandomWrite);
 
+    /// <summary>Creates a GPU ray-tracing acceleration structure (BLAS or TLAS).</summary>
+    public static GraphicsAccelerationStructure CreateAccelerationStructure(
+        RHI.AccelerationStructureLevel level,
+        RHI.AccelerationStructureBuildFlags buildFlags = RHI.AccelerationStructureBuildFlags.PreferFastTrace)
+        => new GraphicsAccelerationStructure(level, buildFlags);
+
     public static GraphicsProgram CompileProgram(string fragment, string vertex, string geometry)
         => new GraphicsProgram(fragment, vertex, geometry);
 

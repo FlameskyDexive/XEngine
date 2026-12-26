@@ -336,6 +336,23 @@ internal sealed unsafe partial class MetalCommandTranslator
             if ((slot.Stages & ShaderStageMask.Compute) == 0)
                 continue;
             int index = PhysicalIndex(slot, ShaderStageMask.Compute);
+            if (slot.Kind == ShaderBindingKind.AccelerationStructure)
+            {
+                if (_boundAccelerationStructures.TryGetValue(slot.Name, out GraphicsAccelerationStructure? tlas)
+                    && tlas.Handle != 0
+                    && _device.AccelerationStructures.TryGetValue(tlas.Handle, out MetalAccelerationStructureResource? asRes)
+                    && asRes.Handle != 0)
+                {
+                    MetalRayTracingNative.SetComputeAccelerationStructure(_computeEncoder, asRes.Handle, (nuint)index);
+                    for (int b = 0; b < asRes.ReferencedBlasHandles.Length; b++)
+                        MetalRayTracingNative.UseResourceRead(_computeEncoder, asRes.ReferencedBlasHandles[b]);
+                }
+                else
+                {
+                    WarnOnce($"compute-as:{slot.Name}", $"compute acceleration structure '{slot.Name}' is not bound.");
+                }
+                continue;
+            }
             if (_uniformBuffers.TryGetValue(slot.Name, out GraphicsBuffer? buffer) && buffer.Handle != 0
                 && _device.Buffers.TryGetValue(buffer.Handle, out MetalBufferResource? resource)
                 && resource.Buffer != 0)

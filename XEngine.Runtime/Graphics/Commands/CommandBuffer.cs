@@ -729,6 +729,62 @@ public sealed class CommandBuffer : IDisposable
         Write(PushObject(resource));
     }
 
+    // ─────────────────────── Ray tracing acceleration structures ───────────────────────
+
+    internal void EncodeCreateAccelerationStructure(GraphicsAccelerationStructure accelStruct)
+    {
+        ArgumentNullException.ThrowIfNull(accelStruct);
+        WriteHeader(CommandOpcode.CreateAccelerationStructure);
+        Write(PushObject(accelStruct));
+    }
+
+    internal void EncodeDisposeAccelerationStructure(GraphicsAccelerationStructure accelStruct)
+    {
+        ArgumentNullException.ThrowIfNull(accelStruct);
+        WriteHeader(CommandOpcode.DisposeAccelerationStructure);
+        Write(PushObject(accelStruct));
+    }
+
+    /// <summary>Builds or refits a bottom-level acceleration structure (BLAS) from triangle geometry descriptors.</summary>
+    public void BuildBottomLevelAS(
+        GraphicsAccelerationStructure blas,
+        RHI.RayTracingTriangleGeometryDesc[] geometries,
+        bool isUpdate = false)
+    {
+        ArgumentNullException.ThrowIfNull(blas);
+        ArgumentNullException.ThrowIfNull(geometries);
+        if (blas.Level != RHI.AccelerationStructureLevel.BottomLevel)
+            throw new ArgumentException("Expected a BottomLevel acceleration structure.", nameof(blas));
+        WriteHeader(CommandOpcode.BuildBottomLevelAS);
+        Write(PushObject(blas));
+        Write(PushObject(geometries));
+        Write(isUpdate ? (byte)1 : (byte)0);
+    }
+
+    /// <summary>Builds or updates a top-level acceleration structure (TLAS) from BLAS instance descriptors.</summary>
+    public void BuildTopLevelAS(
+        GraphicsAccelerationStructure tlas,
+        RHI.RayTracingInstanceDesc[] instances,
+        bool isUpdate = false)
+    {
+        ArgumentNullException.ThrowIfNull(tlas);
+        ArgumentNullException.ThrowIfNull(instances);
+        if (tlas.Level != RHI.AccelerationStructureLevel.TopLevel)
+            throw new ArgumentException("Expected a TopLevel acceleration structure.", nameof(tlas));
+        WriteHeader(CommandOpcode.BuildTopLevelAS);
+        Write(PushObject(tlas));
+        Write(PushObject(instances));
+        Write(isUpdate ? (byte)1 : (byte)0);
+    }
+
+    /// <summary>Binds a top-level acceleration structure to a ray-tracing / inline-RayQuery shader slot.</summary>
+    public void SetAccelerationStructure(string name, GraphicsAccelerationStructure? accelStruct)
+    {
+        WriteHeader(CommandOpcode.SetAccelerationStructure);
+        Write(InternName(name));
+        Write(PushObject(accelStruct));
+    }
+
     // ─────────────────────── High-level draws (encoder sugar) ───────────────────────
 
     /// <summary>Encode a single mesh draw. Sets the mesh-attribute keywords on

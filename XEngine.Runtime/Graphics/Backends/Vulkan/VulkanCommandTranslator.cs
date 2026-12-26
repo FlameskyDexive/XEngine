@@ -42,6 +42,8 @@ internal sealed unsafe class VulkanCommandTranslator
     private ShaderVariant? _currentComputeShader;
     private RasterizerState _currentRaster = new();
     private readonly Dictionary<string, GraphicsBuffer> _uniformBuffers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, GraphicsAccelerationStructure> _boundAccelerationStructures = new(StringComparer.Ordinal);
+    private readonly List<VkAccelerationStructureResource> _tempRetiredAccelStructs = new();
     private readonly Dictionary<string, VkTransientUniformBinding> _transientUniformBuffers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, GraphicsTexture> _textures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, float> _textureDecodeOverrides = new(StringComparer.Ordinal);
@@ -1002,6 +1004,71 @@ internal sealed unsafe class VulkanCommandTranslator
                     object? resource = objects[ReadU16(stream, ref pos)];
                     if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
                     RecordResourceBarrier(vkCmd, kind, resource);
+                    break;
+                }
+                case CommandOpcode.CreateAccelerationStructure:
+                {
+                    var accelStruct = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
+                    uint handle = _device.AllocateHandle();
+                    accelStruct.Handle = handle;
+                    _device.AccelerationStructures[handle] = new VkAccelerationStructureResource
+                    {
+                        Level = accelStruct.Level,
+                        BuildFlags = accelStruct.BuildFlags,
+                    };
+                    break;
+                }
+                case CommandOpcode.DisposeAccelerationStructure:
+                {
+                    var accelStruct = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
+                    if (accelStruct.Handle != 0
+                        && _device.AccelerationStructures.Remove(accelStruct.Handle, out VkAccelerationStructureResource? asRes))
+                    {
+                        _device.QueueRetireAccelerationStructure(asRes);
+                    }
+                    accelStruct.Handle = 0;
+                    break;
+                }
+                case CommandOpcode.BuildBottomLevelAS:
+                {
+                    var blas = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
+                    var geometries = (RayTracingTriangleGeometryDesc[])objects[ReadU16(stream, ref pos)]!;
+                    bool isUpdate = ReadU8(stream, ref pos) != 0;
+                    if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
+                    EndRenderPassIfNeeded(vkCmd);
+                    _tempRetiredAccelStructs.Clear();
+                    VulkanRayTracing.BuildBottomLevel(
+                        _device, vkCmd, blas, geometries, isUpdate, _submissionTransientBuffers!, _tempRetiredAccelStructs);
+                    for (int i = 0; i < _tempRetiredAccelStructs.Count; i++)
+                        _device.QueueRetireAccelerationStructure(_tempRetiredAccelStructs[i]);
+                    _tempRetiredAccelStructs.Clear();
+                    break;
+                }
+                case CommandOpcode.BuildTopLevelAS:
+                {
+                    var tlas = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
+                    var instances = (RayTracingInstanceDesc[])objects[ReadU16(stream, ref pos)]!;
+                    bool isUpdate = ReadU8(stream, ref pos) != 0;
+                    if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
+                    EndRenderPassIfNeeded(vkCmd);
+                    _tempRetiredAccelStructs.Clear();
+                    VulkanRayTracing.BuildTopLevel(
+                        _device, vkCmd, tlas, instances, isUpdate, _submissionTransientBuffers!, _tempRetiredAccelStructs);
+                    for (int i = 0; i < _tempRetiredAccelStructs.Count; i++)
+                        _device.QueueRetireAccelerationStructure(_tempRetiredAccelStructs[i]);
+                    _tempRetiredAccelStructs.Clear();
+                    _descriptorDirty = true;
+                    break;
+                }
+                case CommandOpcode.SetAccelerationStructure:
+                {
+                    string name = (string)objects[ReadU16(stream, ref pos)]!;
+                    var accelStruct = objects[ReadU16(stream, ref pos)] as GraphicsAccelerationStructure;
+                    if (accelStruct == null)
+                        _boundAccelerationStructures.Remove(name);
+                    else
+                        _boundAccelerationStructures[name] = accelStruct;
+                    _descriptorDirty = true;
                     break;
                 }
                 case CommandOpcode.CreateBuffer:
@@ -2162,7 +2229,7 @@ internal sealed unsafe class VulkanCommandTranslator
         uint handle = _device.AllocateHandle();
         ulong size = data.Length > 0 ? (ulong)data.Length : Math.Max(1u, buf.SizeInBytes);
 
-        BufferUsageFlags usage = GetBufferUsage(buf.OriginalType);
+        BufferUsageFlags usage = GetBufferUsage(buf.OriginalType, _device.SupportsAccelerationStructure);
 
         MemoryPropertyFlags mem = dynamic
             ? MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit
@@ -2748,15 +2815,21 @@ internal sealed unsafe class VulkanCommandTranslator
         }
     }
 
-    private static BufferUsageFlags GetBufferUsage(BufferType type) => type switch
+    private static BufferUsageFlags GetBufferUsage(BufferType type, bool supportsAccelerationStructure = false)
     {
-        BufferType.VertexBuffer => BufferUsageFlags.VertexBufferBit | BufferUsageFlags.TransferDstBit,
-        BufferType.ElementsBuffer => BufferUsageFlags.IndexBufferBit | BufferUsageFlags.TransferDstBit,
-        BufferType.UniformBuffer => BufferUsageFlags.UniformBufferBit | BufferUsageFlags.TransferDstBit,
-        BufferType.StructuredBuffer => BufferUsageFlags.StorageBufferBit | BufferUsageFlags.TransferDstBit | BufferUsageFlags.IndirectBufferBit,
-        BufferType.IndirectBuffer => BufferUsageFlags.IndirectBufferBit | BufferUsageFlags.StorageBufferBit | BufferUsageFlags.TransferDstBit,
-        _ => BufferUsageFlags.TransferDstBit,
-    };
+        BufferUsageFlags rtFlags = supportsAccelerationStructure
+            ? (BufferUsageFlags.ShaderDeviceAddressBit | BufferUsageFlags.AccelerationStructureBuildInputReadOnlyBitKhr)
+            : 0;
+        return type switch
+        {
+            BufferType.VertexBuffer => BufferUsageFlags.VertexBufferBit | BufferUsageFlags.TransferDstBit | rtFlags,
+            BufferType.ElementsBuffer => BufferUsageFlags.IndexBufferBit | BufferUsageFlags.TransferDstBit | rtFlags,
+            BufferType.UniformBuffer => BufferUsageFlags.UniformBufferBit | BufferUsageFlags.TransferDstBit,
+            BufferType.StructuredBuffer => BufferUsageFlags.StorageBufferBit | BufferUsageFlags.TransferDstBit | BufferUsageFlags.IndirectBufferBit | rtFlags,
+            BufferType.IndirectBuffer => BufferUsageFlags.IndirectBufferBit | BufferUsageFlags.StorageBufferBit | BufferUsageFlags.TransferDstBit,
+            _ => BufferUsageFlags.TransferDstBit,
+        };
+    }
 
     private Format ResolveWindowsDepth24Format(Format requested, ImageUsageFlags usage, SampleCountFlags samples)
     {
@@ -4234,7 +4307,8 @@ internal sealed unsafe class VulkanCommandTranslator
                 ? AccessFlags.AccelerationStructureWriteBitKhr
                 : AccessFlags.ShaderWriteBit;
             PipelineStageFlags dstStage = kind == GpuBarrierKind.AccelStructBuildToTrace
-                ? PipelineStageFlags.ComputeShaderBit | PipelineStageFlags.FragmentShaderBit | PipelineStageFlags.RayTracingShaderBitKhr
+                ? (PipelineStageFlags.ComputeShaderBit | PipelineStageFlags.FragmentShaderBit
+                    | (_device.SupportsRayTracingPipeline ? PipelineStageFlags.RayTracingShaderBitKhr : 0))
                 : PipelineStageFlags.AccelerationStructureBuildBitKhr;
             AccessFlags dstAccess = kind == GpuBarrierKind.AccelStructBuildToTrace
                 ? AccessFlags.AccelerationStructureReadBitKhr | AccessFlags.ShaderReadBit
@@ -4443,10 +4517,12 @@ internal sealed unsafe class VulkanCommandTranslator
 
             DescriptorBufferInfo* bufferInfos = stackalloc DescriptorBufferInfo[descriptorCount];
             DescriptorImageInfo* imageInfos = stackalloc DescriptorImageInfo[descriptorCount];
+            WriteDescriptorSetAccelerationStructureKHR* asWrites = stackalloc WriteDescriptorSetAccelerationStructureKHR[descriptorCount];
+            AccelerationStructureKHR* asHandles = stackalloc AccelerationStructureKHR[descriptorCount];
             WriteDescriptorSet* writes = stackalloc WriteDescriptorSet[descriptorCount];
             // Key words: [0]=layoutHandle, then per binding:
             //   Dynamic Buffer=(handle, range) [offset passed via pDynamicOffsets],
-            //   Static Buffer=(handle, offset, range), Texture=(view), Sampler=(sampler)
+            //   Static Buffer=(handle, offset, range), Texture=(view), Sampler=(sampler), AS=(handle)
             int maxWords = 1 + descriptorCount * 3;
             ulong* keyWords = stackalloc ulong[maxWords];
             int wordCount = 0;
@@ -4454,6 +4530,7 @@ internal sealed unsafe class VulkanCommandTranslator
 
             int bufferInfoIndex = 0;
             int imageInfoIndex = 0;
+            int asWriteIndex = 0;
             int writeIndex = 0;
             int[] samplerToTexBinding = layout.SamplerToTextureBindingIndex;
             string[] samplerTexNames = layout.SamplerTextureNames;
@@ -4625,6 +4702,34 @@ internal sealed unsafe class VulkanCommandTranslator
                             DescriptorCount = 1,
                             DescriptorType = DescriptorType.StorageBuffer,
                             PBufferInfo = bufferInfo,
+                        };
+                        break;
+                    }
+                    case ShaderBindingKind.AccelerationStructure:
+                    {
+                        if (!_boundAccelerationStructures.TryGetValue(binding.Name, out GraphicsAccelerationStructure? tlas)
+                            || tlas.Handle == 0
+                            || !_device.AccelerationStructures.TryGetValue(tlas.Handle, out VkAccelerationStructureResource? asRes)
+                            || asRes.AccelerationStructure.Handle == 0)
+                        {
+                            throw new InvalidOperationException($"Vulkan requires built acceleration structure '{binding.Name}'.");
+                        }
+                        int slotIdx = asWriteIndex++;
+                        asHandles[slotIdx] = asRes.AccelerationStructure;
+                        asWrites[slotIdx] = new WriteDescriptorSetAccelerationStructureKHR
+                        {
+                            SType = StructureType.WriteDescriptorSetAccelerationStructureKhr,
+                            AccelerationStructureCount = 1,
+                            PAccelerationStructures = &asHandles[slotIdx],
+                        };
+                        keyWords[wordCount++] = asRes.AccelerationStructure.Handle ^ 0xA5A5A5A5A5A5A5A5UL;
+                        writes[writeIndex++] = new WriteDescriptorSet
+                        {
+                            SType = StructureType.WriteDescriptorSet,
+                            PNext = &asWrites[slotIdx],
+                            DstBinding = checked((uint)descriptorBinding.PhysicalBinding),
+                            DescriptorCount = 1,
+                            DescriptorType = DescriptorType.AccelerationStructureKhr,
                         };
                         break;
                     }

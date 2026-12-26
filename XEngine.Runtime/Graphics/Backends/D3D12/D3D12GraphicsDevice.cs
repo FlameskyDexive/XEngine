@@ -156,6 +156,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
     private readonly Dictionary<uint, D3D12TextureResource> _textures = new();
     private readonly Dictionary<uint, D3D12FramebufferResource> _framebuffers = new();
     private readonly Dictionary<uint, D3D12VertexArrayResource> _vertexArrays = new();
+    private readonly Dictionary<uint, D3D12AccelerationStructureResource> _accelerationStructures = new();
     private readonly Dictionary<int, D3D12ShaderLayoutResource> _shaderLayouts = new();
     private readonly Dictionary<D3D12GraphicsPipelineKey, ID3D12PipelineState> _graphicsPipelines = new();
     private readonly Dictionary<int, ID3D12PipelineState> _computePipelines = new();
@@ -249,6 +250,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
     internal Dictionary<uint, D3D12TextureResource> Textures => _textures;
     internal Dictionary<uint, D3D12FramebufferResource> Framebuffers => _framebuffers;
     internal Dictionary<uint, D3D12VertexArrayResource> VertexArrays => _vertexArrays;
+    internal Dictionary<uint, D3D12AccelerationStructureResource> AccelerationStructures => _accelerationStructures;
     internal ID3D12DescriptorHeap CbvSrvUavHeap => _cbvSrvUavHeap!;
     internal ID3D12DescriptorHeap SamplerHeap => _samplerHeap!;
 
@@ -617,6 +619,9 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
         foreach (var kv in _buffers)
             kv.Value.Resource?.Dispose();
         _buffers.Clear();
+        foreach (var kv in _accelerationStructures)
+            kv.Value.ResultBuffer?.Dispose();
+        _accelerationStructures.Clear();
         foreach (var kv in _textures)
             kv.Value.Resource?.Dispose();
         _textures.Clear();

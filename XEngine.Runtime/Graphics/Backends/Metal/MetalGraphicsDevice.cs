@@ -82,6 +82,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
     private ulong _completedFence;
     private ulong _lastFrameFence;
     private readonly Queue<(ulong Fence, nint Command)> _pending = new();
+    private readonly Queue<(ulong Fence, nint Object)> _retiredNativeObjects = new();
     private GraphicsDeviceCapabilities _capabilities = new() { BackendName = "Metal" };
     private uint _nextHandle = 1;
     private MetalCommandTranslator? _translator;
@@ -107,6 +108,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
     };
     internal Dictionary<uint, MetalVertexArrayResource> VertexArrays { get; } = new();
     internal Dictionary<uint, MetalFramebufferResource> Framebuffers { get; } = new();
+    internal Dictionary<uint, MetalAccelerationStructureResource> AccelerationStructures { get; } = new();
     internal int ScratchWidth => _activeSurface.IsValid ? _frameWidth : _scratchWidth;
     internal int ScratchHeight => _activeSurface.IsValid ? _frameHeight : _scratchHeight;
 
@@ -453,6 +455,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
                 using var autoreleasePool = MetalNative.CreateAutoreleasePool();
                 nint native = GetCommand_NoLock();
                 _translator!.Translate(native, commandBuffer);
+                _translator.DrainRetiredNativeObjects(_submittedFence + 1, _retiredNativeObjects);
                 // getBytes is a host-side copy and requires completed GPU writes.
                 bool readback = _translator.HasPendingReadbacks;
                 Commit_NoLock(native, wait || readback ? _submittedFence + 1 : 0);
@@ -608,6 +611,12 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
             _completedFence = next.Fence;
             MetalNative.Release(next.Command);
         }
+        while (_retiredNativeObjects.TryPeek(out var retired) && retired.Fence <= _completedFence)
+        {
+            _retiredNativeObjects.Dequeue();
+            if (retired.Object != 0)
+                MetalNative.Release(retired.Object);
+        }
     }
 
     private void EnsureScratch_NoLock()
@@ -663,6 +672,15 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
             foreach (MetalBufferResource buffer in Buffers.Values)
                 buffer.Release();
             Buffers.Clear();
+            foreach (MetalAccelerationStructureResource accel in AccelerationStructures.Values)
+                accel.Dispose();
+            AccelerationStructures.Clear();
+            while (_retiredNativeObjects.Count > 0)
+            {
+                nint obj = _retiredNativeObjects.Dequeue().Object;
+                if (obj != 0)
+                    MetalNative.Release(obj);
+            }
             foreach (MetalTextureResource texture in Textures.Values)
                 texture.Release();
             Textures.Clear();

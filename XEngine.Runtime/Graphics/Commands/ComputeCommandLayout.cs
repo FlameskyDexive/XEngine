@@ -43,7 +43,7 @@ internal static class ComputeCommandLayout
                 _ = objects[ReadU16(stream, ref pos)];
                 return true;
             default:
-                return false;
+                return RayTracingCommandLayout.TrySkip(op, stream, ref pos, objects);
         }
     }
 

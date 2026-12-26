@@ -24,6 +24,8 @@ internal sealed unsafe partial class MetalCommandTranslator
 {
     private readonly MetalGraphicsDevice _device;
     private readonly MetalPassRecombiner _pass = new();
+    private readonly Dictionary<string, GraphicsAccelerationStructure> _boundAccelerationStructures = new(StringComparer.Ordinal);
+    private readonly List<nint> _rtTransientBuffers = new();
     private nint _commandBuffer;
     private nint _blitEncoder;
     private nint _renderEncoder;
@@ -66,6 +68,23 @@ internal sealed unsafe partial class MetalCommandTranslator
     internal void ReleaseMslFunctions()
     {
         BindMslFunctions(0, 0);
+        for (int i = 0; i < _rtTransientBuffers.Count; i++)
+        {
+            if (_rtTransientBuffers[i] != 0)
+                MetalNative.Release(_rtTransientBuffers[i]);
+        }
+        _rtTransientBuffers.Clear();
+    }
+
+    internal void DrainRetiredNativeObjects(ulong fence, Queue<(ulong Fence, nint Object)> target)
+    {
+        for (int i = 0; i < _rtTransientBuffers.Count; i++)
+        {
+            nint handle = _rtTransientBuffers[i];
+            if (handle != 0)
+                target.Enqueue((fence, handle));
+        }
+        _rtTransientBuffers.Clear();
     }
 
     public MetalCommandTranslator(MetalGraphicsDevice device)
@@ -304,6 +323,59 @@ internal sealed unsafe partial class MetalCommandTranslator
                         _ = objects[ReadU16(stream, ref pos)];
                         EndCompute();
                         break;
+                    case CommandOpcode.CreateAccelerationStructure:
+                    {
+                        var accelStruct = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
+                        uint handle = _device.AllocateHandle();
+                        accelStruct.Handle = handle;
+                        _device.AccelerationStructures[handle] = new MetalAccelerationStructureResource
+                        {
+                            Level = accelStruct.Level,
+                            BuildFlags = accelStruct.BuildFlags,
+                        };
+                        break;
+                    }
+                    case CommandOpcode.DisposeAccelerationStructure:
+                    {
+                        var accelStruct = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
+                        if (accelStruct.Handle != 0
+                            && _device.AccelerationStructures.Remove(accelStruct.Handle, out MetalAccelerationStructureResource? asRes))
+                        {
+                            asRes.Dispose();
+                        }
+                        accelStruct.Handle = 0;
+                        break;
+                    }
+                    case CommandOpcode.BuildBottomLevelAS:
+                    {
+                        var blas = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
+                        var geometries = (RayTracingTriangleGeometryDesc[])objects[ReadU16(stream, ref pos)]!;
+                        bool isUpdate = ReadU8(stream, ref pos) != 0;
+                        EndPass();
+                        EndCompute();
+                        MetalRayTracing.BuildBottomLevel(_device, _commandBuffer, blas, geometries, isUpdate, _rtTransientBuffers);
+                        break;
+                    }
+                    case CommandOpcode.BuildTopLevelAS:
+                    {
+                        var tlas = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
+                        var instances = (RayTracingInstanceDesc[])objects[ReadU16(stream, ref pos)]!;
+                        bool isUpdate = ReadU8(stream, ref pos) != 0;
+                        EndPass();
+                        EndCompute();
+                        MetalRayTracing.BuildTopLevel(_device, _commandBuffer, tlas, instances, isUpdate, _rtTransientBuffers);
+                        break;
+                    }
+                    case CommandOpcode.SetAccelerationStructure:
+                    {
+                        string name = (string)objects[ReadU16(stream, ref pos)]!;
+                        var accelStruct = objects[ReadU16(stream, ref pos)] as GraphicsAccelerationStructure;
+                        if (accelStruct == null)
+                            _boundAccelerationStructures.Remove(name);
+                        else
+                            _boundAccelerationStructures[name] = accelStruct;
+                        break;
+                    }
                     case CommandOpcode.CreateVertexArrayOp:
                     {
                         var vao = (GraphicsVertexArray)objects[ReadU16(stream, ref pos)]!;

@@ -49,11 +49,14 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
 
     private KhrSurface? _khrSurface;
     private KhrSwapchain? _khrSwapchain;
+    private KhrAccelerationStructure? _khrAccelerationStructure;
     private bool _supportsBufferDeviceAddress;
     private bool _supportsAccelerationStructure;
     private bool _supportsRayQuery;
     private bool _supportsRayTracingPipeline;
     private RayTracingCapabilities _rayTracingCapabilities = RayTracingCapabilities.Unsupported;
+    private readonly Dictionary<uint, VkAccelerationStructureResource> _accelerationStructures = new();
+    private readonly List<VkAccelerationStructureResource> _retiredAccelerationStructures = new();
     private PipelineCache _pipelineCache;
     private string? _pipelineCachePath;
     private int _pipelineCacheLoadedBytes;
@@ -460,6 +463,9 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
 
         foreach (var kv in _buffers) DestroyBuffer(kv.Value);
         _buffers.Clear();
+        DrainRetiredAccelerationStructures();
+        foreach (var kv in _accelerationStructures) DestroyAccelerationStructure(kv.Value);
+        _accelerationStructures.Clear();
         foreach (var kv in _images) DestroyImage(kv.Value);
         _images.Clear();
         foreach (var kv in _framebuffers) DestroyFramebuffer(kv.Value);
@@ -1371,6 +1377,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         ReturnTransientImageList(_frameCmdImages);
         DestroyTransientFramebuffers(_frameCmdFramebuffers);
         ReturnTransientFramebufferList(_frameCmdFramebuffers);
+        DrainRetiredAccelerationStructures();
         _fenceValue++;
 
         StartFrameRecording();
@@ -1390,6 +1397,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         ReturnTransientImageList(recording.Images);
         DestroyTransientFramebuffers(recording.Framebuffers);
         ReturnTransientFramebufferList(recording.Framebuffers);
+        DrainRetiredAccelerationStructures();
     }
     private readonly List<Sampler> _unfencedSamplerRetire = new();
     private readonly Stack<List<Sampler>> _samplerListPool = new();
@@ -1468,14 +1476,64 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         };
         Check(_vk.CreateBuffer(_device, &info, null, out buffer), "vkCreateBuffer");
         _vk.GetBufferMemoryRequirements(_device, buffer, out MemoryRequirements reqs);
+        var allocFlags = new MemoryAllocateFlagsInfo
+        {
+            SType = StructureType.MemoryAllocateFlagsInfo,
+            Flags = MemoryAllocateFlags.DeviceAddressBit,
+        };
+        bool needsAddress = (usage & BufferUsageFlags.ShaderDeviceAddressBit) != 0;
         var alloc = new MemoryAllocateInfo
         {
             SType = StructureType.MemoryAllocateInfo,
             AllocationSize = reqs.Size,
             MemoryTypeIndex = FindMemoryType(reqs.MemoryTypeBits, memProps),
+            PNext = needsAddress ? &allocFlags : null,
         };
         AllocateDeviceMemory(in alloc, out memory, "vkAllocateMemory");
         Check(_vk.BindBufferMemory(_device, buffer, memory, 0), "vkBindBufferMemory");
+    }
+
+    internal KhrAccelerationStructure? KhrAccelerationStructure => _khrAccelerationStructure;
+    internal bool SupportsAccelerationStructure => _supportsAccelerationStructure;
+    internal bool SupportsRayQuery => _supportsRayQuery;
+    internal bool SupportsRayTracingPipeline => _supportsRayTracingPipeline;
+    internal Dictionary<uint, VkAccelerationStructureResource> AccelerationStructures => _accelerationStructures;
+
+    internal ulong GetBufferDeviceAddress(Buffer buffer)
+    {
+        var info = new BufferDeviceAddressInfo
+        {
+            SType = StructureType.BufferDeviceAddressInfo,
+            Buffer = buffer,
+        };
+        return _vk.GetBufferDeviceAddress(_device, &info);
+    }
+
+    internal void QueueRetireAccelerationStructure(VkAccelerationStructureResource resource)
+    {
+        if (resource.AccelerationStructure.Handle != 0 || resource.Buffer.Handle != 0 || resource.Memory.Handle != 0)
+            _retiredAccelerationStructures.Add(resource);
+    }
+
+    internal void DrainRetiredAccelerationStructures()
+    {
+        for (int i = 0; i < _retiredAccelerationStructures.Count; i++)
+            DestroyAccelerationStructure(_retiredAccelerationStructures[i]);
+        _retiredAccelerationStructures.Clear();
+    }
+
+    internal void DestroyAccelerationStructure(VkAccelerationStructureResource res)
+    {
+        if (res.AccelerationStructure.Handle != 0 && _khrAccelerationStructure != null)
+            _khrAccelerationStructure.DestroyAccelerationStructure(_device, res.AccelerationStructure, null);
+        if (res.Buffer.Handle != 0)
+            _vk.DestroyBuffer(_device, res.Buffer, null);
+        if (res.Memory.Handle != 0)
+            _vk.FreeMemory(_device, res.Memory, null);
+        res.AccelerationStructure = default;
+        res.Buffer = default;
+        res.Memory = default;
+        res.DeviceAddress = 0;
     }
 
     internal void UploadTexture2D(
@@ -3301,6 +3359,18 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
 
         if (!_vk.TryGetDeviceExtension(_instance, _device, out _khrSwapchain))
             throw new InvalidOperationException("VK_KHR_swapchain is not available.");
+
+        if (_supportsAccelerationStructure && !_vk.TryGetDeviceExtension(_instance, _device, out _khrAccelerationStructure))
+        {
+            _supportsAccelerationStructure = false;
+            _supportsRayQuery = false;
+            _supportsRayTracingPipeline = false;
+            _rayTracingCapabilities = new RayTracingCapabilities
+            {
+                Tier = RayTracingHardwareTier.ComputeFallback,
+                SupportsComputeRayTracing = true,
+            };
+        }
 
         if (deviceFaultSupported)
         {
