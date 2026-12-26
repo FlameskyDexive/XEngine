@@ -1509,10 +1509,11 @@ public partial class EditorApplication : Game
         }
     }
 
-    /// <summary>Open a file dialog with editor config (icons, quick access, drives).</summary>
+    /// <summary>Open the editor file dialog on the window that initiated the action.</summary>
     public static void OpenFileDialog(FileDialogMode mode, Action<string?> onComplete,
         string? startPath = null, string[]? filters = null, string[]? filterLabels = null)
-        => OrigamiUI.FileDialog.Open(mode, onComplete, startPath, filters, filterLabels, FileDialogConfig);
+        => OrigamiUI.FileDialog.Open(mode, onComplete, startPath, filters, filterLabels, FileDialogConfig,
+            owner: Origami.ActivePaper);
 
     private const int BarCount = 10;
 

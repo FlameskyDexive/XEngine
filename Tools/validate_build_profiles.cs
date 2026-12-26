@@ -13,10 +13,15 @@ using XEngine.Editor.AssetBundles.Collector;
 using XEngine.Editor.Build;
 using XEngine.Editor.Build.Android;
 using XEngine.Editor.Build.Profiles;
+using XEngine.Editor.GUI.SceneView;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Build;
 using XEngine.Editor.Projects.Settings;
+using XEngine.OrigamiUI;
+using XEngine.PaperUI;
+using XEngine.Quill;
 using XEngine.Runtime;
+using XEngine.Runtime.GUI;
 
 XTaskLoopHelper.Initialize(Environment.CurrentManagedThreadId);
 var root = Directory.CreateTempSubdirectory("xengine-profiles-");
@@ -36,6 +41,7 @@ try
     }
 
     var settings = Open();
+    CheckScenePicker(project);
     var first = db!.GetEntry(StandardProjectTemplate.SampleScenePath)!;
     var extra = db.GetEntry("Scenes/Extra.scene")!;
     var mac = BuildProfileRegistry.Create("Mac", "xengine.desktop")!.Value;
@@ -159,6 +165,43 @@ finally
 static void Check(bool condition, string label)
 {
     if (!condition) throw new InvalidOperationException(label);
+}
+
+static void CheckScenePicker(Project project)
+{
+    using var scope = Origami.PushOffscreenSurface();
+    var main = new Paper(new PaperRenderer(), 1024, 768, new FontAtlasSettings());
+    var build = new Paper(new PaperRenderer(), 800, 600, new FontAtlasSettings());
+    // A global picker would cover both markers even if only one modal was pushed.
+    var mainMarker = new DialogModal();
+    var buildMarker = new DialogModal();
+    Modal.Push(mainMarker, main);
+    Modal.Push(buildMarker, build);
+    try
+    {
+        Origami.BeginFrame(main, 0);
+        Origami.BeginFrame(build, 0);
+        var selected = new List<string>();
+        SceneFileCommands.ChooseScenePath(selected.Add);
+        Origami.BeginFrame(main, 0);
+        Check(FileDialog.IsOpen && !Modal.IsTopmost(buildMarker, build), "Picker missing from build window");
+        Check(Modal.IsTopmost(mainMarker, main), "Scene picker also appeared in the main window");
+        FileDialog.Close();
+        Check(selected.Count == 0 && Modal.IsTopmost(buildMarker, build), "Cancel scene picker");
+        SceneFileCommands.ChooseScenePath(selected.Add);
+        Check(!Modal.IsTopmost(mainMarker, main) && Modal.IsTopmost(buildMarker, build), "Picker did not follow the initiating window");
+        FileDialog.Close(Path.Combine(project.AssetsPath, "Scenes/Extra.scene"));
+        Check(selected is ["Scenes/Extra.scene"] && !FileDialog.IsOpen, "Scene picker selection");
+        Console.WriteLine("Scene picker window checks passed.");
+    }
+    finally
+    {
+        if (FileDialog.IsOpen) FileDialog.Close();
+        Modal.Remove(mainMarker);
+        Modal.Remove(buildMarker);
+        build.Canvas.Dispose();
+        main.Canvas.Dispose();
+    }
 }
 
 static void Publish(BuildInvocationContext context, Guid included, Guid excluded)
