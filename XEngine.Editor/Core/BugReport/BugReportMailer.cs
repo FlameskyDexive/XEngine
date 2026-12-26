@@ -36,6 +36,33 @@ public static class BugReportMailer
         string? screenshotPath,
         Action<bool, string> onDone)
     {
+        var bundle = new BugReportBundle
+        {
+            DirectoryPath = bundleDirectory,
+            LogsPath = logsPath,
+            ScreenshotPath = screenshotPath,
+            CrashTextPath = payload.CrashFilePath,
+        };
+        await SendBundleCoreAsync(payload, bundle, onDone);
+    }
+
+    /// <summary>
+    /// Sends a full <see cref="BugReportBundle"/> via optional user-configured SMTP.
+    /// Prefers attaching the single compressed <c>.zip</c> archive when available.
+    /// </summary>
+    public static async XTaskVoid SendBundleAsync(
+        BugReportPayload payload,
+        BugReportBundle bundle,
+        Action<bool, string> onDone)
+    {
+        await SendBundleCoreAsync(payload, bundle, onDone);
+    }
+
+    private static async XTask SendBundleCoreAsync(
+        BugReportPayload payload,
+        BugReportBundle bundle,
+        Action<bool, string> onDone)
+    {
         bool ok = false;
         string result = "";
 
@@ -46,7 +73,7 @@ public static class BugReportMailer
             await XTask.SwitchToThreadPool();
 
             var settings = EditorSettings.Instance;
-            using var message = BuildMessage(payload, logsPath, screenshotPath, settings);
+            using var message = BuildMessage(payload, bundle, settings);
             using var smtp = new SmtpClient(settings.BugReportSmtpHost, settings.BugReportSmtpPort)
             {
                 EnableSsl = settings.BugReportSmtpEnableSsl,
@@ -74,9 +101,12 @@ public static class BugReportMailer
         onDone(ok, result);
     }
 
-    private static MailMessage BuildMessage(BugReportPayload payload, string logsPath,
-        string? screenshotPath, EditorSettings settings)
+    private static MailMessage BuildMessage(BugReportPayload payload, BugReportBundle bundle, EditorSettings settings)
     {
+        string body = BugReportBuilder.BuildReportText(payload);
+        if (payload.RedactUserPaths)
+            body = BugReportBuilder.RedactSensitivePaths(body);
+
         var message = new MailMessage
         {
             From = new MailAddress(
@@ -84,10 +114,8 @@ public static class BugReportMailer
                     ? settings.BugReportSmtpUserName
                     : settings.BugReportFromAddress,
                 "XEngine Bug Reporter"),
-            Subject = $"[XEngine][{payload.Category}]"
-                      + (Project.Current != null ? $"[{Project.Current.Name}]" : "")
-                      + $" {payload.Title}",
-            Body = BugReportBuilder.BuildReportText(payload),
+            Subject = LocalReportDelivery.BuildSubject(payload),
+            Body = body,
         };
         message.To.Add(settings.BugReportToAddress);
 
@@ -97,12 +125,21 @@ public static class BugReportMailer
             catch (FormatException) { /* not a mail address - skip rather than fail the report */ }
         }
 
-        if (payload.AttachLogs && File.Exists(logsPath))
-            message.Attachments.Add(new Attachment(logsPath));
-        if (screenshotPath != null && File.Exists(screenshotPath))
-            message.Attachments.Add(new Attachment(screenshotPath));
-        if (payload.CrashFilePath != null && File.Exists(payload.CrashFilePath))
-            message.Attachments.Add(new Attachment(payload.CrashFilePath));
+        if (!string.IsNullOrWhiteSpace(bundle.ZipArchivePath) && File.Exists(bundle.ZipArchivePath))
+        {
+            message.Attachments.Add(new Attachment(bundle.ZipArchivePath));
+        }
+        else
+        {
+            if (payload.AttachLogs && !string.IsNullOrWhiteSpace(bundle.LogsPath) && File.Exists(bundle.LogsPath))
+                message.Attachments.Add(new Attachment(bundle.LogsPath));
+            if (!string.IsNullOrWhiteSpace(bundle.EditorLogTailPath) && File.Exists(bundle.EditorLogTailPath))
+                message.Attachments.Add(new Attachment(bundle.EditorLogTailPath));
+            if (!string.IsNullOrWhiteSpace(bundle.ScreenshotPath) && File.Exists(bundle.ScreenshotPath))
+                message.Attachments.Add(new Attachment(bundle.ScreenshotPath));
+            if (!string.IsNullOrWhiteSpace(bundle.CrashTextPath) && File.Exists(bundle.CrashTextPath))
+                message.Attachments.Add(new Attachment(bundle.CrashTextPath));
+        }
 
         return message;
     }

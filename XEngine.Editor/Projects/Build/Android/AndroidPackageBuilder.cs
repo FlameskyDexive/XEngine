@@ -1148,6 +1148,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
             "Silk.NET.OpenAL.dll",
             "Silk.NET.OpenGL.dll",
             "Vortice.Direct3D12.dll",
+            "Vortice.Direct3D11.dll",
         ];
         for (int i = 0; i < forbiddenMarkers.Length; i++)
         {

@@ -2627,7 +2627,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             bool overlayPresentation = _rtHandles.IsPresentation(target)
                 || (target == null && activeBackend == GraphicsBackend.Metal)
                 || activeBackend is GraphicsBackend.OpenGL or GraphicsBackend.WebGL2
-                    or GraphicsBackend.Direct3D12 or GraphicsBackend.WebGPU
+                    or GraphicsBackend.Direct3D12 or GraphicsBackend.Direct3D11 or GraphicsBackend.WebGPU
                 || (target != null && activeBackend == GraphicsBackend.Vulkan);
             RenderCustomOverlays(css, camera, target, data, overlayPresentation);
         }
@@ -3141,7 +3141,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         bool presentation = _rtHandles.IsPresentation(targetRT)
             || (targetRT == null && activeBackend == GraphicsBackend.Metal)
             || activeBackend is GraphicsBackend.OpenGL or GraphicsBackend.WebGL2
-                or GraphicsBackend.Direct3D12 or GraphicsBackend.WebGPU
+                or GraphicsBackend.Direct3D12 or GraphicsBackend.Direct3D11 or GraphicsBackend.WebGPU
             || (targetRT != null && activeBackend == GraphicsBackend.Vulkan);
         uint uiWidth = css.ViewportWidth > 0 ? css.ViewportWidth : css.PixelWidth;
         uint uiHeight = css.ViewportHeight > 0 ? css.ViewportHeight : css.PixelHeight;

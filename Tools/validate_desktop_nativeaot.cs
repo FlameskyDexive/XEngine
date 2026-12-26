@@ -60,7 +60,7 @@ try
         else if (args.Contains("--publish"))
         {
             pipeline.GeneratePlayerSource(project, settings, desktop, Guid.NewGuid(), folder, [],
-                AssetPackagingMode.LooseFiles, target == BuildTarget.MacOS ? GraphicsBackend.Metal : GraphicsBackend.Vulkan);
+                AssetPackagingMode.LooseFiles, [target == BuildTarget.MacOS ? GraphicsBackend.Metal : GraphicsBackend.Vulkan]);
             var output = Path.Combine(folder, "out");
             using var process = Process.Start(new ProcessStartInfo("dotnet")
             {

@@ -90,6 +90,14 @@ public abstract class Game
     public Paper PaperInstance => _paper;
     public PaperRenderer? PaperRenderer => _paperRenderer;
 
+    /// <summary>
+    /// Optional host callback fired once when the render loop catches a terminal GPU device loss
+    /// (<c>ErrorDeviceLost</c> / <c>device loss</c>). Allows the editor or standalone crash
+    /// reporter to persist driver fault diagnostics (such as <c>VK_EXT_device_fault</c> blobs)
+    /// even though the host catches the exception to avoid corrupting project state.
+    /// </summary>
+    public static Action<Exception>? OnGpuDeviceLost { get; set; }
+
     public bool DrawGizmos { get; set; }
 
     /// <summary>
@@ -199,6 +207,11 @@ public abstract class Game
             BuiltInAssets.Initialize();
 
             Initialize();
+
+            // Standalone players install lightweight crash persistence automatically;
+            // the Editor sets Application.IsEditor = true in Initialize() and uses its own CrashHandler.
+            if (!Application.IsEditor)
+                Diagnostics.RuntimeCrashReporter.Install();
         };
 
         Window.Update += (delta) =>
@@ -359,9 +372,12 @@ public abstract class Game
             e.Message.Contains("ErrorDeviceLost", StringComparison.OrdinalIgnoreCase) ||
             e.Message.Contains("device loss", StringComparison.OrdinalIgnoreCase))
         {
+            bool firstFault = !_gpuFaulted;
             _gpuFaulted = true;
             Application.IsPlaying = false;
             Debug.LogError("GPU device lost; rendering has stopped for this host instance.");
+            if (firstFault)
+                NotifyGpuDeviceLost(e);
             if (Application.IsEditor)
             {
                 try
@@ -383,6 +399,12 @@ public abstract class Game
             Debug.LogError(e.ToString());
             throw;
         }
+    }
+
+    private static void NotifyGpuDeviceLost(Exception exception)
+    {
+        try { OnGpuDeviceLost?.Invoke(exception); }
+        catch { /* diagnostics only; never destabilize the device-loss handler */ }
     }
 
     private volatile bool _headlessQuitRequested;
@@ -482,6 +504,9 @@ public abstract class Game
         // Registers built-in asset loaders (no GPU work happens until something resolves them).
         BuiltInAssets.Initialize();
         Initialize();
+
+        if (!Application.IsEditor)
+            Diagnostics.RuntimeCrashReporter.Install();
 
         Debug.LogSuccess("Headless initialization complete");
 

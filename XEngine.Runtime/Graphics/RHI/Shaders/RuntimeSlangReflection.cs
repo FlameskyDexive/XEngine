@@ -20,13 +20,14 @@ internal static class RuntimeSlangReflection
         ComponentType program,
         int targetIndex,
         ShaderStageMask stage,
-        bool metalPerKindSlots = false)
+        bool metalPerKindSlots = false,
+        bool includeStructuredElementStride = false)
     {
         ShaderReflection reflection = program.GetLayout(targetIndex, out _);
         var bindings = new List<ShaderBindingSlot>((int)reflection.ParameterCount);
         foreach (VariableLayoutReflection parameter in reflection.Parameters)
         {
-            bindings.Add(ReflectBinding(parameter, stage));
+            bindings.Add(ReflectBinding(parameter, stage, includeStructuredElementStride: includeStructuredElementStride));
         }
 
         ShaderBindingLayout bindingLayout = NormalizeBindings(bindings, metalPerKindSlots);
@@ -446,7 +447,8 @@ internal static class RuntimeSlangReflection
     private static ShaderBindingSlot ReflectBinding(
         VariableLayoutReflection parameter,
         ShaderStageMask stage,
-        int? forcedPhysicalSlot = null)
+        int? forcedPhysicalSlot = null,
+        bool includeStructuredElementStride = false)
     {
         TypeLayoutReflection declaredType = parameter.TypeLayout;
         int count = 1;
@@ -483,6 +485,8 @@ internal static class RuntimeSlangReflection
             case TypeKind.ShaderStorageBuffer:
                 shape = MapResourceShape(type.ResourceShape, parameter.Name);
                 kind = MapResourceKind(type.ResourceShape, type.ResourceAccess, parameter.Name);
+                if (includeStructuredElementStride && shape == ShaderResourceShape.StructuredBuffer)
+                    byteSize = GetOccupiedSize(type.ElementTypeLayout);
                 break;
             default:
                 throw new NotSupportedException(

@@ -22,6 +22,7 @@ public enum ProjectOpenState
     Launching,
     Ready,
     Failed,
+    Crashed,
     /// <summary>Legacy editor without hub protocol: launched, success unconfirmable (§4.4).</summary>
     LaunchedUnconfirmed,
 }
@@ -173,6 +174,7 @@ public partial class ProjectItemViewModel : ViewModelBase
             ProjectOpenState.Launching => Loc.Instance["session.launching"],
             ProjectOpenState.Ready => Loc.Instance["session.ready"],
             ProjectOpenState.Failed => Loc.Instance["session.failed"],
+            ProjectOpenState.Crashed => Loc.Instance["session.crashed"],
             ProjectOpenState.LaunchedUnconfirmed => Loc.Instance["session.unconfirmed"],
             _ => Loc.Instance[!Probed ? "projects.status.available"
                 : !DirectoryExists ? "projects.status.missing"
@@ -200,6 +202,7 @@ public partial class ProjectItemViewModel : ViewModelBase
                 IsIncomplete = false;
                 break;
             case ProjectOpenState.Failed:
+            case ProjectOpenState.Crashed:
                 IsMissing = true;
                 IsAvailable = false;
                 IsIncomplete = false;

@@ -550,6 +550,8 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
                 ContextAPI.Vulkan, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(1, 2)),
             GraphicsBackend.Direct3D12 => new GraphicsAPI(
                 ContextAPI.None, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(12, 0)),
+            GraphicsBackend.Direct3D11 => new GraphicsAPI(
+                ContextAPI.None, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(11, 0)),
             _ => GraphicsAPI.None,
         };
         if (Graphics.Device?.Backend is GraphicsBackend.OpenGL or GraphicsBackend.WebGL2)

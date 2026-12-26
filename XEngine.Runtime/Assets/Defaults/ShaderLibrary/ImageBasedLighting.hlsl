@@ -23,21 +23,21 @@
 #endif
 
 TextureCube _SpecCube0 : register(XENGINE_STANDARD_SPEC_CUBE0_TEXTURE_REGISTER);
-#ifndef XENGINE_METAL
+#if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
 SamplerState _SpecCube0Sampler : register(XENGINE_STANDARD_SPEC_CUBE0_SAMPLER_REGISTER);
 #endif
 TextureCube _SpecCube1 : register(XENGINE_STANDARD_SPEC_CUBE1_TEXTURE_REGISTER);
-#ifndef XENGINE_METAL
+#if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
 SamplerState _SpecCube1Sampler : register(XENGINE_STANDARD_SPEC_CUBE1_SAMPLER_REGISTER);
 #endif
 Texture2D _BRDFLut : register(XENGINE_STANDARD_BRDF_LUT_TEXTURE_REGISTER);
-#ifndef XENGINE_METAL
+#if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
 SamplerState _BRDFLutSampler : register(XENGINE_STANDARD_BRDF_LUT_SAMPLER_REGISTER);
 #endif
 
-#ifdef XENGINE_METAL
+#if defined(XENGINE_METAL) || defined(XENGINE_D3D11)
 // These engine-owned probe/LUT textures all use linear filtering and clamp-to-edge.
-// Reuse the linear/clamp cookie-atlas sampler to stay within Metal's 16 sampler slots.
+// Reuse the linear/clamp cookie-atlas sampler to stay within Metal & D3D11 SM 5.0's 16 sampler slots.
 #define _SpecCube0Sampler _LightCookieAtlasSampler
 #define _SpecCube1Sampler _LightCookieAtlasSampler
 #define _BRDFLutSampler _LightCookieAtlasSampler

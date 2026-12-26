@@ -30,6 +30,7 @@ public partial class NewProjectViewModel : ViewModelBase
     private readonly TemplateCatalog.Template _template;
     private readonly IDialogService _dialogs;
     private readonly TaskCompletionSource<ProjectRecord?> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly object _ctsLock = new();
     private CancellationTokenSource? _createCts;
 
     public NewProjectViewModel(ProjectCreator creator, ProjectLibrary library,
@@ -88,12 +89,24 @@ public partial class NewProjectViewModel : ViewModelBase
         if (folder != null) ParentFolder = folder;
     }
 
-    [RelayCommand]
-    private void Cancel()
+    /// <summary>
+    /// Ensures any in-flight creation is canceled and <see cref="Completion"/> is resolved to
+    /// <see langword="null"/> when the wizard is dismissed via Cancel, Esc, titlebar X, or Alt+F4.
+    /// </summary>
+    public void CancelOnClose()
     {
-        _createCts?.Cancel();
+        if (_completion.Task.IsCompleted)
+            return;
+
+        lock (_ctsLock)
+        {
+            try { _createCts?.Cancel(); } catch (ObjectDisposedException) { }
+        }
         _completion.TrySetResult(null);
     }
+
+    [RelayCommand]
+    private void Cancel() => CancelOnClose();
 
     [RelayCommand]
     private async Task CreateAsync()
@@ -120,11 +133,15 @@ public partial class NewProjectViewModel : ViewModelBase
 
         IsCreating = true;
         ErrorText = "";
-        _createCts = new CancellationTokenSource();
+        var cts = new CancellationTokenSource();
+        lock (_ctsLock)
+            _createCts = cts;
         try
         {
             (string? root, string? errorKey, string detail) = await _creator.CreateAsync(
-                install, _template.Id, ParentFolder, name, _createCts.Token);
+                install, _template.Id, ParentFolder, name, cts.Token);
+            if (cts.IsCancellationRequested || _completion.Task.IsCompleted)
+                return;
             if (root == null)
             {
                 ErrorText = Loc.Instance[errorKey ?? "wizard.error.createFailed"]
@@ -135,8 +152,18 @@ public partial class NewProjectViewModel : ViewModelBase
             ProjectRecord record = _library.Add(root, name, metadataIncomplete: false);
             _completion.TrySetResult(record);
         }
+        catch (OperationCanceledException)
+        {
+            // Dialog was canceled or closed mid-create.
+        }
         finally
         {
+            lock (_ctsLock)
+            {
+                if (ReferenceEquals(_createCts, cts))
+                    _createCts = null;
+            }
+            cts.Dispose();
             IsCreating = false;
         }
     }

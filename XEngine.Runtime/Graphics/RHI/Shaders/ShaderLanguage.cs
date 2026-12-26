@@ -42,6 +42,11 @@ public enum ShaderBytecodeFormat
     /// shipped as a prebuilt artifact because the device never runs Slang.
     /// </summary>
     GlslEs300 = 5,
+
+    /// <summary>
+    /// Direct3D 11: SM 5.0 DXBC container bytes from Slang <c>CompileTarget.Dxbc</c>.
+    /// </summary>
+    Dxbc = 6,
 }
 
 /// <summary>
@@ -60,6 +65,7 @@ public static class ShaderBytecodeFormats
     public static bool IsArtifactBackend(GraphicsBackend backend) =>
         backend is GraphicsBackend.Vulkan
             or GraphicsBackend.Direct3D12
+            or GraphicsBackend.Direct3D11
             or GraphicsBackend.WebGPU
             or GraphicsBackend.Metal
             or GraphicsBackend.WebGL2;
@@ -69,6 +75,7 @@ public static class ShaderBytecodeFormats
     {
         GraphicsBackend.Vulkan => ShaderBytecodeFormat.SpirV,
         GraphicsBackend.Direct3D12 => ShaderBytecodeFormat.Dxil,
+        GraphicsBackend.Direct3D11 => ShaderBytecodeFormat.Dxbc,
         GraphicsBackend.WebGPU => ShaderBytecodeFormat.Wgsl,
         GraphicsBackend.Metal => ShaderBytecodeFormat.MetalLib,
         GraphicsBackend.WebGL2 => ShaderBytecodeFormat.GlslEs300,

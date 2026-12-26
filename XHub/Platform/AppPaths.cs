@@ -19,6 +19,7 @@ public static class AppPaths
     public static string Root => _root ??= ResolveDefaultRoot();
 
     public static string LogsDir => Path.Combine(Root, "logs");
+    public static string CrashesDir => Path.Combine(Root, "crashes");
     public static string SettingsFile => Path.Combine(Root, "settings.json");
     public static string ProjectsFile => Path.Combine(Root, "projects.json");
     public static string InstallationsFile => Path.Combine(Root, "installations.json");

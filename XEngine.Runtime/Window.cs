@@ -394,15 +394,39 @@ public static class Window
     }
 
     /// <summary>
-    /// Silk window context API for the preferred backend. Vulkan/D3D12 use
-    /// <see cref="ContextAPI.None"/> so the host creates the surface/device explicitly.
+    /// Silk window context API for the preferred backend. Vulkan/D3D12/D3D11 use
+    /// <see cref="ContextAPI.None"/> (or Vulkan's no-context flag) so the host creates
+    /// the surface/device explicitly.
     /// </summary>
     private static GraphicsAPI ResolveGraphicsAPI()
     {
-        RHI.GraphicsBackend backend = RHI.GraphicsBackendSelection.Preferred
+        RHI.GraphicsBackend requested = RHI.GraphicsBackendSelection.Preferred
             ?? RHI.GraphicsBackendSelection.Parse(Environment.GetCommandLineArgs());
 
-        backend = RHI.GraphicsBackendSelection.ResolveWindowedAuto(backend);
+        RHI.GraphicsBackend backend = RHI.GraphicsBackendSelection.ResolveWindowedAuto(requested);
+
+#if !XENGINE_MOBILE
+        // On Windows when Auto is active, if GLFW reports no Vulkan loader/ICD on this machine,
+        // skip straight to the next non-Vulkan candidate (Direct3D 12 -> Direct3D 11 -> OpenGL)
+        // so Window.Create does not fail before Graphics.EnsureDevice can fall back.
+        if (requested == RHI.GraphicsBackend.Auto &&
+            backend == RHI.GraphicsBackend.Vulkan &&
+            OperatingSystem.IsWindows() &&
+            !IsGlfwVulkanSupported())
+        {
+            RHI.GraphicsBackend[] candidates = RHI.GraphicsBackendSelection.ResolveWindowedAutoCandidates();
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (candidates[i] != RHI.GraphicsBackend.Vulkan)
+                {
+                    Debug.LogWarning(
+                        $"Vulkan is unavailable via GLFW on this Windows host; falling back to {candidates[i]}.");
+                    backend = candidates[i];
+                    break;
+                }
+            }
+        }
+#endif
 
 #if !XENGINE_OFFLINE_SHADERS_ONLY
         // Only forced DXC runtime compilation needs the legacy SPIR-V probe. Auto/Slang use Slang,
@@ -434,9 +458,25 @@ public static class Window
                 ContextAPI.Vulkan, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(1, 2)),
             RHI.GraphicsBackend.Direct3D12 => new GraphicsAPI(
                 ContextAPI.None, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(12, 0)),
+            RHI.GraphicsBackend.Direct3D11 => new GraphicsAPI(
+                ContextAPI.None, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(11, 0)),
             _ => GraphicsAPI.None,
         };
     }
+
+#if !XENGINE_MOBILE
+    private static bool IsGlfwVulkanSupported()
+    {
+        try
+        {
+            return Silk.NET.GLFW.GlfwProvider.GLFW.Value.VulkanSupported();
+        }
+        catch
+        {
+            return false;
+        }
+    }
+#endif
 
     private static void OnMove(Vector2D<int> d) => Move?.Invoke(d);
 

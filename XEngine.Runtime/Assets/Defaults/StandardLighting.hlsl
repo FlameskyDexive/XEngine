@@ -95,13 +95,21 @@ cbuffer StandardShadows : register(b4)
 #endif
 
 Texture2D _StaticLightData : register(XENGINE_STANDARD_STATIC_LIGHT_DATA_TEXTURE_REGISTER);
+#ifndef XENGINE_D3D11
 SamplerState _StaticLightDataSampler : register(XENGINE_STANDARD_STATIC_LIGHT_DATA_SAMPLER_REGISTER);
+#endif
 Texture2D _StaticLightNodes : register(XENGINE_STANDARD_STATIC_LIGHT_NODES_TEXTURE_REGISTER);
+#ifndef XENGINE_D3D11
 SamplerState _StaticLightNodesSampler : register(XENGINE_STANDARD_STATIC_LIGHT_NODES_SAMPLER_REGISTER);
+#endif
 Texture2D _DynamicLightData : register(XENGINE_STANDARD_DYNAMIC_LIGHT_DATA_TEXTURE_REGISTER);
+#ifndef XENGINE_D3D11
 SamplerState _DynamicLightDataSampler : register(XENGINE_STANDARD_DYNAMIC_LIGHT_DATA_SAMPLER_REGISTER);
+#endif
 Texture2D _DynamicLightNodes : register(XENGINE_STANDARD_DYNAMIC_LIGHT_NODES_TEXTURE_REGISTER);
+#ifndef XENGINE_D3D11
 SamplerState _DynamicLightNodesSampler : register(XENGINE_STANDARD_DYNAMIC_LIGHT_NODES_SAMPLER_REGISTER);
+#endif
 
 // Shared shadow atlas + sampler. Modern backends do not expose GL's hardware depth-compare sampler,
 // so StandardSampleShadowPcf does an explicit <= comparison per tap.
@@ -274,10 +282,10 @@ float3 SampleLocalLightCookie(StandardLightSample light, float3 worldPos)
 #endif
 
 Texture2D _ClusterLightList : register(XENGINE_STANDARD_CLUSTER_LIGHT_LIST_TEXTURE_REGISTER);
-#ifndef XENGINE_METAL
+#if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
 // The clustered list is read exclusively through Texture2D.Load, which has no sampler
 // dependency. Keep the high logical sampler slot for backends that use the shared layout,
-// but do not emit an out-of-range Metal sampler (Metal supports at most 16 per stage).
+// but do not emit an out-of-range Metal or D3D11 SM 5.0 sampler (max 16 per stage).
 SamplerState _ClusterLightListSampler : register(XENGINE_STANDARD_CLUSTER_LIGHT_LIST_SAMPLER_REGISTER);
 #endif
 

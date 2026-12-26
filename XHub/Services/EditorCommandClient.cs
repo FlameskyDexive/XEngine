@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using XHub.Infrastructure;
 using XHub.Models;
@@ -34,9 +35,10 @@ public static class EditorCommandClient
     /// </summary>
     public static async Task<CommandOutcome?> ExecuteAsync(
         InstallationRecord install, string type, object requestData,
-        IProgress<HubCommandEvent>? progress = null, string? requestId = null, int timeoutMs = 120_000)
+        IProgress<HubCommandEvent>? progress = null, string? requestId = null, int timeoutMs = 120_000,
+        CancellationToken ct = default)
     {
-        if (install.IsBroken || !File.Exists(install.EditorExePath))
+        if (install.IsBroken || !File.Exists(install.EditorExePath) || ct.IsCancellationRequested)
             return null;
 
         requestId ??= Guid.NewGuid().ToString("N");
@@ -57,35 +59,54 @@ public static class EditorCommandClient
             if (!process.Start())
                 return null;
 
+            using CancellationTokenRegistration cancelReg = ct.Register(() =>
+            {
+                try { process.Kill(true); } catch { }
+            });
+
             string request = JsonSerializer.Serialize(new { protocolVersion = HubProtocol.CurrentVersion, requestId, type, data = requestData });
-            await process.StandardInput.WriteLineAsync(request);
+            await process.StandardInput.WriteLineAsync(request.AsMemory(), ct);
             process.StandardInput.Close();
 
             var completion = new TaskCompletionSource<CommandOutcome?>(TaskCreationOptions.RunContinuationsAsynchronously);
             _ = Task.Run(() =>
             {
-                string? line;
-                while ((line = process.StandardOutput.ReadLine()) != null)
+                try
                 {
-                    HubCommandEvent? evt = ParseEvent(line);
-                    if (evt == null || evt.RequestId != requestId) continue;
-                    switch (evt.Phase)
+                    string? line;
+                    while ((line = process.StandardOutput.ReadLine()) != null)
                     {
-                        case HubCommandPhase.Progress:
-                            progress?.Report(evt);
-                            break;
-                        case HubCommandPhase.Success:
-                            completion.TrySetResult(new CommandOutcome(true, "", evt.Data));
-                            return;
-                        case HubCommandPhase.Failure:
-                            completion.TrySetResult(new CommandOutcome(false, evt.Code, evt.Data));
-                            return;
+                        HubCommandEvent? evt = ParseEvent(line);
+                        if (evt == null || evt.RequestId != requestId) continue;
+                        switch (evt.Phase)
+                        {
+                            case HubCommandPhase.Progress:
+                                progress?.Report(evt);
+                                break;
+                            case HubCommandPhase.Success:
+                                completion.TrySetResult(new CommandOutcome(true, "", evt.Data));
+                                return;
+                            case HubCommandPhase.Failure:
+                                completion.TrySetResult(new CommandOutcome(false, evt.Code, evt.Data));
+                                return;
+                        }
                     }
+                    completion.TrySetResult(null); // stream ended without a terminal event
                 }
-                completion.TrySetResult(null); // stream ended without a terminal event
+                catch
+                {
+                    completion.TrySetResult(null);
+                }
             });
 
-            var winner = await Task.WhenAny(completion.Task, Task.Delay(timeoutMs));
+            Task delayTask = Task.Delay(timeoutMs, ct);
+            Task winner = await Task.WhenAny(completion.Task, delayTask);
+            if (ct.IsCancellationRequested)
+            {
+                try { process.Kill(true); } catch { }
+                HubLog.Info($"Hub command '{type}' canceled.");
+                return null;
+            }
             if (winner != completion.Task)
             {
                 try { process.Kill(true); } catch { }
@@ -100,6 +121,11 @@ public static class EditorCommandClient
                 HubLog.Warning($"Hub command '{type}' ended without a terminal event: {stderr}");
             }
             return outcome;
+        }
+        catch (OperationCanceledException)
+        {
+            HubLog.Info($"Hub command '{type}' canceled.");
+            return null;
         }
         catch (Exception ex)
         {

@@ -113,7 +113,13 @@ public sealed class Loc : INotifyPropertyChanged
         ["session.launching"] = "启动中…",
         ["session.ready"] = "已打开",
         ["session.failed"] = "打开失败",
+        ["session.crashed"] = "已崩溃",
         ["session.unconfirmed"] = "已启动（旧版本，无法确认加载）",
+        ["crash.banner.title"] = "编辑器已崩溃 — {0}",
+        ["crash.banner.openLog"] = "查看日志",
+        ["crash.banner.sendEmail"] = "调起邮件",
+        ["crash.banner.github"] = "GitHub Issue",
+        ["crash.banner.dismiss"] = "忽略",
 
         // ── Installations page ─────────────────────────────────────
         ["installations.title"] = "引擎版本",
@@ -344,7 +350,13 @@ public sealed class Loc : INotifyPropertyChanged
         ["session.launching"] = "Launching…",
         ["session.ready"] = "Open",
         ["session.failed"] = "Open failed",
+        ["session.crashed"] = "Crashed",
         ["session.unconfirmed"] = "Launched (legacy — load not confirmed)",
+        ["crash.banner.title"] = "Editor crashed — {0}",
+        ["crash.banner.openLog"] = "Open Log",
+        ["crash.banner.sendEmail"] = "Mail Client",
+        ["crash.banner.github"] = "GitHub Issue",
+        ["crash.banner.dismiss"] = "Dismiss",
 
         // ── Installations page ─────────────────────────────────────
         ["installations.title"] = "Engine Versions",

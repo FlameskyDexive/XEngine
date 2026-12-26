@@ -440,22 +440,73 @@ public static unsafe class Graphics
         if (Device != null)
             return;
 
-        GraphicsBackend backend = GraphicsBackendSelection.Preferred
+        GraphicsBackend requested = GraphicsBackendSelection.Preferred
             ?? GraphicsBackendSelection.Parse(Environment.GetCommandLineArgs());
 
-        backend = GraphicsBackendSelection.ResolveWindowedAuto(backend);
-
-        IGraphicsDevice created = GraphicsDeviceFactory.Create(new GraphicsDeviceOptions
+        bool vsync = Window.InternalWindow?.VSync ?? true;
+        IGraphicsDevice created;
+        if (requested == GraphicsBackend.Auto)
         {
-            Backend = backend,
-            Debug = debug,
-            EnableValidation = debug,
-            VSync = Window.InternalWindow?.VSync ?? true,
-        });
+            created = CreateWindowedAutoDevice(debug, vsync);
+        }
+        else
+        {
+            created = GraphicsDeviceFactory.Create(new GraphicsDeviceOptions
+            {
+                Backend = requested,
+                Debug = debug,
+                EnableValidation = debug,
+                VSync = vsync,
+            });
+        }
 
         Device = ShouldRunOnRenderThread(created)
             ? new RenderThreadGraphicsDevice(created)
             : created;
+    }
+
+    private static IGraphicsDevice CreateWindowedAutoDevice(bool debug, bool vsync)
+    {
+        GraphicsBackend[] candidates = GraphicsBackendSelection.ResolveWindowedAutoCandidates();
+        Exception? lastError = null;
+#if !XENGINE_MOBILE
+        bool hasWindowWithoutGlContext = Window.InternalWindow != null && Window.InternalWindow.GLContext == null;
+#else
+        const bool hasWindowWithoutGlContext = false;
+#endif
+
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            GraphicsBackend candidate = candidates[i];
+            if (candidate == GraphicsBackend.OpenGL && hasWindowWithoutGlContext)
+                continue;
+            try
+            {
+                return GraphicsDeviceFactory.Create(new GraphicsDeviceOptions
+                {
+                    Backend = candidate,
+                    Debug = debug,
+                    EnableValidation = debug,
+                    VSync = vsync,
+                });
+            }
+            catch (Exception ex)
+            {
+                lastError = ex;
+                Debug.LogWarning($"Graphics backend {candidate} unavailable during Auto fallback: {ex.Message}");
+            }
+        }
+
+        if (lastError != null)
+            throw lastError;
+
+        return GraphicsDeviceFactory.Create(new GraphicsDeviceOptions
+        {
+            Backend = GraphicsBackend.Auto,
+            Debug = debug,
+            EnableValidation = debug,
+            VSync = vsync,
+        });
     }
 
     /// <summary>
@@ -469,7 +520,7 @@ public static unsafe class Graphics
             return false;
         if (device is not IPresentationSurfaceLifecycle)
             return false;
-        return device.Backend is GraphicsBackend.Direct3D12 or GraphicsBackend.Vulkan
+        return device.Backend is GraphicsBackend.Direct3D12 or GraphicsBackend.Direct3D11 or GraphicsBackend.Vulkan
             || (OperatingSystem.IsMacOS() && device.Backend == GraphicsBackend.Metal);
     }
 
@@ -503,12 +554,14 @@ public static unsafe class Graphics
         // Convert the typed array to a byte span. The GraphicsBuffer constructor
         // copies the bytes into a CommandBuffer's transient store so the caller's
         // T[] can be freed/reused immediately after this returns.
-        return new GraphicsBuffer(bufferType, System.Runtime.InteropServices.MemoryMarshal.AsBytes(data.AsSpan()), dynamic);
+        uint elementStride = typeof(T) == typeof(byte) ? 0u : (uint)System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+        return new GraphicsBuffer(bufferType, System.Runtime.InteropServices.MemoryMarshal.AsBytes(data.AsSpan()), dynamic, elementStride);
     }
 
     internal static GraphicsBuffer CreateBuffer<T>(BufferType bufferType, ReadOnlySpan<T> data, bool dynamic = false) where T : unmanaged
     {
-        return new GraphicsBuffer(bufferType, System.Runtime.InteropServices.MemoryMarshal.AsBytes(data), dynamic);
+        uint elementStride = typeof(T) == typeof(byte) ? 0u : (uint)System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+        return new GraphicsBuffer(bufferType, System.Runtime.InteropServices.MemoryMarshal.AsBytes(data), dynamic, elementStride);
     }
 
     public static GraphicsVertexArray CreateVertexArray(

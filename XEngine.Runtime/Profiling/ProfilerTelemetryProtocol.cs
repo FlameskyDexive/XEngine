@@ -213,7 +213,7 @@ public static class ProfilerTelemetryProtocol
         source == ProfilerMetricSource.Unavailable ? value == 0 : value >= 0;
 
     private static bool IsKnownSource(ProfilerMetricSource source) => source <= ProfilerMetricSource.Platform;
-    private static bool IsKnownBackend(GraphicsBackend backend) => backend >= GraphicsBackend.Auto && backend <= GraphicsBackend.WebGL2;
+    private static bool IsKnownBackend(GraphicsBackend backend) => backend >= GraphicsBackend.Auto && backend <= GraphicsBackend.Direct3D11;
     private static bool IsKnownTarget(ProfilerTelemetryTarget target) => target <= ProfilerTelemetryTarget.HarmonyOSPlayer;
 
     private static void WriteSingle(Span<byte> destination, float value) =>

@@ -565,11 +565,17 @@ Pass "Terrain"
             #define XENGINE_STANDARD_DYNAMIC_LIGHT_NODES_TEXTURE_REGISTER t23
             #define XENGINE_STANDARD_DYNAMIC_LIGHT_NODES_SAMPLER_REGISTER s23
             #define XENGINE_STANDARD_SHADOW_ATLAS_TEXTURE_REGISTER t24
-            #define XENGINE_STANDARD_SHADOW_ATLAS_SAMPLER_REGISTER s24
             #define XENGINE_STANDARD_SCREEN_SPACE_SHADOW_TEXTURE_REGISTER t29
-            #define XENGINE_STANDARD_SCREEN_SPACE_SHADOW_SAMPLER_REGISTER s29
             #define XENGINE_STANDARD_LIGHTMAP_TEXTURE_REGISTER t25
+#if defined(XENGINE_D3D11)
+            #define XENGINE_STANDARD_SHADOW_ATLAS_SAMPLER_REGISTER s12
+            #define XENGINE_STANDARD_SCREEN_SPACE_SHADOW_SAMPLER_REGISTER s13
+            #define XENGINE_STANDARD_LIGHTMAP_SAMPLER_REGISTER s14
+#else
+            #define XENGINE_STANDARD_SHADOW_ATLAS_SAMPLER_REGISTER s24
+            #define XENGINE_STANDARD_SCREEN_SPACE_SHADOW_SAMPLER_REGISTER s29
             #define XENGINE_STANDARD_LIGHTMAP_SAMPLER_REGISTER s25
+#endif
             #include "StandardLighting"
 
             cbuffer TerrainMaterial : register(b2)
@@ -598,6 +604,34 @@ Pass "Terrain"
             Texture2D _Splatmap0 : register(t1); SamplerState _Splatmap0Sampler : register(s1);
             Texture2D _Splatmap1 : register(t2); SamplerState _Splatmap1Sampler : register(s2);
             Texture2D _HolesMap : register(t3); SamplerState _HolesMapSampler : register(s3);
+#if defined(XENGINE_D3D11)
+            // D3D11 ps_5_0 allows at most 16 sampler slots (s0..s15). Share each layer's sampler
+            // between its albedo and normal maps (s4..s11), leaving s12..s14 for shadows & lightmap.
+            Texture2D _Layer0 : register(t4); SamplerState _Layer0Sampler : register(s4);
+            Texture2D _Layer0Normal : register(t5);
+            #define _Layer0NormalSampler _Layer0Sampler
+            Texture2D _Layer1 : register(t6); SamplerState _Layer1Sampler : register(s5);
+            Texture2D _Layer1Normal : register(t7);
+            #define _Layer1NormalSampler _Layer1Sampler
+            Texture2D _Layer2 : register(t8); SamplerState _Layer2Sampler : register(s6);
+            Texture2D _Layer2Normal : register(t9);
+            #define _Layer2NormalSampler _Layer2Sampler
+            Texture2D _Layer3 : register(t10); SamplerState _Layer3Sampler : register(s7);
+            Texture2D _Layer3Normal : register(t11);
+            #define _Layer3NormalSampler _Layer3Sampler
+            Texture2D _Layer4 : register(t12); SamplerState _Layer4Sampler : register(s8);
+            Texture2D _Layer4Normal : register(t13);
+            #define _Layer4NormalSampler _Layer4Sampler
+            Texture2D _Layer5 : register(t14); SamplerState _Layer5Sampler : register(s9);
+            Texture2D _Layer5Normal : register(t15);
+            #define _Layer5NormalSampler _Layer5Sampler
+            Texture2D _Layer6 : register(t16); SamplerState _Layer6Sampler : register(s10);
+            Texture2D _Layer6Normal : register(t17);
+            #define _Layer6NormalSampler _Layer6Sampler
+            Texture2D _Layer7 : register(t18); SamplerState _Layer7Sampler : register(s11);
+            Texture2D _Layer7Normal : register(t19);
+            #define _Layer7NormalSampler _Layer7Sampler
+#else
             Texture2D _Layer0 : register(t4); SamplerState _Layer0Sampler : register(s4);
             Texture2D _Layer0Normal : register(t5); SamplerState _Layer0NormalSampler : register(s5);
             Texture2D _Layer1 : register(t6); SamplerState _Layer1Sampler : register(s6);
@@ -614,6 +648,7 @@ Pass "Terrain"
             Texture2D _Layer6Normal : register(t17); SamplerState _Layer6NormalSampler : register(s17);
             Texture2D _Layer7 : register(t18); SamplerState _Layer7Sampler : register(s18);
             Texture2D _Layer7Normal : register(t19); SamplerState _Layer7NormalSampler : register(s19);
+#endif
 
             struct PSInput
             {

@@ -91,12 +91,15 @@ public partial class PlatformModuleViewModel : ViewModelBase
 /// Android SDK license consent, HarmonyOS local bundle import, cancellation and diagnostics —
 /// all executed through the editor installation's own CLI.
 /// </summary>
-public partial class ModulesViewModel : ViewModelBase
+public partial class ModulesViewModel : ViewModelBase, IDisposable
 {
     private readonly IDialogService _dialogs;
     private readonly InstallationRecord _installation;
     private readonly List<PlatformModuleViewModel> _platforms = [];
+    private readonly System.ComponentModel.PropertyChangedEventHandler _locHandler;
+    private readonly object _ctsLock = new();
     private CancellationTokenSource? _runCts;
+    private bool _disposed;
 
     public ModulesViewModel(InstallationRecord installation, IDialogService dialogs)
     {
@@ -109,13 +112,27 @@ public partial class ModulesViewModel : ViewModelBase
             new PlatformModuleViewModel(PlatformToolchainTarget.Ios, installation),
         ];
 
-        Loc.Instance.PropertyChanged += (_, _) =>
+        _locHandler = (_, _) =>
         {
             foreach (PlatformModuleViewModel platform in _platforms)
                 platform.OnLanguageChanged();
         };
+        Loc.Instance.PropertyChanged += _locHandler;
 
         RefreshDiagnostics(); // seed the diagnostics pane with host/install facts
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Loc.Instance.PropertyChanged -= _locHandler;
+        lock (_ctsLock)
+        {
+            try { _runCts?.Cancel(); } catch (ObjectDisposedException) { }
+            _runCts?.Dispose();
+            _runCts = null;
+        }
     }
 
     public InstallationRecord Installation => _installation;
@@ -149,28 +166,45 @@ public partial class ModulesViewModel : ViewModelBase
 
         platform.IsBusy = true;
         platform.SetStatus("modules.status.installing", busy: true);
-        _runCts = new CancellationTokenSource();
-        ToolchainRunResult result = await PlatformToolchainRunner.RunAsync(
-            _installation, platform.Target,
-            acceptLicenses: platform.LicenseAccepted,
-            harmonyBundlePath: platform.HarmonyBundlePath,
-            onLine: line => AppendDiagnostic($"{DateTime.Now:HH:mm:ss} [{(line.IsError ? "E" : "I")}] {line.Text}"),
-            ct: _runCts.Token);
+        var cts = new CancellationTokenSource();
+        lock (_ctsLock)
+            _runCts = cts;
+        try
+        {
+            ToolchainRunResult result = await PlatformToolchainRunner.RunAsync(
+                _installation, platform.Target,
+                acceptLicenses: platform.LicenseAccepted,
+                harmonyBundlePath: platform.HarmonyBundlePath,
+                onLine: line => AppendDiagnostic($"{DateTime.Now:HH:mm:ss} [{(line.IsError ? "E" : "I")}] {line.Text}"),
+                ct: cts.Token);
 
-        if (result.LicenseConsentRequired)
-            platform.SetStatus("modules.status.licenseRequired", failed: true);
-        else if (result.Ok)
-            platform.SetStatus("modules.status.installed");
-        else
-            platform.SetStatus("modules.status.failed", failed: true);
-        platform.IsBusy = false;
+            if (result.LicenseConsentRequired)
+                platform.SetStatus("modules.status.licenseRequired", failed: true);
+            else if (result.Ok)
+                platform.SetStatus("modules.status.installed");
+            else
+                platform.SetStatus("modules.status.failed", failed: true);
+        }
+        finally
+        {
+            lock (_ctsLock)
+            {
+                if (ReferenceEquals(_runCts, cts))
+                    _runCts = null;
+            }
+            cts.Dispose();
+            platform.IsBusy = false;
+        }
     }
 
     [RelayCommand]
     public void Cancel(PlatformModuleViewModel? platform)
     {
         if (platform == null || !platform.IsBusy) return;
-        _runCts?.Cancel();
+        lock (_ctsLock)
+        {
+            try { _runCts?.Cancel(); } catch (ObjectDisposedException) { }
+        }
         AppendDiagnostic(Loc.Instance["modules.canceled"]);
     }
 

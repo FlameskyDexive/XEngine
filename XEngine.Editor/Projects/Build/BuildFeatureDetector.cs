@@ -40,6 +40,7 @@ public enum DesktopGraphicsBackends
     Metal = 1 << 2,
     OpenGL = 1 << 3,
     WebGPU = 1 << 4,
+    Direct3D11 = 1 << 5,
 }
 
 /// <summary>
@@ -113,7 +114,7 @@ internal static class BuildFeatureDetector
     internal static DesktopGraphicsBackends FilterDesktopBackends(DesktopGraphicsBackends backends, BuildTarget platform)
     {
         if (platform != BuildTarget.Windows)
-            backends &= ~DesktopGraphicsBackends.Direct3D12;
+            backends &= ~(DesktopGraphicsBackends.Direct3D12 | DesktopGraphicsBackends.Direct3D11);
         if (platform != BuildTarget.MacOS)
             backends &= ~DesktopGraphicsBackends.Metal;
         return backends;
@@ -140,17 +141,28 @@ internal static class BuildFeatureDetector
 
     internal static GraphicsBackend ResolvePrimaryDesktopBackend(DesktopGraphicsBackends backends, BuildTarget platform)
     {
+        GraphicsBackend[] order = ResolveDesktopBackendFallbackOrder(backends, platform);
+        return order.Length > 0 ? order[0] : GraphicsBackend.Vulkan;
+    }
+
+    internal static GraphicsBackend[] ResolveDesktopBackendFallbackOrder(DesktopGraphicsBackends backends, BuildTarget platform)
+    {
+        var list = new List<GraphicsBackend>(4);
         if (platform == BuildTarget.MacOS && backends.HasFlag(DesktopGraphicsBackends.Metal))
-            return GraphicsBackend.Metal;
+            list.Add(GraphicsBackend.Metal);
         if (backends.HasFlag(DesktopGraphicsBackends.Vulkan))
-            return GraphicsBackend.Vulkan;
+            list.Add(GraphicsBackend.Vulkan);
         if (platform == BuildTarget.Windows && backends.HasFlag(DesktopGraphicsBackends.Direct3D12))
-            return GraphicsBackend.Direct3D12;
+            list.Add(GraphicsBackend.Direct3D12);
+        if (platform == BuildTarget.Windows && backends.HasFlag(DesktopGraphicsBackends.Direct3D11))
+            list.Add(GraphicsBackend.Direct3D11);
         if (backends.HasFlag(DesktopGraphicsBackends.WebGPU))
-            return GraphicsBackend.WebGPU;
+            list.Add(GraphicsBackend.WebGPU);
         if (backends.HasFlag(DesktopGraphicsBackends.OpenGL))
-            return GraphicsBackend.OpenGL;
-        return GraphicsBackend.Vulkan;
+            list.Add(GraphicsBackend.OpenGL);
+        if (list.Count == 0)
+            list.Add(GraphicsBackend.Vulkan);
+        return list.ToArray();
     }
 
     internal static bool IsVideoNativeLibrary(string fileName)

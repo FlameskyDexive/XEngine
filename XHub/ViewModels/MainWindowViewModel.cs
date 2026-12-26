@@ -78,21 +78,16 @@ public partial class MainWindowViewModel : ViewModelBase
     private async Task OpenCreatedProjectAsync(ProjectRecord record)
     {
         SelectedPage = HubPageId.Projects;
-        foreach (ProjectItemViewModel item in Projects.VisibleItems)
-        {
-            if (ProjectPath.SamePath(item.Path, record.Path))
-            {
-                await Projects.OpenAsync(item);
-                return;
-            }
-        }
+        Projects.EnsureVisibleInList(record.Path);
+        ProjectItemViewModel? item = Projects.FindItemByPath(record.Path);
+        if (item != null)
+            await Projects.OpenAsync(item);
     }
 
     /// <summary>Projects-page "新建项目" shortcut with the Standard 3D template preselected.</summary>
     [RelayCommand]
     public async Task NewProjectAsync()
     {
-        SelectedPage = HubPageId.Templates;
         await Templates.StartWizardAsync(TemplateCatalog.Standard3D);
     }
 
@@ -229,15 +224,8 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         await Projects.ImportPathAsync(rawPath);
         string normalized = Services.ProjectPath.Normalize(rawPath).RootPath;
-        ProjectItemViewModel? row = null;
-        foreach (ProjectItemViewModel candidate in Projects.VisibleItems)
-        {
-            if (Services.ProjectPath.SamePath(candidate.Path, normalized))
-            {
-                row = candidate;
-                break;
-            }
-        }
+        Projects.EnsureVisibleInList(normalized);
+        ProjectItemViewModel? row = Projects.FindItemByPath(normalized);
         if (row != null)
             await Projects.OpenAsync(row);
     }

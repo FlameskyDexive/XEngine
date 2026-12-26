@@ -48,6 +48,29 @@ public partial class ProjectsViewModel : ViewModelBase
 
     public IReadOnlyList<ProjectItemViewModel> VisibleItems { get; private set; } = [];
 
+    /// <summary>Finds a project item across the full list (ignoring active search/status filters).</summary>
+    internal ProjectItemViewModel? FindItemByPath(string path)
+    {
+        foreach (ProjectItemViewModel item in _allItems)
+        {
+            if (ProjectPath.SamePath(item.Path, path))
+                return item;
+        }
+        return null;
+    }
+
+    /// <summary>Clears active filters if needed so a newly created/imported project is visible.</summary>
+    internal void EnsureVisibleInList(string path)
+    {
+        foreach (ProjectItemViewModel item in VisibleItems)
+        {
+            if (ProjectPath.SamePath(item.Path, path))
+                return;
+        }
+        SearchText = "";
+        StatusFilterIndex = 0;
+    }
+
     [ObservableProperty]
     private string _searchText = "";
 
@@ -294,6 +317,14 @@ public partial class ProjectsViewModel : ViewModelBase
     private readonly Dictionary<string, HubSessionWatcher> _sessions =
         new(StringComparer.OrdinalIgnoreCase);
 
+    [ObservableProperty] private bool _hasCrashNotice;
+    [ObservableProperty] private string _crashNoticeTitle = "";
+    [ObservableProperty] private string _crashNoticeDetail = "";
+    private string _crashProjectName = "";
+    private string _crashSummary = "";
+    private string? _crashLogPath;
+    private string? _crashFolderPath;
+
     [RelayCommand]
     public async Task OpenAsync(ProjectItemViewModel? item)
     {
@@ -362,8 +393,15 @@ public partial class ProjectsViewModel : ViewModelBase
                     case SessionState.LaunchedUnconfirmed:
                         item.ApplyOpenState(ProjectOpenState.LaunchedUnconfirmed);
                         break;
+                    case SessionState.Crashed:
+                        item.ApplyOpenState(ProjectOpenState.Crashed, code ?? "");
+                        _sessions.Remove(item.Path);
+                        watcher!.Dispose();
+                        SurfaceEditorCrash(item, evt, code);
+                        break;
                     case SessionState.Closed:
-                        item.ApplyOpenState(ProjectOpenState.Idle);
+                        if (item.OpenState != ProjectOpenState.Crashed)
+                            item.ApplyOpenState(ProjectOpenState.Idle);
                         _sessions.Remove(item.Path);
                         watcher!.Dispose();
                         break;
@@ -371,6 +409,93 @@ public partial class ProjectsViewModel : ViewModelBase
             });
         });
         _sessions[item.Path] = watcher;
+    }
+
+    private void SurfaceEditorCrash(ProjectItemViewModel item, SessionEvent? evt, string? code)
+    {
+        string exType = "";
+        string message = "";
+        string? textPath = null;
+        if (evt != null && evt.Data.ValueKind == System.Text.Json.JsonValueKind.Object)
+        {
+            if (evt.Data.TryGetProperty("exceptionType", out var tEl) && tEl.ValueKind == System.Text.Json.JsonValueKind.String)
+                exType = tEl.GetString() ?? "";
+            if (evt.Data.TryGetProperty("message", out var mEl) && mEl.ValueKind == System.Text.Json.JsonValueKind.String)
+                message = mEl.GetString() ?? "";
+            if (evt.Data.TryGetProperty("textPath", out var pEl) && pEl.ValueKind == System.Text.Json.JsonValueKind.String)
+                textPath = pEl.GetString();
+        }
+
+        if (string.IsNullOrWhiteSpace(textPath) || !File.Exists(textPath))
+            textPath = HubCrashGuard.FindLatestProjectCrashFile(item.Path);
+
+        string crashesFolder = Path.Combine(item.Path, "Logs", "Crashes");
+        if (!Directory.Exists(crashesFolder))
+            crashesFolder = Path.Combine(item.Path, "Logs");
+        if (!Directory.Exists(crashesFolder))
+            crashesFolder = item.Path;
+
+        string summary = !string.IsNullOrWhiteSpace(exType) || !string.IsNullOrWhiteSpace(message)
+            ? $"{exType}: {message}".Trim(':', ' ')
+            : (!string.IsNullOrWhiteSpace(code)
+                ? $"Editor exited abnormally ({code})."
+                : "Editor exited unexpectedly.");
+
+        _crashProjectName = item.Name;
+        _crashSummary = summary;
+        _crashLogPath = textPath;
+        _crashFolderPath = crashesFolder;
+        CrashNoticeTitle = string.Format(Loc.Instance["crash.banner.title"], item.Name);
+        CrashNoticeDetail = summary;
+        HasCrashNotice = true;
+        HubLog.Error($"Editor crashed for project '{item.Name}': {summary} (log: {textPath ?? crashesFolder})");
+    }
+
+    [RelayCommand]
+    public void OpenCrashLog()
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(_crashLogPath) && File.Exists(_crashLogPath))
+                Platform.Shell.RevealFile(_crashLogPath);
+            else if (!string.IsNullOrWhiteSpace(_crashFolderPath))
+                Platform.Shell.OpenFolder(_crashFolderPath);
+        }
+        catch (Exception ex) { HubLog.Error("Failed to open crash log.", ex); }
+    }
+
+    [RelayCommand]
+    public void SendCrashEmail()
+    {
+        try
+        {
+            string mailto = HubCrashGuard.BuildEditorCrashMailtoUri(_crashProjectName, _crashSummary, _crashLogPath);
+            Platform.Shell.OpenUrl(mailto);
+            if (!string.IsNullOrWhiteSpace(_crashLogPath) && File.Exists(_crashLogPath))
+                Platform.Shell.RevealFile(_crashLogPath);
+            else if (!string.IsNullOrWhiteSpace(_crashFolderPath))
+                Platform.Shell.OpenFolder(_crashFolderPath);
+        }
+        catch (Exception ex) { HubLog.Error("Failed to launch crash email.", ex); }
+    }
+
+    [RelayCommand]
+    public void OpenCrashGitHubIssue()
+    {
+        try
+        {
+            string url = HubCrashGuard.BuildEditorCrashGitHubUrl(_crashProjectName, _crashSummary, _crashLogPath);
+            Platform.Shell.OpenUrl(url);
+            if (!string.IsNullOrWhiteSpace(_crashLogPath) && File.Exists(_crashLogPath))
+                Platform.Shell.RevealFile(_crashLogPath);
+        }
+        catch (Exception ex) { HubLog.Error("Failed to open GitHub crash issue.", ex); }
+    }
+
+    [RelayCommand]
+    public void DismissCrashNotice()
+    {
+        HasCrashNotice = false;
     }
 
     /// <summary>True while a launched editor session runs against this installation (§5 正在使用禁止卸载).</summary>

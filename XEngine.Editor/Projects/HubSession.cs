@@ -20,6 +20,7 @@ public static class HubSession
     public const string ProjectReady = "projectReady";
     public const string OpenFailed = "openFailed";
     public const string LockConflict = "lockConflict";
+    public const string Crashed = "crashed";
     public const string Closing = "closing";
 
     /// <summary>Stable error codes carried in failure events (§4.3).</summary>

@@ -182,26 +182,27 @@ Pass "Gather"
             int steps = (int)max(stepsF, 1.0); float3 stepSz = delta / max(stepsF, 1.0);
             float3 startScreen = ProjectToScreen(startView);
             float3 cur = startScreen + stepSz * (1.0 + jitter); bool crossed = false;
-            [loop] for (int i = 1; i < steps; i++) { if (cur.x < 0.0 || cur.x > 1.0 || cur.y < 0.0 || cur.y > 1.0) return false; float sceneDepth = _CameraDepthTexture.Sample(_CameraDepthSampler, cur.xy).r; if (sceneDepth < 1.0 && cur.z > sceneDepth + 0.0001) { crossed = true; break; } cur += stepSz; }
+            [loop] for (int i = 1; i < steps; i++) { if (cur.x < 0.0 || cur.x > 1.0 || cur.y < 0.0 || cur.y > 1.0) break; float sceneDepth = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, cur.xy, 0).r; if (sceneDepth < 1.0 && cur.z > sceneDepth + 0.0001) { crossed = true; break; } cur += stepSz; }
             if (!crossed) return false;
             float3 lo = cur - stepSz, hi = cur;
-            [unroll] for (int j = 0; j < 4; j++) { float3 mid = (lo + hi) * 0.5; if (mid.z > _CameraDepthTexture.Sample(_CameraDepthSampler, mid.xy).r) hi = mid; else lo = mid; }
+            for (int j = 0; j < 4; j++) { float3 mid = (lo + hi) * 0.5; if (mid.z > _CameraDepthTexture.SampleLevel(_CameraDepthSampler, mid.xy, 0).r) hi = mid; else lo = mid; }
             hitUV = hi.xy; return true;
         }
         float4 main(PSInput input) : SV_Target
         {
-            float depth = _CameraDepthTexture.Sample(_CameraDepthSampler, input.TexCoords).r; if (depth >= 1.0) return 0.0;
-            float3 viewNormal = normalize(_CameraNormalsTexture.Sample(_CameraNormalsSampler, input.TexCoords).xyz * 2.0 - 1.0); if (length(viewNormal) < 0.01) return 0.0;
+            float depth = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, input.TexCoords, 0).r; if (depth >= 1.0) return 0.0;
+            float3 viewNormal = normalize(_CameraNormalsTexture.SampleLevel(_CameraNormalsSampler, input.TexCoords, 0).xyz * 2.0 - 1.0); if (length(viewNormal) < 0.01) return 0.0;
             float3 viewPos = GetViewPos(input.TexCoords, depth);
             float3 origin = viewPos + viewNormal * 0.05;
-            float2 Xi = _Noise.Sample(_NoiseSampler, (input.TexCoords + _JitterOffset) * _NoiseScale).rg;
+            float2 Xi = _Noise.SampleLevel(_NoiseSampler, (input.TexCoords + _JitterOffset) * _NoiseScale, 0).rg;
             float3 irradiance = 0.0; int hits = 0;
-            [loop] for (int r = 0; r < _GiRays; r++)
+            int rayCount = clamp(_GiRays, 1, 16);
+            for (int r = 0; r < rayCount; r++)
             {
                 float2 XiR = frac(Xi + float2(r * 0.61803398875, r * 0.38196601125));
                 float2 hitUV;
                 if (Trace(origin, CosineSample(viewNormal, XiR), (XiR.x + XiR.y) / max(_NumSteps, 1.0), hitUV))
-                { irradiance += min(_MainTex.Sample(_MainTexSampler, hitUV).rgb, float3(8.0, 8.0, 8.0)); hits++; }
+                { irradiance += min(_MainTex.SampleLevel(_MainTexSampler, hitUV, 0).rgb, float3(8.0, 8.0, 8.0)); hits++; }
             }
             if (hits == 0) return 0.0;
             return float4(irradiance / (float)hits, (float)hits / (float)max(_GiRays, 1));

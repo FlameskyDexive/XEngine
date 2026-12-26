@@ -28,7 +28,35 @@ public static class Shell
         throw new PlatformNotSupportedException();
     }
 
-    /// <summary>Opens an HTTP/HTTPS URL in the system default browser.</summary>
+    /// <summary>Reveals a file in the OS file manager, falling back to opening its parent folder.</summary>
+    public static void RevealFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        if (System.IO.Directory.Exists(path))
+        {
+            OpenFolder(path);
+            return;
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+            return;
+        }
+        if (OperatingSystem.IsMacOS())
+        {
+            Process.Start("open", $"-R \"{path}\"");
+            return;
+        }
+        if (OperatingSystem.IsLinux())
+        {
+            string? dir = System.IO.Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Process.Start("xdg-open", dir);
+            return;
+        }
+        throw new PlatformNotSupportedException();
+    }
+
+    /// <summary>Opens an HTTP/HTTPS URL or mailto: URI in the system default handler.</summary>
     public static void OpenUrl(string url)
     {
         if (string.IsNullOrWhiteSpace(url)) return;

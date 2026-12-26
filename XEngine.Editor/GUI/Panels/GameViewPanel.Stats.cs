@@ -152,6 +152,7 @@ public partial class GameViewPanel
         {
             GraphicsBackend.Vulkan => "Vulkan",
             GraphicsBackend.Direct3D12 => "Direct3D 12",
+            GraphicsBackend.Direct3D11 => "Direct3D 11",
             _ => device?.Capabilities.BackendName ?? "No device",
         };
         Row(paper, font, "gv_stats_backend", Loc.Get("pref.graphics_backend"), backend, fontSize, rowHeight);

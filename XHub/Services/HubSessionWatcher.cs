@@ -16,6 +16,7 @@ public enum SessionState
     Failed,
     /// <summary>Legacy editor: process alive past the grace window, but open success can never be confirmed.</summary>
     LaunchedUnconfirmed,
+    Crashed,
     Closed,
 }
 
@@ -47,6 +48,8 @@ public sealed class HubSessionWatcher : IDisposable
 
     private long _fileOffset;
     private SessionState _state = SessionState.Launching;
+    private bool _sawCleanClosing;
+    private bool _sawCrashEvent;
 
     public HubSessionWatcher(EditorSession session, Action<SessionState, SessionEvent?, string?> onTransition)
     {
@@ -67,30 +70,7 @@ public sealed class HubSessionWatcher : IDisposable
         while (!ct.IsCancellationRequested)
         {
             // 1. New events (hub-aware sessions only; legacy never writes the file).
-            if (_session.HubAware && File.Exists(_session.EventsFilePath))
-            {
-                try
-                {
-                    using var stream = new FileStream(_session.EventsFilePath, FileMode.Open,
-                        FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    stream.Seek(_fileOffset, SeekOrigin.Begin);
-                    using var reader = new StreamReader(stream);
-                    string? line;
-                    while ((line = reader.ReadLine()) != null)
-                    {
-                        _fileOffset = stream.Position;
-                        HandleLine(line.TrimEnd('\r', '\n'));
-                        if (_state is SessionState.Ready or SessionState.LockConflict or SessionState.Failed)
-                        {
-                            // Terminal for open-feedback purposes; keep tailing until Closed.
-                        }
-                    }
-                }
-                catch (IOException)
-                {
-                    // writer lock contention — retry next tick
-                }
-            }
+            ReadPendingEvents();
 
             // 2. Process liveness.
             if (process != null)
@@ -103,13 +83,29 @@ public sealed class HubSessionWatcher : IDisposable
                         alive = false;
                     if (!alive)
                     {
-                        Transition(SessionState.Closed, null, null);
+                        // Drain any last NDJSON line flushed right before exit (e.g. crashed/closing).
+                        ReadPendingEvents();
+
+                        if (!_sawCrashEvent && !_sawCleanClosing &&
+                            _state is SessionState.Launching or SessionState.Ready or SessionState.LaunchedUnconfirmed)
+                        {
+                            int? exitCode = TryGetExitCode(process);
+                            if (exitCode is int ec && ec != 0)
+                            {
+                                Transition(SessionState.Crashed, null, $"EXIT_{ec}");
+                                return;
+                            }
+                        }
+
+                        if (_state != SessionState.Crashed)
+                            Transition(SessionState.Closed, null, null);
                         return;
                     }
                 }
                 catch
                 {
-                    Transition(SessionState.Closed, null, null);
+                    if (_state != SessionState.Crashed)
+                        Transition(SessionState.Closed, null, null);
                     return;
                 }
             }
@@ -142,12 +138,45 @@ public sealed class HubSessionWatcher : IDisposable
                 if (_state != SessionState.LockConflict) // lockConflict already reported the cause
                     Transition(SessionState.Failed, evt, evt.Code);
                 break;
+            case "crashed":
+                _sawCrashEvent = true;
+                Transition(SessionState.Crashed, evt, evt.Code);
+                break;
             case "closing":
-                // A ready session closing is normal teardown; a failed one stays reported.
+                _sawCleanClosing = true;
+                // A ready session closing is normal teardown; a failed or crashed one stays reported.
                 if (_state == SessionState.Ready || _state == SessionState.LaunchedUnconfirmed)
                     Transition(SessionState.Closed, evt, null);
                 break;
         }
+    }
+
+    private void ReadPendingEvents()
+    {
+        if (!_session.HubAware || !File.Exists(_session.EventsFilePath)) return;
+        try
+        {
+            using var stream = new FileStream(_session.EventsFilePath, FileMode.Open,
+                FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            stream.Seek(_fileOffset, SeekOrigin.Begin);
+            using var reader = new StreamReader(stream);
+            string? line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                _fileOffset = stream.Position;
+                HandleLine(line.TrimEnd('\r', '\n'));
+            }
+        }
+        catch (IOException)
+        {
+            // writer lock contention — retry next tick
+        }
+    }
+
+    private static int? TryGetExitCode(Process process)
+    {
+        try { return process.HasExited ? process.ExitCode : null; }
+        catch { return null; }
     }
 
     /// <summary>Pure NDJSON envelope parser (unit-tested).</summary>

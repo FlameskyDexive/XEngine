@@ -257,7 +257,7 @@ Pass "CalculateGTAO"
             float2 sampleUV = coord + offset;
             if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0)
                 return;
-            float sampleDepth = _CameraDepthTexture.Sample(_CameraDepthSampler, sampleUV).r;
+            float sampleDepth = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, sampleUV, 0).r;
             if (sampleDepth >= 1.0)
                 return;
             float3 horizonVector = ViewPosition(sampleUV, sampleDepth) - viewPosition;
@@ -462,7 +462,7 @@ Pass "Blur"
                     continue;
                 float offset = float(sample) * _BlurRadius;
                 float2 sampleUV = input.TexCoords + _BlurDirection * texelSize * offset;
-                float sampleDepth = _CameraDepthTexture.Sample(_CameraDepthSampler, sampleUV).r;
+                float sampleDepth = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, sampleUV, 0).r;
                 float depthDifference = abs(centerDepth - sampleDepth);
                 float weight = exp(-depthDifference * 100.0) * exp(-0.5 * float(sample * sample) / 2.0);
                 result += _MainTex.Sample(_MainTexSampler, sampleUV) * weight;

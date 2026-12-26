@@ -152,6 +152,16 @@ public class EditorSettings
     public string BugReportToAddress { get; set; } = "flamesky@live.com";
     /// <summary>Reporter's reply-to address, remembered from the last sent report.</summary>
     public string BugReportUserEmail { get; set; } = "";
+    /// <summary>Optional Sentry / GlitchTip / Bugsink public write-only DSN for one-click online crash upload.</summary>
+    public string BugReportCrashDsn { get; set; } = "";
+    /// <summary>GitHub repository slug used for pre-filled bug/crash issue links.</summary>
+    public string BugReportGitHubRepo { get; set; } = "FlameskyDexive/XEngine";
+    /// <summary>Auto-open the non-blocking BugReporterPanel on interactive startup when pending crashes exist.</summary>
+    public bool CrashAutoOpenReporter { get; set; } = true;
+    /// <summary>Redact local user home directory paths before exporting or uploading reports.</summary>
+    public bool CrashRedactUserPaths { get; set; } = true;
+    /// <summary>Include the trailing Editor.log snapshot in crash &amp; bug diagnostic bundles.</summary>
+    public bool CrashIncludeEditorLogTail { get; set; } = true;
 
     /// <summary>Animation window property-list width (M28).</summary>
     public float AnimationSidebarWidth { get; set; } = 250f;

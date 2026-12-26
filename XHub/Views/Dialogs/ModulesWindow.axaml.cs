@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Interactivity;
 
 namespace XHub.Views.Dialogs;
 
@@ -6,4 +7,6 @@ namespace XHub.Views.Dialogs;
 public partial class ModulesWindow : Window
 {
     public ModulesWindow() => InitializeComponent();
+
+    private void OnCloseClicked(object? sender, RoutedEventArgs e) => Close();
 }
