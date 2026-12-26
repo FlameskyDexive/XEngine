@@ -86,7 +86,7 @@ internal sealed class AndroidToolchainLock
     public List<AndroidLicenseLock> Licenses { get; init; } = [];
     public List<AndroidToolchainProbeLock> Probes { get; init; } = [];
     public AndroidToolchainDryRunLock DryRun { get; init; } =
-        new(false, "net11.0-android", "android-arm64", 36, 0, string.Empty, 0, string.Empty, "Not run");
+        new(false, "net11.0-android", "android-arm64", 37, 0, string.Empty, 0, string.Empty, "Not run");
 }
 
 internal sealed class AndroidToolchainSnapshot
@@ -311,8 +311,7 @@ internal static class AndroidToolchainLockFile
             value.DryRun == null || !value.DryRun.Succeeded ||
             string.IsNullOrWhiteSpace(value.DryRun.ArtifactName) || value.DryRun.ArtifactBytes <= 0 ||
             value.DryRun.ArtifactSha256.Length != 64 || !string.IsNullOrWhiteSpace(value.DryRun.Failure) ||
-            value.DryRun.TargetFramework != "net11.0-android" ||
-            !Version.TryParse(value.DotNetSdkVersion, out var sdk) || sdk.Major != 11 ||
+            string.IsNullOrWhiteSpace(value.DotNetSdkVersion) ||
             string.IsNullOrWhiteSpace(value.AndroidWorkloadVersion) ||
             value.Fingerprint.Length != 64)
         {

@@ -213,6 +213,7 @@ internal static class AndroidNativeAotProjectGenerator
                 <DisableUnsupportedError>true</DisableUnsupportedError>
                 <CppCompilerAndLinker>clang</CppCompilerAndLinker>
                 <NativeLib>Shared</NativeLib>
+                <UseNativeLibPrefix>false</UseNativeLibPrefix>
                 <SelfContained>true</SelfContained>
                 <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
                 <Nullable>enable</Nullable>

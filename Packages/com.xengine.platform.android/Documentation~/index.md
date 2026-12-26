@@ -6,9 +6,9 @@ Toolchain** in the Build window (or `XEngine.Editor --install-platform-tools and
 
 | Component | Source | Size (approx) |
 | --- | --- | --- |
-| JDK 17 (Temurin) | Adoptium releases (GPL+CE, redistributable) | ~190 MB |
+| JDK 21 (Temurin) | Adoptium releases (GPL+CE, redistributable) | ~195 MB |
 | cmdline-tools | dl.google.com (linked, not mirrored) | ~130 MB |
-| platform-tools / build-tools;35.0.0 / platforms;android-36 / NDK r28 | via `sdkmanager` from dl.google.com | ~150 MB + ~600 MB (NDK) |
+| platform-tools / build-tools;37.0.0 / platforms;android-37.0 / NDK | via `sdkmanager` from dl.google.com | ~150 MB + ~600 MB (NDK) |
 | bundletool | google/bundletool releases | ~13 MB |
 
 Everything lands under `%LOCALAPPDATA%\XEngine\PlatformSDKs\android\`, licenses are accepted in an

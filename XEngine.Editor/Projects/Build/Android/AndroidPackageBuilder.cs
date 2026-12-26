@@ -186,7 +186,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
         return result;
     }
 
-    private static string[] CreateBuildArguments(
+    internal static string[] CreateBuildArguments(
         AndroidPlayerProjectLayout layout,
         AndroidToolchainSnapshot toolchain,
         string configuration,
@@ -207,7 +207,6 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
         "-p:AndroidLinkTool=" + (IsReleaseConfiguration(configuration) ? "r8" : string.Empty),
         "-p:AndroidCreateProguardMappingFile=" + (IsReleaseConfiguration(configuration) ? "true" : "false"),
         "-p:AndroidR8IgnoreWarnings=false",
-        "-p:RunAOTCompilation=false",
         "-p:EmbedAssembliesIntoApk=true",
         "--nologo",
         "-nr:false",
@@ -847,12 +846,9 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
                 "x86_64" => "x86_64-linux-android",
                 _ => throw new InvalidDataException($"Android native symbol audit has an unsupported ABI: {abi}"),
             };
+            string ndkLlvmRoot = AndroidNativeAotPayloadBuilder.FindNdkLlvmRoot(ndkRoot);
             string apiDirectory = Path.Combine(
-                ndkRoot,
-                "toolchains",
-                "llvm",
-                "prebuilt",
-                "windows-x86_64",
+                ndkLlvmRoot,
                 "sysroot",
                 "usr",
                 "lib",

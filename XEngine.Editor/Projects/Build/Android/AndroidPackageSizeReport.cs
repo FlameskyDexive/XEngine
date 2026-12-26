@@ -238,8 +238,11 @@ internal static class AndroidPackageSizeReport
         {
             string fileName = Path.GetFileName(packagePath);
             if (string.Equals(fileName, "libassembly-store.so", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fileName, "libxamarin-app.so", StringComparison.OrdinalIgnoreCase) ||
                 (fileName.StartsWith("libassemblies.", StringComparison.OrdinalIgnoreCase) &&
-                 fileName.EndsWith(".so", StringComparison.OrdinalIgnoreCase)))
+                 fileName.EndsWith(".so", StringComparison.OrdinalIgnoreCase)) ||
+                (fileName.StartsWith("lib_", StringComparison.OrdinalIgnoreCase) &&
+                 fileName.EndsWith(".dll.so", StringComparison.OrdinalIgnoreCase)))
             {
                 return "managed";
             }

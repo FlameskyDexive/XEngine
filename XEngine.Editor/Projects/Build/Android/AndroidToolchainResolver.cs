@@ -32,7 +32,7 @@ internal sealed class AndroidToolchainResolveOptions
     public string? ImportedToolchainRoot { get; init; }
     public string ToolchainCacheRoot { get; init; } = AndroidToolchainBootstrapper.GetDefaultDestinationRoot();
     public string? LockFilePath { get; init; }
-    public int TargetApi { get; init; } = 36;
+    public int TargetApi { get; init; } = 37;
     public string RuntimeIdentifier { get; init; } = "android-arm64";
     public bool RunDryRun { get; init; } = true;
     public TimeSpan ToolTimeout { get; init; } = TimeSpan.FromMinutes(2);
@@ -114,9 +114,7 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
         string java = GetJavaExecutable(javaRoot.Path);
         string buildToolsVersion = ResolveHighestVersionDirectory(Path.Combine(sdkRoot.Path, "build-tools"), "Android build-tools");
         string buildToolsRoot = Path.Combine(sdkRoot.Path, "build-tools", buildToolsVersion);
-        string platformRoot = Path.Combine(sdkRoot.Path, "platforms", "android-" + options.TargetApi.ToString(CultureInfo.InvariantCulture));
-        if (!Directory.Exists(platformRoot))
-            throw new DirectoryNotFoundException($"Android SDK platform android-{options.TargetApi} is missing: {platformRoot}");
+        (string platformName, string platformRoot) = ResolvePlatformDirectory(sdkRoot.Path, options.TargetApi);
         string commandLineToolsVersion = ResolveHighestVersionDirectory(Path.Combine(sdkRoot.Path, "cmdline-tools"), "Android command-line tools");
         string commandLineToolsRoot = Path.Combine(sdkRoot.Path, "cmdline-tools", commandLineToolsVersion);
         string aapt2 = RequireFile(buildToolsRoot, OperatingSystem.IsWindows() ? "aapt2.exe" : "aapt2");
@@ -155,10 +153,10 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
                 probes, "java", java, ["-version"], temporaryRoot, environment, options.ToolTimeout,
                 progress, 3, cancellationToken).ConfigureAwait(false);
             string javaVersion = ParseJavaVersion(javaVersionResult.CombinedOutput);
-            if (!TryParseMajorVersion(javaVersion, out int javaMajor) || javaMajor < 17)
+            if (!TryParseMajorVersion(javaVersion, out int javaMajor) || javaMajor < 21)
             {
                 throw new InvalidDataException(
-                    $"Android workload {workloadVersion} requires JDK 17 or newer, but '{javaRoot.Path}' provides {javaVersion}. " +
+                    $"Android workload {workloadVersion} requires JDK 21 or newer, but '{javaRoot.Path}' provides {javaVersion}. " +
                     "Override only the JDK component; do not fall back to the global JAVA_HOME.");
             }
 
@@ -241,7 +239,8 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
                 sdkRoot.Path,
                 buildToolsVersion,
                 commandLineToolsVersion,
-                options.TargetApi,
+                platformName,
+                platformRoot,
                 importManifest,
                 cancellationToken).ConfigureAwait(false);
             List<AndroidLicenseLock> licenses = await ReadLicensesAsync(sdkRoot.Path, cancellationToken).ConfigureAwait(false);
@@ -337,7 +336,6 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
             "-p:AndroidNdkDirectory=" + ndkRoot,
             "-p:AndroidUseLatestPlatformSdk=false",
             "-p:PublishTrimmed=false",
-            "-p:RunAOTCompilation=false",
             "--nologo",
             "-v:minimal",
         ];
@@ -556,48 +554,102 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
         yield return Environment.GetEnvironmentVariable("JAVA_HOME") ?? string.Empty;
         if (OperatingSystem.IsWindows())
         {
-            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            foreach (string parent in new[] { Path.Combine(programFiles, "Microsoft"), Path.Combine(programFiles, "Eclipse Adoptium"), Path.Combine(programFiles, "Java") })
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrWhiteSpace(localAppData))
             {
-                if (!Directory.Exists(parent))
-                    continue;
-                string[] directories = Directory.GetDirectories(parent, "*17*", SearchOption.TopDirectoryOnly);
-                Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
-                for (int i = directories.Length - 1; i >= 0; i--)
-                    yield return directories[i];
+                string managedJdk = Path.Combine(localAppData, "XEngine", "PlatformSDKs", "android", "jdk");
+                if (Directory.Exists(managedJdk))
+                {
+                    string[] directories = Directory.GetDirectories(managedJdk);
+                    Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
+                    for (int i = directories.Length - 1; i >= 0; i--)
+                        yield return directories[i];
+                }
             }
+
+            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            foreach (string pattern in new[] { "*25*", "*21*" })
+            {
+                foreach (string parent in new[] { Path.Combine(programFiles, "Microsoft"), Path.Combine(programFiles, "Eclipse Adoptium"), Path.Combine(programFiles, "Java") })
+                {
+                    if (!Directory.Exists(parent))
+                        continue;
+                    string[] directories = Directory.GetDirectories(parent, pattern, SearchOption.TopDirectoryOnly);
+                    Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
+                    for (int i = directories.Length - 1; i >= 0; i--)
+                        yield return directories[i];
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(programFiles))
+                yield return Path.Combine(programFiles, "Android", "Android Studio", "jbr");
+            if (!string.IsNullOrWhiteSpace(localAppData))
+                yield return Path.Combine(localAppData, "Programs", "Android Studio", "jbr");
+            yield return @"D:\AndroidStudio\jbr";
             yield break;
         }
 
         if (OperatingSystem.IsMacOS())
         {
-            const string jvms = "/Library/Java/JavaVirtualMachines";
-            if (Directory.Exists(jvms))
-            {
-                string[] directories = Directory.GetDirectories(jvms);
-                Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
-                for (int i = directories.Length - 1; i >= 0; i--)
-                {
-                    if (Path.GetFileName(directories[i]).Contains("17", StringComparison.Ordinal))
-                        yield return Path.Combine(directories[i], "Contents", "Home");
-                }
-                for (int i = directories.Length - 1; i >= 0; i--)
-                    yield return Path.Combine(directories[i], "Contents", "Home");
-            }
-            yield return "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home";
-            yield return "/usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home";
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             if (!string.IsNullOrWhiteSpace(home))
             {
                 string managedJdk = Path.Combine(home, ".local", "share", "XEngine", "PlatformSDKs", "android", "jdk");
                 if (Directory.Exists(managedJdk))
                 {
-                    foreach (string dir in Directory.GetDirectories(managedJdk))
+                    string[] dirs = Directory.GetDirectories(managedJdk);
+                    Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+                    for (int i = dirs.Length - 1; i >= 0; i--)
                     {
-                        string macHome = Path.Combine(dir, "Contents", "Home");
-                        yield return Directory.Exists(macHome) ? macHome : dir;
+                        string macHome = Path.Combine(dirs[i], "Contents", "Home");
+                        yield return Directory.Exists(macHome) ? macHome : dirs[i];
                     }
                 }
+            }
+
+            const string jvms = "/Library/Java/JavaVirtualMachines";
+            if (Directory.Exists(jvms))
+            {
+                string[] directories = Directory.GetDirectories(jvms);
+                Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
+                foreach (string major in new[] { "25", "21" })
+                {
+                    for (int i = directories.Length - 1; i >= 0; i--)
+                    {
+                        if (Path.GetFileName(directories[i]).Contains(major, StringComparison.Ordinal))
+                            yield return Path.Combine(directories[i], "Contents", "Home");
+                    }
+                }
+                for (int i = directories.Length - 1; i >= 0; i--)
+                    yield return Path.Combine(directories[i], "Contents", "Home");
+            }
+            yield return "/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home";
+            yield return "/usr/local/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home";
+            yield return "/Applications/Android Studio.app/Contents/jbr/Contents/Home";
+            yield break;
+        }
+
+        string linuxHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(linuxHome))
+        {
+            string managedJdk = Path.Combine(linuxHome, ".local", "share", "XEngine", "PlatformSDKs", "android", "jdk");
+            if (Directory.Exists(managedJdk))
+            {
+                string[] dirs = Directory.GetDirectories(managedJdk);
+                Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+                for (int i = dirs.Length - 1; i >= 0; i--)
+                    yield return dirs[i];
+            }
+        }
+        const string linuxJvmRoot = "/usr/lib/jvm";
+        if (Directory.Exists(linuxJvmRoot))
+        {
+            foreach (string pattern in new[] { "*25*", "*21*" })
+            {
+                string[] directories = Directory.GetDirectories(linuxJvmRoot, pattern, SearchOption.TopDirectoryOnly);
+                Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
+                for (int i = directories.Length - 1; i >= 0; i--)
+                    yield return directories[i];
             }
         }
     }
@@ -713,11 +765,45 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
         return StringComparer.OrdinalIgnoreCase.Compare(leftName, rightName);
     }
 
+    internal static (string DirectoryName, string FullPath) ResolvePlatformDirectory(string sdkRoot, int targetApi)
+    {
+        string platformsRoot = Path.Combine(sdkRoot, "platforms");
+        string plainName = "android-" + targetApi.ToString(CultureInfo.InvariantCulture);
+        string minorZeroName = plainName + ".0";
+        string plainPath = Path.Combine(platformsRoot, plainName);
+        string minorZeroPath = Path.Combine(platformsRoot, minorZeroName);
+
+        // API 37+ packages from sdkmanager land under platforms/android-37.0 while earlier APIs
+        // (and some custom/repackaged SDKs) use platforms/android-<api>. Check android.jar first
+        // so an empty/stub folder never shadows a complete platform installation.
+        if (File.Exists(Path.Combine(minorZeroPath, "android.jar")))
+            return (minorZeroName, Path.GetFullPath(minorZeroPath));
+        if (File.Exists(Path.Combine(plainPath, "android.jar")))
+            return (plainName, Path.GetFullPath(plainPath));
+        if (Directory.Exists(minorZeroPath))
+            return (minorZeroName, Path.GetFullPath(minorZeroPath));
+        if (Directory.Exists(plainPath))
+            return (plainName, Path.GetFullPath(plainPath));
+
+        throw new DirectoryNotFoundException(
+            $"Android SDK platform android-{targetApi} (or android-{targetApi}.0) is missing under: {platformsRoot}");
+    }
+
     private static string ResolveWorkloadManifestPath(string dotnetRoot, string dotnetInfo, string workloadVersion)
     {
-        Match pathMatch = Regex.Match(dotnetInfo, "Manifest Path:\\s*(?<path>.+WorkloadManifest\\.json)", RegexOptions.IgnoreCase);
-        if (pathMatch.Success && File.Exists(pathMatch.Groups["path"].Value.Trim()))
-            return Path.GetFullPath(pathMatch.Groups["path"].Value.Trim());
+        foreach (Match pathMatch in Regex.Matches(dotnetInfo, "Manifest Path:\\s*(?<path>.+WorkloadManifest\\.json)", RegexOptions.IgnoreCase))
+        {
+            string candidate = pathMatch.Groups["path"].Value.Trim();
+            if (candidate.Contains("microsoft.net.sdk.android", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(candidate))
+            {
+                return Path.GetFullPath(candidate);
+            }
+        }
+
+        Match fallbackMatch = Regex.Match(dotnetInfo, "Manifest Path:\\s*(?<path>.+WorkloadManifest\\.json)", RegexOptions.IgnoreCase);
+        if (fallbackMatch.Success && File.Exists(fallbackMatch.Groups["path"].Value.Trim()))
+            return Path.GetFullPath(fallbackMatch.Groups["path"].Value.Trim());
 
         string manifestsRoot = Path.Combine(dotnetRoot, "sdk-manifests");
         if (!Directory.Exists(manifestsRoot))
@@ -734,10 +820,22 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
         throw new FileNotFoundException($"Android workload manifest {workloadVersion} was not found under {manifestsRoot}.");
     }
 
-    private static string ParseDotNetSdkVersion(string output)
+    internal static string ParseDotNetSdkVersion(string output)
     {
-        Match match = Regex.Match(output, @"\.NET SDK:\s*Version:\s*(?<version>11\.0\.\d+)\b", RegexOptions.IgnoreCase);
-        return match.Success ? match.Groups["version"].Value : throw new InvalidDataException("Unable to parse .NET SDK 11 version from dotnet --info.");
+        Match sdkSection = Regex.Match(
+            output,
+            "\\.NET SDK:\\s*\\r?\\n\\s*Version:\\s*(?<version>(?<major>\\d+)\\.[^\\s]+)",
+            RegexOptions.IgnoreCase);
+        Match match = sdkSection.Success
+            ? sdkSection
+            : Regex.Match(output, "\\bVersion:\\s*(?<version>(?<major>\\d+)\\.[^\\s]+)", RegexOptions.IgnoreCase);
+        if (match.Success &&
+            int.TryParse(match.Groups["major"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int major) &&
+            major >= 11)
+        {
+            return match.Groups["version"].Value;
+        }
+        throw new InvalidDataException("Unable to parse .NET SDK 11+ version from dotnet --info.");
     }
 
     private static string ParseDotNetRuntimeVersion(string output)
@@ -784,30 +882,32 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
         string sdkRoot,
         string buildToolsVersion,
         string commandLineToolsVersion,
-        int targetApi,
+        string platformName,
+        string platformPath,
         AndroidToolchainImportManifest? importManifest,
         CancellationToken cancellationToken)
     {
         string buildToolsPath = Path.Combine(sdkRoot, "build-tools", buildToolsVersion);
-        string platformPath = Path.Combine(sdkRoot, "platforms", "android-" + targetApi.ToString(CultureInfo.InvariantCulture));
         string platformToolsPath = Path.Combine(sdkRoot, "platform-tools");
+        string platformToolsVersion = ReadProperty(Path.Combine(platformToolsPath, "source.properties"), "Pkg.Revision");
         string commandLineToolsPath = Path.Combine(sdkRoot, "cmdline-tools", commandLineToolsVersion);
         return
         [
             new AndroidSdkPackageLock("build-tools", buildToolsVersion, buildToolsPath,
-                await ResolvePackageHashAsync(importManifest, "sdk-build-tools", Path.Combine(buildToolsPath, OperatingSystem.IsWindows() ? "aapt2.exe" : "aapt2"), cancellationToken).ConfigureAwait(false)),
-            new AndroidSdkPackageLock("platform", "android-" + targetApi.ToString(CultureInfo.InvariantCulture), platformPath,
-                await ResolvePackageHashAsync(importManifest, "sdk-platform", Path.Combine(platformPath, "android.jar"), cancellationToken).ConfigureAwait(false)),
-            new AndroidSdkPackageLock("platform-tools", ReadProperty(Path.Combine(platformToolsPath, "source.properties"), "Pkg.Revision"), platformToolsPath,
-                await ResolvePackageHashAsync(importManifest, "sdk-platform-tools", Path.Combine(platformToolsPath, OperatingSystem.IsWindows() ? "adb.exe" : "adb"), cancellationToken).ConfigureAwait(false)),
+                await ResolvePackageHashAsync(importManifest, "sdk-build-tools", buildToolsVersion, Path.Combine(buildToolsPath, OperatingSystem.IsWindows() ? "aapt2.exe" : "aapt2"), cancellationToken).ConfigureAwait(false)),
+            new AndroidSdkPackageLock("platform", platformName, platformPath,
+                await ResolvePackageHashAsync(importManifest, "sdk-platform", platformName, Path.Combine(platformPath, "android.jar"), cancellationToken).ConfigureAwait(false)),
+            new AndroidSdkPackageLock("platform-tools", platformToolsVersion, platformToolsPath,
+                await ResolvePackageHashAsync(importManifest, "sdk-platform-tools", platformToolsVersion, Path.Combine(platformToolsPath, OperatingSystem.IsWindows() ? "adb.exe" : "adb"), cancellationToken).ConfigureAwait(false)),
             new AndroidSdkPackageLock("cmdline-tools", commandLineToolsVersion, commandLineToolsPath,
-                await ResolvePackageHashAsync(importManifest, "sdk-command-line-tools", Path.Combine(commandLineToolsPath, "bin", OperatingSystem.IsWindows() ? "sdkmanager.bat" : "sdkmanager"), cancellationToken).ConfigureAwait(false)),
+                await ResolvePackageHashAsync(importManifest, "sdk-command-line-tools", commandLineToolsVersion, Path.Combine(commandLineToolsPath, "bin", OperatingSystem.IsWindows() ? "sdkmanager.bat" : "sdkmanager"), cancellationToken).ConfigureAwait(false)),
         ];
     }
 
     private static async Task<string> ResolvePackageHashAsync(
         AndroidToolchainImportManifest? manifest,
         string componentId,
+        string expectedVersion,
         string representativeFile,
         CancellationToken cancellationToken)
     {
@@ -815,8 +915,11 @@ internal sealed class AndroidToolchainResolver(IAndroidToolchainProcessRunner? p
         {
             for (int i = 0; i < manifest.Components.Count; i++)
             {
-                if (string.Equals(manifest.Components[i].Id, componentId, StringComparison.Ordinal))
+                if (string.Equals(manifest.Components[i].Id, componentId, StringComparison.Ordinal) &&
+                    string.Equals(manifest.Components[i].Version, expectedVersion, StringComparison.Ordinal))
+                {
                     return manifest.Components[i].Sha256;
+                }
             }
         }
         return await HashFileAsync(representativeFile, cancellationToken).ConfigureAwait(false);

@@ -237,13 +237,26 @@ internal sealed class AndroidToolchainBootstrapper
             options.BuildToolsVersion,
             static value => TryParseVersion(value, out Version? version) ? version : null,
             "Android build-tools");
+        string platformsRoot = Path.Combine(sourceRoot, "SDK", "platforms");
+        string? requestedPlatform = null;
+        if (options.PlatformApi.HasValue)
+        {
+            string plain = "android-" + options.PlatformApi.Value.ToString(CultureInfo.InvariantCulture);
+            string minorZero = plain + ".0";
+            requestedPlatform = Directory.Exists(Path.Combine(platformsRoot, minorZero)) ? minorZero : plain;
+        }
         string platformVersion = ResolveVersionDirectory(
-            Path.Combine(sourceRoot, "SDK", "platforms"),
-            options.PlatformApi.HasValue ? "android-" + options.PlatformApi.Value.ToString(CultureInfo.InvariantCulture) : null,
-            static value => value.StartsWith("android-", StringComparison.Ordinal) &&
-                            int.TryParse(value.AsSpan("android-".Length), NumberStyles.None, CultureInfo.InvariantCulture, out int api)
-                ? new Version(api, 0)
-                : null,
+            platformsRoot,
+            requestedPlatform,
+            static value =>
+            {
+                if (!value.StartsWith("android-", StringComparison.Ordinal))
+                    return null;
+                string suffix = value["android-".Length..];
+                if (int.TryParse(suffix, NumberStyles.None, CultureInfo.InvariantCulture, out int api))
+                    return new Version(api, 0);
+                return TryParseVersion(suffix, out Version? version) ? version : null;
+            },
             "Android SDK platform");
         string commandLineToolsVersion = ResolveVersionDirectory(
             Path.Combine(sourceRoot, "SDK", "cmdline-tools"),

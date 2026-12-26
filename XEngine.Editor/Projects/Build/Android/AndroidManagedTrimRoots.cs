@@ -35,6 +35,7 @@ internal static class AndroidManagedTrimRoots
         source.AppendLine("{");
         var enclosingKeys = ManagedTrimRootPolicy.CollectEnclosingNestedRootKeys(
             ManagedTrimRootPolicy.EnumerateKeys(collection.Types));
+        var attributeBuffer = new StringBuilder();
         for (int i = 0; i < collection.Types.Count; i++)
         {
             AndroidManagedTypeRoot root = collection.Types[i];
@@ -42,7 +43,14 @@ internal static class AndroidManagedTrimRoots
             for (int r = 0; r < root.Reasons.Count; r++)
                 reasons[r] = root.Reasons[r].Source;
             bool hasNested = enclosingKeys.Contains(root.AssemblyName + "\0" + root.TypeName);
-            ManagedTrimRootPolicy.AppendDynamicDependencyAttributes(source, root.AssemblyName, root.TypeName, reasons, hasNested);
+            attributeBuffer.Clear();
+            ManagedTrimRootPolicy.AppendDynamicDependencyAttributes(
+                attributeBuffer,
+                root.AssemblyName,
+                root.TypeName,
+                reasons,
+                hasNested);
+            AppendNormalizedDynamicDependencyLines(source, attributeBuffer.ToString());
         }
         source.AppendLine("    internal static void Preserve()");
         source.AppendLine("    {");
@@ -64,6 +72,31 @@ internal static class AndroidManagedTrimRoots
         source.AppendLine("    }");
         source.AppendLine("}");
         return source.ToString();
+    }
+
+    /// <summary>
+    /// Normalizes <c>[DynamicDependency]</c> attributes emitted for .NET 11 ILLink / ILC:
+    /// omits <c>DynamicallyAccessedMemberTypes.None</c> (which triggers IL2037 in .NET 11 ILLink
+    /// when <c>ILLinkTreatWarningsAsErrors=true</c>) and converts nested type separators from CLR
+    /// <c>+</c> (<c>\u002B</c>) to doc-comment <c>.</c> (the syntax parsed by both ILLink and
+    /// NativeAOT ILCompiler <c>DocumentationSignatureParser</c>, avoiding IL2036), while
+    /// <c>RuntimeTypeRegistry.ConfigureGenerated</c> keeps CLR <c>+</c> syntax for runtime
+    /// <c>Type.GetType</c>.
+    /// </summary>
+    private static void AppendNormalizedDynamicDependencyLines(StringBuilder destination, string emitted)
+    {
+        if (string.IsNullOrEmpty(emitted))
+            return;
+        using var reader = new StringReader(emitted);
+        string? line;
+        while ((line = reader.ReadLine()) != null)
+        {
+            if (line.Contains("[DynamicDependency(DynamicallyAccessedMemberTypes.None,", StringComparison.Ordinal))
+                continue;
+            if (line.Contains("[DynamicDependency(", StringComparison.Ordinal))
+                line = line.Replace("\\u002B", ".", StringComparison.Ordinal);
+            destination.AppendLine(line);
+        }
     }
 
     internal static void WriteDescriptor(

@@ -84,7 +84,7 @@ internal static class AndroidToolchainCacheVerifier
 
         if (verifiedBytes != manifest.TotalBytes)
             throw new InvalidDataException("Android toolchain cache byte count does not match its import manifest.");
-        RejectUnexpectedFiles(normalizedCachePath, expectedPaths);
+        RejectUnexpectedFiles(normalizedCachePath, expectedPaths, CollectImportedComponentRoots(manifest));
         return manifest;
     }
 
@@ -95,7 +95,10 @@ internal static class AndroidToolchainCacheVerifier
         var expectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < manifest.Files.Count; i++)
             expectedPaths.Add(NormalizeRelativePath(manifest.Files[i].RelativePath));
-        RejectUnexpectedFiles(Path.TrimEndingDirectorySeparator(Path.GetFullPath(cachePath)), expectedPaths);
+        RejectUnexpectedFiles(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(cachePath)),
+            expectedPaths,
+            CollectImportedComponentRoots(manifest));
     }
 
     private static void ValidateManifestMetadata(string cachePath, AndroidToolchainImportManifest manifest)
@@ -230,7 +233,10 @@ internal static class AndroidToolchainCacheVerifier
             AppendDirectory(directory.Directories[names[i]], result);
     }
 
-    private static void RejectUnexpectedFiles(string cachePath, HashSet<string> expectedPaths)
+    private static void RejectUnexpectedFiles(
+        string cachePath,
+        HashSet<string> expectedPaths,
+        HashSet<string> importedComponentRoots)
     {
         var pending = new Stack<string>();
         pending.Push(cachePath);
@@ -252,12 +258,62 @@ internal static class AndroidToolchainCacheVerifier
                 string relativePath = NormalizeRelativePath(Path.GetRelativePath(cachePath, entry));
                 if (!string.Equals(relativePath, AndroidToolchainBootstrapper.ManifestFileName, StringComparison.OrdinalIgnoreCase) &&
                     !IsAllowedSdkLicenseMetadata(relativePath) &&
+                    !IsAllowedSdkManagerPackageFile(cachePath, relativePath, importedComponentRoots) &&
                     !expectedPaths.Contains(relativePath))
                 {
                     throw new InvalidDataException($"Android toolchain cache contains an undeclared file: {relativePath}");
                 }
             }
         }
+    }
+
+    private static HashSet<string> CollectImportedComponentRoots(AndroidToolchainImportManifest manifest)
+    {
+        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < manifest.Components.Count; i++)
+        {
+            string root = NormalizeRelativePath(manifest.Components[i].SourceRelativePath).TrimEnd('/');
+            if (root.Length > 0)
+                roots.Add(root);
+        }
+        return roots;
+    }
+
+    /// <summary>
+    /// Allows sibling versioned Android SDK packages installed into the cache via <c>sdkmanager</c>
+    /// (for example <c>SDK/platforms/android-37.0</c> or <c>SDK/build-tools/37.0.0</c> added when
+    /// upgrading an existing Unity-imported SDK cache to .NET 11 / API 37). Any file inside an
+    /// imported component root or without an <c>sdkmanager</c>-written <c>package.xml</c> remains
+    /// rejected as cache pollution.
+    /// </summary>
+    private static bool IsAllowedSdkManagerPackageFile(
+        string cachePath,
+        string relativePath,
+        HashSet<string> importedComponentRoots)
+    {
+        if (!relativePath.StartsWith("SDK/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        string[] segments = relativePath.Split('/');
+        if (segments.Length < 4)
+            return false;
+        string category = segments[1];
+        if (!string.Equals(category, "platforms", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(category, "build-tools", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(category, "cmdline-tools", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(category, "ndk", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        string packageRootRelative = "SDK/" + category + "/" + segments[2];
+        if (importedComponentRoots.Contains(packageRootRelative))
+            return false;
+        string packageXml = Path.Combine(
+            cachePath,
+            "SDK",
+            category,
+            segments[2],
+            "package.xml");
+        return File.Exists(packageXml);
     }
 
     private static bool IsAllowedSdkLicenseMetadata(string relativePath) =>

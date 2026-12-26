@@ -182,6 +182,8 @@ public static class Program
 
     public static string? AndroidBundletoolPath { get; private set; }
 
+    public static int? AndroidTargetApiOverride { get; private set; }
+
     public static string? HarmonyOSProjectRoot { get; private set; }
 
     public static string? PlatformToolchainInstallPlatform { get; private set; }
@@ -416,6 +418,14 @@ public static class Program
 
         (["--android-bundletool"], (args) => AndroidBundletoolPath = args[0], 1,
             "Overrides the bundletool jar for Android toolchain resolution"),
+
+        (["--android-target-api"], (args) =>
+        {
+            if (!int.TryParse(args[0], out int api) || api < 24)
+                throw new Exception("--android-target-api requires an integer API level >= 24.");
+            AndroidTargetApiOverride = api;
+        }, 1,
+            "Overrides the target Android API level for --resolve-android-toolchain (default: 37)"),
 
         (["--harmonyos-project-root"], (args) => HarmonyOSProjectRoot = args[0], 1,
             "Selects the project root used by HarmonyOS Bundle import and SDK resolution"),
@@ -1293,6 +1303,7 @@ public static class Program
                 ? settings.AndroidToolchainCacheRoot
                 : AndroidToolchainImportDestination,
             LockFilePath = AndroidToolchainResolveLockPath,
+            TargetApi = AndroidTargetApiOverride ?? 37,
         };
         var progress = new ConsoleResolveProgress();
         AndroidToolchainSnapshot snapshot = new AndroidToolchainResolver()

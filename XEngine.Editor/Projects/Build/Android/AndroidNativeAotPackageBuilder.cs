@@ -594,7 +594,8 @@ internal sealed class AndroidNativeAotPackageBuilder(IAndroidToolchainProcessRun
 
     internal static string FindAndroidJar(string androidSdkRoot, int targetSdkVersion)
     {
-        string candidate = Path.Combine(androidSdkRoot, "platforms", $"android-{targetSdkVersion}", "android.jar");
+        (_, string platformDir) = AndroidToolchainResolver.ResolvePlatformDirectory(androidSdkRoot, targetSdkVersion);
+        string candidate = Path.Combine(platformDir, "android.jar");
         if (!File.Exists(candidate))
             throw new FileNotFoundException($"Android platform jar for API {targetSdkVersion} was not found.", candidate);
         return candidate;

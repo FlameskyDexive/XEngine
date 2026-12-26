@@ -132,7 +132,7 @@ internal sealed class AndroidPlayerProjectOptions
     public int VersionCode { get; init; } = 1;
     public string VersionName { get; init; } = "1.0";
     public int MinSdkVersion { get; init; } = 24;
-    public int TargetSdkVersion { get; init; } = 36;
+    public int TargetSdkVersion { get; init; } = 37;
     public AndroidScreenOrientation ScreenOrientation { get; init; } = AndroidScreenOrientation.Unspecified;
     public bool ResizableActivity { get; init; } = true;
     public IReadOnlyList<string> AdditionalPermissions { get; init; } = Array.Empty<string>();
@@ -489,14 +489,13 @@ internal static partial class AndroidPlayerProjectGenerator
                 <ApplicationVersion>{options.VersionCode.ToString(CultureInfo.InvariantCulture)}</ApplicationVersion>
                 <ApplicationDisplayVersion>{Xml(options.VersionName)}</ApplicationDisplayVersion>
                 <SupportedOSPlatformVersion>{options.MinSdkVersion.ToString(CultureInfo.InvariantCulture)}</SupportedOSPlatformVersion>
-                <AndroidSdkPlatformVersion>android-{options.TargetSdkVersion.ToString(CultureInfo.InvariantCulture)}</AndroidSdkPlatformVersion>
+                <AndroidSdkPlatformVersion>{FormatSdkPlatformVersion(options.TargetSdkVersion)}</AndroidSdkPlatformVersion>
                 <AndroidUseLatestPlatformSdk>false</AndroidUseLatestPlatformSdk>
                 <AndroidPackageFormat>{packageFormat}</AndroidPackageFormat>
                 <XEngineManagedStrippingMode>{options.ManagedStripping}</XEngineManagedStrippingMode>
                 {publishTrimmed}
                 {trimMode}
                 {trimWarningPolicy}
-                <RunAOTCompilation>false</RunAOTCompilation>
                 <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
                 <AndroidUseDebugRuntime>false</AndroidUseDebugRuntime>
                 <InvariantGlobalization Condition="'$(Configuration)' != 'Debug'">true</InvariantGlobalization>
@@ -506,6 +505,11 @@ internal static partial class AndroidPlayerProjectGenerator
                 <UseSystemResourceKeys>true</UseSystemResourceKeys>
                 <DebuggerSupport Condition="'$(Configuration)' != 'Debug'">false</DebuggerSupport>
                 <AndroidStoreUncompressedFileExtensions>.xenginepak;.bundle;.bytes;.xshaderpack</AndroidStoreUncompressedFileExtensions>
+                <!-- Microsoft.Android 37.x BuildArchive's default System.IO.Compression path rewrites
+                     Windows aapt2 backslash asset entries using CompressionLevel.Optimal, silently
+                     compressing seekable .xenginepak/.bundle/.bytes payloads. LibZipSharp preserves
+                     Store (uncompressed) storage while normalizing path separators. -->
+                <_AndroidUseLibZipSharp Condition="$([MSBuild]::IsOSPlatform('Windows'))">true</_AndroidUseLibZipSharp>
                 {ridProperty}
               </PropertyGroup>
               <PropertyGroup Condition="'$(Configuration)' == 'Release'">
@@ -532,6 +536,11 @@ internal static partial class AndroidPlayerProjectGenerator
             </Project>
             """;
     }
+
+    internal static string FormatSdkPlatformVersion(int targetSdkVersion) =>
+        targetSdkVersion >= 37
+            ? $"android-{targetSdkVersion.ToString(CultureInfo.InvariantCulture)}.0"
+            : $"android-{targetSdkVersion.ToString(CultureInfo.InvariantCulture)}";
 
     private static string CreateManifest(
         AndroidPlayerProjectOptions options,
@@ -1954,8 +1963,8 @@ internal static partial class AndroidPlayerProjectGenerator
         string toolchainNote = HasToolchainDirectories(options)
             ? $"""
                The JDK, Android SDK and NDK directories of the exporting machine are wired in
-               `{ToolchainPropsRelativePath}` (JDK 17 or newer is required). Each one applies only while that
-               directory still exists; on another machine install the SDK, NDK and JDK 17+ and pass
+               `{ToolchainPropsRelativePath}` (JDK 21 or newer is required). Each one applies only while that
+               directory still exists; on another machine install the SDK, NDK and JDK 21+ and pass
                `-p:JavaSdkDirectory=... -p:AndroidSdkDirectory=... -p:AndroidNdkDirectory=...`.
 
 

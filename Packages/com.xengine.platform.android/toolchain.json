@@ -7,26 +7,26 @@
     {
       "id": "jdk",
       "kind": "archive",
-      "version": "temurin-17.0.13+11",
+      "version": "temurin-21.0.13.1+2",
       "optional": false,
       "sources": [
-        { "kind": "vendor", "url": "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_x64_windows_hotspot_17.0.13_11.zip", "sha256": "6b64255e1bd690b09a135d44ac6b0d6bd4490728a8bad81904941d2789d394c0" }
+        { "kind": "vendor", "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip", "sha256": "bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2" }
       ],
-      "layout": "jdk/temurin-17.0.13+11",
+      "layout": "jdk/temurin-21.0.13.1+2",
       "stripRootSegments": 1,
       "verify": "bin/java.exe",
       "env": { "JAVA_HOME": "{componentRoot}" },
       "hosts": {
         "osx-arm64": {
           "sources": [
-            { "kind": "vendor", "url": "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_aarch64_mac_hotspot_17.0.13_11.tar.gz", "sha256": "d8b2f77f755d06e81a540834c5be22ed86f3c8a51a20396606c074303f8f9e2d" }
+            { "kind": "vendor", "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz", "sha256": "48067f2b7c958ed104a9d8a5749be7d25220b0a356b4d2d1bcfaab3e16ad0b14" }
           ],
           "stripRootSegments": 1,
           "verify": "Contents/Home/bin/java"
         },
         "osx-x64": {
           "sources": [
-            { "kind": "vendor", "url": "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_x64_mac_hotspot_17.0.13_11.tar.gz", "sha256": "840535070200a944a6b582d258ee84608bd25c9f2b5d1cdddb58dfadb019675a" }
+            { "kind": "vendor", "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.tar.gz", "sha256": "1b5eff1741bb83d32e2e19aade71452bb42e40f047c01d3e178d438304c9a26d" }
           ],
           "stripRootSegments": 1,
           "verify": "Contents/Home/bin/java"
@@ -65,7 +65,7 @@
       "id": "sdk",
       "kind": "sdkmanager",
       "optional": false,
-      "packages": ["platform-tools", "build-tools;35.0.0", "platforms;android-36", "ndk;30.0.16248370"],
+      "packages": ["platform-tools", "build-tools;37.0.0", "platforms;android-37.0", "ndk;30.0.16248370"],
       "layout": "sdk",
       "verify": "platform-tools/adb.exe",
       "hosts": {

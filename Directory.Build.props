@@ -7,10 +7,10 @@
 
     <!-- Android-target Runtime payload builds must not overwrite the desktop project.assets.json
          consumed by the Editor/test build. The caller may place this cache under the project Temp. -->
-    <AndroidIntermediateRoot Condition="('$(IsAndroidTarget)' == 'true' OR $(RuntimeIdentifier.StartsWith('android-'))) AND '$(AndroidIntermediateRoot)' == ''">$(RepoRoot)Build\AndroidIntermediate\</AndroidIntermediateRoot>
-    <BaseIntermediateOutputPath Condition="'$(IsAndroidTarget)' == 'true' OR $(RuntimeIdentifier.StartsWith('android-'))">$(AndroidIntermediateRoot)$(MSBuildProjectName)\</BaseIntermediateOutputPath>
-    <MSBuildProjectExtensionsPath Condition="'$(IsAndroidTarget)' == 'true' OR $(RuntimeIdentifier.StartsWith('android-'))">$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
-    <DefaultItemExcludes Condition="'$(IsAndroidTarget)' == 'true' OR $(RuntimeIdentifier.StartsWith('android-'))">$(DefaultItemExcludes);$(MSBuildProjectDirectory)\obj\**</DefaultItemExcludes>
+    <AndroidIntermediateRoot Condition="('$(IsAndroidTarget)' == 'true' OR $(RuntimeIdentifier.StartsWith('android-')) OR $(RuntimeIdentifier.StartsWith('linux-bionic-'))) AND '$(AndroidIntermediateRoot)' == ''">$(RepoRoot)Build\AndroidIntermediate\</AndroidIntermediateRoot>
+    <BaseIntermediateOutputPath Condition="'$(IsAndroidTarget)' == 'true' OR $(RuntimeIdentifier.StartsWith('android-')) OR $(RuntimeIdentifier.StartsWith('linux-bionic-'))">$(AndroidIntermediateRoot)$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath Condition="'$(IsAndroidTarget)' == 'true' OR $(RuntimeIdentifier.StartsWith('android-')) OR $(RuntimeIdentifier.StartsWith('linux-bionic-'))">$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
+    <DefaultItemExcludes Condition="'$(IsAndroidTarget)' == 'true' OR $(RuntimeIdentifier.StartsWith('android-')) OR $(RuntimeIdentifier.StartsWith('linux-bionic-'))">$(DefaultItemExcludes);$(MSBuildProjectDirectory)\obj\**</DefaultItemExcludes>
 
     <!-- iOS-target Runtime payload builds must not overwrite the desktop project.assets.json or
          collide with simulator/device builds. The player pipeline supplies a build-local root. -->

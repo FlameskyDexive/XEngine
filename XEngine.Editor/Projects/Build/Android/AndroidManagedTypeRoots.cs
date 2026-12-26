@@ -44,8 +44,12 @@ internal static class AndroidManagedTypeRootCollector
     private static readonly HashSet<string> s_echoSourceExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".asset",
+        ".mat",
+        ".pipeline",
         ".prefab",
+        ".renderer",
         ".scene",
+        ".volumeprofile",
     };
 
     internal static AndroidManagedTypeRootCollection Collect(
@@ -187,7 +191,8 @@ internal static class AndroidManagedTypeRootCollector
         HashSet<string> allowedAssemblies,
         Dictionary<string, TypeRootBuilder> builders)
     {
-        Type? resolved = RuntimeUtils.ResolveType(assemblyQualifiedName);
+        Type? resolved = RuntimeUtils.ResolveType(assemblyQualifiedName)
+            ?? ResolveMovedTypeByFullName(assemblyQualifiedName, allowedAssemblies);
         if (resolved == null)
         {
             throw new InvalidDataException(
@@ -195,6 +200,36 @@ internal static class AndroidManagedTypeRootCollector
         }
 
         AddType(resolved, reason, allowedAssemblies, builders, includeSerializedFieldTypes: true);
+    }
+
+    /// <summary>
+    /// Echo's deserializer falls back to searching loaded assemblies by full type name when a
+    /// legacy asset still names a renamed assembly (for example <c>XEngine.Game</c> after a
+    /// project adopted <c>&lt;Project&gt;.Game</c>). Mirror that fallback strictly across the
+    /// allowed Android closure using exact full-name lookup (never loose simple-name matching).
+    /// </summary>
+    private static Type? ResolveMovedTypeByFullName(
+        string assemblyQualifiedName,
+        HashSet<string> allowedAssemblies)
+    {
+        int comma = assemblyQualifiedName.IndexOf(',');
+        if (comma <= 0)
+            return null;
+        string fullTypeName = assemblyQualifiedName[..comma].Trim();
+        if (fullTypeName.Length == 0 || fullTypeName.Contains('['))
+            return null;
+
+        Assembly[] loaded = AppDomain.CurrentDomain.GetAssemblies();
+        for (int i = 0; i < loaded.Length; i++)
+        {
+            string? asmName = loaded[i].GetName().Name;
+            if (string.IsNullOrWhiteSpace(asmName) || !allowedAssemblies.Contains(asmName))
+                continue;
+            Type? match = loaded[i].GetType(fullTypeName, throwOnError: false);
+            if (match != null)
+                return match;
+        }
+        return null;
     }
 
     private static void AddType(

@@ -85,7 +85,7 @@ public class AndroidBuildProfile : PlatformBuildProfile
     public int MinSdkVersion = 24;
 
     /// <summary>Compile/target Android API level.</summary>
-    public int TargetSdkVersion = 36;
+    public int TargetSdkVersion = 37;
 
     /// <summary>Requested screen orientation for the generated Android Activity.</summary>
     public AndroidScreenOrientation ScreenOrientation = AndroidScreenOrientation.Unspecified;
@@ -628,7 +628,7 @@ public class AndroidBuildProfile : PlatformBuildProfile
         ApplicationId = "com.xengine.game";
         VersionCode = 1;
         MinSdkVersion = 24;
-        TargetSdkVersion = 36;
+        TargetSdkVersion = 37;
         MaxPackageSizeMiB = 0;
         MaxManagedSizeMiB = 0;
         MaxNativeSizeMiB = 0;

@@ -61,8 +61,10 @@ internal static class AndroidNativeSymbolArchive
             for (int index = 0; index < package.Entries.Count; index++)
             {
                 ZipArchiveEntry entry = package.Entries[index];
-                if (entry.FullName.StartsWith(prefix, StringComparison.Ordinal) &&
-                    entry.FullName.EndsWith(".so", StringComparison.OrdinalIgnoreCase))
+                string normalized = entry.FullName.Replace('\\', '/');
+                if (normalized.StartsWith(prefix, StringComparison.Ordinal) &&
+                    normalized.EndsWith(".so", StringComparison.OrdinalIgnoreCase) &&
+                    !IsManagedAssemblyStoreLibrary(normalized))
                 {
                     packageEntries.Add(entry);
                 }
@@ -221,13 +223,14 @@ internal static class AndroidNativeSymbolArchive
             for (int index = 0; index < package.Entries.Count; index++)
             {
                 ZipArchiveEntry entry = package.Entries[index];
-                if (!entry.FullName.StartsWith(prefix, StringComparison.Ordinal) ||
-                    !entry.FullName.EndsWith(".so", StringComparison.OrdinalIgnoreCase))
+                string packagePath = entry.FullName.Replace('\\', '/');
+                if (!packagePath.StartsWith(prefix, StringComparison.Ordinal) ||
+                    !packagePath.EndsWith(".so", StringComparison.OrdinalIgnoreCase) ||
+                    IsManagedAssemblyStoreLibrary(packagePath))
                 {
                     continue;
                 }
 
-                string packagePath = entry.FullName.Replace('\\', '/');
                 _ = GetAbiAndFileName(packagePath, prefix);
                 byte[] contents = ReadEntryBytes(entry);
                 using var stream = new MemoryStream(contents, writable: false);
@@ -326,13 +329,14 @@ internal static class AndroidNativeSymbolArchive
         for (int index = 0; index < package.Entries.Count; index++)
         {
             ZipArchiveEntry entry = package.Entries[index];
-            if (!entry.FullName.StartsWith(prefix, StringComparison.Ordinal) ||
-                !entry.FullName.EndsWith(".so", StringComparison.OrdinalIgnoreCase))
+            string packagePath = entry.FullName.Replace('\\', '/');
+            if (!packagePath.StartsWith(prefix, StringComparison.Ordinal) ||
+                !packagePath.EndsWith(".so", StringComparison.OrdinalIgnoreCase) ||
+                IsManagedAssemblyStoreLibrary(packagePath))
             {
                 continue;
             }
 
-            string packagePath = entry.FullName.Replace('\\', '/');
             _ = GetAbiAndFileName(packagePath, prefix);
             byte[] contents = ReadEntryBytes(entry);
             using var stream = new MemoryStream(contents, writable: false);
@@ -360,6 +364,22 @@ internal static class AndroidNativeSymbolArchive
             "app_shared_libraries",
             entry.Abi,
             debugFileName);
+    }
+
+    /// <summary>
+    /// Managed assembly-store containers (<c>libassembly-store.so</c>, <c>libassemblies.*.so</c>,
+    /// and wrapped <c>lib_*.dll.so</c>) carry managed IL/R2R payloads rather than native code;
+    /// their debug symbols are archived as managed <c>.pdb</c> files and Microsoft.Android does
+    /// not emit <c>.dbg.so</c> companions or run native strip on them.
+    /// </summary>
+    internal static bool IsManagedAssemblyStoreLibrary(string packagePath)
+    {
+        string fileName = Path.GetFileName(packagePath);
+        return string.Equals(fileName, "libassembly-store.so", StringComparison.OrdinalIgnoreCase) ||
+            (fileName.StartsWith("libassemblies.", StringComparison.OrdinalIgnoreCase) &&
+             fileName.EndsWith(".so", StringComparison.OrdinalIgnoreCase)) ||
+            (fileName.StartsWith("lib_", StringComparison.OrdinalIgnoreCase) &&
+             fileName.EndsWith(".dll.so", StringComparison.OrdinalIgnoreCase));
     }
 
     private static (string Abi, string FileName) GetAbiAndFileName(string packagePath, string prefix)
