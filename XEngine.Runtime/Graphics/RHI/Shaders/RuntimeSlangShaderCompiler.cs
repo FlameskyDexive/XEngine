@@ -67,6 +67,34 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
         && (source.Contains("RayQuery", StringComparison.Ordinal)
             || source.Contains("RaytracingAccelerationStructure", StringComparison.Ordinal));
 
+    private static bool HasKeywordOrDefine(ShaderCompileRequest request, string name)
+    {
+        if (request.Keywords != null && request.Keywords.TryGetValue(name, out bool enabled) && enabled)
+            return true;
+        if (request.ExtraDefines != null)
+        {
+            for (int i = 0; i < request.ExtraDefines.Count; i++)
+            {
+                string def = request.ExtraDefines[i];
+                if (string.Equals(def, name, StringComparison.Ordinal)
+                    || (def.StartsWith(name, StringComparison.Ordinal) && def.Length > name.Length && def[name.Length] == '='))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    internal static bool RequiresRayQuery(ShaderCompileRequest request)
+    {
+        if (request.RequiresRayQuery || HasKeywordOrDefine(request, "XENGINE_RT_HARDWARE"))
+            return true;
+        if (HasKeywordOrDefine(request, "XENGINE_RT_COMPUTE"))
+            return false;
+        return ContainsRayQuerySyntax(request.ComputeSource)
+            || ContainsRayQuerySyntax(request.FragmentSource)
+            || ContainsRayQuerySyntax(request.VertexSource);
+    }
+
     /// <summary>
     /// Returns the artifact identity for a backend and platform environment. Metal's Slang
     /// language profile remains <c>metal</c>; these artifact names additionally partition its
@@ -165,10 +193,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
     {
         try
         {
-            bool requiresRayQuery = request.RequiresRayQuery
-                || ContainsRayQuerySyntax(request.ComputeSource)
-                || ContainsRayQuerySyntax(request.FragmentSource)
-                || ContainsRayQuerySyntax(request.VertexSource);
+            bool requiresRayQuery = RequiresRayQuery(request);
             (Session logicalSession, Session? emitSession, int compileId) =
                 AcquireSessions(request.TargetBackend, request.TargetEnvironment, requiresRayQuery);
             bool isD3D11 = request.TargetBackend == GraphicsBackend.Direct3D11;

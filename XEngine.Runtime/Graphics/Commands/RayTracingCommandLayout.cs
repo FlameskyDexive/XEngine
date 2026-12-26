@@ -27,9 +27,14 @@ internal static class RayTracingCommandLayout
                 _ = objects[ReadU16(stream, ref pos)];
                 return true;
             case CommandOpcode.BuildBottomLevelAS:
+                _ = objects[ReadU16(stream, ref pos)];
+                _ = objects[ReadU16(stream, ref pos)];
+                pos += 1; // isUpdate flag
+                return true;
             case CommandOpcode.BuildTopLevelAS:
                 _ = objects[ReadU16(stream, ref pos)];
                 _ = objects[ReadU16(stream, ref pos)];
+                _ = objects[ReadU16(stream, ref pos)]; // optional GraphicsAccelerationStructure[] blasRefs
                 pos += 1; // isUpdate flag
                 return true;
             case CommandOpcode.SetAccelerationStructure:
@@ -38,6 +43,21 @@ internal static class RayTracingCommandLayout
                 return true;
             default:
                 return false;
+        }
+    }
+
+    internal static void ResolveInstanceBlasHandles(
+        RHI.RayTracingInstanceDesc[] instances,
+        GraphicsAccelerationStructure[]? blasRefs)
+    {
+        if (blasRefs == null)
+            return;
+        int count = Math.Min(instances.Length, blasRefs.Length);
+        for (int i = 0; i < count; i++)
+        {
+            GraphicsAccelerationStructure? blas = blasRefs[i];
+            if (blas != null)
+                instances[i].BlasHandle = blas.Handle;
         }
     }
 

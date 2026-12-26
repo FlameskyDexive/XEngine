@@ -40,21 +40,25 @@ public sealed class GraphicsAccelerationStructure : IDisposable
     internal GraphicsAccelerationStructure(
         AccelerationStructureLevel level,
         AccelerationStructureBuildFlags buildFlags,
-        bool submitCreate)
+        bool submitCreate,
+        IGraphicsDevice? ownerDevice = null)
     {
         if (!Enum.IsDefined(level))
             throw new ArgumentOutOfRangeException(nameof(level), level, null);
 
         Level = level;
         BuildFlags = buildFlags;
-        _ownerDevice = Graphics.Device;
+        _ownerDevice = ownerDevice ?? Graphics.Device;
         Handle = 0;
 
         if (submitCreate && _ownerDevice != null)
         {
             using var cmd = Graphics.GetCommandBuffer("GraphicsAccelerationStructure.Create");
             cmd.EncodeCreateAccelerationStructure(this);
-            Graphics.Submit(cmd);
+            if (ReferenceEquals(_ownerDevice, Graphics.Device))
+                Graphics.Submit(cmd);
+            else
+                _ownerDevice.Execute(cmd, wait: false);
         }
     }
 
@@ -64,12 +68,21 @@ public sealed class GraphicsAccelerationStructure : IDisposable
             return;
         IsDisposed = true;
 
-        if (Graphics.Device == null || !ReferenceEquals(_ownerDevice, Graphics.Device))
+        if (_ownerDevice == null)
             return;
 
-        using var cmd = Graphics.GetCommandBuffer("GraphicsAccelerationStructure.Dispose");
-        cmd.EncodeDisposeAccelerationStructure(this);
-        Graphics.Submit(cmd);
+        if (ReferenceEquals(_ownerDevice, Graphics.Device))
+        {
+            using var cmd = Graphics.GetCommandBuffer("GraphicsAccelerationStructure.Dispose");
+            cmd.EncodeDisposeAccelerationStructure(this);
+            Graphics.Submit(cmd);
+        }
+        else if (Handle != 0)
+        {
+            using var cmd = Graphics.GetCommandBuffer();
+            cmd.EncodeDisposeAccelerationStructure(this);
+            _ownerDevice.Execute(cmd, wait: false);
+        }
     }
 
     public override string ToString() => $"{Level}AS({Handle})";

@@ -24,6 +24,7 @@ public static class ShaderLibrary
     public const string RenderingLayers = "ShaderLibrary/RenderingLayers";
     public const string BakedGI = "ShaderLibrary/BakedGI";
     public const string HeightFog = "ShaderLibrary/HeightFog";
+    public const string UnifiedRayTracing = "ShaderLibrary/UnifiedRayTracing";
 
     /// <summary>GLSL forward-lit stack (Standard / Terrain / Grass OpenGL path).</summary>
     public static readonly string[] ForwardLitGlslIncludes =

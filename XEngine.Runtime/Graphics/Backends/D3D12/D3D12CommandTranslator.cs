@@ -967,8 +967,10 @@ internal sealed unsafe class D3D12CommandTranslator
                 {
                     var tlas = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
                     var instances = (RayTracingInstanceDesc[])objects[ReadU16(stream, ref pos)]!;
+                    var blasRefs = objects[ReadU16(stream, ref pos)] as GraphicsAccelerationStructure[];
                     bool isUpdate = ReadU8(stream, ref pos) != 0;
                     if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
+                    RayTracingCommandLayout.ResolveInstanceBlasHandles(instances, blasRefs);
                     D3D12RayTracing.BuildTopLevel(
                         _device, list, tlas, instances, isUpdate, _submissionTransientResources!);
                     break;

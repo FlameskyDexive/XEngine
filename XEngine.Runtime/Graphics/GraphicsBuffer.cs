@@ -42,20 +42,37 @@ public class GraphicsBuffer : IDisposable
         Graphics.Submit(cmd);
     }
 
+    internal GraphicsBuffer(BufferType type, uint sizeInBytes, uint elementStride, RHI.IGraphicsDevice? ownerDevice)
+    {
+        if (type == BufferType.Count)
+            throw new ArgumentOutOfRangeException(nameof(type), type, null);
+
+        OriginalType = type;
+        ElementStride = elementStride;
+        _ownerDevice = ownerDevice;
+        SizeInBytes = sizeInBytes;
+        Handle = 0;
+    }
+
     public void Dispose()
     {
         if (IsDisposed)
             return;
         IsDisposed = true;
-        if (!ReferenceEquals(_ownerDevice, Graphics.Device))
+        if (_ownerDevice == null)
             return;
-
-        // Queue the GL delete so it runs after any encoded use of this buffer that
-        // hasn't executed yet. Sync submit makes it immediate; render-thread mode
-        // makes it deferred but still ordered.
-        using var cmd = Graphics.GetCommandBuffer("GraphicsBuffer.Dispose");
-        cmd.EncodeDisposeBuffer(this);
-        Graphics.Submit(cmd);
+        if (ReferenceEquals(_ownerDevice, Graphics.Device))
+        {
+            using var cmd = Graphics.GetCommandBuffer("GraphicsBuffer.Dispose");
+            cmd.EncodeDisposeBuffer(this);
+            Graphics.Submit(cmd);
+        }
+        else if (Handle != 0)
+        {
+            using var cmd = Graphics.GetCommandBuffer();
+            cmd.EncodeDisposeBuffer(this);
+            _ownerDevice.Execute(cmd, wait: false);
+        }
     }
 
     public override string ToString()

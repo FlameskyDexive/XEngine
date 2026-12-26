@@ -766,14 +766,29 @@ public sealed class CommandBuffer : IDisposable
         GraphicsAccelerationStructure tlas,
         RHI.RayTracingInstanceDesc[] instances,
         bool isUpdate = false)
+        => BuildTopLevelAS(tlas, instances, blasRefs: null, isUpdate);
+
+    /// <summary>
+    /// Builds or updates a top-level acceleration structure (TLAS), resolving each instance's
+    /// <see cref="RHI.RayTracingInstanceDesc.BlasHandle"/> from <paramref name="blasRefs"/> at
+    /// translate time so BLAS creation and TLAS build may be recorded in the same command buffer.
+    /// </summary>
+    internal void BuildTopLevelAS(
+        GraphicsAccelerationStructure tlas,
+        RHI.RayTracingInstanceDesc[] instances,
+        GraphicsAccelerationStructure[]? blasRefs,
+        bool isUpdate = false)
     {
         ArgumentNullException.ThrowIfNull(tlas);
         ArgumentNullException.ThrowIfNull(instances);
         if (tlas.Level != RHI.AccelerationStructureLevel.TopLevel)
             throw new ArgumentException("Expected a TopLevel acceleration structure.", nameof(tlas));
+        if (blasRefs != null && blasRefs.Length != instances.Length)
+            throw new ArgumentException("blasRefs length must match instances length.", nameof(blasRefs));
         WriteHeader(CommandOpcode.BuildTopLevelAS);
         Write(PushObject(tlas));
         Write(PushObject(instances));
+        Write(PushObject(blasRefs));
         Write(isUpdate ? (byte)1 : (byte)0);
     }
 

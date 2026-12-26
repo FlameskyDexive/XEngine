@@ -1048,8 +1048,10 @@ internal sealed unsafe class VulkanCommandTranslator
                 {
                     var tlas = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
                     var instances = (RayTracingInstanceDesc[])objects[ReadU16(stream, ref pos)]!;
+                    var blasRefs = objects[ReadU16(stream, ref pos)] as GraphicsAccelerationStructure[];
                     bool isUpdate = ReadU8(stream, ref pos) != 0;
                     if (FrameDebugger.NoteLeafGpuOpAndShouldSkip(fdScope)) break;
+                    RayTracingCommandLayout.ResolveInstanceBlasHandles(instances, blasRefs);
                     EndRenderPassIfNeeded(vkCmd);
                     _tempRetiredAccelStructs.Clear();
                     VulkanRayTracing.BuildTopLevel(

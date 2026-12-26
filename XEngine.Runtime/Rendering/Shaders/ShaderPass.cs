@@ -541,7 +541,9 @@ public sealed class ShaderPass
             return CompileHlslBytecodeUncached(backend, keywordID, keywords, request);
 
         string compilerIdentity = RuntimeSlangShaderCompiler.CompilerIdentity;
-        string targetProfile = RuntimeSlangShaderCompiler.GetTargetProfile(backend);
+        string targetProfile = RuntimeSlangShaderCompiler.GetTargetProfile(
+            backend,
+            RuntimeSlangShaderCompiler.RequiresRayQuery(request));
         ShaderArtifactStore? editorStore = EditorArtifactStore;
         if (editorStore != null)
         {

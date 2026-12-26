@@ -360,7 +360,9 @@ internal sealed unsafe partial class MetalCommandTranslator
                     {
                         var tlas = (GraphicsAccelerationStructure)objects[ReadU16(stream, ref pos)]!;
                         var instances = (RayTracingInstanceDesc[])objects[ReadU16(stream, ref pos)]!;
+                        var blasRefs = objects[ReadU16(stream, ref pos)] as GraphicsAccelerationStructure[];
                         bool isUpdate = ReadU8(stream, ref pos) != 0;
+                        RayTracingCommandLayout.ResolveInstanceBlasHandles(instances, blasRefs);
                         EndPass();
                         EndCompute();
                         MetalRayTracing.BuildTopLevel(_device, _commandBuffer, tlas, instances, isUpdate, _rtTransientBuffers);
