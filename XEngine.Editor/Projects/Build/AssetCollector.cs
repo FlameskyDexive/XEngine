@@ -316,7 +316,10 @@ public static class AssetCollector
 
         if (!importerCache.TryGetValue(entry.ImporterType, out bool editorOnly))
         {
-            editorOnly = EditorRegistries.CreateImporterByName(entry.ImporterType)?.IsEditorOnlyAsset ?? false;
+            Importers.AssetImporter? importer = EditorRegistries.CreateImporterByName(entry.ImporterType);
+            if (importer == null && string.Equals(entry.ImporterType, nameof(Importers.DefaultImporter), StringComparison.Ordinal))
+                importer = new Importers.DefaultImporter();
+            editorOnly = importer?.IsEditorOnlyAsset ?? false;
             importerCache[entry.ImporterType] = editorOnly;
         }
         return editorOnly;

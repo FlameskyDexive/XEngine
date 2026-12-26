@@ -529,6 +529,9 @@ internal static class AndroidNativeAotManagedPlayerSource
 
                         try
                         {
+            #if !XENGINE_ANDROID
+                            XEngine.Runtime.Debug.OnLog += ForwardLog;
+            #endif
                             Application.ConfigureRuntimePlatform(ApplicationRuntimePlatform.Android);
                             Application.ConfigurePlatformPaths(
                                 filesDir,
@@ -555,7 +558,6 @@ internal static class AndroidNativeAotManagedPlayerSource
                                 new Guid("{{defaultSceneGuid}}"),
                                 [{{managedAssemblyNames}}]);
                             game.InitializePlatformHost({{label}}, 1, 1);
-                            XEngine.Runtime.Debug.OnLog += ForwardLog;
                         }
                         catch
                         {
@@ -772,7 +774,9 @@ internal static class AndroidNativeAotManagedPlayerSource
                         if (_disposed)
                             return;
                         _disposed = true;
+            #if !XENGINE_ANDROID
                         XEngine.Runtime.Debug.OnLog -= ForwardLog;
+            #endif
                         try
                         {
                             _platformServicesRegistration?.Dispose();

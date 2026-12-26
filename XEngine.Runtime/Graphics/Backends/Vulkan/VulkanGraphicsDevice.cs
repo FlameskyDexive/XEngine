@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 
 using Silk.NET.Core;
@@ -877,9 +876,15 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         PublishTimestampFrame(_currentFrame);
         PublishOcclusionResults(_currentFrame);
 
+        // Android's AOSP libvulkan WSI (especially API 28-29 / emulators) logs a per-frame
+        // warning whenever vkAcquireNextImageKHR receives a non-infinite timeout.
+        ulong acquireTimeout = RuntimeUtils.IsAndroid() || Application.RuntimePlatform == ApplicationRuntimePlatform.Android
+            ? ulong.MaxValue
+            : GpuWaitTimeoutNanoseconds;
+
         waitStart = System.Diagnostics.Stopwatch.GetTimestamp();
         Result acquire = _khrSwapchain!.AcquireNextImage(
-            _device, _swapchain, GpuWaitTimeoutNanoseconds, _imageAvailable[_currentFrame], default, ref _currentImageIndex);
+            _device, _swapchain, acquireTimeout, _imageAvailable[_currentFrame], default, ref _currentImageIndex);
         LastSwapchainAcquireMs = System.Diagnostics.Stopwatch.GetElapsedTime(waitStart).TotalMilliseconds;
         ThrowIfDeviceLost(acquire, "vkAcquireNextImageKHR");
 
@@ -887,7 +892,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         {
             RecreateSwapchain();
             acquire = _khrSwapchain.AcquireNextImage(
-                _device, _swapchain, GpuWaitTimeoutNanoseconds, _imageAvailable[_currentFrame], default, ref _currentImageIndex);
+                _device, _swapchain, acquireTimeout, _imageAvailable[_currentFrame], default, ref _currentImageIndex);
             ThrowIfDeviceLost(acquire, "vkAcquireNextImageKHR(retry)");
         }
 
@@ -4117,7 +4122,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
     {
         string identity = _capabilities.Baseline == null
             ? "unknown"
-            : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            : Convert.ToHexString(PortableSha256.HashData(Encoding.UTF8.GetBytes(
                 _capabilities.Baseline.ToStableLogString())))[..16].ToLowerInvariant();
         string directory = Path.Combine(Application.NoBackupDataPath, "PipelineCache");
         _pipelineCachePath = Path.Combine(directory, $"vulkan-{identity}.bin");

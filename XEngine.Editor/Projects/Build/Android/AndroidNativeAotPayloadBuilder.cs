@@ -73,6 +73,8 @@ internal sealed class AndroidNativeAotPayloadBuilder(IAndroidToolchainProcessRun
             "-p:TargetTriple=" + targetTriple,
             "-p:SysRoot=" + sysroot,
             "-p:LinkerFlavor=lld",
+            "-p:UseSharedCompilation=false",
+            "-nr:false",
             "--nologo",
         ];
 

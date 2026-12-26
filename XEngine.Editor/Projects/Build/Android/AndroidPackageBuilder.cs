@@ -208,6 +208,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
         "-p:AndroidCreateProguardMappingFile=" + (IsReleaseConfiguration(configuration) ? "true" : "false"),
         "-p:AndroidR8IgnoreWarnings=false",
         "-p:EmbedAssembliesIntoApk=true",
+        "-p:UseSharedCompilation=false",
         "--nologo",
         "-nr:false",
         "-v:minimal",

@@ -6,7 +6,6 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -160,7 +159,7 @@ public sealed class MaterializingAssetStreamProvider : IAssetStreamProvider
                 source.CopyTo(output);
                 if (output.Length != descriptor.Bytes)
                     throw new InvalidDataException($"Packaged asset size mismatch: {descriptor.Path}");
-                string hash = Convert.ToHexString(SHA256.HashData(output.GetBuffer().AsSpan(0, (int)output.Length)));
+                string hash = Convert.ToHexString(PortableSha256.HashData(output.GetBuffer().AsSpan(0, (int)output.Length)));
                 if (!string.Equals(hash, descriptor.Sha256, StringComparison.Ordinal))
                     throw new InvalidDataException($"Packaged asset hash mismatch: {descriptor.Path}");
                 output.Position = 0;
@@ -189,7 +188,7 @@ public sealed class MaterializingAssetStreamProvider : IAssetStreamProvider
             byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
             try
             {
-                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                var hash = PortableSha256.Incremental.Create();
                 long budgetTicks = 4L * Stopwatch.Frequency / 1000L;
                 long sliceStart = Stopwatch.GetTimestamp();
                 while (true)

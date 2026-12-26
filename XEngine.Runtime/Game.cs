@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Net;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text.Json;
 
 using Echo.Logging;
@@ -426,7 +425,7 @@ public abstract class Game
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, $"frame-{_captureFrameIndex:000000}.png");
         PngEncoder.Write(path, pixels, options.Width, options.Height);
-        _captureFrameHashes.Add(Convert.ToHexString(SHA256.HashData(pixels)).ToLowerInvariant());
+        _captureFrameHashes.Add(Convert.ToHexString(PortableSha256.HashData(pixels)).ToLowerInvariant());
         _captureFrameIndex++;
         if (_captureFrameIndex >= options.Frames)
             Window.Stop();
@@ -477,7 +476,7 @@ public abstract class Game
         if (string.IsNullOrWhiteSpace(path)) return null;
         string absolute = Path.GetFullPath(path);
         return File.Exists(absolute)
-            ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(absolute))).ToLowerInvariant()
+            ? Convert.ToHexString(PortableSha256.HashData(File.ReadAllBytes(absolute))).ToLowerInvariant()
             : null;
     }
 

@@ -26,8 +26,6 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowInsets;
-import android.window.OnBackInvokedCallback;
-import android.window.OnBackInvokedDispatcher;
 
 import com.xengine.android.XEngineNativeBridge;
 
@@ -297,24 +295,36 @@ public final class MainActivity extends Activity implements
         if (Build.VERSION.SDK_INT < 33) {
             return;
         }
-        OnBackInvokedCallback callback = new OnBackInvokedCallback() {
-            @Override
-            public void onBackInvoked() {
-                handleSystemBack();
-            }
-        };
-        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-            OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-            callback);
-        backInvokedCallback = callback;
+        backInvokedCallback = Api33BackSupport.register(this);
     }
 
     private void unregisterBackCallback() {
         if (Build.VERSION.SDK_INT < 33 || backInvokedCallback == null) {
             return;
         }
-        getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((OnBackInvokedCallback) backInvokedCallback);
+        Api33BackSupport.unregister(this, backInvokedCallback);
         backInvokedCallback = null;
+    }
+
+    /** Isolated API 33+ helper so ART on API 24-32 never verifies OnBackInvokedCallback on MainActivity. */
+    private static final class Api33BackSupport {
+        static Object register(final MainActivity activity) {
+            android.window.OnBackInvokedCallback callback = new android.window.OnBackInvokedCallback() {
+                @Override
+                public void onBackInvoked() {
+                    activity.handleSystemBack();
+                }
+            };
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                callback);
+            return callback;
+        }
+
+        static void unregister(MainActivity activity, Object callback) {
+            activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                (android.window.OnBackInvokedCallback) callback);
+        }
     }
 
     private void configureEdgeToEdge() {

@@ -86,6 +86,24 @@ internal static class AndroidRuntimePayloadBuilder
             return null;
 
         string fullEditorDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(editorDirectory));
+        string? resolved = ResolvePrebuiltPayloadForRid(fullEditorDir, runtimeIdentifier);
+        if (resolved != null)
+            return resolved;
+
+        // Release editors stage payloads/android/android-{arm64,x64}, whose pure-IL Vulkan-only
+        // managed closure is identical for workload-free NativeAOT (linux-bionic-{arm64,x64}) and
+        // accepted directly by AndroidManagedDependencyCollector.
+        string? fallbackRid = runtimeIdentifier switch
+        {
+            "linux-bionic-arm64" => "android-arm64",
+            "linux-bionic-x64" => "android-x64",
+            _ => null,
+        };
+        return fallbackRid != null ? ResolvePrebuiltPayloadForRid(fullEditorDir, fallbackRid) : null;
+    }
+
+    private static string? ResolvePrebuiltPayloadForRid(string fullEditorDir, string runtimeIdentifier)
+    {
         string direct = Path.Combine(fullEditorDir, PrebuiltPayloadSubdir, AndroidPayloadSubdir, runtimeIdentifier);
         if (HasPayloadFiles(direct))
             return direct;

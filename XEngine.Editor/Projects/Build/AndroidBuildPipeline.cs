@@ -458,7 +458,22 @@ public class AndroidBuildPipeline : BuildPipeline
                 throw new IOException($"Android output directory became non-empty during build: {outputDirectory}");
             Directory.Delete(outputDirectory, recursive: false);
         }
-        Directory.Move(stagingDirectory, outputDirectory);
+
+        // On Windows, transient antivirus/build-tool handles inside the staging tree can briefly
+        // block Directory.Move with UnauthorizedAccessException / IOException right after signing.
+        const int maxAttempts = 12;
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Directory.Move(stagingDirectory, outputDirectory);
+                return;
+            }
+            catch (Exception ex) when (attempt < maxAttempts && (ex is UnauthorizedAccessException or IOException))
+            {
+                Thread.Sleep(250 * attempt);
+            }
+        }
     }
 
     private static void TryDeleteStaging(string path)

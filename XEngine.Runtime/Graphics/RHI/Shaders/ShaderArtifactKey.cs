@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text;
 
 namespace XEngine.Runtime.RHI.Shaders;
@@ -52,7 +51,7 @@ public readonly record struct ShaderArtifactKey
             WriteComputeStage(writer, request);
         }
 
-        return FromBytes(SHA256.HashData(stream.GetBuffer().AsSpan(0, checked((int)stream.Length))));
+        return FromBytes(PortableSha256.HashData(stream.GetBuffer().AsSpan(0, checked((int)stream.Length))));
     }
 
     public static string ComputeSourceHash(ShaderCompileRequest request)
@@ -69,7 +68,7 @@ public readonly record struct ShaderArtifactKey
             WriteComputeStage(writer, request);
         }
 
-        return Convert.ToHexString(SHA256.HashData(stream.GetBuffer().AsSpan(0, checked((int)stream.Length))));
+        return Convert.ToHexString(PortableSha256.HashData(stream.GetBuffer().AsSpan(0, checked((int)stream.Length))));
     }
 
     // Leave graphics-only keys intact. Older compute entries did not identify the
@@ -85,7 +84,7 @@ public readonly record struct ShaderArtifactKey
     internal static string ComputeDependencyHash(string source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(NormalizeSource(source))));
+        return Convert.ToHexString(PortableSha256.HashData(Encoding.UTF8.GetBytes(NormalizeSource(source))));
     }
 
     public static ShaderArtifactKey Parse(string value)

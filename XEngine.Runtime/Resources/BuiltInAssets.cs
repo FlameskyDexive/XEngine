@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Security.Cryptography;
 using System.Text;
 
 using XEngine.Runtime.Resources;
@@ -38,7 +37,7 @@ public static class BuiltInAssets
     /// </summary>
     public static Guid DeterministicGuid(string path)
     {
-        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(path));
+        byte[] hash = PortableSha256.HashData(Encoding.UTF8.GetBytes(path));
         // Set version bits to indicate this is a name-based UUID (version 5-like)
         hash[6] = (byte)((hash[6] & 0x0F) | 0x50);
         hash[8] = (byte)((hash[8] & 0x3F) | 0x80);

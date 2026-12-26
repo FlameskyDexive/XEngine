@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Security.Cryptography;
 
 using XEngine.Async;
 using XEngine.Runtime.Rendering;
@@ -108,7 +107,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
         byte[] combined = new byte[parentBytes.Length + nameBytes.Length];
         parentBytes.CopyTo(combined, 0);
         nameBytes.CopyTo(combined, parentBytes.Length);
-        byte[] hash = SHA256.HashData(combined);
+        byte[] hash = PortableSha256.HashData(combined);
         return new Guid(hash.AsSpan(0, 16));
     }
 

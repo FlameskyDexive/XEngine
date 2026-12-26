@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text;
 
 namespace XEngine.Runtime.RHI.Shaders;
@@ -232,7 +231,7 @@ internal static class ShaderArtifactCodec
             WriteArtifact(writer, artifact);
 
         ReadOnlySpan<byte> payloadBytes = payload.GetBuffer().AsSpan(0, checked((int)payload.Length));
-        byte[] digest = SHA256.HashData(payloadBytes);
+        byte[] digest = PortableSha256.HashData(payloadBytes);
         using var envelope = new BinaryWriter(destination, Encoding.UTF8, leaveOpen: true);
         envelope.Write(Magic);
         envelope.Write(SchemaVersion);
@@ -251,7 +250,7 @@ internal static class ShaderArtifactCodec
             throw new InvalidDataException("Shader artifact schema version is unsupported.");
 
         byte[] storedKey = ReadExact(reader, ShaderArtifactKey.ByteLength);
-        if (!CryptographicOperations.FixedTimeEquals(storedKey, expectedKey.ToBytes()))
+        if (!PortableSha256.FixedTimeEquals(storedKey, expectedKey.ToBytes()))
             throw new InvalidDataException("Shader artifact key does not match its content address.");
 
         int payloadLength = reader.ReadInt32();
@@ -262,8 +261,8 @@ internal static class ShaderArtifactCodec
         if (source.Position != source.Length)
             throw new InvalidDataException("Shader artifact contains trailing data.");
 
-        byte[] actualDigest = SHA256.HashData(payload);
-        if (!CryptographicOperations.FixedTimeEquals(storedDigest, actualDigest))
+        byte[] actualDigest = PortableSha256.HashData(payload);
+        if (!PortableSha256.FixedTimeEquals(storedDigest, actualDigest))
             throw new InvalidDataException("Shader artifact checksum does not match.");
 
         using var payloadStream = new MemoryStream(payload, writable: false);
@@ -291,7 +290,7 @@ internal static class ShaderArtifactCodec
             throw new InvalidDataException("Shader artifact schema version is unsupported.");
 
         byte[] storedKey = ReadExact(reader, ShaderArtifactKey.ByteLength);
-        if (!CryptographicOperations.FixedTimeEquals(storedKey, expectedKey.ToBytes()))
+        if (!PortableSha256.FixedTimeEquals(storedKey, expectedKey.ToBytes()))
             throw new InvalidDataException("Shader artifact key does not match its content address.");
 
         int payloadLength = reader.ReadInt32();
@@ -299,7 +298,7 @@ internal static class ShaderArtifactCodec
             throw new InvalidDataException("Shader artifact payload length is invalid.");
 
         long payloadStart = source.Position;
-        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var hash = PortableSha256.Incremental.Create();
         Span<byte> buffer = stackalloc byte[16 * 1024];
         int remaining = payloadLength;
         while (remaining > 0)
@@ -318,7 +317,7 @@ internal static class ShaderArtifactCodec
         byte[] storedDigest = ReadExact(reader, DigestLength);
         if (source.Position != source.Length)
             throw new InvalidDataException("Shader artifact contains trailing data.");
-        if (!CryptographicOperations.FixedTimeEquals(storedDigest, actualDigest))
+        if (!PortableSha256.FixedTimeEquals(storedDigest, actualDigest))
             throw new InvalidDataException("Shader artifact checksum does not match.");
 
         source.Position = payloadStart;

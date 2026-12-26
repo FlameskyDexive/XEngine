@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
-using System.Security.Cryptography;
 
 namespace XEngine.Runtime.RHI.Shaders;
 
@@ -31,18 +30,14 @@ public sealed class ShaderArtifactCatalog
     private const int MaximumKeysPerAsset = 65_536;
 
     // When false, Read() skips the SHA-256 catalog payload checksum. The checksum is
-    // computed at build time (Write) and verified on read to detect catalog corruption.
-    // Platforms without a native OpenSSL/libcrypto backend (HarmonyOS ships no libcrypto)
-    // set this to false because System.Security.Cryptography.SHA256 statically depends on
-    // libcrypto and aborts the process on first use when it is unavailable. The HAP is
-    // already signature-verified at install time, so skipping the in-process checksum is
-    // acceptable on such platforms.
+    // computed at build time (Write) and verified on read via PortableSha256 (which has no
+    // native OpenSSL/libcrypto dependency). Callers on signed-package platforms may still
+    // set this to false to avoid hashing large catalogs during startup.
     private static bool s_verifyChecksumOnRead = true;
 
     /// <summary>
     /// Controls whether <see cref="Read"/> verifies the catalog payload SHA-256 checksum.
-    /// Defaults to <c>true</c>. Set to <c>false</c> on platforms without an OpenSSL
-    /// backend (e.g. HarmonyOS) before loading catalogs.
+    /// Defaults to <c>true</c>.
     /// </summary>
     public static bool VerifyChecksumOnRead
     {
@@ -185,7 +180,7 @@ public sealed class ShaderArtifactCatalog
         }
 
         ReadOnlySpan<byte> payloadBytes = payload.GetBuffer().AsSpan(0, checked((int)payload.Length));
-        byte[] digest = SHA256.HashData(payloadBytes);
+        byte[] digest = PortableSha256.HashData(payloadBytes);
         using var output = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
         output.Write(Magic);
         output.Write(_stableEntries.Count == 0 ? LegacySchemaVersion : CurrentSchemaVersion);
@@ -220,7 +215,7 @@ public sealed class ShaderArtifactCatalog
             // produced by the build pipeline and the HAP is install-signed, so the payload
             // is trusted.
         }
-        else if (!CryptographicOperations.FixedTimeEquals(expectedDigest, SHA256.HashData(payload)))
+        else if (!PortableSha256.FixedTimeEquals(expectedDigest, PortableSha256.HashData(payload)))
         {
             throw new InvalidDataException("Shader artifact catalog checksum is invalid.");
         }

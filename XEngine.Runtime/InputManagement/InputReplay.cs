@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using XEngine.Vector;
@@ -69,7 +68,7 @@ public sealed class InputReplay
             parsed.Add(value);
             previousFrame = value.Frame;
         }
-        string hash = Convert.ToHexString(SHA256.HashData(sourceBytes)).ToLowerInvariant();
+        string hash = Convert.ToHexString(PortableSha256.HashData(sourceBytes)).ToLowerInvariant();
         return new InputReplay(parsed, hash);
     }
 
@@ -77,7 +76,7 @@ public sealed class InputReplay
     public static string ComputeHash(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        return Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+        return Convert.ToHexString(PortableSha256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
     }
 
     public void Reset() => _next = 0;

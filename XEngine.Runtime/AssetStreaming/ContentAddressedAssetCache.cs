@@ -4,7 +4,6 @@
 using System;
 using System.Buffers;
 using System.IO;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -55,15 +54,15 @@ public static class ContentAddressedAssetCache
                     $"Asset '{normalizedPath}' is missing from {provider.Description}.");
             long bytes = 0;
             string actualHash;
-            using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            var hash = PortableSha256.Incremental.Create();
+            await using (var output = new FileStream(
+                temporary,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                128 * 1024,
+                FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
-                await using var output = new FileStream(
-                    temporary,
-                    FileMode.CreateNew,
-                    FileAccess.Write,
-                    FileShare.None,
-                    128 * 1024,
-                    FileOptions.Asynchronous | FileOptions.SequentialScan);
                 byte[] buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
                 try
                 {
@@ -72,7 +71,7 @@ public static class ContentAddressedAssetCache
                         int read = await input.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
                         if (read == 0)
                             break;
-                        hash.AppendData(buffer, 0, read);
+                        hash.AppendData(buffer.AsSpan(0, read));
                         await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
                         bytes += read;
                     }
@@ -83,8 +82,8 @@ public static class ContentAddressedAssetCache
                 {
                     ArrayPool<byte>.Shared.Return(buffer);
                 }
-                actualHash = Convert.ToHexString(hash.GetHashAndReset());
             }
+            actualHash = Convert.ToHexString(hash.GetHashAndReset());
 
             if (!string.Equals(actualHash, expectedHash, StringComparison.Ordinal))
             {
@@ -141,6 +140,6 @@ public static class ContentAddressedAssetCache
             FileShare.Read,
             128 * 1024,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
-        return Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+        return Convert.ToHexString(await PortableSha256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
     }
 }

@@ -478,7 +478,7 @@ public sealed class FontAsset : EngineObject
         SystemCjkFontPaths(
             System.OperatingSystem.IsWindows(),
             System.OperatingSystem.IsMacOS(),
-            System.OperatingSystem.IsAndroid(),
+            RuntimeUtils.IsAndroid() || Application.RuntimePlatform == ApplicationRuntimePlatform.Android,
             RuntimeUtils.IsHarmonyOS());
 
     /// <summary>
