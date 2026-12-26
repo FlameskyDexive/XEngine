@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define XENGINE_ANDROID_PLAYER_ABI_VERSION 1u
+#define XENGINE_ANDROID_PLAYER_ABI_VERSION 2u
 
 typedef struct xengine_android_player xengine_android_player;
 
@@ -59,6 +59,15 @@ typedef int32_t (*xengine_android_set_preferred_orientation_fn)(
     int32_t packed_orientation,
     void* context);
 
+typedef int32_t (*xengine_android_set_soft_keyboard_fn)(
+    int32_t visible,
+    int32_t android_input_type,
+    void* context);
+
+typedef int32_t (*xengine_android_set_target_frame_rate_fn)(
+    int32_t target_fps,
+    void* context);
+
 typedef struct xengine_android_player_create_args {
     uint32_t abi_version;
     const char* files_dir_utf8;
@@ -73,6 +82,8 @@ typedef struct xengine_android_player_create_args {
     xengine_android_read_shader_package_fn read_shader_package;
     xengine_android_set_keep_screen_on_fn set_keep_screen_on;
     xengine_android_set_preferred_orientation_fn set_preferred_orientation;
+    xengine_android_set_soft_keyboard_fn set_soft_keyboard;
+    xengine_android_set_target_frame_rate_fn set_target_frame_rate;
 } xengine_android_player_create_args;
 
 uint32_t xengine_android_player_abi_version(void);
@@ -107,6 +118,11 @@ void xengine_android_player_touch_history(
     float pressure,
     int64_t event_time_ms);
 int32_t xengine_android_player_key(xengine_android_player* player, int32_t android_key_code, int32_t pressed);
+int32_t xengine_android_player_hardware_char(xengine_android_player* player, int32_t unicode_char, int32_t pressed);
+void xengine_android_player_text_commit(xengine_android_player* player, const char* text_utf8);
+void xengine_android_player_text_composing(xengine_android_player* player, const char* text_utf8, int32_t cursor_position);
+void xengine_android_player_text_delete(xengine_android_player* player, int32_t before_length, int32_t after_length);
+void xengine_android_player_text_selection(xengine_android_player* player, int32_t start, int32_t length);
 int32_t xengine_android_player_back(xengine_android_player* player);
 int32_t xengine_android_player_gamepad_connected(xengine_android_player* player, int32_t device_id, int32_t connected);
 int32_t xengine_android_player_gamepad_button(xengine_android_player* player, int32_t device_id, int32_t key_code, int32_t pressed);

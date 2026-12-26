@@ -17,15 +17,21 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.util.Log;
 import android.view.Choreographer;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
 
 import com.xengine.android.XEngineNativeBridge;
 
@@ -36,7 +42,8 @@ public final class MainActivity extends Activity implements
     SurfaceHolder.Callback,
     Choreographer.FrameCallback,
     AudioManager.OnAudioFocusChangeListener,
-    InputManager.InputDeviceListener {
+    InputManager.InputDeviceListener,
+    XEngineNativeBridge.HostUiCallbacks {
 
     private static final String LOG_TAG = "XEngine";
     private static final String BUILD_ID_INTENT_EXTRA = "xengine.build-id";
@@ -47,6 +54,9 @@ public final class MainActivity extends Activity implements
     private static final int TOUCH_CANCEL = 3;
 
     private XEngineSurfaceView surfaceView;
+    private Surface activeSurface;
+    private volatile int currentAndroidInputType = InputType.TYPE_CLASS_TEXT;
+    private int lastRequestedFrameRate;
     private boolean playerCreated;
     private boolean resumed;
     private boolean framePosted;
@@ -73,6 +83,7 @@ public final class MainActivity extends Activity implements
         String cachePath = cacheDir != null ? cacheDir.getAbsolutePath() : "";
         String noBackupPath = noBackupDir != null ? noBackupDir.getAbsolutePath() : filesPath;
 
+        XEngineNativeBridge.setHostUiCallbacks(this);
         playerCreated = XEngineNativeBridge.nativeCreate(
             this, getAssets(), filesPath, cachePath, noBackupPath);
         if (!playerCreated) {
@@ -140,6 +151,8 @@ public final class MainActivity extends Activity implements
             XEngineNativeBridge.nativeDestroy();
             playerCreated = false;
         }
+        XEngineNativeBridge.setHostUiCallbacks(null);
+        activeSurface = null;
         super.onDestroy();
     }
 
@@ -148,10 +161,14 @@ public final class MainActivity extends Activity implements
         if (!playerCreated || holder == null || holder.getSurface() == null) {
             return;
         }
+        activeSurface = holder.getSurface();
         int width = surfaceView != null ? Math.max(1, surfaceView.getWidth()) : 1;
         int height = surfaceView != null ? Math.max(1, surfaceView.getHeight()) : 1;
         XEngineNativeBridge.nativeUpdateInputViewSize(width, height);
-        XEngineNativeBridge.nativeAttachSurface(holder.getSurface(), width, height);
+        XEngineNativeBridge.nativeAttachSurface(activeSurface, width, height);
+        if (lastRequestedFrameRate > 0) {
+            applyTargetFrameRateToSurface(activeSurface, lastRequestedFrameRate);
+        }
         if (resumed) {
             scheduleFrame();
         }
@@ -171,6 +188,7 @@ public final class MainActivity extends Activity implements
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         stopFrames();
+        activeSurface = null;
         if (playerCreated) {
             XEngineNativeBridge.nativeDetachSurface();
         }
@@ -198,6 +216,10 @@ public final class MainActivity extends Activity implements
             int action = event.getAction();
             if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) {
                 boolean pressed = action == KeyEvent.ACTION_DOWN;
+                int unicodeChar = event.getUnicodeChar();
+                if (unicodeChar > 0 && XEngineNativeBridge.nativeHardwareChar(unicodeChar, pressed)) {
+                    return true;
+                }
                 if (isGamepadSource(event.getSource()) &&
                     XEngineNativeBridge.nativeGamepadButton(event.getDeviceId(), event.getKeyCode(), pressed)) {
                     return true;
@@ -256,6 +278,49 @@ public final class MainActivity extends Activity implements
     public void onInputDeviceChanged(int deviceId) {
         if (playerCreated && isGamepadDevice(deviceId)) {
             XEngineNativeBridge.nativeGamepadConnected(deviceId, true);
+        }
+    }
+
+    @Override
+    public void applySoftKeyboard(boolean visible, int androidInputType) {
+        currentAndroidInputType = androidInputType != 0 ? androidInputType : InputType.TYPE_CLASS_TEXT;
+        if (surfaceView == null) {
+            return;
+        }
+        InputMethodManager manager = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (manager == null) {
+            return;
+        }
+        if (visible) {
+            surfaceView.requestFocus();
+            manager.restartInput(surfaceView);
+            manager.showSoftInput(surfaceView, InputMethodManager.SHOW_IMPLICIT);
+        } else if (surfaceView.getWindowToken() != null) {
+            manager.hideSoftInputFromWindow(surfaceView.getWindowToken(), 0);
+        }
+    }
+
+    @Override
+    public void applyTargetFrameRate(int targetFps) {
+        lastRequestedFrameRate = Math.max(0, targetFps);
+        applyTargetFrameRateToSurface(activeSurface, lastRequestedFrameRate);
+    }
+
+    private static void applyTargetFrameRateToSurface(Surface surface, int targetFps) {
+        if (Build.VERSION.SDK_INT < 30 || surface == null || !surface.isValid()) {
+            return;
+        }
+        Api30SurfaceFrameRate.apply(surface, targetFps);
+    }
+
+    /** Isolated API 30+ helper so ART on API 24-29 never verifies Surface.setFrameRate on MainActivity. */
+    private static final class Api30SurfaceFrameRate {
+        static void apply(Surface surface, int targetFps) {
+            try {
+                float rate = targetFps > 0 ? (float) targetFps : 0f;
+                surface.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -526,6 +591,25 @@ public final class MainActivity extends Activity implements
         }
 
         @Override
+        public boolean onCheckIsTextEditor() {
+            return true;
+        }
+
+        @Override
+        public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+            if (outAttrs == null) {
+                return null;
+            }
+            int inputType = currentAndroidInputType;
+            if (inputType == 0) {
+                inputType = InputType.TYPE_CLASS_TEXT;
+            }
+            outAttrs.inputType = inputType;
+            outAttrs.imeOptions = EditorInfo.IME_ACTION_DONE;
+            return new XEngineInputConnection(this);
+        }
+
+        @Override
         public boolean onTouchEvent(MotionEvent e) {
             if (!playerCreated || e == null) {
                 return false;
@@ -585,6 +669,44 @@ public final class MainActivity extends Activity implements
                 default:
                     return super.onTouchEvent(e);
             }
+        }
+    }
+
+    private final class XEngineInputConnection extends BaseInputConnection {
+        XEngineInputConnection(View targetView) {
+            super(targetView, true);
+        }
+
+        @Override
+        public boolean commitText(CharSequence text, int newCursorPosition) {
+            if (playerCreated) {
+                XEngineNativeBridge.nativeTextCommit(text != null ? text.toString() : "");
+            }
+            return true;
+        }
+
+        @Override
+        public boolean setComposingText(CharSequence text, int newCursorPosition) {
+            if (playerCreated) {
+                XEngineNativeBridge.nativeTextComposing(text != null ? text.toString() : "", newCursorPosition);
+            }
+            return true;
+        }
+
+        @Override
+        public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+            if (playerCreated) {
+                XEngineNativeBridge.nativeTextDelete(beforeLength, afterLength);
+            }
+            return true;
+        }
+
+        @Override
+        public boolean setSelection(int start, int end) {
+            if (playerCreated) {
+                XEngineNativeBridge.nativeTextSelection(start, end - start);
+            }
+            return true;
         }
     }
 }

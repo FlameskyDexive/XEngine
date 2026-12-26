@@ -15,12 +15,24 @@ import java.io.InputStream;
 
 /** Fixed-package JNI bridge consumed by libxengine_host.so regardless of ApplicationId. */
 public final class XEngineNativeBridge {
+    /** Callbacks implemented by the host Activity to handle UI-thread IME and frame-rate hints. */
+    public interface HostUiCallbacks {
+        void applySoftKeyboard(boolean visible, int androidInputType);
+        void applyTargetFrameRate(int targetFps);
+    }
+
+    private static volatile HostUiCallbacks hostUiCallbacks;
+
     static {
         System.loadLibrary("xengine_player");
         System.loadLibrary("xengine_host");
     }
 
     private XEngineNativeBridge() {}
+
+    public static void setHostUiCallbacks(HostUiCallbacks callbacks) {
+        hostUiCallbacks = callbacks;
+    }
 
     public static native boolean nativeCreate(
         Activity activity,
@@ -42,6 +54,11 @@ public final class XEngineNativeBridge {
     public static native void nativeTouchHistory(
         int pointerId, float x, float y, float pressure, long eventTimeMs);
     public static native boolean nativeKey(int keyCode, boolean pressed);
+    public static native boolean nativeHardwareChar(int unicodeChar, boolean pressed);
+    public static native void nativeTextCommit(String text);
+    public static native void nativeTextComposing(String text, int cursorPosition);
+    public static native void nativeTextDelete(int beforeLength, int afterLength);
+    public static native void nativeTextSelection(int start, int length);
     public static native boolean nativeBack();
     public static native boolean nativeGamepadConnected(int deviceId, boolean connected);
     public static native boolean nativeGamepadButton(int deviceId, int keyCode, boolean pressed);
@@ -147,6 +164,34 @@ public final class XEngineNativeBridge {
             @Override
             public void run() {
                 activity.setRequestedOrientation(androidOrientation);
+            }
+        });
+    }
+
+    /** Invoked from libxengine_host.so to show or hide the Android soft keyboard on the UI thread. */
+    public static void applySoftKeyboard(final Activity activity, final boolean visible, final int androidInputType) {
+        final HostUiCallbacks callbacks = hostUiCallbacks;
+        if (activity == null || callbacks == null) {
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                callbacks.applySoftKeyboard(visible, androidInputType);
+            }
+        });
+    }
+
+    /** Invoked from libxengine_host.so to apply an API 30+ Surface.setFrameRate hint on the UI thread. */
+    public static void applyTargetFrameRate(final Activity activity, final int targetFps) {
+        final HostUiCallbacks callbacks = hostUiCallbacks;
+        if (activity == null || callbacks == null) {
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                callbacks.applyTargetFrameRate(targetFps);
             }
         });
     }

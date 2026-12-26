@@ -41,6 +41,11 @@ enum class CommandType {
     Touch,
     TouchHistory,
     Key,
+    HardwareChar,
+    TextCommit,
+    TextComposing,
+    TextDelete,
+    TextSelection,
     Back,
     GamepadConnected,
     GamepadButton,
@@ -82,6 +87,8 @@ struct HostState {
     jmethodID read_shader_method = nullptr;
     jmethodID keep_screen_on_method = nullptr;
     jmethodID preferred_orientation_method = nullptr;
+    jmethodID soft_keyboard_method = nullptr;
+    jmethodID target_frame_rate_method = nullptr;
 
     std::mutex mutex;
     std::condition_variable cv;
@@ -329,6 +336,43 @@ int32_t SetPreferredOrientationCallback(int32_t packed_orientation, void* /*cont
     return 0;
 }
 
+int32_t SetSoftKeyboardCallback(int32_t visible, int32_t android_input_type, void* /*context*/)
+{
+    JNIEnv* env = g_host.worker_env;
+    if (env == nullptr || g_host.bridge_class == nullptr || g_host.soft_keyboard_method == nullptr || g_host.activity_ref == nullptr)
+        return -1;
+
+    env->CallStaticVoidMethod(
+        g_host.bridge_class,
+        g_host.soft_keyboard_method,
+        g_host.activity_ref,
+        visible != 0 ? JNI_TRUE : JNI_FALSE,
+        static_cast<jint>(android_input_type));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return -1;
+    }
+    return 0;
+}
+
+int32_t SetTargetFrameRateCallback(int32_t target_fps, void* /*context*/)
+{
+    JNIEnv* env = g_host.worker_env;
+    if (env == nullptr || g_host.bridge_class == nullptr || g_host.target_frame_rate_method == nullptr || g_host.activity_ref == nullptr)
+        return -1;
+
+    env->CallStaticVoidMethod(
+        g_host.bridge_class,
+        g_host.target_frame_rate_method,
+        g_host.activity_ref,
+        static_cast<jint>(target_fps));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return -1;
+    }
+    return 0;
+}
+
 std::string JStringToUtf8(JNIEnv* env, jstring value)
 {
     if (value == nullptr)
@@ -386,6 +430,8 @@ int32_t ExecuteCommandOnWorker(const HostCommand& cmd)
             args.read_shader_package = ReadShaderPackageCallback;
             args.set_keep_screen_on = SetKeepScreenOnCallback;
             args.set_preferred_orientation = SetPreferredOrientationCallback;
+            args.set_soft_keyboard = SetSoftKeyboardCallback;
+            args.set_target_frame_rate = SetTargetFrameRateCallback;
             g_host.player = xengine_android_player_create(&args);
             if (g_host.player != nullptr) {
                 __android_log_print(ANDROID_LOG_INFO, kLogTag, "XENGINE_ANDROID_NATIVEAOT_READY abi=%u", abi);
@@ -444,6 +490,26 @@ int32_t ExecuteCommandOnWorker(const HostCommand& cmd)
             if (g_host.player != nullptr)
                 return xengine_android_player_key(g_host.player, cmd.i0, cmd.i1);
             return 0;
+        case CommandType::HardwareChar:
+            if (g_host.player != nullptr)
+                return xengine_android_player_hardware_char(g_host.player, cmd.i0, cmd.i1);
+            return 0;
+        case CommandType::TextCommit:
+            if (g_host.player != nullptr)
+                xengine_android_player_text_commit(g_host.player, cmd.s0.c_str());
+            return 1;
+        case CommandType::TextComposing:
+            if (g_host.player != nullptr)
+                xengine_android_player_text_composing(g_host.player, cmd.s0.c_str(), cmd.i0);
+            return 1;
+        case CommandType::TextDelete:
+            if (g_host.player != nullptr)
+                xengine_android_player_text_delete(g_host.player, cmd.i0, cmd.i1);
+            return 1;
+        case CommandType::TextSelection:
+            if (g_host.player != nullptr)
+                xengine_android_player_text_selection(g_host.player, cmd.i0, cmd.i1);
+            return 1;
         case CommandType::Back:
             if (g_host.player != nullptr)
                 return xengine_android_player_back(g_host.player);
@@ -622,6 +688,10 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/)
         g_host.bridge_class, "applyKeepScreenOn", "(Landroid/app/Activity;Z)V");
     g_host.preferred_orientation_method = env->GetStaticMethodID(
         g_host.bridge_class, "applyPreferredOrientation", "(Landroid/app/Activity;I)V");
+    g_host.soft_keyboard_method = env->GetStaticMethodID(
+        g_host.bridge_class, "applySoftKeyboard", "(Landroid/app/Activity;ZI)V");
+    g_host.target_frame_rate_method = env->GetStaticMethodID(
+        g_host.bridge_class, "applyTargetFrameRate", "(Landroid/app/Activity;I)V");
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
         return JNI_ERR;
@@ -829,6 +899,69 @@ JNIEXPORT jboolean JNICALL Java_com_xengine_android_XEngineNativeBridge_nativeKe
     cmd.i0 = static_cast<int32_t>(key_code);
     cmd.i1 = pressed ? 1 : 0;
     return EnqueueSync(std::move(cmd), /*is_lifecycle=*/false) != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_xengine_android_XEngineNativeBridge_nativeHardwareChar(
+    JNIEnv* /*env*/,
+    jclass /*cls*/,
+    jint unicode_char,
+    jboolean pressed)
+{
+    HostCommand cmd{};
+    cmd.type = CommandType::HardwareChar;
+    cmd.i0 = static_cast<int32_t>(unicode_char);
+    cmd.i1 = pressed ? 1 : 0;
+    return EnqueueSync(std::move(cmd), /*is_lifecycle=*/false) != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_com_xengine_android_XEngineNativeBridge_nativeTextCommit(
+    JNIEnv* env,
+    jclass /*cls*/,
+    jstring text)
+{
+    HostCommand cmd{};
+    cmd.type = CommandType::TextCommit;
+    cmd.s0 = JStringToUtf8(env, text);
+    EnqueueAsync(std::move(cmd), /*is_lifecycle=*/false);
+}
+
+JNIEXPORT void JNICALL Java_com_xengine_android_XEngineNativeBridge_nativeTextComposing(
+    JNIEnv* env,
+    jclass /*cls*/,
+    jstring text,
+    jint cursor_position)
+{
+    HostCommand cmd{};
+    cmd.type = CommandType::TextComposing;
+    cmd.s0 = JStringToUtf8(env, text);
+    cmd.i0 = static_cast<int32_t>(cursor_position);
+    EnqueueAsync(std::move(cmd), /*is_lifecycle=*/false);
+}
+
+JNIEXPORT void JNICALL Java_com_xengine_android_XEngineNativeBridge_nativeTextDelete(
+    JNIEnv* /*env*/,
+    jclass /*cls*/,
+    jint before_length,
+    jint after_length)
+{
+    HostCommand cmd{};
+    cmd.type = CommandType::TextDelete;
+    cmd.i0 = static_cast<int32_t>(before_length);
+    cmd.i1 = static_cast<int32_t>(after_length);
+    EnqueueAsync(std::move(cmd), /*is_lifecycle=*/false);
+}
+
+JNIEXPORT void JNICALL Java_com_xengine_android_XEngineNativeBridge_nativeTextSelection(
+    JNIEnv* /*env*/,
+    jclass /*cls*/,
+    jint start,
+    jint length)
+{
+    HostCommand cmd{};
+    cmd.type = CommandType::TextSelection;
+    cmd.i0 = static_cast<int32_t>(start);
+    cmd.i1 = static_cast<int32_t>(length);
+    EnqueueAsync(std::move(cmd), /*is_lifecycle=*/false);
 }
 
 JNIEXPORT jboolean JNICALL Java_com_xengine_android_XEngineNativeBridge_nativeBack(

@@ -11,7 +11,7 @@ namespace XEngine.Editor.Build.Android;
 /// <summary>Generates the NativeAOT-managed implementation of the stable Android player C ABI.</summary>
 internal static class AndroidNativeAotManagedPlayerSource
 {
-    internal const uint AbiVersion = 1u;
+    internal const uint AbiVersion = 2u;
     internal const string SourceFileName = "AndroidPlayerExports.cs";
 
     internal static string Create(AndroidPlayerProjectOptions options)
@@ -63,6 +63,8 @@ internal static class AndroidNativeAotManagedPlayerSource
                 public delegate* unmanaged[Cdecl]<byte**, long*, void*, int> ReadShaderPackage;
                 public delegate* unmanaged[Cdecl]<int, void*, int> SetKeepScreenOn;
                 public delegate* unmanaged[Cdecl]<int, void*, int> SetPreferredOrientation;
+                public delegate* unmanaged[Cdecl]<int, int, void*, int> SetSoftKeyboard;
+                public delegate* unmanaged[Cdecl]<int, void*, int> SetTargetFrameRate;
             }
 
             internal static unsafe class AndroidPlayerExports
@@ -301,6 +303,82 @@ internal static class AndroidNativeAotManagedPlayerSource
                     }
                 }
 
+                [UnmanagedCallersOnly(EntryPoint = "xengine_android_player_hardware_char", CallConvs = [typeof(CallConvCdecl)])]
+                internal static int HardwareChar(void* player, int unicodeChar, int pressed)
+                {
+                    if (!TryGetState(player, out PlayerState? state))
+                        return 0;
+                    try
+                    {
+                        return state.Host.TypeHardwareKey(unicodeChar, pressed != 0) ? 1 : 0;
+                    }
+                    catch (Exception exception)
+                    {
+                        state.ReportFailure("hardware_char", exception);
+                        return 0;
+                    }
+                }
+
+                [UnmanagedCallersOnly(EntryPoint = "xengine_android_player_text_commit", CallConvs = [typeof(CallConvCdecl)])]
+                internal static void TextCommit(void* player, byte* textUtf8)
+                {
+                    if (!TryGetState(player, out PlayerState? state))
+                        return;
+                    try
+                    {
+                        state.Host.InputHandler.CommitText(ReadUtf8(textUtf8));
+                    }
+                    catch (Exception exception)
+                    {
+                        state.ReportFailure("text_commit", exception);
+                    }
+                }
+
+                [UnmanagedCallersOnly(EntryPoint = "xengine_android_player_text_composing", CallConvs = [typeof(CallConvCdecl)])]
+                internal static void TextComposing(void* player, byte* textUtf8, int cursorPosition)
+                {
+                    if (!TryGetState(player, out PlayerState? state))
+                        return;
+                    try
+                    {
+                        state.Host.InputHandler.SetComposingText(ReadUtf8(textUtf8), cursorPosition);
+                    }
+                    catch (Exception exception)
+                    {
+                        state.ReportFailure("text_composing", exception);
+                    }
+                }
+
+                [UnmanagedCallersOnly(EntryPoint = "xengine_android_player_text_delete", CallConvs = [typeof(CallConvCdecl)])]
+                internal static void TextDelete(void* player, int beforeLength, int afterLength)
+                {
+                    if (!TryGetState(player, out PlayerState? state))
+                        return;
+                    try
+                    {
+                        state.Host.InputHandler.DeleteSurroundingText(beforeLength, afterLength);
+                    }
+                    catch (Exception exception)
+                    {
+                        state.ReportFailure("text_delete", exception);
+                    }
+                }
+
+                [UnmanagedCallersOnly(EntryPoint = "xengine_android_player_text_selection", CallConvs = [typeof(CallConvCdecl)])]
+                internal static void TextSelection(void* player, int start, int length)
+                {
+                    if (!TryGetState(player, out PlayerState? state))
+                        return;
+                    try
+                    {
+                        state.Host.InputHandler.SetSelection(start, length);
+                    }
+                    catch (Exception exception)
+                    {
+                        state.ReportFailure("text_selection", exception);
+                    }
+                }
+
                 [UnmanagedCallersOnly(EntryPoint = "xengine_android_player_back", CallConvs = [typeof(CallConvCdecl)])]
                 internal static int Back(void* player)
                 {
@@ -503,6 +581,8 @@ internal static class AndroidNativeAotManagedPlayerSource
                     private readonly delegate* unmanaged[Cdecl]<byte**, long*, void*, int> _readShaderPackage;
                     private readonly delegate* unmanaged[Cdecl]<int, void*, int> _setKeepScreenOn;
                     private readonly delegate* unmanaged[Cdecl]<int, void*, int> _setPreferredOrientation;
+                    private readonly delegate* unmanaged[Cdecl]<int, int, void*, int> _setSoftKeyboard;
+                    private readonly delegate* unmanaged[Cdecl]<int, void*, int> _setTargetFrameRate;
 
                     private AssetVirtualFileSystem? _assetVfs;
                     private MaterializingAssetStreamProvider? _assetProvider;
@@ -526,6 +606,8 @@ internal static class AndroidNativeAotManagedPlayerSource
                         _readShaderPackage = args->ReadShaderPackage;
                         _setKeepScreenOn = args->SetKeepScreenOn;
                         _setPreferredOrientation = args->SetPreferredOrientation;
+                        _setSoftKeyboard = args->SetSoftKeyboard;
+                        _setTargetFrameRate = args->SetTargetFrameRate;
 
                         try
                         {
@@ -550,9 +632,13 @@ internal static class AndroidNativeAotManagedPlayerSource
                             _platformServicesRegistration = ConfigurePlatformServices();
                             if (_assetProvider != null)
                                 PlayerSettingsLoader.ApplyOrientation(_assetProvider);
+                            else
+                                Screen.SleepTimeout = SleepTimeout.NeverSleep;
 
                             _host = new AndroidPlatformHost(
-                                createVulkanSurface: CreateVulkanSurface);
+                                softKeyboard: SetSoftKeyboardVisible,
+                                createVulkanSurface: CreateVulkanSurface,
+                                setTargetFrameRate: SetTargetFrameRate);
 
                             var game = new XEngineAndroidNativeAotGame(
                                 _assetBackend,
@@ -580,6 +666,21 @@ internal static class AndroidNativeAotManagedPlayerSource
                             (void*)nativeWindow,
                             _context);
                         return (nint)(nuint)result;
+                    }
+
+                    private void SetSoftKeyboardVisible(bool visible)
+                    {
+                        if (_setSoftKeyboard == null)
+                            return;
+                        int inputType = _host?.InputHandler.LastAndroidInputType ?? 0;
+                        _ = _setSoftKeyboard(visible ? 1 : 0, inputType, _context);
+                    }
+
+                    private void SetTargetFrameRate(int targetFps)
+                    {
+                        if (_setTargetFrameRate == null)
+                            return;
+                        _ = _setTargetFrameRate(Math.Max(0, targetFps), _context);
                     }
 
                     private void ForwardLog(string message, DebugStackTrace? _, LogSeverity severity) =>
