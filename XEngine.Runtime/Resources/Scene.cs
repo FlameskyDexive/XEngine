@@ -554,8 +554,22 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     /// the bake. Persisted with the scene (it's a public field) so a bake's settings survive editor
     /// reloads.
     /// </summary>
+    /// <summary>Selects the lightmap baking execution backend (RT-6b).</summary>
+    public enum LightmapBakeBackend : byte
+    {
+        /// <summary>Prefer GPU Unified Ray Tracing when supported; fall back to CPU Photonic otherwise.</summary>
+        Auto = 0,
+        /// <summary>GPU Unified Ray Tracing baker (Hardware RayQuery or GPU Compute SAH BVH).</summary>
+        GpuRayTracing = 1,
+        /// <summary>Legacy CPU multi-threaded Photonic baker.</summary>
+        CpuPhotonic = 2,
+    }
+
     public sealed class LightmapBakeSettings
     {
+        // Execution backend (RT-6b)
+        public LightmapBakeBackend Backend = LightmapBakeBackend.Auto;
+
         // Atlas / resolution
         public int AtlasSize = 1024;
         public float TexelsPerUnit = 20f;

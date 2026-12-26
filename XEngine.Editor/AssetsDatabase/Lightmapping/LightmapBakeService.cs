@@ -13,6 +13,7 @@ using XEngine.Editor.Projects;
 using XEngine.Photonic;
 using XEngine.Runtime;
 using XEngine.Runtime.Rendering;
+using XEngine.Runtime.Rendering.RayTracing;
 using XEngine.Runtime.Resources;
 using XEngine.Vector;
 
@@ -36,6 +37,7 @@ public sealed class LightmapBakeService
     private Scene? _scene;
     private Scene.LightmapBakeSettings _settings = new();
     private int _targetIterations;
+    private GpuBakeSession? _gpuBake;
 
     // TEMP perf diagnostics
     private System.Diagnostics.Stopwatch? _iterTimer;
@@ -43,7 +45,8 @@ public sealed class LightmapBakeService
     private int _lastIterCount;
     private bool _statsReported;
 
-    public bool IsBaking => _job != null;
+    public bool IsBaking => _job != null || _gpuBake != null;
+    public Scene.LightmapBakeBackend ActiveBackend { get; private set; } = Scene.LightmapBakeBackend.CpuPhotonic;
     public float Progress { get; private set; }
     public string Status { get; private set; } = "Idle";
     /// <summary>The scene the in-flight bake belongs to, or null when idle. Only one bake can run at
@@ -133,9 +136,39 @@ public sealed class LightmapBakeService
             if (grp != null && grp.EnabledInHierarchy) _probePositions.AddRange(grp.GetWorldPositions());
         }
 
+        _targetIterations = Math.Max(1, settings.Samples);
+        ActiveBackend = ResolveBackend(settings.Backend);
+
+        if (ActiveBackend == Scene.LightmapBakeBackend.GpuRayTracing)
+        {
+            try
+            {
+                bake.End();
+                _baker = baker; // kept only for atlas metadata until finalize
+                _gpuBake = StartGpuBakeSession(scene, _atlas, _renderers, settings);
+                Progress = 0f;
+                Status = $"GPU Baking ({_gpuBake.Context.ActiveBackend})…";
+                _iterTimer = System.Diagnostics.Stopwatch.StartNew();
+                Runtime.Debug.Log($"[Lightmap GPU] Started unified GPU lightmap bake ({_gpuBake.Context.ActiveBackend}): pages={_atlas.Targets.Length} renderers={_renderers.Count} bounces={settings.Bounces} samples={_targetIterations}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Runtime.Debug.LogWarning($"[Lightmap GPU] Falling back to CPU Photonic baker: {ex.Message}");
+                _gpuBake?.Dispose();
+                _gpuBake = null;
+                ActiveBackend = Scene.LightmapBakeBackend.CpuPhotonic;
+                // Re-start cleanly on CPU below.
+                _baker = null;
+                baker.Dispose();
+                var cpuSettings = settings;
+                cpuSettings.Backend = Scene.LightmapBakeBackend.CpuPhotonic;
+                return Start(scene, cpuSettings);
+            }
+        }
+
         bake.End();
         _baker = baker;
-        _targetIterations = Math.Max(1, settings.Samples);
         _job = baker.Start();
         Progress = 0f;
         Status = "Baking…";
@@ -148,9 +181,32 @@ public sealed class LightmapBakeService
         return true;
     }
 
+    /// <summary>Resolves <see cref="Scene.LightmapBakeBackend.Auto"/> to GPU Ray Tracing when supported.</summary>
+    public static Scene.LightmapBakeBackend ResolveBackend(Scene.LightmapBakeBackend requested)
+    {
+        if (requested == Scene.LightmapBakeBackend.CpuPhotonic)
+            return Scene.LightmapBakeBackend.CpuPhotonic;
+
+        bool gpuAvailable = Graphics.Device != null
+            && GpuLightmapBaker.SupportsBufferReadback(Graphics.Device)
+            && RayTracingContext.IsBackendSupported(RayTracingBackend.Auto, Graphics.Device);
+
+        if (gpuAvailable)
+            return Scene.LightmapBakeBackend.GpuRayTracing;
+
+        if (requested == Scene.LightmapBakeBackend.GpuRayTracing)
+            Runtime.Debug.LogWarning("[Lightmap] GPU Ray Tracing backend requested but unavailable on current graphics device; falling back to CPU Photonic.");
+        return Scene.LightmapBakeBackend.CpuPhotonic;
+    }
+
     /// <summary>Call once per editor frame while <see cref="IsBaking"/>. Finalizes when the target iterations are reached.</summary>
     public void Poll()
     {
+        if (_gpuBake != null)
+        {
+            PollGpuBake();
+            return;
+        }
         if (_job == null) return;
 
         if (_job.Status == JobStatus.Failed)
@@ -195,7 +251,7 @@ public sealed class LightmapBakeService
 
     public void Cancel()
     {
-        if (_job == null) return;
+        if (!IsBaking) return;
         _baker?.Cancel();
         Cleanup();
         Status = "Cancelled";
@@ -329,6 +385,8 @@ public sealed class LightmapBakeService
 
     private void Cleanup()
     {
+        _gpuBake?.Dispose();
+        _gpuBake = null;
         _baker?.Dispose();
         _baker = null;
         _job = null;
@@ -336,6 +394,305 @@ public sealed class LightmapBakeService
         _renderers.Clear();
         _texCache.Clear();
         Progress = 0f;
+    }
+
+    // ---- RT-6b: Unified GPU Lightmap & L2 SH Probe Bake Session ----
+
+    private sealed class GpuBakePage
+    {
+        public int Width;
+        public int Height;
+        public GpuBakeTexel[] Texels = Array.Empty<GpuBakeTexel>();
+        public byte[] Coverage = Array.Empty<byte>();
+        public GraphicsBuffer? TexelsBuf;
+        public GraphicsBuffer? OutBuf;
+        public int AccumulatedSamples;
+    }
+
+    private sealed class GpuBakeSession : IDisposable
+    {
+        public RayTracingContext Context = null!;
+        public RayTracingSceneManager SceneManager = null!;
+        public GpuLightmapBaker Baker = null!;
+        public GpuLightmapBakeOptions Options;
+        public GpuBakeLight[] Lights = Array.Empty<GpuBakeLight>();
+        public int ActiveLightCount;
+        public GraphicsBuffer? LightsBuf;
+        public List<GpuBakePage> Pages = new();
+        public int CurrentPageIndex;
+
+        public void Dispose()
+        {
+            if (Context?.Device != null)
+            {
+                using var cmd = Graphics.GetCommandBuffer();
+                if (LightsBuf != null && LightsBuf.Handle != 0)
+                {
+                    cmd.EncodeDisposeBuffer(LightsBuf);
+                    LightsBuf.Handle = 0;
+                }
+                foreach (var p in Pages)
+                {
+                    if (p.TexelsBuf != null && p.TexelsBuf.Handle != 0) { cmd.EncodeDisposeBuffer(p.TexelsBuf); p.TexelsBuf.Handle = 0; }
+                    if (p.OutBuf != null && p.OutBuf.Handle != 0) { cmd.EncodeDisposeBuffer(p.OutBuf); p.OutBuf.Handle = 0; }
+                }
+                Context.Device.Execute(cmd, wait: true);
+            }
+            Baker?.Dispose();
+            SceneManager?.Dispose();
+        }
+    }
+
+    private static GpuBakeSession StartGpuBakeSession(
+        Scene scene,
+        AutoAtlasResult atlas,
+        List<object> renderers,
+        Scene.LightmapBakeSettings settings)
+    {
+        var session = new GpuBakeSession();
+        try
+        {
+            var device = Graphics.Device!;
+            session.SceneManager = new RayTracingSceneManager(RayTracingBackend.Auto, device);
+            session.Context = session.SceneManager.Context;
+            session.Baker = new GpuLightmapBaker(session.Context);
+
+            Float3 sky = settings.BakeSkyLighting ? SceneSkyRadiance(scene) : Float3.Zero;
+            session.Options = new GpuLightmapBakeOptions
+            {
+                Bounces = Math.Clamp(settings.Bounces, 0, 8),
+                Samples = Math.Max(1, settings.Samples),
+                SamplesPerPass = Math.Clamp(Math.Min(16, Math.Max(1, settings.Samples)), 1, 32),
+                ProbeSamples = Math.Clamp(settings.ProbeSamples, 16, 512),
+                SkyColor = sky,
+                SkyIntensity = settings.BakeSkyLighting ? 1f : 0f,
+                IgnoreAlbedo = settings.IgnoreAlbedo,
+                DoBackfaceCull = settings.DoBackfaceCull,
+                DilatePixels = Math.Max(0, settings.DilatePixels),
+                MaxRgbMRange = 8f,
+            };
+
+            // Build GPU acceleration structure from scene geometry.
+            using (var buildCmd = Graphics.GetCommandBuffer("LightmapBake.BuildAS"))
+            {
+                session.SceneManager.SyncScene(scene, camera: null, buildCmd);
+                device.Execute(buildCmd, wait: true);
+            }
+
+            // Collect baked/mixed lights.
+            var lightsList = new List<GpuBakeLight>();
+            foreach (var go in scene.AllObjects)
+            {
+                var light = go.GetComponent<Light>();
+                if (light == null || !light.EnabledInHierarchy || light.BakeMode == LightBakeMode.Realtime) continue;
+                var c = light.Color;
+                Float3 color = new((float)c.R, (float)c.G, (float)c.B);
+                float intensity = light.Intensity * 8.0f;
+                Float4x4 xform = light.Transform.LocalToWorldMatrix;
+                Float3 pos = new(xform.c3.X, xform.c3.Y, xform.c3.Z);
+                Float3 fwd = Float3.NormalizeSafe(new Float3(xform.c2.X, xform.c2.Y, xform.c2.Z), Float3.UnitZ);
+
+                if (light is PointLight pl)
+                    lightsList.Add(GpuBakeLight.Point(pos, color, intensity, pl.Range, castShadows: true));
+                else if (light is SpotLight sl)
+                    lightsList.Add(GpuBakeLight.Spot(pos, fwd, color, intensity, sl.Range, sl.SpotAngle, sl.InnerSpotAngle, castShadows: true));
+                else
+                    lightsList.Add(GpuBakeLight.Directional(fwd, color, intensity, castShadows: true));
+            }
+            session.ActiveLightCount = lightsList.Count;
+            session.Lights = lightsList.Count > 0 ? lightsList.ToArray() : new[] { default(GpuBakeLight) };
+
+            uint lightBytes = (uint)(session.Lights.Length * Marshal.SizeOf<GpuBakeLight>());
+            session.LightsBuf = new GraphicsBuffer(BufferType.StructuredBuffer, lightBytes, (uint)Marshal.SizeOf<GpuBakeLight>(), device);
+
+            // Rasterize every atlas page from AutoAtlasPacker placements.
+            for (int pageIdx = 0; pageIdx < atlas.Targets.Length; pageIdx++)
+            {
+                var target = atlas.Targets[pageIdx];
+                int n = target.Width * target.Height;
+                var page = new GpuBakePage
+                {
+                    Width = target.Width,
+                    Height = target.Height,
+                    Texels = new GpuBakeTexel[n],
+                    Coverage = new byte[n],
+                };
+                session.Pages.Add(page);
+            }
+
+            for (int i = 0; i < renderers.Count && i < atlas.Instances.Length; i++)
+            {
+                int pageIdx = atlas.Placements[i].AtlasIndex;
+                var page = session.Pages[pageIdx];
+                var inst = atlas.Instances[i];
+                Mesh? mesh = null;
+                Float4x4 xform = Float4x4.Identity;
+                if (renderers[i] is MeshRenderer mr) { mesh = mr.Mesh.Res; xform = mr.Transform.LocalToWorldMatrix; }
+                else if (renderers[i] is SkinnedMeshRenderer smr) { mesh = smr.SharedMesh.Res; xform = smr.Transform.LocalToWorldMatrix; }
+                if (mesh != null)
+                {
+                    GpuLightmapBaker.RasterizeMeshToAtlasGrid(
+                        mesh, xform, inst.UVScale, inst.UVOffset,
+                        page.Width, page.Height, page.Texels, page.Coverage);
+                }
+            }
+
+            using (var uploadCmd = Graphics.GetCommandBuffer("LightmapBake.UploadPages"))
+            {
+                uploadCmd.EncodeCreateBuffer(session.LightsBuf, dynamic: false, MemoryMarshal.AsBytes(session.Lights.AsSpan()));
+                foreach (var page in session.Pages)
+                {
+                    uint texelBytes = (uint)(page.Texels.Length * Marshal.SizeOf<GpuBakeTexel>());
+                    uint outBytes = (uint)(page.Texels.Length * Marshal.SizeOf<Float4>());
+                    page.TexelsBuf = new GraphicsBuffer(BufferType.StructuredBuffer, texelBytes, (uint)Marshal.SizeOf<GpuBakeTexel>(), device);
+                    page.OutBuf = new GraphicsBuffer(BufferType.StructuredBuffer, outBytes, (uint)Marshal.SizeOf<Float4>(), device);
+                    uploadCmd.EncodeCreateBuffer(page.TexelsBuf, dynamic: false, MemoryMarshal.AsBytes(page.Texels.AsSpan()));
+                    uploadCmd.EncodeCreateBuffer(page.OutBuf, dynamic: false, new byte[outBytes]);
+                }
+                device.Execute(uploadCmd, wait: true);
+            }
+
+            return session;
+        }
+        catch
+        {
+            session.Dispose();
+            throw;
+        }
+    }
+
+    private void PollGpuBake()
+    {
+        var session = _gpuBake!;
+        if (session.CurrentPageIndex >= session.Pages.Count)
+        {
+            FinalizeGpuBake();
+            return;
+        }
+
+        var page = session.Pages[session.CurrentPageIndex];
+        int remaining = _targetIterations - page.AccumulatedSamples;
+        int batch = Math.Min(session.Options.SamplesPerPass, Math.Max(remaining, 1));
+
+        using (var cmd = Graphics.GetCommandBuffer("LightmapBake.GpuPass"))
+        {
+            session.Baker.EncodeBakeTexels(
+                cmd,
+                session.SceneManager.AccelerationStructure,
+                page.TexelsBuf!,
+                session.LightsBuf!,
+                page.OutBuf!,
+                page.Texels.Length,
+                session.ActiveLightCount,
+                page.AccumulatedSamples,
+                batch,
+                in session.Options);
+            session.Context.Device.Execute(cmd, wait: true);
+        }
+
+        page.AccumulatedSamples += batch;
+        if (page.AccumulatedSamples >= _targetIterations)
+            session.CurrentPageIndex++;
+
+        int totalSteps = Math.Max(1, session.Pages.Count * _targetIterations);
+        int doneSteps = 0;
+        for (int i = 0; i < session.Pages.Count; i++)
+            doneSteps += session.Pages[i].AccumulatedSamples;
+        Progress = Math.Clamp(doneSteps / (float)totalSteps, 0f, 1f);
+        Status = $"GPU Baking ({session.Context.ActiveBackend})… {doneSteps}/{totalSteps}";
+
+        if (session.CurrentPageIndex >= session.Pages.Count)
+            FinalizeGpuBake();
+    }
+
+    private void FinalizeGpuBake()
+    {
+        var session = _gpuBake!;
+        var atlas = _atlas!;
+        var scene = _scene!;
+        Status = "Writing GPU lightmaps…";
+
+        var db = EditorAssetBackend.Instance;
+        string scenePath = EditorSceneManager.CurrentScenePath ?? "";
+        if (db == null || string.IsNullOrEmpty(scenePath))
+        {
+            Runtime.Debug.LogError("[Lightmap GPU] Can't save baked data: no saved scene.");
+            Cleanup();
+            return;
+        }
+
+        string assetsRoot = Project.Current!.AssetsPath;
+        string sceneDir = Path.GetDirectoryName(scenePath)?.Replace('\\', '/') ?? "";
+        string sceneName = Path.GetFileNameWithoutExtension(scenePath);
+        string lmFolderRel = (string.IsNullOrEmpty(sceneDir) ? "" : sceneDir + "/") + sceneName + "_lightmaps";
+        string lmFolderAbs = Path.Combine(assetsRoot, lmFolderRel);
+
+        try { if (Directory.Exists(lmFolderAbs)) Directory.Delete(lmFolderAbs, true); } catch { }
+        Directory.CreateDirectory(lmFolderAbs);
+
+        var lightmaps = new List<AssetRef<Texture2D>>();
+        for (int i = 0; i < session.Pages.Count; i++)
+        {
+            var page = session.Pages[i];
+            int outBytes = page.Texels.Length * Marshal.SizeOf<Float4>();
+            byte[]? raw = GpuLightmapBaker.TryReadBuffer(session.Context.Device, page.OutBuf!, outBytes);
+            var irradiance = new Float4[page.Texels.Length];
+            if (raw != null)
+                MemoryMarshal.Cast<byte, Float4>(raw).CopyTo(irradiance);
+
+            if (session.Options.DilatePixels > 0)
+                GpuLightmapBaker.DilateIrradianceGrid(irradiance, page.Coverage, page.Width, page.Height, session.Options.DilatePixels);
+
+            byte[] rgba = GpuLightmapBaker.EncodeRGBM(irradiance, page.Width, page.Height, session.Options.MaxRgbMRange);
+            string rel = $"{lmFolderRel}/Lightmap-{i}.png";
+            WritePng(Path.Combine(lmFolderAbs, $"Lightmap-{i}.png"), rgba, page.Width, page.Height);
+            Guid guid = db.ImportFile(rel);
+            lightmaps.Add(new AssetRef<Texture2D>(guid));
+        }
+        scene.BakedLighting.Lightmaps = lightmaps;
+
+        for (int i = 0; i < _renderers.Count && i < atlas.Instances.Length; i++)
+        {
+            var inst = atlas.Instances[i];
+            int atlasIndex = atlas.Placements[i].AtlasIndex;
+            var so = new Float4(inst.UVScale.X, inst.UVScale.Y, inst.UVOffset.X, inst.UVOffset.Y);
+            if (_renderers[i] is MeshRenderer mr) { mr.LightmapIndex = atlasIndex; mr.LightmapScaleOffset = so; }
+            else if (_renderers[i] is SkinnedMeshRenderer smr) { smr.LightmapIndex = atlasIndex; smr.LightmapScaleOffset = so; }
+        }
+
+        if (_probePositions.Count > 0)
+        {
+            Status = "GPU Baking probes…";
+            ReadOnlySpan<GpuBakeLight> activeLights = session.ActiveLightCount > 0
+                ? session.Lights.AsSpan(0, session.ActiveLightCount)
+                : ReadOnlySpan<GpuBakeLight>.Empty;
+            SphericalHarmonicsL2[] runtimeSH = session.Baker.BakeProbesSync(
+                session.SceneManager.AccelerationStructure,
+                CollectionsMarshal.AsSpan(_probePositions),
+                activeLights,
+                in session.Options);
+            var tet = ProbeTetrahedralizer.Build(_probePositions);
+
+            scene.BakedLighting.ProbePositions = _probePositions.ToArray();
+            scene.BakedLighting.ProbeSH = runtimeSH;
+            scene.BakedLighting.ProbeTetrahedra = tet.Tetrahedra;
+            scene.BakedLighting.ProbeTetNeighbours = tet.Neighbours;
+            scene.InvalidateProbeVolume();
+        }
+        else
+        {
+            scene.BakedLighting.ProbePositions = [];
+            scene.BakedLighting.ProbeSH = [];
+            scene.BakedLighting.ProbeTetrahedra = [];
+            scene.BakedLighting.ProbeTetNeighbours = [];
+            scene.InvalidateProbeVolume();
+        }
+
+        EditorSceneManager.Save();
+        double elapsedMs = _iterTimer?.Elapsed.TotalMilliseconds ?? 0;
+        Runtime.Debug.Log($"[Lightmap GPU] Baked {lightmaps.Count} page(s), {_renderers.Count} renderer(s), {_probePositions.Count} probe(s) on {session.Context.ActiveBackend} in {elapsedMs:F0} ms.");
+        Cleanup();
+        Status = "Done";
     }
 
     // ---- helpers ----

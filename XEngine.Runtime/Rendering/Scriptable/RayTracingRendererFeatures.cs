@@ -160,3 +160,29 @@ public sealed class RecursiveRenderingRendererFeature : RendererFeature
         ConfigureInput(ScriptableRenderPassInput.Depth | ScriptableRenderPassInput.Normal);
     }
 }
+
+/// <summary>RT-6a RendererFeature: Progressive Monte Carlo Path Tracing (Ground Truth reference).</summary>
+public sealed class PathTracingRendererFeature : RendererFeature
+{
+    public RayTracingBackend PreferredBackend = RayTracingBackend.Auto;
+
+    public bool IsActiveForCurrentFrame
+    {
+        get
+        {
+            if (!Enabled || !QualitySettings.ImageEffectsEnabled)
+                return false;
+            if (!RayTracingContext.IsBackendSupported(PreferredBackend))
+                return false;
+            PathTracingVolumeComponent? vol = VolumeManager.Instance.Get<PathTracingVolumeComponent>();
+            return vol != null && vol.WantsEffect;
+        }
+    }
+
+    public override void Create() { }
+
+    public override void AddRenderPasses(ScriptableRenderer renderer, ScriptableRenderContext context)
+    {
+        // Progressive path tracing generates primary rays directly from camera matrices; no prepass needed.
+    }
+}

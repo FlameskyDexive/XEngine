@@ -202,3 +202,58 @@ public sealed class RecursiveRenderingVolumeComponent : VolumeComponent
         OverrideLayerMask = false; LayerMask = 0xFFu;
     }
 }
+
+/// <summary>Blendable Volume override controlling RT-6a Progressive Monte Carlo Path Tracing.</summary>
+public sealed class PathTracingVolumeComponent : VolumeComponent
+{
+    public bool OverrideEnable;
+    public bool Enable;
+
+    public bool OverrideMaxSamples;
+    public int MaxSamples = 256;
+
+    public bool OverrideMinDepth;
+    public int MinDepth = 1;
+
+    public bool OverrideMaxDepth;
+    public int MaxDepth = 4;
+
+    public bool OverrideMaxIntensity;
+    public float MaxIntensity = 10f;
+
+    public bool OverrideEnableSky;
+    public bool EnableSky = true;
+
+    public bool OverrideApertureRadius;
+    public float ApertureRadius = 0f;
+
+    public bool OverrideFocusDistance;
+    public float FocusDistance = 5f;
+
+    public bool WantsEffect => Active && OverrideEnable && Enable;
+
+    public override void Interp(VolumeComponent state, float interpFactor)
+    {
+        if (state is not PathTracingVolumeComponent other) return;
+        InterpBool(ref Enable, ref OverrideEnable, other.Enable, other.OverrideEnable, interpFactor);
+        InterpInt(ref MaxSamples, ref OverrideMaxSamples, other.MaxSamples, other.OverrideMaxSamples, interpFactor);
+        InterpInt(ref MinDepth, ref OverrideMinDepth, other.MinDepth, other.OverrideMinDepth, interpFactor);
+        InterpInt(ref MaxDepth, ref OverrideMaxDepth, other.MaxDepth, other.OverrideMaxDepth, interpFactor);
+        InterpFloat(ref MaxIntensity, ref OverrideMaxIntensity, other.MaxIntensity, other.OverrideMaxIntensity, interpFactor);
+        InterpBool(ref EnableSky, ref OverrideEnableSky, other.EnableSky, other.OverrideEnableSky, interpFactor);
+        InterpFloat(ref ApertureRadius, ref OverrideApertureRadius, other.ApertureRadius, other.OverrideApertureRadius, interpFactor);
+        InterpFloat(ref FocusDistance, ref OverrideFocusDistance, other.FocusDistance, other.OverrideFocusDistance, interpFactor);
+    }
+
+    public override void ResetToDefault()
+    {
+        OverrideEnable = false; Enable = false;
+        OverrideMaxSamples = false; MaxSamples = 256;
+        OverrideMinDepth = false; MinDepth = 1;
+        OverrideMaxDepth = false; MaxDepth = 4;
+        OverrideMaxIntensity = false; MaxIntensity = 10f;
+        OverrideEnableSky = false; EnableSky = true;
+        OverrideApertureRadius = false; ApertureRadius = 0f;
+        OverrideFocusDistance = false; FocusDistance = 5f;
+    }
+}

@@ -95,6 +95,10 @@ public enum DefaultShader
     RayTracedGI,
     /// <summary>RT-5e — Unified Ray Tracing multi-bounce mirror reflection and Snell glass refraction.</summary>
     RecursiveRendering,
+    /// <summary>RT-6a — Progressive Monte Carlo Path Tracer (Ground Truth reference, Hardware &amp; Compute).</summary>
+    PathTracing,
+    /// <summary>RT-6b — Unified GPU Lightmap and L2 SH Light Probe Baker (Hardware &amp; Compute).</summary>
+    LightmapBake,
 }
 
 /// <summary>
