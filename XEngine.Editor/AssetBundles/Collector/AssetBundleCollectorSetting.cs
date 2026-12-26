@@ -97,6 +97,9 @@ public class AssetBundleCollectorGroup
     public string GroupDescription = "";
     /// <summary>Disabled groups are skipped entirely at collect time (YooAsset group-active-rule analog).</summary>
     public bool Enabled = true;
+    /// <summary>Optional scene files or folders relative to Assets. Include the group when any
+    /// enabled build scene matches. Empty means shared by all scenes.</summary>
+    public List<string> BuildScenes = new();
     public CollectorPackRule PackRule = CollectorPackRule.PackSeparately;
     public List<string> Tags = new();
     public List<AssetBundleCollector> Collectors = new();

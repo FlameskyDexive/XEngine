@@ -1353,11 +1353,6 @@ public class DesktopBuildPipeline : BuildPipeline
     }
 
     /// <summary>
-    /// Copies project plugins into the player output: managed plugins go to <c>runtimes/</c> (probed
-    /// by the managed assembly resolver), native plugins go to <c>runtimes/{rid}/native</c> (probed by
-    /// the native resolver). Editor-only plugins and plugins not targeting this platform are skipped.
-    /// </summary>
-    /// <summary>
     /// Copies video source media for selected VideoClip assets into
     /// <c>Content/payload/{guid}{ext}</c>. Sources are addressed by GUID at runtime
     /// (never by absolute path); media bytes stay outside the cache assets and paks.
@@ -1410,6 +1405,7 @@ public class DesktopBuildPipeline : BuildPipeline
         return count;
     }
 
+    /// <summary>Copy managed plugins to runtimes/ and compatible native plugins to runtimes/{rid}/native.</summary>
     private static void CopyPlugins(Project project, string outputDir, string platform, string targetRid, BuildProgress? progress)
     {
         string runtimesDir = Path.Combine(outputDir, "runtimes");
@@ -1421,6 +1417,7 @@ public class DesktopBuildPipeline : BuildPipeline
             if (!plugin.AppliesToBuild(platform)) continue;
 
             string dest;
+            (long Offset, long Length)? slice = null;
             if (plugin.IsManaged)
             {
                 // The player's managed resolver probes runtimes/{assemblyName}.dll - the CLR identity
@@ -1438,7 +1435,7 @@ public class DesktopBuildPipeline : BuildPipeline
                 string rid = plugin.RuntimeIdentifierFor(platform);
                 // Plugin metadata defaults to x64 even for universal macOS binaries. The
                 // player probes its own RID, so use the actual Mach-O slices when available.
-                if (platform == BuildPlatforms.MacOS && SupportsMacTarget(plugin.AbsolutePath, targetRid) is bool supported)
+                if (platform == BuildPlatforms.MacOS && SupportsMacTarget(plugin.AbsolutePath, targetRid, out slice) is bool supported)
                 {
                     if (!supported)
                     {
@@ -1455,7 +1452,13 @@ public class DesktopBuildPipeline : BuildPipeline
 
             if (!written.Add(dest))
                 Runtime.Debug.LogWarning($"[Build] Plugin '{plugin.FileName}' overwrites '{Path.GetFileName(dest)}' (another plugin maps to the same destination).");
-            File.Copy(plugin.AbsolutePath, dest, true);
+            if (slice is { } selected)
+            {
+                CopyMacSlice(plugin.AbsolutePath, dest, selected.Offset, selected.Length);
+                progress?.Log($"Copied only the {targetRid} slice of '{plugin.FileName}' ({selected.Length} bytes).");
+            }
+            else
+                File.Copy(plugin.AbsolutePath, dest, true);
         }
 
         if (managed + native > 0)
@@ -1464,8 +1467,9 @@ public class DesktopBuildPipeline : BuildPipeline
 
     // Read the header directly so cross-builds don't require Apple's lipo tool.
     // Return null for unrecognized formats to retain their existing metadata-based layout.
-    private static bool? SupportsMacTarget(string path, string targetRid)
+    private static bool? SupportsMacTarget(string path, string targetRid, out (long Offset, long Length)? slice)
     {
+        slice = null;
         uint cpu = targetRid switch
         {
             "osx-arm64" => 0x0100000C,
@@ -1478,7 +1482,11 @@ public class DesktopBuildPipeline : BuildPipeline
         Span<byte> header = stackalloc byte[8];
         if (file.Length < header.Length) return null;
         file.ReadExactly(header);
-        if (BinaryPrimitives.ReadUInt32LittleEndian(header) == 0xFEEDFACF) // MH_MAGIC_64
+        uint magic = BinaryPrimitives.ReadUInt32LittleEndian(header);
+        // Plugins default to AnyPlatform. Managed DLLs have already been handled by CopyPlugins.
+        if ((magic & 0xFFFF) == 0x5A4D || magic == 0x464C457F || magic == 0xFEEDFACE) // PE, ELF, 32-bit Mach-O
+            return false;
+        if (magic == 0xFEEDFACF) // MH_MAGIC_64
             return BinaryPrimitives.ReadUInt32LittleEndian(header[4..]) == cpu;
 
         // Universal binaries store a big-endian fat_arch or fat_arch_64 table.
@@ -1495,9 +1503,43 @@ public class DesktopBuildPipeline : BuildPipeline
         for (uint i = 0; i < count; i++)
         {
             file.ReadExactly(entry[..stride]);
-            if (BinaryPrimitives.ReadUInt32BigEndian(entry) == cpu) return true;
+            if (BinaryPrimitives.ReadUInt32BigEndian(entry) != cpu) continue;
+            // Keep the universal file if dyld needs to select between CPU subtypes (e.g. arm64e).
+            if (slice != null)
+            {
+                slice = null;
+                return true;
+            }
+            long offset = stride == 20 ? BinaryPrimitives.ReadUInt32BigEndian(entry[8..]) : BinaryPrimitives.ReadInt64BigEndian(entry[8..]);
+            long size = stride == 20 ? BinaryPrimitives.ReadUInt32BigEndian(entry[12..]) : BinaryPrimitives.ReadInt64BigEndian(entry[16..]);
+            if (offset < header.Length + (long)count * stride || size < 32 || offset > file.Length - size)
+                throw new InvalidDataException($"Invalid {targetRid} slice range in '{path}'.");
+            slice = (offset, size);
         }
-        return false;
+        if (slice == null) return false;
+        file.Position = slice.Value.Offset;
+        file.ReadExactly(header);
+        if (BinaryPrimitives.ReadUInt32LittleEndian(header) != 0xFEEDFACF ||
+            BinaryPrimitives.ReadUInt32LittleEndian(header[4..]) != cpu)
+            throw new InvalidDataException($"Invalid {targetRid} Mach-O header in '{path}'.");
+        return true;
+    }
+
+    private static void CopyMacSlice(string source, string destination, long offset, long length)
+    {
+        using var input = File.OpenRead(source);
+        input.Position = offset;
+        using var output = File.Create(destination);
+        byte[] buffer = new byte[64 * 1024];
+        while (length > 0)
+        {
+            int bytes = (int)Math.Min(buffer.Length, length);
+            input.ReadExactly(buffer, 0, bytes);
+            output.Write(buffer, 0, bytes);
+            length -= bytes;
+        }
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(destination, File.GetUnixFileMode(source));
     }
 
     /// <summary>

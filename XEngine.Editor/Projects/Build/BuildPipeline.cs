@@ -162,7 +162,7 @@ public abstract class BuildPipeline
         foreach (var package in setting.Packages)
         {
             var collection = XEngine.Editor.AssetBundles.Builder.AssetBundleBuilder
-                .CollectBuildCollection(package);
+                .CollectBuildCollection(package, sceneGuids);
             _precollectedAssetBundles[package] = collection;
             selection.RootAssetGuids.UnionWith(collection.ExplicitRootAssets);
             selection.AssetGuids.UnionWith(collection.AssetToBundle.Keys);

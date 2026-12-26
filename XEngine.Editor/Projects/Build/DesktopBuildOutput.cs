@@ -74,7 +74,14 @@ internal sealed record DesktopBuildOutput(string Folder, string Executable, stri
                 // A signed .app is one unit. Flat players share their folder with other
                 // files, so replace only paths emitted by the new build.
                 if (_output.Bundle is string bundle)
+                {
                     Install(Path.Combine(Folder, bundle), _output.PlayerPath, bundle: true);
+                    // The size report lives outside the signed bundle. Keep it in the same
+                    // rollback transaction so an overwrite cannot leave the previous build's sizes.
+                    string report = Path.Combine(Folder, DesktopPackageSizeReport.FileName);
+                    if (File.Exists(report))
+                        Install(report, Path.Combine(_output.Folder, DesktopPackageSizeReport.FileName), bundle: false);
+                }
                 else
                     Merge(Folder, _output.Folder);
             }

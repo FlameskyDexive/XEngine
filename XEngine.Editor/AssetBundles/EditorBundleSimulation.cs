@@ -46,7 +46,7 @@ internal sealed class EditorBundleSimulation : IDisposable
         bool sceneCollected = false;
         foreach (var package in setting.Packages)
         {
-            var collection = AssetBundleBuilder.CollectBuildCollection(package);
+            var collection = AssetBundleBuilder.CollectBuildCollection(package, [sceneGuid]);
             sceneCollected |= collection.ExplicitRootAssets.Contains(sceneGuid);
             collections.Add(collection);
             EditorSimulationCache.AppendText(hash, package.PackageName);
@@ -81,6 +81,7 @@ internal sealed class EditorBundleSimulation : IDisposable
             var backend = BundleAssetBackend.CreateFromProvider(provider, roots, sceneGuid,
                 AssetBundlePlatform.Any, AssetPlayMode.EditorSimulate)
                 ?? throw new InvalidOperationException("No AssetBundle packages configured.");
+            backend.SimulationSource = EditorAssetBackend.Instance;
             Runtime.Debug.Log($"[EditorSimulate] {(reused ? "Reused" : "Built")} {roots.Count} collector packages at {output}");
             return new EditorBundleSimulation(provider, backend);
         }
