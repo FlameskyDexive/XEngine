@@ -135,6 +135,16 @@ internal static partial class VulkanShaderVariantCollector
             if (!stripper.KeepShaderAsset(root.ShaderAssetGuid) || !stripper.KeepShader(root.Shader))
                 continue;
 
+            bool shaderSupportsDirectionalOnly = false;
+            foreach (ShaderPass candidatePass in root.Shader.Passes)
+            {
+                if (candidatePass.SupportsDirectionalOnly)
+                {
+                    shaderSupportsDirectionalOnly = true;
+                    break;
+                }
+            }
+
             int passIndex = 0;
             foreach (ShaderPass pass in root.Shader.Passes)
             {
@@ -217,10 +227,12 @@ internal static partial class VulkanShaderVariantCollector
                         continue;
                     Add(root.ShaderAssetGuid, pass.Name, passStableId, keywordSet, source);
 
-                    // Standard selects this bounded specialization at runtime when both local
-                    // light trees are empty. Keep both paths so newly enabled lights remain lit.
+                    // Any shader whose passes consume DIRECTIONAL_ONLY selects that bounded
+                    // specialization on the shared Material when both local light trees are empty,
+                    // which also tags companion passes (such as shadow passes). Keep both lighting
+                    // paths across every pass of the shader so newly enabled lights remain lit.
                     if ((backend is GraphicsBackend.Vulkan or GraphicsBackend.Metal) &&
-                        pass.ShaderName == "Default/Standard")
+                        (pass.ShaderName == "Default/Standard" || shaderSupportsDirectionalOnly))
                     {
                         var lightingKeywords = ToDictionary(keywords) ?? new Dictionary<string, bool>(StringComparer.Ordinal);
                         lightingKeywords["DIRECTIONAL_ONLY"] = false;

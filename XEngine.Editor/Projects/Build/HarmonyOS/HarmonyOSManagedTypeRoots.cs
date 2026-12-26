@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 
@@ -43,8 +44,12 @@ internal static class HarmonyOSManagedTypeRootCollector
     private static readonly HashSet<string> s_echoSourceExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".asset",
+        ".mat",
+        ".pipeline",
         ".prefab",
+        ".renderer",
         ".scene",
+        ".volumeprofile",
     };
 
     internal static HarmonyOSManagedTypeRootCollection Collect(
@@ -127,6 +132,7 @@ internal static class HarmonyOSManagedTypeRootCollector
                 builders);
         }
 
+        CollectDynamicRegistryTypes(dependencies, allowedAssemblies, builders);
         return BuildCollection(builders);
     }
 
@@ -185,38 +191,78 @@ internal static class HarmonyOSManagedTypeRootCollector
         HashSet<string> allowedAssemblies,
         Dictionary<string, TypeRootBuilder> builders)
     {
-        Type? resolved = RuntimeUtils.ResolveType(assemblyQualifiedName);
+        Type? resolved = RuntimeUtils.ResolveType(assemblyQualifiedName)
+            ?? ResolveMovedTypeByFullName(assemblyQualifiedName, allowedAssemblies);
         if (resolved == null)
         {
             throw new InvalidDataException(
                 $"HarmonyOS asset '{reason.AssetPath}' references unresolved serialized type '{assemblyQualifiedName}'.");
         }
 
-        var pending = new Stack<Type>();
+        AddType(resolved, reason, allowedAssemblies, builders, includeSerializedFieldTypes: true);
+    }
+
+    private static Type? ResolveMovedTypeByFullName(
+        string assemblyQualifiedName,
+        HashSet<string> allowedAssemblies)
+    {
+        int comma = assemblyQualifiedName.IndexOf(',');
+        if (comma <= 0)
+            return null;
+        string fullTypeName = assemblyQualifiedName[..comma].Trim();
+        if (fullTypeName.Length == 0 || fullTypeName.Contains('['))
+            return null;
+
+        Assembly[] loaded = AppDomain.CurrentDomain.GetAssemblies();
+        for (int i = 0; i < loaded.Length; i++)
+        {
+            string? asmName = loaded[i].GetName().Name;
+            if (string.IsNullOrWhiteSpace(asmName) || !allowedAssemblies.Contains(asmName))
+                continue;
+            Type? match = loaded[i].GetType(fullTypeName, throwOnError: false);
+            if (match != null)
+                return match;
+        }
+        return null;
+    }
+
+    private static void AddType(
+        Type resolved,
+        HarmonyOSManagedTypeRootReason reason,
+        HashSet<string> allowedAssemblies,
+        Dictionary<string, TypeRootBuilder> builders,
+        bool includeSerializedFieldTypes,
+        bool includeBaseTypes = true)
+    {
+        var pending = new Stack<(Type Type, HarmonyOSManagedTypeRootReason Reason, bool IncludeFields)>();
         var visited = new HashSet<Type>();
-        pending.Push(resolved);
+        var fieldsVisited = new HashSet<Type>();
+        pending.Push((resolved, reason, includeSerializedFieldTypes));
         while (pending.Count > 0)
         {
-            Type type = pending.Pop();
-            if (!visited.Add(type))
-                continue;
+            (Type type, HarmonyOSManagedTypeRootReason currentReason, bool includeFields) = pending.Pop();
 
             if (type.HasElementType)
             {
                 Type? elementType = type.GetElementType();
                 if (elementType != null)
-                    pending.Push(elementType);
+                    pending.Push((elementType, currentReason, includeFields));
                 continue;
             }
 
             if (type.IsConstructedGenericType)
             {
-                pending.Push(type.GetGenericTypeDefinition());
+                pending.Push((type.GetGenericTypeDefinition(), currentReason, false));
                 Type[] arguments = type.GetGenericArguments();
                 for (int i = 0; i < arguments.Length; i++)
-                    pending.Push(arguments[i]);
+                    pending.Push((arguments[i], currentReason, includeFields));
+                if (includeFields && fieldsVisited.Add(type))
+                    AddSerializableFieldTypes(type, currentReason, pending, builders);
                 continue;
             }
+
+            if (type.IsGenericParameter)
+                continue;
 
             string assemblyName = type.Assembly.GetName().Name
                 ?? throw new InvalidDataException($"Serialized type '{type}' has no assembly identity.");
@@ -229,18 +275,283 @@ internal static class HarmonyOSManagedTypeRootCollector
 
             string typeName = type.FullName
                 ?? throw new InvalidDataException($"Serialized type '{type}' has no stable full name.");
-            string key = assemblyName + "\0" + typeName;
-            if (!builders.TryGetValue(key, out TypeRootBuilder? builder))
+            if (visited.Add(type))
             {
-                builder = new TypeRootBuilder(assemblyName, typeName);
-                builders.Add(key, builder);
+                string key = assemblyName + "\0" + typeName;
+                if (!builders.TryGetValue(key, out TypeRootBuilder? builder))
+                {
+                    builder = new TypeRootBuilder(assemblyName, typeName);
+                    builders.Add(key, builder);
+                }
+                builder.AddReason(currentReason);
             }
-            builder.AddReason(reason);
 
             Type? baseType = type.BaseType;
-            if (baseType != null && baseType != typeof(object))
-                pending.Push(baseType);
+            if (includeBaseTypes && baseType != null && !IsSystemObject(baseType))
+                pending.Push((baseType, currentReason, includeFields));
+
+            if (includeFields && fieldsVisited.Add(type))
+                AddSerializableFieldTypes(type, currentReason, pending, builders);
         }
+    }
+
+    private static void AddSerializableFieldTypes(
+        Type type,
+        HarmonyOSManagedTypeRootReason parentReason,
+        Stack<(Type Type, HarmonyOSManagedTypeRootReason Reason, bool IncludeFields)> pending,
+        Dictionary<string, TypeRootBuilder> builders)
+    {
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic |
+            BindingFlags.Instance | BindingFlags.DeclaredOnly;
+        FieldInfo[] fields = type.GetFields(flags);
+        bool hasSerializeIf = false;
+        for (int i = 0; i < fields.Length; i++)
+        {
+            FieldInfo field = fields[i];
+            if (!IsEchoSerializableField(field))
+                continue;
+            if (HasAttribute(field.CustomAttributes, "XEngine.Echo.SerializeIfAttribute"))
+                hasSerializeIf = true;
+            string declaringType = field.DeclaringType?.FullName ?? type.FullName ?? type.Name;
+            var reason = new HarmonyOSManagedTypeRootReason(
+                parentReason.AssetGuid,
+                parentReason.AssetPath,
+                "serialized-field:" + declaringType + "." + field.Name);
+            pending.Push((field.FieldType, reason, true));
+        }
+
+        if (hasSerializeIf)
+        {
+            Type targetType = type.IsConstructedGenericType ? type.GetGenericTypeDefinition() : type;
+            string? asmName = targetType.Assembly.GetName().Name;
+            string? fullName = targetType.FullName;
+            if (!string.IsNullOrWhiteSpace(asmName) && !string.IsNullOrWhiteSpace(fullName) &&
+                builders.TryGetValue(asmName + "\0" + fullName, out TypeRootBuilder? builder))
+            {
+                builder.AddReason(new HarmonyOSManagedTypeRootReason(
+                    parentReason.AssetGuid,
+                    parentReason.AssetPath,
+                    "serialize-if"));
+            }
+        }
+    }
+
+    private static bool IsEchoSerializableField(FieldInfo field)
+    {
+        bool serialized = field.IsPublic || HasAttribute(field.CustomAttributes, "XEngine.Echo.SerializeFieldAttribute");
+        if (!serialized)
+            return false;
+        return !HasAttribute(field.CustomAttributes, "XEngine.Echo.SerializeIgnoreAttribute") &&
+            !HasAttribute(field.CustomAttributes, typeof(NonSerializedAttribute).FullName!);
+    }
+
+    private static void CollectDynamicRegistryTypes(
+        HarmonyOSManagedDependencyCollection dependencies,
+        HashSet<string> allowedAssemblies,
+        Dictionary<string, TypeRootBuilder> builders)
+    {
+        using MetadataLoadContext loadContext = CreateMetadataLoadContext(dependencies.Assemblies);
+        for (int i = 0; i < dependencies.Assemblies.Count; i++)
+        {
+            HarmonyOSManagedAssemblyInput input = dependencies.Assemblies[i];
+            if (!ShouldInspectDynamicTypes(input))
+                continue;
+
+            Assembly assembly = loadContext.LoadFromAssemblyPath(Path.GetFullPath(input.SourcePath));
+            Type[] types = GetInspectionTypes(assembly, input);
+            bool preserveAssembly = HasAttribute(assembly.CustomAttributes, typeof(PreserveAttribute).FullName!);
+            string managedPath = "managed/" + input.Name + ".dll";
+
+            for (int typeIndex = 0; typeIndex < types.Length; typeIndex++)
+            {
+                Type type = types[typeIndex];
+                if (type.FullName == null)
+                    continue;
+
+                CollectRequiredComponents(type, managedPath, allowedAssemblies, builders);
+                bool preserve = preserveAssembly || HasAttribute(type.CustomAttributes, typeof(PreserveAttribute).FullName!) ||
+                    HasPreservedMember(type);
+                bool meshFeature = IsConcreteRuntimeSubclass(type, typeof(XEngine.Runtime.MeshFeatures.MeshFeatureSpec));
+                bool lifecycle = HasScriptLifecycleMember(type);
+                if (!preserve && !meshFeature && !lifecycle)
+                    continue;
+
+                if (meshFeature && !HasPublicParameterlessConstructor(type))
+                {
+                    throw new InvalidDataException(
+                        $"HarmonyOS mesh feature '{type.FullName}' in '{input.Name}' must have a public parameterless constructor.");
+                }
+
+                if (preserve)
+                {
+                    AddType(
+                        type,
+                        new HarmonyOSManagedTypeRootReason(Guid.Empty, managedPath, "preserve-attribute"),
+                        allowedAssemblies,
+                        builders,
+                        includeSerializedFieldTypes: true);
+                }
+                if (meshFeature)
+                {
+                    AddType(
+                        type,
+                        new HarmonyOSManagedTypeRootReason(Guid.Empty, managedPath, "mesh-feature-registry"),
+                        allowedAssemblies,
+                        builders,
+                        includeSerializedFieldTypes: false,
+                        includeBaseTypes: false);
+                }
+                if (lifecycle)
+                {
+                    AddType(
+                        type,
+                        new HarmonyOSManagedTypeRootReason(Guid.Empty, managedPath, "script-lifecycle-attribute"),
+                        allowedAssemblies,
+                        builders,
+                        includeSerializedFieldTypes: false);
+                }
+            }
+        }
+    }
+
+    private static void CollectRequiredComponents(
+        Type type, string managedPath, HashSet<string> allowedAssemblies, Dictionary<string, TypeRootBuilder> builders)
+    {
+        foreach (CustomAttributeData attribute in type.CustomAttributes)
+        {
+            if (attribute.AttributeType.FullName != typeof(RequireComponentAttribute).FullName ||
+                attribute.AttributeType.Assembly.GetName().Name != "XEngine.Runtime" ||
+                attribute.ConstructorArguments.Count != 1 ||
+                attribute.ConstructorArguments[0].Value is not IList<CustomAttributeTypedArgument> requirements)
+                continue;
+
+            foreach (CustomAttributeTypedArgument argument in requirements)
+            {
+                if (argument.Value is Type required && IsConcreteRuntimeSubclass(required, typeof(MonoBehaviour)))
+                {
+                    AddType(required, new HarmonyOSManagedTypeRootReason(Guid.Empty, managedPath, "require-component"),
+                        allowedAssemblies, builders, includeSerializedFieldTypes: false, includeBaseTypes: false);
+                }
+            }
+        }
+    }
+
+    private static bool ShouldInspectDynamicTypes(HarmonyOSManagedAssemblyInput input) =>
+        input.Name.Equals("XEngine.Runtime", StringComparison.OrdinalIgnoreCase) ||
+        !input.Role.Equals("engine-runtime", StringComparison.OrdinalIgnoreCase);
+
+    private static MetadataLoadContext CreateMetadataLoadContext(
+        IReadOnlyList<HarmonyOSManagedAssemblyInput> assemblies)
+    {
+        var pathsByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string? trustedPlatformAssemblies = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string;
+        if (!string.IsNullOrWhiteSpace(trustedPlatformAssemblies))
+        {
+            string[] paths = trustedPlatformAssemblies.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < paths.Length; i++)
+            {
+                string? name = AssemblyName.GetAssemblyName(paths[i]).Name;
+                if (!string.IsNullOrWhiteSpace(name))
+                    pathsByName[name] = paths[i];
+            }
+        }
+
+        for (int i = 0; i < assemblies.Count; i++)
+            pathsByName[assemblies[i].Name] = Path.GetFullPath(assemblies[i].SourcePath);
+
+        return new MetadataLoadContext(new PathAssemblyResolver(pathsByName.Values));
+    }
+
+    private static Type[] GetInspectionTypes(Assembly assembly, HarmonyOSManagedAssemblyInput input)
+    {
+        try
+        {
+            return assembly.GetTypes();
+        }
+        catch (ReflectionTypeLoadException exception)
+        {
+            var details = new StringBuilder();
+            Exception?[] loaderExceptions = exception.LoaderExceptions;
+            for (int i = 0; i < loaderExceptions.Length; i++)
+            {
+                if (loaderExceptions[i] == null)
+                    continue;
+                if (details.Length > 0)
+                    details.Append(" | ");
+                details.Append(loaderExceptions[i]!.Message);
+            }
+            throw new InvalidDataException(
+                $"HarmonyOS dynamic type inspection could not load every type in '{input.Name}': {details}",
+                exception);
+        }
+    }
+
+    private static bool HasPreservedMember(Type type)
+    {
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic |
+            BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+        MemberInfo[] members = type.GetMembers(flags);
+        for (int i = 0; i < members.Length; i++)
+        {
+            if (HasAttribute(members[i].CustomAttributes, typeof(PreserveAttribute).FullName!))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasScriptLifecycleMember(Type type)
+    {
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic |
+            BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+        MethodInfo[] methods = type.GetMethods(flags);
+        for (int i = 0; i < methods.Length; i++)
+        {
+            if (HasAttribute(methods[i].CustomAttributes, "XEngine.Runtime.OnAssemblyLoadAttribute"))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsConcreteRuntimeSubclass(Type type, Type baseType)
+    {
+        if (type.IsAbstract || type.IsInterface || type.ContainsGenericParameters)
+            return false;
+        for (Type? current = type.BaseType; current != null; current = current.BaseType)
+        {
+            if (current.FullName == baseType.FullName &&
+                current.Assembly.GetName().Name == "XEngine.Runtime")
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasPublicParameterlessConstructor(Type type)
+    {
+        if (type.IsValueType)
+            return true;
+        ConstructorInfo[] constructors = type.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
+        for (int i = 0; i < constructors.Length; i++)
+        {
+            if (constructors[i].GetParameters().Length == 0)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsSystemObject(Type type) =>
+        type.FullName == typeof(object).FullName &&
+        type.Assembly.GetName().Name == typeof(object).Assembly.GetName().Name;
+
+    private static bool HasAttribute(IEnumerable<CustomAttributeData> attributes, string fullName)
+    {
+        foreach (CustomAttributeData attribute in attributes)
+        {
+            if (string.Equals(attribute.AttributeType.FullName, fullName, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
     }
 
     private static HarmonyOSManagedTypeRootCollection BuildCollection(

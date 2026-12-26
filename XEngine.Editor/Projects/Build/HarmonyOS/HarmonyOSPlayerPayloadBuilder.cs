@@ -90,16 +90,7 @@ internal sealed class HarmonyOSPlayerPayloadBuilder(IHarmonyOSProcessRunner? pro
         string configPath = Path.Combine(intermediateDirectory, "nuget.locked.config");
         string intermediateRoot = Path.Combine(intermediateDirectory, "obj") + Path.DirectorySeparatorChar;
         string buildOutputRoot = Path.Combine(intermediateDirectory, "bin") + Path.DirectorySeparatorChar;
-        // Isolate the NuGet package cache per build. NuGet keys its cache on package id + version, so a
-        // repacked provider package whose version did not change is silently served from the global cache
-        // (~/.nuget/packages), ignoring the freshly validated local feed. Pinning globalPackagesFolder to a
-        // per-build directory under the shared intermediate root forces NuGet to extract from the local feed
-        // every time, and the subsequent BuildHap/VerifyHap invocations (Restore=false) reuse these exact
-        // extracted payloads via the same BaseIntermediateOutputPath. This mirrors how Blazor.Hybrid avoids
-        // the cache entirely — it never restores at all because its packaging step has no .csproj.
-        string packagesDirectory = Path.Combine(intermediateDirectory, "packages") + Path.DirectorySeparatorChar;
-        Directory.CreateDirectory(packagesDirectory);
-        await WriteNuGetConfigAsync(configPath, feedDirectory, packagesDirectory, cancellationToken).ConfigureAwait(false);
+        await WriteNuGetConfigAsync(configPath, feedDirectory, cancellationToken).ConfigureAwait(false);
 
         HarmonyOSProcessResult process = await _processRunner.RunAsync(new HarmonyOSProcessCommand
         {
@@ -112,7 +103,6 @@ internal sealed class HarmonyOSPlayerPayloadBuilder(IHarmonyOSProcessRunner? pro
                 "--runtime", request.RuntimeIdentifier,
                 "--self-contained", "true",
                 "--configfile", configPath,
-                "--source", feedDirectory,
                 "--property:BaseIntermediateOutputPath=" + intermediateRoot,
                 "--property:BaseOutputPath=" + buildOutputRoot,
                 // PublishAotCross's Crosscompile.targets resolves the official OpenHarmony SDK,
@@ -266,17 +256,26 @@ internal sealed class HarmonyOSPlayerPayloadBuilder(IHarmonyOSProcessRunner? pro
     private static async Task WriteNuGetConfigAsync(
         string path,
         string feedDirectory,
-        string packagesDirectory,
         CancellationToken cancellationToken)
     {
-        // The NuGet config adds the OHOS locked feed as a source alongside the machine-default
-        // sources. We do NOT use <clear/> so that transitive packages (Microsoft.DotNet.ILCompiler,
-        // Microsoft.NETCore.App.Runtime) resolve from the global NuGet cache / nuget.org.
-        // We also do NOT override globalPackagesFolder, so the global cache is reused (this is
-        // critical: the ILCompiler is ~300MB and should not be re-downloaded per build).
-        // The --source argument on the publish command line ensures the OHOS feed is tried first.
-        string xml = "<configuration>\n  <packageSources>\n    <add key=\"xengine-locked-harmonyos\" value=\"" +
-            Xml(feedDirectory) + "\" />\n  </packageSources>\n</configuration>\n";
+        // The NuGet config maps OpenHarmony.* exclusively to the locked local feed while allowing
+        // transitive .NET SDK NativeAOT runtime/ILCompiler packages (Microsoft.*, runtime.*) to
+        // resolve from the global cache or nuget.org on first .NET 11 publish.
+        string xml = "<configuration>\n" +
+            "  <packageSources>\n" +
+            "    <clear />\n" +
+            "    <add key=\"xengine-locked-harmonyos\" value=\"" + Xml(feedDirectory) + "\" />\n" +
+            "    <add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" />\n" +
+            "  </packageSources>\n" +
+            "  <packageSourceMapping>\n" +
+            "    <packageSource key=\"xengine-locked-harmonyos\">\n" +
+            "      <package pattern=\"OpenHarmony.*\" />\n" +
+            "    </packageSource>\n" +
+            "    <packageSource key=\"nuget.org\">\n" +
+            "      <package pattern=\"*\" />\n" +
+            "    </packageSource>\n" +
+            "  </packageSourceMapping>\n" +
+            "</configuration>\n";
         await File.WriteAllTextAsync(path, xml, s_utf8NoBom, cancellationToken).ConfigureAwait(false);
     }
 

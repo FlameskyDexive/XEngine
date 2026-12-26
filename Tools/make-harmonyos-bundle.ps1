@@ -1,4 +1,4 @@
-# This file is part of the XEngine Game Engine
+﻿# This file is part of the XEngine Game Engine
 # Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 <#
@@ -39,7 +39,11 @@ param(
     [string]$ReleaseId = "ohos-local-" + (Get-Date -Format "yyyyMMdd"),
 
     # Optional module.json5 ability orientation (e.g. "landscape"). Empty = template default.
-    [string]$Orientation = ""
+    [string]$Orientation = "",
+
+    # Optional directory containing the six <Id>.<PackageVersion>.nupkg files (e.g. D:\Engine\OHOS\OpenHarmony.NET.Player.Sdk\feed).
+    # When omitted, reads packages and HapTooling templates/schemas from the local NuGet cache (%USERPROFILE%\.nuget\packages).
+    [string]$FeedDirectory = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -71,18 +75,33 @@ function Write-NoBomUtf8([string]$Path, [string]$Content) {
     [IO.File]::WriteAllText($Path, $Content, $script:s_utf8NoBom)
 }
 
+$useFeedDir = -not [string]::IsNullOrWhiteSpace($FeedDirectory)
 $nugetRoot = Join-Path $env:USERPROFILE ".nuget\packages"
 $hapToolingDir = Join-Path $nugetRoot ("openharmony.net.haptooling\" + $PackageVersion)
-if (-not (Test-Path $hapToolingDir)) {
+$hapToolingNupkg = ""
+if ($useFeedDir) {
+    $FeedDirectory = (Resolve-Path -LiteralPath $FeedDirectory).Path
+    $hapToolingNupkg = Join-Path $FeedDirectory ("OpenHarmony.NET.HapTooling." + $PackageVersion + ".nupkg")
+    if (-not (Test-Path -LiteralPath $hapToolingNupkg)) {
+        throw "OpenHarmony.NET.HapTooling.$PackageVersion.nupkg not found under $FeedDirectory"
+    }
+} elseif (-not (Test-Path $hapToolingDir)) {
     throw "OpenHarmony.NET.HapTooling $PackageVersion not found under $nugetRoot"
 }
 
 $staging = Join-Path ([IO.Path]::GetTempPath()) ("xengine-bundle-" + [Guid]::NewGuid().ToString("N"))
- New-Item -ItemType Directory -Path $staging | Out-Null
+$hapExtract = $null
+New-Item -ItemType Directory -Path $staging | Out-Null
 try {
     # Stage template + SDK catalog come from the HapTooling package layout.
-    Copy-Item -LiteralPath (Join-Path $hapToolingDir "templates") -Destination (Join-Path $staging "templates") -Recurse
-    Copy-Item -LiteralPath (Join-Path $hapToolingDir "schemas") -Destination (Join-Path $staging "schemas") -Recurse
+    $hapSourceRoot = $hapToolingDir
+    if ($useFeedDir) {
+        $hapExtract = Join-Path ([IO.Path]::GetTempPath()) ("xengine-haptooling-" + [Guid]::NewGuid().ToString("N"))
+        [IO.Compression.ZipFile]::ExtractToDirectory($hapToolingNupkg, $hapExtract)
+        $hapSourceRoot = $hapExtract
+    }
+    Copy-Item -LiteralPath (Join-Path $hapSourceRoot "templates") -Destination (Join-Path $staging "templates") -Recurse
+    Copy-Item -LiteralPath (Join-Path $hapSourceRoot "schemas") -Destination (Join-Path $staging "schemas") -Recurse
 
     # Optional ability orientation pin. NOTE: on portrait-native panels, forcing landscape
     # gives the XComponent surface currentTransform=Rotate90 while the engine still presents
@@ -115,12 +134,19 @@ try {
         Copy-Item -LiteralPath $override.Source -Destination (Join-Path $staging $override.Target) -Force
     }
 
-    # Feed packages come from the local NuGet cache (cache folders are lower-cased ids).
+    # Feed packages come from -FeedDirectory when supplied, otherwise the local NuGet cache.
     New-Item -ItemType Directory -Path (Join-Path $staging "feed") | Out-Null
     foreach ($id in $requiredPackageIds) {
-        $cacheDir = Join-Path $nugetRoot ($id.ToLowerInvariant() + "\" + $PackageVersion)
-        $nupkg = Join-Path $cacheDir ($id.ToLowerInvariant() + "." + $PackageVersion + ".nupkg")
-        if (-not (Test-Path $nupkg)) {
+        if ($useFeedDir) {
+            $nupkg = Join-Path $FeedDirectory ($id + "." + $PackageVersion + ".nupkg")
+            if (-not (Test-Path -LiteralPath $nupkg)) {
+                $nupkg = Join-Path $FeedDirectory ($id.ToLowerInvariant() + "." + $PackageVersion + ".nupkg")
+            }
+        } else {
+            $cacheDir = Join-Path $nugetRoot ($id.ToLowerInvariant() + "\" + $PackageVersion)
+            $nupkg = Join-Path $cacheDir ($id.ToLowerInvariant() + "." + $PackageVersion + ".nupkg")
+        }
+        if (-not (Test-Path -LiteralPath $nupkg)) {
             throw "Feed package not found: $nupkg"
         }
         Copy-Item -LiteralPath $nupkg -Destination (Join-Path $staging ("feed\" + $id + "." + $PackageVersion + ".nupkg"))
@@ -222,4 +248,7 @@ redistributed under the MIT license of OpenHarmony.NET.HapTooling.
 }
 finally {
     Remove-Item -LiteralPath $staging -Recurse -Force
+    if ($hapExtract -and (Test-Path -LiteralPath $hapExtract)) {
+        Remove-Item -LiteralPath $hapExtract -Recurse -Force
+    }
 }

@@ -1033,6 +1033,8 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
     public void OnAfterDeserialize()
     {
+        BakedLighting ??= new();
+        LightmapBake ??= new();
         if (serializeObj == null) return;
 
         // Restore identifiers GOs and components got fresh IDs during deserialization

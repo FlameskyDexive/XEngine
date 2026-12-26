@@ -204,11 +204,12 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
             stagingDirectory = Path.Combine(parent, "." + Path.GetFileName(resolvedOutput) + ".xengine-harmonyos-" + Guid.NewGuid().ToString("N") + ".staging");
 
             progress?.Log("[HarmonyOS] Generating relocatable Player and Stage project...", 0.22f);
-            string? nativeLibraryPayloadDirectory = includeVideoCodecs
+            string? explicitNativePayload = Environment.GetEnvironmentVariable("XENGINE_HARMONYOS_NATIVE_PAYLOAD_DIR");
+            string? nativeLibraryPayloadDirectory = includeVideoCodecs || !string.IsNullOrWhiteSpace(explicitNativePayload)
                 ? ResolveNativeLibraryPayloadDirectory(profile.TargetAbis[0])
                 : null;
             if (nativeLibraryPayloadDirectory != null)
-                progress?.Log($"[HarmonyOS] Staging native library payload (FFmpeg) from {nativeLibraryPayloadDirectory}.", 0.24f);
+                progress?.Log($"[HarmonyOS] Staging native library payload from {nativeLibraryPayloadDirectory}.", 0.24f);
             else if (!includeVideoCodecs)
                 progress?.Log("[HarmonyOS] Skipping FFmpeg native libraries (no video clips or VideoPlayer references).", 0.24f);
             HarmonyOSPlayerProjectLayout layout = await HarmonyOSPlayerProjectGenerator.GenerateAsync(

@@ -29,6 +29,7 @@ internal static class HarmonyOSManagedTrimRoots
         for (int i = 0; i < collection.Types.Count; i++)
             keyPairs[i] = (collection.Types[i].AssemblyName, collection.Types[i].TypeName);
         var enclosingKeys = ManagedTrimRootPolicy.CollectEnclosingNestedRootKeys(keyPairs);
+        var attributeBuffer = new StringBuilder();
         for (int i = 0; i < collection.Types.Count; i++)
         {
             HarmonyOSManagedTypeRoot root = collection.Types[i];
@@ -36,10 +37,45 @@ internal static class HarmonyOSManagedTrimRoots
             for (int r = 0; r < root.Reasons.Count; r++)
                 reasons[r] = root.Reasons[r].Source;
             bool hasNested = enclosingKeys.Contains(root.AssemblyName + "\0" + root.TypeName);
-            ManagedTrimRootPolicy.AppendDynamicDependencyAttributes(source, root.AssemblyName, root.TypeName, reasons, hasNested);
+            attributeBuffer.Clear();
+            ManagedTrimRootPolicy.AppendDynamicDependencyAttributes(attributeBuffer, root.AssemblyName, root.TypeName, reasons, hasNested);
+            AppendNormalizedDynamicDependencyLines(source, attributeBuffer.ToString());
         }
-        source.AppendLine("    internal static void Preserve() { }");
+        source.AppendLine("    internal static void Preserve()");
+        source.AppendLine("    {");
+        if (collection.Types.Count == 0)
+        {
+            source.AppendLine("        global::XEngine.Runtime.RuntimeTypeRegistry.ConfigureGenerated();");
+        }
+        else
+        {
+            source.AppendLine("        global::XEngine.Runtime.RuntimeTypeRegistry.ConfigureGenerated(");
+            for (int i = 0; i < collection.Types.Count; i++)
+            {
+                HarmonyOSManagedTypeRoot root = collection.Types[i];
+                source.Append("            ");
+                source.Append(JsonSerializer.Serialize(root.TypeName + ", " + root.AssemblyName));
+                source.AppendLine(i + 1 == collection.Types.Count ? ");" : ",");
+            }
+        }
+        source.AppendLine("    }");
         source.AppendLine("}");
         return source.ToString();
+    }
+
+    private static void AppendNormalizedDynamicDependencyLines(StringBuilder destination, string emitted)
+    {
+        if (string.IsNullOrEmpty(emitted))
+            return;
+        using var reader = new System.IO.StringReader(emitted);
+        string? line;
+        while ((line = reader.ReadLine()) != null)
+        {
+            if (line.Contains("[DynamicDependency(DynamicallyAccessedMemberTypes.None,", StringComparison.Ordinal))
+                continue;
+            if (line.Contains("[DynamicDependency(", StringComparison.Ordinal))
+                line = line.Replace("\\u002B", ".", StringComparison.Ordinal);
+            destination.AppendLine(line);
+        }
     }
 }

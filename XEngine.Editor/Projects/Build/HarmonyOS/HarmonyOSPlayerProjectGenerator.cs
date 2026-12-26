@@ -139,6 +139,11 @@ internal static class HarmonyOSPlayerProjectGenerator
         Directory.CreateDirectory(playerDirectory);
         Directory.CreateDirectory(feedDirectory);
         await WriteTextAsync(
+                Path.Combine(root, "global.json"),
+                CreateGlobalJson(),
+                cancellationToken)
+            .ConfigureAwait(false);
+        await WriteTextAsync(
                 projectPath,
                 CreateProject(options.BundleLock!.PackageVersion, runtimeIdentifier, inputs.ManagedAssemblies),
                 cancellationToken)
@@ -701,6 +706,15 @@ internal static class HarmonyOSPlayerProjectGenerator
             .ConfigureAwait(false);
     }
 
+    private static string CreateGlobalJson() => """
+        {
+          "sdk": {
+            "version": "11.0.100",
+            "rollForward": "latestFeature"
+          }
+        }
+        """;
+
     internal static string CreateProject(
         string packageVersion,
         string runtimeIdentifier,
@@ -711,8 +725,12 @@ internal static class HarmonyOSPlayerProjectGenerator
               <PropertyGroup>
                 <TargetFramework>net11.0</TargetFramework>
                 <!-- NativeAOT names the .so after AssemblyName; the payload inspector and the native
-                     host both expect libxengine_player.so, so emit that name regardless of game name. -->
+                     host both expect libxengine_player.so, so emit that name regardless of game name.
+                     .NET 11 defaults UseNativeLibPrefix to true on non-Windows Shared libs, which
+                     would turn AssemblyName=libxengine_player into liblibxengine_player.so unless
+                     disabled explicitly. -->
                 <AssemblyName>libxengine_player</AssemblyName>
+                <UseNativeLibPrefix>false</UseNativeLibPrefix>
                 <RuntimeIdentifier>{Xml(runtimeIdentifier)}</RuntimeIdentifier>
                 <PublishAot>true</PublishAot>
                 <NativeLib>Shared</NativeLib>
@@ -752,8 +770,7 @@ internal static class HarmonyOSPlayerProjectGenerator
                 <!-- Remove unused code aggressively to reduce .so size and avoid problematic type
                      initializers (Silk.NET Vulkan extension types) triggering runtime aborts. -->
                 <TrimMode>full</TrimMode>
-                <IlcDisableReflection>true</IlcDisableReflection>
-                <RestoreSources>$(MSBuildThisFileDirectory)..\\feed</RestoreSources>
+                <RestoreAdditionalProjectSources>$(MSBuildThisFileDirectory)..\\feed</RestoreAdditionalProjectSources>
                 <XEngineStageProjectDirectory>$(MSBuildThisFileDirectory)..\\Stage</XEngineStageProjectDirectory>
                 <XEnginePlayerLibraryName>{PlayerLibraryFileName}</XEnginePlayerLibraryName>
               </PropertyGroup>
