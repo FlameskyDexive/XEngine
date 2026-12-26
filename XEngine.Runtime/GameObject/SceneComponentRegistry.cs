@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 
 using XEngine.PaperUI;
@@ -50,7 +51,7 @@ internal sealed class SceneComponentRegistry
     [OnAssemblyUnload]
     internal static void ClearTypeTickCache() => s_typeTicks.Clear();
 
-    private static Ticks GetTicks(Type type)
+    private static Ticks GetTicks([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type type)
     {
         if (s_typeTicks.TryGetValue(type, out Ticks cached))
             return cached;
@@ -91,7 +92,7 @@ internal sealed class SceneComponentRegistry
         return callbacks;
     }
 
-    private static bool Overrides(Type type, string method)
+    private static bool Overrides([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type type, string method)
     {
         // All the callbacks are public virtual on MonoBehaviour; an override's DeclaringType differs.
         // No LINQ (PR0001): manual scan over GetMethods.

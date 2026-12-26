@@ -17,6 +17,9 @@ namespace XEngine.Runtime;
 /// Represents the base class for all scripts that attach to GameObjects in the XEngine Game Engine.
 /// MonoBehaviour provides lifecycle methods for game object behaviors.
 /// </summary>
+// SceneComponentRegistry discovers overrides on the concrete type via GetMethods.
+// Preserve that metadata for live subclasses, including components added at runtime.
+[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)]
 public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiver
 {
     [SerializeField, HideInInspector]
@@ -179,6 +182,8 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
     /// <inheritdoc cref="GameObject.AddComponent{T}"/>"
     public T AddComponent<T>() where T : MonoBehaviour, new() => GameObject.AddComponent<T>();
     /// <inheritdoc cref="GameObject.AddComponent(Type)"/>"
+    [UnconditionalSuppressMessage("Trimming", "IL2114",
+        Justification = "Lifecycle discovery inspects public method metadata but never invokes AddComponent via reflection. Direct callers retain the constructor requirement.")]
     public MonoBehaviour AddComponent([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] Type type) => GameObject.AddComponent(type);
     /// <inheritdoc cref="GameObject.RemoveComponent{T}"/>"
     public void RemoveComponent<T>(T component) where T : MonoBehaviour => GameObject.RemoveComponent(component);
