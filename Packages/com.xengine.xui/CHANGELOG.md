@@ -3,6 +3,10 @@
 All notable changes to `com.xengine.xui` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses SemVer.
 
+## [0.1.1] - Unreleased
+
+- Fixed installation with the Editor's bundled XGUI 0.2.0 by updating the package dependencies.
+
 ## [0.1.0] - Unreleased
 
 ### Added

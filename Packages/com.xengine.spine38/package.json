@@ -1,6 +1,6 @@
 {
   "name": "com.xengine.spine38",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "displayName": "Spine 3.8",
   "description": "Esoteric Spine 3.8 skeletal 2D animation runtime. Mutually exclusive with com.xengine.spine (4.x). Official optional package: listed in Package Manager, not mounted until installed. Users of this package must hold their own Spine Editor license.",
   "installByDefault": false,
@@ -15,7 +15,7 @@
   "keywords": ["xengine", "spine", "spine38", "2d", "skeletal", "animation"],
   "conflicts": ["com.xengine.spine"],
   "dependencies": {
-    "com.xengine.xgui": "0.1.0"
+    "com.xengine.xgui": "0.2.0"
   },
   "samples": [
     {

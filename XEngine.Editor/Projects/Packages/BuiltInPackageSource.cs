@@ -15,6 +15,8 @@ namespace XEngine.Editor.Projects.Packages;
 /// </summary>
 public static class BuiltInPackageSource
 {
+    private static readonly System.Threading.Lock s_copyLock = new();
+
     /// <summary>
     /// Copy <paramref name="builtInRoot"/> into the project package cache when the Editor-shipped
     /// version satisfies <paramref name="versionConstraint"/>. If a matching cache folder already
@@ -58,10 +60,16 @@ public static class BuiltInPackageSource
     private static string CopyToCache(string source, string cacheRoot, string packageName, string version)
     {
         string dest = Path.Combine(cacheRoot, packageName + "@" + version);
-        if (Directory.Exists(dest) && File.Exists(Path.Combine(dest, "package.json")))
-            return dest;
+        string manifest = Path.Combine(dest, "package.json");
+        if (File.Exists(manifest)) return dest;
 
-        CopyDirectory(source, dest);
+        // The manifest watcher can remount on the main thread while Install is still copying
+        // this same package on a worker. Only one of them should populate the cache.
+        lock (s_copyLock)
+        {
+            if (!File.Exists(manifest))
+                CopyDirectory(source, dest);
+        }
         return dest;
     }
 
@@ -96,9 +104,16 @@ public static class BuiltInPackageSource
         for (int i = 0; i < files.Length; i++)
         {
             string relative = Path.GetRelativePath(source, files[i]);
+            if (relative == "package.json") continue;
             string target = Path.Combine(dest, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(files[i], target, overwrite: true);
         }
+
+        // Cache scans use package.json as the ready marker. Publish it atomically after all
+        // payload files so an interrupted copy can be retried without mounting a partial package.
+        string manifest = Path.Combine(dest, "package.json");
+        File.Copy(Path.Combine(source, "package.json"), manifest + ".tmp", overwrite: true);
+        File.Move(manifest + ".tmp", manifest);
     }
 }

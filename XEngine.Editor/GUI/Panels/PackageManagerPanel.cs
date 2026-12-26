@@ -380,7 +380,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
             {
                 Origami.Dropdown(paper, "pmw_version", selected, value => _selectedVersion = value.Version, entry.Versions)
                     .Display(static value => value.Version).Secondary(static value => SourceLabel(value.Source))
-                    .Width(126).Height(27).Show();
+                    .Width(126).PopoverWidth(240).Height(27).Show();
             }
             paper.Box("pmw_links_spacer").Width(UnitValue.StretchOne).Height(27).IsNotInteractable();
             string root = selected?.RootPath ?? entry.Resolved?.ResolvedRoot ?? "";
@@ -462,9 +462,9 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
         }, EditorIcons.Clock);
     }
 
-    private static void DrawDependencies(Paper paper, FontFile font, PackageCatalogEntry entry)
+    private void DrawDependencies(Paper paper, FontFile font, PackageCatalogEntry entry)
     {
-        PackageJson? metadata = entry.Metadata;
+        PackageJson? metadata = FindSelectedVersion(entry)?.Metadata ?? entry.Metadata;
         EditorGUI.Group(paper, "pmw_dependencies", "Dependencies", () =>
         {
             if (metadata == null || metadata.Dependencies.Count == 0)

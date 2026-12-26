@@ -4,7 +4,7 @@
 
 ## Installation
 
-`com.xengine.fairygui` is an official optional package (`installByDefault: false`). Install it from the XEngine **Package Manager** (or via `xengine-cli package-install`) or add `"com.xengine.fairygui": "0.1.0"` to your project's `Packages/manifest.json`.
+`com.xengine.fairygui` is an official optional package (`installByDefault: false`). Install it from the XEngine **Package Manager** (or via `xengine-cli package-install`) or add `"com.xengine.fairygui": "0.1.1"` to your project's `Packages/manifest.json`. This version uses the Editor's built-in XGUI 0.2.0.
 
 ## Architecture
 

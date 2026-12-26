@@ -77,6 +77,8 @@
     <InternalsVisibleTo Include="XEngine.Terrain.Editor" />
     <InternalsVisibleTo Include="XEngine.AI.Navigation.Runtime" />
     <InternalsVisibleTo Include="XEngine.AI.Navigation.Editor" />
+    <!-- FairyGUI uses the internal property block snapshot, shader includes and stencil target. -->
+    <InternalsVisibleTo Include="XEngine.FairyGUI.Runtime" />
     <!-- com.xengine.spine / com.xengine.spine38 package assemblies (compiled per-project). -->
     <InternalsVisibleTo Include="XEngine.Spine.Runtime" />
     <InternalsVisibleTo Include="XEngine.Spine.Editor" />

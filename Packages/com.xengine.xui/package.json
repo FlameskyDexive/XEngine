@@ -1,6 +1,6 @@
 {
   "name": "com.xengine.xui",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "displayName": "XUI",
   "description": "AI-first UI application layer on top of XGUI. Compact .xui XML screens assembled into XGUI hierarchies at runtime, logic/render separation, and offline validation through the XEngine AI Host. Official optional package: listed in Package Manager, not mounted until installed.",
   "installByDefault": false,
@@ -28,7 +28,7 @@
     "pixel-art"
   ],
   "dependencies": {
-    "com.xengine.xgui": "0.1.0"
+    "com.xengine.xgui": "0.2.0"
   },
   "samples": [
     {

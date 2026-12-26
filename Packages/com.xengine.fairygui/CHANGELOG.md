@@ -2,6 +2,12 @@
 
 All notable changes to `com.xengine.fairygui` will be documented in this file.
 
+## [0.1.1] - Unreleased
+
+- Updated the XGUI dependency to match the Editor's built-in 0.2.0.
+- Restored runtime assembly access to the engine's rendering helpers.
+- Converted 26 script and folder metadata files to XEngine format, preserving their GUIDs.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added

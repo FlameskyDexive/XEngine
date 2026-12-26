@@ -4,7 +4,7 @@ namespace XEngine.XUI;
 public static class XUIRuntime
 {
     public const string PackageName = "com.xengine.xui";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.1";
 
     /// <summary>
     /// The <c>version</c> attribute value the <c>.xui</c> document root must carry. Bumped only on a

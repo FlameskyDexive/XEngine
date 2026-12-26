@@ -1,6 +1,6 @@
 {
   "name": "com.xengine.spine",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "displayName": "Spine",
   "description": "Esoteric Spine skeletal 2D animation runtime. Official optional package: listed in Package Manager, not mounted until installed. Users of this package must hold their own Spine Editor license.",
   "installByDefault": false,
@@ -14,7 +14,7 @@
   "license": "MIT",
   "keywords": ["xengine", "spine", "2d", "skeletal", "animation"],
   "dependencies": {
-    "com.xengine.xgui": "0.1.0"
+    "com.xengine.xgui": "0.2.0"
   },
   "samples": [
     {

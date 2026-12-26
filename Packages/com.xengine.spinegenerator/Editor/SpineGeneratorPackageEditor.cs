@@ -4,5 +4,5 @@ namespace XEngine.SpineGenerator.Editor;
 public static class SpineGeneratorPackageEditor
 {
     public const string PackageName = "com.xengine.spinegenerator";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.1";
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.1] - Unreleased
+
+- Fixed installation with the Editor's bundled XGUI 0.2.0 and Spine 0.2.3 by updating the package dependencies.
+
 ## [0.1.0] - 2026-08-27
 
 - Official optional package skeleton: listed in Package Manager as Available, mounted on Install.
