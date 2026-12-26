@@ -238,7 +238,7 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
 
             string playerPublishOutput = Path.Combine(buildScratchRoot, "Player");
             string playerIntermediate = Path.Combine(buildScratchRoot, "PlayerIntermediate");
-            progress?.Log("[HarmonyOS] Publishing NativeAOT player from the locked feed...", 0.40f);
+            progress?.Log($"[HarmonyOS] Publishing NativeAOT player for {layout.Abi} ({layout.RuntimeIdentifier}) from the locked feed...", 0.40f);
             HarmonyOSPlayerPayloadResult playerPayload = await new HarmonyOSPlayerPayloadBuilder().PublishAsync(
                 new HarmonyOSPlayerPublishRequest
                 {

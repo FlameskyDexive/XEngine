@@ -119,7 +119,11 @@ public sealed class HarmonyOSBuildProfile : PlatformBuildProfile
     }
 
     public override void OnGUI(Paper paper)
+        => OnGUI(paper, onChanged: null);
+
+    public override void OnGUI(Paper paper, Action? onChanged)
     {
+        Action persist = onChanged ?? EditorRegistries.SaveSettings;
         EditorSettings settings = EditorSettings.Instance;
         EditorGUI.SectionHeader(paper, "ohos_sdk_h", "HarmonyOS SDK");
         DrawManagedToolchainDownload(paper);
@@ -133,43 +137,43 @@ public sealed class HarmonyOSBuildProfile : PlatformBuildProfile
             Origami.EnumDropdown(paper, "ohos_output_v", OutputMode, value =>
             {
                 OutputMode = value;
-                EditorRegistries.SaveSettings();
+                persist();
             }).Show(), separator: false);
         EditorGUI.SettingsRow(paper, "ohos_api", "Target API", () =>
             Origami.NumericField<int>(paper, "ohos_api_v", TargetApi, value =>
             {
                 TargetApi = Math.Max(13, value);
-                EditorRegistries.SaveSettings();
+                persist();
             }).Min(13).Show(), separator: false);
         EditorGUI.SettingsRow(paper, "ohos_abi", "Target ABI", () =>
             Origami.EnumDropdown(paper, "ohos_abi_v", GetSelectedAbi(), value =>
             {
                 SelectTargetAbi(value == HarmonyOSTargetAbi.X86_64 ? "x86_64" : "arm64-v8a");
-                EditorRegistries.SaveSettings();
+                persist();
             }).Show(), separator: false);
         EditorGUI.SettingsRow(paper, "ohos_application", "Application ID", () =>
             Origami.TextField(paper, "ohos_application_v", ApplicationId, value =>
             {
                 ApplicationId = value;
-                EditorRegistries.SaveSettings();
+                persist();
             }).Show(), separator: false);
         EditorGUI.SettingsRow(paper, "ohos_version_code", "Version Code", () =>
             Origami.NumericField<int>(paper, "ohos_version_code_v", VersionCode, value =>
             {
                 VersionCode = Math.Max(1, value);
-                EditorRegistries.SaveSettings();
+                persist();
             }).Min(1).Show(), separator: false);
         EditorGUI.SettingsRow(paper, "ohos_signing", "Signing Reference", () =>
             Origami.TextField(paper, "ohos_signing_v", SigningReference, value =>
             {
                 SigningReference = value;
-                EditorRegistries.SaveSettings();
+                persist();
             }).Show(), separator: false);
         EditorGUI.SettingsRow(paper, "ohos_video_codecs", "Video Codecs (FFmpeg)", () =>
             Origami.EnumDropdown(paper, "ohos_video_codecs_v", VideoCodecs, value =>
             {
                 VideoCodecs = value;
-                EditorRegistries.SaveSettings();
+                persist();
             }).Show(), separator: false);
 
         EditorGUI.SectionHeader(paper, "ohos_run_h", "Build & Run");
@@ -177,24 +181,24 @@ public sealed class HarmonyOSBuildProfile : PlatformBuildProfile
             Origami.TextField(paper, "ohos_run_device_v", RunDeviceId, value =>
             {
                 RunDeviceId = value;
-                EditorRegistries.SaveSettings();
+                persist();
             }).Show(), separator: false);
         EditorGUI.SettingsRow(paper, "ohos_run_ability", "Ability", () =>
             Origami.TextField(paper, "ohos_run_ability_v", AbilityName, value =>
             {
                 AbilityName = value;
-                EditorRegistries.SaveSettings();
+                persist();
             }).Show(), separator: false);
         EditorGUI.SettingsRow(paper, "ohos_run_install", "Install Mode", () =>
             Origami.EnumDropdown(paper, "ohos_run_install_v", InstallMode, value =>
             {
                 InstallMode = value;
-                EditorRegistries.SaveSettings();
+                persist();
             }).Show(), separator: false);
         EditorGUI.SettingsToggle(paper, "ohos_run_screenshot", "Capture Screenshot", CaptureRunScreenshot,
-            value => { CaptureRunScreenshot = value; EditorRegistries.SaveSettings(); }, separator: false);
+            value => { CaptureRunScreenshot = value; persist(); }, separator: false);
         EditorGUI.SettingsToggle(paper, "ohos_run_cleanup", "Cleanup New Install on Failure", CleanupNewInstallationOnFailure,
-            value => { CleanupNewInstallationOnFailure = value; EditorRegistries.SaveSettings(); }, separator: false);
+            value => { CleanupNewInstallationOnFailure = value; persist(); }, separator: false);
     }
 
     private static void DrawSetting(Paper paper, string id, string label, string value, Action<string> assign)
