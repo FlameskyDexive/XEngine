@@ -83,6 +83,8 @@ public enum DefaultShader
     RayTracingSkinning,
     /// <summary>RT-3 — Unified Ray Tracing Surface Cache GI estimator (Hardware RayQuery + Compute SAH BVH).</summary>
     SurfaceCacheUnified,
+    /// <summary>RT-4 — Shared GPU Compute spatio-temporal SVGF / penumbra / bilateral ray tracing denoiser.</summary>
+    RayTracingDenoiser,
 }
 
 /// <summary>

@@ -17,14 +17,23 @@ public enum CameraHistoryId : byte
     Depth = 1,
     Taa = 2,
     Ssgi = 3,
+    RtShadows = 4,
+    RtShadowsMoments = 5,
+    RtAo = 6,
+    RtReflections = 7,
+    RtReflectionsMoments = 8,
+    RtGi = 9,
+    RtGiMoments = 10,
+    PathTraceAccum = 11,
 }
 
 /// <summary>
 /// Persistent RTHandles for one camera. Reuses GPU targets while size and format match.
+/// Slots are lazily allocated on first use so disabled effects consume zero GPU memory.
 /// </summary>
 public sealed class CameraHistory : IDisposable
 {
-    public const int SlotCount = 4;
+    public const int SlotCount = 12;
 
     private readonly RTHandle[] _slots =
     [
@@ -32,6 +41,14 @@ public sealed class CameraHistory : IDisposable
         new("_CameraHistoryDepth"),
         new("_CameraHistoryTaa"),
         new("_CameraHistorySsgi"),
+        new("_CameraHistoryRtShadows"),
+        new("_CameraHistoryRtShadowsMoments"),
+        new("_CameraHistoryRtAo"),
+        new("_CameraHistoryRtReflections"),
+        new("_CameraHistoryRtReflectionsMoments"),
+        new("_CameraHistoryRtGi"),
+        new("_CameraHistoryRtGiMoments"),
+        new("_CameraHistoryPathTraceAccum"),
     ];
 
     public RTHandle Get(CameraHistoryId id)
