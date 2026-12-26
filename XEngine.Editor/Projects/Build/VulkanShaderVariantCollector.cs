@@ -155,6 +155,8 @@ internal static partial class VulkanShaderVariantCollector
                 }
                 Dictionary<string, string[]>? standardStreamKeys = pass.ShaderName == "Default/Standard"
                     ? new(StringComparer.Ordinal) : null;
+                bool passSupportsAutoInstancing = pass.SupportsGpuInstancing
+                    && root.Shader.SupportsKeyword("GPU_INSTANCING");
                 string passStableId = string.IsNullOrWhiteSpace(pass.Name)
                     ? "pass-" + passIndex.ToString("D4", CultureInfo.InvariantCulture)
                     : pass.Name;
@@ -277,30 +279,53 @@ internal static partial class VulkanShaderVariantCollector
                     string reason)
                 {
                     AddOne(keywordSet, reason);
+
+                    // RenderPipeline promotes 2+ compatible static or dynamic drawables (including
+                    // procedural primitives like Mesh.CreateCube) to GPU_INSTANCING automatically
+                    // whenever the pass declares instancing support. Keep the instanced companion
+                    // alongside the non-instanced variant unless explicitly stripped.
+                    if (passSupportsAutoInstancing &&
+                        !keywordSet.Contains("GPU_INSTANCING;", StringComparison.Ordinal))
+                    {
+                        Dictionary<string, bool> instancedKeywords = ParseKeywordSet(keywordSet) ?? new(StringComparer.Ordinal);
+                        instancedKeywords["GPU_INSTANCING"] = true;
+                        string instancedKey = root.Shader.BuildKeywordKey(instancedKeywords);
+                        if (stripper.KeepCanonicalKeywordSet(instancedKey))
+                            AddOne(instancedKey, reason + ":auto-instancing");
+                    }
+
                     if (pass.ShaderName != "Default/Standard") return;
 
                     // Normal and UV streams can vary on dynamically created meshes even
-                    // when a scene contributed only one layout for this base keyword set.
+                    // when a scene contributed only one layout for this base keyword set,
+                    // and multiple identical dynamic meshes are auto-batched with GPU_INSTANCING.
                     // Cross the discovered bases (and default) rather than eagerly compiling
                     // the full built-in manifest on every desktop build. Respect the same
                     // stripper as the original usage for every generated key.
                     if (!standardStreamKeys!.TryGetValue(keywordSet, out string[]? streamKeys))
                     {
                         // A build may discover every stream layout for the same material.
-                        // Reuse its closure instead of parsing/sorting eight keys again for
+                        // Reuse its closure instead of parsing/sorting keys again for
                         // every usage and each lighting specialization.
                         Dictionary<string, bool> streamKeywords = ParseKeywordSet(keywordSet) ?? new(StringComparer.Ordinal);
                         int lightingModes = backend is GraphicsBackend.Vulkan or GraphicsBackend.Metal ? 2 : 1;
-                        streamKeys = new string[lightingModes * 4];
+                        int instancingModes = passSupportsAutoInstancing ? 2 : 1;
+                        streamKeys = new string[lightingModes * instancingModes * 4];
+                        int writeIndex = 0;
                         for (int lighting = 0; lighting < lightingModes; lighting++)
                         {
                             if (lightingModes == 2)
                                 streamKeywords["DIRECTIONAL_ONLY"] = lighting != 0;
-                            for (int mask = 0; mask < 4; mask++)
+                            for (int instanced = 0; instanced < instancingModes; instanced++)
                             {
-                                streamKeywords["HAS_NORMALS"] = (mask & 1) != 0;
-                                streamKeywords["HAS_UV"] = (mask & 2) != 0;
-                                streamKeys[lighting * 4 + mask] = root.Shader.BuildKeywordKey(streamKeywords);
+                                if (instancingModes == 2)
+                                    streamKeywords["GPU_INSTANCING"] = instanced != 0;
+                                for (int mask = 0; mask < 4; mask++)
+                                {
+                                    streamKeywords["HAS_NORMALS"] = (mask & 1) != 0;
+                                    streamKeywords["HAS_UV"] = (mask & 2) != 0;
+                                    streamKeys[writeIndex++] = root.Shader.BuildKeywordKey(streamKeywords);
+                                }
                             }
                         }
                         foreach (string streamKey in streamKeys)
