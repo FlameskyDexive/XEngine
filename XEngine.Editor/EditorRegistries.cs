@@ -78,7 +78,7 @@ public static class EditorRegistries
 
     private readonly record struct ImporterRegistration(Type Type, int Priority);
 
-    private static readonly Dictionary<string, ImporterRegistration> _importersByExt = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, List<ImporterRegistration>> _importersByExt = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, Type> _importersByName = new(StringComparer.OrdinalIgnoreCase);
     private static readonly List<string> _importerRegistrationProblems = [];
     public static IEnumerable<string> RegisteredImporterExtensions => _importersByExt.Keys;
@@ -281,39 +281,53 @@ public static class EditorRegistries
         {
             string normalized = NormalizeExt(ext);
             var candidate = new ImporterRegistration(type, attr.Priority);
-            if (!_importersByExt.TryGetValue(normalized, out ImporterRegistration existing))
+            if (!_importersByExt.TryGetValue(normalized, out List<ImporterRegistration>? registrations))
             {
-                _importersByExt[normalized] = candidate;
+                _importersByExt[normalized] = [candidate];
                 continue;
             }
 
-            if (candidate.Priority > existing.Priority)
+            bool duplicate = false;
+            ImporterRegistration? samePriority = null;
+            for (int i = 0; i < registrations.Count; i++)
             {
-                _importersByExt[normalized] = candidate;
+                if (registrations[i].Type == candidate.Type)
+                {
+                    duplicate = true;
+                    break;
+                }
+                if (samePriority == null && registrations[i].Priority == candidate.Priority)
+                    samePriority = registrations[i];
+            }
+            if (duplicate)
                 continue;
-            }
 
-            if (candidate.Priority != existing.Priority || candidate.Type == existing.Type)
-                continue;
+            registrations.Add(candidate);
+            registrations.Sort(CompareImporterRegistrations);
 
-            string existingName = existing.Type.FullName ?? existing.Type.Name;
-            string candidateName = candidate.Type.FullName ?? candidate.Type.Name;
-            string winnerName;
-            if (string.Compare(candidateName, existingName, StringComparison.Ordinal) < 0)
+            if (samePriority is { } conflict)
             {
-                _importersByExt[normalized] = candidate;
-                winnerName = candidateName;
+                string existingName = conflict.Type.FullName ?? conflict.Type.Name;
+                string candidateName = candidate.Type.FullName ?? candidate.Type.Name;
+                string winnerName = string.Compare(candidateName, existingName, StringComparison.Ordinal) < 0
+                    ? candidateName
+                    : existingName;
+                string problem = $"Importer registration conflict for '{normalized}': '{existingName}' and "
+                    + $"'{candidateName}' both use priority {candidate.Priority}. Deterministic winner: '{winnerName}'.";
+                _importerRegistrationProblems.Add(problem);
+                Debug.LogError(problem);
             }
-            else
-            {
-                winnerName = existingName;
-            }
-
-            string problem = $"Importer registration conflict for '{normalized}': '{existingName}' and "
-                + $"'{candidateName}' both use priority {candidate.Priority}. Deterministic winner: '{winnerName}'.";
-            _importerRegistrationProblems.Add(problem);
-            Debug.LogError(problem);
         }
+    }
+
+    private static int CompareImporterRegistrations(ImporterRegistration left, ImporterRegistration right)
+    {
+        int priorityCompare = right.Priority.CompareTo(left.Priority);
+        if (priorityCompare != 0)
+            return priorityCompare;
+        string leftName = left.Type.FullName ?? left.Type.Name;
+        string rightName = right.Type.FullName ?? right.Type.Name;
+        return string.Compare(leftName, rightName, StringComparison.Ordinal);
     }
 
     private static void ScanComponentIcon(Type type)
@@ -513,21 +527,32 @@ public static class EditorRegistries
 
     public static AssetImporter? GetImporter(string extension)
     {
-        if (_importersByExt.TryGetValue(NormalizeExt(extension), out ImporterRegistration registration))
-            return (AssetImporter)Activator.CreateInstance(registration.Type)!;
+        if (_importersByExt.TryGetValue(NormalizeExt(extension), out List<ImporterRegistration>? registrations)
+            && registrations.Count > 0)
+            return (AssetImporter)Activator.CreateInstance(registrations[0].Type)!;
         return null;
     }
 
     public static AssetImporter? GetImporterForFile(string absolutePath)
     {
-        AssetImporter? importer = GetImporter(Path.GetExtension(absolutePath));
-        if (importer == null) return null;
-        return importer.CanImport(absolutePath) ? importer : null;
+        string ext = Path.GetExtension(absolutePath);
+        if (string.IsNullOrEmpty(ext)) return null;
+        if (!_importersByExt.TryGetValue(NormalizeExt(ext), out List<ImporterRegistration>? registrations))
+            return null;
+
+        for (int i = 0; i < registrations.Count; i++)
+        {
+            var importer = (AssetImporter)Activator.CreateInstance(registrations[i].Type)!;
+            if (importer.CanImport(absolutePath))
+                return importer;
+        }
+        return null;
     }
 
     public static string GetImporterTypeName(string extension)
-        => _importersByExt.TryGetValue(NormalizeExt(extension), out ImporterRegistration registration)
-            ? registration.Type.Name
+        => _importersByExt.TryGetValue(NormalizeExt(extension), out List<ImporterRegistration>? registrations)
+            && registrations.Count > 0
+            ? registrations[0].Type.Name
             : "DefaultImporter";
 
     public static string GetImporterTypeNameForFile(string absolutePath)
