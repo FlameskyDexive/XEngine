@@ -85,6 +85,16 @@ public enum DefaultShader
     SurfaceCacheUnified,
     /// <summary>RT-4 — Shared GPU Compute spatio-temporal SVGF / penumbra / bilateral ray tracing denoiser.</summary>
     RayTracingDenoiser,
+    /// <summary>RT-5a — Unified Ray Tracing soft area shadows (directional/point/spot).</summary>
+    RayTracedShadows,
+    /// <summary>RT-5b — Unified Ray Tracing hemisphere ambient occlusion.</summary>
+    RayTracedAO,
+    /// <summary>RT-5c — Unified Ray Tracing GGX VNDF specular reflections.</summary>
+    RayTracedReflections,
+    /// <summary>RT-5d — Unified Ray Tracing per-pixel diffuse indirect illumination (RTGI).</summary>
+    RayTracedGI,
+    /// <summary>RT-5e — Unified Ray Tracing multi-bounce mirror reflection and Snell glass refraction.</summary>
+    RecursiveRendering,
 }
 
 /// <summary>

@@ -148,7 +148,9 @@ float StandardApplyScreenSpaceShadows(float shadowFactor, float2 screenPosition)
     if (_ReceiveShadows < 0.5 || _ShadowAtlasSizePad.z == 0.0)
         return shadowFactor;
     float2 uv = screenPosition / max(_ScreenParams.xy, 1.0.xx);
-    return shadowFactor * _ScreenSpaceShadowmap.SampleLevel(_ScreenSpaceShadowmapSampler, uv, 0).r;
+    float mask = _ScreenSpaceShadowmap.SampleLevel(_ScreenSpaceShadowmapSampler, uv, 0).r;
+    // Mode 1: multiplicative contact shadow; Mode 2: pure ray-traced directional shadow mask.
+    return _ShadowAtlasSizePad.z > 1.5 ? mask : (shadowFactor * mask);
 }
 
 struct StandardLightSample

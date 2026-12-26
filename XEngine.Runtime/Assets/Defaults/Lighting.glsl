@@ -338,7 +338,8 @@ float ApplyScreenSpaceShadows(float shadowFactor)
     if (_ReceiveShadows < 0.5 || _ScreenSpaceShadowsEnabled == 0)
         return shadowFactor;
     vec2 uv = gl_FragCoord.xy / _ScreenParams.xy;
-    return shadowFactor * texture(_ScreenSpaceShadowmap, uv).r;
+    float mask = texture(_ScreenSpaceShadowmap, uv).r;
+    return _ScreenSpaceShadowsEnabled > 1 ? mask : (shadowFactor * mask);
 }
 
 // ============================================================

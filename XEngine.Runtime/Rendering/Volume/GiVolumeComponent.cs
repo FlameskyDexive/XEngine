@@ -65,6 +65,7 @@ public sealed class GlobalIlluminationVolumeComponent : VolumeComponent
 
     public bool WantsEffect => Active && OverrideEnable && Enable && Method == GiMethod.ScreenSpace;
     public bool WantsSurfaceCacheEffect => Active && OverrideEnable && Enable && Method == GiMethod.SurfaceCache;
+    public bool WantsRayTracedGiEffect => Active && OverrideEnable && Enable && Method == GiMethod.RayTraced;
 
     public override void Interp(VolumeComponent state, float interpFactor)
     {

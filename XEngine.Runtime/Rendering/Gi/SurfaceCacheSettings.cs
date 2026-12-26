@@ -8,6 +8,7 @@ public enum GiMethod : byte
 {
     ScreenSpace = 0,
     SurfaceCache = 1,
+    RayTraced = 2,
 }
 
 /// <summary>Surface Cache ray query implementation.</summary>

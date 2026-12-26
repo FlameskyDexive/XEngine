@@ -58,6 +58,18 @@ public abstract class Light : MonoBehaviour, IRenderableLight
     public bool CastShadows = true;
     public ShadowQuality ShadowQuality = ShadowQuality.Soft;
 
+    /// <summary>When true, replaces or augments raster shadow maps with ray-traced area shadows (RT-5a).</summary>
+    [SerializeField] public bool UseRayTracedShadows = false;
+
+    /// <summary>Sun/directional angular diameter in degrees controlling ray-traced soft penumbra width.</summary>
+    [SerializeField] public float AngularDiameter = 0.53f;
+
+    /// <summary>Physical emitter radius (meters) for point/spot soft ray-traced shadows.</summary>
+    [SerializeField] public float ShapeRadius = 0.25f;
+
+    /// <summary>Number of shadow rays traced per pixel before penumbra denoising (1..16).</summary>
+    [SerializeField] public int RayTracedShadowSamples = 1;
+
     /// <summary>How this light is baked. <see cref="LightBakeMode.Baked"/> lights are excluded from
     /// the realtime light set by <see cref="Rendering.SceneLightSystem"/> (they live entirely in the
     /// lightmap/probes); Mixed and Realtime lights light in realtime as usual.</summary>
