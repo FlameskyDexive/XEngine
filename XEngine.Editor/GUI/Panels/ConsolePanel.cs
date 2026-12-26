@@ -1304,6 +1304,15 @@ public class ConsolePanel : DockPanel, IScriptReloadCleanup
             ? entry.FullMessage
             : entry.FullMessage + "\n" + entry.StackTrace;
 
+    // A thread that owns the log store may already be suspended during a fatal exception.
+    internal static string DumpRecentLogsForCrash()
+    {
+        if (!System.Threading.Monitor.TryEnter(_messagesLock))
+            return "(console busy, recent logs unavailable)";
+        try { return DumpRecentLogs(); }
+        finally { System.Threading.Monitor.Exit(_messagesLock); }
+    }
+
     /// <summary>
     /// The shared log store as plain text ("HH:mm:ss [severity] message + stack"), oldest first —
     /// what the Bug Reporter attaches and what CrashHandler writes into its crash records.

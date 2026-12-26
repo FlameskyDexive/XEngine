@@ -69,14 +69,24 @@ public static class CrashHandler
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "XEngine", "Crashes");
 
-    private static void OnUnhandledException(object sender, UnhandledExceptionEventArgs e)
+    internal static void OnUnhandledException(object sender, UnhandledExceptionEventArgs e)
     {
+        var project = Project.Current;
+        // Crash reporting (including an opt-in native dialog) can outlive the editor window.
+        // Don't make reopening the project wait for it or for OS process teardown.
+        try
+        {
+            if (e.IsTerminating && project != null && EditorApplication.CanReleaseProjectOnExit)
+                project.ReleaseDirectoryLease();
+        }
+        catch { /* Still try to persist the original failure. */ }
+
         // Best effort, nothing more: file I/O only, every step guarded so a failure in the
         // handler never masks the original crash.
         try
         {
             var ex = e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString() ?? "unknown");
-            string path = WriteCrashRecord(ex, Project.Current, e.IsTerminating);
+            string path = WriteCrashRecord(ex, project, e.IsTerminating);
             ShowCrashDialog(ex, path);
         }
         catch
@@ -147,7 +157,7 @@ public static class CrashHandler
             sb.AppendLine("---- System info ----");
             sb.AppendLine(BugReportBuilder.BuildSystemInfo());
             sb.AppendLine("---- Recent logs ----");
-            sb.AppendLine(GUI.Panels.ConsolePanel.DumpRecentLogs());
+            sb.AppendLine(GUI.Panels.ConsolePanel.DumpRecentLogsForCrash());
         }
         catch
         {

@@ -202,10 +202,14 @@ public class Project
     /// </summary>
     public static void CloseCurrent()
     {
-        Current?._directoryLease?.Dispose();
-        if (Current != null) Current._directoryLease = null;
+        Current?.ReleaseDirectoryLease();
         Current = null;
     }
+
+    // A terminating exception can run on a worker while the main thread is shutting down.
+    // Release just this project's handle, leaving its paths available for crash diagnostics.
+    internal void ReleaseDirectoryLease()
+        => System.Threading.Interlocked.Exchange(ref _directoryLease, null)?.Dispose();
 
     /// <summary>
     /// Check if a directory looks like a valid XEngine project.
