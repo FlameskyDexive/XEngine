@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace XEngine.Editor.AssetBundles.BuildPipeline;
 
@@ -14,6 +15,8 @@ namespace XEngine.Editor.AssetBundles.BuildPipeline;
 /// </summary>
 public sealed class BuildContext
 {
+    public CancellationToken CancellationToken { get; init; }
+
     private readonly Dictionary<Type, IBuildContextObject> _objects = new();
 
     /// <summary>Register <paramref name="obj"/> under its own type AND any extra <paramref name="aliases"/>
@@ -72,6 +75,7 @@ public static class BuildPipelineRunner
 
         for (int i = 0; i < tasks.Count; i++)
         {
+            context.CancellationToken.ThrowIfCancellationRequested();
             var task = tasks[i];
             progress?.Report(new BuildTaskProgress(task.Name, 0f, $"({i + 1}/{tasks.Count})"));
 
@@ -80,12 +84,13 @@ public static class BuildPipelineRunner
             {
                 result = task.Run(context, progress);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!context.CancellationToken.IsCancellationRequested)
             {
                 Runtime.Debug.LogError($"[BuildPipeline] Task '{task.Name}' threw: {ex}");
                 return BuildReturnCode.Exception;
             }
 
+            context.CancellationToken.ThrowIfCancellationRequested();
             if (result < BuildReturnCode.Success)
             {
                 Runtime.Debug.LogError($"[BuildPipeline] Task '{task.Name}' failed with code {result}.");

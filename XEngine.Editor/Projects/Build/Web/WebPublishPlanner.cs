@@ -84,9 +84,7 @@ internal static class WebPublishPlanner
                 ex);
         }
 
-        string stdout = await process.StandardOutput.ReadToEndAsync(cancellation).ConfigureAwait(false);
-        string stderr = await process.StandardError.ReadToEndAsync(cancellation).ConfigureAwait(false);
-        await process.WaitForExitAsync(cancellation).ConfigureAwait(false);
+        var (stdout, stderr) = await BuildProcess.ReadOutputAsync(process, cancellation).ConfigureAwait(false);
         if (process.ExitCode != 0)
         {
             throw new InvalidOperationException(

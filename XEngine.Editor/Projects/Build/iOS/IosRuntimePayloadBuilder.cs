@@ -70,11 +70,8 @@ internal static class IosRuntimePayloadBuilder
             throw new InvalidOperationException("Failed to start dotnet while publishing the iOS Runtime.", ex);
         }
 
-        Task<string> stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        Task<string> stderr = process.StandardError.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-        string outputText = (await stdout.ConfigureAwait(false)) + Environment.NewLine +
-            (await stderr.ConfigureAwait(false));
+        var (stdout, stderr) = await BuildProcess.ReadOutputAsync(process, cancellationToken).ConfigureAwait(false);
+        string outputText = stdout + Environment.NewLine + stderr;
         if (process.ExitCode != 0)
         {
             const int maxOutputCharacters = 8192;

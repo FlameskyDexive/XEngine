@@ -158,6 +158,7 @@ public class DesktopBuildPipeline : BuildPipeline
             int reimported = 0;
             foreach (var guid in collection.AllAssets)
             {
+                cancellation.ThrowIfCancellationRequested();
                 string cachePath = Path.Combine(project.CachePath, $"{guid}.asset");
                 if (!File.Exists(cachePath))
                 {
@@ -232,7 +233,7 @@ public class DesktopBuildPipeline : BuildPipeline
                         GraphicsBackend.Metal, variant.CanonicalKeywordSet));
             }
             progress?.Log($"Compiling {runtimeSelections.Count} Desktop runtime shader selection(s)...", 0.31f);
-            if (runtimeSelections.Count > 0 && !ShaderImporter.CompileArtifactSelections(project, runtimeSelections))
+            if (runtimeSelections.Count > 0 && !ShaderImporter.CompileArtifactSelections(project, runtimeSelections, cancellation: cancellation))
                 throw new InvalidOperationException("Failed to compile Desktop runtime shader variants.");
             string shaderPackageDir = Path.Combine(buildTempDir, "Shaders");
             // Import indexes can retain artifacts from other target environments (for example,

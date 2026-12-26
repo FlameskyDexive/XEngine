@@ -40,6 +40,7 @@ public sealed class WriteBundlesTask : IBuildTask
         {
             foreach (Guid guid in collection.BundleAssets[b])
             {
+                context.CancellationToken.ThrowIfCancellationRequested();
                 string cachePath = Path.Combine(project.CachePath, $"{guid}.asset");
                 if (!File.Exists(cachePath)) missingCaches.Add(guid);
             }
@@ -64,6 +65,7 @@ public sealed class WriteBundlesTask : IBuildTask
             var entries = new List<KeyValuePair<AssetBundleEntry, byte[]>>();
             foreach (var guid in collection.BundleAssets[b])
             {
+                context.CancellationToken.ThrowIfCancellationRequested();
                 string cachePath = Path.Combine(project.CachePath, $"{guid}.asset");
                 // The preflight above makes this a defensive race check. Do not emit a manifest
                 // entry for an asset that disappeared between preflight and the read.
@@ -80,6 +82,7 @@ public sealed class WriteBundlesTask : IBuildTask
                     new AssetBundleEntry(guid, address, typeName: "", 0, payload.Length), payload));
             }
 
+            context.CancellationToken.ThrowIfCancellationRequested();
             string bundleFile = collection.BundleNames[b] + ".bundle";
             string bundlePath = Path.Combine(pkgDir, bundleFile);
             AssetBundleWriter.Write(bundlePath, entries, new XEngine.Runtime.AssetBundles.AssetBundleBuildOptions

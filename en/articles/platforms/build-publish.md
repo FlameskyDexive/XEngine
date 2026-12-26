@@ -14,6 +14,11 @@ adb / hdc / devicectl is selected automatically per platform). The window is als
 point for each platform's toolchain: one-click platform toolchain installs, the Xcode health
 check, license consent, and more.
 
+Click **Cancel build** beside the progress bar to stop packaging. While **Canceling build**
+is shown, the editor waits for the current step to stop and cleans up temporary files.
+You can retry when **Build canceled** appears. Desktop builds keep the previous player intact,
+and **Build & Run** skips launch. Cancellation closes when final installation or launch begins.
+
 ### Player name and scenes
 
 Desktop and Android profiles default **Player Name** to the project name. Clear the field

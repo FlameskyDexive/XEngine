@@ -168,11 +168,7 @@ internal static class DesktopRuntimePayloadBuilder
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException("Failed to start dotnet process for Desktop Runtime payload build.");
 
-        Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        Task<string> stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-        string stdout = await stdoutTask.ConfigureAwait(false);
-        string stderr = await stderrTask.ConfigureAwait(false);
+        var (stdout, stderr) = await BuildProcess.ReadOutputAsync(process, cancellationToken).ConfigureAwait(false);
 
         if (process.ExitCode != 0)
         {

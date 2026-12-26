@@ -10,6 +10,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 using XEngine.Editor.AssetBundles.BuildPipeline;
 using XEngine.Editor.AssetBundles.Collector;
@@ -58,6 +59,7 @@ public sealed class AssetBundleAssetSelection
 /// <summary>Options for an AssetBundleBuilder run. Maps to <see cref="BundleBuildParameters"/>.</summary>
 public sealed class AssetBundleBuildOptions
 {
+    public CancellationToken CancellationToken { get; init; }
     public string Version = "1.0.0";
     public AssetBundlePlatform Platform = AssetBundlePlatform.Any;
     public BundleCompressionMode Compression = BundleCompressionMode.Lz4Block;
@@ -99,14 +101,15 @@ public static class AssetBundleBuilder
         => CollectBuildCollection(package, null);
 
     internal static BundleBuildCollection CollectBuildCollection(
-        AssetBundleCollectorPackage package, IReadOnlyList<Guid>? sceneGuids, bool playerBuild = false)
+        AssetBundleCollectorPackage package, IReadOnlyList<Guid>? sceneGuids, bool playerBuild = false,
+        CancellationToken cancellation = default)
     {
         if (package == null) throw new ArgumentNullException(nameof(package));
 
         var db = XEngine.Editor.EditorAssetBackend.Instance;
         if (db == null) throw new InvalidOperationException("EditorAssetBackend is not initialized.");
 
-        var context = new BuildContext();
+        var context = new BuildContext { CancellationToken = cancellation };
         context.Set(new BundleBuildContent
         {
             Package = package,
@@ -152,7 +155,7 @@ public static class AssetBundleBuilder
         var db = XEngine.Editor.EditorAssetBackend.Instance;
         if (db == null) throw new InvalidOperationException("EditorAssetBackend is not initialized.");
 
-        var context = new BuildContext();
+        var context = new BuildContext { CancellationToken = options.CancellationToken };
         context.Set(new BundleBuildParameters
         {
             PackageName = package.PackageName,

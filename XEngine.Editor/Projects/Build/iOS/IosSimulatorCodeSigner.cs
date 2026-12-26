@@ -95,11 +95,8 @@ internal static class IosSimulatorCodeSigner
             throw new InvalidOperationException("Failed to start codesign for the iOS Simulator app.", ex);
         }
 
-        Task<string> stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        Task<string> stderr = process.StandardError.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-        string output = (await stdout.ConfigureAwait(false)) + Environment.NewLine +
-            (await stderr.ConfigureAwait(false));
+        var (stdout, stderr) = await BuildProcess.ReadOutputAsync(process, cancellationToken).ConfigureAwait(false);
+        string output = stdout + Environment.NewLine + stderr;
         if (process.ExitCode == 0)
             return;
 

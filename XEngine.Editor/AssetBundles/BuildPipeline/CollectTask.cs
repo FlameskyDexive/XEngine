@@ -66,6 +66,7 @@ public sealed class CollectTask : IBuildTask
                 continue;
             foreach (var collector in group.Collectors)
             {
+                context.CancellationToken.ThrowIfCancellationRequested();
                 CollectCollector(collection, collector, group, content.Package, db, content.PlayerSceneRoots);
             }
         }

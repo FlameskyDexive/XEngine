@@ -317,8 +317,9 @@ public sealed class PlatformCacheManager : IDisposable
         if (_activeTargetTasks.TryGetValue(targetKey, out Task? task) && !task.IsCompleted)
         {
             try { await task.WaitAsync(cancellationToken).ConfigureAwait(false); }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
         }
+        cancellationToken.ThrowIfCancellationRequested();
         _store.FlushIndex(targetKey);
     }
 

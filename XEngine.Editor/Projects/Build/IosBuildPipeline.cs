@@ -441,7 +441,7 @@ public class IosBuildPipeline : BuildPipeline
             shaderTargetEnvironment);
         if (selections.Count == 0)
             throw new InvalidOperationException("iOS shader collection produced no Metal variants.");
-        if (!ShaderImporter.CompileArtifactSelections(project, selections))
+        if (!ShaderImporter.CompileArtifactSelections(project, selections, cancellation: progress?.CancellationToken ?? default))
             throw new InvalidOperationException("Failed to compile iOS Metal shader variants.");
 
         string shaderPackageDirectory = Path.Combine(

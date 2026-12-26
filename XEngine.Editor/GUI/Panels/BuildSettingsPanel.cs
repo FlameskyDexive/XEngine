@@ -112,7 +112,7 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
 
     private static BuildProgress? _activeProgress;
     private static string? _buildProject;
-    private static (bool Success, TimeSpan Duration, string? LogPath)? _lastBuild;
+    private static (bool Success, bool Canceled, TimeSpan Duration, string? LogPath)? _lastBuild;
 
     private List<BuildPipelineInfo> _buildPlatforms;
     private Guid _restoredActiveProfile;
@@ -140,7 +140,7 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         if (_activeProgress?.Result is { } result)
         {
             // Keep only the summary when the build ends, even if the panel was closed during it.
-            _lastBuild = (result.Success, result.Duration, result.LogPath);
+            _lastBuild = (result.Success, result.Canceled, result.Duration, result.LogPath);
             _activeProgress = null;
         }
 
@@ -150,12 +150,15 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
             var state = _activeProgress.GetState();
             string message = state?.Message ?? string.Empty;
             int newline = message.IndexOf('\n');
-            BuildState = (newline < 0 ? message : message[..newline]).Trim();
+            BuildState = _activeProgress.CancellationToken.IsCancellationRequested
+                ? Loc.Get("build.canceling")
+                : (newline < 0 ? message : message[..newline]).Trim();
         }
         else if (_lastBuild is { } last && _buildProject == Project.Current?.RootPath)
         {
             BuildProgress = last.Success ? 1f : 0f;
-            BuildState = Loc.Get(last.Success ? "build.succeeded" : "build.failed") + $"  ·  {last.Duration.TotalSeconds:F1}s";
+            string status = last.Canceled ? "build.canceled" : last.Success ? "build.succeeded" : "build.failed";
+            BuildState = Loc.Get(status) + $"  ·  {last.Duration.TotalSeconds:F1}s";
         }
         else
         {
@@ -849,7 +852,7 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
         string leftText = BuildState;
         Color statusColor = EditorTheme.Ink400;
         if (_lastBuild is { } last)
-            statusColor = last.Success ? EditorTheme.Green400 : EditorTheme.Red400;
+            statusColor = last.Canceled ? EditorTheme.Ink400 : last.Success ? EditorTheme.Green400 : EditorTheme.Red400;
         else if (!running)
         {
             BuildProfileHandle? active = BuildProfileRegistry.GetActive(_buildSettings);
@@ -883,6 +886,13 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                 EditorGUI.Chip(paper, "bp_console", Loc.Get("panel.console"),
                     () => EditorApplication.Instance?.OpenPanel(typeof(ConsolePanel)), leftGap: 8);
                 paper.Box("bp_log_gap").Width(8).Height(1).IsNotInteractable();
+            }
+
+            if (_activeProgress is { } build)
+            {
+                if (build.CanCancel)
+                    EditorGUI.Chip(paper, "bp_ftr_cancel", $"{EditorIcons.Xmark}  {Loc.Get("build.cancel")}", build.Cancel);
+                return;
             }
 
             EditorGUI.Chip(paper, "bp_ftr_build", $"{EditorIcons.Hammer}  {Loc.Get("build.build")}", () => TryStartBuild(paper, false));

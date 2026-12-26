@@ -33,6 +33,7 @@ public sealed class ComputeDependencyTask : IBuildTask
         {
             foreach (var guid in collection.BundleAssets[b])
             {
+                context.CancellationToken.ThrowIfCancellationRequested();
                 Guid[]? dependenciesForAsset = db.GetEntry(guid)?.Dependencies;
                 if (dependenciesForAsset == null && db.TryGetParentGuid(guid, out Guid parentGuid))
                 {

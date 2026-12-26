@@ -160,7 +160,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 approvedShaderTrace);
             IReadOnlyList<ShaderArtifactBuildSelection> shaderSelections =
                 AndroidShaderVariantCollector.CreateArtifactSelections(shaderVariants);
-            if (!ShaderImporter.CompileArtifactSelections(project, shaderSelections))
+            if (!ShaderImporter.CompileArtifactSelections(project, shaderSelections, cancellation: cancellation))
                 return Failure("Failed to compile collected Android shader variants.", stopwatch.Elapsed);
             string shaderPackageDirectory = Path.Combine(
                 project.BuildTempPath,

@@ -459,7 +459,7 @@ public class WebBuildPipeline : BuildPipeline
         IReadOnlyList<ShaderArtifactBuildSelection> selections = WebGL2ShaderVariantCollector.CreateArtifactSelections(variants);
         if (selections.Count > 0)
         {
-            if (!ShaderImporter.CompileArtifactSelections(project, selections, allowMissingIndex: true))
+            if (!ShaderImporter.CompileArtifactSelections(project, selections, allowMissingIndex: true, cancellation: progress?.CancellationToken ?? default))
                 throw new InvalidOperationException("Failed to compile collected WebGL2 shader variants.");
 
             var selectedShaderGuids = new HashSet<Guid>();

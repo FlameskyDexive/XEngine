@@ -5,6 +5,7 @@ namespace XEngine.Editor.Build;
 public class BuildResult
 {
     public bool Success { get; set; }
+    public bool Canceled { get; internal set; }
     public string OutputPath { get; set; } = "";
     // Relative to the final folder, even after staging or switching profiles during a build.
     internal string? RelativeExecutablePath { get; init; }

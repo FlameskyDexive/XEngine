@@ -162,7 +162,7 @@ public abstract class BuildPipeline
         foreach (var package in setting.Packages)
         {
             var collection = XEngine.Editor.AssetBundles.Builder.AssetBundleBuilder
-                .CollectBuildCollection(package, sceneGuids, playerBuild: true);
+                .CollectBuildCollection(package, sceneGuids, playerBuild: true, cancellation: progress?.CancellationToken ?? default);
             _precollectedAssetBundles[package] = collection;
             selection.RootAssetGuids.UnionWith(collection.ExplicitRootAssets);
             selection.AssetGuids.UnionWith(collection.AssetToBundle.Keys);
@@ -235,6 +235,7 @@ public abstract class BuildPipeline
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
         foreach (var guid in assets)
         {
+            progress?.CancellationToken.ThrowIfCancellationRequested();
             string cachePath = Path.Combine(project.CachePath, $"{guid}.asset");
             if (File.Exists(cachePath))
             {
@@ -283,6 +284,7 @@ public abstract class BuildPipeline
         {
             foreach (var guid in assets)
             {
+                progress?.CancellationToken.ThrowIfCancellationRequested();
                 string cachePath = Path.Combine(project.CachePath, $"{guid}.asset");
                 if (!File.Exists(cachePath)) continue;
 
@@ -369,6 +371,7 @@ public abstract class BuildPipeline
             _precollectedAssetBundles?.TryGetValue(package, out precollected);
             var result = XEngine.Editor.AssetBundles.Builder.AssetBundleBuilder.Build(package, new XEngine.Editor.AssetBundles.Builder.AssetBundleBuildOptions
             {
+                CancellationToken = progress?.CancellationToken ?? default,
                 Version = "1.0.0",
                 Platform = abPlatform,
                 Compression = XEngine.Runtime.AssetBundles.BundleCompressionMode.Lz4Block,
@@ -500,6 +503,7 @@ public abstract class BuildPipeline
         BuildProgress? progress = null,
         CancellationToken cancellation = default)
     {
+        cancellation.ThrowIfCancellationRequested();
         var psi = new ProcessStartInfo
         {
             FileName = "dotnet",
@@ -537,17 +541,12 @@ public abstract class BuildPipeline
 
         try
         {
-            await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
             await process.WaitForExitAsync(cancellation).ConfigureAwait(false);
+            await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
         }
         finally
         {
-            // On cancellation the awaits above throw before we get here, so the kill must live in a
-            // finally - otherwise the dotnet/MSBuild process tree is orphaned and keeps running.
-            if (!process.HasExited)
-            {
-                try { process.Kill(entireProcessTree: true); } catch { }
-            }
+            BuildProcess.Stop(process);
         }
 
         return (process.ExitCode, stdoutBuilder.ToString(), stderrBuilder.ToString());
