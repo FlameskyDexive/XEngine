@@ -61,6 +61,39 @@ internal static class DesktopPackageSizeReport
     internal const int SchemaVersion = 1;
     internal const string FileName = "package-size-report.json";
 
+    // Keep the conventional name for the first player. A second player in the
+    // same folder must neither replace the first report nor block publication.
+    internal static string ResolveDestination(DesktopBuildOutput output, bool overwrite)
+    {
+        string path = Path.Combine(output.Folder, FileName);
+        for (int i = 1; Path.Exists(path); i++)
+        {
+            if (overwrite && BelongsToPlayer(path, output.RelativeExecutablePath)) break;
+            string prefix = i == 1 ? output.Executable : $"{output.Executable}-{i}";
+            path = Path.Combine(output.Folder, $"{prefix}.{FileName}");
+        }
+        return path;
+    }
+
+    private static bool BelongsToPlayer(string path, string executable)
+    {
+        try
+        {
+            var file = new FileInfo(path);
+            if (!file.Exists || file.LinkTarget != null || file.Length is 0 or > 128 * 1024) return false;
+            using var report = JsonDocument.Parse(File.ReadAllBytes(path));
+            return report.RootElement.ValueKind == JsonValueKind.Object &&
+                report.RootElement.TryGetProperty("schemaVersion", out var version) &&
+                version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out int schema) && schema == SchemaVersion &&
+                report.RootElement.TryGetProperty("executable", out var owner) &&
+                owner.ValueKind == JsonValueKind.String && owner.GetString() == executable;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
+    }
+
     private static readonly string[] s_categoryOrder =
         ["executable", "managed", "native", "shaders", "assets", "other"];
 
@@ -128,7 +161,7 @@ internal static class DesktopPackageSizeReport
         string? executableName = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reportPath);
-        DesktopPackageSizeSnapshot snapshot = Measure(outputDirectory, executableName);
+        DesktopPackageSizeSnapshot snapshot = Measure(outputDirectory, Path.GetFileName(executableName));
         string? directory = Path.GetDirectoryName(Path.GetFullPath(reportPath));
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
@@ -136,6 +169,7 @@ internal static class DesktopPackageSizeReport
         var payload = new
         {
             schemaVersion = SchemaVersion,
+            executable = executableName,
             totalBytes = snapshot.TotalBytes,
             totalMegabytes = Math.Round(snapshot.TotalBytes / (1024.0 * 1024.0), 3),
             totalFiles = snapshot.TotalFiles,

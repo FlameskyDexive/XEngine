@@ -57,17 +57,41 @@ public class DesktopBuildPipeline : BuildPipeline
         BuildProgress? progress = null,
         CancellationToken cancellation = default)
     {
+        // Direct callers have no overwrite prompt or post-processors. They still
+        // need a private workspace for pruning files and assembling .app bundles.
+        try
+        {
+            var output = DesktopBuildOutput.Resolve(context);
+            using var staging = output.BeginStaging(context, overwrite: false);
+            var result = await BuildStagedAsync(context, staging, progress, cancellation).ConfigureAwait(false);
+            if (result.Success)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                staging.Publish();
+            }
+            result.OutputPath = output.Folder;
+            return result;
+        }
+        catch (Exception ex)
+        {
+            return new BuildResult { Errors = ex.ToString() };
+        }
+    }
+
+    internal async Task<BuildResult> BuildStagedAsync(
+        BuildInvocationContext context, DesktopBuildOutput.Staging staging,
+        BuildProgress? progress, CancellationToken cancellation)
+    {
         var sw = Stopwatch.StartNew();
 
+        context = context.WithOutputDirectory(staging.Folder);
         var project = context.Project;
         var settings = context.Settings;
         try
         {
             ResolvedBuildOptions options = context.Options;
-            string rawOutput = options.OutputDirectory;
-            string outputDirectory = Path.GetFullPath(rawOutput, project.RootPath);
-            if (!IsUsableOutputDirectory(rawOutput, outputDirectory))
-                return new BuildResult { Success = false, Errors = $"Build output directory '{rawOutput}' must be empty." };
+            DesktopBuildOutput output = DesktopBuildOutput.Resolve(context);
+            string outputDirectory = output.Folder;
 
             // 0. Compile user scripts (all user assemblies: default + asmdef-defined).
             progress?.Log("Compiling scripts...", 0.03f);
@@ -91,9 +115,8 @@ public class DesktopBuildPipeline : BuildPipeline
             var buildAssemblies = ScriptCompiler.GetBuildAssemblies(project, targetPlatform);
 
             // Compilation may have taken a while. Do not sweep new files into the app.
-            if (!IsUsableOutputDirectory(rawOutput, outputDirectory))
-                return new BuildResult { Success = false, Errors = $"Output directory changed during compilation: {outputDirectory}" };
-            Directory.CreateDirectory(outputDirectory);
+            foreach (string entry in Directory.EnumerateFileSystemEntries(outputDirectory))
+                return new BuildResult { Errors = $"Unexpected file in build staging directory: {entry}" };
 
             string contentDir = Path.Combine(outputDirectory, "Content");
             string settingsDir = Path.Combine(contentDir, "Settings");
@@ -457,19 +480,19 @@ public class DesktopBuildPipeline : BuildPipeline
             progress?.Log(
                 $"Removed {removedShaderCompilerFiles} Runtime shader compiler file(s) from the Player.");
 
-            // 7b. macOS ships as a real .app bundle, not a bare folder of files.
-            if (desktopProfile.Platform == BuildTarget.MacOS)
+            output.NameLauncher(project.Name, desktopProfile.Platform);
+            if (output.Bundle != null)
             {
                 progress?.Log("Bundling macOS .app...", 0.92f);
                 var general = EditorRegistries.GetSettings<GeneralSettings>();
-                BundleMacApp(outputDirectory, project.Name, general.ProductName, general.CompanyName, general.Version);
+                BundleMacApp(output, general);
             }
 
             // 7c. Measure package size breakdown and write package-size-report.json outside macOS .app bundle.
             DesktopPackageSizeSnapshot sizeSnapshot = DesktopPackageSizeReport.MeasureAndWrite(
                 outputDirectory,
                 Path.Combine(outputDirectory, DesktopPackageSizeReport.FileName),
-                project.Name);
+                output.RelativeExecutablePath);
             string sizeSummary = sizeSnapshot.FormatSummary();
             progress?.Log(sizeSummary, 0.96f);
             Runtime.Debug.Log(sizeSummary);
@@ -484,6 +507,7 @@ public class DesktopBuildPipeline : BuildPipeline
             {
                 Success = true,
                 OutputPath = outputDirectory,
+                RelativeExecutablePath = output.RelativeExecutablePath,
                 Log = progress?.ToString(),
                 Duration = sw.Elapsed,
                 AssetCount = assetCount
@@ -1323,33 +1347,17 @@ public class DesktopBuildPipeline : BuildPipeline
     public override string GetExecutablePath(string outputPath, BuildSettings settings)
     {
         var profile = settings.GetProfile<DesktopBuildProfile>(GetType());
-        if (profile.Platform == BuildTarget.MacOS)
-        {
-            // BundleMacApp moved the payload into "<ProductName>.app/Contents/MacOS"; the
-            // launcher executable lives inside the bundle (bundle name follows ProductName).
-            string productName = Project.Current.Name;
-            try { productName = EditorRegistries.GetSettings<GeneralSettings>().ProductName; } catch { }
-            string bundle = Path.Combine(outputPath, productName + ".app",
-                "Contents", "MacOS", Project.Current.Name);
-            if (File.Exists(bundle))
-                return bundle;
-            return Path.Combine(outputPath, Project.Current.Name);
-        }
-        string exe = Path.Combine(outputPath,
-            Project.Current!.Name + (profile.Platform == BuildTarget.Windows ? ".exe" : ""));
-        return exe;
+        var output = DesktopBuildOutput.ForProfile(outputPath, Project.Current!.Name, profile);
+        return Path.Combine(outputPath, output.RelativeExecutablePath);
     }
 
     /// <summary>
-    /// Direct builds without explicit overwrite confirmation require a new or empty directory.
+    /// Builds publish individual artifacts into a new or existing directory.
     /// </summary>
     public static bool IsUsableOutputDirectory(string rawOutput, string resolvedOutput)
     {
-        if (string.IsNullOrWhiteSpace(rawOutput) || File.Exists(resolvedOutput))
-            return false;
-        if (!Directory.Exists(resolvedOutput))
-            return true; // will be created
-        return !Directory.EnumerateFileSystemEntries(resolvedOutput).Any();
+        return !string.IsNullOrWhiteSpace(rawOutput) && !string.IsNullOrWhiteSpace(resolvedOutput) &&
+            (!Path.Exists(resolvedOutput) || Directory.Exists(resolvedOutput));
     }
 
     /// <summary>
@@ -1747,17 +1755,16 @@ public class DesktopBuildPipeline : BuildPipeline
         fileName.StartsWith("dxil.", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Wraps a finished publish output into a real "ProductName.app" bundle: everything moves under
+    /// Wraps a finished publish output into the configured .app bundle: everything moves under
     /// Contents/MacOS unchanged (so relative lookups like "Content/Settings" keep working), plus a
-    /// minimal Contents/Info.plist. Does NOT code-sign or notarize - Gatekeeper will still show an
-    /// "unidentified developer" warning until the user right-clicks Open (or runs `xattr -cr`).
+    /// minimal Contents/Info.plist. On macOS the finished bundle is signed ad hoc.
     /// </summary>
-    private static void BundleMacApp(string outputDir, string executableName, string productName, string companyName, string version)
+    private static void BundleMacApp(DesktopBuildOutput output, GeneralSettings general)
     {
         // Snapshot BEFORE creating the bundle folder so it never sweeps up itself.
-        var existingEntries = Directory.GetFileSystemEntries(outputDir).ToList();
+        var existingEntries = Directory.GetFileSystemEntries(output.Folder);
 
-        string appDir = Path.Combine(outputDir, $"{productName}.app");
+        string appDir = output.PlayerPath;
         string macOsDir = Path.Combine(appDir, "Contents", "MacOS");
         Directory.CreateDirectory(macOsDir);
 
@@ -1772,7 +1779,7 @@ public class DesktopBuildPipeline : BuildPipeline
 
         // Windows can't hold POSIX exec bits - a .app built there will need `chmod +x` once it
         // actually reaches a Mac.
-        string exePath = Path.Combine(macOsDir, executableName);
+        string exePath = Path.Combine(macOsDir, output.Executable);
         if (!OperatingSystem.IsWindows() && File.Exists(exePath))
         {
             try
@@ -1783,7 +1790,7 @@ public class DesktopBuildPipeline : BuildPipeline
             catch { /* best-effort */ }
         }
 
-        string plist = CreateMacInfoPlist(executableName, productName, companyName, version);
+        string plist = CreateMacInfoPlist(output.Executable, general.ProductName, general.CompanyName, general.Version);
         File.WriteAllText(Path.Combine(appDir, "Contents", "Info.plist"), plist);
 
         // Sign only after the bundle metadata and payload are final. Writing Info.plist after

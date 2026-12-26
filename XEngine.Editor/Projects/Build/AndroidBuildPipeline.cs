@@ -79,6 +79,8 @@ public class AndroidBuildPipeline : BuildPipeline
             string? outputDirectory = context.OutputDirectoryOverride;
 
             AndroidBuildProfile profile = context.GetPlatformProfile<AndroidBuildProfile>(GetType());
+            AndroidOutputMode outputMode = profile.OutputMode;
+            string? packagePath = RelativePackagePath(project.Name, profile.OutputName, outputMode);
             if (profile.RuntimeBackend == AndroidRuntimeBackend.NativeAOT)
             {
                 IReadOnlyList<string> nativeAotAbis = AndroidAbiMapper.NormalizeForNativeAot(profile.TargetAbis);
@@ -212,7 +214,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 ScreenOrientation = profile.ScreenOrientation,
                 ResizableActivity = profile.ResizableActivity,
                 AdditionalPermissions = profile.AdditionalPermissions,
-                OutputMode = profile.OutputMode,
+                OutputMode = outputMode,
                 ManagedStripping = profile.ManagedStripping,
                 TargetAbis = profile.TargetAbis,
                 ToolchainFingerprint = toolchain.Fingerprint,
@@ -248,11 +250,12 @@ public class AndroidBuildPipeline : BuildPipeline
                     cancellation).ConfigureAwait(false);
 
                 AndroidPackageBuildResult? nativeAotPackage = null;
-                if (profile.OutputMode != AndroidOutputMode.ExportProject)
+                if (packagePath != null)
                 {
-                    progress?.Log($"[Android] Building NativeAOT {profile.OutputMode}...", 0.45f);
+                    progress?.Log($"[Android] Building NativeAOT {outputMode}...", 0.45f);
                     nativeAotPackage = await new AndroidNativeAotPackageBuilder().BuildAsync(
                         nativeAotLayout,
+                        Path.Combine(stagingDirectory, packagePath),
                         toolchain,
                         options.Config.ToString(),
                         TimeSpan.FromMinutes(15),
@@ -271,6 +274,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 {
                     Success = true,
                     OutputPath = resolvedOutputPath,
+                    RelativeExecutablePath = packagePath,
                     Log = (nativeAotPackage?.BuildOutput ?? "Generated standalone Android NativeAOT project.") +
                         Environment.NewLine +
                         $"Android Vulkan shader package: {shaderPackage.ArtifactCount} artifacts, " +
@@ -287,11 +291,12 @@ public class AndroidBuildPipeline : BuildPipeline
                 cancellation).ConfigureAwait(false);
 
             AndroidPackageBuildResult? package = null;
-            if (profile.OutputMode != AndroidOutputMode.ExportProject)
+            if (packagePath != null)
             {
-                progress?.Log($"[Android] Building {profile.OutputMode}...", 0.45f);
+                progress?.Log($"[Android] Building {outputMode}...", 0.45f);
                 package = await new AndroidPackageBuilder().BuildAsync(
                     layout,
+                    Path.Combine(stagingDirectory, packagePath),
                     toolchain,
                     options.Config.ToString(),
                     TimeSpan.FromMinutes(15),
@@ -310,6 +315,7 @@ public class AndroidBuildPipeline : BuildPipeline
             {
                 Success = true,
                 OutputPath = resolvedOutputPath,
+                RelativeExecutablePath = packagePath,
                 Log = (package?.BuildOutput ?? "Generated standalone .NET Android project.") +
                     Environment.NewLine +
                     $"Android Vulkan shader package: {shaderPackage.ArtifactCount} artifacts, " +
@@ -352,15 +358,21 @@ public class AndroidBuildPipeline : BuildPipeline
         }
     }
 
+    // Decide once, before toolchain work. Signing, verification, reports and deployment
+    // must all use the same filename, independent of the Android assembly or application ID.
+    private static string? RelativePackagePath(string projectName, string outputName, AndroidOutputMode mode)
+    {
+        if (mode == AndroidOutputMode.ExportProject) return null;
+        string name = PlayerOutputName.Resolve(outputName, projectName);
+        return Path.Combine("artifacts", name + (mode == AndroidOutputMode.Aab ? ".aab" : ".apk"));
+    }
+
     /// <summary>Path to the produced APK (or AAB) in the output directory.</summary>
     public override string GetExecutablePath(string outputPath, BuildSettings settings)
     {
         AndroidBuildProfile profile = settings.GetProfile<AndroidBuildProfile>(GetType());
-        if (profile.OutputMode == AndroidOutputMode.ExportProject)
-            return Path.Combine(outputPath, ".xengine-export-project-is-not-runnable");
-        string productName = EditorRegistries.GetSettings<GeneralSettings>()?.ProductName ?? "XEngineGame";
-        string extension = profile.OutputMode == AndroidOutputMode.Aab ? ".aab" : ".apk";
-        return Path.Combine(outputPath, "artifacts", AndroidPlayerProjectGenerator.GetAssemblyName(productName) + extension);
+        string? packagePath = RelativePackagePath(Project.Current?.Name ?? "XEngineGame", profile.OutputName, profile.OutputMode);
+        return Path.Combine(outputPath, packagePath ?? ".xengine-export-project-is-not-runnable");
     }
 
     /// <summary>
@@ -378,11 +390,14 @@ public class AndroidBuildPipeline : BuildPipeline
         if (!request.Build.Success)
             return BuildLaunchResult.Failed("Android Build & Run requires a successful package build.");
 
-        AndroidBuildProfile profile = request.Settings.GetProfile<AndroidBuildProfile>(GetType());
-        if (profile.OutputMode == AndroidOutputMode.ExportProject)
+        AndroidBuildProfile profile = request.Context?.GetPlatformProfile<AndroidBuildProfile>(GetType())
+            ?? request.Settings.GetProfile<AndroidBuildProfile>(GetType());
+        if (request.Build.RelativeExecutablePath == null && profile.OutputMode == AndroidOutputMode.ExportProject)
             return BuildLaunchResult.Failed("Android Build & Run requires APK or AAB output, not Export Project.");
 
-        string artifactPath = GetExecutablePath(request.Build.OutputPath, request.Settings);
+        string artifactPath = request.Build.RelativeExecutablePath is { } relative
+            ? Path.Combine(request.Build.OutputPath, relative)
+            : GetExecutablePath(request.Build.OutputPath, request.Settings);
         if (string.IsNullOrWhiteSpace(artifactPath) || !File.Exists(artifactPath))
             return BuildLaunchResult.Failed("Android Build & Run could not find the packaged artifact.");
 

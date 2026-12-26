@@ -7,11 +7,13 @@ using System.Drawing;
 using System.Text.Json.Nodes;
 
 using XEngine.Editor.Build;
+using XEngine.Editor.Build.Android;
 using XEngine.Editor.Build.PlatformCache;
 using XEngine.Editor.Build.Profiles;
 using XEngine.Editor.GUI.Popups;
 using XEngine.Editor.GUI.SceneView;
 using XEngine.Editor.Projects;
+using XEngine.Editor.Projects.Build;
 using XEngine.Editor.GUI;
 using static XEngine.Editor.GUI.EditorGUI;
 using XEngine.OrigamiUI;
@@ -404,17 +406,14 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
             try
             {
                 var output = DesktopBuildOutput.Resolve(context);
-                if (!DesktopBuildPipeline.IsUsableOutputDirectory(context.Options.OutputDirectory, output.Folder))
+                if (output.RequiresOverwrite())
                 {
-                    if (output.HasPlayer(output.Folder))
-                        ConfirmOverwrite(paper, output.PlayerPath, () =>
-                        {
-                            if (!ReferenceEquals(Project.Current, project) || IsBuildRunning ||
-                                PlayerBuildLifecycle.IsPlayerBuildInProgress) return;
-                            TrackBuild(ProjectBuilder.StartBuildAsync(context, andRun, output));
-                        });
-                    else
-                        Toasts.Warning(Loc.Get("build.output_dir"), Loc.Get("build.choose_empty_output"));
+                    ConfirmOverwrite(paper, output.PlayerPath, () =>
+                    {
+                        if (!ReferenceEquals(Project.Current, project) || IsBuildRunning ||
+                            PlayerBuildLifecycle.IsPlayerBuildInProgress) return;
+                        TrackBuild(ProjectBuilder.StartBuildAsync(context, andRun, output));
+                    });
                     return;
                 }
             }
@@ -759,15 +758,40 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
     private void DrawActiveProfileSettings(Paper paper, FontFile font)
     {
         BuildProfileHandle? active = BuildProfileRegistry.GetActive(_buildSettings);
-        if (active == null) return;
+        if (active == null)
+        {
+            // Just displaying the default name must not create a legacy profile on disk.
+            if (string.IsNullOrWhiteSpace(_buildSettings.ActivePipelineId) || _buildSettings.ActivePipelineId == "xengine.desktop")
+            {
+                var desktop = _buildSettings.PlatformProfiles.Find(p => p is DesktopBuildProfile) as DesktopBuildProfile;
+                PlayerOutputName.Draw(paper, desktop?.OutputName, name =>
+                {
+                    _buildSettings.GetProfileFallback<DesktopBuildProfile>(typeof(DesktopBuildPipeline)).OutputName = name;
+                    EditorRegistries.SaveSettings();
+                });
+            }
+            else if (_buildSettings.ActivePipelineId == "xengine.android" &&
+                _buildSettings.PlatformProfiles.Find(p => p is AndroidBuildProfile) is AndroidBuildProfile android &&
+                android.OutputMode != AndroidOutputMode.ExportProject)
+            {
+                PlayerOutputName.Draw(paper, android.OutputName, name =>
+                {
+                    android.OutputName = name;
+                    EditorRegistries.SaveSettings();
+                });
+            }
+            return;
+        }
 
         BuildProfile profile = active.Value.Profile;
+        void SaveActiveProfile() => BuildProfileRegistry.Save(active.Value);
 
         if (profile.PlatformSettings != null)
         {
             EditorGUI.SectionHeader(paper, "bp_prof_h",
                 BuildProfileRegistry.ResolvePipelineDisplayName(profile.PipelineId), first: true);
-            profile.PlatformSettings.OnGUI(paper, SaveActiveProfile);
+            using (paper.Column($"bp_settings_{active.Value.Guid:N}").Height(UnitValue.Auto).Enter())
+                profile.PlatformSettings.OnGUI(paper, SaveActiveProfile);
         }
 
         EditorGUI.SectionHeader(paper, "bp_prof_ovr_h", Loc.Get("buildprofile.overrides"));
@@ -810,16 +834,6 @@ public class BuildSettingsPanel : DockPanel, IScriptReloadCleanup
                 profile.AssetImportOverrides.ForceUncompressed,
                 v => { profile.AssetImportOverrides.ForceUncompressed = v; SaveActiveProfile(); }, separator: false);
         }
-    }
-
-    /// <summary>
-    /// Persist the active profile asset. Saving swaps the cached instance, so the next frame re-reads
-    /// the profile through the registry rather than holding on to the one that was just edited.
-    /// </summary>
-    private void SaveActiveProfile()
-    {
-        BuildProfileHandle? active = BuildProfileRegistry.GetActive(_buildSettings);
-        if (active != null) BuildProfileRegistry.Save(active.Value);
     }
 
     // ---------------------------------------------------------------------

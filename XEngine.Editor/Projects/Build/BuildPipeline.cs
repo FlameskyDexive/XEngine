@@ -571,6 +571,7 @@ public abstract class BuildPipeline
 /// <summary>Immutable context supplied to a platform-owned Build &amp; Run operation.</summary>
 public sealed class BuildLaunchRequest
 {
+    internal BuildInvocationContext? Context { get; init; }
     public string ProjectPath { get; init; } = string.Empty;
     public BuildSettings Settings { get; init; } = null!;
     public BuildResult Build { get; init; } = null!;

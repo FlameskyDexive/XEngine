@@ -354,13 +354,18 @@ public static class ProjectBuilder
                     cacheManager.FlushTargetAsync(context.CacheSpec.TargetKey).GetAwaiter().GetResult();
                 }
 
-                // Keep the previous player intact until packaging and post-processing both succeed.
-                using var staging = overwrite?.BeginStaging(context!);
+                // Keep compilation and post-processing isolated from existing files in
+                // the destination, including for headless builds.
+                var desktopOutput = context != null && pipeline.GetType() == typeof(DesktopBuildPipeline)
+                    ? overwrite ?? DesktopBuildOutput.Resolve(context) : null;
+                using var staging = desktopOutput?.BeginStaging(context!, overwrite: overwrite != null);
                 if (staging != null)
-                    context = context!.WithOutputDirectory(staging.Folder);
-                result = context != null
-                    ? pipeline.BuildAsync(context, progress).GetAwaiter().GetResult()
-                    : pipeline.BuildAsync(projectPath, settings, outputPath, progress).GetAwaiter().GetResult();
+                    result = ((DesktopBuildPipeline)pipeline).BuildStagedAsync(context!, staging, progress, default)
+                        .GetAwaiter().GetResult();
+                else
+                    result = context != null
+                        ? pipeline.BuildAsync(context, progress, default).GetAwaiter().GetResult()
+                        : pipeline.BuildAsync(projectPath, settings, outputPath, progress, default).GetAwaiter().GetResult();
                 if (result.Success)
                 {
                     var postErrors = BuildPostProcessor.RunAll(new BuildPostContext
@@ -378,10 +383,10 @@ public static class ProjectBuilder
                 if (staging != null)
                 {
                     if (result.Success) staging.Publish();
-                    result.OutputPath = overwrite!.Folder;
+                    result.OutputPath = desktopOutput!.Folder;
                 }
                 if (andRun && result.Success)
-                    result = LaunchBuildResult(projectPath, pipeline, result, settings, progress);
+                    result = LaunchBuildResult(context, projectPath, pipeline, result, settings, progress);
             }
             catch (Exception ex)
             {
@@ -416,6 +421,7 @@ public static class ProjectBuilder
     }
 
     private static BuildResult LaunchBuildResult(
+        BuildInvocationContext? context,
         string projectPath,
         BuildPipeline pipeline,
         BuildResult result,
@@ -424,6 +430,7 @@ public static class ProjectBuilder
     {
         BuildLaunchResult launch = pipeline.LaunchAsync(new BuildLaunchRequest
         {
+            Context = context,
             ProjectPath = projectPath,
             Settings = settings,
             Build = result,
@@ -445,7 +452,9 @@ public static class ProjectBuilder
             return result;
         }
 
-        string exe = pipeline.GetExecutablePath(result.OutputPath, settings);
+        string exe = result.RelativeExecutablePath is { } relative
+            ? Path.Combine(result.OutputPath, relative)
+            : pipeline.GetExecutablePath(result.OutputPath, settings);
         if (!File.Exists(exe))
         {
             result.Success = false;

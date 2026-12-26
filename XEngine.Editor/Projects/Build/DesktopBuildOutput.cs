@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 
 using XEngine.Editor.Projects.Settings;
+using XEngine.Rosetta;
 
 namespace XEngine.Editor.Build;
 
@@ -13,38 +14,74 @@ namespace XEngine.Editor.Build;
 internal sealed record DesktopBuildOutput(string Folder, string Executable, string? Bundle)
 {
     internal string PlayerPath => Path.Combine(Folder, Bundle ?? Executable);
+    internal string RelativeExecutablePath => Bundle == null ? Executable : Path.Combine(Bundle, "Contents", "MacOS", Executable);
 
     internal static DesktopBuildOutput Resolve(BuildInvocationContext context)
     {
         var profile = context.GetPlatformProfile<DesktopBuildProfile>(typeof(DesktopBuildPipeline));
         var project = context.Project;
-        string folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(context.Options.OutputDirectory, project.RootPath));
+        string raw = context.Options.OutputDirectory;
+        string folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(raw, project.RootPath));
         // The compiler recreates BuildTempPath. Never stage an existing player there.
         var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-        if (string.IsNullOrWhiteSpace(context.Options.OutputDirectory) ||
-            folder.Equals(Path.TrimEndingDirectorySeparator(project.RootPath), comparison) ||
+        if (!DesktopBuildPipeline.IsUsableOutputDirectory(raw, folder))
+            throw OutputError("build.invalid_output_dir", raw);
+        if (folder.Equals(Path.TrimEndingDirectorySeparator(project.RootPath), comparison) ||
             folder.Equals(project.BuildTempPath, comparison) ||
             folder.StartsWith(project.BuildTempPath + Path.DirectorySeparatorChar, comparison))
-            throw new IOException(XEngine.Rosetta.Loc.Get("build.choose_empty_output"));
-        string executable = project.Name + (profile.Platform == BuildTarget.Windows ? ".exe" : "");
-        string? bundle = profile.Platform == BuildTarget.MacOS
-            ? EditorRegistries.GetSettings<GeneralSettings>().ProductName + ".app" : null;
-        if (Path.GetFileName(executable) != executable || (bundle != null && Path.GetFileName(bundle) != bundle))
-            throw new IOException("Player names cannot contain directory separators.");
-        return new(folder, executable, bundle);
+            throw OutputError("build.reserved_output_dir", folder);
+        return ForProfile(folder, project.Name, profile);
     }
 
-    internal bool HasPlayer(string folder)
+    internal static DesktopBuildOutput ForProfile(string folder, string projectName, DesktopBuildProfile profile)
     {
-        string root = Bundle == null ? folder : Path.Combine(folder, Bundle, "Contents", "MacOS");
-        return File.Exists(Path.Combine(root, Executable));
+        bool windows = profile.Platform == BuildTarget.Windows;
+        bool mac = profile.Platform == BuildTarget.MacOS;
+        string name = PlayerOutputName.Resolve(profile.OutputName, projectName, windows);
+        if (projectName.IndexOfAny(['/', '\\', ':']) >= 0 || projectName is "." or ".." ||
+            (!windows && name.Equals(DesktopPackageSizeReport.FileName, StringComparison.OrdinalIgnoreCase)))
+            throw new IOException(Loc.Get("build.invalid_output_name"));
+
+        return new(folder, windows ? name + ".exe" : name, mac ? name + ".app" : null);
     }
 
-    internal Staging BeginStaging(BuildInvocationContext context)
+    internal bool HasPlayer(string folder) => File.Exists(Path.Combine(folder, RelativeExecutablePath));
+
+    internal bool RequiresOverwrite()
     {
-        if (this != Resolve(context) || !HasPlayer(Folder))
+        if (!Path.Exists(PlayerPath)) return false;
+        if ((File.GetAttributes(PlayerPath) & FileAttributes.ReparsePoint) != 0 || !HasPlayer(Folder))
+            throw OutputError("build.output_conflict", PlayerPath);
+        return true;
+    }
+
+    private static IOException OutputError(string key, string path)
+    {
+        // Headless builds do not load the editor's locale providers.
+        string message = Loc.Get(key, new { path });
+        if (message == key)
+            message = key == "build.output_conflict"
+                ? $"Cannot overwrite existing build output '{path}' without confirmation."
+                : $"Invalid desktop build output directory '{path}'.";
+        return new IOException(message);
+    }
+
+    // Keep the managed assembly identity and its .deps/.runtimeconfig files intact. The .NET
+    // apphost embeds the DLL path, so only the launcher needs to change before signing.
+    internal void NameLauncher(string projectName, BuildTarget platform)
+    {
+        string original = projectName + (platform == BuildTarget.Windows ? ".exe" : "");
+        if (original != Executable)
+            File.Move(Path.Combine(Folder, original), Path.Combine(Folder, Executable));
+    }
+
+    internal Staging BeginStaging(BuildInvocationContext context, bool overwrite = true)
+    {
+        if (this != Resolve(context) || (overwrite && !RequiresOverwrite()))
             throw new IOException($"The selected player changed. Start the build again: {PlayerPath}");
-        return new Staging(this);
+        if (!overwrite && Path.Exists(PlayerPath))
+            throw OutputError("build.output_conflict", PlayerPath);
+        return new Staging(this, overwrite);
     }
 
     // Build on the same volume so the finished bundle or files can be renamed into place.
@@ -52,38 +89,28 @@ internal sealed record DesktopBuildOutput(string Folder, string Executable, stri
     internal sealed class Staging : IDisposable
     {
         private readonly DesktopBuildOutput _output;
+        private readonly bool _overwrite;
         private readonly string _root;
         private readonly Stack<(string Source, string Destination)> _moves = new();
         private bool _keepBackup;
         internal string Folder { get; }
 
-        internal Staging(DesktopBuildOutput output)
+        internal Staging(DesktopBuildOutput output, bool overwrite)
         {
             _output = output;
+            _overwrite = overwrite;
             _root = Path.Combine(output.Folder, $".xengine-build-{Guid.NewGuid():N}");
             Folder = Directory.CreateDirectory(Path.Combine(_root, "new")).FullName;
         }
 
         internal void Publish()
         {
-            if (!_output.HasPlayer(Folder) || !_output.HasPlayer(_output.Folder))
+            if (!_output.HasPlayer(Folder) || (_overwrite && !_output.HasPlayer(_output.Folder)))
                 throw new IOException($"Player changed or missing during build: {_output.PlayerPath}");
 
             try
             {
-                // A signed .app is one unit. Flat players share their folder with other
-                // files, so replace only paths emitted by the new build.
-                if (_output.Bundle is string bundle)
-                {
-                    Install(Path.Combine(Folder, bundle), _output.PlayerPath, bundle: true);
-                    // The size report lives outside the signed bundle. Keep it in the same
-                    // rollback transaction so an overwrite cannot leave the previous build's sizes.
-                    string report = Path.Combine(Folder, DesktopPackageSizeReport.FileName);
-                    if (File.Exists(report))
-                        Install(report, Path.Combine(_output.Folder, DesktopPackageSizeReport.FileName), bundle: false);
-                }
-                else
-                    Merge(Folder, _output.Folder);
+                Merge(Folder, _output.Folder);
             }
             catch
             {
@@ -105,22 +132,34 @@ internal sealed record DesktopBuildOutput(string Folder, string Executable, stri
         private void Merge(string source, string destination)
         {
             foreach (string path in Directory.GetFileSystemEntries(source))
-                Install(path, Path.Combine(destination, Path.GetFileName(path)), bundle: false);
+            {
+                string name = Path.GetFileName(path);
+                string target = Path.Combine(destination, name);
+                bool report = source == Folder && name == DesktopPackageSizeReport.FileName;
+                if (report)
+                    target = DesktopPackageSizeReport.ResolveDestination(_output, _overwrite);
+                // A signed .app is one unit. Flat players can share directories such as
+                // Content with other files, even when building a new player.
+                bool bundle = source == Folder && name == _output.Bundle;
+                Install(path, target, bundle, replace: _overwrite && (bundle || report || _output.Bundle == null));
+            }
         }
 
-        private void Install(string source, string destination, bool bundle)
+        private void Install(string source, string destination, bool bundle, bool replace)
         {
             if (Path.Exists(destination))
             {
-                if ((File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0 ||
+                if (((File.GetAttributes(source) | File.GetAttributes(destination)) & FileAttributes.ReparsePoint) != 0 ||
                     Directory.Exists(source) != Directory.Exists(destination))
-                    throw new IOException($"Cannot replace a link or mismatched output entry: {destination}");
+                    throw OutputError("build.output_conflict", destination);
                 if (!bundle && Directory.Exists(destination))
                 {
                     Merge(source, destination);
                     return;
                 }
 
+                if (!replace)
+                    throw OutputError("build.output_conflict", destination);
                 MoveAndRecord(destination, Path.Combine(_root, $"old-{_moves.Count}"));
             }
             MoveAndRecord(source, destination);

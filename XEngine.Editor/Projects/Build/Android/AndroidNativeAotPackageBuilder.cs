@@ -31,6 +31,7 @@ internal sealed class AndroidNativeAotPackageBuilder(IAndroidToolchainProcessRun
 
     internal async Task<AndroidPackageBuildResult> BuildAsync(
         AndroidNativeAotProjectLayout layout,
+        string artifactPath,
         AndroidToolchainSnapshot toolchain,
         string configuration,
         TimeSpan timeout,
@@ -173,10 +174,7 @@ internal sealed class AndroidNativeAotPackageBuilder(IAndroidToolchainProcessRun
 
         // 5. Assemble APK or AAB
         var nativeLibraries = CollectNativeLibraries(layout, nativePayload);
-        string artifactsDir = Path.Combine(layout.RootDirectory, "artifacts");
-        Directory.CreateDirectory(artifactsDir);
-        string extension = isAab ? ".aab" : ".apk";
-        string artifactPath = Path.Combine(artifactsDir, layout.ProductAssemblyName + extension);
+        Directory.CreateDirectory(Path.GetDirectoryName(artifactPath)!);
 
         if (isAab)
         {

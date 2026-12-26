@@ -66,6 +66,8 @@ public class DesktopBuildProfile : PlatformBuildProfile
     public BuildTarget Platform = OperatingSystem.IsMacOS() ? BuildTarget.MacOS
         : OperatingSystem.IsLinux() ? BuildTarget.Linux
         : BuildTarget.Windows;
+    /// <summary>Player file name without its platform extension. Empty follows the project name.</summary>
+    public string OutputName = "";
     public DesktopRuntimeBackend RuntimeBackend = DesktopRuntimeBackend.CoreCLR;
     public bool SelfContained = false;
     public bool PublishSingleFile = true;
@@ -119,6 +121,8 @@ public class DesktopBuildProfile : PlatformBuildProfile
                     Persist();
                     ScriptAssemblyManager.RequestRecompile();
                 }, DesktopTargets).Show(), separator: false);
+
+        PlayerOutputName.Draw(paper, OutputName, v => { OutputName = v; Persist(); });
 
         if (Platform == BuildTarget.MacOS)
         {
@@ -191,6 +195,7 @@ public class DesktopBuildProfile : PlatformBuildProfile
 
     public override void ToDefault()
     {
+        OutputName = "";
         Platform = OperatingSystem.IsMacOS() ? BuildTarget.MacOS
             : OperatingSystem.IsLinux() ? BuildTarget.Linux
             : BuildTarget.Windows;

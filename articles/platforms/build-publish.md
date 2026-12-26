@@ -13,7 +13,22 @@ profile（例如"Windows 调试"与"Windows 商店"）。平台细节见
 devicectl 按平台自动选择）。窗口同时是各平台工具链的入口：一键安装平台工具链、
 Xcode 体检、许可同意等。
 
-### 构建场景
+### 打包名称与场景列表
+
+桌面和 Android 配置的 **打包名称** 默认使用项目名，清空可恢复默认值。
+Android 选择 `Apk` 或 `Aab` 输出模式后可编辑。输入 `MyGame`，macOS 生成
+`MyGame.app`，Windows 生成 `MyGame.exe`，Linux 生成 `MyGame`，Android 在
+`artifacts` 目录生成 `MyGame.apk` 或 `MyGame.aab`。
+
+桌面构建可直接使用非空输出目录。例如，已有 `Game.app` 时可以在同一目录生成
+`GameTest.app`。目录中的其他文件会保留。默认的 `package-size-report.json` 已被占用时，
+新包的体积报告会带上程序名。再次构建同名程序时，编辑器会先询问是否覆盖。
+Windows 和 Linux 程序可能共用运行库或资源路径。新程序与已有文件冲突时，
+构建日志会列出冲突路径，原文件会保留。
+
+只需填写文件名。编辑器会去掉已填的 `.app`、`.exe`、`.apk` 或 `.aab` 后缀，
+再按目标平台添加一次。名称中的版本号会保留，例如 `MyGame.v1.2.APK` 打包为
+`MyGame.v1.2.apk`。项目名、产品名和 Android 应用 ID 保持不变。
 
 在 **构建中的场景** 里，点 **选择场景** 可直接添加项目中的 `.scene` 文件，
 也可以从项目面板拖入多个场景。点 **添加已打开** 可加入当前场景。拖动列表左侧的
