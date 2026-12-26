@@ -47,6 +47,9 @@ public sealed class BundleBuildContent : IBuildContextObject
     /// <summary>Enabled player scenes, or the active simulation scene. Null builds the entire package.</summary>
     public IReadOnlyList<Guid>? SceneGuids;
 
+    /// <summary>Limit scene roots in player builds. Editor simulation only filters groups.</summary>
+    internal IReadOnlySet<Guid>? PlayerSceneRoots;
+
     /// <summary>
     /// Optional pre-collected closure shared by the caller's preflight and the write phase. Keeping
     /// the exact bundle assignment avoids a second dependency walk observing a database import in

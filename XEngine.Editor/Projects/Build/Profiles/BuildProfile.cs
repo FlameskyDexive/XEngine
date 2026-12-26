@@ -74,6 +74,18 @@ public sealed class BuildProfile : ScriptableObject
     public List<SceneBuildEntry> ResolveScenes(BuildSettings shared)
         => OverrideScenes ? Scenes : shared.Scenes;
 
+    // Older profiles inherit the project's list until the first edit. Copy the entries as
+    // well as the list so toggling a scene cannot change another profile's startup scene.
+    internal List<SceneBuildEntry> EditScenes(BuildSettings shared)
+    {
+        if (!OverrideScenes)
+        {
+            Scenes = shared.Scenes.ConvertAll(static scene => scene.Copy());
+            OverrideScenes = true;
+        }
+        return Scenes;
+    }
+
     public string ResolveOutputDirectory(BuildSettings shared)
         => OverrideOutputDirectory && !string.IsNullOrWhiteSpace(OutputDirectory)
             ? OutputDirectory

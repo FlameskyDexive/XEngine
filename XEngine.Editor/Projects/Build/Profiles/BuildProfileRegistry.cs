@@ -146,6 +146,7 @@ public static class BuildProfileRegistry
         var profile = ScriptableObject.CreateInstance<BuildProfile>();
         profile.PipelineId = pipelineId;
         profile.PlatformSettings = CreatePlatformSettings(pipelineId);
+        profile.EditScenes(EditorRegistries.GetSettings<BuildSettings>());
         profile.Name = SanitizeFileName(displayName);
 
         string fileName = MakeUniqueFileName(project, relativeFolder, profile.Name);

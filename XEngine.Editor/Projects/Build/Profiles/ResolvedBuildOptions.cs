@@ -51,7 +51,7 @@ public readonly struct ResolvedBuildOptions
 
         return new ResolvedBuildOptions
         {
-            Scenes = profile?.ResolveScenes(settings) ?? settings.Scenes,
+            Scenes = (profile?.ResolveScenes(settings) ?? settings.Scenes).ConvertAll(static scene => scene.Copy()),
             OutputDirectory = output,
             Config = profile?.ResolveConfiguration(settings) ?? settings.Config,
             PackagingMode = profile?.ResolvePackagingMode(settings) ?? settings.PackagingMode,

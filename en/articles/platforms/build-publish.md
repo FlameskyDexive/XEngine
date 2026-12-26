@@ -14,6 +14,16 @@ adb / hdc / devicectl is selected automatically per platform). The window is als
 point for each platform's toolchain: one-click platform toolchain installs, the Xcode health
 check, license consent, and more.
 
+### Scenes in Build
+
+In **Scenes in Build**, use **Choose Scene** to pick a `.scene` file without opening it, or drag
+one or more scenes from the Project panel. **Add Open** adds the current scene. Drag the handles
+to reorder scenes. The first enabled scene starts the player.
+
+Switching profiles restores each profile's scene list, order and enabled states. New profiles
+copy the shared project list. Older profiles that inherit the shared list copy it on the first
+edit. With no profile selected, edits apply to the shared list.
+
 ## Headless builds
 
 ```bash

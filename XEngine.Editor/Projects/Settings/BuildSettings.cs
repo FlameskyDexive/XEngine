@@ -34,6 +34,8 @@ public class SceneBuildEntry
     public string Path = "";
     public Guid SceneGuid;
     public bool Enabled = true;
+
+    internal SceneBuildEntry Copy() => (SceneBuildEntry)MemberwiseClone();
 }
 
 [ProjectSettings("Build", EditorIcons.Hammer, order: 50, exportToBuild: false)]

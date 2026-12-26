@@ -99,7 +99,7 @@ public static class AssetBundleBuilder
         => CollectBuildCollection(package, null);
 
     internal static BundleBuildCollection CollectBuildCollection(
-        AssetBundleCollectorPackage package, IReadOnlyList<Guid>? sceneGuids)
+        AssetBundleCollectorPackage package, IReadOnlyList<Guid>? sceneGuids, bool playerBuild = false)
     {
         if (package == null) throw new ArgumentNullException(nameof(package));
 
@@ -112,6 +112,7 @@ public static class AssetBundleBuilder
             Package = package,
             AssetDatabase = db,
             SceneGuids = sceneGuids,
+            PlayerSceneRoots = playerBuild && sceneGuids != null ? new HashSet<Guid>(sceneGuids) : null,
         });
         var code = new CollectTask().Run(context);
         if (!context.TryGet(out BundleBuildCollection collection))

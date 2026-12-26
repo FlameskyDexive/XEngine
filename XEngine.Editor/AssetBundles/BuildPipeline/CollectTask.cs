@@ -66,7 +66,7 @@ public sealed class CollectTask : IBuildTask
                 continue;
             foreach (var collector in group.Collectors)
             {
-                CollectCollector(collection, collector, group, content.Package, db);
+                CollectCollector(collection, collector, group, content.Package, db, content.PlayerSceneRoots);
             }
         }
 
@@ -91,7 +91,8 @@ public sealed class CollectTask : IBuildTask
         return BuildReturnCode.Success;
     }
 
-    private static void CollectCollector(BundleBuildCollection c, AssetBundleCollector collector, AssetBundleCollectorGroup group, AssetBundleCollectorPackage package, EditorAssetBackend db)
+    private static void CollectCollector(BundleBuildCollection c, AssetBundleCollector collector, AssetBundleCollectorGroup group,
+        AssetBundleCollectorPackage package, EditorAssetBackend db, IReadOnlySet<Guid>? playerScenes)
     {
         if (string.IsNullOrEmpty(collector.CollectPath)) return;
 
@@ -100,6 +101,8 @@ public sealed class CollectTask : IBuildTask
         foreach (var entry in db.GetAllEntries())
         {
             if (!IsInCollectorScope(entry, collector, package)) continue;
+            if (playerScenes != null && entry.Path.EndsWith(".scene", StringComparison.OrdinalIgnoreCase) &&
+                !playerScenes.Contains(entry.Guid)) continue;
             if (IsTrackedWithoutAsset(entry))
             {
                 trackedWithoutAsset++;

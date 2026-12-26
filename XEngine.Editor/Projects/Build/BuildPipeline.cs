@@ -143,7 +143,7 @@ public abstract class BuildPipeline
     /// staging set. Build scenes must be explicit collector roots: silently relying on a scene being
     /// an incidental dependency produces a player whose default scene cannot be resolved by address.
     /// </summary>
-    private AssetCollector.CollectionResult CollectAssetBundleAssets(
+    protected AssetCollector.CollectionResult CollectAssetBundleAssets(
         List<Guid> sceneGuids,
         BuildProgress? progress)
     {
@@ -162,7 +162,7 @@ public abstract class BuildPipeline
         foreach (var package in setting.Packages)
         {
             var collection = XEngine.Editor.AssetBundles.Builder.AssetBundleBuilder
-                .CollectBuildCollection(package, sceneGuids);
+                .CollectBuildCollection(package, sceneGuids, playerBuild: true);
             _precollectedAssetBundles[package] = collection;
             selection.RootAssetGuids.UnionWith(collection.ExplicitRootAssets);
             selection.AssetGuids.UnionWith(collection.AssetToBundle.Keys);

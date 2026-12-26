@@ -144,7 +144,8 @@ public class IosBuildPipeline : BuildPipeline
                 string runtimeIdentifier = useSimulator ? "iossimulator-arm64" : "ios-arm64";
                 Project? project = context?.Project ?? Project.Current;
                 ResolvedBuildOptions buildOptions = context?.Options ?? ResolvedBuildOptions.From(settings, outputDirectory);
-                AssetCollector.CollectionResult playerAssets = CollectPlayerAssets(settings, buildOptions, progress);
+                var buildProfile = context != null ? context.Profile : BuildProfileRegistry.GetActive(settings)?.Profile;
+                AssetCollector.CollectionResult playerAssets = CollectPlayerAssets(buildProfile, buildOptions, progress);
                 Console.WriteLine($"[iOS-build] UseSimulator={useSimulator} (profile={profile.UseSimulator}) appId={profile.ApplicationId} targetProfile={context?.Profile?.DisplayName ?? "(active)"} pipeline={context?.PipelineId ?? settings.ActivePipelineId}");
                 IosManagedTrimRoots.ValidateRequestedMode(profile.ManagedStripping);
             IosSigningPlan signing = CreateSigningPlan(profile, useSimulator, buildOptions);
@@ -515,7 +516,7 @@ public class IosBuildPipeline : BuildPipeline
     }
 
     private AssetCollector.CollectionResult CollectPlayerAssets(
-        BuildSettings settings,
+        BuildProfile? buildProfile,
         ResolvedBuildOptions options,
         BuildProgress? progress)
     {
@@ -529,8 +530,7 @@ public class IosBuildPipeline : BuildPipeline
         }
 
         var exportedSettings = new List<EchoObject>();
-        BuildProfile? activeProfile = BuildProfileRegistry.GetActive(settings)?.Profile;
-        using (ProfileSettingsOverrideScope overrides = ProfileSettingsOverrideScope.Apply(activeProfile))
+        using (ProfileSettingsOverrideScope overrides = ProfileSettingsOverrideScope.Apply(buildProfile))
         {
             overrides.LogSummary();
             foreach (EditorRegistries.SettingsEntry entry in EditorRegistries.SettingsEntries)
@@ -554,7 +554,7 @@ public class IosBuildPipeline : BuildPipeline
         HashSet<Guid> settingsAssetGuids = IosAssetPackager.CollectSettingsAssetGuids(exportedSettings);
         if (options.PackagingMode == AssetPackagingMode.AssetBundle)
         {
-            AssetCollector.CollectionResult bundleAssets = CollectAssets(settings, progress, assetBundleOnly: true);
+            AssetCollector.CollectionResult bundleAssets = CollectAssetBundleAssets(rootGuids, progress);
             foreach (Guid guid in settingsAssetGuids)
             {
                 if (!bundleAssets.AllAssets.Contains(guid))
