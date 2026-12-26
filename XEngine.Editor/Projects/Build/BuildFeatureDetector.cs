@@ -110,21 +110,25 @@ internal static class BuildFeatureDetector
         !string.IsNullOrWhiteSpace(assemblyName) &&
         assemblyName.StartsWith("XEngine.", StringComparison.OrdinalIgnoreCase);
 
+    internal static DesktopGraphicsBackends FilterDesktopBackends(DesktopGraphicsBackends backends, BuildTarget platform)
+    {
+        if (platform != BuildTarget.Windows)
+            backends &= ~DesktopGraphicsBackends.Direct3D12;
+        if (platform != BuildTarget.MacOS)
+            backends &= ~DesktopGraphicsBackends.Metal;
+        return backends;
+    }
+
     internal static DesktopGraphicsBackends ResolveDesktopBackends(
         DesktopBuildProfile profile,
         bool hasMetalCompiler)
     {
         ArgumentNullException.ThrowIfNull(profile);
-        if (profile.GraphicsBackends != DesktopGraphicsBackends.Auto)
-        {
-            DesktopGraphicsBackends explicitSelection = profile.GraphicsBackends;
-            if (profile.Platform != BuildTarget.Windows)
-                explicitSelection &= ~DesktopGraphicsBackends.Direct3D12;
-            if (profile.Platform != BuildTarget.MacOS || !hasMetalCompiler)
-                explicitSelection &= ~DesktopGraphicsBackends.Metal;
-            if (explicitSelection != DesktopGraphicsBackends.Auto)
-                return explicitSelection;
-        }
+        var explicitSelection = FilterDesktopBackends(profile.GraphicsBackends, profile.Platform);
+        if (!hasMetalCompiler)
+            explicitSelection &= ~DesktopGraphicsBackends.Metal;
+        if (explicitSelection != DesktopGraphicsBackends.Auto)
+            return explicitSelection;
 
         return profile.Platform switch
         {

@@ -1,6 +1,6 @@
 {
   "name": "com.xengine.spinegenerator",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "displayName": "Spine Generator",
   "description": "AI Spine asset production pipeline: text-to-image character, automatic part slicing with occlusion inpainting, one-click rigging + skinning, and AI text-to-animation. Official optional package: listed in Package Manager, not mounted until installed.",
   "installByDefault": false,
@@ -14,7 +14,7 @@
   "license": "MIT",
   "keywords": ["xengine", "spine", "2d", "ai", "generation", "rigging", "animation"],
   "dependencies": {
-    "com.xengine.xgui": "0.1.0",
-    "com.xengine.spine": "0.1.1"
+    "com.xengine.xgui": "0.2.0",
+    "com.xengine.spine": "0.2.3"
   }
 }

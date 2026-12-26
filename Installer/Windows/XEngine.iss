@@ -1,6 +1,6 @@
 ; XEngine Windows installer (Inno Setup).
 ; Build via Installer/Windows/build-installer.ps1, which publishes the win-x64 layout first:
-;   <SourceDir>/XEngine/            editor (self-contained) + tools/ (xengine-cli) + harness/skills/ + dotnet/ + payloads/android/
+;   <SourceDir>/XEngine/            editor (self-contained) + tools/ (xengine-cli) + harness/skills/ + dotnet/ + payloads/
 ; Version-scoped AppId + versioned DefaultDirName enable side-by-side installs:
 ; each engine version is its own ARP entry, start-menu group, and folder. User state
 ; (%LOCALAPPDATA%\XEngine\EditorModules\<version> + PlatformSDKs) is per-user and survives

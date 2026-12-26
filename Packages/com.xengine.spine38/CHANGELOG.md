@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.4] - Unreleased
+
+- Fixed installation with the Editor's bundled XGUI 0.2.0 by updating the package dependencies.
+
 ## [0.2.3] - 2026-12-21
 
 - Pipeline references follow the engine's Standard Render Pipeline class rename

@@ -464,6 +464,9 @@ public partial class EditorApplication : Game
             // Persist layout and native placement before the runtime tears down secondary hosts.
             SaveProjectState();
         };
+        // Game's Closing handler unloads the scene first. Finish project writes and unlock
+        // before Window.OnClose waits for the graphics driver or the process exits.
+        Window.Closing += CloseProjectOnExit;
 
         Window.FocusChanged += OnEditorSurfaceFocusChanged;
         Window.PostRender += OnMainPaperPostRender;
@@ -1783,10 +1786,7 @@ public partial class EditorApplication : Game
         catch (Exception ex)
         {
             Runtime.Debug.LogError(Loc.Get("launcher.open_failed", new { message = ex.Message }));
-            EditorAssetBackend.Instance?.Dispose();
-            Runtime.AssetDatabase.Current = null;
-            StopIpc();
-            Project.CloseCurrent();
+            CloseProject();
             ProjectOpenProgress.Cancel();
             Toasts.Warning(Loc.Get("launcher.open_failed_title"), ex.Message);
             // A --project open that failed mid-flight leaves the editor project-less: show the
@@ -1797,6 +1797,36 @@ public partial class EditorApplication : Game
     }
 
     private EditorAssetBackend? _openingAssetBackend;
+
+    // A worker can encounter a fatal exception while the editor thread is still running.
+    // If anyone may still be writing, leave the lease to the OS at process termination.
+    internal static bool CanReleaseProjectOnExit =>
+        (!Async.XTaskLoopHelper.IsInitialized || Async.XTaskLoopHelper.MainThreadId == Environment.CurrentManagedThreadId)
+        && !Build.PlayerBuildLifecycle.IsPlayerBuildInProgress
+        && !ScriptAssemblyManager.IsCompiling && !ScriptAssemblyManager.IsStartupLoadInProgress
+        && EditorAssetBackend.Instance?.HasPendingBackgroundImports != true;
+
+    internal void CloseProjectOnExit()
+    {
+        Window.Closing -= CloseProjectOnExit;
+        if (CanReleaseProjectOnExit)
+            CloseProject();
+    }
+
+    private void CloseProject()
+    {
+        try
+        {
+            try { StopIpc(); }
+            finally { (_openingAssetBackend ?? EditorAssetBackend.Instance)?.Dispose(); }
+        }
+        finally
+        {
+            _openingAssetBackend = null;
+            Runtime.AssetDatabase.Current = null;
+            Project.CloseCurrent();
+        }
+    }
 
     /// <summary>
     /// Runs one project-open step. Returns true when the step finished; frame-sliced callers pass
@@ -3001,10 +3031,7 @@ public partial class EditorApplication : Game
         }
 
         // Fallback (XHub missing): the legacy in-editor launcher.
-        EditorAssetBackend.Instance?.Dispose();
-        Runtime.AssetDatabase.Current = null;
-        StopIpc();
-        Project.CloseCurrent();
+        CloseProject();
 
         // Reset state
         _introTime = double.MaxValue;

@@ -28,6 +28,32 @@ public enum DesktopRuntimeBackend
 /// </summary>
 public class DesktopBuildProfile : PlatformBuildProfile
 {
+    // Only offer backends with an offline shader packaging path. Existing custom flag
+    // combinations are preserved until the user explicitly chooses a different backend.
+    private static readonly BuildTarget[] DesktopTargets = [BuildTarget.Windows, BuildTarget.Linux, BuildTarget.MacOS];
+    private static readonly DesktopGraphicsBackends[] WindowsBackends =
+        [DesktopGraphicsBackends.Auto, DesktopGraphicsBackends.Vulkan, DesktopGraphicsBackends.Direct3D12];
+    private static readonly DesktopGraphicsBackends[] MacBackends =
+        [DesktopGraphicsBackends.Auto, DesktopGraphicsBackends.Metal, DesktopGraphicsBackends.Vulkan];
+    private static readonly DesktopGraphicsBackends[] LinuxBackends =
+        [DesktopGraphicsBackends.Auto, DesktopGraphicsBackends.Vulkan];
+
+    internal static IReadOnlyList<DesktopGraphicsBackends> BackendOptions(BuildTarget target) => target switch
+    {
+        BuildTarget.Windows => WindowsBackends,
+        BuildTarget.MacOS => MacBackends,
+        _ => LinuxBackends,
+    };
+
+    private static string BackendLabel(DesktopGraphicsBackends backend) => backend switch
+    {
+        DesktopGraphicsBackends.Auto => XEngine.Rosetta.Loc.Get("pref.auto"),
+        DesktopGraphicsBackends.Direct3D12 => "Direct3D 12",
+        DesktopGraphicsBackends.Vulkan => "Vulkan",
+        DesktopGraphicsBackends.Metal => "Metal",
+        _ => backend.ToString(),
+    };
+
     public Type pipelineType => typeof(DesktopBuildPipeline);
 
     public override Type GetPipelineType()
@@ -85,13 +111,14 @@ public class DesktopBuildProfile : PlatformBuildProfile
         }
 
         EditorGUI.SettingsRow(paper, "bld_platform", XEngine.Rosetta.Loc.Get("build.platform"), () =>
-            Origami.EnumDropdown(paper, "bld_platform_v", Platform,
+            Origami.Dropdown(paper, "bld_platform_v", Platform,
                 v =>
                 {
                     Platform = v;
+                    GraphicsBackends = BuildFeatureDetector.FilterDesktopBackends(GraphicsBackends, v);
                     Persist();
                     ScriptAssemblyManager.RequestRecompile();
-                }).Show(), separator: false);
+                }, DesktopTargets).Show(), separator: false);
 
         if (Platform == BuildTarget.MacOS)
         {
@@ -99,6 +126,11 @@ public class DesktopBuildProfile : PlatformBuildProfile
                 Origami.EnumDropdown(paper, "bld_macos_arch_v", MacOSArch,
                     v => { MacOSArch = v; Persist(); }).Show(), separator: false);
         }
+
+        EditorGUI.SettingsRow(paper, "bld_graphics_backend", XEngine.Rosetta.Loc.Get("pref.graphics_backend"), () =>
+            Origami.Dropdown(paper, "bld_graphics_backend_v", GraphicsBackends,
+                v => { GraphicsBackends = v; Persist(); }, BackendOptions(Platform))
+                .Display(BackendLabel).Placeholder(BackendLabel(GraphicsBackends)).Show(), separator: false);
 
         EditorGUI.SettingsRow(paper, "bld_runtime_backend", "Runtime Backend", () =>
             Origami.EnumDropdown(paper, "bld_runtime_backend_v", RuntimeBackend,

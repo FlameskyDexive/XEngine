@@ -1,6 +1,6 @@
 {
   "name": "com.xengine.fairygui",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "displayName": "FairyGUI",
   "description": "FairyGUI runtime for XEngine: the FairyGUI Editor workflow and C# API (UIPackage, GComponent, GList, GTree, Controller, Transition, GTween, masks, filters, rich text) ported from fairygui/FairyGUI-unity. Official optional package: listed in Package Manager, not mounted until installed.",
   "installByDefault": false,
@@ -21,7 +21,7 @@
   "license": "MIT",
   "keywords": ["xengine", "fairygui", "ui", "gui"],
   "dependencies": {
-    "com.xengine.xgui": "0.1.0"
+    "com.xengine.xgui": "0.2.0"
   },
   "samples": [
     {

@@ -220,7 +220,8 @@ internal static class ManagedTrimRootPolicy
             {
                 needsLifecycleMethods = true;
             }
-            else if (s.Equals("mesh-feature-registry", StringComparison.Ordinal))
+            else if (s.Equals("mesh-feature-registry", StringComparison.Ordinal) ||
+                     s.Equals("require-component", StringComparison.Ordinal))
             {
                 needsPublicParamlessCtor = true;
             }

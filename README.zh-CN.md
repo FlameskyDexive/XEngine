@@ -110,6 +110,11 @@ public class Spinner : MonoBehaviour
 | **iOS** | 🔧 进行中 | 构建管线骨架就绪；等待 Metal 后端 |
 | **WASM（独立）** | ⬜ 规划中 | 依赖 WebGPU 后端 |
 
+在桌面构建配置中，**图形后端** 同时适用于 CoreCLR 和 NativeAOT。Windows 可选 Vulkan 或 Direct3D 12，
+Linux 使用 Vulkan，macOS 可选 Metal 或 Vulkan。选择 **自动检测** 时，macOS 在有 Metal 编译器的情况下
+使用 Metal，其余情况使用 Vulkan。如果既找不到匹配的预编译运行库，也找不到引擎源码，构建日志会提示
+播放器将使用编辑器的完整运行库，可能包含额外的图形后端。
+
 | 鸿蒙 6.1 真机 | Android arm64 | 微信开发者工具 |
 |:-:|:-:|:-:|
 | <img src="docs/readme/harmonyos-device.jpg" width="100%" alt="XEngine 应用运行于鸿蒙 6.1 设备" /> | <img src="docs/readme/android-run.png" width="100%" alt="XEngine 运行于 Android（Vulkan + 实时阴影）" /> | <img src="docs/readme/wechat-cube.png" width="100%" alt="微信开发者工具中的 XEngine 渲染" /> |

@@ -154,8 +154,11 @@ public class DesktopBuildPipeline : BuildPipeline
 
             // Choose the player backends before compiling anything. Cross-builds must use
             // the profile target and configured backends, even on a different host OS.
-            bool hasMetalCompiler = desktopProfile.Platform == BuildTarget.MacOS && HasMetalShaderCompiler();
-            if (desktopProfile.Platform == BuildTarget.MacOS && !hasMetalCompiler)
+            bool wantsMetal = desktopProfile.Platform == BuildTarget.MacOS &&
+                (desktopProfile.GraphicsBackends == DesktopGraphicsBackends.Auto ||
+                 desktopProfile.GraphicsBackends.HasFlag(DesktopGraphicsBackends.Metal));
+            bool hasMetalCompiler = wantsMetal && HasMetalShaderCompiler();
+            if (wantsMetal && !hasMetalCompiler)
                 progress?.Log(
                     "[Build] Xcode's metal compiler not found — packaging Vulkan-only shader variants. "
                     + "Install Xcode 16+ for Metal artifacts.", Runtime.LogSeverity.Warning);
@@ -290,7 +293,7 @@ public class DesktopBuildPipeline : BuildPipeline
             }
 
             GeneratePlayerSource(project, settings, desktopProfile, defaultScene, buildTempDir,
-                buildAssemblies.Select(b => b.Name).ToList(), options.PackagingMode);
+                buildAssemblies.Select(b => b.Name).ToList(), options.PackagingMode, primaryBackend);
             GeneratePlayerCsproj(project, settings, desktopProfile, buildTempDir, embeddedAssetPaths, context,
                 targetBackends, includeVideoCodecs, stripDebugSymbols, buildAssemblies, emitPlayerRoots, runtimePayloadDir);
             progress?.Log("Generated player source and project.");
@@ -496,12 +499,10 @@ public class DesktopBuildPipeline : BuildPipeline
         }
     }
 
-    private void GeneratePlayerSource(Project project, BuildSettings settings, DesktopBuildProfile desktopProfile, Guid defaultSceneGuid, string outputDir, List<string> gameAssemblyNames, AssetPackagingMode packagingMode)
+    private void GeneratePlayerSource(Project project, BuildSettings settings, DesktopBuildProfile desktopProfile,
+        Guid defaultSceneGuid, string outputDir, List<string> gameAssemblyNames, AssetPackagingMode packagingMode,
+        GraphicsBackend primaryBackend)
     {
-        bool hasMetalCompiler = desktopProfile.Platform == BuildTarget.MacOS && HasMetalShaderCompiler();
-        DesktopGraphicsBackends resolvedBackends = BuildFeatureDetector.ResolveDesktopBackends(desktopProfile, hasMetalCompiler);
-        GraphicsBackend primaryBackend = BuildFeatureDetector.ResolvePrimaryDesktopBackend(resolvedBackends, desktopProfile.Platform);
-
         GeneralSettings? general = null;
         try { general = EditorRegistries.GetSettings<GeneralSettings>(); } catch { }
         string productName = general?.ProductName ?? "XEngine";

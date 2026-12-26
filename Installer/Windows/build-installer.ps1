@@ -69,11 +69,13 @@ if (-not $SkipPublish) {
         throw "could not determine dotnet SDK version for staging"
     }
     $pyCmd = if (Get-Command "py" -ErrorAction SilentlyContinue) { "py" } elseif (Get-Command "python3" -ErrorAction SilentlyContinue) { "python3" } else { "python" }
-    $stageArgs = @()
-    if ($pyCmd -eq "py") { $stageArgs += "-3" }
-    $stageArgs += @((Join-Path $repoRoot "Tools\stage_dotnet_sdk.py"), "--rid", "win-x64", "--version", $dotnetVersion, "--destination", (Join-Path $installRoot "dotnet"))
-    & $pyCmd @stageArgs
+    $pythonArgs = @()
+    if ($pyCmd -eq "py") { $pythonArgs += "-3" }
+    & $pyCmd @pythonArgs (Join-Path $repoRoot "Tools\stage_dotnet_sdk.py") --rid win-x64 --version $dotnetVersion --destination (Join-Path $installRoot "dotnet")
     if ($LASTEXITCODE -ne 0) { throw "dotnet SDK staging failed (exit $LASTEXITCODE)" }
+
+    & $pyCmd @pythonArgs (Join-Path $repoRoot "Tools\stage_desktop_runtime.py") --rid win-x64 --destination (Join-Path $installRoot "payloads\desktop")
+    if ($LASTEXITCODE -ne 0) { throw "Desktop Runtime staging failed (exit $LASTEXITCODE)" }
 
     # Prebuilt Android Runtime payloads so installed editors can export Android projects and build
     # APKs without an engine source checkout (mirrors release.yml).
