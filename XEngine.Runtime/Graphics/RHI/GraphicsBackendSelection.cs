@@ -30,7 +30,7 @@ public static class GraphicsBackendSelection
 
     /// <summary>
     /// Parse common CLI forms:
-    /// <c>--graphics=vulkan|d3d12|opengl|webgpu|webgl2|metal|null|auto</c>,
+    /// <c>--graphics=vulkan|d3d12|d3d11|opengl|webgpu|webgl2|metal|null|auto</c>,
     /// <c>--graphics vulkan</c>, <c>-g vulkan</c>.
     /// Also honors <c>XENGINE_GRAPHICS_BACKEND</c>.
     /// </summary>
@@ -95,6 +95,12 @@ public static class GraphicsBackendSelection
             case "direct3d12":
             case "directx12":
                 backend = GraphicsBackend.Direct3D12;
+                return true;
+            case "d3d11":
+            case "dx11":
+            case "direct3d11":
+            case "directx11":
+                backend = GraphicsBackend.Direct3D11;
                 return true;
             case "webgpu":
             case "wgpu":

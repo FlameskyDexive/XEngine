@@ -38,22 +38,22 @@
 #endif
 
 Texture2D _GiIrradianceAtlas : register(XENGINE_GI_IRRADIANCE_ATLAS_TEXTURE_REGISTER);
-#ifndef XENGINE_METAL
+#if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
 SamplerState _GiIrradianceAtlasSampler : register(XENGINE_GI_IRRADIANCE_ATLAS_SAMPLER_REGISTER);
 #else
-// The irradiance atlas also uses linear/clamp sampling; reuse the shared Metal sampler.
+// The irradiance atlas also uses linear/clamp sampling; reuse the shared linear clamp sampler.
 #define _GiIrradianceAtlasSampler _LightCookieAtlasSampler
 #endif
 Texture2D _GiProbeMoments : register(XENGINE_GI_PROBE_MOMENTS_TEXTURE_REGISTER);
-#ifndef XENGINE_METAL
+#if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
 SamplerState _GiProbeMomentsSampler : register(XENGINE_GI_PROBE_MOMENTS_SAMPLER_REGISTER);
 #endif
 Texture2D _GiProbeData : register(XENGINE_GI_PROBE_DATA_TEXTURE_REGISTER);
-#ifndef XENGINE_METAL
+#if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
 SamplerState _GiProbeDataSampler : register(XENGINE_GI_PROBE_DATA_SAMPLER_REGISTER);
 #endif
 Texture2D _ScreenSpaceIrradianceTexture : register(XENGINE_SCREEN_SPACE_IRRADIANCE_TEXTURE_REGISTER);
-#ifndef XENGINE_METAL
+#if !defined(XENGINE_METAL) && !defined(XENGINE_D3D11)
 SamplerState _ScreenSpaceIrradianceTextureSampler : register(XENGINE_SCREEN_SPACE_IRRADIANCE_SAMPLER_REGISTER);
 #else
 #define _ScreenSpaceIrradianceTextureSampler _LightCookieAtlasSampler
@@ -97,11 +97,12 @@ float3 GiOctDecode(float2 e)
 float3 GiSampleProbe(int3 probeCell, float3 probeWorld, float3 worldPos, float3 worldNormal,
                      float3 counts, float tilesPerRow, float tileUV)
 {
-    int probeIndex = probeCell.x + probeCell.y * (int)counts.x + probeCell.z * (int)counts.x * (int)counts.y;
-    float2 tile = float2(probeIndex % (int)tilesPerRow, probeIndex / (int)tilesPerRow);
+    uint probeIndex = (uint)(probeCell.x + probeCell.y * (int)counts.x + probeCell.z * (int)counts.x * (int)counts.y);
+    uint perRow = max((uint)tilesPerRow, 1u);
+    float2 tile = float2((float)(probeIndex % perRow), (float)(probeIndex / perRow));
     float3 dir = normalize(worldPos - probeWorld + worldNormal * 0.3);
     float2 oct = clamp(GiOctEncode(dir), 0.5 / GI_PROBE_TILE_SIZE, 1.0 - 0.5 / GI_PROBE_TILE_SIZE);
-    return _GiIrradianceAtlas.Sample(_GiIrradianceAtlasSampler, (tile + oct) * tileUV).rgb;
+    return _GiIrradianceAtlas.SampleLevel(_GiIrradianceAtlasSampler, (tile + oct) * tileUV, 0).rgb;
 }
 
 float3 SampleGiProbes(float3 worldPos, float3 worldNormal)
@@ -126,19 +127,21 @@ float3 SampleGiProbes(float3 worldPos, float3 worldNormal)
     float tileUV = 1.0 / (tilesPerRow * GI_PROBE_TILE_SIZE);
 
     float3 result = 0.0;
-    [unroll]
+    [unroll(2)]
     for (int z = 0; z < 2; z++)
-    [unroll]
+    [unroll(2)]
     for (int y = 0; y < 2; y++)
-    [unroll]
+    [unroll(2)]
     for (int x = 0; x < 2; x++)
     {
         int3 cell = baseCell + int3(x, y, z);
         float3 w3 = lerp(1.0 - f, f, float3(x, y, z));
         float w = w3.x * w3.y * w3.z;
-        if (w <= 0.0) continue;
-        float3 probeWorld = origin + (float3)cell * spacing;
-        result += GiSampleProbe(cell, probeWorld, worldPos, worldNormal, counts, tilesPerRow, tileUV) * w;
+        if (w > 0.0)
+        {
+            float3 probeWorld = origin + (float3)cell * spacing;
+            result += GiSampleProbe(cell, probeWorld, worldPos, worldNormal, counts, tilesPerRow, tileUV) * w;
+        }
     }
     return result;
 }

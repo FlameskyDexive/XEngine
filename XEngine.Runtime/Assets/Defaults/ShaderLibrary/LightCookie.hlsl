@@ -30,7 +30,7 @@ float3 SampleMainLightCookie(float3 worldPos)
     float2 uv = clip.xy / clip.w * 0.5 + 0.5;
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
         return 1.0.xxx;
-    float3 sampleColor = _LightCookieMain.Sample(_LightCookieMainSampler, uv).rgb;
+    float3 sampleColor = _LightCookieMain.SampleLevel(_LightCookieMainSampler, uv, 0).rgb;
     return lerp(1.0.xxx, sampleColor, saturate(_LightCookieMainParams.y));
 }
 
@@ -68,7 +68,7 @@ float3 SampleLightCookieAtlas(float2 localUv, float4 rect, float intensity)
     if (localUv.x < 0.0 || localUv.x > 1.0 || localUv.y < 0.0 || localUv.y > 1.0)
         return 1.0.xxx;
     float2 atlasUv = rect.xy + localUv * rect.zw;
-    float3 sampleColor = _LightCookieAtlas.Sample(_LightCookieAtlasSampler, atlasUv).rgb;
+    float3 sampleColor = _LightCookieAtlas.SampleLevel(_LightCookieAtlasSampler, atlasUv, 0).rgb;
     return lerp(1.0.xxx, sampleColor, saturate(intensity));
 }
 

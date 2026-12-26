@@ -155,7 +155,12 @@ Pass "EstimateCompute"
         [[vk::binding(5, 1)]] StructuredBuffer<GpuLight> _Lights : register(t5);
 
         // Metal shares one buffer index space for t/u/b; keep UAV at binding/u8 away from t0..t5.
+        // D3D11 cs_5_0 caps UAV registers at u0..u7, so map to u0 under XENGINE_D3D11.
+        #if defined(XENGINE_D3D11)
+        RWStructuredBuffer<SurfaceCachePatch> _Patches : register(u0);
+        #else
         [[vk::binding(8, 1)]] RWStructuredBuffer<SurfaceCachePatch> _Patches : register(u8);
+        #endif
 
         static const float3 kBounceDirs[8] =
         {

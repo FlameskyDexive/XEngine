@@ -34,6 +34,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
     private const int MaximumCompilesPerSession = 512;
     private static readonly object s_compileLock = new();
     private static Session? s_logicalSession;
+    private static Session? s_dxbcSession;
     private static Session? s_physicalSession;
     private static Session? s_wgslSession;
     private static readonly Session?[] s_metalSessions = new Session?[3];
@@ -50,6 +51,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
     {
         GraphicsBackend.Vulkan => "spirv_1_5",
         GraphicsBackend.Direct3D12 => "sm_6_0",
+        GraphicsBackend.Direct3D11 => "sm_5_0",
         GraphicsBackend.WebGPU => "wgsl_1_0",
         GraphicsBackend.Metal => "metal",
         GraphicsBackend.WebGL2 => ResolveGlslEsProfile(),
@@ -123,6 +125,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
 
         if (request.TargetBackend is not GraphicsBackend.Vulkan
             and not GraphicsBackend.Direct3D12
+            and not GraphicsBackend.Direct3D11
             and not GraphicsBackend.WebGPU
             and not GraphicsBackend.Metal
             and not GraphicsBackend.WebGL2)
@@ -155,9 +158,13 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
         {
             (Session logicalSession, Session? emitSession, int compileId) =
                 AcquireSessions(request.TargetBackend, request.TargetEnvironment);
+            bool isD3D11 = request.TargetBackend == GraphicsBackend.Direct3D11;
+            Session stageSession = isD3D11 ? emitSession! : logicalSession;
             string preamble = CreatePreprocessorPreamble(request.Keywords, request.ExtraDefines);
             if (request.TargetBackend == GraphicsBackend.Metal)
                 preamble = "#define XENGINE_METAL 1\n" + preamble;
+            else if (isD3D11)
+                preamble = "#define XENGINE_D3D11 1\n" + preamble;
             (uint threadsX, uint threadsY, uint threadsZ) = ParseComputeThreads(request.ComputeSource);
 
             SlangStageCompilation? logicalCompute = null;
@@ -167,12 +174,13 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
                     ? request.ComputeSource!
                     : string.Concat(preamble, request.ComputeSource);
                 logicalCompute = CompileLogicalStage(
-                    logicalSession,
+                    stageSession,
                     computeSource,
                     $"xengine_compute_{compileId}",
                     $"xengine_compile_{compileId}/{ComputeSourcePath}",
                     request.ComputeEntryPoint,
-                    SlangShaderStage.Compute);
+                    SlangShaderStage.Compute,
+                    includeStructuredElementStride: isD3D11);
             }
 
             if (!hasGraphics)
@@ -181,7 +189,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
                 byte[] computeOnlyBytecode = computeOnlyStage.Bytecode;
                 ShaderBindingLayout? computeLayout = computeOnlyStage.Reflection.BindingLayout;
                 ShaderBytecodeFormat format = ShaderBytecodeFormats.GetExpected(request.TargetBackend);
-                if (request.TargetBackend != GraphicsBackend.Direct3D12)
+                if (request.TargetBackend is not GraphicsBackend.Direct3D12 and not GraphicsBackend.Direct3D11)
                 {
                     SlangStageCompilation physicalCompute = CompilePhysicalCompute(
                         emitSession!,
@@ -230,25 +238,27 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
             string vertexSource = preamble.Length == 0 ? request.VertexSource : string.Concat(preamble, request.VertexSource);
             string fragmentSource = preamble.Length == 0 ? request.FragmentSource : string.Concat(preamble, request.FragmentSource);
             SlangStageCompilation logicalVertex = CompileLogicalStage(
-                logicalSession,
+                stageSession,
                 vertexSource,
                 $"xengine_vertex_{compileId}",
                 $"xengine_compile_{compileId}/{VertexSourcePath}",
                 request.VertexEntryPoint,
-                SlangShaderStage.Vertex);
+                SlangShaderStage.Vertex,
+                includeStructuredElementStride: isD3D11);
             SlangStageCompilation logicalFragment = CompileLogicalStage(
-                logicalSession,
+                stageSession,
                 fragmentSource,
                 $"xengine_fragment_{compileId}",
                 $"xengine_compile_{compileId}/{FragmentSourcePath}",
                 request.FragmentEntryPoint,
-                SlangShaderStage.Fragment);
+                SlangShaderStage.Fragment,
+                includeStructuredElementStride: isD3D11);
 
             byte[] vertexBytecode;
             byte[] fragmentBytecode;
             ShaderBindingLayout graphicsLayout;
             ShaderVertexInputLayout? vertexInput;
-            if (request.TargetBackend == GraphicsBackend.Direct3D12)
+            if (request.TargetBackend is GraphicsBackend.Direct3D12 or GraphicsBackend.Direct3D11)
             {
                 vertexBytecode = logicalVertex.Bytecode;
                 fragmentBytecode = logicalFragment.Bytecode;
@@ -325,7 +335,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
             ShaderBindingLayout bindingLayout = graphicsLayout;
             if (logicalCompute is { } computeStage)
             {
-                if (request.TargetBackend == GraphicsBackend.Direct3D12)
+                if (request.TargetBackend is GraphicsBackend.Direct3D12 or GraphicsBackend.Direct3D11)
                 {
                     computeBytecode = computeStage.Bytecode;
                     bindingLayout = RuntimeSlangReflection.Merge(
@@ -413,6 +423,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
         if (s_logicalSession == null || s_sessionCompileCount >= MaximumCompilesPerSession)
         {
             s_logicalSession?.Dispose();
+            s_dxbcSession?.Dispose();
             s_physicalSession?.Dispose();
             s_wgslSession?.Dispose();
             for (int i = 0; i < s_metalSessions.Length; i++)
@@ -422,6 +433,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
             }
             s_glslSession?.Dispose();
             s_logicalSession = CreateLogicalSession();
+            s_dxbcSession = null;
             s_physicalSession = null;
             s_wgslSession = null;
             s_glslSession = null;
@@ -429,7 +441,12 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
         }
 
         Session? emit = null;
-        if (backend == GraphicsBackend.Vulkan)
+        if (backend == GraphicsBackend.Direct3D11)
+        {
+            s_dxbcSession ??= CreateDxbcSession();
+            emit = s_dxbcSession;
+        }
+        else if (backend == GraphicsBackend.Vulkan)
         {
             s_physicalSession ??= CreatePhysicalSession();
             emit = s_physicalSession;
@@ -471,6 +488,26 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
                     // in-process, and its reflection uses the same HLSL register layout.
                     Format = OperatingSystem.IsWindows() ? CompileTarget.Dxil : CompileTarget.Hlsl,
                     Profile = GlobalSession.FindProfile(GetTargetProfile(GraphicsBackend.Direct3D12)),
+                },
+            ],
+            DefaultMatrixLayoutMode = GetMatrixLayoutMode(),
+        };
+        return GlobalSession.CreateSession(sessionDescription);
+    }
+
+    private static Session CreateDxbcSession()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Building Direct3D 11 SM 5.0 DXBC shaders requires Windows (d3dcompiler_47.dll).");
+
+        SessionDescription sessionDescription = new()
+        {
+            Targets =
+            [
+                new TargetDescription
+                {
+                    Format = CompileTarget.Dxbc,
+                    Profile = GlobalSession.FindProfile(GetTargetProfile(GraphicsBackend.Direct3D11)),
                 },
             ],
             DefaultMatrixLayoutMode = GetMatrixLayoutMode(),
@@ -839,7 +876,8 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
         string moduleName,
         string sourcePath,
         string entryPointName,
-        SlangShaderStage stage)
+        SlangShaderStage stage,
+        bool includeStructuredElementStride = false)
     {
         try
         {
@@ -862,7 +900,8 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
             SlangStageReflection logicalReflection = RuntimeSlangReflection.ReflectLogical(
                 logicalProgram,
                 TargetIndex,
-                stageMask);
+                stageMask,
+                includeStructuredElementStride: includeStructuredElementStride);
             byte[] bytecode = logicalProgram.GetEntryPointCode(0, TargetIndex, out _).ToArray();
             return new SlangStageCompilation(bytecode, logicalReflection);
         }

@@ -44,7 +44,12 @@ Variants
 
             // Metal shares one buffer index space for t/u/b resources, so keep this UAV
             // register aligned with the explicit Vulkan binding and away from t0/t2.
+            // D3D11 cs_5_0 caps UAV registers at u0..u7, so map to u0 under XENGINE_D3D11.
+            #if defined(XENGINE_D3D11)
+            RWStructuredBuffer<uint> _Counters : register(u0);
+            #else
             [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _Counters : register(u8);
+            #endif
 
             bool VgFrustumAndSse(VgParams p, float3 center, float radius, float error, float threshold)
             {
@@ -110,8 +115,13 @@ Variants
 
             [[vk::binding(2, 1)]] StructuredBuffer<VgParams> _Params : register(t2);
 
+            #if defined(XENGINE_D3D11)
+            RWStructuredBuffer<uint> _Counters : register(u0);  // [0..n): counts, [n..2n): cursors, [2n..3n): base offsets
+            RWStructuredBuffer<uint> _Args : register(u2);      // 5 uints per submesh
+            #else
             [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _Counters : register(u8);  // [0..n): counts, [n..2n): cursors, [2n..3n): base offsets
             [[vk::binding(10, 1)]] RWStructuredBuffer<uint> _Args : register(u10);    // 5 uints per submesh
+            #endif
 
             [numthreads(1, 1, 1)]
             void main(uint3 tid : SV_DispatchThreadID)
@@ -162,8 +172,13 @@ Variants
             [[vk::binding(1, 1)]] StructuredBuffer<uint> _Indices : register(t1);
             [[vk::binding(2, 1)]] StructuredBuffer<VgParams> _Params : register(t2);
 
+            #if defined(XENGINE_D3D11)
+            RWStructuredBuffer<uint> _Counters : register(u0);
+            RWStructuredBuffer<uint> _OutIndices : register(u1);
+            #else
             [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _Counters : register(u8);
             [[vk::binding(9, 1)]] RWStructuredBuffer<uint> _OutIndices : register(u9);
+            #endif
 
             bool VgFrustumAndSse(VgParams p, float3 center, float radius, float error, float threshold)
             {

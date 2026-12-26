@@ -15,14 +15,22 @@ public class GraphicsBuffer : IDisposable
     public uint Handle { get; internal set; }
     public RHI.GpuHandle NativeHandle => new(Handle);
     public readonly BufferType OriginalType;
+    /// <summary>Typed element byte stride captured by <see cref="Graphics.CreateBuffer{T}(BufferType, T[], bool)"/> (0 when created from raw bytes).</summary>
+    public readonly uint ElementStride;
     public uint SizeInBytes { get; internal set; }
 
     public GraphicsBuffer(BufferType type, ReadOnlySpan<byte> initialData, bool dynamic)
+        : this(type, initialData, dynamic, elementStride: 0)
+    {
+    }
+
+    internal GraphicsBuffer(BufferType type, ReadOnlySpan<byte> initialData, bool dynamic, uint elementStride)
     {
         if (type == BufferType.Count)
             throw new ArgumentOutOfRangeException(nameof(type), type, null);
 
         OriginalType = type;
+        ElementStride = elementStride;
         _ownerDevice = Graphics.Device;
         // CPU mirror of the backend allocation size. The command translator updates it when
         // storage is replaced by a later full-buffer update.

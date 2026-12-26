@@ -192,15 +192,17 @@ Pass "MotionBlur"
             float3 accumulated = 0.0;
             float totalWeight = 0.0;
 
+            float centerDepth = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, input.TexCoords, 0).r;
+            float centerLinearDepth = linearizeDepthFromProjection(centerDepth);
+
+            [loop]
             for (int sampleIndex = 0; sampleIndex < samples; sampleIndex++)
             {
                 float samplePosition = (float(sampleIndex) + dither) / float(samples) - 0.5;
                 float2 sampleUV = saturate(input.TexCoords + motion * samplePosition);
-                float3 sampleColor = _MainTex.Sample(_MainTexSampler, sampleUV).rgb;
-                float sampleDepth = _CameraDepthTexture.Sample(_CameraDepthSampler, sampleUV).r;
-                float centerDepth = _CameraDepthTexture.Sample(_CameraDepthSampler, input.TexCoords).r;
-                float depthDifference = abs(linearizeDepthFromProjection(sampleDepth)
-                    - linearizeDepthFromProjection(centerDepth));
+                float3 sampleColor = _MainTex.SampleLevel(_MainTexSampler, sampleUV, 0).rgb;
+                float sampleDepth = _CameraDepthTexture.SampleLevel(_CameraDepthSampler, sampleUV, 0).r;
+                float depthDifference = abs(linearizeDepthFromProjection(sampleDepth) - centerLinearDepth);
                 float depthWeight = 1.0 / (1.0 + depthDifference * 10.0);
                 accumulated += sampleColor * depthWeight;
                 totalWeight += depthWeight;

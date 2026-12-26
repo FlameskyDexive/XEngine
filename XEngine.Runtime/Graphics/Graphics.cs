@@ -503,12 +503,14 @@ public static unsafe class Graphics
         // Convert the typed array to a byte span. The GraphicsBuffer constructor
         // copies the bytes into a CommandBuffer's transient store so the caller's
         // T[] can be freed/reused immediately after this returns.
-        return new GraphicsBuffer(bufferType, System.Runtime.InteropServices.MemoryMarshal.AsBytes(data.AsSpan()), dynamic);
+        uint elementStride = typeof(T) == typeof(byte) ? 0u : (uint)System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+        return new GraphicsBuffer(bufferType, System.Runtime.InteropServices.MemoryMarshal.AsBytes(data.AsSpan()), dynamic, elementStride);
     }
 
     internal static GraphicsBuffer CreateBuffer<T>(BufferType bufferType, ReadOnlySpan<T> data, bool dynamic = false) where T : unmanaged
     {
-        return new GraphicsBuffer(bufferType, System.Runtime.InteropServices.MemoryMarshal.AsBytes(data), dynamic);
+        uint elementStride = typeof(T) == typeof(byte) ? 0u : (uint)System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+        return new GraphicsBuffer(bufferType, System.Runtime.InteropServices.MemoryMarshal.AsBytes(data), dynamic, elementStride);
     }
 
     public static GraphicsVertexArray CreateVertexArray(

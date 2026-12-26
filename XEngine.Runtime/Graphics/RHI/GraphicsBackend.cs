@@ -39,4 +39,11 @@ public enum GraphicsBackend
     /// keeps <c>#version 300 es</c>.
     /// </summary>
     WebGL2 = 7,
+
+    /// <summary>
+    /// Direct3D 11 (Feature Level 11.0 / 11.1, Windows only). Broadens Editor and PC Player
+    /// hardware compatibility on GPUs, drivers, and virtualized environments that lack Vulkan
+    /// or Direct3D 12 support. Consumes SM 5.0 DXBC bytecode compiled by Slang.
+    /// </summary>
+    Direct3D11 = 8,
 }

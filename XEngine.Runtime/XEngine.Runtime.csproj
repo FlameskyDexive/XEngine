@@ -35,6 +35,8 @@
     <XEngineIncludeVulkan Condition="'$(XEngineIncludeVulkan)' == ''">true</XEngineIncludeVulkan>
     <XEngineIncludeD3D12 Condition="'$(XEngineIncludeD3D12)' == '' AND ('$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsIosTarget)' == 'true' OR '$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm' OR '$(IsDesktopPlayerBuild)' == 'true')">false</XEngineIncludeD3D12>
     <XEngineIncludeD3D12 Condition="'$(XEngineIncludeD3D12)' == ''">true</XEngineIncludeD3D12>
+    <XEngineIncludeD3D11 Condition="'$(XEngineIncludeD3D11)' == '' AND ('$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsIosTarget)' == 'true' OR '$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm' OR '$(IsDesktopPlayerBuild)' == 'true')">false</XEngineIncludeD3D11>
+    <XEngineIncludeD3D11 Condition="'$(XEngineIncludeD3D11)' == ''">true</XEngineIncludeD3D11>
     <XEngineIncludeOpenGL Condition="'$(XEngineIncludeOpenGL)' == '' AND ('$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsIosTarget)' == 'true' OR '$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm' OR '$(IsDesktopPlayerBuild)' == 'true')">false</XEngineIncludeOpenGL>
     <XEngineIncludeOpenGL Condition="'$(XEngineIncludeOpenGL)' == ''">true</XEngineIncludeOpenGL>
     <XEngineIncludeMetal Condition="'$(XEngineIncludeMetal)' == '' AND ('$(IsAndroidTarget)' == 'true' OR '$(IsHarmonyOSTarget)' == 'true' OR '$(IsBrowserTarget)' == 'true' OR '$(RuntimeIdentifier)' == 'browser-wasm' OR '$(IsDesktopPlayerBuild)' == 'true')">false</XEngineIncludeMetal>
@@ -48,6 +50,7 @@
 
     <DefineConstants Condition="'$(XEngineIncludeVulkan)' == 'true'">$(DefineConstants);XENGINE_BACKEND_VULKAN</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeD3D12)' == 'true'">$(DefineConstants);XENGINE_BACKEND_D3D12</DefineConstants>
+    <DefineConstants Condition="'$(XEngineIncludeD3D11)' == 'true'">$(DefineConstants);XENGINE_BACKEND_D3D11</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeOpenGL)' == 'true'">$(DefineConstants);XENGINE_BACKEND_OPENGL</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeMetal)' == 'true'">$(DefineConstants);XENGINE_BACKEND_METAL</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeWebGPU)' == 'true'">$(DefineConstants);XENGINE_BACKEND_WEBGPU</DefineConstants>
@@ -158,9 +161,10 @@
     <PackageReference Include="Silk.NET.Vulkan" Version="2.23.0" Condition="'$(XEngineIncludeVulkan)' == 'true'" />
     <PackageReference Include="Silk.NET.Vulkan.Extensions.KHR" Version="2.23.0" Condition="'$(XEngineIncludeVulkan)' == 'true'" />
     <PackageReference Include="Silk.NET.Vulkan.Extensions.EXT" Version="2.23.0" Condition="'$(XEngineIncludeVulkan)' == 'true'" />
-    <!-- (3) D3D12 backend (Windows only). -->
+    <!-- (3) D3D12 / D3D11 backends (Windows only). -->
     <PackageReference Include="Vortice.Direct3D12" Version="3.6.2" Condition="'$(XEngineIncludeD3D12)' == 'true'" />
-    <PackageReference Include="Vortice.DXGI" Version="3.6.2" Condition="'$(XEngineIncludeD3D12)' == 'true'" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.6.2" Condition="'$(XEngineIncludeD3D11)' == 'true'" />
+    <PackageReference Include="Vortice.DXGI" Version="3.6.2" Condition="'$(XEngineIncludeD3D12)' == 'true' OR '$(XEngineIncludeD3D11)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(XEngineIncludeVideo)' != 'true'">
@@ -178,6 +182,10 @@
 
   <ItemGroup Condition="'$(XEngineIncludeD3D12)' != 'true'">
     <Compile Remove="Graphics\Backends\D3D12\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(XEngineIncludeD3D11)' != 'true'">
+    <Compile Remove="Graphics\Backends\D3D11\**\*.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(XEngineIncludeOpenGL)' != 'true' AND '$(IsBrowserTarget)' != 'true'">
@@ -209,6 +217,7 @@
     <Compile Remove="InputManagement\DefaultInputHandler.cs" />
     <Compile Remove="Graphics\Backends\OpenGL\**\*.cs" />
     <Compile Remove="Graphics\Backends\D3D12\**\*.cs" />
+    <Compile Remove="Graphics\Backends\D3D11\**\*.cs" />
     <Compile Remove="Graphics\Backends\WebGPU\**\*.cs" />
     <Compile Remove="Graphics\Backends\WebGL2\**\*.cs" />
     <Compile Remove="Graphics\Backends\Metal\**\*.cs" />
@@ -223,6 +232,7 @@
     <Compile Remove="InputManagement\DefaultInputHandler.cs" />
     <Compile Remove="Graphics\Backends\OpenGL\**\*.cs" />
     <Compile Remove="Graphics\Backends\D3D12\**\*.cs" />
+    <Compile Remove="Graphics\Backends\D3D11\**\*.cs" />
     <Compile Remove="Graphics\Backends\WebGPU\**\*.cs" />
     <Compile Remove="Graphics\Backends\WebGL2\**\*.cs" />
     <Compile Remove="Graphics\Backends\Vulkan\**\*.cs" />
@@ -239,6 +249,7 @@
     <Compile Remove="Graphics\Backends\OpenGL\OpenGLGraphicsDevice*.cs" />
     <Compile Remove="Graphics\Backends\OpenGL\SilkWindowSurface.cs" />
     <Compile Remove="Graphics\Backends\D3D12\**\*.cs" />
+    <Compile Remove="Graphics\Backends\D3D11\**\*.cs" />
     <Compile Remove="Graphics\Backends\Metal\**\*.cs" />
     <Compile Remove="Graphics\Backends\Vulkan\**\*.cs" />
     <Compile Remove="Platforms\Android\**\*.cs" />
