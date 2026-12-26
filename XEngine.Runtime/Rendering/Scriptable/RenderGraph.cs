@@ -34,19 +34,22 @@ public readonly struct RenderGraphTransientTextureDesc : IEquatable<RenderGraphT
     public readonly TextureImageFormat Format;
     public readonly bool HasDepth;
     public readonly int MsaaSamples;
+    public readonly bool EnableRandomWrite;
 
     public RenderGraphTransientTextureDesc(
         int width,
         int height,
         TextureImageFormat format,
         bool hasDepth = false,
-        int msaaSamples = 1)
+        int msaaSamples = 1,
+        bool enableRandomWrite = false)
     {
         Width = width > 0 ? width : 1;
         Height = height > 0 ? height : 1;
         Format = format;
         HasDepth = hasDepth;
         MsaaSamples = msaaSamples > 0 ? msaaSamples : 1;
+        EnableRandomWrite = enableRandomWrite;
     }
 
     public bool Equals(RenderGraphTransientTextureDesc other)
@@ -54,13 +57,14 @@ public readonly struct RenderGraphTransientTextureDesc : IEquatable<RenderGraphT
         && Height == other.Height
         && Format == other.Format
         && HasDepth == other.HasDepth
-        && MsaaSamples == other.MsaaSamples;
+        && MsaaSamples == other.MsaaSamples
+        && EnableRandomWrite == other.EnableRandomWrite;
 
     public override bool Equals(object? obj)
         => obj is RenderGraphTransientTextureDesc other && Equals(other);
 
     public override int GetHashCode()
-        => HashCode.Combine(Width, Height, Format, HasDepth, MsaaSamples);
+        => HashCode.Combine(Width, Height, Format, HasDepth, MsaaSamples, EnableRandomWrite);
 
     public static bool operator ==(RenderGraphTransientTextureDesc left, RenderGraphTransientTextureDesc right)
         => left.Equals(right);

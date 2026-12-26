@@ -27,8 +27,12 @@ public sealed class RenderTexture : EngineObject, ISerializable
     private bool hasDepthAttachment;
     private TextureImageFormat[] textureFormats;
     private int sampleCount = 1;
+    private bool enableRandomWrite;
     internal bool HasDepthAttachment => hasDepthAttachment;
     internal TextureImageFormat[] ColorFormats => textureFormats;
+
+    /// <summary>True when color attachments support unordered-access writes (<c>RWTexture2D</c>).</summary>
+    public bool EnableRandomWrite => enableRandomWrite;
 
     /// <summary>
     /// Multisample count of every attachment (1 = single-sample). A multisample target can only be
@@ -71,10 +75,13 @@ public sealed class RenderTexture : EngineObject, ISerializable
     /// multisampled — a render pass requires all its attachments to share one sample count.
     /// </param>
     public RenderTexture(int Width, int Height, bool hasDepthAttachment, TextureImageFormat[] formats, int sampleCount)
-        : this(Width, Height, hasDepthAttachment, formats, sampleCount, TextureImageFormat.Depth24f) { }
+        : this(Width, Height, hasDepthAttachment, formats, sampleCount, TextureImageFormat.Depth24f, false) { }
+
+    public RenderTexture(int Width, int Height, bool hasDepthAttachment, TextureImageFormat[] formats, int sampleCount, bool enableRandomWrite)
+        : this(Width, Height, hasDepthAttachment, formats, sampleCount, TextureImageFormat.Depth24f, enableRandomWrite) { }
 
     internal RenderTexture(int Width, int Height, bool hasDepthAttachment, TextureImageFormat[] formats,
-        int sampleCount, TextureImageFormat depthFormat) : base("RenderTexture")
+        int sampleCount, TextureImageFormat depthFormat, bool enableRandomWrite = false) : base("RenderTexture")
     {
         this.Width = Width;
         this.Height = Height;
@@ -82,7 +89,10 @@ public sealed class RenderTexture : EngineObject, ISerializable
         this.hasDepthAttachment = hasDepthAttachment;
         if (sampleCount < 1 || (sampleCount & (sampleCount - 1)) != 0)
             throw new ArgumentOutOfRangeException(nameof(sampleCount), sampleCount, "Sample count must be a power of two.");
+        if (enableRandomWrite && sampleCount > 1)
+            throw new ArgumentException("Multisample render textures cannot enable random write.", nameof(enableRandomWrite));
         this.sampleCount = sampleCount;
+        this.enableRandomWrite = enableRandomWrite;
 
         if (numTextures < 0 || numTextures > Graphics.MaxFramebufferColorAttachments)
             throw new Exception("Invalid number of textures! [0-" + Graphics.MaxFramebufferColorAttachments + "]");
@@ -94,7 +104,7 @@ public sealed class RenderTexture : EngineObject, ISerializable
         InternalTextures = new Texture2D[numTextures];
         for (int i = 0; i < numTextures; i++)
         {
-            InternalTextures[i] = new Texture2D((uint)Width, (uint)Height, false, textureFormats[i], samples);
+            InternalTextures[i] = new Texture2D((uint)Width, (uint)Height, false, textureFormats[i], samples, enableRandomWrite);
             // Filter/wrap state is meaningless on a multisample attachment (it is resolved, never
             // sampled) and some backends reject sampler work against it, so only set it at 1x.
             if (samples == 1)

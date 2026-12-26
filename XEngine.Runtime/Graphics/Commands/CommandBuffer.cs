@@ -595,6 +595,14 @@ public sealed class CommandBuffer : IDisposable
         Write((byte)0);
     }
 
+    /// <summary>Binds a random-write texture (<c>RWTexture2D</c>) for compute or ray-tracing shaders.</summary>
+    public void SetStorageTexture(string name, Texture2D? tex)
+        => SetTexture(name, tex?.Handle);
+
+    /// <summary>Binds a random-write RHI texture (<c>RWTexture2D</c>) for compute or ray-tracing shaders.</summary>
+    public void SetStorageTexture(string name, GraphicsTexture? tex)
+        => SetTexture(name, tex);
+
     public void SetBuffer(string name, GraphicsBuffer buf, uint bindingPoint = 0)
     {
         WriteHeader(CommandOpcode.SetUniformBuffer);

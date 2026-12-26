@@ -67,6 +67,7 @@ internal static class MetalSelectorNames
     internal const string Name = "name";
     internal const string UTF8String = "UTF8String";
     internal const string SupportsFamily = "supportsFamily:";
+    internal const string SupportsRaytracing = "supportsRaytracing";
     internal const string Texture2DDescriptorWithPixelFormatWidthHeightMipmapped =
         "texture2DDescriptorWithPixelFormat:width:height:mipmapped:";
     internal const string TextureCubeDescriptorWithPixelFormatSizeMipmapped =
@@ -190,6 +191,7 @@ internal enum MTLPixelFormat : uint
 internal enum MTLTextureUsage : ulong
 {
     ShaderRead = 1,
+    ShaderWrite = 2,
     RenderTarget = 4,
 }
 

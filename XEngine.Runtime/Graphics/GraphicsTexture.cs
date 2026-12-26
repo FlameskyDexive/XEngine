@@ -42,12 +42,24 @@ public class GraphicsTexture : IDisposable
     /// <summary>True when this texture is a multisample render target.</summary>
     public bool IsMultisampled => SampleCount > 1;
 
+    /// <summary>
+    /// True when this texture may be bound as an unordered-access / storage image
+    /// (<c>RWTexture2D</c>) in compute and ray-tracing shaders. Must be set before storage is
+    /// allocated (via the constructor overload). Cannot be combined with multisampling.
+    /// </summary>
+    public bool EnableRandomWrite { get; internal set; }
+
     public GraphicsTexture(TextureType type, TextureImageFormat format)
-        : this(type, format, 1)
+        : this(type, format, 1, false)
     {
     }
 
     public GraphicsTexture(TextureType type, TextureImageFormat format, uint sampleCount)
+        : this(type, format, sampleCount, false)
+    {
+    }
+
+    public GraphicsTexture(TextureType type, TextureImageFormat format, uint sampleCount, bool enableRandomWrite)
     {
         if (!Enum.IsDefined(type))
             throw new ArgumentOutOfRangeException(nameof(type), type, null);
@@ -57,10 +69,13 @@ public class GraphicsTexture : IDisposable
             throw new ArgumentOutOfRangeException(nameof(sampleCount), sampleCount, "Sample count must be a power of two.");
         if (sampleCount > 1 && type != TextureType.Texture2D)
             throw new ArgumentException("Only Texture2D supports multisampling.", nameof(type));
+        if (enableRandomWrite && sampleCount > 1)
+            throw new ArgumentException("Multisample textures cannot enable random write (UAV/storage).", nameof(enableRandomWrite));
 
         Type = type;
         ImageFormat = format;
         SampleCount = sampleCount;
+        EnableRandomWrite = enableRandomWrite;
         _ownerDevice = Graphics.Device;
         Handle = 0;
 

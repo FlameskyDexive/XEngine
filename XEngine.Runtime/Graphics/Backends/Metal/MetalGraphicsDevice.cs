@@ -137,6 +137,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
 
             string? name = MetalNative.GetDeviceName(_device);
             _supportsAstc = MetalNative.SupportsFamily(_device, MTLGPUFamily.Apple2);
+            bool supportsRaytracing = MetalNative.SupportsRaytracing(_device);
             _capabilities = new GraphicsDeviceCapabilities
             {
                 MaxTextureSize = 16384,
@@ -146,6 +147,13 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentation
                 MaxFramesInFlight = 3,
                 SupportsCompute = true,
                 SupportsGeometryShader = false,
+                SupportsStorageTextures = true,
+                RayTracing = new RayTracingCapabilities
+                {
+                    Tier = supportsRaytracing ? RayTracingHardwareTier.InlineRayQuery : RayTracingHardwareTier.ComputeFallback,
+                    SupportsComputeRayTracing = true,
+                    MaxRayRecursionDepth = supportsRaytracing ? 1u : 0u,
+                },
                 BackendName = string.IsNullOrEmpty(name) ? "Metal" : $"Metal ({name})",
             };
             _translator = new MetalCommandTranslator(this);

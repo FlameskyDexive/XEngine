@@ -75,7 +75,12 @@ public abstract class Texture : EngineObject
     /// Multisample count (1 = single-sample). Above 1 the texture is a render-target-only
     /// attachment; wrap/filter state is skipped because it is resolved rather than sampled.
     /// </param>
-    internal Texture(TextureType type, TextureImageFormat imageFormat, uint sampleCount) : base("New Texture")
+    internal Texture(TextureType type, TextureImageFormat imageFormat, uint sampleCount)
+        : this(type, imageFormat, sampleCount, false)
+    {
+    }
+
+    internal Texture(TextureType type, TextureImageFormat imageFormat, uint sampleCount, bool enableRandomWrite) : base("New Texture")
     {
         if (!Enum.IsDefined(typeof(TextureType), type))
             throw new FormatException("Invalid texture target");
@@ -87,7 +92,7 @@ public abstract class Texture : EngineObject
         _imageFormat = imageFormat;
         _isMipmapped = false;
         isNotMipmappable = !IsTextureTypeMipmappable(type);
-        _handle = Graphics.CreateTexture(type, imageFormat, sampleCount);
+        _handle = Graphics.CreateTexture(type, imageFormat, sampleCount, enableRandomWrite);
         if (sampleCount == 1)
         {
             Graphics.SetWrapS(_handle, TextureWrap.Repeat);

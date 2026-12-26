@@ -68,4 +68,13 @@ public sealed class ShaderCompileRequest
 
     /// <summary>Optional normalized variant key used only for compiler selection diagnostics.</summary>
     public string? VariantKey { get; init; }
+
+    /// <summary>
+    /// When true, selects Shader Model 6.5 (D3D12), SPIR-V 1.5 with RayQuery (Vulkan), or Metal 2.3+
+    /// so inline hardware ray tracing (<c>RayQuery</c> / <c>RaytracingAccelerationStructure</c>) compiles.
+    /// </summary>
+    public bool RequiresRayQuery { get; init; }
+
+    /// <summary>When true, compiles a ray-tracing shader library (<c>lib_6_5</c> / <c>SPV_KHR_ray_tracing</c>).</summary>
+    public bool IsRayTracingLibrary { get; init; }
 }

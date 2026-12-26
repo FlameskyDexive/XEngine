@@ -54,7 +54,8 @@ internal static class MetalBindPoints
         int index = slot.HasPhysicalLocation ? binding.PhysicalBinding : slot.Slot;
         MetalBindKind kind = slot.Kind switch
         {
-            ShaderBindingKind.Buffer or ShaderBindingKind.StructuredBuffer or ShaderBindingKind.StorageBuffer =>
+            ShaderBindingKind.Buffer or ShaderBindingKind.StructuredBuffer or ShaderBindingKind.StorageBuffer
+                or ShaderBindingKind.AccelerationStructure =>
                 MetalBindKind.Buffer,
             ShaderBindingKind.Texture or ShaderBindingKind.StorageTexture => MetalBindKind.Texture,
             ShaderBindingKind.Sampler => MetalBindKind.Sampler,

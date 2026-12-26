@@ -798,7 +798,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         res.Width = width;
         res.Height = height;
         res.MipLevels = 1;
-        res.Texture = _device.CreateGpuTexture(width, height, 1, tex.ImageFormat, res.Format);
+        res.Texture = _device.CreateGpuTexture(width, height, 1, tex.ImageFormat, res.Format, enableRandomWrite: tex.EnableRandomWrite);
 
         if (data.Length > 0 && !WebGPUFormats.IsDepth(tex.ImageFormat))
             WriteTexture(res, 0, 0, 0, width, height, data);

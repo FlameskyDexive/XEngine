@@ -1767,6 +1767,7 @@ internal sealed unsafe class D3D11CommandTranslator
         bool isDepth = D3D11Formats.IsDepth(tex.ImageFormat);
         uint sampleCount = tex.SampleCount < 1 ? 1u : tex.SampleCount;
 
+        bool enableUav = tex.EnableRandomWrite && !isDepth && sampleCount == 1;
         BindFlags bindFlags;
         if (isDepth)
             bindFlags = BindFlags.DepthStencil | BindFlags.ShaderResource;
@@ -1774,6 +1775,8 @@ internal sealed unsafe class D3D11CommandTranslator
             bindFlags = _device.SupportsRenderTarget(viewFormat)
                 ? (BindFlags.RenderTarget | BindFlags.ShaderResource)
                 : BindFlags.ShaderResource;
+        if (enableUav)
+            bindFlags |= BindFlags.UnorderedAccess;
 
         var desc = new Texture2DDescription
         {
@@ -1835,6 +1838,17 @@ internal sealed unsafe class D3D11CommandTranslator
                 },
             };
         res.Srv = _device.Device.CreateShaderResourceView(texture, srvDesc);
+        res.EnableRandomWrite = enableUav;
+        if (enableUav)
+        {
+            var uavDesc = new UnorderedAccessViewDescription
+            {
+                Format = viewFormat,
+                ViewDimension = UnorderedAccessViewDimension.Texture2D,
+                Texture2D = new Texture2DUnorderedAccessView { MipSlice = 0 },
+            };
+            res.Uav = _device.Device.CreateUnorderedAccessView(texture, uavDesc);
+        }
     }
 
     private void UpdateTexture2D(
@@ -2782,14 +2796,31 @@ internal sealed unsafe class D3D11CommandTranslator
         for (int i = 0; i < buffers.Length; i++)
             BindBufferSlot(context, buffers[i], compute);
 
-        // Bind textures (SRVs).
+        // Bind textures (SRVs and RWTexture2D UAVs).
         ShaderBindingSlot[] textures = bindingLayout.Textures;
         for (int i = 0; i < textures.Length; i++)
         {
             ShaderBindingSlot slot = textures[i];
             D3D11TextureResource tex = GetTextureResource(slot.Name);
             uint reg = checked((uint)slot.Slot);
-            BindSrvToStages(context, reg, slot.Stages, tex.Srv!, tex.Resource!, compute);
+            if (slot.Kind == ShaderBindingKind.StorageTexture)
+            {
+                if (!compute)
+                {
+                    WarnOnce(CommandOpcode.DrawIndexed, $"D3D11 graphics stage UAV texture binding '{slot.Name}' is not supported.");
+                    continue;
+                }
+                if (tex.Uav == null)
+                    throw new InvalidOperationException($"D3D11 storage texture '{slot.Name}' was not created with EnableRandomWrite.");
+                UnbindResourceIfBound(context, tex.Resource);
+                context.CSSetUnorderedAccessView(reg, tex.Uav);
+                if ((int)reg > _maxBoundCsUav && reg < MaxTrackedUavSlots)
+                    _maxBoundCsUav = (int)reg;
+            }
+            else
+            {
+                BindSrvToStages(context, reg, slot.Stages, tex.Srv!, tex.Resource!, compute);
+            }
         }
 
         // Bind samplers (resolved by texture name first, slot second, default linear clamp third).

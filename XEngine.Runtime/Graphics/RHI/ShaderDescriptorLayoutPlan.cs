@@ -74,7 +74,8 @@ internal sealed class ShaderDescriptorLayoutPlan
 
         return slot.Kind switch
         {
-            ShaderBindingKind.Buffer or ShaderBindingKind.StructuredBuffer or ShaderBindingKind.StorageBuffer =>
+            ShaderBindingKind.Buffer or ShaderBindingKind.StructuredBuffer or ShaderBindingKind.StorageBuffer
+                or ShaderBindingKind.AccelerationStructure =>
                 BufferBindingBase + slot.Slot,
             ShaderBindingKind.Texture or ShaderBindingKind.StorageTexture => TextureBindingBase + slot.Slot,
             ShaderBindingKind.Sampler => SamplerBindingBase + slot.Slot,

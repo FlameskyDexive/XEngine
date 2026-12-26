@@ -14,6 +14,7 @@ public enum ShaderBindingKind
     StorageTexture,
     StructuredBuffer,
     StorageBuffer,
+    AccelerationStructure,
 }
 
 [Flags]
@@ -26,7 +27,13 @@ public enum ShaderStageMask : uint
     Compute = 1 << 3,
     Hull = 1 << 4,
     Domain = 1 << 5,
+    RayGeneration = 1 << 6,
+    Intersection = 1 << 7,
+    AnyHit = 1 << 8,
+    ClosestHit = 1 << 9,
+    Miss = 1 << 10,
     AllGraphics = Vertex | Fragment | Geometry | Hull | Domain,
+    AllRayTracing = RayGeneration | Intersection | AnyHit | ClosestHit | Miss,
 }
 
 public enum ShaderResourceShape
@@ -44,6 +51,7 @@ public enum ShaderResourceShape
     TextureBuffer,
     StructuredBuffer,
     ByteAddressBuffer,
+    AccelerationStructure,
 }
 
 public enum ShaderScalarType

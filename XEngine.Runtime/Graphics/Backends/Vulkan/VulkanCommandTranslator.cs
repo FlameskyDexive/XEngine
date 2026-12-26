@@ -2829,6 +2829,7 @@ internal sealed unsafe class VulkanCommandTranslator
                 throw new NotSupportedException("Vulkan multisample textures cannot be uploaded to; resolve into a single-sample texture instead.");
         }
         bool isDepth = VulkanFormats.IsDepth(tex.ImageFormat);
+        bool enableRandomWrite = tex.EnableRandomWrite && !isDepth && !compressed && sampleCount == 1;
         ImageUsageFlags usage = isDepth
             ? ImageUsageFlags.DepthStencilAttachmentBit | ImageUsageFlags.SampledBit |
               ImageUsageFlags.TransferSrcBit | ImageUsageFlags.TransferDstBit
@@ -2836,6 +2837,8 @@ internal sealed unsafe class VulkanCommandTranslator
                 ? ImageUsageFlags.SampledBit | ImageUsageFlags.TransferSrcBit | ImageUsageFlags.TransferDstBit
             : ImageUsageFlags.ColorAttachmentBit | ImageUsageFlags.SampledBit |
               ImageUsageFlags.TransferSrcBit | ImageUsageFlags.TransferDstBit;
+        if (enableRandomWrite)
+            usage |= ImageUsageFlags.StorageBit;
 
         SampleCountFlags samples = VulkanFormats.ToSampleCount(sampleCount);
         Format format = OperatingSystem.IsWindows() && requestedFormat is Format.X8D24UnormPack32 or Format.D24UnormS8Uint
@@ -2905,6 +2908,7 @@ internal sealed unsafe class VulkanCommandTranslator
         res.Height = height;
         res.MipLevels = mipLevels;
         res.SampleCount = sampleCount;
+        res.EnableRandomWrite = enableRandomWrite;
         res.Layout = ImageLayout.Undefined;
         res.AvailableMipLevels = 0;
 
@@ -4217,20 +4221,58 @@ internal sealed unsafe class VulkanCommandTranslator
 
     private void RecordResourceBarrier(VkCommandBuffer vkCmd, GpuBarrierKind kind, object? resource)
     {
-        if (kind == GpuBarrierKind.None || resource is not GraphicsBuffer buffer || buffer.Handle == 0)
+        if (kind == GpuBarrierKind.None)
+            return;
+
+        if (kind is GpuBarrierKind.AccelStructBuildToTrace or GpuBarrierKind.ComputeToAccelStructBuild)
+        {
+            EndRenderPassIfNeeded(vkCmd);
+            PipelineStageFlags srcStage = kind == GpuBarrierKind.AccelStructBuildToTrace
+                ? PipelineStageFlags.AccelerationStructureBuildBitKhr
+                : PipelineStageFlags.ComputeShaderBit;
+            AccessFlags srcAccess = kind == GpuBarrierKind.AccelStructBuildToTrace
+                ? AccessFlags.AccelerationStructureWriteBitKhr
+                : AccessFlags.ShaderWriteBit;
+            PipelineStageFlags dstStage = kind == GpuBarrierKind.AccelStructBuildToTrace
+                ? PipelineStageFlags.ComputeShaderBit | PipelineStageFlags.FragmentShaderBit | PipelineStageFlags.RayTracingShaderBitKhr
+                : PipelineStageFlags.AccelerationStructureBuildBitKhr;
+            AccessFlags dstAccess = kind == GpuBarrierKind.AccelStructBuildToTrace
+                ? AccessFlags.AccelerationStructureReadBitKhr | AccessFlags.ShaderReadBit
+                : AccessFlags.AccelerationStructureReadBitKhr | AccessFlags.ShaderReadBit;
+            var memBarrier = new MemoryBarrier
+            {
+                SType = StructureType.MemoryBarrier,
+                SrcAccessMask = srcAccess,
+                DstAccessMask = dstAccess,
+            };
+            _device.Vk.CmdPipelineBarrier(vkCmd, srcStage, dstStage, 0, 1, &memBarrier, 0, null, 0, null);
+            return;
+        }
+
+        GraphicsTexture? texture = UnwrapTextureResource(resource);
+        if (texture != null && texture.Handle != 0
+            && _device.Images.TryGetValue(texture.Handle, out VkImageResource? imageResource)
+            && imageResource.Image.Handle != 0)
+        {
+            EndRenderPassIfNeeded(vkCmd);
+            RecordTextureBarrier(vkCmd, kind, imageResource);
+            return;
+        }
+
+        if (resource is not GraphicsBuffer buffer || buffer.Handle == 0)
             return;
         if (!_device.Buffers.TryGetValue(buffer.Handle, out VkBufferResource? bufferResource) ||
             bufferResource.Buffer.Handle == 0)
             return;
 
         EndRenderPassIfNeeded(vkCmd);
-        GetBarrierAccess(kind, out PipelineStageFlags src, out AccessFlags srcAccess,
-            out PipelineStageFlags dst, out AccessFlags dstAccess);
+        GetBarrierAccess(kind, out PipelineStageFlags src, out AccessFlags srcAccessBuf,
+            out PipelineStageFlags dst, out AccessFlags dstAccessBuf);
         var barrier = new BufferMemoryBarrier
         {
             SType = StructureType.BufferMemoryBarrier,
-            SrcAccessMask = srcAccess,
-            DstAccessMask = dstAccess,
+            SrcAccessMask = srcAccessBuf,
+            DstAccessMask = dstAccessBuf,
             SrcQueueFamilyIndex = Vk.QueueFamilyIgnored,
             DstQueueFamilyIndex = Vk.QueueFamilyIgnored,
             Buffer = bufferResource.Buffer,
@@ -4238,6 +4280,103 @@ internal sealed unsafe class VulkanCommandTranslator
             Size = Vk.WholeSize,
         };
         _device.Vk.CmdPipelineBarrier(vkCmd, src, dst, 0, 0, null, 1, &barrier, 0, null);
+    }
+
+    private static GraphicsTexture? UnwrapTextureResource(object? resource) => resource switch
+    {
+        GraphicsTexture gt => gt,
+        Resources.Texture tex when !tex.IsDisposed => tex.Handle,
+        Resources.RenderTexture rt when !rt.IsDisposed && rt.InternalTextures.Length > 0 => rt.MainTexture.Handle,
+        _ => null,
+    };
+
+    private void RecordTextureBarrier(VkCommandBuffer vkCmd, GpuBarrierKind kind, VkImageResource imageResource)
+    {
+        ImageLayout targetLayout;
+        PipelineStageFlags srcStage;
+        AccessFlags srcAccess;
+        PipelineStageFlags dstStage;
+        AccessFlags dstAccess;
+
+        switch (kind)
+        {
+            case GpuBarrierKind.ComputeToCompute:
+                targetLayout = ImageLayout.General;
+                srcStage = PipelineStageFlags.ComputeShaderBit;
+                srcAccess = AccessFlags.ShaderWriteBit;
+                dstStage = PipelineStageFlags.ComputeShaderBit;
+                dstAccess = AccessFlags.ShaderReadBit | AccessFlags.ShaderWriteBit;
+                break;
+            case GpuBarrierKind.ComputeToPixel:
+            case GpuBarrierKind.ComputeWriteToSample:
+                targetLayout = ImageLayout.ShaderReadOnlyOptimal;
+                srcStage = PipelineStageFlags.ComputeShaderBit;
+                srcAccess = AccessFlags.ShaderWriteBit;
+                dstStage = PipelineStageFlags.FragmentShaderBit | PipelineStageFlags.ComputeShaderBit | PipelineStageFlags.VertexShaderBit;
+                dstAccess = AccessFlags.ShaderReadBit;
+                break;
+            case GpuBarrierKind.RenderTargetToComputeRead:
+                targetLayout = ImageLayout.ShaderReadOnlyOptimal;
+                bool isDepth = VulkanFormats.IsDepth(imageResource.EngineFormat);
+                srcStage = isDepth
+                    ? PipelineStageFlags.LateFragmentTestsBit
+                    : PipelineStageFlags.ColorAttachmentOutputBit;
+                srcAccess = isDepth
+                    ? AccessFlags.DepthStencilAttachmentWriteBit
+                    : AccessFlags.ColorAttachmentWriteBit;
+                dstStage = PipelineStageFlags.ComputeShaderBit | PipelineStageFlags.FragmentShaderBit;
+                dstAccess = AccessFlags.ShaderReadBit;
+                break;
+            default:
+                targetLayout = ImageLayout.ShaderReadOnlyOptimal;
+                srcStage = PipelineStageFlags.AllCommandsBit;
+                srcAccess = AccessFlags.MemoryWriteBit;
+                dstStage = PipelineStageFlags.AllCommandsBit;
+                dstAccess = AccessFlags.MemoryReadBit;
+                break;
+        }
+
+        TransitionImageLayout(vkCmd, imageResource, targetLayout, srcStage, srcAccess, dstStage, dstAccess);
+    }
+
+    private void TransitionImageLayout(
+        VkCommandBuffer vkCmd,
+        VkImageResource imageResource,
+        ImageLayout targetLayout,
+        PipelineStageFlags srcStage,
+        AccessFlags srcAccess,
+        PipelineStageFlags dstStage,
+        AccessFlags dstAccess)
+    {
+        if (imageResource.Image.Handle == 0)
+            return;
+        if (imageResource.Layout == targetLayout && targetLayout != ImageLayout.General)
+            return;
+
+        ImageAspectFlags aspect = VulkanFormats.IsDepth(imageResource.EngineFormat)
+            ? VulkanFormats.AspectFor(imageResource.EngineFormat)
+            : ImageAspectFlags.ColorBit;
+        var barrier = new ImageMemoryBarrier
+        {
+            SType = StructureType.ImageMemoryBarrier,
+            OldLayout = imageResource.Layout,
+            NewLayout = targetLayout,
+            SrcAccessMask = srcAccess,
+            DstAccessMask = dstAccess,
+            SrcQueueFamilyIndex = Vk.QueueFamilyIgnored,
+            DstQueueFamilyIndex = Vk.QueueFamilyIgnored,
+            Image = imageResource.Image,
+            SubresourceRange = new ImageSubresourceRange
+            {
+                AspectMask = aspect,
+                BaseMipLevel = 0,
+                LevelCount = Math.Max(1u, imageResource.MipLevels),
+                BaseArrayLayer = 0,
+                LayerCount = imageResource.Type == TextureType.TextureCubeMap ? 6u : Math.Max(1u, imageResource.Depth),
+            },
+        };
+        _device.Vk.CmdPipelineBarrier(vkCmd, srcStage, dstStage, 0, 0, null, 0, null, 1, &barrier);
+        imageResource.Layout = targetLayout;
     }
 
     private static void GetBarrierAccess(
@@ -4264,7 +4403,8 @@ internal sealed unsafe class VulkanCommandTranslator
                 dstAccess = AccessFlags.IndirectCommandReadBit;
                 return;
             case GpuBarrierKind.ComputeToPixel:
-                dst = PipelineStageFlags.FragmentShaderBit;
+            case GpuBarrierKind.ComputeWriteToSample:
+                dst = PipelineStageFlags.FragmentShaderBit | PipelineStageFlags.ComputeShaderBit;
                 dstAccess = AccessFlags.ShaderReadBit;
                 return;
             default:
@@ -4400,7 +4540,7 @@ internal sealed unsafe class VulkanCommandTranslator
                     }
                     case ShaderBindingKind.Texture:
                     {
-                        VkImageResource textureResource = GetTextureResource(binding.Name);
+                        VkImageResource textureResource = GetTextureResource(binding.Name, vkCmd, bindPoint);
                         _resolvedTexturesScratch[i] = textureResource;
                         DescriptorImageInfo* imageInfo = &imageInfos[imageInfoIndex++];
                         *imageInfo = new DescriptorImageInfo
@@ -4415,6 +4555,27 @@ internal sealed unsafe class VulkanCommandTranslator
                             DstBinding = checked((uint)descriptorBinding.PhysicalBinding),
                             DescriptorCount = 1,
                             DescriptorType = DescriptorType.SampledImage,
+                            PImageInfo = imageInfo,
+                        };
+                        break;
+                    }
+                    case ShaderBindingKind.StorageTexture:
+                    {
+                        VkImageResource storageImage = GetStorageTextureResource(binding.Name, vkCmd);
+                        _resolvedTexturesScratch[i] = storageImage;
+                        DescriptorImageInfo* imageInfo = &imageInfos[imageInfoIndex++];
+                        *imageInfo = new DescriptorImageInfo
+                        {
+                            ImageView = storageImage.View,
+                            ImageLayout = ImageLayout.General,
+                        };
+                        keyWords[wordCount++] = storageImage.View.Handle ^ 0x9E3779B97F4A7C15UL;
+                        writes[writeIndex++] = new WriteDescriptorSet
+                        {
+                            SType = StructureType.WriteDescriptorSet,
+                            DstBinding = checked((uint)descriptorBinding.PhysicalBinding),
+                            DescriptorCount = 1,
+                            DescriptorType = DescriptorType.StorageImage,
                             PImageInfo = imageInfo,
                         };
                         break;
@@ -5682,11 +5843,25 @@ internal sealed unsafe class VulkanCommandTranslator
     }
 
     private VkImageResource GetTextureResource(string name)
+        => GetTextureResource(name, default, PipelineBindPoint.Graphics);
+
+    private VkImageResource GetTextureResource(string name, VkCommandBuffer vkCmd, PipelineBindPoint bindPoint)
     {
         if (!TryGetBoundTexture(name, out GraphicsTexture texture))
             throw new InvalidOperationException($"Vulkan draw requires texture '{name}'.");
         if (!_device.Images.TryGetValue(texture.Handle, out VkImageResource? resource))
             throw new InvalidOperationException($"Vulkan texture '{name}' handle {texture.Handle} is not available.");
+        if (resource.Layout == ImageLayout.General && vkCmd.Handle != 0 && bindPoint == PipelineBindPoint.Compute)
+        {
+            TransitionImageLayout(
+                vkCmd,
+                resource,
+                ImageLayout.ShaderReadOnlyOptimal,
+                PipelineStageFlags.ComputeShaderBit,
+                AccessFlags.ShaderWriteBit,
+                PipelineStageFlags.ComputeShaderBit | PipelineStageFlags.FragmentShaderBit,
+                AccessFlags.ShaderReadBit);
+        }
         if (resource.View.Handle == 0 || resource.Sampler.Handle == 0 ||
             resource.Layout != ImageLayout.ShaderReadOnlyOptimal)
         {
@@ -5694,6 +5869,28 @@ internal sealed unsafe class VulkanCommandTranslator
                 $"Vulkan texture '{name}' is not sample-ready: handle={texture.Handle}, image={resource.Image.Handle}, " +
                 $"view={resource.View.Handle}, sampler={resource.Sampler.Handle}, layout={resource.Layout}, " +
                 $"size={resource.Width}x{resource.Height}, mips={resource.MipLevels}, availableMips={resource.AvailableMipLevels}.");
+        }
+        return resource;
+    }
+
+    private VkImageResource GetStorageTextureResource(string name, VkCommandBuffer vkCmd)
+    {
+        if (!TryGetBoundTexture(name, out GraphicsTexture texture))
+            throw new InvalidOperationException($"Vulkan compute requires storage texture '{name}'.");
+        if (!_device.Images.TryGetValue(texture.Handle, out VkImageResource? resource) || resource.View.Handle == 0)
+            throw new InvalidOperationException($"Vulkan storage texture '{name}' handle {texture.Handle} is not available.");
+        if (!resource.EnableRandomWrite)
+            throw new InvalidOperationException($"Vulkan storage texture '{name}' was not created with EnableRandomWrite.");
+        if (resource.Layout != ImageLayout.General)
+        {
+            TransitionImageLayout(
+                vkCmd,
+                resource,
+                ImageLayout.General,
+                PipelineStageFlags.AllCommandsBit,
+                AccessFlags.MemoryWriteBit | AccessFlags.MemoryReadBit,
+                PipelineStageFlags.ComputeShaderBit,
+                AccessFlags.ShaderReadBit | AccessFlags.ShaderWriteBit);
         }
         return resource;
     }

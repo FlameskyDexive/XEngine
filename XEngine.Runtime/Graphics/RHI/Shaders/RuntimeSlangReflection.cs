@@ -572,6 +572,8 @@ internal static class RuntimeSlangReflection
         string name)
     {
         SlangResourceShape baseShape = reflectedShape & SlangResourceShape.BaseShapeMask;
+        if (baseShape == SlangResourceShape.AccelerationStructure)
+            return ShaderBindingKind.AccelerationStructure;
         bool buffer = baseShape is SlangResourceShape.StructuredBuffer or SlangResourceShape.ByteAddressBuffer;
         return access switch
         {
@@ -609,6 +611,7 @@ internal static class RuntimeSlangReflection
             (SlangResourceShape.TextureBuffer, false, false) => ShaderResourceShape.TextureBuffer,
             (SlangResourceShape.StructuredBuffer, false, false) => ShaderResourceShape.StructuredBuffer,
             (SlangResourceShape.ByteAddressBuffer, false, false) => ShaderResourceShape.ByteAddressBuffer,
+            (SlangResourceShape.AccelerationStructure, false, false) => ShaderResourceShape.AccelerationStructure,
             _ => throw new NotSupportedException(
                 $"Slang resource '{name}' has unsupported shape {reflectedShape}.")
         };
@@ -996,12 +999,12 @@ internal static class RuntimeSlangReflection
 
     private static char GetRegisterClass(ShaderBindingKind kind, bool metalPerKindSlots) =>
         metalPerKindSlots && (kind is ShaderBindingKind.Buffer or ShaderBindingKind.StructuredBuffer
-            or ShaderBindingKind.StorageBuffer)
+            or ShaderBindingKind.StorageBuffer or ShaderBindingKind.AccelerationStructure)
             ? 'b'
             : kind switch
     {
         ShaderBindingKind.Buffer => 'b',
-        ShaderBindingKind.Texture or ShaderBindingKind.StructuredBuffer => 't',
+        ShaderBindingKind.Texture or ShaderBindingKind.StructuredBuffer or ShaderBindingKind.AccelerationStructure => 't',
         ShaderBindingKind.Sampler => 's',
         ShaderBindingKind.StorageTexture or ShaderBindingKind.StorageBuffer => 'u',
         _ => '?',

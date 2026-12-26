@@ -34,6 +34,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
     private const int MaximumCompilesPerSession = 512;
     private static readonly object s_compileLock = new();
     private static Session? s_logicalSession;
+    private static Session? s_logicalRayQuerySession;
     private static Session? s_dxbcSession;
     private static Session? s_physicalSession;
     private static Session? s_wgslSession;
@@ -47,16 +48,24 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
 
     internal static string CompilerIdentity => $"Slang {GlobalSession.GetBuildTagString()}; XEngine adapter 8";
 
-    internal static string GetTargetProfile(GraphicsBackend backend) => backend switch
+    internal static string GetTargetProfile(GraphicsBackend backend)
+        => GetTargetProfile(backend, requiresRayQuery: false);
+
+    internal static string GetTargetProfile(GraphicsBackend backend, bool requiresRayQuery) => backend switch
     {
         GraphicsBackend.Vulkan => "spirv_1_5",
-        GraphicsBackend.Direct3D12 => "sm_6_0",
+        GraphicsBackend.Direct3D12 => requiresRayQuery ? "sm_6_5" : "sm_6_0",
         GraphicsBackend.Direct3D11 => "sm_5_0",
         GraphicsBackend.WebGPU => "wgsl_1_0",
         GraphicsBackend.Metal => "metal",
         GraphicsBackend.WebGL2 => ResolveGlslEsProfile(),
         _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, "Slang profiles require a modern backend."),
     };
+
+    private static bool ContainsRayQuerySyntax(string? source) =>
+        !string.IsNullOrEmpty(source)
+        && (source.Contains("RayQuery", StringComparison.Ordinal)
+            || source.Contains("RaytracingAccelerationStructure", StringComparison.Ordinal));
 
     /// <summary>
     /// Returns the artifact identity for a backend and platform environment. Metal's Slang
@@ -156,8 +165,12 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
     {
         try
         {
+            bool requiresRayQuery = request.RequiresRayQuery
+                || ContainsRayQuerySyntax(request.ComputeSource)
+                || ContainsRayQuerySyntax(request.FragmentSource)
+                || ContainsRayQuerySyntax(request.VertexSource);
             (Session logicalSession, Session? emitSession, int compileId) =
-                AcquireSessions(request.TargetBackend, request.TargetEnvironment);
+                AcquireSessions(request.TargetBackend, request.TargetEnvironment, requiresRayQuery);
             bool isD3D11 = request.TargetBackend == GraphicsBackend.Direct3D11;
             Session stageSession = isD3D11 ? emitSession! : logicalSession;
             string preamble = CreatePreprocessorPreamble(request.Keywords, request.ExtraDefines);
@@ -217,7 +230,10 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
                                 computeOnlyBytecode, computeLayout);
                             computeLayout = RuntimeSlangReflection.CompactMetalSamplerPhysicalSlots(computeLayout);
                         }
-                        computeOnlyBytecode = CompileMetalSourceForApplePlatform(computeOnlyBytecode, request.TargetEnvironment);
+                        computeOnlyBytecode = CompileMetalSourceForApplePlatform(
+                            computeOnlyBytecode,
+                            request.TargetEnvironment,
+                            requiresRayQuery);
                     }
                 }
 
@@ -418,11 +434,13 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
 
     private static (Session Logical, Session? Emit, int CompileId) AcquireSessions(
         GraphicsBackend backend,
-        ShaderTargetEnvironment targetEnvironment)
+        ShaderTargetEnvironment targetEnvironment,
+        bool requiresRayQuery = false)
     {
         if (s_logicalSession == null || s_sessionCompileCount >= MaximumCompilesPerSession)
         {
             s_logicalSession?.Dispose();
+            s_logicalRayQuerySession?.Dispose();
             s_dxbcSession?.Dispose();
             s_physicalSession?.Dispose();
             s_wgslSession?.Dispose();
@@ -432,12 +450,20 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
                 s_metalSessions[i] = null;
             }
             s_glslSession?.Dispose();
-            s_logicalSession = CreateLogicalSession();
+            s_logicalSession = CreateLogicalSession(requiresRayQuery: false);
+            s_logicalRayQuerySession = null;
             s_dxbcSession = null;
             s_physicalSession = null;
             s_wgslSession = null;
             s_glslSession = null;
             s_sessionCompileCount = 0;
+        }
+
+        Session logical = s_logicalSession;
+        if (requiresRayQuery)
+        {
+            s_logicalRayQuerySession ??= CreateLogicalSession(requiresRayQuery: true);
+            logical = s_logicalRayQuerySession;
         }
 
         Session? emit = null;
@@ -469,10 +495,10 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
         }
 
         s_sessionCompileCount++;
-        return (s_logicalSession, emit, s_sessionCompileCount);
+        return (logical, emit, s_sessionCompileCount);
     }
 
-    private static Session CreateLogicalSession()
+    private static Session CreateLogicalSession(bool requiresRayQuery = false)
     {
         SessionDescription sessionDescription = new()
         {
@@ -487,7 +513,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
                     // including Vulkan/Metal/WGSL. Use the HLSL text target instead: it emits
                     // in-process, and its reflection uses the same HLSL register layout.
                     Format = OperatingSystem.IsWindows() ? CompileTarget.Dxil : CompileTarget.Hlsl,
-                    Profile = GlobalSession.FindProfile(GetTargetProfile(GraphicsBackend.Direct3D12)),
+                    Profile = GlobalSession.FindProfile(GetTargetProfile(GraphicsBackend.Direct3D12, requiresRayQuery)),
                 },
             ],
             DefaultMatrixLayoutMode = GetMatrixLayoutMode(),
@@ -595,7 +621,8 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
 
     private static byte[] CompileMetalSourceForApplePlatform(
         byte[] metalSource,
-        ShaderTargetEnvironment targetEnvironment)
+        ShaderTargetEnvironment targetEnvironment,
+        bool requiresRayQuery = false)
     {
         string? targetTriple = GetMetalTargetTriple(targetEnvironment);
         if (!OperatingSystem.IsMacOS())
@@ -616,13 +643,19 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
             string libraryPath = Path.Combine(workDirectory, "shader.metallib");
             File.WriteAllBytes(sourcePath, metalSource);
 
-            var compileArguments = new List<string>(8);
+            var compileArguments = new List<string>(10);
             if (targetTriple != null)
             {
                 compileArguments.Add("-target");
                 compileArguments.Add(targetTriple);
                 compileArguments.Add("-isysroot");
                 compileArguments.Add(sdkPath!);
+            }
+            if (requiresRayQuery)
+            {
+                compileArguments.Add(targetEnvironment is ShaderTargetEnvironment.IOS or ShaderTargetEnvironment.IOSSimulator
+                    ? "-std=ios-metal2.3"
+                    : "-std=macos-metal2.3");
             }
             compileArguments.Add("-c");
             compileArguments.Add(sourcePath);
@@ -1028,19 +1061,36 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
                 [computeModule, computeEntryPoint],
                 out _);
             byte[] bytecode = physicalProgram.GetEntryPointCode(0, TargetIndex, out _).ToArray();
-            SlangStageReflection reflection = metalPerKindSlots
-                ? new SlangStageReflection(
+            SlangStageReflection reflection;
+            if (metalPerKindSlots)
+            {
+                reflection = new SlangStageReflection(
                     RuntimeSlangReflection.AttachPhysicalLayout(
                         logicalLayout,
                         physicalProgram,
                         TargetIndex,
                         ShaderStageMask.Compute,
                         metalPerKindSlots: true),
-                    new ShaderVertexInputLayout())
-                : RuntimeSlangReflection.ReflectLogical(
+                    new ShaderVertexInputLayout());
+            }
+            else
+            {
+                SlangStageReflection rawPhysical = RuntimeSlangReflection.ReflectLogical(
                     physicalProgram,
                     TargetIndex,
                     ShaderStageMask.Compute);
+                bool allSetZero = AllBindingsInSpaceZero(rawPhysical.BindingLayout);
+                reflection = allSetZero
+                    ? new SlangStageReflection(
+                        RuntimeSlangReflection.AttachPhysicalLayout(
+                            logicalLayout,
+                            physicalProgram,
+                            TargetIndex,
+                            ShaderStageMask.Compute,
+                            metalPerKindSlots: false),
+                        new ShaderVertexInputLayout())
+                    : rawPhysical;
+            }
             return new SlangStageCompilation(bytecode, reflection);
         }
         catch (CompilationException ex)
@@ -1052,6 +1102,17 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
                 $"Slang compute compile failed for '{computeSourcePath}': {diagnostics}",
                 ex);
         }
+    }
+
+    private static bool AllBindingsInSpaceZero(ShaderBindingLayout layout)
+    {
+        for (int i = 0; i < layout.Buffers.Length; i++)
+            if (layout.Buffers[i].Space != 0) return false;
+        for (int i = 0; i < layout.Textures.Length; i++)
+            if (layout.Textures[i].Space != 0) return false;
+        for (int i = 0; i < layout.Samplers.Length; i++)
+            if (layout.Samplers[i].Space != 0) return false;
+        return true;
     }
 
     private static string CreatePreprocessorPreamble(

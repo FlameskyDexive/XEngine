@@ -168,6 +168,16 @@ public sealed partial class D3D12GraphicsDevice
         _srvDescriptorWritten[allocation.Index] = true;
     }
 
+    internal void WriteUavDescriptor(ID3D12Resource resource, UnorderedAccessViewDescription description,
+        D3D12DescriptorAllocation allocation)
+    {
+        _device!.CreateUnorderedAccessView(resource, null, description, allocation.Cpu);
+        _device.CopyDescriptorsSimple(1,
+            _cbvSrvUavHeap!.GetCPUDescriptorHandleForHeapStart() + allocation.Index * _cbvSrvUavDescriptorSize,
+            allocation.Cpu, DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
+        _srvDescriptorWritten[allocation.Index] = true;
+    }
+
     private void GrowSrvDescriptorHeap()
     {
         if (_cbvSrvUavCapacity == MaxSrvDescriptors)

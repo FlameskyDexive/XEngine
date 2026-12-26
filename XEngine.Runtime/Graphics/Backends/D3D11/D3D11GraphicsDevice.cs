@@ -1502,6 +1502,12 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
             MaxFramesInFlight = MaxFramesInFlight,
             SupportsCompute = true,
             SupportsGeometryShader = true,
+            SupportsStorageTextures = true,
+            RayTracing = new RayTracingCapabilities
+            {
+                Tier = RayTracingHardwareTier.ComputeFallback,
+                SupportsComputeRayTracing = true,
+            },
             SupportsWireframeRasterization = true,
             SupportedColorSampleCounts = colorSamples,
             SupportedDepthSampleCounts = depthSamples,

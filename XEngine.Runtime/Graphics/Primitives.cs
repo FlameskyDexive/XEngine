@@ -111,6 +111,15 @@ public enum BlitFilter { Nearest, Linear }
 
 public enum BufferType { VertexBuffer, ElementsBuffer, UniformBuffer, StructuredBuffer, IndirectBuffer, Count }
 
+/// <summary>Bitmask describing how a GPU texture may be accessed by shader stages and framebuffers.</summary>
+[Flags]
+public enum TextureUsageFlags : byte
+{
+    Sampled = 1 << 0,
+    RenderTarget = 1 << 1,
+    Storage = 1 << 2,
+}
+
 /// <summary>GPU memory visibility transition recorded by <see cref="CommandOpcode.ResourceBarrier"/>.</summary>
 public enum GpuBarrierKind : byte
 {
@@ -119,6 +128,14 @@ public enum GpuBarrierKind : byte
     ComputeToVertex,
     ComputeToIndirect,
     ComputeToPixel,
+    /// <summary>Storage texture (UAV) write in compute followed by shader sampling in graphics or compute.</summary>
+    ComputeWriteToSample,
+    /// <summary>Render-target color/depth write followed by compute shader sampling.</summary>
+    RenderTargetToComputeRead,
+    /// <summary>Acceleration structure build/update followed by ray tracing queries or pipeline trace.</summary>
+    AccelStructBuildToTrace,
+    /// <summary>Compute shader geometry write (e.g. GPU skinning) followed by acceleration structure build/refit.</summary>
+    ComputeToAccelStructBuild,
 }
 
 public struct RasterizerState

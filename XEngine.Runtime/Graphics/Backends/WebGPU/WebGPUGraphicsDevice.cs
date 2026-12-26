@@ -136,7 +136,8 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice
         uint mipLevels,
         TextureImageFormat engineFormat,
         WGPUTextureFormat format,
-        uint arrayLayers = 1)
+        uint arrayLayers = 1,
+        bool enableRandomWrite = false)
     {
         WGPUTextureUsage usage = WGPUTextureUsage.CopySrc | WGPUTextureUsage.TextureBinding;
         if (WebGPUFormats.IsCompressed(engineFormat))
@@ -150,6 +151,8 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice
         else
         {
             usage |= WGPUTextureUsage.CopyDst | WGPUTextureUsage.RenderAttachment;
+            if (enableRandomWrite)
+                usage |= WGPUTextureUsage.StorageBinding;
         }
 
         WGPUTextureDescriptor desc = new()
@@ -455,6 +458,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice
             ? $"WebGPU ({backendType})"
             : $"WebGPU ({backendType} / {device})";
 
+        bool supportsCompute = limits.maxComputeInvocationsPerWorkgroup > 0;
         return new GraphicsDeviceCapabilities
         {
             MaxTextureSize = (int)Math.Min(int.MaxValue, limits.maxTextureDimension2D),
@@ -462,8 +466,14 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice
             MaxArrayTextureLayers = (int)Math.Min(int.MaxValue, limits.maxTextureArrayLayers),
             MaxFramebufferColorAttachments = (int)Math.Min(int.MaxValue, limits.maxColorAttachments),
             MaxFramesInFlight = 2,
-            SupportsCompute = limits.maxComputeInvocationsPerWorkgroup > 0,
+            SupportsCompute = supportsCompute,
             SupportsGeometryShader = false,
+            SupportsStorageTextures = supportsCompute && limits.maxStorageTexturesPerShaderStage > 0,
+            RayTracing = new RayTracingCapabilities
+            {
+                Tier = supportsCompute ? RayTracingHardwareTier.ComputeFallback : RayTracingHardwareTier.None,
+                SupportsComputeRayTracing = supportsCompute,
+            },
             BackendName = backendName,
             Baseline = new GraphicsCapabilityBaseline
             {

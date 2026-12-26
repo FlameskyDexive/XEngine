@@ -49,6 +49,11 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
 
     private KhrSurface? _khrSurface;
     private KhrSwapchain? _khrSwapchain;
+    private bool _supportsBufferDeviceAddress;
+    private bool _supportsAccelerationStructure;
+    private bool _supportsRayQuery;
+    private bool _supportsRayTracingPipeline;
+    private RayTracingCapabilities _rayTracingCapabilities = RayTracingCapabilities.Unsupported;
     private PipelineCache _pipelineCache;
     private string? _pipelineCachePath;
     private int _pipelineCacheLoadedBytes;
@@ -2783,6 +2788,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         ShaderBindingKind.Texture => DescriptorType.SampledImage,
         ShaderBindingKind.StorageTexture => DescriptorType.StorageImage,
         ShaderBindingKind.Sampler => DescriptorType.Sampler,
+        ShaderBindingKind.AccelerationStructure => DescriptorType.AccelerationStructureKhr,
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
@@ -2801,6 +2807,16 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             flags |= ShaderStageFlags.TessellationControlBit;
         if ((mask & ShaderStageMask.Domain) != 0)
             flags |= ShaderStageFlags.TessellationEvaluationBit;
+        if ((mask & ShaderStageMask.RayGeneration) != 0)
+            flags |= ShaderStageFlags.RaygenBitKhr;
+        if ((mask & ShaderStageMask.Intersection) != 0)
+            flags |= ShaderStageFlags.IntersectionBitKhr;
+        if ((mask & ShaderStageMask.AnyHit) != 0)
+            flags |= ShaderStageFlags.AnyHitBitKhr;
+        if ((mask & ShaderStageMask.ClosestHit) != 0)
+            flags |= ShaderStageFlags.ClosestHitBitKhr;
+        if ((mask & ShaderStageMask.Miss) != 0)
+            flags |= ShaderStageFlags.MissBitKhr;
         return flags == 0
             ? ShaderStageFlags.VertexBit | ShaderStageFlags.FragmentBit
             : flags;
@@ -3055,41 +3071,143 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
         // to Vulkan's top-left. Without it, Mali drivers (HarmonyOS) render upside-down.
         // In Vulkan 1.1+ this functionality is core but the extension name is still
         // accepted by drivers, so we always request it.
-        string[] deviceExts = [KhrSwapchain.ExtensionName, "VK_KHR_maintenance1"];
+        var availableExts = new HashSet<string>(EnumerateDeviceExtensionNames(), StringComparer.Ordinal);
+        var deviceExtList = new List<string>(8) { KhrSwapchain.ExtensionName, "VK_KHR_maintenance1" };
+
         // VK_EXT_device_fault is diagnostics-only: when the device is lost we ask the driver
         // what faulted instead of logging a bare ErrorDeviceLost.
-        bool deviceFaultSupported = false;
-        foreach (string available in EnumerateDeviceExtensionNames())
-        {
-            if (available == "VK_EXT_device_fault")
-            {
-                deviceExts = [.. deviceExts, "VK_EXT_device_fault"];
-                deviceFaultSupported = true;
-                break;
-            }
-        }
-        byte** extPtr = (byte**)SilkMarshal.StringArrayToPtr(deviceExts);
+        bool deviceFaultSupported = availableExts.Contains("VK_EXT_device_fault");
 
-        // Extension presence alone does not enable its optional features.
+        _vk.GetPhysicalDeviceFeatures(_physicalDevice, out PhysicalDeviceFeatures supportedFeatures);
+        _vk.GetPhysicalDeviceProperties(_physicalDevice, out PhysicalDeviceProperties properties);
+
+        bool canProbeRayTracing = properties.ApiVersion >= Vk.Version12
+            && availableExts.Contains("VK_KHR_deferred_host_operations")
+            && availableExts.Contains("VK_KHR_acceleration_structure")
+            && availableExts.Contains("VK_KHR_ray_query");
+        bool canProbeRtPipeline = canProbeRayTracing
+            && availableExts.Contains("VK_KHR_ray_tracing_pipeline")
+            && availableExts.Contains("VK_KHR_spirv_1_4");
+
+        // Probe optional feature structs via pNext chain before enabling them on vkCreateDevice.
         var faultFeatures = new PhysicalDeviceFaultFeaturesEXT
         {
             SType = StructureType.PhysicalDeviceFaultFeaturesExt,
         };
+        var vk12Features = new PhysicalDeviceVulkan12Features
+        {
+            SType = StructureType.PhysicalDeviceVulkan12Features,
+        };
+        var accelFeatures = new PhysicalDeviceAccelerationStructureFeaturesKHR
+        {
+            SType = StructureType.PhysicalDeviceAccelerationStructureFeaturesKhr,
+        };
+        var rayQueryFeatures = new PhysicalDeviceRayQueryFeaturesKHR
+        {
+            SType = StructureType.PhysicalDeviceRayQueryFeaturesKhr,
+        };
+        var rtPipelineFeatures = new PhysicalDeviceRayTracingPipelineFeaturesKHR
+        {
+            SType = StructureType.PhysicalDeviceRayTracingPipelineFeaturesKhr,
+        };
+
+        void* probeNext = null;
         if (deviceFaultSupported)
         {
-            var supported = new PhysicalDeviceFeatures2
+            faultFeatures.PNext = probeNext;
+            probeNext = &faultFeatures;
+        }
+        if (canProbeRayTracing)
+        {
+            vk12Features.PNext = probeNext;
+            probeNext = &vk12Features;
+            accelFeatures.PNext = probeNext;
+            probeNext = &accelFeatures;
+            rayQueryFeatures.PNext = probeNext;
+            probeNext = &rayQueryFeatures;
+            if (canProbeRtPipeline)
+            {
+                rtPipelineFeatures.PNext = probeNext;
+                probeNext = &rtPipelineFeatures;
+            }
+        }
+
+        if (probeNext != null)
+        {
+            var supported2 = new PhysicalDeviceFeatures2
             {
                 SType = StructureType.PhysicalDeviceFeatures2,
-                PNext = &faultFeatures,
+                PNext = probeNext,
             };
-            _vk.GetPhysicalDeviceFeatures2(_physicalDevice, &supported);
+            _vk.GetPhysicalDeviceFeatures2(_physicalDevice, &supported2);
+        }
+
+        if (deviceFaultSupported)
+        {
             deviceFaultSupported = faultFeatures.DeviceFault;
-            // Vendor binaries are optional; keep diagnostics bounded to addresses/text.
             faultFeatures.DeviceFaultVendorBinary = false;
         }
 
-        _vk.GetPhysicalDeviceFeatures(_physicalDevice, out PhysicalDeviceFeatures supportedFeatures);
-        _vk.GetPhysicalDeviceProperties(_physicalDevice, out PhysicalDeviceProperties properties);
+        bool enableRayQuery = canProbeRayTracing
+            && vk12Features.BufferDeviceAddress
+            && accelFeatures.AccelerationStructure
+            && rayQueryFeatures.RayQuery;
+        bool enableRtPipeline = enableRayQuery
+            && canProbeRtPipeline
+            && rtPipelineFeatures.RayTracingPipeline;
+
+        // Build clean enable structs containing ONLY the features we actually request.
+        var enableVk12 = new PhysicalDeviceVulkan12Features
+        {
+            SType = StructureType.PhysicalDeviceVulkan12Features,
+            BufferDeviceAddress = true,
+        };
+        var enableAccel = new PhysicalDeviceAccelerationStructureFeaturesKHR
+        {
+            SType = StructureType.PhysicalDeviceAccelerationStructureFeaturesKhr,
+            AccelerationStructure = true,
+        };
+        var enableRayQueryFeat = new PhysicalDeviceRayQueryFeaturesKHR
+        {
+            SType = StructureType.PhysicalDeviceRayQueryFeaturesKhr,
+            RayQuery = true,
+        };
+        var enableRtPipelineFeat = new PhysicalDeviceRayTracingPipelineFeaturesKHR
+        {
+            SType = StructureType.PhysicalDeviceRayTracingPipelineFeaturesKhr,
+            RayTracingPipeline = true,
+        };
+
+        void* createNext = null;
+        if (deviceFaultSupported)
+        {
+            deviceExtList.Add("VK_EXT_device_fault");
+            faultFeatures.PNext = createNext;
+            createNext = &faultFeatures;
+        }
+        if (enableRayQuery)
+        {
+            deviceExtList.Add("VK_KHR_deferred_host_operations");
+            deviceExtList.Add("VK_KHR_acceleration_structure");
+            deviceExtList.Add("VK_KHR_ray_query");
+            enableVk12.PNext = createNext;
+            createNext = &enableVk12;
+            enableAccel.PNext = createNext;
+            createNext = &enableAccel;
+            enableRayQueryFeat.PNext = createNext;
+            createNext = &enableRayQueryFeat;
+            if (enableRtPipeline)
+            {
+                deviceExtList.Add("VK_KHR_spirv_1_4");
+                deviceExtList.Add("VK_KHR_ray_tracing_pipeline");
+                enableRtPipelineFeat.PNext = createNext;
+                createNext = &enableRtPipelineFeat;
+            }
+        }
+
+        string[] deviceExts = deviceExtList.ToArray();
+        byte** extPtr = (byte**)SilkMarshal.StringArrayToPtr(deviceExts);
+
         var features = new PhysicalDeviceFeatures
         {
             SamplerAnisotropy = supportedFeatures.SamplerAnisotropy,
@@ -3111,11 +3229,72 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
                 EnabledExtensionCount = (uint)deviceExts.Length,
                 PpEnabledExtensionNames = extPtr,
                 PEnabledFeatures = &features,
-                PNext = deviceFaultSupported ? &faultFeatures : null,
+                PNext = createNext,
             };
             Check(_vk.CreateDevice(_physicalDevice, &ci, null, out _device), "vkCreateDevice");
         }
         SilkMarshal.Free((nint)extPtr);
+
+        _supportsBufferDeviceAddress = enableRayQuery;
+        _supportsAccelerationStructure = enableRayQuery;
+        _supportsRayQuery = enableRayQuery;
+        _supportsRayTracingPipeline = enableRtPipeline;
+
+        uint shaderGroupHandleSize = 0;
+        uint shaderGroupHandleAlignment = 0;
+        uint shaderGroupBaseAlignment = 0;
+        uint maxRayRecursionDepth = 0;
+        ulong minScratchAlignment = 256;
+        if (enableRayQuery)
+        {
+            var accelProps = new PhysicalDeviceAccelerationStructurePropertiesKHR
+            {
+                SType = StructureType.PhysicalDeviceAccelerationStructurePropertiesKhr,
+            };
+            var rtPipeProps = new PhysicalDeviceRayTracingPipelinePropertiesKHR
+            {
+                SType = StructureType.PhysicalDeviceRayTracingPipelinePropertiesKhr,
+            };
+            void* propNext = &accelProps;
+            if (enableRtPipeline)
+            {
+                rtPipeProps.PNext = propNext;
+                propNext = &rtPipeProps;
+            }
+            var props2 = new PhysicalDeviceProperties2
+            {
+                SType = StructureType.PhysicalDeviceProperties2,
+                PNext = propNext,
+            };
+            _vk.GetPhysicalDeviceProperties2(_physicalDevice, &props2);
+            if (accelProps.MinAccelerationStructureScratchOffsetAlignment > 0)
+                minScratchAlignment = accelProps.MinAccelerationStructureScratchOffsetAlignment;
+            if (enableRtPipeline)
+            {
+                shaderGroupHandleSize = rtPipeProps.ShaderGroupHandleSize;
+                shaderGroupHandleAlignment = rtPipeProps.ShaderGroupHandleAlignment;
+                shaderGroupBaseAlignment = rtPipeProps.ShaderGroupBaseAlignment;
+                maxRayRecursionDepth = rtPipeProps.MaxRayRecursionDepth;
+            }
+            else
+            {
+                maxRayRecursionDepth = 1;
+            }
+        }
+        _rayTracingCapabilities = new RayTracingCapabilities
+        {
+            Tier = enableRtPipeline
+                ? RayTracingHardwareTier.FullPipeline
+                : enableRayQuery
+                    ? RayTracingHardwareTier.InlineRayQuery
+                    : RayTracingHardwareTier.ComputeFallback,
+            SupportsComputeRayTracing = true,
+            ShaderGroupHandleSize = shaderGroupHandleSize,
+            ShaderGroupHandleAlignment = shaderGroupHandleAlignment,
+            ShaderGroupBaseAlignment = shaderGroupBaseAlignment,
+            MaxRayRecursionDepth = maxRayRecursionDepth,
+            MinAccelerationStructureScratchOffsetAlignment = minScratchAlignment,
+        };
 
         _vk.GetDeviceQueue(_device, _graphicsQueueFamily, 0, out _graphicsQueue);
         _vk.GetDeviceQueue(_device, _presentQueueFamily, 0, out _presentQueue);
@@ -3382,20 +3561,24 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
 
     private DescriptorPool CreateDescriptorPool(string label)
     {
-        DescriptorPoolSize* sizes = stackalloc DescriptorPoolSize[4]
-        {
-            new() { Type = DescriptorType.UniformBuffer, DescriptorCount = DescriptorPoolCapacity },
-            new() { Type = DescriptorType.UniformBufferDynamic, DescriptorCount = DescriptorPoolCapacity },
-            new() { Type = DescriptorType.SampledImage, DescriptorCount = DescriptorPoolCapacity },
-            new() { Type = DescriptorType.Sampler, DescriptorCount = DescriptorPoolCapacity },
-        };
+        DescriptorPoolSize* sizes = stackalloc DescriptorPoolSize[7];
+        uint count = 0;
+        sizes[count++] = new() { Type = DescriptorType.UniformBuffer, DescriptorCount = DescriptorPoolCapacity };
+        sizes[count++] = new() { Type = DescriptorType.UniformBufferDynamic, DescriptorCount = DescriptorPoolCapacity };
+        sizes[count++] = new() { Type = DescriptorType.SampledImage, DescriptorCount = DescriptorPoolCapacity };
+        sizes[count++] = new() { Type = DescriptorType.Sampler, DescriptorCount = DescriptorPoolCapacity };
+        sizes[count++] = new() { Type = DescriptorType.StorageBuffer, DescriptorCount = DescriptorPoolCapacity };
+        sizes[count++] = new() { Type = DescriptorType.StorageImage, DescriptorCount = DescriptorPoolCapacity };
+        if (_supportsAccelerationStructure)
+            sizes[count++] = new() { Type = DescriptorType.AccelerationStructureKhr, DescriptorCount = DescriptorPoolCapacity };
+
         var poolInfo = new DescriptorPoolCreateInfo
         {
             SType = StructureType.DescriptorPoolCreateInfo,
             // No FreeDescriptorSetBit — sets are recycled via vkResetDescriptorPool in BeginFrame.
             Flags = DescriptorPoolCreateFlags.None,
             MaxSets = DescriptorPoolCapacity,
-            PoolSizeCount = 4,
+            PoolSizeCount = count,
             PPoolSizes = sizes,
         };
         Check(_vk.CreateDescriptorPool(_device, &poolInfo, null, out DescriptorPool pool), $"vkCreateDescriptorPool({label})");
@@ -3978,6 +4161,8 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentation
             SupportedDepthSampleCounts = (int)props.Limits.FramebufferDepthSampleCounts,
             SupportsCompute = true,
             SupportsGeometryShader = props.Limits.MaxGeometryOutputVertices > 0,
+            SupportsStorageTextures = true,
+            RayTracing = _rayTracingCapabilities,
             SupportsWireframeRasterization = _fillModeNonSolid,
             SupportsTimestampQueries = _timestampQueryPool.Handle != 0,
             HardwareSupportsTimestampQueries = timestampQueries,
@@ -4848,6 +5033,7 @@ internal sealed class VkImageResource
     /// <summary>Multisample count of the image (1 = single-sample).</summary>
     public uint SampleCount = 1;
     public bool IsMultisampled => SampleCount > 1;
+    public bool EnableRandomWrite;
     public byte CubeInitializedFaces;
     public byte[] CubeInitializedFacesByMip = Array.Empty<byte>();
     public uint AvailableMipLevels;

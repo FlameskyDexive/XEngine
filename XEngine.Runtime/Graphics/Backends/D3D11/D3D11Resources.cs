@@ -126,6 +126,8 @@ internal sealed class D3D11TextureResource : IDisposable
 {
     public ID3D11Resource? Resource;
     public ID3D11ShaderResourceView? Srv;
+    public ID3D11UnorderedAccessView? Uav;
+    public bool EnableRandomWrite;
     public TextureImageFormat EngineFormat;
     public Format Format;
     public Format ResourceFormat;
@@ -164,10 +166,13 @@ internal sealed class D3D11TextureResource : IDisposable
 
     public void DisposeStorage()
     {
+        Uav?.Dispose();
+        Uav = null;
         Srv?.Dispose();
         Srv = null;
         Resource?.Dispose();
         Resource = null;
+        EnableRandomWrite = false;
         CubeInitializedFaces = 0;
         CubeInitializedFacesByMip = Array.Empty<byte>();
         SupportsGenerateMips = false;

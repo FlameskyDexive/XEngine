@@ -1536,6 +1536,12 @@ internal sealed unsafe class D3D12CommandTranslator
             resource.HasSrvDescriptor = false;
             resource.SrvDescriptor = default;
         }
+        if (resource.HasUavDescriptor)
+        {
+            _submissionTransientResources!.SrvDescriptors.Add(resource.UavDescriptor);
+            resource.HasUavDescriptor = false;
+            resource.UavDescriptor = default;
+        }
     }
 
     private void RetireTextureStorage(D3D12TextureResource resource)
@@ -1729,9 +1735,12 @@ internal sealed unsafe class D3D12CommandTranslator
         Format format = D3D12Formats.ToDxgiFormat(tex.ImageFormat);
         bool isDepth = D3D12Formats.IsDepth(tex.ImageFormat);
         uint sampleCount = tex.SampleCount < 1 ? 1 : tex.SampleCount;
+        bool enableRandomWrite = tex.EnableRandomWrite && !isDepth && sampleCount == 1;
         ResourceFlags flags = isDepth
             ? ResourceFlags.AllowDepthStencil
-            : ResourceFlags.AllowRenderTarget;
+            : enableRandomWrite
+                ? (ResourceFlags.AllowRenderTarget | ResourceFlags.AllowUnorderedAccess)
+                : ResourceFlags.AllowRenderTarget;
         ResourceStates initial = isDepth
             ? ResourceStates.DepthWrite
             : ResourceStates.Common;
@@ -1744,6 +1753,7 @@ internal sealed unsafe class D3D12CommandTranslator
         res.Format = format;
         res.State = initial;
         res.SampleCount = sampleCount;
+        res.EnableRandomWrite = enableRandomWrite;
 
         if (sampleCount > 1)
         {
@@ -1792,6 +1802,26 @@ internal sealed unsafe class D3D12CommandTranslator
                 },
             };
             _device.WriteSrvDescriptor(res.Resource, srv, res.SrvDescriptor);
+
+            if (enableRandomWrite)
+            {
+                if (!res.HasUavDescriptor)
+                {
+                    res.UavDescriptor = _device.AllocateSrvDescriptor();
+                    res.HasUavDescriptor = true;
+                }
+                var uav = new UnorderedAccessViewDescription
+                {
+                    Format = format,
+                    ViewDimension = UnorderedAccessViewDimension.Texture2D,
+                    Texture2D = new Texture2DUnorderedAccessView
+                    {
+                        MipSlice = 0,
+                        PlaneSlice = 0,
+                    },
+                };
+                _device.WriteUavDescriptor(res.Resource, uav, res.UavDescriptor);
+            }
 
             WriteSamplerDescriptor(res);
         }
@@ -2727,7 +2757,36 @@ internal sealed unsafe class D3D12CommandTranslator
 
     private void RecordResourceBarrier(ID3D12GraphicsCommandList list, GpuBarrierKind kind, object? resource)
     {
-        if (kind == GpuBarrierKind.None || !TryGetBufferResource(resource as GraphicsBuffer, out D3D12BufferResource? buffer) ||
+        if (kind == GpuBarrierKind.None)
+            return;
+
+        if (kind == GpuBarrierKind.AccelStructBuildToTrace)
+        {
+            list.ResourceBarrierUnorderedAccessView(null!);
+            return;
+        }
+
+        GraphicsTexture? texture = UnwrapTextureResource(resource);
+        if (texture != null && texture.Handle != 0
+            && _device.Textures.TryGetValue(texture.Handle, out D3D12TextureResource? texRes)
+            && texRes.Resource != null)
+        {
+            switch (kind)
+            {
+                case GpuBarrierKind.ComputeToCompute:
+                    TransitionTexture(list, texRes, ResourceStates.UnorderedAccess);
+                    list.ResourceBarrierUnorderedAccessView(texRes.Resource);
+                    break;
+                case GpuBarrierKind.ComputeToPixel:
+                case GpuBarrierKind.ComputeWriteToSample:
+                case GpuBarrierKind.RenderTargetToComputeRead:
+                    TransitionTexture(list, texRes, ResourceStates.PixelShaderResource | ResourceStates.NonPixelShaderResource);
+                    break;
+            }
+            return;
+        }
+
+        if (!TryGetBufferResource(resource as GraphicsBuffer, out D3D12BufferResource? buffer) ||
             buffer.Resource == null)
         {
             return;
@@ -2743,12 +2802,33 @@ internal sealed unsafe class D3D12CommandTranslator
                 TransitionBuffer(list, buffer, ResourceStates.IndirectArgument);
                 break;
             case GpuBarrierKind.ComputeToVertex:
+            case GpuBarrierKind.ComputeToAccelStructBuild:
                 TransitionBuffer(list, buffer, ResourceStates.NonPixelShaderResource);
                 break;
             case GpuBarrierKind.ComputeToPixel:
-                TransitionBuffer(list, buffer, ResourceStates.PixelShaderResource);
+            case GpuBarrierKind.ComputeWriteToSample:
+                TransitionBuffer(list, buffer, ResourceStates.PixelShaderResource | ResourceStates.NonPixelShaderResource);
                 break;
         }
+    }
+
+    private static GraphicsTexture? UnwrapTextureResource(object? resource) => resource switch
+    {
+        GraphicsTexture gt => gt,
+        Resources.Texture tex when !tex.IsDisposed => tex.Handle,
+        Resources.RenderTexture rt when !rt.IsDisposed && rt.InternalTextures.Length > 0 => rt.MainTexture.Handle,
+        _ => null,
+    };
+
+    private static void TransitionTexture(
+        ID3D12GraphicsCommandList list,
+        D3D12TextureResource resource,
+        ResourceStates after)
+    {
+        if (resource.Resource == null || resource.State == after)
+            return;
+        list.ResourceBarrierTransition(resource.Resource, resource.State, after);
+        resource.State = after;
     }
 
     private bool TryGetBufferResource(GraphicsBuffer? buffer, out D3D12BufferResource resource)
@@ -2788,14 +2868,16 @@ internal sealed unsafe class D3D12CommandTranslator
         for (int i = 0; i < buffers.Length; i++)
             BindBufferRootParameter(list, (uint)i, buffers[i], compute);
 
-        int textureCount = bindingLayout.Textures.Length;
+        int srvCount = layout.SrvTextureIndices.Length;
+        int uavCount = layout.UavTextureIndices.Length;
         int samplerCount = bindingLayout.Samplers.Length;
-        if (textureCount == 0 && samplerCount == 0)
+        if (srvCount == 0 && uavCount == 0 && samplerCount == 0)
             return;
 
         GpuDescriptorHandle srvTableGpu;
+        GpuDescriptorHandle uavTableGpu = default;
         GpuDescriptorHandle samplerTableGpu;
-        if (!compute && !_texturesDirty && ReferenceEquals(_lastTextureLayout, layout)
+        if (!compute && uavCount == 0 && !_texturesDirty && ReferenceEquals(_lastTextureLayout, layout)
             && ReferenceEquals(_boundSrvHeap, _device.CbvSrvUavHeap)
             && ReferenceEquals(_boundSamplerHeap, _device.SamplerHeap))
         {
@@ -2804,28 +2886,56 @@ internal sealed unsafe class D3D12CommandTranslator
         }
         else
         {
-            if (_resolvedTexturesScratch.Length < textureCount)
-                _resolvedTexturesScratch = new D3D12TextureResource[Math.Max(textureCount, 32)];
+            if (_resolvedTexturesScratch.Length < srvCount)
+                _resolvedTexturesScratch = new D3D12TextureResource[Math.Max(srvCount, 32)];
 
-            // Resolve textures & compact tables BEFORE BindDescriptorHeaps so any SRV heap growth
+            ResourceStates desiredSrvState = compute
+                ? (ResourceStates.NonPixelShaderResource | ResourceStates.PixelShaderResource)
+                : ResourceStates.PixelShaderResource;
+
+            // Resolve textures & compact tables BEFORE BindDescriptorHeaps so any SRV/UAV heap growth
             // binds the active shader-visible heap before setting root descriptor tables.
             srvTableGpu = default;
-            if (textureCount == 1)
+            if (srvCount == 1)
             {
-                D3D12TextureResource resource = GetTextureResource(bindingLayout.Textures[0].Name);
+                D3D12TextureResource resource = GetTextureResource(bindingLayout.Textures[layout.SrvTextureIndices[0]].Name);
+                if (resource.State == ResourceStates.UnorderedAccess || resource.State == ResourceStates.Common
+                    || (compute && resource.State == ResourceStates.PixelShaderResource))
+                    TransitionTexture(list, resource, desiredSrvState);
                 _resolvedTexturesScratch[0] = resource;
                 srvTableGpu = resource.SrvDescriptor.Gpu;
             }
-            else if (textureCount > 1)
+            else if (srvCount > 1)
             {
-                Span<int> srvIndices = textureCount <= 64 ? stackalloc int[textureCount] : new int[textureCount];
-                for (int i = 0; i < textureCount; i++)
+                Span<int> srvIndices = srvCount <= 64 ? stackalloc int[srvCount] : new int[srvCount];
+                for (int i = 0; i < srvCount; i++)
                 {
-                    D3D12TextureResource resource = GetTextureResource(bindingLayout.Textures[i].Name);
+                    D3D12TextureResource resource = GetTextureResource(bindingLayout.Textures[layout.SrvTextureIndices[i]].Name);
+                    if (resource.State == ResourceStates.UnorderedAccess || resource.State == ResourceStates.Common
+                        || (compute && resource.State == ResourceStates.PixelShaderResource))
+                        TransitionTexture(list, resource, desiredSrvState);
                     _resolvedTexturesScratch[i] = resource;
                     srvIndices[i] = resource.SrvDescriptor.Index;
                 }
                 srvTableGpu = _device.GetOrAllocateTransientSrvTable(srvIndices);
+            }
+
+            if (uavCount == 1)
+            {
+                D3D12TextureResource uavRes = GetStorageTextureResource(bindingLayout.Textures[layout.UavTextureIndices[0]].Name);
+                TransitionTexture(list, uavRes, ResourceStates.UnorderedAccess);
+                uavTableGpu = uavRes.UavDescriptor.Gpu;
+            }
+            else if (uavCount > 1)
+            {
+                Span<int> uavIndices = uavCount <= 64 ? stackalloc int[uavCount] : new int[uavCount];
+                for (int i = 0; i < uavCount; i++)
+                {
+                    D3D12TextureResource uavRes = GetStorageTextureResource(bindingLayout.Textures[layout.UavTextureIndices[i]].Name);
+                    TransitionTexture(list, uavRes, ResourceStates.UnorderedAccess);
+                    uavIndices[i] = uavRes.UavDescriptor.Index;
+                }
+                uavTableGpu = _device.GetOrAllocateTransientSrvTable(uavIndices);
             }
 
             samplerTableGpu = default;
@@ -2834,7 +2944,7 @@ internal sealed unsafe class D3D12CommandTranslator
             if (samplerCount == 1)
             {
                 int texIdx = samplerToTex.Length > 0 ? samplerToTex[0] : -1;
-                D3D12TextureResource res = (uint)texIdx < (uint)textureCount
+                D3D12TextureResource res = (uint)texIdx < (uint)srvCount
                     ? _resolvedTexturesScratch[texIdx]
                     : GetTextureResource(samplerTexNames.Length > 0 ? samplerTexNames[0] : string.Empty);
                 samplerTableGpu = res.SamplerDescriptor.Gpu;
@@ -2845,7 +2955,7 @@ internal sealed unsafe class D3D12CommandTranslator
                 for (int i = 0; i < samplerCount; i++)
                 {
                     int texIdx = i < samplerToTex.Length ? samplerToTex[i] : -1;
-                    D3D12TextureResource res = (uint)texIdx < (uint)textureCount
+                    D3D12TextureResource res = (uint)texIdx < (uint)srvCount
                         ? _resolvedTexturesScratch[texIdx]
                         : GetTextureResource(i < samplerTexNames.Length ? samplerTexNames[i] : string.Empty);
                     samplerIndices[i] = res.SamplerDescriptor.Index;
@@ -2855,7 +2965,7 @@ internal sealed unsafe class D3D12CommandTranslator
 
             BindDescriptorHeaps(list);
 
-            if (!compute)
+            if (!compute && uavCount == 0)
             {
                 _lastTextureLayout = layout;
                 _cachedSrvTableGpu = srvTableGpu;
@@ -2864,7 +2974,7 @@ internal sealed unsafe class D3D12CommandTranslator
             }
         }
 
-        if (textureCount > 0 && layout.SrvTableRootIndex >= 0)
+        if (srvCount > 0 && layout.SrvTableRootIndex >= 0)
         {
             uint rootIndex = checked((uint)layout.SrvTableRootIndex);
             if (compute)
@@ -2874,6 +2984,15 @@ internal sealed unsafe class D3D12CommandTranslator
                 list.SetGraphicsRootDescriptorTable(rootIndex, srvTableGpu);
                 _lastSrvTableGpu = srvTableGpu;
             }
+        }
+
+        if (uavCount > 0 && layout.UavTableRootIndex >= 0)
+        {
+            uint rootIndex = checked((uint)layout.UavTableRootIndex);
+            if (compute)
+                list.SetComputeRootDescriptorTable(rootIndex, uavTableGpu);
+            else
+                list.SetGraphicsRootDescriptorTable(rootIndex, uavTableGpu);
         }
 
         if (samplerCount > 0 && layout.SamplerTableRootIndex >= 0)
@@ -4187,6 +4306,17 @@ internal sealed unsafe class D3D12CommandTranslator
             cmd.EncodeSetTextureFilters(_blackTextureFallbackRef.Handle, TextureMin.Nearest, TextureMag.Nearest);
         }
         _device.Execute(cmd, wait: true);
+    }
+
+    private D3D12TextureResource GetStorageTextureResource(string name)
+    {
+        if (!TryGetBoundTexture(name, out GraphicsTexture texture))
+            throw new InvalidOperationException($"D3D12 compute requires storage texture '{name}'.");
+
+        if (!_device.Textures.TryGetValue(texture.Handle, out D3D12TextureResource? resource) ||
+            resource.Resource == null || !resource.HasUavDescriptor || !resource.EnableRandomWrite)
+            throw new InvalidOperationException($"D3D12 storage texture '{name}' was not created with EnableRandomWrite.");
+        return resource;
     }
 
     private D3D12TextureResource GetTextureResource(string name)

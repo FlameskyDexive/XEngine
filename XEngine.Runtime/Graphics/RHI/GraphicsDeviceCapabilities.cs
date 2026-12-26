@@ -3,6 +3,36 @@
 
 namespace XEngine.Runtime.RHI;
 
+/// <summary>Hardware and compute ray-tracing capability tier reported by an <see cref="IGraphicsDevice"/>.</summary>
+public enum RayTracingHardwareTier : byte
+{
+    /// <summary>No ray tracing support (neither hardware RT nor compute shaders).</summary>
+    None = 0,
+    /// <summary>Software BVH ray tracing via GPU compute shaders (any compute-capable GPU).</summary>
+    ComputeFallback = 1,
+    /// <summary>Hardware inline ray tracing (DXR 1.1 / VK_KHR_ray_query / Metal intersector).</summary>
+    InlineRayQuery = 2,
+    /// <summary>Full hardware RT pipeline (SBT / DispatchRays) plus inline ray tracing.</summary>
+    FullPipeline = 3,
+}
+
+/// <summary>Device ray-tracing capability snapshot captured during graphics backend initialization.</summary>
+public sealed class RayTracingCapabilities
+{
+    public static readonly RayTracingCapabilities Unsupported = new();
+
+    public RayTracingHardwareTier Tier { get; init; } = RayTracingHardwareTier.None;
+    public bool SupportsComputeRayTracing { get; init; }
+    public bool SupportsInlineRayTracing => Tier >= RayTracingHardwareTier.InlineRayQuery;
+    public bool SupportsRayTracingPipeline => Tier >= RayTracingHardwareTier.FullPipeline;
+    public bool SupportsAccelerationStructureBuild => Tier >= RayTracingHardwareTier.InlineRayQuery;
+    public uint ShaderGroupHandleSize { get; init; }
+    public uint ShaderGroupHandleAlignment { get; init; }
+    public uint ShaderGroupBaseAlignment { get; init; }
+    public uint MaxRayRecursionDepth { get; init; }
+    public ulong MinAccelerationStructureScratchOffsetAlignment { get; init; } = 256;
+}
+
 /// <summary>Device limits and feature flags queried after <see cref="IGraphicsDevice.Initialize"/>.</summary>
 public sealed class GraphicsDeviceCapabilities
 {
@@ -16,6 +46,21 @@ public sealed class GraphicsDeviceCapabilities
 
     public bool SupportsCompute { get; init; }
     public bool SupportsGeometryShader { get; init; }
+
+    /// <summary>True when compute/ray-tracing shaders can write to <c>RWTexture2D</c> storage textures.</summary>
+    public bool SupportsStorageTextures { get; init; }
+
+    /// <summary>Ray-tracing hardware and compute capability snapshot for this device.</summary>
+    public RayTracingCapabilities RayTracing { get; init; } = RayTracingCapabilities.Unsupported;
+
+    /// <summary>True when hardware inline ray tracing (<c>RayQuery</c> / Metal <c>intersector</c>) is available.</summary>
+    public bool SupportsInlineRayTracing => RayTracing.SupportsInlineRayTracing;
+
+    /// <summary>True when full hardware ray-tracing pipelines (<c>DispatchRays</c> / SBT) are available.</summary>
+    public bool SupportsRayTracingPipeline => RayTracing.SupportsRayTracingPipeline;
+
+    /// <summary>True when GPU compute BVH ray tracing is available (all compute-capable backends).</summary>
+    public bool SupportsComputeRayTracing => RayTracing.SupportsComputeRayTracing || SupportsCompute;
 
     /// <summary>True when the backend can rasterize triangle fill as wireframe. Required by the
     /// Scene view's Wireframe and Shaded Wireframe modes; unsupported backends must not silently

@@ -77,6 +77,8 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
     private bool _allowTearing;
     private IDXGIAdapter1? _adapter;
     private ID3D12Device? _device;
+    private ID3D12Device5? _device5;
+    private RayTracingCapabilities _rayTracingCapabilities = RayTracingCapabilities.Unsupported;
     private ID3D12CommandQueue? _queue;
     private ID3D12Fence? _fence;
     private readonly AutoResetEvent _fenceEvent = new(false);
@@ -205,6 +207,9 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
             Result deviceResult = D3D12CreateDevice(_adapter, FeatureLevel.Level_11_0, out _device);
             if (deviceResult.Failure || _device == null)
                 throw new InvalidOperationException($"Failed to create D3D12 device: {deviceResult}.");
+
+            _device5 = _device.QueryInterfaceOrNull<ID3D12Device5>();
+            _rayTracingCapabilities = ProbeRayTracingCapabilities(_device, _device5);
         }
         catch (Exception ex) when (ex is not PlatformNotSupportedException and not InvalidOperationException)
         {
@@ -225,6 +230,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
     public bool IsInitialized => _initialized;
 
     internal ID3D12Device Device => _device!;
+    internal ID3D12Device5? Device5 => _device5;
     internal ID3D12CommandQueue Queue => _queue!;
     internal ID3D12GraphicsCommandList? CurrentFrameList =>
         _frameBegun ? _frameLists[_frameIndex] : null;
@@ -1189,9 +1195,35 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
             return cached;
 
         ShaderBindingLayout bindingLayout = variant.Bytecode?.BindingLayout ?? new ShaderBindingLayout();
-        bool hasTextures = bindingLayout.Textures.Length > 0;
+        int srvCount = 0;
+        int uavCount = 0;
+        for (int i = 0; i < bindingLayout.Textures.Length; i++)
+        {
+            if (bindingLayout.Textures[i].Kind == ShaderBindingKind.StorageTexture)
+                uavCount++;
+            else
+                srvCount++;
+        }
+
+        int[] srvTextureIndices = srvCount > 0 ? new int[srvCount] : [];
+        int[] uavTextureIndices = uavCount > 0 ? new int[uavCount] : [];
+        int srvWrite = 0;
+        int uavWrite = 0;
+        for (int i = 0; i < bindingLayout.Textures.Length; i++)
+        {
+            if (bindingLayout.Textures[i].Kind == ShaderBindingKind.StorageTexture)
+                uavTextureIndices[uavWrite++] = i;
+            else
+                srvTextureIndices[srvWrite++] = i;
+        }
+
+        bool hasSrvTextures = srvCount > 0;
+        bool hasUavTextures = uavCount > 0;
         bool hasSamplers = bindingLayout.Samplers.Length > 0;
-        int count = bindingLayout.Buffers.Length + (hasTextures ? 1 : 0) + (hasSamplers ? 1 : 0);
+        int count = bindingLayout.Buffers.Length
+            + (hasSrvTextures ? 1 : 0)
+            + (hasUavTextures ? 1 : 0)
+            + (hasSamplers ? 1 : 0);
         var parameters = new RootParameter[count];
         int index = 0;
 
@@ -1205,13 +1237,13 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
         }
 
         int srvTableRootIndex = -1;
-        if (hasTextures)
+        if (hasSrvTextures)
         {
             srvTableRootIndex = index;
-            var srvRanges = new DescriptorRange[bindingLayout.Textures.Length];
-            for (int i = 0; i < bindingLayout.Textures.Length; i++)
+            var srvRanges = new DescriptorRange[srvCount];
+            for (int i = 0; i < srvCount; i++)
             {
-                ShaderBindingSlot slot = bindingLayout.Textures[i];
+                ShaderBindingSlot slot = bindingLayout.Textures[srvTextureIndices[i]];
                 srvRanges[i] = new DescriptorRange(
                     DescriptorRangeType.ShaderResourceView,
                     1,
@@ -1220,6 +1252,24 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
                     (uint)i);
             }
             parameters[index++] = new RootParameter(new RootDescriptorTable(srvRanges), ShaderVisibility.All);
+        }
+
+        int uavTableRootIndex = -1;
+        if (hasUavTextures)
+        {
+            uavTableRootIndex = index;
+            var uavRanges = new DescriptorRange[uavCount];
+            for (int i = 0; i < uavCount; i++)
+            {
+                ShaderBindingSlot slot = bindingLayout.Textures[uavTextureIndices[i]];
+                uavRanges[i] = new DescriptorRange(
+                    DescriptorRangeType.UnorderedAccessView,
+                    1,
+                    (uint)slot.Slot,
+                    (uint)slot.Space,
+                    (uint)i);
+            }
+            parameters[index++] = new RootParameter(new RootDescriptorTable(uavRanges), ShaderVisibility.All);
         }
 
         int samplerTableRootIndex = -1;
@@ -1252,19 +1302,20 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
             int samplerSlot = bindingLayout.Samplers[i].Slot;
             int texIdx = -1;
             string texName = string.Empty;
-            for (int t = 0; t < bindingLayout.Textures.Length; t++)
+            for (int s = 0; s < srvCount; s++)
             {
-                if (bindingLayout.Textures[t].Slot == samplerSlot)
+                ShaderBindingSlot texSlot = bindingLayout.Textures[srvTextureIndices[s]];
+                if (texSlot.Slot == samplerSlot)
                 {
-                    texIdx = t;
-                    texName = bindingLayout.Textures[t].Name;
+                    texIdx = s;
+                    texName = texSlot.Name;
                     break;
                 }
             }
-            if (texIdx < 0 && bindingLayout.Textures.Length > 0)
+            if (texIdx < 0 && srvCount > 0)
             {
                 texIdx = 0;
-                texName = bindingLayout.Textures[0].Name;
+                texName = bindingLayout.Textures[srvTextureIndices[0]].Name;
             }
             samplerToTextureIndex[i] = texIdx;
             samplerTextureNames[i] = texName;
@@ -1275,7 +1326,10 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
             RootSignature = rootSignature,
             BindingLayout = bindingLayout,
             SrvTableRootIndex = srvTableRootIndex,
+            UavTableRootIndex = uavTableRootIndex,
             SamplerTableRootIndex = samplerTableRootIndex,
+            SrvTextureIndices = srvTextureIndices,
+            UavTextureIndices = uavTextureIndices,
             SamplerToTextureIndex = samplerToTextureIndex,
             SamplerTextureNames = samplerTextureNames,
         };
@@ -1429,7 +1483,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
     private static RootParameterType ToBufferRootParameterType(ShaderBindingKind kind) => kind switch
     {
         ShaderBindingKind.Buffer => RootParameterType.ConstantBufferView,
-        ShaderBindingKind.StructuredBuffer => RootParameterType.ShaderResourceView,
+        ShaderBindingKind.StructuredBuffer or ShaderBindingKind.AccelerationStructure => RootParameterType.ShaderResourceView,
         ShaderBindingKind.StorageBuffer => RootParameterType.UnorderedAccessView,
         _ => throw new NotSupportedException($"D3D12 root signatures do not support buffer kind {kind}."),
     };
@@ -2572,6 +2626,8 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
             MaxFramesInFlight = MaxFramesInFlight,
             SupportsCompute = true,
             SupportsGeometryShader = true,
+            SupportsStorageTextures = true,
+            RayTracing = _rayTracingCapabilities,
             SupportsWireframeRasterization = true,
             SupportsTimestampQueries = _timestampQueryHeap != null,
             HardwareSupportsTimestampQueries = _timestampFrequency > 0,
@@ -2713,8 +2769,48 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
         return null;
     }
 
+    private static RayTracingCapabilities ProbeRayTracingCapabilities(ID3D12Device device, ID3D12Device5? device5)
+    {
+        RaytracingTier tier = RaytracingTier.NotSupported;
+        ShaderModel highestModel = ShaderModel.Model6_0;
+        try
+        {
+            FeatureDataD3D12Options5 options5 = default;
+            if (device.CheckFeatureSupport(Vortice.Direct3D12.Feature.Options5, ref options5))
+                tier = options5.RaytracingTier;
+        }
+        catch { }
+
+        try
+        {
+            var sm = new FeatureDataShaderModel { HighestShaderModel = ShaderModel.Model6_5 };
+            if (device.CheckFeatureSupport(Vortice.Direct3D12.Feature.ShaderModel, ref sm))
+                highestModel = sm.HighestShaderModel;
+        }
+        catch { }
+
+        bool supportsInlineAndPipeline = device5 != null
+            && tier >= RaytracingTier.Tier1_1
+            && highestModel >= ShaderModel.Model6_5;
+
+        return new RayTracingCapabilities
+        {
+            Tier = supportsInlineAndPipeline
+                ? RayTracingHardwareTier.FullPipeline
+                : RayTracingHardwareTier.ComputeFallback,
+            SupportsComputeRayTracing = true,
+            ShaderGroupHandleSize = supportsInlineAndPipeline ? 32u : 0u,
+            ShaderGroupHandleAlignment = supportsInlineAndPipeline ? 32u : 0u,
+            ShaderGroupBaseAlignment = supportsInlineAndPipeline ? 64u : 0u,
+            MaxRayRecursionDepth = supportsInlineAndPipeline ? 31u : 0u,
+            MinAccelerationStructureScratchOffsetAlignment = 256ul,
+        };
+    }
+
     private void DisposeCore()
     {
+        _device5?.Dispose();
+        _device5 = null;
         _device?.Dispose();
         _device = null;
         _adapter?.Dispose();
@@ -2761,10 +2857,13 @@ internal sealed class D3D12TextureResource
     public CpuDescriptorHandle[] MipGenerationRtvs = Array.Empty<CpuDescriptorHandle>();
     public ResourceStates State = ResourceStates.Common;
     public D3D12DescriptorAllocation SrvDescriptor;
+    public D3D12DescriptorAllocation UavDescriptor;
     public D3D12DescriptorAllocation SamplerDescriptor;
     public D3D12SamplerKey SamplerKey;
     public bool HasSrvDescriptor;
+    public bool HasUavDescriptor;
     public bool HasSamplerDescriptor;
+    public bool EnableRandomWrite;
     public TextureWrap WrapS = TextureWrap.Repeat;
     public TextureWrap WrapT = TextureWrap.Repeat;
     public TextureWrap WrapR = TextureWrap.Repeat;
@@ -2941,7 +3040,10 @@ internal sealed class D3D12ShaderLayoutResource
     public ID3D12RootSignature RootSignature = null!;
     public ShaderBindingLayout BindingLayout = null!;
     public int SrvTableRootIndex = -1;
+    public int UavTableRootIndex = -1;
     public int SamplerTableRootIndex = -1;
+    public int[] SrvTextureIndices = [];
+    public int[] UavTextureIndices = [];
     public int[] SamplerToTextureIndex = [];
     public string[] SamplerTextureNames = [];
 }

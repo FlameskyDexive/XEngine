@@ -79,7 +79,16 @@ public sealed class Texture2D : Texture, ISerializable
     /// single-sample texture before anything reads it.
     /// </param>
     public Texture2D(uint width, uint height, bool generateMipmaps, TextureImageFormat imageFormat, uint sampleCount)
-        : base(TextureType.Texture2D, imageFormat, sampleCount)
+        : this(width, height, generateMipmaps, imageFormat, sampleCount, false)
+    {
+    }
+
+    /// <summary>
+    /// Creates a <see cref="Texture2D"/> with optional storage-image / UAV random-write support
+    /// (<c>RWTexture2D</c>) for compute and ray-tracing shaders.
+    /// </summary>
+    public Texture2D(uint width, uint height, bool generateMipmaps, TextureImageFormat imageFormat, uint sampleCount, bool enableRandomWrite)
+        : base(TextureType.Texture2D, imageFormat, sampleCount, enableRandomWrite)
     {
         if (sampleCount > 1 && generateMipmaps)
             throw new ArgumentException("Multisample textures cannot be mipmapped.", nameof(generateMipmaps));
@@ -95,6 +104,9 @@ public sealed class Texture2D : Texture, ISerializable
         MinFilter = IsMipmapped ? DefaultMipmapMinFilter : DefaultMinFilter;
         MagFilter = DefaultMagFilter;
     }
+
+    /// <summary>True when this texture supports unordered-access writes (<c>RWTexture2D</c>) in compute/ray-tracing shaders.</summary>
+    public bool EnableRandomWrite => Handle.EnableRandomWrite;
 
     /// <summary>
     /// Sets the data of an area of the <see cref="Texture2D"/>.

@@ -876,13 +876,18 @@ internal sealed unsafe partial class MetalCommandTranslator
         res.Width = width;
         res.Height = height;
         res.MipLevels = 1;
+        MTLTextureUsage usage = MetalFormats.IsDepth(tex.ImageFormat)
+            ? MTLTextureUsage.ShaderRead | MTLTextureUsage.RenderTarget
+            : tex.EnableRandomWrite
+                ? MTLTextureUsage.ShaderRead | MTLTextureUsage.ShaderWrite | MTLTextureUsage.RenderTarget
+                : MTLTextureUsage.ShaderRead | MTLTextureUsage.RenderTarget;
         res.Texture = MetalNative.NewTexture2D(
             _device.NativeDevice,
             res.Format,
             width,
             height,
             mipmapped: false,
-            MTLTextureUsage.ShaderRead | MTLTextureUsage.RenderTarget,
+            usage,
             MetalFormats.ToStorageMode(tex.ImageFormat));
         if (res.Texture == 0)
             throw new InvalidOperationException("MTLDevice newTextureWithDescriptor returned nil.");

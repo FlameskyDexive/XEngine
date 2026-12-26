@@ -596,6 +596,12 @@ public static unsafe class Graphics
     public static GraphicsTexture CreateTexture(TextureType type, TextureImageFormat format, uint sampleCount)
         => new GraphicsTexture(type, format, sampleCount);
 
+    /// <param name="sampleCount">Multisample count (1 = single-sample).</param>
+    /// <param name="enableRandomWrite">When true, enables UAV / storage-image access (<c>RWTexture2D</c>)
+    /// for compute and ray-tracing shaders.</param>
+    public static GraphicsTexture CreateTexture(TextureType type, TextureImageFormat format, uint sampleCount, bool enableRandomWrite)
+        => new GraphicsTexture(type, format, sampleCount, enableRandomWrite);
+
     public static GraphicsProgram CompileProgram(string fragment, string vertex, string geometry)
         => new GraphicsProgram(fragment, vertex, geometry);
 

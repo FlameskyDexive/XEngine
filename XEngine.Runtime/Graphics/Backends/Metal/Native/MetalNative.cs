@@ -253,6 +253,7 @@ internal static unsafe class MetalNative
     private static readonly nint s_generateMipmaps;
     private static readonly nint s_copyFromBuffer;
     private static readonly nint s_copyFromTexture;
+    private static readonly nint s_supportsRaytracing;
     private static readonly nint s_replaceRegion;
     private static readonly nint s_replaceRegionSlice;
     private static readonly nint s_getBytesSlice;
@@ -393,6 +394,7 @@ internal static unsafe class MetalNative
         s_name = sel_registerName(MetalSelectorNames.Name);
         s_utf8String = sel_registerName(MetalSelectorNames.UTF8String);
         s_supportsFamily = sel_registerName(MetalSelectorNames.SupportsFamily);
+        s_supportsRaytracing = sel_registerName(MetalSelectorNames.SupportsRaytracing);
         s_texture2DDescriptor = sel_registerName(MetalSelectorNames.Texture2DDescriptorWithPixelFormatWidthHeightMipmapped);
         s_textureCubeDescriptor = sel_registerName(MetalSelectorNames.TextureCubeDescriptorWithPixelFormatSizeMipmapped);
         s_replaceRegionSlice = sel_registerName(MetalSelectorNames.ReplaceRegionSliceMipmapLevelWithBytesBytesPerRowBytesPerImage);
@@ -580,6 +582,14 @@ internal static unsafe class MetalNative
         if (device == 0)
             return false;
         return objc_msgSend_nint(device, s_supportsFamily, (nint)(long)family) != 0;
+    }
+
+    /// <summary><c>MTLDevice supportsRaytracing</c>. True on Apple7+ / M1+ and ray-tracing-capable GPUs.</summary>
+    internal static bool SupportsRaytracing(nint device)
+    {
+        if (device == 0)
+            return false;
+        return objc_msgSend(device, s_supportsRaytracing) != 0;
     }
 
     internal static nint NewScratchTexture(nint device, int width, int height)

@@ -29,6 +29,9 @@ public sealed class TextureDescriptor
     /// uploaded to, or read back directly.
     /// </summary>
     public int SampleCount { get; init; } = 1;
+
+    /// <summary>When true, allows binding the texture as a storage image (<c>RWTexture2D</c>) in compute and ray-tracing shaders.</summary>
+    public bool EnableRandomWrite { get; init; }
 }
 
 /// <summary>One color or depth attachment for a framebuffer.</summary>
