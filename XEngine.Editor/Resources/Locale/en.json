@@ -498,7 +498,7 @@
   "build.toast_already": "Already Added",
   "build.toast_already_msg": "This scene is already in the build.",
   "build.overwrite_title": "Overwrite existing build?",
-  "build.overwrite_message": "A successful build will replace this player and matching build files. Cancel to keep the current version.",
+  "build.overwrite_message": "A successful build will replace this player and matching files, and remove unchanged runtime files no longer needed. Cancel to keep the current version.",
   "build.choose_empty_output": "Choose an empty folder or one containing a previous build of this project.",
   "build.toast_no_scenes": "No Scenes",
   "build.toast_no_scenes_msg": "Add at least one enabled scene to the build before building.",
@@ -522,7 +522,7 @@
   "buildprofile.active": "Active",
   "buildprofile.none": "No profile",
   "buildprofile.overrides": "Profile Overrides",
-  "buildprofile.override_output": "Override Output Directory",
+  "buildprofile.override_output": "Use Custom Output Directory",
   "buildprofile.override_config": "Override Configuration",
   "buildprofile.import_overrides": "Asset Import Overrides",
   "buildprofile.import_enabled": "Enable Overrides",
@@ -1050,7 +1050,9 @@
   "build.ios.signing_preflight": "Signing Preflight",
   "build.ios.toolchain": "Toolchain (Xcode)",
   "build.publish_trimmed": "Publish Trimmed",
-  "build.self_contained": "Self-Contained",
+  "build.runtime_backend": "Runtime Backend",
+  "build.self_contained": "Self-Contained (include .NET)",
+  "build.single_file": "Single File (Compressed)",
   "build.width": "Width",
   "build.window": "Window"
 }

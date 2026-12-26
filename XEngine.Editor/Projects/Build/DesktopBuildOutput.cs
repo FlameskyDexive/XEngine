@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 using XEngine.Editor.Projects.Settings;
 
@@ -38,6 +40,40 @@ internal sealed record DesktopBuildOutput(string Folder, string Executable, stri
     {
         string root = Bundle == null ? folder : Path.Combine(folder, Bundle, "Contents", "MacOS");
         return File.Exists(Path.Combine(root, Executable));
+    }
+
+    // Only consider actual files directly in the two CoreCLR publish locations. Never
+    // construct a filesystem path from untrusted entries in a previous build report.
+    private static IEnumerable<string> CoreClrFiles(string folder, string name)
+    {
+        foreach (string directory in new[] { folder, Path.Combine(folder, "runtimes") })
+        {
+            if (!Directory.Exists(directory) || File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
+                continue;
+            foreach (string path in Directory.GetFiles(directory))
+            {
+                string file = Path.GetFileName(path);
+                if (!file.Contains('\\') &&
+                    (Path.GetExtension(file) is ".dll" or ".pdb" or ".so" ||
+                     file == name + ".deps.json" || file == name + ".runtimeconfig.json") &&
+                    !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+                    yield return path;
+            }
+        }
+    }
+
+    private static string FileDigest(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(stream));
+    }
+
+    internal static SortedDictionary<string, string> InventoryCoreClrFiles(string folder, string name)
+    {
+        var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (string path in CoreClrFiles(folder, name))
+            files.Add(Path.GetRelativePath(folder, path).Replace('\\', '/'), FileDigest(path));
+        return files;
     }
 
     internal Staging BeginStaging(BuildInvocationContext context)
@@ -83,7 +119,10 @@ internal sealed record DesktopBuildOutput(string Folder, string Executable, stri
                         Install(report, Path.Combine(_output.Folder, DesktopPackageSizeReport.FileName), bundle: false);
                 }
                 else
+                {
+                    RetireOldRuntimeFiles();
                     Merge(Folder, _output.Folder);
+                }
             }
             catch
             {
@@ -99,6 +138,37 @@ internal sealed record DesktopBuildOutput(string Folder, string Executable, stri
                 }
                 _keepBackup = false;
                 throw;
+            }
+        }
+
+        private void RetireOldRuntimeFiles()
+        {
+            string report = Path.Combine(_output.Folder, DesktopPackageSizeReport.FileName);
+            if (!File.Exists(Path.Combine(Folder, DesktopPackageSizeReport.FileName)) ||
+                !File.Exists(report) || File.GetAttributes(report).HasFlag(FileAttributes.ReparsePoint))
+                return;
+
+            JsonDocument document;
+            try { document = JsonDocument.Parse(File.ReadAllBytes(report)); }
+            catch (JsonException) { return; }
+            using (document)
+            {
+                var root = document.RootElement;
+                if (root.ValueKind != JsonValueKind.Object ||
+                    !root.TryGetProperty("player", out var player) || player.ValueKind != JsonValueKind.String ||
+                    player.GetString() is not { Length: > 0 } name ||
+                    (_output.Executable != name && _output.Executable != name + ".exe") ||
+                    !root.TryGetProperty("coreClrFiles", out var files) || files.ValueKind != JsonValueKind.Object)
+                    return;
+
+                foreach (string path in CoreClrFiles(_output.Folder, name))
+                {
+                    string relative = Path.GetRelativePath(_output.Folder, path);
+                    if (!Path.Exists(Path.Combine(Folder, relative)) &&
+                        files.TryGetProperty(relative.Replace('\\', '/'), out var hash) &&
+                        hash.ValueKind == JsonValueKind.String && hash.GetString() == FileDigest(path))
+                        MoveAndRecord(path, Path.Combine(_root, $"old-{_moves.Count}"));
+                }
             }
         }
 

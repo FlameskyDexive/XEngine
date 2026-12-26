@@ -15,10 +15,10 @@ namespace XEngine.Editor.Build;
 /// <summary>Runtime execution model for Desktop Player builds.</summary>
 public enum DesktopRuntimeBackend
 {
-    /// <summary>Standard .NET CoreCLR runtime (framework-dependent or self-contained SingleFile).</summary>
+    /// <summary>CoreCLR with JIT, whether framework-dependent, self-contained or single-file.</summary>
     CoreCLR = 0,
 
-    /// <summary>Ahead-of-time compiled native executable via .NET NativeAOT (self-contained, smallest standalone size).</summary>
+    /// <summary>Self-contained native executable compiled ahead of time.</summary>
     NativeAOT = 1,
 }
 
@@ -71,6 +71,8 @@ public class DesktopBuildProfile : PlatformBuildProfile
     public bool PublishSingleFile = true;
     public bool PublishTrimmed = false;
     public bool InvariantGlobalization = true;
+    internal bool IsNativeAot => RuntimeBackend == DesktopRuntimeBackend.NativeAOT;
+    internal bool IsSingleFile => !IsNativeAot && SelfContained && PublishSingleFile;
     public VideoCodecPackagingMode VideoCodecs = VideoCodecPackagingMode.Auto;
     public DesktopGraphicsBackends GraphicsBackends = DesktopGraphicsBackends.Auto;
     public bool StripDebugSymbolsInRelease = true;
@@ -132,9 +134,11 @@ public class DesktopBuildProfile : PlatformBuildProfile
                 v => { GraphicsBackends = v; Persist(); }, BackendOptions(Platform))
                 .Display(BackendLabel).Placeholder(BackendLabel(GraphicsBackends)).Show(), separator: false);
 
-        EditorGUI.SettingsRow(paper, "bld_runtime_backend", "Runtime Backend", () =>
+        EditorGUI.SettingsRow(paper, "bld_runtime_backend", XEngine.Rosetta.Loc.Get("build.runtime_backend"), () =>
             Origami.EnumDropdown(paper, "bld_runtime_backend_v", RuntimeBackend,
-                v => { RuntimeBackend = v; Persist(); }).Show(), separator: false);
+                v => { RuntimeBackend = v; Persist(); })
+                .Display(static backend => backend == DesktopRuntimeBackend.CoreCLR ? "CoreCLR (JIT)" : "NativeAOT")
+                .Show(), separator: false);
 
         if (RuntimeBackend == DesktopRuntimeBackend.CoreCLR)
         {
@@ -143,7 +147,7 @@ public class DesktopBuildProfile : PlatformBuildProfile
 
             if (SelfContained)
             {
-                EditorGUI.SettingsToggle(paper, "bld_singlefile", "Single File (Compressed)", PublishSingleFile,
+                EditorGUI.SettingsToggle(paper, "bld_singlefile", XEngine.Rosetta.Loc.Get("build.single_file"), PublishSingleFile,
                     v => { PublishSingleFile = v; Persist(); }, separator: false);
             }
 
@@ -151,7 +155,7 @@ public class DesktopBuildProfile : PlatformBuildProfile
                 v => { PublishTrimmed = v; Persist(); }, separator: false);
         }
 
-        if (SelfContained || RuntimeBackend == DesktopRuntimeBackend.NativeAOT)
+        if (SelfContained || IsNativeAot)
         {
             EditorGUI.SettingsToggle(paper, "bld_invariant_glob", "Invariant Globalization (Smaller)", InvariantGlobalization,
                 v => { InvariantGlobalization = v; Persist(); }, separator: false);

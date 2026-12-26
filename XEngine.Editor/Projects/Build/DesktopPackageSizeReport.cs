@@ -8,6 +8,8 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 
+using XEngine.Editor.Projects.Settings;
+
 namespace XEngine.Editor.Build;
 
 internal sealed record DesktopPackageSizeCategory(
@@ -125,7 +127,8 @@ internal static class DesktopPackageSizeReport
     internal static DesktopPackageSizeSnapshot MeasureAndWrite(
         string outputDirectory,
         string reportPath,
-        string? executableName = null)
+        string? executableName = null,
+        DesktopBuildProfile? profile = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reportPath);
         DesktopPackageSizeSnapshot snapshot = Measure(outputDirectory, executableName);
@@ -136,6 +139,15 @@ internal static class DesktopPackageSizeReport
         var payload = new
         {
             schemaVersion = SchemaVersion,
+            player = executableName,
+            runtimeIdentifier = profile?.RuntimeIdentifier,
+            runtimeBackend = profile?.RuntimeBackend.ToString(),
+            selfContained = profile != null && (profile.IsNativeAot || profile.SelfContained),
+            singleFile = profile?.IsSingleFile,
+            // A macOS bundle is replaced as a unit. Flat CoreCLR players share a directory
+            // with other files and need an inventory when switching to NativeAOT or single file.
+            coreClrFiles = profile is { IsNativeAot: false, Platform: not BuildTarget.MacOS } && executableName != null
+                ? DesktopBuildOutput.InventoryCoreClrFiles(outputDirectory, executableName) : null,
             totalBytes = snapshot.TotalBytes,
             totalMegabytes = Math.Round(snapshot.TotalBytes / (1024.0 * 1024.0), 3),
             totalFiles = snapshot.TotalFiles,

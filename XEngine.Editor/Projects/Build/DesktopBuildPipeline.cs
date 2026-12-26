@@ -63,6 +63,20 @@ public class DesktopBuildPipeline : BuildPipeline
         var settings = context.Settings;
         try
         {
+            DesktopBuildProfile desktopProfile = context.GetPlatformProfile<DesktopBuildProfile>(this.GetType());
+            bool isNativeAot = desktopProfile.IsNativeAot;
+            if (isNativeAot && !IsNativeAotHost(desktopProfile.Platform))
+                return new BuildResult
+                {
+                    Success = false,
+                    Errors = $"Desktop NativeAOT for {desktopProfile.RuntimeIdentifier} requires a {desktopProfile.Platform} build host. " +
+                        "Build on the target OS or choose CoreCLR (JIT) for cross-OS publishing."
+                };
+            string deployment = isNativeAot ? "NativeAOT"
+                : !desktopProfile.SelfContained ? "CoreCLR (JIT, framework-dependent)"
+                : desktopProfile.IsSingleFile ? "CoreCLR (JIT, self-contained single file)"
+                : "CoreCLR (JIT, self-contained)";
+            progress?.Log($"[Desktop] {desktopProfile.RuntimeIdentifier} · {deployment}");
             ResolvedBuildOptions options = context.Options;
             string rawOutput = options.OutputDirectory;
             string outputDirectory = Path.GetFullPath(rawOutput, project.RootPath);
@@ -84,7 +98,6 @@ public class DesktopBuildPipeline : BuildPipeline
                 return new BuildResult { Success = false, Errors = "No scenes in build. Add at least one scene." };
             }
 
-            DesktopBuildProfile desktopProfile = context.GetPlatformProfile<DesktopBuildProfile>(this.GetType());
             string targetPlatform = BuildPlatforms.FromBuildTarget(desktopProfile.Platform);
 
             // User game-side assemblies to ship (default + asmdef, in dependency order).
@@ -264,8 +277,7 @@ public class DesktopBuildPipeline : BuildPipeline
                     embeddedAssetPaths.Add(f);
             }
 
-            bool isNativeAot = desktopProfile.RuntimeBackend == DesktopRuntimeBackend.NativeAOT;
-            bool isSingleFile = !isNativeAot && desktopProfile.SelfContained && desktopProfile.PublishSingleFile;
+            bool isSingleFile = desktopProfile.IsSingleFile;
             bool emitPlayerRoots = isNativeAot || desktopProfile.PublishTrimmed;
 
             string engineLocation = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!;
@@ -309,6 +321,9 @@ public class DesktopBuildPipeline : BuildPipeline
             args.Append($" -c {options.Config.ToString()}");
             args.Append($" -r {desktopProfile.RuntimeIdentifier}");
             args.Append($" -o \"{outputDirectory}\"");
+            // Keep the SDK's publish mode in sync with the generated entry point even
+            // when the game's Directory.Build.targets supplies a different default.
+            args.Append(isNativeAot ? " -p:PublishAot=true" : " -p:PublishAot=false");
             if (!isNativeAot)
                 args.Append($" --self-contained {desktopProfile.SelfContained.ToString().ToLowerInvariant()}");
 
@@ -331,6 +346,9 @@ public class DesktopBuildPipeline : BuildPipeline
                     AssetCount = 0
                 };
             }
+
+            if (isNativeAot)
+                ValidateNativeAotOutput(outputDirectory, project.Name, desktopProfile.Platform);
 
             // 4b. Copy pre-compiled user game assemblies (default + asmdef) into the output root.
             // NativeAOT links user assemblies directly into the native executable at publish time.
@@ -468,7 +486,8 @@ public class DesktopBuildPipeline : BuildPipeline
             DesktopPackageSizeSnapshot sizeSnapshot = DesktopPackageSizeReport.MeasureAndWrite(
                 outputDirectory,
                 Path.Combine(outputDirectory, DesktopPackageSizeReport.FileName),
-                project.Name);
+                project.Name,
+                desktopProfile);
             string sizeSummary = sizeSnapshot.FormatSummary();
             progress?.Log(sizeSummary, 0.96f);
             Runtime.Debug.Log(sizeSummary);
@@ -499,7 +518,28 @@ public class DesktopBuildPipeline : BuildPipeline
         }
     }
 
-    private void GeneratePlayerSource(Project project, BuildSettings settings, DesktopBuildProfile desktopProfile,
+    internal static bool IsNativeAotHost(BuildTarget platform) => platform switch
+    {
+        BuildTarget.Windows => OperatingSystem.IsWindows(),
+        BuildTarget.Linux => OperatingSystem.IsLinux(),
+        BuildTarget.MacOS => OperatingSystem.IsMacOS(),
+        _ => false,
+    };
+
+    internal static void ValidateNativeAotOutput(string directory, string name, BuildTarget platform)
+    {
+        string player = Path.Combine(directory, name);
+        string executable = platform == BuildTarget.Windows ? player + ".exe" : player;
+        if (!File.Exists(executable) || new FileInfo(executable).Length == 0)
+            throw new InvalidDataException($"NativeAOT did not publish the expected executable: {executable}");
+        // Check the player itself before any plugins are copied. Native DLLs are expected on Windows.
+        if (File.Exists(player + ".runtimeconfig.json") || File.Exists(player + ".dll") ||
+            File.Exists(Path.Combine(directory, platform == BuildTarget.Windows ? "coreclr.dll" :
+                platform == BuildTarget.MacOS ? "libcoreclr.dylib" : "libcoreclr.so")))
+            throw new InvalidDataException($"NativeAOT was requested but the publish directory contains a CoreCLR player: {directory}");
+    }
+
+    internal void GeneratePlayerSource(Project project, BuildSettings settings, DesktopBuildProfile desktopProfile,
         Guid defaultSceneGuid, string outputDir, List<string> gameAssemblyNames, AssetPackagingMode packagingMode,
         GraphicsBackend primaryBackend)
     {
@@ -898,7 +938,7 @@ public class DesktopBuildPipeline : BuildPipeline
             """);
     }
 
-    private void GeneratePlayerCsproj(
+    internal void GeneratePlayerCsproj(
         Project project,
         BuildSettings settings,
         DesktopBuildProfile desktopProfile,
@@ -922,9 +962,9 @@ public class DesktopBuildPipeline : BuildPipeline
         string runtimeDll = Path.Combine(runtimeDir, "XEngine.Runtime.dll");
         string versionDefine = ScriptCompiler.GetVersionDefine();
         string platformDefines = context != null ? FinalizeDefineString(context, this) : FinalizeDefineString(settings, this);
-        bool isNativeAot = desktopProfile.RuntimeBackend == DesktopRuntimeBackend.NativeAOT;
+        bool isNativeAot = desktopProfile.IsNativeAot;
         bool isSelfContained = isNativeAot || desktopProfile.SelfContained;
-        bool isSingleFile = !isNativeAot && desktopProfile.SelfContained && desktopProfile.PublishSingleFile;
+        bool isSingleFile = desktopProfile.IsSingleFile;
 
         var extraDefines = new StringBuilder();
         if (isNativeAot)

@@ -7,8 +7,7 @@ here. Other platforms: [Android](android.md) · [HarmonyOS](harmonyos.md) · [iO
 
 ## Runtime requirements
 
-- .NET 11 runtime: the player can be built **self-contained** (SelfContained, runtime embedded)
-  or framework-dependent; publishing as a single file is optional.
+- Only framework-dependent CoreCLR players require a preinstalled .NET 11 runtime.
 - Graphics device: a GPU supporting one of Direct3D 12 / Vulkan / OpenGL (desktop core
   context).
 
@@ -52,9 +51,23 @@ gameplay, physics, and scripts advance as usual, only without rendering. Pair it
 
 ## Build and publish
 
-Windows builds are produced by the desktop pipeline (the `.buildprofile` carries
-SelfContained / PublishTrimmed / target RID and other settings). Build from the Build window,
-or build headlessly with `xengine-cli build --platform desktop`. For the full flow see
+In the Build window, select a desktop profile, set the platform to Windows, and choose a runtime backend.
+
+| Runtime backend | Deployment |
+|---|---|
+| CoreCLR (JIT) | Uses the installed .NET runtime by default. Self-Contained bundles the runtime and optionally compresses the player into a single file. Both modes use the JIT. |
+| NativeAOT | Compiles the player ahead of time and includes the runtime. On Windows, install the Visual Studio Desktop development with C++ workload. |
+
+Build desktop NativeAOT players [on the target operating system](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/cross-compile).
+Check the build log for the target RID and deployment mode, or read `runtimeBackend` in
+`package-size-report.json`. Native plugins can still ship as DLLs.
+
+Use Custom Output Directory sets the path for this profile. The editor prompts separately
+before replacing a previous player with the same name. It removes obsolete runtime files only
+when they still match the previous build inventory. For older builds without an inventory,
+use an empty directory the first time you switch backends.
+
+For headless builds use `xengine-cli build --platform desktop`. For the full flow see
 [Build & publish](build-publish.md).
 
 ## Writing platform differences correctly

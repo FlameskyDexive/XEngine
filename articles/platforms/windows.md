@@ -7,8 +7,7 @@ Windows 是 XEngine 的主力开发与发布平台：编辑器本身运行在 Wi
 
 ## 运行要求
 
-- .NET 11 运行时：玩家可构建为**自包含**（SelfContained，内嵌运行时）或依赖框架；
-  发布为单文件可选。
+- 仅在使用 CoreCLR 且未勾选「独立部署」时，玩家需要预装 .NET 11 运行时。
 - 图形设备：支持 Direct3D 12 / Vulkan / OpenGL（桌面核心上下文）之一的 GPU。
 
 ## 图形后端
@@ -48,8 +47,19 @@ MyGame.exe --graphics=d3d12    # 或 vulkan / opengl / webgpu / webgl2 / null
 
 ## 构建与发布
 
-Windows 构建由桌面管线完成（`.buildprofile` 携带 SelfContained / PublishTrimmed /
-目标 RID 等设置），可在 Build 窗口点击构建，或用 `xengine-cli build --platform desktop`
+在 Build 窗口选择桌面构建配置，将平台设为 Windows，再选择「运行时后端」。
+
+| 运行时后端 | 发布方式 |
+|---|---|
+| CoreCLR (JIT) | 默认依赖已安装的 .NET。勾选「独立部署」可随包附带运行时，也可压缩为单文件。两种方式都使用 JIT。 |
+| NativeAOT | 将代码提前编译为本机程序，自带所需运行时。Windows 构建机需安装 Visual Studio 的「使用 C++ 的桌面开发」工作负载。 |
+
+桌面 NativeAOT 在[目标操作系统上构建](https://learn.microsoft.com/zh-cn/dotnet/core/deploying/native-aot/cross-compile)。构建日志会显示目标 RID 和发布方式，
+输出目录的 `package-size-report.json` 也会记录 `runtimeBackend`。原生插件仍可包含 DLL。
+
+再次构建到同一目录时，确认覆盖同名程序即可。切换后端时，编辑器会移除上次报告中
+记录且内容未变的多余运行库。旧版报告缺少清单时会保留这些文件，建议首次切换时选空目录。
+「为此配置指定输出目录」只设置当前配置的路径。也可以用 `xengine-cli build --platform desktop`
 无头构建。完整流程见 [构建与发布流程](build-publish.md)。
 
 ## 平台差异的正确写法
