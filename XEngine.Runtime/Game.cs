@@ -207,6 +207,11 @@ public abstract class Game
             BuiltInAssets.Initialize();
 
             Initialize();
+
+            // Standalone players install lightweight crash persistence automatically;
+            // the Editor sets Application.IsEditor = true in Initialize() and uses its own CrashHandler.
+            if (!Application.IsEditor)
+                Diagnostics.RuntimeCrashReporter.Install();
         };
 
         Window.Update += (delta) =>
@@ -499,6 +504,9 @@ public abstract class Game
         // Registers built-in asset loaders (no GPU work happens until something resolves them).
         BuiltInAssets.Initialize();
         Initialize();
+
+        if (!Application.IsEditor)
+            Diagnostics.RuntimeCrashReporter.Install();
 
         Debug.LogSuccess("Headless initialization complete");
 
