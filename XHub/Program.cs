@@ -35,6 +35,7 @@ internal static class Program
 
         AppPaths.Initialize(Options.DataDir);
         AppPaths.EnsureDirectories();
+        HubCrashGuard.Install();
         HubLog.SetVerbose(Options.Verbose);
         HubLog.PruneOldLogs();
         HubLog.Info($"{VersionInfo.DisplayVersion} starting (args: {(argv.Length == 0 ? "<none>" : string.Join(' ', argv))})");
