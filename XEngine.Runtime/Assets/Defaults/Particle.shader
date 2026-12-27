@@ -130,10 +130,14 @@ Pass "Particle"
                 worldPos = worldPosition;
                 vEyeDepth = abs((XENGINE_MATRIX_V * vec4(worldPosition, 1.0)).z);
 
-                // Particle quads do not carry a COLOR0 stream. Reading that missing input is
-                // undefined on explicit APIs (Vulkan returned black/green data), so the
-                // instanced path uses the authored per-particle color directly.
+                // Particle quads do not carry a COLOR0 stream; reading an absent attribute is
+                // undefined on explicit APIs. Particle meshes that carry baked vertex colors or
+                // alpha feathering enable HAS_COLORS, so multiply vertexColor only then.
+#ifdef HAS_COLORS
+                vColor = instanceColor * vertexColor;
+#else
                 vColor = instanceColor;
+#endif
 
                 // Pass normalized lifetime from custom data
                 vLifetime = instanceCustomData.x;
@@ -236,7 +240,7 @@ Pass "Particle"
 			{
 				float3 vertexPosition : POSITION;
 				float2 vertexTexCoord0 : TEXCOORD0;
-#if !defined(GPU_INSTANCING) && defined(HAS_COLORS)
+#ifdef HAS_COLORS
 				float4 vertexColor : COLOR;
 #endif
 #ifdef GPU_INSTANCING
@@ -304,7 +308,11 @@ Pass "Particle"
 				o.texCoord0 = input.vertexTexCoord0 * float2(input.instanceCustomData.w, input.instanceCustomData.w * input.instanceModelRow3.w) + input.instanceCustomData.yz;
 				o.worldPos = worldPosition;
 				o.vEyeDepth = abs(mul(XENGINE_MATRIX_V, float4(worldPosition, 1.0)).z);
+#ifdef HAS_COLORS
+				o.vColor = input.instanceColor * input.vertexColor;
+#else
 				o.vColor = input.instanceColor;
+#endif
 				o.vLifetime = input.instanceCustomData.x;
 #else
 				o.position = mul(XENGINE_MATRIX_VP, mul(XENGINE_MATRIX_M, float4(input.vertexPosition, 1.0)));
@@ -447,7 +455,11 @@ Pass "ParticleAdditive"
                 texCoord0 = vertexTexCoord0 * uvScale + uvOffset;
                 worldPos = worldPosition;
                 vEyeDepth = abs((XENGINE_MATRIX_V * vec4(worldPosition, 1.0)).z);
+#ifdef HAS_COLORS
+                vColor = instanceColor * vertexColor;
+#else
                 vColor = instanceColor;
+#endif
                 vLifetime = instanceCustomData.x;
 #else
                 gl_Position = XENGINE_MATRIX_MVP * vec4(vertexPosition, 1.0);
@@ -527,7 +539,7 @@ Pass "ParticleAdditive"
 			{
 				float3 vertexPosition : POSITION;
 				float2 vertexTexCoord0 : TEXCOORD0;
-#if !defined(GPU_INSTANCING) && defined(HAS_COLORS)
+#ifdef HAS_COLORS
 				float4 vertexColor : COLOR;
 #endif
 #ifdef GPU_INSTANCING
@@ -605,7 +617,11 @@ Pass "ParticleAdditive"
 				o.texCoord0 = input.vertexTexCoord0 * float2(input.instanceCustomData.w, input.instanceCustomData.w * input.instanceModelRow3.w) + input.instanceCustomData.yz;
 				o.worldPos = worldPosition;
 				o.vEyeDepth = abs(mul(XENGINE_MATRIX_V, float4(worldPosition, 1.0)).z);
+#ifdef HAS_COLORS
+				o.vColor = input.instanceColor * input.vertexColor;
+#else
 				o.vColor = input.instanceColor;
+#endif
 				o.vLifetime = input.instanceCustomData.x;
 #else
 				o.position = mul(XENGINE_MATRIX_VP, mul(XENGINE_MATRIX_M, float4(input.vertexPosition, 1.0)));
