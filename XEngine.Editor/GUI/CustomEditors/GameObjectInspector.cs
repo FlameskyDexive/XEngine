@@ -145,7 +145,7 @@ public static class GameObjectInspector
     private sealed record ComponentTitle(string Text);
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Type, ComponentTitle> s_componentTitles = new();
     private static string GetComponentTitle(Type type) => s_componentTitles.GetValue(type,
-        static t => new ComponentTitle(PropertyGridUtils.NicifyName(t.Name))).Text;
+        static t => new ComponentTitle(InspectorMetadataBridge.ResolveTypeLabel(t) ?? PropertyGridUtils.NicifyName(t.Name))).Text;
 
     private static bool SectionHeader(Paper paper, XEngine.Scribe.FontFile font, string id,
         string glyph, string title, Color titleColor, Action? trailing = null, Action? onDragStart = null,
@@ -1322,13 +1322,16 @@ public static class GameObjectInspector
                     {
                         var customEditor = EditorRegistries.GetCustomEditor(comp.GetType());
                         if (customEditor != null)
+                        {
                             customEditor.OnGUI(paper, compId, comp);
+                            // Draw [Button] attributed methods for custom editors that don't run PropertyGrid.
+                            DrawButtonMethods(paper, UiId.Underscore(compId, "btns"), comp);
+                        }
                         else
+                        {
                             PropertyGridUtils.Draw(paper, compId, comp);
+                        }
                     }
-
-                    // Draw [Button] attributed methods
-                    DrawButtonMethods(paper, UiId.Underscore(compId, "btns"), comp);
                 }
                 catch (Exception ex)
                 {

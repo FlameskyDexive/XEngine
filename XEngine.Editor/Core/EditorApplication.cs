@@ -344,6 +344,7 @@ public partial class EditorApplication : Game
         PropertyGridConfig = new OrigamiUI.PropertyGridConfig();
         OrigamiUI.BuiltInFieldDrawers.Register(PropertyGridConfig.Drawers);
         BuiltInAttributeHandlers.Register(PropertyGridConfig.Handlers);
+        InspectorMetadataBridge.Configure(PropertyGridConfig);
         PropertyGridConfig.OnBeginRoot = target => Undo.SnapshotIfInteracting(target, OrigamiUI.Origami.ActivePaper);
         PropertyGridConfig.OnFieldChanged = target => (target as Runtime.EngineObject)?.OnValidate();
         PropertyGridConfig.OnBeforeDrawField = (fieldType, value) =>
@@ -361,7 +362,7 @@ public partial class EditorApplication : Game
 
             Type? currentType = currentValue?.GetType();
             int selectedIndex = currentType != null ? Array.IndexOf(types, currentType) + 1 : 0;
-            var names = types.Select(t => t.Name).Prepend("(null)").ToArray();
+            var names = types.Select(t => InspectorMetadataBridge.ResolveTypeLabel(t) ?? t.Name).Prepend("(null)").ToArray();
 
             OrigamiUI.Origami.Dropdown(paper, $"{id}_dd", selectedIndex,
                 idx =>
@@ -511,6 +512,7 @@ public partial class EditorApplication : Game
             var cfg = new OrigamiUI.PropertyGridConfig { IncludePrivateFields = true };
             OrigamiUI.BuiltInFieldDrawers.Register(cfg.Drawers);
             BuiltInAttributeHandlers.Register(cfg.Handlers);
+            InspectorMetadataBridge.Configure(cfg);
             cfg.OnBeginRoot = PropertyGridConfig.OnBeginRoot;
             cfg.OnFieldChanged = PropertyGridConfig.OnFieldChanged;
             cfg.OnBeforeDrawField = PropertyGridConfig.OnBeforeDrawField;

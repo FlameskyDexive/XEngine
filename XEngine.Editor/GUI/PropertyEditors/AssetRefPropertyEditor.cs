@@ -35,9 +35,14 @@ public class AssetRefPropertyEditor : PropertyEditor
         var m = Origami.Current.Metrics;
         float rh = m.RowHeight;
         bool unityInspector = EditorGUI.UsesCompactInspectorStyle;
-        float leftPadding = m.PaddingLarge + (unityInspector ? EditorGUI.CompactInspectorLeftGutterExtra : 0f);
-        float rightPadding = m.PaddingLarge + (unityInspector ? EditorGUI.CompactInspectorRightGutterExtra : 0f);
-        float labelWidth = EditorGUI.InspectorLabelWidth(m.LabelWidth);
+        var rowOpts = PropertyGridRenderer.CurrentRowOptions;
+        float leftPadding = (PropertyGridRenderer.InHorizontalGroup ? 0f : m.PaddingLarge + (unityInspector ? EditorGUI.CompactInspectorLeftGutterExtra : 0f))
+            + (rowOpts.IndentLevel > 0 ? rowOpts.IndentLevel * 14f : 0f);
+        float rightPadding = PropertyGridRenderer.InHorizontalGroup ? 0f : m.PaddingLarge + (unityInspector ? EditorGUI.CompactInspectorRightGutterExtra : 0f);
+        float labelWidth = rowOpts.LabelWidthOverride is > 0f
+            ? rowOpts.LabelWidthOverride.Value
+            : EditorGUI.InspectorLabelWidth(m.LabelWidth);
+        var labelColor = rowOpts.TintColor ?? Origami.Current.Ink.C300;
         if (headerControl) { leftPadding = rightPadding = 0; labelWidth = 44; rh = 18; }
         if (rowHeight is { } height && float.IsFinite(height) && height > 0)
         { rh = height; leftPadding = rightPadding = 0; }
@@ -82,12 +87,15 @@ public class AssetRefPropertyEditor : PropertyEditor
                         .FontSize(m.FontSize).Alignment(TextAlignment.MiddleLeft).TextTruncate();
                 }
             }
-            else if (!string.IsNullOrEmpty(label))
-                paper.Box($"{id}_lbl")
+            else if (!string.IsNullOrEmpty(label) && !rowOpts.HideLabel)
+            {
+                var lbl = paper.Box($"{id}_lbl")
                     .Width(labelWidth).Height(rh).Margin(0, 0, UnitValue.Stretch(), UnitValue.Stretch())
                     .IsNotInteractable()
-                    .Text(label, font).TextColor(Origami.Current.Ink.C300)
+                    .Text(label, font).TextColor(labelColor)
                     .FontSize(m.FontSize).Alignment(TextAlignment.MiddleLeft).TextTruncate();
+                if (PropertyGridRenderer.CurrentTooltip is string tt) lbl.Tooltip(tt);
+            }
 
             if (headerControl)
             {
