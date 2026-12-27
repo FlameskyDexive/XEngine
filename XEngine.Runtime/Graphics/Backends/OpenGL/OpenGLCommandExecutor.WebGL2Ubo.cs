@@ -20,6 +20,67 @@ namespace XEngine.Runtime.Backends.OpenGL;
 /// </summary>
 internal sealed partial class OpenGLCommandExecutor
 {
+    private enum WebGL2MaterialBlockKind : byte
+    {
+        None = 0,
+        DefaultUI,
+        DefaultText,
+        StandardSurface,
+        UnlitSurface,
+        Sprite,
+        Blit,
+        ScreenEffects,
+        Tonemapper,
+        SpineFill,
+        SpineGhost,
+        SpineTintBlack,
+        SpineUI,
+        SpriteAdditive,
+        SpriteMask,
+        Light2D,
+        Particle,
+        BloomThreshold,
+        BloomComposite,
+        SpriteRefract2D,
+    }
+
+    private readonly struct WebGL2ProgramUboLayout
+    {
+        public readonly bool HasGlobalUniforms;
+        public readonly bool HasObjectUniforms;
+        public readonly WebGL2MaterialBlockKind MaterialBlock;
+        public readonly bool HasStandardLighting;
+        public readonly bool HasStandardShadows;
+        public readonly bool HasStandardProbes;
+        public readonly bool HasStandardCookies;
+        public readonly bool HasAnySlangBlock;
+
+        public WebGL2ProgramUboLayout(
+            bool hasGlobalUniforms,
+            bool hasObjectUniforms,
+            WebGL2MaterialBlockKind materialBlock,
+            bool hasStandardLighting,
+            bool hasStandardShadows,
+            bool hasStandardProbes,
+            bool hasStandardCookies)
+        {
+            HasGlobalUniforms = hasGlobalUniforms;
+            HasObjectUniforms = hasObjectUniforms;
+            MaterialBlock = materialBlock;
+            HasStandardLighting = hasStandardLighting;
+            HasStandardShadows = hasStandardShadows;
+            HasStandardProbes = hasStandardProbes;
+            HasStandardCookies = hasStandardCookies;
+            HasAnySlangBlock = hasGlobalUniforms
+                || hasObjectUniforms
+                || materialBlock != WebGL2MaterialBlockKind.None
+                || hasStandardLighting
+                || hasStandardShadows
+                || hasStandardProbes
+                || hasStandardCookies;
+        }
+    }
+
     private uint _webGL2ObjectUbo;
     private uint _webGL2DefaultUiUbo;
     private uint _webGL2StandardSurfaceUbo;
@@ -45,7 +106,123 @@ internal sealed partial class OpenGLCommandExecutor
     private readonly byte[] _webGL2BlitBytes = new byte[16];
     private readonly byte[] _webGL2AuxMatBytes = new byte[512];
     private readonly byte[] _webGL2FallbackMatBytes = new byte[4096];
-    private readonly Dictionary<uint, bool> _webGL2DefaultTextLayoutCache = new();
+    private readonly Dictionary<uint, WebGL2ProgramUboLayout> _webGL2ProgramLayouts = new();
+    private readonly uint[] _webGL2BoundUboSlots = new uint[8];
+    private long _webGL2LightingGlobalsVersion = -1;
+    private long _webGL2ProbesGlobalsVersion = -1;
+    private long _webGL2CookiesGlobalsVersion = -1;
+
+    internal void NotifyWebGL2UboSlotBound(uint bindingPoint, uint handle)
+    {
+        if (bindingPoint < (uint)_webGL2BoundUboSlots.Length)
+            _webGL2BoundUboSlots[bindingPoint] = handle;
+    }
+
+    private void InvalidateWebGL2ProgramLayout(uint programHandle)
+    {
+        if (programHandle != 0)
+            _webGL2ProgramLayouts.Remove(programHandle);
+    }
+
+    private void InvalidateWebGL2BufferHandle(uint bufferHandle)
+    {
+        if (bufferHandle == 0) return;
+        for (int i = 0; i < _webGL2BoundUboSlots.Length; i++)
+        {
+            if (_webGL2BoundUboSlots[i] == bufferHandle)
+                _webGL2BoundUboSlots[i] = 0;
+        }
+    }
+
+    private void BindWebGL2UboSlot(uint slot, uint handle)
+    {
+        if (slot < (uint)_webGL2BoundUboSlots.Length && _webGL2BoundUboSlots[slot] == handle)
+            return;
+        _gl.BindBufferBase(BufferTargetARB.UniformBuffer, slot, handle);
+        if (slot < (uint)_webGL2BoundUboSlots.Length)
+            _webGL2BoundUboSlots[slot] = handle;
+    }
+
+    /// <summary>
+    /// Resolves and caches a program's Slang std140 uniform blocks once per compiled program,
+    /// assigning fixed binding slots via <c>glUniformBlockBinding</c> a single time instead of
+    /// querying up to 26 block indices per draw call.
+    /// </summary>
+    private WebGL2ProgramUboLayout GetWebGL2ProgramLayout(GraphicsProgram p)
+    {
+        if (_webGL2ProgramLayouts.TryGetValue(p.Handle, out WebGL2ProgramUboLayout cached))
+            return cached;
+
+        bool hasGlobal = BindBlockOnce(p, "GlobalUniforms", 0u);
+        bool hasObj = BindBlockOnce(p, "ObjectUniforms", 1u);
+        bool hasLighting = BindBlockOnce(p, "StandardLighting", 3u);
+        bool hasShadows = BindBlockOnce(p, "StandardShadows", 4u);
+        bool hasProbes = BindBlockOnce(p, "StandardReflectionProbes", 5u);
+        bool hasCookies = BindBlockOnce(p, "StandardLightCookies", 6u);
+
+        WebGL2MaterialBlockKind matKind = WebGL2MaterialBlockKind.None;
+        uint uiIdx = _propertyApply.BlockIndexOf(p, "DefaultUIMaterial");
+        if (uiIdx != 0xFFFFFFFFu)
+        {
+            _gl.UniformBlockBinding(p.Handle, uiIdx, 2u);
+            _gl.GetActiveUniformBlock(p.Handle, uiIdx, UniformBlockPName.DataSize, out int dataSize);
+            matKind = dataSize >= 272 ? WebGL2MaterialBlockKind.DefaultText : WebGL2MaterialBlockKind.DefaultUI;
+        }
+        else if (BindBlockOnce(p, "SpriteMaterial", 2u) || BindBlockOnce(p, "SpineMaterial", 2u))
+            matKind = WebGL2MaterialBlockKind.Sprite;
+        else if (BindBlockOnce(p, "StandardSurfaceMaterial", 2u) || BindBlockOnce(p, "StandardMaterial", 2u))
+            matKind = WebGL2MaterialBlockKind.StandardSurface;
+        else if (BindBlockOnce(p, "UnlitSurfaceMaterial", 2u) || BindBlockOnce(p, "UnlitMaterial", 2u))
+            matKind = WebGL2MaterialBlockKind.UnlitSurface;
+        else if (BindBlockOnce(p, "BlitMaterial", 2u))
+            matKind = WebGL2MaterialBlockKind.Blit;
+        else if (BindBlockOnce(p, "ScreenEffectsPS", 2u))
+            matKind = WebGL2MaterialBlockKind.ScreenEffects;
+        else if (BindBlockOnce(p, "TonemapperPS", 2u))
+            matKind = WebGL2MaterialBlockKind.Tonemapper;
+        else if (BindBlockOnce(p, "SpineFillMaterial", 2u))
+            matKind = WebGL2MaterialBlockKind.SpineFill;
+        else if (BindBlockOnce(p, "SpineGhostMaterial", 2u))
+            matKind = WebGL2MaterialBlockKind.SpineGhost;
+        else if (BindBlockOnce(p, "SpineTintBlackMaterial", 2u))
+            matKind = WebGL2MaterialBlockKind.SpineTintBlack;
+        else if (BindBlockOnce(p, "SpineUIMaterial", 2u))
+            matKind = WebGL2MaterialBlockKind.SpineUI;
+        else if (BindBlockOnce(p, "SpriteAdditiveParams", 2u))
+            matKind = WebGL2MaterialBlockKind.SpriteAdditive;
+        else if (BindBlockOnce(p, "SpriteMaskParams", 2u))
+            matKind = WebGL2MaterialBlockKind.SpriteMask;
+        else if (BindBlockOnce(p, "Light2DParams", 2u))
+            matKind = WebGL2MaterialBlockKind.Light2D;
+        else if (BindBlockOnce(p, "ParticleMaterial", 2u))
+            matKind = WebGL2MaterialBlockKind.Particle;
+        else if (BindBlockOnce(p, "BloomThresholdPS", 2u))
+            matKind = WebGL2MaterialBlockKind.BloomThreshold;
+        else if (BindBlockOnce(p, "BloomCompositePS", 2u))
+            matKind = WebGL2MaterialBlockKind.BloomComposite;
+        else if (BindBlockOnce(p, "SpriteRefract2DParams", 2u))
+            matKind = WebGL2MaterialBlockKind.SpriteRefract2D;
+
+        var layout = new WebGL2ProgramUboLayout(
+            hasGlobal,
+            hasObj,
+            matKind,
+            hasLighting,
+            hasShadows,
+            hasProbes,
+            hasCookies);
+        _webGL2ProgramLayouts[p.Handle] = layout;
+        return layout;
+    }
+
+    private bool BindBlockOnce(GraphicsProgram p, string name, uint bindingPoint)
+    {
+        uint idx = _propertyApply.BlockIndexOf(p, name);
+        if (idx == 0xFFFFFFFFu)
+            return false;
+        _gl.UniformBlockBinding(p.Handle, idx, bindingPoint);
+        return true;
+    }
 
     private void UpdateWebGL2ObjectMatrix(string name, in Float4x4 matrix)
     {
@@ -66,277 +243,213 @@ internal sealed partial class OpenGLCommandExecutor
         }
     }
 
-    private void BindWebGL2SlangUniformBlocks()
+    /// <summary>
+    /// Fast path when program, globals, material, instance, and direct textures are unchanged:
+    /// uploads only <c>ObjectUniforms</c> when its transform matrices changed.
+    /// </summary>
+    private void BindWebGL2ObjectBlockOnly(in WebGL2ProgramUboLayout layout)
     {
-        GraphicsProgram? p = _boundProgram;
-        if (p == null)
+        if (!layout.HasObjectUniforms)
+            return;
+        EnsureUbo(ref _webGL2ObjectUbo, _webGL2ObjectBytes.Length);
+        if (_webGL2ObjectDirty)
+        {
+            MemoryMarshal.Write(_webGL2ObjectBytes.AsSpan(0, 352), in _webGL2ObjectData);
+            UploadUbo(_webGL2ObjectUbo, _webGL2ObjectBytes, 352);
+            _webGL2ObjectDirty = false;
+        }
+        BindWebGL2UboSlot(1u, _webGL2ObjectUbo);
+    }
+
+    private void BindWebGL2SlangUniformBlocks(in WebGL2ProgramUboLayout layout)
+    {
+        if (!layout.HasAnySlangBlock)
             return;
 
-        uint objIdx = _propertyApply.BlockIndexOf(p, "ObjectUniforms");
-        if (objIdx != 0xFFFFFFFFu)
+        if (layout.HasObjectUniforms)
         {
             EnsureUbo(ref _webGL2ObjectUbo, _webGL2ObjectBytes.Length);
             if (_webGL2ObjectDirty)
             {
                 MemoryMarshal.Write(_webGL2ObjectBytes.AsSpan(0, 352), in _webGL2ObjectData);
-                UploadUbo(_webGL2ObjectUbo, _webGL2ObjectBytes);
+                UploadUbo(_webGL2ObjectUbo, _webGL2ObjectBytes, 352);
                 _webGL2ObjectDirty = false;
             }
-            _gl.UniformBlockBinding(p.Handle, objIdx, 1u);
-            _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 1u, _webGL2ObjectUbo);
+            BindWebGL2UboSlot(1u, _webGL2ObjectUbo);
         }
 
-        uint uiIdx = _propertyApply.BlockIndexOf(p, "DefaultUIMaterial");
-        if (uiIdx != 0xFFFFFFFFu)
+        switch (layout.MaterialBlock)
         {
-            EnsureUbo(ref _webGL2DefaultUiUbo, _webGL2DefaultUiBytes.Length);
-            if (IsDefaultTextLayout(p, uiIdx))
-                PackWebGL2DefaultTextBytes(_boundProperties, _boundInstanceProperties, _boundShader);
-            else
+            case WebGL2MaterialBlockKind.DefaultUI:
+                EnsureUbo(ref _webGL2DefaultUiUbo, _webGL2DefaultUiBytes.Length);
                 PackWebGL2DefaultUiBytes(_boundProperties, _boundInstanceProperties, _boundShader);
-            UploadUbo(_webGL2DefaultUiUbo, _webGL2DefaultUiBytes);
-            _gl.UniformBlockBinding(p.Handle, uiIdx, 2u);
-            _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2DefaultUiUbo);
-            return;
-        }
+                UploadUbo(_webGL2DefaultUiUbo, _webGL2DefaultUiBytes, 256);
+                BindWebGL2UboSlot(2u, _webGL2DefaultUiUbo);
+                return;
 
-        uint stdSurfIdx = _propertyApply.BlockIndexOf(p, "StandardSurfaceMaterial");
-        if (stdSurfIdx != 0xFFFFFFFFu)
-        {
-            EnsureUbo(ref _webGL2StandardSurfaceUbo, _webGL2StandardSurfaceBytes.Length);
-            PackWebGL2StandardSurfaceBytes(_boundProperties, _boundInstanceProperties, _boundShader);
-            UploadUbo(_webGL2StandardSurfaceUbo, _webGL2StandardSurfaceBytes);
-            _gl.UniformBlockBinding(p.Handle, stdSurfIdx, 2u);
-            _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2StandardSurfaceUbo);
-        }
-        else
-        {
-            uint stdMatIdx = _propertyApply.BlockIndexOf(p, "StandardMaterial");
-            if (stdMatIdx != 0xFFFFFFFFu)
-            {
+            case WebGL2MaterialBlockKind.DefaultText:
+                EnsureUbo(ref _webGL2DefaultUiUbo, _webGL2DefaultUiBytes.Length);
+                PackWebGL2DefaultTextBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+                UploadUbo(_webGL2DefaultUiUbo, _webGL2DefaultUiBytes, 320);
+                BindWebGL2UboSlot(2u, _webGL2DefaultUiUbo);
+                return;
+
+            case WebGL2MaterialBlockKind.Sprite:
+                EnsureUbo(ref _webGL2SpriteUbo, _webGL2SpriteBytes.Length);
+                PackWebGL2SpriteBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+                UploadUbo(_webGL2SpriteUbo, _webGL2SpriteBytes, 64);
+                BindWebGL2UboSlot(2u, _webGL2SpriteUbo);
+                break;
+
+            case WebGL2MaterialBlockKind.StandardSurface:
                 EnsureUbo(ref _webGL2StandardSurfaceUbo, _webGL2StandardSurfaceBytes.Length);
                 PackWebGL2StandardSurfaceBytes(_boundProperties, _boundInstanceProperties, _boundShader);
-                UploadUbo(_webGL2StandardSurfaceUbo, _webGL2StandardSurfaceBytes);
-                _gl.UniformBlockBinding(p.Handle, stdMatIdx, 2u);
-                _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2StandardSurfaceUbo);
-            }
-        }
+                UploadUbo(_webGL2StandardSurfaceUbo, _webGL2StandardSurfaceBytes, 128);
+                BindWebGL2UboSlot(2u, _webGL2StandardSurfaceUbo);
+                break;
 
-        uint stdLightIdx = _propertyApply.BlockIndexOf(p, "StandardLighting");
-        if (stdLightIdx != 0xFFFFFFFFu)
-        {
-            EnsureUbo(ref _webGL2StandardLightingUbo, _webGL2StandardLightingBytes.Length);
-            StandardLightingUniformsData lighting = MaterialUniformPacking.PackStandardLighting();
-            MemoryMarshal.Write(_webGL2StandardLightingBytes.AsSpan(0, 368), in lighting);
-            UploadUbo(_webGL2StandardLightingUbo, _webGL2StandardLightingBytes);
-            _gl.UniformBlockBinding(p.Handle, stdLightIdx, 3u);
-            _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 3u, _webGL2StandardLightingUbo);
-        }
-
-        uint probesIdx = _propertyApply.BlockIndexOf(p, "StandardReflectionProbes");
-        if (probesIdx != 0xFFFFFFFFu)
-        {
-            EnsureUbo(ref _webGL2StandardProbesUbo, _webGL2StandardProbesBytes.Length);
-            StandardReflectionProbesUniformsData probes = MaterialUniformPacking.PackStandardReflectionProbes();
-            MemoryMarshal.Write(_webGL2StandardProbesBytes.AsSpan(0, 112), in probes);
-            UploadUbo(_webGL2StandardProbesUbo, _webGL2StandardProbesBytes);
-            _gl.UniformBlockBinding(p.Handle, probesIdx, 5u);
-            _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 5u, _webGL2StandardProbesUbo);
-        }
-
-        uint cookiesIdx = _propertyApply.BlockIndexOf(p, "StandardLightCookies");
-        if (cookiesIdx != 0xFFFFFFFFu)
-        {
-            EnsureUbo(ref _webGL2StandardCookiesUbo, _webGL2StandardCookiesBytes.Length);
-            StandardLightCookiesUniformsData cookies = MaterialUniformPacking.PackStandardLightCookies();
-            MemoryMarshal.Write(_webGL2StandardCookiesBytes.AsSpan(0, 80), in cookies);
-            UploadUbo(_webGL2StandardCookiesUbo, _webGL2StandardCookiesBytes);
-            _gl.UniformBlockBinding(p.Handle, cookiesIdx, 6u);
-            _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 6u, _webGL2StandardCookiesUbo);
-        }
-
-        uint unlitSurfIdx = _propertyApply.BlockIndexOf(p, "UnlitSurfaceMaterial");
-        if (unlitSurfIdx != 0xFFFFFFFFu)
-        {
-            EnsureUbo(ref _webGL2UnlitSurfaceUbo, _webGL2UnlitSurfaceBytes.Length);
-            PackWebGL2UnlitSurfaceBytes(_boundProperties, _boundInstanceProperties, _boundShader);
-            UploadUbo(_webGL2UnlitSurfaceUbo, _webGL2UnlitSurfaceBytes);
-            _gl.UniformBlockBinding(p.Handle, unlitSurfIdx, 2u);
-            _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2UnlitSurfaceUbo);
-        }
-        else
-        {
-            uint unlitMatIdx = _propertyApply.BlockIndexOf(p, "UnlitMaterial");
-            if (unlitMatIdx != 0xFFFFFFFFu)
-            {
+            case WebGL2MaterialBlockKind.UnlitSurface:
                 EnsureUbo(ref _webGL2UnlitSurfaceUbo, _webGL2UnlitSurfaceBytes.Length);
                 PackWebGL2UnlitSurfaceBytes(_boundProperties, _boundInstanceProperties, _boundShader);
-                UploadUbo(_webGL2UnlitSurfaceUbo, _webGL2UnlitSurfaceBytes);
-                _gl.UniformBlockBinding(p.Handle, unlitMatIdx, 2u);
-                _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2UnlitSurfaceUbo);
+                UploadUbo(_webGL2UnlitSurfaceUbo, _webGL2UnlitSurfaceBytes, 48);
+                BindWebGL2UboSlot(2u, _webGL2UnlitSurfaceUbo);
+                break;
+
+            case WebGL2MaterialBlockKind.Blit:
+                EnsureUbo(ref _webGL2BlitUbo, _webGL2BlitBytes.Length);
+                PackWebGL2BlitBytes(_boundProperties, _boundInstanceProperties);
+                UploadUbo(_webGL2BlitUbo, _webGL2BlitBytes, 16);
+                BindWebGL2UboSlot(2u, _webGL2BlitUbo);
+                break;
+
+            case WebGL2MaterialBlockKind.ScreenEffects:
+                PackWebGL2ScreenEffectsBytes(_boundProperties, _boundInstanceProperties);
+                UploadAuxMatUbo(160);
+                break;
+
+            case WebGL2MaterialBlockKind.Tonemapper:
+                PackWebGL2TonemapperBytes(_boundProperties, _boundInstanceProperties);
+                UploadAuxMatUbo(16);
+                break;
+
+            case WebGL2MaterialBlockKind.SpineFill:
+                PackWebGL2SpineFillBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+                UploadAuxMatUbo(64);
+                break;
+
+            case WebGL2MaterialBlockKind.SpineGhost:
+                PackWebGL2SpineGhostBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+                UploadAuxMatUbo(48);
+                break;
+
+            case WebGL2MaterialBlockKind.SpineTintBlack:
+                PackWebGL2SpineTintBlackBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+                UploadAuxMatUbo(64);
+                break;
+
+            case WebGL2MaterialBlockKind.SpineUI:
+                PackWebGL2SpineUiBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+                UploadAuxMatUbo(144);
+                break;
+
+            case WebGL2MaterialBlockKind.SpriteAdditive:
+                PackWebGL2SpriteAdditiveBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+                UploadAuxMatUbo(48);
+                break;
+
+            case WebGL2MaterialBlockKind.SpriteMask:
+                Array.Clear(_webGL2AuxMatBytes, 0, 16);
+                BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(0, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_AlphaCutoff", 0.5f));
+                UploadAuxMatUbo(16);
+                break;
+
+            case WebGL2MaterialBlockKind.Light2D:
+                PackWebGL2Light2DBytes(_boundProperties, _boundInstanceProperties);
+                UploadAuxMatUbo(48);
+                break;
+
+            case WebGL2MaterialBlockKind.Particle:
+                PackWebGL2ParticleBytes(_boundProperties, _boundInstanceProperties);
+                UploadAuxMatUbo(48);
+                break;
+
+            case WebGL2MaterialBlockKind.BloomThreshold:
+                Array.Clear(_webGL2AuxMatBytes, 0, 16);
+                BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(0, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_Threshold", 1f));
+                BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(4, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_SoftKnee", 0.5f));
+                BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(8, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_BloomClamp", 65472f));
+                BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(12, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_FlipY", 0f));
+                UploadAuxMatUbo(16);
+                break;
+
+            case WebGL2MaterialBlockKind.BloomComposite:
+                Array.Clear(_webGL2AuxMatBytes, 0, 32);
+                BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(0, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_Intensity", 0.5f));
+                BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(4, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_FlipY", 0f));
+                Float4 tint = GetColorProp(_boundProperties, _boundInstanceProperties, "_BloomTint", "_BloomTint", Float4.One);
+                MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(16, 16), in tint);
+                UploadAuxMatUbo(32);
+                break;
+
+            case WebGL2MaterialBlockKind.SpriteRefract2D:
+                PackWebGL2SpriteRefract2DBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+                UploadAuxMatUbo(80);
+                break;
+        }
+
+        if (layout.HasStandardLighting)
+        {
+            EnsureUbo(ref _webGL2StandardLightingUbo, _webGL2StandardLightingBytes.Length);
+            if (_webGL2LightingGlobalsVersion != _glGlobalsVersion)
+            {
+                StandardLightingUniformsData lighting = MaterialUniformPacking.PackStandardLighting();
+                MemoryMarshal.Write(_webGL2StandardLightingBytes.AsSpan(0, 368), in lighting);
+                UploadUbo(_webGL2StandardLightingUbo, _webGL2StandardLightingBytes, 368);
+                _webGL2LightingGlobalsVersion = _glGlobalsVersion;
             }
+            BindWebGL2UboSlot(3u, _webGL2StandardLightingUbo);
         }
 
-        uint spriteIdx = _propertyApply.BlockIndexOf(p, "SpriteMaterial");
-        if (spriteIdx == 0xFFFFFFFFu)
-            spriteIdx = _propertyApply.BlockIndexOf(p, "SpineMaterial");
-        if (spriteIdx != 0xFFFFFFFFu)
+        if (layout.HasStandardProbes)
         {
-            EnsureUbo(ref _webGL2SpriteUbo, _webGL2SpriteBytes.Length);
-            PackWebGL2SpriteBytes(_boundProperties, _boundInstanceProperties, _boundShader);
-            UploadUbo(_webGL2SpriteUbo, _webGL2SpriteBytes);
-            _gl.UniformBlockBinding(p.Handle, spriteIdx, 2u);
-            _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2SpriteUbo);
+            EnsureUbo(ref _webGL2StandardProbesUbo, _webGL2StandardProbesBytes.Length);
+            if (_webGL2ProbesGlobalsVersion != _glGlobalsVersion)
+            {
+                StandardReflectionProbesUniformsData probes = MaterialUniformPacking.PackStandardReflectionProbes();
+                MemoryMarshal.Write(_webGL2StandardProbesBytes.AsSpan(0, 112), in probes);
+                UploadUbo(_webGL2StandardProbesUbo, _webGL2StandardProbesBytes, 112);
+                _webGL2ProbesGlobalsVersion = _glGlobalsVersion;
+            }
+            BindWebGL2UboSlot(5u, _webGL2StandardProbesUbo);
         }
 
-        uint blitIdx = _propertyApply.BlockIndexOf(p, "BlitMaterial");
-        if (blitIdx != 0xFFFFFFFFu)
+        if (layout.HasStandardCookies)
         {
-            EnsureUbo(ref _webGL2BlitUbo, _webGL2BlitBytes.Length);
-            PackWebGL2BlitBytes(_boundProperties, _boundInstanceProperties);
-            UploadUbo(_webGL2BlitUbo, _webGL2BlitBytes);
-            _gl.UniformBlockBinding(p.Handle, blitIdx, 2u);
-            _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2BlitUbo);
+            EnsureUbo(ref _webGL2StandardCookiesUbo, _webGL2StandardCookiesBytes.Length);
+            if (_webGL2CookiesGlobalsVersion != _glGlobalsVersion)
+            {
+                StandardLightCookiesUniformsData cookies = MaterialUniformPacking.PackStandardLightCookies();
+                MemoryMarshal.Write(_webGL2StandardCookiesBytes.AsSpan(0, 80), in cookies);
+                UploadUbo(_webGL2StandardCookiesUbo, _webGL2StandardCookiesBytes, 80);
+                _webGL2CookiesGlobalsVersion = _glGlobalsVersion;
+            }
+            BindWebGL2UboSlot(6u, _webGL2StandardCookiesUbo);
         }
-
-        BindWebGL2AuxMaterialBlocks(p);
 
         // StandardShadows stays zeroed (_ShadowParams0.x = 0 -> shadowFactor = 1.0) on WebGL2 until
         // the GL [-1,1] shadow depth path is unified with the modern [0,1] StandardShadowSampling pass.
-        BindFallbackBlockIfPresent(p, "StandardShadows", 4u);
-    }
-
-    private void BindWebGL2AuxMaterialBlocks(GraphicsProgram p)
-    {
-        uint idx = _propertyApply.BlockIndexOf(p, "ScreenEffectsPS");
-        if (idx != 0xFFFFFFFFu)
+        if (layout.HasStandardShadows)
         {
-            PackWebGL2ScreenEffectsBytes(_boundProperties, _boundInstanceProperties);
-            UploadAuxMatUbo(p, idx, 2u);
-            return;
-        }
-
-        idx = _propertyApply.BlockIndexOf(p, "TonemapperPS");
-        if (idx != 0xFFFFFFFFu)
-        {
-            PackWebGL2TonemapperBytes(_boundProperties, _boundInstanceProperties);
-            UploadAuxMatUbo(p, idx, 2u);
-            return;
-        }
-
-        idx = _propertyApply.BlockIndexOf(p, "SpineFillMaterial");
-        if (idx != 0xFFFFFFFFu)
-        {
-            PackWebGL2SpineFillBytes(_boundProperties, _boundInstanceProperties, _boundShader);
-            UploadAuxMatUbo(p, idx, 2u);
-            return;
-        }
-
-        idx = _propertyApply.BlockIndexOf(p, "SpineGhostMaterial");
-        if (idx != 0xFFFFFFFFu)
-        {
-            PackWebGL2SpineGhostBytes(_boundProperties, _boundInstanceProperties, _boundShader);
-            UploadAuxMatUbo(p, idx, 2u);
-            return;
-        }
-
-        idx = _propertyApply.BlockIndexOf(p, "SpineTintBlackMaterial");
-        if (idx != 0xFFFFFFFFu)
-        {
-            PackWebGL2SpineTintBlackBytes(_boundProperties, _boundInstanceProperties, _boundShader);
-            UploadAuxMatUbo(p, idx, 2u);
-            return;
-        }
-
-        idx = _propertyApply.BlockIndexOf(p, "SpineUIMaterial");
-        if (idx != 0xFFFFFFFFu)
-        {
-            PackWebGL2SpineUiBytes(_boundProperties, _boundInstanceProperties, _boundShader);
-            UploadAuxMatUbo(p, idx, 2u);
-            return;
-        }
-
-        idx = _propertyApply.BlockIndexOf(p, "SpriteAdditiveParams");
-        if (idx != 0xFFFFFFFFu)
-        {
-            PackWebGL2SpriteAdditiveBytes(_boundProperties, _boundInstanceProperties, _boundShader);
-            UploadAuxMatUbo(p, idx, 2u);
-            return;
-        }
-
-        idx = _propertyApply.BlockIndexOf(p, "SpriteMaskParams");
-        if (idx != 0xFFFFFFFFu)
-        {
-            Array.Clear(_webGL2AuxMatBytes);
-            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(0, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_AlphaCutoff", 0.5f));
-            UploadAuxMatUbo(p, idx, 2u);
-            return;
-        }
-
-        idx = _propertyApply.BlockIndexOf(p, "Light2DParams");
-        if (idx != 0xFFFFFFFFu)
-        {
-            PackWebGL2Light2DBytes(_boundProperties, _boundInstanceProperties);
-            UploadAuxMatUbo(p, idx, 2u);
-            return;
-        }
-
-        idx = _propertyApply.BlockIndexOf(p, "ParticleMaterial");
-        if (idx != 0xFFFFFFFFu)
-        {
-            PackWebGL2ParticleBytes(_boundProperties, _boundInstanceProperties);
-            UploadAuxMatUbo(p, idx, 2u);
-            return;
-        }
-
-        idx = _propertyApply.BlockIndexOf(p, "BloomThresholdPS");
-        if (idx != 0xFFFFFFFFu)
-        {
-            Array.Clear(_webGL2AuxMatBytes);
-            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(0, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_Threshold", 1f));
-            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(4, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_SoftKnee", 0.5f));
-            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(8, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_BloomClamp", 65472f));
-            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(12, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_FlipY", 0f));
-            UploadAuxMatUbo(p, idx, 2u);
-            return;
-        }
-
-        idx = _propertyApply.BlockIndexOf(p, "BloomCompositePS");
-        if (idx != 0xFFFFFFFFu)
-        {
-            Array.Clear(_webGL2AuxMatBytes);
-            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(0, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_Intensity", 0.5f));
-            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(4, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_FlipY", 0f));
-            Float4 tint = GetColorProp(_boundProperties, _boundInstanceProperties, "_BloomTint", "_BloomTint", Float4.One);
-            MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(16, 16), in tint);
-            UploadAuxMatUbo(p, idx, 2u);
-            return;
-        }
-
-        idx = _propertyApply.BlockIndexOf(p, "SpriteRefract2DParams");
-        if (idx != 0xFFFFFFFFu)
-        {
-            PackWebGL2SpriteRefract2DBytes(_boundProperties, _boundInstanceProperties, _boundShader);
-            UploadAuxMatUbo(p, idx, 2u);
+            EnsureUbo(ref _webGL2FallbackMatUbo, _webGL2FallbackMatBytes.Length);
+            BindWebGL2UboSlot(4u, _webGL2FallbackMatUbo);
         }
     }
 
-    private void UploadAuxMatUbo(GraphicsProgram p, uint blockIdx, uint bindingPoint)
+    private void UploadAuxMatUbo(int byteCount)
     {
         EnsureUbo(ref _webGL2AuxMatUbo, _webGL2AuxMatBytes.Length);
-        UploadUbo(_webGL2AuxMatUbo, _webGL2AuxMatBytes);
-        _gl.UniformBlockBinding(p.Handle, blockIdx, bindingPoint);
-        _gl.BindBufferBase(BufferTargetARB.UniformBuffer, bindingPoint, _webGL2AuxMatUbo);
-    }
-
-    private bool IsDefaultTextLayout(GraphicsProgram p, uint blockIdx)
-    {
-        if (_webGL2DefaultTextLayoutCache.TryGetValue(p.Handle, out bool cached))
-            return cached;
-        _gl.GetActiveUniformBlock(p.Handle, blockIdx, UniformBlockPName.DataSize, out int dataSize);
-        bool isText = dataSize >= 272;
-        _webGL2DefaultTextLayoutCache[p.Handle] = isText;
-        return isText;
+        UploadUbo(_webGL2AuxMatUbo, _webGL2AuxMatBytes, byteCount);
+        BindWebGL2UboSlot(2u, _webGL2AuxMatUbo);
     }
 
     private float ResolveWebGL2SrgbDecode(string texName, PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
@@ -750,16 +863,6 @@ internal sealed partial class OpenGLCommandExecutor
         BitConverter.TryWriteBytes(_webGL2DefaultUiBytes.AsSpan(224, 4), alphaClip);
     }
 
-    private void BindFallbackBlockIfPresent(GraphicsProgram p, string name, uint bindingPoint)
-    {
-        uint idx = _propertyApply.BlockIndexOf(p, name);
-        if (idx == 0xFFFFFFFFu)
-            return;
-        EnsureUbo(ref _webGL2FallbackMatUbo, _webGL2FallbackMatBytes.Length);
-        _gl.UniformBlockBinding(p.Handle, idx, bindingPoint);
-        _gl.BindBufferBase(BufferTargetARB.UniformBuffer, bindingPoint, _webGL2FallbackMatUbo);
-    }
-
     private static bool HasColorProp(PropertyState? props, string name) =>
         props != null && (props._vectors4.ContainsKey(name) || props._colors.ContainsKey(name));
 
@@ -825,11 +928,11 @@ internal sealed partial class OpenGLCommandExecutor
         _gl.BufferData(BufferTargetARB.UniformBuffer, (nuint)sizeBytes, null, BufferUsageARB.DynamicDraw);
     }
 
-    private unsafe void UploadUbo(uint handle, byte[] data)
+    private unsafe void UploadUbo(uint handle, byte[] data, int byteLength)
     {
         _gl.BindBuffer(BufferTargetARB.UniformBuffer, handle);
         fixed (byte* ptr = data)
-            _gl.BufferSubData(BufferTargetARB.UniformBuffer, 0, (nuint)data.Length, ptr);
+            _gl.BufferSubData(BufferTargetARB.UniformBuffer, 0, (nuint)byteLength, ptr);
     }
 
     private void DisposeWebGL2Ubos()
@@ -845,6 +948,10 @@ internal sealed partial class OpenGLCommandExecutor
         if (_webGL2BlitUbo != 0) { _gl.DeleteBuffer(_webGL2BlitUbo); _webGL2BlitUbo = 0; }
         if (_webGL2AuxMatUbo != 0) { _gl.DeleteBuffer(_webGL2AuxMatUbo); _webGL2AuxMatUbo = 0; }
         if (_webGL2FallbackMatUbo != 0) { _gl.DeleteBuffer(_webGL2FallbackMatUbo); _webGL2FallbackMatUbo = 0; }
-        _webGL2DefaultTextLayoutCache.Clear();
+        _webGL2ProgramLayouts.Clear();
+        Array.Clear(_webGL2BoundUboSlots);
+        _webGL2LightingGlobalsVersion = -1;
+        _webGL2ProbesGlobalsVersion = -1;
+        _webGL2CookiesGlobalsVersion = -1;
     }
 }

@@ -95,6 +95,15 @@ public class MeshRenderable : IRenderable
         _worldToObject = null;
     }
 
+    internal void UpdateDynamicTransform(in Float4x4 transform, ulong shadowCasterVersion, int layerIndex, uint renderingLayerMask)
+    {
+        _transform = transform;
+        _worldToObject = null;
+        _shadowCasterVersion = shadowCasterVersion;
+        _layerIndex = layerIndex;
+        _renderingLayerMask = renderingLayerMask;
+    }
+
     public Float3 GetPosition()
     {
         // Extract position from the transform matrix (4th column)

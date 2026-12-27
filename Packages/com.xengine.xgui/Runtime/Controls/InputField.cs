@@ -172,7 +172,15 @@ public sealed class InputField : Selectable,
     public void ActivateInputField()
     {
         if (!EnabledInHierarchy || !IsInteractable()) return;
-        EventSystem.ForScene(GameObject.Scene)?.SetSelected(GameObject);
+        EventSystem? es = EventSystem.ForScene(GameObject.Scene);
+        if (es == null) return;
+        if (ReferenceEquals(es.Selected, GameObject))
+        {
+            if (!_readOnly)
+                BeginTextInput();
+            return;
+        }
+        es.SetSelected(GameObject);
     }
 
     /// <summary>Programmatically blurs this InputField if it currently holds focus.</summary>
@@ -265,9 +273,15 @@ public sealed class InputField : Selectable,
 
     public override void OnPointerDown(PointerEventData e)
     {
+        bool wasFocused = IsFocused;
         base.OnPointerDown(e);
         if (e.Button != MouseButton.Left || !IsInteractable()) return;
         SetCaret(IndexFromPointer(e), Input.IsShiftPressed);
+        // Re-request the native soft keyboard when tapping an already-focused InputField
+        // (EventSystem.SetSelected is a no-op if Selected did not change, e.g. after dismissing
+        // the WeChat/Douyin keyboard modal or programmatic focus on dialog open).
+        if (wasFocused && !_readOnly)
+            BeginTextInput();
         e.Use();
     }
 

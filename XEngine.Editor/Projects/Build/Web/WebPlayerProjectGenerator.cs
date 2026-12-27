@@ -31,6 +31,7 @@ internal sealed class WebPlayerProjectOptions
     public string DeviceOrientation { get; init; } = "landscape";
     public bool EnableIOSHighPerformanceMode { get; init; } = true;
     public string CdnBaseUrl { get; init; } = string.Empty;
+    public bool EnableSelectiveAot { get; init; } = true;
     public IReadOnlyList<WebManagedAssemblyInput> UserAssemblies { get; init; } = Array.Empty<WebManagedAssemblyInput>();
     public IReadOnlyList<WebManagedTypeRoot> ManagedTypeRoots { get; init; } = Array.Empty<WebManagedTypeRoot>();
 }
@@ -104,9 +105,20 @@ internal static class WebPlayerProjectGenerator
             CopyEmdawnwebgpuPackage(options.RuntimeProjectPath, playerDirectory);
         }
 
+        IReadOnlyList<string> profiledAssemblies = Array.Empty<string>();
+        if (options.EnableSelectiveAot)
+        {
+            string? runtimeDir = Path.GetDirectoryName(typeof(XEngine.Runtime.EngineObject).Assembly.Location);
+            List<string> candidates = WebAotProfileGenerator.CollectCandidateAssemblies(runtimeDir, options.UserAssemblies);
+            WebAotProfileSummary aotSummary = WebAotProfileGenerator.Generate(
+                Path.Combine(playerDirectory, WebAotProfileGenerator.ProfileFileName),
+                candidates);
+            profiledAssemblies = aotSummary.ProfiledAssemblyNames;
+        }
+
         await WriteTextAsync(
                 projectPath,
-                CreateProject(options, assemblyName, simd, wasmEh, linkWebGpu),
+                CreateProject(options, assemblyName, simd, wasmEh, linkWebGpu, profiledAssemblies),
                 cancellationToken)
             .ConfigureAwait(false);
         await WriteTextAsync(
@@ -271,13 +283,47 @@ internal static class WebPlayerProjectGenerator
         string assemblyName,
         bool simd,
         bool wasmEh,
-        bool linkWebGpu)
+        bool linkWebGpu,
+        IReadOnlyList<string> profiledAssemblies)
     {
         string runtimePath = options.RuntimeProjectPath.Replace('\\', '/');
         string simdValue = simd ? "true" : "false";
         string ehValue = wasmEh ? "true" : "false";
+        string aotProps = string.Empty;
+        string aotTarget = string.Empty;
+        if (options.EnableSelectiveAot && profiledAssemblies.Count > 0)
+        {
+            var cond = new StringBuilder();
+            for (int i = 0; i < profiledAssemblies.Count; i++)
+            {
+                if (i > 0) cond.Append(" and ");
+                cond.Append("'%(_XEngineAotCandidates.Filename)' != '");
+                cond.Append(Xml(profiledAssemblies[i]));
+                cond.Append('\'');
+            }
+            aotProps = $"""
+                <RunAOTCompilation Condition="'$(Configuration)' == 'Release' and Exists('$(MSBuildThisFileDirectory){WebAotProfileGenerator.ProfileFileName}')">true</RunAOTCompilation>
+                <WasmStripILAfterAOT>false</WasmStripILAfterAOT>
+                <WasmNativeDebugSymbols>false</WasmNativeDebugSymbols>
+                <WasmNativeStrip>true</WasmNativeStrip>
+                <WasmBitcodeCompileOptimizationFlag>-O2</WasmBitcodeCompileOptimizationFlag>
+                <EmccLinkOptimizationFlag>-Oz</EmccLinkOptimizationFlag>
+                <WasmAotProfilePath Condition="Exists('$(MSBuildThisFileDirectory){WebAotProfileGenerator.ProfileFileName}')">$(MSBuildThisFileDirectory){WebAotProfileGenerator.ProfileFileName}</WasmAotProfilePath>
+            """;
+            aotTarget = $"""
+              <!-- Profile-guided selective AOT: compile only profiled hot engine/game assemblies,
+                   leaving cold BCL/third-party assemblies interpreted to stay well under the 4 MiB
+                   WeChat/Douyin dotnet.native.wasm.br main-package budget. -->
+              <Target Name="_XEngineSelectHotAotAssemblies" BeforeTargets="_WasmAotCompileApp" Condition="'$(_WasmShouldAOT)' == 'true'">
+                <ItemGroup>
+                  <_XEngineAotCandidates Include="@(_WasmAssembliesInternal)" />
+                  <_AOT_InternalForceInterpretAssemblies Include="%(_XEngineAotCandidates.Identity)" Condition="{cond}" />
+                </ItemGroup>
+              </Target>
+            """;
+        }
         const string hostExports =
-            ",--export=xengine_host_register_callbacks,--export=xengine_host_is_ready,--export=xengine_host_tick,--export=xengine_host_pointer,--export=xengine_host_wheel,--export=xengine_host_resize,--export=xengine_host_visibility,--export=xengine_host_memory_warning,--export=xengine_host_safe_area,--export=xengine_host_download_complete,--export=xengine_host_ime_input,--export=xengine_host_alloc,--export=xengine_host_free,--export=xengine_host_dispatch_command,--export=xengine_host_read_package_file,--export=xengine_host_start_download";
+            ",--export=xengine_host_register_callbacks,--export=xengine_host_is_ready,--export=xengine_host_tick,--export=xengine_host_pointer,--export=xengine_host_wheel,--export=xengine_host_resize,--export=xengine_host_visibility,--export=xengine_host_memory_warning,--export=xengine_host_safe_area,--export=xengine_host_download_complete,--export=xengine_host_ime_input,--export=xengine_host_alloc,--export=xengine_host_free,--export=xengine_host_dispatch_command,--export=xengine_host_read_package_file,--export=xengine_host_read_storage_all,--export=xengine_host_start_download";
         string extraFlags = linkWebGpu
             ? $"""
                 <EmccFlags>$(EmccFlags) --use-port=native/emdawnwebgpu_pkg/emdawnwebgpu.port.py:cpp_bindings=false</EmccFlags>
@@ -333,6 +379,7 @@ internal static class WebPlayerProjectGenerator
                 <WasmEnableSIMD>{simdValue}</WasmEnableSIMD>
                 <WasmEnableExceptionHandling>{ehValue}</WasmEnableExceptionHandling>
                 <WasmBuildNative>true</WasmBuildNative>
+                {aotProps}
                 <WasmMainJSPath>wwwroot/main.js</WasmMainJSPath>
                 <!-- .NET wasm-tools freezes the SDK emcc cache. A writable cache is required to
                      compile extra native ports. On Windows it must share the SDK's drive (C:) because
@@ -358,6 +405,7 @@ internal static class WebPlayerProjectGenerator
                 {nativeRefs}
                 {userRefs}
               </ItemGroup>
+              {aotTarget}
               <!-- The WebAssembly SDK compiles runtime.c with wasm_m2n_invoke.g.h but does not
                    list that header as a dependency, so incremental publishes keep a stale
                    interp-to-native table (missing VFFFF etc.). -->

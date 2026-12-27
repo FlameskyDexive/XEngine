@@ -184,6 +184,7 @@ public partial class MeshRenderer : MonoBehaviour
     [System.NonSerialized] private int _dynamicOverrideVersion;
     [System.NonSerialized] private ShadowCastingMode _dynamicShadowCastingMode = ShadowCastingMode.On;
     [System.NonSerialized] private bool _dynamicReceiveShadows = true;
+    [System.NonSerialized] private float _dynamicLodFade;
     [System.NonSerialized] private bool _dynamicCacheComplete;
 
     public override void OnRenderCollect(Camera camera, List<IRenderable> renderables, List<IRenderableLight> lights)
@@ -226,24 +227,63 @@ public partial class MeshRenderer : MonoBehaviour
         Mesh? mesh = Mesh.Res;
         ulong worldVersion = Transform.WorldVersion;
         ulong materialSignature = ComputeDynamicMaterialSignature();
-        bool valid = _dynamicRenderables != null
+        bool baseValid = _dynamicRenderables != null
             && _dynamicCacheComplete
             && ReferenceEquals(_dynamicMesh, mesh)
-            && _dynamicTransformVersion == worldVersion
             && _dynamicMaterialSignature == materialSignature
             && _dynamicLightmapIndex == LightmapIndex
             && _dynamicLightmapScaleOffset == LightmapScaleOffset
             && _dynamicOverrideVersion == _staticOverrideRevision
             && _dynamicShadowCastingMode == ShadowCastingMode
-            && _dynamicReceiveShadows == ReceiveShadows;
+            && _dynamicReceiveShadows == ReceiveShadows
+            && _dynamicLodFade == _lodFade;
+        bool valid = baseValid && _dynamicTransformVersion == worldVersion;
         if (!valid)
         {
+            // Transform-only fast path: when only the object's transform moved and no world-position-dependent
+            // GI (baked lightmap, realtime GI probe volume, or baked light probes) is active, update the cached
+            // MeshRenderable world matrices in place with zero allocations and zero PropertyState churn.
+            Scene? scene = GameObject.Scene;
+            bool transformOnlyFastPath = baseValid
+                && _dynamicRenderables!.Length > 0
+                && LightmapIndex < 0
+                && !GiProbeVolume.Active
+                && !(scene?.ProbeVolume?.HasProbes ?? false);
+            if (transformOnlyFastPath)
+            {
+                Float4x4 world = Transform.LocalToWorldMatrix;
+                ulong shadowVersion = worldVersion + 1UL;
+                int layerIndex = GameObject.LayerIndex;
+                uint renderLayerMask = RenderingLayers.Mask;
+                IRenderable[] existing = _dynamicRenderables!;
+                for (int i = 0; i < existing.Length; i++)
+                {
+                    if (existing[i] is MeshRenderable mr)
+                        mr.UpdateDynamicTransform(in world, shadowVersion, layerIndex, renderLayerMask);
+                }
+                _dynamicTransformVersion = worldVersion;
+                RenderStats.RecordDynamicCollectionCache(false);
+                for (int i = 0; i < existing.Length; i++)
+                    renderables.Add(existing[i]);
+                return true;
+            }
+
             _dynamicBuildScratch ??= new List<IRenderable>(2);
             _dynamicBuildScratch.Clear();
             BuildRenderables(_dynamicBuildScratch);
-            _dynamicRenderables = _dynamicBuildScratch.Count == 0
-                ? Array.Empty<IRenderable>()
-                : _dynamicBuildScratch.ToArray();
+            if (_dynamicBuildScratch.Count == 0)
+            {
+                _dynamicRenderables = Array.Empty<IRenderable>();
+            }
+            else if (_dynamicRenderables != null && _dynamicRenderables.Length == _dynamicBuildScratch.Count)
+            {
+                for (int i = 0; i < _dynamicBuildScratch.Count; i++)
+                    _dynamicRenderables[i] = _dynamicBuildScratch[i];
+            }
+            else
+            {
+                _dynamicRenderables = _dynamicBuildScratch.ToArray();
+            }
             _dynamicMesh = mesh;
             _dynamicTransformVersion = worldVersion;
             _dynamicMaterialSignature = materialSignature;
@@ -252,6 +292,7 @@ public partial class MeshRenderer : MonoBehaviour
             _dynamicOverrideVersion = _staticOverrideRevision;
             _dynamicShadowCastingMode = ShadowCastingMode;
             _dynamicReceiveShadows = ReceiveShadows;
+            _dynamicLodFade = _lodFade;
             // A renderer with no material slots is a stable empty renderer. Treat its empty
             // proxy list as complete so editor Play does not rebuild the same cache every frame.
             // ComputeDynamicMaterialSignature includes the material count, so adding a material

@@ -102,12 +102,13 @@ internal sealed class OpenGLPropertyApply
         _gl.UniformMatrix4(loc, count, false, in data[0].c0.X);
     }
 
-    public void BindUniformBuffer(GraphicsProgram p, string name, GraphicsBuffer buf, uint bindingPoint)
+    public void BindUniformBuffer(GraphicsProgram p, string name, GraphicsBuffer buf, uint bindingPoint, OpenGLCommandExecutor? exec = null)
     {
         uint blockIdx = BlockIndexOf(p, name);
         if (blockIdx == 0xFFFFFFFFu) return; // not found
         _gl.UniformBlockBinding(p.Handle, blockIdx, bindingPoint);
         _gl.BindBufferBase(BufferTargetARB.UniformBuffer, bindingPoint, buf.Handle);
+        exec?.NotifyWebGL2UboSlotBound(bindingPoint, buf.Handle);
     }
 
     // ─────────────────────── PropertyState walking ───────────────────────
@@ -125,7 +126,21 @@ internal sealed class OpenGLPropertyApply
         WalkMatrixArraysNumeric(PropertyState.s_globalMatrixArr, p);
         WalkFloatArrays(PropertyState.s_globalFloatArr, p);
         WalkVec4Arrays(PropertyState.s_globalVector4Arr, p);
-        WalkBuffers(PropertyState.s_globalBuffers, PropertyState.s_globalBufferBindings, p);
+        WalkBuffers(PropertyState.s_globalBuffers, PropertyState.s_globalBufferBindings, p, exec);
+        WalkGlobalTextures(PropertyState.s_globalTextures, p, exec);
+        WalkGlobalTextures3D(PropertyState.s_globalTextures3D, p, exec);
+        WalkGlobalTextures2DArray(PropertyState.s_globalTextures2DArray, p, exec);
+        WalkGlobalTexturesCube(PropertyState.s_globalTexturesCube, p, exec);
+    }
+
+    /// <summary>
+    /// Fast path for WebGL2 Slang programs whose scalar/vector/matrix uniforms live exclusively
+    /// in std140 UBOs: binds only global UBOs and samplers, skipping all 11 scalar/matrix
+    /// ConcurrentDictionary walks and their enumerator allocations.
+    /// </summary>
+    public void ApplyGlobalTexturesAndBuffers(GraphicsProgram p, OpenGLCommandExecutor exec)
+    {
+        WalkBuffers(PropertyState.s_globalBuffers, PropertyState.s_globalBufferBindings, p, exec);
         WalkGlobalTextures(PropertyState.s_globalTextures, p, exec);
         WalkGlobalTextures3D(PropertyState.s_globalTextures3D, p, exec);
         WalkGlobalTextures2DArray(PropertyState.s_globalTextures2DArray, p, exec);
@@ -144,11 +159,28 @@ internal sealed class OpenGLPropertyApply
         WalkMatrixArrays(state._matrixArr, p);
         WalkFloatArrays(state._floatArr, p);
         WalkVec4Arrays(state._vector4Arr, p);
-        WalkBuffers(state._buffers, state._bufferBindings, p);
+        WalkBuffers(state._buffers, state._bufferBindings, p, exec);
         WalkAssetTextures(state, state._textures, TextureType.Texture2D, p, exec, fallbackWhite: true);
         WalkAssetTextures(state, state._textures3D, TextureType.Texture3D, p, exec);
         WalkAssetTextures(state, state._textures2DArray, TextureType.Texture2DArray, p, exec);
         WalkAssetTextures(state, state._texturesCube, TextureType.TextureCubeMap, p, exec);
+    }
+
+    /// <summary>
+    /// Fast path for WebGL2 Slang programs: binds only material/instance UBOs and textures.
+    /// </summary>
+    public void ApplyMaterialTexturesAndBuffers(PropertyState state, GraphicsProgram p, OpenGLCommandExecutor exec)
+    {
+        if (state._buffers.Count > 0)
+            WalkBuffers(state._buffers, state._bufferBindings, p, exec);
+        if (state._textures.Count > 0)
+            WalkAssetTextures(state, state._textures, TextureType.Texture2D, p, exec, fallbackWhite: true);
+        if (state._textures3D.Count > 0)
+            WalkAssetTextures(state, state._textures3D, TextureType.Texture3D, p, exec);
+        if (state._textures2DArray.Count > 0)
+            WalkAssetTextures(state, state._textures2DArray, TextureType.Texture2DArray, p, exec);
+        if (state._texturesCube.Count > 0)
+            WalkAssetTextures(state, state._texturesCube, TextureType.TextureCubeMap, p, exec);
     }
 
     public void ApplyInstance(PropertyState state, GraphicsProgram p, OpenGLCommandExecutor exec)
@@ -240,6 +272,48 @@ internal sealed class OpenGLPropertyApply
                     {
                         if (prop.TextureCubeValue.IsValid())
                             BindTexUniform(p, name, prop.TextureCubeValue.Handle, exec);
+                    }
+                    break;
+            }
+        }
+    }
+
+    /// <summary>WebGL2 Slang fast path: binds only default texture properties that neither the
+    /// material nor globals override (scalar/vector/matrix defaults are packed into UBOs).</summary>
+    public void FillShaderDefaultTextures(Resources.Shader shader, PropertyState? overrides, GraphicsProgram p, OpenGLCommandExecutor exec)
+    {
+        var props = shader.PropertyArray;
+        for (int i = 0; i < props.Length; i++)
+        {
+            var prop = props[i];
+            switch (prop.PropertyType)
+            {
+                case ShaderPropertyType.Texture2D:
+                    if ((overrides == null || !overrides._textures.ContainsKey(prop.Name)) && !PropertyState.s_globalTextures.ContainsKey(prop.Name))
+                    {
+                        if (prop.Texture2DValue.IsValid())
+                            BindTexUniform(p, prop.Name, prop.Texture2DValue.Handle, exec);
+                    }
+                    break;
+                case ShaderPropertyType.Texture3D:
+                    if ((overrides == null || !overrides._textures3D.ContainsKey(prop.Name)) && !PropertyState.s_globalTextures3D.ContainsKey(prop.Name))
+                    {
+                        if (prop.Texture3DValue.IsValid())
+                            BindTexUniform(p, prop.Name, prop.Texture3DValue.Handle, exec);
+                    }
+                    break;
+                case ShaderPropertyType.Texture2DArray:
+                    if ((overrides == null || !overrides._textures2DArray.ContainsKey(prop.Name)) && !PropertyState.s_globalTextures2DArray.ContainsKey(prop.Name))
+                    {
+                        if (prop.Texture2DArrayValue.IsValid())
+                            BindTexUniform(p, prop.Name, prop.Texture2DArrayValue.Handle, exec);
+                    }
+                    break;
+                case ShaderPropertyType.TextureCube:
+                    if ((overrides == null || !overrides._texturesCube.ContainsKey(prop.Name)) && !PropertyState.s_globalTexturesCube.ContainsKey(prop.Name))
+                    {
+                        if (prop.TextureCubeValue.IsValid())
+                            BindTexUniform(p, prop.Name, prop.TextureCubeValue.Handle, exec);
                     }
                     break;
             }
@@ -402,24 +476,24 @@ internal sealed class OpenGLPropertyApply
         }
     }
 
-    private void WalkBuffers(Dictionary<string, GraphicsBuffer> d, Dictionary<string, uint> bindings, GraphicsProgram p)
+    private void WalkBuffers(Dictionary<string, GraphicsBuffer> d, Dictionary<string, uint> bindings, GraphicsProgram p, OpenGLCommandExecutor exec)
     {
         // Indexed buffer bindings belong to the context, not the shared program.
         // Rebind just as GlobalUniforms does; a program value cache cannot dedupe this.
         foreach (var kv in d)
         {
             uint bp = bindings.TryGetValue(kv.Key, out uint b) ? b : 0u;
-            BindUniformBuffer(p, kv.Key, kv.Value, bp);
+            BindUniformBuffer(p, kv.Key, kv.Value, bp, exec);
         }
     }
 
-    private void WalkBuffers(ConcurrentDictionary<string, GraphicsBuffer> d, ConcurrentDictionary<string, uint> bindings, GraphicsProgram p)
+    private void WalkBuffers(ConcurrentDictionary<string, GraphicsBuffer> d, ConcurrentDictionary<string, uint> bindings, GraphicsProgram p, OpenGLCommandExecutor exec)
     {
         if (d.IsEmpty) return;
         foreach (var kv in d)
         {
             uint bp = bindings.TryGetValue(kv.Key, out uint b) ? b : 0u;
-            BindUniformBuffer(p, kv.Key, kv.Value, bp);
+            BindUniformBuffer(p, kv.Key, kv.Value, bp, exec);
         }
     }
 
@@ -447,13 +521,17 @@ internal sealed class OpenGLPropertyApply
         int loc = LocationOf(p, name);
         if (loc < 0) return;
         int slot = exec.AllocateTextureSlot();
-        // Select the new unit before creating/binding, preserving earlier sampler slots.
-        _gl.ActiveTexture((TextureUnit)((uint)TextureUnit.Texture0 + slot));
         if (_whiteFallbackTexture == 0)
+        {
+            _gl.ActiveTexture((TextureUnit)((uint)TextureUnit.Texture0 + slot));
             CreateWhiteFallback();
+            exec.InvalidateTextureUnitCache();
+        }
         else
-            _gl.BindTexture(TextureTarget.Texture2D, _whiteFallbackTexture);
-        _gl.Uniform1(loc, slot);
+        {
+            exec.BindRawTextureToUnit(slot, TextureTarget.Texture2D, _whiteFallbackTexture);
+        }
+        SetSamplerUniformSlotCached(p, loc, slot);
     }
 
     internal void BindUnboundWebGL2CubemapFallback(GraphicsProgram p, OpenGLCommandExecutor exec)
@@ -463,12 +541,17 @@ internal sealed class OpenGLPropertyApply
         if (loc < 0) loc = LocationOf(p, "_SpecCube0");
         if (loc < 0) return;
         int slot = exec.AllocateTextureSlot();
-        _gl.ActiveTexture((TextureUnit)((uint)TextureUnit.Texture0 + slot));
         if (_blackFallbackCubemap == 0)
+        {
+            _gl.ActiveTexture((TextureUnit)((uint)TextureUnit.Texture0 + slot));
             CreateBlackFallbackCubemap();
+            exec.InvalidateTextureUnitCache();
+        }
         else
-            _gl.BindTexture(TextureTarget.TextureCubeMap, _blackFallbackCubemap);
-        _gl.Uniform1(loc, slot);
+        {
+            exec.BindRawTextureToUnit(slot, TextureTarget.TextureCubeMap, _blackFallbackCubemap);
+        }
+        SetSamplerUniformSlotCached(p, loc, slot);
         p.uniformCache.ints.Remove("U_SpecCube0");
         p.uniformCache.ints.Remove("_SpecCube0");
     }
@@ -590,7 +673,7 @@ internal sealed class OpenGLPropertyApply
         if (loc < 0) return;
         int slot = exec.AllocateTextureSlot();
         exec.BindTextureToUnit(slot, tex);
-        _gl.Uniform1(loc, slot);
+        SetSamplerUniformSlotCached(p, loc, slot);
         p.uniformCache.ints.Remove(name);
         if (name is "U_SpecCube0" or "_SpecCube0" or "U_SpecCube0_0" or "_SpecCube0_0")
             BoundSpecCube0 = true;
@@ -598,17 +681,21 @@ internal sealed class OpenGLPropertyApply
 
     internal void SetSamplerSlot(GraphicsProgram p, string name, int slot)
     {
-        // Sampler slot uniforms cannot use the int cache: PrepareDraw resets the
-        // slot counter every draw, so the same uniform may legitimately need a
-        // different slot value next time. A cache hit would skip the Uniform1
-        // update and the shader would sample whatever texture is at the stale
-        // slot. Always write directly.
         int loc = LocationOf(p, name);
         if (loc < 0) return;
-        _gl.Uniform1(loc, slot);
+        SetSamplerUniformSlotCached(p, loc, slot);
         p.uniformCache.ints.Remove(name);
         if (name is "U_SpecCube0" or "_SpecCube0" or "U_SpecCube0_0" or "_SpecCube0_0")
             BoundSpecCube0 = true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void SetSamplerUniformSlotCached(GraphicsProgram p, int loc, int slot)
+    {
+        if (p.samplerSlots.TryGetValue(loc, out int current) && current == slot)
+            return;
+        _gl.Uniform1(loc, slot);
+        p.samplerSlots[loc] = slot;
     }
 
     // ─────────────────────── Uniform location / block index ───────────────────────

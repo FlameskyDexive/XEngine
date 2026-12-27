@@ -157,7 +157,10 @@ public sealed class WebGL2GraphicsDevice : IGraphicsDevice
             lock (_gate)
             {
                 EnsureReady_NoLock();
-                _surface!.MakeCurrent();
+                // BeginFrame already made this single-threaded WebGL2 context current; only
+                // re-assert MakeCurrent for out-of-frame resource commands.
+                if (!_frameBegun)
+                    _surface!.MakeCurrent();
                 (_executor ?? throw new InvalidOperationException(
                     "WebGL2 command execution requires an initialized graphics device."))
                     .Execute(commandBuffer);

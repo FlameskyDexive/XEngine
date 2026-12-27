@@ -5,6 +5,8 @@ Shader "Default/Unlit"
 Variants
 {
     Variant("HAS_UV")
+    Variant("GPU_INSTANCING")
+    Variant("GPU_INSTANCING", "HAS_UV")
     Variant("SKINNED", "HAS_BONEINDICES", "HAS_BONEWEIGHTS")
     Variant("SKINNED", "HAS_BONEINDICES", "HAS_BONEWEIGHTS", "HAS_UV")
 }
@@ -107,6 +109,7 @@ Pass "Unlit"
 	SLANGPROGRAM
 		Vertex
 		{
+			#define XENGINE_STANDARD_INSTANCE_VERTEX
 			#include "XEngineCG"
 
 			// _SurfaceOptions: y alpha clipping, z how the blending mode changes the colour (1
@@ -131,6 +134,7 @@ Pass "Unlit"
 #ifdef HAS_BONEWEIGHTS
 				float4 vertexBoneWeights : BLENDWEIGHT;
 #endif
+				XENGINE_INSTANCE_ATTRIBUTES
 			};
 
 			struct VSOutput
@@ -143,6 +147,7 @@ Pass "Unlit"
 
 			VSOutput main(VSInput input)
 			{
+				XENGINE_SETUP_INSTANCE(input);
 				VSOutput o;
 				float3 objectPos = input.vertexPosition;
 				// Skinned in object space by the bone palette, as the GLSL TransformClip does.
@@ -255,6 +260,7 @@ Pass "UnlitPrepass"
 	SLANGPROGRAM
 		Vertex
 		{
+			#define XENGINE_STANDARD_INSTANCE_VERTEX
 			#include "XEngineCG"
 
 			struct VSInput
@@ -267,6 +273,7 @@ Pass "UnlitPrepass"
 #ifdef HAS_BONEWEIGHTS
 				float4 vertexBoneWeights : BLENDWEIGHT;
 #endif
+				XENGINE_INSTANCE_ATTRIBUTES
 			};
 
 			struct VSOutput
@@ -279,6 +286,7 @@ Pass "UnlitPrepass"
 
 			VSOutput main(VSInput input)
 			{
+				XENGINE_SETUP_INSTANCE(input);
 				VSOutput o;
 				float3 objectPos = input.vertexPosition;
 				float3 objectNormal = input.vertexNormal;

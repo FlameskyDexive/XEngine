@@ -652,6 +652,7 @@ internal static class WebHostTemplates
               m._xengine_host_free(ptr);
           }
         }
+        let imeKeyboardOpen = false;
         function installNativeHostBridge() {
           globalThis.__xengineHostBridge = {
             readPackageFile: function (rel) {
@@ -661,6 +662,31 @@ internal static class WebHostTemplates
                 return fs.readFileSync(rel);
               } catch (_) {
                 return null;
+              }
+            },
+            readAllStorage: function (prefix) {
+              if (typeof {{api}}.getStorageInfoSync !== 'function' || typeof {{api}}.getStorageSync !== 'function')
+                return encodeUtf8Bytes('{}');
+              try {
+                var info = {{api}}.getStorageInfoSync();
+                var keys = (info && info.keys) || [];
+                var out = {};
+                for (var i = 0; i < keys.length; i++) {
+                  var k = keys[i];
+                  if (typeof k !== 'string')
+                    continue;
+                  if (prefix && k.indexOf(prefix) !== 0)
+                    continue;
+                  try {
+                    var v = {{api}}.getStorageSync(k);
+                    if (typeof v === 'string')
+                      out[k] = v;
+                  } catch (_) { /* ignore unreadable key */ }
+                }
+                return encodeUtf8Bytes(JSON.stringify(out));
+              } catch (e) {
+                console.warn('[XEngine] {{label}} readAllStorage failed:', e);
+                return encodeUtf8Bytes('{}');
               }
             },
             startDownload: function (requestId, url, cacheKey) {
@@ -688,8 +714,13 @@ internal static class WebHostTemplates
               if (kind === 'storage.set') {
                 var nl = payload.indexOf('\n');
                 if (nl > 0) {
-                  {{api}}.setStorageSync(payload.slice(0, nl), payload.slice(nl + 1));
-                  return true;
+                  try {
+                    {{api}}.setStorageSync(payload.slice(0, nl), payload.slice(nl + 1));
+                    return true;
+                  } catch (e) {
+                    console.warn('[XEngine] {{label}} setStorageSync failed:', e);
+                    return false;
+                  }
                 }
                 return false;
               }
@@ -724,11 +755,28 @@ internal static class WebHostTemplates
                 return true;
               }
               if (kind === 'ime.show' && typeof {{api}}.showKeyboard === 'function') {
-                {{api}}.showKeyboard({ defaultValue: payload || '', maxLength: 256, multiple: false, confirmHold: false, confirmType: 'done' });
-                return true;
+                try {
+                  {{api}}.showKeyboard({
+                    defaultValue: payload || '',
+                    maxLength: 256,
+                    multiple: false,
+                    confirmHold: false,
+                    confirmType: 'done',
+                    success: function () { imeKeyboardOpen = true; },
+                    fail: function (err) {
+                      imeKeyboardOpen = false;
+                      console.warn('[XEngine] {{label}} showKeyboard failed:', err);
+                    }
+                  });
+                  return true;
+                } catch (e) {
+                  console.warn('[XEngine] {{label}} showKeyboard threw:', e);
+                  return false;
+                }
               }
               if (kind === 'ime.hide' && typeof {{api}}.hideKeyboard === 'function') {
-                {{api}}.hideKeyboard({});
+                imeKeyboardOpen = false;
+                try { {{api}}.hideKeyboard({ fail: function () {} }); } catch (_) {}
                 return true;
               }
               if (kind === 'cache.clear') {
@@ -1117,7 +1165,8 @@ internal static class WebHostTemplates
                 XENGINE_CANVAS_WIDTH: String(canvas.width),
                 XENGINE_CANVAS_HEIGHT: String(canvas.height),
                 XENGINE_MINIGAME_PLATFORM: '{{label}}',
-                XENGINE_CDN_BASE_URL: String(globalThis.__xengineCdnBaseUrl || '')
+                XENGINE_CDN_BASE_URL: String(globalThis.__xengineCdnBaseUrl || ''),
+                XENGINE_PERF_LOG: String(globalThis.__xenginePerfLog || '0')
               },
               disableIntegrityCheck: true,
               globalizationMode: 'invariant'
@@ -1404,11 +1453,13 @@ internal static class WebHostTemplates
         }
         if (typeof {{api}}.onKeyboardConfirm === 'function') {
           {{api}}.onKeyboardConfirm(function (res) {
+            imeKeyboardOpen = false;
             forwardImeInput(res && res.value, true);
           });
         }
         if (typeof {{api}}.onKeyboardComplete === 'function') {
           {{api}}.onKeyboardComplete(function (res) {
+            imeKeyboardOpen = false;
             forwardImeInput(res && res.value, true);
           });
         }

@@ -201,7 +201,7 @@ public abstract class Game
             // Apply the hovered element's requested cursor to the OS window.
             _paper.OnCursorChange += c => Input.SetCursorShape(c);
 
-            _paper.DevTools.Enabled = true;
+            _paper.DevTools.Enabled = Application.IsEditor;
 
             BuiltInAssets.Initialize();
 
@@ -241,8 +241,11 @@ public abstract class Game
                 EndUpdate();
                 _profilerTelemetryPublisher?.TryPublish();
 
-                _captureFrameTimes.Add((System.Diagnostics.Stopwatch.GetTimestamp() - frameStartTicks)
-                    * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+                if (_captureOptions != null)
+                {
+                    _captureFrameTimes.Add((System.Diagnostics.Stopwatch.GetTimestamp() - frameStartTicks)
+                        * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+                }
 
                 if (frameCounter++ % 60 == 0)
                 {
@@ -893,9 +896,11 @@ public abstract class Game
         foreach (char ch in Input.InputString)
             _paper.AddInputCharacter(ch);
 
-        // Handle key states. The KeyCode -> PaperKey mapping is computed once (name-based parse
-        // plus the manual differences); the previous per-frame Enum.GetValues + Enum.TryParse
-        // cost a 123-element array allocation and 123 name-table parses every frame.
+        // Handle key states. On touch/browser hosts with no keyboard activity this frame,
+        // skip the 123-key scan to save ~250 calls per frame.
+        if (Input.Current is Platforms.Browser.BrowserInputHandler browserInput && !browserInput.HasKeyActivityThisFrame)
+            return;
+
         foreach ((KeyCode key, PaperKey paperKey) in s_paperKeyMap)
             HandleKey(key, paperKey);
     }

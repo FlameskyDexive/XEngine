@@ -182,6 +182,27 @@ public sealed class MiniGamePlayerPrefsStore : IPlayerPrefsStore
         return true;
     }
 
+    /// <summary>
+    /// Synchronously loads every persisted <see cref="PlayerPrefs"/> entry from mini-game local
+    /// storage (<c>wx.getStorageInfoSync</c>/<c>wx.getStorageSync</c> or <c>tt.*</c>) before the
+    /// initial scene starts so <c>PlayerPrefs.HasKey</c> and <c>Get*</c> observe existing saves.
+    /// </summary>
+    public int HydrateAllFromHost()
+    {
+        if (!MiniGameHostBridge.TryReadAllStorage(StorageKeyPrefix, out Dictionary<string, string>? stored) || stored == null)
+            return 0;
+
+        int hydrated = 0;
+        foreach (KeyValuePair<string, string> kv in stored)
+        {
+            if (HydrateFromStorage(kv.Key, kv.Value))
+                hydrated++;
+        }
+
+        Debug.Log("[MiniGame] Hydrated " + hydrated.ToString(CultureInfo.InvariantCulture) + " PlayerPrefs entries from local storage.");
+        return hydrated;
+    }
+
     public void ResetForTests()
     {
         lock (_gate)

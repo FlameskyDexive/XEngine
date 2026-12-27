@@ -44,6 +44,7 @@ public class GraphicsProgram : IDisposable
     // Per-program lookup caches walked by backend property binders.
     internal readonly Dictionary<string, int> uniformLocations = [];
     internal readonly Dictionary<string, uint> blockIndices = [];
+    internal readonly Dictionary<int, int> samplerSlots = [];
     internal (string Uniform, string Texture)[] textureSamplingUniforms = [];
 
     public bool IsDisposed { get; protected set; }

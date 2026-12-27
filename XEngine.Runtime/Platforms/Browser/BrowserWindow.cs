@@ -34,6 +34,8 @@ public static class Window
 {
     public static BrowserWindowState InternalWindow { get; } = new();
     public static IWindowSurface? PlatformSurface { get; internal set; }
+    public static double LastUpdateMs { get; private set; }
+    public static double LastRenderMs { get; private set; }
     private static WindowSafeAreaInsets s_safeAreaInsets;
 
     public static event Action? Load;
@@ -122,11 +124,19 @@ public static class Window
 
     internal static void NotifyFrame(float deltaTime)
     {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         Update?.Invoke(deltaTime);
+        long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+        LastUpdateMs = (t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         if (RenderRequested?.Invoke() == false)
+        {
+            LastRenderMs = 0.0;
             return;
+        }
         Render?.Invoke(deltaTime);
         PostRender?.Invoke(deltaTime);
+        long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
+        LastRenderMs = (t2 - t1) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
     }
 
     internal static void NotifyFocus(bool focused)

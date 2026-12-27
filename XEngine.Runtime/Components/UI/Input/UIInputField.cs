@@ -116,6 +116,8 @@ public class UIInputField : Selectable,
     [SerializeIgnore] private bool _placeholderShown = true;
     [SerializeIgnore] private UIImage? _caretImage;
     [SerializeIgnore] private UIImage? _selectionImage;
+    [SerializeIgnore] private ITextInputHandler? _textInputHandler;
+    [SerializeIgnore] private bool _syncingInputState;
 
     private string DisplayText => _isPassword ? new string(_maskChar, _text.Length) : _text;
     private RectTransform Area => _textArea ?? _textComponent?.GameObject.RectTransform ?? GameObject.RectTransform!;
@@ -132,6 +134,15 @@ public class UIInputField : Selectable,
         base.OnEnable();
         ClampCaret();
         UpdateDisplay();
+        RefreshTextInputSubscription();
+        if (IsFocused && !_readOnly) BeginTextInput();
+    }
+
+    public override void OnDisable()
+    {
+        EndTextInput();
+        UnsubscribeTextInput();
+        base.OnDisable();
     }
 
     // Keep the visible text in sync when the field is edited in the inspector (edit mode, where Update
@@ -152,12 +163,14 @@ public class UIInputField : Selectable,
         base.OnSelect();
         if (_selectAllOnFocus) SelectAll();
         ResetBlink();
+        if (!_readOnly) BeginTextInput();
     }
 
     public override void OnDeselect()
     {
         base.OnDeselect();
         _selectionAnchor = _caretPos; // clear selection
+        EndTextInput();
         EndEdit();
     }
 
@@ -180,9 +193,11 @@ public class UIInputField : Selectable,
 
     public override void OnPointerDown(PointerEventData e)
     {
+        bool wasFocused = IsFocused;
         base.OnPointerDown(e);
         if (e.Button != MouseButton.Left || !IsInteractable()) return;
         SetCaret(IndexFromPointer(e), Input.IsShiftPressed);
+        if (wasFocused && !_readOnly) BeginTextInput();
         e.Use();
     }
 
@@ -224,6 +239,7 @@ public class UIInputField : Selectable,
     public override void Update()
     {
         base.Update(); // Selectable tint lerp
+        RefreshTextInputSubscription();
         if (!Application.IsPlaying) return;
 
         // Keep the label in sync every frame so the text shows regardless of how it was set.
@@ -273,7 +289,7 @@ public class UIInputField : Selectable,
 
         // Typed characters come from Input.InputString, which is read non-destructively so Paper and the
         // UI don't fight over the input queue. Control combos and non-printables are ignored.
-        if (!ctrl)
+        if (!ctrl && !(_textInputHandler is ITextInputService { IsTextInputSupported: true }))
         {
             foreach (char ch in Input.InputString)
             {
@@ -281,6 +297,67 @@ public class UIInputField : Selectable,
                 Insert(ch.ToString());
             }
         }
+    }
+
+    private void RefreshTextInputSubscription()
+    {
+        ITextInputHandler? current = Input.Current as ITextInputHandler;
+        if (ReferenceEquals(current, _textInputHandler)) return;
+        UnsubscribeTextInput();
+        if (current != null)
+        {
+            current.OnTextInput += HandleTextInput;
+            _textInputHandler = current;
+        }
+    }
+
+    private void UnsubscribeTextInput()
+    {
+        if (_textInputHandler == null) return;
+        _textInputHandler.OnTextInput -= HandleTextInput;
+        _textInputHandler = null;
+    }
+
+    private void BeginTextInput()
+    {
+        RefreshTextInputSubscription();
+        if (_textInputHandler is not ITextInputService service || !service.IsTextInputSupported) return;
+        service.SetTextInputOptions(TouchScreenKeyboardType.Default, _isPassword);
+        SyncTextInputState();
+        Input.SetTextInputEnabled(true);
+    }
+
+    private void EndTextInput()
+    {
+        if (_textInputHandler is ITextInputService service && service.IsTextInputSupported)
+            Input.SetTextInputEnabled(false);
+    }
+
+    private void SyncTextInputState()
+    {
+        if (_syncingInputState) return;
+        if (_textInputHandler is not ITextInputService service || !service.IsTextInputSupported) return;
+        _syncingInputState = true;
+        try { service.SetTextInputState(_text, SelMin, SelMax - SelMin); }
+        finally { _syncingInputState = false; }
+    }
+
+    private void HandleTextInput(TextInputState state)
+    {
+        if (_syncingInputState || !IsFocused || !state.IsActive) return;
+        if (state.Text == _text) return;
+        if (_readOnly)
+        {
+            SyncTextInputState();
+            return;
+        }
+        _text = Sanitize(state.Text);
+        int start = Math.Clamp(state.SelectionStart, 0, _text.Length);
+        int end = Math.Clamp(state.SelectionStart + Math.Max(0, state.SelectionLength), 0, _text.Length);
+        _selectionAnchor = start;
+        _caretPos = end;
+        OnChanged();
+        SyncTextInputState();
     }
 
     // Fires true on the initial press and again on a repeat cadence while the key is held.

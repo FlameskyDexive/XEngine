@@ -477,9 +477,16 @@ internal sealed partial class OpenGLCommandExecutor
                     string name = (string)objects[ReadU16(stream, ref pos)]!;
                     Float4x4 m = ReadStruct<Float4x4>(stream, ref pos);
                     if (_boundProgram == null) break;
-                    _propertyApply.SetMatrixCached(_boundProgram, name, in m);
                     if (_isWebGL2)
+                    {
                         UpdateWebGL2ObjectMatrix(name, in m);
+                        if (!GetWebGL2ProgramLayout(_boundProgram).HasAnySlangBlock)
+                            _propertyApply.SetMatrixCached(_boundProgram, name, in m);
+                    }
+                    else
+                    {
+                        _propertyApply.SetMatrixCached(_boundProgram, name, in m);
+                    }
                     if (name is not ("xengine_ObjectToWorld" or "xengine_WorldToObject" or "xengine_PrevObjectToWorld"))
                         _hasDirectUniformOverrides = true;
                     break;
@@ -518,7 +525,7 @@ internal sealed partial class OpenGLCommandExecutor
                     var buf = (GraphicsBuffer?)objects[ReadU16(stream, ref pos)];
                     uint binding = ReadU32(stream, ref pos);
                     if (_boundProgram == null || buf == null) break;
-                    _propertyApply.BindUniformBuffer(_boundProgram, name, buf, binding);
+                    _propertyApply.BindUniformBuffer(_boundProgram, name, buf, binding, this);
                     break;
                 }
                 case CommandOpcode.UpdateBuffer:
@@ -541,6 +548,7 @@ internal sealed partial class OpenGLCommandExecutor
                     if (tex != null)
                     {
                         DoUpdateTexture(tex, mip, x, y, w, h, blob);
+                        InvalidateTextureUnitCache();
                         _glTextureUnitStateVersion++;
                     }
                     break;
@@ -551,6 +559,7 @@ internal sealed partial class OpenGLCommandExecutor
                     if (tex != null)
                     {
                         OpenGLTextureOperations.GenerateMipmap(_gl, tex);
+                        InvalidateTextureUnitCache();
                         _glTextureUnitStateVersion++;
                     }
                     break;
@@ -604,6 +613,8 @@ internal sealed partial class OpenGLCommandExecutor
                     var buf = (GraphicsBuffer)objects[ReadU16(stream, ref pos)]!;
                     if (buf.Handle != 0)
                     {
+                        if (_isWebGL2)
+                            InvalidateWebGL2BufferHandle(buf.Handle);
                         _gl.DeleteBuffer(buf.Handle);
                         buf.Handle = 0;
                     }
@@ -613,6 +624,7 @@ internal sealed partial class OpenGLCommandExecutor
                 {
                     var tex = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
                     OpenGLTextureOperations.Create(_gl, tex);
+                    InvalidateTextureUnitCache();
                     _glTextureUnitStateVersion++;
                     break;
                 }
@@ -623,6 +635,7 @@ internal sealed partial class OpenGLCommandExecutor
                     {
                         _gl.DeleteTexture(tex.Handle);
                         tex.Handle = 0;
+                        InvalidateTextureUnitCache();
                         _glTextureUnitStateVersion++;
                     }
                     break;
@@ -636,6 +649,7 @@ internal sealed partial class OpenGLCommandExecutor
                     int border = ReadI32(stream, ref pos);
                     var data = ReadBlob<byte>(stream, ref pos, store);
                     OpenGLTextureOperations.Allocate2D(_gl, tex, -1, mip, w, h, border, data);
+                    InvalidateTextureUnitCache();
                     _glTextureUnitStateVersion++;
                     break;
                 }
@@ -647,6 +661,7 @@ internal sealed partial class OpenGLCommandExecutor
                     uint size = ReadU32(stream, ref pos);
                     var data = ReadBlob<byte>(stream, ref pos, store);
                     OpenGLTextureOperations.Allocate2D(_gl, tex, face, mip, size, size, 0, data);
+                    InvalidateTextureUnitCache();
                     _glTextureUnitStateVersion++;
                     break;
                 }
@@ -659,6 +674,7 @@ internal sealed partial class OpenGLCommandExecutor
                     uint d = ReadU32(stream, ref pos);
                     var data = ReadBlob<byte>(stream, ref pos, store);
                     OpenGLTextureOperations.Allocate3D(_gl, tex, mip, w, h, d, data);
+                    InvalidateTextureUnitCache();
                     _glTextureUnitStateVersion++;
                     break;
                 }
@@ -674,6 +690,7 @@ internal sealed partial class OpenGLCommandExecutor
                     uint d = ReadU32(stream, ref pos);
                     var data = ReadBlob<byte>(stream, ref pos, store);
                     OpenGLTextureOperations.Update3D(_gl, tex, mip, x, y, z, w, h, d, data);
+                    InvalidateTextureUnitCache();
                     _glTextureUnitStateVersion++;
                     break;
                 }
@@ -683,6 +700,7 @@ internal sealed partial class OpenGLCommandExecutor
                     byte axis = ReadU8(stream, ref pos);
                     var mode = (TextureWrap)ReadU8(stream, ref pos);
                     OpenGLTextureOperations.SetWrap(_gl, tex, axis, mode, _isWebGL2);
+                    InvalidateTextureUnitCache();
                     _glTextureUnitStateVersion++;
                     break;
                 }
@@ -692,6 +710,7 @@ internal sealed partial class OpenGLCommandExecutor
                     float mipBias = ReadF32(stream, ref pos);
                     int anisoLevel = ReadI32(stream, ref pos);
                     SetTextureSamplerParameters(texture, mipBias, anisoLevel);
+                    InvalidateTextureUnitCache();
                     _glTextureUnitStateVersion++;
                     break;
                 }
@@ -701,6 +720,7 @@ internal sealed partial class OpenGLCommandExecutor
                     var min = (TextureMin)ReadU8(stream, ref pos);
                     var mag = (TextureMag)ReadU8(stream, ref pos);
                     OpenGLTextureOperations.SetFilters(_gl, tex, min, mag);
+                    InvalidateTextureUnitCache();
                     _glTextureUnitStateVersion++;
                     break;
                 }
@@ -712,7 +732,10 @@ internal sealed partial class OpenGLCommandExecutor
                     // sampler2D + explicit depth comparison; enabling GL_TEXTURE_COMPARE_MODE
                     // on a non-shadow sampler2D triggers GL_INVALID_OPERATION (GLES 3.0 §3.8.13).
                     if (!_isWebGL2)
+                    {
                         OpenGLTextureOperations.SetCompareMode(_gl, tex, enabled);
+                        InvalidateTextureUnitCache();
+                    }
                     _glTextureUnitStateVersion++;
                     break;
                 }
@@ -726,6 +749,7 @@ internal sealed partial class OpenGLCommandExecutor
                         fixed (byte* p = destination)
                             OpenGLTextureOperations.Read(_gl, tex, -1, mip, p, _isWebGL2);
                     }
+                    InvalidateTextureUnitCache();
                     _glTextureUnitStateVersion++;
                     break;
                 }
@@ -740,6 +764,7 @@ internal sealed partial class OpenGLCommandExecutor
                         fixed (byte* p = destination)
                             OpenGLTextureOperations.Read(_gl, tex, face, mip, p, _isWebGL2);
                     }
+                    InvalidateTextureUnitCache();
                     _glTextureUnitStateVersion++;
                     break;
                 }
@@ -749,6 +774,7 @@ internal sealed partial class OpenGLCommandExecutor
                     int mip = ReadI32(stream, ref pos);
                     long raw = ReadStruct<long>(stream, ref pos);
                     unsafe { OpenGLTextureOperations.Read(_gl, tex, -1, mip, (void*)(nint)raw, _isWebGL2); }
+                    InvalidateTextureUnitCache();
                     _glTextureUnitStateVersion++;
                     break;
                 }
@@ -791,6 +817,8 @@ internal sealed partial class OpenGLCommandExecutor
                 case CommandOpcode.DisposeShader:
                 {
                     var program = (GraphicsProgram)objects[ReadU16(stream, ref pos)]!;
+                    if (_isWebGL2)
+                        InvalidateWebGL2ProgramLayout(program.Handle);
                     OpenGLProgramOperations.Delete(_gl, program);
                     break;
                 }
@@ -1065,10 +1093,13 @@ internal sealed partial class OpenGLCommandExecutor
         bool directTexStable = _lastPreparedDirectTexVersion == _directTexVersion
             && _lastPreparedDirectTexCount == _pendingDirectTextures.Count;
 
+        WebGL2ProgramUboLayout webGL2Layout = _isWebGL2 ? GetWebGL2ProgramLayout(_boundProgram) : default;
+        bool webGL2SlangFastPath = _isWebGL2 && webGL2Layout.HasAnySlangBlock;
+
         if (materialStable && instanceStable && directTexStable)
         {
             if (_isWebGL2)
-                BindWebGL2SlangUniformBlocks();
+                BindWebGL2ObjectBlockOnly(in webGL2Layout);
             return;
         }
 
@@ -1081,7 +1112,12 @@ internal sealed partial class OpenGLCommandExecutor
             // re-apply only the instance slice and direct textures starting after material units.
             _texSlotCounter = _lastPreparedMaterialTexSlotEnd;
             if (_boundInstanceProperties != null)
-                _propertyApply.ApplyInstance(_boundInstanceProperties, _boundProgram, this);
+            {
+                if (webGL2SlangFastPath)
+                    _propertyApply.ApplyMaterialTexturesAndBuffers(_boundInstanceProperties, _boundProgram, this);
+                else
+                    _propertyApply.ApplyInstance(_boundInstanceProperties, _boundProgram, this);
+            }
             for (int i = 0; i < _pendingDirectTextures.Count; i++)
             {
                 var (name, tex, _) = _pendingDirectTextures[i];
@@ -1090,12 +1126,13 @@ internal sealed partial class OpenGLCommandExecutor
                 BindTextureToUnit(slot, tex);
                 _propertyApply.SetSamplerSlot(_boundProgram, name, slot);
             }
-            _propertyApply.ApplyTextureSampling(_boundProgram, _boundProperties, _boundShader,
-                _boundInstanceProperties, _pendingDirectTextures);
+            if (_boundProgram.textureSamplingUniforms.Length > 0)
+                _propertyApply.ApplyTextureSampling(_boundProgram, _boundProperties, _boundShader,
+                    _boundInstanceProperties, _pendingDirectTextures);
             if (_isWebGL2)
             {
                 _propertyApply.BindUnboundWebGL2CubemapFallback(_boundProgram, this);
-                BindWebGL2SlangUniformBlocks();
+                BindWebGL2SlangUniformBlocks(in webGL2Layout);
             }
 
             _lastPreparedInstanceProps = _boundInstanceProperties;
@@ -1109,22 +1146,45 @@ internal sealed partial class OpenGLCommandExecutor
         _propertyApply.BoundSpecCube0 = false;
 
         if (globalBuf != null)
-            _propertyApply.BindUniformBuffer(_boundProgram, "GlobalUniforms", globalBuf, 0);
+        {
+            if (webGL2SlangFastPath && webGL2Layout.HasGlobalUniforms)
+                BindWebGL2UboSlot(0u, globalBuf.Handle);
+            else
+                _propertyApply.BindUniformBuffer(_boundProgram, "GlobalUniforms", globalBuf, 0, this);
+        }
         if (_isWebGL2)
-            BindWebGL2SlangUniformBlocks();
+            BindWebGL2SlangUniformBlocks(in webGL2Layout);
 
-        if (_boundShader != null && _boundShader.IsValid())
-            _propertyApply.FillShaderDefaults(_boundShader, _boundProperties, _boundProgram, this);
+        if (webGL2SlangFastPath)
+        {
+            if (_boundShader != null && _boundShader.IsValid())
+                _propertyApply.FillShaderDefaultTextures(_boundShader, _boundProperties, _boundProgram, this);
 
-        _propertyApply.ApplyGlobals(_boundProgram, this);
+            _propertyApply.ApplyGlobalTexturesAndBuffers(_boundProgram, this);
 
-        if (_boundProperties != null)
-            _propertyApply.ApplyMaterial(_boundProperties, _boundProgram, this);
+            if (_boundProperties != null)
+                _propertyApply.ApplyMaterialTexturesAndBuffers(_boundProperties, _boundProgram, this);
+        }
+        else
+        {
+            if (_boundShader != null && _boundShader.IsValid())
+                _propertyApply.FillShaderDefaults(_boundShader, _boundProperties, _boundProgram, this);
+
+            _propertyApply.ApplyGlobals(_boundProgram, this);
+
+            if (_boundProperties != null)
+                _propertyApply.ApplyMaterial(_boundProperties, _boundProgram, this);
+        }
 
         int materialTexSlotEnd = _texSlotCounter;
 
         if (_boundInstanceProperties != null)
-            _propertyApply.ApplyInstance(_boundInstanceProperties, _boundProgram, this);
+        {
+            if (webGL2SlangFastPath)
+                _propertyApply.ApplyMaterialTexturesAndBuffers(_boundInstanceProperties, _boundProgram, this);
+            else
+                _propertyApply.ApplyInstance(_boundInstanceProperties, _boundProgram, this);
+        }
 
         for (int i = 0; i < _pendingDirectTextures.Count; i++)
         {
@@ -1134,8 +1194,9 @@ internal sealed partial class OpenGLCommandExecutor
             BindTextureToUnit(slot, tex);
             _propertyApply.SetSamplerSlot(_boundProgram, name, slot);
         }
-        _propertyApply.ApplyTextureSampling(_boundProgram, _boundProperties, _boundShader,
-            _boundInstanceProperties, _pendingDirectTextures);
+        if (_boundProgram.textureSamplingUniforms.Length > 0)
+            _propertyApply.ApplyTextureSampling(_boundProgram, _boundProperties, _boundShader,
+                _boundInstanceProperties, _pendingDirectTextures);
         if (_isWebGL2)
             _propertyApply.BindUnboundWebGL2CubemapFallback(_boundProgram, this);
 
@@ -1159,14 +1220,45 @@ internal sealed partial class OpenGLCommandExecutor
     // ─────────────────────── Texture slot management ───────────────────────
 
     private int _texSlotCounter;
+    private int _activeTexUnit = -1;
+    private readonly uint[] _boundTexHandles = new uint[32];
+    private readonly TextureTarget[] _boundTexTargets = new TextureTarget[32];
 
     /// <summary>Allocate the next texture unit for a texture binding within a single draw.
     /// Reset to 0 at the start of <see cref="PrepareDraw"/>.</summary>
     internal int AllocateTextureSlot() => _texSlotCounter++;
 
+    internal void InvalidateTextureUnitCache()
+    {
+        _activeTexUnit = -1;
+        Array.Clear(_boundTexHandles);
+    }
+
     internal void BindTextureToUnit(int unit, GraphicsTexture tex)
     {
-        OpenGLTextureOperations.BindToUnit(_gl, unit, tex);
+        BindRawTextureToUnit(unit, OpenGLTextureOperations.GetTarget(tex.Type), tex.Handle);
+    }
+
+    internal void BindRawTextureToUnit(int unit, TextureTarget target, uint handle)
+    {
+        if ((uint)unit < (uint)_boundTexHandles.Length
+            && _boundTexHandles[unit] == handle
+            && _boundTexTargets[unit] == target
+            && handle != 0)
+        {
+            return;
+        }
+        if (_activeTexUnit != unit)
+        {
+            _gl.ActiveTexture((TextureUnit)((uint)TextureUnit.Texture0 + unit));
+            _activeTexUnit = unit;
+        }
+        _gl.BindTexture(target, handle);
+        if ((uint)unit < (uint)_boundTexHandles.Length)
+        {
+            _boundTexHandles[unit] = handle;
+            _boundTexTargets[unit] = target;
+        }
     }
 
     // Debug markers. Compiled out in release builds the per-call overhead

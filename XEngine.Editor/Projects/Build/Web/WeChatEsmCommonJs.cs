@@ -27,6 +27,10 @@ internal static class WeChatEsmCommonJs
         @"^[ \t]*//[#@][ \t]*sourceMappingURL=.*$",
         RegexOptions.Multiline | RegexOptions.CultureInvariant);
 
+    private static readonly Regex s_emscriptenCanvasLookup = new(
+        @"var\s+domElement\s*=\s*specialHTMLTargets\[target\]\s*\|\|\s*(?:\(\s*typeof\s+document\s*!=\s*'undefined'\s*\?\s*document\.querySelector\(target\)\s*:\s*undefined\s*\)|globalThis\.document\?\.querySelector\(target\))\s*;",
+        RegexOptions.CultureInvariant);
+
     internal const string ImportMetaUrlPrefix = "https://xengine.local/";
 
     internal static string ToCommonJs(string source, string importMetaUrl)
@@ -72,15 +76,7 @@ internal static class WeChatEsmCommonJs
         ArgumentNullException.ThrowIfNull(source);
         const string replacement =
             "var domElement = specialHTMLTargets[target] || ((target === '#canvas' || target === 'canvas') ? ((typeof Module !== 'undefined' && Module.canvas) || globalThis.__xengineCanvas || null) : (typeof document != 'undefined' && document.querySelector ? document.querySelector(target) : undefined));";
-        const string needleNet10 =
-            "var domElement = specialHTMLTargets[target] || (typeof document != 'undefined' ? document.querySelector(target) : undefined);";
-        const string needleNet11 =
-            "var domElement = specialHTMLTargets[target] || globalThis.document?.querySelector(target);";
-        if (source.Contains(needleNet10, StringComparison.Ordinal))
-            source = source.Replace(needleNet10, replacement, StringComparison.Ordinal);
-        if (source.Contains(needleNet11, StringComparison.Ordinal))
-            source = source.Replace(needleNet11, replacement, StringComparison.Ordinal);
-        return source;
+        return s_emscriptenCanvasLookup.Replace(source, replacement);
     }
 
     internal static string ImportMetaUrlFor(string packageRelativeFile)

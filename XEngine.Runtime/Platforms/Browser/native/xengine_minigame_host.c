@@ -192,6 +192,40 @@ XENGINE_EXPORT void* xengine_host_read_package_file(const char* rel_path_utf8, i
 #endif
 }
 
+XENGINE_EXPORT void* xengine_host_read_storage_all(const char* prefix_utf8, int* out_length)
+{
+    if (out_length != NULL)
+        *out_length = -1;
+#if defined(__EMSCRIPTEN__)
+    return (void*)EM_ASM_INT({
+        var bridge = globalThis.__xengineHostBridge;
+        if (!bridge || typeof bridge.readAllStorage !== 'function')
+            return 0;
+        var prefix = $0 ? UTF8ToString($0) : '';
+        var buf = bridge.readAllStorage(prefix);
+        if (!buf)
+            return 0;
+        var u8 = buf instanceof ArrayBuffer
+            ? new Uint8Array(buf)
+            : (ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : null);
+        if (!u8)
+            return 0;
+        var len = u8.byteLength | 0;
+        setValue($1, len, 'i32');
+        if (len === 0)
+            return 0;
+        var ptr = _malloc(len);
+        if (!ptr)
+            return 0;
+        HEAPU8.set(u8, ptr);
+        return ptr;
+    }, prefix_utf8, out_length);
+#else
+    (void)prefix_utf8;
+    return NULL;
+#endif
+}
+
 XENGINE_EXPORT int xengine_host_start_download(int request_id, const char* url_utf8, const char* cache_key_utf8)
 {
 #if defined(__EMSCRIPTEN__)

@@ -51,6 +51,13 @@ public sealed class BrowserPlatformHost : IDisposable
     private int _framebufferWidth = 1;
     private int _framebufferHeight = 1;
     private string _canvasSizeSource = "unset";
+    private readonly bool _perfLogEnabled = string.Equals(
+        Environment.GetEnvironmentVariable("XENGINE_PERF_LOG"), "1", StringComparison.Ordinal);
+    private long _perfWindowStartTick;
+    private int _perfWindowFrames;
+    private double _perfTickSumMs;
+    private double _perfUpdateSumMs;
+    private double _perfRenderSumMs;
 
     /// <summary>Last attach backing-store size and how it was resolved (env / native / fallback).</summary>
     public (int Width, int Height, string Source) LastCanvasAttach =>
@@ -147,6 +154,7 @@ public sealed class BrowserPlatformHost : IDisposable
             },
             onSafeArea: UpdateSafeAreaInsets,
             onImeInput: BrowserInputRuntime.Handler.HandleImeInput);
+        MiniGamePlayerPrefsStore.Shared.HydrateAllFromHost();
     }
 
     public void UpdateSafeAreaInsets(int left, int top, int right, int bottom, int viewWidth, int viewHeight)
@@ -334,6 +342,7 @@ public sealed class BrowserPlatformHost : IDisposable
         _resumed = false;
         BrowserInputRuntime.Handler.FocusLost();
         BrowserAudioRuntime.Handler.Suspend();
+        PlayerPrefs.SaveSilently();
         Window.NotifyFocus(false);
     }
 
@@ -523,6 +532,7 @@ public sealed class BrowserPlatformHost : IDisposable
             // Drain single-threaded WASM asset loads within frame budget before scene update.
             AssetLoader.Tick(AssetLoader.DefaultFrameBudgetMilliseconds);
 
+            long tickStart = _perfLogEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             bool frameBegun = false;
             try
             {
@@ -536,11 +546,51 @@ public sealed class BrowserPlatformHost : IDisposable
                     Graphics.EndFrameAndWait();
             }
             Interlocked.Increment(ref _renderedFrames);
+            if (_perfLogEnabled)
+                RecordPerfSample(tickStart);
         }
         finally
         {
             BrowserInputRuntime.Handler.EndFrame();
         }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private void RecordPerfSample(long tickStart)
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (_perfWindowStartTick == 0)
+            _perfWindowStartTick = now;
+
+        _perfWindowFrames++;
+        _perfTickSumMs += (now - tickStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        _perfUpdateSumMs += Window.LastUpdateMs;
+        _perfRenderSumMs += Window.LastRenderMs;
+
+        double windowSeconds = (now - _perfWindowStartTick) / (double)System.Diagnostics.Stopwatch.Frequency;
+        if (windowSeconds < 2.0)
+            return;
+
+        int frames = _perfWindowFrames;
+        double fps = frames / windowSeconds;
+        double avgFrameMs = (windowSeconds * 1000.0) / frames;
+        double avgTickMs = _perfTickSumMs / frames;
+        double avgUpdMs = _perfUpdateSumMs / frames;
+        double avgRenMs = _perfRenderSumMs / frames;
+        RenderStats.Frame stats = RenderStats.Last;
+        long managedMb = GC.GetTotalMemory(false) / (1024 * 1024);
+
+        Debug.Log(
+            $"[WebPerf] fps={fps:F1} frameMs={avgFrameMs:F1} tickMs={avgTickMs:F1} updMs={avgUpdMs:F1} renMs={avgRenMs:F1} " +
+            $"colorMs={stats.ColorPassMs:F1} shadowMs={stats.ShadowPassMs:F1} postMs={stats.PostFxMs:F1} uiMs={stats.UIPassCpuMs:F1} " +
+            $"collectMs={stats.RenderCollectMs:F1} draws={stats.DrawCalls} tris={stats.Triangles} uiDraws={stats.UIDrawCalls} " +
+            $"uiRebuilds={stats.LayoutRebuilds}/{stats.GraphicRebuilds} cbs={stats.CommandBufferSubmissions} memMB={managedMb}");
+
+        _perfWindowStartTick = now;
+        _perfWindowFrames = 0;
+        _perfTickSumMs = 0.0;
+        _perfUpdateSumMs = 0.0;
+        _perfRenderSumMs = 0.0;
     }
 
     public void Dispose()

@@ -53,6 +53,10 @@ public sealed class BrowserInputHandler : IInputHandler, ITouchInputHandler, ITe
     private TextInputState _textInputState = new(string.Empty, string.Empty, 0, 0, false);
     private XEngine.Runtime.UI.TouchScreenKeyboardType _keyboardType;
     private bool _keyboardSecure;
+    private int _heldKeyCount;
+    private bool _keyChangedThisFrame;
+
+    internal bool HasKeyActivityThisFrame => _heldKeyCount > 0 || _keyChangedThisFrame;
 
     public BrowserInputHandler(Func<string>? clipboardGetter = null, Action<string>? clipboardSetter = null)
     {
@@ -271,6 +275,8 @@ public sealed class BrowserInputHandler : IInputHandler, ITouchInputHandler, ITe
             {
                 _keys[index] = true;
                 _keyDown[index] = true;
+                _heldKeyCount++;
+                _keyChangedThisFrame = true;
                 OnKeyEvent?.Invoke(mapped, true);
             }
             if (!string.IsNullOrEmpty(key) && key.Length == 1)
@@ -280,6 +286,8 @@ public sealed class BrowserInputHandler : IInputHandler, ITouchInputHandler, ITe
         {
             _keys[index] = false;
             _keyUp[index] = true;
+            if (_heldKeyCount > 0) _heldKeyCount--;
+            _keyChangedThisFrame = true;
             OnKeyEvent?.Invoke(mapped, false);
         }
 
@@ -349,8 +357,10 @@ public sealed class BrowserInputHandler : IInputHandler, ITouchInputHandler, ITe
                 continue;
             _keys[i] = false;
             _keyUp[i] = true;
+            _keyChangedThisFrame = true;
             OnKeyEvent?.Invoke((KeyCode)i, false);
         }
+        _heldKeyCount = 0;
 
         for (int i = 0; i < _touchCount; i++)
             _touchEnded[i] = true;
@@ -373,6 +383,7 @@ public sealed class BrowserInputHandler : IInputHandler, ITouchInputHandler, ITe
         Array.Clear(_mouseUp);
         Array.Clear(_gamepadButtonDown);
         Array.Clear(_gamepadButtonUp);
+        _keyChangedThisFrame = false;
         _mouseWheelDelta = 0f;
         _previousMousePosition = _mousePosition;
         _inputString = string.Empty;

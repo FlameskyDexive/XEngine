@@ -3,8 +3,10 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 
 using XEngine.Async;
@@ -35,6 +37,7 @@ public static unsafe class MiniGameHostBridge
     private static Func<string, string, bool>? s_commandHandlerOverride;
     private static Func<string, byte[]?>? s_packageReadOverride;
     private static Func<int, string, string, bool>? s_downloadStarterOverride;
+    private static Func<string, Dictionary<string, string>?>? s_readAllStorageOverride;
 
     /// <summary>Raised when the mini-game container fires <c>onMemoryWarning</c>.</summary>
     public static event Action<int>? MemoryWarning;
@@ -136,6 +139,67 @@ public static unsafe class MiniGameHostBridge
             Marshal.Copy(ptr, managed, 0, length);
             data = managed;
             return true;
+        }
+        finally
+        {
+            Native.Free(ptr);
+        }
+#else
+        return false;
+#endif
+    }
+
+    /// <summary>Reads all persisted string key/value entries matching <paramref name="prefix"/> from mini-game local storage.</summary>
+    public static bool TryReadAllStorage(string prefix, out Dictionary<string, string>? entries)
+    {
+        entries = null;
+        string safePrefix = prefix ?? string.Empty;
+
+        if (s_readAllStorageOverride != null)
+        {
+            entries = s_readAllStorageOverride(safePrefix);
+            return entries != null;
+        }
+
+#if XENGINE_WEB
+        byte[] prefixBytes = Encoding.UTF8.GetBytes(safePrefix + '\0');
+        int length = -1;
+        nint ptr;
+        fixed (byte* pPtr = prefixBytes)
+            ptr = Native.ReadStorageAll(pPtr, &length);
+
+        if (length < 0)
+            return false;
+        if (length == 0)
+        {
+            if (ptr != nint.Zero)
+                Native.Free(ptr);
+            entries = new Dictionary<string, string>(StringComparer.Ordinal);
+            return true;
+        }
+        if (ptr == nint.Zero)
+            return false;
+
+        try
+        {
+            var managed = new byte[length];
+            Marshal.Copy(ptr, managed, 0, length);
+            using JsonDocument doc = JsonDocument.Parse(managed);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return false;
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (JsonProperty prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Value.ValueKind == JsonValueKind.String)
+                    result[prop.Name] = prop.Value.GetString() ?? string.Empty;
+            }
+            entries = result;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[MiniGame] Failed to parse local storage snapshot: " + ex.Message);
+            return false;
         }
         finally
         {
@@ -250,11 +314,13 @@ public static unsafe class MiniGameHostBridge
     internal static void ConfigureTestHooks(
         Func<string, string, bool>? commandHandler = null,
         Func<string, byte[]?>? packageRead = null,
-        Func<int, string, string, bool>? downloadStarter = null)
+        Func<int, string, string, bool>? downloadStarter = null,
+        Func<string, Dictionary<string, string>?>? readAllStorage = null)
     {
         s_commandHandlerOverride = commandHandler;
         s_packageReadOverride = packageRead;
         s_downloadStarterOverride = downloadStarter;
+        s_readAllStorageOverride = readAllStorage;
     }
 
     internal static void ResetForTests()
@@ -267,6 +333,7 @@ public static unsafe class MiniGameHostBridge
         s_commandHandlerOverride = null;
         s_packageReadOverride = null;
         s_downloadStarterOverride = null;
+        s_readAllStorageOverride = null;
         MemoryWarning = null;
         ImeInputReceived = null;
         MemoryWarningCount = 0;
@@ -384,6 +451,9 @@ public static unsafe class MiniGameHostBridge
 
         [DllImport(Lib, EntryPoint = "xengine_host_read_package_file")]
         public static extern nint ReadPackageFile(byte* relPathUtf8, int* outLength);
+
+        [DllImport(Lib, EntryPoint = "xengine_host_read_storage_all")]
+        public static extern nint ReadStorageAll(byte* prefixUtf8, int* outLength);
 
         [DllImport(Lib, EntryPoint = "xengine_host_start_download")]
         public static extern int StartDownload(int requestId, byte* urlUtf8, byte* cacheKeyUtf8);
