@@ -36,7 +36,7 @@
   <ItemGroup>
     <None Remove="Assets\xhub.ico" />
     <Resource Include="Assets\xhub.ico" />
-    <AvaloniaResource Include="Assets\Games\**" />
+    <AvaloniaResource Include="Assets\Games\*.jpg;Assets\Games\*.png" />
   </ItemGroup>
 
 </Project>
