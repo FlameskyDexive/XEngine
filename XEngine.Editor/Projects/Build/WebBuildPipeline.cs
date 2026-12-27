@@ -160,7 +160,8 @@ public class WebBuildPipeline : BuildPipeline
                             Path.Combine(layout.RootDirectory, "wechat", "cdn"),
                             Path.Combine(layout.RootDirectory, "cdn-remote"),
                             profile.AssetDeliveryMode,
-                            profile.CdnBaseUrl);
+                            profile.CdnBaseUrl,
+                            aliasDisallowedLocalExtensionsToBin: true);
                     }
                     if (profile.SubTarget != WebSubTarget.WeChat)
                     {
@@ -169,7 +170,8 @@ public class WebBuildPipeline : BuildPipeline
                             Path.Combine(layout.RootDirectory, "douyin", "cdn"),
                             Path.Combine(layout.RootDirectory, "cdn-remote"),
                             profile.AssetDeliveryMode,
-                            profile.CdnBaseUrl);
+                            profile.CdnBaseUrl,
+                            aliasDisallowedLocalExtensionsToBin: true);
                     }
                 }
                 WebPublishPlanner.WriteRuntimeBaseline(layout.RootDirectory);
@@ -219,7 +221,8 @@ public class WebBuildPipeline : BuildPipeline
                         Path.Combine(wechatDirectory, "cdn"),
                         Path.Combine(layout.RootDirectory, "cdn-remote"),
                         profile.AssetDeliveryMode,
-                        profile.CdnBaseUrl);
+                        profile.CdnBaseUrl,
+                        aliasDisallowedLocalExtensionsToBin: true);
                 }
             }
             string douyinDirectory = Path.Combine(layout.RootDirectory, "douyin");
@@ -241,7 +244,8 @@ public class WebBuildPipeline : BuildPipeline
                         Path.Combine(douyinDirectory, "cdn"),
                         Path.Combine(layout.RootDirectory, "cdn-remote"),
                         profile.AssetDeliveryMode,
-                        profile.CdnBaseUrl);
+                        profile.CdnBaseUrl,
+                        aliasDisallowedLocalExtensionsToBin: true);
                 }
             }
             if (stagedAssetPayload != null && profile.SubTarget == WebSubTarget.Browser)
@@ -476,7 +480,18 @@ public class WebBuildPipeline : BuildPipeline
                     includeBuiltInShaders: false,
                     targetBackend: GraphicsBackend.WebGL2,
                     selections: selections);
-                ShaderArtifactBuildPackager.WritePreparedAsCompressedPack(rawShadersDir, shadersDir);
+                // .NET browser-wasm does not ship native libbrotli (BrotliDecoder throws
+                // PlatformNotSupportedException). Write a ZIP/Deflate shaders.xshaderpack so
+                // ShaderPackArchive.OpenProvider selects ZipAssetStreamProvider on Web/MiniGame.
+                if (Directory.Exists(shadersDir))
+                    Directory.Delete(shadersDir, recursive: true);
+                Directory.CreateDirectory(shadersDir);
+                string zipPackPath = Path.Combine(shadersDir, XEngine.Runtime.RHI.Shaders.ShaderPackArchive.DefaultFileName);
+                System.IO.Compression.ZipFile.CreateFromDirectory(
+                    rawShadersDir,
+                    zipPackPath,
+                    System.IO.Compression.CompressionLevel.SmallestSize,
+                    includeBaseDirectory: false);
             }
             finally
             {

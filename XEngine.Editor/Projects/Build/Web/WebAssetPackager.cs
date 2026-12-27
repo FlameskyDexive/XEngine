@@ -31,12 +31,32 @@ internal static class WebAssetPackager
 {
     internal const string CdnManifestFileName = "cdn-manifest.json";
 
+    // Extensions allowed in WeChat/Douyin local code packages without stripping.
+    private static readonly HashSet<string> s_safeLocalExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".bin", ".bytes", ".txt", ".json", ".js", ".wasm", ".br",
+        ".png", ".jpg", ".jpeg", ".gif", ".svg",
+        ".mp3", ".wav", ".m4a", ".mp4", ".ogg",
+        ".ttf", ".otf",
+    };
+
+    internal static string ResolveLocalPackageRelativePath(string relativePath, bool aliasDisallowedToBin)
+    {
+        if (!aliasDisallowedToBin)
+            return relativePath;
+        string ext = Path.GetExtension(relativePath);
+        if (ext.Length > 0 && s_safeLocalExtensions.Contains(ext))
+            return relativePath;
+        return relativePath + ".bin";
+    }
+
     internal static WebAssetDistributionSummary DistributePayload(
         string stagedPayloadDirectory,
         string localSubpackageDirectory,
         string remoteCdnDirectory,
         WebAssetDeliveryMode deliveryMode,
-        string? cdnBaseUrl = null)
+        string? cdnBaseUrl = null,
+        bool aliasDisallowedLocalExtensionsToBin = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stagedPayloadDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(localSubpackageDirectory);
@@ -66,7 +86,8 @@ internal static class WebAssetPackager
             bool placeLocal = ShouldPlaceInLocalSubpackage(relative, deliveryMode);
             if (placeLocal)
             {
-                string dest = Path.Combine(localSubpackageDirectory, relative.Replace('/', Path.DirectorySeparatorChar));
+                string localRelative = ResolveLocalPackageRelativePath(relative, aliasDisallowedLocalExtensionsToBin);
+                string dest = Path.Combine(localSubpackageDirectory, localRelative.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
                 File.Copy(source, dest, overwrite: true);
                 localCount++;

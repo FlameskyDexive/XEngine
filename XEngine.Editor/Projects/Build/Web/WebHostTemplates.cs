@@ -456,6 +456,18 @@ internal static class WebHostTemplates
           installWebAssemblyShim();
           if (typeof globalThis.window === 'undefined')
             globalThis.window = globalThis;
+          if (typeof globalThis.crypto === 'undefined')
+            globalThis.crypto = {};
+          if (typeof globalThis.crypto.subtle !== 'object' || !globalThis.crypto.subtle)
+            globalThis.crypto.subtle = {};
+          if (typeof globalThis.crypto.getRandomValues !== 'function') {
+            globalThis.crypto.getRandomValues = function (arr) {
+              if (!arr) return arr;
+              for (var i = 0; i < arr.length; i++)
+                arr[i] = (Math.random() * 256) | 0;
+              return arr;
+            };
+          }
           if (typeof globalThis.addEventListener !== 'function') {
             globalThis.addEventListener = function () {};
             globalThis.removeEventListener = function () {};
@@ -1062,6 +1074,10 @@ internal static class WebHostTemplates
             .create()
             .then(function (api) {
               globalThis.__xengineDotnet = api;
+              if (api && api.Module) {
+                api.Module.canvas = api.Module.canvas || canvas;
+                globalThis.Module = api.Module;
+              }
               if (typeof api.setModuleImports === 'function') {
                 api.setModuleImports('xengine', {
                   log: function (msg) { console.warn('[XEngine] {{label}} C#', msg); }

@@ -70,17 +70,17 @@ internal static class WeChatEsmCommonJs
     internal static string PatchEmscriptenCanvasLookup(string source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        const string already = "globalThis.__xengineCanvas";
-        if (source.Contains(already, StringComparison.Ordinal))
-            return source;
-
-        const string needle =
-            "var domElement = specialHTMLTargets[target] || (typeof document != 'undefined' ? document.querySelector(target) : undefined);";
         const string replacement =
             "var domElement = specialHTMLTargets[target] || ((target === '#canvas' || target === 'canvas') ? ((typeof Module !== 'undefined' && Module.canvas) || globalThis.__xengineCanvas || null) : (typeof document != 'undefined' && document.querySelector ? document.querySelector(target) : undefined));";
-        return source.Contains(needle, StringComparison.Ordinal)
-            ? source.Replace(needle, replacement, StringComparison.Ordinal)
-            : source;
+        const string needleNet10 =
+            "var domElement = specialHTMLTargets[target] || (typeof document != 'undefined' ? document.querySelector(target) : undefined);";
+        const string needleNet11 =
+            "var domElement = specialHTMLTargets[target] || globalThis.document?.querySelector(target);";
+        if (source.Contains(needleNet10, StringComparison.Ordinal))
+            source = source.Replace(needleNet10, replacement, StringComparison.Ordinal);
+        if (source.Contains(needleNet11, StringComparison.Ordinal))
+            source = source.Replace(needleNet11, replacement, StringComparison.Ordinal);
+        return source;
     }
 
     internal static string ImportMetaUrlFor(string packageRelativeFile)

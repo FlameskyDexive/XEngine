@@ -113,6 +113,7 @@ public static class RuntimeCrashReporter
         sb.AppendLine("Stack:");
         AppendExceptionChain(sb, ex, depth: 0, maxDepth: 8);
 
+#if XENGINE_BACKEND_VULKAN
         try
         {
             string faultSummary = Backends.Vulkan.VulkanGraphicsDevice.LastDeviceFaultSummary;
@@ -131,6 +132,7 @@ public static class RuntimeCrashReporter
             }
         }
         catch { /* diagnostics only */ }
+#endif
 
         File.WriteAllText(textPath, sb.ToString(), new UTF8Encoding(false));
 

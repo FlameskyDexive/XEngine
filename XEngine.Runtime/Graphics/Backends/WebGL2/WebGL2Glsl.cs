@@ -39,8 +39,67 @@ public static class WebGL2Glsl
         RegexOptions.CultureInvariant);
 
     private static readonly Regex s_desktopExtensionLine = new(
-        @"^[ \t]*#[ \t]*extension[ \t]+GL_(?:ARB|NV|AMD|KHR|GOOGLE|EXT_scalar_block_layout|EXT_shader_explicit_arithmetic_types|EXT_nonuniform_qualifier|EXT_samplerless_texture_functions)[A-Za-z0-9_]*[ \t]*:[^\r\n]*\r?\n?",
+        @"^[ \t]*#[ \t]*extension[ \t]+GL_(?:ARB|NV|AMD|KHR|GOOGLE|EXT_scalar_block_layout|EXT_shader_explicit_arithmetic_types|EXT_nonuniform_qualifier|EXT_samplerless_texture_functions|EXT_control_flow_attributes)[A-Za-z0-9_]*[ \t]*:[^\r\n]*\r?\n?",
         RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_controlFlowAttr = new(
+        @"\[\[[ \t]*(?:dont_unroll|unroll|flatten|branch|dont_flatten)[ \t]*\]\][ \t]*",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_fmaCall = new(
+        @"\bfma[ \t]*\(",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_braceArrayInit = new(
+        @"\b((?:const[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\[[ \t]*(\d+)[ \t]*\][ \t]*=[ \t]*\{([^;{}]*)\}[ \t]*;",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_localVarDecl = new(
+        @"\b(uint|float|vec2|uvec2|ivec2|int)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:\[[^\]]*\])?[ \t]*;",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_textureSizeAssign = new(
+        @"\(\(([A-Za-z_][A-Za-z0-9_]*)(?:\[\d+\])?\)[ \t]*=[ \t]*(textureSize[ \t]*\([ \t]*(?:\([A-Za-z0-9_]+\)|[A-Za-z0-9_]+)[ \t]*,[ \t]*[^)]+\)\.[xyzw])\)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_vertOutLayout = new(
+        @"layout[ \t]*\(([^)]*)\)(\s*(?:(?:flat|smooth|centroid|noperspective)\s+)*\bout\b)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_fragInLayout = new(
+        @"layout[ \t]*\(([^)]*)\)(\s*(?:(?:flat|smooth|centroid|noperspective)\s+)*\bin\b)",
+        RegexOptions.CultureInvariant);
+
+    // Slang names vertex outputs `entryPointParam_main_<name>` and fragment inputs `input_<name>`,
+    // relying on layout(location = N) which GLSL ES 3.00 forbids on varyings. Rename both to `xvar_<name>`
+    // so WebGL2 links inter-stage varyings by name.
+    private static readonly Regex s_slangVertVarying = new(
+        @"\bentryPointParam_main_([A-Za-z][A-Za-z0-9_]*)\b",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_slangFragVarying = new(
+        @"\binput_([A-Za-z][A-Za-z0-9_]*)\b",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_bufferLayoutLine = new(
+        @"^[ \t]*layout[ \t]*\([^)]*(?:row_major|column_major)[^)]*\)[ \t]*buffer[ \t]*;[ \t]*\r?\n?",
+        RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_interpBeforeLayout = new(
+        @"\b(flat|smooth|centroid|noperspective)[ \t]+(layout[ \t]*\([^)]*\))",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_separateSamplerDecl = new(
+        @"^[ \t]*uniform[ \t]+sampler(?:Shadow)?[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*;[ \t]*\r?\n?",
+        RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_separateTextureDecl = new(
+        @"\buniform[ \t]+(i|u)?texture(2D|3D|Cube|2DArray)([ \t]+)([A-Za-z_][A-Za-z0-9_]*)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_combinedSamplerCtor = new(
+        @"\b((?:i|u)?sampler(?:2D|3D|Cube|2DArray)(?:Shadow)?)[ \t]*\([ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*,[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*\)",
+        RegexOptions.CultureInvariant);
 
     // GLSL ES 3.00 §4.5.4 gives default precision ONLY to sampler2D and samplerCube in fragment shaders.
     // All other sampler types + int must have an explicit precision qualifier or WebGL2 rejects compilation.
@@ -117,6 +176,16 @@ public static class WebGL2Glsl
     private static string PrepareBrowser(string source, WebGL2GlslStage stage)
     {
         string cleaned = s_desktopExtensionLine.Replace(source, string.Empty);
+        cleaned = s_controlFlowAttr.Replace(cleaned, string.Empty);
+        cleaned = s_bufferLayoutLine.Replace(cleaned, string.Empty);
+        cleaned = s_interpBeforeLayout.Replace(cleaned, "$2 $1");
+        cleaned = StripVaryingLocations(cleaned, stage);
+        cleaned = stage == WebGL2GlslStage.Vertex
+            ? s_slangVertVarying.Replace(cleaned, "xvar_$1")
+            : s_slangFragVarying.Replace(cleaned, "xvar_$1");
+        cleaned = LowerSeparateTexturesAndSamplers(cleaned);
+        cleaned = CastTextureSizeAssignments(cleaned);
+        cleaned = LowerBraceArrayInitializers(cleaned);
         string versioned = ReplaceOrPrependVersion(cleaned, "#version 300 es");
 
         var precisionBlock = new StringBuilder();
@@ -138,6 +207,15 @@ public static class WebGL2Glsl
                 precisionBlock.Append(samplerType);
                 precisionBlock.Append(";\n");
             }
+        }
+
+        // GLSL ES 3.00 has no built-in fma(); emit inline overloads only when used.
+        if (s_fmaCall.IsMatch(versioned))
+        {
+            precisionBlock.Append("float fma(float a, float b, float c) { return a * b + c; }\n");
+            precisionBlock.Append("vec2 fma(vec2 a, vec2 b, vec2 c) { return a * b + c; }\n");
+            precisionBlock.Append("vec3 fma(vec3 a, vec3 b, vec3 c) { return a * b + c; }\n");
+            precisionBlock.Append("vec4 fma(vec4 a, vec4 b, vec4 c) { return a * b + c; }\n");
         }
 
         if (precisionBlock.Length == 0)
@@ -220,16 +298,113 @@ public static class WebGL2Glsl
         return kept.ToString();
     }
 
+    private static string StripVaryingLocations(string source, WebGL2GlslStage stage)
+    {
+        // GLSL ES 3.00 §4.4.1 forbids layout(location = N) on vertex `out` and fragment `in`.
+        Regex target = stage == WebGL2GlslStage.Vertex ? s_vertOutLayout : s_fragInLayout;
+        return target.Replace(source, match =>
+        {
+            string inner = match.Groups[1].Value;
+            string tail = match.Groups[2].Value;
+            string[] parts = inner.Split(',');
+            var kept = new StringBuilder(inner.Length);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string part = parts[i].Trim();
+                if (part.Length == 0 || IsNamedLayoutClause(part, "location"))
+                    continue;
+                if (kept.Length > 0)
+                    kept.Append(", ");
+                kept.Append(part);
+            }
+            return kept.Length > 0 ? $"layout({kept}){tail}" : tail.TrimStart();
+        });
+    }
+
+    private static string CastTextureSizeAssignments(string source)
+    {
+        if (!source.Contains("textureSize", StringComparison.Ordinal))
+            return source;
+
+        var types = new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (Match decl in s_localVarDecl.Matches(source))
+            types[decl.Groups[2].Value] = decl.Groups[1].Value;
+
+        return s_textureSizeAssign.Replace(source, match =>
+        {
+            string varName = match.Groups[1].Value;
+            if (!types.TryGetValue(varName, out string? type))
+                return match.Value;
+            string expr = match.Groups[2].Value;
+            if (type == "uint")
+                return match.Value.Replace(expr, "uint(" + expr + ")", StringComparison.Ordinal);
+            if (type is "float" or "vec2")
+                return match.Value.Replace(expr, "float(" + expr + ")", StringComparison.Ordinal);
+            return match.Value;
+        });
+    }
+
+    private static string LowerBraceArrayInitializers(string source) =>
+        source.Contains("= {", StringComparison.Ordinal)
+            ? s_braceArrayInit.Replace(source, "$1$2 $3[$4] = $2[$4]($5);")
+            : source;
+
+    private static bool IsNamedLayoutClause(string part, string clauseName)
+    {
+        if (!part.StartsWith(clauseName, StringComparison.Ordinal))
+            return false;
+        int equals = part.IndexOf('=');
+        return equals > 0 && part[..equals].Trim().Equals(clauseName, StringComparison.Ordinal);
+    }
+
+    private static string LowerSeparateTexturesAndSamplers(string source)
+    {
+        if (!source.Contains("uniform sampler", StringComparison.Ordinal) &&
+            !source.Contains("uniform texture", StringComparison.Ordinal) &&
+            !source.Contains("uniform itexture", StringComparison.Ordinal) &&
+            !source.Contains("uniform utexture", StringComparison.Ordinal))
+        {
+            return source;
+        }
+
+        System.Collections.Generic.Dictionary<string, string>? shadowSamplerTypes = null;
+        string replacedCtors = s_combinedSamplerCtor.Replace(source, match =>
+        {
+            string samplerType = match.Groups[1].Value;
+            string textureName = match.Groups[2].Value;
+            if (samplerType.EndsWith("Shadow", StringComparison.Ordinal))
+            {
+                shadowSamplerTypes ??= new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal);
+                shadowSamplerTypes[textureName] = samplerType;
+            }
+            return textureName;
+        });
+
+        string withoutSeparateSamplers = s_separateSamplerDecl.Replace(replacedCtors, string.Empty);
+        return s_separateTextureDecl.Replace(withoutSeparateSamplers, match =>
+        {
+            string prefix = match.Groups[1].Value;
+            string dim = match.Groups[2].Value;
+            string ws = match.Groups[3].Value;
+            string name = match.Groups[4].Value;
+            string combinedType = shadowSamplerTypes != null && shadowSamplerTypes.TryGetValue(name, out string? shadowType)
+                ? shadowType
+                : prefix + "sampler" + dim;
+            return "uniform " + combinedType + ws + name;
+        });
+    }
+
     private static bool IsSetOrBindingClause(string part)
     {
         if (part.StartsWith("set", StringComparison.Ordinal) ||
-            part.StartsWith("binding", StringComparison.Ordinal))
+            part.StartsWith("binding", StringComparison.Ordinal) ||
+            part.StartsWith("offset", StringComparison.Ordinal))
         {
             int equals = part.IndexOf('=');
             if (equals <= 0)
                 return false;
             string name = part[..equals].Trim();
-            return name is "set" or "binding";
+            return name is "set" or "binding" or "offset";
         }
 
         return false;

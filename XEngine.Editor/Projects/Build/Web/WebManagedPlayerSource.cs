@@ -300,7 +300,12 @@ internal static class WebManagedPlayerSource
                         {
                             var scene = playerDb.LoadScene(targetSceneGuid);
                             if (scene != null)
+                            {
+                                int objCount = 0;
+                                foreach (var _ in scene.AllObjects) objCount++;
+                                Debug.Log("[Web] Loaded scene " + targetSceneGuid.ToString("D") + " objects=" + objCount);
                                 global::XEngine.Runtime.Resources.Scene.Load(scene);
+                            }
                             else
                                 Debug.LogError("[Web] Failed to load default scene " + targetSceneGuid.ToString("D"));
                         }

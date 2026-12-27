@@ -177,7 +177,22 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
         byte[]? data = _hostReader(prefixed);
         if (data != null)
             return data;
-        return string.IsNullOrEmpty(_rootPrefix) ? null : _hostReader(normalized);
+        // Mini-game code packages filter unknown extensions (e.g. .xenginepak, .xshader, .yaml);
+        // WebAssetPackager stores those under a .bin suffix while preserving logical names.
+        if (!normalized.EndsWith(".bin", StringComparison.OrdinalIgnoreCase))
+        {
+            data = _hostReader(prefixed + ".bin");
+            if (data != null)
+                return data;
+        }
+        if (string.IsNullOrEmpty(_rootPrefix))
+            return null;
+        data = _hostReader(normalized);
+        if (data != null)
+            return data;
+        return normalized.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)
+            ? null
+            : _hostReader(normalized + ".bin");
     }
 
     private void EnsurePackageIndexLoaded()
@@ -217,9 +232,9 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Malformed index should not crash startup; direct OpenRead still works.
+            Debug.LogWarning("[MiniGamePackageFileProvider] Failed to parse " + PackageIndexFileName + ": " + ex.Message);
         }
     }
 }

@@ -570,6 +570,8 @@ internal sealed class OpenGLPropertyApply
     {
         if (p.uniformLocations.TryGetValue(name, out int loc)) return loc;
         loc = _gl.GetUniformLocation(p.Handle, name);
+        if (loc < 0 && !name.EndsWith("_0", StringComparison.Ordinal))
+            loc = _gl.GetUniformLocation(p.Handle, name + "_0");
         p.uniformLocations[name] = loc;
         return loc;
     }
@@ -579,6 +581,12 @@ internal sealed class OpenGLPropertyApply
     {
         if (p.blockIndices.TryGetValue(name, out uint idx)) return idx;
         idx = _gl.GetUniformBlockIndex(p.Handle, name);
+        if (idx == 0xFFFFFFFFu)
+        {
+            idx = _gl.GetUniformBlockIndex(p.Handle, "block_SLANG_ParameterGroup_" + name + "_0");
+            if (idx == 0xFFFFFFFFu && !name.EndsWith("_0", StringComparison.Ordinal))
+                idx = _gl.GetUniformBlockIndex(p.Handle, name + "_0");
+        }
         p.blockIndices[name] = idx;
         return idx;
     }

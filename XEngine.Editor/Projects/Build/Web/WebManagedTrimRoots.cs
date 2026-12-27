@@ -88,7 +88,7 @@ internal static class WebManagedTrimRoots
                 assemblyNames.Add(name);
         }
 
-        var elements = new List<XElement>(assemblyNames.Count);
+        var elements = new List<XElement>(assemblyNames.Count + 1);
         foreach (string name in assemblyNames)
         {
             elements.Add(new XElement(
@@ -96,6 +96,22 @@ internal static class WebManagedTrimRoots
                 new XAttribute("fullname", name),
                 new XAttribute("preserve", "all")));
         }
+
+        // Preserve core Echo-serialized scene/asset types inside XEngine.Runtime without
+        // marking the entire assembly preserve="all" (which would pull desktop MiniAudioNative).
+        elements.Add(new XElement(
+            "assembly",
+            new XAttribute("fullname", "XEngine.Runtime"),
+            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.GameObject"), new XAttribute("preserve", "all")),
+            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.EngineObject"), new XAttribute("preserve", "all")),
+            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.MonoBehaviour"), new XAttribute("preserve", "all")),
+            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.Scene"), new XAttribute("preserve", "all")),
+            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Camera"), new XAttribute("preserve", "all")),
+            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Light"), new XAttribute("preserve", "all")),
+            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.DirectionalLight"), new XAttribute("preserve", "all")),
+            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.MeshRenderer"), new XAttribute("preserve", "all")),
+            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.AudioListener"), new XAttribute("preserve", "all")),
+            new XElement("type", new XAttribute("fullname", "XEngine.Vector.Transform"), new XAttribute("preserve", "all"))));
 
         var document = new XDocument(
             new XDeclaration("1.0", "utf-8", null),

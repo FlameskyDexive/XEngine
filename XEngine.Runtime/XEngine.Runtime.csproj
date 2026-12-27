@@ -369,8 +369,8 @@
                                     Condition="'%(Extension)' == '.bin' Or '%(Extension)' == '.brdf' Or '%(Extension)' == '.obj' Or '%(Extension)' == '.shader' Or '%(Extension)' == '.hlsl' Or '%(Extension)' == '.glsl' Or '%(Extension)' == '.mat' Or '%(Extension)' == '.ttf'" />
     </ItemGroup>
     <PropertyGroup>
-      <_XEngineUseBrotliEmbedded Condition="'$(MSBuildRuntimeType)' == 'Core'">true</_XEngineUseBrotliEmbedded>
-      <_XEngineUseBrotliEmbedded Condition="'$(MSBuildRuntimeType)' != 'Core'">false</_XEngineUseBrotliEmbedded>
+      <_XEngineUseBrotliEmbedded Condition="'$(MSBuildRuntimeType)' == 'Core' AND '$(IsBrowserTarget)' != 'true'">true</_XEngineUseBrotliEmbedded>
+      <_XEngineUseBrotliEmbedded Condition="'$(MSBuildRuntimeType)' != 'Core' OR '$(IsBrowserTarget)' == 'true'">false</_XEngineUseBrotliEmbedded>
     </PropertyGroup>
     <XEngineCompressEmbeddedResource SourceFiles="@(_XEngineCompressibleEmbedded)"
                                      OutputDirectory="$(IntermediateOutputPath)compressed-resources"

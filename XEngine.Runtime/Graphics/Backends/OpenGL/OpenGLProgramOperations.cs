@@ -100,11 +100,7 @@ internal static class OpenGLProgramOperations
         gl.ShaderSource(shader, source);
         gl.CompileShader(shader);
 
-        string info = ReadInfoLog(() =>
-        {
-            gl.GetShaderInfoLog(shader, out string log);
-            return log;
-        });
+        string info = ReadShaderInfoLog(gl, shader);
         gl.GetShader(shader, ShaderParameterName.CompileStatus, out int statusCode);
         if (statusCode != 1)
         {
@@ -118,6 +114,38 @@ internal static class OpenGLProgramOperations
 
         gl.AttachShader(program.Handle, shader);
         gl.DeleteShader(shader);
+    }
+
+    private static unsafe string ReadShaderInfoLog(GL gl, uint shader)
+    {
+        try
+        {
+            gl.GetShaderInfoLog(shader, out string log);
+            if (!string.IsNullOrEmpty(log))
+                return log;
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            // Fall through to manual buffer read below.
+        }
+
+        try
+        {
+            gl.GetShader(shader, ShaderParameterName.InfoLogLength, out int len);
+            if (len <= 0)
+                return string.Empty;
+            int cap = Math.Min(len + 1, 8192);
+            byte[] buf = new byte[cap];
+            fixed (byte* ptr = buf)
+            {
+                gl.GetShaderInfoLog(shader, (uint)cap, out uint written, ptr);
+                return written == 0 ? string.Empty : System.Text.Encoding.UTF8.GetString(buf, 0, (int)Math.Min(written, (uint)cap));
+            }
+        }
+        catch
+        {
+            return string.Empty;
+        }
     }
 
     /// <summary>
