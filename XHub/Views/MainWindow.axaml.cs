@@ -9,10 +9,22 @@ namespace XHub.Views;
 
 public partial class MainWindow : Window
 {
+    private DateTimeOffset _lastVersionRefreshUtc = DateTimeOffset.MinValue;
+
     public MainWindow()
     {
         InitializeComponent();
         Opened += OnWindowOpened;
+        Activated += OnWindowActivated;
+    }
+
+    private void OnWindowActivated(object? sender, EventArgs e)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (now - _lastVersionRefreshUtc < TimeSpan.FromSeconds(2))
+            return;
+        _lastVersionRefreshUtc = now;
+        (DataContext as MainWindowViewModel)?.Projects.RefreshProjectVersions();
     }
 
     private void OnWindowOpened(object? sender, EventArgs e)

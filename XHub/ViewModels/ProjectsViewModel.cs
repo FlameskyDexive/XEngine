@@ -97,9 +97,15 @@ public partial class ProjectsViewModel : ViewModelBase
         foreach (Models.ProjectRecord record in _library.Projects)
         {
             if (!byId.TryGetValue(record.Id, out ProjectItemViewModel? item))
+            {
                 item = new ProjectItemViewModel(record);
+                item.OnPreferredInstallationSelected = (row, installId) =>
+                    _library.SetPreferredInstallation(row.Id, installId);
+            }
             else
+            {
                 item.Refresh(record);
+            }
             _allItems.Add(item);
         }
 
@@ -111,21 +117,83 @@ public partial class ProjectsViewModel : ViewModelBase
 
     /// <summary>
     /// §3.3 匹配提示: re-evaluates every row's installation match (preferred pin → exact
-    /// version) and appends localized hints to unsatisfied rows. Runs on the UI thread.
+    /// version), populates the inline version-switcher ComboBox, and updates red/yellow
+    /// exclamation warning indicators. Runs on the UI thread.
     /// </summary>
     private void RecomputeMatches()
     {
         if (_installations == null) return;
         void Run()
         {
+            List<InstallationRecord> unbroken = GetSortedUnbrokenInstallations();
             foreach (ProjectItemViewModel item in _allItems)
             {
                 InstallationMatch match = _installations.MatchForProject(item.PreferredInstallationId, item.EngineVersionStamp);
-                item.ApplyMatch(match.Kind, match.HintKey);
+                item.ApplyMatchAndOptions(match, unbroken);
             }
         }
         if (Dispatcher.UIThread.CheckAccess()) Run();
         else Dispatcher.UIThread.Post(Run);
+    }
+
+    private List<InstallationRecord> GetSortedUnbrokenInstallations()
+    {
+        var list = new List<InstallationRecord>();
+        if (_installations == null) return list;
+        foreach (InstallationRecord rec in _installations.Installations)
+        {
+            if (!rec.IsBroken)
+                list.Add(rec);
+        }
+        list.Sort((a, b) =>
+        {
+            bool aKnown = EngineVersion.TryParse(a.CanonicalVersion, out EngineVersion? av);
+            bool bKnown = EngineVersion.TryParse(b.CanonicalVersion, out EngineVersion? bv);
+            if (!aKnown && !bKnown) return string.CompareOrdinal(a.Path, b.Path);
+            if (!aKnown) return 1;
+            if (!bKnown) return -1;
+            int cmp = bv!.CompareTo(av); // newest first
+            return cmp != 0 ? cmp : string.CompareOrdinal(a.Path, b.Path);
+        });
+        return list;
+    }
+
+    /// <summary>
+    /// Re-reads <c>ProjectSettings/ProjectVersion.txt</c> for all projects in the background and
+    /// refreshes version warning indicators (called on window focus and after editor sessions).
+    /// </summary>
+    public void RefreshProjectVersions()
+    {
+        List<ProjectItemViewModel> snapshot = new(_allItems);
+        if (snapshot.Count == 0) return;
+        _ = Task.Run(() =>
+        {
+            var results = new List<(ProjectItemViewModel Item, bool Exists, bool Assets, string? Version)>(snapshot.Count);
+            foreach (ProjectItemViewModel item in snapshot)
+            {
+                (bool exists, bool assets, string? version) = Inspect(item.Path);
+                results.Add((item, exists, assets, version));
+            }
+            Dispatcher.UIThread.Post(() =>
+            {
+                foreach ((ProjectItemViewModel item, bool exists, bool assets, string? version) in results)
+                    item.ApplyProbe(exists, assets, version);
+                RecomputeMatches();
+            });
+        });
+    }
+
+    private void RefreshSingleProjectVersion(ProjectItemViewModel item)
+    {
+        _ = Task.Run(() =>
+        {
+            (bool exists, bool assets, string? version) = Inspect(item.Path);
+            Dispatcher.UIThread.Post(() =>
+            {
+                item.ApplyProbe(exists, assets, version);
+                RecomputeMatches();
+            });
+        });
     }
 
     /// <summary>Probes rows that never saw a probe result (new imports, restarts).</summary>
@@ -383,6 +451,7 @@ public partial class ProjectsViewModel : ViewModelBase
                         item.ApplyOpenState(ProjectOpenState.Ready);
                         // §4.4: only the editor's own projectReady updates the recency stamp.
                         _library.MarkOpened(item.Id);
+                        RefreshSingleProjectVersion(item);
                         break;
                     case SessionState.LockConflict:
                         item.ApplyOpenState(ProjectOpenState.Failed, evt?.Code ?? "PROJECT_LOCKED");
@@ -404,6 +473,7 @@ public partial class ProjectsViewModel : ViewModelBase
                             item.ApplyOpenState(ProjectOpenState.Idle);
                         _sessions.Remove(item.Path);
                         watcher!.Dispose();
+                        RefreshSingleProjectVersion(item);
                         break;
                 }
             });

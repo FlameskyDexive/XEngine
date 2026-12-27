@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
@@ -50,13 +51,19 @@ public sealed class XHubUpdateService : IDisposable
 {
     public const string DefaultFeedUrl = ReleaseFeedService.GitHubReleasesUrl;
 
+    private const int MaxAtomTagsForUpdateCheck = 8;
+
     private static readonly Regex WindowsInstallerRegex = new(
         @"^XHubSetup-(?<ver>[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?)-win-x64\.exe$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex AssetHtmlInstallerRegex = new(
+        @"XHubSetup-(?<ver>[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?)-win-x64\.exe",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
-    private readonly string _feedUrl;
+    private readonly string? _feedOverride;
     private readonly string _updatesDir;
     private readonly EngineVersion _currentVersion;
 
@@ -66,9 +73,7 @@ public sealed class XHubUpdateService : IDisposable
         string? updatesDir = null,
         EngineVersion? currentVersion = null)
     {
-        _feedUrl = feedOverride
-            ?? Environment.GetEnvironmentVariable("XHUB_UPDATE_FEED_URL")
-            ?? DefaultFeedUrl;
+        _feedOverride = feedOverride ?? Environment.GetEnvironmentVariable("XHUB_UPDATE_FEED_URL");
         _ownsHttp = http == null;
         _http = http ?? new HttpClient();
         _http.DefaultRequestHeaders.UserAgent.TryParseAdd(
@@ -86,10 +91,84 @@ public sealed class XHubUpdateService : IDisposable
     /// <summary>Checks the release feed for an XHub version newer than <see cref="CurrentVersion"/>.</summary>
     public async Task<XHubUpdateCheckResult> CheckForUpdateAsync(CancellationToken ct = default)
     {
+        if (!string.IsNullOrWhiteSpace(_feedOverride))
+            return await CheckViaJsonApiAsync(_feedOverride, ct);
+
+        // Primary: rate-limit-free releases.atom + expanded_assets/<tag> (no 60 req/hr quota).
+        XHubUpdateCheckResult atomResult = await CheckViaAtomAsync(ct);
+        if (atomResult.Succeeded)
+            return atomResult;
+
+        // Fallback: GitHub REST API.
+        return await CheckViaJsonApiAsync(DefaultFeedUrl, ct);
+    }
+
+    private async Task<XHubUpdateCheckResult> CheckViaAtomAsync(CancellationToken ct)
+    {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, _feedUrl);
-            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+            using HttpRequestMessage atomRequest = GitHubReleaseFeed.CreateGet(
+                GitHubReleaseFeed.ReleasesAtomUrl, accept: "application/atom+xml, application/xml, text/xml");
+            using HttpResponseMessage atomResponse = await _http.SendAsync(atomRequest, ct);
+            if (!atomResponse.IsSuccessStatusCode)
+            {
+                string msg = $"HTTP {(int)atomResponse.StatusCode}";
+                HubLog.Warning($"XHub update Atom check failed: {msg}");
+                return new XHubUpdateCheckResult(false, null, msg);
+            }
+
+            string atomXml = await atomResponse.Content.ReadAsStringAsync(ct);
+            IReadOnlyList<ReleaseTagInfo> tags = GitHubReleaseFeed.ParseAtomFeed(atomXml, MaxAtomTagsForUpdateCheck);
+            if (tags.Count == 0)
+                return new XHubUpdateCheckResult(false, null, "Empty release feed");
+
+            XHubUpdateInfo? best = null;
+            EngineVersion? bestVersion = null;
+            bool inspectedAny = false;
+
+            foreach (ReleaseTagInfo tagInfo in tags)
+            {
+                using HttpRequestMessage assetsRequest = GitHubReleaseFeed.CreateGet(
+                    GitHubReleaseFeed.ExpandedAssetsUrlForTag(tagInfo.Tag), accept: "text/html");
+                using HttpResponseMessage assetsResponse = await _http.SendAsync(assetsRequest, ct);
+                if (!assetsResponse.IsSuccessStatusCode)
+                    continue;
+
+                inspectedAny = true;
+                string html = await assetsResponse.Content.ReadAsStringAsync(ct);
+                XHubUpdateInfo? candidate = ParseLatestUpdateFromAssetHtml(
+                    html, tagInfo.Tag, tagInfo.UpdatedUtc, _currentVersion);
+                if (candidate == null)
+                    continue;
+
+                if (EngineVersion.TryParse(candidate.CanonicalVersion, out EngineVersion candidateVer)
+                    && (bestVersion == null || candidateVer.CompareTo(bestVersion) > 0))
+                {
+                    bestVersion = candidateVer;
+                    best = candidate;
+                }
+            }
+
+            return inspectedAny
+                ? new XHubUpdateCheckResult(true, best)
+                : new XHubUpdateCheckResult(false, null, "Could not inspect release assets");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return new XHubUpdateCheckResult(false, null, "Canceled");
+        }
+        catch (Exception ex)
+        {
+            HubLog.Warning($"XHub update Atom check failed: {ex.Message}");
+            return new XHubUpdateCheckResult(false, null, ex.Message);
+        }
+    }
+
+    private async Task<XHubUpdateCheckResult> CheckViaJsonApiAsync(string url, CancellationToken ct)
+    {
+        try
+        {
+            using HttpRequestMessage request = GitHubReleaseFeed.CreateGet(url, accept: "application/vnd.github+json");
             using HttpResponseMessage response = await _http.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode)
             {
@@ -111,6 +190,52 @@ public sealed class XHubUpdateService : IDisposable
             HubLog.Warning($"XHub update check failed: {ex.Message}");
             return new XHubUpdateCheckResult(false, null, ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Extracts the highest semantic <c>XHubSetup-*-win-x64.exe</c> strictly newer than
+    /// <paramref name="currentVersion"/> from GitHub's <c>expanded_assets/&lt;tag&gt;</c> HTML fragment.
+    /// </summary>
+    internal static XHubUpdateInfo? ParseLatestUpdateFromAssetHtml(
+        string html, string tag, DateTime publishedAtUtc, EngineVersion currentVersion)
+    {
+        if (string.IsNullOrWhiteSpace(html) || string.IsNullOrWhiteSpace(tag))
+            return null;
+
+        XHubUpdateInfo? best = null;
+        EngineVersion? bestVersion = null;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (Match match in AssetHtmlInstallerRegex.Matches(html))
+        {
+            string assetName = match.Value;
+            if (!seen.Add(assetName))
+                continue;
+
+            string rawVersion = match.Groups["ver"].Value;
+            if (!EngineVersion.TryParse(rawVersion, out EngineVersion candidateVersion))
+                continue;
+
+            if (candidateVersion.CompareTo(currentVersion) <= 0)
+                continue;
+
+            if (bestVersion != null && candidateVersion.CompareTo(bestVersion) <= 0)
+                continue;
+
+            bestVersion = candidateVersion;
+            best = new XHubUpdateInfo(
+                Version: rawVersion,
+                CanonicalVersion: candidateVersion.Canonical,
+                DisplayVersion: $"XHub {candidateVersion.Canonical}",
+                DownloadUrl: GitHubReleaseFeed.AssetDownloadUrl(tag, assetName),
+                Size: 0,
+                AssetName: assetName,
+                NotesUrl: GitHubReleaseFeed.ReleasePageUrl(tag),
+                PublishedAtUtc: publishedAtUtc,
+                Sha256: "");
+        }
+
+        return best;
     }
 
     /// <summary>
