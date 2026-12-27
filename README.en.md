@@ -1,0 +1,70 @@
+<div align="center">
+
+<img src="docs/readme/logo.png" width="128" alt="XEngine logo" />
+
+# XEngine
+
+**An AI-native 2D/3D game engine written in pure C# on .NET 11.**
+
+[简体中文](README.md) · **English**
+
+[![Release](https://img.shields.io/badge/release-V1.2.5f1-blue?style=flat-square)](#-project-status)
+[![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
+[![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
+[![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
+[![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20D3D11%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-graphics--rendering)
+
+🎉 **V1.2.5f1 (XHub 0.1.5) — officially open source under MIT, with accepted WeChat / Douyin mini-game pipelines and XHub self-update & Game Library.**
+
+</div>
+
+---
+
+### 📱 WeChat / Douyin Mini-Game Demos
+
+| WeChat Mini Game | Douyin Mini Game |
+|:-:|:-:|
+| <img src="docs/readme/minigame-wechat.gif" width="100%" alt="XEngine WeChat mini-game demo" /> | <img src="docs/readme/minigame-douyin.gif" width="100%" alt="XEngine Douyin mini-game demo" /> |
+| WebGL2 rendering, 4-stage loading screen, AssetBundle subpackages & local save | Subpackage discovery, concurrency retry, DPR clamp, soft keyboard & WebGL2 rendering |
+
+---
+
+<img src="docs/readme/editor-overview.gif" width="100%" alt="XEngine Editor — Vulkan backend, 2D action project with Spine 3.8 skeletal animation and virtual controls" />
+
+<div align="center"><sub>XEngine Editor · Vulkan backend · 2D action project with Spine 3.8 skeletal animation and virtual controls</sub></div>
+
+<img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="A full-scale 3D level open in the XEngine editor" />
+
+<div align="center"><sub>A full-scale 3D level open in the editor over Vulkan: real-time GI, terrain, vegetation and LODs, with per-object Inspector authoring.</sub></div>
+
+<img src="docs/readme/render-alignment.png" width="100%" alt="Ground materials before and after the rendering alignment pass" />
+
+<div align="center"><sub>Rendering alignment audit: ground materials before vs after the fix, in D3D12 Full and Scene-view preview — pixel-level audits keep the Standard Render Pipeline honest.</sub></div>
+
+---
+
+## 🎮 What is XEngine
+
+XEngine is an **open source, MIT-licensed real-time 2D/3D engine** — runtime, editor and toolchain —
+written entirely in modern C# on .NET 11 / CoreCLR. See **[README.md](README.md)** for the full Chinese documentation and **[docs/features.md](docs/features.md)** for the module inventory.
+
+## 🌍 Platform support
+
+| Platform | Status | Notes |
+|---|---|---|
+| **Windows** | ✅ Shipping | `.exe` installer and `.zip`; editor and player (D3D12 / D3D11 / Vulkan / OpenGL; `wgpu_native` ships on `win-x64`) |
+| **Linux** | ✅ Shipping | Editor `.zip` and player (Vulkan / OpenGL); `linux-arm64` omits FFmpeg |
+| **macOS** | ✅ Shipping | Editor `.app.zip` (unsigned — clear Gatekeeper quarantine on first launch); player & Metal backend in bring-up |
+| **Android** | ✅ Shipping | Prebuilt Runtime payloads (`ExportProject` + direct APK / AAB, CoreCLR & NativeAOT) and `--build-and-run` with Vulkan |
+| **WeChat / Douyin mini games** | ✅ Accepted | M1–M8 architecture and DevTools/recording acceptance: WebGL2 lighting & instancing, soft keyboard & saves, 4-tier AssetBundle subpackages, LRU cache, ASTC/ETC2 negotiation, Tier 1/2 quick-game RPK support |
+| **HarmonyOS** | 🔧 In progress | Vulkan RHI baseline, NAPI host, Hvigor project generation, .NET 11 NativeAOT pipeline |
+| **iOS** | 🔧 In progress | Build pipeline skeleton in place; blocked on Metal backend |
+| **WASM (standalone)** | ⬜ Planned | Depends on WebGPU backend |
+
+## 📌 Project status
+
+**V1.2.5f1 (XHub 0.1.5) — MIT open source release.** Includes runtime, editor, D3D11 fallback & hardware ray tracing pipeline, WeChat/Douyin mini-games (M1–M8), crash reporting, and XHub 0.1.5 (Game Library, rate-limit-free release feed, self-update badge, and Unity Hub-style per-project version switcher).
+
+## 📜 License
+
+XEngine is distributed under the **MIT License** — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

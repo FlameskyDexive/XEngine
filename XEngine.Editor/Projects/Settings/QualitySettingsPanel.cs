@@ -29,8 +29,12 @@ public sealed class QualitySettingsPanel : ProjectSettingsBase
     /// <summary>Pipeline override for the Full tier (play mode / player). Empty = Graphics default.</summary>
     public AssetRef<StandardRenderPipelineAsset> FullPipeline;
 
+    /// <summary>Global anisotropic texture filtering policy (Unity AnisotropicFiltering parity).</summary>
+    public QualitySettings.AnisotropicFilteringMode AnisotropicFiltering = QualitySettings.AnisotropicFilteringMode.Enable;
+
     public override void Apply()
     {
+        QualitySettings.AnisotropicFiltering = AnisotropicFiltering;
         QualitySettings.SetPipelineOverride(QualitySettings.QualityTier.Preview, Resolve(PreviewPipeline));
         QualitySettings.SetPipelineOverride(QualitySettings.QualityTier.Full, Resolve(FullPipeline));
 
@@ -43,6 +47,7 @@ public sealed class QualitySettingsPanel : ProjectSettingsBase
     {
         PreviewPipeline = default;
         FullPipeline = default;
+        AnisotropicFiltering = QualitySettings.AnisotropicFilteringMode.Enable;
     }
 
     public override void OnGUI(Paper paper, float width)
@@ -53,6 +58,13 @@ public sealed class QualitySettingsPanel : ProjectSettingsBase
             () => PreviewPipeline, value => PreviewPipeline = value);
         DrawTierPipeline(paper, "quality_full", XEngine.Rosetta.Loc.Get("settings.quality.full_tier"),
             () => FullPipeline, value => FullPipeline = value);
+        EditorGUI.SettingsRow(paper, "quality_aniso", "Anisotropic Textures", () =>
+            Origami.EnumDropdown(paper, "quality_aniso_v", AnisotropicFiltering, value =>
+            {
+                AnisotropicFiltering = value;
+                EditorRegistries.SaveSettings();
+                Apply();
+            }).Show());
         var active = BuildProfileRegistry.GetActive(EditorRegistries.GetSettings<BuildSettings>());
         var reference = FullPipeline;
         if (active != null)

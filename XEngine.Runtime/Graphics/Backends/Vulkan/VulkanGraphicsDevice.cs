@@ -5220,6 +5220,7 @@ internal sealed class VkImageResource
     public TextureMag MagFilter = TextureMag.Linear;
     public float MipBias;
     public int AnisoLevel; // Zero retains the legacy backend default.
+    public Rendering.QualitySettings.AnisotropicFilteringMode SamplerAnisoMode = Rendering.QualitySettings.AnisotropicFilteringMode.Enable;
 
     public VkImageResource CloneForRetirement() => new()
     {
@@ -5246,6 +5247,7 @@ internal sealed class VkImageResource
         MagFilter = MagFilter,
         MipBias = MipBias,
         AnisoLevel = AnisoLevel,
+        SamplerAnisoMode = SamplerAnisoMode,
     };
 }
 

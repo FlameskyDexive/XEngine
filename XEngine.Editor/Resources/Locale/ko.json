@@ -168,6 +168,7 @@
   "menu.edit.save_layout": "레이아웃 저장",
   "menu.edit.preferences": "환경설정...",
   "menu.assets": "에셋",
+  "menu.assets.export_package": "패키지 내보내기...",
   "menu.assets.import_package": "패키지 가져오기...",
   "menu.assets.create_folder": "폴더 만들기",
   "menu.assets.create_shader": "셰이더 만들기",

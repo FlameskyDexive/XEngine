@@ -4,11 +4,12 @@
              xmlns:vm="clr-namespace:XHub.ViewModels"
              x:Class="XHub.Views.InstallationsPage"
              x:DataType="vm:InstallationsViewModel">
-  <Grid RowDefinitions="Auto,Auto,Auto,*,Auto,Auto">
+  <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,*">
 
     <!-- Toolbar -->
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,0,0,12">
       <Button Command="{Binding RefreshInstallableCommand}"
+              IsEnabled="{Binding CanRefreshInstallable}"
               Content="{ReflectionBinding [installations.refreshFeed], Source={x:Static loc:Loc.Instance}}" />
       <Button Command="{Binding RescanCommand}"
               Content="{ReflectionBinding [installations.scan], Source={x:Static loc:Loc.Instance}}" />
@@ -19,7 +20,18 @@
     <!-- ── 可安装 (feed) ────────────────────────────────────────── -->
     <TextBlock Grid.Row="1" Classes="sectionHeader"
                Text="{ReflectionBinding [installations.installable], Source={x:Static loc:Loc.Instance}}" />
-    <ScrollViewer Grid.Row="2" MaxHeight="180" HorizontalScrollBarVisibility="Disabled"
+    <Border Grid.Row="2" Classes="hubCard" Margin="12,0,12,8" Padding="12,8"
+            IsVisible="{Binding HasInstallableStatus}">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Text="{Binding InstallableStatusMessage}" Classes="settingHint"
+                   VerticalAlignment="Center" TextWrapping="Wrap" />
+        <Button Grid.Column="1" Margin="10,0,0,0" Padding="10,4" FontSize="12"
+                IsVisible="{Binding HasInstallableError}"
+                Command="{Binding OpenReleasesPageCommand}"
+                Content="{ReflectionBinding [installations.feed.openReleases], Source={x:Static loc:Loc.Instance}}" />
+      </Grid>
+    </Border>
+    <ScrollViewer Grid.Row="3" MaxHeight="180" HorizontalScrollBarVisibility="Disabled"
                   IsVisible="{Binding HasInstallable}">
       <ItemsControl ItemsSource="{Binding Installable}" Margin="0,0,0,8">
         <ItemsControl.ItemTemplate>
@@ -54,9 +66,9 @@
     </ScrollViewer>
 
     <!-- ── 已安装 ───────────────────────────────────────────────── -->
-    <TextBlock Grid.Row="3" Classes="sectionHeader" Margin="0,8,0,6"
+    <TextBlock Grid.Row="4" Classes="sectionHeader" Margin="0,8,0,6"
                Text="{ReflectionBinding [installations.installed], Source={x:Static loc:Loc.Instance}}" />
-    <Grid Grid.Row="4" ColumnDefinitions="170,3*,90,110,130,36" Margin="12,0,12,6">
+    <Grid Grid.Row="5" ColumnDefinitions="170,3*,90,110,130,36" Margin="12,0,12,6">
       <TextBlock Classes="settingHint"
                  Text="{ReflectionBinding [installations.col.version], Source={x:Static loc:Loc.Instance}}" />
       <TextBlock Grid.Column="1" Classes="settingHint"
@@ -70,7 +82,7 @@
     </Grid>
 
     <!-- Installed list (virtualized) -->
-    <ListBox Grid.Row="5" Background="Transparent" BorderThickness="0"
+    <ListBox Grid.Row="6" Background="Transparent" BorderThickness="0"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
              ItemsSource="{Binding VisibleItems}">
       <ListBox.ItemContainerTheme>
@@ -157,7 +169,7 @@
     </ListBox>
 
     <!-- Empty state -->
-    <Panel Grid.Row="5" IsVisible="{Binding HasNoInstallations}">
+    <Panel Grid.Row="6" IsVisible="{Binding HasNoInstallations}">
       <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="10">
         <PathIcon Width="44" Height="44" Foreground="{DynamicResource HubTextSecondaryBrush}"
                   Data="M12,2 L21,7 L21,17 L12,22 L3,17 L3,7 Z" />

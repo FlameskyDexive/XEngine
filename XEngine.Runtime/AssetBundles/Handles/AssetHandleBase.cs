@@ -38,6 +38,40 @@ public abstract class AssetHandleBase : IDisposable
     /// <summary>Progress of the underlying load (0..1).</summary>
     public float Progress => Provider.Progress;
 
+    private System.Collections.Generic.Dictionary<Action<AssetHandleBase>, Action<AsyncOperationBase>>? _completedHandlers;
+
+    /// <summary>
+    /// Raised once the underlying load completes (immediately if already done).
+    /// </summary>
+    public event Action<AssetHandleBase> Completed
+    {
+        add
+        {
+            if (value == null) return;
+            if (Provider.IsDone)
+            {
+                value(this);
+                return;
+            }
+            Action<AsyncOperationBase> wrapper = _ => value(this);
+            _completedHandlers ??= new System.Collections.Generic.Dictionary<Action<AssetHandleBase>, Action<AsyncOperationBase>>(2);
+            _completedHandlers[value] = wrapper;
+            Provider.Completed += wrapper;
+        }
+        remove
+        {
+            if (value == null || _completedHandlers == null) return;
+            if (_completedHandlers.Remove(value, out var wrapper))
+                Provider.Completed -= wrapper;
+        }
+    }
+
+    /// <summary>Allows awaiting this handle directly with <c>await handle</c>.</summary>
+    public System.Runtime.CompilerServices.TaskAwaiter<bool> GetAwaiter()
+        => Provider.IsDone
+            ? System.Threading.Tasks.Task.FromResult(true).GetAwaiter()
+            : Provider.GetAwaiter();
+
     /// <summary>Release the reference. Safe to call multiple times (only the first decrements).</summary>
     public void Release()
     {

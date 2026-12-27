@@ -33,7 +33,7 @@ public sealed class TextureVariantEncoder : IPlatformArtifactEncoder
 
     public string GetEncoderIdentity(PlatformCacheTargetSpec target)
     {
-        if (target.TargetPlatform == BuildTarget.Android)
+        if (target.TargetPlatform is BuildTarget.Android or BuildTarget.Web)
         {
             TextureVariantFormat fmt = target.TextureSettings.Format;
             if (fmt is TextureVariantFormat.ASTC or TextureVariantFormat.ASTC_Mobile)
@@ -59,7 +59,7 @@ public sealed class TextureVariantEncoder : IPlatformArtifactEncoder
     {
         TexturePlatformSettings settings = context.Target.TextureSettings;
 
-        if (context.Target.TargetPlatform == BuildTarget.Android
+        if (context.Target.TargetPlatform is BuildTarget.Android or BuildTarget.Web
             && settings.Format is TextureVariantFormat.ASTC
                 or TextureVariantFormat.ASTC_Mobile
                 or TextureVariantFormat.ETC2_RGB

@@ -1,20 +1,22 @@
+// This file is part of the XEngine Game Engine
+// Licensed under the MIT License. See the LICENSE file in the project root for details.
+
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
-using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 using XEngine.Editor.GUI.Popups;
+using XEngine.Editor.Packaging;
 using XEngine.Editor.Projects;
-using XEngine.Editor.Thumbnails;
 using XEngine.Editor.Utils;
-using XEngine.Runtime;
 
 namespace XEngine.Editor;
 
+/// <summary>Legacy v1 manifest asset entry retained for backward-compatible reading of v1 packages.</summary>
 public class PackageAssetEntry
 {
     [JsonPropertyName("path")]
@@ -33,6 +35,7 @@ public class PackageAssetEntry
     public string MainAssetType { get; set; } = "";
 }
 
+/// <summary>Legacy v1 manifest root retained for backward-compatible reading of v1 packages.</summary>
 public class PackageManifest
 {
     [JsonPropertyName("engineVersion")]
@@ -55,6 +58,10 @@ public enum ImportAction
     Skip     // GUID exists and content is identical
 }
 
+/// <summary>
+/// Public facade for <c>.xenginepackage</c> operations. Delegates to Format v2 services under
+/// <c>XEngine.Editor.Packaging</c> while preserving legacy convenience methods.
+/// </summary>
 public static class XEnginePackage
 {
     [AssetDoubleClickHandler(".xenginepackage")]
@@ -75,142 +82,62 @@ public static class XEnginePackage
     };
 
     /// <summary>
-    /// Export selected assets (and optionally project settings) into a .xenginepackage ZIP file.
+    /// Export selected assets (and optionally shareable project settings) into a Format v2
+    /// <c>.xenginepackage</c> archive.
     /// </summary>
     public static void Export(string outputPath, IEnumerable<string> assetRelativePaths, bool includeProjectSettings, bool includeDependencies)
     {
-        var project = Project.Current;
-        if (project == null) throw new InvalidOperationException("No project is open.");
-        var db = EditorAssetBackend.Instance;
-        if (db == null) throw new InvalidOperationException("Asset database not initialized.");
+        var project = Project.Current ?? throw new InvalidOperationException("No project is open.");
+        var db = EditorAssetBackend.Instance ?? throw new InvalidOperationException("Asset database not initialized.");
 
-        // Collect all asset paths (including dependencies if requested)
-        var allPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var queue = new Queue<string>(assetRelativePaths);
-
-        while (queue.Count > 0)
+        var report = PackageExporter.Export(project, db, outputPath, assetRelativePaths, new PackageExportOptions
         {
-            string path = queue.Dequeue();
-            if (!allPaths.Add(path)) continue;
+            IncludeDependencies = includeDependencies,
+            IncludeScriptDependencies = includeDependencies,
+            IncludeAsmDefClosure = includeDependencies,
+            IncludeAllShareableProjectSettings = includeProjectSettings
+        });
 
-            if (includeDependencies)
-            {
-                var entry = db.GetEntry(path);
-                if (entry?.Dependencies != null)
-                {
-                    foreach (var depGuid in entry.Dependencies)
-                    {
-                        // Use GuidToPathIncludingSubAssets so sub-asset dependencies
-                        // resolve to their parent asset's file path
-                        string? depPath = db.GuidToPathIncludingSubAssets(depGuid);
-                        if (depPath != null && !allPaths.Contains(depPath))
-                            queue.Enqueue(depPath);
-                    }
-                }
-            }
-        }
-
-        // Build manifest
-        var manifest = new PackageManifest
-        {
-            ExportDate = DateTime.UtcNow.ToString("o"),
-            ContainsProjectSettings = includeProjectSettings,
-        };
-
-        using var stream = File.Create(outputPath);
-        using var archive = new ZipArchive(stream, ZipArchiveMode.Create);
-
-        foreach (string relPath in allPaths)
-        {
-            string absPath = Path.Combine(project.AssetsPath, relPath);
-            if (!File.Exists(absPath)) continue;
-
-            var entry = db.GetEntry(relPath);
-
-            // Add asset file
-            string zipRelPath = "Assets/" + relPath.Replace('\\', '/');
-            archive.CreateEntryFromFile(absPath, zipRelPath);
-
-            // Add .meta file
-            string metaPath = MetaFile.GetMetaPath(absPath);
-            if (File.Exists(metaPath))
-                archive.CreateEntryFromFile(metaPath, zipRelPath + ".meta");
-
-            // Add companion files (.bin for .gltf, .mtl for .obj, etc.)
-            foreach (var companion in GetCompanionFiles(absPath))
-            {
-                if (!File.Exists(companion)) continue;
-                string companionRel = Path.GetRelativePath(project.AssetsPath, companion).Replace('\\', '/');
-                string companionZip = "Assets/" + companionRel;
-                // Avoid duplicates (companion might also be a tracked asset)
-                if (archive.GetEntry(companionZip) == null)
-                    archive.CreateEntryFromFile(companion, companionZip);
-            }
-
-            // Add thumbnail (with size header already baked in)
-            if (entry != null)
-            {
-                string thumbPath = ThumbnailGenerator.GetThumbnailPath(entry.Guid, project.ThumbnailsPath);
-                if (File.Exists(thumbPath))
-                    archive.CreateEntryFromFile(thumbPath, zipRelPath + ".thumb");
-            }
-
-            // Add to manifest
-            manifest.Assets.Add(new PackageAssetEntry
-            {
-                Path = relPath.Replace('\\', '/'),
-                Guid = entry?.Guid.ToString() ?? "",
-                ImporterType = entry?.ImporterType ?? "",
-                FileSize = new FileInfo(absPath).Length,
-                MainAssetType = entry?.MainAssetTypeName ?? ""
-            });
-        }
-
-        // Project settings
-        if (includeProjectSettings && Directory.Exists(project.ProjectSettingsPath))
-        {
-            foreach (var settingsFile in Directory.EnumerateFiles(project.ProjectSettingsPath, "*.yaml"))
-            {
-                string settingsRelPath = Path.GetFileName(settingsFile);
-                archive.CreateEntryFromFile(settingsFile, "ProjectSettings/" + settingsRelPath);
-            }
-        }
-
-        // Write manifest
-        string manifestJson = JsonSerializer.Serialize(manifest, JsonOptions);
-        var manifestEntry = archive.CreateEntry("manifest.json");
-        using (var writer = new StreamWriter(manifestEntry.Open()))
-            writer.Write(manifestJson);
-
-        Debug.Log($"[XEnginePackage] Exported {manifest.Assets.Count} assets to '{outputPath}'");
+        if (!report.Success)
+            throw new IOException(report.Error ?? "Package export failed.");
     }
 
-    /// <summary>
-    /// Read the manifest from a .xenginepackage file without extracting.
-    /// </summary>
+    /// <summary>Opens any v2 or legacy v1 <c>.xenginepackage</c> for inspection/import.</summary>
+    public static IPackageArchiveReader OpenRead(string packagePath) => PackageArchive.OpenRead(packagePath);
+
+    /// <summary>Reads the unified v2 manifest (adapting legacy v1 packages transparently).</summary>
+    public static PackageManifestV2 ReadManifestV2(string packagePath)
+    {
+        using var reader = PackageArchive.OpenRead(packagePath);
+        return reader.Manifest;
+    }
+
+    /// <summary>Legacy helper: read a v1-shaped manifest view from a package path.</summary>
     public static PackageManifest? ReadManifest(string packagePath)
     {
-        using var stream = File.OpenRead(packagePath);
-        using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
-        return ReadManifest(archive);
+        using var reader = PackageArchive.OpenRead(packagePath);
+        return ToLegacyManifest(reader.Manifest);
     }
 
-    /// <summary>
-    /// Read the manifest from an open ZipArchive.
-    /// </summary>
+    /// <summary>Legacy helper: read a v1-shaped manifest view from an open ZipArchive.</summary>
     public static PackageManifest? ReadManifest(ZipArchive archive)
     {
-        var entry = archive.GetEntry("manifest.json");
+        var entry = archive.GetEntry(PackageFormatConstants.ManifestEntryName);
         if (entry == null) return null;
 
-        using var reader = new StreamReader(entry.Open());
-        string json = reader.ReadToEnd();
+        using var sr = new StreamReader(entry.Open());
+        string json = sr.ReadToEnd();
+        try
+        {
+            var v2 = JsonSerializer.Deserialize<PackageManifestV2>(json, PackageFormatConstants.JsonOptions);
+            if (v2 != null && v2.Entries.Count > 0)
+                return ToLegacyManifest(v2);
+        }
+        catch { }
+
         return JsonSerializer.Deserialize<PackageManifest>(json, JsonOptions);
     }
 
-    /// <summary>
-    /// Read a thumbnail from a package. Returns raw .thumb file bytes (with size header).
-    /// </summary>
     public static byte[]? ReadThumbnail(ZipArchive archive, string assetRelPath)
     {
         string entryPath = "Assets/" + assetRelPath.Replace('\\', '/') + ".thumb";
@@ -223,90 +150,56 @@ public static class XEnginePackage
         return ms.ToArray();
     }
 
-    /// <summary>
-    /// Extract a single asset (file + .meta) from a package to the project's Assets folder.
-    /// Creates directories as needed. Returns true on success.
-    /// </summary>
     public static bool ExtractAsset(ZipArchive archive, string assetRelPath, string destAssetsPath)
     {
-        string zipAssetPath = "Assets/" + assetRelPath.Replace('\\', '/');
-        string zipMetaPath = zipAssetPath + ".meta";
+        if (!PackagePathSafety.TryResolveSafeChildPath(destAssetsPath, assetRelPath, out string destFile, out _))
+            return false;
 
+        string zipAssetPath = "Assets/" + assetRelPath.Replace('\\', '/');
         var assetEntry = archive.GetEntry(zipAssetPath);
         if (assetEntry == null) return false;
 
-        string destFile = Path.Combine(destAssetsPath, assetRelPath);
         Directory.CreateDirectory(Path.GetDirectoryName(destFile)!);
-
-        // Extract the asset file
         using (var src = assetEntry.Open())
         using (var dst = File.Create(destFile))
             src.CopyTo(dst);
 
-        // Extract the .meta file
-        var metaEntry = archive.GetEntry(zipMetaPath);
+        var metaEntry = archive.GetEntry(zipAssetPath + ".meta");
         if (metaEntry != null)
         {
-            string destMeta = MetaFile.GetMetaPath(destFile);
             using var src = metaEntry.Open();
-            using var dst = File.Create(destMeta);
+            using var dst = File.Create(MetaFile.GetMetaPath(destFile));
             src.CopyTo(dst);
         }
-
-        // Extract any companion files (e.g., .bin for .gltf, .mtl for .obj)
-        // They're stored in the zip at the same relative path under Assets/
-        string assetDir = Path.GetDirectoryName(zipAssetPath)?.Replace('\\', '/') ?? "Assets";
-        foreach (var entry in archive.Entries)
-        {
-            string entryPath = entry.FullName.Replace('\\', '/');
-            // Skip the main asset, its meta, and its thumbnail
-            if (entryPath == zipAssetPath || entryPath == zipMetaPath || entryPath.EndsWith(".thumb"))
-                continue;
-            // Check if this entry is a companion in the same directory
-            string entryDir = Path.GetDirectoryName(entryPath)?.Replace('\\', '/') ?? "";
-            if (entryDir != assetDir) continue;
-            // Skip entries that are other tracked assets (they have their own .meta)
-            string companionMetaPath = entryPath + ".meta";
-            if (archive.GetEntry(companionMetaPath) != null) continue;
-
-            // This is a companion file - extract it
-            string companionRelPath = entryPath["Assets/".Length..];
-            string companionDest = Path.Combine(destAssetsPath, companionRelPath);
-            Directory.CreateDirectory(Path.GetDirectoryName(companionDest)!);
-            using var csrc = entry.Open();
-            using var cdst = File.Create(companionDest);
-            csrc.CopyTo(cdst);
-        }
-
         return true;
     }
 
-    /// <summary>
-    /// Extract project settings files from the package.
-    /// </summary>
     public static void ExtractProjectSettings(ZipArchive archive, string destProjectSettingsPath)
     {
         Directory.CreateDirectory(destProjectSettingsPath);
+        var notes = new List<string>();
 
         foreach (var entry in archive.Entries)
         {
-            if (!entry.FullName.StartsWith("ProjectSettings/", StringComparison.OrdinalIgnoreCase))
+            string full = entry.FullName.Replace('\\', '/');
+            if (!full.StartsWith("ProjectSettings/", StringComparison.OrdinalIgnoreCase)
+                && !full.StartsWith(PackageFormatConstants.SettingsPrefix, StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (string.IsNullOrEmpty(entry.Name)) continue; // directory entry
+            if (string.IsNullOrEmpty(entry.Name)) continue;
+            if (!PackagePathSafety.TryNormalizeSettingsFileName(entry.Name, out string safeName, out _)) continue;
+            if (ProjectSettingsMerger.IsBlockedSettingsFile(safeName)) continue;
 
-            string destFile = Path.Combine(destProjectSettingsPath, entry.Name);
             using var src = entry.Open();
-            using var dst = File.Create(destFile);
-            src.CopyTo(dst);
+            ProjectSettingsMerger.ApplySettingsFile(
+                Path.Combine(destProjectSettingsPath, safeName),
+                src,
+                ProjectSettingsMerger.GetDefaultMergeMode(safeName),
+                notes);
         }
     }
 
-    /// <summary>
-    /// Determine the import action for a package asset against the current project.
-    /// </summary>
     public static ImportAction DetermineAction(ZipArchive archive, PackageAssetEntry packageAsset, string assetsPath)
     {
-        // Parse the GUID from the package entry
         if (!EditorUtils.TryParseNonEmptyGuid(packageAsset.Guid, out var guid))
             return ImportAction.Add;
 
@@ -316,114 +209,73 @@ public static class XEnginePackage
         var existing = db.GetEntry(guid);
         if (existing == null) return ImportAction.Add;
 
-        // GUID exists in project - compare file content
         string existingAbsPath = Path.Combine(assetsPath, existing.Path);
         if (!File.Exists(existingAbsPath)) return ImportAction.Add;
 
-        // Quick size check first
         var existingInfo = new FileInfo(existingAbsPath);
         if (existingInfo.Length != packageAsset.FileSize)
             return ImportAction.Replace;
 
-        // Size matches - compare hashes
         string zipAssetPath = "Assets/" + packageAsset.Path.Replace('\\', '/');
         var zipEntry = archive.GetEntry(zipAssetPath);
         if (zipEntry == null) return ImportAction.Add;
 
-        byte[] existingHash;
-        using (var fs = File.OpenRead(existingAbsPath))
-            existingHash = SHA256.HashData(fs);
-
-        byte[] packageHash;
+        string existingHash = PackagePathSafety.ComputeFileSha256Hex(existingAbsPath);
+        string packageHash;
         using (var zipStream = zipEntry.Open())
-        using (var ms = new MemoryStream())
-        {
-            zipStream.CopyTo(ms);
-            ms.Position = 0;
-            packageHash = SHA256.HashData(ms);
-        }
+            packageHash = PackagePathSafety.ComputeStreamSha256Hex(zipStream);
 
-        return existingHash.SequenceEqual(packageHash) ? ImportAction.Skip : ImportAction.Replace;
+        return string.Equals(existingHash, packageHash, StringComparison.OrdinalIgnoreCase)
+            ? ImportAction.Skip
+            : ImportAction.Replace;
     }
 
-    /// <summary>
-    /// Collect all asset paths under a folder (recursive).
-    /// Used when exporting a folder selection.
-    /// </summary>
-    /// <summary>
-    /// Get companion/sidecar files that should be included alongside an asset.
-    /// E.g., .gltf -> .bin, .obj -> .mtl, plus any texture files referenced by relative URI.
-    /// </summary>
-    private static List<string> GetCompanionFiles(string absAssetPath)
-    {
-        var results = new List<string>();
-        string ext = Path.GetExtension(absAssetPath).ToLowerInvariant();
-        string dir = Path.GetDirectoryName(absAssetPath) ?? "";
-        string baseName = Path.GetFileNameWithoutExtension(absAssetPath);
-
-        switch (ext)
-        {
-            case ".gltf":
-                // GLTF text format can reference external .bin buffers and textures
-                string gltfBin = Path.Combine(dir, baseName + ".bin");
-                if (File.Exists(gltfBin)) results.Add(gltfBin);
-                // Scan for URI references in the GLTF JSON
-                try
-                {
-                    string gltfText = File.ReadAllText(absAssetPath);
-                    results.AddRange(ExtractUriReferences(gltfText, dir));
-                }
-                catch { }
-                break;
-
-            case ".obj":
-                // OBJ files reference .mtl material library files
-                string mtl = Path.Combine(dir, baseName + ".mtl");
-                if (File.Exists(mtl)) results.Add(mtl);
-                // Scan the .obj for mtllib directive
-                try
-                {
-                    foreach (var line in File.ReadLines(absAssetPath))
-                    {
-                        if (line.StartsWith("mtllib ", StringComparison.OrdinalIgnoreCase))
-                        {
-                            string mtlName = line["mtllib ".Length..].Trim();
-                            string mtlPath = Path.Combine(dir, mtlName);
-                            if (File.Exists(mtlPath)) results.Add(mtlPath);
-                        }
-                    }
-                }
-                catch { }
-                break;
-        }
-        return results;
-    }
-
-    /// <summary>Extract relative file URIs from a GLTF JSON string (buffers and images).</summary>
-    private static IEnumerable<string> ExtractUriReferences(string gltfJson, string baseDir)
-    {
-        // Simple regex to find "uri": "filename.ext" patterns (not data: URIs)
-        var matches = System.Text.RegularExpressions.Regex.Matches(gltfJson, @"""uri""\s*:\s*""([^""]+)""");
-        foreach (System.Text.RegularExpressions.Match match in matches)
-        {
-            string uri = match.Groups[1].Value;
-            if (uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) continue;
-            string fullPath = Path.GetFullPath(Path.Combine(baseDir, Uri.UnescapeDataString(uri)));
-            if (File.Exists(fullPath)) yield return fullPath;
-        }
-    }
-
+    /// <summary>Collects all tracked non-package asset paths under a folder (recursive).</summary>
     public static List<string> CollectFolderAssets(string folderRelativePath)
     {
-        var project = Project.Current;
-        if (project == null) return new List<string>();
+        var result = new List<string>();
         var db = EditorAssetBackend.Instance;
-        if (db == null) return new List<string>();
+        if (db == null) return result;
 
-        string prefix = string.IsNullOrEmpty(folderRelativePath) ? "" : folderRelativePath.Replace('\\', '/') + "/";
+        string cleanFolder = (folderRelativePath ?? "").Replace('\\', '/').Trim('/');
+        string prefix = cleanFolder.Length == 0 ? "" : cleanFolder + "/";
+        string[] allPaths = db.GetAllAssetPaths();
 
-        return db.GetAllAssetPaths()
-            .Where(p => string.IsNullOrEmpty(prefix) || p.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            .ToList();
+        for (int i = 0; i < allPaths.Length; i++)
+        {
+            string p = allPaths[i].Replace('\\', '/');
+            if (p.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase)) continue;
+            if (prefix.Length == 0 || p.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                AssetEntry? e = db.GetEntry(p);
+                if (e != null && !e.IsFolder)
+                    result.Add(p);
+            }
+        }
+        return result;
+    }
+
+    private static PackageManifest ToLegacyManifest(PackageManifestV2 v2)
+    {
+        var m = new PackageManifest
+        {
+            EngineVersion = v2.Engine?.ExportedVersion ?? "0.0.1",
+            ExportDate = v2.ExportDateUtc ?? "",
+            ContainsProjectSettings = v2.ProjectSettings.Count > 0,
+        };
+        for (int i = 0; i < v2.Entries.Count; i++)
+        {
+            var e = v2.Entries[i];
+            if (e.IsFolder) continue;
+            m.Assets.Add(new PackageAssetEntry
+            {
+                Path = e.Path,
+                Guid = e.Guid,
+                ImporterType = e.ImporterType,
+                FileSize = e.FileSize,
+                MainAssetType = e.MainAssetType
+            });
+        }
+        return m;
     }
 }

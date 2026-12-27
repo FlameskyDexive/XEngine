@@ -30,7 +30,9 @@ internal static class MiniGameManifestGenerator
         string? appId,
         string deviceOrientation,
         bool enableIosHighPerf,
-        int downloadTimeoutMs)
+        int downloadTimeoutMs,
+        bool enableOpenDataContext = false,
+        QuickGameSigningOptions? quickGameSigning = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(miniGameDirectory);
         ArgumentNullException.ThrowIfNull(descriptor);
@@ -96,6 +98,22 @@ internal static class MiniGameManifestGenerator
             case MiniGameManifestSchema.WeChatMiniProgram:
                 WriteWeChatMiniProgramFiles(miniGameDirectory, applicationLabel, effectiveAppId, orientation, timeoutMs);
                 break;
+
+            case MiniGameManifestSchema.QuickGameManifest:
+                QuickGamePackager.WriteInitialProjectFiles(
+                    miniGameDirectory,
+                    descriptor,
+                    applicationLabel,
+                    effectiveAppId,
+                    orientation,
+                    quickGameSigning);
+                break;
+        }
+
+        if (enableOpenDataContext && descriptor.SupportsOpenDataContext)
+        {
+            MiniGameOpenDataTemplates.WriteScaffold(miniGameDirectory, descriptor);
+            ApplyOpenDataContextToManifest(miniGameDirectory, descriptor);
         }
 
         WriteText(Path.Combine(miniGameDirectory, "cdn", ".keep"), string.Empty);
@@ -122,6 +140,16 @@ internal static class MiniGameManifestGenerator
 
         string orientation = string.IsNullOrWhiteSpace(deviceOrientation) ? "landscape" : deviceOrientation.Trim();
         int timeoutMs = downloadTimeoutMs > 0 ? downloadTimeoutMs : descriptor.DefaultDownloadTimeoutMs;
+        if (descriptor.ManifestSchema == MiniGameManifestSchema.QuickGameManifest)
+        {
+            QuickGamePackager.RewriteManifestSubpackages(
+                miniGameDirectory,
+                descriptor,
+                subpackageRoots,
+                orientation);
+            return;
+        }
+
         string manifestFile = descriptor.ManifestSchema == MiniGameManifestSchema.WeChatMiniProgram
             ? "app.json"
             : "game.json";
@@ -198,6 +226,24 @@ internal static class MiniGameManifestGenerator
         }
 
         WriteText(path, root.ToJsonString(s_jsonOptions));
+    }
+
+    private static void ApplyOpenDataContextToManifest(string miniGameDirectory, MiniGamePlatformDescriptor descriptor)
+    {
+        if (descriptor.ManifestSchema is MiniGameManifestSchema.WeChatMiniProgram or MiniGameManifestSchema.QuickGameManifest)
+            return;
+        string path = Path.Combine(miniGameDirectory, "game.json");
+        if (!File.Exists(path))
+            return;
+        try
+        {
+            if (JsonNode.Parse(File.ReadAllText(path)) is JsonObject root)
+            {
+                root["openDataContext"] = MiniGameOpenDataTemplates.DirectoryName;
+                WriteText(path, root.ToJsonString(s_jsonOptions));
+            }
+        }
+        catch { /* leave manifest untouched */ }
     }
 
     internal static string CreateAlipayGameJson(string orientation, int downloadTimeoutMs) =>

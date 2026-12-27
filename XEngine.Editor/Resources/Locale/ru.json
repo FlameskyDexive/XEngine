@@ -168,6 +168,7 @@
   "menu.edit.save_layout": "Сохранить раскладку",
   "menu.edit.preferences": "Настройки...",
   "menu.assets": "Ассеты",
+  "menu.assets.export_package": "Экспортировать пакет...",
   "menu.assets.import_package": "Импортировать пакет...",
   "menu.assets.create_folder": "Создать папку",
   "menu.assets.create_shader": "Создать шейдер",

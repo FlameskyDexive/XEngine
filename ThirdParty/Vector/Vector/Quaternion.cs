@@ -166,9 +166,18 @@ public struct Quaternion : IEquatable<Quaternion>, IFormattable
     public static Quaternion FromEuler(Float3 euler) => FromEuler(euler.X, euler.Y, euler.Z);
     public static Quaternion FromEuler(float x, float y, float z)
     {
-        float yawOver2 = Maths.Deg2Rad * x * 0.5f;
-        float pitchOver2 = Maths.Deg2Rad * y * 0.5f;
-        float rollOver2 = Maths.Deg2Rad * z * 0.5f;
+        return FromEulerRadians((float)(Maths.Deg2Rad * x), (float)(Maths.Deg2Rad * y), (float)(Maths.Deg2Rad * z));
+    }
+
+    /// <summary>Creates a quaternion from Euler angles specified in radians.</summary>
+    public static Quaternion FromEulerRadians(Float3 eulerRadians) => FromEulerRadians(eulerRadians.X, eulerRadians.Y, eulerRadians.Z);
+
+    /// <summary>Creates a quaternion from Euler angles specified in radians.</summary>
+    public static Quaternion FromEulerRadians(float xRadians, float yRadians, float zRadians)
+    {
+        float yawOver2 = xRadians * 0.5f;
+        float pitchOver2 = yRadians * 0.5f;
+        float rollOver2 = zRadians * 0.5f;
 
         float cosYawOver2 = Maths.Cos(yawOver2);
         float sinYawOver2 = Maths.Sin(yawOver2);
@@ -405,6 +414,16 @@ public struct Quaternion : IEquatable<Quaternion>, IFormattable
         // Create rotation matrix components
         Float3x3 m = new Float3x3(right, newUp, forward);
         return FromMatrix(m);
+    }
+
+    /// <summary>Creates a quaternion looking along <paramref name="forward"/> with <paramref name="up"/>,
+    /// returning <paramref name="defaultValue"/> when <paramref name="forward"/> is degenerate.</summary>
+    public static Quaternion LookRotationSafe(Float3 forward, Float3 up, Quaternion? defaultValue = null)
+    {
+        float lenSq = Float3.LengthSquared(forward);
+        if (lenSq <= 1e-12f || float.IsNaN(lenSq))
+            return defaultValue ?? Identity;
+        return LookRotation(forward, up);
     }
 
     /// <summary>Normalized Lerp: Linearly interpolates and then normalizes. Faster than Slerp but not constant velocity.</summary>

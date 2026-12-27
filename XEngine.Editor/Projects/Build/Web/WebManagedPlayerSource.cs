@@ -34,6 +34,11 @@ internal static class WebManagedPlayerSource
             WebSubTarget.Kuaishou => "MiniGamePlatformKind.Kuaishou",
             WebSubTarget.QQ => "MiniGamePlatformKind.QQ",
             WebSubTarget.WeChatMiniProgram => "MiniGamePlatformKind.WeChatMiniProgram",
+            WebSubTarget.XiaomiQuickGame => "MiniGamePlatformKind.XiaomiQuickGame",
+            WebSubTarget.OppoQuickGame => "MiniGamePlatformKind.OppoQuickGame",
+            WebSubTarget.VivoQuickGame => "MiniGamePlatformKind.VivoQuickGame",
+            WebSubTarget.HuaweiQuickGame => "MiniGamePlatformKind.HuaweiQuickGame",
+            WebSubTarget.HonorQuickGame => "MiniGamePlatformKind.HonorQuickGame",
             _ => "MiniGamePlatformKind.Browser",
         };
         string packageInstall = options.SubTarget == WebSubTarget.Browser
@@ -303,6 +308,7 @@ internal static class WebManagedPlayerSource
 
                 public override void Initialize()
                 {
+                    BrowserAssetHost.ConfigureTextureCapabilities(Graphics.Device?.Capabilities);
                     Debug.Log("[Web] AssetDatabase=" + (AssetDatabase.Current?.GetType().Name ?? "null") + " cdn=" + (BrowserAssetHost.Package?.CdnBaseUrl ?? "(none)"));
                     IAssetStreamProvider? settingsProvider = (IAssetStreamProvider?)BrowserAssetHost.Package ?? BrowserAssetHost.Content;
                     if (settingsProvider != null)
@@ -321,7 +327,7 @@ internal static class WebManagedPlayerSource
                         }
 
                         if (playerDb is BundleAssetBackend bundleDb &&
-                            BrowserAssetHost.Package?.HasCdnBaseUrl == true &&
+                            BrowserAssetHost.Package?.HasAsyncBacking == true &&
                             bundleDb.HasMissingAssetBundles(targetSceneGuid))
                         {
                             LoadSceneFromCdnAsync(bundleDb, targetSceneGuid).Forget();

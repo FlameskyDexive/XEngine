@@ -1459,18 +1459,23 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
                 builder.Separator();
                 builder.Item(Loc.Get("project.export_package"), () =>
                 {
-                    var paths = Selection.GetSelected<ContentItem>()
-                        .Where(c => !c.IsSubAsset)
-                        .SelectMany(c =>
+                    var paths = new List<string>();
+                    if (inTree)
+                    {
+                        if (!string.IsNullOrEmpty(item.RelativePath))
+                            paths.Add(item.RelativePath);
+                        else
+                            paths.AddRange(XEnginePackage.CollectFolderAssets(""));
+                    }
+                    else
+                    {
+                        foreach (var c in Selection.GetSelected<ContentItem>())
                         {
-                            if (c.IsFolder)
-                                return XEnginePackage.CollectFolderAssets(c.RelativePath);
-                            if (c.Guid != Guid.Empty)
-                                return new[] { c.RelativePath };
-                            return Enumerable.Empty<string>();
-                        })
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToList();
+                            if (c.IsSubAsset || IsPackagesTreePath(c.RelativePath)) continue;
+                            if (c.IsFolder || c.Guid != Guid.Empty)
+                                paths.Add(c.RelativePath);
+                        }
+                    }
                     if (paths.Count > 0)
                         PackageExportDialog.Open(paths);
                 }, icon: EditorIcons.FileZipper);
@@ -1540,6 +1545,25 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
                 builder.Submenu(Loc.Get("project.create"), sub => MenuItemAttribute.BuildContextMenu(sub, "Assets/Create"), icon: EditorIcons.FileCirclePlus);
                 builder.Separator();
                 builder.Item(Loc.Get("project.import_new_asset"), () => ImportNewAsset(folder), icon: EditorIcons.FileArrowUp);
+                builder.Item(Loc.Get("menu.assets.import_package"), () =>
+                {
+                    EditorApplication.OpenFileDialog(FileDialogMode.Open, path =>
+                    {
+                        if (path != null && File.Exists(path))
+                            PackageImportDialog.Open(path);
+                    },
+                    startPath: Project.Current?.PackagesPath,
+                    filters: new[] { "*.xenginepackage" },
+                    filterLabels: new[] { Loc.Get("editor.filter_package") });
+                }, icon: EditorIcons.BoxOpen);
+                builder.Item(Loc.Get("project.export_package"), () =>
+                {
+                    var paths = string.IsNullOrEmpty(folder)
+                        ? XEnginePackage.CollectFolderAssets("")
+                        : new List<string> { folder };
+                    if (paths.Count > 0)
+                        PackageExportDialog.Open(paths);
+                }, icon: EditorIcons.FileZipper);
                 builder.Separator();
                 builder.Item("Paste", () => PasteClipboard(folder), enabled: CanPasteClipboard(folder), icon: EditorIcons.Paste);
             }

@@ -31,6 +31,8 @@ public class ParticleSystemComponent : MonoBehaviour
     /// <summary>Nonzero seeds make Play/Simulate replays deterministic; zero uses automatic randomness.</summary>
     public uint RandomSeed;
     public SimulationSpace SimulationSpace = SimulationSpace.Local;
+    /// <summary>Controls how transform hierarchy scale affects emission shape and particle size (Unity parity).</summary>
+    public ParticleScalingMode ScalingMode = ParticleScalingMode.Hierarchy;
 
     /// <summary>Seconds before the system starts emitting.</summary>
     public float StartDelay = 0f;
@@ -45,6 +47,10 @@ public class ParticleSystemComponent : MonoBehaviour
     /// <summary>Velocity stretch factors for stretched-billboard rendering.</summary>
     public float VelocityScale = 1f;
     public float LengthScale = 1f;
+    /// <summary>Local-space pivot offset (in particle size multiples, matching Unity ParticleSystemRenderer.pivot).</summary>
+    public Float3 Pivot = Float3.Zero;
+    /// <summary>Per-axis random flip probability [0..1] (matching Unity ParticleSystemRenderer.flip).</summary>
+    public Float3 Flip = Float3.Zero;
     /// <summary>rpgvfx: mesh render mode — instances draw this mesh instead of the quad
     /// (billboarding is replaced by the instance transform; material must set the
     /// PARTICLE_MESH keyword, applied automatically on render collect).</summary>
@@ -129,6 +135,16 @@ public class ParticleSystemComponent : MonoBehaviour
     private Material? _orientedMaterialSource;
     private ulong _orientedMaterialState;
     private string? _orientedMaterialKeywords;
+
+    // Optional per-particle 8-float CustomData texture (2 x capacity RGBA32F):
+    // texel (0, i) = Custom1.xyzw, texel (1, i) = Custom2.xyzw. Allocated lazily only when
+    // CustomData.Enabled && CustomData.UseCustomDataTexture, uploaded via CommandBuffer.UpdateTexture.
+    private Texture2D? _customDataTexture;
+    private Float4[] _customDataPixels = Array.Empty<Float4>();
+    private int _customDataTextureHeight;
+    private int _customDataUploadRows;
+    private bool _customDataTextureDirty;
+    private Action<CommandBuffer>? _customDataUploadDelegate;
 
     // Stable light proxies, one per particle slot. Reusing the same proxy for the same slot
     // across frames means the BVH refits its leaf in place when the particle moves instead of
@@ -400,6 +416,12 @@ public class ParticleSystemComponent : MonoBehaviour
         // Setup per-object properties
         _properties.Clear();
         _properties.SetInt("_ObjectID", InstanceID);
+        bool bindCustomTex = CustomData.Enabled && CustomData.UseCustomDataTexture && _customDataTexture != null;
+        if (bindCustomTex)
+        {
+            _properties.SetTexture("_ParticleCustomDataTex", _customDataTexture!);
+            _customDataUploadDelegate ??= EncodeCustomDataTextureUpload;
+        }
         if (_propertyBlock != null && !_propertyBlock.IsEmpty)
             _properties.ApplyOverride(_propertyBlock);
 
@@ -448,6 +470,8 @@ public class ParticleSystemComponent : MonoBehaviour
                 receiveShadows: false,
                 sortKey: sortKey,
                 maskInteraction: MaskInteraction);
+            if (bindCustomTex)
+                particleRenderable.SetPreDrawUpload(_customDataUploadDelegate);
             renderables.Add(particleRenderable);
             offset += batchSize;
             remaining -= batchSize;
@@ -587,6 +611,11 @@ public class ParticleSystemComponent : MonoBehaviour
         _orientedMaterial?.Dispose();
         _orientedMaterial = null;
         _orientedMaterialSource = null;
+        _customDataTexture?.Dispose();
+        _customDataTexture = null;
+        _customDataTextureHeight = 0;
+        _customDataUploadRows = 0;
+        _customDataTextureDirty = false;
         // rpgvfx: trail state + GPU mesh.
         Trails.Clear();
         Trails.DisposeMesh();
@@ -721,8 +750,7 @@ public class ParticleSystemComponent : MonoBehaviour
         {
             // Apply the GameObject's rotation to position offset and velocity direction
             var rotation = Transform.Rotation;
-            Float4 worldPosition = Transform.LocalToWorldMatrix * new Float4(particle.Position, 1f);
-            particle.Position = new Float3(worldPosition.X, worldPosition.Y, worldPosition.Z);
+            particle.Position = TransformParticlePositionToWorld(particle.Position);
             particle.Velocity = rotation * particle.Velocity;
             particle.SpawnRotation = rotation;
         }
@@ -912,13 +940,20 @@ public class ParticleSystemComponent : MonoBehaviour
         Float3 max = new Float3(float.MinValue);
 
         Float4x4 emitterMatrix = Transform.LocalToWorldMatrix;
-        Float3 emitterScale = Transform.LossyScale;
+        Float3 emitterScale = GetEffectiveSizeScale();
         bool meshMode = RenderMode == ParticleRenderMode.Mesh;
         bool horizBillboard = RenderMode == ParticleRenderMode.HorizontalBillboard;
         bool vertBillboard = RenderMode == ParticleRenderMode.VerticalBillboard;
         bool orientedQuad = horizBillboard || vertBillboard || (RenderMode == ParticleRenderMode.Billboard &&
             (RenderAlignment == ParticleRenderAlignment.Local || RenderAlignment == ParticleRenderAlignment.World));
         Float3 camWorldPos = camera != null && camera.GameObject != null ? camera.Transform.Position : Float3.Zero;
+        Float3 camRight = camera != null && camera.GameObject != null ? camera.Transform.Right : Float3.UnitX;
+        Float3 camUp = camera != null && camera.GameObject != null ? camera.Transform.Up : Float3.UnitY;
+        bool hasPivot = Pivot.X != 0f || Pivot.Y != 0f || Pivot.Z != 0f;
+        bool hasFlip = Flip.X > 0f || Flip.Y > 0f || Flip.Z > 0f;
+        bool useCustomTex = CustomData.Enabled && CustomData.UseCustomDataTexture;
+        if (useCustomTex)
+            EnsureCustomDataTextureCapacity(_particles.Count);
 
         // Fill separate arrays from particles
         for (int i = 0; i < _particles.Count; i++)
@@ -932,19 +967,26 @@ public class ParticleSystemComponent : MonoBehaviour
             // Also supports particles supplied by older callers that only set scalar size.
             if (particle.StartSize3D == Float3.Zero)
                 particleSize = new Float3(particle.Size);
+            if (hasFlip)
+            {
+                if (Flip.X > 0f && DeterministicUnit(particle.RandomSeed, 11u) < Flip.X) particleSize.X = -particleSize.X;
+                if (Flip.Y > 0f && DeterministicUnit(particle.RandomSeed, 12u) < Flip.Y) particleSize.Y = -particleSize.Y;
+                if (Flip.Z > 0f && DeterministicUnit(particle.RandomSeed, 13u) < Flip.Z) particleSize.Z = -particleSize.Z;
+            }
             Float3 scaledSize = particleSize * emitterScale;
 
             // Transform to world space if in local simulation space
             if (SimulationSpace == SimulationSpace.Local)
             {
-                var worldPos = Transform.LocalToWorldMatrix * new Float4(position, 1.0f);
-                position = new Float3(worldPos.X, worldPos.Y, worldPos.Z);
+                position = TransformParticlePositionToWorld(position);
             }
 
             // Update bounds - expand by particle size (radius = size * 0.5)
             float radius = Float3.Length(scaledSize) * 0.5f;
             if (meshMode && RenderMesh.Res != null)
                 radius *= MathF.Max(1f, Float3.Length(RenderMesh.Res.bounds.Size));
+            if (hasPivot)
+                radius += Float3.Length(new Float3(Pivot.X * scaledSize.X, Pivot.Y * scaledSize.Y, Pivot.Z * scaledSize.Z));
             Float3 particleMin = new Float3(position.X - radius, position.Y - radius, position.Z - radius);
             Float3 particleMax = new Float3(position.X + radius, position.Y + radius, position.Z + radius);
             Float3 stretchVelocity = Float3.Zero;
@@ -953,7 +995,7 @@ public class ParticleSystemComponent : MonoBehaviour
             {
                 ToWorldSpace(particle.Position, particle.Velocity, out _, out stretchVelocity);
                 float speed = Float3.Length(stretchVelocity);
-                float signedStretch = scaledSize.X * LengthScale + speed * VelocityScale;
+                float signedStretch = MathF.Abs(scaledSize.X) * LengthScale + speed * VelocityScale;
                 if (signedStretch < 0f)
                 {
                     // Unity Shuriken negative lengthScale stretches forward along +velocity instead of trailing behind.
@@ -963,6 +1005,11 @@ public class ParticleSystemComponent : MonoBehaviour
                 else
                 {
                     stretchLength = signedStretch;
+                }
+                if (hasPivot && speed > 0.0001f && stretchLength > 0f)
+                {
+                    // Unity StretchedBillboard pivot.x shifts along the velocity stretch axis.
+                    position += stretchVelocity * (Pivot.X * stretchLength / speed);
                 }
                 if (speed > 0.0001f && stretchLength > 0f)
                 {
@@ -992,7 +1039,8 @@ public class ParticleSystemComponent : MonoBehaviour
             {
                 // Flat in XZ plane (ground shockwaves, magic circles, AoE rings).
                 Quaternion flatRot = Quaternion.FromEuler(-90f, 0f, 0f) * Quaternion.FromEuler(0f, 0f, rotation * Maths.Rad2Deg);
-                _transforms[i] = Float4x4.CreateTRS(position, flatRot, scaledSize);
+                Float3 flatPos = hasPivot ? position + (flatRot * (Pivot * scaledSize)) : position;
+                _transforms[i] = Float4x4.CreateTRS(flatPos, flatRot, scaledSize);
             }
             else if (vertBillboard)
             {
@@ -1002,20 +1050,49 @@ public class ParticleSystemComponent : MonoBehaviour
                     ? MathF.Atan2(toCam.X, toCam.Z) * Maths.Rad2Deg
                     : 0f;
                 Quaternion vertRot = Quaternion.FromEuler(0f, yawDeg, 0f) * Quaternion.FromEuler(0f, 0f, rotation * Maths.Rad2Deg);
-                _transforms[i] = Float4x4.CreateTRS(position, vertRot, scaledSize);
+                Float3 vertPos = hasPivot ? position + (vertRot * (Pivot * scaledSize)) : position;
+                _transforms[i] = Float4x4.CreateTRS(vertPos, vertRot, scaledSize);
             }
             else if (meshMode || orientedQuad)
             {
                 bool localOrientation = meshMode || RenderAlignment == ParticleRenderAlignment.Local;
                 Quaternion worldOrientation = meshMode ? particle.SpawnRotation
                     : localOrientation ? Transform.Rotation : Quaternion.Identity;
-                _transforms[i] = SimulationSpace == SimulationSpace.Local && localOrientation
-                    ? emitterMatrix * Float4x4.CreateTRS(particle.Position, rotation3D, particleSize)
-                    : Float4x4.CreateTRS(position, worldOrientation * rotation3D, scaledSize);
+                if (SimulationSpace == SimulationSpace.Local && localOrientation)
+                {
+                    if (ScalingMode == ParticleScalingMode.Hierarchy)
+                    {
+                        Float3 localPos = hasPivot ? particle.Position + (rotation3D * (Pivot * particleSize)) : particle.Position;
+                        _transforms[i] = emitterMatrix * Float4x4.CreateTRS(localPos, rotation3D, particleSize);
+                    }
+                    else
+                    {
+                        Quaternion finalRot = Transform.Rotation * rotation3D;
+                        Float3 worldPos = hasPivot ? position + (finalRot * (Pivot * scaledSize)) : position;
+                        _transforms[i] = Float4x4.CreateTRS(worldPos, finalRot, scaledSize);
+                    }
+                }
+                else
+                {
+                    Quaternion finalRot = worldOrientation * rotation3D;
+                    Float3 worldPos = hasPivot ? position + (finalRot * (Pivot * scaledSize)) : position;
+                    _transforms[i] = Float4x4.CreateTRS(worldPos, finalRot, scaledSize);
+                }
             }
             else
             {
-                _transforms[i] = Float4x4.CreateTRS(position,
+                Float3 bbPos = position;
+                if (hasPivot && RenderMode == ParticleRenderMode.Billboard)
+                {
+                    float cosR = MathF.Cos(rotation);
+                    float sinR = MathF.Sin(rotation);
+                    float px = Pivot.X * scaledSize.X;
+                    float py = Pivot.Y * scaledSize.Y;
+                    float rx = px * cosR - py * sinR;
+                    float ry = px * sinR + py * cosR;
+                    bbPos += camRight * rx + camUp * ry;
+                }
+                _transforms[i] = Float4x4.CreateTRS(bbPos,
                     Quaternion.FromEuler(0f, 0f, rotation * Maths.Rad2Deg), scaledSize);
                 // InstanceData's legacy ModelRow names carry COLUMNS. Writing a row
                 // here overwrites position.Z and corrupts the right/up basis vectors.
@@ -1030,19 +1107,32 @@ public class ParticleSystemComponent : MonoBehaviour
                     _transforms[i].c2 = new Float4(particle.RandomSeed * (1f / int.MaxValue), 0f, 0f, 0f);
             }
 
-            // The selected Custom1XY stream extends UV0.xy to UV0.xyzw. These two
-            // unused column W values preserve the legacy stretch flag and flipbook
-            // channels; particle shaders compute positions from column XYZ only.
+            // CustomData packing: either full 8-float RGBA32F texture (row index in c0.W) or
+            // legacy inline column-W packing for backward-compatible shaders.
             if (CustomData.Enabled)
             {
-                if (CustomData.Custom1ToUV0ZW)
+                if (useCustomTex)
                 {
-                    _transforms[i].c0.W = particle.Custom1.X;
-                    _transforms[i].c1.W = particle.Custom1.Y;
+                    int rowBase = i * 2;
+                    _customDataPixels[rowBase] = particle.Custom1;
+                    _customDataPixels[rowBase + 1] = particle.Custom2;
+                    _transforms[i].c0.W = i;
                 }
-                if (CustomData.Custom2XToColumn2W && (meshMode || orientedQuad))
+                else
                 {
-                    _transforms[i].c2.W = particle.Custom2.X;
+                    if (CustomData.Custom1ToUV0ZW)
+                    {
+                        _transforms[i].c0.W = particle.Custom1.X;
+                        _transforms[i].c1.W = particle.Custom1.Y;
+                    }
+                    if (CustomData.Custom2XToColumn2W && (meshMode || orientedQuad))
+                    {
+                        _transforms[i].c2.W = particle.Custom2.X;
+                    }
+                    else if (CustomData.Custom2XToBillboardColumn2Z && RenderMode == ParticleRenderMode.Billboard && !orientedQuad)
+                    {
+                        _transforms[i].c2.Z = particle.Custom2.X;
+                    }
                 }
             }
 
@@ -1060,8 +1150,81 @@ public class ParticleSystemComponent : MonoBehaviour
             _instanceData[i] = new InstanceData(_transforms[i], _colors[i], _customData[i]);
         }
 
+        if (useCustomTex)
+        {
+            _customDataUploadRows = _particles.Count;
+            _customDataTextureDirty = _particles.Count > 0;
+        }
+
         // Store computed bounds
         _bounds = _particles.Count > 0 ? new AABB(min, max) : new AABB(Float3.Zero, Float3.Zero);
+    }
+
+    private void EnsureCustomDataTextureCapacity(int particleCount)
+    {
+        int required = Math.Max(1, particleCount);
+        if (_customDataPixels.Length < required * 2)
+        {
+            int newHeight = Math.Max(required, Math.Max(16, _customDataTextureHeight * 2));
+            _customDataPixels = new Float4[newHeight * 2];
+            if (Graphics.Device != null)
+            {
+                if (_customDataTexture != null)
+                    Graphics.DeferDispose(_customDataTexture);
+                _customDataTexture = new Texture2D(2u, (uint)newHeight, false, TextureImageFormat.Float4);
+                _customDataTexture.SetTextureFilters(TextureMin.Nearest, TextureMag.Nearest);
+                Graphics.SetWrapS(_customDataTexture.Handle, TextureWrap.ClampToEdge);
+                Graphics.SetWrapT(_customDataTexture.Handle, TextureWrap.ClampToEdge);
+            }
+            _customDataTextureHeight = newHeight;
+        }
+        else if (_customDataTexture == null && Graphics.Device != null && _customDataTextureHeight > 0)
+        {
+            _customDataTexture = new Texture2D(2u, (uint)_customDataTextureHeight, false, TextureImageFormat.Float4);
+            _customDataTexture.SetTextureFilters(TextureMin.Nearest, TextureMag.Nearest);
+            Graphics.SetWrapS(_customDataTexture.Handle, TextureWrap.ClampToEdge);
+            Graphics.SetWrapT(_customDataTexture.Handle, TextureWrap.ClampToEdge);
+        }
+    }
+
+    private void EncodeCustomDataTextureUpload(CommandBuffer cmd)
+    {
+        if (!_customDataTextureDirty || _customDataTexture == null || _customDataUploadRows <= 0)
+            return;
+        int rows = Math.Min(_customDataUploadRows, _customDataTextureHeight);
+        cmd.UpdateTexture<Float4>(_customDataTexture, 0, 0, 2u, (uint)rows, _customDataPixels.AsSpan(0, rows * 2));
+        _customDataTextureDirty = false;
+    }
+
+    private static float DeterministicUnit(uint seed, uint channel)
+    {
+        uint hash = seed ^ (channel + 1u) * 0x9e3779b9u;
+        hash ^= hash >> 16;
+        hash *= 0x7feb352du;
+        hash ^= hash >> 15;
+        return (hash & 0x00ffffffu) * (1f / 16777216f);
+    }
+
+    internal ReadOnlySpan<Float4> GetCustomDataTexturePixelsForTesting()
+        => _customDataPixels.AsSpan(0, Math.Min(_customDataUploadRows * 2, _customDataPixels.Length));
+
+    private Float3 GetEffectiveSizeScale() => ScalingMode switch
+    {
+        ParticleScalingMode.Local => Transform.LocalScale,
+        ParticleScalingMode.Shape => Float3.One,
+        _ => Transform.LossyScale,
+    };
+
+    private Float3 TransformParticlePositionToWorld(Float3 localPos)
+    {
+        if (ScalingMode == ParticleScalingMode.Local)
+        {
+            Float3 localScaled = localPos * Transform.LocalScale;
+            return (Float3)Transform.Position + (Transform.Rotation * localScaled);
+        }
+
+        Float4 worldPos = Transform.LocalToWorldMatrix * new Float4(localPos, 1f);
+        return new Float3(worldPos.X, worldPos.Y, worldPos.Z);
     }
 
     #endregion
@@ -1071,6 +1234,15 @@ public enum SimulationSpace
 {
     Local,
     World
+}
+
+/// <summary>Matches Unity's ParticleSystemScalingMode: controls whether parent/local transform
+/// scale affects emission shape positions and/or particle sizes.</summary>
+public enum ParticleScalingMode
+{
+    Hierarchy = 0,
+    Local = 1,
+    Shape = 2,
 }
 
 /// <summary>Billboard render mode. Stretch aligns the quad with the velocity.

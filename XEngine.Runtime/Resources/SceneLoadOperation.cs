@@ -58,6 +58,13 @@ public sealed class SceneLoadOperation : AsyncOperation
     internal static void CancelPending() => s_pending?.Cancel();
     internal static void Tick(long simulationStart = 0) => s_pending?.Advance(simulationStart);
 
+    // Package handles own their activation policy. Build with the same frame budget
+    // without replacing or cancelling an unrelated game-level transition.
+    internal static SceneLoadOperation ForBundle(Guid guid, Task<EchoObject?> read)
+        => new(guid) { _read = read };
+
+    internal void AdvanceConstruction() => Advance(0, constructOnly: true);
+
     internal static double ConstructionBudget(double elapsedMs, int fps)
     {
         // Leave a third of the frame for rendering and late work. Prefer forward
@@ -77,7 +84,7 @@ public sealed class SceneLoadOperation : AsyncOperation
         if (!_advancing) Finish();
     }
 
-    private void Advance(long simulationStart)
+    private void Advance(long simulationStart, bool constructOnly = false)
     {
         if (_advancing) return;
         _advancing = true;
@@ -122,6 +129,12 @@ public sealed class SceneLoadOperation : AsyncOperation
                     return;
             }
             if (IsCanceled || !AllowSceneActivation) return;
+            if (constructOnly)
+            {
+                Progress = 1;
+                Finish();
+                return;
+            }
             var prepare = BeforeActivation;
             BeforeActivation = null;
             prepare?.Invoke(_scene);

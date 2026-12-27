@@ -1,10 +1,26 @@
 using System;
+using System.Collections.Generic;
 using CommunityToolkit.Mvvm.ComponentModel;
 using XHub.Models;
 using XHub.Resources;
 using XHub.Services;
 
 namespace XHub.ViewModels;
+
+public enum ProjectVersionStatus
+{
+    /// <summary>Matched installed version equals project stamp — no warning icon.</summary>
+    Matched,
+    /// <summary>Project version is not installed (or unknown) and no substitute is selected — red '!'.</summary>
+    Missing,
+    /// <summary>Selected installed version differs from the project stamp — yellow '!'.</summary>
+    Mismatch,
+}
+
+public sealed record ProjectEngineOption(
+    string? InstallationId,
+    string Label,
+    bool IsMissingPlaceholder);
 
 public enum ProjectStatus
 {
@@ -67,6 +83,46 @@ public partial class ProjectItemViewModel : ViewModelBase
 
     /// <summary>Match hint against the installation registry ("未安装此版本" etc.), or "" when satisfied.</summary>
     public string MatchHintText { get; private set; } = "";
+
+    private IReadOnlyList<ProjectEngineOption> _engineOptions = [];
+    public IReadOnlyList<ProjectEngineOption> EngineOptions
+    {
+        get => _engineOptions;
+        private set
+        {
+            _engineOptions = value;
+            OnPropertyChanged(nameof(EngineOptions));
+        }
+    }
+
+    private ProjectEngineOption? _selectedEngineOption;
+    private bool _suppressSelectionSync;
+    private string? _activeInstallationCanonical;
+    private string? _activeInstallationDisplay;
+    private IReadOnlyList<InstallationRecord> _lastInstalled = [];
+    private InstallationMatch _lastMatch = InstallationMatch.None("projects.match.noInstallations");
+
+    /// <summary>Invoked when the user actively picks a different editor in the row ComboBox.</summary>
+    internal Action<ProjectItemViewModel, string?>? OnPreferredInstallationSelected { get; set; }
+
+    public ProjectEngineOption? SelectedEngineOption
+    {
+        get => _selectedEngineOption;
+        set
+        {
+            if (Equals(_selectedEngineOption, value)) return;
+            _selectedEngineOption = value;
+            OnPropertyChanged(nameof(SelectedEngineOption));
+            if (_suppressSelectionSync || value == null || value.IsMissingPlaceholder)
+                return;
+            OnPreferredInstallationSelected?.Invoke(this, value.InstallationId);
+        }
+    }
+
+    public ProjectVersionStatus VersionStatus { get; private set; } = ProjectVersionStatus.Matched;
+    public bool IsVersionMissing => VersionStatus == ProjectVersionStatus.Missing;
+    public bool IsVersionMismatch => VersionStatus == ProjectVersionStatus.Mismatch;
+    public string VersionWarningTooltip { get; private set; } = "";
 
     /// <summary>True when the folder has Assets/ but no .xengine metadata (legacy layout).</summary>
     public bool IsIncomplete { get; private set; }
@@ -143,8 +199,110 @@ public partial class ProjectItemViewModel : ViewModelBase
     /// </summary>
     public void ApplyMatch(InstallationMatchKind kind, string? hintKey)
     {
+        _lastMatch = new InstallationMatch(kind, null, hintKey);
         _matchHintKey = kind == InstallationMatchKind.None ? hintKey ?? "" : "";
         UpdateVersionText();
+    }
+
+    /// <summary>
+    /// Updates both the inline engine-version ComboBox options and the red/yellow exclamation
+    /// warning state (aligned with Unity Hub). Programmatic selection changes never trigger
+    /// <see cref="OnPreferredInstallationSelected"/>.
+    /// </summary>
+    public void ApplyMatchAndOptions(InstallationMatch match, IReadOnlyList<InstallationRecord> installedUnbroken)
+    {
+        _lastMatch = match;
+        _lastInstalled = installedUnbroken;
+        _matchHintKey = match.Kind == InstallationMatchKind.None ? match.HintKey ?? "" : "";
+
+        InstallationRecord? active = match.Installation;
+        _activeInstallationCanonical = active?.CanonicalVersion;
+        _activeInstallationDisplay = active != null
+            ? (active.VersionDisplay.Length > 0 ? active.VersionDisplay : active.CanonicalVersion)
+            : null;
+
+        bool hasProjectVersion = EngineVersion.TryParse(EngineVersionStamp, out EngineVersion projectVersion);
+        EngineVersion activeVersion = null!;
+        bool hasActiveCanonical = active != null
+            && EngineVersion.TryParse(active.CanonicalVersion, out activeVersion);
+        bool exactMatch = active != null && hasProjectVersion && hasActiveCanonical
+            && string.Equals(projectVersion.Canonical, activeVersion.Canonical, StringComparison.OrdinalIgnoreCase);
+
+        if (active == null)
+        {
+            // No matching install and user hasn't picked a substitute → red '!'.
+            VersionStatus = ProjectVersionStatus.Missing;
+            string missingLabel = hasProjectVersion
+                ? $"{EngineVersionStamp} ({Loc.Instance["projects.version.notInstalled"]})"
+                : Loc.Instance[_matchHintKey.Length > 0 ? _matchHintKey : "projects.match.unknownVersion"];
+            VersionWarningTooltip = hasProjectVersion
+                ? string.Format(Loc.Instance["projects.version.missingTip"], EngineVersionStamp)
+                : Loc.Instance["projects.version.unknownTip"];
+
+            var options = new List<ProjectEngineOption>(installedUnbroken.Count + 1)
+            {
+                new(null, missingLabel, IsMissingPlaceholder: true),
+            };
+            foreach (InstallationRecord rec in installedUnbroken)
+                options.Add(ToOption(rec));
+
+            SetOptionsSafely(options, options[0]);
+        }
+        else
+        {
+            VersionStatus = exactMatch ? ProjectVersionStatus.Matched : ProjectVersionStatus.Mismatch;
+            VersionWarningTooltip = exactMatch
+                ? ""
+                : hasProjectVersion
+                    ? string.Format(Loc.Instance["projects.version.mismatchTip"], EngineVersionStamp, _activeInstallationDisplay ?? active.CanonicalVersion)
+                    : Loc.Instance["projects.version.unknownTip"];
+
+            var options = new List<ProjectEngineOption>(installedUnbroken.Count);
+            ProjectEngineOption? selected = null;
+            foreach (InstallationRecord rec in installedUnbroken)
+            {
+                ProjectEngineOption opt = ToOption(rec);
+                options.Add(opt);
+                if (rec.Id == active.Id)
+                    selected = opt;
+            }
+            if (selected == null)
+            {
+                selected = ToOption(active);
+                options.Insert(0, selected);
+            }
+
+            SetOptionsSafely(options, selected);
+        }
+
+        OnPropertyChanged(nameof(VersionStatus));
+        OnPropertyChanged(nameof(IsVersionMissing));
+        OnPropertyChanged(nameof(IsVersionMismatch));
+        OnPropertyChanged(nameof(VersionWarningTooltip));
+        UpdateVersionText();
+    }
+
+    private void SetOptionsSafely(IReadOnlyList<ProjectEngineOption> options, ProjectEngineOption selected)
+    {
+        _suppressSelectionSync = true;
+        try
+        {
+            EngineOptions = options;
+            _selectedEngineOption = selected;
+            OnPropertyChanged(nameof(SelectedEngineOption));
+        }
+        finally
+        {
+            _suppressSelectionSync = false;
+        }
+    }
+
+    private static ProjectEngineOption ToOption(InstallationRecord rec)
+    {
+        string label = rec.VersionDisplay.Length > 0
+            ? rec.VersionDisplay
+            : (rec.CanonicalVersion.Length > 0 ? rec.CanonicalVersion : Loc.Instance["installations.version.unknown"]);
+        return new ProjectEngineOption(rec.Id, label, IsMissingPlaceholder: false);
     }
 
     private string _matchHintKey = "";
@@ -153,7 +311,10 @@ public partial class ProjectItemViewModel : ViewModelBase
     public void OnLanguageChanged()
     {
         UpdateLocalizedText();
-        UpdateVersionText();
+        if (_lastInstalled.Count > 0 || _lastMatch.Kind == InstallationMatchKind.None)
+            ApplyMatchAndOptions(_lastMatch, _lastInstalled);
+        else
+            UpdateVersionText();
     }
 
     private void UpdateVersionText()

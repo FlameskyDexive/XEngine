@@ -1282,8 +1282,9 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
         if (_samplerStates.TryGetValue(key, out ID3D11SamplerState? cached))
             return cached;
 
-        uint aniso = Math.Clamp(key.AnisoLevel, 1u, D3D11Formats.MaxSamplerAnisotropy);
-        bool useAniso = aniso > 1 && D3D11Formats.UsesAnisotropy(key.Min, key.Mag);
+        uint aniso = Math.Clamp(key.AnisoLevel, 1u, 16u);
+        bool useAniso = aniso > 1 && key.Mag == TextureMag.Linear
+            && key.Min is TextureMin.LinearMipmapNearest or TextureMin.LinearMipmapLinear;
         float maxLod = key.MaxMipLevels > 1 ? float.MaxValue : 0f;
         var desc = new SamplerDescription
         {

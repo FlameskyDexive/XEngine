@@ -52,11 +52,18 @@ public class ScriptableObjectAssetEditor : AssetImporterEditor
         id = $"{id}_{entry.Guid:N}";
 
         var so = asset as ScriptableObject;
+        bool hideHeader = so != null && InspectorMetadataBridge.ResolveHeaderHidden(so.GetType());
+        string typeTitle = so != null
+            ? (InspectorMetadataBridge.ResolveTypeLabel(so.GetType()) ?? so.GetType().Name)
+            : "ScriptableObject";
 
-        Origami.Header(paper, $"{id}_h_info", $"{EditorIcons.FileCode}  {(so?.GetType().Name ?? "ScriptableObject")}").Show();
-        Origami.Label(paper, $"{id}_path", $"Path: {entry.Path}").Show();
-        Origami.Label(paper, $"{id}_type", $"Type: {entry.MainAssetType?.FullName ?? "(unknown)"}").Show();
-        Origami.Label(paper, $"{id}_guid", $"Asset ID: {entry.Guid}").Show();
+        if (!hideHeader)
+        {
+            Origami.Header(paper, $"{id}_h_info", $"{EditorIcons.FileCode}  {typeTitle}").Show();
+            Origami.Label(paper, $"{id}_path", $"Path: {entry.Path}").Show();
+            Origami.Label(paper, $"{id}_type", $"Type: {entry.MainAssetType?.FullName ?? "(unknown)"}").Show();
+            Origami.Label(paper, $"{id}_guid", $"Asset ID: {entry.Guid}").Show();
+        }
 
         if (so == null)
         {
@@ -66,7 +73,8 @@ public class ScriptableObjectAssetEditor : AssetImporterEditor
 
         // Serialized fields (public + [SerializeField]) and [ShowInInspector] members. The grid's
         // OnFieldChanged hook calls OnValidate after any edit, so derived state recomputes inline.
-        Origami.Separator(paper, $"{id}_sep_fields").Show();
+        if (!hideHeader)
+            Origami.Separator(paper, $"{id}_sep_fields").Show();
         PropertyGridUtils.Draw(paper, $"{id}_props", so, _ => _dirty = true);
 
         if (_dirty)

@@ -106,6 +106,13 @@ public class WebBuildPipeline : BuildPipeline
             string? stagedAssetPayload = null;
             IReadOnlyList<WebManagedAssemblyInput> userAssemblies = Array.Empty<WebManagedAssemblyInput>();
             IReadOnlyList<WebManagedTypeRoot> typeRoots = Array.Empty<WebManagedTypeRoot>();
+            MiniGamePlatformDescriptor targetDescriptor = MiniGamePlatformRegistry.Get(profile.SubTarget);
+            WebResolvedFeatureManifest resolvedFeatures = BuildFeatureDetector.DetectWebFeatures(
+                profile.FeatureStrip,
+                collectedAssets: null,
+                project: null,
+                userAssemblies: null,
+                platformAllowsWebGpu: targetDescriptor.AllowWebGpu);
 
             if (context != null && EditorAssetBackend.Instance != null)
             {
@@ -115,6 +122,13 @@ public class WebBuildPipeline : BuildPipeline
                     context,
                     progress,
                     assetBundleOnly: options.PackagingMode == AssetPackagingMode.AssetBundle);
+
+                resolvedFeatures = BuildFeatureDetector.DetectWebFeatures(
+                    profile.FeatureStrip,
+                    assets.AllAssets,
+                    context.Project,
+                    userAssemblies,
+                    platformAllowsWebGpu: targetDescriptor.AllowWebGpu);
 
                 for (int i = 0; i < options.Scenes.Count; i++)
                 {
@@ -138,18 +152,17 @@ public class WebBuildPipeline : BuildPipeline
                     mappedRoots.Add(new WebManagedTypeRoot(collectedRoots.Types[i].AssemblyName, collectedRoots.Types[i].TypeName));
                 typeRoots = mappedRoots;
 
-                stagedAssetPayload = PrepareWebAssetPayload(context, profile, assets, defaultSceneGuid, progress);
+                stagedAssetPayload = PrepareWebAssetPayload(context, profile, assets, defaultSceneGuid, resolvedFeatures, exportRoot, progress);
             }
 
             WebPlayerProjectLayout layout = await WebPlayerProjectGenerator.GenerateAsync(
                     exportRoot,
-                    CreateOptions(profile, options.PackagingMode, defaultSceneGuid, userAssemblies, typeRoots, projectPath),
+                    CreateOptions(profile, options.PackagingMode, defaultSceneGuid, userAssemblies, typeRoots, projectPath, resolvedFeatures),
                     cancellation)
                 .ConfigureAwait(false);
 
             progress?.Log("[Web] Player sources written to " + layout.RootDirectory, 0.45f);
 
-            MiniGamePlatformDescriptor targetDescriptor = MiniGamePlatformRegistry.Get(profile.SubTarget);
             IReadOnlyList<MiniGamePlatformDescriptor> activeMiniGameTargets = targetDescriptor.IsMiniGame
                 ? [targetDescriptor]
                 : [MiniGamePlatformRegistry.WeChat, MiniGamePlatformRegistry.Douyin];
@@ -158,19 +171,47 @@ public class WebBuildPipeline : BuildPipeline
             {
                 if (stagedAssetPayload != null)
                 {
+                    HashSet<string>? startScenePaths = profile.AssetDeliveryMode == WebAssetDeliveryMode.FourTierSubpackageAndCdn
+                        ? WebAssetPackager.CollectStartSceneRelativePaths(stagedAssetPayload, defaultSceneGuid)
+                        : null;
                     for (int i = 0; i < activeMiniGameTargets.Count; i++)
                     {
                         MiniGamePlatformDescriptor target = activeMiniGameTargets[i];
                         string targetDir = Path.Combine(layout.RootDirectory, target.OutputDirectoryName);
                         if (!Directory.Exists(targetDir))
                             continue;
-                        WebAssetPackager.DistributePayload(
-                            stagedAssetPayload,
-                            Path.Combine(targetDir, "cdn"),
-                            Path.Combine(layout.RootDirectory, "cdn-remote"),
-                            profile.AssetDeliveryMode,
-                            profile.CdnBaseUrl,
-                            aliasDisallowedLocalExtensionsToBin: true);
+                        if (profile.AssetDeliveryMode == WebAssetDeliveryMode.FourTierSubpackageAndCdn)
+                        {
+                            WebFourTierDistributionSummary fourTier = WebAssetPackager.DistributeFourTier(
+                                stagedAssetPayload,
+                                new WebFourTierDistributionOptions(
+                                    MiniGameRootDirectory: targetDir,
+                                    RemoteCdnDirectory: Path.Combine(layout.RootDirectory, "cdn-remote"),
+                                    Descriptor: target,
+                                    StartSceneRelativePaths: startScenePaths,
+                                    LocalSubpackageBundlePatterns: profile.LocalSubpackageBundles,
+                                    CdnBaseUrl: profile.CdnBaseUrl,
+                                    AliasDisallowedLocalExtensionsToBin: true));
+                            var allRoots = new List<string> { "dotnet/" };
+                            allRoots.AddRange(fourTier.SubpackageRoots);
+                            MiniGameManifestGenerator.RewriteManifestSubpackages(
+                                targetDir,
+                                target,
+                                allRoots,
+                                profile.DeviceOrientation,
+                                profile.EnableIOSHighPerformanceMode,
+                                profile.DownloadTimeoutMs);
+                        }
+                        else
+                        {
+                            WebAssetPackager.DistributePayload(
+                                stagedAssetPayload,
+                                Path.Combine(targetDir, "cdn"),
+                                Path.Combine(layout.RootDirectory, "cdn-remote"),
+                                profile.AssetDeliveryMode,
+                                profile.CdnBaseUrl,
+                                aliasDisallowedLocalExtensionsToBin: true);
+                        }
                     }
                 }
                 WebPublishPlanner.WriteRuntimeBaseline(layout.RootDirectory);
@@ -201,12 +242,32 @@ public class WebBuildPipeline : BuildPipeline
             }
 
             WebPublishPlanner.WriteStableFrameworkAliases(framework);
+            HashSet<string>? publishStartScenePaths =
+                stagedAssetPayload != null && profile.AssetDeliveryMode == WebAssetDeliveryMode.FourTierSubpackageAndCdn
+                    ? WebAssetPackager.CollectStartSceneRelativePaths(stagedAssetPayload, defaultSceneGuid)
+                    : null;
             for (int i = 0; i < activeMiniGameTargets.Count; i++)
             {
                 MiniGamePlatformDescriptor target = activeMiniGameTargets[i];
                 string targetDir = Path.Combine(layout.RootDirectory, target.OutputDirectoryName);
                 if (!Directory.Exists(targetDir))
                     continue;
+                IReadOnlyList<string>? extraSubpackageRoots = null;
+                if (stagedAssetPayload != null && profile.AssetDeliveryMode == WebAssetDeliveryMode.FourTierSubpackageAndCdn)
+                {
+                    WebFourTierDistributionSummary fourTier = WebAssetPackager.DistributeFourTier(
+                        stagedAssetPayload,
+                        new WebFourTierDistributionOptions(
+                            MiniGameRootDirectory: targetDir,
+                            RemoteCdnDirectory: Path.Combine(layout.RootDirectory, "cdn-remote"),
+                            Descriptor: target,
+                            StartSceneRelativePaths: publishStartScenePaths,
+                            LocalSubpackageBundlePatterns: profile.LocalSubpackageBundles,
+                            CdnBaseUrl: profile.CdnBaseUrl,
+                            AliasDisallowedLocalExtensionsToBin: true));
+                    extraSubpackageRoots = fourTier.SubpackageRoots;
+                }
+
                 MiniGamePlatformKind legacyKind = target.SubTarget == WebSubTarget.Douyin
                     ? MiniGamePlatformKind.Douyin
                     : MiniGamePlatformKind.WeChat;
@@ -224,8 +285,10 @@ public class WebBuildPipeline : BuildPipeline
                         Descriptor: target,
                         Splash: MiniGameSplashOptions.FromProfile(profile),
                         ProjectRoot: projectPath,
-                        MaxLocalCacheBytes: profile.MaxLocalCacheBytes));
-                if (stagedAssetPayload != null)
+                        MaxLocalCacheBytes: profile.MaxLocalCacheBytes,
+                        DeferredCodeAssemblies: profile.DeferredCodeAssemblies,
+                        ExtraSubpackageRoots: extraSubpackageRoots));
+                if (stagedAssetPayload != null && profile.AssetDeliveryMode != WebAssetDeliveryMode.FourTierSubpackageAndCdn)
                 {
                     WebAssetPackager.DistributePayload(
                         stagedAssetPayload,
@@ -250,7 +313,7 @@ public class WebBuildPipeline : BuildPipeline
                 string targetDir = Path.Combine(layout.RootDirectory, targetDescriptor.OutputDirectoryName);
                 WasmBinaryAuditor.AuditMiniGameAndWrite(layout.RootDirectory, targetDir, profile.SubTarget);
             }
-            WebPackageSizeSnapshot size = WebPublishPlanner.WriteSizeReport(layout.RootDirectory, framework);
+            WebPackageSizeSnapshot size = WebPublishPlanner.WriteSizeReport(layout.RootDirectory, framework, resolvedFeatures);
             string sizeReport = Path.Combine(layout.RootDirectory, "verification", WebPublishPlanner.SizeReportFileName);
             size.Enforce(sizeReport);
             WebPublishPlanner.WriteRuntimeBaseline(layout.RootDirectory);
@@ -445,6 +508,8 @@ public class WebBuildPipeline : BuildPipeline
         WebBuildProfile profile,
         AssetCollector.CollectionResult assets,
         Guid defaultSceneGuid,
+        WebResolvedFeatureManifest features,
+        string exportRoot,
         BuildProgress? progress)
     {
         Project project = context.Project;
@@ -464,10 +529,11 @@ public class WebBuildPipeline : BuildPipeline
             Format = profile.TextureFormat,
         };
         textureSettings = context.Profile?.AssetImportOverrides.ApplyTo(textureSettings) ?? textureSettings;
-        var textureOverrides = BuildTexturePayloadDowngrader.CreateOverrides(
+        var textureOverrides = WebTextureVariantPackager.CreateSingleFormatOverrides(
             project,
             assets.AllAssets,
             textureSettings,
+            profile.AstcBlockSize,
             context.CacheStore,
             context.CacheSpec);
 
@@ -483,9 +549,21 @@ public class WebBuildPipeline : BuildPipeline
         GenerateManifest(Path.Combine(contentDir, "asset_manifest.bin"), assets.AllAssets, assets.ResourcesMap, defaultSceneGuid);
         ExportSettings(context, settingsDir, progress);
 
+        if (profile.TextureVariantMode == WebTextureVariantMode.MultiVariantCdn)
+        {
+            string remoteCdnDir = Path.Combine(exportRoot, "cdn-remote");
+            WebTextureVariantPackager.EmitMultiVariantManifest(
+                stagedContentRoot: stagedRoot,
+                variantOutputRoot: remoteCdnDir,
+                manifestOutputDirectory: stagedRoot,
+                astcBlockSize: profile.AstcBlockSize,
+                project: project,
+                baseSettings: textureSettings);
+        }
+
         progress?.Log("[Web] Compiling offline WebGL2 (GLSL ES 3.00) shader variants...", 0.25f);
         VulkanShaderVariantCollection variants = WebGL2ShaderVariantCollector.CollectForBuild(assets.AllAssets);
-        IReadOnlyList<ShaderArtifactBuildSelection> selections = WebGL2ShaderVariantCollector.CreateArtifactSelections(variants);
+        IReadOnlyList<ShaderArtifactBuildSelection> selections = WebGL2ShaderVariantCollector.CreateArtifactSelections(variants, features);
         if (selections.Count > 0)
         {
             if (!ShaderImporter.CompileArtifactSelections(project, selections, allowMissingIndex: true, cancellation: progress?.CancellationToken ?? default))
@@ -534,7 +612,8 @@ public class WebBuildPipeline : BuildPipeline
         Guid defaultSceneGuid = default,
         IReadOnlyList<WebManagedAssemblyInput>? userAssemblies = null,
         IReadOnlyList<WebManagedTypeRoot>? typeRoots = null,
-        string? projectRoot = null)
+        string? projectRoot = null,
+        WebResolvedFeatureManifest? features = null)
     {
         string productName = ResolveProductName();
         string runtimeProject = WebPlayerProjectGenerator.FindRuntimeProject(
@@ -567,6 +646,11 @@ public class WebBuildPipeline : BuildPipeline
             MaxDevicePixelRatio = profile.MaxDevicePixelRatio,
             Splash = MiniGameSplashOptions.FromProfile(profile),
             ProjectRoot = projectRoot,
+            Features = features,
+            EnableOpenDataContext = profile.EnableOpenDataContext,
+            QuickGameSigning = new QuickGameSigningOptions(
+                profile.QuickGameCertificatePath,
+                profile.QuickGamePrivateKeyPath),
             UserAssemblies = userAssemblies ?? Array.Empty<WebManagedAssemblyInput>(),
             ManagedTypeRoots = typeRoots ?? Array.Empty<WebManagedTypeRoot>(),
         };

@@ -210,6 +210,26 @@ public class ColorDrawer : FieldDrawer
         => Origami.ColorField(paper, id, (XEngine.Vector.Color)(value ?? new XEngine.Vector.Color(1, 1, 1, 1)), v => onChange(v)).Show();
 }
 
+// ── Date / Time ─────────────────────────────────────────────
+
+public class DateTimeDrawer : FieldDrawer
+{
+    public override void Draw(Paper paper, string id, object? value, Type fieldType, Action<object?> onChange, int depth)
+    {
+        DateTime dt = value is DateTime existing && existing != default ? existing : DateTime.Today;
+        Origami.DatePicker(paper, id, dt, v => onChange(v)).DateTime().Use24Hour().Show();
+    }
+}
+
+public class DateOnlyDrawer : FieldDrawer
+{
+    public override void Draw(Paper paper, string id, object? value, Type fieldType, Action<object?> onChange, int depth)
+    {
+        DateTime dt = value is DateOnly d && d != default ? d.ToDateTime(TimeOnly.MinValue) : DateTime.Today;
+        Origami.DatePicker(paper, id, dt, v => onChange(DateOnly.FromDateTime(v))).DateOnly().Show();
+    }
+}
+
 // ── Registration ────────────────────────────────────────────
 
 /// <summary>Registers all built-in field drawers into the given registry.</summary>
@@ -245,5 +265,8 @@ public static class BuiltInFieldDrawers
 
         registry.Register<Rect>(new RectDrawer());
         registry.Register<AABB>(new AABBDrawer());
+
+        registry.Register<DateTime>(new DateTimeDrawer());
+        registry.Register<DateOnly>(new DateOnlyDrawer());
     }
 }

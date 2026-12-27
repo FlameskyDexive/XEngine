@@ -21,6 +21,10 @@ public partial class InstallationsViewModel : ViewModelBase
     private readonly IDialogService _dialogs;
     private EditorInstaller? _installer;
     private readonly List<InstallationItemViewModel> _allItems = [];
+    private bool _isRefreshingInstallable;
+    private string _installableStatusMessage = "";
+    private bool _hasInstallableError;
+    private bool _hasFeedLoaded;
 
     public InstallationsViewModel(InstallationLibrary library, IDialogService dialogs,
         EditorInstaller? installer = null)
@@ -36,6 +40,7 @@ public partial class InstallationsViewModel : ViewModelBase
                 item.OnLanguageChanged();
             foreach (ReleaseEntryViewModel item in Installable)
                 item.OnLanguageChanged();
+            UpdateInstallableStatusText();
         };
 
         RefreshFromLibrary();
@@ -56,18 +61,85 @@ public partial class InstallationsViewModel : ViewModelBase
 
     public bool HasInstallable => Installable.Count > 0;
 
-    /// <summary>Kicks the background probe of all registered installs + feed refresh (shell startup).</summary>
+    public bool IsRefreshingInstallable
+    {
+        get => _isRefreshingInstallable;
+        private set
+        {
+            if (_isRefreshingInstallable == value) return;
+            _isRefreshingInstallable = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CanRefreshInstallable));
+        }
+    }
+
+    public bool CanRefreshInstallable => !IsRefreshingInstallable;
+
+    public string InstallableStatusMessage
+    {
+        get => _installableStatusMessage;
+        private set
+        {
+            if (_installableStatusMessage == value) return;
+            _installableStatusMessage = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasInstallableStatus));
+        }
+    }
+
+    public bool HasInstallableStatus => !string.IsNullOrWhiteSpace(InstallableStatusMessage);
+
+    public bool HasInstallableError
+    {
+        get => _hasInstallableError;
+        private set
+        {
+            if (_hasInstallableError == value) return;
+            _hasInstallableError = value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>Kicks the background probe of all registered installs + cache-aware feed refresh (shell startup).</summary>
     public void StartProbe()
     {
         Task.Run(() => _library.ProbeAll());
-        _ = RefreshInstallableAsync();
+        _ = RefreshInstallableCoreAsync(forceRefresh: false);
     }
 
     [RelayCommand]
-    public async Task RefreshInstallableAsync()
+    public Task RefreshInstallableAsync() => RefreshInstallableCoreAsync(forceRefresh: true);
+
+    private async Task RefreshInstallableCoreAsync(bool forceRefresh)
     {
-        if (_installer == null) return;
-        IReadOnlyList<ReleaseEntry> entries = await _installer.GetInstallableAsync(forceRefresh: true);
+        if (_installer == null || IsRefreshingInstallable) return;
+
+        IsRefreshingInstallable = true;
+        HasInstallableError = false;
+        InstallableStatusMessage = Loc.Instance["installations.feed.loading"];
+
+        try
+        {
+            IReadOnlyList<ReleaseEntry> entries = await _installer.GetInstallableAsync(forceRefresh);
+            _hasFeedLoaded = true;
+            RebuildInstallableRows(entries);
+            IsRefreshingInstallable = false;
+            UpdateInstallableStatusText();
+        }
+        catch (Exception ex)
+        {
+            HubLog.Warning($"Installable refresh failed: {ex.Message}");
+            HasInstallableError = true;
+            InstallableStatusMessage = string.Format(Loc.Instance["installations.feed.error"], ex.Message);
+        }
+        finally
+        {
+            IsRefreshingInstallable = false;
+        }
+    }
+
+    private void RebuildInstallableRows(IReadOnlyList<ReleaseEntry> entries)
+    {
         var rows = new List<ReleaseEntryViewModel>();
         foreach (ReleaseEntry entry in entries)
         {
@@ -76,11 +148,44 @@ public partial class InstallationsViewModel : ViewModelBase
                 if (record.CanonicalVersion == entry.CanonicalVersion && !record.IsBroken) installed = true;
             if (!installed) rows.Add(new ReleaseEntryViewModel(entry));
         }
-        // Callers are on the UI thread (shell startup post / Refresh List command) and the
-        // await resumes on the dispatcher — publish directly instead of re-posting a frame late.
         Installable = rows;
         OnPropertyChanged(nameof(Installable));
         OnPropertyChanged(nameof(HasInstallable));
+    }
+
+    private void UpdateInstallableStatusText()
+    {
+        if (_installer == null || IsRefreshingInstallable || !_hasFeedLoaded)
+            return;
+
+        ReleaseFeedService feed = _installer.Feed;
+        if (!feed.LastFetchSucceeded)
+        {
+            HasInstallableError = true;
+            string error = string.IsNullOrWhiteSpace(feed.LastFetchError) ? "network error" : feed.LastFetchError;
+            InstallableStatusMessage = feed.UsedStaleCache
+                ? string.Format(Loc.Instance["installations.feed.stale"], error)
+                : string.Format(Loc.Instance["installations.feed.error"], error);
+            return;
+        }
+
+        HasInstallableError = false;
+        InstallableStatusMessage = Installable.Count == 0 && feed.CachedEntries.Count > 0
+            ? Loc.Instance["installations.feed.allInstalled"]
+            : "";
+    }
+
+    [RelayCommand]
+    private void OpenReleasesPage()
+    {
+        try
+        {
+            Platform.Shell.OpenUrl(GitHubReleaseFeed.ReleasesPageUrl);
+        }
+        catch (Exception ex)
+        {
+            HubLog.Error("Failed to open releases page.", ex);
+        }
     }
 
     [RelayCommand]
@@ -124,6 +229,11 @@ public partial class InstallationsViewModel : ViewModelBase
 
         RebuildVisible();
         OnPropertyChanged(nameof(HasNoInstallations));
+        if (_installer != null && _hasFeedLoaded)
+        {
+            RebuildInstallableRows(_installer.Feed.CachedEntries);
+            UpdateInstallableStatusText();
+        }
     }
 
     /// <summary>Semantic version ordering, newest first; unknown versions last (§4.2).</summary>

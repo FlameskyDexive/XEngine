@@ -52,7 +52,7 @@
     </Border>
 
     <!-- Column headers -->
-    <Grid Grid.Row="2" ColumnDefinitions="32,3*,220,140,120,36" Margin="12,0,12,6">
+    <Grid Grid.Row="2" ColumnDefinitions="32,3*,240,140,120,36" Margin="12,0,12,6">
       <TextBlock Grid.Column="1" Classes="settingHint"
                  Text="{ReflectionBinding [projects.col.name], Source={x:Static loc:Loc.Instance}}" />
       <TextBlock Grid.Column="2" Classes="settingHint"
@@ -78,7 +78,7 @@
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="vm:ProjectItemViewModel">
           <Border Classes="hubCard" Margin="12,3" Padding="12,8">
-            <Grid ColumnDefinitions="32,3*,220,140,120,36" VerticalAlignment="Center">
+            <Grid ColumnDefinitions="32,3*,240,140,120,36" VerticalAlignment="Center">
               <!-- Favorite pin -->
               <Button Classes="starButton" Classes.favorited="{Binding Favorite}"
                       Command="{Binding $parent[UserControl].DataContext.ToggleFavoriteCommand}"
@@ -96,10 +96,38 @@
                            Foreground="{DynamicResource HubTextSecondaryBrush}" />
               </StackPanel>
 
-              <!-- Engine version (+ match hint) -->
-              <TextBlock Grid.Column="2" Text="{Binding EngineVersionText}" FontSize="12"
-                         VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                         Foreground="{DynamicResource HubTextSecondaryBrush}" Margin="0,0,10,0" />
+              <!-- Engine version selector + Unity Hub-style red/yellow warning badges -->
+              <Grid Grid.Column="2" ColumnDefinitions="22,*" VerticalAlignment="Center" Margin="0,0,10,0">
+                <!-- Red '!': project version is not installed and no substitute selected -->
+                <Grid Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center"
+                      IsVisible="{Binding IsVersionMissing}"
+                      ToolTip.Tip="{Binding VersionWarningTooltip}">
+                  <Ellipse Fill="#FF5A52" />
+                  <TextBlock Text="!" Foreground="White" FontWeight="Bold" FontSize="11"
+                             HorizontalAlignment="Center" VerticalAlignment="Center"
+                             Margin="0,-0.5,0,0" />
+                </Grid>
+                <!-- Yellow '!': selected installed version differs from project version -->
+                <Grid Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center"
+                      IsVisible="{Binding IsVersionMismatch}"
+                      ToolTip.Tip="{Binding VersionWarningTooltip}">
+                  <Polygon Points="8,1 15.5,14.5 0.5,14.5" Fill="#F5B942" />
+                  <TextBlock Text="!" Foreground="#1E1E23" FontWeight="Bold" FontSize="10"
+                             HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                             Margin="0,0,0,0.5" />
+                </Grid>
+                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                          FontSize="12" Padding="8,4" MinHeight="30"
+                          ItemsSource="{Binding EngineOptions}"
+                          SelectedItem="{Binding SelectedEngineOption}"
+                          ToolTip.Tip="{Binding VersionWarningTooltip}">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ProjectEngineOption">
+                      <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+              </Grid>
 
               <!-- Last opened -->
               <TextBlock Grid.Column="3" Text="{Binding LastOpenedText}" FontSize="12"

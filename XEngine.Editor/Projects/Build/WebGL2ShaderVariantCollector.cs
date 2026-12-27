@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 
+using XEngine.Editor.Build.Web;
 using XEngine.Runtime;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Rendering.Shaders;
@@ -27,7 +28,8 @@ internal static class WebGL2ShaderVariantCollector
         VulkanShaderVariantCollector.Collect(roots, stripper, GraphicsBackend.WebGL2);
 
     internal static IReadOnlyList<ShaderArtifactBuildSelection> CreateArtifactSelections(
-        VulkanShaderVariantCollection collection)
+        VulkanShaderVariantCollection collection,
+        WebResolvedFeatureManifest? features = null)
     {
         ArgumentNullException.ThrowIfNull(collection);
         IReadOnlyList<ShaderArtifactBuildSelection> raw = VulkanShaderVariantCollector.CreateArtifactSelections(collection);
@@ -45,7 +47,7 @@ internal static class WebGL2ShaderVariantCollector
         for (int i = 0; i < raw.Count; i++)
         {
             ShaderArtifactBuildSelection selection = raw[i];
-            if (!IsWebGL2Eligible(selection, descriptorByKey))
+            if (!IsWebGL2Eligible(selection, descriptorByKey, features))
                 continue;
             filtered.Add(selection);
         }
@@ -76,15 +78,54 @@ internal static class WebGL2ShaderVariantCollector
         "DIRLIGHTMAP",
     ];
 
+    private static readonly string[] s_postProcessPassOrKeywordTokens =
+    [
+        "Tonemap",
+        "Bloom",
+        "PostProcess",
+        "FXAA",
+        "SMAA",
+        "VIGNETTE",
+        "CHROMATIC_ABERRATION",
+        "COLOR_GRADING",
+    ];
+
+    private static readonly string[] s_terrainPassOrKeywordTokens =
+    [
+        "Terrain",
+        "TERRAIN_SPLAT",
+        "SPLATMAP",
+    ];
+
+    private static readonly string[] s_twoDPassOrKeywordTokens =
+    [
+        "Sprite",
+        "Light2D",
+        "SHAPE_LIGHT_TYPE",
+    ];
+
+    private static readonly string[] s_threeDPassOrKeywordTokens =
+    [
+        "ShadowCaster",
+        "SKINNED",
+        "SHADOWS",
+        "SHADOW_CASTER",
+        "GPU_INSTANCING",
+    ];
+
     private static bool IsWebGL2Eligible(
         ShaderArtifactBuildSelection selection,
-        Dictionary<(Guid, string, string), VulkanShaderVariantDescriptor> descriptorByKey)
+        Dictionary<(Guid, string, string), VulkanShaderVariantDescriptor> descriptorByKey,
+        WebResolvedFeatureManifest? features)
     {
         for (int i = 0; i < s_excludedDesktopPassTokens.Length; i++)
         {
             if (selection.PassName.Contains(s_excludedDesktopPassTokens[i], StringComparison.OrdinalIgnoreCase))
                 return false;
         }
+
+        if (features != null && IsPrunedByFeatureManifest(selection, features))
+            return false;
 
         if (AssetDatabase.Get(selection.ShaderAssetGuid) is Shader shader)
         {
@@ -130,6 +171,35 @@ internal static class WebGL2ShaderVariantCollector
         // plus single-keyword variants so compilation stays fast and within the 20 MiB budget.
         return !selection.VariantKey.Contains(';', StringComparison.Ordinal)
             || IsPureMeshAttributeVariant(selection.VariantKey);
+    }
+
+    private static bool IsPrunedByFeatureManifest(
+        ShaderArtifactBuildSelection selection,
+        WebResolvedFeatureManifest features)
+    {
+        if (!features.EnablePostProcessing && MatchesAnyToken(selection, s_postProcessPassOrKeywordTokens))
+            return true;
+        if (!features.EnableTerrain && MatchesAnyToken(selection, s_terrainPassOrKeywordTokens))
+            return true;
+        if (!features.Enable2D && MatchesAnyToken(selection, s_twoDPassOrKeywordTokens))
+            return true;
+        if (!features.Enable3D && MatchesAnyToken(selection, s_threeDPassOrKeywordTokens))
+            return true;
+        return false;
+    }
+
+    private static bool MatchesAnyToken(ShaderArtifactBuildSelection selection, string[] tokens)
+    {
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            if (selection.PassName.Contains(tokens[i], StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrEmpty(selection.VariantKey) &&
+                 selection.VariantKey.Contains(tokens[i], StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static bool IsPureMeshAttributeVariant(string variantKey)

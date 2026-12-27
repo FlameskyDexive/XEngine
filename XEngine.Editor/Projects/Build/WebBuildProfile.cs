@@ -18,6 +18,11 @@ public enum WebSubTarget
     Kuaishou = 6,
     QQ = 7,
     WeChatMiniProgram = 8,
+    XiaomiQuickGame = 9,
+    OppoQuickGame = 10,
+    VivoQuickGame = 11,
+    HuaweiQuickGame = 12,
+    HonorQuickGame = 13,
 }
 
 public enum WebGraphicsMode
@@ -31,6 +36,7 @@ public enum WebAssetDeliveryMode
     SubpackageOnly = 0,
     HybridFirstSceneAndCdn = 1,
     RemoteCdn = 2,
+    FourTierSubpackageAndCdn = 3,
 }
 
 public enum WebOutputMode
@@ -45,6 +51,19 @@ public enum WebSplashFitMode
     Cover = 1,
     FitWidth = 2,
     FitHeight = 3,
+}
+
+public enum WebTextureVariantMode
+{
+    SingleFormat = 0,
+    MultiVariantCdn = 1,
+}
+
+public enum WebAstcBlockSize
+{
+    Block4x4 = 0,
+    Block6x6 = 1,
+    Block8x8 = 2,
 }
 
 /// <summary>Web / mini-game player settings. One pipeline; sub-targets pick the JS adapter.</summary>
@@ -90,6 +109,15 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     /// <summary>Controls whether packaged game assets stay in <c>cdn/</c> subpackage or split to <c>cdn-remote/</c>.</summary>
     public WebAssetDeliveryMode AssetDeliveryMode = WebAssetDeliveryMode.SubpackageOnly;
 
+    /// <summary>Optional assembly names (without extension) deferred out of boot <c>dotnet*</c> into <c>dotnet-lazy*</c> subpackages.</summary>
+    public List<string> DeferredCodeAssemblies = [];
+
+    /// <summary>
+    /// Optional logical asset/bundle path prefixes or filenames pinned to Layer 2 named local subpackages
+    /// (<c>sub-a/</c>, <c>sub-b/</c>, …) when <see cref="AssetDeliveryMode"/> is <see cref="WebAssetDeliveryMode.FourTierSubpackageAndCdn"/>.
+    /// </summary>
+    public List<string> LocalSubpackageBundles = [];
+
     /// <summary>Optional HTTPS base URL where <c>cdn-remote/</c> assets are uploaded.</summary>
     public string CdnBaseUrl = string.Empty;
 
@@ -99,8 +127,32 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     /// <summary>Target texture variant format for Web / mini-game builds.</summary>
     public TextureVariantFormat TextureFormat = TextureVariantFormat.Automatic;
 
+    /// <summary>
+    /// Controls whether Web/MiniGame textures ship as a single format (<see cref="WebTextureVariantMode.SingleFormat"/>)
+    /// or emit ASTC + ETC2 + PNG fallback variants with <c>texture-variants.json</c> for runtime GPU negotiation.
+    /// </summary>
+    public WebTextureVariantMode TextureVariantMode = WebTextureVariantMode.SingleFormat;
+
+    /// <summary>ASTC block footprint used when ASTC encoding is enabled for Web/MiniGame (defaults to 6x6 = 3.56 bpp).</summary>
+    public WebAstcBlockSize AstcBlockSize = WebAstcBlockSize.Block6x6;
+
     /// <summary>Maximum device pixel ratio applied to the mini-game canvas (caps VRAM &amp; fill-rate on high-DPI phones).</summary>
     public float MaxDevicePixelRatio = 2.0f;
+
+    /// <summary>Maximum concurrent mini-game SFX audio channels before LRU voice stealing activates.</summary>
+    public int MaxAudioChannels = 10;
+
+    /// <summary>Whether mini-game audio obeys the device hardware mute switch (iOS).</summary>
+    public bool ObeyMuteSwitch = true;
+
+    /// <summary>Emits clean-room <c>openDataContext/</c> scaffold on platforms that support OpenDataContext (WeChat/Douyin/Baidu/QQ).</summary>
+    public bool EnableOpenDataContext = false;
+
+    /// <summary>Optional external PEM certificate path for OEM QuickGame RPK signing (never commit private keys).</summary>
+    public string QuickGameCertificatePath = string.Empty;
+
+    /// <summary>Optional external PEM private key path for OEM QuickGame RPK signing (never commit private keys).</summary>
+    public string QuickGamePrivateKeyPath = string.Empty;
 
     /// <summary>Mini-game <c>networkTimeout.downloadFile</c> (ms) written to <c>game.json</c>. Defaults to 300s for large remote bundles.</summary>
     public int DownloadTimeoutMs = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
@@ -129,6 +181,9 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     /// <summary>Output mode for Build vs Export Project only.</summary>
     public WebOutputMode OutputMode = WebOutputMode.BuildAndPreview;
 
+    /// <summary>Declarative engine subsystem feature stripping options (Auto / Manual / Disabled).</summary>
+    public WebFeatureStripOptions FeatureStrip = new();
+
     public override Type GetPipelineType() => typeof(WebBuildPipeline);
 
     public override void ToDefault()
@@ -145,10 +200,19 @@ public sealed class WebBuildProfile : PlatformBuildProfile
         UseBrotliWasmOnly = true;
         GraphicsMode = WebGraphicsMode.WebGL2Only;
         AssetDeliveryMode = WebAssetDeliveryMode.SubpackageOnly;
+        DeferredCodeAssemblies = [];
+        LocalSubpackageBundles = [];
         CdnBaseUrl = string.Empty;
         MaxTextureSize = 1024;
         TextureFormat = TextureVariantFormat.Automatic;
+        TextureVariantMode = WebTextureVariantMode.SingleFormat;
+        AstcBlockSize = WebAstcBlockSize.Block6x6;
         MaxDevicePixelRatio = 2.0f;
+        MaxAudioChannels = 10;
+        ObeyMuteSwitch = true;
+        EnableOpenDataContext = false;
+        QuickGameCertificatePath = string.Empty;
+        QuickGamePrivateKeyPath = string.Empty;
         DownloadTimeoutMs = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
         MaxLocalCacheBytes = MiniGameCacheAndDownloaderTemplate.DefaultMaxLocalCacheBytes;
         EnableFirstScreenSplash = true;
@@ -158,6 +222,7 @@ public sealed class WebBuildProfile : PlatformBuildProfile
         SplashBackgroundAssetPath = string.Empty;
         SplashBackgroundFit = WebSplashFitMode.Cover;
         OutputMode = WebOutputMode.BuildAndPreview;
+        FeatureStrip = new WebFeatureStripOptions();
         ScriptingDefineSymbols = [];
     }
 

@@ -37,6 +37,7 @@ public static class QualitySettings
     private static AntiAliasingMode s_antiAliasing = AntiAliasingMode.Disabled;
     private static ColorSpace s_colorSpace = ColorSpace.Linear;
     private static int s_vSyncCount = 1;
+    private static AnisotropicFilteringMode s_anisotropicFiltering = AnisotropicFilteringMode.Enable;
     private static QualityTier s_tier = QualityTier.Full;
     private static long s_version;
     private static readonly StandardRenderPipelineAsset?[] s_pipelineOverrides = new StandardRenderPipelineAsset?[2];
@@ -62,6 +63,22 @@ public static class QualitySettings
         FXAA,
         SMAA,
     }
+
+    /// <summary>
+    /// Project-wide anisotropic texture filtering mode (Unity <c>AnisotropicFiltering</c> parity).
+    /// </summary>
+    public enum AnisotropicFilteringMode
+    {
+        /// <summary>Disable anisotropic filtering for all textures (effective anisotropy = 1).</summary>
+        Disable = 0,
+        /// <summary>Use each texture's authored <c>AnisoLevel</c>.</summary>
+        Enable = 1,
+        /// <summary>Promote every mipmapped linear texture to at least <see cref="ForcedAnisotropyLevel"/>.</summary>
+        ForceEnable = 2,
+    }
+
+    /// <summary>Minimum anisotropy applied to mipmapped linear textures under <see cref="AnisotropicFilteringMode.ForceEnable"/>.</summary>
+    public const int ForcedAnisotropyLevel = 8;
 
     /// <summary>Current quality tier (Preview vs Full).</summary>
     public static QualityTier Tier
@@ -259,6 +276,60 @@ public static class QualitySettings
                 Window.VSync = clamped > 0;
             Touch();
         }
+    }
+
+    /// <summary>
+    /// Project-wide anisotropic texture filtering policy (Disable, per-texture Enable, or ForceEnable).
+    /// </summary>
+    public static AnisotropicFilteringMode AnisotropicFiltering
+    {
+        get => s_anisotropicFiltering;
+        set
+        {
+            int raw = (int)value;
+            if (raw < 0 || raw > 2)
+                raw = (int)AnisotropicFilteringMode.Enable;
+            var next = (AnisotropicFilteringMode)raw;
+            if (s_anisotropicFiltering == next) return;
+            s_anisotropicFiltering = next;
+            Touch();
+        }
+    }
+
+    /// <summary>
+    /// Computes the effective hardware anisotropy for a texture sampler given its authored level,
+    /// filter modes, backend defaults, and <see cref="AnisotropicFiltering"/>.
+    /// </summary>
+    public static int ResolveEffectiveAnisotropy(
+        int authoredAniso,
+        TextureMin min,
+        TextureMag mag,
+        int defaultTrilinearAniso,
+        int maxSupportedAniso)
+        => ResolveEffectiveAnisotropy(s_anisotropicFiltering, authoredAniso, min, mag, defaultTrilinearAniso, maxSupportedAniso);
+
+    /// <summary>Pure overload of <see cref="ResolveEffectiveAnisotropy(int, TextureMin, TextureMag, int, int)"/> for explicit mode evaluation.</summary>
+    public static int ResolveEffectiveAnisotropy(
+        AnisotropicFilteringMode mode,
+        int authoredAniso,
+        TextureMin min,
+        TextureMag mag,
+        int defaultTrilinearAniso,
+        int maxSupportedAniso)
+    {
+        if (mag != TextureMag.Linear || min is not (TextureMin.LinearMipmapNearest or TextureMin.LinearMipmapLinear))
+            return 1;
+        if (mode == AnisotropicFilteringMode.Disable)
+            return 1;
+
+        int maxCap = Math.Max(1, maxSupportedAniso);
+        int requested = authoredAniso <= 0
+            ? (min == TextureMin.LinearMipmapLinear ? Math.Max(1, defaultTrilinearAniso) : 1)
+            : authoredAniso;
+        if (mode == AnisotropicFilteringMode.ForceEnable)
+            requested = Math.Max(requested, ForcedAnisotropyLevel);
+
+        return Math.Clamp(requested, 1, maxCap);
     }
 
     /// <summary>Pipeline override of the current tier.</summary>

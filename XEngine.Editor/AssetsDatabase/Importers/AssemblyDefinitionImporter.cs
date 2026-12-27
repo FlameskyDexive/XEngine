@@ -49,3 +49,26 @@ public class AssemblyDefinitionImporter : AssetImporter
         return string.IsNullOrEmpty(name) ? "NewAssembly" : name;
     }
 }
+
+/// <summary>
+/// Tracks assembly definition reference files (.asmref). Changes trigger a script recompile so
+/// code-mode / multi-package script routing updates immediately in the editor. Editor-only.
+/// </summary>
+[ImporterFor(AssemblyDefinitionDatabase.ReferenceExtension)]
+public class AssemblyDefinitionReferenceImporter : AssetImporter
+{
+    public override bool RequiresMainThread => true;
+
+    public override int Version => 1;
+
+    public override bool IsEditorOnlyAsset => true;
+
+    public override bool Import(ImportContext ctx)
+    {
+        if (Project.Current != null)
+            ScriptAssemblyManager.RequestRecompile();
+
+        ctx.SetMainAsset(new AssemblyDefinitionReferenceAsset { Name = Path.GetFileNameWithoutExtension(ctx.AbsolutePath) });
+        return true;
+    }
+}

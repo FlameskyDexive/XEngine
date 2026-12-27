@@ -35,15 +35,16 @@ internal static class MetalFormats
         _ => throw new NotSupportedException($"Metal initial upload for {format} is not supported."),
     };
 
-    public static bool IsCompressed(TextureImageFormat format) => format is
-        TextureImageFormat.Etc2Rgb8 or TextureImageFormat.Etc2Rgba8 or TextureImageFormat.Astc4x4 or
-        TextureImageFormat.Etc2Rgb8Srgb or TextureImageFormat.Etc2Rgba8Srgb or TextureImageFormat.Astc4x4Srgb;
+    public static bool IsCompressed(TextureImageFormat format) =>
+        XEngine.Runtime.Resources.Texture.IsCompressedFormat(format);
 
     public static int CompressedBlockBytes(TextureImageFormat format) => format switch
     {
         TextureImageFormat.Etc2Rgb8 or TextureImageFormat.Etc2Rgb8Srgb => 8,
-        TextureImageFormat.Etc2Rgba8 or TextureImageFormat.Astc4x4 or
-        TextureImageFormat.Etc2Rgba8Srgb or TextureImageFormat.Astc4x4Srgb => 16,
+        TextureImageFormat.Etc2Rgba8 or TextureImageFormat.Etc2Rgba8Srgb or
+        TextureImageFormat.Astc4x4 or TextureImageFormat.Astc4x4Srgb or
+        TextureImageFormat.Astc6x6 or TextureImageFormat.Astc6x6Srgb or
+        TextureImageFormat.Astc8x8 or TextureImageFormat.Astc8x8Srgb => 16,
         _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Not a compressed format."),
     };
 
@@ -51,9 +52,7 @@ internal static class MetalFormats
     {
         if (!IsCompressed(format))
             throw new ArgumentException("Format is not block-compressed.", nameof(format));
-        uint blocksWide = (width + 3) / 4;
-        uint blocksHigh = (height + 3) / 4;
-        return checked((int)(blocksWide * blocksHigh * (uint)CompressedBlockBytes(format)));
+        return XEngine.Runtime.Resources.Texture.GetDataSize(format, width, height);
     }
 
     public static bool IsDepth(TextureImageFormat format) => format is
@@ -111,6 +110,10 @@ internal static class MetalFormats
         TextureImageFormat.Etc2Rgb8Srgb => MTLPixelFormat.ETC2_RGB8_sRGB,
         TextureImageFormat.Etc2Rgba8Srgb => MTLPixelFormat.EAC_RGBA8_sRGB,
         TextureImageFormat.Astc4x4Srgb => MTLPixelFormat.ASTC_4x4_sRGB,
+        TextureImageFormat.Astc6x6 => MTLPixelFormat.ASTC_6x6_LDR,
+        TextureImageFormat.Astc6x6Srgb => MTLPixelFormat.ASTC_6x6_sRGB,
+        TextureImageFormat.Astc8x8 => MTLPixelFormat.ASTC_8x8_LDR,
+        TextureImageFormat.Astc8x8Srgb => MTLPixelFormat.ASTC_8x8_sRGB,
         _ when IsThreeComponent(format) => throw new NotSupportedException(
             $"Metal has no 3-component texture format for {format}."),
         _ => throw new ArgumentOutOfRangeException(nameof(format), format, null),

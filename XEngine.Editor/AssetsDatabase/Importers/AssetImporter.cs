@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 using XEngine.Echo;
 
@@ -55,6 +56,13 @@ public abstract class AssetImporter
     /// <summary>Optional new-meta settings for watcher-discovered source files. Null keeps the
     /// historical watcher behavior; importers opt in when their new metadata has a distinct contract.</summary>
     public virtual EchoObject? NewWatchedAssetSettings() => null;
+
+    /// <summary>
+    /// Upgrades legacy <c>.meta</c> settings authored by an older importer version
+    /// (<paramref name="fromVersion"/> &lt; <see cref="Version"/>). Implementations mutate
+    /// <paramref name="settings"/> in place and return true when modified.
+    /// </summary>
+    public virtual bool MigrateSettings(int fromVersion, EchoObject settings, IList<string> diagnostics) => false;
 
     /// <summary>
     /// When true, files handled by this importer are not real runtime assets and are excluded from

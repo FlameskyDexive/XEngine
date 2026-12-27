@@ -399,6 +399,7 @@ Pass "Standard"
 #else
 				o.vLightmapUV2 = float2(0.0, 0.0);
 #endif
+				o.vInstanceLightmapScaleOffset = GetInstanceCustomData();
 				o.worldPos = TransformPosition(input.vertexPosition);
 				o.vColor = GetInstanceColor();
 				o.vNormal = TransformDirection(GetMorphedNormal(sourceNormal, input.vertexId));

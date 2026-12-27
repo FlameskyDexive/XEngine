@@ -38,15 +38,24 @@ public class EngineObjectPropertyEditor : PropertyEditor
         string displayName = eo != null ? $"{eo.Name} ({suffix})" : $"None ({fieldType.Name})";
         string icon = eo != null ? EditorIcons.Cube : EditorIcons.Circle;
 
-        using (paper.Row(id).Height(UnitValue.Auto).MinHeight(rh).Padding(m.PaddingLarge, m.PaddingLarge, 0, 0).RowBetween(m.Padding).Enter())
+        var rowOpts = PropertyGridRenderer.CurrentRowOptions;
+        float padX = PropertyGridRenderer.InHorizontalGroup ? 0f : m.PaddingLarge;
+        float indent = rowOpts.IndentLevel > 0 ? rowOpts.IndentLevel * 14f : 0f;
+        float labelWidth = rowOpts.LabelWidthOverride is > 0f ? rowOpts.LabelWidthOverride.Value : m.LabelWidth;
+        var labelColor = rowOpts.TintColor ?? Origami.Current.Ink.C300;
+
+        using (paper.Row(id).Height(UnitValue.Auto).MinHeight(rh).Padding(padX + indent, padX, 0, 0).RowBetween(m.Padding).Enter())
         {
             // Label
-            if (!string.IsNullOrEmpty(label))
-                paper.Box($"{id}_lbl")
-                    .Width(m.LabelWidth).Height(rh).Margin(0, 0, UnitValue.Stretch(), UnitValue.Stretch())
+            if (!string.IsNullOrEmpty(label) && !rowOpts.HideLabel)
+            {
+                var lbl = paper.Box($"{id}_lbl")
+                    .Width(labelWidth).Height(rh).Margin(0, 0, UnitValue.Stretch(), UnitValue.Stretch())
                     .IsNotInteractable()
-                    .Text(label, font).TextColor(Origami.Current.Ink.C300)
+                    .Text(label, font).TextColor(labelColor)
                     .FontSize(m.FontSize).Alignment(TextAlignment.MiddleLeft).TextTruncate();
+                if (PropertyGridRenderer.CurrentTooltip is string tt) lbl.Tooltip(tt);
+            }
 
             bool isDragTarget = EditorGUI.IsCompatibleDragTarget(fieldType);
 

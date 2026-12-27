@@ -48,6 +48,7 @@ public static class ScriptCompiler
         public bool NoEngineReferences;
         public AsmDefFile? Source;  // null for the default Game/Editor assemblies
         public readonly List<string> Scripts = new();
+        public readonly List<string> ReferenceFiles = new();       // contributing .asmref paths
         public readonly List<string> AssemblyReferences = new();   // other unit names
         public readonly List<string> ManagedPluginPaths = new();   // absolute .dll paths
 
@@ -177,8 +178,10 @@ public static class ScriptCompiler
 
         foreach (var script in unit.Scripts) Consider(script);
         foreach (var plugin in unit.ManagedPluginPaths) Consider(plugin);
+        foreach (var asmref in unit.ReferenceFiles) Consider(asmref);
         if (unit.Source != null) Consider(unit.Source.FilePath);
         Consider(Path.Combine(project.RootPath, "Directory.Build.props")); // NuGet package edits
+        Consider(Path.Combine(project.RootPath, "Directory.Build.targets")); // custom MSBuild hooks
         return newest;
     }
 
@@ -194,9 +197,9 @@ public static class ScriptCompiler
     private static string ComputePlanStamp(List<CompilationUnit> units)
     {
         var sb = new StringBuilder();
-        // Framework upgrades must invalidate scripts even if the editor version is unchanged.
-        sb.Append("v1|").Append(ScriptTargetFramework).Append('|').Append(ScriptLanguageVersion)
-          .Append('|').Append(GetVersionDefine()).Append('\n');
+        // Framework upgrades and define changes must invalidate scripts even if the editor version is unchanged.
+        sb.Append("v2|").Append(ScriptTargetFramework).Append('|').Append(ScriptLanguageVersion)
+          .Append('|').Append(GetVersionDefine()).Append('|').Append(GetEditorPlatformDefines()).Append('\n');
         foreach (var unit in units.Where(u => u.Scripts.Count > 0).OrderBy(u => u.Name, StringComparer.OrdinalIgnoreCase))
         {
             sb.Append(unit.Name).Append('|')
@@ -205,6 +208,8 @@ public static class ScriptCompiler
               .Append(unit.Source?.FilePath ?? "").Append('\n');
             foreach (var s in unit.Scripts.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
                 sb.Append(" s:").Append(s).Append('\n');
+            foreach (var ar in unit.ReferenceFiles.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                sb.Append(" ar:").Append(ar).Append('\n');
             foreach (var r in unit.AssemblyReferences.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
                 sb.Append(" r:").Append(r).Append('\n');
             foreach (var p in unit.ManagedPluginPaths.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
@@ -359,6 +364,8 @@ public static class ScriptCompiler
     private static (List<CompilationUnit> units, string? error) BuildPlan(Project project)
     {
         var asmdefs = AssemblyDefinitionDatabase.LoadAll(project);
+        var asmrefs = AssemblyDefinitionDatabase.LoadAllRefs(project);
+        var danglingRefsWarned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // Reject duplicate assembly names early - they would clobber each other's output.
         var dupes = asmdefs.GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).ToList();
@@ -459,13 +466,29 @@ public static class ScriptCompiler
                     continue;
                 }
 
-                var owner = AssemblyDefinitionDatabase.FindOwner(script, asmdefs);
-                if (owner != null)
+                var resolution = AssemblyDefinitionDatabase.ResolveOwner(script, asmdefs, asmrefs);
+                if (resolution.AsmDef != null)
                 {
-                    // Owned by an asmdef. If that asmdef was excluded by define constraints it has no
-                    // unit, so the script is simply not compiled (it must NOT leak into the defaults).
-                    if (byName.TryGetValue(owner.Name, out var ownerUnit))
+                    // Owned by an asmdef (directly or via an .asmref). If that asmdef was excluded
+                    // by define constraints it has no unit, so the script is simply not compiled
+                    // (it must NOT leak into the defaults).
+                    if (byName.TryGetValue(resolution.AsmDef.Name, out var ownerUnit))
+                    {
                         ownerUnit.Scripts.Add(script);
+                        if (resolution.ViaRef != null && !ownerUnit.ReferenceFiles.Contains(resolution.ViaRef.FilePath, StringComparer.OrdinalIgnoreCase))
+                            ownerUnit.ReferenceFiles.Add(resolution.ViaRef.FilePath);
+                    }
+                }
+                else if (resolution.ViaRef != null)
+                {
+                    // Governed by an .asmref whose target assembly does not exist: warn once and
+                    // do not silently leak the script into the default Game/Editor assemblies.
+                    if (danglingRefsWarned.Add(resolution.ViaRef.FilePath))
+                    {
+                        Runtime.Debug.LogWarning(
+                            $"[ScriptCompiler] Assembly definition reference '{Path.GetFileName(resolution.ViaRef.FilePath)}' " +
+                            $"targets unknown assembly '{resolution.ViaRef.Reference}'.");
+                    }
                 }
                 else
                 {
@@ -708,9 +731,13 @@ public static class ScriptCompiler
         sb.AppendLine("    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>");
         sb.AppendLine("    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>");
         sb.AppendLine($"    <AssemblyName>{Xml(unit.Name)}</AssemblyName>");
-        string defines = unit.IsEditorOnly
-            ? $"XENGINE;XENGINE_EDITOR;{GetVersionDefine()};{GetEditorPlatformDefines()}"
+        string platformDefines = GetEditorPlatformDefines();
+        string baseDefines = unit.IsEditorOnly
+            ? $"XENGINE;XENGINE_EDITOR;{GetVersionDefine()}"
             : $"XENGINE;{GetVersionDefine()}";
+        string defines = string.IsNullOrWhiteSpace(platformDefines)
+            ? baseDefines
+            : $"{baseDefines};{platformDefines}";
         sb.AppendLine($"    <DefineConstants>{defines}</DefineConstants>");
         // NuGet packages from Directory.Build.props have to sit next to the user assembly: the SDK
         // leaves package assemblies out of a .NET class library's output by default, and the

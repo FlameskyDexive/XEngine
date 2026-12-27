@@ -36,6 +36,8 @@ public sealed class WeaponTrailRenderer : MonoBehaviour
     [SerializeField] public Color StartColor = new(1f, 0.92f, 0.65f, 1f);
     [SerializeField] public Color EndColor = new(1f, 0.45f, 0.10f, 0f);
     [SerializeField] public bool Emitting = false;
+    /// <summary>Playback speed multiplier (0 = HitStop freeze, 1 = normal, &lt;1 = slow-mo).</summary>
+    [SerializeField] public float SimulationSpeed = 1.0f;
 
     public int SortingLayer;
     public int SortingOrder;
@@ -48,6 +50,10 @@ public sealed class WeaponTrailRenderer : MonoBehaviour
     }
 
     private readonly List<BladeSample> _samples = new(64);
+    private Float3[] _vertices = Array.Empty<Float3>();
+    private Float2[] _uvs = Array.Empty<Float2>();
+    private Color[] _colors = Array.Empty<Color>();
+    private uint[] _indices = Array.Empty<uint>();
     private Mesh? _mesh;
     private bool _meshDirty = true;
 
@@ -83,13 +89,17 @@ public sealed class WeaponTrailRenderer : MonoBehaviour
 
     public void Step(float dt)
     {
+        float speed = float.IsFinite(SimulationSpeed) ? MathF.Max(0f, SimulationSpeed) : 1f;
+        if (speed <= 0f)
+            return;
+        float scaledDt = dt * speed;
         float life = MathF.Max(Duration, 0.01f);
-        if (dt > 0f && _samples.Count > 0)
+        if (scaledDt > 0f && _samples.Count > 0)
         {
             for (int i = _samples.Count - 1; i >= 0; i--)
             {
                 BladeSample s = _samples[i];
-                s.Age += dt;
+                s.Age += scaledDt;
                 if (s.Age > life)
                     _samples.RemoveAt(i);
                 else
@@ -168,11 +178,27 @@ public sealed class WeaponTrailRenderer : MonoBehaviour
 
         int sub = Math.Clamp(Subdivisions, 1, 8);
         int totalColumns = rawSegments * sub + 1;
-        var vertices = new Float3[totalColumns * 2];
-        var uvs = new Float2[totalColumns * 2];
-        var colors = new Color[totalColumns * 2];
-        var indices = new uint[(totalColumns - 1) * 6];
+        int vertexCount = totalColumns * 2;
+        int indexCount = (totalColumns - 1) * 6;
+        bool countChanged = _vertices.Length != vertexCount || _indices.Length != indexCount;
+        if (countChanged)
+        {
+            _vertices = new Float3[vertexCount];
+            _uvs = new Float2[vertexCount];
+            _colors = new Color[vertexCount];
+            _indices = new uint[indexCount];
+            for (int s = 0; s < totalColumns - 1; s++)
+            {
+                uint b = (uint)(s * 2);
+                int o = s * 6;
+                _indices[o] = b; _indices[o + 1] = b + 1; _indices[o + 2] = b + 2;
+                _indices[o + 3] = b + 1; _indices[o + 4] = b + 3; _indices[o + 5] = b + 2;
+            }
+        }
+
         float life = MathF.Max(Duration, 0.01f);
+        Float3 minBound = new(float.MaxValue);
+        Float3 maxBound = new(float.MinValue);
 
         int col = 0;
         for (int seg = 0; seg < rawSegments; seg++)
@@ -198,30 +224,21 @@ public sealed class WeaponTrailRenderer : MonoBehaviour
                     Maths.Lerp(StartColor.B, EndColor.B, tNorm),
                     Maths.Lerp(StartColor.A, EndColor.A, tNorm) * ageFade);
 
-                vertices[col * 2] = bPos;
-                vertices[col * 2 + 1] = tPos;
-                uvs[col * 2] = new Float2(tNorm, 0f);
-                uvs[col * 2 + 1] = new Float2(tNorm, 1f);
-                colors[col * 2] = c;
-                colors[col * 2 + 1] = c;
+                int vIdx = col * 2;
+                _vertices[vIdx] = bPos;
+                _vertices[vIdx + 1] = tPos;
+                _uvs[vIdx] = new Float2(tNorm, 0f);
+                _uvs[vIdx + 1] = new Float2(tNorm, 1f);
+                _colors[vIdx] = c;
+                _colors[vIdx + 1] = c;
+                minBound = Maths.Min(minBound, Maths.Min(bPos, tPos));
+                maxBound = Maths.Max(maxBound, Maths.Max(bPos, tPos));
                 col++;
             }
         }
 
-        for (int s = 0; s < totalColumns - 1; s++)
-        {
-            uint b = (uint)(s * 2);
-            int o = s * 6;
-            indices[o] = b; indices[o + 1] = b + 1; indices[o + 2] = b + 2;
-            indices[o + 3] = b + 1; indices[o + 4] = b + 3; indices[o + 5] = b + 2;
-        }
-
-        _mesh!.Vertices = vertices;
-        _mesh.UV = uvs;
-        _mesh.Colors = colors;
-        _mesh.Indices = indices;
-        _mesh.RecalculateBounds();
-        LastVertexCount = vertices.Length;
+        _mesh!.AssignDynamicStreams(_vertices, _uvs, _colors, _indices, new AABB(minBound, maxBound));
+        LastVertexCount = vertexCount;
     }
 
     private static Float3 CatmullRom(Float3 p0, Float3 p1, Float3 p2, Float3 p3, float t)

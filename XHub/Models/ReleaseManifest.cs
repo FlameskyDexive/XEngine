@@ -35,6 +35,10 @@ public sealed class ReleaseManifest
     [JsonPropertyName("editorPath")]
     public string EditorPath { get; set; } = "XEngine.Editor.exe";
 
+    /// <summary>Optional per-RID editor executable relative paths inside the extracted payload.</summary>
+    [JsonPropertyName("editorPaths")]
+    public Dictionary<string, string>? EditorPaths { get; set; }
+
     /// <summary>Releases whose payload requires a newer hub protocol are refused (§5).</summary>
     [JsonPropertyName("minHubProtocol")]
     public int MinHubProtocol { get; set; }

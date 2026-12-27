@@ -177,7 +177,10 @@ internal static class WebPackageSizeReport
     internal const long DouyinTotalPackageLimitBytes = 20L * 1024 * 1024;
     private const int LargestEntryCount = 20;
 
-    internal static WebPackageSizeSnapshot MeasureAndWrite(string exportRoot, string frameworkDirectory)
+    internal static WebPackageSizeSnapshot MeasureAndWrite(
+        string exportRoot,
+        string frameworkDirectory,
+        WebResolvedFeatureManifest? features = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(exportRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(frameworkDirectory);
@@ -302,6 +305,7 @@ internal static class WebPackageSizeReport
                         browserWwwUnique = snapshot.BrowserWwwBytes,
                     },
                     targets = targetJsonMap,
+                    featureStrip = (features ?? WebResolvedFeatureManifest.AllEnabled()).ToReportObject(),
                     largestEntries = top,
                     containsMagick = snapshot.ContainsMagick,
                     containsVulkan = snapshot.ContainsVulkan,
@@ -353,12 +357,19 @@ internal static class WebPackageSizeReport
             return true;
         }
 
+        // Four-tier asset subpackages: sub-start/, sub-a/, sub-b/, ...
+        if (relative.StartsWith("sub-", StringComparison.Ordinal))
+            return true;
+
         if (!relative.StartsWith("dotnet", StringComparison.Ordinal))
             return false;
         if (relative.Length == 6)
             return true;
         char next = relative[6];
-        return next == '/' || (next >= '0' && next <= '9');
+        if (next == '/' || (next >= '0' && next <= '9'))
+            return true;
+        // Deferred code subpackages: dotnet-lazy/, dotnet-lazy2/, ...
+        return relative.StartsWith("dotnet-lazy", StringComparison.Ordinal);
     }
 
     private static Bucket MeasureMiniGameSubpackages(

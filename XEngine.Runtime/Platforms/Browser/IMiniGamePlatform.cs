@@ -5,6 +5,7 @@ using System;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 
 using XEngine.Async;
 using XEngine.Runtime.AssetBundles;
@@ -24,6 +25,11 @@ public enum MiniGamePlatformKind
     Kuaishou = 7,
     QQ = 8,
     WeChatMiniProgram = 9,
+    XiaomiQuickGame = 10,
+    OppoQuickGame = 11,
+    VivoQuickGame = 12,
+    HuaweiQuickGame = 13,
+    HonorQuickGame = 14,
 }
 
 /// <summary>Snapshot of the mini-game local <c>USER_DATA_PATH</c> LRU asset cache.</summary>
@@ -50,6 +56,7 @@ public interface IMiniGamePlatform
     XTask<bool> ClearAssetCacheAsync();
     XTask<bool> TrimAssetCacheAsync(long targetFreeBytes = 0);
     MiniGameCacheStats GetCacheStats();
+    XTask<bool> LoadSubpackageAsync(string subpackageName, CancellationToken cancellationToken = default);
     void TriggerMemoryCleanup(int level = 10);
 }
 
@@ -167,6 +174,9 @@ public sealed class MiniGamePlatformService : IMiniGamePlatform
         }
     }
 
+    public XTask<bool> LoadSubpackageAsync(string subpackageName, CancellationToken cancellationToken = default) =>
+        MiniGameHostBridge.LoadSubpackageAsync(subpackageName, cancellationToken);
+
     public void TriggerMemoryCleanup(int level = 10)
     {
         _memoryWarningCount++;
@@ -236,6 +246,16 @@ public sealed class MiniGamePlatformService : IMiniGamePlatform
         return MiniGamePlatformKind.QQ;
 #elif XENGINE_WECHAT_MINIPROGRAM
         return MiniGamePlatformKind.WeChatMiniProgram;
+#elif XENGINE_XIAOMI_QUICKGAME
+        return MiniGamePlatformKind.XiaomiQuickGame;
+#elif XENGINE_OPPO_QUICKGAME
+        return MiniGamePlatformKind.OppoQuickGame;
+#elif XENGINE_VIVO_QUICKGAME
+        return MiniGamePlatformKind.VivoQuickGame;
+#elif XENGINE_HUAWEI_QUICKGAME
+        return MiniGamePlatformKind.HuaweiQuickGame;
+#elif XENGINE_HONOR_QUICKGAME
+        return MiniGamePlatformKind.HonorQuickGame;
 #elif XENGINE_WEB
         return MiniGamePlatformKind.Browser;
 #else

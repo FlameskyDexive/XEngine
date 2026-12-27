@@ -97,40 +97,100 @@ internal static class MiniGameBootTemplate
 
           const innerAudio = P.createInnerAudioContext();
           globalThis.__xengineInnerAudio = innerAudio;
+          const webAudioSfxCtx = (typeof P.createWebAudioContext === 'function') ? P.createWebAudioContext() : null;
+          let maxAudioChannels = 10;
+          let obeyMuteSwitch = true;
+          let masterAudioVolume = 1;
+          let audioStolenCount = 0;
+          let audioPlaySeq = 0;
           const innerAudioPool = [];
+          function syncAudioStats() {
+            let activeVoices = 0;
+            for (let i = 0; i < innerAudioPool.length; i++) {
+              if (!innerAudioPool[i].__idle) activeVoices++;
+            }
+            globalThis.__xengineAudioStats = {
+              maxChannels: maxAudioChannels,
+              poolSize: innerAudioPool.length,
+              activeVoices: activeVoices,
+              stolenCount: audioStolenCount,
+              obeyMuteSwitch: obeyMuteSwitch,
+              hasWebAudioSfx: !!webAudioSfxCtx
+            };
+          }
+          function applyMuteSwitchFlag(ctx) {
+            if (!ctx) return;
+            try { ctx.obeyMuteSwitch = obeyMuteSwitch; } catch (_) {}
+          }
+          applyMuteSwitchFlag(innerAudio);
+          if (typeof P.setInnerAudioOption === 'function')
+            P.setInnerAudioOption({ obeyMuteSwitch: obeyMuteSwitch });
+
           function acquireInnerAudio() {
             for (let i = 0; i < innerAudioPool.length; i++) {
               if (innerAudioPool[i].__idle)
                 return innerAudioPool[i];
             }
-            if (innerAudioPool.length < 8) {
+            if (innerAudioPool.length < maxAudioChannels) {
               const ctx = P.createInnerAudioContext();
               ctx.__idle = false;
-              ctx.onEnded(function () { ctx.__idle = true; });
-              ctx.onStop(function () { ctx.__idle = true; });
-              ctx.onError(function () { ctx.__idle = true; });
+              ctx.__startedSeq = 0;
+              ctx.volume = masterAudioVolume;
+              applyMuteSwitchFlag(ctx);
+              ctx.onEnded(function () { ctx.__idle = true; syncAudioStats(); });
+              ctx.onStop(function () { ctx.__idle = true; syncAudioStats(); });
+              ctx.onError(function () { ctx.__idle = true; syncAudioStats(); });
               innerAudioPool.push(ctx);
               return ctx;
             }
-            return innerAudio;
+            // LRU voice stealing: reclaim the oldest playing SFX channel to avoid iOS AVAudioSession exhaustion.
+            let victim = innerAudioPool[0] || innerAudio;
+            for (let i = 1; i < innerAudioPool.length; i++) {
+              if ((innerAudioPool[i].__startedSeq || 0) < (victim.__startedSeq || 0))
+                victim = innerAudioPool[i];
+            }
+            try { victim.stop(); } catch (_) {}
+            audioStolenCount++;
+            return victim;
           }
           function applyInnerAudio(cmd) {
             if (!cmd) return;
             if (cmd.indexOf('play|') === 0) {
+              applyMuteSwitchFlag(innerAudio);
               innerAudio.src = cmd.slice(5);
               innerAudio.play();
             } else if (cmd.indexOf('oneshot|') === 0) {
               const ctx = acquireInnerAudio();
               ctx.__idle = false;
+              ctx.__startedSeq = ++audioPlaySeq;
+              ctx.volume = masterAudioVolume;
+              applyMuteSwitchFlag(ctx);
               ctx.src = cmd.slice(8);
               ctx.play();
             } else if (cmd.indexOf('volume|') === 0) {
               const v = Math.max(0, Math.min(1, parseFloat(cmd.slice(7)) || 1));
+              masterAudioVolume = v;
               innerAudio.volume = v;
               for (let i = 0; i < innerAudioPool.length; i++)
                 innerAudioPool[i].volume = v;
             } else if (cmd.indexOf('loop|') === 0) {
               innerAudio.loop = cmd.slice(5) === '1';
+            } else if (cmd.indexOf('maxChannels|') === 0) {
+              const cap = parseInt(cmd.slice(12), 10);
+              if (cap > 0) {
+                maxAudioChannels = Math.max(1, Math.min(32, cap));
+                while (innerAudioPool.length > maxAudioChannels) {
+                  const extra = innerAudioPool.pop();
+                  try { extra.stop(); } catch (_) {}
+                }
+              }
+            } else if (cmd.indexOf('obeyMuteSwitch|') === 0) {
+              obeyMuteSwitch = cmd.slice(15) !== '0';
+              applyMuteSwitchFlag(innerAudio);
+              for (let i = 0; i < innerAudioPool.length; i++)
+                applyMuteSwitchFlag(innerAudioPool[i]);
+              if (typeof P.setInnerAudioOption === 'function')
+                P.setInnerAudioOption({ obeyMuteSwitch: obeyMuteSwitch });
             } else if (cmd === 'pause') {
               innerAudio.pause();
               for (let i = 0; i < innerAudioPool.length; i++)
@@ -139,10 +199,14 @@ internal static class MiniGameBootTemplate
               if (innerAudio.src) innerAudio.play();
             } else if (cmd === 'stop') {
               innerAudio.stop();
-              for (let i = 0; i < innerAudioPool.length; i++)
+              for (let i = 0; i < innerAudioPool.length; i++) {
+                innerAudioPool[i].__idle = true;
                 innerAudioPool[i].stop();
+              }
             }
+            syncAudioStats();
           }
+          syncAudioStats();
           globalThis.__xengineApplyInnerAudio = applyInnerAudio;
 
           // Load dedicated download scheduler + USER_DATA_PATH LRU disk cache manager.
@@ -338,6 +402,13 @@ internal static class MiniGameBootTemplate
                 }
               },
               startDownload: function (requestId, url, cacheKey) {
+                if (typeof url === 'string' && url.indexOf('subpackage://') === 0) {
+                  var subName = url.slice('subpackage://'.length).replace(/^\/+|\/+$/g, '');
+                  ensureSubpackageLoaded(subName).then(function (ok) {
+                    deliverDownloadToWasm(requestId, ok ? 200 : 500, encodeUtf8Bytes(ok ? 'ready' : 'failed'));
+                  });
+                  return true;
+                }
                 if (cacheMgr) {
                   var hitPath = cacheKey ? cacheMgr.getCachedPath(cacheKey, url) : '';
                   if (hitPath) {
@@ -454,6 +525,43 @@ internal static class MiniGameBootTemplate
                 }
                 if (kind === 'app.checkUpdate')
                   return P.checkUpdate();
+                if (kind === 'subpackage.load') {
+                  if (!payload) return false;
+                  ensureSubpackageLoaded(payload);
+                  return true;
+                }
+                if (kind === 'opendata.viewport') {
+                  var parts = String(payload || '').split(',');
+                  var ow = parseInt(parts[0], 10) || 514;
+                  var oh = parseInt(parts[1], 10) || 514;
+                  if (P.platformId === 'wechat' || P.platformId === 'wechat-miniprogram') {
+                    var minSide = Math.min(ow, oh);
+                    if (minSide < 514) {
+                      var scale = 514 / Math.max(1, minSide);
+                      ow = Math.max(514, Math.ceil(ow * scale));
+                      oh = Math.max(514, Math.ceil(oh * scale));
+                    }
+                  }
+                  var odc = typeof P.getOpenDataContext === 'function' ? P.getOpenDataContext() : null;
+                  if (odc && odc.canvas) {
+                    odc.canvas.width = ow;
+                    odc.canvas.height = oh;
+                  }
+                  return typeof P.postOpenDataMessage === 'function'
+                    ? P.postOpenDataMessage({ type: 'viewport', width: ow, height: oh })
+                    : false;
+                }
+                if (kind === 'opendata.post') {
+                  var msg = { type: 'message', data: payload || '' };
+                  try {
+                    var parsedMsg = JSON.parse(payload);
+                    if (parsedMsg && typeof parsedMsg === 'object')
+                      msg = parsedMsg;
+                  } catch (_) {}
+                  return typeof P.postOpenDataMessage === 'function'
+                    ? P.postOpenDataMessage(msg)
+                    : false;
+                }
                 if (kind === 'splash.progress') {
                   var p = parseFloat(payload);
                   if (!isNaN(p))
@@ -537,14 +645,23 @@ internal static class MiniGameBootTemplate
           function listDotnetSubpackages() {
             const names = [];
             const roots = [];
+            const allRoots = [];
             function collectFromList(list) {
               if (!Array.isArray(list))
                 return;
               for (let i = 0; i < list.length; i++) {
-                const name = list[i] && list[i].name;
-                if (typeof name === 'string' && name.indexOf('dotnet') === 0 && names.indexOf(name) < 0) {
+                const entry = list[i];
+                const name = entry && entry.name;
+                if (typeof name !== 'string' || name.indexOf('dotnet') !== 0)
+                  continue;
+                const root = (entry.root || (name + '/')).replace(/\\/g, '/');
+                if (allRoots.indexOf(root) < 0)
+                  allRoots.push(root);
+                // Deferred code subpackages (dotnet-lazy* or boot === false) are loaded on demand via LoadSubpackageAsync.
+                const isDeferred = entry.boot === false || entry.deferred === true || name.indexOf('dotnet-lazy') === 0;
+                if (!isDeferred && names.indexOf(name) < 0) {
                   names.push(name);
-                  roots.push((list[i].root || (name + '/')).replace(/\\/g, '/'));
+                  roots.push(root);
                 }
               }
             }
@@ -563,8 +680,9 @@ internal static class MiniGameBootTemplate
             if (names.length === 0) {
               names.push('dotnet');
               roots.push('dotnet/');
+              allRoots.push('dotnet/');
             }
-            return { names: names, roots: roots };
+            return { names: names, roots: allRoots.length ? allRoots : roots };
           }
 
           let assemblyMapCache = null;
@@ -723,8 +841,46 @@ internal static class MiniGameBootTemplate
             };
           }
 
+          const loadedSubpackages = {};
+          const inFlightSubpackages = {};
           function loadOneSubpackage(name, onProgress) {
-            return P.loadSubpackage(name, onProgress);
+            return P.loadSubpackage(name, onProgress).then(function (res) {
+              if (res && res.ok)
+                loadedSubpackages[name] = true;
+              return res;
+            });
+          }
+          function ensureSubpackageLoaded(name) {
+            if (!name) return Promise.resolve(false);
+            if (loadedSubpackages[name]) return Promise.resolve(true);
+            if (inFlightSubpackages[name]) return inFlightSubpackages[name];
+            const p = loadOneSubpackage(name).then(function (res) {
+              delete inFlightSubpackages[name];
+              return !!(res && res.ok);
+            }).catch(function () {
+              delete inFlightSubpackages[name];
+              return false;
+            });
+            inFlightSubpackages[name] = p;
+            return p;
+          }
+
+          function loadBootAssetSubpackages() {
+            const bootAssetPacks = ['cdn'];
+            try {
+              if (packageFileExists('subpackage-map.json')) {
+                const mapDoc = JSON.parse(readUtf8PackageFile('subpackage-map.json'));
+                const list = (mapDoc && mapDoc.bootSubpackages) || [];
+                for (let i = 0; i < list.length; i++) {
+                  if (typeof list[i] === 'string' && list[i] && bootAssetPacks.indexOf(list[i]) < 0)
+                    bootAssetPacks.push(list[i]);
+                }
+              }
+            } catch (_) { /* optional four-tier subpackage map */ }
+            const tasks = [];
+            for (let i = 0; i < bootAssetPacks.length; i++)
+              tasks.push(ensureSubpackageLoaded(bootAssetPacks[i]));
+            return Promise.all(tasks);
           }
 
           function loadCodeSubpackages() {
@@ -761,7 +917,7 @@ internal static class MiniGameBootTemplate
           }
 
           function loadCdnSubpackage() {
-            return P.loadSubpackage('cdn');
+            return loadBootAssetSubpackages();
           }
 
           function exportKeySummary(value, depth) {
@@ -1162,6 +1318,7 @@ internal static class MiniGameBootTemplate
             pal: P,
             splash: splash,
             cacheManager: cacheMgr,
+            ensureSubpackageLoaded: ensureSubpackageLoaded,
             instantiateRuntime: instantiateRuntime,
             bootNativeWasm: bootNativeWasm,
             canvas: canvas,

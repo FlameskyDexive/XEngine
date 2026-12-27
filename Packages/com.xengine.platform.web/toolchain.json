@@ -59,6 +59,41 @@
       "minVersion": "1.0",
       "verifyExecutable": "cli",
       "description": "QQ MiniGame DevTools CLI (`QQ_DEVTOOLS_CLI` env override). Optional for QQ Build & Run."
+    },
+    {
+      "id": "xiaomi-quickgame",
+      "tool": "quickgame",
+      "minVersion": "1.0",
+      "verifyExecutable": "quickgame",
+      "description": "Xiaomi QuickGame RPK CLI (`XIAOMI_QUICKGAME_CLI` env override). Optional for Xiaomi RPK packaging."
+    },
+    {
+      "id": "oppo-quickgame",
+      "tool": "oppo-quickgame",
+      "minVersion": "1.0",
+      "verifyExecutable": "quickgame",
+      "description": "OPPO QuickGame RPK CLI (`OPPO_QUICKGAME_CLI` env override). Optional for OPPO RPK packaging."
+    },
+    {
+      "id": "vivo-quickgame",
+      "tool": "vivo-quickgame",
+      "minVersion": "1.0",
+      "verifyExecutable": "qgame",
+      "description": "VIVO QuickGame RPK CLI (`VIVO_QUICKGAME_CLI` env override). Optional for VIVO RPK packaging."
+    },
+    {
+      "id": "huawei-quickgame",
+      "tool": "huawei-quickgame",
+      "minVersion": "1.0",
+      "verifyExecutable": "rpk",
+      "description": "Huawei QuickGame RPK CLI (`HUAWEI_QUICKGAME_CLI` env override). Optional for Huawei RPK packaging."
+    },
+    {
+      "id": "honor-quickgame",
+      "tool": "honor-quickgame",
+      "minVersion": "1.0",
+      "verifyExecutable": "rpk",
+      "description": "Honor QuickGame RPK CLI (`HONOR_QUICKGAME_CLI` env override). Optional for Honor RPK packaging."
     }
   ]
 }

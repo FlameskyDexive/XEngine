@@ -78,6 +78,19 @@ public sealed class FieldDrawerRegistry
 /// </summary>
 public abstract class AttributeHandler
 {
+    /// <summary>
+    /// True when this handler implements <see cref="OnDrawControl"/> so the grid routes the field
+    /// through the standard row chrome instead of early-returning to a host FallbackFieldDrawer.
+    /// </summary>
+    public virtual bool HandlesControlDraw => false;
+
+    /// <summary>
+    /// Visibility pre-check evaluated before any decorative <see cref="OnBeforeDrawMember"/>
+    /// handlers (such as headers, titles, info boxes, or read-only scopes). Return false to omit
+    /// the member and all of its decorations cleanly.
+    /// </summary>
+    public virtual bool ShouldDraw(Attribute attr, MemberInfo member, object target) => true;
+
     /// <summary>Called before the field is drawn. Return false to skip the field entirely.</summary>
     public virtual bool OnBeforeDraw(Paper paper, string id, Attribute attr,
         FieldInfo field, object target, int depth) => true;
@@ -90,6 +103,27 @@ public abstract class AttributeHandler
     public virtual void OnAfterDraw(Paper paper, string id, Attribute attr,
         FieldInfo field, object target, int depth)
     { }
+
+    /// <summary>Unified member pre-draw hook covering fields, properties, and buttons.</summary>
+    public virtual bool OnBeforeDrawMember(Paper paper, string id, Attribute attr,
+        MemberInfo member, object target, int depth)
+        => member is FieldInfo f ? OnBeforeDraw(paper, id, attr, f, target, depth) : true;
+
+    /// <summary>
+    /// Replaces only the inner value control inside the standard property grid row (preserving
+    /// label, hide/width/suffix/tint options, tooltip, override/mixed markers, and context menu).
+    /// Override <see cref="HandlesControlDraw"/> to return true when implementing this method.
+    /// </summary>
+    public virtual bool OnDrawControl(Paper paper, string id, Attribute attr,
+        MemberInfo member, object target, object? value, Type valueType,
+        Action<object?> onChange, int depth) => false;
+
+    /// <summary>Unified member post-draw hook covering fields, properties, and buttons.</summary>
+    public virtual void OnAfterDrawMember(Paper paper, string id, Attribute attr,
+        MemberInfo member, object target, int depth)
+    {
+        if (member is FieldInfo f) OnAfterDraw(paper, id, attr, f, target, depth);
+    }
 }
 
 /// <summary>Registry mapping attribute types to their handlers.</summary>
@@ -237,6 +271,57 @@ public sealed class PropertyGridConfig
     /// config used by the debug inspector.
     /// </summary>
     public bool IncludePrivateFields;
+
+    // ── Extended inspector hooks (optional; null keeps default behavior) ──
+
+    /// <summary>Resolves a dynamic/custom label for a field, property, or button method. Return null to use default.</summary>
+    public Func<MemberInfo, object, string?>? ResolveMemberLabel;
+
+    /// <summary>Resolves a display label for a class/struct type (nested foldouts, list cards, type pickers).</summary>
+    public Func<Type, string?>? ResolveTypeLabel;
+
+    /// <summary>Resolves a display label for an enum field entry.</summary>
+    public Func<FieldInfo, string?>? ResolveEnumItemLabel;
+
+    /// <summary>Resolves a numeric sort order for a field, property, or button method (default 0).</summary>
+    public Func<MemberInfo, float>? ResolveMemberOrder;
+
+    /// <summary>Resolves layout group descriptors for a field, property, or button method.</summary>
+    public Func<MemberInfo, PropertyGridGroupDescriptor[]?>? ResolveMemberGroups;
+
+    /// <summary>Populates per-row presentation options (HideLabel, LabelWidth, SuffixLabel, TintColor, ListOptions, etc.).</summary>
+    public PropertyGridRowOptionsResolver? ResolveRowOptions;
+
+    /// <summary>Populates type-level inherited row options (HideLabel, LabelWidth, InlineProperty, HideReferenceObjectPicker).</summary>
+    public Action<Type, object, PropertyGridRowOptionsResolver>? ResolveTypeRowOptions;
+
+    /// <summary>Resolves button presentation overrides (label, height, tint).</summary>
+    public Func<MethodInfo, object, PropertyGridButtonOptions?>? ResolveButtonOptions;
+
+    /// <summary>Returns true when the host asset editor should hide the default script/asset metadata header.</summary>
+    public Func<Type, bool>? ResolveHeaderHidden;
+
+    /// <summary>Invoked after a field or property value is written (e.g. for [OnValueChanged]).</summary>
+    public Action<MemberInfo, object, object?>? OnMemberValueChanged;
+
+    /// <summary>Invoked at the top of an object's grid before drawing members (e.g. class-level [InfoBox]).</summary>
+    public Action<Paper, string, object, int>? OnBeforeRootDraw;
+
+    /// <summary>Invoked at the bottom of an object's grid after drawing members.</summary>
+    public Action<Paper, string, object, int>? OnAfterRootDraw;
+
+    /// <summary>Optional custom renderer for [Title] and [TitleGroup] section headers.</summary>
+    public Action<Paper, string, string, string?, PropertyGridTitleAlignment, bool, bool>? DrawTitleHeader;
+
+    internal readonly System.Runtime.CompilerServices.ConditionalWeakTable<Type, PropertyGridRenderer.TypeLayoutPlan> PlanCache = new();
+    internal readonly System.Runtime.CompilerServices.ConditionalWeakTable<Type, PropertyGridRenderer.TypeLayoutPlan> PlanCacheAll = new();
+
+    /// <summary>Clears cached per-type layout plans (e.g. after changing hooks).</summary>
+    public void ClearPlanCache()
+    {
+        PlanCache.Clear();
+        PlanCacheAll.Clear();
+    }
 }
 
 /// <summary>Context for <see cref="PropertyGridConfig.OnFieldContextMenu"/>.</summary>
@@ -334,7 +419,7 @@ public sealed class PropertyGridBuilder
 // ════════════════════════════════════════════════════════════════
 
 /// <summary>Rendering logic for the PropertyGrid builder.</summary>
-public static class PropertyGridRenderer
+public static partial class PropertyGridRenderer
 {
     [ThreadStatic] private static object? _rootTarget;
     [ThreadStatic] private static PropertyGridConfig? _activeConfig;
@@ -395,154 +480,53 @@ public static class PropertyGridRenderer
         bool prevIncludePrivate = _includePrivate;
         _includePrivate = config.IncludePrivateFields;
 
+        var prevInherited = InheritedRowOptions;
+        bool prevHoriz = InHorizontalGroup;
         if (isRoot)
         {
             _rootTarget = representative;
             _activeConfig = config;
+            InheritedRowOptions = default;
+            InHorizontalGroup = false;
             for (int t = 0; t < targets.Count; t++)
                 if (targets[t] != null) config.OnBeginRoot?.Invoke(targets[t]);
         }
 
-        using (paper.Column(InternFieldId(id, "root")).ColBetween(m.Fields?.RowSpacing ?? m.SpacingLarge).Height(UnitValue.Auto).Enter())
+        // Apply type-level inherited options (e.g. [HideLabel], [LabelWidth], [InlineProperty] on class/struct).
+        var type = representative.GetType();
+        if (config.ResolveRowOptions != null)
         {
-            var type = representative.GetType();
-            var fields = multi ? CommonSerializableFields(targets, _includePrivate) : GetSerializableFields(type);
-
-            var buttonMethods = GetButtonMethods(type);
-
-            for (int i = 0; i < fields.Length; i++)
-            {
-                var field = fields[i];
-                if (excludedFields?.Contains(field.Name) == true) continue;
-                string fieldId = InternFieldId(id, field.Name);
-
-                var meta = GetFieldMeta(field);
-                var attrs = meta.Attributes;
-                bool skip = false;
-                bool handled = false;
-
-                // Pre-draw attribute handlers (operate on the representative)
-                foreach (var attr in attrs)
-                {
-                    var handler = config.Handlers.GetHandler(attr.GetType());
-                    if (handler != null && !handler.OnBeforeDraw(paper, fieldId, attr, field, representative, depth))
-                    {
-                        skip = true;
-                        break;
-                    }
-                }
-                if (skip) continue;
-
-                bool isMixed = multi && IsFieldMixed(targets, field);
-                Action<object?> applyAll = GetFieldApply(paper, fieldId, field, targets, config, onChange);
-
-                // Per-field ambient state for the DrawField call (tooltips, context menu, L/R submits).
-                string? tooltip = config.ResolveTooltip?.Invoke(field);
-                CurrentTooltip = string.IsNullOrEmpty(tooltip) ? null : tooltip;
-                CurrentMember = field;
-                CurrentFieldTargets = targets;
-                CurrentFieldPrivate = _includePrivate && !field.IsPublic && !IsExplicitlyExposed(field);
-
-                // Attribute-driven draw replacement
-                foreach (var attr in attrs)
-                {
-                    var handler = config.Handlers.GetHandler(attr.GetType());
-                    if (handler != null)
-                    {
-                        string label = meta.Label;
-                        IsMixedField = isMixed;
-                        bool h = handler.OnDraw(paper, fieldId, label, attr, field, representative, applyAll, depth);
-                        IsMixedField = false;
-                        if (h) { handled = true; break; }
-                    }
-                }
-
-                if (!handled)
-                {
-                    var value = field.GetValue(representative);
-                    var fieldType = field.FieldType;
-                    string label = meta.Label;
-                    bool isOverridden = overrides?.Contains(field.Name) ?? false;
-
-                    DrawField(paper, fieldId, label, fieldType, value, config, applyAll, depth, isOverridden, isMixed);
-                }
-
-                // Post-draw attribute handlers
-                foreach (var attr in attrs)
-                {
-                    var handler = config.Handlers.GetHandler(attr.GetType());
-                    handler?.OnAfterDraw(paper, fieldId, attr, field, representative, depth);
-                }
-
-                CurrentTooltip = null;
-                CurrentMember = null;
-                CurrentFieldTargets = null;
-                CurrentFieldPrivate = false;
-            }
-
-            // [Button] methods (invoked on every target)
-            foreach (var button in buttonMethods)
-            {
-                var method = button.Method;
-                Origami.Button(paper, InternFieldId(InternFieldId(id, "btn"), method.Name), button.Label, () =>
-                {
-                    for (int t = 0; t < targets.Count; t++)
-                    {
-                        if (targets[t] == null) continue;
-                        try { method.Invoke(targets[t], null); }
-                        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Button error: {ex.Message}"); }
-                    }
-                }).Show();
-            }
-
-            // [ShowInInspector] properties: display-only (or editable, if the property has a setter
-            // and isn't marked ReadOnly). Properties are never serialized; this pass only surfaces
-            // computed/derived values in the inspector. Indexers and override-only properties are skipped.
-            var shownProperties = GetShownProperties(type);
-            foreach (var prop in shownProperties)
-            {
-                string propId = InternFieldId(InternFieldId(id, "p"), prop.Name);
-                string label = FormatFieldName(prop.Name);
-
-                object? propValue;
-                try { propValue = prop.GetValue(representative); }
-                catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"ShowInInspector getter threw on {prop.Name}: {ex.Message}"); continue; }
-
-                bool isReadOnly = Origami.IsReadOnly || !IsPropertyEditable(prop);
-                Action<object?> applyProp = v =>
-                {
-                    for (int t = 0; t < targets.Count; t++)
-                    {
-                        if (targets[t] == null) continue;
-                        var p = targets[t].GetType() == prop.DeclaringType ? prop : ResolveProperty(targets[t].GetType(), prop.Name);
-                        if (p == null) continue;
-                        try { p.SetValue(targets[t], v, null); } catch { continue; }
-                        config.OnFieldChanged?.Invoke(targets[t]);
-                    }
-                    onChange?.Invoke(targets[0]);
-                };
-
-                using (Origami.BeginReadOnlyScope(isReadOnly))
-                {
-                    string? propTooltip = config.ResolveTooltip?.Invoke(prop);
-                    CurrentTooltip = string.IsNullOrEmpty(propTooltip) ? null : propTooltip;
-                    CurrentMember = prop;
-                    CurrentFieldTargets = targets;
-                    CurrentFieldPrivate = false;
-                    DrawField(paper, propId, label, prop.PropertyType, propValue, config, applyProp, depth, false, false);
-                    CurrentTooltip = null;
-                    CurrentMember = null;
-                    CurrentFieldTargets = null;
-                }
-            }
+            var typeOpts = InheritedRowOptions;
+            config.ResolveRowOptions(type, representative, ref typeOpts);
+            InheritedRowOptions = typeOpts;
         }
 
-        _includePrivate = prevIncludePrivate;
-
-        if (isRoot)
+        try
         {
-            _rootTarget = null;
-            _activeConfig = null;
+            using (paper.Column(InternFieldId(id, "root")).ColBetween(m.Fields?.RowSpacing ?? m.SpacingLarge).Height(UnitValue.Auto).Enter())
+            {
+                config.OnBeforeRootDraw?.Invoke(paper, id, representative, depth);
+
+                var plan = multi
+                    ? BuildMultiTargetLayoutPlan(targets, config, _includePrivate)
+                    : GetOrBuildLayoutPlan(type, config, _includePrivate);
+
+                DrawLayoutNodes(paper, id, plan.Roots, targets, representative, config, onChange, overrides, depth, excludedFields);
+
+                config.OnAfterRootDraw?.Invoke(paper, id, representative, depth);
+            }
+        }
+        finally
+        {
+            _includePrivate = prevIncludePrivate;
+            InheritedRowOptions = prevInherited;
+            InHorizontalGroup = prevHoriz;
+
+            if (isRoot)
+            {
+                _rootTarget = null;
+                _activeConfig = null;
+            }
         }
     }
 
@@ -554,11 +538,16 @@ public static class PropertyGridRenderer
         // Notify host before drawing
         config.OnBeforeDrawField?.Invoke(fieldType, value);
 
-        // Try fallback (host's PropertyEditorRegistry) before our own layout
+        var rowOpts = CurrentRowOptions;
+        string effectiveLabel = rowOpts.HideLabel ? string.Empty : label;
+        bool hasControlOverride = HasControlOverrideHandler(config);
+
+        // Try fallback (host's PropertyEditorRegistry) before our own layout, unless an attribute
+        // handler explicitly overrides the inner control (e.g. [DisplayAsString] or [ValueDropdown]).
         var drawer = config.Drawers.GetDrawer(fieldType);
-        if (drawer == null && config.FallbackFieldDrawer != null)
+        if (!hasControlOverride && drawer == null && config.FallbackFieldDrawer != null)
         {
-            if (config.FallbackFieldDrawer(paper, id, label, fieldType, value, onChange, depth))
+            if (config.FallbackFieldDrawer(paper, id, effectiveLabel, fieldType, value, onChange, depth))
                 return;
         }
 
@@ -566,38 +555,91 @@ public static class PropertyGridRenderer
         var m = theme.Metrics;
         var font = theme.Font;
         var ink = theme.Ink;
+        float padX = InHorizontalGroup ? 0f : m.PaddingLarge;
+        float indent = rowOpts.IndentLevel > 0 ? rowOpts.IndentLevel * 14f : 0f;
+        float labelWidth = rowOpts.LabelWidthOverride is > 0f ? rowOpts.LabelWidthOverride.Value : m.LabelWidth;
+
+        // InlineProperty nested object: draw child fields directly without outer row/foldout wrapper.
+        if (!hasControlOverride && drawer == null && rowOpts.InlineProperty
+            && value != null && fieldType != typeof(string) && !fieldType.IsPrimitive && !fieldType.IsEnum
+            && !typeof(IList).IsAssignableFrom(fieldType) && !IsEditableDictionary(fieldType, out _, out _))
+        {
+            var nestedFields = GetSerializableFields(value.GetType());
+            if (nestedFields.Length > 0)
+            {
+                var prevInherited = InheritedRowOptions;
+                var prevRowOpts = CurrentRowOptions;
+                var prevAttrs = CurrentMemberAttributes;
+                try
+                {
+                    if (!string.IsNullOrEmpty(effectiveLabel) && font != null)
+                    {
+                        using (paper.Row(InternFieldId(id, "inl_hdr")).Height(m.RowHeight)
+                            .Padding(padX + indent, padX, 0, 0).Enter())
+                        {
+                            paper.Box(InternFieldId(id, "inl_lbl")).Width(UnitValue.Stretch()).Height(m.RowHeight)
+                                .IsNotInteractable()
+                                .Text(effectiveLabel, theme.SemiBold ?? font)
+                                .TextColor(rowOpts.TintColor ?? ink.C400)
+                                .FontSize(m.Fields?.FontSize ?? m.FontSize)
+                                .Alignment(TextAlignment.MiddleLeft);
+                        }
+                    }
+
+                    var nextInherited = InheritedRowOptions;
+                    if (rowOpts.InlineLabelWidth > 0f)
+                        nextInherited.LabelWidthOverride = rowOpts.InlineLabelWidth;
+                    InheritedRowOptions = nextInherited;
+                    CurrentRowOptions = default;
+                    CurrentMemberAttributes = null;
+
+                    var actualType = value.GetType();
+                    Draw(paper, InternFieldId(id, "inline"), value, config, changed =>
+                    {
+                        if (actualType.IsValueType) onChange(changed); else onChange(value);
+                    }, null, depth + 1);
+                }
+                finally
+                {
+                    InheritedRowOptions = prevInherited;
+                    CurrentRowOptions = prevRowOpts;
+                    CurrentMemberAttributes = prevAttrs;
+                }
+                return;
+            }
+        }
 
         // Complex collections (element type has its own fields) span the full section width with a
         // self-labelled header. Simple collections (leaf element types like Material refs, colors,
         // primitives) keep the normal label gutter and draw their compact card in the control column -
         // matching Nebula's `.i2field > .i2label + .coll` vs full-width `.i2field.full > .nl`.
         bool isLeafCollection = false;
-        if (drawer == null && fieldType != typeof(string))
+        if (!hasControlOverride && drawer == null && fieldType != typeof(string))
         {
             if (typeof(IList).IsAssignableFrom(fieldType))
             {
                 Type et = GetListElementType(fieldType);
-                if (IsLeafElementType(et, config))
+                if (IsLeafElementType(et, config) && (rowOpts.ListOptions == null || rowOpts.ListOptions.ShowFoldout))
                     isLeafCollection = true;
                 else
                 {
                     // Full-width card, but keep the standard field gutter so it doesn't touch the edges.
-                    using (paper.Row(InternFieldId(id, "fw")).Width(UnitValue.Stretch()).Height(UnitValue.Auto).Padding(m.PaddingLarge, m.PaddingLarge, 0, 0).Enter())
-                        DrawCollection(paper, id, fieldType, value as IList, config, onChange, depth, label);
+                    using (paper.Row(InternFieldId(id, "fw")).Width(UnitValue.Stretch()).Height(UnitValue.Auto).Padding(padX + indent, padX, 0, 0).Enter())
+                        DrawCollection(paper, id, fieldType, value as IList, config, onChange, depth, effectiveLabel);
                     return;
                 }
             }
             else if (IsEditableDictionary(fieldType, out _, out _))
             {
                 // Dictionaries span the full section width like complex collections.
-                using (paper.Row(InternFieldId(id, "fw")).Width(UnitValue.Stretch()).Height(UnitValue.Auto).Padding(m.PaddingLarge, m.PaddingLarge, 0, 0).Enter())
-                    DrawDictionary(paper, id, fieldType, value as IDictionary, config, onChange, depth, label);
+                using (paper.Row(InternFieldId(id, "fw")).Width(UnitValue.Stretch()).Height(UnitValue.Auto).Padding(padX + indent, padX, 0, 0).Enter())
+                    DrawDictionary(paper, id, fieldType, value as IDictionary, config, onChange, depth, effectiveLabel);
                 return;
             }
         }
 
         using (paper.Row(id).Height(UnitValue.Auto).MinHeight(m.RowHeight)
-            .Padding(m.PaddingLarge, m.PaddingLarge, 0, 0).RowBetween(m.Padding).Enter())
+            .Padding(padX + indent, padX, 0, 0).RowBetween(m.Padding).Enter())
         {
             // Field-row context menu (Copy/Paste value, prefab overrides, multi-object shortcuts).
             // Built fresh per frame while the menu is open, so the request reads live values.
@@ -622,21 +664,23 @@ public static class PropertyGridRenderer
                         .BackgroundColor(dot).IsNotInteractable();
             }
 
-            if (font != null && !string.IsNullOrEmpty(label))
+            if (font != null && !string.IsNullOrEmpty(effectiveLabel))
             {
                 bool isNumeric = IsNumericType(fieldType);
+                var labelColor = rowOpts.TintColor
+                    ?? (isMixed ? theme.Amber.C400 : isOverridden ? theme.Primary.C700 : ink.C300);
                 // A tall card (simple collection) top-aligns its label; scalar fields centre it.
                 var lbl = paper.Box(InternFieldId(id, "lbl"))
-                    .Width(m.LabelWidth).Height(m.RowHeight)
+                    .Width(labelWidth).Height(m.RowHeight)
                     .Margin(0, 0, isLeafCollection ? UnitValue.Pixels(4) : UnitValue.Stretch(), UnitValue.Stretch())
-                    .Text(label, font)
-                    .TextColor(isMixed ? theme.Amber.C400 : isOverridden ? theme.Primary.C700 : ink.C300)
+                    .Text(effectiveLabel, font)
+                    .TextColor(labelColor)
                     .FontSize(m.Fields?.FontSize ?? m.FontSize).Alignment(TextAlignment.MiddleLeft).TextTruncate();
 
                 if (CurrentTooltip is string tt)
                     lbl.Tooltip(tt);
 
-                if (isNumeric && !Origami.IsReadOnly && !CurrentFieldPrivate)
+                if (isNumeric && !hasControlOverride && !Origami.IsReadOnly && !CurrentFieldPrivate)
                 {
                     if (m.EditorNumericScrub)
                     {
@@ -683,20 +727,36 @@ public static class PropertyGridRenderer
             {
                 IsMixedField = isMixed;
 
-                // Multi-object numeric fields route raw submits (L(a,b) / R(a,b) distribution
-                // expressions) through a per-target handler instead of the single-value path.
-                if (CurrentMember is FieldInfo numField && CurrentFieldTargets is { Count: > 1 } numTargets && IsNumericType(fieldType))
+                if (!TryDrawControlOverride(paper, InternFieldId(id, "v"), fieldType, value, config, onChange, depth))
                 {
-                    var prev = NumericSubmit.Interceptor;
-                    NumericSubmit.Interceptor = (raw, _) => TryPerTargetNumericSubmit(raw, numField, numTargets, fieldType, config);
-                    try { DrawFieldControl(paper, InternFieldId(id, "v"), fieldType, value, config, onChange, depth); }
-                    finally { NumericSubmit.Interceptor = prev; }
-                }
-                else
-                {
-                    DrawFieldControl(paper, InternFieldId(id, "v"), fieldType, value, config, onChange, depth);
+                    // Multi-object numeric fields route raw submits (L(a,b) / R(a,b) distribution
+                    // expressions) through a per-target handler instead of the single-value path.
+                    if (CurrentMember is FieldInfo numField && CurrentFieldTargets is { Count: > 1 } numTargets && IsNumericType(fieldType))
+                    {
+                        var prev = NumericSubmit.Interceptor;
+                        NumericSubmit.Interceptor = (raw, _) => TryPerTargetNumericSubmit(raw, numField, numTargets, fieldType, config);
+                        try { DrawFieldControl(paper, InternFieldId(id, "v"), fieldType, value, config, onChange, depth); }
+                        finally { NumericSubmit.Interceptor = prev; }
+                    }
+                    else
+                    {
+                        DrawFieldControl(paper, InternFieldId(id, "v"), fieldType, value, config, onChange, depth);
+                    }
                 }
                 IsMixedField = false;
+            }
+
+            if (font != null && !string.IsNullOrEmpty(rowOpts.SuffixLabel))
+            {
+                paper.Box(InternFieldId(id, "sfx"))
+                    .Width(UnitValue.Auto).Height(m.RowHeight)
+                    .Padding(4f, 2f, 0f, 0f)
+                    .Margin(0, 0, UnitValue.Stretch(), UnitValue.Stretch())
+                    .IsNotInteractable()
+                    .Text(rowOpts.SuffixLabel, font)
+                    .TextColor(ink.C200)
+                    .FontSize(MathF.Max(10f, (m.Fields?.FontSize ?? m.FontSize) - 0.5f))
+                    .Alignment(TextAlignment.MiddleRight);
             }
         }
     }
@@ -965,6 +1025,17 @@ public static class PropertyGridRenderer
         var acc = theme.Primary.C700;
         var redBg = System.Drawing.Color.FromArgb(40, theme.Red.C500);
 
+        var listOpts = CurrentRowOptions.ListOptions;
+        var owningTarget = CurrentTarget;
+        bool showFoldout = listOpts?.ShowFoldout ?? true;
+        bool defaultExpanded = listOpts?.DefaultExpanded ?? config.ExpandByDefault;
+        bool listReadOnly = Origami.IsReadOnly || (listOpts?.IsReadOnly ?? false);
+        bool canAdd = !listReadOnly && !(listOpts?.HideAddButton ?? false);
+        bool canRemove = !listReadOnly && !(listOpts?.HideRemoveButton ?? false);
+        bool draggable = !listReadOnly && (listOpts?.DraggableItems ?? true);
+        bool showIndex = listOpts?.ShowIndexLabels ?? true;
+        bool showCount = listOpts?.ShowItemCount ?? true;
+
         // Null collection: a full-width Create button.
         if (list == null)
         {
@@ -985,7 +1056,13 @@ public static class PropertyGridRenderer
 
         void RemoveAt(int i)
         {
-            if (i < 0 || i >= list.Count) return;
+            if (!canRemove || i < 0 || i >= list.Count) return;
+            if (listOpts?.CustomRemoveAt != null && owningTarget != null)
+            {
+                listOpts.CustomRemoveAt(owningTarget, i);
+                onChange(list);
+                return;
+            }
             stableIds.RemoveAt(i); Commit();
             if (collectionType.IsArray)
             {
@@ -1003,10 +1080,15 @@ public static class PropertyGridRenderer
 
         void AddNew()
         {
+            if (!canAdd) return;
             // Concrete reference types with a default ctor are instantiated; abstract/interface (or
             // ctor-less) element types are added as null and get a type picker to assign an instance.
             object? ne;
-            if (elementType.IsValueType) ne = Activator.CreateInstance(elementType);
+            if (listOpts?.CustomAdd != null && owningTarget != null)
+            {
+                ne = listOpts.CustomAdd(owningTarget);
+            }
+            else if (elementType.IsValueType) ne = Activator.CreateInstance(elementType);
             else if (elementType == typeof(string)) ne = "";
             else if (!elementType.IsAbstract && !elementType.IsInterface && elementType.GetConstructor(Type.EmptyTypes) != null)
                 ne = Activator.CreateInstance(elementType);
@@ -1082,29 +1164,36 @@ public static class PropertyGridRenderer
                 .Rounded(8).BorderColor(bd).BorderWidth(1).Clip().Enter())
             {
                 var listEl = paper.CurrentParent;
-                bool expanded = paper.GetElementStorage<bool>(listEl, "exp", config.ExpandByDefault);
-                float anim = paper.AnimateBool(expanded, 0.18f, id: $"{id}_se");
+                bool expanded = !showFoldout || paper.GetElementStorage<bool>(listEl, "exp", defaultExpanded);
+                float anim = showFoldout ? paper.AnimateBool(expanded, 0.18f, id: $"{id}_se") : 1f;
 
-                using (paper.Row($"{id}_ch").Width(ST).Height(26).RoundedTop(8).Padding(m.SpacingLarge, m.SpacingLarge, 0, 0).RowBetween(m.SpacingMedium).BackgroundColor(glass)
-                    .Hovered.BackgroundColor(theme.Hover).End()
-                    .OnClick(0, (_, _) => paper.SetElementStorage(listEl, "exp", !paper.GetElementStorage<bool>(listEl, "exp", config.ExpandByDefault)))
-                    .Cursor(PaperCursor.Pointer)
-                    .Enter())
+                if (showFoldout)
                 {
-                    paper.Box($"{id}_ci").Width(14).Height(26).Margin(0, 0, ST, ST).IsNotInteractable().Icon(paper, OrigamiIconSet.Layers, acc, size: 12f);
-                    var chLabel = paper.Box($"{id}_cc").Width(ST).Height(26).IsNotInteractable()
-                        .Text(string.IsNullOrEmpty(label) ? $"{list.Count} elements" : $"{label}  ({list.Count})", font)
-                        .TextColor(tMid).FontSize(m.FontSize).Alignment(TextAlignment.MiddleLeft);
-                    if (CurrentTooltip is string ttSimple) chLabel.Tooltip(ttSimple);
-                    paper.Box($"{id}_cv").Width(12).Height(26).Margin(0, 0, ST, ST).IsNotInteractable()
-                        .Icon(paper, expanded ? OrigamiIconSet.ChevronDown : OrigamiIconSet.ChevronRight, tLo, size: 11f);
+                    string headerText = string.IsNullOrEmpty(label)
+                        ? (showCount ? $"{list.Count} elements" : "List")
+                        : (showCount ? $"{label}  ({list.Count})" : label);
+                    using (paper.Row($"{id}_ch").Width(ST).Height(26).RoundedTop(8).Padding(m.SpacingLarge, m.SpacingLarge, 0, 0).RowBetween(m.SpacingMedium).BackgroundColor(glass)
+                        .Hovered.BackgroundColor(theme.Hover).End()
+                        .OnClick(0, (_, _) => paper.SetElementStorage(listEl, "exp", !paper.GetElementStorage<bool>(listEl, "exp", defaultExpanded)))
+                        .Cursor(PaperCursor.Pointer)
+                        .Enter())
+                    {
+                        paper.Box($"{id}_ci").Width(14).Height(26).Margin(0, 0, ST, ST).IsNotInteractable().Icon(paper, OrigamiIconSet.Layers, acc, size: 12f);
+                        var chLabel = paper.Box($"{id}_cc").Width(ST).Height(26).IsNotInteractable()
+                            .Text(headerText, font)
+                            .TextColor(tMid).FontSize(m.FontSize).Alignment(TextAlignment.MiddleLeft);
+                        if (CurrentTooltip is string ttSimple) chLabel.Tooltip(ttSimple);
+                        paper.Box($"{id}_cv").Width(12).Height(26).Margin(0, 0, ST, ST).IsNotInteractable()
+                            .Icon(paper, expanded ? OrigamiIconSet.ChevronDown : OrigamiIconSet.ChevronRight, tLo, size: 11f);
+                    }
                 }
 
                 if (!expanded && anim <= 0.001f) return;
 
-                using (paper.Column($"{id}_body").Width(ST).Height(UnitValue.Lerp(0, UnitValue.Auto, anim)).Clip().Enter())
+                using (paper.Column($"{id}_body").Width(ST).Height(showFoldout ? UnitValue.Lerp(0, UnitValue.Auto, anim) : UnitValue.Auto).Clip().Enter())
                 {
-                    paper.Box($"{id}_chd").Width(ST).Height(1).BackgroundColor(bd).IsNotInteractable();
+                    if (showFoldout)
+                        paper.Box($"{id}_chd").Width(ST).Height(1).BackgroundColor(bd).IsNotInteractable();
 
                     for (int i = 0; i < list.Count; i++)
                     {
@@ -1114,28 +1203,41 @@ public static class PropertyGridRenderer
                         CaptureRow(idx, rowB);
                         using (rowB.Enter())
                         {
-                            var grip = paper.Box($"{id}_g_{sk}").Width(12).Height(rowH).Icon(paper, OrigamiIconSet.Grip, tDim, size: 13f);
-                            GripDrag(sk, grip);
+                            if (draggable)
+                            {
+                                var grip = paper.Box($"{id}_g_{sk}").Width(12).Height(rowH).Icon(paper, OrigamiIconSet.Grip, tDim, size: 13f);
+                                GripDrag(sk, grip);
+                            }
 
-                            paper.Box($"{id}_i_{sk}").Width(14).Height(rowH).IsNotInteractable()
-                                .Text(idx.ToString(), mono).TextColor(tDim).FontSize(m.FontSize).Alignment(TextAlignment.MiddleCenter);
+                            if (showIndex)
+                            {
+                                paper.Box($"{id}_i_{sk}").Width(14).Height(rowH).IsNotInteractable()
+                                    .Text(idx.ToString(), mono).TextColor(tDim).FontSize(m.FontSize).Alignment(TextAlignment.MiddleCenter);
+                            }
 
                             using (paper.Box($"{id}_v_{sk}").Width(ST).Height(UnitValue.Auto).MinHeight(m.RowHeight).Enter())
+                            using (Origami.BeginReadOnlyScope(listReadOnly))
                                 DrawFieldControl(paper, $"{id}_el_{sk}", elementType, list[idx], config, v => { list[idx] = v; onChange(list); }, depth + 1);
 
-                            paper.Box($"{id}_x_{sk}").Width(18).Height(18).Rounded(4).Margin(0, 0, ST, ST)
-                                .Hovered.BackgroundColor(redBg).End()
-                                .Icon(paper, OrigamiIconSet.Close, tLo, size: 11f)
-                                .OnClick(idx, (j, _) => RemoveAt(j)).Cursor(PaperCursor.Pointer);
+                            if (canRemove)
+                            {
+                                paper.Box($"{id}_x_{sk}").Width(18).Height(18).Rounded(4).Margin(0, 0, ST, ST)
+                                    .Hovered.BackgroundColor(redBg).End()
+                                    .Icon(paper, OrigamiIconSet.Close, tLo, size: 11f)
+                                    .OnClick(idx, (j, _) => RemoveAt(j)).Cursor(PaperCursor.Pointer);
+                            }
                         }
                         if (i < list.Count - 1)
                             paper.Box($"{id}_d_{sk}").Width(ST).Height(1).BackgroundColor(bd).IsNotInteractable();
                     }
 
-                    paper.Box($"{id}_add").Width(ST).Height(26)
-                        .Hovered.BackgroundColor(theme.Hover).End()
-                        .Text("+ Add Element", font).TextColor(acc).FontSize(m.FontSize).Alignment(TextAlignment.MiddleCenter)
-                        .OnClick(0, (_, _) => AddNew()).Cursor(PaperCursor.Pointer);
+                    if (canAdd)
+                    {
+                        paper.Box($"{id}_add").Width(ST).Height(26)
+                            .Hovered.BackgroundColor(theme.Hover).End()
+                            .Text("+ Add Element", font).TextColor(acc).FontSize(m.FontSize).Alignment(TextAlignment.MiddleCenter)
+                            .OnClick(0, (_, _) => AddNew()).Cursor(PaperCursor.Pointer);
+                    }
                 }
             }
         }
@@ -1151,42 +1253,53 @@ public static class PropertyGridRenderer
             using (cardB.Enter())
             {
                 var nelEl = paper.CurrentParent;
-                bool exp = paper.GetElementStorage<bool>(nelEl, "exp", config.ExpandByDefault);
+                bool exp = paper.GetElementStorage<bool>(nelEl, "exp", defaultExpanded);
+                var elemObj = list[i];
+                string elemTitle = (elemObj != null ? listOpts?.ResolveElementLabel?.Invoke(elemObj) : null)
+                    ?? (elemObj != null ? config.ResolveTypeLabel?.Invoke(elemObj.GetType()) : null)
+                    ?? elemObj?.GetType().Name
+                    ?? config.ResolveTypeLabel?.Invoke(elementType)
+                    ?? elementType.Name;
 
                 var nh = paper.Row($"{id}_nh_{sk}").Width(ST).Height(UnitValue.Auto).MinHeight(rowH).Padding(m.SpacingLarge, m.SpacingLarge, 0, 0).RowBetween(m.SpacingMedium)
                     .Hovered.BackgroundColor(theme.Hover).End()
-                    .OnClick(sk, (k, _) => paper.SetElementStorage(nelEl, "exp", !paper.GetElementStorage<bool>(nelEl, "exp", config.ExpandByDefault)))
+                    .OnClick(sk, (k, _) => paper.SetElementStorage(nelEl, "exp", !paper.GetElementStorage<bool>(nelEl, "exp", defaultExpanded)))
                     .Cursor(PaperCursor.Pointer);
                 if (exp) nh.RoundedTop(8); else nh.Rounded(8);   // hover fill follows the card corners
                 using (nh.Enter())
                 {
-                    // Absorb the click (so the grip doesn't toggle the card header's expand) per-event
-                    // rather than blanket .StopEventPropagation(), so the wheel still bubbles to a
-                    // parent ScrollView. The reorder drag (GripDrag) bubbles harmlessly - the header
-                    // has no drag handler.
-                    var grip = paper.Box($"{id}_ng_{sk}").Width(12).Height(rowH).OnClick(e => e.StopPropagation()).Icon(paper, OrigamiIconSet.Grip, tDim, size: 12f);
-                    GripDrag(sk, grip);
+                    if (draggable)
+                    {
+                        var grip = paper.Box($"{id}_ng_{sk}").Width(12).Height(rowH).OnClick(e => e.StopPropagation()).Icon(paper, OrigamiIconSet.Grip, tDim, size: 12f);
+                        GripDrag(sk, grip);
+                    }
 
                     paper.Box($"{id}_nc_{sk}").Width(11).Height(rowH).IsNotInteractable()
                         .Icon(paper, exp ? OrigamiIconSet.ChevronDown : OrigamiIconSet.ChevronRight, tLo, size: 11f);
 
-                    paper.Box($"{id}_ni_{sk}").Width(UnitValue.Auto).Height(rowH).IsNotInteractable()
-                        .Text(i.ToString(), mono).TextColor(tDim).FontSize(m.FontSize).Alignment(TextAlignment.MiddleCenter);
+                    if (showIndex)
+                    {
+                        paper.Box($"{id}_ni_{sk}").Width(UnitValue.Auto).Height(rowH).IsNotInteractable()
+                            .Text(i.ToString(), mono).TextColor(tDim).FontSize(m.FontSize).Alignment(TextAlignment.MiddleCenter);
+                    }
 
-                    // Show the element's actual concrete type, not the list's (base) element type.
                     paper.Box($"{id}_nt_{sk}").Width(ST).Height(rowH).IsNotInteractable()
-                        .Text(list[i]?.GetType().Name ?? elementType.Name, semi).TextColor(tHi).FontSize(m.FontSize).Alignment(TextAlignment.MiddleLeft).TextTruncate();
+                        .Text(elemTitle, semi).TextColor(tHi).FontSize(m.FontSize).Alignment(TextAlignment.MiddleLeft).TextTruncate();
 
-                    paper.Box($"{id}_nx_{sk}").Width(18).Height(18).Rounded(4).Margin(0, 0, ST, ST)
-                        .Hovered.BackgroundColor(redBg).End()
-                        .Icon(paper, OrigamiIconSet.Close, tLo, size: 11f)
-                        .OnClick(i, (j, e) => { e.StopPropagation(); RemoveAt(j); }).Cursor(PaperCursor.Pointer);
+                    if (canRemove)
+                    {
+                        paper.Box($"{id}_nx_{sk}").Width(18).Height(18).Rounded(4).Margin(0, 0, ST, ST)
+                            .Hovered.BackgroundColor(redBg).End()
+                            .Icon(paper, OrigamiIconSet.Close, tLo, size: 11f)
+                            .OnClick(i, (j, e) => { e.StopPropagation(); RemoveAt(j); }).Cursor(PaperCursor.Pointer);
+                    }
                 }
 
                 if (exp)
                 {
                     paper.Box($"{id}_nd_{sk}").Width(ST).Height(1).BackgroundColor(bd).IsNotInteractable();
                     using (paper.Column($"{id}_nbody_{sk}").Width(ST).Height(UnitValue.Auto).Padding(0, 0, m.SpacingSmall, m.PaddingSmall).Enter())
+                    using (Origami.BeginReadOnlyScope(listReadOnly))
                     {
                         var elem = list[i];
                         int capIdx = i;
@@ -1195,8 +1308,7 @@ public static class PropertyGridRenderer
                             customEd.OnGUI(paper, $"{id}_nce_{sk}", elem!);
                         else if (elem != null)
                             Draw(paper, $"{id}_nbf_{sk}", elem, config, changed => { list[capIdx] = changed; onChange(list); }, null, depth + 1);
-                        else
-                            // Null element: a type picker to assign / instantiate a value.
+                        else if (!CurrentRowOptions.HideReferenceObjectPicker)
                             using (paper.Row($"{id}_npw_{sk}").Width(ST).Height(UnitValue.Auto).Padding(m.SpacingLarge, m.SpacingLarge, m.PaddingSmall, m.PaddingSmall).Enter())
                                 config.DrawTypePicker?.Invoke(paper, $"{id}_np_{sk}", elementType, null, v => { list[capIdx] = v; onChange(list); });
                     }
@@ -1212,30 +1324,38 @@ public static class PropertyGridRenderer
                 .Rounded(9).BorderColor(bd).BorderWidth(1).BackgroundColor(System.Drawing.Color.FromArgb(36, 0, 0, 0)).Clip().Enter())
             {
                 var listEl = paper.CurrentParent;
-                bool expanded = paper.GetElementStorage<bool>(listEl, "exp", config.ExpandByDefault);
-                float anim = paper.AnimateBool(expanded, 0.18f, id: $"{id}_ne");
+                bool expanded = !showFoldout || paper.GetElementStorage<bool>(listEl, "exp", defaultExpanded);
+                float anim = showFoldout ? paper.AnimateBool(expanded, 0.18f, id: $"{id}_ne") : 1f;
 
-                using (paper.Row($"{id}_nlh").Width(ST).Height(30).RoundedTop(9).Padding(m.SpacingLarge, m.SpacingLarge, 0, 0).RowBetween(m.SpacingLarge).BackgroundColor(glass)
-                    .Hovered.BackgroundColor(theme.Hover).End()
-                    .OnClick(0, (_, _) => paper.SetElementStorage(listEl, "exp", !paper.GetElementStorage<bool>(listEl, "exp", config.ExpandByDefault)))
-                    .Cursor(PaperCursor.Pointer)
-                    .Enter())
+                if (showFoldout)
                 {
-                    paper.Box($"{id}_nli").Width(14).Height(30).Margin(0, 0, ST, ST).IsNotInteractable().Icon(paper, OrigamiIconSet.Layers, color, size: 13f);
-                    var nlLabel = paper.Box($"{id}_nlt").Width(UnitValue.Auto).Height(30).IsNotInteractable()
-                        .Text(string.IsNullOrEmpty(label) ? elementType.Name : label, semi).TextColor(tHi).FontSize(m.FontSize).Alignment(TextAlignment.MiddleLeft);
-                    if (CurrentTooltip is string ttNested) nlLabel.Tooltip(ttNested);
-                    paper.Box($"{id}_nlc").Width(ST).Height(30).Margin(4, 0, 0, 0).IsNotInteractable()
-                        .Text($"[{list.Count}]", mono).TextColor(tLo).FontSize(m.FontSize).Alignment(TextAlignment.MiddleLeft);
-                    paper.Box($"{id}_nlv").Width(12).Height(30).Margin(0, 0, ST, ST).IsNotInteractable()
-                        .Icon(paper, expanded ? OrigamiIconSet.ChevronDown : OrigamiIconSet.ChevronRight, tLo, size: 11f);
+                    using (paper.Row($"{id}_nlh").Width(ST).Height(30).RoundedTop(9).Padding(m.SpacingLarge, m.SpacingLarge, 0, 0).RowBetween(m.SpacingLarge).BackgroundColor(glass)
+                        .Hovered.BackgroundColor(theme.Hover).End()
+                        .OnClick(0, (_, _) => paper.SetElementStorage(listEl, "exp", !paper.GetElementStorage<bool>(listEl, "exp", defaultExpanded)))
+                        .Cursor(PaperCursor.Pointer)
+                        .Enter())
+                    {
+                        paper.Box($"{id}_nli").Width(14).Height(30).Margin(0, 0, ST, ST).IsNotInteractable().Icon(paper, OrigamiIconSet.Layers, color, size: 13f);
+                        var nlLabel = paper.Box($"{id}_nlt").Width(showCount ? UnitValue.Auto : ST).Height(30).IsNotInteractable()
+                            .Text(string.IsNullOrEmpty(label) ? (config.ResolveTypeLabel?.Invoke(elementType) ?? elementType.Name) : label, semi)
+                            .TextColor(tHi).FontSize(m.FontSize).Alignment(TextAlignment.MiddleLeft);
+                        if (CurrentTooltip is string ttNested) nlLabel.Tooltip(ttNested);
+                        if (showCount)
+                        {
+                            paper.Box($"{id}_nlc").Width(ST).Height(30).Margin(4, 0, 0, 0).IsNotInteractable()
+                                .Text($"[{list.Count}]", mono).TextColor(tLo).FontSize(m.FontSize).Alignment(TextAlignment.MiddleLeft);
+                        }
+                        paper.Box($"{id}_nlv").Width(12).Height(30).Margin(0, 0, ST, ST).IsNotInteractable()
+                            .Icon(paper, expanded ? OrigamiIconSet.ChevronDown : OrigamiIconSet.ChevronRight, tLo, size: 11f);
+                    }
                 }
 
                 if (!expanded && anim <= 0.001f) return;
 
-                using (paper.Column($"{id}_nlwrap").Width(ST).Height(UnitValue.Lerp(0, UnitValue.Auto, anim)).Clip().Enter())
+                using (paper.Column($"{id}_nlwrap").Width(ST).Height(showFoldout ? UnitValue.Lerp(0, UnitValue.Auto, anim) : UnitValue.Auto).Clip().Enter())
                 {
-                    paper.Box($"{id}_nlhd").Width(ST).Height(1).BackgroundColor(bd).IsNotInteractable();
+                    if (showFoldout)
+                        paper.Box($"{id}_nlhd").Width(ST).Height(1).BackgroundColor(bd).IsNotInteractable();
 
                     using (paper.Column($"{id}_nlb").Width(ST).Height(UnitValue.Auto).Padding(m.Padding, m.Padding, m.Padding, m.Padding).ColBetween(m.SpacingMedium).Enter())
                     {
@@ -1245,10 +1365,14 @@ public static class PropertyGridRenderer
                         for (int i = 0; i < list.Count; i++)
                             DrawElement(i, stableIds[i]);
 
-                        paper.Box($"{id}_nladd").Width(ST).Height(26).Rounded(6)
-                            .Hovered.BackgroundColor(theme.Hover).End()
-                            .Text($"+ Add {elementType.Name}", font).TextColor(acc).FontSize(m.FontSize).Alignment(TextAlignment.MiddleCenter)
-                            .OnClick(0, (_, _) => AddNew()).Cursor(PaperCursor.Pointer);
+                        if (canAdd)
+                        {
+                            string addTypeLabel = config.ResolveTypeLabel?.Invoke(elementType) ?? elementType.Name;
+                            paper.Box($"{id}_nladd").Width(ST).Height(26).Rounded(6)
+                                .Hovered.BackgroundColor(theme.Hover).End()
+                                .Text($"+ Add {addTypeLabel}", font).TextColor(acc).FontSize(m.FontSize).Alignment(TextAlignment.MiddleCenter)
+                                .OnClick(0, (_, _) => AddNew()).Cursor(PaperCursor.Pointer);
+                        }
                     }
                 }
             }
@@ -1326,27 +1450,44 @@ public static class PropertyGridRenderer
                 };
             });
 
+    /// <summary>Cached display names and values for a non-obsolete enum type (honoring [LabelText] and [InspectorName]).</summary>
+    public static void GetEnumDisplayOptions(Type enumType, out string[] names, out object?[] values)
+    {
+        var meta = GetEnumMeta(enumType);
+        names = meta.PopupNames;
+        values = meta.PopupValues;
+    }
+
     /// <summary>
-    /// Unity's EnumPopup uses InspectorNameAttribute when present and otherwise nicifies the enum
-    /// field name. Match attributes by name so Origami remains decoupled from the runtime assembly;
-    /// the display member is named DisplayName by XEngine and displayName by Unity.
+    /// Resolves enum entry labels: checks LabelTextAttribute first, then InspectorNameAttribute
+    /// (matched by attribute name so Origami remains decoupled from XEngine.Runtime), else nicifies.
     /// </summary>
     private static string ResolveEnumDisplayName(FieldInfo field)
     {
+        const BindingFlags instancePublic = BindingFlags.Instance | BindingFlags.Public;
+        string? inspectorNameFallback = null;
+
         foreach (Attribute attribute in field.GetCustomAttributes(inherit: false).OfType<Attribute>())
         {
             Type attributeType = attribute.GetType();
-            if (attributeType.Name != "InspectorNameAttribute") continue;
-
-            const BindingFlags instancePublic = BindingFlags.Instance | BindingFlags.Public;
-            if (attributeType.GetProperty("DisplayName", instancePublic)?.GetValue(attribute) is string displayName)
-                return displayName;
-            if (attributeType.GetField("displayName", instancePublic)?.GetValue(attribute) is string unityDisplayName)
-                return unityDisplayName;
-            break;
+            if (attributeType.Name == "LabelTextAttribute")
+            {
+                if (attributeType.GetProperty("Text", instancePublic)?.GetValue(attribute) is string labelText)
+                {
+                    bool nicify = attributeType.GetProperty("NicifyText", instancePublic)?.GetValue(attribute) is bool n && n;
+                    return nicify ? FormatFieldName(labelText) : labelText;
+                }
+            }
+            else if (attributeType.Name == "InspectorNameAttribute" && inspectorNameFallback == null)
+            {
+                if (attributeType.GetProperty("DisplayName", instancePublic)?.GetValue(attribute) is string displayName)
+                    inspectorNameFallback = displayName;
+                else if (attributeType.GetField("displayName", instancePublic)?.GetValue(attribute) is string unityDisplayName)
+                    inspectorNameFallback = unityDisplayName;
+            }
         }
 
-        return FormatFieldName(field.Name);
+        return inspectorNameFallback ?? FormatFieldName(field.Name);
     }
 
     private sealed class EnumMeta
@@ -1557,10 +1698,12 @@ public static class PropertyGridRenderer
     {
         if (depth + 1 > config.MaxDepth) return;
         var actualType = value.GetType();
+        string foldTitle = config.ResolveTypeLabel?.Invoke(actualType) ?? actualType.Name;
+        bool hidePicker = CurrentRowOptions.HideReferenceObjectPicker;
 
-        Origami.Foldout(paper, $"{id}_fold", actualType.Name).DefaultExpanded(config.ExpandByDefault).Body(() =>
+        Origami.Foldout(paper, $"{id}_fold", foldTitle).DefaultExpanded(config.ExpandByDefault).Body(() =>
         {
-            if (declaredType.IsAbstract || declaredType.IsInterface)
+            if (!hidePicker && (declaredType.IsAbstract || declaredType.IsInterface))
                 config.DrawTypePicker?.Invoke(paper, $"{id}_pick", declaredType, value, onChange);
 
             Draw(paper, $"{id}_inner", value, config, changed =>
@@ -1574,10 +1717,13 @@ public static class PropertyGridRenderer
         object value, PropertyGridConfig config, Action<object?> onChange, int depth, CustomObjectEditor editor)
     {
         if (depth + 1 > config.MaxDepth) return;
+        var actualType = value.GetType();
+        string foldTitle = config.ResolveTypeLabel?.Invoke(actualType) ?? actualType.Name;
+        bool hidePicker = CurrentRowOptions.HideReferenceObjectPicker;
 
-        Origami.Foldout(paper, $"{id}_fold", value.GetType().Name).DefaultExpanded(config.ExpandByDefault).Body(() =>
+        Origami.Foldout(paper, $"{id}_fold", foldTitle).DefaultExpanded(config.ExpandByDefault).Body(() =>
         {
-            if (declaredType.IsAbstract || declaredType.IsInterface)
+            if (!hidePicker && (declaredType.IsAbstract || declaredType.IsInterface))
                 config.DrawTypePicker?.Invoke(paper, $"{id}_pick", declaredType, value, onChange);
 
             editor.OnGUI(paper, $"{id}_custom", value);
@@ -1629,6 +1775,7 @@ public static class PropertyGridRenderer
             var f = t.GetType() == field.DeclaringType ? field : ResolveField(t.GetType(), field.Name);
             if (f == null) continue;
             try { f.SetValue(t, value); } catch { continue; }
+            config.OnMemberValueChanged?.Invoke(f, t, value);
             config.OnFieldChanged?.Invoke(t);
         }
         rootOnChange?.Invoke(targets[0]);
@@ -1875,21 +2022,35 @@ public static class PropertyGridRenderer
         });
 
     /// <summary>
-    /// Display label for a field: an [InspectorName("...")] override when present (matched by
-    /// attribute name so the grid stays decoupled from the runtime assembly), else the nicified
-    /// field name.
+    /// Display label for a member: checks [LabelText("...")] first, then [InspectorName("...")]
+    /// (matched by attribute name so Origami stays decoupled from XEngine.Runtime), else nicifies
+    /// the member name.
     /// </summary>
     public static string ResolveFieldLabel(string fieldName, IReadOnlyList<Attribute> attributes)
     {
+        string? inspectorFallback = null;
         for (int i = 0; i < attributes.Count; i++)
         {
-            if (attributes[i].GetType().Name != "InspectorNameAttribute") continue;
-            var nameProp = attributes[i].GetType().GetProperty("DisplayName");
-            if (nameProp?.GetValue(attributes[i]) is string s && s.Length > 0)
-                return s;
-            break;
+            var attr = attributes[i];
+            string attrName = attr.GetType().Name;
+            if (attrName == "LabelTextAttribute")
+            {
+                var textProp = attr.GetType().GetProperty("Text");
+                if (textProp?.GetValue(attr) is string text)
+                {
+                    var nicifyProp = attr.GetType().GetProperty("NicifyText");
+                    bool nicify = nicifyProp?.GetValue(attr) is bool n && n;
+                    return nicify ? FormatFieldName(text) : text;
+                }
+            }
+            else if (attrName == "InspectorNameAttribute" && inspectorFallback == null)
+            {
+                var nameProp = attr.GetType().GetProperty("DisplayName");
+                if (nameProp?.GetValue(attr) is string s && s.Length > 0)
+                    inspectorFallback = s;
+            }
         }
-        return FormatFieldName(fieldName);
+        return inspectorFallback ?? FormatFieldName(fieldName);
     }
 
     /// <summary>Cached parameterless [Button] methods (with resolved labels) for a type.</summary>
@@ -1900,12 +2061,14 @@ public static class PropertyGridRenderer
                        && m2.GetCustomAttributes().Any(a => a.GetType().Name == "ButtonAttribute"))
              .Select(m2 =>
              {
-                 var btnAttr = m2.GetCustomAttributes().First(a => a.GetType().Name == "ButtonAttribute");
+                 var allAttrs = m2.GetCustomAttributes().OfType<Attribute>().ToArray();
+                 var btnAttr = allAttrs.First(a => a.GetType().Name == "ButtonAttribute");
                  var labelProp = btnAttr.GetType().GetProperty("Label");
+                 string? explicitLabel = labelProp?.GetValue(btnAttr) as string;
                  return new ButtonMethod
                  {
                      Method = m2,
-                     Label = (labelProp?.GetValue(btnAttr) as string) ?? FormatFieldName(m2.Name),
+                     Label = !string.IsNullOrEmpty(explicitLabel) ? explicitLabel : ResolveFieldLabel(m2.Name, allAttrs),
                  };
              })
              .ToArray());

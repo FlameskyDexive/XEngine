@@ -677,6 +677,23 @@ public static class EditorRegistries
         catch (Exception ex) { Debug.LogError($"[Build Profiles] Migration failed: {ex.Message}"); }
     }
 
+    /// <summary>
+    /// Reloads all project settings from <c>ProjectSettings/*.yaml</c> into live instances and
+    /// calls <see cref="ProjectSettingsBase.Apply"/> on each. Call after importing or modifying
+    /// ProjectSettings files on disk (e.g. .xenginepackage import) so in-memory settings stay in sync.
+    /// </summary>
+    public static void ReloadSettings()
+    {
+        if (Project.Current == null) return;
+        Initialize();
+        LoadSettings();
+        foreach (var entry in _settingsEntries)
+        {
+            if (entry.Instance is Projects.Settings.TagsAndLayersSettings tl)
+                tl.EditVersion++;
+        }
+    }
+
     private static void LoadSettings()
     {
         var project = Project.Current;

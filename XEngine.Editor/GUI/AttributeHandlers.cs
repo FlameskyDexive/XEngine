@@ -2,362 +2,253 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 //
 // Built-in attribute handlers for the Origami PropertyGrid.
-// These handle Runtime attributes ([Range], [Header], [Space], etc.)
-// and are registered by the editor at startup.
+// Registered by the editor at startup via BuiltInAttributeHandlers.Register.
 
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 
+using XEngine.OrigamiUI;
 using XEngine.PaperUI;
-using XEngine.PaperUI.LayoutEngine;
 using XEngine.Runtime;
 
 namespace XEngine.Editor.GUI;
 
-/// <summary>[Header("text")] - draws a header label above the field.</summary>
+/// <summary>[Header("text")] - draws a header label above the member.</summary>
 public class HeaderAttributeHandler : OrigamiUI.AttributeHandler
 {
-    public override bool OnBeforeDraw(Paper paper, string id, Attribute attr, FieldInfo field, object target, int depth)
+    public override bool OnBeforeDrawMember(Paper paper, string id, Attribute attr, MemberInfo member, object target, int depth)
     {
         var header = (HeaderAttribute)attr;
-        OrigamiUI.Origami.Header(paper, $"{id}_header", header.Text).Show();
+        string text = InspectorExpressionResolver.IsDynamicString(header.Text)
+            ? InspectorExpressionResolver.ResolveString(header.Text, target)
+            : header.Text;
+        Origami.Header(paper, $"{id}_header", text).Show();
         return true;
     }
 }
 
-/// <summary>[Space] or [Space(height)] - draws vertical spacing above the field.</summary>
+/// <summary>[Space] or [Space(height)] - draws vertical spacing above the member.</summary>
 public class SpaceAttributeHandler : OrigamiUI.AttributeHandler
 {
-    public override bool OnBeforeDraw(Paper paper, string id, Attribute attr, FieldInfo field, object target, int depth)
+    public override bool OnBeforeDrawMember(Paper paper, string id, Attribute attr, MemberInfo member, object target, int depth)
     {
         var space = (SpaceAttribute)attr;
-        paper.Box($"{id}_space").Height(space.Height);
+        paper.Box($"{id}_space").Height(space.Height).IsNotInteractable();
         return true;
-    }
-}
-
-/// <summary>[ShowIf("memberName")] - hides the field if the named bool member is false.</summary>
-public class ShowIfAttributeHandler : OrigamiUI.AttributeHandler
-{
-    public override bool OnBeforeDraw(Paper paper, string id, Attribute attr, FieldInfo field, object target, int depth)
-    {
-        var showIf = (ShowIfAttribute)attr;
-        var type = target.GetType();
-
-        // Check field
-        var condField = type.GetField(showIf.ConditionMember, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-        if (condField != null && condField.FieldType == typeof(bool))
-            return (bool)(condField.GetValue(target) ?? false);
-
-        // Check property
-        var condProp = type.GetProperty(showIf.ConditionMember, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-        if (condProp != null && condProp.PropertyType == typeof(bool))
-            return (bool)(condProp.GetValue(target) ?? false);
-
-        return true; // Condition not found, show by default
-    }
-}
-
-/// <summary>[ReadOnly] - makes the field non-editable.</summary>
-public class ReadOnlyAttributeHandler : OrigamiUI.AttributeHandler
-{
-    public override bool OnBeforeDraw(Paper paper, string id, Attribute attr, FieldInfo field, object target, int depth)
-    {
-        OrigamiUI.Origami.BeginReadOnly();
-        return true;
-    }
-
-    public override void OnAfterDraw(Paper paper, string id, Attribute attr, FieldInfo field, object target, int depth)
-    {
-        OrigamiUI.Origami.EndReadOnly();
     }
 }
 
 /// <summary>
-/// [EnableIf("memberName")] - greys the field out (visible, not editable) while the named bool
-/// member is false. Same condition resolution as [ShowIf] (field first, then property). Ported
-/// from upstream (01658335).
+/// [ShowIf("memberOrExpr")] / [ShowIf("member", expectedValue)] - hides the member (and all of its
+/// decorations) when the condition evaluates to false.
+/// </summary>
+public class ShowIfAttributeHandler : OrigamiUI.AttributeHandler
+{
+    public override bool ShouldDraw(Attribute attr, MemberInfo member, object target)
+    {
+        var showIf = (ShowIfAttribute)attr;
+        return InspectorExpressionResolver.EvaluateCondition(
+            showIf.ConditionMember, showIf.HasOptionalValue, showIf.OptionalValue, target, defaultIfMissing: true);
+    }
+}
+
+/// <summary>[ReadOnly] - makes a field or property non-editable.</summary>
+public class ReadOnlyAttributeHandler : OrigamiUI.AttributeHandler
+{
+    public override bool OnBeforeDrawMember(Paper paper, string id, Attribute attr, MemberInfo member, object target, int depth)
+    {
+        Origami.BeginReadOnly();
+        return true;
+    }
+
+    public override void OnAfterDrawMember(Paper paper, string id, Attribute attr, MemberInfo member, object target, int depth)
+    {
+        Origami.EndReadOnly();
+    }
+}
+
+/// <summary>
+/// [EnableIf("memberOrExpr")] / [EnableIf("member", expectedValue)] - greys the member out
+/// (visible, not editable) while the condition evaluates to false. Re-entrant for nested objects.
 /// </summary>
 public class EnableIfAttributeHandler : OrigamiUI.AttributeHandler
 {
-    private bool _pushedReadOnly;
+    [ThreadStatic] private static Stack<bool>? t_pushed;
 
-    public override bool OnBeforeDraw(Paper paper, string id, Attribute attr, FieldInfo field, object target, int depth)
+    public override bool OnBeforeDrawMember(Paper paper, string id, Attribute attr, MemberInfo member, object target, int depth)
     {
         var enableIf = (EnableIfAttribute)attr;
-        bool enabled = EvaluateCondition(enableIf.ConditionMember, target);
+        bool enabled = InspectorExpressionResolver.EvaluateCondition(
+            enableIf.ConditionMember, enableIf.HasOptionalValue, enableIf.OptionalValue, target, defaultIfMissing: true);
 
-        // Singleton handler, so the pushed scope is remembered per draw and released in OnAfterDraw.
-        // Conditions are booleans read before the control is drawn; a draw cannot flip its own gate.
-        _pushedReadOnly = !enabled;
-        if (_pushedReadOnly) OrigamiUI.Origami.BeginReadOnly();
+        bool pushed = !enabled;
+        (t_pushed ??= new Stack<bool>()).Push(pushed);
+        if (pushed) Origami.BeginReadOnly();
         return true;
     }
 
-    public override void OnAfterDraw(Paper paper, string id, Attribute attr, FieldInfo field, object target, int depth)
+    public override void OnAfterDrawMember(Paper paper, string id, Attribute attr, MemberInfo member, object target, int depth)
     {
-        if (_pushedReadOnly)
-        {
-            OrigamiUI.Origami.EndReadOnly();
-            _pushedReadOnly = false;
-        }
-    }
-
-    private static bool EvaluateCondition(string member, object target)
-    {
-        var type = target.GetType();
-
-        var condField = type.GetField(member, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-        if (condField != null && condField.FieldType == typeof(bool))
-            return (bool)(condField.GetValue(target) ?? false);
-
-        var condProp = type.GetProperty(member, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-        if (condProp != null && condProp.PropertyType == typeof(bool))
-            return (bool)(condProp.GetValue(target) ?? false);
-
-        return true; // Condition not found: keep the field editable rather than silently locked.
+        if (t_pushed is { Count: > 0 } && t_pushed.Pop())
+            Origami.EndReadOnly();
     }
 }
 
-/// <summary>[Range(min, max)] - replaces numeric fields with a slider.</summary>
+/// <summary>[Range(min, max)] - replaces numeric controls with a slider inside the standard grid row.</summary>
 public class RangeAttributeHandler : OrigamiUI.AttributeHandler
 {
-    public override bool OnDraw(Paper paper, string id, string label, Attribute attr,
-        FieldInfo field, object target, Action<object?> onChange, int depth)
+    public override bool HandlesControlDraw => true;
+
+    public override bool OnDrawControl(Paper paper, string id, Attribute attr,
+        MemberInfo member, object target, object? value, Type valueType, Action<object?> onChange, int depth)
     {
         var range = (RangeAttribute)attr;
-        var value = field.GetValue(target);
-        var type = field.FieldType;
-        var theme = OrigamiUI.Origami.Current;
-        var m = theme.Metrics;
-        var font = theme.Font;
-        var ink = theme.Ink;
-
-        using (paper.Row(id).Height(UnitValue.Auto).MinHeight(m.RowHeight)
-            .RowBetween(m.SpacingMedium).Margin(0, 0, 0, m.SpacingSmall).Enter())
+        if (valueType == typeof(float))
         {
-            if (font != null && !string.IsNullOrEmpty(label))
-            {
-                paper.Box($"{id}_lbl")
-                    .Width(m.LabelWidth).Height(m.RowHeight)
-                    .Padding(m.PaddingSmall, 0, 0, 0)
-                    .IsNotInteractable()
-                    .Text(label, font).TextColor(ink.C500)
-                    .FontSize(m.FontSize);
-            }
-
-            using (paper.Box($"{id}_ctl").Width(UnitValue.Stretch())
-                .Height(m.RowHeight).Enter())
-            {
-                if (type == typeof(float))
-                {
-                    float f = (float)(value ?? 0f);
-                    OrigamiUI.Origami.Slider(paper, $"{id}_sl", f,
-                        v => onChange(v), range.Min, range.Max).Format("F2").Show();
-                }
-                else if (type == typeof(int))
-                {
-                    int i = (int)(value ?? 0);
-                    OrigamiUI.Origami.Slider(paper, $"{id}_sl", (float)i,
-                        v => onChange((int)MathF.Round(v)), range.Min, range.Max)
-                        .Format("F0").Step(1f).Show();
-                }
-                else
-                {
-                    return false;
-                }
-            }
+            float f = (float)(value ?? 0f);
+            Origami.Slider(paper, $"{id}_sl", f, v => onChange(v), range.Min, range.Max).Format("F2").Show();
+            return true;
         }
-
-        return true;
+        if (valueType == typeof(int))
+        {
+            int i = (int)(value ?? 0);
+            Origami.Slider(paper, $"{id}_sl", (float)i, v => onChange((int)MathF.Round(v)), range.Min, range.Max)
+                .Format("F0").Step(1f).Show();
+            return true;
+        }
+        if (valueType == typeof(double))
+        {
+            double d = (double)(value ?? 0.0);
+            Origami.Slider(paper, $"{id}_sl", (float)d, v => onChange((double)v), range.Min, range.Max)
+                .Format("F2").Show();
+            return true;
+        }
+        return false;
     }
 }
 
-/// <summary>[TextArea(min, max)] - replaces string field with a multiline text area.</summary>
+/// <summary>[TextArea(min, max)] - replaces string control with a multiline text area inside the standard grid row.</summary>
 public class TextAreaAttributeHandler : OrigamiUI.AttributeHandler
 {
-    public override bool OnDraw(Paper paper, string id, string label, Attribute attr,
-        FieldInfo field, object target, Action<object?> onChange, int depth)
+    public override bool HandlesControlDraw => true;
+
+    public override bool OnDrawControl(Paper paper, string id, Attribute attr,
+        MemberInfo member, object target, object? value, Type valueType, Action<object?> onChange, int depth)
     {
+        if (valueType != typeof(string)) return false;
         var textArea = (TextAreaAttribute)attr;
-        var value = (string?)field.GetValue(target) ?? "";
-        var theme = OrigamiUI.Origami.Current;
-        var m = theme.Metrics;
-
-        using (paper.Row(id).Height(UnitValue.Auto).MinHeight(m.RowHeight)
-            .RowBetween(m.SpacingMedium).Margin(0, 0, 0, m.SpacingSmall).Enter())
-        {
-            var font = theme.Font;
-            var ink = theme.Ink;
-            if (font != null)
-                paper.Box($"{id}_lbl")
-                    .Width(m.LabelWidth).Height(m.RowHeight).Padding(m.PaddingSmall, 0, 0, 0)
-                    .IsNotInteractable()
-                    .Text(label, font).TextColor(ink.C500)
-                    .FontSize(m.FontSize);
-
-            using (paper.Box($"{id}_ctl").Width(UnitValue.Stretch()).Height(UnitValue.Auto).Enter())
-            {
-                OrigamiUI.Origami.TextArea(paper, $"{id}_ta", value, v => onChange(v), textArea.MaxLines).Show();
-            }
-        }
-
+        Origami.TextArea(paper, $"{id}_ta", (string?)value ?? "", v => onChange(v), textArea.MaxLines).Show();
         return true;
     }
 }
 
-/// <summary>[Min(min)] - numeric field clamped to a lower bound.</summary>
+/// <summary>[Min(min)] - numeric control clamped to a lower bound (also honors paired [Max]).</summary>
 public class MinAttributeHandler : OrigamiUI.AttributeHandler
 {
-    public override bool OnDraw(Paper paper, string id, string label, Attribute attr,
-        FieldInfo field, object target, Action<object?> onChange, int depth)
+    public override bool HandlesControlDraw => true;
+
+    public override bool OnDrawControl(Paper paper, string id, Attribute attr,
+        MemberInfo member, object target, object? value, Type valueType, Action<object?> onChange, int depth)
     {
         var min = (MinAttribute)attr;
-        var value = field.GetValue(target);
-        var type = field.FieldType;
-        var theme = OrigamiUI.Origami.Current;
-        var m = theme.Metrics;
-        var font = theme.Font;
-        var ink = theme.Ink;
+        var maxAttr = member.GetCustomAttribute<MaxAttribute>();
 
-        using (paper.Row(id).Height(UnitValue.Auto).MinHeight(m.RowHeight)
-            .RowBetween(m.SpacingMedium).Margin(0, 0, 0, m.SpacingSmall).Enter())
+        if (valueType == typeof(float))
         {
-            if (font != null && !string.IsNullOrEmpty(label))
+            float f = (float)(value ?? 0f);
+            var nf = Origami.NumericField<float>(paper, $"{id}_nf", f, v =>
             {
-                paper.Box($"{id}_lbl")
-                    .Width(m.LabelWidth).Height(m.RowHeight)
-                    .Padding(m.PaddingSmall, 0, 0, 0)
-                    .IsNotInteractable()
-                    .Text(label, font).TextColor(ink.C500)
-                    .FontSize(m.FontSize);
-            }
-
-            using (paper.Box($"{id}_ctl").Width(UnitValue.Stretch())
-                .Height(m.RowHeight).Enter())
-            {
-                if (type == typeof(float))
-                {
-                    float f = (float)(value ?? 0f);
-                    OrigamiUI.Origami.NumericField<float>(paper, $"{id}_nf", f,
-                        v => onChange(v < min.Min ? min.Min : v)).Min(min.Min).Show();
-                }
-                else if (type == typeof(int))
-                {
-                    int lo = (int)MathF.Ceiling(min.Min);
-                    int i = (int)(value ?? 0);
-                    OrigamiUI.Origami.NumericField<int>(paper, $"{id}_nf", i,
-                        v => onChange(v < lo ? lo : v)).Min(lo).Show();
-                }
-                else if (type == typeof(double))
-                {
-                    double d = (double)(value ?? 0.0);
-                    OrigamiUI.Origami.NumericField<double>(paper, $"{id}_nf", d,
-                        v => onChange(v < min.Min ? (double)min.Min : v)).Min(min.Min).Show();
-                }
-                else
-                {
-                    return false;
-                }
-            }
+                if (v < min.Min) v = min.Min;
+                if (maxAttr != null && v > maxAttr.Max) v = maxAttr.Max;
+                onChange(v);
+            }).Min(min.Min).MixedValue(PropertyGridRenderer.IsMixedField);
+            if (maxAttr != null) nf.Max(maxAttr.Max);
+            nf.Show();
+            return true;
         }
-
-        return true;
+        if (valueType == typeof(int))
+        {
+            int lo = (int)MathF.Ceiling(min.Min);
+            int? hi = maxAttr != null ? (int)MathF.Floor(maxAttr.Max) : null;
+            int i = (int)(value ?? 0);
+            var nf = Origami.NumericField<int>(paper, $"{id}_nf", i, v =>
+            {
+                if (v < lo) v = lo;
+                if (hi.HasValue && v > hi.Value) v = hi.Value;
+                onChange(v);
+            }).Min(lo).MixedValue(PropertyGridRenderer.IsMixedField);
+            if (hi.HasValue) nf.Max(hi.Value);
+            nf.Show();
+            return true;
+        }
+        if (valueType == typeof(double))
+        {
+            double d = (double)(value ?? 0.0);
+            var nf = Origami.NumericField<double>(paper, $"{id}_nf", d, v =>
+            {
+                if (v < min.Min) v = min.Min;
+                if (maxAttr != null && v > maxAttr.Max) v = maxAttr.Max;
+                onChange(v);
+            }).Min(min.Min).MixedValue(PropertyGridRenderer.IsMixedField);
+            if (maxAttr != null) nf.Max(maxAttr.Max);
+            nf.Show();
+            return true;
+        }
+        return false;
     }
 }
 
-/// <summary>[Multiline] or [Multiline(lines)] - string field as a fixed-height text area.</summary>
+/// <summary>[Multiline] or [Multiline(lines)] - string control as a fixed-height text area.</summary>
 public class MultilineAttributeHandler : OrigamiUI.AttributeHandler
 {
-    public override bool OnDraw(Paper paper, string id, string label, Attribute attr,
-        FieldInfo field, object target, Action<object?> onChange, int depth)
+    public override bool HandlesControlDraw => true;
+
+    public override bool OnDrawControl(Paper paper, string id, Attribute attr,
+        MemberInfo member, object target, object? value, Type valueType, Action<object?> onChange, int depth)
     {
-        if (field.FieldType != typeof(string)) return false;
+        if (valueType != typeof(string)) return false;
         var multiline = (MultilineAttribute)attr;
-        var value = (string?)field.GetValue(target) ?? "";
-        var theme = OrigamiUI.Origami.Current;
-        var m = theme.Metrics;
-
-        using (paper.Row(id).Height(UnitValue.Auto).MinHeight(m.RowHeight)
-            .RowBetween(m.SpacingMedium).Margin(0, 0, 0, m.SpacingSmall).Enter())
-        {
-            var font = theme.Font;
-            var ink = theme.Ink;
-            if (font != null)
-                paper.Box($"{id}_lbl")
-                    .Width(m.LabelWidth).Height(m.RowHeight).Padding(m.PaddingSmall, 0, 0, 0)
-                    .IsNotInteractable()
-                    .Text(label, font).TextColor(ink.C500)
-                    .FontSize(m.FontSize);
-
-            using (paper.Box($"{id}_ctl").Width(UnitValue.Stretch()).Height(UnitValue.Auto).Enter())
-            {
-                OrigamiUI.Origami.TextArea(paper, $"{id}_ta", value, v => onChange(v), multiline.Lines).Show();
-            }
-        }
-
+        Origami.TextArea(paper, $"{id}_ta", (string?)value ?? "", v => onChange(v), multiline.Lines).Show();
         return true;
     }
 }
 
 /// <summary>
-/// [Delayed] - the field writes back only when the edit is committed with Enter; Escape reverts.
-/// Supports string / float / int / double fields (Unity's Delayed semantics, Enter-commit variant).
+/// [Delayed] - the control writes back only when the edit is committed with Enter; Escape reverts.
+/// Supports string / float / int / double members.
 /// </summary>
 public class DelayedAttributeHandler : OrigamiUI.AttributeHandler
 {
     private readonly Dictionary<string, string> _buffers = new();
 
-    public override bool OnDraw(Paper paper, string id, string label, Attribute attr,
-        FieldInfo field, object target, Action<object?> onChange, int depth)
+    public override bool HandlesControlDraw => true;
+
+    public override bool OnDrawControl(Paper paper, string id, Attribute attr,
+        MemberInfo member, object target, object? value, Type valueType, Action<object?> onChange, int depth)
     {
-        var type = field.FieldType;
-        if (type != typeof(string) && type != typeof(float) && type != typeof(int) && type != typeof(double))
+        if (valueType != typeof(string) && valueType != typeof(float) && valueType != typeof(int) && valueType != typeof(double))
             return false;
 
-        object? raw = field.GetValue(target);
-        string current = raw switch
+        string current = value switch
         {
             null => "",
             float f => f.ToString("R", CultureInfo.InvariantCulture),
             double d => d.ToString("R", CultureInfo.InvariantCulture),
             int i => i.ToString(CultureInfo.InvariantCulture),
-            _ => (string)raw,
+            _ => (string)value,
         };
         bool editing = _buffers.TryGetValue(id, out string? buffer);
         string shown = editing ? buffer! : current;
 
-        var theme = OrigamiUI.Origami.Current;
-        var m = theme.Metrics;
-        var font = theme.Font;
-        var ink = theme.Ink;
-
-        using (paper.Row(id).Height(UnitValue.Auto).MinHeight(m.RowHeight)
-            .RowBetween(m.SpacingMedium).Margin(0, 0, 0, m.SpacingSmall).Enter())
-        {
-            if (font != null && !string.IsNullOrEmpty(label))
-            {
-                paper.Box($"{id}_lbl")
-                    .Width(m.LabelWidth).Height(m.RowHeight)
-                    .Padding(m.PaddingSmall, 0, 0, 0)
-                    .IsNotInteractable()
-                    .Text(label, font).TextColor(editing ? ink.C300 : ink.C500)
-                    .FontSize(m.FontSize);
-            }
-
-            using (paper.Box($"{id}_ctl").Width(UnitValue.Stretch()).Height(m.RowHeight).Enter())
-            {
-                OrigamiUI.Origami.TextField(paper, $"{id}_tf", shown, v => _buffers[id] = v ?? "").Show();
-            }
-        }
+        Origami.TextField(paper, $"{id}_tf", shown, v => _buffers[id] = v ?? "").Show();
 
         if (editing)
         {
             if (paper.IsKeyPressed(PaperKey.Enter) || paper.IsKeyPressed(PaperKey.KeypadEnter))
             {
-                Commit(type, buffer!, current, onChange);
+                Commit(valueType, buffer!, current, onChange);
                 _buffers.Remove(id);
             }
             else if (paper.IsKeyPressed(PaperKey.Escape))
@@ -383,7 +274,6 @@ public class DelayedAttributeHandler : OrigamiUI.AttributeHandler
             onChange(i);
         else if (type == typeof(double) && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
             onChange(d);
-        // Unparsable numeric input reverts to the committed value (buffer is dropped by the caller).
     }
 }
 
@@ -393,21 +283,44 @@ public class DelayedAttributeHandler : OrigamiUI.AttributeHandler
 /// </summary>
 public static class BuiltInAttributeHandlers
 {
-    public static void Register(OrigamiUI.AttributeHandlerRegistry registry)
+    public static void Register(AttributeHandlerRegistry registry)
     {
+        // Structural / Decoration
         registry.Register<HeaderAttribute>(new HeaderAttributeHandler());
         registry.Register<SpaceAttribute>(new SpaceAttributeHandler());
+        registry.Register<TitleAttribute>(new TitleAttributeHandler());
+        registry.Register<InfoBoxAttribute>(new InfoBoxAttributeHandler());
+        registry.Register<PropertySpaceAttribute>(new PropertySpaceAttributeHandler());
+
+        // Visibility & Editability
         registry.Register<ShowIfAttribute>(new ShowIfAttributeHandler());
+        registry.Register<HideIfAttribute>(new HideIfAttributeHandler());
         registry.Register<EnableIfAttribute>(new EnableIfAttributeHandler());
+        registry.Register<DisableIfAttribute>(new DisableIfAttributeHandler());
         registry.Register<ReadOnlyAttribute>(new ReadOnlyAttributeHandler());
+        registry.Register<DisableInPlayModeAttribute>(new DisableInPlayModeAttributeHandler());
+        registry.Register<DisableInEditorModeAttribute>(new DisableInEditorModeAttributeHandler());
+        registry.Register<HideInPlayModeAttribute>(new HideInPlayModeAttributeHandler());
+        registry.Register<HideInEditorModeAttribute>(new HideInEditorModeAttributeHandler());
+
+        // Validation
+        registry.Register<RequiredAttribute>(new RequiredAttributeHandler());
+        registry.Register<ValidateInputAttribute>(new ValidateInputAttributeHandler());
+
+        // Controls
         registry.Register<RangeAttribute>(new RangeAttributeHandler());
         registry.Register<TextAreaAttribute>(new TextAreaAttributeHandler());
         registry.Register<MinAttribute>(new MinAttributeHandler());
+        registry.Register<MaxAttribute>(new MaxAttributeHandler());
         registry.Register<MultilineAttribute>(new MultilineAttributeHandler());
         registry.Register<DelayedAttribute>(new DelayedAttributeHandler());
-        // TooltipAttribute needs no handler: PropertyGridConfig.ResolveTooltip (EditorApplication)
-        // feeds the grid's row tooltips directly.
-        // InspectorNameAttribute needs no handler: PropertyGrid.ResolveFieldLabel reads it when
-        // building the cached field label.
+        registry.Register<MinMaxSliderAttribute>(new MinMaxSliderAttributeHandler());
+        registry.Register<ProgressBarAttribute>(new ProgressBarAttributeHandler());
+        registry.Register<EnumToggleButtonsAttribute>(new EnumToggleButtonsAttributeHandler());
+        registry.Register<ValueDropdownAttribute>(new ValueDropdownAttributeHandler());
+        registry.Register<DisplayAsStringAttribute>(new DisplayAsStringAttributeHandler());
+        registry.Register<FolderPathAttribute>(new FolderPathAttributeHandler());
+        registry.Register<FilePathAttribute>(new FilePathAttributeHandler());
+        registry.Register<DatePickerAttribute>(new DatePickerAttributeHandler());
     }
 }

@@ -81,20 +81,42 @@ public sealed class AssetManager
     }
 
     private AssetHandle AcquireAsset(AssetLoadInfo info, bool synchronous)
-    {
-        lock (PoolGate)
-        {
-            string key = BuildProviderKey(info);
-            if (_providers.TryGetValue(key, out var existing))
-                return ((AssetProvider)existing).CreateHandle();
+        => Acquire(BuildProviderKey(info), info, synchronous,
+            static (m, k, i, sync) => new AssetProvider(m, k, i, sync), static p => p.CreateHandle());
 
-            var provider = new AssetProvider(this, key, info, synchronous);
-            _providers.Add(key, provider);
-            var handle = provider.CreateHandle();
-            AsyncOperationSystem.StartOperation(provider);
-            return handle;
-        }
+    /// <summary>Begin loading all assets of type <typeparamref name="T"/> from the bundle containing <paramref name="location"/>.</summary>
+    public AllAssetsHandle LoadAllAssetsAsync<T>(string location) where T : EngineObject
+    {
+        var info = Resolve(location, typeof(T));
+        string key = $"all:{info.Asset.BundleId}:{typeof(T).FullName}";
+        return Acquire(key, info, 0, static (m, k, i, _) => new AllAssetsProvider(m, k, i),
+            static p => p.CreateHandle());
     }
+
+    /// <summary>Begin loading a raw binary/text asset by addressable location.</summary>
+    public RawFileHandle LoadRawFileAsync(string location)
+        => AcquireRawFile(Resolve(location, typeof(Resources.TextAsset)));
+
+    /// <summary>Begin loading a raw binary/text asset by GUID.</summary>
+    public RawFileHandle LoadRawFileAsync(Guid guid)
+        => AcquireRawFile(ResolveByGuid(guid, typeof(Resources.TextAsset)));
+
+    private RawFileHandle AcquireRawFile(AssetLoadInfo info)
+        => Acquire($"raw:{info.AssetGuid}", info, 0, static (m, k, i, _) => new RawFileProvider(m, k, i),
+            static p => p.CreateHandle());
+
+    /// <summary>Begin loading a scene asset by addressable location.</summary>
+    public SceneHandle LoadSceneAsync(string location, LoadSceneMode mode = LoadSceneMode.Single, bool activateOnLoad = true)
+        => AcquireScene(Resolve(location, typeof(Resources.Scene)), mode, activateOnLoad);
+
+    /// <summary>Begin loading a scene asset by GUID.</summary>
+    public SceneHandle LoadSceneAsync(Guid guid, LoadSceneMode mode = LoadSceneMode.Single, bool activateOnLoad = true)
+        => AcquireScene(ResolveByGuid(guid, typeof(Resources.Scene)), mode, activateOnLoad);
+
+    private SceneHandle AcquireScene(AssetLoadInfo info, LoadSceneMode mode, bool activateOnLoad)
+        => Acquire($"scene:{info.AssetGuid}:{mode}:{activateOnLoad}", info, (mode, activateOnLoad),
+            static (m, k, i, options) => new SceneProvider(m, k, i, options.mode, options.activateOnLoad),
+            static p => p.CreateHandle());
 
     /// <summary>Unload every provider whose refcount is zero and every bundle loader that is
     /// releasable. Called periodically by the package / explicitly by the user.</summary>
@@ -130,6 +152,25 @@ public sealed class AssetManager
     }
 
     // ---- Internal: provider pool ----
+
+    // Take the first reference before scheduling. Concurrent release/unload must never
+    // observe a provider between lookup and handle creation.
+    private THandle Acquire<TOptions, TProvider, THandle>(string key, AssetLoadInfo info, TOptions options,
+        Func<AssetManager, string, AssetLoadInfo, TOptions, TProvider> createProvider,
+        Func<TProvider, THandle> createHandle) where TProvider : AssetProviderBase
+    {
+        lock (PoolGate)
+        {
+            if (_providers.TryGetValue(key, out var existing))
+                return createHandle((TProvider)existing);
+
+            var provider = createProvider(this, key, info, options);
+            _providers.Add(key, provider);
+            var handle = createHandle(provider);
+            AsyncOperationSystem.StartOperation(provider);
+            return handle;
+        }
+    }
 
     private static string BuildProviderKey(AssetLoadInfo info)
         => $"{info.AssetGuid}:{info.AssetType.FullName}";

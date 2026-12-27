@@ -68,6 +68,7 @@ file — re-path to the `Assets/` source. `asset_search` excludes `Library/` to 
 | [search-code](search-code/SKILL.md) | Find symbol declarations (Roslyn) or any text via regex. (regex `find_in_file` ships in both editions; the Roslyn `code_symbols` half is engine-dev only.) |
 | [run-tests](run-tests/SKILL.md) | Run xUnit tests via `dotnet test` with structured pass/fail counts. (engine-dev only — targets the engine solution's test suite.) |
 | [manage-packages](manage-packages/SKILL.md) | Search/install/update/downgrade packages from the npm registry (`package_search/versions` + `package_add/remove`), or publish a package directory (`package-publish`). |
+| [export-import-package](export-import-package/SKILL.md) | Export, inspect, and transactionally import `.xenginepackage` asset archives (live MCP `package_inspect/export/import` + headless CLI `--inspect/export/import-package`). |
 | [publish-npm-package](publish-npm-package/SKILL.md) | npm publishing rules for package authors: pre-publish checklist, granular token / OTP, dry-run, append semantics + CDN lag, post-publish verification, dual-channel discipline. |
 | [install-platform-toolchain](install-platform-toolchain/SKILL.md) | Install a platform build toolchain from its module manifest (Android JDK/SDK/NDK via sdkmanager, HarmonyOS ohos-sdk/hdc, iOS Xcode locate/preflight) into the managed SDK root; editor-level module store (npm, no project needed) with launcher Settings UI + CLI auto-install; offline reruns, license consent, actionable guidance. |
 
@@ -113,7 +114,8 @@ prompt templates):
   `runtime_eval`, `runtime_refresh` (force asset-db refresh), `runtime_animation_bind`,
   `runtime_animation_record_key`, `runtime_animator_state`, `runtime_animator_set_parameter`,
   `runtime_animator_play`, `runtime_animation_preview`, `runtime_nav_state`, `runtime_nav_bake`,
-  `runtime_nav_agent_move`, `runtime_nav_agent_state`, `runtime_vfx_state`, `runtime_vfx_preview`
+  `runtime_nav_agent_move`, `runtime_nav_agent_state`, `runtime_vfx_state`, `runtime_vfx_preview`,
+  `package_inspect`, `package_export`, `package_import`
 
 ## How an agent should work
 1. **Read before write.** Use `inspect-scene` / `inspect-assets` / `project_roots` to learn current state.

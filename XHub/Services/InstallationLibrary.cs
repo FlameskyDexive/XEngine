@@ -102,6 +102,7 @@ public sealed class InstallationLibrary
             Architecture = probe.Architecture,
             Source = source,
             ManagedByHub = managedByHub,
+            HubProtocolVersion = HubProtocol.ProbeEditor(probe.EditorExePath)?.ProtocolVersion ?? 0,
         };
         Register(record);
         return record;

@@ -4018,14 +4018,15 @@ internal sealed unsafe class VulkanCommandTranslator
         // Anisotropic filtering may ignore the nearest/linear filter choice. Preserve
         // point-sampled textures (depth, pixel art, neighborhood data) exactly.
         var minFilter = resource.MinFilter;
-        float anisoLevel = 1f;
-        if (resource.MagFilter == TextureMag.Linear &&
-            minFilter is TextureMin.LinearMipmapNearest or TextureMin.LinearMipmapLinear)
-        {
-            anisoLevel = resource.AnisoLevel == 0
-                ? (minFilter == TextureMin.LinearMipmapLinear ? _device.MaxSamplerAnisotropy : 1f)
-                : Math.Min(resource.AnisoLevel, _device.MaxSupportedSamplerAnisotropy);
-        }
+        var anisoMode = Rendering.QualitySettings.AnisotropicFiltering;
+        float anisoLevel = Rendering.QualitySettings.ResolveEffectiveAnisotropy(
+            anisoMode,
+            resource.AnisoLevel,
+            minFilter,
+            resource.MagFilter,
+            (int)_device.MaxSamplerAnisotropy,
+            (int)_device.MaxSupportedSamplerAnisotropy);
+        resource.SamplerAnisoMode = anisoMode;
         bool usesMipmaps = minFilter is not (TextureMin.Nearest or TextureMin.Linear);
         var samplerInfo = new SamplerCreateInfo
         {
@@ -6042,6 +6043,8 @@ internal sealed unsafe class VulkanCommandTranslator
                 $"view={resource.View.Handle}, sampler={resource.Sampler.Handle}, layout={resource.Layout}, " +
                 $"size={resource.Width}x{resource.Height}, mips={resource.MipLevels}, availableMips={resource.AvailableMipLevels}.");
         }
+        if (resource.SamplerAnisoMode != Rendering.QualitySettings.AnisotropicFiltering)
+            ReplaceSamplerIfAllocated(resource);
         return resource;
     }
 

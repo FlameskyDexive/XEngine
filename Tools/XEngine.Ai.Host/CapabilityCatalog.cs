@@ -49,7 +49,7 @@ internal sealed class CapabilityCatalog
             var (group, risk) = MetadataFor(name);
             bool registered = available.TryGetValue(name, out var tool);
             return new CapabilityToolDescriptor(name, group, tool?.Description ?? "Requires a running editor and the corresponding package.",
-                risk, true, false, true, name == "runtime_eval", ProtocolConstants.CurrentVersion, registered,
+                risk, true, name == "package_import", true, name is "runtime_eval" or "package_import", ProtocolConstants.CurrentVersion, registered,
                 registered && probe.Instance != null && ToolRouter.Callable(probe.Instance, name));
         });
         tools = tools.Concat(live).OrderBy(t => t.Name, StringComparer.Ordinal).ToArray();
@@ -141,6 +141,7 @@ internal sealed class CapabilityCatalog
         "runtime_nav_state", "runtime_nav_bake", "runtime_nav_agent_move", "runtime_nav_agent_state",
         "runtime_spine_state", "runtime_spine_play", "runtime_spine_queue", "runtime_spine_set_skin",
         "runtime_vfx_state", "runtime_vfx_preview",
+        "package_inspect", "package_export", "package_import",
     };
 
     /// <summary>Group + risk classification by tool name prefix. New tools default to misc/ReadOnly.</summary>
@@ -264,8 +265,9 @@ internal sealed class CapabilityCatalog
         if (name == "operation_cancel") return ("system", RiskLevel.ProcessControl);
         if (name.StartsWith("package_", StringComparison.Ordinal))
         {
-            // Registry reads are ReadOnly; manifest mutations and publishing are SafeWrite.
-            bool write = name is "package_add" or "package_remove" or "package_install" or "package_update" or "package_publish";
+            // Registry & archive reads are ReadOnly; manifest mutations, publishing, and .xenginepackage export/import are SafeWrite.
+            bool write = name is "package_add" or "package_remove" or "package_install" or "package_update" or "package_publish"
+                or "package_export" or "package_import";
             return ("packages", write ? RiskLevel.SafeWrite : RiskLevel.ReadOnly);
         }
         if (name.StartsWith("xengine_", StringComparison.Ordinal) || name == "project_inspect"

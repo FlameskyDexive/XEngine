@@ -161,7 +161,12 @@ internal sealed class D3D11TextureResource : IDisposable
         WrapT,
         WrapR,
         MipBias,
-        AnisoLevel,
+        (uint)Rendering.QualitySettings.ResolveEffectiveAnisotropy(
+            (int)AnisoLevel,
+            MinFilter,
+            MagFilter,
+            (int)D3D11Formats.MaxSamplerAnisotropy,
+            16),
         AvailableMipLevels);
 
     public void DisposeStorage()

@@ -50,8 +50,8 @@
                             </LinearGradientBrush>
                           </Border.Background>
                         </Border>
-                        <!-- Status pill in top-right corner -->
-                        <Border HorizontalAlignment="Right" VerticalAlignment="Top"
+                        <!-- Status pill in top-left corner -->
+                        <Border HorizontalAlignment="Left" VerticalAlignment="Top"
                                 Margin="10"
                                 CornerRadius="4" Padding="8,3"
                                 Background="#CC1A1A22"

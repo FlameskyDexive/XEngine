@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
@@ -50,13 +51,19 @@ public sealed class XHubUpdateService : IDisposable
 {
     public const string DefaultFeedUrl = ReleaseFeedService.GitHubReleasesUrl;
 
+    private const int MaxAtomTagsForUpdateCheck = 8;
+
     private static readonly Regex WindowsInstallerRegex = new(
         @"^XHubSetup-(?<ver>[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?)-win-x64\.exe$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex AssetHtmlInstallerRegex = new(
+        @"XHubSetup-(?<ver>[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?)-win-x64\.exe",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
-    private readonly string _feedUrl;
+    private readonly string? _feedOverride;
     private readonly string _updatesDir;
     private readonly EngineVersion _currentVersion;
 
@@ -66,9 +73,7 @@ public sealed class XHubUpdateService : IDisposable
         string? updatesDir = null,
         EngineVersion? currentVersion = null)
     {
-        _feedUrl = feedOverride
-            ?? Environment.GetEnvironmentVariable("XHUB_UPDATE_FEED_URL")
-            ?? DefaultFeedUrl;
+        _feedOverride = feedOverride ?? Environment.GetEnvironmentVariable("XHUB_UPDATE_FEED_URL");
         _ownsHttp = http == null;
         _http = http ?? new HttpClient();
         _http.DefaultRequestHeaders.UserAgent.TryParseAdd(
@@ -86,10 +91,84 @@ public sealed class XHubUpdateService : IDisposable
     /// <summary>Checks the release feed for an XHub version newer than <see cref="CurrentVersion"/>.</summary>
     public async Task<XHubUpdateCheckResult> CheckForUpdateAsync(CancellationToken ct = default)
     {
+        if (!string.IsNullOrWhiteSpace(_feedOverride))
+            return await CheckViaJsonApiAsync(_feedOverride, ct);
+
+        // Primary: rate-limit-free releases.atom + expanded_assets/<tag> (no 60 req/hr quota).
+        XHubUpdateCheckResult atomResult = await CheckViaAtomAsync(ct);
+        if (atomResult.Succeeded)
+            return atomResult;
+
+        // Fallback: GitHub REST API.
+        return await CheckViaJsonApiAsync(DefaultFeedUrl, ct);
+    }
+
+    private async Task<XHubUpdateCheckResult> CheckViaAtomAsync(CancellationToken ct)
+    {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, _feedUrl);
-            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+            using HttpRequestMessage atomRequest = GitHubReleaseFeed.CreateGet(
+                GitHubReleaseFeed.ReleasesAtomUrl, accept: "application/atom+xml, application/xml, text/xml");
+            using HttpResponseMessage atomResponse = await _http.SendAsync(atomRequest, ct);
+            if (!atomResponse.IsSuccessStatusCode)
+            {
+                string msg = $"HTTP {(int)atomResponse.StatusCode}";
+                HubLog.Warning($"XHub update Atom check failed: {msg}");
+                return new XHubUpdateCheckResult(false, null, msg);
+            }
+
+            string atomXml = await atomResponse.Content.ReadAsStringAsync(ct);
+            IReadOnlyList<ReleaseTagInfo> tags = GitHubReleaseFeed.ParseAtomFeed(atomXml, MaxAtomTagsForUpdateCheck);
+            if (tags.Count == 0)
+                return new XHubUpdateCheckResult(false, null, "Empty release feed");
+
+            XHubUpdateInfo? best = null;
+            EngineVersion? bestVersion = null;
+            bool inspectedAny = false;
+
+            foreach (ReleaseTagInfo tagInfo in tags)
+            {
+                using HttpRequestMessage assetsRequest = GitHubReleaseFeed.CreateGet(
+                    GitHubReleaseFeed.ExpandedAssetsUrlForTag(tagInfo.Tag), accept: "text/html");
+                using HttpResponseMessage assetsResponse = await _http.SendAsync(assetsRequest, ct);
+                if (!assetsResponse.IsSuccessStatusCode)
+                    continue;
+
+                inspectedAny = true;
+                string html = await assetsResponse.Content.ReadAsStringAsync(ct);
+                XHubUpdateInfo? candidate = ParseLatestUpdateFromAssetHtml(
+                    html, tagInfo.Tag, tagInfo.UpdatedUtc, _currentVersion);
+                if (candidate == null)
+                    continue;
+
+                if (EngineVersion.TryParse(candidate.CanonicalVersion, out EngineVersion candidateVer)
+                    && (bestVersion == null || candidateVer.CompareTo(bestVersion) > 0))
+                {
+                    bestVersion = candidateVer;
+                    best = candidate;
+                }
+            }
+
+            return inspectedAny
+                ? new XHubUpdateCheckResult(true, best)
+                : new XHubUpdateCheckResult(false, null, "Could not inspect release assets");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return new XHubUpdateCheckResult(false, null, "Canceled");
+        }
+        catch (Exception ex)
+        {
+            HubLog.Warning($"XHub update Atom check failed: {ex.Message}");
+            return new XHubUpdateCheckResult(false, null, ex.Message);
+        }
+    }
+
+    private async Task<XHubUpdateCheckResult> CheckViaJsonApiAsync(string url, CancellationToken ct)
+    {
+        try
+        {
+            using HttpRequestMessage request = GitHubReleaseFeed.CreateGet(url, accept: "application/vnd.github+json");
             using HttpResponseMessage response = await _http.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode)
             {
@@ -111,6 +190,52 @@ public sealed class XHubUpdateService : IDisposable
             HubLog.Warning($"XHub update check failed: {ex.Message}");
             return new XHubUpdateCheckResult(false, null, ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Extracts the highest semantic <c>XHubSetup-*-win-x64.exe</c> strictly newer than
+    /// <paramref name="currentVersion"/> from GitHub's <c>expanded_assets/&lt;tag&gt;</c> HTML fragment.
+    /// </summary>
+    internal static XHubUpdateInfo? ParseLatestUpdateFromAssetHtml(
+        string html, string tag, DateTime publishedAtUtc, EngineVersion currentVersion)
+    {
+        if (string.IsNullOrWhiteSpace(html) || string.IsNullOrWhiteSpace(tag))
+            return null;
+
+        XHubUpdateInfo? best = null;
+        EngineVersion? bestVersion = null;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (Match match in AssetHtmlInstallerRegex.Matches(html))
+        {
+            string assetName = match.Value;
+            if (!seen.Add(assetName))
+                continue;
+
+            string rawVersion = match.Groups["ver"].Value;
+            if (!EngineVersion.TryParse(rawVersion, out EngineVersion candidateVersion))
+                continue;
+
+            if (candidateVersion.CompareTo(currentVersion) <= 0)
+                continue;
+
+            if (bestVersion != null && candidateVersion.CompareTo(bestVersion) <= 0)
+                continue;
+
+            bestVersion = candidateVersion;
+            best = new XHubUpdateInfo(
+                Version: rawVersion,
+                CanonicalVersion: candidateVersion.Canonical,
+                DisplayVersion: $"XHub {candidateVersion.Canonical}",
+                DownloadUrl: GitHubReleaseFeed.AssetDownloadUrl(tag, assetName),
+                Size: 0,
+                AssetName: assetName,
+                NotesUrl: GitHubReleaseFeed.ReleasePageUrl(tag),
+                PublishedAtUtc: publishedAtUtc,
+                Sha256: "");
+        }
+
+        return best;
     }
 
     /// <summary>
@@ -263,10 +388,11 @@ public sealed class XHubUpdateService : IDisposable
 
     /// <summary>
     /// Spawns a detached helper script that waits for the current XHub process to exit, runs the
-    /// downloaded Inno Setup installer silently into the current install directory, and relaunches
-    /// <c>XHub.exe</c>. Caller should immediately shut down the application after returning true.
+    /// downloaded Inno Setup installer silently into the current install directory, verifies the
+    /// executable was actually replaced, and relaunches <c>XHub.exe</c>. Caller should immediately
+    /// shut down the application after returning true.
     /// </summary>
-    public bool ApplyUpdateAndRestart(string installerPath)
+    public bool ApplyUpdateAndRestart(string installerPath, string? expectedVersion = null)
     {
         if (!OperatingSystem.IsWindows())
             return false;
@@ -274,50 +400,25 @@ public sealed class XHubUpdateService : IDisposable
         if (!File.Exists(installerPath))
             throw new FileNotFoundException("Downloaded installer not found.", installerPath);
 
-        string installDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string? processDir = !string.IsNullOrWhiteSpace(Environment.ProcessPath)
+            ? Path.GetDirectoryName(Environment.ProcessPath)
+            : null;
+        string installDir = (processDir ?? AppContext.BaseDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         string exePath = Path.Combine(installDir, "XHub.exe");
         int pid = Environment.ProcessId;
 
         Directory.CreateDirectory(_updatesDir);
+        Directory.CreateDirectory(AppPaths.LogsDir);
         string scriptPath = Path.Combine(_updatesDir, $"apply-update-{Guid.NewGuid():N}.ps1");
+        string logPath = Path.Combine(AppPaths.LogsDir, "update-helper.log");
+        string innoLogPath = Path.Combine(AppPaths.LogsDir, "inno-setup.log");
 
-        string escapedInstaller = EscapePowerShellSingleQuoted(installerPath);
-        string escapedInstallDir = EscapePowerShellSingleQuoted(installDir);
-        string escapedExePath = EscapePowerShellSingleQuoted(exePath);
-        string escapedScriptPath = EscapePowerShellSingleQuoted(scriptPath);
+        string script = BuildWindowsUpdateScript(
+            pid, installerPath, installDir, exePath, scriptPath, logPath, innoLogPath, expectedVersion);
 
-        string script = $$"""
-            $ErrorActionPreference = 'Stop'
-            $targetPid = {{pid}}
-            $installer = '{{escapedInstaller}}'
-            $installDir = '{{escapedInstallDir}}'
-            $exePath = '{{escapedExePath}}'
-            $selfScript = '{{escapedScriptPath}}'
-
-            $deadline = (Get-Date).AddSeconds(30)
-            while ((Get-Date) -lt $deadline) {
-                $proc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
-                if (-not $proc) { break }
-                Start-Sleep -Milliseconds 200
-            }
-
-            $args = @(
-                '/VERYSILENT',
-                '/SUPPRESSMSGBOXES',
-                '/NORESTART',
-                '/CLOSEAPPLICATIONS',
-                '/FORCECLOSEAPPLICATIONS',
-                "/DIR=$installDir"
-            )
-            $setup = Start-Process -FilePath $installer -ArgumentList $args -Wait -PassThru
-            if ($setup.ExitCode -eq 0 -and (Test-Path $exePath)) {
-                Start-Process -FilePath $exePath -WorkingDirectory $installDir
-                Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
-            }
-            Remove-Item -LiteralPath $selfScript -Force -ErrorAction SilentlyContinue
-            """;
-
-        File.WriteAllText(scriptPath, script, Encoding.UTF8);
+        // Explicit UTF-8 with BOM so Windows PowerShell 5.1 always decodes non-ASCII paths cleanly.
+        File.WriteAllText(scriptPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
 
         string shellExe = ResolvePowerShellExecutable();
         var startInfo = new ProcessStartInfo
@@ -336,8 +437,158 @@ public sealed class XHubUpdateService : IDisposable
             return false;
         }
 
-        HubLog.Info($"Launched XHub updater helper (pid {spawned.Id}) for {installerPath}");
+        HubLog.Info($"Launched XHub updater helper (pid {spawned.Id}) for {installerPath} -> {installDir} (log: {logPath})");
         return true;
+    }
+
+    internal static string BuildWindowsUpdateScript(
+        int targetPid,
+        string installerPath,
+        string installDir,
+        string exePath,
+        string scriptPath,
+        string logPath,
+        string innoLogPath,
+        string? expectedVersion = null,
+        bool relaunchApp = true)
+    {
+        string escapedInstaller = EscapePowerShellSingleQuoted(installerPath);
+        string escapedInstallDir = EscapePowerShellSingleQuoted(installDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        string escapedExePath = EscapePowerShellSingleQuoted(exePath);
+        string escapedScriptPath = EscapePowerShellSingleQuoted(scriptPath);
+        string escapedLogPath = EscapePowerShellSingleQuoted(logPath);
+        string escapedInnoLogPath = EscapePowerShellSingleQuoted(innoLogPath);
+        string escapedExpectedVersion = EscapePowerShellSingleQuoted(expectedVersion?.Trim() ?? "");
+        string relaunchLiteral = relaunchApp ? "$true" : "$false";
+
+        return $$"""
+            $ErrorActionPreference = 'Stop'
+            $targetPid = {{targetPid}}
+            $installer = '{{escapedInstaller}}'
+            $installDir = '{{escapedInstallDir}}'
+            $exePath = '{{escapedExePath}}'
+            $selfScript = '{{escapedScriptPath}}'
+            $helperLog = '{{escapedLogPath}}'
+            $innoLog = '{{escapedInnoLogPath}}'
+            $expectedVersion = '{{escapedExpectedVersion}}'
+            $relaunchApp = {{relaunchLiteral}}
+
+            function Write-UpdateLog([string]$message) {
+                try {
+                    $dir = Split-Path -Parent $helperLog
+                    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+                        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                    }
+                    $stamp = (Get-Date).ToUniversalTime().ToString('o')
+                    Add-Content -LiteralPath $helperLog -Value "$stamp $message" -Encoding UTF8
+                } catch { }
+            }
+
+            function Get-ExeVersionInfo([string]$path) {
+                if (-not (Test-Path -LiteralPath $path)) { return @{ Product = ''; File = ''; WriteUtc = $null } }
+                try {
+                    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($path)
+                    $item = Get-Item -LiteralPath $path
+                    return @{
+                        Product = [string]$vi.ProductVersion
+                        File = [string]$vi.FileVersion
+                        WriteUtc = $item.LastWriteTimeUtc
+                    }
+                } catch {
+                    return @{ Product = ''; File = ''; WriteUtc = $null }
+                }
+            }
+
+            function Test-DirWritable([string]$dir) {
+                try {
+                    if (-not (Test-Path -LiteralPath $dir)) { return $false }
+                    $probe = Join-Path $dir ".xhub-write-test-$([Guid]::NewGuid().ToString('N'))"
+                    [System.IO.File]::WriteAllText($probe, 'ok')
+                    Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+                    return $true
+                } catch {
+                    return $false
+                }
+            }
+
+            function Start-AppIfPresent {
+                if ($relaunchApp -and (Test-Path -LiteralPath $exePath)) {
+                    Start-Process -FilePath $exePath -WorkingDirectory $installDir
+                }
+            }
+
+            Write-UpdateLog "Update helper started. targetPid=$targetPid expected='$expectedVersion' installer='$installer' installDir='$installDir'"
+            try {
+                $deadline = (Get-Date).AddSeconds(30)
+                while ((Get-Date) -lt $deadline) {
+                    $proc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+                    if (-not $proc) { break }
+                    Start-Sleep -Milliseconds 200
+                }
+
+                # Ensure no other XHub instance running from the same installDir still locks DLLs.
+                $siblingDeadline = (Get-Date).AddSeconds(10)
+                while ((Get-Date) -lt $siblingDeadline) {
+                    $locked = $false
+                    $siblings = Get-Process -Name 'XHub' -ErrorAction SilentlyContinue
+                    foreach ($s in $siblings) {
+                        try {
+                            if ($s.Path -and (Split-Path -Parent $s.Path) -ieq $installDir) {
+                                $locked = $true
+                                break
+                            }
+                        } catch { }
+                    }
+                    if (-not $locked) { break }
+                    Start-Sleep -Milliseconds 250
+                }
+
+                $before = Get-ExeVersionInfo $exePath
+                Write-UpdateLog "Before install: Product='$($before.Product)' File='$($before.File)' WriteUtc='$($before.WriteUtc)'"
+
+                # Pass ONE pre-quoted command-line string so paths with spaces (e.g. "C:\Program Files\XEngine\XHub")
+                # are NEVER split by PowerShell's Start-Process array joining bug.
+                $setupArgs = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /SP- /NOCANCEL /LOG="' + $innoLog + '" /DIR="' + $installDir + '"'
+                $needsElevation = -not (Test-DirWritable $installDir)
+                Write-UpdateLog "Launching installer (elevate=$needsElevation): $setupArgs"
+
+                $startParams = @{
+                    FilePath = $installer
+                    ArgumentList = $setupArgs
+                    Wait = $true
+                    PassThru = $true
+                }
+                if ($needsElevation) {
+                    $startParams['Verb'] = 'RunAs'
+                }
+
+                $setup = Start-Process @startParams
+                $exitCode = if ($null -ne $setup) { $setup.ExitCode } else { -1 }
+                $after = Get-ExeVersionInfo $exePath
+                Write-UpdateLog "Installer finished: ExitCode=$exitCode AfterProduct='$($after.Product)' AfterFile='$($after.File)' AfterWriteUtc='$($after.WriteUtc)'"
+
+                $versionOk = ($expectedVersion.Length -eq 0) -or ($after.Product -like "*$expectedVersion*") -or ($after.File -like "$expectedVersion*")
+                if ($exitCode -eq 0 -and $versionOk -and (Test-Path -LiteralPath $exePath)) {
+                    Write-UpdateLog "Update verified successfully. Relaunching '$exePath'."
+                    Start-AppIfPresent
+                    Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+                } else {
+                    Write-UpdateLog "ERROR: Update did not apply cleanly (ExitCode=$exitCode, versionOk=$versionOk). Keeping installer at '$installer'."
+                    # Launch the interactive installer pointing at the exact directory so the user can see/complete the upgrade.
+                    if ($relaunchApp -and (Test-Path -LiteralPath $installer)) {
+                        $interactiveArgs = '/DIR="' + $installDir + '"'
+                        Start-Process -FilePath $installer -ArgumentList $interactiveArgs
+                    } else {
+                        Start-AppIfPresent
+                    }
+                }
+            } catch {
+                Write-UpdateLog "EXCEPTION: $($_.Exception.Message)"
+                Start-AppIfPresent
+            } finally {
+                Remove-Item -LiteralPath $selfScript -Force -ErrorAction SilentlyContinue
+            }
+            """;
     }
 
     private static string ResolvePowerShellExecutable()

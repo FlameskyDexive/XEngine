@@ -168,6 +168,7 @@
   "menu.edit.save_layout": "Duzeni Kaydet",
   "menu.edit.preferences": "Tercihler...",
   "menu.assets": "Varliklar",
+  "menu.assets.export_package": "Paketi disa aktar...",
   "menu.assets.import_package": "Paket Ice Aktar...",
   "menu.assets.create_folder": "Klasor Olustur",
   "menu.assets.create_shader": "Shader Olustur",

@@ -37,6 +37,9 @@ internal sealed class WebPlayerProjectOptions
     public float MaxDevicePixelRatio { get; init; } = 2.0f;
     public MiniGameSplashOptions? Splash { get; init; }
     public string? ProjectRoot { get; init; }
+    public WebResolvedFeatureManifest? Features { get; init; }
+    public bool EnableOpenDataContext { get; init; }
+    public QuickGameSigningOptions? QuickGameSigning { get; init; }
     public bool EnableSelectiveAot { get; init; } = true;
     public IReadOnlyList<WebManagedAssemblyInput> UserAssemblies { get; init; } = Array.Empty<WebManagedAssemblyInput>();
     public IReadOnlyList<WebManagedTypeRoot> ManagedTypeRoots { get; init; } = Array.Empty<WebManagedTypeRoot>();
@@ -82,7 +85,9 @@ internal static class WebPlayerProjectGenerator
         string assemblyName = GetAssemblyName(options.ProjectName);
         bool simd = descriptor.ResolveEffectiveSimd(options.WasmEnableSIMD);
         bool wasmEh = descriptor.AllowWasmExceptionHandling;
-        bool linkWebGpu = descriptor.AllowWebGpu;
+        WebResolvedFeatureManifest resolvedFeatures = options.Features
+            ?? WebResolvedFeatureManifest.AllEnabled(allowWebGpu: descriptor.AllowWebGpu);
+        bool linkWebGpu = descriptor.AllowWebGpu && resolvedFeatures.EnableWebGpu;
         string playerDirectory = Path.Combine(root, "Player");
         string wwwDirectory = Path.Combine(playerDirectory, "wwwroot");
         string projectPath = Path.Combine(playerDirectory, assemblyName + ".csproj");
@@ -115,7 +120,7 @@ internal static class WebPlayerProjectGenerator
 
         await WriteTextAsync(
                 projectPath,
-                CreateProject(options, assemblyName, simd, wasmEh, linkWebGpu, profiledAssemblies),
+                CreateProject(options, assemblyName, simd, wasmEh, linkWebGpu, profiledAssemblies, resolvedFeatures),
                 cancellationToken)
             .ConfigureAwait(false);
         await WriteTextAsync(
@@ -131,7 +136,8 @@ internal static class WebPlayerProjectGenerator
         WebManagedTrimRoots.WriteDescriptor(
             Path.Combine(playerDirectory, WebManagedTrimRoots.DescriptorFileName),
             assemblyName,
-            options.UserAssemblies);
+            options.UserAssemblies,
+            resolvedFeatures);
         await WriteTextAsync(
                 Path.Combine(wwwDirectory, "index.html"),
                 WebHostTemplates.CreateIndexHtml(options.ApplicationLabel),
@@ -159,7 +165,9 @@ internal static class WebPlayerProjectGenerator
                 appId,
                 options.DeviceOrientation,
                 options.EnableIOSHighPerformanceMode,
-                options.DownloadTimeoutMs);
+                options.DownloadTimeoutMs,
+                options.EnableOpenDataContext,
+                options.QuickGameSigning);
             WebHostTemplates.WriteMiniGameHostFiles(
                 targetDir,
                 target,
@@ -177,6 +185,7 @@ internal static class WebPlayerProjectGenerator
                 simd,
                 wasmEh,
                 linkWebGpu,
+                resolvedFeatures,
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -228,7 +237,8 @@ internal static class WebPlayerProjectGenerator
         bool simd,
         bool wasmEh,
         bool linkWebGpu,
-        IReadOnlyList<string> profiledAssemblies)
+        IReadOnlyList<string> profiledAssemblies,
+        WebResolvedFeatureManifest features)
     {
         string runtimePath = options.RuntimeProjectPath.Replace('\\', '/');
         string simdValue = simd ? "true" : "false";
@@ -297,6 +307,15 @@ internal static class WebPlayerProjectGenerator
             userRefsBuilder.AppendLine("</HintPath></Reference>");
         }
         string userRefs = userRefsBuilder.ToString();
+        var featureSwitchesBuilder = new StringBuilder();
+        IReadOnlyList<string> disabledSwitches = features.GetDisabledSwitchNames();
+        for (int i = 0; i < disabledSwitches.Count; i++)
+        {
+            featureSwitchesBuilder.Append("    <RuntimeHostConfigurationOption Include=\"");
+            featureSwitchesBuilder.Append(Xml(disabledSwitches[i]));
+            featureSwitchesBuilder.AppendLine("\" Value=\"false\" Trim=\"true\" />");
+        }
+        string featureSwitchItems = featureSwitchesBuilder.ToString();
         string defineSymbol = MiniGamePlatformRegistry.Get(options.SubTarget).DefineSymbol;
         string subTargetDefine = string.IsNullOrEmpty(defineSymbol) ? string.Empty : ";" + defineSymbol;
         return $"""
@@ -342,6 +361,7 @@ internal static class WebPlayerProjectGenerator
                   <AdditionalProperties>IsBrowserTarget=true</AdditionalProperties>
                 </ProjectReference>
                 <TrimmerRootDescriptor Include="{WebManagedTrimRoots.DescriptorFileName}" />
+                {featureSwitchItems}
                 {nativeRefs}
                 {userRefs}
               </ItemGroup>
@@ -364,6 +384,7 @@ internal static class WebPlayerProjectGenerator
         bool simd,
         bool wasmEh,
         bool linkWebGpu,
+        WebResolvedFeatureManifest features,
         CancellationToken cancellationToken)
     {
         string normalizedManifestPath = Path.GetFullPath(manifestPath);
@@ -395,6 +416,7 @@ internal static class WebPlayerProjectGenerator
                     wasmEnableThreads = false,
                     graphics = linkWebGpu ? "WebGPU+WebGL2" : "WebGL2",
                     assemblyName,
+                    featureStrip = features.ToReportObject(),
                     files = entries,
                 }, s_jsonOptions),
                 cancellationToken)

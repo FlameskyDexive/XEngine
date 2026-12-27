@@ -46,14 +46,21 @@ public sealed class GameCatalogService : IDisposable
             Name: "罪契",
             Subtitle: "暗黑哥特动作冒险",
             Status: "in_development",
-            CoverImage: "avares://XHub/Assets/Games/zuiqi.jpg",
+            CoverImage: "avares://XHub/Assets/Games/zuiqi.png",
             StoreUrl: ""),
         new GameCatalogEntry(
             Id: "menghuan-sanguo",
             Name: "梦幻三国",
             Subtitle: "三国无双动作 RPG",
             Status: "in_development",
-            CoverImage: "avares://XHub/Assets/Games/menghuan-sanguo.jpg",
+            CoverImage: "avares://XHub/Assets/Games/sanguo.png",
+            StoreUrl: ""),
+        new GameCatalogEntry(
+            Id: "qingyu",
+            Name: "青羽沉梦-终霰篇",
+            Subtitle: "五仁Azuria-团队独立游戏",
+            Status: "in_development",
+            CoverImage: "avares://XHub/Assets/Games/qingyu.jpg",
             StoreUrl: ""),
     ];
 
@@ -164,36 +171,11 @@ public sealed class GameCatalogService : IDisposable
 
     private async Task<string?> FindLatestManifestAssetUrlAsync(CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, ReleaseFeedService.GitHubReleasesUrl);
-        request.Headers.Accept.ParseAdd("application/vnd.github+json");
+        // Use the rate-limit-free direct latest download URL instead of api.github.com.
+        string latestUrl = GitHubReleaseFeed.LatestAssetUrl(ManifestAssetName);
+        using var request = new HttpRequestMessage(HttpMethod.Head, latestUrl);
         using HttpResponseMessage response = await _http.SendAsync(request, ct);
-        if (!response.IsSuccessStatusCode)
-            return null;
-
-        await using Stream stream = await response.Content.ReadAsStreamAsync(ct);
-        using JsonDocument doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
-        if (doc.RootElement.ValueKind != JsonValueKind.Array)
-            return null;
-
-        foreach (JsonElement release in doc.RootElement.EnumerateArray())
-        {
-            if (release.TryGetProperty("draft", out JsonElement draft) && draft.ValueKind == JsonValueKind.True)
-                continue;
-            if (!release.TryGetProperty("assets", out JsonElement assets) || assets.ValueKind != JsonValueKind.Array)
-                continue;
-
-            foreach (JsonElement asset in assets.EnumerateArray())
-            {
-                if (!asset.TryGetProperty("name", out JsonElement nameEl) || nameEl.ValueKind != JsonValueKind.String)
-                    continue;
-                if (!string.Equals(nameEl.GetString(), ManifestAssetName, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if (asset.TryGetProperty("browser_download_url", out JsonElement urlEl) && urlEl.ValueKind == JsonValueKind.String)
-                    return urlEl.GetString();
-            }
-        }
-
-        return null;
+        return response.IsSuccessStatusCode ? latestUrl : null;
     }
 
     public void Dispose()

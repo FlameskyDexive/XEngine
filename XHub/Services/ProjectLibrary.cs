@@ -125,6 +125,17 @@ public sealed class ProjectLibrary
         Changed?.Invoke();
     }
 
+    /// <summary>Pins the user-selected editor installation for future opens (Unity Hub style).</summary>
+    public void SetPreferredInstallation(string id, string? installationId)
+    {
+        ProjectRecord? record = FindById(id);
+        if (record == null || string.Equals(record.PreferredInstallationId, installationId, StringComparison.Ordinal))
+            return;
+        record.PreferredInstallationId = installationId;
+        Save();
+        Changed?.Invoke();
+    }
+
     /// <summary>
     /// Repoints a missing project record at a new location. Refuses when the new path already
     /// belongs to another record (merge instead of silent duplicate).

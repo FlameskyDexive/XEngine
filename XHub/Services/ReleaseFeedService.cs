@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -25,32 +25,59 @@ public sealed record ReleaseEntry(
     int MinHubProtocol,
     string NotesUrl);
 
+/// <summary>Typed on-disk cache schema for <c>release-cache.json</c> (consistent camelCase JSON).</summary>
+internal sealed class ReleaseCacheData
+{
+    public DateTimeOffset FetchedUtc { get; set; }
+    public string ETag { get; set; } = "";
+    public List<ReleaseEntry> Entries { get; set; } = [];
+    public Dictionary<string, ReleaseEntry> TagManifests { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
 /// <summary>
-/// Fetches and caches the release feed (§5). Production reads GitHub Releases for
-/// <c>FlameskyDexive/XEngine</c> (the public repository) and parses the
-/// <c>xengine-release.json</c> asset of each release;
-/// <c>--feed</c> (or the XHUB_FEED_URL env) points the service at a controlled test source
-/// serving the manifest directly. Entries are version-sorted semantically; unparsable or
-/// manifest-less releases are skipped.
+/// Fetches and caches the release feed (§5). Production discovers release tags from GitHub's
+/// rate-limit-free <c>releases.atom</c> feed and downloads each release's
+/// <c>xengine-release.json</c> directly (falling back to the REST API with <c>ETag</c>
+/// conditional requests). <c>--feed</c> (or <c>XHUB_FEED_URL</c>) points the service at a
+/// controlled test source serving a single manifest directly. Entries are version-sorted
+/// semantically; unparsable or manifest-less releases are skipped.
 /// </summary>
 public sealed class ReleaseFeedService
 {
     public const string GitHubReleasesUrl = "https://api.github.com/repos/FlameskyDexive/XEngine/releases";
+    private const int MaxAtomTags = 20;
+    private const int MaxParallelManifestFetches = 4;
     private static readonly TimeSpan CacheTtl = TimeSpan.FromHours(6);
+
+    private static readonly JsonSerializerOptions CacheJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = false,
+    };
+
+    private static readonly JsonSerializerOptions ManifestJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
 
     private readonly HttpClient _http;
     private readonly string _cacheFile;
     private readonly string? _feedOverride;
     private List<ReleaseEntry>? _cached;
+    private Dictionary<string, ReleaseEntry> _tagManifests = new(StringComparer.OrdinalIgnoreCase);
+    private string _apiEtag = "";
+    private bool _cacheLoaded;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public ReleaseFeedService(string? feedOverride = null, HttpClient? http = null)
+    public ReleaseFeedService(string? feedOverride = null, HttpClient? http = null, string? cacheFile = null)
     {
         _feedOverride = feedOverride ?? Environment.GetEnvironmentVariable("XHUB_FEED_URL");
         _http = http ?? new HttpClient();
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("XEngine-XHub/0.1");
-        _http.Timeout = TimeSpan.FromSeconds(30);
-        _cacheFile = Path.Combine(AppPaths.Root, "release-cache.json");
+        _http.DefaultRequestHeaders.UserAgent.TryParseAdd($"XEngine-XHub/{VersionInfo.CurrentVersion.Canonical}");
+        if (_http.Timeout == TimeSpan.FromSeconds(100))
+            _http.Timeout = TimeSpan.FromSeconds(30);
+        _cacheFile = cacheFile ?? Path.Combine(AppPaths.Root, "release-cache.json");
     }
 
     /// <summary>Entries sorted newest-first (semantic order); empty when offline and uncached.</summary>
@@ -58,28 +85,49 @@ public sealed class ReleaseFeedService
 
     public DateTimeOffset? LastFetchUtc { get; private set; }
 
+    public bool LastFetchSucceeded { get; private set; }
+
+    public bool UsedStaleCache { get; private set; }
+
+    public string LastFetchError { get; private set; } = "";
+
     public bool IsCacheFresh => LastFetchUtc != null && DateTimeOffset.UtcNow - LastFetchUtc < CacheTtl;
 
-    /// <summary>Returns cached entries when fresh; otherwise refreshes (offline → cache → empty).</summary>
+    /// <summary>Returns cached entries when fresh; otherwise refreshes (offline → stale cache → empty).</summary>
     public async Task<IReadOnlyList<ReleaseEntry>> GetEntriesAsync(bool forceRefresh, CancellationToken ct = default)
     {
         await _gate.WaitAsync(ct);
         try
         {
-            if (!forceRefresh && _cached != null && IsCacheFresh)
-                return _cached;
+            if (!_cacheLoaded)
+            {
+                LoadCache();
+                _cacheLoaded = true;
+            }
 
-            LoadCache();
-            if (!forceRefresh && _cached != null && IsCacheFresh)
+            if (!forceRefresh && _cached != null && _cached.Count > 0 && IsCacheFresh)
+            {
+                LastFetchSucceeded = true;
+                UsedStaleCache = false;
+                LastFetchError = "";
                 return _cached;
+            }
 
-            List<ReleaseEntry>? fresh = await FetchAsync(ct);
+            (List<ReleaseEntry>? fresh, string error) = await FetchAsync(forceRefresh, ct);
             if (fresh != null)
             {
                 _cached = fresh;
                 LastFetchUtc = DateTimeOffset.UtcNow;
+                LastFetchSucceeded = true;
+                UsedStaleCache = false;
+                LastFetchError = "";
                 SaveCache();
+                return _cached;
             }
+
+            LastFetchSucceeded = false;
+            LastFetchError = error;
+            UsedStaleCache = _cached != null && _cached.Count > 0;
             return _cached ?? [];
         }
         finally
@@ -96,26 +144,143 @@ public sealed class ReleaseFeedService
         return null;
     }
 
-    private async Task<List<ReleaseEntry>?> FetchAsync(CancellationToken ct)
+    private async Task<(List<ReleaseEntry>? Entries, string Error)> FetchAsync(bool forceRefresh, CancellationToken ct)
+    {
+        if (_feedOverride != null)
+        {
+            (ReleaseManifest? direct, string directError) = await FetchManifestAsync(_feedOverride, ct);
+            if (direct == null)
+                return (null, directError.Length > 0 ? directError : "Manifest unavailable");
+            ReleaseEntry? single = ToEntry(direct);
+            return single == null
+                ? (null, "Manifest does not match current platform")
+                : (SortEntries([single]), "");
+        }
+
+        // Primary path: Atom feed + direct release manifest URLs (does not consume REST API quota).
+        (List<ReleaseEntry>? fromAtom, string atomError) = await FetchViaAtomAsync(forceRefresh, ct);
+        if (fromAtom != null)
+            return (fromAtom, "");
+
+        // Fallback path: GitHub REST API with conditional ETag (304 responses do not consume quota).
+        (List<ReleaseEntry>? fromApi, string apiError) = await FetchViaApiAsync(ct);
+        if (fromApi != null)
+            return (fromApi, "");
+
+        string combined = !string.IsNullOrWhiteSpace(apiError) ? apiError
+            : !string.IsNullOrWhiteSpace(atomError) ? atomError
+            : "Unknown network error";
+        return (null, combined);
+    }
+
+    private async Task<(List<ReleaseEntry>? Entries, string Error)> FetchViaAtomAsync(bool forceRefresh, CancellationToken ct)
     {
         try
         {
-            if (_feedOverride != null)
-            {
-                ReleaseManifest? direct = await FetchManifestAsync(_feedOverride, ct);
-                ReleaseEntry? single = ToEntry(direct);
-                return single == null ? null : SortEntries([single]);
-            }
-
-            // GitHub Releases: list releases, then read each release's manifest asset.
-            _http.DefaultRequestHeaders.Remove("Accept");
-            _http.DefaultRequestHeaders.Add("Accept", "application/vnd.github+json");
-            using HttpResponseMessage response = await _http.GetAsync(GitHubReleasesUrl, ct);
+            using HttpRequestMessage request = GitHubReleaseFeed.CreateGet(
+                GitHubReleaseFeed.ReleasesAtomUrl, accept: "application/atom+xml, application/xml, text/xml");
+            using HttpResponseMessage response = await _http.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode)
             {
-                HubLog.Warning($"Release feed listing failed: {(int)response.StatusCode}.");
-                return null;
+                string err = $"HTTP {(int)response.StatusCode}";
+                HubLog.Warning($"Release Atom feed failed: {err}");
+                return (null, err);
             }
+
+            string xml = await response.Content.ReadAsStringAsync(ct);
+            IReadOnlyList<ReleaseTagInfo> tags = GitHubReleaseFeed.ParseAtomFeed(xml, MaxAtomTags);
+            if (tags.Count == 0)
+            {
+                HubLog.Warning("Release Atom feed returned no tags.");
+                return (null, "Empty release feed");
+            }
+
+            var fetchedMap = new System.Collections.Concurrent.ConcurrentDictionary<string, ReleaseEntry>(StringComparer.OrdinalIgnoreCase);
+            var throttler = new SemaphoreSlim(MaxParallelManifestFetches, MaxParallelManifestFetches);
+            var tasks = new List<Task>(tags.Count);
+
+            foreach (ReleaseTagInfo tagInfo in tags)
+            {
+                string tag = tagInfo.Tag;
+                if (!forceRefresh && _tagManifests.TryGetValue(tag, out ReleaseEntry? cachedEntry))
+                {
+                    fetchedMap[tag] = cachedEntry;
+                    continue;
+                }
+
+                tasks.Add(Task.Run(async () =>
+                {
+                    await throttler.WaitAsync(ct);
+                    try
+                    {
+                        string manifestUrl = GitHubReleaseFeed.ManifestUrlForTag(tag);
+                        (ReleaseManifest? manifest, _) = await FetchManifestAsync(manifestUrl, ct);
+                        ReleaseEntry? entry = ToEntry(manifest);
+                        if (entry != null)
+                        {
+                            fetchedMap[tag] = entry;
+                        }
+                        else if (_tagManifests.TryGetValue(tag, out ReleaseEntry? prior))
+                        {
+                            // Keep prior cached entry if this tag's manifest temporarily failed.
+                            fetchedMap[tag] = prior;
+                        }
+                    }
+                    finally
+                    {
+                        throttler.Release();
+                    }
+                }, ct));
+            }
+
+            await Task.WhenAll(tasks);
+
+            if (fetchedMap.Count == 0)
+                return (null, "No installable release manifests found");
+
+            var updatedTagMap = new Dictionary<string, ReleaseEntry>(StringComparer.OrdinalIgnoreCase);
+            var entries = new List<ReleaseEntry>(fetchedMap.Count);
+            foreach (KeyValuePair<string, ReleaseEntry> kv in fetchedMap)
+            {
+                updatedTagMap[kv.Key] = kv.Value;
+                entries.Add(kv.Value);
+            }
+            _tagManifests = updatedTagMap;
+            return (SortEntries(entries), "");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return (null, "Canceled");
+        }
+        catch (Exception ex)
+        {
+            HubLog.Warning($"Release Atom fetch failed: {ex.Message}");
+            return (null, ex.Message);
+        }
+    }
+
+    private async Task<(List<ReleaseEntry>? Entries, string Error)> FetchViaApiAsync(CancellationToken ct)
+    {
+        try
+        {
+            using HttpRequestMessage request = GitHubReleaseFeed.CreateGet(
+                GitHubReleasesUrl, accept: "application/vnd.github+json",
+                etag: _cached is { Count: > 0 } ? _apiEtag : null);
+            using HttpResponseMessage response = await _http.SendAsync(request, ct);
+
+            if (response.StatusCode == HttpStatusCode.NotModified && _cached != null)
+                return (new List<ReleaseEntry>(_cached), "");
+
+            if (!response.IsSuccessStatusCode)
+            {
+                string err = $"HTTP {(int)response.StatusCode}";
+                HubLog.Warning($"Release feed listing failed: {(int)response.StatusCode}.");
+                return (null, err);
+            }
+
+            if (response.Headers.ETag?.Tag is { Length: > 0 } etag)
+                _apiEtag = etag;
+
             await using Stream stream = await response.Content.ReadAsStreamAsync(ct);
             using JsonDocument doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
             var entries = new List<ReleaseEntry>();
@@ -124,30 +289,42 @@ public sealed class ReleaseFeedService
                 if (release.TryGetProperty("draft", out JsonElement draft) && draft.GetBoolean()) continue;
                 string? manifestUrl = FindManifestAssetUrl(release);
                 if (manifestUrl == null) continue;
-                ReleaseManifest? manifest = await FetchManifestAsync(manifestUrl, ct);
+                (ReleaseManifest? manifest, _) = await FetchManifestAsync(manifestUrl, ct);
                 ReleaseEntry? entry = ToEntry(manifest);
                 if (entry != null) entries.Add(entry);
             }
-            return SortEntries(entries);
+            return (SortEntries(entries), "");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return (null, "Canceled");
         }
         catch (Exception ex)
         {
             HubLog.Warning($"Release feed fetch failed: {ex.Message}");
-            return null;
+            return (null, ex.Message);
         }
     }
 
-    private async Task<ReleaseManifest?> FetchManifestAsync(string url, CancellationToken ct)
+    private async Task<(ReleaseManifest? Manifest, string Error)> FetchManifestAsync(string url, CancellationToken ct)
     {
         try
         {
-            string json = await _http.GetStringAsync(url, ct);
-            return JsonSerializer.Deserialize<ReleaseManifest>(json);
+            using HttpRequestMessage request = GitHubReleaseFeed.CreateGet(url, accept: "application/json");
+            using HttpResponseMessage response = await _http.SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                string err = $"HTTP {(int)response.StatusCode}";
+                HubLog.Warning($"Manifest fetch failed for {url}: {err}");
+                return (null, err);
+            }
+            string json = await response.Content.ReadAsStringAsync(ct);
+            return (JsonSerializer.Deserialize<ReleaseManifest>(json, ManifestJsonOptions), "");
         }
         catch (Exception ex)
         {
             HubLog.Warning($"Manifest fetch failed for {url}: {ex.Message}");
-            return null;
+            return (null, ex.Message);
         }
     }
 
@@ -173,8 +350,15 @@ public sealed class ReleaseFeedService
         if (!EngineVersion.TryParse(manifest.CanonicalVersion, out EngineVersion? version)) return null;
         if (!manifest.Rids.TryGetValue(CurrentRid, out ReleaseRid? rid) || rid.Url.Length == 0) return null;
         string channel = version.Channel; // §4.2: channel comes from the version itself
+        string editorPath = manifest.EditorPath;
+        if (manifest.EditorPaths != null
+            && manifest.EditorPaths.TryGetValue(CurrentRid, out string? ridEditorPath)
+            && !string.IsNullOrWhiteSpace(ridEditorPath))
+        {
+            editorPath = ridEditorPath;
+        }
         return new ReleaseEntry(version.Canonical, manifest.DisplayVersion, channel,
-            manifest.PublishedAtUtc, rid.Url, rid.Size, rid.Sha256, manifest.EditorPath,
+            manifest.PublishedAtUtc, rid.Url, rid.Size, rid.Sha256, editorPath,
             manifest.MinHubProtocol, manifest.NotesUrl);
     }
 
@@ -190,7 +374,7 @@ public sealed class ReleaseFeedService
 
     private static List<ReleaseEntry> SortEntries(List<ReleaseEntry> entries)
     {
-        // Semantic ordering (§4.2), newest first; unparsable versions were already filtered.
+        // Semantic ordering (§4.2), newest first; deduplicate by canonical version just in case.
         entries.Sort((a, b) =>
         {
             bool aOk = EngineVersion.TryParse(a.CanonicalVersion, out EngineVersion? av);
@@ -200,7 +384,14 @@ public sealed class ReleaseFeedService
             if (!bOk) return -1;
             return bv!.CompareTo(av);
         });
-        return entries;
+        var unique = new List<ReleaseEntry>(entries.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (ReleaseEntry entry in entries)
+        {
+            if (seen.Add(entry.CanonicalVersion))
+                unique.Add(entry);
+        }
+        return unique;
     }
 
     private void LoadCache()
@@ -208,25 +399,17 @@ public sealed class ReleaseFeedService
         try
         {
             if (!File.Exists(_cacheFile)) return;
-            using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(_cacheFile));
-            var entries = new List<ReleaseEntry>();
-            foreach (JsonElement e in doc.RootElement.GetProperty("entries").EnumerateArray())
-            {
-                var entry = new ReleaseEntry(
-                    e.GetProperty("canonicalVersion").GetString() ?? "",
-                    e.GetProperty("displayVersion").GetString() ?? "",
-                    e.GetProperty("channel").GetString() ?? "",
-                    e.GetProperty("publishedAtUtc").GetDateTime(),
-                    e.GetProperty("downloadUrl").GetString() ?? "",
-                    e.GetProperty("size").GetInt64(),
-                    e.GetProperty("sha256").GetString() ?? "",
-                    e.GetProperty("editorPath").GetString() ?? "",
-                    e.GetProperty("minHubProtocol").GetInt32(),
-                    e.GetProperty("notesUrl").GetString() ?? "");
-                entries.Add(entry);
-            }
-            _cached = entries;
-            LastFetchUtc = doc.RootElement.GetProperty("fetchedUtc").GetDateTime();
+            string json = File.ReadAllText(_cacheFile);
+            ReleaseCacheData? data = JsonSerializer.Deserialize<ReleaseCacheData>(json, CacheJsonOptions);
+            if (data?.Entries == null || data.Entries.Count == 0)
+                return;
+
+            _cached = SortEntries(data.Entries);
+            _apiEtag = data.ETag ?? "";
+            _tagManifests = data.TagManifests != null
+                ? new Dictionary<string, ReleaseEntry>(data.TagManifests, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, ReleaseEntry>(StringComparer.OrdinalIgnoreCase);
+            LastFetchUtc = data.FetchedUtc;
         }
         catch (Exception ex)
         {
@@ -238,11 +421,14 @@ public sealed class ReleaseFeedService
     {
         try
         {
-            string json = JsonSerializer.Serialize(new
+            var data = new ReleaseCacheData
             {
-                fetchedUtc = LastFetchUtc ?? DateTimeOffset.UtcNow,
-                entries = CachedEntries,
-            });
+                FetchedUtc = LastFetchUtc ?? DateTimeOffset.UtcNow,
+                ETag = _apiEtag,
+                Entries = [.. CachedEntries],
+                TagManifests = _tagManifests,
+            };
+            string json = JsonSerializer.Serialize(data, CacheJsonOptions);
             Directory.CreateDirectory(Path.GetDirectoryName(_cacheFile)!);
             File.WriteAllText(_cacheFile, json);
         }

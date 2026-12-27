@@ -204,6 +204,7 @@
   "menu.edit.save_layout": "Enregistrer la disposition",
   "menu.edit.preferences": "Preferences...",
   "menu.assets": "Assets",
+  "menu.assets.export_package": "Exporter le paquet...",
   "menu.assets.import_package": "Importer un paquet...",
   "menu.assets.create_folder": "Creer un dossier",
   "menu.assets.create_shader": "Creer un shader",

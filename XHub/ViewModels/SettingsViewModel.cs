@@ -50,8 +50,13 @@ public partial class SettingsViewModel : ViewModelBase
         Loc.Instance.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName is "" or "Item[]" or null)
+            {
                 OnPropertyChanged(nameof(UpdateStatusText));
+                OnPropertyChanged(nameof(CacheSizeText));
+            }
         };
+
+        RefreshCacheSize();
     }
 
     public IReadOnlyList<LanguageOption> Languages => _languages;
@@ -72,6 +77,50 @@ public partial class SettingsViewModel : ViewModelBase
     /// <summary>Locations currently in effect for this run.</summary>
     public string EffectiveEditorsRoot => AppPaths.EditorsRoot;
     public string EffectiveDownloadsRoot => AppPaths.DownloadCache;
+
+    private long _cacheBytes;
+
+    public string CacheSizeText =>
+        string.Format(Loc.Instance["settings.cache.size"], CacheCleanupService.FormatBytes(_cacheBytes));
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCacheStatusMessage))]
+    private string _cacheStatusMessage = "";
+
+    public bool HasCacheStatusMessage => !string.IsNullOrWhiteSpace(CacheStatusMessage);
+
+    public void RefreshCacheSize()
+    {
+        _cacheBytes = CacheCleanupService.MeasureBytes();
+        OnPropertyChanged(nameof(CacheSizeText));
+    }
+
+    [RelayCommand]
+    private void ClearCache()
+    {
+        CacheCleanupResult result = CacheCleanupService.Clear();
+        RefreshCacheSize();
+
+        if (result.FilesDeleted == 0 && result.FilesSkipped == 0)
+        {
+            CacheStatusMessage = Loc.Instance["settings.cache.empty"];
+        }
+        else if (result.FilesSkipped > 0)
+        {
+            CacheStatusMessage = string.Format(
+                Loc.Instance["settings.cache.clearedPartial"],
+                CacheCleanupService.FormatBytes(result.BytesFreed),
+                result.FilesDeleted,
+                result.FilesSkipped);
+        }
+        else
+        {
+            CacheStatusMessage = string.Format(
+                Loc.Instance["settings.cache.cleared"],
+                CacheCleanupService.FormatBytes(result.BytesFreed),
+                result.FilesDeleted);
+        }
+    }
 
     public string HubVersion => VersionInfo.DisplayVersion;
 
@@ -203,7 +252,7 @@ public partial class SettingsViewModel : ViewModelBase
             string installerPath = await _updater.DownloadUpdateAsync(update, progress, ct);
             UpdateState = XHubUpdateState.Installing;
 
-            if (_updater.ApplyUpdateAndRestart(installerPath))
+            if (_updater.ApplyUpdateAndRestart(installerPath, update.CanonicalVersion))
             {
                 _requestShutdown?.Invoke();
             }

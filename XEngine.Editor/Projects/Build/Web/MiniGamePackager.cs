@@ -28,7 +28,9 @@ internal sealed record MiniGamePackOptions(
     MiniGamePlatformDescriptor? Descriptor = null,
     MiniGameSplashOptions? Splash = null,
     string? ProjectRoot = null,
-    long MaxLocalCacheBytes = MiniGameCacheAndDownloaderTemplate.DefaultMaxLocalCacheBytes)
+    long MaxLocalCacheBytes = MiniGameCacheAndDownloaderTemplate.DefaultMaxLocalCacheBytes,
+    IReadOnlyList<string>? DeferredCodeAssemblies = null,
+    IReadOnlyList<string>? ExtraSubpackageRoots = null)
 {
     internal MiniGamePlatformDescriptor ResolveDescriptor() =>
         Descriptor ?? MiniGamePlatformRegistry.Get(Platform);
@@ -96,18 +98,58 @@ internal static class MiniGamePackager
             AddToPack(first, file, transformJs: true, destFileName: destName);
         }
 
-        int packIndex = 0;
+        var deferredSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (options.DeferredCodeAssemblies != null)
+        {
+            for (int i = 0; i < options.DeferredCodeAssemblies.Count; i++)
+            {
+                string raw = options.DeferredCodeAssemblies[i]?.Trim() ?? string.Empty;
+                if (raw.Length == 0) continue;
+                deferredSet.Add(NormalizeAssemblyMatchName(raw));
+            }
+        }
+
+        var bootAssemblies = new List<string>(assemblies.Count);
+        var deferredAssemblies = new List<string>();
         foreach (string file in assemblies)
+        {
+            if (deferredSet.Count > 0 && IsDeferredAssembly(Path.GetFileName(file), deferredSet))
+                deferredAssemblies.Add(file);
+            else
+                bootAssemblies.Add(file);
+        }
+
+        int packIndex = 0;
+        foreach (string file in bootAssemblies)
         {
             long size = new FileInfo(file).Length;
             if (packs[packIndex].Bytes > 0 &&
                 packs[packIndex].Bytes + size > SubpackagePackBudgetBytes)
             {
                 packIndex++;
-                packs.Add(new CodePack(FirstCodeSubpackage + (packIndex + 1).ToString()));
+                packs.Add(new CodePack(FirstCodeSubpackage + (packIndex + 1).ToString(), isDeferred: false));
             }
 
             AddToPack(packs[packIndex], file, transformJs: false);
+        }
+
+        if (deferredAssemblies.Count > 0)
+        {
+            int lazyNumber = 1;
+            var lazyPack = new CodePack("dotnet-lazy", isDeferred: true);
+            packs.Add(lazyPack);
+            foreach (string file in deferredAssemblies)
+            {
+                long size = new FileInfo(file).Length;
+                if (lazyPack.Bytes > 0 && lazyPack.Bytes + size > SubpackagePackBudgetBytes)
+                {
+                    lazyNumber++;
+                    lazyPack = new CodePack("dotnet-lazy" + lazyNumber.ToString(), isDeferred: true);
+                    packs.Add(lazyPack);
+                }
+
+                AddToPack(lazyPack, file, transformJs: false);
+            }
         }
 
         var roots = new List<string>(packs.Count);
@@ -143,11 +185,22 @@ internal static class MiniGamePackager
 
         MiniGamePlatformDescriptor descriptor = options.ResolveDescriptor();
         bool hasBr = File.Exists(Path.Combine(miniGameDirectory, "wasm", "dotnet.native.wasm.br"));
+        var allManifestRoots = new List<string>(roots);
+        if (options.ExtraSubpackageRoots != null)
+        {
+            for (int i = 0; i < options.ExtraSubpackageRoots.Count; i++)
+            {
+                string extra = options.ExtraSubpackageRoots[i];
+                if (!string.IsNullOrWhiteSpace(extra) && !allManifestRoots.Contains(extra))
+                    allManifestRoots.Add(extra);
+            }
+        }
+
         WriteBootManifest(miniGameDirectory, roots, hasBr ? "wasm/dotnet.native.wasm.br" : "wasm/dotnet.native.wasm", options, descriptor);
         WriteAssemblyMap(miniGameDirectory, packs);
-        RewriteGameJson(miniGameDirectory, roots, options, descriptor);
+        RewriteGameJson(miniGameDirectory, allManifestRoots, options, descriptor);
         if (descriptor.RequiresSubpackageEntryJs)
-            WriteSubpackageEntryJs(miniGameDirectory, roots);
+            WriteSubpackageEntryJs(miniGameDirectory, allManifestRoots);
 
         WebHostTemplates.WriteMiniGameHostFiles(
             miniGameDirectory,
@@ -198,6 +251,8 @@ internal static class MiniGamePackager
             {
                 name = pack.Name,
                 root = pack.Name + "/",
+                boot = !pack.IsDeferred,
+                deferred = pack.IsDeferred,
             });
             foreach (PackFile entry in pack.Files)
             {
@@ -278,14 +333,33 @@ internal static class MiniGamePackager
         }
     }
 
+    private static string NormalizeAssemblyMatchName(string name)
+    {
+        string n = name.Trim();
+        if (n.EndsWith(".wasm", StringComparison.OrdinalIgnoreCase))
+            n = n[..^5];
+        if (n.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            n = n[..^4];
+        return n;
+    }
+
+    private static bool IsDeferredAssembly(string fileName, HashSet<string> deferredSet)
+    {
+        string unhashed = WeChatMiniGamePackager.StripAssemblyFingerprint(fileName) ?? fileName;
+        string normalized = NormalizeAssemblyMatchName(unhashed);
+        return deferredSet.Contains(normalized);
+    }
+
     private sealed class CodePack
     {
-        internal CodePack(string name)
+        internal CodePack(string name, bool isDeferred = false)
         {
             Name = name;
+            IsDeferred = isDeferred;
         }
 
         internal string Name { get; }
+        internal bool IsDeferred { get; }
         internal long Bytes { get; set; }
         internal List<PackFile> Files { get; } = new();
     }

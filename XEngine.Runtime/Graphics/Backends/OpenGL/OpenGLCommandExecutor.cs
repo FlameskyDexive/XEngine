@@ -32,27 +32,93 @@ internal sealed partial class OpenGLCommandExecutor
     private readonly bool _isWebGL2;
     private float _maxTextureAnisotropy;
     private float _maxTextureLodBias;
+    private readonly Dictionary<uint, OpenGLTextureSamplerRecord> _textureSamplers = new();
+    private Rendering.QualitySettings.AnisotropicFilteringMode _appliedAnisoMode = Rendering.QualitySettings.AnisotropicFilteringMode.Enable;
+
+    private struct OpenGLTextureSamplerRecord
+    {
+        public TextureTarget Target;
+        public TextureMin Min;
+        public TextureMag Mag;
+        public float MipBias;
+        public int AnisoLevel;
+        public bool HasMipBias;
+    }
+
+    private void EnsureAnisotropyCapsQueried()
+    {
+        if (_maxTextureAnisotropy != 0f)
+            return;
+
+        if (!_isWebGL2)
+            _gl.GetFloat((GLEnum)0x84FD, out _maxTextureLodBias); // GL_MAX_TEXTURE_LOD_BIAS (desktop only)
+        _maxTextureAnisotropy = 1f;
+        if (_gl.IsExtensionPresent("GL_EXT_texture_filter_anisotropic") ||
+            _gl.IsExtensionPresent("EXT_texture_filter_anisotropic") ||
+            _gl.IsExtensionPresent("GL_ARB_texture_filter_anisotropic"))
+            _gl.GetFloat((GLEnum)0x84FF, out _maxTextureAnisotropy); // GL_MAX_TEXTURE_MAX_ANISOTROPY
+    }
+
+    private void ApplyTextureAnisotropy(TextureTarget target, uint handle, TextureMin min, TextureMag mag, int authoredAniso)
+    {
+        EnsureAnisotropyCapsQueried();
+        if (_maxTextureAnisotropy <= 1f || handle == 0)
+            return;
+
+        int effective = Rendering.QualitySettings.ResolveEffectiveAnisotropy(
+            authoredAniso,
+            min,
+            mag,
+            Math.Min(8, (int)_maxTextureAnisotropy),
+            (int)_maxTextureAnisotropy);
+        _gl.BindTexture(target, handle);
+        _gl.TexParameter(target, (GLEnum)0x84FE, (float)effective); // GL_TEXTURE_MAX_ANISOTROPY
+    }
+
+    private void RefreshOpenGLAnisotropyIfChanged()
+    {
+        var current = Rendering.QualitySettings.AnisotropicFiltering;
+        if (current == _appliedAnisoMode)
+            return;
+
+        _appliedAnisoMode = current;
+        EnsureAnisotropyCapsQueried();
+        if (_maxTextureAnisotropy <= 1f || _textureSamplers.Count == 0)
+            return;
+
+        foreach (var kv in _textureSamplers)
+        {
+            OpenGLTextureSamplerRecord rec = kv.Value;
+            ApplyTextureAnisotropy(rec.Target, kv.Key, rec.Min, rec.Mag, rec.AnisoLevel);
+        }
+        InvalidateTextureUnitCache();
+        _glTextureUnitStateVersion++;
+    }
 
     private void SetTextureSamplerParameters(GraphicsTexture texture, float mipBias, int anisoLevel)
     {
-        if (_maxTextureAnisotropy == 0f)
-        {
-            if (!_isWebGL2)
-                _gl.GetFloat((GLEnum)0x84FD, out _maxTextureLodBias); // GL_MAX_TEXTURE_LOD_BIAS (desktop only)
-            _maxTextureAnisotropy = 1f;
-            if (_gl.IsExtensionPresent("GL_EXT_texture_filter_anisotropic") ||
-                _gl.IsExtensionPresent("EXT_texture_filter_anisotropic") ||
-                _gl.IsExtensionPresent("GL_ARB_texture_filter_anisotropic"))
-                _gl.GetFloat((GLEnum)0x84FF, out _maxTextureAnisotropy); // GL_MAX_TEXTURE_MAX_ANISOTROPY
-        }
+        EnsureAnisotropyCapsQueried();
 
         TextureTarget target = OpenGLTextureOperations.GetTarget(texture.Type);
         OpenGLTextureOperations.Bind(_gl, texture);
         // GL_TEXTURE_LOD_BIAS does not exist in WebGL2 / OpenGL ES 3.0.
         if (!_isWebGL2)
             _gl.TexParameter(target, (GLEnum)0x8501, Math.Clamp(mipBias, -_maxTextureLodBias, _maxTextureLodBias)); // GL_TEXTURE_LOD_BIAS
-        if (_maxTextureAnisotropy > 1f)
-            _gl.TexParameter(target, (GLEnum)0x84FE, Math.Min(anisoLevel, _maxTextureAnisotropy)); // GL_TEXTURE_MAX_ANISOTROPY
+
+        _textureSamplers.TryGetValue(texture.Handle, out OpenGLTextureSamplerRecord rec);
+        if (rec.Target == 0)
+        {
+            rec.Target = target;
+            rec.Min = TextureMin.Linear;
+            rec.Mag = TextureMag.Linear;
+        }
+        rec.MipBias = mipBias;
+        rec.AnisoLevel = anisoLevel;
+        rec.HasMipBias = true;
+        _textureSamplers[texture.Handle] = rec;
+
+        _appliedAnisoMode = Rendering.QualitySettings.AnisotropicFiltering;
+        ApplyTextureAnisotropy(target, texture.Handle, rec.Min, rec.Mag, anisoLevel);
     }
     private readonly OpenGLPropertyApply _propertyApply;
     private readonly OpenGLRasterStateApply _rasterStateApply;
@@ -633,6 +699,7 @@ internal sealed partial class OpenGLCommandExecutor
                     var tex = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
                     if (tex.Handle != 0)
                     {
+                        _textureSamplers.Remove(tex.Handle);
                         _gl.DeleteTexture(tex.Handle);
                         tex.Handle = 0;
                         InvalidateTextureUnitCache();
@@ -720,6 +787,17 @@ internal sealed partial class OpenGLCommandExecutor
                     var min = (TextureMin)ReadU8(stream, ref pos);
                     var mag = (TextureMag)ReadU8(stream, ref pos);
                     OpenGLTextureOperations.SetFilters(_gl, tex, min, mag);
+                    if (tex.Handle != 0)
+                    {
+                        TextureTarget target = OpenGLTextureOperations.GetTarget(tex.Type);
+                        _textureSamplers.TryGetValue(tex.Handle, out OpenGLTextureSamplerRecord rec);
+                        rec.Target = target;
+                        rec.Min = min;
+                        rec.Mag = mag;
+                        _textureSamplers[tex.Handle] = rec;
+                        _appliedAnisoMode = Rendering.QualitySettings.AnisotropicFiltering;
+                        ApplyTextureAnisotropy(target, tex.Handle, min, mag, rec.AnisoLevel);
+                    }
                     InvalidateTextureUnitCache();
                     _glTextureUnitStateVersion++;
                     break;
@@ -1236,6 +1314,7 @@ internal sealed partial class OpenGLCommandExecutor
 
     internal void BindTextureToUnit(int unit, GraphicsTexture tex)
     {
+        RefreshOpenGLAnisotropyIfChanged();
         BindRawTextureToUnit(unit, OpenGLTextureOperations.GetTarget(tex.Type), tex.Handle);
     }
 
