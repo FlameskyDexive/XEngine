@@ -2589,6 +2589,7 @@ internal sealed unsafe class D3D12CommandTranslator
 
     private void WriteSamplerDescriptor(D3D12TextureResource resource)
     {
+        var anisoMode = Rendering.QualitySettings.AnisotropicFiltering;
         var key = D3D12GraphicsDevice.GetSamplerKey(
             resource.MinFilter,
             resource.MagFilter,
@@ -2599,7 +2600,10 @@ internal sealed unsafe class D3D12CommandTranslator
             resource.AnisoLevel);
 
         if (resource.HasSamplerDescriptor && resource.SamplerKey == key)
+        {
+            resource.SamplerAnisoMode = anisoMode;
             return;
+        }
 
         var descriptor = _device.AcquireSamplerDescriptor(key);
         if (resource.HasSamplerDescriptor)
@@ -2607,6 +2611,7 @@ internal sealed unsafe class D3D12CommandTranslator
         resource.SamplerKey = key;
         resource.SamplerDescriptor = descriptor;
         resource.HasSamplerDescriptor = true;
+        resource.SamplerAnisoMode = anisoMode;
     }
 
     private void DisposeVertexArray(GraphicsVertexArray vao)
@@ -4469,6 +4474,8 @@ internal sealed unsafe class D3D12CommandTranslator
             throw new InvalidOperationException($"D3D12 texture '{name}' is not sample-ready.");
         if (resource.Type == TextureType.TextureCubeMap && resource.CubeInitializedFaces != 0b0011_1111)
             throw new InvalidOperationException($"D3D12 cubemap '{name}' is missing one or more faces.");
+        if (resource.SamplerAnisoMode != Rendering.QualitySettings.AnisotropicFiltering)
+            WriteSamplerDescriptor(resource);
         return resource;
     }
 

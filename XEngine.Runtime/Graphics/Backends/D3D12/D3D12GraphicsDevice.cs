@@ -331,11 +331,12 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentation
     {
         bool usesMipmaps = min is not (TextureMin.Nearest or TextureMin.Linear);
         mipBias = usesMipmaps ? Math.Min(mipBias, 15.99f) : 0f;
-        uint effectiveAniso = 1;
-        if (anisoLevel == 0 && D3D12Formats.UsesAnisotropy(min, mag))
-            effectiveAniso = D3D12Formats.MaxSamplerAnisotropy;
-        else if (min is TextureMin.LinearMipmapNearest or TextureMin.LinearMipmapLinear && mag == TextureMag.Linear)
-            effectiveAniso = (uint)Math.Max(1, anisoLevel);
+        uint effectiveAniso = (uint)Rendering.QualitySettings.ResolveEffectiveAnisotropy(
+            anisoLevel,
+            min,
+            mag,
+            (int)D3D12Formats.MaxSamplerAnisotropy,
+            16);
 
         return new D3D12SamplerKey(min, mag, wrapS, wrapT, wrapR, mipBias, effectiveAniso);
     }
@@ -2925,6 +2926,7 @@ internal sealed class D3D12TextureResource
     public TextureMag MagFilter = TextureMag.Linear;
     public float MipBias;
     public int AnisoLevel; // Zero retains the legacy backend default.
+    public Rendering.QualitySettings.AnisotropicFilteringMode SamplerAnisoMode = Rendering.QualitySettings.AnisotropicFilteringMode.Enable;
 }
 
 internal sealed class D3D12FramebufferResource

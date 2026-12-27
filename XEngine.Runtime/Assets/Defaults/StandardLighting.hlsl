@@ -1198,7 +1198,7 @@ float2 StandardResolveLightmapUV(float2 lightmapUV2, float2 uv0, float4 instance
     int uvMode = (_LightmapUV < 0) ? (-_LightmapUV - 1) : _LightmapUV;
     float2 base = (uvMode == 1) ? lightmapUV2 : uv0;
     float4 scaleOffset = _LightmapScaleOffset;
-#if defined(GPU_INSTANCING) && defined(XENGINE_STANDARD_INSTANCE_VERTEX)
+#ifdef GPU_INSTANCING
     scaleOffset = instanceLightmapScaleOffset;
 #endif
     return base * scaleOffset.xy + scaleOffset.zw;
