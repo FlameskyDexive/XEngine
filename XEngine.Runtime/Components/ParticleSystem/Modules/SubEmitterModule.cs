@@ -101,7 +101,7 @@ public sealed class SubEmitterModule : ParticleSystemModule
                 continue;
 
             ParticleSystemComponent? target = Resolve(parent, setting.TargetPath);
-            if (target is null || !target.Enabled)
+            if (target is null || !target.Enabled || target.GameObject is null || !target.GameObject.EnabledInHierarchy)
                 continue;
 
             if (trigger == SubEmitterTrigger.Birth && setting.UseTargetEmission)
@@ -191,7 +191,7 @@ public sealed class SubEmitterModule : ParticleSystemModule
         for (int i = _attached.Count - 1; i >= 0; i--)
         {
             AttachedEmitter state = _attached[i];
-            if (!Enabled || state.Target.IsDisposed || !state.Target.Enabled || state.Target.Duration <= 0f)
+            if (!Enabled || state.Target.IsDisposed || !state.Target.Enabled || state.Target.GameObject is null || !state.Target.GameObject.EnabledInHierarchy || state.Target.Duration <= 0f)
             {
                 Retire(state);
                 continue;

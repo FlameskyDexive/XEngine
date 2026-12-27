@@ -992,7 +992,8 @@ public class ParticleSystemComponent : MonoBehaviour
             {
                 ToWorldSpace(particle.Position, particle.Velocity, out _, out stretchVelocity);
                 float speed = Float3.Length(stretchVelocity);
-                float signedStretch = MathF.Abs(scaledSize.X) * LengthScale + speed * VelocityScale;
+                // Unity StretchedBillboard uses size.X for width and size.Y * lengthScale for velocity length.
+                float signedStretch = MathF.Abs(scaledSize.Y) * LengthScale + speed * VelocityScale;
                 if (signedStretch < 0f)
                 {
                     // Unity Shuriken negative lengthScale stretches forward along +velocity instead of trailing behind.

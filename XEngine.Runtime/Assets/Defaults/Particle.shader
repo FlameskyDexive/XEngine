@@ -114,7 +114,7 @@ Pass "Particle"
                     vec3 side = sideLength > 0.0001
                         ? (cameraRight * sideInView.x + cameraUp * sideInView.y) / sideLength : cameraRight;
                     float stretchLength = max(instanceModelRow2.w - 1.0, 0.0);
-                    worldPosition = particlePosition + side * vertexPosition.y * scaleY
+                    worldPosition = particlePosition + side * vertexPosition.y * scaleX
                         - velocityDir * (vertexPosition.x + 0.5) * stretchLength;
                 }
 #endif // PARTICLE_MESH
@@ -300,7 +300,7 @@ Pass "Particle"
                     float3 side = sideLength > 0.0001
                         ? (cameraRight * sideInView.x + cameraUp * sideInView.y) / sideLength : cameraRight;
                     float stretchLength = max(input.instanceModelRow2.w - 1.0, 0.0);
-                    worldPosition = particlePosition + side * input.vertexPosition.y * scaleY
+                    worldPosition = particlePosition + side * input.vertexPosition.y * scaleX
                         - velocityDir * (input.vertexPosition.x + 0.5) * stretchLength;
 				}
 			#endif
@@ -439,14 +439,15 @@ Pass "ParticleAdditive"
                 {
                     vec3 velocity = instanceModelRow2.xyz;
                     float speed = length(velocity);
-                    if (speed > 0.0001)
-                    {
-                        vec3 dirToCamera = _WorldSpaceCameraPos.xyz - particlePosition;
-                        vec3 velocityDir = velocity / speed;
-                        vec3 stretch = velocityDir * speed * _VelocityScale * _LengthScale * scaleY;
-                        vec3 sideDir = normalize(cross(velocityDir, normalize(dirToCamera)));
-                        worldPosition = particlePosition + sideDir * rotatedVertex.x * scaleX - stretch * (rotatedVertex.y * 0.5 + 0.5);
-                    }
+                    vec3 velocityDir = speed > 0.0001 ? velocity / speed : vec3(0.0);
+                    vec3 projectedSide = cross(_WorldSpaceCameraPos.xyz - particlePosition, velocity);
+                    vec2 sideInView = vec2(dot(projectedSide, cameraRight), dot(projectedSide, cameraUp));
+                    float sideLength = length(sideInView);
+                    vec3 side = sideLength > 0.0001
+                        ? (cameraRight * sideInView.x + cameraUp * sideInView.y) / sideLength : cameraRight;
+                    float stretchLength = max(instanceModelRow2.w - 1.0, 0.0);
+                    worldPosition = particlePosition + side * vertexPosition.y * scaleX
+                        - velocityDir * (vertexPosition.x + 0.5) * stretchLength;
                 }
 #endif // PARTICLE_MESH
                 gl_Position = XENGINE_MATRIX_VP * vec4(worldPosition, 1.0);
@@ -609,7 +610,7 @@ Pass "ParticleAdditive"
 					float3 side = sideLength > 0.0001
 						? (cameraRight * sideInView.x + cameraUp * sideInView.y) / sideLength : cameraRight;
 					float stretchLength = max(input.instanceModelRow2.w - 1.0, 0.0);
-					worldPosition = particlePosition + side * input.vertexPosition.y * scaleY
+					worldPosition = particlePosition + side * input.vertexPosition.y * scaleX
 						- velocityDir * (input.vertexPosition.x + 0.5) * stretchLength;
 				}
 			#endif
