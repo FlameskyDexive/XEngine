@@ -202,6 +202,50 @@ public sealed class AssemblyDefinition
 /// </summary>
 public sealed class AssemblyDefinitionAsset : XEngine.Runtime.EngineObject { }
 
+/// <summary>
+/// An assembly definition reference (<c>.asmref</c>). Routes scripts in its directory (and
+/// subdirectories not claimed by a deeper <c>.asmdef</c> or <c>.asmref</c>) into an existing
+/// <see cref="AssemblyDefinition"/> by name. Matches Unity's <c>{ "reference": "TargetName" }</c>
+/// JSON / Echo text format so multi-package code layouts can aggregate folders into shared
+/// assemblies without duplicating assembly definitions.
+/// </summary>
+public sealed class AssemblyDefinitionReference
+{
+    /// <summary>Name of the target <see cref="AssemblyDefinition"/> to route scripts into.</summary>
+    public string Reference = "";
+
+    public EchoObject ToEcho()
+    {
+        var echo = EchoObject.NewCompound();
+        echo["reference"] = new EchoObject(Reference);
+        return echo;
+    }
+
+    public static AssemblyDefinitionReference FromEcho(EchoObject echo)
+    {
+        var def = new AssemblyDefinitionReference();
+        if (echo.TryGet("reference", out var r) && !string.IsNullOrWhiteSpace(r.StringValue))
+            def.Reference = r.StringValue.Trim();
+        return def;
+    }
+
+    public void WriteToFile(string path) => File.WriteAllText(path, ToEcho().WriteToString());
+
+    public static AssemblyDefinitionReference ReadFromFile(string path)
+    {
+        string text = File.ReadAllText(path);
+        if (string.IsNullOrWhiteSpace(text))
+            return new AssemblyDefinitionReference();
+        return FromEcho(EchoObject.ReadFromString(text));
+    }
+}
+
+/// <summary>
+/// Marker asset produced by the assembly-definition-reference importer so <c>.asmref</c> files get
+/// tracked by the asset database and trigger recompilation on edits. Editor-only; never shipped.
+/// </summary>
+public sealed class AssemblyDefinitionReferenceAsset : XEngine.Runtime.EngineObject { }
+
 /// <summary>An assembly definition file discovered on disk, paired with its owning directory.</summary>
 public sealed class AsmDefFile
 {
@@ -209,16 +253,33 @@ public sealed class AsmDefFile
     public required string FilePath { get; init; }
 
     /// <summary>Absolute directory that the asmdef governs (its own folder and all subfolders
-    /// not claimed by a nested asmdef).</summary>
+    /// not claimed by a nested asmdef or asmref).</summary>
     public required string Directory { get; init; }
 
     public string Name => Definition.Name;
 }
 
-/// <summary>Discovery and ownership resolution for assembly definition files.</summary>
+/// <summary>An assembly definition reference file discovered on disk, paired with its owning directory.</summary>
+public sealed class AsmRefFile
+{
+    public required AssemblyDefinitionReference Definition { get; init; }
+    public required string FilePath { get; init; }
+
+    /// <summary>Absolute directory that the asmref governs (its own folder and all subfolders
+    /// not claimed by a nested asmdef or asmref).</summary>
+    public required string Directory { get; init; }
+
+    public string Reference => Definition.Reference;
+}
+
+/// <summary>Result of resolving which assembly definition (and optional <c>.asmref</c>) owns a script.</summary>
+public readonly record struct ScriptOwnerResolution(AsmDefFile? AsmDef, AsmRefFile? ViaRef);
+
+/// <summary>Discovery and ownership resolution for assembly definition and reference files.</summary>
 public static class AssemblyDefinitionDatabase
 {
     public const string Extension = ".asmdef";
+    public const string ReferenceExtension = ".asmref";
 
     /// <summary>Load every <c>.asmdef</c> under the project's Assets folder, plus every asmdef inside
     /// any package resolved by <see cref="Packages.PackageManager"/>. Package asmdefs are appended after
@@ -259,25 +320,107 @@ public static class AssemblyDefinitionDatabase
         return result;
     }
 
+    /// <summary>Load every <c>.asmref</c> under the project's Assets folder and every resolved package,
+    /// applying the same ignored-package-directory rules as <see cref="LoadAll"/>.</summary>
+    public static List<AsmRefFile> LoadAllRefs(Project project)
+    {
+        var result = new List<AsmRefFile>();
+        var roots = new List<(string root, bool isPackage)> { (project.AssetsPath, false) };
+        foreach (var pkg in Packages.PackageManager.Resolve(project))
+            roots.Add((pkg.ResolvedRoot, true));
+
+        foreach (var (root, isPackage) in roots)
+        {
+            if (!System.IO.Directory.Exists(root)) continue;
+            foreach (var file in System.IO.Directory.EnumerateFiles(root, "*" + ReferenceExtension, SearchOption.AllDirectories))
+            {
+                if (isPackage && PackageManager.IsUnderIgnoredPackageDir(file, root)) continue;
+
+                AssemblyDefinitionReference def;
+                try { def = AssemblyDefinitionReference.ReadFromFile(file); }
+                catch (Exception ex)
+                {
+                    Runtime.Debug.LogError($"[AsmRef] Failed to parse '{Path.GetFileName(file)}': {ex.Message}");
+                    continue;
+                }
+
+                result.Add(new AsmRefFile
+                {
+                    Definition = def,
+                    FilePath = file,
+                    Directory = Path.GetFullPath(Path.GetDirectoryName(file)!),
+                });
+            }
+        }
+
+        return result;
+    }
+
     /// <summary>
     /// Resolve which assembly definition owns a given script. A script belongs to the asmdef
     /// in the nearest ancestor directory; if none, it belongs to a default assembly (null).
     /// </summary>
     public static AsmDefFile? FindOwner(string scriptAbsolutePath, IReadOnlyList<AsmDefFile> asmdefs)
+        => ResolveOwner(scriptAbsolutePath, asmdefs, Array.Empty<AsmRefFile>()).AsmDef;
+
+    /// <summary>
+    /// Resolve which assembly definition owns a given script, taking both <c>.asmdef</c> and
+    /// <c>.asmref</c> files into account. The nearest ancestor wins: a subdirectory <c>.asmref</c>
+    /// overrides a parent <c>.asmdef</c> (including an excluded/ignored parent), while an
+    /// <c>.asmdef</c> in the exact same directory takes precedence over an <c>.asmref</c>.
+    /// When a script is governed by an <c>.asmref</c> whose target assembly name does not exist,
+    /// <see cref="ScriptOwnerResolution.AsmDef"/> is null while <see cref="ScriptOwnerResolution.ViaRef"/>
+    /// is populated so callers can diagnose the dangling reference without leaking into defaults.
+    /// </summary>
+    public static ScriptOwnerResolution ResolveOwner(
+        string scriptAbsolutePath,
+        IReadOnlyList<AsmDefFile> asmdefs,
+        IReadOnlyList<AsmRefFile> asmrefs)
     {
         string scriptDir = Path.GetFullPath(Path.GetDirectoryName(scriptAbsolutePath)!);
 
-        AsmDefFile? best = null;
-        int bestLen = -1;
-        foreach (var asm in asmdefs)
+        AsmDefFile? bestDef = null;
+        int bestDefLen = -1;
+        for (int i = 0; i < asmdefs.Count; i++)
         {
-            if (IsWithin(scriptDir, asm.Directory) && asm.Directory.Length > bestLen)
+            var asm = asmdefs[i];
+            if (IsWithin(scriptDir, asm.Directory) && asm.Directory.Length > bestDefLen)
             {
-                best = asm;
-                bestLen = asm.Directory.Length;
+                bestDef = asm;
+                bestDefLen = asm.Directory.Length;
             }
         }
-        return best;
+
+        AsmRefFile? bestRef = null;
+        int bestRefLen = -1;
+        for (int i = 0; i < asmrefs.Count; i++)
+        {
+            var asmRef = asmrefs[i];
+            if (IsWithin(scriptDir, asmRef.Directory) && asmRef.Directory.Length > bestRefLen)
+            {
+                bestRef = asmRef;
+                bestRefLen = asmRef.Directory.Length;
+            }
+        }
+
+        if (bestRef != null && bestRefLen > bestDefLen)
+        {
+            AsmDefFile? target = null;
+            if (!string.IsNullOrWhiteSpace(bestRef.Reference))
+            {
+                for (int i = 0; i < asmdefs.Count; i++)
+                {
+                    if (asmdefs[i].Name.Equals(bestRef.Reference, StringComparison.OrdinalIgnoreCase))
+                    {
+                        target = asmdefs[i];
+                        break;
+                    }
+                }
+            }
+            return new ScriptOwnerResolution(target, bestRef);
+        }
+
+        return new ScriptOwnerResolution(bestDef, null);
     }
 
     private static bool IsWithin(string path, string root)
