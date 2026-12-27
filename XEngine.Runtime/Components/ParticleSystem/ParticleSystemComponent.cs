@@ -31,6 +31,8 @@ public class ParticleSystemComponent : MonoBehaviour
     /// <summary>Nonzero seeds make Play/Simulate replays deterministic; zero uses automatic randomness.</summary>
     public uint RandomSeed;
     public SimulationSpace SimulationSpace = SimulationSpace.Local;
+    /// <summary>Controls how transform hierarchy scale affects emission shape and particle size (Unity parity).</summary>
+    public ParticleScalingMode ScalingMode = ParticleScalingMode.Hierarchy;
 
     /// <summary>Seconds before the system starts emitting.</summary>
     public float StartDelay = 0f;
@@ -721,8 +723,7 @@ public class ParticleSystemComponent : MonoBehaviour
         {
             // Apply the GameObject's rotation to position offset and velocity direction
             var rotation = Transform.Rotation;
-            Float4 worldPosition = Transform.LocalToWorldMatrix * new Float4(particle.Position, 1f);
-            particle.Position = new Float3(worldPosition.X, worldPosition.Y, worldPosition.Z);
+            particle.Position = TransformParticlePositionToWorld(particle.Position);
             particle.Velocity = rotation * particle.Velocity;
             particle.SpawnRotation = rotation;
         }
@@ -912,7 +913,7 @@ public class ParticleSystemComponent : MonoBehaviour
         Float3 max = new Float3(float.MinValue);
 
         Float4x4 emitterMatrix = Transform.LocalToWorldMatrix;
-        Float3 emitterScale = Transform.LossyScale;
+        Float3 emitterScale = GetEffectiveSizeScale();
         bool meshMode = RenderMode == ParticleRenderMode.Mesh;
         bool horizBillboard = RenderMode == ParticleRenderMode.HorizontalBillboard;
         bool vertBillboard = RenderMode == ParticleRenderMode.VerticalBillboard;
@@ -937,8 +938,7 @@ public class ParticleSystemComponent : MonoBehaviour
             // Transform to world space if in local simulation space
             if (SimulationSpace == SimulationSpace.Local)
             {
-                var worldPos = Transform.LocalToWorldMatrix * new Float4(position, 1.0f);
-                position = new Float3(worldPos.X, worldPos.Y, worldPos.Z);
+                position = TransformParticlePositionToWorld(position);
             }
 
             // Update bounds - expand by particle size (radius = size * 0.5)
@@ -1010,7 +1010,9 @@ public class ParticleSystemComponent : MonoBehaviour
                 Quaternion worldOrientation = meshMode ? particle.SpawnRotation
                     : localOrientation ? Transform.Rotation : Quaternion.Identity;
                 _transforms[i] = SimulationSpace == SimulationSpace.Local && localOrientation
-                    ? emitterMatrix * Float4x4.CreateTRS(particle.Position, rotation3D, particleSize)
+                    ? (ScalingMode == ParticleScalingMode.Hierarchy
+                        ? emitterMatrix * Float4x4.CreateTRS(particle.Position, rotation3D, particleSize)
+                        : Float4x4.CreateTRS(position, Transform.Rotation * rotation3D, scaledSize))
                     : Float4x4.CreateTRS(position, worldOrientation * rotation3D, scaledSize);
             }
             else
@@ -1044,6 +1046,10 @@ public class ParticleSystemComponent : MonoBehaviour
                 {
                     _transforms[i].c2.W = particle.Custom2.X;
                 }
+                else if (CustomData.Custom2XToBillboardColumn2Z && RenderMode == ParticleRenderMode.Billboard && !orientedQuad)
+                {
+                    _transforms[i].c2.Z = particle.Custom2.X;
+                }
             }
 
             // Get UV tile info if UV module is enabled
@@ -1064,6 +1070,25 @@ public class ParticleSystemComponent : MonoBehaviour
         _bounds = _particles.Count > 0 ? new AABB(min, max) : new AABB(Float3.Zero, Float3.Zero);
     }
 
+    private Float3 GetEffectiveSizeScale() => ScalingMode switch
+    {
+        ParticleScalingMode.Local => Transform.LocalScale,
+        ParticleScalingMode.Shape => Float3.One,
+        _ => Transform.LossyScale,
+    };
+
+    private Float3 TransformParticlePositionToWorld(Float3 localPos)
+    {
+        if (ScalingMode == ParticleScalingMode.Local)
+        {
+            Float3 localScaled = localPos * Transform.LocalScale;
+            return (Float3)Transform.Position + (Transform.Rotation * localScaled);
+        }
+
+        Float4 worldPos = Transform.LocalToWorldMatrix * new Float4(localPos, 1f);
+        return new Float3(worldPos.X, worldPos.Y, worldPos.Z);
+    }
+
     #endregion
 }
 
@@ -1071,6 +1096,15 @@ public enum SimulationSpace
 {
     Local,
     World
+}
+
+/// <summary>Matches Unity's ParticleSystemScalingMode: controls whether parent/local transform
+/// scale affects emission shape positions and/or particle sizes.</summary>
+public enum ParticleScalingMode
+{
+    Hierarchy = 0,
+    Local = 1,
+    Shape = 2,
 }
 
 /// <summary>Billboard render mode. Stretch aligns the quad with the velocity.
