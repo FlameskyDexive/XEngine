@@ -3,6 +3,7 @@ using XEngine.Editor.Build;
 using XEngine.Editor.Build.Android;
 using XEngine.Editor.Build.HarmonyOS;
 using XEngine.Editor.Build.Profiles;
+using XEngine.Editor.Build.Web;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Build;
 using XEngine.Editor.Projects.Build.PlatformToolchains;
@@ -368,13 +369,13 @@ public static class Program
             if (TryInferWebSubTarget(args[0], out WebSubTarget inferred) && !WebSubTargetOverride.HasValue)
                 WebSubTargetOverride = inferred;
         }, 1,
-            "Selects the build pipeline (desktop, android, ios, harmonyos, web, wechat, or douyin)"),
+            "Selects the build pipeline (desktop, android, ios, harmonyos, web, wechat, douyin, alipay, baidu, taobao, kuaishou, qq, or wechat-miniprogram)"),
 
         (["--graphics-backends"], (args) => DesktopGraphicsBackendsOverride = ParseDesktopGraphicsBackends(args[0]), 1,
             "Overrides DesktopBuildProfile.GraphicsBackends during --buildmode (comma-separated: auto|vulkan|d3d12|d3d11|metal|opengl|webgpu)"),
 
         (["--web-subtarget"], (args) => WebSubTargetOverride = ParseWebSubTarget(args[0]), 1,
-            "Overrides WebBuildProfile.SubTarget during --buildmode (browser|wechat|douyin)"),
+            "Overrides WebBuildProfile.SubTarget during --buildmode (browser|wechat|douyin|alipay|baidu|taobao|kuaishou|qq|wechat-miniprogram)"),
 
         (["--web-output-mode"], (args) => WebOutputModeOverride = ParseWebOutputMode(args[0]), 1,
             "Overrides WebBuildProfile.OutputMode during --buildmode (export|package)"),
@@ -838,42 +839,45 @@ public static class Program
         return result;
     }
 
-    private static string NormalizeBuildPipelineId(string value) => value.ToLowerInvariant() switch
+    private static string NormalizeBuildPipelineId(string value)
     {
-        "desktop" or "xengine.desktop" => "xengine.desktop",
-        "android" or "xengine.android" => "xengine.android",
-        "ios" or "xengine.ios" => "xengine.ios",
-        "harmonyos" or "xengine.harmonyos" => "xengine.harmonyos",
-        "web" or "browser" or "wechat" or "douyin" or "xengine.web" => "xengine.web",
-        _ => throw new Exception($"Unknown build platform '{value}'."),
-    };
+        if (MiniGamePlatformRegistry.TryParse(value, out _))
+            return "xengine.web";
+        return value.ToLowerInvariant() switch
+        {
+            "desktop" or "xengine.desktop" => "xengine.desktop",
+            "android" or "xengine.android" => "xengine.android",
+            "ios" or "xengine.ios" => "xengine.ios",
+            "harmonyos" or "xengine.harmonyos" => "xengine.harmonyos",
+            "xengine.web" => "xengine.web",
+            _ => throw new Exception($"Unknown build platform '{value}'."),
+        };
+    }
 
     private static bool TryInferWebSubTarget(string value, out WebSubTarget subTarget)
     {
-        switch (value.ToLowerInvariant())
+        if (string.Equals(value, "web", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(value, "xengine.web", StringComparison.OrdinalIgnoreCase))
         {
-            case "browser":
-                subTarget = WebSubTarget.Browser;
-                return true;
-            case "wechat":
-                subTarget = WebSubTarget.WeChat;
-                return true;
-            case "douyin":
-                subTarget = WebSubTarget.Douyin;
-                return true;
-            default:
-                subTarget = WebSubTarget.Browser;
-                return false;
+            subTarget = WebSubTarget.Browser;
+            return false;
         }
+        if (MiniGamePlatformRegistry.TryParse(value, out MiniGamePlatformDescriptor descriptor))
+        {
+            subTarget = descriptor.SubTarget;
+            return true;
+        }
+        subTarget = WebSubTarget.Browser;
+        return false;
     }
 
-    private static WebSubTarget ParseWebSubTarget(string value) => value.ToLowerInvariant() switch
+    private static WebSubTarget ParseWebSubTarget(string value)
     {
-        "browser" or "web" => WebSubTarget.Browser,
-        "wechat" or "wx" => WebSubTarget.WeChat,
-        "douyin" or "tt" => WebSubTarget.Douyin,
-        _ => throw new Exception($"Unknown Web sub-target '{value}' (expected browser|wechat|douyin)."),
-    };
+        if (MiniGamePlatformRegistry.TryParse(value, out MiniGamePlatformDescriptor descriptor))
+            return descriptor.SubTarget;
+        throw new Exception(
+            $"Unknown Web sub-target '{value}' (expected browser|wechat|douyin|alipay|baidu|taobao|kuaishou|qq|wechat-miniprogram).");
+    }
 
     private static WebOutputMode ParseWebOutputMode(string value) => value.ToLowerInvariant() switch
     {

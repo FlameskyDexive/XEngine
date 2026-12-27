@@ -244,61 +244,13 @@ internal static class MiniGamePackager
         MiniGamePackOptions options,
         MiniGamePlatformDescriptor descriptor)
     {
-        string path = Path.Combine(miniGameDirectory, "game.json");
-        int timeoutMs = options.DownloadTimeoutMs > 0 ? options.DownloadTimeoutMs : descriptor.DefaultDownloadTimeoutMs;
-        JsonObject root;
-        if (File.Exists(path))
-        {
-            root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject();
-        }
-        else
-        {
-            string fallback = descriptor.SubTarget == WebSubTarget.Douyin
-                ? WebHostTemplates.CreateDouyinGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode, timeoutMs)
-                : WebHostTemplates.CreateWeChatGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode, timeoutMs);
-            root = JsonNode.Parse(fallback) as JsonObject ?? new JsonObject();
-        }
-
-        if (!string.IsNullOrWhiteSpace(options.DeviceOrientation))
-            root["deviceOrientation"] = options.DeviceOrientation;
-        root["enableIOSHighPerformanceMode"] = options.EnableIOSHighPerformanceMode;
-        if (root["networkTimeout"] is JsonObject netTimeout)
-            netTimeout["downloadFile"] = timeoutMs;
-
-        var subpackages = new JsonArray();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string codeRoot in codeRoots)
-        {
-            string name = codeRoot.TrimEnd('/');
-            if (!seen.Add(name))
-                continue;
-            subpackages.Add(new JsonObject
-            {
-                ["name"] = name,
-                ["root"] = name.EndsWith('/') ? name : name + "/",
-            });
-        }
-
-        if (seen.Add("cdn"))
-        {
-            subpackages.Add(new JsonObject
-            {
-                ["name"] = "cdn",
-                ["root"] = "cdn/",
-            });
-        }
-
-        root["subpackages"] = subpackages;
-        if (root["workers"] is JsonValue workers &&
-            workers.TryGetValue(out string? workersPath) &&
-            string.IsNullOrWhiteSpace(workersPath))
-        {
-            root.Remove("workers");
-        }
-
-        File.WriteAllText(
-            path,
-            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        MiniGameManifestGenerator.RewriteManifestSubpackages(
+            miniGameDirectory,
+            descriptor,
+            codeRoots,
+            options.DeviceOrientation,
+            options.EnableIOSHighPerformanceMode,
+            options.DownloadTimeoutMs);
     }
 
     private static void WriteSubpackageEntryJs(string miniGameDirectory, IReadOnlyList<string> codeRoots)

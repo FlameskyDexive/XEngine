@@ -24,6 +24,41 @@
       "minVersion": "4.0",
       "verifyExecutable": "tt",
       "description": "Douyin DevTools CLI (`DOUYIN_DEVTOOLS_CLI` env override or installed ByteDance/Douyin Developer Tools). Optional for Build & Run."
+    },
+    {
+      "id": "alipay-devtools",
+      "tool": "minidev",
+      "minVersion": "1.0",
+      "verifyExecutable": "minidev",
+      "description": "Alipay MiniGame DevTools CLI (`ALIPAY_DEVTOOLS_CLI` env override). Optional for Alipay Build & Run."
+    },
+    {
+      "id": "baidu-devtools",
+      "tool": "swan",
+      "minVersion": "1.0",
+      "verifyExecutable": "swan",
+      "description": "Baidu Smart Game DevTools CLI (`BAIDU_DEVTOOLS_CLI` env override). Optional for Baidu Build & Run."
+    },
+    {
+      "id": "taobao-devtools",
+      "tool": "taobao-minidev",
+      "minVersion": "1.0",
+      "verifyExecutable": "minidev",
+      "description": "Taobao MiniGame DevTools CLI (`TAOBAO_DEVTOOLS_CLI` env override). Optional for Taobao Build & Run."
+    },
+    {
+      "id": "kuaishou-devtools",
+      "tool": "ks-devtools",
+      "minVersion": "1.0",
+      "verifyExecutable": "cli",
+      "description": "Kuaishou MiniGame DevTools CLI (`KUAISHOU_DEVTOOLS_CLI` env override). Optional for Kuaishou Build & Run."
+    },
+    {
+      "id": "qq-devtools",
+      "tool": "qq-devtools",
+      "minVersion": "1.0",
+      "verifyExecutable": "cli",
+      "description": "QQ MiniGame DevTools CLI (`QQ_DEVTOOLS_CLI` env override). Optional for QQ Build & Run."
     }
   ]
 }

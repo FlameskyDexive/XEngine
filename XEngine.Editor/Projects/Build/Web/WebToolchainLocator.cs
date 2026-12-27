@@ -7,6 +7,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 
+using XEngine.Editor.Projects.Build;
+
 namespace XEngine.Editor.Build.Web;
 
 internal sealed record WebToolchainReport(
@@ -26,6 +28,37 @@ internal static class WebToolchainLocator
 {
     internal const string WeChatCliEnvVar = "WECHAT_DEVTOOLS_CLI";
     internal const string DouyinCliEnvVar = "DOUYIN_DEVTOOLS_CLI";
+    internal const string AlipayCliEnvVar = "ALIPAY_DEVTOOLS_CLI";
+    internal const string BaiduCliEnvVar = "BAIDU_DEVTOOLS_CLI";
+    internal const string TaobaoCliEnvVar = "TAOBAO_DEVTOOLS_CLI";
+    internal const string KuaishouCliEnvVar = "KUAISHOU_DEVTOOLS_CLI";
+    internal const string QqCliEnvVar = "QQ_DEVTOOLS_CLI";
+
+    internal static string? LocateCliForPlatform(
+        WebSubTarget subTarget,
+        Func<string, bool>? fileExists = null,
+        Func<string, string?>? getEnv = null) => subTarget switch
+    {
+        WebSubTarget.WeChat or WebSubTarget.WeChatMiniProgram => LocateWeChatCli(fileExists, getEnv),
+        WebSubTarget.Douyin => LocateDouyinCli(fileExists, getEnv),
+        WebSubTarget.Alipay => LocateFromEnv(AlipayCliEnvVar, fileExists, getEnv),
+        WebSubTarget.Baidu => LocateFromEnv(BaiduCliEnvVar, fileExists, getEnv),
+        WebSubTarget.Taobao => LocateFromEnv(TaobaoCliEnvVar, fileExists, getEnv),
+        WebSubTarget.Kuaishou => LocateFromEnv(KuaishouCliEnvVar, fileExists, getEnv),
+        WebSubTarget.QQ => LocateFromEnv(QqCliEnvVar, fileExists, getEnv),
+        _ => null,
+    };
+
+    private static string? LocateFromEnv(
+        string envVar,
+        Func<string, bool>? fileExists = null,
+        Func<string, string?>? getEnv = null)
+    {
+        Func<string, bool> exists = fileExists ?? File.Exists;
+        Func<string, string?> env = getEnv ?? Environment.GetEnvironmentVariable;
+        string? raw = env(envVar);
+        return !string.IsNullOrWhiteSpace(raw) && exists(raw.Trim()) ? raw.Trim() : null;
+    }
 
     internal static WebToolchainReport Probe(
         Func<string, string, (int ExitCode, string Stdout)>? runTool = null,

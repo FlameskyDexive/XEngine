@@ -25,19 +25,21 @@ internal sealed record WasmBinaryAuditReport(
 {
     internal void Enforce(WebSubTarget subTarget, string reportPath)
     {
+        MiniGamePlatformDescriptor descriptor = MiniGamePlatformRegistry.Get(subTarget);
         var failures = new List<string>();
         if (!HasValidMagic)
             failures.Add("WASM magic header (\\0asm v1) is invalid");
 
-        if (subTarget is WebSubTarget.WeChat or WebSubTarget.Douyin)
+        if (!descriptor.AllowWasmExceptionHandling && HasExceptionSection)
         {
-            if (HasExceptionSection)
-                failures.Add("WASM binary contains Exception Handling Tag section (id=13), which WeChat/Douyin reject");
+            failures.Add(
+                $"WASM binary contains Exception Handling Tag section (id=13), which {descriptor.DisplayName} rejects");
         }
 
-        if (subTarget == WebSubTarget.Douyin && HasSimdFeature)
+        if (!descriptor.AllowSimd && HasSimdFeature)
         {
-            failures.Add("Douyin WASM binary contains SIMD128 feature/opcodes, which Douyin iOS containers reject");
+            failures.Add(
+                $"{descriptor.DisplayName} WASM binary contains SIMD128 feature/opcodes, which {descriptor.DisplayName} containers reject");
         }
 
         if (failures.Count > 0)

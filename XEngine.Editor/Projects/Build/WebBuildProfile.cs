@@ -12,6 +12,12 @@ public enum WebSubTarget
     Browser = 0,
     WeChat = 1,
     Douyin = 2,
+    Alipay = 3,
+    Baidu = 4,
+    Taobao = 5,
+    Kuaishou = 6,
+    QQ = 7,
+    WeChatMiniProgram = 8,
 }
 
 public enum WebGraphicsMode
@@ -54,6 +60,12 @@ public sealed class WebBuildProfile : PlatformBuildProfile
 
     /// <summary>Douyin mini-game AppID. Defaults to <c>testAppId</c> for local DevTools testing.</summary>
     public string DouyinAppId = "testAppId";
+
+    /// <summary>
+    /// Optional generic AppID override for Alipay, Baidu, Taobao, Kuaishou, QQ, WeChat MiniProgram,
+    /// and QuickGame targets. When empty, falls back to platform-specific AppID fields or defaults.
+    /// </summary>
+    public string PlatformAppId = string.Empty;
 
     /// <summary>Mini-game orientation written to <c>game.json</c> (<c>landscape</c> or <c>portrait</c>).</summary>
     public string DeviceOrientation = "landscape";
@@ -98,6 +110,7 @@ public sealed class WebBuildProfile : PlatformBuildProfile
         CanvasSelector = "#canvas";
         WeChatAppId = WebHostTemplates.WeChatGameTouristAppId;
         DouyinAppId = "testAppId";
+        PlatformAppId = string.Empty;
         DeviceOrientation = "landscape";
         EnableIOSHighPerformanceMode = true;
         UseBrotliWasmOnly = true;
@@ -112,13 +125,24 @@ public sealed class WebBuildProfile : PlatformBuildProfile
         ScriptingDefineSymbols = [];
     }
 
+    internal string ResolveEffectiveAppId(MiniGamePlatformDescriptor descriptor)
+    {
+        if (!string.IsNullOrWhiteSpace(PlatformAppId))
+            return PlatformAppId.Trim();
+        return descriptor.SubTarget switch
+        {
+            WebSubTarget.WeChat => string.IsNullOrWhiteSpace(WeChatAppId) ? descriptor.DefaultAppId : WeChatAppId.Trim(),
+            WebSubTarget.Douyin => string.IsNullOrWhiteSpace(DouyinAppId) ? descriptor.DefaultAppId : DouyinAppId.Trim(),
+            _ => descriptor.DefaultAppId,
+        };
+    }
+
     public override void ModifyDefines(List<string> defines)
     {
         defines.Add("XENGINE_WEB");
         defines.Add("XENGINE_MOBILE");
-        if (SubTarget == WebSubTarget.WeChat)
-            defines.Add("XENGINE_WECHAT");
-        else if (SubTarget == WebSubTarget.Douyin)
-            defines.Add("XENGINE_DOUYIN");
+        string symbol = MiniGamePlatformRegistry.Get(SubTarget).DefineSymbol;
+        if (!string.IsNullOrEmpty(symbol))
+            defines.Add(symbol);
     }
 }

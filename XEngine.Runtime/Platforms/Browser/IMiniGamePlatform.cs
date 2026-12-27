@@ -15,6 +15,12 @@ public enum MiniGamePlatformKind
     Browser = 1,
     WeChat = 2,
     Douyin = 3,
+    Alipay = 4,
+    Baidu = 5,
+    Taobao = 6,
+    Kuaishou = 7,
+    QQ = 8,
+    WeChatMiniProgram = 9,
 }
 
 /// <summary>
@@ -47,7 +53,7 @@ public static class MiniGamePlatform
     public static IMiniGamePlatform Current => s_current;
 
     public static bool IsMiniGame =>
-        s_current.PlatformKind is MiniGamePlatformKind.WeChat or MiniGamePlatformKind.Douyin;
+        s_current.PlatformKind is not (MiniGamePlatformKind.None or MiniGamePlatformKind.Browser);
 
     public static IDisposable ConfigureForTests(IMiniGamePlatform platform)
     {
@@ -167,6 +173,18 @@ public sealed class MiniGamePlatformService : IMiniGamePlatform
         return MiniGamePlatformKind.WeChat;
 #elif XENGINE_DOUYIN
         return MiniGamePlatformKind.Douyin;
+#elif XENGINE_ALIPAY
+        return MiniGamePlatformKind.Alipay;
+#elif XENGINE_BAIDU
+        return MiniGamePlatformKind.Baidu;
+#elif XENGINE_TAOBAO
+        return MiniGamePlatformKind.Taobao;
+#elif XENGINE_KUAISHOU
+        return MiniGamePlatformKind.Kuaishou;
+#elif XENGINE_QQ
+        return MiniGamePlatformKind.QQ;
+#elif XENGINE_WECHAT_MINIPROGRAM
+        return MiniGamePlatformKind.WeChatMiniProgram;
 #elif XENGINE_WEB
         return MiniGamePlatformKind.Browser;
 #else

@@ -152,17 +152,179 @@ internal static class MiniGamePlatformRegistry
         SupportsOpenDataContext: true,
         DefaultAppId: "testAppId");
 
+    internal static readonly MiniGamePlatformDescriptor Alipay = new(
+        SubTarget: WebSubTarget.Alipay,
+        Id: "alipay",
+        OutputDirectoryName: "alipay",
+        DisplayName: "Alipay",
+        Family: MiniGameFamily.MiniGameContainer,
+        ManifestSchema: MiniGameManifestSchema.AlipayGameJson,
+        GlobalApiName: "my",
+        WasmApiName: "MYWebAssembly",
+        DefineSymbol: "XENGINE_ALIPAY",
+        AllowSimd: false,
+        AllowWasmExceptionHandling: false,
+        AllowWebGpu: false,
+        PreferBrotliWasmOnly: true,
+        MaxConcurrentDownloads: 6,
+        DefaultDownloadTimeoutMs: DefaultMiniGameDownloadTimeoutMs,
+        MainPackageLimitBytes: DefaultMainPackageLimitBytes,
+        TotalPackageLimitBytes: DefaultTotalPackageLimitBytes,
+        SingleSubpackageBudgetBytes: DefaultSingleSubpackageBudgetBytes,
+        RequiresSubpackageEntryJs: true,
+        NeedsAndroidFirstTickDelay: false,
+        NeedsIosCanvasSwapFix: false,
+        SupportsOpenDataContext: false,
+        DefaultAppId: "testAlipayAppId");
+
+    internal static readonly MiniGamePlatformDescriptor Baidu = new(
+        SubTarget: WebSubTarget.Baidu,
+        Id: "baidu",
+        OutputDirectoryName: "baidu",
+        DisplayName: "Baidu",
+        Family: MiniGameFamily.MiniGameContainer,
+        ManifestSchema: MiniGameManifestSchema.BaiduSwanJson,
+        GlobalApiName: "swan",
+        WasmApiName: "SWANWebAssembly",
+        DefineSymbol: "XENGINE_BAIDU",
+        AllowSimd: false,
+        AllowWasmExceptionHandling: false,
+        AllowWebGpu: false,
+        PreferBrotliWasmOnly: true,
+        MaxConcurrentDownloads: 6,
+        DefaultDownloadTimeoutMs: DefaultMiniGameDownloadTimeoutMs,
+        MainPackageLimitBytes: DefaultMainPackageLimitBytes,
+        TotalPackageLimitBytes: DefaultTotalPackageLimitBytes,
+        SingleSubpackageBudgetBytes: DefaultSingleSubpackageBudgetBytes,
+        RequiresSubpackageEntryJs: true,
+        NeedsAndroidFirstTickDelay: false,
+        NeedsIosCanvasSwapFix: true,
+        SupportsOpenDataContext: true,
+        DefaultAppId: "testBaiduAppId");
+
+    internal static readonly MiniGamePlatformDescriptor Taobao = new(
+        SubTarget: WebSubTarget.Taobao,
+        Id: "taobao",
+        OutputDirectoryName: "taobao",
+        DisplayName: "Taobao",
+        Family: MiniGameFamily.MiniGameContainer,
+        ManifestSchema: MiniGameManifestSchema.TaobaoMiniJson,
+        GlobalApiName: "my",
+        WasmApiName: "MYWebAssembly",
+        DefineSymbol: "XENGINE_TAOBAO",
+        AllowSimd: false,
+        AllowWasmExceptionHandling: false,
+        AllowWebGpu: false,
+        PreferBrotliWasmOnly: true,
+        MaxConcurrentDownloads: 6,
+        DefaultDownloadTimeoutMs: DefaultMiniGameDownloadTimeoutMs,
+        MainPackageLimitBytes: DefaultMainPackageLimitBytes,
+        TotalPackageLimitBytes: DefaultTotalPackageLimitBytes,
+        SingleSubpackageBudgetBytes: DefaultSingleSubpackageBudgetBytes,
+        RequiresSubpackageEntryJs: true,
+        NeedsAndroidFirstTickDelay: false,
+        NeedsIosCanvasSwapFix: true,
+        SupportsOpenDataContext: false,
+        DefaultAppId: "testTaobaoAppId");
+
+    internal static readonly MiniGamePlatformDescriptor Kuaishou = new(
+        SubTarget: WebSubTarget.Kuaishou,
+        Id: "kuaishou",
+        OutputDirectoryName: "kuaishou",
+        DisplayName: "Kuaishou",
+        Family: MiniGameFamily.MiniGameContainer,
+        ManifestSchema: MiniGameManifestSchema.WeChatGameJson,
+        GlobalApiName: "ks",
+        WasmApiName: "KSWebAssembly",
+        DefineSymbol: "XENGINE_KUAISHOU",
+        AllowSimd: false,
+        AllowWasmExceptionHandling: false,
+        AllowWebGpu: false,
+        PreferBrotliWasmOnly: true,
+        MaxConcurrentDownloads: 5,
+        DefaultDownloadTimeoutMs: DefaultMiniGameDownloadTimeoutMs,
+        MainPackageLimitBytes: DefaultMainPackageLimitBytes,
+        TotalPackageLimitBytes: DefaultTotalPackageLimitBytes,
+        SingleSubpackageBudgetBytes: DefaultSingleSubpackageBudgetBytes,
+        RequiresSubpackageEntryJs: true,
+        NeedsAndroidFirstTickDelay: false,
+        NeedsIosCanvasSwapFix: true,
+        SupportsOpenDataContext: false,
+        DefaultAppId: "testKuaishouAppId");
+
+    internal static readonly MiniGamePlatformDescriptor QQ = new(
+        SubTarget: WebSubTarget.QQ,
+        Id: "qq",
+        OutputDirectoryName: "qq",
+        DisplayName: "QQ",
+        Family: MiniGameFamily.MiniGameContainer,
+        ManifestSchema: MiniGameManifestSchema.WeChatGameJson,
+        GlobalApiName: "qq",
+        WasmApiName: "QQWebAssembly",
+        DefineSymbol: "XENGINE_QQ",
+        AllowSimd: true,
+        AllowWasmExceptionHandling: false,
+        AllowWebGpu: false,
+        PreferBrotliWasmOnly: false,
+        MaxConcurrentDownloads: 6,
+        DefaultDownloadTimeoutMs: DefaultMiniGameDownloadTimeoutMs,
+        MainPackageLimitBytes: DefaultMainPackageLimitBytes,
+        TotalPackageLimitBytes: DefaultTotalPackageLimitBytes,
+        SingleSubpackageBudgetBytes: DefaultSingleSubpackageBudgetBytes,
+        RequiresSubpackageEntryJs: true,
+        NeedsAndroidFirstTickDelay: false,
+        NeedsIosCanvasSwapFix: true,
+        SupportsOpenDataContext: true,
+        DefaultAppId: "testQQAppId");
+
+    internal static readonly MiniGamePlatformDescriptor WeChatMiniProgram = new(
+        SubTarget: WebSubTarget.WeChatMiniProgram,
+        Id: "wechat-miniprogram",
+        OutputDirectoryName: "wechat-miniprogram",
+        DisplayName: "WeChatMiniProgram",
+        Family: MiniGameFamily.MiniGameContainer,
+        ManifestSchema: MiniGameManifestSchema.WeChatMiniProgram,
+        GlobalApiName: "wx",
+        WasmApiName: "WXWebAssembly",
+        DefineSymbol: "XENGINE_WECHAT_MINIPROGRAM",
+        AllowSimd: true,
+        AllowWasmExceptionHandling: false,
+        AllowWebGpu: false,
+        PreferBrotliWasmOnly: true,
+        MaxConcurrentDownloads: 6,
+        DefaultDownloadTimeoutMs: DefaultMiniGameDownloadTimeoutMs,
+        MainPackageLimitBytes: DefaultMainPackageLimitBytes,
+        TotalPackageLimitBytes: DefaultTotalPackageLimitBytes,
+        SingleSubpackageBudgetBytes: DefaultSingleSubpackageBudgetBytes,
+        RequiresSubpackageEntryJs: true,
+        NeedsAndroidFirstTickDelay: false,
+        NeedsIosCanvasSwapFix: false,
+        SupportsOpenDataContext: false,
+        DefaultAppId: "touristappid");
+
     private static readonly MiniGamePlatformDescriptor[] s_all =
     [
         Browser,
         WeChat,
         Douyin,
+        Alipay,
+        Baidu,
+        Taobao,
+        Kuaishou,
+        QQ,
+        WeChatMiniProgram,
     ];
 
     private static readonly MiniGamePlatformDescriptor[] s_miniGames =
     [
         WeChat,
         Douyin,
+        Alipay,
+        Baidu,
+        Taobao,
+        Kuaishou,
+        QQ,
+        WeChatMiniProgram,
     ];
 
     internal static IReadOnlyList<MiniGamePlatformDescriptor> All => s_all;
@@ -173,6 +335,12 @@ internal static class MiniGamePlatformRegistry
     {
         WebSubTarget.WeChat => WeChat,
         WebSubTarget.Douyin => Douyin,
+        WebSubTarget.Alipay => Alipay,
+        WebSubTarget.Baidu => Baidu,
+        WebSubTarget.Taobao => Taobao,
+        WebSubTarget.Kuaishou => Kuaishou,
+        WebSubTarget.QQ => QQ,
+        WebSubTarget.WeChatMiniProgram => WeChatMiniProgram,
         _ => Browser,
     };
 
@@ -205,6 +373,36 @@ internal static class MiniGamePlatformRegistry
             case "tt":
             case "bytedance":
                 descriptor = Douyin;
+                return true;
+            case "alipay":
+            case "my":
+            case "alipay-mini-game":
+                descriptor = Alipay;
+                return true;
+            case "baidu":
+            case "swan":
+            case "baidu-mini-game":
+                descriptor = Baidu;
+                return true;
+            case "taobao":
+            case "tb":
+            case "taobao-mini-game":
+                descriptor = Taobao;
+                return true;
+            case "kuaishou":
+            case "ks":
+            case "kuaishou-mini-game":
+                descriptor = Kuaishou;
+                return true;
+            case "qq":
+            case "qq-mini-game":
+                descriptor = QQ;
+                return true;
+            case "wechat-miniprogram":
+            case "wechatprogram":
+            case "wxmp":
+            case "miniprogram":
+                descriptor = WeChatMiniProgram;
                 return true;
             default:
                 descriptor = Browser;

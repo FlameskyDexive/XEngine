@@ -28,6 +28,7 @@ internal sealed class WebPlayerProjectOptions
     public XEngine.Runtime.AssetPackagingMode PackagingMode { get; init; } = XEngine.Runtime.AssetPackagingMode.LooseFiles;
     public string WeChatAppId { get; init; } = WebHostTemplates.WeChatGameTouristAppId;
     public string DouyinAppId { get; init; } = "testAppId";
+    public string PlatformAppId { get; init; } = string.Empty;
     public string DeviceOrientation { get; init; } = "landscape";
     public bool EnableIOSHighPerformanceMode { get; init; } = true;
     public string CdnBaseUrl { get; init; } = string.Empty;
@@ -81,21 +82,11 @@ internal static class WebPlayerProjectGenerator
         bool linkWebGpu = descriptor.AllowWebGpu;
         string playerDirectory = Path.Combine(root, "Player");
         string wwwDirectory = Path.Combine(playerDirectory, "wwwroot");
-        string wechatDirectory = Path.Combine(root, "wechat");
-        string douyinDirectory = Path.Combine(root, "douyin");
         string projectPath = Path.Combine(playerDirectory, assemblyName + ".csproj");
         string ownershipManifestPath = Path.Combine(root, "xengine-web-project.json");
 
         Directory.CreateDirectory(playerDirectory);
         Directory.CreateDirectory(wwwDirectory);
-        Directory.CreateDirectory(wechatDirectory);
-        Directory.CreateDirectory(Path.Combine(wechatDirectory, "cdn"));
-        Directory.CreateDirectory(Path.Combine(wechatDirectory, "dotnet"));
-        Directory.CreateDirectory(Path.Combine(wechatDirectory, "wasm"));
-        Directory.CreateDirectory(douyinDirectory);
-        Directory.CreateDirectory(Path.Combine(douyinDirectory, "cdn"));
-        Directory.CreateDirectory(Path.Combine(douyinDirectory, "dotnet"));
-        Directory.CreateDirectory(Path.Combine(douyinDirectory, "wasm"));
         string nativeDir = Path.Combine(
             Path.GetDirectoryName(options.RuntimeProjectPath)!,
             "Platforms", "Browser", "native");
@@ -148,86 +139,30 @@ internal static class WebPlayerProjectGenerator
                 WebHostTemplates.CreateBrowserMainJs(),
                 cancellationToken)
             .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(wechatDirectory, "game.json"),
-                WebHostTemplates.CreateWeChatGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode, options.DownloadTimeoutMs),
-                cancellationToken)
-            .ConfigureAwait(false);
-        WebHostTemplates.WriteMiniGameHostFiles(
-            wechatDirectory,
-            MiniGamePlatformRegistry.WeChat,
-            options.CdnBaseUrl,
-            options.MaxDevicePixelRatio);
-        await WriteTextAsync(
-                Path.Combine(wechatDirectory, "project.config.json"),
-                WebHostTemplates.CreateWeChatProjectConfig(options.ApplicationLabel, options.WeChatAppId),
-                cancellationToken)
-            .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(wechatDirectory, "cdn", ".keep"),
-                string.Empty,
-                cancellationToken)
-            .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(wechatDirectory, "cdn", "game.js"),
-                WebHostTemplates.CreateWeChatSubpackageGameJs(),
-                cancellationToken)
-            .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(wechatDirectory, "dotnet", ".keep"),
-                string.Empty,
-                cancellationToken)
-            .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(wechatDirectory, "dotnet", "game.js"),
-                WebHostTemplates.CreateWeChatSubpackageGameJs(),
-                cancellationToken)
-            .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(wechatDirectory, "wasm", ".keep"),
-                string.Empty,
-                cancellationToken)
-            .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(douyinDirectory, "game.json"),
-                WebHostTemplates.CreateDouyinGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode, options.DownloadTimeoutMs),
-                cancellationToken)
-            .ConfigureAwait(false);
-        WebHostTemplates.WriteMiniGameHostFiles(
-            douyinDirectory,
-            MiniGamePlatformRegistry.Douyin,
-            options.CdnBaseUrl,
-            options.MaxDevicePixelRatio);
-        await WriteTextAsync(
-                Path.Combine(douyinDirectory, "project.config.json"),
-                WebHostTemplates.CreateDouyinProjectConfig(options.ApplicationLabel, options.DouyinAppId),
-                cancellationToken)
-            .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(douyinDirectory, "cdn", ".keep"),
-                string.Empty,
-                cancellationToken)
-            .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(douyinDirectory, "cdn", "game.js"),
-                WebHostTemplates.CreateWeChatSubpackageGameJs(),
-                cancellationToken)
-            .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(douyinDirectory, "dotnet", ".keep"),
-                string.Empty,
-                cancellationToken)
-            .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(douyinDirectory, "dotnet", "game.js"),
-                WebHostTemplates.CreateWeChatSubpackageGameJs(),
-                cancellationToken)
-            .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(douyinDirectory, "wasm", ".keep"),
-                string.Empty,
-                cancellationToken)
-            .ConfigureAwait(false);
+
+        IReadOnlyList<MiniGamePlatformDescriptor> miniGameTargets = descriptor.IsMiniGame
+            ? [descriptor]
+            : [MiniGamePlatformRegistry.WeChat, MiniGamePlatformRegistry.Douyin];
+
+        for (int i = 0; i < miniGameTargets.Count; i++)
+        {
+            MiniGamePlatformDescriptor target = miniGameTargets[i];
+            string targetDir = Path.Combine(root, target.OutputDirectoryName);
+            string appId = ResolveAppId(options, target);
+            MiniGameManifestGenerator.WriteInitialProjectFiles(
+                targetDir,
+                target,
+                options.ApplicationLabel,
+                appId,
+                options.DeviceOrientation,
+                options.EnableIOSHighPerformanceMode,
+                options.DownloadTimeoutMs);
+            WebHostTemplates.WriteMiniGameHostFiles(
+                targetDir,
+                target,
+                options.CdnBaseUrl,
+                options.MaxDevicePixelRatio);
+        }
         await WriteOwnershipManifestAsync(
                 root,
                 ownershipManifestPath,
@@ -356,12 +291,8 @@ internal static class WebPlayerProjectGenerator
             userRefsBuilder.AppendLine("</HintPath></Reference>");
         }
         string userRefs = userRefsBuilder.ToString();
-        string subTargetDefine = options.SubTarget switch
-        {
-            WebSubTarget.WeChat => ";XENGINE_WECHAT",
-            WebSubTarget.Douyin => ";XENGINE_DOUYIN",
-            _ => string.Empty,
-        };
+        string defineSymbol = MiniGamePlatformRegistry.Get(options.SubTarget).DefineSymbol;
+        string subTargetDefine = string.IsNullOrEmpty(defineSymbol) ? string.Empty : ";" + defineSymbol;
         return $"""
             <Project Sdk="Microsoft.NET.Sdk.WebAssembly">
               <PropertyGroup>
@@ -519,6 +450,18 @@ internal static class WebPlayerProjectGenerator
         for (int i = 0; i < value.Length; i++)
             result.Append(IsIdentifierPart(value[i]) ? value[i] : '_');
         return result.ToString();
+    }
+
+    private static string ResolveAppId(WebPlayerProjectOptions options, MiniGamePlatformDescriptor target)
+    {
+        if (!string.IsNullOrWhiteSpace(options.PlatformAppId))
+            return options.PlatformAppId.Trim();
+        return target.SubTarget switch
+        {
+            WebSubTarget.WeChat => options.WeChatAppId,
+            WebSubTarget.Douyin => options.DouyinAppId,
+            _ => target.DefaultAppId,
+        };
     }
 
     private static bool IsIdentifierStart(char value) => value == '_' || char.IsLetter(value);

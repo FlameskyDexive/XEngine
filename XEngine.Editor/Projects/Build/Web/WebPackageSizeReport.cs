@@ -14,6 +14,20 @@ internal sealed class WebPackageSizeBudgetExceededException(string message, stri
     internal string ReportPath { get; } = reportPath;
 }
 
+internal sealed record MiniGameTargetSizeBudget(
+    string PlatformId,
+    string DisplayName,
+    long MainBytes,
+    long SubpackageBytes,
+    long MainLimitBytes,
+    long TotalLimitBytes)
+{
+    internal long TotalBytes => MainBytes + SubpackageBytes;
+    internal bool MainWithinBudget => MainBytes <= MainLimitBytes;
+    internal bool TotalWithinBudget => TotalBytes <= TotalLimitBytes;
+    internal bool WithinBudget => MainWithinBudget && TotalWithinBudget;
+}
+
 internal sealed class WebPackageSizeSnapshot
 {
     internal WebPackageSizeSnapshot(
@@ -26,7 +40,8 @@ internal sealed class WebPackageSizeSnapshot
         long browserWwwBytes,
         bool containsMagick,
         bool containsVulkan,
-        bool containsSlang)
+        bool containsSlang,
+        IReadOnlyList<MiniGameTargetSizeBudget>? targetBudgets = null)
     {
         FrameworkUniqueBytes = frameworkUniqueBytes;
         FrameworkBrotliBytes = frameworkBrotliBytes;
@@ -38,6 +53,7 @@ internal sealed class WebPackageSizeSnapshot
         ContainsMagick = containsMagick;
         ContainsVulkan = containsVulkan;
         ContainsSlang = containsSlang;
+        TargetBudgets = targetBudgets ?? Array.Empty<MiniGameTargetSizeBudget>();
     }
 
     internal long FrameworkUniqueBytes { get; }
@@ -50,6 +66,7 @@ internal sealed class WebPackageSizeSnapshot
     internal bool ContainsMagick { get; }
     internal bool ContainsVulkan { get; }
     internal bool ContainsSlang { get; }
+    internal IReadOnlyList<MiniGameTargetSizeBudget> TargetBudgets { get; }
 
     internal bool ContainsForbiddenDesktopPackages =>
         ContainsMagick || ContainsVulkan || ContainsSlang;
@@ -66,12 +83,26 @@ internal sealed class WebPackageSizeSnapshot
     internal bool DouyinTotalWithinDefaultBudget =>
         DouyinMainBytes + DouyinSubpackageBytes <= WebPackageSizeReport.DouyinTotalPackageLimitBytes;
 
+    internal bool AllTargetsWithinBudget
+    {
+        get
+        {
+            for (int i = 0; i < TargetBudgets.Count; i++)
+            {
+                if (!TargetBudgets[i].WithinBudget)
+                    return false;
+            }
+            return true;
+        }
+    }
+
     internal bool WithinBudget =>
         !ContainsForbiddenDesktopPackages
         && WeChatMainWithinBudget
         && WeChatTotalWithinDefaultBudget
         && DouyinMainWithinBudget
-        && DouyinTotalWithinDefaultBudget;
+        && DouyinTotalWithinDefaultBudget
+        && AllTargetsWithinBudget;
 
     internal void Enforce(string reportPath)
     {
@@ -108,6 +139,17 @@ internal sealed class WebPackageSizeSnapshot
             failures.Add(
                 "douyinTotal " + (DouyinMainBytes + DouyinSubpackageBytes) + " > " +
                 WebPackageSizeReport.DouyinTotalPackageLimitBytes);
+        }
+
+        for (int i = 0; i < TargetBudgets.Count; i++)
+        {
+            MiniGameTargetSizeBudget target = TargetBudgets[i];
+            if (target.PlatformId is "wechat" or "douyin")
+                continue;
+            if (!target.MainWithinBudget)
+                failures.Add($"{target.PlatformId}Main {target.MainBytes} > {target.MainLimitBytes}");
+            if (!target.TotalWithinBudget)
+                failures.Add($"{target.PlatformId}Total {target.TotalBytes} > {target.TotalLimitBytes}");
         }
 
         if (failures.Count == 0)
@@ -156,6 +198,62 @@ internal static class WebPackageSizeReport
             exportRoot,
             "douyinCdn",
             largest);
+
+        bool extraMagick = false;
+        bool extraVulkan = false;
+        bool extraSlang = false;
+        var targetBudgets = new List<MiniGameTargetSizeBudget>();
+        var targetJsonMap = new Dictionary<string, object>(StringComparer.Ordinal);
+        IReadOnlyList<MiniGamePlatformDescriptor> allPlatforms = MiniGamePlatformRegistry.AllMiniGamePlatforms;
+        for (int i = 0; i < allPlatforms.Count; i++)
+        {
+            MiniGamePlatformDescriptor desc = allPlatforms[i];
+            string dir = Path.Combine(exportRoot, desc.OutputDirectoryName);
+            if (!Directory.Exists(dir))
+                continue;
+            Bucket tMain;
+            Bucket tSub;
+            if (desc.Id == "wechat")
+            {
+                tMain = weChatMain;
+                tSub = weChatCdn;
+            }
+            else if (desc.Id == "douyin")
+            {
+                tMain = douyinMain;
+                tSub = douyinCdn;
+            }
+            else
+            {
+                tMain = MeasureMiniGameMain(dir, exportRoot, desc.Id + "Main", largest);
+                tSub = MeasureMiniGameSubpackages(dir, exportRoot, desc.Id + "Subpackages", largest);
+                extraMagick |= tMain.Magick | tSub.Magick;
+                extraVulkan |= tMain.Vulkan | tSub.Vulkan;
+                extraSlang |= tMain.Slang | tSub.Slang;
+            }
+
+            var budget = new MiniGameTargetSizeBudget(
+                desc.Id,
+                desc.DisplayName,
+                tMain.UniqueBytes + tMain.BrotliBytes,
+                tSub.UniqueBytes + tSub.BrotliBytes,
+                desc.MainPackageLimitBytes,
+                desc.TotalPackageLimitBytes);
+            targetBudgets.Add(budget);
+            targetJsonMap[desc.Id] = new
+            {
+                displayName = budget.DisplayName,
+                mainBytes = budget.MainBytes,
+                subpackageBytes = budget.SubpackageBytes,
+                totalBytes = budget.TotalBytes,
+                mainLimitBytes = budget.MainLimitBytes,
+                totalLimitBytes = budget.TotalLimitBytes,
+                mainWithinBudget = budget.MainWithinBudget,
+                totalWithinBudget = budget.TotalWithinBudget,
+                withinBudget = budget.WithinBudget,
+            };
+        }
+
         string wwwRoot = Path.Combine(exportRoot, "publish", "wwwroot");
         Bucket browser = MeasureDirectory(wwwRoot, exportRoot, "browserWww", largest, skipStableDotnetJsAlias: true);
 
@@ -177,9 +275,10 @@ internal static class WebPackageSizeReport
             douyinMain.UniqueBytes + douyinMain.BrotliBytes,
             douyinCdn.UniqueBytes + douyinCdn.BrotliBytes,
             browser.UniqueBytes,
-            framework.Magick | weChatMain.Magick | weChatCdn.Magick | douyinMain.Magick | douyinCdn.Magick | browser.Magick,
-            framework.Vulkan | weChatMain.Vulkan | weChatCdn.Vulkan | douyinMain.Vulkan | douyinCdn.Vulkan | browser.Vulkan,
-            framework.Slang | weChatMain.Slang | weChatCdn.Slang | douyinMain.Slang | douyinCdn.Slang | browser.Slang);
+            framework.Magick | weChatMain.Magick | weChatCdn.Magick | douyinMain.Magick | douyinCdn.Magick | browser.Magick | extraMagick,
+            framework.Vulkan | weChatMain.Vulkan | weChatCdn.Vulkan | douyinMain.Vulkan | douyinCdn.Vulkan | browser.Vulkan | extraVulkan,
+            framework.Slang | weChatMain.Slang | weChatCdn.Slang | douyinMain.Slang | douyinCdn.Slang | browser.Slang | extraSlang,
+            targetBudgets);
 
         string reportPath = Path.Combine(exportRoot, "verification", FileName);
         Directory.CreateDirectory(Path.GetDirectoryName(reportPath)!);
@@ -202,6 +301,7 @@ internal static class WebPackageSizeReport
                         douyinCdn = snapshot.DouyinSubpackageBytes,
                         browserWwwUnique = snapshot.BrowserWwwBytes,
                     },
+                    targets = targetJsonMap,
                     largestEntries = top,
                     containsMagick = snapshot.ContainsMagick,
                     containsVulkan = snapshot.ContainsVulkan,

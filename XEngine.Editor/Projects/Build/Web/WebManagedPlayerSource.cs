@@ -18,15 +18,22 @@ internal static class WebManagedPlayerSource
         string selector = JsonSerializer.Serialize(options.CanvasSelector);
         string defaultSceneGuid = options.DefaultSceneGuid.ToString("D");
         string packagingMode = options.PackagingMode.ToString();
+        MiniGamePlatformDescriptor descriptor = MiniGamePlatformRegistry.Get(options.SubTarget);
         string audioKind = options.SubTarget == WebSubTarget.Browser ? "webaudio" : "inner";
-        string preferredBackend = options.SubTarget == WebSubTarget.Douyin
-            ? "GraphicsBackend.WebGL2"
-            : "GraphicsBackend.Auto";
-        string allowWebGpu = options.SubTarget == WebSubTarget.Douyin ? "false" : "true";
+        string preferredBackend = descriptor.AllowWebGpu
+            ? "GraphicsBackend.Auto"
+            : "GraphicsBackend.WebGL2";
+        string allowWebGpu = descriptor.AllowWebGpu ? "true" : "false";
         string platformKind = options.SubTarget switch
         {
             WebSubTarget.WeChat => "MiniGamePlatformKind.WeChat",
             WebSubTarget.Douyin => "MiniGamePlatformKind.Douyin",
+            WebSubTarget.Alipay => "MiniGamePlatformKind.Alipay",
+            WebSubTarget.Baidu => "MiniGamePlatformKind.Baidu",
+            WebSubTarget.Taobao => "MiniGamePlatformKind.Taobao",
+            WebSubTarget.Kuaishou => "MiniGamePlatformKind.Kuaishou",
+            WebSubTarget.QQ => "MiniGamePlatformKind.QQ",
+            WebSubTarget.WeChatMiniProgram => "MiniGamePlatformKind.WeChatMiniProgram",
             _ => "MiniGamePlatformKind.Browser",
         };
         string packageInstall = options.SubTarget == WebSubTarget.Browser
@@ -40,7 +47,7 @@ internal static class WebManagedPlayerSource
 
             """
             : string.Empty;
-        string miniGameLabel = options.SubTarget == WebSubTarget.Douyin ? "Douyin" : "WeChat";
+        string miniGameLabel = descriptor.DisplayName;
         string forceRegisterCall = miniGame
             ? $"Console.WriteLine(\"[XEngine] {miniGameLabel} C# Main\");\n                    ForceJsExportRegister();\n                    SelfHostFromMain();\n                    "
             : string.Empty;

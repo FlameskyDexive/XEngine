@@ -5,6 +5,8 @@ using System;
 using System.Globalization;
 using System.Text.Json;
 
+using XEngine.Editor.Projects.Build;
+
 namespace XEngine.Editor.Build.Web;
 
 /// <summary>
@@ -76,10 +78,46 @@ internal static class MiniGamePalTemplates
             ? "if (u8[i] === 0xfd) return true;"
             : "return false;";
 
+        string platformPreamble = descriptor.SubTarget switch
+        {
+            WebSubTarget.Alipay => """
+            if (typeof globalThis.window === 'undefined') globalThis.window = globalThis;
+            globalThis.window.self = globalThis.window;
+            """,
+            WebSubTarget.Taobao => """
+            if (typeof globalThis.window === 'undefined') globalThis.window = globalThis;
+            if (typeof $global !== 'undefined') globalThis.self = $global;
+            globalThis.__taobaoRequire = function (urlNoSchema) {
+              var clean = String(urlNoSchema || '').replace(/^\.\//, '').replace(/^\/+/, '');
+              return require('./' + clean);
+            };
+            """,
+            WebSubTarget.Baidu => """
+            if (typeof require === 'function') globalThis.__baiduRequire = require;
+            """,
+            _ => string.Empty,
+        };
+
+        string wasmResolveExpr = descriptor.SubTarget switch
+        {
+            WebSubTarget.WeChat or WebSubTarget.WeChatMiniProgram =>
+                "(typeof WXWebAssembly === 'object' && WXWebAssembly) ? WXWebAssembly : null",
+            WebSubTarget.Douyin =>
+                "(typeof TTWebAssembly === 'object' && TTWebAssembly) ? TTWebAssembly : null",
+            WebSubTarget.QQ =>
+                "(typeof QQWebAssembly === 'object' && QQWebAssembly) ? QQWebAssembly : ((typeof WXWebAssembly === 'object' && WXWebAssembly) ? WXWebAssembly : ((typeof WebAssembly === 'object' && WebAssembly) ? WebAssembly : null))",
+            _ =>
+                $"(typeof {wasmApi} === 'object' && {wasmApi}) ? {wasmApi} : ((typeof WebAssembly === 'object' && WebAssembly) ? WebAssembly : null)",
+        };
+
+        string preferAsyncJsonLiteral = descriptor.SubTarget == WebSubTarget.Taobao ? "true" : "false";
+
         return $$"""
             // XEngine Platform Abstraction Layer (PAL) for {{label}} ({{api}} / {{wasmApi}}).
             // Generated cleanly per platform descriptor; shared boot core calls __xenginePal only.
+            {{platformPreamble}}
             const api = {{api}};
+            const wasmHostApi = {{wasmResolveExpr}};
             const fs = api.getFileSystemManager();
             const userDataPath = (api.env && api.env.USER_DATA_PATH) ? api.env.USER_DATA_PATH : '';
             const MAX_DPR = {{maxDprLiteral}};
@@ -88,6 +126,7 @@ internal static class MiniGamePalTemplates
             const ALLOW_WEBGPU = {{allowWebGpuLiteral}};
             const NEEDS_ANDROID_FIRST_TICK_DELAY = {{needsAndroidDelayLiteral}};
             const NEEDS_IOS_CANVAS_SWAP_FIX = {{needsIosSwapLiteral}};
+            const PREFER_ASYNC_JSON_READ = {{preferAsyncJsonLiteral}};
 
             let cachedSystemInfo = null;
             function readFreshSystemInfo() {
@@ -186,17 +225,22 @@ internal static class MiniGamePalTemplates
               if (/^https?:\/\//i.test(path) || path.indexOf('://') >= 0)
                 throw new Error('{{wasmApi}} path must be package-relative; do not fetch runtime wasm');
               const rel = path.replace(/^\/+/, '');
-              const result = {{wasmApi}}.instantiate(rel, imports || {});
+              const target = (typeof {{wasmApi}} === 'object' && {{wasmApi}}) ? {{wasmApi}} : wasmHostApi;
+              if (!target || typeof target.instantiate !== 'function')
+                throw new Error('{{wasmApi}}.instantiate is unavailable in this container');
+              const result = (typeof {{wasmApi}} === 'object' && {{wasmApi}} && target === {{wasmApi}})
+                ? {{wasmApi}}.instantiate(rel, imports || {})
+                : target.instantiate(rel, imports || {});
               if (result && typeof result.then === 'function')
                 return result;
               return Promise.resolve(result);
             }
 
             function validateWasmBytes(source) {
-              if (typeof source === 'string' && typeof {{wasmApi}} === 'object' && {{wasmApi}} && typeof {{wasmApi}}.validate === 'function')
-                return {{wasmApi}}.validate(source);
-              if (typeof {{wasmApi}} === 'object' && {{wasmApi}} && typeof {{wasmApi}}.validate === 'function') {
-                try { return !!{{wasmApi}}.validate(source); } catch (_) { /* path-only */ }
+              if (typeof source === 'string' && wasmHostApi && typeof wasmHostApi.validate === 'function')
+                return wasmHostApi.validate(source);
+              if (wasmHostApi && typeof wasmHostApi.validate === 'function') {
+                try { return !!wasmHostApi.validate(source); } catch (_) { /* path-only */ }
               }
               let u8 = null;
               try {
@@ -228,6 +272,18 @@ internal static class MiniGamePalTemplates
 
             function readJsonAsync(rel) {
               return new Promise(function (resolve, reject) {
+                if (PREFER_ASYNC_JSON_READ && typeof fs.readFile === 'function') {
+                  fs.readFile({
+                    filePath: rel,
+                    encoding: 'utf8',
+                    success: function (res) {
+                      try { resolve(JSON.parse(res && res.data ? res.data : '{}')); }
+                      catch (parseErr) { reject(parseErr); }
+                    },
+                    fail: reject
+                  });
+                  return;
+                }
                 try {
                   const raw = fs.readFileSync(rel, 'utf8');
                   const text = typeof raw === 'string' ? raw : new TextDecoder('utf-8').decode(raw);
@@ -331,7 +387,7 @@ internal static class MiniGamePalTemplates
               apiName: {{apiNameLiteral}},
               wasmApiName: {{wasmApiNameLiteral}},
               api: api,
-              wasmApi: (typeof {{wasmApi}} === 'object' && {{wasmApi}}) ? {{wasmApi}} : null,
+              wasmApi: wasmHostApi,
               fs: fs,
               userDataPath: userDataPath,
               cdnBaseUrl: {{cdnLiteral}},

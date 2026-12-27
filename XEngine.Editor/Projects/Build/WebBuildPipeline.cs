@@ -149,25 +149,24 @@ public class WebBuildPipeline : BuildPipeline
 
             progress?.Log("[Web] Player sources written to " + layout.RootDirectory, 0.45f);
 
+            MiniGamePlatformDescriptor targetDescriptor = MiniGamePlatformRegistry.Get(profile.SubTarget);
+            IReadOnlyList<MiniGamePlatformDescriptor> activeMiniGameTargets = targetDescriptor.IsMiniGame
+                ? [targetDescriptor]
+                : [MiniGamePlatformRegistry.WeChat, MiniGamePlatformRegistry.Douyin];
+
             if (profile.OutputMode == WebOutputMode.ExportProject)
             {
                 if (stagedAssetPayload != null)
                 {
-                    if (profile.SubTarget != WebSubTarget.Douyin)
+                    for (int i = 0; i < activeMiniGameTargets.Count; i++)
                     {
+                        MiniGamePlatformDescriptor target = activeMiniGameTargets[i];
+                        string targetDir = Path.Combine(layout.RootDirectory, target.OutputDirectoryName);
+                        if (!Directory.Exists(targetDir))
+                            continue;
                         WebAssetPackager.DistributePayload(
                             stagedAssetPayload,
-                            Path.Combine(layout.RootDirectory, "wechat", "cdn"),
-                            Path.Combine(layout.RootDirectory, "cdn-remote"),
-                            profile.AssetDeliveryMode,
-                            profile.CdnBaseUrl,
-                            aliasDisallowedLocalExtensionsToBin: true);
-                    }
-                    if (profile.SubTarget != WebSubTarget.WeChat)
-                    {
-                        WebAssetPackager.DistributePayload(
-                            stagedAssetPayload,
-                            Path.Combine(layout.RootDirectory, "douyin", "cdn"),
+                            Path.Combine(targetDir, "cdn"),
                             Path.Combine(layout.RootDirectory, "cdn-remote"),
                             profile.AssetDeliveryMode,
                             profile.CdnBaseUrl,
@@ -202,52 +201,32 @@ public class WebBuildPipeline : BuildPipeline
             }
 
             WebPublishPlanner.WriteStableFrameworkAliases(framework);
-            string wechatDirectory = Path.Combine(layout.RootDirectory, "wechat");
-            if (Directory.Exists(wechatDirectory) && profile.SubTarget != WebSubTarget.Douyin)
+            for (int i = 0; i < activeMiniGameTargets.Count; i++)
             {
+                MiniGamePlatformDescriptor target = activeMiniGameTargets[i];
+                string targetDir = Path.Combine(layout.RootDirectory, target.OutputDirectoryName);
+                if (!Directory.Exists(targetDir))
+                    continue;
+                MiniGamePlatformKind legacyKind = target.SubTarget == WebSubTarget.Douyin
+                    ? MiniGamePlatformKind.Douyin
+                    : MiniGamePlatformKind.WeChat;
                 MiniGamePackager.Pack(
                     framework,
-                    wechatDirectory,
+                    targetDir,
                     new MiniGamePackOptions(
-                        MiniGamePlatformKind.WeChat,
-                        PreferBrotliOnly: profile.UseBrotliWasmOnly,
+                        legacyKind,
+                        PreferBrotliOnly: profile.UseBrotliWasmOnly || target.PreferBrotliWasmOnly,
                         DeviceOrientation: profile.DeviceOrientation,
                         EnableIOSHighPerformanceMode: profile.EnableIOSHighPerformanceMode,
                         CdnBaseUrl: profile.CdnBaseUrl,
                         DownloadTimeoutMs: profile.DownloadTimeoutMs,
                         MaxDevicePixelRatio: profile.MaxDevicePixelRatio,
-                        Descriptor: MiniGamePlatformRegistry.WeChat));
+                        Descriptor: target));
                 if (stagedAssetPayload != null)
                 {
                     WebAssetPackager.DistributePayload(
                         stagedAssetPayload,
-                        Path.Combine(wechatDirectory, "cdn"),
-                        Path.Combine(layout.RootDirectory, "cdn-remote"),
-                        profile.AssetDeliveryMode,
-                        profile.CdnBaseUrl,
-                        aliasDisallowedLocalExtensionsToBin: true);
-                }
-            }
-            string douyinDirectory = Path.Combine(layout.RootDirectory, "douyin");
-            if (Directory.Exists(douyinDirectory) && profile.SubTarget != WebSubTarget.WeChat)
-            {
-                MiniGamePackager.Pack(
-                    framework,
-                    douyinDirectory,
-                    new MiniGamePackOptions(
-                        MiniGamePlatformKind.Douyin,
-                        PreferBrotliOnly: profile.UseBrotliWasmOnly,
-                        DeviceOrientation: profile.DeviceOrientation,
-                        EnableIOSHighPerformanceMode: profile.EnableIOSHighPerformanceMode,
-                        CdnBaseUrl: profile.CdnBaseUrl,
-                        DownloadTimeoutMs: profile.DownloadTimeoutMs,
-                        MaxDevicePixelRatio: profile.MaxDevicePixelRatio,
-                        Descriptor: MiniGamePlatformRegistry.Douyin));
-                if (stagedAssetPayload != null)
-                {
-                    WebAssetPackager.DistributePayload(
-                        stagedAssetPayload,
-                        Path.Combine(douyinDirectory, "cdn"),
+                        Path.Combine(targetDir, "cdn"),
                         Path.Combine(layout.RootDirectory, "cdn-remote"),
                         profile.AssetDeliveryMode,
                         profile.CdnBaseUrl,
@@ -263,10 +242,11 @@ public class WebBuildPipeline : BuildPipeline
                     WebAssetDeliveryMode.SubpackageOnly,
                     profile.CdnBaseUrl);
             }
-            if (profile.SubTarget == WebSubTarget.WeChat)
-                WasmBinaryAuditor.AuditMiniGameAndWrite(layout.RootDirectory, wechatDirectory, WebSubTarget.WeChat);
-            else if (profile.SubTarget == WebSubTarget.Douyin)
-                WasmBinaryAuditor.AuditMiniGameAndWrite(layout.RootDirectory, douyinDirectory, WebSubTarget.Douyin);
+            if (targetDescriptor.IsMiniGame)
+            {
+                string targetDir = Path.Combine(layout.RootDirectory, targetDescriptor.OutputDirectoryName);
+                WasmBinaryAuditor.AuditMiniGameAndWrite(layout.RootDirectory, targetDir, profile.SubTarget);
+            }
             WebPackageSizeSnapshot size = WebPublishPlanner.WriteSizeReport(layout.RootDirectory, framework);
             string sizeReport = Path.Combine(layout.RootDirectory, "verification", WebPublishPlanner.SizeReportFileName);
             size.Enforce(sizeReport);
@@ -318,6 +298,9 @@ public class WebBuildPipeline : BuildPipeline
             return await LaunchWeChatAsync(outputRoot, request.Progress, cancellation).ConfigureAwait(false);
         if (profile.SubTarget == WebSubTarget.Douyin)
             return await LaunchDouyinAsync(outputRoot, request.Progress, cancellation).ConfigureAwait(false);
+        MiniGamePlatformDescriptor launchDescriptor = MiniGamePlatformRegistry.Get(profile.SubTarget);
+        if (launchDescriptor.IsMiniGame)
+            return await LaunchGenericMiniGameAsync(outputRoot, launchDescriptor, request.Progress, cancellation).ConfigureAwait(false);
         return await LaunchBrowserAsync(outputRoot, request.Settings, request.Progress, cancellation).ConfigureAwait(false);
     }
 
@@ -374,6 +357,34 @@ public class WebBuildPipeline : BuildPipeline
         return exitCode == 0
             ? BuildLaunchResult.Succeeded("Opened Douyin DevTools: " + douyinDir, output)
             : BuildLaunchResult.Failed($"Douyin DevTools CLI exited with code {exitCode}.", output);
+    }
+
+    private async Task<BuildLaunchResult> LaunchGenericMiniGameAsync(
+        string outputRoot,
+        MiniGamePlatformDescriptor descriptor,
+        BuildProgress? progress,
+        CancellationToken cancellation)
+    {
+        string targetDir = Path.Combine(outputRoot, descriptor.OutputDirectoryName);
+        if (!Directory.Exists(targetDir))
+            return BuildLaunchResult.Failed($"{descriptor.DisplayName} package directory was not found: {targetDir}");
+
+        string? cli = descriptor.SubTarget == WebSubTarget.WeChatMiniProgram
+            ? (WeChatCliLocator ?? (() => WebToolchainLocator.LocateWeChatCli()))()
+            : WebToolchainLocator.LocateCliForPlatform(descriptor.SubTarget);
+        if (string.IsNullOrWhiteSpace(cli))
+        {
+            return BuildLaunchResult.Failed(
+                $"{descriptor.DisplayName} DevTools CLI not found. Import '{targetDir}' manually in {descriptor.DisplayName} Developer Tools.");
+        }
+
+        progress?.Log($"[Web] Opening {descriptor.DisplayName} DevTools for '{targetDir}'...", 0.96f);
+        Func<string, string[], CancellationToken, Task<(int ExitCode, string Output)>> runner =
+            LaunchCommandRunner ?? RunExternalCommandAsync;
+        (int exitCode, string output) = await runner(cli, ["open", "--project", targetDir], cancellation).ConfigureAwait(false);
+        return exitCode == 0
+            ? BuildLaunchResult.Succeeded($"Opened {descriptor.DisplayName} DevTools: {targetDir}", output)
+            : BuildLaunchResult.Failed($"{descriptor.DisplayName} DevTools CLI exited with code {exitCode}.", output);
     }
 
     private async Task<BuildLaunchResult> LaunchBrowserAsync(
@@ -524,7 +535,8 @@ public class WebBuildPipeline : BuildPipeline
         string productName = ResolveProductName();
         string runtimeProject = WebPlayerProjectGenerator.FindRuntimeProject(
             Path.GetDirectoryName(typeof(EngineObject).Assembly.Location) ?? Directory.GetCurrentDirectory());
-        bool simd = profile.SubTarget == WebSubTarget.Douyin ? false : profile.WasmEnableSIMD;
+        MiniGamePlatformDescriptor descriptor = MiniGamePlatformRegistry.Get(profile.SubTarget);
+        bool simd = descriptor.ResolveEffectiveSimd(profile.WasmEnableSIMD);
         return new WebPlayerProjectOptions
         {
             ProjectName = productName,
@@ -542,6 +554,7 @@ public class WebBuildPipeline : BuildPipeline
             PackagingMode = packagingMode,
             WeChatAppId = profile.WeChatAppId,
             DouyinAppId = profile.DouyinAppId,
+            PlatformAppId = profile.PlatformAppId,
             DeviceOrientation = profile.DeviceOrientation,
             EnableIOSHighPerformanceMode = profile.EnableIOSHighPerformanceMode,
             CdnBaseUrl = profile.CdnBaseUrl,
