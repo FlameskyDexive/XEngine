@@ -1144,6 +1144,32 @@ public class Mesh : EngineObject, ISerializable
     internal void AssignUiPageStreams(Float3[] verts, Float2[] uvs, Float2[]? uv2, Color32[] colors, uint[] indices)
         => AssignStreams(verts, uvs, uv2, colors, indices);
 
+    /// <summary>
+    /// Assigns dynamic procedural geometry streams (e.g., weapon/ribbon trails) by reference with
+    /// precomputed bounds so steady-state rebuilds avoid redundant array copies and extra bounds loops.
+    /// </summary>
+    internal void AssignDynamicStreams(Float3[] verts, Float2[] uvs, Color[] cols, uint[] inds, AABB computedBounds)
+    {
+        EnsureNotDisposed();
+        if (!isWritable) return;
+        indexFormat = IndexFormat.UInt32;
+        meshTopology = Topology.Triangles;
+        vertices = verts;
+        normals = null;
+        tangents = null;
+        colors = cols;
+        colors32 = null;
+        uv = uvs;
+        uv2 = null;
+        uv3 = null;
+        uv4 = null;
+        indices = inds;
+        boneIndices = null;
+        boneWeights = null;
+        bounds = computedBounds;
+        changed = true;
+    }
+
     internal void MarkGeometryChanged()
     {
         EnsureNotDisposed();
