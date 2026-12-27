@@ -68,6 +68,13 @@ public readonly struct RenderableSortKey
     public readonly int MaskSortBias;
     public readonly bool UseGroupSortPosition;
     public readonly Float3 GroupSortPosition;
+    /// <summary>
+    /// Unity-compatible camera distance bias for transparent sorting: lower (more negative) values
+    /// sort closer to the camera so the renderable draws later (on top), while positive values push
+    /// it further away (behind). Added directly to linear camera distance / axis depth so large
+    /// negative values (e.g. -500) never wrap around past the camera plane.
+    /// </summary>
+    public readonly float SortingFudge;
 
     public RenderableSortKey(
         bool hasSorting,
@@ -78,7 +85,8 @@ public readonly struct RenderableSortKey
         int localSortingOrder = 0,
         int maskSortBias = 0,
         bool useGroupSortPosition = false,
-        Float3 groupSortPosition = default)
+        Float3 groupSortPosition = default,
+        float sortingFudge = 0f)
     {
         HasSorting = hasSorting;
         SortingLayerOrder = sortingLayerOrder;
@@ -89,6 +97,7 @@ public readonly struct RenderableSortKey
         MaskSortBias = maskSortBias;
         UseGroupSortPosition = useGroupSortPosition;
         GroupSortPosition = groupSortPosition;
+        SortingFudge = sortingFudge;
     }
 
     public static RenderableSortKey None => default;
@@ -101,7 +110,8 @@ public readonly struct RenderableSortKey
         int localSortingOrder = 0,
         int maskSortBias = 0,
         bool useGroupSortPosition = false,
-        Float3 groupSortPosition = default) =>
+        Float3 groupSortPosition = default,
+        float sortingFudge = 0f) =>
         new(
             hasSorting: true,
             sortingLayerOrder: sortingLayerOrder,
@@ -111,7 +121,23 @@ public readonly struct RenderableSortKey
             localSortingOrder: localSortingOrder,
             maskSortBias: maskSortBias,
             useGroupSortPosition: useGroupSortPosition,
-            groupSortPosition: groupSortPosition);
+            groupSortPosition: groupSortPosition,
+            sortingFudge: sortingFudge);
+
+    public RenderableSortKey WithSortingFudge(float sortingFudge) =>
+        sortingFudge == SortingFudge
+            ? this
+            : new(
+                hasSorting: HasSorting,
+                sortingLayerOrder: SortingLayerOrder,
+                sortingOrder: SortingOrder,
+                sortingGroupId: SortingGroupId,
+                localSortingLayerOrder: LocalSortingLayerOrder,
+                localSortingOrder: LocalSortingOrder,
+                maskSortBias: MaskSortBias,
+                useGroupSortPosition: UseGroupSortPosition,
+                groupSortPosition: GroupSortPosition,
+                sortingFudge: sortingFudge);
 }
 
 /// <summary>

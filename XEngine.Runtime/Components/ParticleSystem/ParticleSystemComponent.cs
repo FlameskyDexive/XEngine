@@ -425,14 +425,11 @@ public class ParticleSystemComponent : MonoBehaviour
         if (_propertyBlock != null && !_propertyBlock.IsEmpty)
             _properties.ApplyOverride(_propertyBlock);
 
-        // Reuse the component-owned instanced proxy. SortingFudge: bias the sort position
-        // toward the camera so overlapping transparents draw in a stable, authored order.
-        Float3 toCamera = camera.Transform.Position - Transform.Position;
-        float toCameraLength = Float3.Length(toCamera);
+        // Reuse the component-owned instanced proxy. Pass SortingFudge directly on the sort key
+        // so RenderPipeline biases linear camera distance without wrapping past the camera plane.
         Float3 sortPosition = Transform.Position;
-        if (SortingFudge != 0f && toCameraLength > 0.001f)
-            sortPosition += toCamera * (SortingFudge / toCameraLength);
-        RenderableSortKey sortKey = SpriteSorting.ResolveSortKey(this, SortingLayer, SortingOrder);
+        RenderableSortKey sortKey = SpriteSorting.ResolveSortKey(this, SortingLayer, SortingOrder)
+            .WithSortingFudge(SortingFudge);
         int remaining = _particles.Count;
         int offset = 0;
         int batchIndex = 0;

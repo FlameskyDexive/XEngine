@@ -894,18 +894,29 @@ public abstract class RenderPipeline : EngineObject
             switch (effectiveMode)
             {
                 case Camera.TransparencySortMode.Orthographic:
-                    primary = Float3.Dot(sortPos - cameraPosition, cameraForward);
-                    localPrimary = sortKey.UseGroupSortPosition ? Float3.Dot(ownPos - cameraPosition, cameraForward) : primary;
+                    float orthoDepth = Float3.Dot(sortPos - cameraPosition, cameraForward);
+                    primary = orthoDepth + sortKey.SortingFudge;
+                    localPrimary = (sortKey.UseGroupSortPosition ? Float3.Dot(ownPos - cameraPosition, cameraForward) : orthoDepth) + sortKey.SortingFudge;
                     secondary = distSq;
                     break;
                 case Camera.TransparencySortMode.CustomAxis:
-                    primary = Float3.Dot(sortPos, customSortAxis);
-                    localPrimary = sortKey.UseGroupSortPosition ? Float3.Dot(ownPos, customSortAxis) : primary;
+                    float axisDepth = Float3.Dot(sortPos, customSortAxis);
+                    primary = axisDepth + sortKey.SortingFudge;
+                    localPrimary = (sortKey.UseGroupSortPosition ? Float3.Dot(ownPos, customSortAxis) : axisDepth) + sortKey.SortingFudge;
                     secondary = distSq;
                     break;
                 default:
-                    primary = distSq;
-                    localPrimary = sortKey.UseGroupSortPosition ? Float3.DistanceSquared(ownPos, cameraPosition) : primary;
+                    if (mode == SortMode.BackToFront)
+                    {
+                        float dist = MathF.Sqrt(distSq);
+                        primary = dist + sortKey.SortingFudge;
+                        localPrimary = (sortKey.UseGroupSortPosition ? MathF.Sqrt(Float3.DistanceSquared(ownPos, cameraPosition)) : dist) + sortKey.SortingFudge;
+                    }
+                    else
+                    {
+                        primary = distSq;
+                        localPrimary = sortKey.UseGroupSortPosition ? Float3.DistanceSquared(ownPos, cameraPosition) : primary;
+                    }
                     secondary = 0f;
                     break;
             }
