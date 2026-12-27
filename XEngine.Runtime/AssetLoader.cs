@@ -12,9 +12,8 @@ namespace XEngine.Runtime;
 /// Deserializes assets off the main/render thread on desktop,
 /// so a scene can appear immediately while its meshes/textures stream in.
 ///
-/// <para>On WASM there is no worker thread (<c>WasmEnableThreads=false</c>). Requests stay in the
-/// same queues and <see cref="Tick"/> drains them with a per-frame time budget. Blocking wait on
-/// the rAF thread is forbidden.</para>
+/// <para>On WASM and mobile players with background loading disabled, requests stay in the
+/// same queues and <see cref="Tick"/> drains them with a per-frame time budget.</para>
 ///
 /// <para>One shared set de-duplicates blocking, awaited and speculative loads. On backends
 /// that support concurrent reads, a second worker handles new awaited requests so a long
@@ -86,15 +85,26 @@ public static class AssetLoader
     [ThreadStatic] private static bool _isLoaderThread;
 #endif
 
-
-
     [ThreadStatic] internal static bool IsStreaming;
 
-    internal static bool UsesBackgroundThread =>
 #if XENGINE_WEB
-        false;
+    internal static bool UsesBackgroundThread => false;
 #else
-        true;
+    private static volatile bool _useBackgroundThread = true;
+    internal static bool UsesBackgroundThread => _useBackgroundThread;
+
+    // Startup setting only. Changing consumers mid-load could strand worker permits
+    // or leave a queued blocking request without a thread to wake it.
+    internal static void ConfigureBackgroundLoading(bool enabled)
+    {
+        lock (_lock)
+        {
+            if (_useBackgroundThread == enabled) return;
+            if (_running || _queued.Count != 0)
+                throw new InvalidOperationException("Configure asset threads before loading assets.");
+            _useBackgroundThread = enabled;
+        }
+    }
 #endif
 
     internal static bool IsPending(Guid id)
@@ -102,7 +112,7 @@ public static class AssetLoader
         lock (_lock) return _queued.Contains(id);
     }
 
-    /// <summary>Queue a non-blocking background load. No-op if already cached/queued/in-flight.</summary>
+    /// <summary>Queue a non-blocking load. No-op if already cached/queued/in-flight.</summary>
     public static void Request(Guid id) => Request(id, awaited: false);
 
     // Explicitly awaited assets must drain before speculative dependencies. They still
@@ -114,6 +124,7 @@ public static class AssetLoader
         bool parallel = UsesBackgroundThread && awaited && AssetDatabase.Current?.CanStreamConcurrently == true;
         if (!TryEnqueue(id, awaited, parallel)) return;
 #if !XENGINE_WEB
+        if (!UsesBackgroundThread) return;
         EnsureStarted(parallel);
         (parallel ? _demandSignal : _signal).Release();
 #endif
@@ -142,6 +153,7 @@ public static class AssetLoader
 #if XENGINE_WEB
         return LoadNow(id);
 #else
+        if (!UsesBackgroundThread) return LoadNow(id);
         // Re-entrant from the loader thread (a deserialize asked to block on a dependency):
         // load inline on this thread. Enqueueing would wait on the only thread that drains.
         if (_isLoaderThread)
@@ -181,17 +193,13 @@ public static class AssetLoader
     }
 
     /// <summary>
-    /// Admit a bounded set of dependencies to the worker queue. WASM also drains queued
-    /// loads here until the millisecond budget is exhausted.
+    /// Admit a bounded set of dependencies. Without workers, drain queued loads
+    /// here until the millisecond budget is exhausted.
     /// </summary>
     public static void Tick(int budgetMilliseconds = DefaultFrameBudgetMilliseconds)
     {
         AdmitDependencies();
-#if XENGINE_WEB
-        Drain(budgetMilliseconds);
-#else
-        _ = budgetMilliseconds;
-#endif
+        if (!UsesBackgroundThread) Drain(budgetMilliseconds);
     }
 
 #if !XENGINE_WEB
@@ -233,7 +241,6 @@ public static class AssetLoader
     }
 #endif
 
-#if XENGINE_WEB
     private static void Drain(int budgetMilliseconds)
     {
         int budget = Math.Max(0, budgetMilliseconds);
@@ -246,7 +253,6 @@ public static class AssetLoader
                 break;
         }
     }
-#endif
 
     private static bool TryEnqueue(Guid id, bool awaited, bool parallel)
     {

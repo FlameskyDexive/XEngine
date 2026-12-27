@@ -2127,6 +2127,7 @@ internal static partial class AndroidPlayerProjectGenerator
                     _assetVfs.MountProvider("Cache", new DirectoryAssetStreamProvider(cachePath), ownsProvider: true);
                     _assetVfs.MountProvider("NoBackup", new DirectoryAssetStreamProvider(noBackupPath), ownsProvider: true);
 
+                    PlayerSettingsLoader.ApplyAssetConfig(_assetProvider);
                     {{backendInitialization}}
                     DeferBundleTextureVariantVerification(
                         source, packagedAssets, {{(mode == "AssetBundle" ? "bundlePackageRoots" : "Array.Empty<string>()")}},

@@ -6,18 +6,19 @@ using XEngine.Runtime;
 namespace XEngine.Editor.Projects.Settings;
 
 /// <summary>
-/// Asset pipeline settings. Controls whether assets stream in on a background thread
-/// (default) or load synchronously on demand.
+/// Asset pipeline settings for streaming and player loading threads.
 /// </summary>
 [ProjectSettings("Assets", EditorIcons.Cubes, order: 30)]
 public class AssetSettings : ProjectSettingsBase
 {
     /// <summary>
-    /// When true, <see cref="AssetRef{T}"/> resolves on a background thread: scenes appear
+    /// When true, <see cref="AssetRef{T}"/> resolves asynchronously: scenes appear
     /// immediately and meshes/textures pop in as they finish loading. When false, asset
     /// access blocks until the asset is fully loaded (legacy behavior).
     /// </summary>
     public bool AsyncAssetLoading = true;
+    /// <summary>Use background workers on Android, iOS and HarmonyOS. Web always loads on the frame loop.</summary>
+    public bool MobileBackgroundLoading = true;
     /// <summary>Build collector-owned bundles and use their backend during Editor Play.</summary>
     public bool EditorSimulateAssetBundles;
 
@@ -29,6 +30,7 @@ public class AssetSettings : ProjectSettingsBase
     public override void ResetToDefaults()
     {
         AsyncAssetLoading = true;
+        MobileBackgroundLoading = true;
         EditorSimulateAssetBundles = false;
     }
 
@@ -39,6 +41,9 @@ public class AssetSettings : ProjectSettingsBase
         Origami.Checkbox(paper, "assets_async", AsyncAssetLoading,
                 v => { AsyncAssetLoading = v; AssetLoadingConfig.AsyncEnabled = v; EditorRegistries.SaveSettings(); })
             .LabelRight(XEngine.Rosetta.Loc.Get("settings.assets.async_loading")).Show();
+        Origami.Checkbox(paper, "assets_mobile_background", MobileBackgroundLoading,
+                v => { MobileBackgroundLoading = v; EditorRegistries.SaveSettings(); })
+            .LabelRight(XEngine.Rosetta.Loc.Get("settings.assets.mobile_background")).Show();
         Origami.Checkbox(paper, "assets_bundle_simulate", EditorSimulateAssetBundles,
                 v => { EditorSimulateAssetBundles = v; EditorRegistries.SaveSettings(); })
             .LabelRight(XEngine.Rosetta.Loc.Get("settings.assets.bundle_simulate")).Show();

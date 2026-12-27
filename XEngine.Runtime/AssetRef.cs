@@ -51,7 +51,7 @@ public struct AssetRef<T> : IAssetRef, ISerializable where T : EngineObject
     /// <para>
     /// When async asset loading is enabled (<see cref="AssetLoadingConfig.AsyncEnabled"/>),
     /// this is non-blocking: it returns the cached instance if available, otherwise it queues
-    /// a background load and returns <c>null</c> for now. Callers MUST handle a transient null
+    /// a load and returns <c>null</c> for now. Callers MUST handle a transient null
     /// (the asset will stream in over subsequent frames). Use <see cref="EnsureLoaded"/> when an
     /// immediate value is required. When async loading is disabled, this blocks and loads
     /// synchronously (legacy behavior).

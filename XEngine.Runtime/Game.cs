@@ -726,7 +726,7 @@ public abstract class Game
             // Pump the AssetBundles async-operation scheduler once per frame. Cheap when no packages are
             // active (early-out on empty queue); drives bundle/asset/manifest/download ops when there are.
             using (s_bundles.Auto()) XAssets.Tick();
-            // WASM has no AssetLoader worker thread; drain queued loads with a per-frame budget.
+            // Without asset workers this is the frame's budgeted loading pass.
             using (s_streaming.Auto()) AssetLoader.Tick();
             using (s_upload.Auto()) TextureUpload.Tick();
             using (s_scenes.Auto()) SceneLoadOperation.Tick(simulationStart);

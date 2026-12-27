@@ -906,6 +906,7 @@
   "menu.edit.select_all": "Zaznacz wszystko",
   "menu.edit.step": "Krok",
   "settings.assets.async_loading": "Asynchroniczne ładowanie zasobów",
+  "settings.assets.mobile_background": "Wczytuj zasoby w wątkach tła na urządzeniach mobilnych",
   "settings.assets.bundle_simulate": "AssetBundle EditorSimulate (tylko zasoby kolektora)",
   "settings.assets.loading": "Ładowanie",
   "settings.audio.global_volume": "Głośność globalna",

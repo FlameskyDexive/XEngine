@@ -764,6 +764,7 @@ internal static class AndroidNativeAotManagedPlayerSource
                         _assetVfs.MountProvider("Cache", new DirectoryAssetStreamProvider(cacheDir), ownsProvider: true);
                         _assetVfs.MountProvider("NoBackup", new DirectoryAssetStreamProvider(noBackupDir), ownsProvider: true);
 
+                        PlayerSettingsLoader.ApplyAssetConfig(_assetProvider);
                         const AssetPackagingMode mode = AssetPackagingMode.{{packagingMode}};
                         if (mode == AssetPackagingMode.AssetBundle)
                         {

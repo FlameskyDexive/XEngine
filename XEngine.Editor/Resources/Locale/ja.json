@@ -906,6 +906,7 @@
   "menu.edit.select_all": "すべて選択",
   "menu.edit.step": "ステップ",
   "settings.assets.async_loading": "非同期アセット読み込み",
+  "settings.assets.mobile_background": "モバイルでバックグラウンドスレッドを使ってアセットを読み込む",
   "settings.assets.bundle_simulate": "AssetBundle EditorSimulate（コレクター対象のみ）",
   "settings.assets.loading": "読み込み",
   "settings.audio.global_volume": "グローバル音量",

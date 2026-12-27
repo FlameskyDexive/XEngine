@@ -906,6 +906,7 @@
   "menu.edit.select_all": "Tümünü Seç",
   "menu.edit.step": "Adım",
   "settings.assets.async_loading": "Eşzamansız Varlık Yükleme",
+  "settings.assets.mobile_background": "Mobil cihazlarda varlıkları arka plan iş parçacıklarında yükle",
   "settings.assets.bundle_simulate": "AssetBundle EditorSimulate (yalnızca toplayıcı varlıkları)",
   "settings.assets.loading": "Yükleme",
   "settings.audio.global_volume": "Genel Ses Düzeyi",

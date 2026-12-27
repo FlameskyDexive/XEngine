@@ -906,6 +906,7 @@
   "menu.edit.select_all": "Alle auswählen",
   "menu.edit.step": "Einzelschritt",
   "settings.assets.async_loading": "Asynchrones Asset-Laden",
+  "settings.assets.mobile_background": "Assets auf Mobilgeräten in Hintergrundthreads laden",
   "settings.assets.bundle_simulate": "AssetBundle EditorSimulate (nur Collector-Assets)",
   "settings.assets.loading": "Laden",
   "settings.audio.global_volume": "Gesamtlautstärke",

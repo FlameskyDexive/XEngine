@@ -529,9 +529,7 @@ public sealed class BrowserPlatformHost : IDisposable
             else if (dt > MaxDeltaTime)
                 dt = MaxDeltaTime;
 
-            // Drain single-threaded WASM asset loads within frame budget before scene update.
-            AssetLoader.Tick(AssetLoader.DefaultFrameBudgetMilliseconds);
-
+            // Window.NotifyFrame drives Game's single budgeted asset pass.
             long tickStart = _perfLogEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             bool frameBegun = false;
             try

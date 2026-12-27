@@ -125,7 +125,7 @@ public static class AssetDatabase
         ArgumentNullException.ThrowIfNull(decode);
         cancellationToken.ThrowIfCancellationRequested();
 #if !XENGINE_WEB
-        if (XTaskLoopHelper.IsInitialized)
+        if (AssetLoader.UsesBackgroundThread && XTaskLoopHelper.IsInitialized)
         {
             await XTask.SwitchToThreadPool();
             TResult result;

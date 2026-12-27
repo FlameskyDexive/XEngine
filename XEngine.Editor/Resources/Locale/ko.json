@@ -906,6 +906,7 @@
   "menu.edit.select_all": "모두 선택",
   "menu.edit.step": "한 단계",
   "settings.assets.async_loading": "비동기 에셋 로딩",
+  "settings.assets.mobile_background": "모바일에서 백그라운드 스레드로 에셋 로드",
   "settings.assets.bundle_simulate": "AssetBundle EditorSimulate (수집기 에셋만)",
   "settings.assets.loading": "로딩",
   "settings.audio.global_volume": "전역 볼륨",

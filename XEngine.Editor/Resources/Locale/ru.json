@@ -906,6 +906,7 @@
   "menu.edit.select_all": "Выбрать все",
   "menu.edit.step": "Шаг",
   "settings.assets.async_loading": "Асинхронная загрузка ресурсов",
+  "settings.assets.mobile_background": "Загружать ресурсы в фоновых потоках на мобильных устройствах",
   "settings.assets.bundle_simulate": "AssetBundle EditorSimulate (только ресурсы сборщика)",
   "settings.assets.loading": "Загрузка",
   "settings.audio.global_volume": "Общая громкость",

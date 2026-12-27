@@ -4,11 +4,11 @@
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Global toggle for asynchronous (background-threaded) asset loading.
+/// Global settings for asynchronous asset loading.
 /// <para>
 /// When <see cref="AsyncEnabled"/> is true, <see cref="AssetRef{T}.Res"/> resolves
-/// non-blocking: it returns the cached instance if present, otherwise queues a load on
-/// the <see cref="AssetLoader"/> background thread and returns null until the asset
+/// non-blocking: it returns the cached instance if present, otherwise queues a load
+/// with <see cref="AssetLoader"/> and returns null until the asset
 /// streams in. When false, <c>.Res</c> blocks and loads synchronously (legacy behavior).
 /// </para>
 /// <para>
@@ -18,7 +18,7 @@ namespace XEngine.Runtime;
 /// </summary>
 public static class AssetLoadingConfig
 {
-    /// <summary>Whether asset resolution streams on a background thread (true) or blocks (false).</summary>
+    /// <summary>Whether asset resolution streams asynchronously (true) or blocks (false).</summary>
     public static volatile bool AsyncEnabled = true;
 
     /// <summary>Discover referenced render, animation and audio resources during streaming.</summary>

@@ -985,6 +985,7 @@
   "menu.edit.select_all": "全选",
   "menu.edit.step": "单步执行",
   "settings.assets.async_loading": "异步资源加载",
+  "settings.assets.mobile_background": "移动端后台线程加载资源",
   "settings.assets.bundle_simulate": "AssetBundle 编辑器模拟（仅收集器资源）",
   "settings.assets.loading": "加载",
   "settings.audio.global_volume": "全局音量",

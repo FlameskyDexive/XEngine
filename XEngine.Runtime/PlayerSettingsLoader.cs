@@ -161,7 +161,16 @@ public static class PlayerSettingsLoader
             // Default ON if the key is absent.
             bool async = !settings.TryGet("AsyncAssetLoading", out var a) || a!.BoolValue;
             AssetLoadingConfig.AsyncEnabled = async;
-            Debug.Log($"[PlayerSettings] Async asset loading: {async}.");
+#if !XENGINE_WEB
+            AssetLoader.ConfigureBackgroundLoading(Application.RuntimePlatform switch
+            {
+                ApplicationRuntimePlatform.Browser => false,
+                ApplicationRuntimePlatform.Android or ApplicationRuntimePlatform.iOS or ApplicationRuntimePlatform.HarmonyOS
+                    => !settings.TryGet("MobileBackgroundLoading", out var workers) || workers!.BoolValue,
+                _ => true,
+            });
+#endif
+            Debug.Log($"[PlayerSettings] Async asset loading: {async}, background loading: {AssetLoader.UsesBackgroundThread}.");
         }
         catch (Exception ex) { Debug.LogWarning($"[PlayerSettings] Failed to apply asset config: {ex.Message}"); }
     }

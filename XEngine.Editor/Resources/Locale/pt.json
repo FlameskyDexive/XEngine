@@ -906,6 +906,7 @@
   "menu.edit.select_all": "Selecionar tudo",
   "menu.edit.step": "Passo",
   "settings.assets.async_loading": "Carregamento assíncrono de assets",
+  "settings.assets.mobile_background": "Carregar recursos em threads em segundo plano em dispositivos móveis",
   "settings.assets.bundle_simulate": "AssetBundle EditorSimulate (somente assets do coletor)",
   "settings.assets.loading": "Carregamento",
   "settings.audio.global_volume": "Volume global",

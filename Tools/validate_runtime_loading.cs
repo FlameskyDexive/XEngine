@@ -99,6 +99,71 @@ static void CheckAwaitedAssets()
     }
 }
 
+static void CheckLoadingThreads()
+{
+    var original = Application.RuntimePlatform;
+    int main = Environment.CurrentManagedThreadId;
+    void Apply(ApplicationRuntimePlatform target, bool? workers)
+    {
+        Application.ConfigureRuntimePlatform(target);
+        var settings = EchoObject.NewCompound();
+        settings["AsyncAssetLoading"] = new EchoObject(true);
+        if (workers.HasValue) settings["MobileBackgroundLoading"] = new EchoObject(workers.Value);
+        byte[] yaml = System.Text.Encoding.UTF8.GetBytes(settings.WriteToYaml());
+        using var provider = new CallbackAssetStreamProvider("settings",
+            path => path == "Settings/Assets.yaml" ? new MemoryStream(yaml) : null, (_, _) => []);
+        PlayerSettingsLoader.ApplyAssetConfig(provider);
+    }
+
+    try
+    {
+        Apply(ApplicationRuntimePlatform.Browser, true);
+        Check(!AssetLoader.UsesBackgroundThread, "Web must ignore the mobile worker flag");
+        Apply(ApplicationRuntimePlatform.MacOS, false);
+        Check(AssetLoader.UsesBackgroundThread, "mobile switch must not affect desktop");
+        foreach (var platform in new[] { ApplicationRuntimePlatform.iOS, ApplicationRuntimePlatform.HarmonyOS,
+            ApplicationRuntimePlatform.Android })
+        {
+            Apply(platform, false);
+            Check(!AssetLoader.UsesBackgroundThread && AssetLoadingConfig.AsyncEnabled, "async without workers");
+            Apply(platform, null);
+            Check(AssetLoader.UsesBackgroundThread, "legacy mobile settings must retain workers");
+        }
+
+        Apply(ApplicationRuntimePlatform.Android, false);
+        var reads = new List<Guid>();
+        AssetDatabase.Current = new ConcurrentBackend(id =>
+        {
+            Check(Environment.CurrentManagedThreadId == main, "asset left the game thread");
+            reads.Add(id);
+        });
+        Guid first = Guid.NewGuid(), demand = Guid.NewGuid(), blocking = Guid.NewGuid();
+        AssetLoader.Request(first);
+        var pending = AssetDatabase.LoadAsync<EngineObject>(demand);
+        Check(!pending.IsCompleted && reads.Count == 0, "single-thread request must yield");
+        AssetLoader.Tick(0);
+        XTaskLoopHelper.Tick(FrameTiming.Update);
+        Check(pending.IsCompleted && pending.GetAwaiter().GetResult().AssetID == demand &&
+            reads.Count == 1 && AssetLoader.IsPending(first), "one prioritized request in the frame budget");
+        AssetLoader.Request(blocking);
+        Check(AssetLoader.LoadBlocking(blocking)?.AssetID == blocking, "blocking join on game thread");
+        AssetLoader.Tick();
+        Check(reads.Count == 3 && reads[2] == first && !AssetLoader.IsPending(blocking), "no duplicate load");
+        var decode = AssetDatabase.DecodeAsync(0, static _ => Environment.CurrentManagedThreadId);
+        Check(decode.IsCompleted && decode.GetAwaiter().GetResult() == main, "inline decode");
+        int reader = 0;
+        var scene = AssetBackendBase.RunSceneReader(() => { reader = Environment.CurrentManagedThreadId; return null; });
+        Check(scene.IsCompletedSuccessfully && reader == main, "inline scene read");
+        Console.WriteLine("Web and mobile loading policy, frame budget, blocking joins and inline decoding passed.");
+    }
+    finally
+    {
+        AssetLoader.Stop();
+        AssetDatabase.Current = null;
+        Apply(original, true);
+    }
+}
+
 static void CheckAsyncInstantiation(TestBackend backend)
 {
     static async Task<GameObject[]> AwaitCopies(AsyncInstantiateOperation<GameObject> operation) => await operation;
@@ -487,6 +552,7 @@ CheckScheduler();
 CheckBinaryReader();
 CheckConcurrentLoads();
 CheckAwaitedAssets();
+CheckLoadingThreads();
 var backend = new TestBackend();
 AssetDatabase.Current = backend;
 AssetLoadingConfig.SceneLoadStepsPerFrame = 1;

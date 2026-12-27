@@ -985,6 +985,7 @@
   "menu.edit.select_all": "Select All",
   "menu.edit.step": "Step",
   "settings.assets.async_loading": "Async Asset Loading",
+  "settings.assets.mobile_background": "Load assets on background threads on mobile",
   "settings.assets.bundle_simulate": "AssetBundle EditorSimulate (collector assets only)",
   "settings.assets.loading": "Loading",
   "settings.audio.global_volume": "Global Volume",
