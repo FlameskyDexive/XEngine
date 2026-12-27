@@ -40,11 +40,12 @@ internal static class WebManagedPlayerSource
 
             """
             : string.Empty;
+        string miniGameLabel = options.SubTarget == WebSubTarget.Douyin ? "Douyin" : "WeChat";
         string forceRegisterCall = miniGame
-            ? "Console.WriteLine(\"[XEngine] WeChat C# Main\");\n                    ForceJsExportRegister();\n                    SelfHostFromMain();\n                    "
+            ? $"Console.WriteLine(\"[XEngine] {miniGameLabel} C# Main\");\n                    ForceJsExportRegister();\n                    SelfHostFromMain();\n                    "
             : string.Empty;
         string forceRegisterMethods = miniGame
-            ? """
+            ? $$"""
                 [JSImport("log", "xengine")]
                 private static partial void HostLog(string message);
 
@@ -52,7 +53,7 @@ internal static class WebManagedPlayerSource
                 {
                     void Trace(string message)
                     {
-                        string line = "[XEngine] WeChat C# " + message;
+                        string line = "[XEngine] {{miniGameLabel}} C# " + message;
                         Console.WriteLine(line);
                         try { HostLog(message); } catch { }
                     }

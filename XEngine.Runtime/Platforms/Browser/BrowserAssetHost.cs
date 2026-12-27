@@ -171,7 +171,14 @@ public static class BrowserAssetHost
         return false;
     }
 
-    private const int MaxConcurrentBundleDownloads = 6;
+    private const int MaxConcurrentBundleDownloadsWeChat = 6;
+    // Douyin enforces a hard maximum of 5 concurrent tt.downloadFile / tt.request tasks (errNo 21103 on overflow).
+    private const int MaxConcurrentBundleDownloadsDouyin = 4;
+
+    internal static int ResolveMaxConcurrentBundleDownloads() =>
+        MiniGamePlatformService.Shared.PlatformKind == MiniGamePlatformKind.Douyin
+            ? MaxConcurrentBundleDownloadsDouyin
+            : MaxConcurrentBundleDownloadsWeChat;
 
     /// <summary>
     /// Downloads any remote CDN bundles required by <paramref name="assetGuid"/> (plus transitive
@@ -302,10 +309,11 @@ public static class BrowserAssetHost
         long totalBytes = 0;
         onProgress?.Invoke(0, total);
 
-        for (int offset = 0; offset < total; offset += MaxConcurrentBundleDownloads)
+        int maxConcurrent = ResolveMaxConcurrentBundleDownloads();
+        for (int offset = 0; offset < total; offset += maxConcurrent)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            int count = Math.Min(MaxConcurrentBundleDownloads, total - offset);
+            int count = Math.Min(maxConcurrent, total - offset);
             var batch = new XTask<bool>[count];
             for (int i = 0; i < count; i++)
             {

@@ -214,10 +214,10 @@ internal static class WebHostTemplates
             }
           ],
           "networkTimeout": {
-            "request": 10000,
-            "connectSocket": 10000,
-            "uploadFile": 10000,
-            "downloadFile": 10000
+            "request": 60000,
+            "connectSocket": 60000,
+            "uploadFile": 60000,
+            "downloadFile": 60000
           }
         }
         """;
@@ -285,10 +285,10 @@ internal static class WebHostTemplates
             }
           ],
           "networkTimeout": {
-            "request": 10000,
-            "connectSocket": 10000,
-            "uploadFile": 10000,
-            "downloadFile": 10000
+            "request": 60000,
+            "connectSocket": 60000,
+            "uploadFile": 60000,
+            "downloadFile": 60000
           }
         }
         """;
@@ -353,6 +353,7 @@ internal static class WebHostTemplates
 
         string attachGpuArg = isDouyin ? "0" : "globalThis.__xengineHasWebGpu ? 1 : 0";
         string validateSimdLine = isDouyin ? "return false;" : "if (u8[i] === 0xfd) return true;";
+        string maxCdnConcurrency = isDouyin ? "4" : "6";
 
         return $$"""
         // {{label}} mini-game adapter. Runtime wasm MUST be instantiated from a code-package
@@ -368,7 +369,7 @@ internal static class WebHostTemplates
           const info = (typeof {{api}}.getWindowInfo === 'function' ? {{api}}.getWindowInfo() : null)
             || (typeof {{api}}.getSystemInfoSync === 'function' ? {{api}}.getSystemInfoSync() : null)
             || {};
-          viewportDpr = info.pixelRatio || 1;
+          viewportDpr = Math.min(info.pixelRatio || 1, 2);
           viewportCssW = Math.max(1, info.windowWidth || info.screenWidth || 1);
           viewportCssH = Math.max(1, info.windowHeight || info.screenHeight || 1);
           canvas.width = Math.max(1, Math.floor(viewportCssW * viewportDpr));
@@ -574,17 +575,42 @@ internal static class WebHostTemplates
         function packageFileExists(rel) {
           try { fs.accessSync(rel); return true; } catch (_) { return false; }
         }
-        function downloadCdn(url, destRel) {
+        // Enforce platform downloadFile concurrency cap (Douyin hard limit is 5; WeChat is 10)
+        // and retry transient timeout/network failures before failing a bundle load.
+        const MAX_CDN_CONCURRENCY = {{maxCdnConcurrency}};
+        let activeCdnDownloads = 0;
+        const pendingCdnQueue = [];
+        function drainCdnQueue() {
+          while (activeCdnDownloads < MAX_CDN_CONCURRENCY && pendingCdnQueue.length > 0) {
+            const job = pendingCdnQueue.shift();
+            activeCdnDownloads++;
+            (function runJob(j) {
+              {{api}}.downloadFile({
+                url: j.url,
+                success: function (res) {
+                  activeCdnDownloads--;
+                  drainCdnQueue();
+                  if (res && res.statusCode === 200) { j.resolve(res.tempFilePath); return; }
+                  j.reject(res || { statusCode: 0 });
+                },
+                fail: function (err) {
+                  activeCdnDownloads--;
+                  drainCdnQueue();
+                  j.reject(err);
+                }
+              });
+            })(job);
+          }
+        }
+        function queuedDownloadFile(url) {
           return new Promise(function (resolve, reject) {
-            {{api}}.downloadFile({
-              url: url,
-              success: function (res) {
-                if (res.statusCode !== 200) { reject(res); return; }
-                resolve(res.tempFilePath);
-              },
-              fail: reject
-            });
-          }).then(function (tempPath) {
+            pendingCdnQueue.push({ url: url, resolve: resolve, reject: reject });
+            drainCdnQueue();
+          });
+        }
+        function downloadCdn(url, destRel, attempt) {
+          const tries = attempt || 0;
+          return queuedDownloadFile(url).then(function (tempPath) {
             if (!destRel)
               return tempPath;
             try {
@@ -593,6 +619,13 @@ internal static class WebHostTemplates
             } catch (_) {
               return tempPath;
             }
+          }).catch(function (err) {
+            const code = err && typeof err.statusCode === 'number' ? err.statusCode : 0;
+            if (tries < 2 && (code === 0 || code >= 500)) {
+              return new Promise(function (resolve) { setTimeout(resolve, 250 * (tries + 1)); })
+                .then(function () { return downloadCdn(url, destRel, tries + 1); });
+            }
+            throw err;
           });
         }
         function deliverDownloadToWasm(requestId, statusCode, arrayBuffer) {
@@ -835,17 +868,29 @@ internal static class WebHostTemplates
         function listDotnetSubpackages() {
           const names = [];
           const roots = [];
-          try {
-            const cfg = JSON.parse(readUtf8PackageFile('game.json'));
-            const list = (cfg && cfg.subpackages) || [];
+          function collectFromList(list) {
+            if (!Array.isArray(list))
+              return;
             for (let i = 0; i < list.length; i++) {
               const name = list[i] && list[i].name;
-              if (typeof name === 'string' && name.indexOf('dotnet') === 0) {
+              if (typeof name === 'string' && name.indexOf('dotnet') === 0 && names.indexOf(name) < 0) {
                 names.push(name);
                 roots.push((list[i].root || (name + '/')).replace(/\\/g, '/'));
               }
             }
+          }
+          // Prefer assembly-map.json: Douyin strips game.json from the runtime filesystem,
+          // while assembly-map.json stays readable via getFileSystemManager() on all platforms.
+          try {
+            const mapDoc = JSON.parse(readUtf8PackageFile('assembly-map.json'));
+            collectFromList(mapDoc && mapDoc.subpackages);
           } catch (_) { /* generate-time empty pack */ }
+          if (names.length === 0) {
+            try {
+              const cfg = JSON.parse(readUtf8PackageFile('game.json'));
+              collectFromList(cfg && cfg.subpackages);
+            } catch (_) { /* game.json unavailable on Douyin runtime */ }
+          }
           if (names.length === 0) {
             names.push('dotnet');
             roots.push('dotnet/');
@@ -1183,6 +1228,10 @@ internal static class WebHostTemplates
           }
         }
         function scheduleFrame(cb) {
+          // Yield a short macrotask while CDN downloads are active so heavy WebGL2 frames
+          // on single-threaded no-SIMD WASM do not starve mini-game downloadFile IPC callbacks.
+          if (activeCdnDownloads > 0)
+            return setTimeout(function () { cb(Date.now()); }, 20);
           if (canvas && typeof canvas.requestAnimationFrame === 'function')
             return canvas.requestAnimationFrame(cb);
           if (typeof requestAnimationFrame === 'function')

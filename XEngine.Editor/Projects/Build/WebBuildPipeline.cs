@@ -359,7 +359,12 @@ public class WebBuildPipeline : BuildPipeline
         progress?.Log($"[Web] Opening Douyin DevTools for '{douyinDir}'...", 0.96f);
         Func<string, string[], CancellationToken, Task<(int ExitCode, string Output)>> runner =
             LaunchCommandRunner ?? RunExternalCommandAsync;
-        (int exitCode, string output) = await runner(cli, ["open", "--project", douyinDir], cancellation).ConfigureAwait(false);
+        bool isDouyinIdeCli = Path.GetFileNameWithoutExtension(cli)
+            .Equals("douyinide", StringComparison.OrdinalIgnoreCase);
+        string[] args = isDouyinIdeCli
+            ? ["open-project-window", "-c", "XEngine", "--path", douyinDir, "--type", "microgame"]
+            : ["open", "--project", douyinDir];
+        (int exitCode, string output) = await runner(cli, args, cancellation).ConfigureAwait(false);
         return exitCode == 0
             ? BuildLaunchResult.Succeeded("Opened Douyin DevTools: " + douyinDir, output)
             : BuildLaunchResult.Failed($"Douyin DevTools CLI exited with code {exitCode}.", output);

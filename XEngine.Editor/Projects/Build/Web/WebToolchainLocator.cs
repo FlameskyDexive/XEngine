@@ -138,6 +138,8 @@ internal static class WebToolchainLocator
 
         string[] candidates = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
             ? [
+                Path.Combine(localAppData, "Microsoft", "WindowsApps", "douyinide.cmd"),
+                Path.Combine(localAppData, "Programs", "@bytedminiprogram-ide", "resources", "douyin-ide-skill", "douyinide.cmd"),
                 Path.Combine(localAppData, "Programs", "bytedanceide", "cli.bat"),
                 Path.Combine(localAppData, "Programs", "douyin-devtools", "cli.bat"),
                 Path.Combine(programFiles, "ByteDance", "开发者工具", "cli.bat"),
@@ -147,10 +149,12 @@ internal static class WebToolchainLocator
             ]
             : RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
                 ? [
+                    "/Applications/抖音开发者工具.app/Contents/Resources/douyin-ide-skill/douyinide",
+                    "/Applications/bytedanceide.app/Contents/Resources/douyin-ide-skill/douyinide",
                     "/Applications/bytedanceide.app/Contents/MacOS/cli",
                     "/Applications/抖音开发者工具.app/Contents/MacOS/cli",
                 ]
-                : ["/usr/local/bin/douyin-devtools-cli"];
+                : ["/usr/local/bin/douyinide", "/usr/local/bin/douyin-devtools-cli"];
 
         for (int i = 0; i < candidates.Length; i++)
         {

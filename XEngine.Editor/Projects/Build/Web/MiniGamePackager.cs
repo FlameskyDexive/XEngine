@@ -173,8 +173,14 @@ internal static class MiniGamePackager
     private static void WriteAssemblyMap(string miniGameDirectory, IReadOnlyList<CodePack> packs)
     {
         var files = new Dictionary<string, string>(StringComparer.Ordinal);
+        var subpackages = new List<object>(packs.Count);
         foreach (CodePack pack in packs)
         {
+            subpackages.Add(new
+            {
+                name = pack.Name,
+                root = pack.Name + "/",
+            });
             foreach (PackFile entry in pack.Files)
             {
                 string destName = string.IsNullOrEmpty(entry.DestFileName)
@@ -191,7 +197,7 @@ internal static class MiniGamePackager
         File.WriteAllText(
             Path.Combine(miniGameDirectory, AssemblyMapFileName),
             JsonSerializer.Serialize(
-                new { files },
+                new { subpackages, files },
                 new JsonSerializerOptions { WriteIndented = true }));
     }
 
