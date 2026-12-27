@@ -4,51 +4,58 @@
 
 # XEngine
 
-**An AI-native 2D/3D game engine written in pure C# on .NET 11.**
+**用纯 C# / .NET 11 打造的 AI 原生 2D/3D 游戏引擎。**
 
-**English** · [简体中文](README.zh-CN.md)
+**简体中文** · [English](README.en.md)
 
-[![Release](https://img.shields.io/badge/release-V1.2.1f3-blue?style=flat-square)](#-project-status)
+[![Release](https://img.shields.io/badge/release-V1.2.5f1-blue?style=flat-square)](#-项目状态)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
-[![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20D3D11%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-graphics--rendering)
+[![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20D3D11%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-图形与渲染)
 
-🎉 **V1.2.1f3 — officially open source under MIT.** Third official release.
+🎉 **V1.2.5f1（XHub 0.1.5）—— MIT 协议正式开源，完整支持微信 / 抖音小游戏实机链路与 XHub 自更新 / 游戏库。**
 
 </div>
 
 ---
 
-<img src="docs/readme/editor-overview.gif" width="100%" alt="XEngine Editor V1.2.1f3 — Vulkan backend, 2D action project with Spine 3.8 skeletal animation and virtual controls" />
+### 📱 微信 / 抖音小游戏实机演示
 
-<div align="center"><sub>XEngine Editor V1.2.1f3 · Vulkan backend · 2D action project with Spine 3.8 skeletal animation and virtual controls</sub></div>
-
-<img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="A full-scale 3D level open in the XEngine editor" />
-
-<div align="center"><sub>A full-scale 3D level open in the editor over Vulkan: real-time GI, terrain, vegetation and LODs, with per-object Inspector authoring.</sub></div>
-
-<img src="docs/readme/render-alignment.png" width="100%" alt="Ground materials before and after the rendering alignment pass" />
-
-<div align="center"><sub>Rendering alignment audit: ground materials before vs after the fix, in D3D12 Full and Scene-view preview — pixel-level audits keep the Standard Render Pipeline honest.</sub></div>
+| 微信小游戏 | 抖音小游戏 |
+|:-:|:-:|
+| <img src="docs/readme/minigame-wechat.gif" width="100%" alt="XEngine 微信小游戏运行演示" /> | <img src="docs/readme/minigame-douyin.gif" width="100%" alt="XEngine 抖音小游戏运行演示" /> |
+| 微信开发者工具 / 真机链路：WebGL2 渲染、四阶段首屏加载、AssetBundle 分包与本地存档 | 抖音小游戏链路：分包发现、并发限流重试、DPR 限幅、软键盘与 WebGL2 渲染 |
 
 ---
 
-## 🎮 What is XEngine
+<img src="docs/readme/editor-overview.gif" width="100%" alt="XEngine 编辑器 —— Vulkan 后端、基于 Spine 3.8 骨骼动画与虚拟手柄的 2D 动作示例工程" />
 
-XEngine is an **open source, MIT-licensed real-time 2D/3D engine** — runtime, editor and toolchain —
-written entirely in modern C# on .NET 11 / CoreCLR. It uses a familiar component-based
-mental model (GameObject + MonoBehaviour, Scene/Hierarchy/Inspector/Project/Console/Game views,
-prefabs, `.meta` GUID assets) so developers with experience in component-based engines can get
-productive right away — while staying small, readable, hackable and free of engine licensing fees.
+<div align="center"><sub>XEngine 编辑器 · Vulkan 后端 · 基于 Spine 3.8 骨骼动画与虚拟手柄的 2D 动作示例工程</sub></div>
 
-Two core design choices define it:
+<img src="docs/readme/sanguo-editor-scene.png" width="100%" alt="XEngine 编辑器中打开的大型 3D 关卡" />
 
-- **The engine is designed for AI agents as first-class users.** MCP is built into the kernel, not
-  bolted on. An agent can read and edit scenes, assets, animation graphs, shaders and code, run the
-  project, take screenshots and verify results — through a typed, risk-classified tool surface.
-- **Every source asset is human-readable text.** Scenes, prefabs, shader graphs, Effect Graphs,
-  timelines and settings are text that `git diff` can show and an agent can safely edit.
+<div align="center"><sub>编辑器中的完整 3D 关卡（Vulkan）：实时 GI、地形、植被与 LOD，Inspector 逐对象编辑。</sub></div>
+
+<img src="docs/readme/render-alignment.png" width="100%" alt="地面材质渲染对齐前后的对比" />
+
+<div align="center"><sub>渲染对齐审计：地面材质修复前后对比（D3D12 Full 与 Scene 视图预览）——像素级审计让 Standard Render Pipeline 始终可信。</sub></div>
+
+---
+
+## 🎮 XEngine 是什么
+
+XEngine 是一个**开源（MIT 协议）的实时 2D/3D 引擎** —— 运行时、编辑器与工具链 —— 全部以现代 C#
+编写，运行于 .NET 11 / CoreCLR。它采用开发者熟悉的组件化心智模型（GameObject + MonoBehaviour、
+Scene/Hierarchy/Inspector/Project/Console/Game 视图、预制体、`.meta` GUID 资产），让熟悉组件式引擎的
+开发者无需重学基础即可上手 —— 同时保持小巧、可读、可魔改，且没有引擎授权费。
+
+两点核心设计决定了它的定位：
+
+- **引擎把 AI Agent 当作一等公民设计。** MCP 内建于内核而非外挂插件。Agent 可以读取和编辑场景、
+  资产、动画图、着色器与代码，运行工程、截图并验证结果 —— 全程经过类型化、风险分级的工具面。
+- **所有源资产都是人类可读的文本。** 场景、预制体、Shader Graph、Effect Graph、Timeline 与设置都是
+  `git diff` 可显示、Agent 可安全编辑的文本。
 
 ```csharp
 using XEngine.Runtime;
@@ -65,166 +72,156 @@ public class Spinner : MonoBehaviour
 }
 ```
 
-**Scale:** ≈630,000 lines of first-party C# (≈950,000 total including vendored `ThirdParty/`)
-across 4,200 C# files and 38 built-in packages. Full module inventory: **[docs/features.md](docs/features.md)**.
+**规模：** 约 63 万行第一方 C#（含内置 `ThirdParty/` 共约 95 万行）、4,200 个 C# 文件与 38 个内置包。
+完整模块清单见 **[docs/features.zh-CN.md](docs/features.zh-CN.md)**。
 
-## ✨ Highlights
+## ✨ 核心亮点
 
-- 🤖 **AI-native by design** — dual MCP channels: 127 offline host tools (125 in game-project edition,
-  `xengine-cli`) plus 20+ in-editor runtime tools (`--serve`), with four-level `RiskLevel`, `dryRun`
-  previews, hash pre-checks, idempotency keys and a provenance journal. 47 authoring skills in `cli/skills/`.
-- 📝 **Text-first assets** — `.scene`, `.prefab`, `.shadergraph`, `.vfx`, `.timeline`,
-  `.volumeprofile` are all diffable text; merge conflicts are readable and agents can patch
-  surgically.
-- 🎨 **One RHI, seven backends** — D3D12 · D3D11 · Vulkan · OpenGL · Metal · WebGPU · WebGL2 behind a single
-  abstraction, with the Standard Render Pipeline (Forward+, STP, SSGI, DDGI / SurfaceCache realtime GI,
-  Virtual Geometry, Shader Graph).
-- ⚡ **Measured performance** — zero-allocation `XTask` async, Roslyn analyzers (PR0001–PR0011)
-  that catch hot-path allocation and misuse at compile time, benchmark harnesses, byte-exact screenshot
-  regression.
-- 🧱 **Self-contained third party** — companion libraries vendored as source in `ThirdParty/`;
-  NuGet dependencies come from nuget.org only — no private feeds.
+- 🤖 **AI 原生设计** —— 双 MCP 通道：127 个离线 Host 工具（游戏工程版 125 个，`xengine-cli`）加 20+
+  个编辑器内运行时工具（`--serve`），带四级 `RiskLevel`、`dryRun` 预演、哈希预检、幂等键与过程感知日志；
+  `cli/skills/` 内置 47 份创作技能文档。
+- 📝 **文本优先的资产** —— `.scene`、`.prefab`、`.shadergraph`、`.vfx`、`.timeline`、
+  `.volumeprofile` 全部是可 diff 的文本；合并冲突可读，Agent 可精准打补丁。
+- 🎨 **一套 RHI，七个后端** —— D3D12 · D3D11 · Vulkan · OpenGL · Metal · WebGPU · WebGL2 共享同一抽象层，
+  配套 Standard Render Pipeline（Forward+、STP、SSGI、DDGI / SurfaceCache 实时 GI、Virtual Geometry、硬件光线追踪、Shader Graph）。
+- 📱 **小游戏生态深度适配** —— 面向国内主流小游戏平台，提供平台注册表、模块化 PAL、零依赖 WebGL2 首屏四阶段进度条、
+  四层 AssetBundle 分发与 LRU 磁盘缓存治理、多格式压缩纹理（ASTC / ETC2）能力协商与功能模块声明式裁剪。
+- ⚡ **实测驱动的性能** —— 零分配 `XTask` 异步、在编译期捕获热路径分配与误用的 Roslyn 分析器
+  （PR0001–PR0011）、性能基准工程、字节级截图回归。
+- 🧱 **自包含的第三方依赖** —— 配套库以源码内置 `ThirdParty/`；NuGet 依赖仅来自
+  nuget.org，无私有包源。
 
-## 📸 Gallery
+## 📸 画廊
 
-| Frame Debugger | Game view + render stats |
+| 帧调试器 | Game 视图 + 渲染统计 |
 |:-:|:-:|
-| <img src="docs/readme/frame-debugger.png" width="100%" alt="Frame Debugger" /> | <img src="docs/readme/game-view-stats.png" width="100%" alt="Game view with render stats overlay" /> |
-| Event tree, render-target channel preview, per-event render state. | Full-HD game view with draws / batches / tris / lights / shadow-pass breakdown. |
+| <img src="docs/readme/frame-debugger.png" width="100%" alt="帧调试器" /> | <img src="docs/readme/game-view-stats.png" width="100%" alt="带渲染统计的 Game 视图" /> |
+| 事件树、渲染目标通道预览、逐事件渲染状态。 | 全高清 Game 视图，含 draws / batches / tris / 灯光 / 阴影 Pass 分解。 |
 
-| Spine runtime | Timeline · Package Manager |
+| Spine 运行时 | Timeline · 包管理器 |
 |:-:|:-:|
-| <img src="docs/readme/spine-demo.png" width="100%" alt="Spine skeletal animation running in the editor" /> | <img src="docs/readme/timeline-packages.jpg" width="100%" alt="Timeline and Package Manager windows" /> |
-| Spine skeletal 2D animation playing in the editor. | Multi-track cutscene editing with signals, alongside package management. |
+| <img src="docs/readme/spine-demo.png" width="100%" alt="编辑器中运行的 Spine 骨骼动画" /> | <img src="docs/readme/timeline-packages.jpg" width="100%" alt="Timeline 与包管理器窗口" /> |
+| 编辑器中播放的 Spine 骨骼 2D 动画。 | 带信号的多轨过场编辑，旁边是包管理器。 |
 
-| Animator + animation workflow | Device simulator · backend switching |
+| Animator + 动画工作流 | 设备模拟器 · 后端切换 |
 |:-:|:-:|
-| <img src="docs/readme/animator-window.jpg" width="100%" alt="Animator window docked with scene, game and inspector views" /> | <img src="docs/readme/device-simulator.png" width="100%" alt="In-editor device simulator" /> |
-| Animator state machine docked with Scene, Game, Hierarchy and Inspector. | Real-device-resolution preview with safe area; pick a backend in Preferences or `--graphics=vulkan\|d3d12\|opengl`. |
+| <img src="docs/readme/animator-window.jpg" width="100%" alt="Animator 窗口与场景、Game、Inspector 停靠" /> | <img src="docs/readme/device-simulator.png" width="100%" alt="编辑器内设备模拟器" /> |
+| Animator 状态机与 Scene、Game、Hierarchy、Inspector 停靠。 | 真机分辨率预览带安全区；在偏好设置或 `--graphics=vulkan\|d3d12\|d3d11\|opengl` 切换后端。 |
 
-## 🌍 Platform support
+## 🌍 平台支持
 
-| Platform | Status | Notes |
+| 平台 | 状态 | 说明 |
 |---|---|---|
-| **Windows** | ✅ Shipping | `.exe` installer and `.zip`; editor and player (D3D12 / D3D11 / Vulkan / OpenGL; `wgpu_native` ships on `win-x64`) |
-| **Linux** | ✅ Shipping | Editor `.zip` and player (Vulkan / OpenGL); `linux-arm64` omits FFmpeg |
-| **macOS** | ✅ Shipping | Editor `.app.zip` (unsigned — clear Gatekeeper quarantine on first launch); player & Metal backend in bring-up |
-| **Android** | ✅ Shipping | Prebuilt Runtime payloads ship with the editor (`ExportProject` + direct APK / AAB, CoreCLR & NativeAOT) and `--build-and-run` with Vulkan; macOS host APK pipeline implemented (device validation pending on Mac) |
-| **HarmonyOS** | 🔧 In progress | Vulkan RHI baseline, NAPI host, Hvigor project generation, HAP/APP packaging; compatibility acceptance ongoing |
-| **WeChat / Douyin mini games** | 🔧 In progress | Mini-game project generation, WASM loading ABI, subpackage CDN; renders in WeChat DevTools |
-| **iOS** | 🔧 In progress | Build pipeline skeleton in place; blocked on the Metal backend |
-| **WASM (standalone)** | ⬜ Planned | Depends on the WebGPU backend |
+| **Windows** | ✅ 已发布 | `.exe` 安装包与 `.zip`；编辑器与播放器（D3D12 / D3D11 / Vulkan / OpenGL；`wgpu_native` 仅含 `win-x64`） |
+| **Linux** | ✅ 已发布 | 编辑器 `.zip` 与播放器（Vulkan / OpenGL）；`linux-arm64` 暂缺 FFmpeg |
+| **macOS** | ✅ 已发布 | 编辑器 `.app.zip`（未签名，首次运行需解除 Gatekeeper 隔离属性）；播放器与 Metal 后端接入中 |
+| **Android** | ✅ 已发布 | 编辑器内置预构建 Runtime 载荷（支持 `ExportProject` 与直出 APK / AAB，CoreCLR & NativeAOT）及 `--build-and-run`（Vulkan）；macOS 宿主打包 APK 链路已实现（待 Mac 真机验证） |
+| **微信 / 抖音小游戏** | ✅ 已验收 | 完成 M1–M8 架构升级与微信/抖音开发者工具录屏验收：支持 WebGL2 光照与实例合批、软键盘/本地存档、四层 AssetBundle 分包、CDN 并发限流重试、LRU 磁盘缓存、ASTC/ETC2 纹理协商与 Tier 1/Tier 2 快游戏 RPK 扩展 |
+| **鸿蒙 HarmonyOS** | 🔧 进行中 | Vulkan RHI 基线、NAPI 宿主、Hvigor 工程生成、HAP/APP 打包；.NET 11 NativeAOT 管线已升级，兼容性验收进行中 |
+| **iOS** | 🔧 进行中 | 构建管线骨架就绪；等待 Metal 后端 |
+| **WASM（独立）** | ⬜ 规划中 | 依赖 WebGPU 后端 |
 
-In a desktop build profile, **Graphics Backend** selects the Player renderer for both CoreCLR and NativeAOT.
-Windows offers Vulkan, Direct3D 12, Direct3D 11, and compatibility fallback bundles (Vulkan + D3D11, D3D12 + D3D11); Linux uses Vulkan, and macOS offers Metal and Vulkan.
-**Auto Detect** uses Metal on macOS when the Metal compiler is available and Vulkan otherwise.
-If a build has neither a matching prebuilt Player runtime nor engine sources, the build log warns that
-the Player will use the full editor runtime and may include extra backends.
+在桌面构建配置中，**图形后端** 同时适用于 CoreCLR 和 NativeAOT。Windows 可选 Vulkan、Direct3D 12、Direct3D 11 以及兼容回退组合（Vulkan + D3D11、D3D12 + D3D11），
+Linux 使用 Vulkan，macOS 可选 Metal 或 Vulkan。选择 **自动检测** 时，macOS 在有 Metal 编译器的情况下
+使用 Metal，其余情况使用 Vulkan。如果既找不到匹配的预编译运行库，也找不到引擎源码，构建日志会提示
+播放器将使用编辑器的完整运行库，可能包含额外的图形后端。
 
-| HarmonyOS 6.1 device | Android arm64 | WeChat DevTools |
+| 鸿蒙 6.1 真机 | Android arm64 | 微信开发者工具（早期基线） |
 |:-:|:-:|:-:|
-| <img src="docs/readme/harmonyos-device.jpg" width="100%" alt="XEngine app running on a HarmonyOS 6.1 device" /> | <img src="docs/readme/android-run.png" width="100%" alt="XEngine running on Android with Vulkan and realtime shadows" /> | <img src="docs/readme/wechat-cube.png" width="100%" alt="XEngine rendering in WeChat DevTools" /> |
+| <img src="docs/readme/harmonyos-device.jpg" width="100%" alt="XEngine 应用运行于鸿蒙 6.1 设备" /> | <img src="docs/readme/android-run.png" width="100%" alt="XEngine 运行于 Android（Vulkan + 实时阴影）" /> | <img src="docs/readme/wechat-cube.png" width="100%" alt="微信开发者工具中的 XEngine 渲染" /> |
 
-## 🧱 Architecture
+## 🧱 架构
 
 ```
-XEngine.sln                            # abbreviated — open it for the full project graph
-├── XEngine.Runtime/                   # Runtime core — shippable standalone, zero editor dependencies
-├── XEngine.Editor/ (+ .UI, .UI.Rendering)   # Editor executable and UI framework
-├── XHub/                              # Standalone project & version manager (Windows)
-├── Installer/                         # Windows installer scripts
+XEngine.sln                            # 缩略图 —— 打开可见完整工程图
+├── XEngine.Runtime/                   # 运行时核心 —— 可独立发布，零编辑器依赖
+├── XEngine.Editor/ (+ .UI, .UI.Rendering)   # 编辑器可执行程序与 UI 框架
+├── XHub/                              # 独立工程、版本与游戏库管理器（Windows，支持自更新与版本切换）
+├── Installer/                         # Windows 安装器脚本
 ├── Tools/                             # Analyzers · Ai.Host (MCP CLI) · Ai.Server · Ai.Gateway ·
-│                                      # Data.Provenance · PackageRegistry · Benchmarks · ffmpeg · platform toolchains
-├── Packages/                          # 38 first-party packages (com.xengine.*)
-├── ThirdParty/                        # Vendored source: Echo · Vector · Paper/Origami · Quill/Scribe ·
+│                                      # Data.Provenance · PackageRegistry · Benchmarks · ffmpeg · 平台工具链
+├── Packages/                          # 38 个第一方包（com.xengine.*）
+├── ThirdParty/                        # 内置源码：Echo · Vector · Paper/Origami · Quill/Scribe ·
 │                                      # Clay · Photonic/Unwrapper · Jitter2 · Slang · Rosetta · DotRecast
-├── Libraries/                         # Native libraries per RID (FFmpeg, miniaudio)
-├── cli/skills/                        # Agent authoring skills
-└── docs/                              # Feature tour (features.md) and screenshots
+├── Libraries/                         # 按 RID 的原生库（FFmpeg、miniaudio）
+├── cli/skills/                        # Agent 创作技能
+└── docs/                              # 功能清单（features.zh-CN.md）与截图
 ```
 
-## 🚀 Getting started
+## 🚀 快速开始
 
-**Documentation** — usage guides, the editor manual and the API reference live at
-<https://flameskydexive.github.io/XEngine/> (Chinese).
+**官方文档** —— 使用指南、编辑器手册与 API 参考见 <https://flameskydexive.github.io/XEngine/>。
 
-- [.NET 11 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) and a GPU with Vulkan,
-  D3D12 or OpenGL 4.1+ support (IDE: Visual Studio 17.8+, VS Code or Rider)
+- [.NET 11 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) 与支持 Vulkan、D3D12、D3D11 或
+  OpenGL 4.1+ 的 GPU（IDE：Visual Studio 17.8+、VS Code 或 Rider）
 
 ```bash
 dotnet restore XEngine.sln
 dotnet build XEngine.sln -c Debug
-dotnet run --project XEngine.Editor                 # or: --graphics=vulkan|d3d12|opengl
+dotnet run --project XEngine.Editor                 # 或：--graphics=vulkan|d3d12|d3d11|opengl
 ```
 
-On macOS with Homebrew's `vulkan-loader` and `molten-vk` installed, run
-`sh Tools/run-editor-vulkan-macos.sh` from the repository root to build the editor and open
-the built-in project picker with Vulkan. Append `--project "/path/to/project"` to open a project
-directly. Build and session logs are written to `Build/Logs/vulkan-*.log`.
+在 macOS 上，安装了 Homebrew 的 `vulkan-loader` 和 `molten-vk` 后，可在仓库根目录运行
+`sh Tools/run-editor-vulkan-macos.sh`。脚本会编译编辑器并通过 Vulkan 打开内置项目选择器。
+追加 `--project "/项目路径"` 可直接打开项目。构建和运行日志保存在 `Build/Logs/vulkan-*.log`。
 
-**Connect an AI agent** — point any MCP client at the offline host (`xengine-cli`), or start the
-editor with `--serve` to expose the runtime tools as well. Skills in `cli/skills/` document each
-workflow. NuGet dependencies resolve from nuget.org; companion libraries are vendored in
-`ThirdParty/` as source.
+**接入 AI Agent** —— 把任意 MCP 客户端指向离线 Host（`xengine-cli`），或以 `--serve` 启动编辑器
+同时开放运行时工具。`cli/skills/` 记录了每个工作流。NuGet 依赖来自 nuget.org；配套库以源码形式
+内置 `ThirdParty/`。
 
-## 📌 Project status
+## 📌 项目状态
 
-**V1.2.1f3 — third official open source release.** Runtime, editor, renderer, physics, audio,
-animation, UI, asset pipeline, standalone packaging, and AI tooling are open source (test suites are
-kept outside the public source snapshot). Release artifacts include Windows `.exe` installer / `.zip`,
-Linux `.zip`, and macOS `.app.zip` editor builds with prebuilt Android Runtime payloads. APIs may still
-evolve and some subsystems (Metal, WebGPU/WebGL2, iOS, HarmonyOS acceptance, macOS Android APK device
-validation) are still in progress. It is meant for people who want to build with — or on — an engine
-they can read end to end.
+**V1.2.5f1（XHub 0.1.5）—— 正式开源版本。** 运行时、编辑器、渲染器（含 D3D11 兼容回退与硬件光追管线）、
+微信 / 抖音小游戏（M1–M8 全链路）、物理、音频、动画、UI、资产管线、独立打包、崩溃上报与 AI 工具链均已开源
+（测试工程暂不随公开源码快照分发）。XHub 0.1.5 新增「游戏库」展示页、免 API 限流在线发行列表拉取、
+自更新蓝点提示以及对齐 Unity Hub 的项目引擎版本切换（红/黄感叹号提示）。
 
-## 🧭 Roadmap
+## 🧭 路线图
 
-| Area | Next up |
+| 领域 | 下一步 |
 |---|---|
-| **Rendering** | Metal backend (unblocks iOS), SRP batcher, GLES3 mobile tuning, adaptive performance, FSR upscaling |
-| **Platforms** | HarmonyOS compatibility acceptance and Beta, mini-game package-size gate, iOS export, standalone WASM |
-| **Gameplay** | Animation rigging / runtime IK, behaviour trees |
-| **Networking** | Multiplayer runtime (`NetworkManager` / `NetworkBehaviour`, pluggable transports) — design phase |
-| **Data** | Addressables-style addressed loading with groups and remote CDN |
-| **Tooling** | Presets, quick search, grid & snap, project auditor, recorder, visual scripting, in-editor version control |
-| **Performance** | Job system for data parallelism, ECS evaluation, NativeAOT + intrinsics as a Burst equivalent |
+| **渲染** | Metal 后端（解锁 iOS）、SRP batcher、GLES3 移动端调优、自适应性能、FSR 超分 |
+| **平台** | 鸿蒙兼容性验收与 Beta、更多厂商快游戏真机验收、iOS 导出、独立 WASM |
+| **玩法** | 动画绑定 / 运行时 IK、行为树 |
+| **网络** | 多人运行时（`NetworkManager` / `NetworkBehaviour`、可插拔传输层）—— 设计阶段 |
+| **数据** | Addressables 风格的编址加载（分组与远程 CDN） |
+| **工具** | Presets、快速搜索、Grid & Snap、Project Auditor、Recorder、可视化脚本、编辑器内版本控制 |
+| **性能** | 面向数据并行的 Job 系统、ECS 评估、NativeAOT + 内建函数作为 Burst 等价物 |
 
-Explicitly out of scope: XR/AR/VR, cloud gaming services, legacy deprecated stacks.
+明确不做：XR/AR/VR、云游戏服务、遗留废弃技术栈。
 
-## 🤝 Contributing
+## 🤝 参与贡献
 
-Contributions are welcome — please read [CONTRIBUTING.md](CONTRIBUTING.md) and
-[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) first. Before touching code, read the matching skill
-guide under `skills/` (LINQ / hot-path / rendering / performance validation). **Do not relax an
-analyzer rule or widen an allow-list without benchmark evidence and matching tests.**
+欢迎贡献 —— 请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。改代码前，请先读 `skills/` 下对应领域的技能指南
+（LINQ / 热路径 / 渲染 / 性能验证）。**没有 benchmark 证据与配套测试，不允许放宽分析器规则或扩大
+允许清单。**
 
-## 🙏 Acknowledgments
+## 🙏 致谢
 
-- **[Prowl Game Engine](https://github.com/ProwlEngine/Prowl)** by Michael Sakharov / Wulferis
-  (MIT) — XEngine evolved from Prowl's core architecture and render pipeline.
-- **[Anthology](https://github.com/ProwlEngine/Anthology)** by Wulferis (MIT) — Echo, Paper,
-  Origami, Quill, Scribe, Clay, Vector, Photonic, Unwrapper, Rosetta and Slang are vendored as
-  source under `ThirdParty/`.
-- **[Raylib](https://github.com/raysan5/raylib)** — Prowl's early foundation.
-- Design references: the AssetBundle system and asset management layer were independently
-  reimplemented under MIT with reference to the **design** (not the source or type names) of
-  [YooAsset](https://github.com/tuyoogame/YooAsset) (Apache 2.0).
+- **[Prowl Game Engine](https://github.com/ProwlEngine/Prowl)**，作者 Michael Sakharov / Wulferis
+  （MIT）—— XEngine 基于 Prowl 的核心架构与渲染管线演进而来。
+- **[Anthology](https://github.com/ProwlEngine/Anthology)**，作者 Wulferis（MIT）—— Echo、Paper、
+  Origami、Quill、Scribe、Clay、Vector、Photonic、Unwrapper、Rosetta、Slang 以源码形式内置
+  `ThirdParty/`。
+- **[Raylib](https://github.com/raysan5/raylib)** —— Prowl 早期的基础。
+- 设计参考：XEngine 的 AssetBundle 系统与资源管理层参考了以下项目的**设计**（非源码或类型命名），
+  并依据 MIT 协议独立重新实现：[YooAsset](https://github.com/tuyoogame/YooAsset)（Apache 2.0）。
 
-Key dependencies: Silk.NET, Vortice.Direct3D12, Vortice.Direct3D11, Jitter Physics 2, Box2D.NET, Magick.NET, Slang,
-K4os.Compression.LZ4, DotRecast, spine-csharp. Full notices:
+主要依赖：Silk.NET、Vortice.Direct3D12、Vortice.Direct3D11、Jitter Physics 2、Box2D.NET、Magick.NET、Slang、
+K4os.Compression.LZ4、DotRecast、spine-csharp。完整声明见
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Prowl contributors whose work XEngine inherits: Michael (Wulferis) · Abdiel Lopez · Josh Davis ·
-ReCore67 · Isaac Marovitz · Kuvrot · JaggerJo · Jihad Khawaja · Jasper Honkasalo · Kai Angulo ·
-Bruno Massa · Mark Saba · Chandler Cox · EJTP · Paolo · Kouame Benoit Junior Augustin
+XEngine 继承其工作的 Prowl 贡献者：Michael (Wulferis) · Abdiel Lopez · Josh Davis · ReCore67 ·
+Isaac Marovitz · Kuvrot · JaggerJo · Jihad Khawaja · Jasper Honkasalo · Kai Angulo · Bruno Massa ·
+Mark Saba · Chandler Cox · EJTP · Paolo · Kouame Benoit Junior Augustin
 
-## 📜 License
+## 📜 许可
 
-XEngine is distributed under the **MIT License** — see [LICENSE](LICENSE). It derives from Prowl
-Game Engine (MIT) and vendors its Anthology companion libraries and the Slang compiler's native
-libraries (MIT); upstream notices are preserved in full in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+XEngine 以 **MIT 协议**发布 —— 见 [LICENSE](LICENSE)。它衍生自 Prowl Game Engine（MIT），并内置其
+Anthology 配套库与 Slang 编译器原生库（MIT）；上游声明完整保留于
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ---
 
-<div align="center"><sub>XEngine — built for developers, and for the agents working alongside them.</sub></div>
+<div align="center"><sub>XEngine —— 为开发者，也为与开发者并肩工作的 Agent 而生。</sub></div>
