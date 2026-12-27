@@ -70,6 +70,51 @@ public sealed class AssetManager
         return provider.CreateHandle();
     }
 
+    /// <summary>Begin loading all assets of type <typeparamref name="T"/> from the bundle containing <paramref name="location"/>.</summary>
+    public AllAssetsHandle LoadAllAssetsAsync<T>(string location) where T : EngineObject
+    {
+        var info = Resolve(location, typeof(T));
+        string key = $"all:{info.Asset.BundleId}:{typeof(T).FullName}";
+        var provider = GetOrCreateProvider(key, info, (m, k, i) => new AllAssetsProvider(m, k, i));
+        return provider.CreateHandle();
+    }
+
+    /// <summary>Begin loading a raw binary/text asset by addressable location.</summary>
+    public RawFileHandle LoadRawFileAsync(string location)
+    {
+        var info = Resolve(location, typeof(Resources.TextAsset));
+        string key = $"raw:{info.AssetGuid}";
+        var provider = GetOrCreateProvider(key, info, (m, k, i) => new RawFileProvider(m, k, i));
+        return provider.CreateHandle();
+    }
+
+    /// <summary>Begin loading a raw binary/text asset by GUID.</summary>
+    public RawFileHandle LoadRawFileAsync(Guid guid)
+    {
+        var info = ResolveByGuid(guid, typeof(Resources.TextAsset));
+        string key = $"raw:{info.AssetGuid}";
+        var provider = GetOrCreateProvider(key, info, (m, k, i) => new RawFileProvider(m, k, i));
+        return provider.CreateHandle();
+    }
+
+    /// <summary>Begin loading a scene asset by addressable location.</summary>
+    public SceneHandle LoadSceneAsync(string location, LoadSceneMode mode = LoadSceneMode.Single, bool activateOnLoad = true)
+    {
+        var info = Resolve(location, typeof(Resources.Scene));
+        string key = $"scene:{info.AssetGuid}:{mode}";
+        var provider = GetOrCreateProvider(key, info, (m, k, i) => new SceneProvider(m, k, i, mode, activateOnLoad));
+        return provider.CreateHandle();
+    }
+
+    /// <summary>Begin loading a scene asset by GUID.</summary>
+    public SceneHandle LoadSceneAsync(Guid guid, LoadSceneMode mode = LoadSceneMode.Single, bool activateOnLoad = true)
+    {
+        var info = ResolveByGuid(guid, typeof(Resources.Scene));
+        string key = $"scene:{info.AssetGuid}:{mode}";
+        var provider = GetOrCreateProvider(key, info, (m, k, i) => new SceneProvider(m, k, i, mode, activateOnLoad));
+        return provider.CreateHandle();
+    }
+
     /// <summary>Unload every provider whose refcount is zero and every bundle loader that is
     /// releasable. Called periodically by the package / explicitly by the user.</summary>
     public void UnloadUnusedAssets()
@@ -101,8 +146,11 @@ public sealed class AssetManager
 
     private TProvider GetOrCreateProvider<TProvider>(AssetLoadInfo info, Func<AssetManager, string, AssetLoadInfo, TProvider> factory)
         where TProvider : AssetProviderBase
+        => GetOrCreateProvider(BuildProviderKey(info), info, factory);
+
+    private TProvider GetOrCreateProvider<TProvider>(string key, AssetLoadInfo info, Func<AssetManager, string, AssetLoadInfo, TProvider> factory)
+        where TProvider : AssetProviderBase
     {
-        string key = BuildProviderKey(info);
         if (_providers.TryGetValue(key, out var existing))
             return (TProvider)existing;
 

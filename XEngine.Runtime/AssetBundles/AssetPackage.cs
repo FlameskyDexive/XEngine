@@ -129,6 +129,45 @@ public sealed class AssetPackage
         return handle;
     }
 
+    public AllAssetsHandle LoadAllAssetsAsync<T>(string location) where T : EngineObject
+        => Manager().LoadAllAssetsAsync<T>(location);
+
+    public AllAssetsHandle LoadAllAssetsSync<T>(string location) where T : EngineObject
+    {
+        var handle = LoadAllAssetsAsync<T>(location);
+        for (int i = 0; i < 100000 && !handle.IsDone; i++)
+            AsyncOperationSystem.Update();
+        return handle;
+    }
+
+    public RawFileHandle LoadRawFileAsync(string location)
+        => Manager().LoadRawFileAsync(location);
+
+    public RawFileHandle LoadRawFileAsync(Guid guid)
+        => Manager().LoadRawFileAsync(guid);
+
+    public RawFileHandle LoadRawFileSync(string location)
+    {
+        var handle = LoadRawFileAsync(location);
+        for (int i = 0; i < 100000 && !handle.IsDone; i++)
+            AsyncOperationSystem.Update();
+        return handle;
+    }
+
+    public RawFileHandle LoadRawFileSync(Guid guid)
+    {
+        var handle = LoadRawFileAsync(guid);
+        for (int i = 0; i < 100000 && !handle.IsDone; i++)
+            AsyncOperationSystem.Update();
+        return handle;
+    }
+
+    public SceneHandle LoadSceneAsync(string location, LoadSceneMode mode = LoadSceneMode.Single, bool activateOnLoad = true)
+        => Manager().LoadSceneAsync(location, mode, activateOnLoad);
+
+    public SceneHandle LoadSceneAsync(Guid guid, LoadSceneMode mode = LoadSceneMode.Single, bool activateOnLoad = true)
+        => Manager().LoadSceneAsync(guid, mode, activateOnLoad);
+
     public void UnloadUnusedAssets() => Manager().UnloadUnusedAssets();
     public void UnloadAllAssets() => Manager().UnloadAllAssets();
 
