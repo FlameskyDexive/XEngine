@@ -65,9 +65,8 @@ internal sealed class StaticBatchRegistry
             }
         }
 
-        public void ReleaseGpuBuffer()
+        public void ReleaseStaticInstanceBuffer()
         {
-            DisposeCombinedMeshes();
             if (StaticInstanceBuffer != null)
             {
                 Graphics.DeferDispose(StaticInstanceBuffer);
@@ -76,6 +75,12 @@ internal sealed class StaticBatchRegistry
             StaticInstanceDevice = null;
             for (int i = 0; i < Batches.Count; i++)
                 Batches[i].InstancedRenderable?.ClearResidentInstanceBuffer();
+        }
+
+        public void ReleaseAllResources()
+        {
+            DisposeCombinedMeshes();
+            ReleaseStaticInstanceBuffer();
         }
     }
 
@@ -329,7 +334,7 @@ internal sealed class StaticBatchRegistry
     internal void Invalidate()
     {
         foreach (CameraCache cache in _cameraCaches.Values)
-            cache.ReleaseGpuBuffer();
+            cache.ReleaseAllResources();
         _cameraCaches.Clear();
         _activeCache = null;
     }
@@ -422,7 +427,7 @@ internal sealed class StaticBatchRegistry
         {
             Camera cam = _prunedCamerasScratch[i];
             if (_cameraCaches.TryGetValue(cam, out CameraCache? pruned))
-                pruned.ReleaseGpuBuffer();
+                pruned.ReleaseAllResources();
             _cameraCaches.Remove(cam);
         }
         _prunedCamerasScratch.Clear();
@@ -1146,7 +1151,7 @@ internal sealed class StaticBatchRegistry
         RHI.IGraphicsDevice? device = Graphics.Device;
         if (device == null)
         {
-            cache.ReleaseGpuBuffer();
+            cache.ReleaseStaticInstanceBuffer();
             return;
         }
 
@@ -1160,7 +1165,8 @@ internal sealed class StaticBatchRegistry
 
         if (totalInstances == 0)
         {
-            cache.ReleaseGpuBuffer();
+            cache.ReleaseStaticInstanceBuffer();
+            cache.StaticInstanceDevice = device;
             return;
         }
 
