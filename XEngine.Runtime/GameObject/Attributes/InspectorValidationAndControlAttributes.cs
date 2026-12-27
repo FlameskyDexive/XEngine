@@ -210,12 +210,35 @@ public sealed class ProgressBarAttribute : Attribute
         MaxGetter = maxGetter;
     }
 
+    public ProgressBarAttribute(double min, string maxGetter, float r, float g, float b)
+    {
+        Min = min;
+        Max = 100.0;
+        MaxGetter = maxGetter;
+        R = r;
+        G = g;
+        B = b;
+        HasCustomColor = true;
+    }
+
     public ProgressBarAttribute(string minGetter, string maxGetter)
     {
         Min = 0.0;
         Max = 100.0;
         MinGetter = minGetter;
         MaxGetter = maxGetter;
+    }
+
+    public ProgressBarAttribute(string minGetter, string maxGetter, float r, float g, float b)
+    {
+        Min = 0.0;
+        Max = 100.0;
+        MinGetter = minGetter;
+        MaxGetter = maxGetter;
+        R = r;
+        G = g;
+        B = b;
+        HasCustomColor = true;
     }
 }
 

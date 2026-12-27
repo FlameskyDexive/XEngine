@@ -1057,6 +1057,8 @@ public static partial class PropertyGridRenderer
 
             if (opts?.Height > 0f)
                 btn.Height(opts.Value.Height);
+            else if (InHorizontalGroup)
+                btn.Height(MathF.Max(22f, Origami.Current.Metrics.RowHeight));
             if (Origami.IsReadOnly)
                 btn.Disabled();
             if (CurrentTooltip is string tt)

@@ -307,11 +307,20 @@ public static class BuiltInAttributeHandlers
         registry.Register<RequiredAttribute>(new RequiredAttributeHandler());
         registry.Register<ValidateInputAttribute>(new ValidateInputAttributeHandler());
 
-        // Controls (migrated built-ins)
+        // Controls
         registry.Register<RangeAttribute>(new RangeAttributeHandler());
         registry.Register<TextAreaAttribute>(new TextAreaAttributeHandler());
         registry.Register<MinAttribute>(new MinAttributeHandler());
+        registry.Register<MaxAttribute>(new MaxAttributeHandler());
         registry.Register<MultilineAttribute>(new MultilineAttributeHandler());
         registry.Register<DelayedAttribute>(new DelayedAttributeHandler());
+        registry.Register<MinMaxSliderAttribute>(new MinMaxSliderAttributeHandler());
+        registry.Register<ProgressBarAttribute>(new ProgressBarAttributeHandler());
+        registry.Register<EnumToggleButtonsAttribute>(new EnumToggleButtonsAttributeHandler());
+        registry.Register<ValueDropdownAttribute>(new ValueDropdownAttributeHandler());
+        registry.Register<DisplayAsStringAttribute>(new DisplayAsStringAttributeHandler());
+        registry.Register<FolderPathAttribute>(new FolderPathAttributeHandler());
+        registry.Register<FilePathAttribute>(new FilePathAttributeHandler());
+        registry.Register<DatePickerAttribute>(new DatePickerAttributeHandler());
     }
 }
