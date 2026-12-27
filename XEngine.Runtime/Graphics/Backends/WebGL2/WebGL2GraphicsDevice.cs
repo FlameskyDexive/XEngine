@@ -74,6 +74,14 @@ public sealed class WebGL2GraphicsDevice : IGraphicsDevice
             bool supportsAstc = ProbeExtension(_gl, "WEBGL_compressed_texture_astc", "GL_KHR_texture_compression_astc_ldr");
             bool supportsFloatColor = enableDesktopSrgb ||
                 ProbeExtension(_gl, "EXT_color_buffer_float", "EXT_color_buffer_half_float");
+            int rawMaxVertexUniformVectors = QueryPositiveInt(_gl, (GLEnum)0x8DFB, fallback: 256);
+            int clampedMaxVertexUniformVectors = isWebGL2
+                ? ClampVertexUniformVectors(
+                    rawMaxVertexUniformVectors,
+                    Environment.GetEnvironmentVariable("XENGINE_HOST_OS"),
+                    Environment.GetEnvironmentVariable("XENGINE_MINIGAME_PLATFORM"),
+                    Environment.GetEnvironmentVariable("XENGINE_USER_AGENT"))
+                : rawMaxVertexUniformVectors;
 
             _capabilities = new GraphicsDeviceCapabilities
             {
@@ -81,6 +89,7 @@ public sealed class WebGL2GraphicsDevice : IGraphicsDevice
                 MaxCubeMapTextureSize = _gl.GetInteger(GLEnum.MaxCubeMapTextureSize),
                 MaxArrayTextureLayers = _gl.GetInteger(GLEnum.MaxArrayTextureLayers),
                 MaxFramebufferColorAttachments = _gl.GetInteger(GLEnum.MaxColorAttachments),
+                MaxVertexUniformVectors = clampedMaxVertexUniformVectors,
                 MaxFramesInFlight = 1,
                 SupportsCompute = false,
                 SupportsGeometryShader = false,
@@ -245,6 +254,58 @@ public sealed class WebGL2GraphicsDevice : IGraphicsDevice
             }
         }
         return false;
+    }
+
+    private static int QueryPositiveInt(GL gl, GLEnum pname, int fallback)
+    {
+        try
+        {
+            int value = gl.GetInteger(pname);
+            return value > 0 ? value : fallback;
+        }
+        catch
+        {
+            return fallback;
+        }
+    }
+
+    /// <summary>
+    /// Clamps <c>GL_MAX_VERTEX_UNIFORM_VECTORS</c> on iOS WebGL2-via-Metal containers where drivers
+    /// over-report vertex uniform vector limits (iOS WeChat &lt;= 256, iOS Safari &lt;= 512).
+    /// </summary>
+    internal static int ClampVertexUniformVectors(
+        int rawMax,
+        string? hostOs,
+        string? miniGamePlatform,
+        string? userAgent)
+    {
+        int effective = rawMax > 0 ? rawMax : 256;
+        bool isIos =
+            (!string.IsNullOrEmpty(hostOs) &&
+             (hostOs.Contains("ios", StringComparison.OrdinalIgnoreCase) ||
+              hostOs.Contains("iphone", StringComparison.OrdinalIgnoreCase) ||
+              hostOs.Contains("ipad", StringComparison.OrdinalIgnoreCase))) ||
+            (!string.IsNullOrEmpty(userAgent) &&
+             (userAgent.Contains("iphone", StringComparison.OrdinalIgnoreCase) ||
+              userAgent.Contains("ipad", StringComparison.OrdinalIgnoreCase)));
+        if (!isIos)
+            return effective;
+
+        bool isWeChat =
+            (!string.IsNullOrEmpty(miniGamePlatform) &&
+             miniGamePlatform.Contains("wechat", StringComparison.OrdinalIgnoreCase)) ||
+            (!string.IsNullOrEmpty(userAgent) &&
+             userAgent.Contains("micromessenger", StringComparison.OrdinalIgnoreCase));
+        if (isWeChat)
+            return Math.Min(effective, 256);
+
+        bool isSafari = !string.IsNullOrEmpty(userAgent) &&
+            userAgent.Contains("safari", StringComparison.OrdinalIgnoreCase) &&
+            !userAgent.Contains("chrome", StringComparison.OrdinalIgnoreCase);
+        if (isSafari)
+            return Math.Min(effective, 512);
+
+        return effective;
     }
 
     private void EnsureReady_NoLock()

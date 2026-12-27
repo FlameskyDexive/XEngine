@@ -31,6 +31,8 @@ internal sealed class WebPlayerProjectOptions
     public string DeviceOrientation { get; init; } = "landscape";
     public bool EnableIOSHighPerformanceMode { get; init; } = true;
     public string CdnBaseUrl { get; init; } = string.Empty;
+    public int DownloadTimeoutMs { get; init; } = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
+    public float MaxDevicePixelRatio { get; init; } = 2.0f;
     public bool EnableSelectiveAot { get; init; } = true;
     public IReadOnlyList<WebManagedAssemblyInput> UserAssemblies { get; init; } = Array.Empty<WebManagedAssemblyInput>();
     public IReadOnlyList<WebManagedTypeRoot> ManagedTypeRoots { get; init; } = Array.Empty<WebManagedTypeRoot>();
@@ -72,10 +74,11 @@ internal static class WebPlayerProjectGenerator
             throw new IOException($"Web export directory must be empty: {root}");
 
         ValidateOptions(options);
+        MiniGamePlatformDescriptor descriptor = MiniGamePlatformRegistry.Get(options.SubTarget);
         string assemblyName = GetAssemblyName(options.ProjectName);
-        bool simd = options.SubTarget == WebSubTarget.Douyin ? false : options.WasmEnableSIMD;
-        bool wasmEh = options.SubTarget == WebSubTarget.Browser;
-        bool linkWebGpu = options.SubTarget != WebSubTarget.Douyin;
+        bool simd = descriptor.ResolveEffectiveSimd(options.WasmEnableSIMD);
+        bool wasmEh = descriptor.AllowWasmExceptionHandling;
+        bool linkWebGpu = descriptor.AllowWebGpu;
         string playerDirectory = Path.Combine(root, "Player");
         string wwwDirectory = Path.Combine(playerDirectory, "wwwroot");
         string wechatDirectory = Path.Combine(root, "wechat");
@@ -99,7 +102,7 @@ internal static class WebPlayerProjectGenerator
         string nativeDestDir = Path.Combine(playerDirectory, "native");
         CopyNativeIfExists(nativeDir, nativeDestDir, "xengine_webgl2.c");
         CopyNativeIfExists(nativeDir, nativeDestDir, "xengine_minigame_host.c");
-        if (options.SubTarget != WebSubTarget.Douyin)
+        if (linkWebGpu)
         {
             CopyNativeIfExists(nativeDir, nativeDestDir, "xengine_webgpu.c");
             CopyEmdawnwebgpuPackage(options.RuntimeProjectPath, playerDirectory);
@@ -147,14 +150,14 @@ internal static class WebPlayerProjectGenerator
             .ConfigureAwait(false);
         await WriteTextAsync(
                 Path.Combine(wechatDirectory, "game.json"),
-                WebHostTemplates.CreateWeChatGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode),
+                WebHostTemplates.CreateWeChatGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode, options.DownloadTimeoutMs),
                 cancellationToken)
             .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(wechatDirectory, "game.js"),
-                WebHostTemplates.CreateWeChatGameJs(options.CdnBaseUrl),
-                cancellationToken)
-            .ConfigureAwait(false);
+        WebHostTemplates.WriteMiniGameHostFiles(
+            wechatDirectory,
+            MiniGamePlatformRegistry.WeChat,
+            options.CdnBaseUrl,
+            options.MaxDevicePixelRatio);
         await WriteTextAsync(
                 Path.Combine(wechatDirectory, "project.config.json"),
                 WebHostTemplates.CreateWeChatProjectConfig(options.ApplicationLabel, options.WeChatAppId),
@@ -187,14 +190,14 @@ internal static class WebPlayerProjectGenerator
             .ConfigureAwait(false);
         await WriteTextAsync(
                 Path.Combine(douyinDirectory, "game.json"),
-                WebHostTemplates.CreateDouyinGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode),
+                WebHostTemplates.CreateDouyinGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode, options.DownloadTimeoutMs),
                 cancellationToken)
             .ConfigureAwait(false);
-        await WriteTextAsync(
-                Path.Combine(douyinDirectory, "game.js"),
-                WebHostTemplates.CreateDouyinGameJs(options.CdnBaseUrl),
-                cancellationToken)
-            .ConfigureAwait(false);
+        WebHostTemplates.WriteMiniGameHostFiles(
+            douyinDirectory,
+            MiniGamePlatformRegistry.Douyin,
+            options.CdnBaseUrl,
+            options.MaxDevicePixelRatio);
         await WriteTextAsync(
                 Path.Combine(douyinDirectory, "project.config.json"),
                 WebHostTemplates.CreateDouyinProjectConfig(options.ApplicationLabel, options.DouyinAppId),

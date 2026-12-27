@@ -41,6 +41,12 @@ public sealed class GraphicsDeviceCapabilities
     public int MaxArrayTextureLayers { get; init; } = 2048;
     public int MaxFramebufferColorAttachments { get; init; } = 8;
 
+    /// <summary>
+    /// Effective vertex uniform vector limit after applying platform driver clamps
+    /// (e.g. iOS WeChat WebGL2 via Metal &lt;= 256, iOS Safari &lt;= 512).
+    /// </summary>
+    public int MaxVertexUniformVectors { get; init; } = 1024;
+
     /// <summary>Maximum frames the backend may keep in flight before retiring GPU work.</summary>
     public int MaxFramesInFlight { get; init; } = 2;
 

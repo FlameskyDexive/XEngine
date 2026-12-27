@@ -7,6 +7,8 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using XEngine.Editor.Projects.Build;
+
 namespace XEngine.Editor.Build.Web;
 
 internal enum MiniGamePlatformKind
@@ -20,7 +22,14 @@ internal sealed record MiniGamePackOptions(
     bool PreferBrotliOnly = false,
     string DeviceOrientation = "landscape",
     bool EnableIOSHighPerformanceMode = true,
-    string? CdnBaseUrl = null);
+    string? CdnBaseUrl = null,
+    int DownloadTimeoutMs = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs,
+    float MaxDevicePixelRatio = 2.0f,
+    MiniGamePlatformDescriptor? Descriptor = null)
+{
+    internal MiniGamePlatformDescriptor ResolveDescriptor() =>
+        Descriptor ?? MiniGamePlatformRegistry.Get(Platform);
+}
 
 /// <summary>
 /// Unified code/subpackage packager for WeChat and Douyin mini-games from published <c>_framework</c>:
@@ -129,16 +138,19 @@ internal static class MiniGamePackager
             }
         }
 
+        MiniGamePlatformDescriptor descriptor = options.ResolveDescriptor();
         bool hasBr = File.Exists(Path.Combine(miniGameDirectory, "wasm", "dotnet.native.wasm.br"));
-        WriteBootManifest(miniGameDirectory, roots, hasBr ? "wasm/dotnet.native.wasm.br" : "wasm/dotnet.native.wasm", options);
+        WriteBootManifest(miniGameDirectory, roots, hasBr ? "wasm/dotnet.native.wasm.br" : "wasm/dotnet.native.wasm", options, descriptor);
         WriteAssemblyMap(miniGameDirectory, packs);
-        RewriteGameJson(miniGameDirectory, roots, options);
-        WriteSubpackageEntryJs(miniGameDirectory, roots);
+        RewriteGameJson(miniGameDirectory, roots, options, descriptor);
+        if (descriptor.RequiresSubpackageEntryJs)
+            WriteSubpackageEntryJs(miniGameDirectory, roots);
 
-        string gameJs = options.Platform == MiniGamePlatformKind.Douyin
-            ? WebHostTemplates.CreateDouyinGameJs(options.CdnBaseUrl)
-            : WebHostTemplates.CreateWeChatGameJs(options.CdnBaseUrl);
-        File.WriteAllText(Path.Combine(miniGameDirectory, "game.js"), gameJs);
+        WebHostTemplates.WriteMiniGameHostFiles(
+            miniGameDirectory,
+            descriptor,
+            options.CdnBaseUrl,
+            options.MaxDevicePixelRatio);
 
         return new WeChatPackageLayout(nativeCopied, transformed, copiedAssemblies, roots);
     }
@@ -205,7 +217,8 @@ internal static class MiniGamePackager
         string miniGameDirectory,
         IReadOnlyList<string> roots,
         string nativeWasmRelative,
-        MiniGamePackOptions options)
+        MiniGamePackOptions options,
+        MiniGamePlatformDescriptor descriptor)
     {
         string first = Path.Combine(miniGameDirectory, FirstCodeSubpackage);
         Directory.CreateDirectory(first);
@@ -214,7 +227,8 @@ internal static class MiniGamePackager
             JsonSerializer.Serialize(
                 new
                 {
-                    platform = options.Platform.ToString(),
+                    platform = descriptor.DisplayName,
+                    platformId = descriptor.Id,
                     nativeWasm = nativeWasmRelative,
                     loader = FirstCodeSubpackage + "/dotnet.js",
                     importMetaUrl = WeChatEsmCommonJs.ImportMetaUrlFor(FirstCodeSubpackage + "/dotnet.js"),
@@ -227,9 +241,11 @@ internal static class MiniGamePackager
     private static void RewriteGameJson(
         string miniGameDirectory,
         IReadOnlyList<string> codeRoots,
-        MiniGamePackOptions options)
+        MiniGamePackOptions options,
+        MiniGamePlatformDescriptor descriptor)
     {
         string path = Path.Combine(miniGameDirectory, "game.json");
+        int timeoutMs = options.DownloadTimeoutMs > 0 ? options.DownloadTimeoutMs : descriptor.DefaultDownloadTimeoutMs;
         JsonObject root;
         if (File.Exists(path))
         {
@@ -237,15 +253,17 @@ internal static class MiniGamePackager
         }
         else
         {
-            string fallback = options.Platform == MiniGamePlatformKind.Douyin
-                ? WebHostTemplates.CreateDouyinGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode)
-                : WebHostTemplates.CreateWeChatGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode);
+            string fallback = descriptor.SubTarget == WebSubTarget.Douyin
+                ? WebHostTemplates.CreateDouyinGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode, timeoutMs)
+                : WebHostTemplates.CreateWeChatGameJson(options.DeviceOrientation, options.EnableIOSHighPerformanceMode, timeoutMs);
             root = JsonNode.Parse(fallback) as JsonObject ?? new JsonObject();
         }
 
         if (!string.IsNullOrWhiteSpace(options.DeviceOrientation))
             root["deviceOrientation"] = options.DeviceOrientation;
         root["enableIOSHighPerformanceMode"] = options.EnableIOSHighPerformanceMode;
+        if (root["networkTimeout"] is JsonObject netTimeout)
+            netTimeout["downloadFile"] = timeoutMs;
 
         var subpackages = new JsonArray();
         var seen = new HashSet<string>(StringComparer.Ordinal);

@@ -1,0 +1,214 @@
+// This file is part of the XEngine Game Engine
+// Licensed under the MIT License. See the LICENSE file in the project root for details.
+
+using System;
+using System.Collections.Generic;
+
+using XEngine.Editor.Projects.Build;
+
+namespace XEngine.Editor.Build.Web;
+
+/// <summary>High-level container family for Web and MiniGame targets.</summary>
+internal enum MiniGameFamily
+{
+    Browser = 0,
+    /// <summary>Super-app JS mini-game containers (WeChat, Douyin, Alipay, Baidu, Taobao, Kuaishou, QQ, MiniProgram).</summary>
+    MiniGameContainer = 1,
+    /// <summary>OEM quick-game RPK runtime containers (Xiaomi, OPPO, VIVO, Huawei, Honor).</summary>
+    QuickGameRuntime = 2,
+}
+
+/// <summary>Platform manifest file schema generated for a mini-game export.</summary>
+internal enum MiniGameManifestSchema
+{
+    None = 0,
+    WeChatGameJson = 1,
+    DouyinGameJson = 2,
+    AlipayGameJson = 3,
+    BaiduSwanJson = 4,
+    TaobaoMiniJson = 5,
+    WeChatMiniProgram = 6,
+    QuickGameManifest = 7,
+}
+
+/// <summary>
+/// Declarative capability and packaging specification for a Web / MiniGame / QuickGame target.
+/// Keeps platform-specific limits, API namespaces, WASM constraints, and runtime workarounds in one
+/// registry instead of scattering <c>if (isDouyin)</c> checks across packagers and templates.
+/// </summary>
+internal sealed record MiniGamePlatformDescriptor(
+    WebSubTarget SubTarget,
+    string Id,
+    string OutputDirectoryName,
+    string DisplayName,
+    MiniGameFamily Family,
+    MiniGameManifestSchema ManifestSchema,
+    string GlobalApiName,
+    string WasmApiName,
+    string DefineSymbol,
+    bool AllowSimd,
+    bool AllowWasmExceptionHandling,
+    bool AllowWebGpu,
+    bool PreferBrotliWasmOnly,
+    int MaxConcurrentDownloads,
+    int DefaultDownloadTimeoutMs,
+    long MainPackageLimitBytes,
+    long TotalPackageLimitBytes,
+    long SingleSubpackageBudgetBytes,
+    bool RequiresSubpackageEntryJs,
+    bool NeedsAndroidFirstTickDelay,
+    bool NeedsIosCanvasSwapFix,
+    bool SupportsOpenDataContext,
+    string DefaultAppId,
+    float DefaultMaxDpr = 2.0f)
+{
+    internal bool IsMiniGame => Family != MiniGameFamily.Browser;
+
+    internal bool ResolveEffectiveSimd(bool requestedSimd) => AllowSimd && requestedSimd;
+
+    internal bool ResolveEffectiveWebGpu(bool requestedWebGpu) => AllowWebGpu && requestedWebGpu;
+}
+
+/// <summary>Central registry of supported Web, MiniGame, and QuickGame platform descriptors.</summary>
+internal static class MiniGamePlatformRegistry
+{
+    internal const long DefaultMainPackageLimitBytes = 4L * 1024 * 1024;
+    internal const long DefaultTotalPackageLimitBytes = 20L * 1024 * 1024;
+    internal const long DefaultSingleSubpackageBudgetBytes = (7L * 1024 * 1024) / 2; // 3.5 MiB
+    internal const int DefaultMiniGameDownloadTimeoutMs = 300_000;
+
+    internal static readonly MiniGamePlatformDescriptor Browser = new(
+        SubTarget: WebSubTarget.Browser,
+        Id: "browser",
+        OutputDirectoryName: "wwwroot",
+        DisplayName: "Browser",
+        Family: MiniGameFamily.Browser,
+        ManifestSchema: MiniGameManifestSchema.None,
+        GlobalApiName: string.Empty,
+        WasmApiName: "WebAssembly",
+        DefineSymbol: string.Empty,
+        AllowSimd: true,
+        AllowWasmExceptionHandling: true,
+        AllowWebGpu: true,
+        PreferBrotliWasmOnly: false,
+        MaxConcurrentDownloads: 8,
+        DefaultDownloadTimeoutMs: 60_000,
+        MainPackageLimitBytes: long.MaxValue,
+        TotalPackageLimitBytes: long.MaxValue,
+        SingleSubpackageBudgetBytes: DefaultSingleSubpackageBudgetBytes,
+        RequiresSubpackageEntryJs: false,
+        NeedsAndroidFirstTickDelay: false,
+        NeedsIosCanvasSwapFix: false,
+        SupportsOpenDataContext: false,
+        DefaultAppId: string.Empty);
+
+    internal static readonly MiniGamePlatformDescriptor WeChat = new(
+        SubTarget: WebSubTarget.WeChat,
+        Id: "wechat",
+        OutputDirectoryName: "wechat",
+        DisplayName: "WeChat",
+        Family: MiniGameFamily.MiniGameContainer,
+        ManifestSchema: MiniGameManifestSchema.WeChatGameJson,
+        GlobalApiName: "wx",
+        WasmApiName: "WXWebAssembly",
+        DefineSymbol: "XENGINE_WECHAT",
+        AllowSimd: true,
+        AllowWasmExceptionHandling: false,
+        AllowWebGpu: true,
+        PreferBrotliWasmOnly: false,
+        MaxConcurrentDownloads: 6,
+        DefaultDownloadTimeoutMs: DefaultMiniGameDownloadTimeoutMs,
+        MainPackageLimitBytes: DefaultMainPackageLimitBytes,
+        TotalPackageLimitBytes: DefaultTotalPackageLimitBytes,
+        SingleSubpackageBudgetBytes: DefaultSingleSubpackageBudgetBytes,
+        RequiresSubpackageEntryJs: true,
+        NeedsAndroidFirstTickDelay: true,
+        NeedsIosCanvasSwapFix: true,
+        SupportsOpenDataContext: true,
+        DefaultAppId: WebHostTemplates.WeChatGameTouristAppId);
+
+    internal static readonly MiniGamePlatformDescriptor Douyin = new(
+        SubTarget: WebSubTarget.Douyin,
+        Id: "douyin",
+        OutputDirectoryName: "douyin",
+        DisplayName: "Douyin",
+        Family: MiniGameFamily.MiniGameContainer,
+        ManifestSchema: MiniGameManifestSchema.DouyinGameJson,
+        GlobalApiName: "tt",
+        WasmApiName: "TTWebAssembly",
+        DefineSymbol: "XENGINE_DOUYIN",
+        AllowSimd: false,
+        AllowWasmExceptionHandling: false,
+        AllowWebGpu: false,
+        PreferBrotliWasmOnly: true,
+        MaxConcurrentDownloads: 4,
+        DefaultDownloadTimeoutMs: DefaultMiniGameDownloadTimeoutMs,
+        MainPackageLimitBytes: DefaultMainPackageLimitBytes,
+        TotalPackageLimitBytes: DefaultTotalPackageLimitBytes,
+        SingleSubpackageBudgetBytes: DefaultSingleSubpackageBudgetBytes,
+        RequiresSubpackageEntryJs: true,
+        NeedsAndroidFirstTickDelay: false,
+        NeedsIosCanvasSwapFix: true,
+        SupportsOpenDataContext: true,
+        DefaultAppId: "testAppId");
+
+    private static readonly MiniGamePlatformDescriptor[] s_all =
+    [
+        Browser,
+        WeChat,
+        Douyin,
+    ];
+
+    private static readonly MiniGamePlatformDescriptor[] s_miniGames =
+    [
+        WeChat,
+        Douyin,
+    ];
+
+    internal static IReadOnlyList<MiniGamePlatformDescriptor> All => s_all;
+
+    internal static IReadOnlyList<MiniGamePlatformDescriptor> AllMiniGamePlatforms => s_miniGames;
+
+    internal static MiniGamePlatformDescriptor Get(WebSubTarget subTarget) => subTarget switch
+    {
+        WebSubTarget.WeChat => WeChat,
+        WebSubTarget.Douyin => Douyin,
+        _ => Browser,
+    };
+
+    internal static MiniGamePlatformDescriptor Get(MiniGamePlatformKind platform) => platform switch
+    {
+        MiniGamePlatformKind.Douyin => Douyin,
+        _ => WeChat,
+    };
+
+    internal static bool TryParse(string? token, out MiniGamePlatformDescriptor descriptor)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            descriptor = Browser;
+            return false;
+        }
+
+        switch (token.Trim().ToLowerInvariant())
+        {
+            case "browser":
+            case "web":
+                descriptor = Browser;
+                return true;
+            case "wechat":
+            case "wx":
+            case "wechatgame":
+                descriptor = WeChat;
+                return true;
+            case "douyin":
+            case "tt":
+            case "bytedance":
+                descriptor = Douyin;
+                return true;
+            default:
+                descriptor = Browser;
+                return false;
+        }
+    }
+}

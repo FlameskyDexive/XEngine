@@ -213,7 +213,10 @@ public class WebBuildPipeline : BuildPipeline
                         PreferBrotliOnly: profile.UseBrotliWasmOnly,
                         DeviceOrientation: profile.DeviceOrientation,
                         EnableIOSHighPerformanceMode: profile.EnableIOSHighPerformanceMode,
-                        CdnBaseUrl: profile.CdnBaseUrl));
+                        CdnBaseUrl: profile.CdnBaseUrl,
+                        DownloadTimeoutMs: profile.DownloadTimeoutMs,
+                        MaxDevicePixelRatio: profile.MaxDevicePixelRatio,
+                        Descriptor: MiniGamePlatformRegistry.WeChat));
                 if (stagedAssetPayload != null)
                 {
                     WebAssetPackager.DistributePayload(
@@ -236,7 +239,10 @@ public class WebBuildPipeline : BuildPipeline
                         PreferBrotliOnly: profile.UseBrotliWasmOnly,
                         DeviceOrientation: profile.DeviceOrientation,
                         EnableIOSHighPerformanceMode: profile.EnableIOSHighPerformanceMode,
-                        CdnBaseUrl: profile.CdnBaseUrl));
+                        CdnBaseUrl: profile.CdnBaseUrl,
+                        DownloadTimeoutMs: profile.DownloadTimeoutMs,
+                        MaxDevicePixelRatio: profile.MaxDevicePixelRatio,
+                        Descriptor: MiniGamePlatformRegistry.Douyin));
                 if (stagedAssetPayload != null)
                 {
                     WebAssetPackager.DistributePayload(
@@ -539,6 +545,8 @@ public class WebBuildPipeline : BuildPipeline
             DeviceOrientation = profile.DeviceOrientation,
             EnableIOSHighPerformanceMode = profile.EnableIOSHighPerformanceMode,
             CdnBaseUrl = profile.CdnBaseUrl,
+            DownloadTimeoutMs = profile.DownloadTimeoutMs,
+            MaxDevicePixelRatio = profile.MaxDevicePixelRatio,
             UserAssemblies = userAssemblies ?? Array.Empty<WebManagedAssemblyInput>(),
             ManagedTypeRoots = typeRoots ?? Array.Empty<WebManagedTypeRoot>(),
         };

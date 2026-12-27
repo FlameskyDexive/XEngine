@@ -79,6 +79,12 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     /// <summary>Target texture variant format for Web / mini-game builds.</summary>
     public TextureVariantFormat TextureFormat = TextureVariantFormat.Automatic;
 
+    /// <summary>Maximum device pixel ratio applied to the mini-game canvas (caps VRAM &amp; fill-rate on high-DPI phones).</summary>
+    public float MaxDevicePixelRatio = 2.0f;
+
+    /// <summary>Mini-game <c>networkTimeout.downloadFile</c> (ms) written to <c>game.json</c>. Defaults to 300s for large remote bundles.</summary>
+    public int DownloadTimeoutMs = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
+
     /// <summary>Output mode for Build vs Export Project only.</summary>
     public WebOutputMode OutputMode = WebOutputMode.BuildAndPreview;
 
@@ -100,6 +106,8 @@ public sealed class WebBuildProfile : PlatformBuildProfile
         CdnBaseUrl = string.Empty;
         MaxTextureSize = 1024;
         TextureFormat = TextureVariantFormat.Automatic;
+        MaxDevicePixelRatio = 2.0f;
+        DownloadTimeoutMs = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
         OutputMode = WebOutputMode.BuildAndPreview;
         ScriptingDefineSymbols = [];
     }

@@ -112,7 +112,9 @@ EMSCRIPTEN_KEEPALIVE void xengine_webgl2_start_main_loop(void)
             var c = (typeof Module !== 'undefined' && Module.canvas)
                 ? Module.canvas
                 : (globalThis.__xengineCanvas || null);
-            if (c && typeof c.requestAnimationFrame === 'function')
+            if (globalThis.__xenginePal && typeof globalThis.__xenginePal.requestAnimationFrame === 'function')
+                globalThis.__xenginePal.requestAnimationFrame(tick, c);
+            else if (c && typeof c.requestAnimationFrame === 'function')
                 c.requestAnimationFrame(tick);
             else if (typeof requestAnimationFrame === 'function')
                 requestAnimationFrame(tick);
