@@ -58,7 +58,7 @@ public sealed class GameCatalogService : IDisposable
         new GameCatalogEntry(
             Id: "qingyu",
             Name: "青羽沉梦-终霰篇",
-            Subtitle: "@五仁Azuria-团队独立游戏",
+            Subtitle: "五仁Azuria-团队独立游戏",
             Status: "in_development",
             CoverImage: "avares://XHub/Assets/Games/qingyu.jpg",
             StoreUrl: ""),
