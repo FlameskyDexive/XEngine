@@ -31,6 +31,7 @@ public enum WebAssetDeliveryMode
     SubpackageOnly = 0,
     HybridFirstSceneAndCdn = 1,
     RemoteCdn = 2,
+    FourTierSubpackageAndCdn = 3,
 }
 
 public enum WebOutputMode
@@ -90,6 +91,15 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     /// <summary>Controls whether packaged game assets stay in <c>cdn/</c> subpackage or split to <c>cdn-remote/</c>.</summary>
     public WebAssetDeliveryMode AssetDeliveryMode = WebAssetDeliveryMode.SubpackageOnly;
 
+    /// <summary>Optional assembly names (without extension) deferred out of boot <c>dotnet*</c> into <c>dotnet-lazy*</c> subpackages.</summary>
+    public List<string> DeferredCodeAssemblies = [];
+
+    /// <summary>
+    /// Optional logical asset/bundle path prefixes or filenames pinned to Layer 2 named local subpackages
+    /// (<c>sub-a/</c>, <c>sub-b/</c>, …) when <see cref="AssetDeliveryMode"/> is <see cref="WebAssetDeliveryMode.FourTierSubpackageAndCdn"/>.
+    /// </summary>
+    public List<string> LocalSubpackageBundles = [];
+
     /// <summary>Optional HTTPS base URL where <c>cdn-remote/</c> assets are uploaded.</summary>
     public string CdnBaseUrl = string.Empty;
 
@@ -145,6 +155,8 @@ public sealed class WebBuildProfile : PlatformBuildProfile
         UseBrotliWasmOnly = true;
         GraphicsMode = WebGraphicsMode.WebGL2Only;
         AssetDeliveryMode = WebAssetDeliveryMode.SubpackageOnly;
+        DeferredCodeAssemblies = [];
+        LocalSubpackageBundles = [];
         CdnBaseUrl = string.Empty;
         MaxTextureSize = 1024;
         TextureFormat = TextureVariantFormat.Automatic;

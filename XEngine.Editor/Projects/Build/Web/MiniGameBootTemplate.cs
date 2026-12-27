@@ -338,6 +338,13 @@ internal static class MiniGameBootTemplate
                 }
               },
               startDownload: function (requestId, url, cacheKey) {
+                if (typeof url === 'string' && url.indexOf('subpackage://') === 0) {
+                  var subName = url.slice('subpackage://'.length).replace(/^\/+|\/+$/g, '');
+                  ensureSubpackageLoaded(subName).then(function (ok) {
+                    deliverDownloadToWasm(requestId, ok ? 200 : 500, encodeUtf8Bytes(ok ? 'ready' : 'failed'));
+                  });
+                  return true;
+                }
                 if (cacheMgr) {
                   var hitPath = cacheKey ? cacheMgr.getCachedPath(cacheKey, url) : '';
                   if (hitPath) {
@@ -454,6 +461,11 @@ internal static class MiniGameBootTemplate
                 }
                 if (kind === 'app.checkUpdate')
                   return P.checkUpdate();
+                if (kind === 'subpackage.load') {
+                  if (!payload) return false;
+                  ensureSubpackageLoaded(payload);
+                  return true;
+                }
                 if (kind === 'splash.progress') {
                   var p = parseFloat(payload);
                   if (!isNaN(p))
@@ -537,14 +549,23 @@ internal static class MiniGameBootTemplate
           function listDotnetSubpackages() {
             const names = [];
             const roots = [];
+            const allRoots = [];
             function collectFromList(list) {
               if (!Array.isArray(list))
                 return;
               for (let i = 0; i < list.length; i++) {
-                const name = list[i] && list[i].name;
-                if (typeof name === 'string' && name.indexOf('dotnet') === 0 && names.indexOf(name) < 0) {
+                const entry = list[i];
+                const name = entry && entry.name;
+                if (typeof name !== 'string' || name.indexOf('dotnet') !== 0)
+                  continue;
+                const root = (entry.root || (name + '/')).replace(/\\/g, '/');
+                if (allRoots.indexOf(root) < 0)
+                  allRoots.push(root);
+                // Deferred code subpackages (dotnet-lazy* or boot === false) are loaded on demand via LoadSubpackageAsync.
+                const isDeferred = entry.boot === false || entry.deferred === true || name.indexOf('dotnet-lazy') === 0;
+                if (!isDeferred && names.indexOf(name) < 0) {
                   names.push(name);
-                  roots.push((list[i].root || (name + '/')).replace(/\\/g, '/'));
+                  roots.push(root);
                 }
               }
             }
@@ -563,8 +584,9 @@ internal static class MiniGameBootTemplate
             if (names.length === 0) {
               names.push('dotnet');
               roots.push('dotnet/');
+              allRoots.push('dotnet/');
             }
-            return { names: names, roots: roots };
+            return { names: names, roots: allRoots.length ? allRoots : roots };
           }
 
           let assemblyMapCache = null;
@@ -723,8 +745,46 @@ internal static class MiniGameBootTemplate
             };
           }
 
+          const loadedSubpackages = {};
+          const inFlightSubpackages = {};
           function loadOneSubpackage(name, onProgress) {
-            return P.loadSubpackage(name, onProgress);
+            return P.loadSubpackage(name, onProgress).then(function (res) {
+              if (res && res.ok)
+                loadedSubpackages[name] = true;
+              return res;
+            });
+          }
+          function ensureSubpackageLoaded(name) {
+            if (!name) return Promise.resolve(false);
+            if (loadedSubpackages[name]) return Promise.resolve(true);
+            if (inFlightSubpackages[name]) return inFlightSubpackages[name];
+            const p = loadOneSubpackage(name).then(function (res) {
+              delete inFlightSubpackages[name];
+              return !!(res && res.ok);
+            }).catch(function () {
+              delete inFlightSubpackages[name];
+              return false;
+            });
+            inFlightSubpackages[name] = p;
+            return p;
+          }
+
+          function loadBootAssetSubpackages() {
+            const bootAssetPacks = ['cdn'];
+            try {
+              if (packageFileExists('subpackage-map.json')) {
+                const mapDoc = JSON.parse(readUtf8PackageFile('subpackage-map.json'));
+                const list = (mapDoc && mapDoc.bootSubpackages) || [];
+                for (let i = 0; i < list.length; i++) {
+                  if (typeof list[i] === 'string' && list[i] && bootAssetPacks.indexOf(list[i]) < 0)
+                    bootAssetPacks.push(list[i]);
+                }
+              }
+            } catch (_) { /* optional four-tier subpackage map */ }
+            const tasks = [];
+            for (let i = 0; i < bootAssetPacks.length; i++)
+              tasks.push(ensureSubpackageLoaded(bootAssetPacks[i]));
+            return Promise.all(tasks);
           }
 
           function loadCodeSubpackages() {
@@ -761,7 +821,7 @@ internal static class MiniGameBootTemplate
           }
 
           function loadCdnSubpackage() {
-            return P.loadSubpackage('cdn');
+            return loadBootAssetSubpackages();
           }
 
           function exportKeySummary(value, depth) {
@@ -1162,6 +1222,7 @@ internal static class MiniGameBootTemplate
             pal: P,
             splash: splash,
             cacheManager: cacheMgr,
+            ensureSubpackageLoaded: ensureSubpackageLoaded,
             instantiateRuntime: instantiateRuntime,
             bootNativeWasm: bootNativeWasm,
             canvas: canvas,

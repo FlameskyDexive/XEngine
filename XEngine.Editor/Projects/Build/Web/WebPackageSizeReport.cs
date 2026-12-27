@@ -353,12 +353,19 @@ internal static class WebPackageSizeReport
             return true;
         }
 
+        // Four-tier asset subpackages: sub-start/, sub-a/, sub-b/, ...
+        if (relative.StartsWith("sub-", StringComparison.Ordinal))
+            return true;
+
         if (!relative.StartsWith("dotnet", StringComparison.Ordinal))
             return false;
         if (relative.Length == 6)
             return true;
         char next = relative[6];
-        return next == '/' || (next >= '0' && next <= '9');
+        if (next == '/' || (next >= '0' && next <= '9'))
+            return true;
+        // Deferred code subpackages: dotnet-lazy/, dotnet-lazy2/, ...
+        return relative.StartsWith("dotnet-lazy", StringComparison.Ordinal);
     }
 
     private static Bucket MeasureMiniGameSubpackages(

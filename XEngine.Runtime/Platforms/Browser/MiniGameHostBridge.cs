@@ -38,6 +38,7 @@ public static unsafe class MiniGameHostBridge
     private static Func<string, byte[]?>? s_packageReadOverride;
     private static Func<int, string, string, bool>? s_downloadStarterOverride;
     private static Func<string, Dictionary<string, string>?>? s_readAllStorageOverride;
+    private static Func<string, CancellationToken, XTask<bool>>? s_subpackageLoaderOverride;
 
     /// <summary>Raised when the mini-game container fires <c>onMemoryWarning</c>.</summary>
     public static event Action<int>? MemoryWarning;
@@ -246,6 +247,27 @@ public static unsafe class MiniGameHostBridge
         return tcs.Task;
     }
 
+    /// <summary>
+    /// Loads a named mini-game subpackage on demand (e.g. <c>sub-a</c> or deferred code subpackage
+    /// <c>dotnet-lazy</c>) through the native host bridge.
+    /// </summary>
+    public static XTask<bool> LoadSubpackageAsync(
+        string subpackageName,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(subpackageName))
+            return XTask.FromResult(false);
+        string trimmed = subpackageName.Trim().Trim('/');
+        if (trimmed.Length == 0)
+            return XTask.FromResult(false);
+
+        if (s_subpackageLoaderOverride != null)
+            return s_subpackageLoaderOverride(trimmed, cancellationToken);
+
+        return MiniGameHostBridgeAsync.AwaitDownloadSuccessAsync(DownloadAsync("subpackage://" + trimmed, string.Empty));
+    }
+
     // ─────────────────────── Managed entry points (invoked by native or tests) ───────────────────────
 
     internal static void HandleTick(double dtMs)
@@ -315,12 +337,14 @@ public static unsafe class MiniGameHostBridge
         Func<string, string, bool>? commandHandler = null,
         Func<string, byte[]?>? packageRead = null,
         Func<int, string, string, bool>? downloadStarter = null,
-        Func<string, Dictionary<string, string>?>? readAllStorage = null)
+        Func<string, Dictionary<string, string>?>? readAllStorage = null,
+        Func<string, CancellationToken, XTask<bool>>? subpackageLoader = null)
     {
         s_commandHandlerOverride = commandHandler;
         s_packageReadOverride = packageRead;
         s_downloadStarterOverride = downloadStarter;
         s_readAllStorageOverride = readAllStorage;
+        s_subpackageLoaderOverride = subpackageLoader;
     }
 
     internal static void ResetForTests()
@@ -334,6 +358,7 @@ public static unsafe class MiniGameHostBridge
         s_packageReadOverride = null;
         s_downloadStarterOverride = null;
         s_readAllStorageOverride = null;
+        s_subpackageLoaderOverride = null;
         MemoryWarning = null;
         ImeInputReceived = null;
         MemoryWarningCount = 0;
@@ -462,4 +487,13 @@ public static unsafe class MiniGameHostBridge
         public static extern void Free(nint ptr);
     }
 #endif
+}
+
+internal static class MiniGameHostBridgeAsync
+{
+    internal static async XTask<bool> AwaitDownloadSuccessAsync(XTask<MiniGameDownloadResult> task)
+    {
+        MiniGameDownloadResult result = await task;
+        return result.Success;
+    }
 }

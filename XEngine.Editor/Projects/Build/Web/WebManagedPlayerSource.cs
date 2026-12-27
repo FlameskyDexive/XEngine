@@ -321,7 +321,7 @@ internal static class WebManagedPlayerSource
                         }
 
                         if (playerDb is BundleAssetBackend bundleDb &&
-                            BrowserAssetHost.Package?.HasCdnBaseUrl == true &&
+                            BrowserAssetHost.Package?.HasAsyncBacking == true &&
                             bundleDb.HasMissingAssetBundles(targetSceneGuid))
                         {
                             LoadSceneFromCdnAsync(bundleDb, targetSceneGuid).Forget();

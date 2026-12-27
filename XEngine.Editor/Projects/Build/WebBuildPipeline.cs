@@ -158,19 +158,47 @@ public class WebBuildPipeline : BuildPipeline
             {
                 if (stagedAssetPayload != null)
                 {
+                    HashSet<string>? startScenePaths = profile.AssetDeliveryMode == WebAssetDeliveryMode.FourTierSubpackageAndCdn
+                        ? WebAssetPackager.CollectStartSceneRelativePaths(stagedAssetPayload, defaultSceneGuid)
+                        : null;
                     for (int i = 0; i < activeMiniGameTargets.Count; i++)
                     {
                         MiniGamePlatformDescriptor target = activeMiniGameTargets[i];
                         string targetDir = Path.Combine(layout.RootDirectory, target.OutputDirectoryName);
                         if (!Directory.Exists(targetDir))
                             continue;
-                        WebAssetPackager.DistributePayload(
-                            stagedAssetPayload,
-                            Path.Combine(targetDir, "cdn"),
-                            Path.Combine(layout.RootDirectory, "cdn-remote"),
-                            profile.AssetDeliveryMode,
-                            profile.CdnBaseUrl,
-                            aliasDisallowedLocalExtensionsToBin: true);
+                        if (profile.AssetDeliveryMode == WebAssetDeliveryMode.FourTierSubpackageAndCdn)
+                        {
+                            WebFourTierDistributionSummary fourTier = WebAssetPackager.DistributeFourTier(
+                                stagedAssetPayload,
+                                new WebFourTierDistributionOptions(
+                                    MiniGameRootDirectory: targetDir,
+                                    RemoteCdnDirectory: Path.Combine(layout.RootDirectory, "cdn-remote"),
+                                    Descriptor: target,
+                                    StartSceneRelativePaths: startScenePaths,
+                                    LocalSubpackageBundlePatterns: profile.LocalSubpackageBundles,
+                                    CdnBaseUrl: profile.CdnBaseUrl,
+                                    AliasDisallowedLocalExtensionsToBin: true));
+                            var allRoots = new List<string> { "dotnet/" };
+                            allRoots.AddRange(fourTier.SubpackageRoots);
+                            MiniGameManifestGenerator.RewriteManifestSubpackages(
+                                targetDir,
+                                target,
+                                allRoots,
+                                profile.DeviceOrientation,
+                                profile.EnableIOSHighPerformanceMode,
+                                profile.DownloadTimeoutMs);
+                        }
+                        else
+                        {
+                            WebAssetPackager.DistributePayload(
+                                stagedAssetPayload,
+                                Path.Combine(targetDir, "cdn"),
+                                Path.Combine(layout.RootDirectory, "cdn-remote"),
+                                profile.AssetDeliveryMode,
+                                profile.CdnBaseUrl,
+                                aliasDisallowedLocalExtensionsToBin: true);
+                        }
                     }
                 }
                 WebPublishPlanner.WriteRuntimeBaseline(layout.RootDirectory);
@@ -201,12 +229,32 @@ public class WebBuildPipeline : BuildPipeline
             }
 
             WebPublishPlanner.WriteStableFrameworkAliases(framework);
+            HashSet<string>? publishStartScenePaths =
+                stagedAssetPayload != null && profile.AssetDeliveryMode == WebAssetDeliveryMode.FourTierSubpackageAndCdn
+                    ? WebAssetPackager.CollectStartSceneRelativePaths(stagedAssetPayload, defaultSceneGuid)
+                    : null;
             for (int i = 0; i < activeMiniGameTargets.Count; i++)
             {
                 MiniGamePlatformDescriptor target = activeMiniGameTargets[i];
                 string targetDir = Path.Combine(layout.RootDirectory, target.OutputDirectoryName);
                 if (!Directory.Exists(targetDir))
                     continue;
+                IReadOnlyList<string>? extraSubpackageRoots = null;
+                if (stagedAssetPayload != null && profile.AssetDeliveryMode == WebAssetDeliveryMode.FourTierSubpackageAndCdn)
+                {
+                    WebFourTierDistributionSummary fourTier = WebAssetPackager.DistributeFourTier(
+                        stagedAssetPayload,
+                        new WebFourTierDistributionOptions(
+                            MiniGameRootDirectory: targetDir,
+                            RemoteCdnDirectory: Path.Combine(layout.RootDirectory, "cdn-remote"),
+                            Descriptor: target,
+                            StartSceneRelativePaths: publishStartScenePaths,
+                            LocalSubpackageBundlePatterns: profile.LocalSubpackageBundles,
+                            CdnBaseUrl: profile.CdnBaseUrl,
+                            AliasDisallowedLocalExtensionsToBin: true));
+                    extraSubpackageRoots = fourTier.SubpackageRoots;
+                }
+
                 MiniGamePlatformKind legacyKind = target.SubTarget == WebSubTarget.Douyin
                     ? MiniGamePlatformKind.Douyin
                     : MiniGamePlatformKind.WeChat;
@@ -224,8 +272,10 @@ public class WebBuildPipeline : BuildPipeline
                         Descriptor: target,
                         Splash: MiniGameSplashOptions.FromProfile(profile),
                         ProjectRoot: projectPath,
-                        MaxLocalCacheBytes: profile.MaxLocalCacheBytes));
-                if (stagedAssetPayload != null)
+                        MaxLocalCacheBytes: profile.MaxLocalCacheBytes,
+                        DeferredCodeAssemblies: profile.DeferredCodeAssemblies,
+                        ExtraSubpackageRoots: extraSubpackageRoots));
+                if (stagedAssetPayload != null && profile.AssetDeliveryMode != WebAssetDeliveryMode.FourTierSubpackageAndCdn)
                 {
                     WebAssetPackager.DistributePayload(
                         stagedAssetPayload,

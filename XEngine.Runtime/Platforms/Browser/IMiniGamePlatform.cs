@@ -5,6 +5,7 @@ using System;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 
 using XEngine.Async;
 using XEngine.Runtime.AssetBundles;
@@ -50,6 +51,7 @@ public interface IMiniGamePlatform
     XTask<bool> ClearAssetCacheAsync();
     XTask<bool> TrimAssetCacheAsync(long targetFreeBytes = 0);
     MiniGameCacheStats GetCacheStats();
+    XTask<bool> LoadSubpackageAsync(string subpackageName, CancellationToken cancellationToken = default);
     void TriggerMemoryCleanup(int level = 10);
 }
 
@@ -166,6 +168,9 @@ public sealed class MiniGamePlatformService : IMiniGamePlatform
             return default;
         }
     }
+
+    public XTask<bool> LoadSubpackageAsync(string subpackageName, CancellationToken cancellationToken = default) =>
+        MiniGameHostBridge.LoadSubpackageAsync(subpackageName, cancellationToken);
 
     public void TriggerMemoryCleanup(int level = 10)
     {
