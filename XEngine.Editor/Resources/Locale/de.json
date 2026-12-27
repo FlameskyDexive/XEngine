@@ -204,6 +204,7 @@
   "menu.edit.save_layout": "Layout speichern",
   "menu.edit.preferences": "Einstellungen...",
   "menu.assets": "Assets",
+  "menu.assets.export_package": "Paket exportieren...",
   "menu.assets.import_package": "Paket importieren...",
   "menu.assets.create_folder": "Ordner erstellen",
   "menu.assets.create_shader": "Shader erstellen",

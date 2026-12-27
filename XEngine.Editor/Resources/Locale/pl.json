@@ -168,6 +168,7 @@
   "menu.edit.save_layout": "Zapisz uklad",
   "menu.edit.preferences": "Preferencje...",
   "menu.assets": "Zasoby",
+  "menu.assets.export_package": "Eksportuj pakiet...",
   "menu.assets.import_package": "Importuj pakiet...",
   "menu.assets.create_folder": "Utworz folder",
   "menu.assets.create_shader": "Utworz shader",

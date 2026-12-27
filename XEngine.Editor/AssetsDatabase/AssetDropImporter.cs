@@ -42,15 +42,26 @@ public static class AssetDropImporter
         // Resolve the target folder from the Project panel's current location (empty = Assets root).
         string relativeTarget = targetPanel.CurrentFolder;
         int imported = 0;
+        string? packageToOpen = null;
         foreach (string source in files)
+        {
+            if (File.Exists(source) && source.EndsWith(Packaging.PackageFormatConstants.DefaultExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                packageToOpen ??= source;
+                continue;
+            }
             if (TryImport(project, relativeTarget, source, importImmediately: false) != null)
                 imported++;
+        }
 
         if (imported > 0)
         {
             string where = string.IsNullOrEmpty(relativeTarget) ? "" : "/" + relativeTarget;
             Debug.Log($"Imported {imported} file(s) into Assets{where}.");
         }
+
+        if (packageToOpen != null)
+            GUI.Popups.PackageImportDialog.Open(packageToOpen);
     }
 
     // The file picker may return after a project switch. Drops use the watcher for batched

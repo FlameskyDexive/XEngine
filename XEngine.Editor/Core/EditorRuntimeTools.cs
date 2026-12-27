@@ -667,11 +667,27 @@ public static partial class EditorRuntimeTools
                 try
                 {
                 string? page = null;
-                int colon = panelType.IndexOf(':');
-                if (colon >= 0)
+                bool isPkgExportCapture = panelType.Equals("PackageExportDialog", StringComparison.OrdinalIgnoreCase);
+                bool isPkgImportCapture = panelType.StartsWith("PackageImportDialog", StringComparison.OrdinalIgnoreCase);
+                string? pkgImportPath = null;
+                if (isPkgImportCapture)
                 {
-                    page = panelType[(colon + 1)..];
-                    panelType = panelType[..colon];
+                    int sep = panelType.IndexOf(':');
+                    if (sep >= 0) pkgImportPath = panelType[(sep + 1)..];
+                    panelType = "XEngine.Editor.GUI.Panels.ProjectPanel";
+                }
+                else if (isPkgExportCapture)
+                {
+                    panelType = "XEngine.Editor.GUI.Panels.ProjectPanel";
+                }
+                else
+                {
+                    int colon = panelType.IndexOf(':');
+                    if (colon >= 0)
+                    {
+                        page = panelType[(colon + 1)..];
+                        panelType = panelType[..colon];
+                    }
                 }
 
                 Type? type = ResolvePanelType(panelType);
@@ -725,17 +741,38 @@ public static partial class EditorRuntimeTools
                 // live editor opens would be pinned to it and never drawn.
                 using var surfaceScope = Origami.PushOffscreenSurface();
 
+                bool openedExportForCapture = false;
+                bool openedImportForCapture = false;
+                if (isPkgExportCapture && !GUI.Popups.PackageExportDialog.IsOpen)
+                {
+                    GUI.Popups.PackageExportDialog.Open(XEnginePackage.CollectFolderAssets(""));
+                    openedExportForCapture = true;
+                }
+                if (isPkgImportCapture && !GUI.Popups.PackageImportDialog.IsOpen && !string.IsNullOrEmpty(pkgImportPath))
+                {
+                    GUI.Popups.PackageImportDialog.Open(pkgImportPath);
+                    openedImportForCapture = true;
+                }
+
                 // Retained widgets (text fields, and anything sized from measured content) only settle
                 // once their state exists in this Paper instance, so a single frame captures them
                 // half-built. Pump a few frames and keep the last one's draw calls.
-                for (int frame = 0; frame < 3; frame++)
+                try
                 {
-                    paper.BeginFrame(0.016f, 1f);
-                    Origami.BeginFrame(paper, 0.016f);
-                    try { panel.OnGUI(paper, width, height); }
-                    catch (Exception drawEx) { Runtime.Debug.LogWarning($"[panel_screenshot] panel.OnGUI threw (capturing partial): {drawEx.Message}"); }
-                    Origami.EndFrame(paper);
-                    paper.EndFrame();
+                    for (int frame = 0; frame < 3; frame++)
+                    {
+                        paper.BeginFrame(0.016f, 1f);
+                        Origami.BeginFrame(paper, 0.016f);
+                        try { panel.OnGUI(paper, width, height); }
+                        catch (Exception drawEx) { Runtime.Debug.LogWarning($"[panel_screenshot] panel.OnGUI threw (capturing partial): {drawEx.Message}"); }
+                        Origami.EndFrame(paper);
+                        paper.EndFrame();
+                    }
+                }
+                finally
+                {
+                    if (openedExportForCapture) GUI.Popups.PackageExportDialog.Close();
+                    if (openedImportForCapture) GUI.Popups.PackageImportDialog.Close();
                 }
 
                 // Panels normally inherit the host background and need not paint every pixel.

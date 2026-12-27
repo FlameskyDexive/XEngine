@@ -168,6 +168,7 @@
   "menu.edit.save_layout": "Salva layout",
   "menu.edit.preferences": "Preferenze...",
   "menu.assets": "Assets",
+  "menu.assets.export_package": "Esporta pacchetto...",
   "menu.assets.import_package": "Importa pacchetto...",
   "menu.assets.create_folder": "Crea cartella",
   "menu.assets.create_shader": "Crea shader",

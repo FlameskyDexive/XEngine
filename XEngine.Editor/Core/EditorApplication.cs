@@ -2339,6 +2339,20 @@ public partial class EditorApplication : Game
             Runtime.Debug.Log("[AssetDatabase] Reimported all assets.");
         });
         MenuRegistry.RegisterSeparator(assets);
+        MenuRegistry.Register($"{assets}/{Loc.Get("menu.assets.export_package")}", () =>
+        {
+            var paths = new List<string>();
+            foreach (var c in Selection.GetSelected<GUI.Panels.ContentItem>())
+            {
+                if (c.IsSubAsset || GUI.Panels.ProjectPanel.IsPackagesTreePath(c.RelativePath)) continue;
+                if (!string.IsNullOrEmpty(c.RelativePath))
+                    paths.Add(c.RelativePath);
+            }
+            if (paths.Count == 0)
+                paths = XEnginePackage.CollectFolderAssets("");
+            if (paths.Count > 0)
+                GUI.Popups.PackageExportDialog.Open(paths);
+        }, icon: EditorIcons.FileZipper);
         MenuRegistry.Register($"{assets}/{Loc.Get("menu.assets.import_package")}", () =>
         {
             EditorApplication.OpenFileDialog(FileDialogMode.Open, path =>
@@ -3699,6 +3713,16 @@ public partial class EditorApplication : Game
         else if (Program.PanelScreenshotType.Contains("BugReporterPanel", StringComparison.Ordinal))
         {
             captureW = 650;
+            captureH = 680;
+        }
+        else if (Program.PanelScreenshotType.StartsWith("PackageExportDialog", StringComparison.OrdinalIgnoreCase))
+        {
+            captureW = 760;
+            captureH = 660;
+        }
+        else if (Program.PanelScreenshotType.StartsWith("PackageImportDialog", StringComparison.OrdinalIgnoreCase))
+        {
+            captureW = 940;
             captureH = 680;
         }
         var result = EditorRuntimeTools.CapturePanelNow(

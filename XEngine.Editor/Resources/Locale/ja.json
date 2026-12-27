@@ -204,6 +204,7 @@
   "menu.edit.save_layout": "レイアウトを保存",
   "menu.edit.preferences": "環境設定...",
   "menu.assets": "アセット",
+  "menu.assets.export_package": "パッケージをエクスポート...",
   "menu.assets.import_package": "パッケージをインポート...",
   "menu.assets.create_folder": "フォルダを作成",
   "menu.assets.create_shader": "シェーダーを作成",
