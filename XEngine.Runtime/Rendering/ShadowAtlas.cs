@@ -164,9 +164,10 @@ public static class ShadowAtlas
 
     public static RenderTexture? GetStaticCacheAtlas() => staticCacheAtlas;
 
-    // Modern shaders use explicit depth reads and comparisons; only GLSL declares sampler2DShadow.
+    // Modern shaders (including Slang-compiled WebGL2) use explicit depth reads and comparisons;
+    // only legacy desktop GLSL declares sampler2DShadow.
     internal static bool UsesHardwareDepthComparison(GraphicsBackend backend) =>
-        backend is GraphicsBackend.OpenGL or GraphicsBackend.WebGL2;
+        backend == GraphicsBackend.OpenGL;
 
     // Mobile-family Vulkan drivers (Mali, Huawei Maleoon) and Intel Arc use positive viewport
     // height while other modern backends use the conventional flipped viewport — player
@@ -192,8 +193,16 @@ public static class ShadowAtlas
     internal static void ConfigureDepthSampler(Texture2D depthTexture)
     {
         ArgumentNullException.ThrowIfNull(depthTexture);
+        GraphicsBackend backend = Graphics.Device?.Backend ?? GraphicsBackend.Null;
+        if (backend == GraphicsBackend.WebGL2)
+        {
+            // GLES 3.0 / WebGL2 depth textures with TEXTURE_COMPARE_MODE = NONE are only
+            // texture-complete with NEAREST filtering (GLES 3.0 Table 8.13).
+            depthTexture.SetTextureFilters(TextureMin.Nearest, TextureMag.Nearest);
+            return;
+        }
         depthTexture.SetTextureFilters(TextureMin.Linear, TextureMag.Linear);
-        if (UsesHardwareDepthComparison(Graphics.Device?.Backend ?? GraphicsBackend.Null))
+        if (UsesHardwareDepthComparison(backend))
             depthTexture.SetDepthCompareMode(true);
     }
 

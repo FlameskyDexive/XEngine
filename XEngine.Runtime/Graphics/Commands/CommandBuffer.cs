@@ -1003,10 +1003,10 @@ public sealed class CommandBuffer : IDisposable
     internal static float ResolveDefaultBlitFlipY(GraphicsBackend backend) =>
         backend switch
         {
-            // OpenGL render targets and its framebuffer use the same lower-left
+            // OpenGL/WebGL2 render targets and framebuffers use the same lower-left
             // origin. The fullscreen quad already pairs bottom vertices with UV.y=0;
             // flipping each copy inverts cameras and makes orientation depend on pass count.
-            GraphicsBackend.OpenGL => 0f,
+            GraphicsBackend.OpenGL or GraphicsBackend.WebGL2 => 0f,
             // The fullscreen quad lands its top vertices on the rows where a camera rasterizes
             // the top of the scene, but the shared quad assigns UV.y=1 there. Convert the UVs so
             // that a copy keeps the camera's rows. Desktop and mobile players, either

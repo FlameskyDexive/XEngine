@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 using Silk.NET.OpenGL;
@@ -13,9 +14,9 @@ namespace XEngine.Runtime.Backends.OpenGL;
 
 /// <summary>
 /// WebGL2 executes Slang-compiled HLSL shaders whose per-object and per-material cbuffers
-/// (<c>ObjectUniforms</c>, <c>DefaultUIMaterial</c>, etc.) are <c>std140</c> uniform blocks.
-/// Desktop OpenGL uses legacy GLSL shaders with loose uniforms, so this partial fills and binds
-/// the required WebGL2 UBO slots with zero per-frame allocations.
+/// (<c>ObjectUniforms</c>, <c>DefaultUIMaterial</c>, <c>StandardSurfaceMaterial</c>, etc.)
+/// are <c>std140</c> uniform blocks. Desktop OpenGL uses legacy GLSL shaders with loose uniforms,
+/// so this partial fills and binds the required WebGL2 UBO slots with zero per-frame allocations.
 /// </summary>
 internal sealed partial class OpenGLCommandExecutor
 {
@@ -23,7 +24,11 @@ internal sealed partial class OpenGLCommandExecutor
     private uint _webGL2DefaultUiUbo;
     private uint _webGL2StandardSurfaceUbo;
     private uint _webGL2StandardLightingUbo;
+    private uint _webGL2StandardProbesUbo;
+    private uint _webGL2StandardCookiesUbo;
     private uint _webGL2UnlitSurfaceUbo;
+    private uint _webGL2SpriteUbo;
+    private uint _webGL2BlitUbo;
     private uint _webGL2FallbackMatUbo;
     private ObjectUniformsData _webGL2ObjectData = ObjectUniformsData.Identity;
     private bool _webGL2ObjectDirty = true;
@@ -31,8 +36,13 @@ internal sealed partial class OpenGLCommandExecutor
     private readonly byte[] _webGL2DefaultUiBytes = new byte[320];
     private readonly byte[] _webGL2StandardSurfaceBytes = new byte[128];
     private readonly byte[] _webGL2StandardLightingBytes = new byte[368];
+    private readonly byte[] _webGL2StandardProbesBytes = new byte[112];
+    private readonly byte[] _webGL2StandardCookiesBytes = new byte[80];
     private readonly byte[] _webGL2UnlitSurfaceBytes = new byte[48];
+    private readonly byte[] _webGL2SpriteBytes = new byte[48];
+    private readonly byte[] _webGL2BlitBytes = new byte[16];
     private readonly byte[] _webGL2FallbackMatBytes = new byte[4096];
+    private readonly Dictionary<uint, bool> _webGL2DefaultTextLayoutCache = new();
 
     private void UpdateWebGL2ObjectMatrix(string name, in Float4x4 matrix)
     {
@@ -77,8 +87,7 @@ internal sealed partial class OpenGLCommandExecutor
         if (uiIdx != 0xFFFFFFFFu)
         {
             EnsureUbo(ref _webGL2DefaultUiUbo, _webGL2DefaultUiBytes.Length);
-            bool isTextLayout = IsDefaultTextLayout(p, uiIdx);
-            if (isTextLayout)
+            if (IsDefaultTextLayout(p, uiIdx))
                 PackWebGL2DefaultTextBytes(_boundProperties, _boundInstanceProperties, _boundShader);
             else
                 PackWebGL2DefaultUiBytes(_boundProperties, _boundInstanceProperties, _boundShader);
@@ -92,10 +101,22 @@ internal sealed partial class OpenGLCommandExecutor
         if (stdSurfIdx != 0xFFFFFFFFu)
         {
             EnsureUbo(ref _webGL2StandardSurfaceUbo, _webGL2StandardSurfaceBytes.Length);
-            PackWebGL2StandardSurfaceBytes(_boundProperties, _boundInstanceProperties);
+            PackWebGL2StandardSurfaceBytes(_boundProperties, _boundInstanceProperties, _boundShader);
             UploadUbo(_webGL2StandardSurfaceUbo, _webGL2StandardSurfaceBytes);
             _gl.UniformBlockBinding(p.Handle, stdSurfIdx, 2u);
             _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2StandardSurfaceUbo);
+        }
+        else
+        {
+            uint stdMatIdx = _propertyApply.BlockIndexOf(p, "StandardMaterial");
+            if (stdMatIdx != 0xFFFFFFFFu)
+            {
+                EnsureUbo(ref _webGL2StandardSurfaceUbo, _webGL2StandardSurfaceBytes.Length);
+                PackWebGL2StandardSurfaceBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+                UploadUbo(_webGL2StandardSurfaceUbo, _webGL2StandardSurfaceBytes);
+                _gl.UniformBlockBinding(p.Handle, stdMatIdx, 2u);
+                _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2StandardSurfaceUbo);
+            }
         }
 
         uint stdLightIdx = _propertyApply.BlockIndexOf(p, "StandardLighting");
@@ -109,97 +130,184 @@ internal sealed partial class OpenGLCommandExecutor
             _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 3u, _webGL2StandardLightingUbo);
         }
 
+        uint probesIdx = _propertyApply.BlockIndexOf(p, "StandardReflectionProbes");
+        if (probesIdx != 0xFFFFFFFFu)
+        {
+            EnsureUbo(ref _webGL2StandardProbesUbo, _webGL2StandardProbesBytes.Length);
+            StandardReflectionProbesUniformsData probes = MaterialUniformPacking.PackStandardReflectionProbes();
+            MemoryMarshal.Write(_webGL2StandardProbesBytes.AsSpan(0, 112), in probes);
+            UploadUbo(_webGL2StandardProbesUbo, _webGL2StandardProbesBytes);
+            _gl.UniformBlockBinding(p.Handle, probesIdx, 5u);
+            _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 5u, _webGL2StandardProbesUbo);
+        }
+
+        uint cookiesIdx = _propertyApply.BlockIndexOf(p, "StandardLightCookies");
+        if (cookiesIdx != 0xFFFFFFFFu)
+        {
+            EnsureUbo(ref _webGL2StandardCookiesUbo, _webGL2StandardCookiesBytes.Length);
+            StandardLightCookiesUniformsData cookies = MaterialUniformPacking.PackStandardLightCookies();
+            MemoryMarshal.Write(_webGL2StandardCookiesBytes.AsSpan(0, 80), in cookies);
+            UploadUbo(_webGL2StandardCookiesUbo, _webGL2StandardCookiesBytes);
+            _gl.UniformBlockBinding(p.Handle, cookiesIdx, 6u);
+            _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 6u, _webGL2StandardCookiesUbo);
+        }
+
         uint unlitSurfIdx = _propertyApply.BlockIndexOf(p, "UnlitSurfaceMaterial");
         if (unlitSurfIdx != 0xFFFFFFFFu)
         {
             EnsureUbo(ref _webGL2UnlitSurfaceUbo, _webGL2UnlitSurfaceBytes.Length);
-            PackWebGL2UnlitSurfaceBytes(_boundProperties, _boundInstanceProperties);
+            PackWebGL2UnlitSurfaceBytes(_boundProperties, _boundInstanceProperties, _boundShader);
             UploadUbo(_webGL2UnlitSurfaceUbo, _webGL2UnlitSurfaceBytes);
             _gl.UniformBlockBinding(p.Handle, unlitSurfIdx, 2u);
             _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2UnlitSurfaceUbo);
         }
+        else
+        {
+            uint unlitMatIdx = _propertyApply.BlockIndexOf(p, "UnlitMaterial");
+            if (unlitMatIdx != 0xFFFFFFFFu)
+            {
+                EnsureUbo(ref _webGL2UnlitSurfaceUbo, _webGL2UnlitSurfaceBytes.Length);
+                PackWebGL2UnlitSurfaceBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+                UploadUbo(_webGL2UnlitSurfaceUbo, _webGL2UnlitSurfaceBytes);
+                _gl.UniformBlockBinding(p.Handle, unlitMatIdx, 2u);
+                _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2UnlitSurfaceUbo);
+            }
+        }
 
-        // For other Slang material/lighting blocks, bind a zero-initialized UBO large enough for
-        // std140 (incl. StandardShadows 2640 B) so WebGL2 never drops draws with GL_INVALID_OPERATION.
+        uint spriteIdx = _propertyApply.BlockIndexOf(p, "SpriteMaterial");
+        if (spriteIdx != 0xFFFFFFFFu)
+        {
+            EnsureUbo(ref _webGL2SpriteUbo, _webGL2SpriteBytes.Length);
+            PackWebGL2SpriteBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+            UploadUbo(_webGL2SpriteUbo, _webGL2SpriteBytes);
+            _gl.UniformBlockBinding(p.Handle, spriteIdx, 2u);
+            _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2SpriteUbo);
+        }
+
+        uint blitIdx = _propertyApply.BlockIndexOf(p, "BlitMaterial");
+        if (blitIdx != 0xFFFFFFFFu)
+        {
+            EnsureUbo(ref _webGL2BlitUbo, _webGL2BlitBytes.Length);
+            PackWebGL2BlitBytes(_boundProperties, _boundInstanceProperties);
+            UploadUbo(_webGL2BlitUbo, _webGL2BlitBytes);
+            _gl.UniformBlockBinding(p.Handle, blitIdx, 2u);
+            _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2BlitUbo);
+        }
+
+        // StandardShadows stays zeroed (_ShadowParams0.x = 0 -> shadowFactor = 1.0) on WebGL2 until
+        // the GL [-1,1] shadow depth path is unified with the modern [0,1] StandardShadowSampling pass.
         BindFallbackBlockIfPresent(p, "StandardShadows", 4u);
-        BindFallbackBlockIfPresent(p, "StandardReflectionProbes", 5u);
-        BindFallbackBlockIfPresent(p, "StandardLightCookies", 6u);
-        BindFallbackBlockIfPresent(p, "StandardMaterial", 2u);
-        BindFallbackBlockIfPresent(p, "BlitMaterial", 2u);
-        BindFallbackBlockIfPresent(p, "SpriteMaterial", 2u);
-        BindFallbackBlockIfPresent(p, "UnlitMaterial", 2u);
-    }
-
-    private void PackWebGL2UnlitSurfaceBytes(PropertyState? matProps, PropertyState? instProps)
-    {
-        Float2 tiling = GetVec2Prop(matProps, instProps, "_Tiling", Float2.One);
-        if (tiling == Float2.Zero) tiling = Float2.One;
-        Float2 offset = GetVec2Prop(matProps, instProps, "_Offset", Float2.Zero);
-        Float4 color = GetColorProp(matProps, instProps, "_MainColor", "_Color", Float4.One);
-        Array.Clear(_webGL2UnlitSurfaceBytes);
-        MemoryMarshal.Write(_webGL2UnlitSurfaceBytes.AsSpan(0, 8), in tiling);
-        MemoryMarshal.Write(_webGL2UnlitSurfaceBytes.AsSpan(8, 8), in offset);
-        MemoryMarshal.Write(_webGL2UnlitSurfaceBytes.AsSpan(16, 16), in color);
-    }
-
-    private static Float4 GetColorProp(PropertyState? matProps, PropertyState? instProps, string primary, string secondary, Float4 fallback)
-    {
-        if (instProps != null)
-        {
-            if (instProps._vectors4.TryGetValue(primary, out Float4 ic1)) return ic1;
-            if (instProps._vectors4.TryGetValue(secondary, out Float4 ic2)) return ic2;
-        }
-        if (matProps != null)
-        {
-            if (matProps._vectors4.TryGetValue(primary, out Float4 mc1)) return mc1;
-            if (matProps._vectors4.TryGetValue(secondary, out Float4 mc2)) return mc2;
-        }
-        return fallback;
     }
 
     private bool IsDefaultTextLayout(GraphicsProgram p, uint blockIdx)
     {
+        if (_webGL2DefaultTextLayoutCache.TryGetValue(p.Handle, out bool cached))
+            return cached;
         _gl.GetActiveUniformBlock(p.Handle, blockIdx, UniformBlockPName.DataSize, out int dataSize);
-        return dataSize >= 272;
+        bool isText = dataSize >= 272;
+        _webGL2DefaultTextLayoutCache[p.Handle] = isText;
+        return isText;
     }
 
-    private void PackWebGL2StandardSurfaceBytes(PropertyState? matProps, PropertyState? instProps)
+    private float ResolveWebGL2SrgbDecode(string texName, PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
+    {
+        float decode = TextureSamplingMetadata.Resolve(texName, matProps, shader, instProps);
+        for (int i = 0; i < _pendingDirectTextures.Count; i++)
+        {
+            if (_pendingDirectTextures[i].name == texName)
+                decode = _pendingDirectTextures[i].decode;
+        }
+        return decode;
+    }
+
+    private void PackWebGL2StandardSurfaceBytes(PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
+    {
+        StandardSurfaceMaterialUniformsData packed = MaterialUniformPacking.PackStandardSurface(matProps, shader);
+        if (packed.Standard._Tiling == Float2.Zero)
+            packed.Standard._Tiling = Float2.One;
+
+        // Support legacy `_Color` alias when `_MainColor` was not explicitly set on the material.
+        bool hasExplicitMainColor = HasColorProp(matProps, "_MainColor") || HasColorProp(instProps, "_MainColor");
+        if (!hasExplicitMainColor && TryGetColorProp(matProps, "_Color", out Float4 legacyColor))
+            packed.Standard._MainColor = legacyColor;
+
+        if (instProps != null)
+        {
+            if (TryGetColorProp(instProps, "_MainColor", out Float4 ic) ||
+                TryGetColorProp(instProps, "_Color", out ic))
+            {
+                packed.Standard._MainColor = ic;
+            }
+            if (instProps._vectors2.TryGetValue("_Tiling", out Float2 it))
+                packed.Standard._Tiling = it;
+            if (instProps._vectors2.TryGetValue("_Offset", out Float2 io))
+                packed.Standard._Offset = io;
+            if (instProps._floats.TryGetValue("_EmissionIntensity", out float iem))
+                packed.Standard._EmissionIntensity = iem;
+            if (instProps._floats.TryGetValue("_AlphaCutoff", out float iac))
+                packed.Standard._AlphaCutoff = iac;
+        }
+
+        packed.Standard._MainTex_SrgbDecode = ResolveWebGL2SrgbDecode("_MainTex", matProps, instProps, shader);
+        packed.Standard._EmissionTex_SrgbDecode = ResolveWebGL2SrgbDecode("_EmissionTex", matProps, instProps, shader);
+
+        Array.Clear(_webGL2StandardSurfaceBytes);
+        MemoryMarshal.Write(_webGL2StandardSurfaceBytes.AsSpan(0, 112), in packed);
+    }
+
+    private void PackWebGL2UnlitSurfaceBytes(PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
+    {
+        UnlitSurfaceMaterialUniformsData packed = MaterialUniformPacking.PackUnlitSurface(matProps, shader);
+        if (packed._Tiling == Float2.Zero)
+            packed._Tiling = Float2.One;
+
+        bool hasExplicitMainColor = HasColorProp(matProps, "_MainColor") || HasColorProp(instProps, "_MainColor");
+        if (!hasExplicitMainColor && TryGetColorProp(matProps, "_Color", out Float4 legacyColor))
+            packed._MainColor = legacyColor;
+
+        if (instProps != null)
+        {
+            if (TryGetColorProp(instProps, "_MainColor", out Float4 ic) ||
+                TryGetColorProp(instProps, "_Color", out ic))
+            {
+                packed._MainColor = ic;
+            }
+            if (instProps._vectors2.TryGetValue("_Tiling", out Float2 it))
+                packed._Tiling = it;
+            if (instProps._vectors2.TryGetValue("_Offset", out Float2 io))
+                packed._Offset = io;
+        }
+
+        Array.Clear(_webGL2UnlitSurfaceBytes);
+        MemoryMarshal.Write(_webGL2UnlitSurfaceBytes.AsSpan(0, 48), in packed);
+    }
+
+    private void PackWebGL2SpriteBytes(PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
     {
         Float2 tiling = GetVec2Prop(matProps, instProps, "_Tiling", Float2.One);
         if (tiling == Float2.Zero) tiling = Float2.One;
         Float2 offset = GetVec2Prop(matProps, instProps, "_Offset", Float2.Zero);
         Float4 color = GetColorProp(matProps, instProps, "_MainColor", "_Color", Float4.One);
-        float emission = GetFloatProp(matProps, instProps, "_EmissionIntensity", 0f);
-        float alphaCutoff = GetFloatProp(matProps, instProps, "_AlphaCutoff", 0.5f);
-        float srgbDecode = GetFloatProp(matProps, instProps, "_MainTex_SrgbDecode", 0f);
-        float emSrgbDecode = GetFloatProp(matProps, instProps, "_EmissionTex_SrgbDecode", 0f);
-        float hasEmMap = HasTextureProp(matProps, instProps, "_EmissionTex") ? 1f : 0f;
-        float hasNormalMap = HasTextureProp(matProps, instProps, "_NormalTex") ? 1f : 0f;
+        float srgbDecode = ResolveWebGL2SrgbDecode("_MainTex", matProps, instProps, shader);
 
-        Array.Clear(_webGL2StandardSurfaceBytes);
-        MemoryMarshal.Write(_webGL2StandardSurfaceBytes.AsSpan(0, 8), in tiling);
-        MemoryMarshal.Write(_webGL2StandardSurfaceBytes.AsSpan(8, 8), in offset);
-        MemoryMarshal.Write(_webGL2StandardSurfaceBytes.AsSpan(16, 16), in color);
-        BitConverter.TryWriteBytes(_webGL2StandardSurfaceBytes.AsSpan(32, 4), emission);
-        BitConverter.TryWriteBytes(_webGL2StandardSurfaceBytes.AsSpan(36, 4), alphaCutoff);
-        BitConverter.TryWriteBytes(_webGL2StandardSurfaceBytes.AsSpan(64, 4), srgbDecode);
-        BitConverter.TryWriteBytes(_webGL2StandardSurfaceBytes.AsSpan(68, 4), emSrgbDecode);
-        BitConverter.TryWriteBytes(_webGL2StandardSurfaceBytes.AsSpan(104, 4), hasEmMap);
-        BitConverter.TryWriteBytes(_webGL2StandardSurfaceBytes.AsSpan(108, 4), hasNormalMap);
+        Array.Clear(_webGL2SpriteBytes);
+        MemoryMarshal.Write(_webGL2SpriteBytes.AsSpan(0, 8), in tiling);
+        MemoryMarshal.Write(_webGL2SpriteBytes.AsSpan(8, 8), in offset);
+        MemoryMarshal.Write(_webGL2SpriteBytes.AsSpan(16, 16), in color);
+        BitConverter.TryWriteBytes(_webGL2SpriteBytes.AsSpan(32, 4), srgbDecode);
     }
 
-    private static bool HasTextureProp(PropertyState? matProps, PropertyState? instProps, string name)
+    private void PackWebGL2BlitBytes(PropertyState? matProps, PropertyState? instProps)
     {
-        if (instProps != null && instProps._textures.TryGetValue(name, out var it) && it != null) return true;
-        if (matProps != null && matProps._textures.TryGetValue(name, out var mt) && mt != null) return true;
-        return false;
-    }
+        float flipY = GetFloatProp(matProps, instProps, "_FlipY", 0f);
+        float encodeSrgb = GetFloatProp(matProps, instProps, "_EncodeSrgb", 0f);
+        float forceOpaqueAlpha = GetFloatProp(matProps, instProps, "_ForceOpaqueAlpha", 0f);
+        float decodeSrgb = GetFloatProp(matProps, instProps, "_DecodeSrgb", 0f);
 
-    private static Float2 GetVec2Prop(PropertyState? matProps, PropertyState? instProps, string name, Float2 fallback)
-    {
-        if (instProps != null && instProps._vectors2.TryGetValue(name, out Float2 iv)) return iv;
-        if (matProps != null && matProps._vectors2.TryGetValue(name, out Float2 mv)) return mv;
-        return fallback;
+        BitConverter.TryWriteBytes(_webGL2BlitBytes.AsSpan(0, 4), flipY);
+        BitConverter.TryWriteBytes(_webGL2BlitBytes.AsSpan(4, 4), encodeSrgb);
+        BitConverter.TryWriteBytes(_webGL2BlitBytes.AsSpan(8, 4), forceOpaqueAlpha);
+        BitConverter.TryWriteBytes(_webGL2BlitBytes.AsSpan(12, 4), decodeSrgb);
     }
 
     private void PackWebGL2DefaultTextBytes(PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
@@ -219,9 +327,9 @@ internal sealed partial class OpenGLCommandExecutor
         float clipRadius2 = GetFloatProp(matProps, instProps, "_ClipRadius2", 0f);
         float clipSoftness2 = GetFloatProp(matProps, instProps, "_ClipSoftness2", 0f);
         float clipEnable2 = GetFloatProp(matProps, instProps, "_ClipEnable2", 0f);
-        Float4 outlineColor = GetVec4Prop(matProps, instProps, "_OutlineColor", Float4.Zero);
-        Float4 underlayColor = GetVec4Prop(matProps, instProps, "_UnderlayColor", Float4.Zero);
-        Float4 glowColor = GetVec4Prop(matProps, instProps, "_GlowColor", Float4.Zero);
+        Float4 outlineColor = GetColorProp(matProps, instProps, "_OutlineColor", "_OutlineColor", Float4.Zero);
+        Float4 underlayColor = GetColorProp(matProps, instProps, "_UnderlayColor", "_UnderlayColor", Float4.Zero);
+        Float4 glowColor = GetColorProp(matProps, instProps, "_GlowColor", "_GlowColor", Float4.Zero);
         Float2 underlayOffset = GetVec2Prop(matProps, instProps, "_UnderlayOffset", Float2.Zero);
         float outlineWidth = GetFloatProp(matProps, instProps, "_OutlineWidth", 0f);
         float underlaySoftness = GetFloatProp(matProps, instProps, "_UnderlaySoftness", 0f);
@@ -229,7 +337,7 @@ internal sealed partial class OpenGLCommandExecutor
 
         if (instProps != null)
         {
-            if (instProps._vectors4.TryGetValue("_MainColor", out Float4 ic)) color = ic;
+            if (TryGetColorProp(instProps, "_MainColor", out Float4 ic)) color = ic;
             if (instProps._vectors2.TryGetValue("_Tiling", out Float2 it)) tiling = it;
             if (instProps._vectors2.TryGetValue("_Offset", out Float2 io)) offset = io;
             if (instProps._matrices.TryGetValue("_ClipToLocal", out Float4x4 im)) clipToLocal = im;
@@ -264,16 +372,6 @@ internal sealed partial class OpenGLCommandExecutor
         BitConverter.TryWriteBytes(_webGL2DefaultUiBytes.AsSpan(288, 4), glowPower);
     }
 
-    private void BindFallbackBlockIfPresent(GraphicsProgram p, string name, uint bindingPoint)
-    {
-        uint idx = _propertyApply.BlockIndexOf(p, name);
-        if (idx == 0xFFFFFFFFu)
-            return;
-        EnsureUbo(ref _webGL2FallbackMatUbo, _webGL2FallbackMatBytes.Length);
-        _gl.UniformBlockBinding(p.Handle, idx, bindingPoint);
-        _gl.BindBufferBase(BufferTargetARB.UniformBuffer, bindingPoint, _webGL2FallbackMatUbo);
-    }
-
     private void PackWebGL2DefaultUiBytes(PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
     {
         DefaultUIMaterialUniformsData packed = MaterialUniformPacking.PackDefaultUI(matProps, shader);
@@ -285,7 +383,7 @@ internal sealed partial class OpenGLCommandExecutor
         float clipRadius = packed._ClipRadius;
         float clipSoftness = packed._ClipSoftness;
         float clipEnable = packed._ClipEnable;
-        float srgbDecode = GetFloatProp(matProps, instProps, "_MainTex_SrgbDecode", 0f);
+        float srgbDecode = ResolveWebGL2SrgbDecode("_MainTex", matProps, instProps, shader);
         Float4x4 clipToLocal2 = GetMatrixProp(matProps, instProps, "_ClipToLocal2", Float4x4.Identity);
         Float4 clipRect2 = GetVec4Prop(matProps, instProps, "_ClipRect2", Float4.Zero);
         float clipRadius2 = GetFloatProp(matProps, instProps, "_ClipRadius2", 0f);
@@ -296,7 +394,7 @@ internal sealed partial class OpenGLCommandExecutor
 
         if (instProps != null)
         {
-            if (instProps._vectors4.TryGetValue("_MainColor", out Float4 ic))
+            if (TryGetColorProp(instProps, "_MainColor", out Float4 ic))
                 color = ic;
             if (instProps._vectors2.TryGetValue("_Tiling", out Float2 it))
                 tiling = it;
@@ -332,6 +430,51 @@ internal sealed partial class OpenGLCommandExecutor
         BitConverter.TryWriteBytes(_webGL2DefaultUiBytes.AsSpan(216, 4), clipEnable2);
         BitConverter.TryWriteBytes(_webGL2DefaultUiBytes.AsSpan(220, 4), grayscale);
         BitConverter.TryWriteBytes(_webGL2DefaultUiBytes.AsSpan(224, 4), alphaClip);
+    }
+
+    private void BindFallbackBlockIfPresent(GraphicsProgram p, string name, uint bindingPoint)
+    {
+        uint idx = _propertyApply.BlockIndexOf(p, name);
+        if (idx == 0xFFFFFFFFu)
+            return;
+        EnsureUbo(ref _webGL2FallbackMatUbo, _webGL2FallbackMatBytes.Length);
+        _gl.UniformBlockBinding(p.Handle, idx, bindingPoint);
+        _gl.BindBufferBase(BufferTargetARB.UniformBuffer, bindingPoint, _webGL2FallbackMatUbo);
+    }
+
+    private static bool HasColorProp(PropertyState? props, string name) =>
+        props != null && (props._vectors4.ContainsKey(name) || props._colors.ContainsKey(name));
+
+    private static bool TryGetColorProp(PropertyState? props, string name, out Float4 value)
+    {
+        if (props != null)
+        {
+            if (props._vectors4.TryGetValue(name, out value))
+                return true;
+            if (props._colors.TryGetValue(name, out Color c))
+            {
+                value = new Float4((float)c.R, (float)c.G, (float)c.B, (float)c.A);
+                return true;
+            }
+        }
+        value = default;
+        return false;
+    }
+
+    private static Float4 GetColorProp(PropertyState? matProps, PropertyState? instProps, string primary, string secondary, Float4 fallback)
+    {
+        if (TryGetColorProp(instProps, primary, out Float4 ic1)) return ic1;
+        if (secondary != primary && TryGetColorProp(instProps, secondary, out Float4 ic2)) return ic2;
+        if (TryGetColorProp(matProps, primary, out Float4 mc1)) return mc1;
+        if (secondary != primary && TryGetColorProp(matProps, secondary, out Float4 mc2)) return mc2;
+        return fallback;
+    }
+
+    private static Float2 GetVec2Prop(PropertyState? matProps, PropertyState? instProps, string name, Float2 fallback)
+    {
+        if (instProps != null && instProps._vectors2.TryGetValue(name, out Float2 iv)) return iv;
+        if (matProps != null && matProps._vectors2.TryGetValue(name, out Float2 mv)) return mv;
+        return fallback;
     }
 
     private static float GetFloatProp(PropertyState? matProps, PropertyState? instProps, string name, float fallback)
@@ -377,7 +520,12 @@ internal sealed partial class OpenGLCommandExecutor
         if (_webGL2DefaultUiUbo != 0) { _gl.DeleteBuffer(_webGL2DefaultUiUbo); _webGL2DefaultUiUbo = 0; }
         if (_webGL2StandardSurfaceUbo != 0) { _gl.DeleteBuffer(_webGL2StandardSurfaceUbo); _webGL2StandardSurfaceUbo = 0; }
         if (_webGL2StandardLightingUbo != 0) { _gl.DeleteBuffer(_webGL2StandardLightingUbo); _webGL2StandardLightingUbo = 0; }
+        if (_webGL2StandardProbesUbo != 0) { _gl.DeleteBuffer(_webGL2StandardProbesUbo); _webGL2StandardProbesUbo = 0; }
+        if (_webGL2StandardCookiesUbo != 0) { _gl.DeleteBuffer(_webGL2StandardCookiesUbo); _webGL2StandardCookiesUbo = 0; }
         if (_webGL2UnlitSurfaceUbo != 0) { _gl.DeleteBuffer(_webGL2UnlitSurfaceUbo); _webGL2UnlitSurfaceUbo = 0; }
+        if (_webGL2SpriteUbo != 0) { _gl.DeleteBuffer(_webGL2SpriteUbo); _webGL2SpriteUbo = 0; }
+        if (_webGL2BlitUbo != 0) { _gl.DeleteBuffer(_webGL2BlitUbo); _webGL2BlitUbo = 0; }
         if (_webGL2FallbackMatUbo != 0) { _gl.DeleteBuffer(_webGL2FallbackMatUbo); _webGL2FallbackMatUbo = 0; }
+        _webGL2DefaultTextLayoutCache.Clear();
     }
 }

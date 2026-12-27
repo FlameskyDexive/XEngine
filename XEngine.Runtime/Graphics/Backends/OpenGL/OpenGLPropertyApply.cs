@@ -620,7 +620,18 @@ internal sealed class OpenGLPropertyApply
         if (p.uniformLocations.TryGetValue(name, out int loc)) return loc;
         loc = _gl.GetUniformLocation(p.Handle, name);
         if (loc < 0 && !name.EndsWith("_0", StringComparison.Ordinal))
+        {
             loc = _gl.GetUniformLocation(p.Handle, name + "_0");
+            if (loc < 0 && name.StartsWith('_'))
+            {
+                // Slang escapes reserved `_<Upper>` GLSL identifiers by prepending `U`
+                // (e.g. `_SurfaceTex` -> `U_SurfaceTex_0`, `_ShadowAtlas` -> `U_ShadowAtlas_0`,
+                // `_SpecCube0` -> `U_SpecCube0_0`, `_Scene0` -> `U_Scene0_0`).
+                loc = _gl.GetUniformLocation(p.Handle, "U" + name + "_0");
+                if (loc < 0)
+                    loc = _gl.GetUniformLocation(p.Handle, "U" + name);
+            }
+        }
         p.uniformLocations[name] = loc;
         return loc;
     }

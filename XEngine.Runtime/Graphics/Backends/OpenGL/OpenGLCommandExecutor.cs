@@ -708,7 +708,11 @@ internal sealed partial class OpenGLCommandExecutor
                 {
                     var tex = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
                     bool enabled = ReadU8(stream, ref pos) != 0;
-                    OpenGLTextureOperations.SetCompareMode(_gl, tex, enabled);
+                    // WebGL2 executes Slang-compiled HLSL shaders that sample _ShadowAtlas via
+                    // sampler2D + explicit depth comparison; enabling GL_TEXTURE_COMPARE_MODE
+                    // on a non-shadow sampler2D triggers GL_INVALID_OPERATION (GLES 3.0 §3.8.13).
+                    if (!_isWebGL2)
+                        OpenGLTextureOperations.SetCompareMode(_gl, tex, enabled);
                     _glTextureUnitStateVersion++;
                     break;
                 }
