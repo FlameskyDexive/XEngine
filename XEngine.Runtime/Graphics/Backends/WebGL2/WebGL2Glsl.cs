@@ -81,6 +81,10 @@ public static class WebGL2Glsl
         @"\binput_([A-Za-z][A-Za-z0-9_]*)\b",
         RegexOptions.CultureInvariant);
 
+    private static readonly Regex s_glVertexIndex = new(@"\bgl_VertexIndex\b", RegexOptions.CultureInvariant);
+    private static readonly Regex s_glBaseVertex = new(@"\bgl_BaseVertex\b", RegexOptions.CultureInvariant);
+    private static readonly Regex s_glInstanceIndex = new(@"\bgl_InstanceIndex\b", RegexOptions.CultureInvariant);
+
     private static readonly Regex s_bufferLayoutLine = new(
         @"^[ \t]*layout[ \t]*\([^)]*(?:row_major|column_major)[^)]*\)[ \t]*buffer[ \t]*;[ \t]*\r?\n?",
         RegexOptions.Multiline | RegexOptions.CultureInvariant);
@@ -90,8 +94,12 @@ public static class WebGL2Glsl
         RegexOptions.CultureInvariant);
 
     private static readonly Regex s_separateSamplerDecl = new(
-        @"^[ \t]*uniform[ \t]+sampler(?:Shadow)?[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*;[ \t]*\r?\n?",
+        @"^[ \t]*uniform[ \t]+sampler(?:Shadow)?[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*;[ \t]*\r?\n?",
         RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+    private static readonly Regex s_samplerParam = new(
+        @"\bsampler(?:Shadow)?[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b",
+        RegexOptions.CultureInvariant);
 
     private static readonly Regex s_separateTextureDecl = new(
         @"\buniform[ \t]+(i|u)?texture(2D|3D|Cube|2DArray)([ \t]+)([A-Za-z_][A-Za-z0-9_]*)",
@@ -128,6 +136,43 @@ public static class WebGL2Glsl
         return host == WebGL2GlslHost.Browser
             ? PrepareBrowser(withoutBindings, stage)
             : PrepareDesktop(withoutBindings);
+    }
+
+    private static readonly Regex s_vertInLocation = new(
+        @"layout[ \t]*\([ \t]*location[ \t]*=[ \t]*(\d+)[ \t]*\)(\s*in\b)",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Slang assigns sequential GLSL vertex input locations (0, 1, 2, 3, ...), while
+    /// <c>OpenGLVertexArrayOperations</c> binds each attribute at <see cref="VertexFormat.VertexSemantic"/>
+    /// (Position=0, TexCoord0=1, TexCoord1=2, Normal=3, Color=4, Tangent=5, ...).
+    /// Remaps each <c>layout(location = N) in</c> using the shader's reflected vertex layout.
+    /// </summary>
+    internal static string RemapVertexInputLocations(
+        string vertexSource,
+        XEngine.Runtime.RHI.ShaderVertexInputLayout? layout)
+    {
+        if (layout?.Inputs == null || layout.Inputs.Length == 0)
+            return vertexSource;
+
+        var remap = new System.Collections.Generic.Dictionary<uint, uint>(layout.Inputs.Length);
+        for (int i = 0; i < layout.Inputs.Length; i++)
+        {
+            var slot = layout.Inputs[i];
+            // Slang emits inputs in declaration order (0..Count-1) when HLSL locations aren't preserved.
+            uint slangLoc = (uint)i;
+            remap[slangLoc] = slot.Semantic;
+        }
+
+        return s_vertInLocation.Replace(vertexSource, match =>
+        {
+            if (uint.TryParse(match.Groups[1].Value, out uint loc) &&
+                remap.TryGetValue(loc, out uint semantic))
+            {
+                return $"layout(location = {semantic}){match.Groups[2].Value}";
+            }
+            return match.Value;
+        });
     }
 
     internal static string StripBindingLayouts(string source)
@@ -183,6 +228,13 @@ public static class WebGL2Glsl
         cleaned = stage == WebGL2GlslStage.Vertex
             ? s_slangVertVarying.Replace(cleaned, "xvar_$1")
             : s_slangFragVarying.Replace(cleaned, "xvar_$1");
+        if (stage == WebGL2GlslStage.Vertex)
+        {
+            // Slang may emit Vulkan/SPIR-V vertex builtins which GLSL ES 3.00 does not declare.
+            cleaned = s_glVertexIndex.Replace(cleaned, "gl_VertexID");
+            cleaned = s_glBaseVertex.Replace(cleaned, "0");
+            cleaned = s_glInstanceIndex.Replace(cleaned, "gl_InstanceID");
+        }
         cleaned = LowerSeparateTexturesAndSamplers(cleaned);
         cleaned = CastTextureSizeAssignments(cleaned);
         cleaned = LowerBraceArrayInitializers(cleaned);
@@ -380,7 +432,26 @@ public static class WebGL2Glsl
             return textureName;
         });
 
-        string withoutSeparateSamplers = s_separateSamplerDecl.Replace(replacedCtors, string.Empty);
+        System.Collections.Generic.HashSet<string>? samplerNames = null;
+        string withoutSeparateSamplers = s_separateSamplerDecl.Replace(replacedCtors, match =>
+        {
+            samplerNames ??= new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            samplerNames.Add(match.Groups[1].Value);
+            return string.Empty;
+        });
+
+        // Lower helper-function `sampler`/`samplerShadow` parameters (e.g. StandardSampleShadowPcf_0(sampler _S8, ...))
+        // and any remaining sampler call arguments to dummy `int` / `0` (already decoupled from textures above).
+        withoutSeparateSamplers = s_samplerParam.Replace(withoutSeparateSamplers, "int $1");
+        if (samplerNames != null && samplerNames.Count > 0)
+        {
+            foreach (string samplerName in samplerNames)
+            {
+                if (ContainsWholeWord(withoutSeparateSamplers, samplerName))
+                    withoutSeparateSamplers = Regex.Replace(withoutSeparateSamplers, @"\b" + Regex.Escape(samplerName) + @"\b", "0");
+            }
+        }
+
         return s_separateTextureDecl.Replace(withoutSeparateSamplers, match =>
         {
             string prefix = match.Groups[1].Value;

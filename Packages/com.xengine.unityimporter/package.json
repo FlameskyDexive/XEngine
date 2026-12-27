@@ -10,7 +10,7 @@
   "documentationUrl": "Documentation~/index.md",
   "changelogUrl": "CHANGELOG.md",
   "licensesUrl": "LICENSE.md",
-  "supportedPlatforms": ["Windows", "Linux", "MacOS", "Android", "HarmonyOS"],
+  "supportedPlatforms": ["Windows", "Linux", "MacOS", "Android", "Web", "HarmonyOS"],
   "license": "MIT",
   "keywords": ["xengine", "importer", "yaml", "converter", "migration"],
   "dependencies": {},

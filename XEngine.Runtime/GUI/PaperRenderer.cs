@@ -53,6 +53,13 @@ public class PaperRenderer : ICanvasRenderer
     private const int BrushPageSizeBytes = Canvas.BrushRecordsPerPage * UiBrushRecord.SizeInBytes;
     private readonly List<GraphicsBuffer> _brushPageBuffers = new();
 
+    // WebGL2 executes Slang-compiled Paper/UI shaders where UIVS/UIPS are std140 UBOs
+    // (OpenGLCommandExecutor does not pack loose uniforms into Slang constant buffers).
+    private GraphicsBuffer? _uiVsBuffer;
+    private GraphicsBuffer? _uiPsBuffer;
+    private readonly byte[] _uiVsBytes = new byte[64];
+    private readonly byte[] _uiPsBytes = new byte[32];
+
     public void Initialize(int width, int height)
     {
         InitializeShaders();
@@ -214,6 +221,9 @@ public class PaperRenderer : ICanvasRenderer
         // Frame-constant: this renderer never composites backdrop blur (SupportsBackdropBlur
         // is false), so the flag is cleared once instead of per draw call.
         cmd.SetFloat("backdropBlurAmount", 0f);
+        bool isWebGL2 = Graphics.Device?.Backend == GraphicsBackend.WebGL2;
+        if (isWebGL2)
+            BindWebGL2UiUniformBlocks(cmd, dpiScale, texture0SrgbDecode: 0f);
 
         // Upload raw Vertex data (24 bytes per vertex)
         if (canvas.Vertices.Count > 0)
@@ -304,6 +314,8 @@ public class PaperRenderer : ICanvasRenderer
                 cmd.SetRasterState(state); cmd.SetShader(_shaderProgram);
                 cmd.SetMatrix("projection", in _projection); cmd.SetFloat("dpiScale", dpiScale);
                 cmd.SetTexture("backdropTexture", _defaultTexture); cmd.SetFloat("backdropBlurAmount", 0f);
+                if (isWebGL2)
+                    BindWebGL2UiUniformBlocks(cmd, dpiScale, texture0SrgbDecode: 0f);
                 texturesBound = false; boundPage = -1; boundTexture = boundFontTexture = null;
                 continue;
             }
@@ -318,7 +330,10 @@ public class PaperRenderer : ICanvasRenderer
             if (!texturesBound || !ReferenceEquals(texture, boundTexture))
             {
                 cmd.SetTexture("texture0", texture);
-                cmd.SetFloat("texture0SrgbDecode", (RequiresSrgbDecode(texture) ? 1f : 0f) + (texture.IgnoreAlphaInUi ? 2f : 0f));
+                float decode = (RequiresSrgbDecode(texture) ? 1f : 0f) + (texture.IgnoreAlphaInUi ? 2f : 0f);
+                cmd.SetFloat("texture0SrgbDecode", decode);
+                if (isWebGL2)
+                    BindWebGL2UiUniformBlocks(cmd, dpiScale, decode);
                 boundTexture = texture;
             }
 
@@ -372,8 +387,36 @@ public class PaperRenderer : ICanvasRenderer
         TextureImageFormat.Etc2Rgba8 or
         TextureImageFormat.Astc4x4;
 
+    private void BindWebGL2UiUniformBlocks(CommandBuffer cmd, float dpiScale, float texture0SrgbDecode)
+    {
+        _uiVsBuffer ??= Graphics.CreateBuffer<byte>(BufferType.UniformBuffer, _uiVsBytes, true);
+        _uiPsBuffer ??= Graphics.CreateBuffer<byte>(BufferType.UniformBuffer, _uiPsBytes, true);
+
+        MemoryMarshal.Write(_uiVsBytes.AsSpan(0, 64), in _projection);
+        cmd.UpdateBuffer<byte>(_uiVsBuffer, _uiVsBytes);
+        cmd.SetBuffer("UIVS", _uiVsBuffer, 0);
+
+        // Standard GLSL ES 3.00 std140 layout (after WebGL2Glsl strips layout(offset=N)):
+        //   0: float dpiScale
+        //   8: vec2  viewportSize
+        //  16: float backdropBlurAmount
+        //  20: int   backdropFlipY
+        //  24: float texture0SrgbDecode
+        Array.Clear(_uiPsBytes);
+        BitConverter.TryWriteBytes(_uiPsBytes.AsSpan(0, 4), dpiScale);
+        BitConverter.TryWriteBytes(_uiPsBytes.AsSpan(8, 4), (float)_fbWidth);
+        BitConverter.TryWriteBytes(_uiPsBytes.AsSpan(12, 4), (float)_fbHeight);
+        BitConverter.TryWriteBytes(_uiPsBytes.AsSpan(24, 4), texture0SrgbDecode);
+        cmd.UpdateBuffer<byte>(_uiPsBuffer, _uiPsBytes);
+        cmd.SetBuffer("UIPS", _uiPsBuffer, 1);
+    }
+
     public void Dispose()
     {
+        _uiVsBuffer?.Dispose();
+        _uiVsBuffer = null;
+        _uiPsBuffer?.Dispose();
+        _uiPsBuffer = null;
         Cleanup();
     }
 }

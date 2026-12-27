@@ -497,6 +497,7 @@ public sealed class ShaderPass
             ? WebGL2GlslHost.Browser
             : WebGL2GlslHost.DesktopCore;
         vertex = WebGL2Glsl.Prepare(vertex, WebGL2GlslStage.Vertex, host);
+        vertex = WebGL2Glsl.RemapVertexInputLocations(vertex, bytecode.VertexInputLayout);
         fragment = WebGL2Glsl.Prepare(fragment, WebGL2GlslStage.Fragment, host);
         GraphicsProgram program = Graphics.CompileProgram(fragment, vertex, string.Empty);
         return new ShaderVariant(program);

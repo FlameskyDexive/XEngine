@@ -261,11 +261,11 @@ public static class BuildTexturePayloadDowngrader
             TextureResizeAlgorithm.Bilinear => FilterType.Triangle,
             _ => FilterType.Mitchell,
         };
-        image.Resize((uint)newWidth, (uint)newHeight);
+        image.Resize(new MagickGeometry((uint)newWidth, (uint)newHeight) { IgnoreAspectRatio = true });
 
         byte[]? pixels = image.GetPixels().ToByteArray(PixelMapping.RGBA);
         if (pixels == null || pixels.Length != newWidth * newHeight * 4)
-            throw new InvalidDataException("Texture resize did not produce an RGBA payload of the expected size.");
+            throw new InvalidDataException($"Texture resize did not produce an RGBA payload of the expected size (expected {newWidth}x{newHeight}, got {image.Width}x{image.Height}, bytes={pixels?.Length ?? 0}).");
         return pixels;
     }
 

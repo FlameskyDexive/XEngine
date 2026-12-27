@@ -4,6 +4,6 @@
   "displayName": "Timeline",
   "description": "Cutscene/sequence editor for XEngine — built on the PlayableGraph runtime",
   "keywords": ["xengine"],
-  "supportedPlatforms": ["Windows", "Linux", "MacOS", "Android", "HarmonyOS"],
+  "supportedPlatforms": ["Windows", "Linux", "MacOS", "Android", "Web", "HarmonyOS"],
   "license": "MIT"
 }

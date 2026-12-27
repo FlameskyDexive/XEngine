@@ -233,7 +233,7 @@ internal static partial class VulkanShaderVariantCollector
                     // specialization on the shared Material when both local light trees are empty,
                     // which also tags companion passes (such as shadow passes). Keep both lighting
                     // paths across every pass of the shader so newly enabled lights remain lit.
-                    if ((backend is GraphicsBackend.Vulkan or GraphicsBackend.Metal) &&
+                    if ((backend is GraphicsBackend.Vulkan or GraphicsBackend.Metal or GraphicsBackend.WebGL2) &&
                         (pass.ShaderName == "Default/Standard" || shaderSupportsDirectionalOnly))
                     {
                         var lightingKeywords = ToDictionary(keywords) ?? new Dictionary<string, bool>(StringComparer.Ordinal);
@@ -308,7 +308,7 @@ internal static partial class VulkanShaderVariantCollector
                         // Reuse its closure instead of parsing/sorting keys again for
                         // every usage and each lighting specialization.
                         Dictionary<string, bool> streamKeywords = ParseKeywordSet(keywordSet) ?? new(StringComparer.Ordinal);
-                        int lightingModes = backend is GraphicsBackend.Vulkan or GraphicsBackend.Metal ? 2 : 1;
+                        int lightingModes = backend is GraphicsBackend.Vulkan or GraphicsBackend.Metal or GraphicsBackend.WebGL2 ? 2 : 1;
                         int instancingModes = passSupportsAutoInstancing ? 2 : 1;
                         streamKeys = new string[lightingModes * instancingModes * 4];
                         int writeIndex = 0;
@@ -1294,9 +1294,43 @@ internal static partial class VulkanShaderVariantCollector
     private static void AddRuntimeUiVertexVariants(RootBuilder root)
     {
         bool isUi = root.Shader.GetPassesWithTag("RenderOrder", "UI").Count > 0;
-        bool isUnlit = string.Equals(root.Shader.Name, "Default/Unlit", StringComparison.Ordinal);
-        if (!isUi && !isUnlit)
+        bool isUnlit = string.Equals(root.Shader.ArtifactName, "Default/Unlit", StringComparison.Ordinal)
+            || string.Equals(root.Shader.Name, "Unlit", StringComparison.Ordinal);
+        bool isStandard = string.Equals(root.Shader.ArtifactName, "Default/Standard", StringComparison.Ordinal)
+            || string.Equals(root.Shader.Name, "Standard", StringComparison.Ordinal);
+        if (!isUi && !isUnlit && !isStandard)
             return;
+
+        if (isStandard)
+        {
+            // Dynamically spawned meshes (e.g. Mesh.CreateCube) toggle HAS_NORMALS / HAS_TANGENTS / HAS_UV
+            // at draw time even when no static scene asset references Default/Standard.
+            root.Usages.Add(new VulkanShaderVariantUsage("builtin-std:has-normals-uv", new Dictionary<string, bool>(StringComparer.Ordinal)
+            {
+                ["HAS_NORMALS"] = true,
+                ["HAS_UV"] = true,
+            }));
+            root.Usages.Add(new VulkanShaderVariantUsage("builtin-std:has-normals-tangents-uv", new Dictionary<string, bool>(StringComparer.Ordinal)
+            {
+                ["HAS_NORMALS"] = true,
+                ["HAS_TANGENTS"] = true,
+                ["HAS_UV"] = true,
+            }));
+            root.Usages.Add(new VulkanShaderVariantUsage("builtin-std:dir-has-normals-uv", new Dictionary<string, bool>(StringComparer.Ordinal)
+            {
+                ["DIRECTIONAL_ONLY"] = true,
+                ["HAS_NORMALS"] = true,
+                ["HAS_UV"] = true,
+            }));
+            root.Usages.Add(new VulkanShaderVariantUsage("builtin-std:dir-has-normals-tangents-uv", new Dictionary<string, bool>(StringComparer.Ordinal)
+            {
+                ["DIRECTIONAL_ONLY"] = true,
+                ["HAS_NORMALS"] = true,
+                ["HAS_TANGENTS"] = true,
+                ["HAS_UV"] = true,
+            }));
+            return;
+        }
 
         // StandardRenderPipeline.DrawUIItems and RenderPipeline toggle HAS_UV / HAS_UV2 / HAS_COLORS
         // per mesh at draw time; seed those vertex-layout variants so standalone players never miss them.

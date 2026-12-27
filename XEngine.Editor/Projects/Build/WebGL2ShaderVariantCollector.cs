@@ -125,9 +125,21 @@ internal static class WebGL2ShaderVariantCollector
             }
         }
 
-        // For synthetic fallback permutations on WebGL2 / MiniGames, keep at most single-keyword variants
-        // so shader compilation stays fast and within the 20 MiB mini-game package budget.
-        return !selection.VariantKey.Contains(';', StringComparison.Ordinal);
+        // For synthetic fallback permutations on WebGL2 / MiniGames, keep pure mesh-attribute
+        // combinations (so dynamically spawned 3D primitives and shadows have Standard variants)
+        // plus single-keyword variants so compilation stays fast and within the 20 MiB budget.
+        return !selection.VariantKey.Contains(';', StringComparison.Ordinal)
+            || IsPureMeshAttributeVariant(selection.VariantKey);
+    }
+
+    private static bool IsPureMeshAttributeVariant(string variantKey)
+    {
+        foreach (string token in variantKey.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (token is not ("HAS_NORMALS" or "HAS_TANGENTS" or "HAS_UV" or "HAS_UV2" or "HAS_COLORS" or "SKINNED" or "DIRECTIONAL_ONLY"))
+                return false;
+        }
+        return true;
     }
 
     internal static VulkanShaderVariantCollection CollectForBuild(

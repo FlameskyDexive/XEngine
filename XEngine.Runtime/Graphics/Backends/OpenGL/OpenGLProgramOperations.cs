@@ -22,11 +22,7 @@ internal static class OpenGLProgramOperations
         CompileAndAttach(gl, program, program.PendingGeometrySource, ShaderType.GeometryShader, "Geometry");
 
         gl.LinkProgram(program.Handle);
-        string info = ReadInfoLog(() =>
-        {
-            gl.GetProgramInfoLog(program.Handle, out string log);
-            return log;
-        });
+        string info = ReadProgramInfoLog(gl, program.Handle);
         gl.GetProgram(program.Handle, ProgramPropertyARB.LinkStatus, out int statusCode);
         if (statusCode != 1)
         {
@@ -114,6 +110,38 @@ internal static class OpenGLProgramOperations
 
         gl.AttachShader(program.Handle, shader);
         gl.DeleteShader(shader);
+    }
+
+    private static unsafe string ReadProgramInfoLog(GL gl, uint program)
+    {
+        try
+        {
+            gl.GetProgramInfoLog(program, out string log);
+            if (!string.IsNullOrEmpty(log))
+                return log;
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            // Fall through to manual buffer read below.
+        }
+
+        try
+        {
+            gl.GetProgram(program, ProgramPropertyARB.InfoLogLength, out int len);
+            if (len <= 0)
+                return string.Empty;
+            int cap = Math.Min(len + 1, 8192);
+            byte[] buf = new byte[cap];
+            fixed (byte* ptr = buf)
+            {
+                gl.GetProgramInfoLog(program, (uint)cap, out uint written, ptr);
+                return written == 0 ? string.Empty : System.Text.Encoding.UTF8.GetString(buf, 0, (int)Math.Min(written, (uint)cap));
+            }
+        }
+        catch
+        {
+            return string.Empty;
+        }
     }
 
     private static unsafe string ReadShaderInfoLog(GL gl, uint shader)
