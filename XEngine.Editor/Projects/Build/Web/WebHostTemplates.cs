@@ -592,7 +592,7 @@ internal static class WebHostTemplates
           });
         }
         function deliverDownloadToWasm(requestId, statusCode, arrayBuffer) {
-          var m = typeof Module !== 'undefined' ? Module : null;
+          var m = globalThis.Module || (typeof Module !== 'undefined' ? Module : null);
           if (!m || typeof m._xengine_host_download_complete !== 'function')
             return;
           if (!arrayBuffer || !arrayBuffer.byteLength) {

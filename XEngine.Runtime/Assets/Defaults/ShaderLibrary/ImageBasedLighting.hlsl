@@ -98,6 +98,7 @@ float3 MixIndirectSpecular(float3 approx, float3 worldPos, float3 worldNormal, f
     float3 env = SampleIBLCube(_SpecCube0, _SpecCube0Sampler, dir0, roughness, _Probe0BoxMaxMips.w)
         * _Probe0PositionIntensity.w * _ProbeCountWeights.y;
 
+#ifndef XENGINE_WEBGL2
     if (_ProbeCountWeights.x > 1.5)
     {
         float3 dir1 = R;
@@ -107,6 +108,7 @@ float3 MixIndirectSpecular(float3 approx, float3 worldPos, float3 worldNormal, f
         env += SampleIBLCube(_SpecCube1, _SpecCube1Sampler, dir1, roughness, _Probe1BoxMaxMips.w)
             * _Probe1PositionIntensity.w * _ProbeCountWeights.z;
     }
+#endif
 
     float w = saturate(_ProbeCountWeights.y + _ProbeCountWeights.z);
     float2 brdf = _BRDFLut.Sample(_BRDFLutSampler, float2(NdotV, roughness)).rg;

@@ -30,6 +30,7 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
     private readonly ResourceLocator _locator;
     private readonly Dictionary<Guid, AssetHandle> _handles = new();
     private readonly List<string> _packageNames;
+    private Dictionary<string, (PackageManifest Manifest, AssetStreamBuiltinStorage Storage)>? _streamPackages;
 
     public override Dictionary<string, Guid> ResourcesMap { get; }
     public override Guid DefaultSceneGuid { get; protected set; }
@@ -94,6 +95,7 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
         XAssets.Initialize();
         var locator = new ResourceLocator();
         var packageNames = new List<string>(packageRoots.Count);
+        var streamPackages = new Dictionary<string, (PackageManifest Manifest, AssetStreamBuiltinStorage Storage)>(StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         try
         {
@@ -119,9 +121,13 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
                 }
                 package.SetActiveManifest(manifest);
                 locator.RegisterPackage(package);
+                streamPackages[packageName] = (manifest, storage);
             }
 
-            return new BundleAssetBackend(locator, defaultSceneGuid, packageNames);
+            return new BundleAssetBackend(locator, defaultSceneGuid, packageNames)
+            {
+                _streamPackages = streamPackages,
+            };
         }
         catch
         {
@@ -129,6 +135,47 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
                 XAssets.RemovePackage(packageNames[index]);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Resolves a packaged asset GUID to its owning stream package manifest, storage, and ordered
+    /// transitive bundle closure (dependencies first).
+    /// </summary>
+    public bool TryResolveAssetBundles(
+        Guid assetId,
+        out PackageManifest manifest,
+        out AssetStreamBuiltinStorage storage,
+        out IReadOnlyList<BundleInfo> requiredBundles)
+    {
+        if (_streamPackages != null && _locator.TryResolve(assetId, out AssetPackage package, out _))
+        {
+            if (_streamPackages.TryGetValue(package.Name, out var entry) &&
+                entry.Manifest.TryGetAssetByGuid(assetId, out ManifestAsset asset))
+            {
+                manifest = entry.Manifest;
+                storage = entry.Storage;
+                requiredBundles = entry.Manifest.GetAllAssetDependencies(asset);
+                return true;
+            }
+        }
+
+        manifest = null!;
+        storage = null!;
+        requiredBundles = Array.Empty<BundleInfo>();
+        return false;
+    }
+
+    /// <summary>True when any bundle required by <paramref name="assetId"/> is not yet cached locally.</summary>
+    public bool HasMissingAssetBundles(Guid assetId)
+    {
+        if (!TryResolveAssetBundles(assetId, out _, out AssetStreamBuiltinStorage storage, out IReadOnlyList<BundleInfo> bundles))
+            return false;
+        for (int i = 0; i < bundles.Count; i++)
+        {
+            if (!storage.IsBundleCached(bundles[i].BundleGuid))
+                return true;
+        }
+        return false;
     }
 
     protected override EngineObject? LoadFresh(Guid assetId)

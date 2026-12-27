@@ -34,7 +34,7 @@ internal static class WebAssetPackager
     // Extensions allowed in WeChat/Douyin local code packages without stripping.
     private static readonly HashSet<string> s_safeLocalExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".bin", ".bytes", ".txt", ".json", ".js", ".wasm", ".br",
+        ".bin", ".txt", ".json", ".js", ".wasm", ".br",
         ".png", ".jpg", ".jpeg", ".gif", ".svg",
         ".mp3", ".wav", ".m4a", ".mp4", ".ogg",
         ".ttf", ".otf",

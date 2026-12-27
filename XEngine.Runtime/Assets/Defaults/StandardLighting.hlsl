@@ -145,12 +145,16 @@ int StandardSoftShadowTapCount()
 
 float StandardApplyScreenSpaceShadows(float shadowFactor, float2 screenPosition)
 {
+#ifdef XENGINE_WEBGL2
+    return shadowFactor;
+#else
     if (_ReceiveShadows < 0.5 || _ShadowAtlasSizePad.z == 0.0)
         return shadowFactor;
     float2 uv = screenPosition / max(_ScreenParams.xy, 1.0.xx);
     float mask = _ScreenSpaceShadowmap.SampleLevel(_ScreenSpaceShadowmapSampler, uv, 0).r;
     // Mode 1: multiplicative contact shadow; Mode 2: pure ray-traced directional shadow mask.
     return _ShadowAtlasSizePad.z > 1.5 ? mask : (shadowFactor * mask);
+#endif
 }
 
 struct StandardLightSample
@@ -316,9 +320,13 @@ int2 StandardClusterHeader(float3 worldPosition)
     float relZ = max(viewZ / _ClusterZParams.x, 1.0);
     int slice = clamp((int)(log2(relZ) * _ClusterZParams.y), 0, slices - 1);
     int cluster = (slice * tilesY + ty) * tilesX + tx;
+#ifdef XENGINE_WEBGL2
+    return int2(0, 0);
+#else
     float4 header = _ClusterLightList.Load(int3(StandardClusterCoord(cluster), 0));
     // min() caps the loop so a corrupt texture cannot stall the fragment shader.
     return int2(StandardDecodeInt(header.x), min(StandardDecodeInt(header.y), 1024));
+#endif
 }
 
 // Resolve one entry slot to its light. encoded > 0 = static BVH slot (encoded-1),
@@ -326,6 +334,9 @@ int2 StandardClusterHeader(float3 worldPosition)
 // indexing for maximum cross-target compatibility (WGSL/Metal via Slang).
 StandardLightSample StandardClusterFetchLight(int entrySlot)
 {
+#ifdef XENGINE_WEBGL2
+    return (StandardLightSample)0;
+#else
     float4 t = _ClusterLightList.Load(int3(StandardClusterCoord(entrySlot >> 2), 0));
     int ch = entrySlot & 3;
     float raw = ch == 0 ? t.x : (ch == 1 ? t.y : (ch == 2 ? t.z : t.w));
@@ -335,6 +346,7 @@ StandardLightSample StandardClusterFetchLight(int entrySlot)
                                   _StandardStaticLightMeta.y, encoded - 1);
     return StandardFetchLight(_DynamicLightData, _StandardDynamicLightMeta.x,
                               _StandardDynamicLightMeta.y, -encoded - 1);
+#endif
 }
 #endif
 
@@ -994,6 +1006,7 @@ float3 StandardCalculateLightingWithShadowMask(
         return result;
     }
 #endif
+#ifndef XENGINE_WEBGL2
     if (_StandardLightFlags.y >= 0 && _StandardStaticLightMeta.x > 0 && _StandardStaticLightMeta.z > 0)
     {
         int current = _StandardLightFlags.y;
@@ -1018,6 +1031,7 @@ float3 StandardCalculateLightingWithShadowMask(
             result += StandardEvaluateLight(light, worldPosition, worldNormal, viewDirection, screenPosition, albedo, metallic, roughness, ao, translucency, scatterPower, scatterDistortion, scatterScale);
         }
     }
+#endif
     return result;
 }
 
@@ -1112,6 +1126,7 @@ float3 StandardCalculateLambertLighting(float3 worldPosition, float3 worldNormal
     }
 #endif
 
+#ifndef XENGINE_WEBGL2
     if (_StandardLightFlags.y >= 0 && _StandardStaticLightMeta.x > 0 && _StandardStaticLightMeta.z > 0)
     {
         int current = _StandardLightFlags.y;
@@ -1137,6 +1152,7 @@ float3 StandardCalculateLambertLighting(float3 worldPosition, float3 worldNormal
             total += StandardEvaluateLocalLightLambert(light, worldPosition, worldNormal);
         }
     }
+#endif
 
     return total;
 }
@@ -1194,10 +1210,14 @@ float2 StandardResolveLightmapUV(float2 lightmapUV2, float2 uv0, float4 instance
 
 float StandardSampleBakedShadowMask(float2 lightmapUV2, float2 uv0, float4 instanceLightmapScaleOffset)
 {
+#ifdef XENGINE_WEBGL2
+    return 1.0;
+#else
     if (_GIMode != 1 || !XEngineHasShadowMask(_BakedLightingFlags))
         return 1.0;
     float2 lmUV = StandardResolveLightmapUV(lightmapUV2, uv0, instanceLightmapScaleOffset);
     return _ShadowMask.Sample(_LightmapSampler, lmUV).r;
+#endif
 }
 
 float3 StandardCalculateGI(float3 worldPos, float3 worldNormal, float2 lightmapUV2, float2 uv0,
@@ -1208,11 +1228,13 @@ float3 StandardCalculateGI(float3 worldPos, float3 worldNormal, float2 lightmapU
         float2 lmUV = StandardResolveLightmapUV(lightmapUV2, uv0, instanceLightmapScaleOffset);
         float4 sample = _Lightmap.Sample(_LightmapSampler, lmUV);
         float3 bakedGI = (_LightmapUV < 0) ? sample.rgb : StandardDecodeRGBM(sample);
+#ifndef XENGINE_WEBGL2
         if (XEngineHasDirectionalLightmap(_BakedLightingFlags))
         {
             float4 dirTex = _LightmapDir.Sample(_LightmapSampler, lmUV);
             bakedGI = XEngineDecodeDirectionalLightmap(bakedGI, dirTex, worldNormal);
         }
+#endif
         if (XEngineGetMixedLightingMode(_BakedLightingFlags) == 3 && _ShadowParams0.x != 0.0)
         {
             float rtShadow = StandardSampleDirectionalShadow(worldPos, worldNormal, screenPosition);

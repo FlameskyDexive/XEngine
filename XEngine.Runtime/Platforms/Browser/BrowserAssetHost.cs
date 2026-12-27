@@ -5,7 +5,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
+using System.Threading;
 
+using XEngine.Async;
 using XEngine.Runtime.AssetBundles;
 using XEngine.Runtime.AssetStreaming;
 using XEngine.Runtime.RHI.Shaders;
@@ -169,15 +171,74 @@ public static class BrowserAssetHost
         return false;
     }
 
+    /// <summary>
+    /// Downloads any remote CDN bundles required by <paramref name="assetGuid"/> (plus transitive
+    /// dependencies) into the mounted <see cref="MiniGamePackageFileProvider"/> and registers them
+    /// with <see cref="AssetStreamBuiltinStorage"/> so synchronous <c>LoadScene</c>/<c>LoadAsset</c>
+    /// succeeds on single-threaded WASM hosts.
+    /// </summary>
+    public static async XTask<bool> PreloadAssetBundlesAsync(
+        BundleAssetBackend backend,
+        Guid assetGuid,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(backend);
+        MiniGamePackageFileProvider? package = Package;
+        if (package == null)
+            return false;
+
+        if (!backend.TryResolveAssetBundles(
+                assetGuid,
+                out _,
+                out AssetStreamBuiltinStorage storage,
+                out IReadOnlyList<BundleInfo> bundles))
+        {
+            return false;
+        }
+
+        int downloaded = 0;
+        long totalBytes = 0;
+        for (int i = 0; i < bundles.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            BundleInfo bundle = bundles[i];
+            if (storage.IsBundleCached(bundle.BundleGuid))
+                continue;
+
+            string logicalPath = AssetStreamPath.Combine(storage.PackageRoot, bundle.FileName);
+            using Stream? stream = await package.OpenReadAsync(logicalPath, cancellationToken);
+            if (stream == null)
+            {
+                Debug.LogError($"[Web] Failed to download bundle '{logicalPath}' from CDN '{package.CdnBaseUrl}'.");
+                return false;
+            }
+
+            if (!storage.RegisterCachedBundle(bundle, logicalPath))
+                return false;
+            downloaded++;
+            totalBytes += bundle.FileSize;
+        }
+
+        Debug.Log($"[Web] Preloaded asset {assetGuid:D}: bundles={bundles.Count} downloaded={downloaded} bytes={totalBytes}");
+        return true;
+    }
+
     private static string[] DiscoverBundleRoots(IAssetStreamProvider provider)
     {
         var roots = new List<string>();
-        IReadOnlyList<string> versionFiles = provider.GetFiles("Content", ".version");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        IReadOnlyList<string> versionFiles = provider is MiniGamePackageFileProvider miniGame
+            ? miniGame.GetFilesRecursive("Content", ".version")
+            : provider.GetFiles("Content", ".version");
         for (int i = 0; i < versionFiles.Count; i++)
         {
-            string name = Path.GetFileNameWithoutExtension(versionFiles[i]);
-            if (!string.IsNullOrEmpty(name))
-                roots.Add("Content/" + name);
+            string normalized = AssetStreamPath.Normalize(versionFiles[i]);
+            string? dir = Path.GetDirectoryName(normalized)?.Replace('\\', '/');
+            string root = !string.IsNullOrEmpty(dir) && !string.Equals(dir, "Content", StringComparison.OrdinalIgnoreCase)
+                ? dir
+                : "Content/" + Path.GetFileNameWithoutExtension(normalized);
+            if (!string.IsNullOrEmpty(root) && seen.Add(root))
+                roots.Add(root);
         }
         return roots.ToArray();
     }

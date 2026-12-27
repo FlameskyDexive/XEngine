@@ -63,6 +63,9 @@ float2 LightCookiePointUv(float3 worldPos, float3 lightPos)
 
 float3 SampleLightCookieAtlas(float2 localUv, float4 rect, float intensity)
 {
+#ifdef XENGINE_WEBGL2
+    return 1.0.xxx;
+#else
     if (rect.z <= 0.0 || rect.w <= 0.0)
         return 1.0.xxx;
     if (localUv.x < 0.0 || localUv.x > 1.0 || localUv.y < 0.0 || localUv.y > 1.0)
@@ -70,6 +73,7 @@ float3 SampleLightCookieAtlas(float2 localUv, float4 rect, float intensity)
     float2 atlasUv = rect.xy + localUv * rect.zw;
     float3 sampleColor = _LightCookieAtlas.SampleLevel(_LightCookieAtlasSampler, atlasUv, 0).rgb;
     return lerp(1.0.xxx, sampleColor, saturate(intensity));
+#endif
 }
 
 #endif

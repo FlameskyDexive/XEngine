@@ -64,15 +64,23 @@ SamplerState _ScreenSpaceIrradianceTextureSampler : register(XENGINE_SCREEN_SPAC
 // evaluates to zero when SurfaceCache is inactive (black dummy bound).
 float3 SampleScreenSpaceIrradiance(float2 screenPosition)
 {
+#ifdef XENGINE_WEBGL2
+    return 0.0.xxx;
+#else
     float2 uv = screenPosition / max(_ScreenParams.xy, 1.0.xx);
     float4 irr = _ScreenSpaceIrradianceTexture.SampleLevel(_ScreenSpaceIrradianceTextureSampler, uv, 0);
     return irr.a > 0.001 ? (irr.rgb / irr.a) : 0.0.xxx;
+#endif
 }
 
 // True while the dynamic irradiance volume is bound and sampling (data-texture flag).
 bool GiProbesActive()
 {
+#ifdef XENGINE_WEBGL2
+    return false;
+#else
     return _GiProbeData.Load(int3(1, 0, 0)).w > 0.5;
+#endif
 }
 
 float2 GiOctEncode(float3 n)
@@ -97,16 +105,23 @@ float3 GiOctDecode(float2 e)
 float3 GiSampleProbe(int3 probeCell, float3 probeWorld, float3 worldPos, float3 worldNormal,
                      float3 counts, float tilesPerRow, float tileUV)
 {
+#ifdef XENGINE_WEBGL2
+    return 0.0.xxx;
+#else
     uint probeIndex = (uint)(probeCell.x + probeCell.y * (int)counts.x + probeCell.z * (int)counts.x * (int)counts.y);
     uint perRow = max((uint)tilesPerRow, 1u);
     float2 tile = float2((float)(probeIndex % perRow), (float)(probeIndex / perRow));
     float3 dir = normalize(worldPos - probeWorld + worldNormal * 0.3);
     float2 oct = clamp(GiOctEncode(dir), 0.5 / GI_PROBE_TILE_SIZE, 1.0 - 0.5 / GI_PROBE_TILE_SIZE);
     return _GiIrradianceAtlas.SampleLevel(_GiIrradianceAtlasSampler, (tile + oct) * tileUV, 0).rgb;
+#endif
 }
 
 float3 SampleGiProbes(float3 worldPos, float3 worldNormal)
 {
+#ifdef XENGINE_WEBGL2
+    return 0.0.xxx;
+#else
     float4 t0 = _GiProbeData.Load(int3(0, 0, 0));
     float4 t1 = _GiProbeData.Load(int3(1, 0, 0));
     if (t1.w < 0.5) return 0.0;
@@ -144,6 +159,7 @@ float3 SampleGiProbes(float3 worldPos, float3 worldNormal)
         }
     }
     return result;
+#endif
 }
 
 #endif

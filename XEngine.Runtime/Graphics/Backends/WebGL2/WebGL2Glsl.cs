@@ -54,6 +54,12 @@ public static class WebGL2Glsl
         @"\b((?:const[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\[[ \t]*(\d+)[ \t]*\][ \t]*=[ \t]*\{([^;{}]*)\}[ \t]*;",
         RegexOptions.CultureInvariant);
 
+    // GLSL ES 3.00 forbids C-style brace-enclosed struct initializers emitted by Slang
+    // (e.g. `StandardLightSample_0 _S64 = { ... };`); rewrite to constructor syntax.
+    private static readonly Regex s_braceStructInit = new(
+        @"(^[ \t]*)((?:const[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*\{([^;{}]*)\}[ \t]*;",
+        RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
     private static readonly Regex s_localVarDecl = new(
         @"\b(uint|float|vec2|uvec2|ivec2|int)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:\[[^\]]*\])?[ \t]*;",
         RegexOptions.CultureInvariant);
@@ -396,10 +402,19 @@ public static class WebGL2Glsl
         });
     }
 
-    private static string LowerBraceArrayInitializers(string source) =>
-        source.Contains("= {", StringComparison.Ordinal)
-            ? s_braceArrayInit.Replace(source, "$1$2 $3[$4] = $2[$4]($5);")
-            : source;
+    private static string LowerBraceArrayInitializers(string source)
+    {
+        if (!source.Contains("= {", StringComparison.Ordinal))
+            return source;
+        string lowered = s_braceArrayInit.Replace(source, "$1$2 $3[$4] = $2[$4]($5);");
+        return s_braceStructInit.Replace(lowered, match =>
+        {
+            string typeName = match.Groups[3].Value;
+            if (typeName is "return" or "if" or "else" or "for" or "while" or "do" or "struct" or "uniform" or "in" or "out")
+                return match.Value;
+            return $"{match.Groups[1].Value}{match.Groups[2].Value}{typeName} {match.Groups[4].Value} = {typeName}({match.Groups[5].Value});";
+        });
+    }
 
     private static bool IsNamedLayoutClause(string part, string clauseName)
     {

@@ -53,6 +53,10 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
 
     public string Description => "minigame-package";
 
+    public bool HasCdnBaseUrl => !string.IsNullOrEmpty(_cdnBaseUrl);
+
+    public string? CdnBaseUrl => _cdnBaseUrl;
+
     public int FileCount
     {
         get
@@ -114,7 +118,14 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
             return null;
 
         string normalized = AssetStreamPath.Normalize(path);
-        string url = _cdnBaseUrl + "/" + normalized;
+        string[] segments = normalized.Split('/');
+        var encoded = new StringBuilder(normalized.Length + 16);
+        for (int i = 0; i < segments.Length; i++)
+        {
+            if (i > 0) encoded.Append('/');
+            encoded.Append(Uri.EscapeDataString(segments[i]));
+        }
+        string url = _cdnBaseUrl + "/" + encoded;
         MiniGameDownloadResult result = await MiniGameHostBridge.DownloadAsync(url, normalized);
         if (!result.Success || result.Data == null)
             return null;
@@ -125,6 +136,31 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
             _indexedPaths.Add(normalized);
         }
         return new MemoryStream(result.Data, writable: false);
+    }
+
+    public IReadOnlyList<string> GetFilesRecursive(string directory, string extension)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        EnsurePackageIndexLoaded();
+        string normalizedDirectory = AssetStreamPath.Normalize(directory, allowEmpty: true);
+        string normalizedExtension = AssetStreamPath.NormalizeExtension(extension);
+        string prefix = normalizedDirectory.Length == 0 ? string.Empty : normalizedDirectory + "/";
+        var result = new List<string>();
+        lock (_gate)
+        {
+            foreach (string path in _indexedPaths)
+            {
+                if (!path.StartsWith(prefix, StringComparison.Ordinal) ||
+                    !path.EndsWith(normalizedExtension, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                result.Add(path);
+            }
+        }
+
+        result.Sort(StringComparer.Ordinal);
+        return result;
     }
 
     public IReadOnlyList<string> GetFiles(string directory, string extension)

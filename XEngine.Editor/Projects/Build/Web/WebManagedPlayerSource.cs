@@ -99,6 +99,7 @@ internal static class WebManagedPlayerSource
             using System;
             using System.Runtime.InteropServices.JavaScript;
             {{jsHostUsings}}
+            using XEngine.Async;
             using XEngine.Runtime;
             using XEngine.Runtime.Audio;
             using XEngine.Runtime.Platforms.Browser;
@@ -292,24 +293,49 @@ internal static class WebManagedPlayerSource
 
                 public override void Initialize()
                 {
+                    Debug.Log("[Web] AssetDatabase=" + (AssetDatabase.Current?.GetType().Name ?? "null") + " cdn=" + (BrowserAssetHost.Package?.CdnBaseUrl ?? "(none)"));
                     if (AssetDatabase.Current is PlayerAssetBackendBase playerDb)
                     {
                         GameResources.Initialize(playerDb.ResourcesMap);
                         Guid targetSceneGuid = s_defaultSceneGuid != Guid.Empty ? s_defaultSceneGuid : playerDb.DefaultSceneGuid;
-                        if (targetSceneGuid != Guid.Empty)
+                        if (targetSceneGuid == Guid.Empty)
+                            return;
+
+                        if (playerDb is BundleAssetBackend bundleDb &&
+                            BrowserAssetHost.Package?.HasCdnBaseUrl == true &&
+                            bundleDb.HasMissingAssetBundles(targetSceneGuid))
                         {
-                            var scene = playerDb.LoadScene(targetSceneGuid);
-                            if (scene != null)
-                            {
-                                int objCount = 0;
-                                foreach (var _ in scene.AllObjects) objCount++;
-                                Debug.Log("[Web] Loaded scene " + targetSceneGuid.ToString("D") + " objects=" + objCount);
-                                global::XEngine.Runtime.Resources.Scene.Load(scene);
-                            }
-                            else
-                                Debug.LogError("[Web] Failed to load default scene " + targetSceneGuid.ToString("D"));
+                            LoadSceneFromCdnAsync(bundleDb, targetSceneGuid).Forget();
+                            return;
                         }
+
+                        LoadAndActivateScene(playerDb, targetSceneGuid);
                     }
+                }
+
+                private static async XTaskVoid LoadSceneFromCdnAsync(BundleAssetBackend bundleDb, Guid sceneGuid)
+                {
+                    bool ready = await BrowserAssetHost.PreloadAssetBundlesAsync(bundleDb, sceneGuid);
+                    if (!ready)
+                    {
+                        Debug.LogError("[Web] Failed to preload default scene bundles from CDN: " + sceneGuid.ToString("D"));
+                        return;
+                    }
+                    LoadAndActivateScene(bundleDb, sceneGuid);
+                }
+
+                private static void LoadAndActivateScene(PlayerAssetBackendBase playerDb, Guid targetSceneGuid)
+                {
+                    var scene = playerDb.LoadScene(targetSceneGuid);
+                    if (scene != null)
+                    {
+                        int objCount = 0;
+                        foreach (var _ in scene.AllObjects) objCount++;
+                        Debug.Log("[Web] Loaded scene " + targetSceneGuid.ToString("D") + " objects=" + objCount);
+                        global::XEngine.Runtime.Resources.Scene.Load(scene);
+                    }
+                    else
+                        Debug.LogError("[Web] Failed to load default scene " + targetSceneGuid.ToString("D"));
                 }
             }
             """;

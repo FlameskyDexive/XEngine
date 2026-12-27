@@ -136,7 +136,7 @@ internal static class WebGL2ShaderVariantCollector
     {
         foreach (string token in variantKey.Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
-            if (token is not ("HAS_NORMALS" or "HAS_TANGENTS" or "HAS_UV" or "HAS_UV2" or "HAS_COLORS" or "SKINNED" or "DIRECTIONAL_ONLY"))
+            if (token is not ("HAS_NORMALS" or "HAS_TANGENTS" or "HAS_UV" or "HAS_UV2" or "HAS_COLORS" or "SKINNED" or "DIRECTIONAL_ONLY" or "GPU_INSTANCING"))
                 return false;
         }
         return true;

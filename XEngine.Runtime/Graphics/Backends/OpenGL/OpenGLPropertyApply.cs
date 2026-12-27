@@ -426,6 +426,8 @@ internal sealed class OpenGLPropertyApply
     // Device-owned streaming fallback. Loading a high-level default texture here would
     // enqueue an upload and wait on this same render thread's FIFO.
     private uint _whiteFallbackTexture;
+    private uint _blackFallbackCubemap;
+    internal bool BoundSpecCube0;
 
     private void WalkAssetTextures<T>(PropertyState state, Dictionary<string, AssetRef<T>> textures,
         TextureType type, GraphicsProgram p, OpenGLCommandExecutor exec, bool fallbackWhite = false) where T : Resources.Texture
@@ -442,6 +444,8 @@ internal sealed class OpenGLPropertyApply
 
     private void BindWhiteFallback(GraphicsProgram p, string name, OpenGLCommandExecutor exec)
     {
+        int loc = LocationOf(p, name);
+        if (loc < 0) return;
         int slot = exec.AllocateTextureSlot();
         // Select the new unit before creating/binding, preserving earlier sampler slots.
         _gl.ActiveTexture((TextureUnit)((uint)TextureUnit.Texture0 + slot));
@@ -449,8 +453,43 @@ internal sealed class OpenGLPropertyApply
             CreateWhiteFallback();
         else
             _gl.BindTexture(TextureTarget.Texture2D, _whiteFallbackTexture);
-        int loc = LocationOf(p, name);
-        if (loc >= 0) _gl.Uniform1(loc, slot);
+        _gl.Uniform1(loc, slot);
+    }
+
+    internal void BindUnboundWebGL2CubemapFallback(GraphicsProgram p, OpenGLCommandExecutor exec)
+    {
+        if (BoundSpecCube0) return;
+        int loc = LocationOf(p, "U_SpecCube0");
+        if (loc < 0) loc = LocationOf(p, "_SpecCube0");
+        if (loc < 0) return;
+        int slot = exec.AllocateTextureSlot();
+        _gl.ActiveTexture((TextureUnit)((uint)TextureUnit.Texture0 + slot));
+        if (_blackFallbackCubemap == 0)
+            CreateBlackFallbackCubemap();
+        else
+            _gl.BindTexture(TextureTarget.TextureCubeMap, _blackFallbackCubemap);
+        _gl.Uniform1(loc, slot);
+        p.uniformCache.ints.Remove("U_SpecCube0");
+        p.uniformCache.ints.Remove("_SpecCube0");
+    }
+
+    private unsafe void CreateBlackFallbackCubemap()
+    {
+        uint texture = _gl.GenTexture();
+        _gl.BindTexture(TextureTarget.TextureCubeMap, texture);
+        uint black = 0xFF000000;
+        for (int face = 0; face < 6; face++)
+        {
+            _gl.TexImage2D((TextureTarget)((int)TextureTarget.TextureCubeMapPositiveX + face), 0,
+                InternalFormat.Rgba8, 1, 1, 0, PixelFormat.Rgba, PixelType.UnsignedByte, &black);
+        }
+        _gl.TexParameter(TextureTarget.TextureCubeMap, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
+        _gl.TexParameter(TextureTarget.TextureCubeMap, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
+        _gl.TexParameter(TextureTarget.TextureCubeMap, GLEnum.TextureWrapS, (int)GLEnum.ClampToEdge);
+        _gl.TexParameter(TextureTarget.TextureCubeMap, GLEnum.TextureWrapT, (int)GLEnum.ClampToEdge);
+        _gl.TexParameter(TextureTarget.TextureCubeMap, GLEnum.TextureWrapR, (int)GLEnum.ClampToEdge);
+        _gl.TexParameter(TextureTarget.TextureCubeMap, GLEnum.TextureMaxLevel, 0);
+        _blackFallbackCubemap = texture;
     }
 
     private unsafe void CreateWhiteFallback()
@@ -496,6 +535,9 @@ internal sealed class OpenGLPropertyApply
         uint texture = _whiteFallbackTexture;
         _whiteFallbackTexture = 0;
         if (texture != 0) _gl.DeleteTexture(texture);
+        uint cube = _blackFallbackCubemap;
+        _blackFallbackCubemap = 0;
+        if (cube != 0) _gl.DeleteTexture(cube);
     }
 
     private void WalkGlobalTexturesCube(ConcurrentDictionary<string, Cubemap> d, GraphicsProgram p, OpenGLCommandExecutor exec)
@@ -544,9 +586,14 @@ internal sealed class OpenGLPropertyApply
 
     private void BindTexUniform(GraphicsProgram p, string name, GraphicsTexture tex, OpenGLCommandExecutor exec)
     {
+        int loc = LocationOf(p, name);
+        if (loc < 0) return;
         int slot = exec.AllocateTextureSlot();
         exec.BindTextureToUnit(slot, tex);
-        SetSamplerSlot(p, name, slot);
+        _gl.Uniform1(loc, slot);
+        p.uniformCache.ints.Remove(name);
+        if (name is "U_SpecCube0" or "_SpecCube0" or "U_SpecCube0_0" or "_SpecCube0_0")
+            BoundSpecCube0 = true;
     }
 
     internal void SetSamplerSlot(GraphicsProgram p, string name, int slot)
@@ -560,13 +607,15 @@ internal sealed class OpenGLPropertyApply
         if (loc < 0) return;
         _gl.Uniform1(loc, slot);
         p.uniformCache.ints.Remove(name);
+        if (name is "U_SpecCube0" or "_SpecCube0" or "U_SpecCube0_0" or "_SpecCube0_0")
+            BoundSpecCube0 = true;
     }
 
     // ─────────────────────── Uniform location / block index ───────────────────────
     // Caches live on the program itself so they're freed when the program is.
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int LocationOf(GraphicsProgram p, string name)
+    internal int LocationOf(GraphicsProgram p, string name)
     {
         if (p.uniformLocations.TryGetValue(name, out int loc)) return loc;
         loc = _gl.GetUniformLocation(p.Handle, name);
@@ -577,7 +626,7 @@ internal sealed class OpenGLPropertyApply
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private uint BlockIndexOf(GraphicsProgram p, string name)
+    internal uint BlockIndexOf(GraphicsProgram p, string name)
     {
         if (p.blockIndices.TryGetValue(name, out uint idx)) return idx;
         idx = _gl.GetUniformBlockIndex(p.Handle, name);

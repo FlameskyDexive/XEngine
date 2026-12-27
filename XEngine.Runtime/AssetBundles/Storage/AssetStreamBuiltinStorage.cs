@@ -55,6 +55,13 @@ public sealed class AssetStreamBuiltinStorage : IAssetStorage
     public bool CanAcceptBundle(BundleInfo bundle) => _store.IsCached(bundle.BundleGuid);
     public bool IsDownloadRequired(BundleInfo bundle) => false;
 
+    public string PackageRoot => _packageRoot;
+
+    public bool IsBundleCached(BundleHash bundleGuid) => _store.IsCached(bundleGuid);
+
+    public bool RegisterCachedBundle(BundleInfo bundle, string logicalPath) =>
+        _store.RegisterCachedBundle(bundle, logicalPath);
+
     public AsyncOperationBase<string?> RequestPackageVersionAsync()
     {
         var operation = new VersionOperation(this);
@@ -233,6 +240,17 @@ public sealed class AssetStreamBundleStore : IBundleStore
     }
 
     public bool IsCached(BundleHash bundleGuid) => _paths.ContainsKey(bundleGuid);
+
+    public bool RegisterCachedBundle(BundleInfo bundle, string logicalPath)
+    {
+        ArgumentNullException.ThrowIfNull(bundle);
+        if (!bundle.BundleGuid.IsValid || string.IsNullOrWhiteSpace(logicalPath))
+            return false;
+        string normalized = AssetStreamPath.Normalize(logicalPath);
+        _paths[bundle.BundleGuid] = normalized;
+        _sizes[bundle.BundleGuid] = bundle.FileSize;
+        return true;
+    }
 
     public string? GetCacheFilePath(BundleHash bundleGuid) =>
         _paths.TryGetValue(bundleGuid, out string? path) ? path : null;
