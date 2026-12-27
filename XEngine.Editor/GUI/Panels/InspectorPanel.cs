@@ -1378,8 +1378,8 @@ public partial class InspectorPanel : DockPanel, IScriptReloadCleanup
         if (tex == null || tex.IsDisposed || tex.AssetID == Guid.Empty || Project.Current == null)
             return null;
         AssetEntry? entry = EditorAssetBackend.Instance?.GetEntry(tex.AssetID);
-        if (entry == null) return null;
-        string metaPath = MetaFile.GetMetaPath(Path.Combine(Project.Current.AssetsPath, entry.Path));
+        if (entry == null || !Project.Current.TryGetEditableAssetPath(entry.Path, out string path)) return null;
+        string metaPath = MetaFile.GetMetaPath(path);
         if (!File.Exists(metaPath)) return null;
         long ticks = File.GetLastWriteTimeUtc(metaPath).Ticks;
         if (_texturePreviewMetaGuid == tex.AssetID && _texturePreviewMetaTicks == ticks)
@@ -1870,9 +1870,8 @@ public partial class InspectorPanel : DockPanel, IScriptReloadCleanup
         }
 
         // Import Settings
-        if (entry != null && Project.Current != null)
+        if (entry != null && Project.Current != null && Project.Current.TryGetEditableAssetPath(entry.Path, out string absPath))
         {
-            string absPath = Path.Combine(Project.Current.AssetsPath, entry.Path);
             string metaPath = MetaFile.GetMetaPath(absPath);
 
             if (File.Exists(metaPath))

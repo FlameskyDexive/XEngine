@@ -53,7 +53,7 @@ public partial class InspectorPanel
         var entry = item.IsSubAsset ? db?.GetEntry(item.ParentGuid) : db?.GetEntry(item.RelativePath);
         if (db == null || entry == null) return (null, true);
         bool readOnly = item.IsSubAsset || _debugMode || Application.IsPlaying
-            || entry.Path.Replace('\\', '/').StartsWith("Packages/", StringComparison.OrdinalIgnoreCase);
+            || ProjectPanel.IsReadOnlyPackageAsset(entry.Path);
         if (!ReferenceEquals(_labelBackend, db) || _labelGuid != entry.Guid || _labelPath != entry.Path)
         {
             ResetAssetLabels();

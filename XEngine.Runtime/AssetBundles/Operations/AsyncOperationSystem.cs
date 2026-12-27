@@ -2,9 +2,8 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 //
 // AsyncOperationSystem - the scheduler that drives all AsyncOperationBase instances. Update() is
-// called once per engine frame from XAssets.Tick (wired into the Game.cs main loop). It bounds the
-// time spent on async work per frame (MaxTimeSliceMs) so asset loading never stalls the render
-// thread, and re-sorts its queue when an op's priority changes (IsDirty).
+// called once per engine frame from XAssets.Tick and can also be pumped by synchronous loads.
+// MaxTimeSlice is checked between operations. One update cannot be preempted.
 //
 // Independent rewrite informed by YooAsset's AsyncOperationSystem (Apache-2.0).
 
@@ -25,19 +24,16 @@ public static class AsyncOperationSystem
     private static readonly List<AsyncOperationBase> _operations = new();
     private static readonly object _gate = new();
 
-    private static long _maxTimeSliceTicks = TimeSpan.FromMilliseconds(2).Ticks;
-    private static long _sliceDeadlineTicks;
+    private static AsyncOperationBase? _resume;
+    // Sync asset loads can pump the scheduler recursively and on another thread.
+    [ThreadStatic] private static bool _busy;
 
     /// <summary>True when the current frame's async time slice has been used up. AsyncOperationBase
     /// exposes this to subclasses via <c>IsBusy</c> so they can yield mid-op.</summary>
-    public static bool IsBusy { get; private set; }
+    public static bool IsBusy => _busy;
 
     /// <summary>Maximum wall-clock time spent on async ops per frame. Default 2 ms.</summary>
-    public static TimeSpan MaxTimeSlice
-    {
-        get => TimeSpan.FromTicks(_maxTimeSliceTicks);
-        set => _maxTimeSliceTicks = value.Ticks;
-    }
+    public static TimeSpan MaxTimeSlice { get; set; } = TimeSpan.FromMilliseconds(2);
 
     /// <summary>Initialize the scheduler. Safe to call repeatedly.</summary>
     public static void Initialize() { }
@@ -47,71 +43,78 @@ public static class AsyncOperationSystem
     {
         if (operation == null) throw new ArgumentNullException(nameof(operation));
         operation.StartOperation();
-        lock (_gate) _operations.Add(operation);
+        lock (_gate)
+        {
+            // A storage can start a handle before returning it to BundleLoader.
+            if (operation.IsScheduled) return;
+            operation.IsScheduled = true;
+            _operations.Add(operation);
+        }
     }
 
     /// <summary>Per-frame pump. Drains the operation queue, respecting the time slice.</summary>
     public static void Update()
     {
+        long start = Stopwatch.GetTimestamp();
+        TimeSpan budget = MaxTimeSlice;
         AsyncOperationBase[] buffer;
-        int count;
+        int count, first;
         lock (_gate)
         {
+            _operations.RemoveAll(static op => op.IsFinalized);
             count = _operations.Count;
-            if (count == 0) return;
+            if (count == 0) { _resume = null; _busy = false; return; }
+            if (_operations.Exists(static op => op.IsDirty))
+            {
+                _operations.Sort();
+                foreach (var op in _operations) op.IsDirty = false;
+                _resume = null;
+            }
+            first = _resume == null ? 0 : Math.Max(0, _operations.IndexOf(_resume));
             buffer = ArrayPool<AsyncOperationBase>.Shared.Rent(count);
             _operations.CopyTo(buffer);
         }
+        _busy = false;
+        AsyncOperationBase? next = null;
         try
         {
-
-            _sliceDeadlineTicks = Stopwatch.GetTimestamp() + _maxTimeSliceTicks;
-            IsBusy = false;
-
-            // Snapshot to a buffer so operations can add new operations during iteration (e.g. a provider
-            // spawning bundle loaders) without invalidating the enumerator.
+            // Take a snapshot so callbacks may schedule dependencies. Resume at the first
+            // unvisited item next frame, even if the first provider is still waiting for it.
             for (int i = 0; i < count; i++)
             {
-                var op = buffer[i];
-                if (op.IsFinalized)
-                {
-                    lock (_gate) _operations.Remove(op);
-                    continue;
-                }
-
+                int index = (first + i) % count;
+                var op = buffer[index];
+                if (op.IsFinalized) continue;
                 op.UpdateOperation();
-
-                if (op.IsFinalized)
+                if (Stopwatch.GetElapsedTime(start) >= budget)
                 {
-                    lock (_gate) _operations.Remove(op);
-                }
-
-                // Honor the time slice: if we've overrun, defer the rest to next frame. Check cheaply
-                // (timestamp compare) rather than allocating a timer.
-                if (op.IsDirty || (i + 1 < count && Stopwatch.GetTimestamp() >= _sliceDeadlineTicks))
-                {
-                    IsBusy = true;
-                    op.IsDirty = false;
-                }
-            }
-
-            // If any ops flagged dirty (priority change), re-sort the live list by priority desc.
-            lock (_gate)
-            {
-                if (_operations.Count > 1)
-                {
-                    bool anyDirty = false;
-                    for (int i = 0; i < _operations.Count; i++)
-                        if (_operations[i].IsDirty) { anyDirty = true; break; }
-                    if (anyDirty)
-                    {
-                        _operations.Sort(); // AsyncOperationBase.CompareTo orders by priority desc
-                        foreach (var op in _operations) op.IsDirty = false;
-                    }
+                    _busy = true;
+                    if (i + 1 < count) next = buffer[(index + 1) % count];
+                    break;
                 }
             }
         }
-        finally { ArrayPool<AsyncOperationBase>.Shared.Return(buffer, clearArray: true); }
+        finally
+        {
+            lock (_gate)
+            {
+                _operations.RemoveAll(static op => op.IsFinalized);
+                _resume = next is { IsFinalized: false } ? next : null;
+            }
+            ArrayPool<AsyncOperationBase>.Shared.Return(buffer, clearArray: true);
+        }
+    }
+
+    // A fast empty poll can exhaust a fixed iteration limit before worker I/O finishes.
+    // Keep pumping dependencies, yielding CPU during longer waits.
+    internal static void PumpUntilDone(AsyncOperationBase operation)
+    {
+        for (int i = 0; i < 100000 && !operation.IsDone; i++)
+        {
+            Update();
+            if (AssetLoader.UsesBackgroundThread && (i & 15) == 15 && !operation.IsDone)
+                System.Threading.Thread.Sleep(1);
+        }
     }
 
     /// <summary>Number of operations currently being driven.</summary>
@@ -125,6 +128,8 @@ public static class AsyncOperationSystem
         {
             pending = _operations.ToArray();
             _operations.Clear();
+            _resume = null;
+            _busy = false;
         }
         foreach (var op in pending) op.AbortOperation();
     }

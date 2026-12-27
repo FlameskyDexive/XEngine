@@ -945,18 +945,8 @@ public class DesktopBuildPipeline : BuildPipeline
                     XEngine.Runtime.GameResources.Initialize(db.ResourcesMap);
                     _assetDb = db;
 
-                    // Apply the async-loading toggle before the scene loads (component OnEnable may resolve AssetRefs).
-                    XEngine.Runtime.PlayerSettingsLoader.ApplyAssetConfig(Path.Combine(XEngine.Runtime.Application.DataPath, "Content", "Settings"));
-
-                    // Load default scene
-                    var scene = db.LoadScene(Guid.Parse("{{defaultSceneGuid}}"));
-                    if (scene != null)
-                        XEngine.Runtime.Resources.Scene.Load(scene);
-                    else
-                        XEngine.Runtime.Debug.LogError("Failed to load default scene.");
-
-                    // Apply project settings (physics needs scene loaded first)
-                    XEngine.Runtime.PlayerSettingsLoader.Apply(Path.Combine(XEngine.Runtime.Application.DataPath, "Content", "Settings"));
+                    db.LoadInitialSceneWithSettingsAsync(Guid.Parse("{{defaultSceneGuid}}"),
+                        Path.Combine(XEngine.Runtime.Application.DataPath, "Content", "Settings"));
 
                 }
 

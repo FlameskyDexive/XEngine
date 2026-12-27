@@ -32,7 +32,7 @@ internal sealed class MaterialPresetSelection
         if (Origami.IsReadOnly || Application.IsPlaying || Project.Current == null || EditorAssetBackend.Instance == null
             || entry.MainAssetType != typeof(Material) || entry.Guid != material.AssetID || material.IsDisposed
             || !entry.Path.EndsWith(".mat", StringComparison.OrdinalIgnoreCase)
-            || entry.Path.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase)) return null;
+            || !Project.Current.TryGetEditableAssetPath(entry.Path, out _)) return null;
         try
         {
             var result = new MaterialPresetSelection(material, entry, owner);

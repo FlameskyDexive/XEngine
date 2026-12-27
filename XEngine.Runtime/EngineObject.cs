@@ -10,7 +10,7 @@ using XEngine.Echo;
 
 namespace XEngine.Runtime;
 
-public abstract class EngineObject : IDisposable
+public abstract partial class EngineObject : IDisposable
 {
     private static int s_nextID = 1;
 
@@ -32,6 +32,9 @@ public abstract class EngineObject : IDisposable
     // call from another thread (the finalizer thread runs independently of everything else), so the
     // check-and-set must be atomic or both could pass the guard and double-run OnDispose.
     private int _disposed;
+    // Snapshot on cache publication. Sweeps must not use getters which renew the idle clock.
+    [SerializeIgnore] internal long CachedPayloadBytes;
+
     public bool IsDisposed => _disposed != 0;
 
     public EngineObject() : this(null) { }

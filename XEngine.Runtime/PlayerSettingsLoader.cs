@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 using XEngine.Echo;
@@ -14,7 +15,7 @@ namespace XEngine.Runtime;
 /// </summary>
 public static class PlayerSettingsLoader
 {
-    private static Func<string, EchoObject?>? _physicsReader;
+    private static Action? _applyScenePhysics;
     private static bool _sceneLoadedHooked;
 
     /// <summary>Apply all project settings and register for scene load events.</summary>
@@ -46,7 +47,7 @@ public static class PlayerSettingsLoader
     /// <summary>
     /// Apply the async-asset-loading toggle. Exposed separately so the player can set it
     /// BEFORE the default scene loads (component OnEnable may resolve AssetRefs), not just
-    /// during the bulk <see cref="Apply"/> that runs after scene load.
+    /// during the bulk <see cref="Apply(string)"/> that runs after scene load.
     /// </summary>
     public static void ApplyAssetConfig(string dir) => ApplyAssetConfigCore(name => Read(dir, name));
 
@@ -86,19 +87,66 @@ public static class PlayerSettingsLoader
         ApplyQuality(read);
         ApplyGraphics(read);
         ApplyPlayer(read);
-
-        // Physics needs to apply to each new scene's PhysicsWorld
-        _physicsReader = read;
+        BindPhysics(read);
         ApplyPhysics(read);
+    }
 
+    // Request the settings assets while the player reads the initial scene.
+    // Each yield returns control to the frame loop, including on single-threaded Web.
+    internal static IEnumerator<bool> PrepareStartup(string directory)
+    {
+        if (!Directory.Exists(directory))
+        {
+            Debug.LogWarning($"[PlayerSettings] Settings directory not found: {directory}");
+            yield break;
+        }
+        EchoObject? ReadFile(string name) => Read(directory, name);
+        var quality = ReadFile("Quality");
+        var graphics = ReadFile("Graphics");
+        var physics = ReadFile("Physics");
+        var ids = new HashSet<Guid>();
+        void Request(EchoObject? settings, string key)
+        {
+            if (settings?.Get(key)?.Get("AssetID")?.StringValue is { } value &&
+                Guid.TryParse(value, out var id) && id != Guid.Empty && ids.Add(id))
+                AssetLoader.Request(id, awaited: true);
+        }
+        Request(quality, "PreviewPipeline");
+        Request(quality, "FullPipeline");
+        Request(graphics, "DefaultPipeline");
+        Request(graphics, "PipelineGlobalSettings");
+        Request(physics, "DefaultMaterial");
+        ApplyAudio(ReadFile);
+        ApplyTime(ReadFile);
+        ApplyTagsAndLayers(ReadFile);
+        ApplyGeneral(ReadFile);
+        ApplyPlayer(ReadFile);
+        foreach (var id in ids)
+        {
+            while (AssetLoader.IsPending(id)) yield return true;
+            if (AssetDatabase.GetCached(id) is StandardRenderPipelineAsset pipeline &&
+                pipeline.Renderer.AssetID is var renderer && renderer != Guid.Empty)
+            {
+                AssetLoader.Request(renderer, awaited: true);
+                while (AssetLoader.IsPending(renderer)) yield return true;
+            }
+        }
+        ApplyQuality(_ => quality, cachedOnly: true);
+        yield return true;
+        ApplyGraphics(_ => graphics, cachedOnly: true);
+        BindPhysics(_ => physics, cachedOnly: true);
+    }
+
+    private static void BindPhysics(Func<string, EchoObject?> read, bool cachedOnly = false)
+    {
+        _applyScenePhysics = () => ApplyPhysics(read, cachedOnly);
         // Re-apply physics whenever a new scene loads (subscribe once; delegate tracks latest source)
         if (!_sceneLoadedHooked)
         {
             _sceneLoadedHooked = true;
             Resources.Scene.OnSceneLoaded += () =>
             {
-                if (_physicsReader != null)
-                    ApplyPhysics(_physicsReader);
+                _applyScenePhysics?.Invoke();
             };
         }
     }
@@ -151,7 +199,7 @@ public static class PlayerSettingsLoader
         }
     }
 
-    private static void ApplyPhysics(Func<string, EchoObject?> read)
+    private static void ApplyPhysics(Func<string, EchoObject?> read, bool cachedOnly = false)
     {
         var settings = read("Physics");
         if (settings == null) return;
@@ -187,7 +235,7 @@ public static class PlayerSettingsLoader
             if (settings.TryGet("DefaultMaterial", out var dm) && dm!.TryGet("AssetID", out var dmId)
                 && Guid.TryParse(dmId!.StringValue, out Guid dmGuid) && dmGuid != Guid.Empty)
             {
-                defaultMaterial = AssetDatabase.Get(dmGuid) as PhysicsMaterial;
+                defaultMaterial = (cachedOnly ? AssetDatabase.GetCached(dmGuid) : AssetDatabase.Get(dmGuid)) as PhysicsMaterial;
                 if (defaultMaterial == null)
                     Debug.LogWarning($"[PlayerSettings] Default physics material {dmGuid} is missing.");
             }
@@ -254,20 +302,35 @@ public static class PlayerSettingsLoader
     /// Quality-level render pipeline overrides (per-level customRenderPipeline). Must run
     /// before ApplyGraphics so the assignment chain resolves tier override → graphics default.
     /// </summary>
-    private static void ApplyQuality(Func<string, EchoObject?> read)
+    private static void ApplyQuality(Func<string, EchoObject?> read, bool cachedOnly = false)
     {
         var settings = read("Quality");
         if (settings == null) return;
 
         try
         {
-            ApplyTierPipelineOverride(settings, "PreviewPipeline", QualitySettings.QualityTier.Preview);
-            ApplyTierPipelineOverride(settings, "FullPipeline", QualitySettings.QualityTier.Full);
+            ApplyTierPipelineOverride(settings, "PreviewPipeline", QualitySettings.QualityTier.Preview, cachedOnly);
+            ApplyTierPipelineOverride(settings, "FullPipeline", QualitySettings.QualityTier.Full, cachedOnly);
         }
         catch (Exception ex) { Debug.LogWarning($"[PlayerSettings] Failed to apply quality: {ex.Message}"); }
     }
 
-    private static void ApplyTierPipelineOverride(EchoObject settings, string key, QualitySettings.QualityTier tier)
+    // A failed background request should use the normal fallback, never retry synchronously
+    // on the frame that applies settings.
+    private static StandardRenderPipelineAsset? ResolvePipeline(Guid id, bool cachedOnly)
+    {
+        var pipeline = (cachedOnly ? AssetDatabase.GetCached(id) : AssetDatabase.Get(id)) as StandardRenderPipelineAsset;
+        if (pipeline == null) return null;
+        if (!cachedOnly) pipeline.Renderer.EnsureLoaded();
+        else if (pipeline.Renderer.AssetID != Guid.Empty)
+        {
+            if (AssetDatabase.GetCached(pipeline.Renderer.AssetID) is not StandardRenderData renderer) return null;
+            pipeline.Renderer = renderer;
+        }
+        return pipeline;
+    }
+
+    private static void ApplyTierPipelineOverride(EchoObject settings, string key, QualitySettings.QualityTier tier, bool cachedOnly)
     {
         if (!settings.TryGet(key, out var tierProp)
             || !tierProp!.TryGet("AssetID", out var tierId)
@@ -275,14 +338,13 @@ public static class PlayerSettingsLoader
             || tierGuid == Guid.Empty)
             return;
 
-        var overrideAsset = AssetDatabase.Get(tierGuid) as StandardRenderPipelineAsset;
-        overrideAsset?.Renderer.EnsureLoaded();
+        var overrideAsset = ResolvePipeline(tierGuid, cachedOnly);
         QualitySettings.SetPipelineOverride(tier, overrideAsset);
         if (overrideAsset == null)
             Debug.LogWarning($"[PlayerSettings] Quality pipeline override {tierGuid} for {tier} is missing.");
     }
 
-    private static void ApplyGraphics(Func<string, EchoObject?> read)
+    private static void ApplyGraphics(Func<string, EchoObject?> read, bool cachedOnly = false)
     {
         var settings = read("Graphics");
         if (settings == null) return;
@@ -312,8 +374,7 @@ public static class PlayerSettingsLoader
                 && Guid.TryParse(pipelineId!.StringValue, out Guid pipelineGuid)
                 && pipelineGuid != Guid.Empty)
             {
-                var pipeline = AssetDatabase.Get(pipelineGuid) as StandardRenderPipelineAsset;
-                pipeline?.Renderer.EnsureLoaded();
+                var pipeline = ResolvePipeline(pipelineGuid, cachedOnly);
                 StandardPipelineAssignment.GraphicsDefault = pipeline;
                 if (pipeline == null)
                     Debug.LogWarning($"[PlayerSettings] Default pipeline {pipelineGuid} is missing.");
@@ -329,7 +390,7 @@ public static class PlayerSettingsLoader
                 && globalGuid != Guid.Empty)
             {
                 StandardRenderPipelineGlobalSettings.Active =
-                    AssetDatabase.Get(globalGuid) as StandardRenderPipelineGlobalSettings;
+                    (cachedOnly ? AssetDatabase.GetCached(globalGuid) : AssetDatabase.Get(globalGuid)) as StandardRenderPipelineGlobalSettings;
                 if (StandardRenderPipelineGlobalSettings.Active == null)
                     Debug.LogWarning($"[PlayerSettings] Pipeline global settings {globalGuid} is missing.");
             }

@@ -25,6 +25,7 @@ public static class PackageManifestDto
     {
         [JsonPropertyName("dependencies")] public Dictionary<string, string> Dependencies { get; set; } = new();
         [JsonPropertyName("testables")] public List<string> Testables { get; set; } = new();
+        [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalProperties { get; set; }
     }
 }
 
@@ -54,6 +55,12 @@ public static class PackageTools
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, JsonSerializer.Serialize(manifest, JsonOptions) + "\n");
+    }
+
+    internal static void RequireNonEmbedded(string manifestPath, string name, string? previous)
+    {
+        if (EmbeddedPackage.Exists(Path.GetDirectoryName(manifestPath)!, name, previous))
+            throw new InvalidOperationException($"'{name}' is a custom package. Edit it in Packages/ instead.");
     }
 
     // ------------------------------------------------------------------
@@ -86,6 +93,7 @@ public static class PackageTools
         var path = ManifestPath(services);
         var manifest = ReadManifest(path);
         bool existed = manifest.Dependencies.TryGetValue(name, out var prev);
+        RequireNonEmbedded(path, name, prev);
         if (!dryRun)
         {
             manifest.Dependencies[name] = specifier;
@@ -104,6 +112,7 @@ public static class PackageTools
         var path = ManifestPath(services);
         var manifest = ReadManifest(path);
         bool existed = manifest.Dependencies.TryGetValue(name, out var prev);
+        RequireNonEmbedded(path, name, prev);
         if (existed && !dryRun)
         {
             manifest.Dependencies.Remove(name);

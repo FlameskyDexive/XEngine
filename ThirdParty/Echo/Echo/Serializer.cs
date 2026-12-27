@@ -389,31 +389,31 @@ public static class Serializer
 
     #region Type Extraction Logic
 
-    private static TypeEnvelope ExtractTypeEnvelope(EchoObject value, Type targetType)
+    private static (Type? ActualType, EchoObject Data) ExtractTypeEnvelope(EchoObject value, Type targetType)
     {
         // Handle compact type wrapper (for primitives)
         if (value.TagType == EchoType.Compound &&
             value.TryGet("$t", out var compactType) &&
             value.TryGet("$v", out var compactValue))
         {
-            var type = TypeNameRegistry.ResolveCompactTypeName(compactType.StringValue);
-            return new TypeEnvelope { ActualType = ReconcileType(type, targetType), Data = compactValue };
+            var type = TypeNameRegistry.ResolveCompactTypeName(compactType!.StringValue);
+            return (ReconcileType(type, targetType), compactValue!);
         }
 
         // Handle full type wrapper
         if (value.TagType == EchoType.Compound && value.TryGet("$type", out var typeTag))
         {
-            var type = ReconcileType(TypeNameRegistry.ResolveFullTypeName(typeTag.StringValue), targetType) ?? targetType;
+            var type = ReconcileType(TypeNameRegistry.ResolveFullTypeName(typeTag!.StringValue), targetType) ?? targetType;
 
             // If there's a $value, use that as data
             if (value.TryGet("$value", out var dataValue))
-                return new TypeEnvelope { ActualType = type, Data = dataValue };
+                return (type, dataValue!);
 
-            return new TypeEnvelope { ActualType = type, Data = value };
+            return (type, value);
         }
 
         // No type wrapper - use as-is
-        return new TypeEnvelope { ActualType = null, Data = value };
+        return (null, value);
     }
 
 
@@ -427,12 +427,6 @@ public static class Serializer
             return resolved;
 
         return effectiveTarget;
-    }
-
-    private class TypeEnvelope
-    {
-        public Type? ActualType { get; set; }
-        public EchoObject Data { get; set; } = null!;
     }
 
     #endregion

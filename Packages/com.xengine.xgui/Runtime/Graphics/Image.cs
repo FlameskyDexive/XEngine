@@ -162,7 +162,10 @@ public class Image : MaskableGraphic, ISelectableSpriteGraphic
             (1f - rt.Pivot.X) * rt.ComputedRect.Size.X, (1f - rt.Pivot.Y) * rt.ComputedRect.Size.Y);
         Color tint = Color.White;
         Sprite? sprite = ActiveSprite;
-        Texture2D? texture = sprite?.Texture.ResWeak ?? sprite?.Texture.Res;
+        if (sprite == null && !_sprite.IsExplicitNull) return;
+        Texture2D? texture = sprite?.Texture.Res;
+        // Leave geometry empty until atlas UVs can be computed. The canvas retries empty meshes.
+        if (sprite != null && !sprite.Texture.IsExplicitNull && texture == null) return;
         if (sprite != null && texture != null && texture.Width > 0 && texture.Height > 0)
         {
             float u0 = sprite.Rect.X / (float)texture.Width;
@@ -220,8 +223,10 @@ public class Image : MaskableGraphic, ISelectableSpriteGraphic
     {
         base.PopulateProperties(props, context);
         Sprite? sprite = ActiveSprite;
-        Texture2D texture = sprite?.Texture.ResWeak ?? sprite?.Texture.Res ?? Texture2D.LoadDefault(DefaultTexture.White);
-        props.SetTexture("_MainTex", texture);
+        if (sprite != null && !sprite.Texture.IsExplicitNull)
+            props.SetTexture("_MainTex", sprite.Texture);
+        else if (sprite != null || _sprite.IsExplicitNull)
+            props.SetTexture("_MainTex", Texture2D.LoadDefault(DefaultTexture.White));
         props.SetVector("_Tiling", new Float2(1f, 1f));
         props.SetVector("_Offset", Float2.Zero);
     }

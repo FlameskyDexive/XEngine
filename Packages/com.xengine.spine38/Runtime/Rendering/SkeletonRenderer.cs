@@ -342,6 +342,11 @@ public class SkeletonRenderer : MonoBehaviour
 
     private void PreloadExplicitMaterial()
     {
+        if (Application.IsPlaying && AssetLoadingConfig.AsyncEnabled)
+        {
+            Material.Res?.PrepareRenderAssets();
+            return;
+        }
         Guid id = Material.AssetID;
         if (id == Guid.Empty)
         {

@@ -328,8 +328,7 @@ internal static class WebManagedPlayerSource
                             return;
                         }
 
-                        LoadAndActivateScene(playerDb, targetSceneGuid);
-                        FinishFirstScreenSplash();
+                        playerDb.LoadInitialSceneAsync(targetSceneGuid, FinishFirstScreenSplash);
                         return;
                     }
 
@@ -353,28 +352,13 @@ internal static class WebManagedPlayerSource
                         FinishFirstScreenSplash();
                         return;
                     }
-                    LoadAndActivateScene(bundleDb, sceneGuid);
-                    FinishFirstScreenSplash();
+                    bundleDb.LoadInitialSceneAsync(sceneGuid, FinishFirstScreenSplash);
                 }
 
                 private static void FinishFirstScreenSplash()
                 {
                     MiniGameHostBridge.DispatchCommand("splash.progress", "1");
                     MiniGameHostBridge.DispatchCommand("splash.end", string.Empty);
-                }
-
-                private static void LoadAndActivateScene(PlayerAssetBackendBase playerDb, Guid targetSceneGuid)
-                {
-                    var scene = playerDb.LoadScene(targetSceneGuid);
-                    if (scene != null)
-                    {
-                        int objCount = 0;
-                        foreach (var _ in scene.AllObjects) objCount++;
-                        Debug.Log("[Web] Loaded scene " + targetSceneGuid.ToString("D") + " objects=" + objCount);
-                        global::XEngine.Runtime.Resources.Scene.Load(scene);
-                    }
-                    else
-                        Debug.LogError("[Web] Failed to load default scene " + targetSceneGuid.ToString("D"));
                 }
             }
             """;

@@ -36,9 +36,7 @@ public class AssemblyDefinitionAssetEditor : AssetImporterEditor
 
     public override void OnGUI(Paper paper, string id, AssetEntry entry, EngineObject? asset)
     {
-        if (Project.Current == null) return;
-
-        string absPath = Path.Combine(Project.Current.AssetsPath, entry.Path);
+        if (Project.Current == null || !Project.Current.TryGetEditableAssetPath(entry.Path, out string absPath)) return;
         if (!File.Exists(absPath)) return;
 
         if (_def == null || _forGuid != entry.Guid)

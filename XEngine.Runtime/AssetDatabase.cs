@@ -5,6 +5,8 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
+using System.IO;
+using XEngine.Async;
 
 using XEngine.Runtime.Resources;
 
@@ -21,14 +23,19 @@ public static class AssetDatabase
     /// <summary>The current asset database implementation. Set this before serializing/deserializing
     /// objects that contain asset references.</summary>
     public static AssetBackendBase? Current { get; set; }
+    private static readonly Profiling.ProfilerMarker s_resolve = new("AssetDatabase.Get");
 
     /// <summary>Resolves an asset by ID. Checks built-in assets first, then the current database.</summary>
     public static EngineObject? Get(Guid assetId)
     {
+        using var timing = s_resolve.OnGameThread();
         var builtIn = BuiltInAssets.Get(assetId);
         if (builtIn != null) return builtIn;
 
-        return Current?.Get(assetId);
+        var asset = Current?.Get(assetId);
+        if (!AssetLoader.IsStreaming && asset is Resources.Texture2D texture)
+            texture.CompleteUpload();
+        return asset;
     }
 
     /// <summary>Non-blocking cache peek. Never deserializes, imports, or blocks.</summary>
@@ -38,6 +45,101 @@ public static class AssetDatabase
         if (builtIn != null) return builtIn;
 
         return Current?.GetCached(assetId);
+    }
+
+    /// <summary>Request a shared asset without blocking the game thread. Cancellation stops
+    /// this consumer only. Other consumers of the same asset continue loading.</summary>
+    public static XTask<T> LoadAsync<T>(AssetRef<T> reference, CancellationToken cancellationToken = default)
+        where T : EngineObject
+    {
+        if (!cancellationToken.IsCancellationRequested && reference.ResWeak is { } asset)
+        {
+            reference.Touch();
+            return XTask.FromResult(asset);
+        }
+        return LoadAsync<T>(reference.AssetID, cancellationToken);
+    }
+
+    public static async XTask<T> LoadAsync<T>(Guid id, CancellationToken cancellationToken = default)
+        where T : EngineObject
+    {
+        var asset = await ResolveAsync<T>(id, cancellationToken);
+        if (asset is Texture2D image) await WaitForUpload(image, cancellationToken);
+        return asset;
+    }
+
+    /// <summary>Load a texture and borrow its decoded base-level bytes when still available.
+    /// This avoids GPU readback for CPU masks. Pixels is empty for compressed and already
+    /// uploaded images. Release the returned memory after use to avoid retaining the atlas.</summary>
+    public static async XTask<(Texture2D Texture, ReadOnlyMemory<byte> Pixels)> LoadTextureWithPixelsAsync(
+        Guid id, CancellationToken cancellationToken = default)
+    {
+        var texture = await ResolveAsync<Texture2D>(id, cancellationToken);
+        ReadOnlyMemory<byte> pixels = texture.PendingUpload?.BorrowPixels() ?? default;
+        await WaitForUpload(texture, cancellationToken);
+        return (texture, pixels);
+    }
+
+    private static async XTask WaitForUpload(Texture2D texture, CancellationToken cancellationToken)
+    {
+        var backend = Current;
+        while (!texture.IsReadyForRendering)
+        {
+            if (Current != backend || texture.IsDisposed) throw new OperationCanceledException("Texture unloaded.");
+            await XTask.NextFrame(cancellationToken: cancellationToken);
+        }
+        if (Current != backend) throw new OperationCanceledException("Asset backend changed.");
+    }
+
+    private static async XTask<T> ResolveAsync<T>(Guid id, CancellationToken cancellationToken)
+        where T : EngineObject
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (id == Guid.Empty) throw new ArgumentException("Missing asset GUID.", nameof(id));
+        if (XTaskLoopHelper.IsInitialized && Environment.CurrentManagedThreadId != XTaskLoopHelper.MainThreadId)
+            throw new InvalidOperationException("Start asset requests on the game thread.");
+        var backend = Current;
+        EngineObject? value = GetCached(id);
+        if (value == null)
+        {
+            if (backend == null) throw new InvalidOperationException("No asset backend.");
+            AssetLoader.Request(id, awaited: true);
+            while (AssetLoader.IsPending(id))
+            {
+                await XTask.NextFrame(cancellationToken: cancellationToken);
+                if (Current != backend) throw new OperationCanceledException("Asset backend changed.");
+            }
+            value = GetCached(id);
+        }
+        if (value is not T asset)
+            throw new InvalidDataException($"Could not load {id} as {typeof(T).Name}.");
+        Touch(id);
+        return asset;
+    }
+
+    /// <summary>Transform immutable input off the game thread when supported, then resume on
+    /// the game thread even on failure. Do not call engine or graphics APIs inside the decoder.</summary>
+    public static async XTask<TResult> DecodeAsync<TInput, TResult>(TInput input,
+        Func<TInput, TResult> decode, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(decode);
+        cancellationToken.ThrowIfCancellationRequested();
+#if !XENGINE_WEB
+        if (XTaskLoopHelper.IsInitialized)
+        {
+            await XTask.SwitchToThreadPool();
+            TResult result;
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                result = decode(input);
+            }
+            finally { await XTask.SwitchToMainThread(); }
+            cancellationToken.ThrowIfCancellationRequested();
+            return result;
+        }
+#endif
+        return decode(input);
     }
 
     #endregion

@@ -11,6 +11,7 @@ using XEngine.Editor.Core;
 using XEngine.Editor.Projects.Settings;
 using XEngine.Editor.Theming;
 using XEngine.OrigamiUI;
+using XEngine.PackageRegistry;
 using XEngine.PaperUI;
 using XEngine.PaperUI.LayoutEngine;
 
@@ -78,6 +79,7 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
             return;
         }
 
+        using var readOnly = Origami.BeginReadOnlyScope(CustomPackageActions.Removing);
         using (paper.Row("pkg_open_window_row").Height(34).Padding(8, 8, 2, 4).Enter())
         {
             paper.Box("pkg_open_window_text").Width(UnitValue.StretchOne).Height(28)
@@ -340,8 +342,14 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
                     paper.Box("pkg_detail_version").Height(20).Text($"{package.Version}  •  {sourceLabel}", font)
                         .TextColor(EditorTheme.Ink300).FontSize(EditorTheme.FontSizeSmall).Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                 }
-                Origami.Button(paper, "pkg_detail_action", manifest.Dependencies.ContainsKey(package.Name) ? "Remove" : "Add to project",
-                    () => ToggleManifestPackage(manifest, package)).Width(94).Show();
+                if (package.Source == PackageSource.Embed)
+                {
+                    using (paper.Column("pkg_custom_actions").Width(94).Height(60).ColBetween(4).Enter())
+                        CustomPackageActions.Draw(paper, package);
+                }
+                else
+                    Origami.Button(paper, "pkg_detail_action", manifest.Dependencies.ContainsKey(package.Name) ? "Remove" : "Add to project",
+                        () => ToggleManifestPackage(manifest, package)).Width(94).Show();
             }
 
             using (paper.Row("pkg_detail_links").Height(30).Padding(14, 14, 0, 2).RowBetween(14).Enter())
@@ -430,7 +438,9 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
 
         EditorGUI.Group(paper, "pkg_project_group", "Project settings", () =>
         {
-            if (isDirectDependency)
+            if (package.Source == PackageSource.Embed)
+                InfoRow(paper, font, "Updates", "Disabled for custom packages");
+            else if (isDirectDependency)
             {
                 if (!_editBuffer.ContainsKey(package.Name))
                     _editBuffer[package.Name] = specifier!;
@@ -581,6 +591,11 @@ public sealed class PackageSettingsPanel : ProjectSettingsBase
                     string name = (_newName ?? "").Trim();
                     string specifier = (_newSpecifier ?? "").Trim();
                     if (name.Length == 0 || specifier.Length == 0) return;
+                    if (EmbeddedPackage.Exists(Project.Current!.PackagesPath, name, manifest.Dependencies.GetValueOrDefault(name)))
+                    {
+                        Runtime.Debug.LogWarning($"'{name}' is a custom package. Edit it in Packages/ instead.");
+                        return;
+                    }
                     manifest.Dependencies[name] = specifier;
                     Save(manifest);
                     _selectedName = name;

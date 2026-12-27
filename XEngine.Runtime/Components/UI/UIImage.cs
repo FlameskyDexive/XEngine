@@ -215,7 +215,7 @@ public class UIImage : UIBehaviour, ISelectableSpriteGraphic
         set => SetField(ref _raycastPadding, value, UIDirtyFlags.Hierarchy);
     }
 
-    public override Material GetMaterial() => _material.Res ?? base.GetMaterial();
+    public override Material? GetMaterial() => _material.IsExplicitNull ? base.GetMaterial() : _material.Res;
 
     public override void GenerateMesh(UIMeshBuilder b, in UIContext ctx)
     {
@@ -334,7 +334,10 @@ public class UIImage : UIBehaviour, ISelectableSpriteGraphic
 
     public override void PopulateProperties(PropertyState p, in UIContext context)
     {
-        p.SetTexture("_MainTex", SourceTexture ?? defaultTexture);
+        if (Spr is { } sprite)
+            p.SetTexture("_MainTex", sprite.Texture);
+        else if (_sprite.IsExplicitNull)
+            p.SetTexture("_MainTex", defaultTexture);
         // Authored tint and inherited CanvasGroup alpha stay on the property block so a color-only
         // edit does not rebuild or upload the local mesh.
         p.SetColor("_MainColor", Color * new Color(1f, 1f, 1f, context.Alpha));

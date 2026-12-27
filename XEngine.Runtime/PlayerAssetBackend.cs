@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Threading.Tasks;
 
 using XEngine.Echo;
 using XEngine.Runtime.AssetStreaming;
@@ -77,6 +78,8 @@ public class PlayerAssetBackend : PlayerAssetBackendBase
         }
     }
 
+    protected override bool SupportsConcurrentLoads => true;
+
     protected override EngineObject? LoadFresh(Guid assetId)
     {
         try
@@ -101,6 +104,9 @@ public class PlayerAssetBackend : PlayerAssetBackendBase
             return null;
         }
     }
+
+    protected internal override Task<EchoObject?> ReadSceneAsync(Guid sceneGuid) => RunSceneReader(() =>
+        LoadRawAsset(sceneGuid) is { } bytes ? ReadEchoBinary(bytes) : null);
 
     /// <summary>Load a scene by GUID.</summary>
     public override Scene? LoadScene(Guid sceneGuid)
@@ -151,10 +157,8 @@ public class PlayerAssetBackend : PlayerAssetBackendBase
 
     private byte[]? LoadFromPak(string entryName)
     {
-        // ZipArchive is not thread-safe. Serialize all pak reads on the same lock Get() uses (it is
-        // re-entrant, so Get -> LoadRawAsset -> LoadFromPak is fine) so a background Get and a
-        // main-thread LoadScene can't read the shared archive/stream concurrently.
-        lock (_loadLock)
+        // ZipArchive shares a stream position. Only serialize the archive reads.
+        lock (_pakArchives)
         {
             foreach (var pak in _pakArchives)
             {

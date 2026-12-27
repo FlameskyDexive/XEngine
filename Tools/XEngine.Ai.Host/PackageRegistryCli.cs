@@ -74,6 +74,10 @@ internal static class PackageRegistryCli
         string? registryOverride = CliRunner.GetOptionalOption(args, "--registry");
         bool dryRun = CliRunner.GetFlag(args, "--dry-run");
 
+        string path = ManifestPath(services);
+        var manifest = PackageTools.ReadManifest(path);
+        string? previous = manifest.Dependencies.GetValueOrDefault(name);
+        PackageTools.RequireNonEmbedded(path, name, previous);
         using var client = new NpmRegistryClient(BaseOptions(services, registryOverride));
         NpmPackument? packument = await client.GetPackumentAsync(name).ConfigureAwait(false);
         if (packument == null)
@@ -89,11 +93,10 @@ internal static class PackageRegistryCli
         // explicit custom registry needs the registry: form so resolution finds it without config.
         string specifier = registryOverride == null ? selected : $"registry:{registryOverride.Trim().TrimEnd('/')}#{selected}";
 
-        string path = ManifestPath(services);
-        var manifest = PackageTools.ReadManifest(path);
-        string? previous = manifest.Dependencies.TryGetValue(name, out string found) ? found : null;
         if (!dryRun)
         {
+            manifest = PackageTools.ReadManifest(path);
+            PackageTools.RequireNonEmbedded(path, name, manifest.Dependencies.GetValueOrDefault(name));
             manifest.Dependencies[name] = specifier;
             PackageTools.WriteManifest(path, manifest);
         }
@@ -121,17 +124,30 @@ internal static class PackageRegistryCli
             // specifiers have nothing to update against.
             if (!XEngine.PackageRegistry.NpmPackageName.IsInternalName(dependency.Key)) continue;
             if (!IsBareVersionPin(dependency.Value)) continue;
+            if (EmbeddedPackage.Exists(Path.GetDirectoryName(path)!, dependency.Key, dependency.Value)) continue;
 
             NpmPackument? packument = await client.GetPackumentAsync(dependency.Key).ConfigureAwait(false);
             if (packument?.LatestVersion is not { Length: > 0 } latest) continue;
             if (string.Equals(latest, dependency.Value, StringComparison.OrdinalIgnoreCase)) continue;
 
             changes.Add(new PackageUpdateCliChange(dependency.Key, dependency.Value, latest, dryRun));
-            if (!dryRun) manifest.Dependencies[dependency.Key] = latest;
         }
 
         if (!dryRun && changes.Count > 0)
-            PackageTools.WriteManifest(path, manifest);
+        {
+            // A user may have customized a package while the registry requests were in flight.
+            manifest = PackageTools.ReadManifest(path);
+            for (int i = changes.Count - 1; i >= 0; i--)
+            {
+                var change = changes[i];
+                string? current = manifest.Dependencies.GetValueOrDefault(change.Name);
+                if (current != change.FromVersion || EmbeddedPackage.Exists(Path.GetDirectoryName(path)!, change.Name, current))
+                    changes.RemoveAt(i);
+                else
+                    manifest.Dependencies[change.Name] = change.ToVersion;
+            }
+            if (changes.Count > 0) PackageTools.WriteManifest(path, manifest);
+        }
         return new PackageUpdateCliResult(changes.Count, dryRun, changes.ToArray());
     }
 

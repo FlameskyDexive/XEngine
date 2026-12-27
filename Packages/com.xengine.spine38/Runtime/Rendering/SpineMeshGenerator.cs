@@ -71,6 +71,7 @@ public sealed class SpineMeshGenerator
     private Float3 _boundsMax;
     private bool _hasBounds;
 
+    private bool _waitingForPage;
     public int BatchCount => _batchCount;
     public bool HasBounds => _hasBounds;
     public Float3 BoundsMin => _boundsMin;
@@ -89,6 +90,7 @@ public sealed class SpineMeshGenerator
     {
         _activeSettings = settings;
         _batchCount = 0;
+        _waitingForPage = false;
         _vertexCount = 0;
         _indexCount = 0;
         _batchOpen = false;
@@ -144,6 +146,7 @@ public sealed class SpineMeshGenerator
 
         _clipper.ClipEnd();
         Flush();
+        if (_waitingForPage) _batchCount = 0;
     }
 
     private void AppendRegion(
@@ -363,12 +366,15 @@ public sealed class SpineMeshGenerator
         Array.Copy(src, dest, count);
     }
 
-    private static Texture2D? ResolveTexture(object? rendererObject)
+    private Texture2D? ResolveTexture(object? rendererObject)
     {
         if (rendererObject is not AtlasRegion atlasRegion)
             return rendererObject as Texture2D;
 
-        return ResolvePageTexture(atlasRegion.page?.rendererObject);
+        object? page = atlasRegion.page?.rendererObject;
+        var texture = ResolvePageTexture(page);
+        if (texture == null && page is Texture2D or AssetRef<Texture2D>) _waitingForPage = true;
+        return texture;
     }
 
     internal static Texture2D? ResolvePageTexture(object? pageObject)
@@ -378,12 +384,14 @@ public sealed class SpineMeshGenerator
             case Texture2D texture:
                 if (texture.AssetID != Guid.Empty)
                 {
+                    if (Application.IsPlaying) return new AssetRef<Texture2D>(texture.AssetID).Res;
                     AssetDatabase.Touch(texture.AssetID);
                     return AssetDatabase.Get(texture.AssetID) as Texture2D ?? texture;
                 }
 
                 return texture;
             case AssetRef<Texture2D> textureRef when textureRef.AssetID != Guid.Empty:
+                if (Application.IsPlaying) return textureRef.Res;
                 AssetDatabase.Touch(textureRef.AssetID);
                 return AssetDatabase.Get(textureRef.AssetID) as Texture2D;
             default:

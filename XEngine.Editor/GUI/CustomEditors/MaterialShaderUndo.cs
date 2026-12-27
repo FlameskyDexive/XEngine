@@ -110,9 +110,7 @@ internal sealed class MaterialShaderUndo
                 var entry = db.GetEntry(_guid);
                 if (entry == null || entry.Path != _relativePath || entry.ImporterType != _importer)
                     throw new IOException("The material source identity changed.");
-                string path = Path.GetFullPath(db.GetEntryAbsolutePath(entry));
-                string prefix = Path.GetFullPath(_root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                if (!Project.Current!.TryGetEditableAssetPath(entry.Path, out string path)
                     || !string.Equals(Path.GetExtension(path), ".mat", StringComparison.OrdinalIgnoreCase)
                     || !File.Exists(path)) throw new IOException("The material source is missing or read-only.");
                 var meta = MetaFile.Read(path + ".meta");

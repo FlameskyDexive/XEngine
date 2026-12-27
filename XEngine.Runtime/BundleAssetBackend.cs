@@ -10,8 +10,11 @@
 // ResourceLocator maps GUID -> (package, address) so the backend knows which package to ask.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
+using XEngine.Echo;
 
 namespace XEngine.Runtime;
 
@@ -28,7 +31,7 @@ using Scene = XEngine.Runtime.Resources.Scene;
 public sealed class BundleAssetBackend : PlayerAssetBackendBase
 {
     private readonly ResourceLocator _locator;
-    private readonly Dictionary<Guid, AssetHandle> _handles = new();
+    private readonly ConcurrentDictionary<Guid, AssetHandle> _handles = new();
     private readonly List<string> _packageNames;
     private Dictionary<string, (PackageManifest Manifest, AssetStreamBuiltinStorage Storage)>? _streamPackages;
 
@@ -260,6 +263,8 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
         return result.Count > 0;
     }
 
+    protected override bool SupportsConcurrentLoads => SimulationSource == null;
+
     protected override EngineObject? LoadFresh(Guid assetId)
     {
         if (!_locator.TryResolve(assetId, out var package, out var address))
@@ -290,6 +295,13 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
             Debug.LogError($"[BundleAssetBackend] Failed to load {assetId} ({address}): {ex.Message}");
             return null;
         }
+    }
+
+    protected internal override Task<EchoObject?> ReadSceneAsync(Guid sceneGuid)
+    {
+        if (!_locator.TryResolve(sceneGuid, out AssetPackage package, out _))
+            throw new FileNotFoundException($"No package owns scene {sceneGuid}.");
+        return package.ReadSceneAsync(sceneGuid);
     }
 
     public override Scene? LoadScene(Guid sceneGuid)
@@ -331,7 +343,7 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
             return handle;
 
         try { handle.Release(); } catch { }
-        if (_handles.Remove(assetId, out AssetHandle? stale))
+        if (_handles.TryRemove(assetId, out AssetHandle? stale))
         {
             try { stale.Release(); } catch { }
         }
@@ -340,9 +352,17 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
         return package.LoadAssetSync<T>(assetId);
     }
 
+    protected override bool CanEvict(Guid id) =>
+        !_handles.TryGetValue(id, out var handle) || handle.Provider.RefCount <= 1;
+
+    protected override void OnCacheEvicted(Guid id)
+    {
+        if (_handles.TryRemove(id, out var handle)) handle.Release();
+    }
+
     private void ReplaceHandle(Guid assetId, AssetHandle handle)
     {
-        if (_handles.Remove(assetId, out AssetHandle? previous))
+        if (_handles.TryRemove(assetId, out AssetHandle? previous))
         {
             try { previous.Release(); } catch { }
         }

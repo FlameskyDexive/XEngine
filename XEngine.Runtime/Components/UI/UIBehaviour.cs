@@ -142,8 +142,8 @@ public abstract class UIBehaviour : MonoBehaviour
     /// <summary>Subclasses bind per-item shader properties (textures, scalars). Called every frame the item is visible.</summary>
     public virtual void PopulateProperties(PropertyState props, in UIContext context) { }
 
-    /// <summary>The material this element draws with. Uses depth-tested <c>DefaultUIWorld</c> on WorldSpace canvases.</summary>
-    public virtual Material GetMaterial()
+    /// <summary>The material to draw, or null while an assigned material is streaming.</summary>
+    public virtual Material? GetMaterial()
         => GetCanvas()?.UseWorldSpace == true
             ? GameCanvas.SharedUIWorldMaterial
             : GameCanvas.SharedUIMaterial;

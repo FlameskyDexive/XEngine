@@ -1670,14 +1670,7 @@ internal static partial class AndroidPlayerProjectGenerator
                         return;
                     }
 
-                    XEngine.Runtime.Resources.Scene? scene = _assetBackend.LoadScene(sceneGuid);
-                    if (scene == null)
-                        XEngine.Runtime.Debug.LogError($"[Android] Failed to load default scene {sceneGuid}.");
-                    else
-                    {
-                        XEngine.Runtime.Resources.Scene.Load(scene);
-                        XEngine.Runtime.Debug.Log($"[Android] Loaded default scene {sceneGuid}.");
-                    }
+                    _assetBackend.LoadInitialSceneAsync(sceneGuid);
                 }
 
                 public override void OnUpdate(XEngine.Runtime.Resources.Scene? scene)

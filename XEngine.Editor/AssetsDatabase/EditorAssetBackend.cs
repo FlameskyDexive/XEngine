@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 using XEngine.Echo;
 using XEngine.Editor.Thumbnails;
@@ -24,6 +25,15 @@ namespace XEngine.Editor;
 public partial class EditorAssetBackend : AssetBackendBase
 {
     public static EditorAssetBackend? Instance { get; private set; }
+
+    protected internal override Task<EchoObject?> ReadSceneAsync(Guid sceneGuid)
+    {
+        var entry = GetEntry(sceneGuid) ?? throw new FileNotFoundException($"Scene {sceneGuid} not found.");
+        string path = GetEntryAbsolutePath(entry);
+        if (!path.EndsWith(".scene", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"Not a scene: {path}");
+        return RunSceneReader(() => EchoObject.ReadFromString(File.ReadAllText(path)));
+    }
 
     /// <summary>★ AI tooling — Number of assets currently tracked. Surfaced for runtime_refresh's result.</summary>
     public int AssetCount => _guidToEntry.Count;
@@ -323,14 +333,13 @@ public partial class EditorAssetBackend : AssetBackendBase
             return false;
         if (!item.IsFolder && fileName.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
             return false;
-        if (item.IsReadOnlyPackage
+        if (IsPackageRelativePath(item.RelativePath)
             && Projects.Packages.PackageManager.IsUnderIgnoredPackageDir(item.Path, item.Root))
             return false;
 
         if (item.IsFolder)
         {
-            // Folder GUIDs: Assets/ folders get .meta minted (writable); package folders are
-            // read-only so we only index pre-existing .meta files, never create them.
+            // Mint missing folder identities for writable roots only.
             if (!item.IsReadOnlyPackage)
             {
                 if (!MetaFile.Exists(item.Path)) MetaFile.EnsureMeta(item.Path, "DefaultImporter");
@@ -1065,7 +1074,7 @@ public partial class EditorAssetBackend : AssetBackendBase
         {
             string assetRoot = pkg.ResolvedRoot;
             if (!Directory.Exists(assetRoot)) continue;
-            ScanAssetRoot(assetRoot, pkg.LogicalRoot + "/", foundPaths);
+            ScanAssetRoot(assetRoot, pkg.LogicalRoot + "/", foundPaths, pkg.Mount.ReadOnly);
         }
 
         // Remove entries for files that no longer exist
@@ -1098,7 +1107,8 @@ public partial class EditorAssetBackend : AssetBackendBase
     /// <summary>Scan one asset root (Assets/ or a package root), reconciling every file against the
     /// index. <paramref name="pathPrefix"/> is "" for Assets/ or "Packages/&lt;name&gt;/" for a package,
     /// and is prepended to the stored relative path so the resolver routes it back correctly.</summary>
-    private void ScanAssetRoot(string rootAbsolutePath, string pathPrefix, HashSet<string> foundPaths)
+    private void ScanAssetRoot(string rootAbsolutePath, string pathPrefix, HashSet<string> foundPaths,
+        bool isReadOnlyPackage = false)
     {
         if (!Directory.Exists(rootAbsolutePath)) return;
 
@@ -1117,7 +1127,7 @@ public partial class EditorAssetBackend : AssetBackendBase
 
             try
             {
-                ScanAssetFile(rootAbsolutePath, file, relativePath, isReadOnlyPackage: pathPrefix.Length > 0);
+                ScanAssetFile(rootAbsolutePath, file, relativePath, isReadOnlyPackage);
             }
             catch (Exception ex)
             {
@@ -1125,8 +1135,7 @@ public partial class EditorAssetBackend : AssetBackendBase
             }
         }
 
-        // Folder GUIDs: Assets/ folders get .meta minted (writable); package folders are read-only so
-        // we only index pre-existing .meta files, never create them.
+        // Remounts must honor the same writable roots as the initial scan.
         foreach (var dir in Directory.EnumerateDirectories(rootAbsolutePath, "*", SearchOption.AllDirectories))
         {
             string dirName = Path.GetFileName(dir);
@@ -1135,11 +1144,7 @@ public partial class EditorAssetBackend : AssetBackendBase
                 && Projects.Packages.PackageManager.IsUnderIgnoredPackageDir(dir, rootAbsolutePath))
                 continue;
 
-            if (pathPrefix.Length == 0)
-            {
-                // Project Assets/ — ensure folder .meta exists (writable).
-                if (!MetaFile.Exists(dir)) MetaFile.EnsureMeta(dir, "DefaultImporter");
-            }
+            if (!isReadOnlyPackage && !MetaFile.Exists(dir)) MetaFile.EnsureMeta(dir, "DefaultImporter");
             if (MetaFile.Exists(dir))
             {
                 string relativePath = NormalizePath(pathPrefix + Path.GetRelativePath(rootAbsolutePath, dir));
@@ -1962,7 +1967,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     public void CreateAsset(EngineObject obj, string relativePath)
     {
         relativePath = NormalizePath(relativePath);
-        if (!TryResolveAssetPath(relativePath, out string absolutePath)) return;
+        if (!_project.TryGetEditableAssetPath(relativePath, out string absolutePath)) return;
         Directory.CreateDirectory(Path.GetDirectoryName(absolutePath)!);
 
         // Serialize to the file (typeof(object) forces $type inclusion)
@@ -2010,7 +2015,7 @@ public partial class EditorAssetBackend : AssetBackendBase
     public Guid ImportFile(string relativePath)
     {
         relativePath = NormalizePath(relativePath);
-        if (!TryResolveAssetPath(relativePath, out string absolutePath)) return Guid.Empty;
+        if (!_project.TryGetEditableAssetPath(relativePath, out string absolutePath)) return Guid.Empty;
         if (!File.Exists(absolutePath)) return Guid.Empty;
 
         string importerName = EditorRegistries.GetImporterTypeNameForFile(absolutePath);
@@ -2078,17 +2083,12 @@ public partial class EditorAssetBackend : AssetBackendBase
             return;
         }
 
-        // Package assets (prefixed Packages/) are read-only from the project's perspective — refuse
-        // to create/overwrite them so an embed package's contents are only ever edited in place by
-        // the package author, never silently mutated by the project.
-        if (IsPackageRelativePath(obj.AssetPath))
+        if (!_project.TryGetEditableAssetPath(obj.AssetPath, out string absolutePath))
         {
-            Runtime.Debug.LogWarning($"Cannot create asset at '{obj.AssetPath}': package assets are read-only.");
-            obj.Dispose();
+            Runtime.Debug.LogWarning($"Cannot save '{obj.AssetPath}': the source is not editable.");
             return;
         }
 
-        string absolutePath = ResolveAssetAbsolutePath(obj.AssetPath);
         var echo = Serializer.Serialize(typeof(object), obj);
         if (echo != null)
         {
@@ -2117,14 +2117,11 @@ public partial class EditorAssetBackend : AssetBackendBase
     public void DeleteAsset(string relativePath)
     {
         relativePath = NormalizePath(relativePath);
-        // Refuse to delete package assets through the asset API — they are owned by their package
-        // and can only be removed by uninstalling the package.
-        if (IsPackageRelativePath(relativePath))
+        if (!_project.TryGetEditableAssetPath(relativePath, out string absolutePath))
         {
-            Runtime.Debug.LogWarning($"Cannot delete package asset '{relativePath}': remove the package instead.");
+            Runtime.Debug.LogWarning($"Cannot delete '{relativePath}': the source is not editable.");
             return;
         }
-        string absolutePath = ResolveAssetAbsolutePath(relativePath);
 
         if (_pathToGuid.TryGetValue(relativePath, out var guid))
         {
@@ -2185,8 +2182,8 @@ public partial class EditorAssetBackend : AssetBackendBase
     {
         oldRelativePath = NormalizePath(oldRelativePath);
         newRelativePath = NormalizePath(newRelativePath);
-        if (!TryResolveAssetPath(oldRelativePath, out string oldAbsolute)) return false;
-        if (!TryResolveAssetPath(newRelativePath, out string newAbsolute)) return false;
+        if (!_project.TryGetEditableAssetPath(oldRelativePath, out string oldAbsolute)) return false;
+        if (!_project.TryGetEditableAssetPath(newRelativePath, out string newAbsolute)) return false;
 
         if (!File.Exists(oldAbsolute)) return false;
 
@@ -2259,8 +2256,8 @@ public partial class EditorAssetBackend : AssetBackendBase
         newRelativeFolder = NormalizePath(newRelativeFolder);
         if (oldRelativeFolder == newRelativeFolder) return true;
 
-        if (!TryResolveAssetPath(oldRelativeFolder, out string oldAbs)) return false;
-        if (!TryResolveAssetPath(newRelativeFolder, out string newAbs)) return false;
+        if (!_project.TryGetEditableAssetPath(oldRelativeFolder, out string oldAbs)) return false;
+        if (!_project.TryGetEditableAssetPath(newRelativeFolder, out string newAbs)) return false;
 
         if (!Directory.Exists(oldAbs)) return false;
         if (Directory.Exists(newAbs) || File.Exists(newAbs) || File.Exists(newAbs + ".meta"))
@@ -3070,14 +3067,7 @@ public partial class EditorAssetBackend : AssetBackendBase
             return false;
         }
 
-        absolutePath = Path.GetFullPath(Path.Combine(_project.AssetsPath, relativePath));
-        string assetsRoot = Path.GetFullPath(_project.AssetsPath) + Path.DirectorySeparatorChar;
-        if (!absolutePath.StartsWith(assetsRoot, StringComparison.OrdinalIgnoreCase))
-        {
-            Runtime.Debug.LogWarning($"Rejected path '{relativePath}': it resolves outside the Assets folder.");
-            return false;
-        }
-        return true;
+        return _project.TryGetEditableAssetPath(relativePath, out absolutePath);
     }
 
     /// <summary>Get a relative path from an absolute path, normalized.</summary>

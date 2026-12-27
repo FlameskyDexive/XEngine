@@ -16,8 +16,33 @@ namespace XEngine.Runtime.Backends.Metal;
 /// bind-points, and the <see cref="GraphicsPipelineKey"/> + attachment-format PSO cache.
 /// M4 owns opcode translation and render-pass recombination.
 /// </summary>
-public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPresentationSurfaceLifecycle
+public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarmer, IPresentationSurfaceLifecycle
 {
+    void IPipelineWarmer.Warmup(PipelineWarmup job)
+    {
+        lock (_gate)
+        {
+            if (!VertexArrays.ContainsKey(job.Vao.Handle)) return;
+            using var pool = MetalNative.CreateAutoreleasePool();
+            var color = ScratchTexture != 0 ? MTLPixelFormat.BGRA8Unorm : DrawableFormat;
+            var depth = MTLPixelFormat.Invalid;
+            if (job.Target != null)
+            {
+                if (!Framebuffers.TryGetValue(job.Target.Handle, out var fb)) return;
+                color = fb.ColorHandles.Length > 0 && Textures.TryGetValue(fb.ColorHandles[0], out var c)
+                    ? c.Format : MTLPixelFormat.Invalid;
+                if (fb.DepthHandle != 0 && Textures.TryGetValue(fb.DepthHandle, out var d)) depth = d.Format;
+            }
+            var (vertex, fragment) = GetOrCreateShaderFunctions_NoLock(job.Shader);
+            if (vertex == 0 || fragment == 0) return;
+            var descriptor = GetOrCreateVertexDescriptor_NoLock(job.Vao.Format, job.Vao.InstanceFormat,
+                job.Shader.Bytecode?.VertexInputLayout, job.Shader.Id);
+            GetOrCreateGraphicsPipeline_NoLock(job.Key(), vertex, fragment,
+                new MetalRenderTargetFormats(color, depth), descriptor);
+            GetOrCreateDepthStencilState_NoLock(job.Raster);
+        }
+    }
+
     // The final blit and editor UI write linear RGB. Only window drawables encode it for display.
     internal const MTLPixelFormat DrawableFormat = MTLPixelFormat.BGRA8UnormSrgb;
 

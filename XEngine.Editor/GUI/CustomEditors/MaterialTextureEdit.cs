@@ -95,9 +95,7 @@ internal sealed class MaterialTextureEdit
                 || _root == null || _root != Project.Current?.AssetsPath) return null;
             var entry = db.GetEntry(_guid);
             if (entry == null || entry.Path != _path || entry.ImporterType != _importer) return null;
-            string path = Path.GetFullPath(db.GetEntryAbsolutePath(entry));
-            string prefix = Path.GetFullPath(_root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || !path.EndsWith(".mat", StringComparison.OrdinalIgnoreCase)
+            if (!Project.Current!.TryGetEditableAssetPath(entry.Path, out string path) || !path.EndsWith(".mat", StringComparison.OrdinalIgnoreCase)
                 || !File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0) return null;
             var meta = MetaFile.Read(path + ".meta");
             if (meta.Guid != _guid || meta.ImporterType != _metaImporter) return null;

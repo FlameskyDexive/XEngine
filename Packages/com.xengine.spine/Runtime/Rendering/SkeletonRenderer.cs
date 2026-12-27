@@ -64,7 +64,7 @@ public class SkeletonRenderer : MonoBehaviour
         _skeleton.UpdateWorldTransform(global::Spine.Physics.Update);
         _generator.Build(_skeleton, Color);
         int batchCount = _generator.BatchCount;
-        if (batchCount == 0)
+        if (batchCount == 0 || (!Material.IsExplicitNull && Material.Res == null))
             return;
 
         EnsureMeshSlots(batchCount);

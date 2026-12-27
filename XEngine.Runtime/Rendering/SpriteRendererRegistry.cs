@@ -2,7 +2,6 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
 
 using XEngine.Runtime.Resources;
 using XEngine.Vector;
@@ -102,10 +101,12 @@ public static class SpriteRendererRegistry
             return;
 
         RenderableSortKey sortKey = SpriteSorting.ResolveSortKey(renderer, renderer.SortingLayer, renderer.SortingOrder);
-        Material? resolvedMat = renderer.Material.Res ?? TryResolveDefaultMaterial();
+        Material? resolvedMat = renderer.Material.IsExplicitNull ? TryResolveDefaultMaterial() : renderer.Material.Res;
+        if (!renderer.Material.IsExplicitNull && resolvedMat == null) return;
         int materialId = resolvedMat?.InstanceID ?? 0;
         Texture2D? tex = sprite.Texture.Res;
-        int atlasId = tex != null ? tex.InstanceID : 0;
+        if (tex == null) return;
+        int atlasId = tex.InstanceID;
 
         Float3 ownPos = renderer.Transform.Position;
         Float3 sortPos = sortKey.UseGroupSortPosition ? sortKey.GroupSortPosition : ownPos;
@@ -205,7 +206,7 @@ public static class SpriteRendererRegistry
                 if (i == 0)
                 {
                     sortPos = spriteRenderer.Transform.Position;
-                    material = spriteRenderer.Material.Res ?? TryResolveDefaultMaterial();
+                    material = spriteRenderer.Material.IsExplicitNull ? TryResolveDefaultMaterial() : spriteRenderer.Material.Res;
                     layerIndex = spriteRenderer.GameObject.LayerIndex;
                     renderingLayers = spriteRenderer.RenderingLayers.Mask;
                     firstSprite = spriteRenderer.Sprite.Res;
@@ -220,9 +221,7 @@ public static class SpriteRendererRegistry
             {
                 foreach (var key in firstSprite.SecondaryTextures.Keys)
                 {
-                    Texture2D? secondary = CollectionsMarshal.GetValueRefOrNullRef(firstSprite.SecondaryTextures, key).Res;
-                    if (secondary != null)
-                        batchRenderable.Properties.SetTexture(key, secondary);
+                    batchRenderable.Properties.SetTexture(key, firstSprite.SecondaryTextures[key]);
                 }
             }
 

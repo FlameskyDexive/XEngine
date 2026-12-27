@@ -2,7 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
-using System.Collections.Generic;
+using System.Threading;
 
 using XEngine.Echo;
 
@@ -46,6 +46,11 @@ public class PrefabAsset : EngineObject
     [SerializeField]
     public EchoObject GameObjectData;
 
+    /// <summary>Build instances over multiple frames and activate them in the target scene.</summary>
+    public AsyncInstantiateOperation<GameObject> InstantiateAsync(int count = 1,
+        InstantiateParameters parameters = default, CancellationToken cancellationToken = default)
+        => EngineObject.InstantiateAsync(this, count, parameters, cancellationToken);
+
     /// <summary>
     /// Instantiate a live GameObject from this prefab.
     /// The returned GO has PrefabAssetId set to this asset's GUID.
@@ -77,22 +82,21 @@ public class PrefabAsset : EngineObject
     /// </summary>
     private static void StampPrefabId(GameObject go, Guid prefabAssetId)
     {
-        if (go.IsPrefabInstance && go.PrefabAssetId != prefabAssetId)
-            return; // a nested instance, with a pairing of its own
+        if (!StampPrefabNode(go, prefabAssetId)) return;
+        foreach (var child in go.Children) StampPrefabId(child, prefabAssetId);
+    }
 
+    internal static bool StampPrefabNode(GameObject go, Guid prefabAssetId)
+    {
+        if (go.IsPrefabInstance && go.PrefabAssetId != prefabAssetId) return false;
         go.PrefabAssetId = prefabAssetId;
         go.SetSourceIdentifier(go.Identifier);
         go.SetIdentifier(Guid.NewGuid());
 
-        // Count without LINQ (PR0001): GetComponents returns IEnumerable; one materialized pass
-        // serves both the count and the source-pairing stamp.
-        var comps = new List<MonoBehaviour>();
-        foreach (var c in go.GetComponents<MonoBehaviour>())
-            comps.Add(c);
-        go.PrefabComponentCount = comps.Count;
+        go.PrefabComponentCount = go._components.Count;
         go.PrefabChildCount = go.Children.Count;
 
-        foreach (MonoBehaviour comp in comps)
+        foreach (MonoBehaviour comp in go._components)
         {
             // The identifier the component came in under is the asset's, which it records as
             // where it came from before taking an identity of its own.
@@ -100,12 +104,6 @@ public class PrefabAsset : EngineObject
             comp.Identifier = Guid.NewGuid();
         }
 
-        foreach (var child in go.Children)
-        {
-            // Don't overwrite nested prefab instances
-            if (child.IsPrefabInstance && child.PrefabAssetId != prefabAssetId)
-                continue;
-            StampPrefabId(child, prefabAssetId);
-        }
+        return true;
     }
 }

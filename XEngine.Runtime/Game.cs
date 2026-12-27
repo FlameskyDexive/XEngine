@@ -315,6 +315,7 @@ public abstract class Game
         if (_gpuFaulted || Graphics.IsDeviceLost)
             return;
 
+        using var frameTiming = s_renderMarker.Auto();
         try
         {
             Scene? currentScene = Scene.Current;
@@ -337,7 +338,7 @@ public abstract class Game
             }
 
             BeginRender();
-            OnRender(currentScene);
+            using (s_renderSceneMarker.Auto()) OnRender(currentScene);
             CaptureFrame(currentScene);
             EndRender();
 
@@ -352,6 +353,7 @@ public abstract class Game
             }
 
             // Sync Paper's logical resolution + DPI to the window each frame.
+            using var guiTiming = s_guiMarker.Auto();
             PreparePaperFrame();
             _paperRenderer.SetRenderTarget(null);
             _paper.BeginFrame(delta, -1f); // negative = keep DisplayFramebufferScale set by PreparePaperFrame
@@ -648,10 +650,24 @@ public abstract class Game
     private static readonly Profiling.ProfilerMarker s_fixedUpdateMarker = new("FixedUpdate");
     private static readonly Profiling.ProfilerMarker s_updateMarker = new("Update");
     private static readonly Profiling.ProfilerMarker s_frameTasksMarker = new("Tasks & Assets");
+    private static readonly Profiling.ProfilerMarker s_bundles = new("Bundle scheduling");
+    private static readonly Profiling.ProfilerMarker s_streaming = new("Asset streaming");
+    private static readonly Profiling.ProfilerMarker s_upload = new("Texture upload");
+    private static readonly Profiling.ProfilerMarker s_scenes = new("Scene loading");
+    private static readonly Profiling.ProfilerMarker s_instances = new("Object instantiation");
+    private static readonly Profiling.ProfilerMarker s_warmup = new("Shader warmup");
+    private static readonly Profiling.ProfilerMarker s_cache = new("Asset cache eviction");
+    private static readonly Profiling.ProfilerMarker s_renderMarker = new("Render frame");
+    private static readonly Profiling.ProfilerMarker s_renderSceneMarker = new("Scene rendering");
+    private static readonly Profiling.ProfilerMarker s_guiMarker = new("GUI and frame cleanup");
+
+    internal static long SimulationStartTicks { get; private set; }
 
     [HotPath]
     private void SimulationStep(float delta)
     {
+        long simulationStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        SimulationStartTicks = simulationStart;
         // Frame boundary for the marker collector: publish last frame's scopes, start recording this one.
         Profiling.ProfilerFrames.BeginFrame();
 
@@ -709,9 +725,14 @@ public abstract class Game
         {
             // Pump the AssetBundles async-operation scheduler once per frame. Cheap when no packages are
             // active (early-out on empty queue); drives bundle/asset/manifest/download ops when there are.
-            XAssets.Tick();
+            using (s_bundles.Auto()) XAssets.Tick();
             // WASM has no AssetLoader worker thread; drain queued loads with a per-frame budget.
-            AssetLoader.Tick();
+            using (s_streaming.Auto()) AssetLoader.Tick();
+            using (s_upload.Auto()) TextureUpload.Tick();
+            using (s_scenes.Auto()) SceneLoadOperation.Tick(simulationStart);
+            using (s_instances.Auto()) AsyncInstantiateOperation.Tick(simulationStart);
+            using (s_warmup.Auto()) ShaderWarmup.Tick();
+            using (s_cache.Auto()) AssetDatabase.Current?.TickCacheBudget();
 
             // Pump the frame-driven XTask scheduler. Update runs immediately after scene+asset updates;
             // LateUpdate follows it (v1 note: Scene.Update bundles Start/Update/LateUpdate together, so

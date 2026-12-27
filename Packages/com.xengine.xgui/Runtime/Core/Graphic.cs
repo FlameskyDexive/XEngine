@@ -62,9 +62,10 @@ public abstract class Graphic : UIBehaviour, ISelectableGraphic
     /// <summary>Resizes the RectTransform to the drawable's native pixel size when one exists.</summary>
     public virtual void SetNativeSize() { }
 
-    public override Material GetMaterial()
+    public override Material? GetMaterial()
     {
-        Material material = _material.Res ?? base.GetMaterial();
+        Material? material = _material.IsExplicitNull ? base.GetMaterial() : _material.Res;
+        if (material == null) return null;
         IMaterialModifier[] modifiers = _materialModifiers ??= Array.Empty<IMaterialModifier>();
         for (int i = 0; i < modifiers.Length; i++)
         {

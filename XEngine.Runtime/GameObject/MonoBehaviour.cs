@@ -453,6 +453,7 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
         if (HasStarted) return;
         if (!ShouldExecuteGameplay) return;
         HasStarted = true;
+        using var timing = new Profiling.FrameStutterDiagnostics.Callback(this, nameof(Start));
         try { Start(); }
         catch (Exception ex) { Debug.LogError($"[{Name}/{GetType().Name}] Start() threw: {ex.Message}\n{ex.StackTrace}"); }
     }
@@ -461,6 +462,7 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
     internal void InternalUpdate()
     {
         if (!ShouldTickGameplay) return;
+        using var timing = new Profiling.FrameStutterDiagnostics.Callback(this, nameof(Update));
         try { Update(); }
         catch (Exception ex) { Debug.LogError($"[{Name}/{GetType().Name}] Update() threw: {ex.Message}\n{ex.StackTrace}"); }
     }
@@ -469,6 +471,7 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
     internal void InternalLateUpdate()
     {
         if (!ShouldTickGameplay) return;
+        using var timing = new Profiling.FrameStutterDiagnostics.Callback(this, nameof(LateUpdate));
         try { LateUpdate(); }
         catch (Exception ex) { Debug.LogError($"[{Name}/{GetType().Name}] LateUpdate() threw: {ex.Message}\n{ex.StackTrace}"); }
     }
@@ -477,6 +480,7 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
     internal void InternalFixedUpdate()
     {
         if (!ShouldTickGameplay) return;
+        using var timing = new Profiling.FrameStutterDiagnostics.Callback(this, nameof(FixedUpdate));
         try { FixedUpdate(); }
         catch (Exception ex) { Debug.LogError($"[{Name}/{GetType().Name}] FixedUpdate() threw: {ex.Message}\n{ex.StackTrace}"); }
     }
@@ -527,6 +531,7 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
         // per-tick gate (ShouldExecuteGameplay) decides whether the callbacks actually run.
         GameObject?.Scene?.ComponentRegistry.Register(this);
         if (!ShouldExecuteGameplay) return;
+        using var timing = new Profiling.FrameStutterDiagnostics.Callback(this, nameof(OnEnable));
         try { OnEnable(); }
         catch (Exception ex) { Debug.LogError($"[{Name}/{GetType().Name}] OnEnable() threw: {ex.Message}\n{ex.StackTrace}"); }
     }
@@ -536,6 +541,7 @@ public abstract class MonoBehaviour : EngineObject, ISerializationCallbackReceiv
     {
         GameObject?.Scene?.ComponentRegistry.Unregister(this);
         if (!ShouldExecuteGameplay) return;
+        using var timing = new Profiling.FrameStutterDiagnostics.Callback(this, nameof(OnDisable));
         try { OnDisable(); }
         catch (Exception ex) { Debug.LogError($"[{Name}/{GetType().Name}] OnDisable() threw: {ex.Message}\n{ex.StackTrace}"); }
     }

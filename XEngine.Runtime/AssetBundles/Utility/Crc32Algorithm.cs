@@ -7,6 +7,8 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Buffers.Binary;
+using System.Runtime.Intrinsics.Arm;
 
 namespace XEngine.Runtime.AssetBundles;
 
@@ -37,28 +39,29 @@ public static class Crc32Algorithm
         unchecked { return s_table[(crc ^ b) & 0xFF] ^ (crc >> 8); }
     }
 
-    /// <summary>Compute the CRC-32 of a byte span.</summary>
-    public static uint Compute(ReadOnlySpan<byte> data)
+    // ARM CRC32 uses the IEEE polynomial (the x86 SSE4.2 instruction uses CRC32C).
+    internal static uint Append(uint crc, ReadOnlySpan<byte> data)
     {
-        uint crc = InitialValue;
-        foreach (byte b in data)
-            crc = s_table[(crc ^ b) & 0xFF] ^ (crc >> 8);
-        return ~crc;
+        if (Crc32.Arm64.IsSupported)
+        {
+            while (data.Length >= 8)
+            {
+                crc = Crc32.Arm64.ComputeCrc32(crc, BinaryPrimitives.ReadUInt64LittleEndian(data));
+                data = data[8..];
+            }
+        }
+        foreach (byte b in data) crc = Update(crc, b);
+        return crc;
     }
+
+    /// <summary>Compute the CRC-32 of a byte span.</summary>
+    public static uint Compute(ReadOnlySpan<byte> data) => ~Append(InitialValue, data);
 
     /// <summary>Compute the CRC-32 of a byte array segment.</summary>
     public static uint Compute(byte[] data, int offset, int length)
     {
-        if (data == null) throw new ArgumentNullException(nameof(data));
-        if (offset < 0 || length < 0 || offset + length > data.Length)
-            throw new ArgumentOutOfRangeException();
-        uint crc = InitialValue;
-        for (int i = 0; i < length; i++)
-        {
-            byte b = data[offset + i];
-            crc = s_table[(crc ^ b) & 0xFF] ^ (crc >> 8);
-        }
-        return ~crc;
+        ArgumentNullException.ThrowIfNull(data);
+        return Compute(data.AsSpan(offset, length));
     }
 
     /// <summary>Stream-friendly: compute CRC-32 over a file in a single sequential pass.</summary>
@@ -76,10 +79,7 @@ public static class Crc32Algorithm
         Span<byte> buffer = stackalloc byte[8192];
         int read;
         while ((read = stream.Read(buffer)) > 0)
-        {
-            for (int i = 0; i < read; i++)
-                crc = s_table[(crc ^ buffer[i]) & 0xFF] ^ (crc >> 8);
-        }
+            crc = Append(crc, buffer[..read]);
         return ~crc;
     }
 }

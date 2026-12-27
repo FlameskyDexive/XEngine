@@ -367,9 +367,12 @@ public static class PackageManager
                 || !seenRoots.Add(pkg.ResolvedRoot)) continue;
             alreadyResolved = true;
             if (pkg.Source != PackageSource.BuiltIn) hasProjectOverride = true;
-            if (!SemanticVersion.TryParse(pkg.Version, out var version)) continue;
-            var pj = PackageJson.Read(Path.Combine(pkg.ResolvedRoot, "package.json"));
-            if (pj != null) yield return (version, pkg.ResolvedRoot, pj);
+            if (SemanticVersion.TryParse(pkg.Version, out var version)
+                && PackageJson.Read(Path.Combine(pkg.ResolvedRoot, "package.json")) is { } pj)
+                yield return (version, pkg.ResolvedRoot, pj);
+
+            // Project source is authoritative even while package.json is being edited.
+            if (pkg.Source == PackageSource.Embed) yield break;
         }
 
         string embedRoot = Path.Combine(packagesPath, name);
@@ -430,6 +433,11 @@ public static class PackageManager
         var (source, rootPath, resolvedName, registryUrl) = ParseSpecifier(project, packagesPath, name, specifier);
         if (rootPath == null || !Directory.Exists(rootPath))
         {
+            if (source == PackageSource.Embed)
+            {
+                Runtime.Debug.LogError($"[Packages] Missing embedded package '{name}' at '{rootPath}'.");
+                return null;
+            }
             // A package explicitly named in a project manifest may be supplied editor-level: the
             // per-user module store (npm-installed from the launcher settings) wins over the
             // bundled copy so an updated store version is the one actually mounted. The store copy

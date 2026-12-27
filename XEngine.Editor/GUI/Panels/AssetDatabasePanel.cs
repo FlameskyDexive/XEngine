@@ -274,7 +274,12 @@ public class AssetDatabasePanel : DockPanel
                 EditorGUI.StatChip(paper, "adb_chip_total", $"Loaded: {_totalCount}", font);
                 EditorGUI.StatChip(paper, "adb_chip_idle", $"Idle: {_idleCount}", font);
                 EditorGUI.StatChip(paper, "adb_chip_locked", $"Locked: {_lockedCount}", font);
-                EditorGUI.StatChip(paper, "adb_chip_mem", _sizesComputed ? $"Memory: {FormatBytes(_totalBytes)}" : "Memory: not calculated", font);
+                long budget = AssetLoadingConfig.CacheBudgetBytes;
+                string memory = _sizesComputed ? $"Memory: {FormatBytes(_totalBytes)}" :
+                    budget > 0 ? $"Cache: {FormatBytes(db.EstimatedCacheBytes)} / {FormatBytes(budget)}" : "Budget off";
+                EditorGUI.StatChip(paper, "adb_chip_mem", memory, font);
+                if (db.BudgetEvictions > 0)
+                    EditorGUI.StatChip(paper, "adb_chip_evicted", $"Evicted: {db.BudgetEvictions}", font);
                 EditorGUI.StatChip(paper, "adb_chip_timeout", $"Timeout: {EditorAssetBackend.IdleTimeout.TotalSeconds:0}s", font);
             }
             EditorGUI.Divider(paper, "adb_tb_div");
@@ -288,7 +293,7 @@ public class AssetDatabasePanel : DockPanel
     {
         _cachedSizes.Clear();
         foreach (var (guid, asset) in db.GetLoadedAssets())
-            _cachedSizes[guid] = EstimateBytes(asset);
+            _cachedSizes[guid] = AssetMemory.EstimateBytes(asset);
         _sizesComputed = true;
     }
 
@@ -541,47 +546,6 @@ public class AssetDatabasePanel : DockPanel
     #endregion
 
     #region Memory Estimation
-
-    // Rough resident-memory estimate for a loaded asset. Approximate by design (ignores mip chains,
-    // GPU alignment/padding, driver overhead) - good enough to spot which assets are actually heavy,
-    // not a byte-accurate profiler.
-    private static long EstimateBytes(EngineObject asset) => asset switch
-    {
-        Texture2D tex => (long)tex.Width * tex.Height * Texture.GetBytesPerPixel(tex.ImageFormat),
-        Texture3D tex => (long)tex.Width * tex.Height * tex.Depth * Texture.GetBytesPerPixel(tex.ImageFormat),
-        Cubemap cube => (long)cube.FaceByteSize(0) * 6,
-        RenderTexture rt => EstimateRenderTexture(rt),
-        Mesh mesh => EstimateMesh(mesh),
-        AudioClip clip => (long)clip.DataSize,
-        _ => 0,
-    };
-
-    private static long EstimateRenderTexture(RenderTexture rt)
-    {
-        long total = 0;
-        foreach (var tex in rt.InternalTextures)
-            total += (long)tex.Width * tex.Height * Texture.GetBytesPerPixel(tex.ImageFormat);
-        return total;
-    }
-
-    private static long EstimateMesh(Mesh mesh)
-    {
-        long total = 0;
-        int vc = mesh.VertexCount;
-
-        total += vc * 12; // Vertices (Float3)
-        if (mesh.HasNormals) total += vc * 12;
-        if (mesh.HasTangents) total += vc * 16;
-        if (mesh.HasColors) total += vc * 16;
-        if (mesh.HasColors32) total += vc * 4;
-        if (mesh.HasUV) total += vc * 8;
-        if (mesh.HasUV2) total += vc * 8;
-        if (mesh.HasBoneIndices) total += vc * 16;
-        if (mesh.HasBoneWeights) total += vc * 16;
-
-        total += mesh.IndexCount * (mesh.IndexFormat == IndexFormat.UInt16 ? 2 : 4);
-        return total;
-    }
 
     private static string FormatBytes(long bytes)
     {

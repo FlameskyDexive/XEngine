@@ -40,6 +40,11 @@ public struct AssetRef<T> : IAssetRef, ISerializable where T : EngineObject
 {
     private T? instance;
     private Guid assetID;
+    // Keep scene/prefab instantiation and arbitrary script callbacks out of speculative loads.
+    private static readonly bool CanPreload = typeof(Texture).IsAssignableFrom(typeof(T))
+        || typeof(T) == typeof(Mesh) || typeof(T) == typeof(Material) || typeof(T) == typeof(Shader)
+        || typeof(T) == typeof(Sprite) || typeof(T) == typeof(FontAsset) || typeof(T) == typeof(AudioClip)
+        || typeof(T) == typeof(AnimationClip);
 
     /// <summary>
     /// The resolved asset.
@@ -63,7 +68,7 @@ public struct AssetRef<T> : IAssetRef, ISerializable where T : EngineObject
                 // a GUID is in use if something says so, and the database's own resolve path
                 // (TryGetLoaded/SetLoaded) is bypassed entirely once instance is already cached.
                 AssetDatabase.Touch(AssetID);
-                return instance;
+                return ReadyInstance();
             }
 
             if (assetID == Guid.Empty)
@@ -86,7 +91,7 @@ public struct AssetRef<T> : IAssetRef, ISerializable where T : EngineObject
                 instance = AssetDatabase.Get(assetID) as T;
             }
 
-            return instance;
+            return ReadyInstance();
         }
         set
         {
@@ -95,8 +100,19 @@ public struct AssetRef<T> : IAssetRef, ISerializable where T : EngineObject
         }
     }
 
+    private T? ReadyInstance()
+    {
+        if (instance is Texture2D texture && !texture.IsReadyForRendering)
+        {
+            if (AssetLoadingConfig.AsyncEnabled) return null;
+            texture.CompleteUpload();
+            if (!texture.IsReadyForRendering) return null;
+        }
+        return instance;
+    }
+
     /// <summary>Returns the cached instance without attempting to load. May be null.</summary>
-    public T? ResWeak => instance.IsValid() ? instance : null;
+    public T? ResWeak => instance.IsValid() && instance is not Texture2D { IsReadyForRendering: false } ? instance : null;
 
     /// <summary>The asset GUID. Prefers the live instance's AssetID when available.</summary>
     public Guid AssetID
@@ -147,6 +163,7 @@ public struct AssetRef<T> : IAssetRef, ISerializable where T : EngineObject
     {
         if (instance.IsValid())
         {
+            if (instance is Texture2D texture) texture.CompleteUpload();
             AssetDatabase.Touch(AssetID);
             return;
         }
@@ -212,6 +229,8 @@ public struct AssetRef<T> : IAssetRef, ISerializable where T : EngineObject
         {
             tracker.Dependencies.Add(new DependencySerializationContext.Dependency(assetID, typeof(T).Name));
         }
+        else if (assetID != Guid.Empty && CanPreload && (ctx is SceneReadContext || AssetLoader.IsStreaming))
+            AssetLoader.Prefetch(assetID);
 
         // If no asset ID, try to deserialize an inline instance
         if (assetID == Guid.Empty && value.TryGet("Instance", out EchoObject instTag))

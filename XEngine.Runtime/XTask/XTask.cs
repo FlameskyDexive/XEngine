@@ -64,6 +64,11 @@ public readonly partial struct XTask
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public XTaskAwaiter GetAwaiter() => new(this);
 
+    /// <summary>Consume the result once and report unhandled errors via XTaskScheduler.</summary>
+    public void Forget() => Observe(this).Forget();
+
+    private static async XTaskVoid Observe(XTask task) => await task;
+
     /// <summary>
     /// A pre-completed task. Equivalent to <c>default(XTask)</c> (null source) but named for clarity.
     /// </summary>

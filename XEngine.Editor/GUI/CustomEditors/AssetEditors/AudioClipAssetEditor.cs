@@ -125,9 +125,8 @@ public sealed class AudioClipAssetEditor : AssetImporterEditor
             return;
         }
 
-        string? metaPath = Project.Current == null
-            ? null
-            : MetaFile.GetMetaPath(Path.Combine(Project.Current.AssetsPath, entry.Path));
+        string? metaPath = Project.Current != null && Project.Current.TryGetEditableAssetPath(entry.Path, out string source)
+            ? MetaFile.GetMetaPath(source) : null;
         bool hasMeta = !string.IsNullOrEmpty(metaPath) && File.Exists(metaPath);
         if (hasMeta)
             LoadSettings(entry, metaPath!);

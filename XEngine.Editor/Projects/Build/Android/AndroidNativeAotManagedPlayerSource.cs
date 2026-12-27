@@ -946,14 +946,7 @@ internal static class AndroidNativeAotManagedPlayerSource
                             return;
                         }
 
-                        XEngine.Runtime.Resources.Scene? scene = _assetBackend.LoadScene(sceneGuid);
-                        if (scene == null)
-                            XEngine.Runtime.Debug.LogError($"[Android][NativeAOT] Failed to load default scene {sceneGuid}.");
-                        else
-                        {
-                            XEngine.Runtime.Resources.Scene.Load(scene);
-                            XEngine.Runtime.Debug.Log($"[Android][NativeAOT] Loaded default scene {sceneGuid} (assemblies={_managedAssemblyNames.Length}).");
-                        }
+                        _assetBackend.LoadInitialSceneAsync(sceneGuid);
                     }
 
                     public override void OnUpdate(XEngine.Runtime.Resources.Scene? scene)

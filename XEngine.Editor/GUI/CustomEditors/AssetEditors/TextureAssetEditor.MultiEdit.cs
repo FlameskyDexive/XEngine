@@ -66,7 +66,8 @@ public partial class TextureAssetEditor
                 return false;
             AssetEntry? entry = db.GetEntry(texture.AssetID) ?? db.GetEntry(items[i].RelativePath);
             if (entry == null || entry.MainAssetType != typeof(Texture2D)) return false;
-            string metaPath = MetaFile.GetMetaPath(Path.Combine(project.AssetsPath, entry.Path));
+            if (!project.TryGetEditableAssetPath(entry.Path, out string sourcePath)) return false;
+            string metaPath = MetaFile.GetMetaPath(sourcePath);
             if (!File.Exists(metaPath)) return false;
         }
         return true;
@@ -184,7 +185,7 @@ public partial class TextureAssetEditor
             if (assets[i] is not Texture2D tex) return null;
             AssetEntry? e = db.GetEntry(tex.AssetID);
             if (e == null) return null;
-            string absPath = Path.Combine(project.AssetsPath, e.Path);
+            if (!project.TryGetEditableAssetPath(e.Path, out string absPath)) return null;
             string metaPath = MetaFile.GetMetaPath(absPath);
             if (!File.Exists(metaPath)) return null;
 

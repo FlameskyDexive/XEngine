@@ -20,6 +20,9 @@ namespace XEngine.Runtime.AssetBundles;
 /// </summary>
 public sealed class AssetManager
 {
+    // Provider creation, handle references and bundle leases share one short
+    // critical section. Never pump the scheduler or deserialize while acquiring a handle.
+    internal readonly object PoolGate = new();
     private readonly Dictionary<string, AssetProviderBase> _providers = new();
     private readonly Dictionary<BundleHash, BundleLoader> _bundleLoaders = new();
 
@@ -56,61 +59,77 @@ public sealed class AssetManager
     /// <summary>Begin loading a single asset by addressable location. Returns a typed handle; the
     /// caller owns the handle and must Release() it.</summary>
     public AssetHandle LoadAssetAsync<T>(string location) where T : EngineObject
-    {
-        var info = Resolve(location, typeof(T));
-        var provider = GetOrCreateProvider<AssetProvider>(info, (m, k, i) => new AssetProvider(m, k, i));
-        return provider.CreateHandle();
-    }
+        => AcquireAsset(Resolve(location, typeof(T)), false);
 
     /// <summary>Begin loading by GUID directly.</summary>
     public AssetHandle LoadAssetAsync<T>(Guid guid) where T : EngineObject
+        => AcquireAsset(ResolveByGuid(guid, typeof(T)), false);
+
+    internal AssetHandle LoadAssetSync<T>(string location) where T : EngineObject
+        => LoadAssetSync(Resolve(location, typeof(T)));
+
+    internal AssetHandle LoadAssetSync<T>(Guid guid) where T : EngineObject
+        => LoadAssetSync(ResolveByGuid(guid, typeof(T)));
+
+    private AssetHandle LoadAssetSync(AssetLoadInfo info)
     {
-        var info = ResolveByGuid(guid, typeof(T));
-        var provider = GetOrCreateProvider<AssetProvider>(info, (m, k, i) => new AssetProvider(m, k, i));
-        return provider.CreateHandle();
+        var handle = AcquireAsset(info, true);
+        var provider = (AssetProvider)handle.Provider;
+        try { AsyncOperationSystem.PumpUntilDone(provider); }
+        finally { provider.ReleaseSynchronousOwner(); }
+        return handle;
+    }
+
+    private AssetHandle AcquireAsset(AssetLoadInfo info, bool synchronous)
+    {
+        lock (PoolGate)
+        {
+            string key = BuildProviderKey(info);
+            if (_providers.TryGetValue(key, out var existing))
+                return ((AssetProvider)existing).CreateHandle();
+
+            var provider = new AssetProvider(this, key, info, synchronous);
+            _providers.Add(key, provider);
+            var handle = provider.CreateHandle();
+            AsyncOperationSystem.StartOperation(provider);
+            return handle;
+        }
     }
 
     /// <summary>Unload every provider whose refcount is zero and every bundle loader that is
     /// releasable. Called periodically by the package / explicitly by the user.</summary>
     public void UnloadUnusedAssets()
     {
-        TryDestroyIdleProviders();
-        TryDestroyReleasableBundles();
+        lock (PoolGate)
+        {
+            TryDestroyIdleProviders();
+            TryDestroyReleasableBundles();
+        }
     }
 
     /// <summary>Unload ALL providers and bundles regardless of refcount. Used by AssetPackage.Destroy.</summary>
     public void UnloadAllAssets()
     {
-        foreach (var kv in _providers)
+        lock (PoolGate)
         {
-            kv.Value.Destroy();
-            kv.Value.AbortOperation();
-        }
-        _providers.Clear();
+            foreach (var kv in _providers)
+            {
+                kv.Value.Destroy();
+                kv.Value.AbortOperation();
+            }
+            _providers.Clear();
 
-        foreach (var kv in _bundleLoaders)
-        {
-            kv.Value.Destroy();
-            kv.Value.AbortOperation();
+            foreach (var kv in _bundleLoaders)
+            {
+                kv.Value.Destroy();
+                kv.Value.AbortOperation();
+            }
+            _bundleLoaders.Clear();
+            _bundleLoadingCount = 0;
         }
-        _bundleLoaders.Clear();
-        _bundleLoadingCount = 0;
     }
 
     // ---- Internal: provider pool ----
-
-    private TProvider GetOrCreateProvider<TProvider>(AssetLoadInfo info, Func<AssetManager, string, AssetLoadInfo, TProvider> factory)
-        where TProvider : AssetProviderBase
-    {
-        string key = BuildProviderKey(info);
-        if (_providers.TryGetValue(key, out var existing))
-            return (TProvider)existing;
-
-        var provider = factory(this, key, info);
-        _providers[key] = provider;
-        AsyncOperationSystem.StartOperation(provider);
-        return provider;
-    }
 
     private static string BuildProviderKey(AssetLoadInfo info)
         => $"{info.AssetGuid}:{info.AssetType.FullName}";
@@ -202,9 +221,21 @@ public sealed class AssetManager
         return _bundleLoaders.TryGetValue(bundle.BundleGuid, out var loader) && loader.IsBundleLoaded;
     }
 
-    internal bool IsBundleLoadingBusy() => _bundleLoadingCount >= _maxBundleLoadConcurrency;
-    internal void IncrementBundleLoadingCounter() => _bundleLoadingCount++;
-    internal void DecrementBundleLoadingCounter() { if (_bundleLoadingCount > 0) _bundleLoadingCount--; }
+    internal bool TryBeginBundleLoad(bool synchronous)
+    {
+        lock (PoolGate)
+        {
+            if (!synchronous && _bundleLoadingCount >= _maxBundleLoadConcurrency) return false;
+            _bundleLoadingCount++;
+            return true;
+        }
+    }
+
+    internal void DecrementBundleLoadingCounter()
+    {
+        lock (PoolGate)
+            if (_bundleLoadingCount > 0) _bundleLoadingCount--;
+    }
 
     /// <summary>Lookup the bundle info by manifest index (used by providers to find the asset's own
     /// bundle among its dependency closure).</summary>
@@ -216,6 +247,22 @@ public sealed class AssetManager
     }
 
     // ---- Resolution ----
+
+    internal System.Threading.Tasks.Task<Echo.EchoObject?> ReadSceneAsync(Guid guid)
+    {
+        var info = ResolveByGuid(guid, typeof(SceneDataProvider));
+        lock (PoolGate)
+        {
+            string key = BuildProviderKey(info);
+            if (_providers.TryGetValue(key, out var existing))
+                return ((SceneDataProvider)existing).ReadAsync();
+            var provider = new SceneDataProvider(this, key, info);
+            _providers.Add(key, provider);
+            var read = provider.ReadAsync();
+            AsyncOperationSystem.StartOperation(provider);
+            return read;
+        }
+    }
 
     private AssetLoadInfo ResolveByGuid(Guid guid, Type type)
     {

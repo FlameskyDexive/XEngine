@@ -97,10 +97,8 @@ public static class ExternalCodeEditor
     [AssetDoubleClickHandler(".cs", ".shader", ".hlsl", ".glsl", ".txt", ".md", ".json", ".xml")]
     private static bool OpenScriptHandler(string relativePath, Guid guid)
     {
-        string? assets = Projects.Project.Current?.AssetsPath;
-        if (assets == null) return false;
-        string abs = Path.Combine(assets, relativePath);
-        if (!File.Exists(abs)) return false;
+        if (Projects.Project.Current is not { } project
+            || !project.TryGetEditableAssetPath(relativePath, out string abs) || !File.Exists(abs)) return false;
         Open(abs);
         return true;
     }

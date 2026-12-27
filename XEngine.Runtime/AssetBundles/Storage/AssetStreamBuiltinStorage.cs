@@ -280,63 +280,47 @@ public sealed class AssetStreamBundleStore : IBundleStore
         }
     }
 
-    private byte[] ReadBundle(BundleInfo bundle)
+    // Transfer ownership of an open verified bundle to the scheduler. Custom decryptors
+    // stay on the caller thread and get verified bytes instead.
+    private readonly record struct VerifiedBundle(AssetBundle? Opened, byte[]? Encrypted);
+
+    private VerifiedBundle ReadVerified(BundleInfo bundle, string path, bool encrypted)
     {
-        string? path = GetCacheFilePath(bundle.BundleGuid);
-        if (path == null)
-            throw new FileNotFoundException($"Bundle '{bundle.BundleName}' is not present in provider storage.");
-        using Stream? stream = _provider.OpenRead(path);
-        if (stream == null)
-            throw new FileNotFoundException($"Bundle provider stream is missing: {path}", path);
-        using var output = bundle.FileSize is > 0 and <= int.MaxValue
-            ? new MemoryStream((int)bundle.FileSize)
-            : new MemoryStream();
-        stream.CopyTo(output);
-        byte[] bytes = output.ToArray();
-        if (bytes.LongLength != bundle.FileSize)
-            throw new InvalidDataException($"Bundle '{bundle.BundleName}' byte count mismatch.");
-        if (Crc32Algorithm.Compute(bytes) != bundle.FileCrc)
-            throw new InvalidDataException($"Bundle '{bundle.BundleName}' CRC mismatch.");
-        if (BundleHash.Compute(bytes) != bundle.FileHash)
-            throw new InvalidDataException($"Bundle '{bundle.BundleName}' file hash mismatch.");
-        return bytes;
+        Stream? stream = _provider.OpenRead(path)
+            ?? throw new FileNotFoundException("Bundle provider stream is missing.", path);
+        try
+        {
+            byte[]? bytes = null;
+            if (!stream.CanSeek || encrypted)
+            {
+                if (bundle.FileSize <= 0 || bundle.FileSize > Array.MaxLength)
+                    throw new InvalidDataException($"Bundle '{bundle.BundleName}' cannot be buffered.");
+                bytes = new byte[(int)bundle.FileSize];
+                stream.ReadExactly(bytes);
+                if (stream.ReadByte() != -1)
+                    throw new InvalidDataException($"Bundle '{bundle.BundleName}' byte count mismatch.");
+                stream.Dispose();
+                stream = new MemoryStream(bytes, writable: false);
+            }
+            if (stream.Length != bundle.FileSize)
+                throw new InvalidDataException($"Bundle '{bundle.BundleName}' byte count mismatch.");
+            BundleHash hash = BundleHash.Compute(stream, includeCrc: true, out uint crc);
+            if (crc != bundle.FileCrc)
+                throw new InvalidDataException($"Bundle '{bundle.BundleName}' CRC mismatch.");
+            if (hash != bundle.FileHash)
+                throw new InvalidDataException($"Bundle '{bundle.BundleName}' file hash mismatch.");
+            if (encrypted) return new VerifiedBundle(null, bytes);
+
+            stream.Position = 0;
+            var opened = AssetBundle.LoadFromStream(stream, ownsStream: true);
+            stream = null; // ownership transferred
+            return new VerifiedBundle(CheckIdentity(bundle, opened), null);
+        }
+        finally { stream?.Dispose(); }
     }
 
-    private AssetBundle CreateBundle(BundleInfo bundle, IBundleDecryptor? decryptor)
+    private AssetBundle Decrypt(BundleInfo bundle, string logicalPath, byte[] bytes, IBundleDecryptor decryptor)
     {
-        if (decryptor == null)
-        {
-            string path = GetCacheFilePath(bundle.BundleGuid)
-                ?? throw new FileNotFoundException($"Bundle '{bundle.BundleName}' is not present in provider storage.");
-            Stream stream = _provider.OpenRead(path)
-                ?? throw new FileNotFoundException("Bundle provider stream is missing.", path);
-            try
-            {
-                if (stream.CanSeek)
-                {
-                    if (stream.Length != bundle.FileSize)
-                        throw new InvalidDataException($"Bundle '{bundle.BundleName}' byte count mismatch.");
-                    if (Crc32Algorithm.Compute(stream) != bundle.FileCrc)
-                        throw new InvalidDataException($"Bundle '{bundle.BundleName}' CRC mismatch.");
-                    stream.Position = 0;
-                    if (BundleHash.Compute(stream) != bundle.FileHash)
-                        throw new InvalidDataException($"Bundle '{bundle.BundleName}' file hash mismatch.");
-                    stream.Position = 0;
-                    AssetBundle streamed = AssetBundle.LoadFromStream(stream, ownsStream: true);
-                    if (streamed.BundleHash != bundle.BundleGuid ||
-                        (streamed.Platform != AssetBundlePlatform.Any && streamed.Platform != _platform))
-                    {
-                        streamed.Dispose();
-                        throw new InvalidDataException($"Bundle '{bundle.BundleName}' header identity mismatch.");
-                    }
-                    return streamed;
-                }
-            }
-            catch { stream.Dispose(); throw; }
-            stream.Dispose();
-        }
-        byte[] bytes = ReadBundle(bundle);
-        string logicalPath = GetCacheFilePath(bundle.BundleGuid) ?? string.Empty;
         AssetBundle loaded;
         if (decryptor is IBundleMemoryDecryptor memoryDecryptor)
         {
@@ -359,6 +343,11 @@ public sealed class AssetStreamBundleStore : IBundleStore
             loaded = AssetBundle.LoadFromMemory(bytes);
         }
 
+        return CheckIdentity(bundle, loaded);
+    }
+
+    private AssetBundle CheckIdentity(BundleInfo bundle, AssetBundle loaded)
+    {
         if (loaded.BundleHash != bundle.BundleGuid ||
             (loaded.Platform != AssetBundlePlatform.Any && loaded.Platform != _platform))
         {
@@ -373,19 +362,60 @@ public sealed class AssetStreamBundleStore : IBundleStore
         BundleInfo bundle,
         IBundleDecryptor? decryptor) : AsyncOperationBase<IBundleHandle?>
     {
-        protected override void InternalStart() { }
+        // Bound simultaneous reads across packages, including fan-out from scene dependencies.
+        private static class Readers
+        {
+            internal static readonly TaskScheduler Scheduler = new ConcurrentExclusiveSchedulerPair(
+                TaskScheduler.Default, Math.Clamp(Environment.ProcessorCount - 1, 1, 4)).ConcurrentScheduler;
+        }
+        private Task<VerifiedBundle>? _read;
+        private volatile bool _aborted;
+        private string _path = null!;
+
+        protected override void InternalStart()
+        {
+            // Resolve against the mutable storage index on the scheduling thread.
+            _path = owner.GetCacheFilePath(bundle.BundleGuid)
+                ?? throw new FileNotFoundException($"Bundle '{bundle.BundleName}' is not present in provider storage.");
+            if (AssetLoader.UsesBackgroundThread)
+                _read = Task.Factory.StartNew(Read, default, TaskCreationOptions.DenyChildAttach, Readers.Scheduler);
+        }
+
+        private VerifiedBundle Read()
+        {
+            if (_aborted) throw new OperationCanceledException();
+            return owner.ReadVerified(bundle, _path, decryptor != null);
+        }
 
         protected override void InternalUpdate()
         {
+            if (_read is { IsCompleted: false }) return;
             try
             {
-                Result = new XEngineBundleHandle(owner.CreateBundle(bundle, decryptor), bundle);
+                var verified = _read == null ? Read() : _read.GetAwaiter().GetResult();
+                var loaded = verified.Opened ?? owner.Decrypt(bundle, _path, verified.Encrypted!, decryptor!);
+                Result = new XEngineBundleHandle(loaded, bundle);
                 SetResult();
             }
             catch (Exception exception)
             {
                 SetError($"Failed to load provider bundle '{bundle.BundleName}': {exception.Message}");
             }
+        }
+
+        protected override void InternalDispose()
+        {
+            // Shutdown can abort a loader while a file is still being verified.
+            if (_read != null && Result == null)
+            {
+                _aborted = true;
+                _ = _read.ContinueWith(static t =>
+                {
+                    if (t.IsCompletedSuccessfully) t.Result.Opened?.Dispose();
+                    else _ = t.Exception;
+                }, default, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+            _read = null;
         }
     }
 }

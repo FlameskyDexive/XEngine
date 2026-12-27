@@ -42,6 +42,15 @@ Retrieve any baseline file with `git show v2.8.6:Echo/<path>`.
   upstream caches (now alongside upstream's own `Cloning.CloneTypeInfo.ClearCache();` added in
   v3.3.0 — both kept).
 
+### 4. Scene graph read allocations
+
+The Performance binary reader reuses short field names within one graph, compares the full
+UTF-8 bytes on cache hits, and sizes new collections with a bounded initial capacity.
+The wire format and Size reader are unchanged. The private deserialization helper in
+`Echo/Serializer.cs` returns a value tuple to avoid a heap allocation per value.
+`Tools/validate_runtime_loading.cs` covers fragmented reads, colliding names, parent links,
+truncation, and scene identity across synchronous and asynchronous loads.
+
 ## Verification (2026-08-31 sync)
 
 - `Echo.Tests` (net9.0 target run with `DOTNET_ROLL_FORWARD=LatestMajor` on .NET 10): **762/762 pass**,

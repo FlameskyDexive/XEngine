@@ -1168,9 +1168,7 @@ public abstract class RenderPipeline : EngineObject
             bool twoSidedShadow = isShadowCasterPass && shadowMode == ShadowCastingMode.TwoSided;
 
             Material material = overrideMaterial ?? renderable.GetMaterial();
-            // Skip until the material AND its shader have streamed in (async loading). Accessing
-            // material.Shader (=_shader.Res) queues the shader load; the object pops in once ready.
-            if (material == null || material.Shader.IsNotValid()) continue;
+            if (material.IsNotValid() || !material.PrepareRenderAssets()) continue;
             // A material can turn its own shadow casting off (the "Cast Shadows" surface option).
             if (isShadowCasterPass && !material.CastShadows) continue;
             // The GBuffer split is a property of the object's own shader; an override draws everything.
@@ -1210,7 +1208,7 @@ public abstract class RenderPipeline : EngineObject
 
             // Get rendering data to determine if this is instanced or single-instance rendering
             renderable.GetRenderingData(viewer, out PropertyState renderProperties, out Mesh mesh, out Float4x4 model, out InstanceData[]? instanceData);
-            if (mesh == null || mesh.VertexCount <= 0) continue;
+            if (mesh == null || mesh.VertexCount <= 0 || !renderProperties.PrepareTextures()) continue;
             bool isSkinned = renderable.UseMeshSkinning && mesh.HasBoneIndices && mesh.HasBoneWeights;
             GameObject? owner = renderable.GetOwner();
             bool baseBatchCandidate = !isSkinned && instanceData == null

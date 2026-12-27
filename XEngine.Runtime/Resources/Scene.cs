@@ -15,9 +15,26 @@ namespace XEngine.Runtime.Resources;
 [CreateAssetMenu("Scene", Extension = ".scene", Order = 0)]
 public class Scene : EngineObject, ISerializationCallbackReceiver
 {
+    private enum StartupOverlay { None, Layout, Geometry, DeferredGeometry }
+    [SerializeIgnore] private StartupOverlay _startupOverlay;
+    private static readonly Profiling.ProfilerMarker s_initialLayout = new("Initial overlay layout");
+    private static readonly Profiling.ProfilerMarker s_initialCanvas = new("Initial overlay geometry");
+
     // The scene owns the lighting buffers shared by its cameras. A weak global cache would
     // leave their GPU resources awaiting GC after short-lived preview scenes are destroyed.
     [SerializeIgnore] private SceneLightSystem? _renderLightSystem;
+#if !XENGINE_NO_VIDEO
+    [SerializeIgnore] private List<Video.VideoPlayer>? _primedPlayers;
+
+    private void ReleaseUnclaimedPlayers()
+    {
+        // An unactivated component never receives OnDisable/OnDispose on scene cancellation.
+        if (_primedPlayers == null) return;
+        foreach (var player in _primedPlayers)
+            if (!player.HasBeenEnabled) player.ReleasePreparedResources();
+        _primedPlayers = null;
+    }
+#endif
     [SerializeIgnore] private SurfaceCacheRayScene? _surfaceCacheRayScene;
     [SerializeIgnore] private Rendering.RayTracing.RayTracingSceneManager? _rayTracingSceneManager;
 
@@ -75,6 +92,8 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     [OnAssemblyUnload]
     internal static void ClearSceneEvents()
     {
+        SceneLoadOperation.CancelPending();
+        AsyncInstantiateOperation.CancelAll();
         OnSceneLoaded = null;
         RenderCollectFilter = null;
         _dontDestroyOnLoad.Clear();
@@ -98,6 +117,13 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         _dontDestroyOnLoad.Add(gameObject);
     }
 
+    /// <summary>Start loading a replacement scene by asset GUID on the game thread.
+    /// The current scene keeps running until activation. A new request cancels the previous load.</summary>
+    public static SceneLoadOperation LoadSceneAsync(Guid sceneGuid) => SceneLoadOperation.Start(sceneGuid);
+
+    /// <summary>Load a scene reference without first resolving a synchronous scene instance.</summary>
+    public static SceneLoadOperation LoadSceneAsync(AssetRef<Scene> scene) => LoadSceneAsync(scene.AssetID);
+
     /// <summary>
     /// Loads a scene as the current active scene, replacing any previously loaded scene.
     /// The previous scene will be disabled and disposed, except objects marked with
@@ -108,6 +134,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         if (scene == null)
             throw new ArgumentNullException(nameof(scene));
 
+        SceneLoadOperation.CancelPending();
         List<GameObject>? carried = null;
         if (Current != null)
         {
@@ -158,6 +185,8 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
     public static void Unload()
     {
+        SceneLoadOperation.CancelPending();
+        AsyncInstantiateOperation.CancelAll();
         if (Current != null)
         {
             if (Current.IsActive)
@@ -731,7 +760,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
             if (go.EnabledInHierarchy)
             {
                 // Create a copy of components to avoid modification during enumeration
-                MonoBehaviour[] components = [.. go.GetComponents<MonoBehaviour>()];
+                MonoBehaviour[] components = go._components.ToArray();
                 foreach (MonoBehaviour component in components)
                 {
                     if (component.IsDisposed) continue;
@@ -745,6 +774,9 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
                 }
             }
         }
+#if !XENGINE_NO_VIDEO
+        ReleaseUnclaimedPlayers();
+#endif
         enableSw.Stop();
         Debug.Log($"[PlayInit] Scene.Enable: {allObjectsCopy.Count} objects in {enableSw.ElapsedMilliseconds}ms");
     }
@@ -769,7 +801,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
             if (go.EnabledInHierarchy)
             {
                 // Create a copy of components to avoid modification during enumeration
-                MonoBehaviour[] components = [.. go.GetComponents<MonoBehaviour>()];
+                MonoBehaviour[] components = go._components.ToArray();
                 foreach (MonoBehaviour component in components)
                 {
                     if (component.IsDisposed) continue;
@@ -847,7 +879,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         RemoveObject(obj);
     }
 
-    private void AddObject(GameObject obj)
+    private void AddObject(GameObject obj, bool recurse = true)
     {
         if (_allObjSet.Add(obj))
         {
@@ -856,7 +888,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
             BumpStructureVersion();
 
             // Create a copy of components to avoid modification during enumeration
-            MonoBehaviour[] components = [.. obj.GetComponents<MonoBehaviour>()];
+            MonoBehaviour[] components = obj._components.ToArray();
 
             // Call OnAddedToScene for all components
             foreach (MonoBehaviour component in components)
@@ -878,6 +910,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
             }
         }
 
+        if (!recurse) return;
         // Create a copy to avoid modification during enumeration
         List<GameObject> children = [.. obj.Children];
         foreach (GameObject child in children)
@@ -896,7 +929,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
             _allObj.Remove(obj);
             BumpStructureVersion();
             // Create a copy of components to avoid modification during enumeration
-            MonoBehaviour[] components = [.. obj.GetComponents<MonoBehaviour>()];
+            MonoBehaviour[] components = obj._components.ToArray();
 
             // Call OnDisable for currently enabled components (only if scene is active)
             if (IsActive && obj.EnabledInHierarchy)
@@ -1004,6 +1037,9 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
         // Scene-scoped locks auto-expire with the scene rather than leaking forever.
         AssetDatabase.ReleaseSceneLocks(this);
+#if !XENGINE_NO_VIDEO
+        ReleaseUnclaimedPlayers();
+#endif
 
         // Clear the physics worlds
         _physics?.Clear();
@@ -1072,12 +1108,21 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         BakedLighting ??= new();
         LightmapBake ??= new();
         if (serializeObj == null) return;
+        foreach (var _ in RestoreObjects(serializeObj)) { }
+    }
+
+    // Both loading paths use the same three passes. Give incremental callers a yield point
+    // between objects, including children of a large single UI root.
+    internal IEnumerable<int> RestoreObjects(GameObject[] objects, bool preload = false)
+    {
+        serializeObj = objects;
 
         // Restore identifiers GOs and components got fresh IDs during deserialization
         if (_goIdentifiers != null && _goIdentifiers.Length == serializeObj.Length)
         {
             for (int i = 0; i < serializeObj.Length; i++)
             {
+                yield return i;
                 // A flat scene list can contain a reference stub for a GameObject which is already
                 // represented in a parent's Children array. If the referenced object could not be
                 // resolved during deserialization, Echo supplies a null slot. Preserve the other
@@ -1092,11 +1137,11 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
                 {
                     int start = _compIdOffsets[i];
                     int end = _compIdOffsets[i + 1];
-                    var comps = new List<MonoBehaviour>();
-                    foreach (MonoBehaviour component in obj.GetComponents<MonoBehaviour>())
-                        comps.Add(component);
-                    for (int c = 0; c < comps.Count && start + c < end; c++)
-                        comps[c].Identifier = _compIdentifiers[start + c];
+                    foreach (MonoBehaviour component in obj._components)
+                    {
+                        if (start >= end) break;
+                        component.Identifier = _compIdentifiers[start++];
+                    }
                 }
             }
         }
@@ -1106,19 +1151,18 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         // clone paths still shared source identities carry exact
         // duplicates; the first object keeps its id and later twins get fresh ones, so the fix
         // persists on the next save.
-        if (serializeObj != null)
+        HashSet<Guid> seenIds = new(objects.Length + (_compIdentifiers?.Length ?? 0));
+        for (int i = 0; i < objects.Length; i++)
         {
-            HashSet<Guid> seenIds = new();
-            foreach (GameObject? obj in serializeObj)
-            {
-                if (obj == null) continue;
-                if (!seenIds.Add(obj.Identifier))
-                    obj.SetIdentifier(Guid.NewGuid());
+            yield return i;
+            GameObject? obj = objects[i];
+            if (obj == null) continue;
+            if (!seenIds.Add(obj.Identifier))
+                obj.SetIdentifier(Guid.NewGuid());
 
-                foreach (MonoBehaviour component in obj.GetComponents<MonoBehaviour>())
-                    if (!seenIds.Add(component.Identifier))
-                        component.Identifier = Guid.NewGuid();
-            }
+            foreach (MonoBehaviour component in obj._components)
+                if (!seenIds.Add(component.Identifier))
+                    component.Identifier = Guid.NewGuid();
         }
 
         // Clear temp data
@@ -1126,9 +1170,34 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         _compIdentifiers = null;
         _compIdOffsets = null;
 
-        foreach (GameObject? obj in serializeObj)
-            if (obj != null)
-                Add(obj);
+        _allObj.EnsureCapacity(objects.Length);
+        _allObjSet.EnsureCapacity(objects.Length);
+        Stack<GameObject> pending = new();
+        for (int i = 0; i < objects.Length; i++)
+        {
+            if (objects[i] == null) continue;
+            pending.Push(objects[i]);
+            while (pending.TryPop(out GameObject? obj))
+            {
+                yield return i;
+                if (_allObjSet.Contains(obj)) continue;
+                AddObject(obj, recurse: false);
+                if (preload && !Graphics.IsHeadless)
+                {
+#if !XENGINE_NO_VIDEO
+                    if (Application.IsPlaying && AssetLoadingConfig.PredecodeSceneVideos && obj.EnabledInHierarchy &&
+                        obj.GetComponent<Video.VideoPlayer>() is { PlayOnAwake: true, Enabled: true } player)
+                    {
+                        (_primedPlayers ??= new()).Add(player);
+                        player.Predecode().Forget();
+                    }
+#endif
+                    if (AssetLoadingConfig.WarmupSceneShaders) ShaderWarmup.Collect(obj, this);
+                }
+                for (int c = obj.Children.Count - 1; c >= 0; c--)
+                    pending.Push(obj.Children[c]);
+            }
+        }
     }
 
     /// <summary>
@@ -1271,6 +1340,41 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         Flush();
     }
 
+    // Only the initial player scene uses the startup clear while building its UI.
+    // Explicit off-screen renders and transitions with a previous scene are never deferred.
+    internal void PrepareInitialRender() => _startupOverlay = StartupOverlay.Layout;
+
+    private bool PrepareOverlay()
+    {
+        bool BudgetSpent() => Game.SimulationStartTicks != 0 &&
+            System.Diagnostics.Stopwatch.GetElapsedTime(Game.SimulationStartTicks).TotalMilliseconds >=
+            AssetLoadingConfig.SceneLoadBudgetMilliseconds;
+
+        // Start, Update and text shaping can already have consumed this frame. Defer
+        // geometry at most once, even if the game is over budget on every frame.
+        if (_startupOverlay == StartupOverlay.Geometry && BudgetSpent())
+        {
+            _startupOverlay = StartupOverlay.DeferredGeometry;
+            return false;
+        }
+
+        var canvases = UI.CanvasRegistry.GetCanvases(this).ToArray();
+        while (_startupOverlay != StartupOverlay.None)
+        {
+            bool layoutOnly = _startupOverlay == StartupOverlay.Layout;
+            _startupOverlay = layoutOnly ? StartupOverlay.Geometry : StartupOverlay.None;
+            using var scope = (layoutOnly ? s_initialLayout : s_initialCanvas).Auto();
+            foreach (var canvas in canvases)
+            {
+                if (canvas.IsDisposed || !canvas.EnabledInHierarchy || canvas.RenderMode != UI.RenderMode.ScreenSpaceOverlay)
+                    continue;
+                canvas.RebuildIfDirty(layoutOnly);
+                if (BudgetSpent()) return false;
+            }
+        }
+        return true;
+    }
+
     /// <summary>
     /// Renders cameras in this scene: Base cameras by depth, each followed by its overlay stack.
     /// Overlay cameras share the Base color target and blit once after the last camera in the stack.
@@ -1310,6 +1414,8 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
         if (_orderedCameras.Count == 0)
             return false;
+
+        if (target == null && _startupOverlay != StartupOverlay.None && !PrepareOverlay()) return false;
 
         bool ownsRenderStatsFrame = !RenderStats.IsFrameActive;
         if (ownsRenderStatsFrame)

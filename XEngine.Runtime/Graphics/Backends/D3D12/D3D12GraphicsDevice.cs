@@ -61,8 +61,21 @@ internal readonly record struct D3D12SamplerKey(
 /// Direct3D 12 <see cref="IGraphicsDevice"/> with swapchain presentation and
 /// per-submit command translation via <see cref="D3D12CommandTranslator"/>.
 /// </summary>
-public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPresentationSurfaceLifecycle
+public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarmer, IPresentationSurfaceLifecycle
 {
+    void IPipelineWarmer.Warmup(PipelineWarmup job)
+    {
+        lock (_gate)
+        {
+            if (!VertexArrays.ContainsKey(job.Vao.Handle)) return;
+            if (job.Target == null)
+                GetOrCreateGraphicsPipeline(job.Key(), job.Shader, CurrentRenderTargetFormat);
+            else if (Framebuffers.TryGetValue(job.Target.Handle, out var fb))
+                GetOrCreateGraphicsPipeline(job.Key((int)fb.SampleCount), job.Shader,
+                    new D3D12RenderTargetFormats(fb.ColorFormats, fb.DepthFormat, fb.SampleCount));
+        }
+    }
+
     public const int MaxFramesInFlight = 2;
     private const int MaxPresentationSurfaces = 16;
     private const int CustomRtvHeapSize = 64;

@@ -81,6 +81,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
     private string _status = "";
     private bool _refreshing;
     private bool _operating;
+    private int _removalRevision;
     private bool _sortAscending = true;
 
     [MenuItem("Window/Package Management/Package Manager", priority: 5)]
@@ -106,7 +107,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
             return;
         }
 
-        if (_snapshot == null && !_refreshing)
+        if (!_refreshing && (_snapshot == null || _removalRevision != CustomPackageActions.RemovalRevision))
             RequestRefresh();
 
         DrawToolbar(paper, font, width, chrome);
@@ -266,7 +267,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
     {
         bool selected = string.Equals(_selectedPackage, entry.Name, StringComparison.OrdinalIgnoreCase);
         string version = entry.InstalledVersion ?? entry.LatestVersion ?? "unknown";
-        string state = StateLabel(entry.State);
+        string state = entry.Source == PackageSource.Embed ? "Custom" : StateLabel(entry.State);
         using (paper.Row($"pmw_row_{index}").Height(42).Rounded(3).Padding(8, 7, 0, 0)
             .BackgroundColor(selected ? EditorTheme.SettingsChrome.SelectionBackground : System.Drawing.Color.Transparent)
             .Hovered.BackgroundColor(selected ? EditorTheme.SettingsChrome.SelectionBackground : EditorTheme.SettingsChrome.HoverBackground).End()
@@ -309,7 +310,8 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
                         .TextColor(EditorTheme.InkDim).FontSize(EditorTheme.FontSizeSmall)
                         .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
                 }
-                DrawActionButton(paper, entry);
+                using (paper.Column("pmw_actions").Width(92).Height(60).ColBetween(4).Enter())
+                    DrawActionButtons(paper, entry);
             }
 
             DrawVersionAndLinks(paper, font, entry, width);
@@ -338,10 +340,24 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
         }
     }
 
-    private void DrawActionButton(Paper paper, PackageCatalogEntry entry)
+    private void DrawActionButtons(Paper paper, PackageCatalogEntry entry)
     {
+        bool disabled = _refreshing || _operating || CustomPackageActions.Removing;
+        if (entry.Resolved is { Source: PackageSource.Embed } embedded)
+        {
+            CustomPackageActions.Draw(paper, embedded, disabled);
+            return;
+        }
+
+        bool canCustomize = PackageOperations.CanCustomize(entry.Resolved);
+        if (canCustomize)
+        {
+            Origami.Button(paper, "pmw_custom", "Custom", () => RunCustomize(entry))
+                .Width(92).Height(26).Disabled(disabled)
+                .Tooltip($"Make installed version {entry.InstalledVersion} editable in Packages/{entry.Name}. Updates will be disabled.").Show();
+        }
+
         string label;
-        bool disabled = _refreshing || _operating;
         Action action;
         PackageCatalogVersion? selected = FindSelectedVersion(entry);
         bool changingVersion = entry.InstalledVersion != null && selected != null
@@ -363,11 +379,12 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
         }
         else
         {
+            if (canCustomize) return;
             label = entry.State == PackageInstallState.BuiltIn ? "Built-in" : "Dependency";
             action = static () => { };
             disabled = true;
         }
-        Origami.Button(paper, "pmw_detail_action", label, action).Width(92).Disabled(disabled).Show();
+        Origami.Button(paper, "pmw_detail_action", label, action).Width(92).Height(26).Disabled(disabled).Show();
     }
 
     private void DrawVersionAndLinks(Paper paper, FontFile font, PackageCatalogEntry entry, float width)
@@ -376,7 +393,13 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
         bool compact = width < 380f;
         using (paper.Row("pmw_version_links").Width(width).Height(35).Padding(14, 14, 0, 4).RowBetween(7).Enter())
         {
-            if (entry.Versions.Count > 0 && selected != null)
+            if (entry.Source == PackageSource.Embed)
+            {
+                paper.Box("pmw_custom_version").Width(126).Height(27).Text($"{entry.InstalledVersion}  ·  Custom", font)
+                    .TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall)
+                    .Alignment(TextAlignment.MiddleLeft).IsNotInteractable();
+            }
+            else if (entry.Versions.Count > 0 && selected != null)
             {
                 Origami.Dropdown(paper, "pmw_version", selected, value => _selectedVersion = value.Version, entry.Versions)
                     .Display(static value => value.Version).Secondary(static value => SourceLabel(value.Source))
@@ -421,7 +444,10 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
         {
             InfoRow(paper, font, "Technical Name", entry.Name, "name");
             InfoRow(paper, font, "Installed", entry.InstalledVersion ?? "Not installed", "installed");
-            InfoRow(paper, font, "Latest", entry.LatestVersion ?? "Unknown", "latest");
+            if (entry.Source == PackageSource.Embed)
+                InfoRow(paper, font, "Updates", "Disabled for custom packages", "updates");
+            else
+                InfoRow(paper, font, "Latest", entry.LatestVersion ?? "Unknown", "latest");
             InfoRow(paper, font, "Source", SourceLabel(entry.Source), "source");
             InfoRow(paper, font, "Category", string.IsNullOrWhiteSpace(entry.Category) ? "Uncategorized" : entry.Category, "category");
             InfoRow(paper, font, "Minimum Engine", entry.Metadata?.MinimumEngineVersion ?? "Any supported version", "engine");
@@ -514,7 +540,8 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
 
     private void RequestRefresh()
     {
-        if (_refreshing || _operating || Project.Current == null) return;
+        if (_refreshing || _operating || CustomPackageActions.Removing || Project.Current == null) return;
+        _removalRevision = CustomPackageActions.RemovalRevision;
         _refreshing = true;
         _status = "";
         RefreshAsync(Project.Current).Forget();
@@ -547,7 +574,7 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
         await XTask.SwitchToMainThread();
         if (Project.Current == project)
         {
-            _snapshot = snapshot;
+            _snapshot = snapshot ?? localSnapshot;
             if (error != null)
                 _status = "Refresh failed: " + error;
             else if (snapshot is { Problems.Count: > 0 })
@@ -577,7 +604,15 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
         if (Project.Current == null || _operating) return;
         _operating = true;
         _status = $"Removing {entry.Name}...";
-        RunRemoveAsync(Project.Current, entry.Name).Forget();
+        RunPackageOperationAsync(Project.Current, entry.Name, PackageOperations.Remove).Forget();
+    }
+
+    private void RunCustomize(PackageCatalogEntry entry)
+    {
+        if (Project.Current == null || _operating || _refreshing) return;
+        _operating = true;
+        _status = $"Making {entry.Name} editable in Packages/...";
+        RunPackageOperationAsync(Project.Current, entry.Name, PackageOperations.Customize).Forget();
     }
 
     private void ImportSample(PackageCatalogEntry entry, PackageSample sample)
@@ -616,19 +651,20 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
         await CompleteOperation(project, result);
     }
 
-    private async XTaskVoid RunRemoveAsync(Project project, string packageName)
+    private async XTaskVoid RunPackageOperationAsync(Project project, string packageName,
+        Func<Project, string, PackageOperationResult> operation)
     {
         PackageOperationResult result;
         try
         {
             await XTask.SwitchToThreadPool();
-            result = PackageOperations.Remove(project, packageName);
+            result = operation(project, packageName);
         }
         catch (Exception ex)
         {
-            result = PackageOperationResult.Fail($"Could not remove '{packageName}': {ex.Message}");
+            result = PackageOperationResult.Fail($"Package operation failed for '{packageName}': {ex.Message}");
         }
-        await CompleteOperation(project, result);
+        await CompleteOperation(project, result, operation == PackageOperations.Customize ? packageName : null);
     }
 
     private async XTaskVoid ImportSampleAsync(Project project, string source, string destination, string displayName)
@@ -647,15 +683,17 @@ public sealed class PackageManagerPanel : DockPanel, IScriptReloadCleanup
         await CompleteOperation(project, result);
     }
 
-    private async XTask CompleteOperation(Project project, PackageOperationResult result)
+    private async XTask CompleteOperation(Project project, PackageOperationResult result, string? customizedName = null)
     {
         await XTask.SwitchToMainThread();
         _operating = false;
         if (Project.Current != project)
             return;
         _status = result.Message;
-        if (result.Success)
-            RequestRefresh();
+        if (!result.Success) return;
+        if (customizedName != null && _selectedPackage == customizedName && _filter is Updates or Registry or BuiltIn or Git)
+            _filter = Embedded;
+        RequestRefresh();
     }
 
     private void RebuildFiltered()

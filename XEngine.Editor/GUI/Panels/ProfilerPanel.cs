@@ -206,6 +206,16 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
         using (paper.Column("prof_root").Size(width, height).Padding(8, 8, 8, 8).Clip().Enter())
         {
             DrawToolbar(paper, font, width - 16);
+            bool showSlowFrame = FrameStutterDiagnostics.Count > 0;
+            if (showSlowFrame)
+            {
+                var slow = FrameStutterDiagnostics.Get();
+                string script = slow.Script != null && slow.ScriptMilliseconds >= 1
+                    ? $"    {slow.Script}  {slow.ScriptMilliseconds:0.0} ms" : string.Empty;
+                paper.Box("prof_slow").Width(width - 16).Height(20).Clip().IsNotInteractable()
+                    .Text($"Slow CPU frame #{slow.Frame}    {slow.CpuMilliseconds:0.0} ms    {slow.Operation}  {slow.SelfMilliseconds:0.0} ms self{script}", font)
+                    .FontSize(EditorTheme.FontSizeSmall).TextColor(EditorTheme.Ink400);
+            }
             paper.Box("prof_tb_gap").Height(4).IsNotInteractable();
 
             // Toolbar stays on the host (live frame label / chips). Charts and the details
@@ -233,7 +243,7 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
                 paper.Box("prof_tabs_gap").Height(4).IsNotInteractable();
             }
 
-            float used = ToolbarH + 4 + ChartRowsHeight() + 6 + (selected ? 28f : 0f);
+            float used = ToolbarH + 4 + ChartRowsHeight() + 6 + (selected ? 28f : 0f) + (showSlowFrame ? 20f : 0f);
             float detailsH = MathF.Max(60f, height - 16 - used);
             using (paper.Column("prof_details_paint").Size(width - 16, detailsH).Enter())
             {
@@ -295,6 +305,7 @@ public sealed class ProfilerPanel : DockPanel, IScriptReloadCleanup
 
     private void ClearHistory()
     {
+        FrameStutterDiagnostics.Clear();
         _historyHead = 0;
         _historyCount = 0;
         _selectedOffset = -1;

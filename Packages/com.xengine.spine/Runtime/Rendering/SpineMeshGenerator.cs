@@ -41,6 +41,7 @@ public sealed class SpineMeshGenerator
     private Texture2D? _currentTexture;
     private BlendMode _currentBlend;
     private bool _batchOpen;
+    private bool _waitingForPage;
 
     public int BatchCount => _batchCount;
 
@@ -49,6 +50,7 @@ public sealed class SpineMeshGenerator
     public void Build(Skeleton skeleton, Color tint)
     {
         _batchCount = 0;
+        _waitingForPage = false;
         _vertexCount = 0;
         _indexCount = 0;
         _batchOpen = false;
@@ -84,6 +86,7 @@ public sealed class SpineMeshGenerator
 
         _clipper.ClipEnd();
         Flush();
+        if (_waitingForPage) _batchCount = 0;
     }
 
     private void AppendRegion(Skeleton skeleton, Slot slot, RegionAttachment region, Color tint)
@@ -239,7 +242,7 @@ public sealed class SpineMeshGenerator
         Array.Copy(src, dest, count);
     }
 
-    private static Texture2D? ResolveTexture(TextureRegion? region)
+    private Texture2D? ResolveTexture(TextureRegion? region)
     {
         if (region is not AtlasRegion atlasRegion)
             return null;
@@ -254,11 +257,10 @@ public sealed class SpineMeshGenerator
         if (id == Guid.Empty)
             return null;
 
-        // Resolve through the database (synchronous on the main thread): the GPU upload stays on
-        // the render thread and a page texture disposed by idle-timeout eviction is revived here.
-        // Touch resets the idle timer for as long as this skeleton keeps drawing the page.
-        AssetDatabase.Touch(id);
-        return AssetDatabase.Get(id) as Texture2D;
+        if (!Application.IsPlaying) return AssetDatabase.Get(id) as Texture2D;
+        var page = new AssetRef<Texture2D>(id).Res;
+        if (page == null) _waitingForPage = true;
+        return page;
     }
 
     private static Color32 Premultiply(float r, float g, float b, float a)

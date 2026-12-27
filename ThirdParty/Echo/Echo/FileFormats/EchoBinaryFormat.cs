@@ -347,22 +347,64 @@ public sealed class EchoBinaryFormat : IFileFormat
         if (options.EncodingMode == BinaryEncodingMode.Size)
             return ReadTag_Size(reader, options);
         else
-            return ReadTag_Performance(reader, options);
+            return ReadTag_Performance(reader, new FieldNames());
     }
 
-    private static EchoObject ReadCompound_Performance(BinaryReader reader, BinarySerializationOptions options)
+    // Compound keys repeat across objects in a graph. Keep a small, per-read
+    // table, never intern arbitrary asset strings for the lifetime of the process.
+    private sealed class FieldNames
     {
-        EchoObject tag = EchoObject.NewCompound();
+        private (byte[] Bytes, string Name)[]? _entries;
 
-        int tagCount = reader.ReadInt32();
-        for (int i = 0; i < tagCount; i++)
+        public string Read(BinaryReader reader)
         {
-            int nameLength = reader.ReadInt32();
-            byte[] nameBytes = reader.ReadBytes(nameLength);
-            string name = Encoding.UTF8.GetString(nameBytes);
-            tag.Add(name, ReadTag_Performance(reader, options));
-        }
+            int length = reader.ReadInt32();
+            if (length <= 0 || length > 96) return ReadString(reader, length);
 
+            Span<byte> bytes = stackalloc byte[length];
+            ReadFully(reader, bytes);
+            _entries ??= new (byte[], string)[256];
+            int slot = (length * 31 + bytes[0] * 17 + bytes[length / 2] * 7 + bytes[length - 1]) & 255;
+            ref var entry = ref _entries[slot];
+            if (bytes.SequenceEqual(entry.Bytes)) return entry.Name;
+            entry = (bytes.ToArray(), Encoding.UTF8.GetString(bytes));
+            return entry.Name;
+        }
+    }
+
+    private static void ReadFully(BinaryReader reader, Span<byte> bytes)
+    {
+        while (!bytes.IsEmpty)
+        {
+            int n = reader.Read(bytes);
+            if (n == 0) throw new EndOfStreamException();
+            bytes = bytes.Slice(n);
+        }
+    }
+
+    private static string ReadString(BinaryReader reader, int length)
+    {
+        if (length < 0) throw new InvalidDataException("Negative UTF-8 length.");
+        if (length == 0) return string.Empty;
+        if (length > 512)
+        {
+            byte[] buffer = reader.ReadBytes(length);
+            if (buffer.Length != length) throw new EndOfStreamException();
+            return Encoding.UTF8.GetString(buffer);
+        }
+        Span<byte> bytes = stackalloc byte[length];
+        ReadFully(reader, bytes);
+        return Encoding.UTF8.GetString(bytes);
+    }
+
+    private static EchoObject ReadCompound_Performance(BinaryReader reader, FieldNames fields)
+    {
+        int count = reader.ReadInt32();
+        if (count < 0) throw new InvalidDataException("Negative compound length.");
+        // Bound the initial allocation even for malformed counts.
+        var tag = new EchoObject(EchoType.Compound, new Dictionary<string, EchoObject>(Math.Min(count, 256)));
+        for (int i = 0; i < count; i++)
+            tag.Add(fields.Read(reader), ReadTag_Performance(reader, fields));
         return tag;
     }
 
@@ -380,7 +422,7 @@ public sealed class EchoBinaryFormat : IFileFormat
         return tag;
     }
 
-    private static EchoObject ReadTag_Performance(BinaryReader reader, BinarySerializationOptions options)
+    private static EchoObject ReadTag_Performance(BinaryReader reader, FieldNames fields)
     {
         var type = (EchoType)reader.ReadByte();
 
@@ -398,9 +440,7 @@ public sealed class EchoBinaryFormat : IFileFormat
         else if (type == EchoType.Decimal) return new(EchoType.Decimal, reader.ReadDecimal());
         else if (type == EchoType.String)
         {
-            int length = reader.ReadInt32();
-            byte[] stringBytes = reader.ReadBytes(length);
-            return new(EchoType.String, Encoding.UTF8.GetString(stringBytes));
+            return new(ReadString(reader, reader.ReadInt32()));
         }
         else if (type == EchoType.ByteArray)
         {
@@ -410,13 +450,14 @@ public sealed class EchoBinaryFormat : IFileFormat
         else if (type == EchoType.Bool) return new(EchoType.Bool, reader.ReadBoolean());
         else if (type == EchoType.List)
         {
-            var listTag = EchoObject.NewList();
             int tagCount = reader.ReadInt32();
+            if (tagCount < 0) throw new InvalidDataException("Negative list length.");
+            var listTag = new EchoObject(new List<EchoObject>(Math.Min(tagCount, 4096)));
             for (int i = 0; i < tagCount; i++)
-                listTag.ListAdd(ReadTag_Performance(reader, options));
+                listTag.ListAdd(ReadTag_Performance(reader, fields));
             return listTag;
         }
-        else if (type == EchoType.Compound) return ReadCompound_Performance(reader, options);
+        else if (type == EchoType.Compound) return ReadCompound_Performance(reader, fields);
         else throw new Exception($"Unknown tag type: {type}");
     }
 

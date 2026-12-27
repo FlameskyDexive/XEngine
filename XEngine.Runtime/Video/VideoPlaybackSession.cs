@@ -50,6 +50,9 @@ public sealed class VideoPlaybackSession : IDisposable
     private bool _decoderEof;
     private long _generation;
     private bool _endedRaised;
+    private bool _posterPending;
+    private string? _preparedUri;
+    private XTaskCompletionSource? _preparing;
 
     // Frame queue: fixed ring of pooled frames.
     private readonly PooledVideoFrame?[] _queue = new PooledVideoFrame[FrameQueueCapacity];
@@ -59,7 +62,6 @@ public sealed class VideoPlaybackSession : IDisposable
     // Decode worker plumbing (owned by the worker thread once started).
     private IVideoDecoder? _decoder;
     private CancellationTokenSource? _sessionCts = new();
-    private bool _workerQuitRequested;
     private bool _workerRunning;
     private double _pendingSeekSeconds = double.NaN; // NaN = no pending seek command
     private float _pendingAudioSpeed = float.NaN;    // NaN = no pending speed command
@@ -80,12 +82,12 @@ public sealed class VideoPlaybackSession : IDisposable
     private long _droppedFrames;
     private long _presentedFrames;
     private long _pcmUnderruns;
-    private long _decodeErrors;
 
     private VideoException? _lastError;
 
     private readonly Queue<AutoResetXTaskCompletionSource> _seekWaiters = new();
-    private volatile bool _workerBusy;
+    // Only workers take this gate across native calls. The game thread never waits for a decode.
+    private readonly object _decoderGate = new();
 
     /// <summary>Point-in-time counters for diagnostics overlays and regression checks.</summary>
     public readonly struct Diagnostics
@@ -280,14 +282,20 @@ public sealed class VideoPlaybackSession : IDisposable
     {
         ArgumentNullException.ThrowIfNull(uri);
         PooledVideoFrame[] drained;
+        XTaskCompletionSource completion;
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_quitRequested, this);
             if (_state == VideoPlaybackState.Preparing)
             {
-                return XTask.CompletedTask; // duplicate prepare merges into the running one
+                return _preparedUri == uri ? _preparing!.Task :
+                    PrepareNext(_preparing!.Task, uri, cancellationToken);
             }
+            if (_state == VideoPlaybackState.Ready && _preparedUri == uri) return XTask.CompletedTask;
 
+            completion = _preparing = new XTaskCompletionSource();
+            _preparedUri = uri;
+            _posterPending = false;
             _generation++;
             _pendingSeekSeconds = double.NaN;
             _pendingAudioSpeed = float.NaN;
@@ -306,88 +314,37 @@ public sealed class VideoPlaybackSession : IDisposable
         }
 
         ReturnFrames(drained);
-        return PrepareCore(uri, cancellationToken);
+        PrepareCore(uri, cancellationToken, completion).Forget();
+        return completion.Task;
     }
 
-    private async XTask PrepareCore(string uri, CancellationToken cancellationToken)
+    private async XTask PrepareNext(XTask pending, string uri, CancellationToken token)
     {
-        CancellationTokenSource? cts = _sessionCts;
-        if (cts is null)
-        {
-            return;
-        }
+        await pending;
+        if (!_quitRequested) await PrepareAsync(uri, token);
+    }
 
-        CancellationToken linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, cancellationToken).Token;
-        await XTask.SwitchToThreadPool();
-
+    private async XTaskVoid PrepareCore(string uri, CancellationToken cancellationToken, XTaskCompletionSource completion)
+    {
         try
         {
-            // A source switch closes the previous decoder once the worker finished its
-            // in-flight fill (it parks while Preparing, so this wait is short).
-            for (int spins = 0; spins < 5000 && Volatile.Read(ref _workerBusy); spins++)
-            {
-                Thread.Sleep(1);
-            }
-
-            IVideoDecoder? previous;
+            CancellationToken sessionToken;
             lock (_lock)
             {
-                previous = _decoder;
-                _decoder = null;
+                if (_quitRequested) return;
+                sessionToken = _sessionCts!.Token;
             }
-
-            previous?.Dispose();
-
-            VideoPcmRing? ring;
-            lock (_lock)
+            using var link = CancellationTokenSource.CreateLinkedTokenSource(sessionToken, cancellationToken);
+            await XTask.SwitchToThreadPool();
+            lock (_decoderGate)
             {
-                ring = _audioClockEnabled ? _pcmRing : null;
-            }
-
-            IVideoDecoder decoder = _decoderFactory.Create(ring, ring?.SampleRate ?? 48000, ring?.Channels ?? 2);
-            decoder.Open(uri, linked);
-
-            VideoMediaInfo info = decoder.Metadata;
-            bool hasAudio = ring is not null && decoder.HasAudio;
-            lock (_lock)
-            {
-                if (_quitRequested)
+                link.Token.ThrowIfCancellationRequested();
+                try { OpenAndPrime(uri, link.Token); }
+                catch
                 {
-                    decoder.Dispose();
-                    return;
+                    CloseDecoder();
+                    throw;
                 }
-
-                _hasAudio = hasAudio;
-                _decoder = decoder;
-                _metadata = info;
-                _durationSeconds = info.DurationSeconds;
-                _startTimeSeconds = info.StartTimeSeconds;
-                _mediaBaseSeconds = info.StartTimeSeconds;
-                _clockBaseSeconds = _nowSeconds();
-                _decoderEof = false;
-                _endedRaised = false;
-            }
-
-            if (hasAudio)
-            {
-                ring!.Clear(info.StartTimeSeconds);
-            }
-
-            PrimeQueue(linked);
-
-            bool prepared;
-            lock (_lock)
-            {
-                prepared = !_quitRequested && _state == VideoPlaybackState.Preparing;
-                if (prepared)
-                {
-                    TransitionUnlocked(VideoPlaybackState.Ready);
-                }
-            }
-
-            if (prepared)
-            {
-                StartDecodeWorker();
             }
         }
         catch (OperationCanceledException)
@@ -406,6 +363,69 @@ public sealed class VideoPlaybackSession : IDisposable
         {
             Fail(VideoErrorCode.OpenFailed, ex.Message);
         }
+        finally
+        {
+            completion.TrySetResult();
+        }
+    }
+
+    private void OpenAndPrime(string uri, CancellationToken linked)
+    {
+        CloseDecoder();
+
+        VideoPcmRing? ring;
+        lock (_lock)
+        {
+            ring = _audioClockEnabled ? _pcmRing : null;
+        }
+
+        IVideoDecoder decoder = _decoderFactory.Create(ring, ring?.SampleRate ?? 48000, ring?.Channels ?? 2);
+        // Own the decoder before Open so cancellation and failed probes also close it.
+        _decoder = decoder;
+        decoder.Open(uri, linked);
+        linked.ThrowIfCancellationRequested();
+
+        VideoMediaInfo info = decoder.Metadata;
+        bool hasAudio = ring is not null && decoder.HasAudio;
+        lock (_lock)
+        {
+            if (_quitRequested) return;
+
+            _hasAudio = hasAudio;
+            _metadata = info;
+            _durationSeconds = info.DurationSeconds;
+            _startTimeSeconds = info.StartTimeSeconds;
+            _mediaBaseSeconds = info.StartTimeSeconds;
+            _clockBaseSeconds = _nowSeconds();
+            _decoderEof = false;
+            _endedRaised = false;
+        }
+
+        if (hasAudio)
+        {
+            ring!.Clear(info.StartTimeSeconds);
+        }
+
+        PrimeQueue(linked);
+        linked.ThrowIfCancellationRequested();
+
+        bool prepared;
+        lock (_lock)
+        {
+            prepared = !_quitRequested && _state == VideoPlaybackState.Preparing;
+            if (prepared)
+            {
+                if (_queueCount == 0)
+                    throw new VideoException(VideoErrorCode.InvalidData, "Video has no decodable first frame.");
+                _posterPending = true;
+                TransitionUnlocked(VideoPlaybackState.Ready);
+            }
+        }
+
+        if (prepared)
+        {
+            StartDecodeWorker();
+        }
     }
 
     private void SetIdleAfterAbort()
@@ -423,11 +443,9 @@ public sealed class VideoPlaybackSession : IDisposable
     {
         lock (_lock)
         {
+            if (_quitRequested) return;
             _lastError = new VideoException(code, message);
-            if (!_quitRequested)
-            {
-                TransitionUnlocked(VideoPlaybackState.Error);
-            }
+            TransitionUnlocked(VideoPlaybackState.Error);
         }
 
         PlaybackFailed?.Invoke(code, message);
@@ -493,6 +511,7 @@ public sealed class VideoPlaybackSession : IDisposable
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_quitRequested, this);
+            if (_state == VideoPlaybackState.Ready) return;
             _generation++;
             _pendingSeekSeconds = double.NaN;
             _pendingAudioSpeed = float.NaN;
@@ -510,12 +529,14 @@ public sealed class VideoPlaybackSession : IDisposable
                 or VideoPlaybackState.Buffering or VideoPlaybackState.Seeking
                 or VideoPlaybackState.Ended)
             {
+                _posterPending = true;
+                if (_metadata?.CanSeek == true) _pendingSeekSeconds = _startTimeSeconds;
                 TransitionUnlocked(VideoPlaybackState.Ready);
             }
 
             if (_workerRunning)
             {
-                PulseWorkerUnlocked(); // worker notices stopped state and parks
+                PulseWorkerUnlocked(); // refill from the start for the next Play
             }
         }
 
@@ -542,11 +563,13 @@ public sealed class VideoPlaybackSession : IDisposable
             double clamped = Math.Clamp(seconds, 0, Math.Max(0, _durationSeconds - 0.05));
             _generation++;
             _pendingSeekSeconds = clamped;
+            _posterPending = false;
             _endedRaised = false;
             _resumeStateAfterSeek = _state switch
             {
                 VideoPlaybackState.Playing => VideoPlaybackState.Playing,
                 VideoPlaybackState.Ended => VideoPlaybackState.Ready,
+                VideoPlaybackState.Seeking => _resumeStateAfterSeek,
                 _ => _state,
             };
 
@@ -579,7 +602,7 @@ public sealed class VideoPlaybackSession : IDisposable
         bool raiseEnded = false;
         bool loopRequested = false;
         bool consumedFrames = false;
-        var pumpWatch = Stopwatch.StartNew();
+        long pumpStart = Stopwatch.GetTimestamp();
 
         lock (_lock)
         {
@@ -589,13 +612,14 @@ public sealed class VideoPlaybackSession : IDisposable
             }
 
             double target = CurrentMediaTimeUnlocked();
+            if (_state == VideoPlaybackState.Ready && !_posterPending) return;
 
             // Present the newest frame whose PTS is due; older ones are dropped latecomers.
             // Ready presents exactly the poster frame.
             while (_queueCount > 0)
             {
                 PooledVideoFrame head = PeekHeadUnlocked();
-                bool due = _state == VideoPlaybackState.Ready || head.PtsSeconds <= target + FrameLateTolerance;
+                bool due = _posterPending || head.PtsSeconds <= target + FrameLateTolerance;
                 if (!due)
                 {
                     break;
@@ -610,6 +634,13 @@ public sealed class VideoPlaybackSession : IDisposable
                 }
 
                 toPresent = head;
+                // The presented texture is the poster cache. Leave later frames in the ring,
+                // even when Play was requested before the first game-thread pump.
+                if (_posterPending)
+                {
+                    _posterPending = false;
+                    break;
+                }
             }
 
             if (toPresent is null && _queueCount == 0)
@@ -664,7 +695,7 @@ public sealed class VideoPlaybackSession : IDisposable
                 Interlocked.Increment(ref _presentedFrames);
             }
 
-            _lastPumpMs = pumpWatch.Elapsed.TotalMilliseconds;
+            _lastPumpMs = Stopwatch.GetElapsedTime(pumpStart).TotalMilliseconds;
         }
 
         if (loopRequested)
@@ -705,7 +736,7 @@ public sealed class VideoPlaybackSession : IDisposable
     {
         lock (_lock)
         {
-            if (_workerRunning)
+            if (_workerRunning || _quitRequested)
             {
                 return;
             }
@@ -731,6 +762,7 @@ public sealed class VideoPlaybackSession : IDisposable
                 bool hasSeek;
                 bool hasAudioSpeed;
                 CancellationToken token;
+                long generation;
                 lock (_lock)
                 {
                     while (!_quitRequested
@@ -757,20 +789,19 @@ public sealed class VideoPlaybackSession : IDisposable
                     audioSpeed = _pendingAudioSpeed;
                     _pendingAudioSpeed = float.NaN;
 
+                    generation = _generation;
                     token = _sessionCts?.Token ?? new CancellationToken(true);
                 }
 
-                if (hasSeek)
+                lock (_decoderGate)
                 {
-                    PerformSeek(seekTarget, token);
+                    lock (_lock)
+                        if (_quitRequested || _generation != generation || _state == VideoPlaybackState.Preparing)
+                            continue;
+                    if (hasSeek) PerformSeek(seekTarget, token);
+                    if (hasAudioSpeed) _decoder?.SetAudioSpeed(audioSpeed);
+                    FillQueue(token);
                 }
-                else if (hasAudioSpeed)
-                {
-                    // Graph rebuild drops buffered audio; the ring keeps playing through.
-                    _decoder?.SetAudioSpeed(audioSpeed);
-                }
-
-                FillQueue(token);
             }
         }
         catch (OperationCanceledException)
@@ -798,6 +829,7 @@ public sealed class VideoPlaybackSession : IDisposable
     {
         // Seeking is included: the post-seek refill is what completes the seek.
         return (_state == VideoPlaybackState.Playing
+                || _state == VideoPlaybackState.Ready
                 || _state == VideoPlaybackState.Buffering
                 || _state == VideoPlaybackState.Seeking)
             && !_decoderEof
@@ -836,19 +868,6 @@ public sealed class VideoPlaybackSession : IDisposable
     /// </summary>
     private void FillQueue(CancellationToken token)
     {
-        _workerBusy = true;
-        try
-        {
-            FillQueueInner(token);
-        }
-        finally
-        {
-            _workerBusy = false;
-        }
-    }
-
-    private void FillQueueInner(CancellationToken token)
-    {
         IVideoDecoder? decoder = _decoder;
         if (decoder is null)
         {
@@ -858,8 +877,10 @@ public sealed class VideoPlaybackSession : IDisposable
         while (true)
         {
             bool wantFill;
+            long generation;
             lock (_lock)
             {
+                generation = _generation;
                 wantFill = ShouldFillQueueUnlocked()
                     && double.IsNaN(_pendingSeekSeconds)
                     && float.IsNaN(_pendingAudioSpeed);
@@ -872,6 +893,11 @@ public sealed class VideoPlaybackSession : IDisposable
             PooledVideoFrame? frame = decoder.DecodeNextFrame(token, _framePool);
             lock (_lock)
             {
+                if (generation != _generation || _quitRequested)
+                {
+                    frame?.Dispose();
+                    return;
+                }
                 if (frame is null)
                 {
                     _decoderEof = true;
@@ -931,7 +957,8 @@ public sealed class VideoPlaybackSession : IDisposable
             bool want;
             lock (_lock)
             {
-                want = !_quitRequested && !_decoderEof && _queueCount < FrameQueueCapacity;
+                // Ready only needs a poster. The regular decode worker fills the rest in parallel.
+                want = !_quitRequested && !_decoderEof && _queueCount == 0;
             }
 
             if (!want)
@@ -948,7 +975,7 @@ public sealed class VideoPlaybackSession : IDisposable
                     return;
                 }
 
-                if (_queueCount >= FrameQueueCapacity)
+                if (_quitRequested || _state != VideoPlaybackState.Preparing || _queueCount >= FrameQueueCapacity)
                 {
                     frame.Dispose();
                     return;
@@ -1004,6 +1031,7 @@ public sealed class VideoPlaybackSession : IDisposable
     {
         if (_state == VideoPlaybackState.Seeking)
         {
+            _posterPending = _resumeStateAfterSeek == VideoPlaybackState.Ready;
             TransitionUnlocked(_resumeStateAfterSeek);
         }
     }
@@ -1081,23 +1109,35 @@ public sealed class VideoPlaybackSession : IDisposable
             cts?.Dispose();
         }
 
-        // The decoder is disposed by the worker's exit path ownership; give it a
-        // cooperative handshake, then drain anything still queued.
-        for (int spins = 0; spins < 200 && Volatile.Read(ref _workerRunning); spins++)
-        {
-            Thread.Sleep(5);
-        }
-
         PooledVideoFrame[] drained;
         lock (_lock)
         {
             drained = DrainQueueUnlocked();
-            _seekWaiters.Clear();
+            while (_seekWaiters.TryDequeue(out var waiter)) waiter.TrySetCanceled();
         }
 
         ReturnFrames(drained);
-        _decoder?.Dispose();
+        // The last native read may still be unwinding after cancellation. Never close its
+        // decoder concurrently or block scene activation waiting for a network timeout.
+        if (Monitor.TryEnter(_decoderGate))
+        {
+            try { CloseDecoder(); }
+            finally { Monitor.Exit(_decoderGate); }
+        }
+        else
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                lock (_decoderGate) CloseDecoder();
+            });
+        }
+    }
+
+    private void CloseDecoder()
+    {
+        var decoder = _decoder;
         _decoder = null;
+        decoder?.Dispose();
     }
 }
 

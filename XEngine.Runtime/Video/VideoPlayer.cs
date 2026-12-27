@@ -74,26 +74,28 @@ public sealed class VideoPlayer : MonoBehaviour
     private byte[]? _flipBuffer;
     private float[]? _pcmScratch;
     private bool _playRequested;
+    [SerializeIgnore] private int _requestVersion;
     private bool _proceduralBound;
+    private static readonly Profiling.ProfilerMarker s_present = new("Video frame upload");
 
     /// <summary>Imported media asset (when <see cref="Source"/> is Clip).</summary>
     public VideoClip? Clip
     {
         get => _clip;
-        set { _clip = value; if (_source == VideoSource.Clip) InvalidateSource(); }
+        set { if (_clip == value) return; _clip = value; if (_source == VideoSource.Clip) InvalidateSource(); }
     }
 
     /// <summary>Raw media URL/file path (when <see cref="Source"/> is Url).</summary>
     public string Url
     {
         get => _url;
-        set { _url = value ?? string.Empty; if (_source == VideoSource.Url) InvalidateSource(); }
+        set { if (_url == value) return; _url = value ?? string.Empty; if (_source == VideoSource.Url) InvalidateSource(); }
     }
 
     public VideoSource Source
     {
         get => _source;
-        set { _source = value; InvalidateSource(); }
+        set { if (_source == value) return; _source = value; InvalidateSource(); }
     }
 
     public bool PlayOnAwake { get => _playOnAwake; set => _playOnAwake = value; }
@@ -180,21 +182,46 @@ public sealed class VideoPlayer : MonoBehaviour
 
     // ---------------------------------------------------------------- control
 
-    /// <summary>Prepares the current source (opens media, primes queues). Play also prepares.</summary>
-    public XTask PrepareAsync(CancellationToken cancellationToken = default)
+    /// <summary>Open and predecode the source, then cache its first frame on the presentation target.</summary>
+    public async XTask PrepareAsync(CancellationToken cancellationToken = default)
     {
+        if (!TryResolveSourceUri(out string uri)) return;
         VideoPlaybackSession? session = EnsureSession();
-        if (session is null || !TryResolveSourceUri(out string uri))
-        {
-            return XTask.CompletedTask;
-        }
+        if (session == null) return;
+        await session.PrepareAsync(uri, cancellationToken);
+        if (XTaskLoopHelper.IsInitialized) await XTask.SwitchToMainThread();
+        if (_session != session || session.State != VideoPlaybackState.Ready) return;
+        // During staging the outgoing scene may still be using an external render target.
+        if (_playRequested || GameObject?.Scene is not { IsActive: false } ||
+            (_renderMode == VideoRenderMode.TextureOnly && _targetTexture is null))
+            session.Pump();
+        if (_playRequested && _session == session) session.Play();
+    }
 
-        return session.PrepareAsync(uri, cancellationToken);
+    /// <summary>Resolve an imported clip asynchronously, then use the normal decoder and first-frame path.</summary>
+    public async XTask PlayAsync(AssetRef<VideoClip> clip)
+    {
+        int version = ++_requestVersion;
+        try
+        {
+            var ready = await AssetDatabase.LoadAsync(clip);
+            if (version != _requestVersion || IsDisposed || !EnabledInHierarchy) return;
+            Source = VideoSource.Clip;
+            Clip = ready;
+            Play();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (version == _requestVersion && !IsDisposed)
+                OnSessionPlaybackFailed(VideoErrorCode.OpenFailed, ex.Message);
+        }
     }
 
     /// <summary>Starts playback; prepares the session automatically when idle.</summary>
     public void Play()
     {
+        ++_requestVersion;
         VideoPlaybackSession? session = EnsureSession();
         if (session is null)
         {
@@ -207,32 +234,16 @@ public sealed class VideoPlayer : MonoBehaviour
             case VideoPlaybackState.Idle:
             case VideoPlaybackState.Error:
                 session.Stop();
-                _ = PrepareAndPlay();
+                Predecode().Forget();
                 break;
             case VideoPlaybackState.Ready:
+                session.Pump();
                 session.Play();
-                StartProceduralAudio();
                 break;
-        }
-    }
-
-    private async XTaskVoid PrepareAndPlay()
-    {
-        VideoPlaybackSession? session = _session;
-        if (session is null)
-        {
-            return;
-        }
-
-        if (TryResolveSourceUri(out string uri))
-        {
-            await session.PrepareAsync(uri);
-        }
-
-        if (_playRequested && session.State == VideoPlaybackState.Ready)
-        {
-            session.Play();
-            StartProceduralAudio();
+            case VideoPlaybackState.Paused:
+            case VideoPlaybackState.Ended:
+                session.Play();
+                break;
         }
     }
 
@@ -242,8 +253,11 @@ public sealed class VideoPlayer : MonoBehaviour
         StopProceduralAudio();
     }
 
+    internal async XTaskVoid Predecode() => await PrepareAsync();
+
     public void Stop()
     {
+        ++_requestVersion;
         _playRequested = false;
         _session?.Stop();
         StopProceduralAudio();
@@ -272,19 +286,25 @@ public sealed class VideoPlayer : MonoBehaviour
 
     public override void OnDisable()
     {
+        ++_requestVersion;
         _playRequested = false;
-        _session?.Stop();
         ReleaseSession();
     }
 
-    public override void OnDispose()
+    public override void OnDispose() => ReleasePreparedResources();
+
+    internal void ReleasePreparedResources()
     {
         ReleaseSession();
         if (_videoTexture is not null)
         {
+            if (_renderMode == VideoRenderMode.MaterialOverride && _targetRenderer is { IsDisposed: false })
+                _targetRenderer.SetTextureOverride(
+                    string.IsNullOrEmpty(_materialPropertyName) ? "_MainTex" : _materialPropertyName, null);
             _videoTexture.Dispose();
             _videoTexture = null;
         }
+        _flipBuffer = null;
     }
 
     public override void Update()
@@ -330,13 +350,22 @@ public sealed class VideoPlayer : MonoBehaviour
         session.PlaybackEnded += OnSessionEnded;
         session.FramePresented += OnFramePresented;
         session.PlaybackFailed += OnSessionPlaybackFailed;
-        EnsureAudioOutput();
         _session = session;
         return session;
     }
 
-    private void OnSessionPlaybackFailed(VideoErrorCode code, string message) =>
-        PlaybackFailed?.Invoke(code, message);
+    private void OnSessionPlaybackFailed(VideoErrorCode code, string message)
+    {
+        if (XTaskLoopHelper.IsInitialized && Environment.CurrentManagedThreadId != XTaskLoopHelper.MainThreadId)
+        {
+            var session = _session;
+            XTaskLoopHelper.AddContinuation(FrameTiming.Update, () =>
+            {
+                if (_session == session && session != null) PlaybackFailed?.Invoke(code, message);
+            });
+        }
+        else PlaybackFailed?.Invoke(code, message);
+    }
 
     /// <summary>
     /// Binds the exclusive audio output source: the explicitly assigned one, else one on
@@ -441,9 +470,14 @@ public sealed class VideoPlayer : MonoBehaviour
 
     private void OnSessionStateChanged(VideoPlaybackState state)
     {
-        if (state == VideoPlaybackState.Ready && _playRequested)
+        if (XTaskLoopHelper.IsInitialized && Environment.CurrentManagedThreadId != XTaskLoopHelper.MainThreadId)
         {
-            _session?.Play();
+            var session = _session;
+            XTaskLoopHelper.AddContinuation(FrameTiming.Update, () =>
+            {
+                if (_session == session && session != null) OnSessionStateChanged(state);
+            });
+            return;
         }
 
         if (state == VideoPlaybackState.Playing)
@@ -464,6 +498,7 @@ public sealed class VideoPlayer : MonoBehaviour
     /// <summary>Main-thread frame upload: TextureOnly/RenderTexture/MaterialOverride paths.</summary>
     private void OnFramePresented(PooledVideoFrame frame)
     {
+        using var timing = s_present.OnGameThread();
         Texture2D? uploadTarget;
         switch (_renderMode)
         {
@@ -553,20 +588,19 @@ public sealed class VideoPlayer : MonoBehaviour
 
     private void InvalidateSource()
     {
-        if (_session is not null)
-        {
-            _session.Stop();
-        }
+        ++_requestVersion;
+        ReleasePreparedResources();
     }
 
     private void ReleaseSession()
     {
-        StopProceduralAudio();
+        if (_proceduralBound) StopProceduralAudio();
         if (_session is not null)
         {
             _session.StateChanged -= OnSessionStateChanged;
             _session.PlaybackEnded -= OnSessionEnded;
             _session.FramePresented -= OnFramePresented;
+            _session.PlaybackFailed -= OnSessionPlaybackFailed;
             _session.Dispose();
             _session = null;
             _playRequested = false;

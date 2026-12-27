@@ -604,23 +604,14 @@ internal static class IosManagedPlayerSource
                         sceneGuid = expectedSceneGuid;
                     }
 
-                    PlayerSettingsLoader.ApplyAssetConfig(Path.Combine(Application.DataPath, "Content", "Settings"));
                     if (sceneGuid == Guid.Empty)
                     {
                         Debug.LogError("[iOS] No enabled build scene; rendering clear frame.");
                         return;
                     }
 
-                    XEngine.Runtime.Resources.Scene? scene = assetBackend.LoadScene(sceneGuid);
-                    if (scene == null)
-                        Debug.LogError($"[iOS] Failed to load default scene {sceneGuid}.");
-                    else
-                    {
-                        XEngine.Runtime.Resources.Scene.Load(scene);
-                        Debug.Log($"[iOS] Loaded default scene {sceneGuid}.");
-                    }
-
-                    PlayerSettingsLoader.Apply(Path.Combine(Application.DataPath, "Content", "Settings"));
+                    assetBackend.LoadInitialSceneWithSettingsAsync(sceneGuid,
+                        Path.Combine(Application.DataPath, "Content", "Settings"));
                 }
             }
             """;

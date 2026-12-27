@@ -68,11 +68,7 @@ internal sealed class AssetLabelEditSession
         if (!ReferenceEquals(EditorAssetBackend.Instance, db) || root != Project.Current?.AssetsPath)
             throw new IOException("The project changed. Reselect the asset.");
         if (Application.IsPlaying) throw new IOException("Exit Play mode before editing labels.");
-        if (entry.Path.Replace('\\', '/').StartsWith("Packages/", StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Package labels are read-only.");
-        string path = Path.GetFullPath(db.GetEntryAbsolutePath(entry));
-        string prefix = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        if (!Project.Current!.TryGetEditableAssetPath(entry.Path, out string path))
             throw new IOException("Package labels are read-only.");
         if (entry.Guid == Guid.Empty || !ReferenceEquals(db.GetEntry(entry.Guid), entry)
             || !(entry.IsFolder ? Directory.Exists(path) : File.Exists(path)))

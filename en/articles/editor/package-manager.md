@@ -26,10 +26,25 @@ Packages in the list carry explicit states: **Available** (installable), **Insta
 
 ## Details pages
 
-- **Details**: the package description, installed version/latest version, links such as documentation, and the main action button — Available shows **Install**; installed with a newer selected version shows **Update**, otherwise **Change**; removable shows **Remove**; built-in packages or dependencies show the matching badge and no action button.
+- **Details** shows the description, versions, documentation links and available actions. Use **Install** to add a package, **Update** or **Change** to switch versions and **Remove** to uninstall an eligible package. Installed registry, Git and built-in packages also offer **Custom**.
 - **Versions**: the list of all available versions, with the currently installed one marked Installed; selecting another version switches the install target.
 - **Dependencies**: the package's dependency relationships.
 - **Built-in samples**: samples bundled with the package, each with an **Import** button that imports it into `Assets/`.
+
+## Customize an installed package
+
+Select an installed package and click **Custom** to move its contents into `Packages/<name>/` in your project.
+This keeps the installed version and its `.meta` files even when a newer version is available or selected.
+The operation stops if the destination already exists. The editor installation and original Git repository stay unchanged.
+
+Find the package under **Embedded** with the **Custom** label. Click **Show Files** to open its folder and edit the files.
+The manifest now uses `embed:<name>`. Custom packages stay out of **Updates**, have no version switcher and are skipped by CLI updates.
+Commit the package folder together with `Packages/manifest.json` and `Packages/packages-lock.json` to share your changes.
+
+Click **Remove** to open a confirmation dialog. Choose **Cancel** or press Esc to keep the package.
+Confirming removes the project reference and moves the entire folder, including local edits, to `Library/RemovedPackages/`.
+Click the success notification to open the backup folder. Save any files you want to keep before clearing `Library`.
+If the editor loads the package by default, the project resumes using the built-in version.
 
 ## Version resolution rules
 

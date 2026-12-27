@@ -22,6 +22,10 @@ public readonly struct ProfilerMarker
     /// <summary>Open a scope closed by disposing the returned struct (<c>using</c>).</summary>
     [HotPath]
     public ProfilerScope Auto() => ProfilerFrames.Begin(Id);
+
+    internal ProfilerScope OnGameThread() =>
+        Async.XTaskLoopHelper.IsInitialized && Environment.CurrentManagedThreadId == Async.XTaskLoopHelper.MainThreadId
+            ? Auto() : new ProfilerScope(-1);
 }
 
 /// <summary>Live marker scope; <see cref="Dispose"/> stamps the end time.</summary>
@@ -98,6 +102,7 @@ public static class ProfilerFrames
         s_completed = finished;
         s_completedCount = s_count;
         s_completedFrameIndex = s_frameIndex++;
+        FrameStutterDiagnostics.Analyze(s_completedFrameIndex, s_completed.AsSpan(0, s_completedCount));
         s_count = 0;
         s_depth = 0;
     }

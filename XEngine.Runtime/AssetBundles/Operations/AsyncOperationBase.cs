@@ -25,7 +25,7 @@ namespace XEngine.Runtime.AssetBundles;
 /// </summary>
 public abstract partial class AsyncOperationBase : IEnumerator, IComparable<AsyncOperationBase>
 {
-    private EOperationStatus _status = EOperationStatus.None;
+    private volatile EOperationStatus _status = EOperationStatus.None;
     private string? _error;
     private uint _priority;
     private int _executing;
@@ -36,6 +36,7 @@ public abstract partial class AsyncOperationBase : IEnumerator, IComparable<Asyn
 
     /// <summary>Set by the scheduler when the priority changes so it can re-sort its queue.</summary>
     internal bool IsDirty { get; set; }
+    internal bool IsScheduled { get; set; }
 
     /// <summary>True once terminal callbacks and the awaiter Task have been completed.</summary>
     internal bool IsFinalized { get; private set; }
@@ -105,7 +106,7 @@ public abstract partial class AsyncOperationBase : IEnumerator, IComparable<Asyn
                     // MAY override InternalWaitForCompletion for a tighter loop (e.g. a download op that
                     // blocks on its own I/O), but most ops just need the scheduler to keep pumping.
                     try { InternalWaitForCompletion(); }
-                    catch (NotImplementedException) { WaitForCompletionViaScheduler(); }
+                    catch (NotImplementedException) { AsyncOperationSystem.PumpUntilDone(this); }
                 }
                 if (!IsDone)
                 {
@@ -123,14 +124,6 @@ public abstract partial class AsyncOperationBase : IEnumerator, IComparable<Asyn
                 FinalizeOperation();
             }
         }
-    }
-
-    /// <summary>Pump the AsyncOperationSystem until this op completes. Used as the default
-    /// synchronous-wait strategy. Bounded to avoid infinite loops on stuck ops.</summary>
-    private void WaitForCompletionViaScheduler()
-    {
-        for (int i = 0; i < 100000 && !IsDone; i++)
-            AsyncOperationSystem.Update();
     }
 
     // ---- Scheduler entry points (internal) ----

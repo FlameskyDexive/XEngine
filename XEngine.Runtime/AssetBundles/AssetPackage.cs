@@ -113,21 +113,11 @@ public sealed class AssetPackage
     /// loop rather than calling WaitForAsyncComplete on the handle (which would re-enter through
     /// each loader's own sync-wait and can double-finalize). Bounded to avoid infinite loops.</summary>
     public AssetHandle LoadAssetSync<T>(string location) where T : EngineObject
-    {
-        var handle = LoadAssetAsync<T>(location);
-        for (int i = 0; i < 100000 && !handle.IsDone; i++)
-            AsyncOperationSystem.Update();
-        return handle;
-    }
+        => Manager().LoadAssetSync<T>(location);
 
     /// <summary>Resolve the exact asset identity, independent of non-unique display addresses.</summary>
     public AssetHandle LoadAssetSync<T>(Guid guid) where T : EngineObject
-    {
-        var handle = LoadAssetAsync<T>(guid);
-        for (int i = 0; i < 100000 && !handle.IsDone; i++)
-            AsyncOperationSystem.Update();
-        return handle;
-    }
+        => Manager().LoadAssetSync<T>(guid);
 
     public void UnloadUnusedAssets() => Manager().UnloadUnusedAssets();
     public void UnloadAllAssets() => Manager().UnloadAllAssets();
@@ -196,6 +186,8 @@ public sealed class AssetPackage
         _initialized = false;
         _playMode = AssetPlayMode.None;
     }
+
+    internal System.Threading.Tasks.Task<Echo.EchoObject?> ReadSceneAsync(Guid guid) => Manager().ReadSceneAsync(guid);
 
     private AssetManager Manager()
     {

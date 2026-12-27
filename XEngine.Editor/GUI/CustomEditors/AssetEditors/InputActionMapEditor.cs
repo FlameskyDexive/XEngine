@@ -730,7 +730,7 @@ public class InputActionMapEditor : AssetImporterEditor
     private void SaveMap(InputActionMap map, AssetEntry entry)
     {
         if (Project.Current == null) return;
-        string absolutePath = Path.Combine(Project.Current.AssetsPath, entry.Path);
+        if (!Project.Current.TryGetEditableAssetPath(entry.Path, out string absolutePath)) return;
 
         var savedId = map.AssetID;
         map.AssetID = Guid.Empty;

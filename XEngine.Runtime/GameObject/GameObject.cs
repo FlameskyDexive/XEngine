@@ -274,6 +274,18 @@ public class GameObject : EngineObject, ISerializable
     /// <param name="worldPositionStays">If true, the world position of the GameObject is maintained.</param>
     /// <returns>True if the parent was successfully set, false otherwise.</returns>
     public bool SetParent(GameObject NewParent, bool worldPositionStays = true)
+        => SetParentCore(NewParent, worldPositionStays, register: true);
+
+    // Establish hierarchy and transform before adding the instance to a live
+    // scene so OnAddedToScene and OnEnable see the final parent and position.
+    internal void AttachInstance(GameObject? parent, Scene? scene, bool worldSpace)
+    {
+        if (parent != null) SetParentCore(parent, worldSpace, register: false);
+        else HierarchyStateChanged();
+        scene?.Add(this);
+    }
+
+    private bool SetParentCore(GameObject NewParent, bool worldPositionStays, bool register)
     {
         if (NewParent == _parent)
             return true;
@@ -288,7 +300,7 @@ public class GameObject : EngineObject, ISerializable
 
         Scene newScene = (NewParent.IsValid()) ? NewParent.Scene : Scene;
 
-        if (newScene != Scene)
+        if (register && newScene != Scene)
         {
             Scene?.Remove(this);
             newScene?.Add(this);
@@ -1308,7 +1320,21 @@ public class GameObject : EngineObject, ISerializable
     /// identities afterwards (prefab instantiation trades them for fresh ones while recording the
     /// pairing; the editor's asset round-trips need the file's ids to survive a load-modify-save).
     /// </summary>
+    [field: ThreadStatic]
     internal static bool PreservingIdentifiers { get; private set; }
+
+    // Each incremental step gets its own scope. Never keep the switch set over
+    // a frame boundary or leak it into unrelated prefab/scene loads.
+    internal readonly struct IdentifierScope : IDisposable
+    {
+        private readonly bool _previous;
+        public IdentifierScope(bool preserve)
+        {
+            _previous = PreservingIdentifiers;
+            PreservingIdentifiers = preserve;
+        }
+        public void Dispose() => PreservingIdentifiers = _previous;
+    }
 
     /// <summary>
     /// Deserialize a GameObject tree with the identifiers the data carries, rather than the fresh
@@ -1317,9 +1343,8 @@ public class GameObject : EngineObject, ISerializable
     /// </summary>
     internal static GameObject? DeserializePreservingIdentifiers(EchoObject data, SerializationContext? context = null)
     {
-        PreservingIdentifiers = true;
-        try { return Serializer.Deserialize(data, typeof(GameObject), context ?? new SerializationContext()) as GameObject; }
-        finally { PreservingIdentifiers = false; }
+        using var scope = new IdentifierScope(true);
+        return Serializer.Deserialize(data, typeof(GameObject), context ?? new SerializationContext()) as GameObject;
     }
 
     /// <summary>
@@ -1371,7 +1396,7 @@ public class GameObject : EngineObject, ISerializable
         _transform.GameObject = this;
 
         EchoObject comps = value["Components"];
-        _components = [];
+        _components = new(comps?.List?.Count ?? 0);
         // comps is null when this echo is a bare $id reference stub (an unresolved forward reference);
         // guard so such an object degrades to an empty GameObject instead of NREing out of the whole scene.
         foreach (EchoObject compTag in comps?.List ?? [])
@@ -1381,8 +1406,10 @@ public class GameObject : EngineObject, ISerializable
             // If the type is missing or string null/whitespace something is wrong, so just let the Deserializer handle it, maybe it knows what to do
             if (typeProperty != null && !string.IsNullOrWhiteSpace(typeProperty.StringValue))
             {
-                // Look for Monobehaviour Type
-                Type oType = RuntimeUtils.FindType(typeProperty.StringValue);
+                // Reuse the serializer's cached type resolution across repeated component
+                // definitions. Keep the legacy fallback for older component names.
+                Type? oType = TypeNameRegistry.ResolveFullTypeName(typeProperty.StringValue)
+                    ?? RuntimeUtils.FindType(typeProperty.StringValue);
                 if (oType == null)
                 {
                     Debug.LogWarning("Missing Monobehaviour Type: " + typeProperty.StringValue + " On " + Name);
@@ -1437,13 +1464,21 @@ public class GameObject : EngineObject, ISerializable
         // cyclic reference) into broken forward refs.
         EchoObject children = value["Children"];
         Children = [];
-        foreach (EchoObject childTag in children?.List ?? [])
+        if (ctx is HierarchyReadContext { DeferUntilGraphComplete: true } staged)
         {
-            GameObject? child = Serializer.Deserialize<GameObject>(childTag, ctx);
-            if (child.IsNotValid()) continue;
-            child._parent = this;
-            Children.Add(child);
+            staged.QueueChildren(this, children);
+            return;
         }
+        foreach (EchoObject childTag in children?.List ?? [])
+            DeserializeChild(childTag, ctx);
+    }
+
+    internal void DeserializeChild(EchoObject childTag, SerializationContext ctx)
+    {
+        GameObject? child = Serializer.Deserialize<GameObject>(childTag, ctx);
+        if (child.IsNotValid()) return;
+        child._parent = this;
+        Children.Add(child);
     }
 
     /// <summary>

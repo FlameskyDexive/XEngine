@@ -275,30 +275,18 @@ public sealed class AssetBundle : IDisposable
     /// loader thread, which needs that same lock to serve the requested asset (AB-BA). The payload
     /// is already a private byte buffer, so parsing it needs no lock.
     /// </remarks>
-    private EngineObject? GetCachedOrLoad(Guid guid, Type type)
+    internal EngineObject? GetCachedOrLoad(Guid guid, Type type, EchoObject? prepared = null)
     {
-        ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        if (_unloaded) throw new InvalidOperationException("AssetBundle has been unloaded; cannot load assets.");
-
-        EchoObject? echo;
         lock (_lock)
         {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            if (_unloaded) throw new InvalidOperationException("AssetBundle has been unloaded; cannot load assets.");
             if (_loadedObjects.TryGetValue(guid, out var cached) && cached != null && !cached.IsDisposed)
                 return type.IsInstanceOfType(cached) ? cached : null;
-
-            if (!_entriesByGuid.TryGetValue(guid, out var entry)) return null;
-
-            byte[]? payload = ReadPayload(entry);
-            if (payload == null) return null;
-
-            using var ms = new MemoryStream(payload, writable: false);
-            using var br = new BinaryReader(ms);
-            echo = EchoObject.ReadFromBinary(br);
         }
 
+        EchoObject? echo = prepared ?? ReadAssetData(guid);
         if (echo == null) return null;
-        try { System.IO.File.AppendAllText("F:/Git/XEngine/Build/trace-load.log",
-            System.DateTime.Now.ToString("HH:mm:ss.fff") + $" [TraceBundle] deserialize {guid} ({type.Name}) tid={Environment.CurrentManagedThreadId}" + System.Environment.NewLine); } catch { }
 
         // Deserialization may re-enter this bundle (asset graph) and may block-load other assets;
         // both are safe only once the bundle lock has been released.
@@ -314,6 +302,24 @@ public sealed class AssetBundle : IDisposable
             _loadedObjects[guid] = engineObj;
         }
         return type.IsInstanceOfType(engineObj) ? engineObj : null;
+    }
+
+    // Only stream access needs the lock. The graph has no live engine objects and
+    // can be parsed independently while other bundles are still being verified.
+    internal EchoObject? ReadAssetData(Guid guid, bool skipCached = false)
+    {
+        byte[]? payload;
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            if (_unloaded || !_entriesByGuid.TryGetValue(guid, out var entry)) return null;
+            if (skipCached && _loadedObjects.TryGetValue(guid, out var cached) && cached != null && !cached.IsDisposed)
+                return null;
+            payload = ReadPayload(entry);
+        }
+        if (payload == null) return null;
+        using var br = new BinaryReader(new MemoryStream(payload, writable: false));
+        return EchoObject.ReadFromBinary(br);
     }
 
     /// <summary>Read one entry's raw decompressed payload bytes.</summary>

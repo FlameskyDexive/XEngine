@@ -283,9 +283,7 @@ public static class MaterialEditorGUI
         {
             if (!ReferenceEquals(db!.GetLoadedAsset(material.AssetID), material))
                 throw new IOException("The material instance was replaced. Reload the material.");
-            string absolutePath = Path.GetFullPath(db.GetEntryAbsolutePath(entry));
-            string prefix = Path.GetFullPath(Project.Current.AssetsPath).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            if (!absolutePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            if (!Project.Current!.TryGetEditableAssetPath(entry.Path, out string absolutePath)
                 || !string.Equals(Path.GetExtension(absolutePath), ".mat", StringComparison.OrdinalIgnoreCase)
                 || !File.Exists(absolutePath)) throw new IOException("The material source is unavailable.");
             var meta = MetaFile.Read(absolutePath + ".meta");

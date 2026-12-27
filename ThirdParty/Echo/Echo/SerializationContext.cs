@@ -54,13 +54,17 @@ public class SerializationContext
     /// </summary>
     public void Defer(Action action) => (_deferredActions ??= new()).Add(action);
 
+    /// <summary>When one graph is decoded over several calls, let its owner call
+    /// <see cref="RunDeferredActions"/> once all reference definitions have arrived.</summary>
+    public bool DeferUntilGraphComplete { get; set; }
+
     // Called by the deserializer around every call so deferred actions can fire once the OUTERMOST call
     // (whichever overload, whatever context) unwinds - not per nested field, and not re-entrantly while
     // deferred actions are themselves deserializing.
     internal void EnterDeserialize() => _deserializeDepth++;
     internal void ExitDeserialize()
     {
-        if (--_deserializeDepth == 0)
+        if (--_deserializeDepth == 0 && !DeferUntilGraphComplete)
             RunDeferredActions();
     }
 

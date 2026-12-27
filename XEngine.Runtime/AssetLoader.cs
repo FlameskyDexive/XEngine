@@ -9,16 +9,16 @@ using System.Threading;
 namespace XEngine.Runtime;
 
 /// <summary>
-/// Deserializes assets off the main/render thread on desktop (one dedicated background thread),
+/// Deserializes assets off the main/render thread on desktop,
 /// so a scene can appear immediately while its meshes/textures stream in.
 ///
 /// <para>On WASM there is no worker thread (<c>WasmEnableThreads=false</c>). Requests stay in the
 /// same queues and <see cref="Tick"/> drains them with a per-frame time budget. Blocking wait on
 /// the rAF thread is forbidden.</para>
 ///
-/// <para>Requests are de-duplicated and split into a High-priority queue (blocking
-/// <see cref="AssetRef{T}.EnsureLoaded"/> calls) drained before the Normal queue
-/// (fire-and-forget <see cref="AssetRef{T}.Res"/> resolves).</para>
+/// <para>One shared set de-duplicates blocking, awaited and speculative loads. On backends
+/// that support concurrent reads, a second worker handles new awaited requests so a long
+/// texture decode cannot block a newly requested clip or a small data file.</para>
 ///
 /// <para>The actual deserialize runs via <see cref="AssetDatabase.Get"/>. GPU resources created
 /// during load are safe because <c>Graphics.Submit</c> is thread-safe and the render thread drains
@@ -27,10 +27,41 @@ namespace XEngine.Runtime;
 public static class AssetLoader
 {
     internal const int DefaultFrameBudgetMilliseconds = 4;
+    private static readonly Profiling.ProfilerMarker s_blockingLoad = new("Blocking asset load");
 
     private static readonly object _lock = new();
     private static readonly Queue<Guid> _high = new();
-    private static readonly Queue<Guid> _normal = new();
+    private static readonly Queue<Guid> _awaited = new();
+    private static readonly LinkedList<Guid> _normal = new();
+    private static readonly Queue<(AssetBackendBase Backend, Guid Id)> _dependencies = new();
+    private static readonly HashSet<Guid> _prefetched = new();
+
+    internal static void Prefetch(Guid id)
+    {
+        if (!AssetLoadingConfig.AsyncEnabled || !AssetLoadingConfig.PreloadDependencies ||
+            AssetDatabase.Current is not { } backend || backend.GetCached(id) != null) return;
+        lock (_lock)
+        {
+            if (_dependencies.Count < 4096 && !_queued.Contains(id) && _prefetched.Add(id))
+                _dependencies.Enqueue((backend, id));
+        }
+    }
+
+    private static void AdmitDependencies()
+    {
+        int limit = AssetLoadingConfig.DependencyRequestsPerFrame;
+        for (int i = 0; i < limit; i++)
+        {
+            (AssetBackendBase Backend, Guid Id) next;
+            lock (_lock)
+            {
+                if (_normal.Count >= limit || !_dependencies.TryDequeue(out next)) break;
+                _prefetched.Remove(next.Id);
+            }
+            if (AssetLoadingConfig.AsyncEnabled && AssetLoadingConfig.PreloadDependencies &&
+                AssetDatabase.Current == next.Backend) Request(next.Id);
+        }
+    }
 
     // Ids currently queued or in-flight (dedup so an asset is only loaded once at a time).
     private static readonly HashSet<Guid> _queued = new();
@@ -44,6 +75,9 @@ public static class AssetLoader
 
     private static readonly object _startLock = new();
     private static Thread? _thread;
+    private static Thread? _demandThread;
+    private static readonly Queue<Guid> _demand = new();
+    private static readonly SemaphoreSlim _demandSignal = new(0);
     private static volatile bool _running;
 
     // True only on the loader thread itself. Lets LoadBlocking detect a re-entrant blocking
@@ -54,6 +88,8 @@ public static class AssetLoader
 
 
 
+    [ThreadStatic] internal static bool IsStreaming;
+
     internal static bool UsesBackgroundThread =>
 #if XENGINE_WEB
         false;
@@ -61,16 +97,25 @@ public static class AssetLoader
         true;
 #endif
 
+    internal static bool IsPending(Guid id)
+    {
+        lock (_lock) return _queued.Contains(id);
+    }
+
     /// <summary>Queue a non-blocking background load. No-op if already cached/queued/in-flight.</summary>
-    public static void Request(Guid id)
+    public static void Request(Guid id) => Request(id, awaited: false);
+
+    // Explicitly awaited assets must drain before speculative dependencies. They still
+    // stream (including deferred GPU uploads), unlike requests from LoadBlocking.
+    internal static void Request(Guid id, bool awaited)
     {
         if (id == Guid.Empty) return;
         if (AssetDatabase.GetCached(id) != null) return;
-        if (!TryEnqueue(id, high: false))
-            return;
+        bool parallel = UsesBackgroundThread && awaited && AssetDatabase.Current?.CanStreamConcurrently == true;
+        if (!TryEnqueue(id, awaited, parallel)) return;
 #if !XENGINE_WEB
-        EnsureStarted();
-        _signal.Release();
+        EnsureStarted(parallel);
+        (parallel ? _demandSignal : _signal).Release();
 #endif
     }
 
@@ -80,6 +125,14 @@ public static class AssetLoader
     /// On WASM this loads inline on the calling (rAF) thread — a <c>Wait</c> would freeze the frame.
     /// </summary>
     public static EngineObject? LoadBlocking(Guid id)
+    {
+        using var timing = s_blockingLoad.OnGameThread();
+        var asset = ResolveBlocking(id);
+        if (asset is Resources.Texture2D texture) texture.CompleteUpload();
+        return asset;
+    }
+
+    private static EngineObject? ResolveBlocking(Guid id)
     {
         if (id == Guid.Empty) return null;
 
@@ -94,11 +147,9 @@ public static class AssetLoader
         if (_isLoaderThread)
             return AssetDatabase.Get(id);
 
-        // Re-entrant while holding a backend load lock (a deserialize side effect asked to block
-        // on a dependency, e.g. a component resolving its AssetRef during Scene.OnAfterDeserialize):
-        // load inline here too. The background loader would need that same backend lock to drain
-        // the request and would deadlock against this waiter.
-        if (AssetBackendBase.LoadLockHeldByCurrentThread)
+        // Resolve nested dependencies inline so the backend can detect cycles even
+        // when the loader thread is already waiting for this asset.
+        if (AssetBackendBase.IsResolvingAsset)
             return AssetDatabase.Get(id);
 
         EnsureStarted();
@@ -130,11 +181,12 @@ public static class AssetLoader
     }
 
     /// <summary>
-    /// Drain queued loads. Desktop: no-op (the background thread owns the queue). WASM: process
-    /// high then normal until the millisecond budget is exhausted, then return to rAF.
+    /// Admit a bounded set of dependencies to the worker queue. WASM also drains queued
+    /// loads here until the millisecond budget is exhausted.
     /// </summary>
     public static void Tick(int budgetMilliseconds = DefaultFrameBudgetMilliseconds)
     {
+        AdmitDependencies();
 #if XENGINE_WEB
         Drain(budgetMilliseconds);
 #else
@@ -143,34 +195,40 @@ public static class AssetLoader
     }
 
 #if !XENGINE_WEB
-    private static void EnsureStarted()
+    private static void EnsureStarted(bool parallel = false)
     {
-        if (_running) return;
+        if (_running && (parallel ? _demandThread : _thread) != null) return;
         lock (_startLock)
         {
-            if (_running) return;
+            ref Thread? worker = ref (parallel ? ref _demandThread : ref _thread);
+            if (worker != null) return;
             _running = true;
-            _thread = new Thread(Loop)
+            worker = new Thread(() => Loop(parallel))
             {
                 IsBackground = true,
-                Name = "XEngine Asset Loader",
+                Name = parallel ? "XEngine Awaited Assets" : "XEngine Asset Loader",
             };
-            _thread.Start();
+            worker.Start();
         }
     }
 
-    private static void Loop()
+    private static void Loop(bool parallel)
     {
         _isLoaderThread = true;
+        var signal = parallel ? _demandSignal : _signal;
         while (_running)
         {
-            _signal.Wait();
+            signal.Wait();
             if (!_running) break;
-
-            if (!TryDequeue(out Guid id))
-                continue;
-
-            LoadNow(id);
+            if (parallel)
+            {
+                Guid id;
+                lock (_lock)
+                    if (!_demand.TryDequeue(out id)) continue;
+                LoadNow(id, stream: true);
+            }
+            else if (TryDequeue(out Guid next, out bool stream))
+                LoadNow(next, stream);
         }
     }
 #endif
@@ -181,39 +239,56 @@ public static class AssetLoader
         int budget = Math.Max(0, budgetMilliseconds);
         long start = Stopwatch.GetTimestamp();
         long budgetTicks = budget <= 0 ? 0 : budget * Stopwatch.Frequency / 1000L;
-        while (TryDequeue(out Guid id))
+        while (TryDequeue(out Guid id, out bool stream))
         {
-            LoadNow(id);
+            LoadNow(id, stream);
             if (budgetTicks == 0 || Stopwatch.GetTimestamp() - start >= budgetTicks)
                 break;
         }
     }
 #endif
 
-    private static bool TryEnqueue(Guid id, bool high)
+    private static bool TryEnqueue(Guid id, bool awaited, bool parallel)
     {
         lock (_lock)
         {
             if (!_queued.Add(id))
+            {
+                // Move the existing work item, preserving its single semaphore permit.
+                // Already in-flight requests stay owned by the worker.
+                if (awaited && _normal.Find(id) is { } node)
+                {
+                    _normal.Remove(node);
+                    _awaited.Enqueue(id);
+                }
                 return false;
-            if (high)
-                _high.Enqueue(id);
+            }
+#if !XENGINE_WEB
+            if (parallel) _demand.Enqueue(id);
             else
-                _normal.Enqueue(id);
+#endif
+            if (awaited) _awaited.Enqueue(id);
+            else _normal.AddLast(id);
             return true;
         }
     }
 
-    private static bool TryDequeue(out Guid id)
+    private static bool TryDequeue(out Guid id, out bool stream)
     {
         lock (_lock)
         {
             while (true)
             {
-                if (_high.Count > 0)
+                stream = _high.Count == 0;
+                if (!stream)
                     id = _high.Dequeue();
-                else if (_normal.Count > 0)
-                    id = _normal.Dequeue();
+                else if (_awaited.Count > 0)
+                    id = _awaited.Dequeue();
+                else if (_normal.First is { } first)
+                {
+                    id = first.Value;
+                    _normal.RemoveFirst();
+                }
                 else
                 {
                     id = Guid.Empty;
@@ -235,11 +310,14 @@ public static class AssetLoader
         }
     }
 
-    private static EngineObject? LoadNow(Guid id)
+    private static EngineObject? LoadNow(Guid id, bool stream = false)
     {
         EngineObject? result = null;
+        bool previous = IsStreaming;
+        IsStreaming = stream;
         try { result = AssetDatabase.Get(id); }
         catch (Exception ex) { Debug.LogError($"[AssetLoader] Failed to load asset {id}: {ex}"); }
+        finally { IsStreaming = previous; }
 
         lock (_lock)
         {
@@ -258,23 +336,32 @@ public static class AssetLoader
     /// <summary>Stop the loader thread (desktop) and release any blocked callers. Called at shutdown.</summary>
     public static void Stop()
     {
+        Resources.SceneLoadOperation.CancelPending();
+        AsyncInstantiateOperation.CancelAll();
 #if !XENGINE_WEB
         if (_running)
         {
             _running = false;
-            _signal.Release();
-            var t = _thread;
-            _thread = null;
-            try { t?.Join(2000); } catch { }
+            if (_thread != null) _signal.Release();
+            if (_demandThread != null) _demandSignal.Release();
+            _thread?.Join(2000);
+            _demandThread?.Join(2000);
+            _thread = _demandThread = null;
         }
 #endif
 
+        Resources.TextureUpload.Clear();
+        Resources.ShaderWarmup.Clear();
         lock (_lock)
         {
             _high.Clear();
+            _awaited.Clear();
             _normal.Clear();
+            _dependencies.Clear();
+            _prefetched.Clear();
             _queued.Clear();
 #if !XENGINE_WEB
+            _demand.Clear();
             foreach (var ev in _waiters.Values) ev.Set();
             _waiters.Clear();
 #endif

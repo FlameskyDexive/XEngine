@@ -124,7 +124,7 @@ public class AnimatorControllerAssetEditor : AssetImporterEditor
             return;
         }
 
-        bool readOnly = Application.IsPlaying || ProjectPanel.IsPackagesTreePath(entry.Path);
+        bool readOnly = Application.IsPlaying || ProjectPanel.IsReadOnlyPackageAsset(entry.Path);
         Origami.Button(paper, $"{id}_open", Loc.Get("controller.open"),
             () => AnimationAssetEditorUtil.OpenAnimatorWindow(controller)).Show();
 

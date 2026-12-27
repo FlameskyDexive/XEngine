@@ -627,18 +627,14 @@ internal static class HarmonyOSManagedPlayerSource
                         AssetDatabase.Current = _assetBackend;
                         GameResources.Initialize(_assetBackend.ResourcesMap);
                         string settingsDirectory = Path.Combine(Application.DataPath, "Settings");
-                        PlayerSettingsLoader.ApplyAssetConfig(settingsDirectory);
 
                         Guid sceneGuid = _assetBackend.DefaultSceneGuid;
                         if (_expectedSceneGuid != Guid.Empty && sceneGuid != _expectedSceneGuid)
                             sceneGuid = _expectedSceneGuid;
                         if (sceneGuid != Guid.Empty)
                         {
-                            XEngine.Runtime.Resources.Scene? scene = _assetBackend.LoadScene(sceneGuid);
-                            if (scene != null)
-                                XEngine.Runtime.Resources.Scene.Load(scene);
-                            else
-                                XEngine.Runtime.Debug.LogError("[HarmonyOS] Default scene could not be loaded.");
+                            _assetBackend.LoadInitialSceneWithSettingsAsync(sceneGuid, settingsDirectory);
+                            return;
                         }
                         PlayerSettingsLoader.Apply(settingsDirectory);
                     }

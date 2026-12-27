@@ -83,7 +83,9 @@ internal sealed class BundleLoader : AsyncOperationBase
 
         // unloadAllLoadedObjects = true: by the time the manager destroys a loader, the asset handles
         // have already been released, so any residual loaded objects should go with the bundle.
-        BundleHandle?.UnloadBundle(unloadAllLoadedObjects: true);
+        if (_loadOp is { IsDone: false }) _loadOp.AbortOperation();
+        (BundleHandle ?? _loadOp?.Result)?.UnloadBundle(unloadAllLoadedObjects: true);
+        _loadOp = null;
         BundleHandle = null;
     }
 
@@ -101,7 +103,7 @@ internal sealed class BundleLoader : AsyncOperationBase
         if (_steps == ESteps.CheckConcurrency)
         {
             // During sync wait, skip the concurrency throttle so the op completes this frame.
-            if (!IsWaitForCompletion && _manager.IsBundleLoadingBusy()) return;
+            if (!_manager.TryBeginBundleLoad(IsWaitForCompletion)) return;
             _steps = ESteps.LoadBundleFile;
         }
 
@@ -109,8 +111,8 @@ internal sealed class BundleLoader : AsyncOperationBase
         {
             if (_loadOp == null)
             {
-                _manager.IncrementBundleLoadingCounter();
-                _loadOp = _bundleHandleFactory(this);
+                try { _loadOp = _bundleHandleFactory(this); }
+                catch { _manager.DecrementBundleLoadingCounter(); throw; }
                 if (_loadOp == null)
                 {
                     _steps = ESteps.Done;

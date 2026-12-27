@@ -40,6 +40,7 @@ public partial class ProjectPanel
             for (int i = 0; i < packages.Count; i++)
             {
                 var package = packages[i];
+                if (package.Source == PackageSource.Embed) continue;
                 if (package.AlwaysHiddenInProject) _alwaysHiddenPackages.Add(package.Name);
                 else if (package.HideInEditor) _optionalHiddenPackages.Add(package.Name);
             }

@@ -100,6 +100,13 @@ public sealed class StorageHost
             Result = _inner.Result;
             SetResult();
         }
+
+        protected override void InternalDispose()
+        {
+            if (Result != null) return;
+            if (!_inner.IsDone) _inner.AbortOperation();
+            _inner.Result?.UnloadBundle(unloadAllLoadedObjects: true);
+        }
     }
 }
 

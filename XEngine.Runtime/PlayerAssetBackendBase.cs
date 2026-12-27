@@ -21,5 +21,42 @@ public abstract class PlayerAssetBackendBase : AssetBackendBase, IDisposable
 
     public abstract Scene? LoadScene(Guid sceneGuid);
 
+    /// <summary>Start the player without blocking its frame loop. The platform
+    /// callback runs after activation or failure, e.g. to dismiss a splash screen.</summary>
+    public void LoadInitialSceneAsync(Guid sceneGuid, Action? onFinished = null)
+        => StartInitialScene(sceneGuid, onFinished, null);
+
+    /// <summary>Interleave startup settings with background scene I/O.</summary>
+    public void LoadInitialSceneWithSettingsAsync(Guid sceneGuid, string settingsDirectory)
+        => StartInitialScene(sceneGuid, null, settingsDirectory);
+
+    private void StartInitialScene(Guid sceneGuid, Action? onFinished, string? settingsDirectory)
+    {
+        if (AssetDatabase.Current != this)
+            throw new InvalidOperationException("Install the player backend before starting a scene.");
+        if (sceneGuid == Guid.Empty)
+        {
+            Debug.LogError("No default scene configured.");
+            onFinished?.Invoke();
+            return;
+        }
+        if (settingsDirectory != null) PlayerSettingsLoader.ApplyAssetConfig(settingsDirectory);
+        var load = Scene.LoadSceneAsync(sceneGuid);
+        load.IsInitialPlayerScene = true;
+        if (settingsDirectory != null) load.StartupSteps = PlayerSettingsLoader.PrepareStartup(settingsDirectory);
+        var awaiter = load.GetAwaiter();
+        awaiter.OnCompleted(() =>
+        {
+            try
+            {
+                awaiter.GetResult();
+                Debug.Log($"Loaded default scene {sceneGuid}.");
+            }
+            catch (OperationCanceledException) when (load.IsCanceled) { }
+            catch (Exception ex) { Debug.LogError($"Failed to load default scene {sceneGuid}: {ex}"); }
+            finally { onFinished?.Invoke(); }
+        });
+    }
+
     public abstract void Dispose();
 }

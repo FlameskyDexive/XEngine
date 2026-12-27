@@ -154,7 +154,7 @@ public static class PrefabEditingMode
 
         if (EditingPrefabPath != null && Project.Current != null)
         {
-            string absolutePath = Path.Combine(Project.Current.AssetsPath, EditingPrefabPath);
+            if (!Project.Current.TryGetEditableAssetPath(EditingPrefabPath, out string absolutePath)) return false;
             File.WriteAllText(absolutePath, echo.WriteToString());
             EditorAssetBackend.Instance?.Reimport(EditingPrefabGuid);
 

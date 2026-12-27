@@ -77,8 +77,12 @@ public readonly struct BundleHash : IEquatable<BundleHash>, IComparable<BundleHa
     }
 
     /// <summary>Hash from the stream's current position to its end without retaining its contents.</summary>
-    public static BundleHash Compute(Stream stream)
+    public static BundleHash Compute(Stream stream) => Compute(stream, false, out _);
+
+    // Validate both manifest fields in one pass over the stream, including short reads.
+    internal static BundleHash Compute(Stream stream, bool includeCrc, out uint fileCrc)
     {
+        uint crc = Crc32Algorithm.InitialValue;
         const ulong fnvOffset = 0xcbf29ce484222325UL;
         const ulong fnvPrime = 0x100000001b3UL;
         const ulong highSeed = 0x9e3779b97f4a7c15UL;
@@ -91,6 +95,7 @@ public readonly struct BundleHash : IEquatable<BundleHash>, IComparable<BundleHa
         int read;
         while ((read = stream.Read(buffer)) > 0)
         {
+            if (includeCrc) crc = Crc32Algorithm.Append(crc, buffer[..read]);
             for (int i = 0; i < read; i++)
             {
                 byte b = buffer[i];
@@ -98,6 +103,7 @@ public readonly struct BundleHash : IEquatable<BundleHash>, IComparable<BundleHa
                 high = (high ^ (b + highXorSalt)) * (fnvPrime + highPrimeDelta);
             }
         }
+        fileCrc = ~crc;
         return new BundleHash(low, high);
     }
 

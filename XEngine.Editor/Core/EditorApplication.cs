@@ -162,6 +162,7 @@ public partial class EditorApplication : Game
 
     // Play mode state
     private Echo.EchoObject? _savedEditorScene;
+    private Runtime.Resources.SceneLoadOperation? _playLoad;
     private bool _isUnloadingPlayScene;
     private readonly EditorPlayViewState _playViewState = new();
     private TimeData? _savedEditorTime;
@@ -794,8 +795,8 @@ public partial class EditorApplication : Game
             }
         }
 
-        // Ensure a scene always exists
-        if (Project.Current != null && Runtime.Resources.Scene.Current == null)
+        // During play startup the replacement scene is still under construction.
+        if (Project.Current != null && _playLoad == null && Runtime.Resources.Scene.Current == null)
             EditorSceneManager.EnsureSceneLoaded();
 
         // Editor backdrop (behind the translucent glass panels) shared with the launcher.
@@ -3152,24 +3153,9 @@ public partial class EditorApplication : Game
         // Unload the editor scene
         Runtime.Resources.Scene.Unload();
 
-        // Deserialize a fresh play copy
-        var playCtx = Importers.ImportHelper.CreateTrackingContext();
         if (_bundleSimulation != null)
             EditorAssetBackend.Instance?.ReleaseUnpinnedSceneCache();
         _bundleSimulation?.Activate();
-        var playScene = _bundleSimulation != null
-            ? _bundleSimulation.Backend.LoadScene(playSceneGuid)
-            : Echo.Serializer.Deserialize<Runtime.Resources.Scene>(_savedEditorScene, playCtx);
-        if (playScene == null)
-        {
-            _bundleSimulation?.Dispose();
-            _bundleSimulation = null;
-            var recovery = Echo.Serializer.Deserialize<Runtime.Resources.Scene>(_savedEditorScene, playCtx);
-            if (recovery != null) Runtime.Resources.Scene.Load(recovery);
-            Runtime.Debug.LogError("Failed to deserialize play scene.");
-            return;
-        }
-        Runtime.Debug.Log($"[PlayInit] deserialize done at {playSw.ElapsedMilliseconds}ms");
 
         // "Clear on Play" wipes the previous run's logs before any new ones arrive.
         ConsolePanel.OnEnterPlayMode();
@@ -3192,27 +3178,35 @@ public partial class EditorApplication : Game
         // Push play-mode input handler (only forwards input when Game View focused)
         Input.PushHandler(new GameViewInputHandler(Input.Current));
 
-        // Load with full lifecycle (Enable -> OnEnable/Start will fire)
-        Runtime.Debug.Log($"[PlayInit] pre-Scene.Load at {playSw.ElapsedMilliseconds}ms");
-        if (_bundleSimulation == null)
-            EditorAssetBackend.Instance?.PrepareSceneAnimationAssets(playScene);
-        Runtime.Resources.Scene.Load(playScene);
-        Runtime.Debug.Log($"[PlayInit] Scene.Load done at {playSw.ElapsedMilliseconds}ms");
         Undo.Clear();
-
-        // The serialization above burned real seconds inside this same window tick; drop them so
-        // gameplay's first frame runs at a sane DeltaTime instead of teleporting everything.
         ResetDeltaClock();
-
-        // Apply physics settings to the new scene
-        try { EditorRegistries.GetSettings<PhysicsSettings>().Apply(); } catch { }
-
-        // Preserve an existing manual maximum. Otherwise apply the selected Game view's
-        // per-window play-focus preference; capture sessions request one view to stay visible.
+        // Capture the focus preference now. Agent play requests only set _agentPlay
+        // during this call and the operation completes on a later frame.
         _playViewState.ApplyForGameViews(_workspace, GameViewPanel.CaptureRequested || _agentPlay);
         EditorAudio.Apply();
 
-        Runtime.Debug.Log("Entered play mode.");
+        var operation = _playLoad = _bundleSimulation != null
+            ? Runtime.Resources.Scene.LoadSceneAsync(playSceneGuid)
+            : Runtime.Resources.SceneLoadOperation.Start(playSceneGuid, _savedEditorScene);
+        if (_bundleSimulation == null)
+            operation.BeforeActivation += staged => EditorAssetBackend.Instance?.PrepareSceneAnimationAssets(staged);
+        operation.completed += result =>
+        {
+            _playLoad = null;
+            // A stop request unloads the pending operation and restores the snapshot itself.
+            if (result.IsCanceled || !Application.IsPlaying) return;
+            if (result.Error != null)
+            {
+                Runtime.Debug.LogError($"Failed to load play scene: {result.Error}");
+                ExitPlayMode();
+                return;
+            }
+            ResetFixedTimeAccumulator();
+            ResetDeltaClock();
+            try { EditorRegistries.GetSettings<PhysicsSettings>().Apply(); } catch { }
+            Runtime.Debug.Log($"[PlayInit] Scene.Load done at {playSw.ElapsedMilliseconds}ms");
+            Runtime.Debug.Log("Entered play mode.");
+        };
     }
 
     /// <summary>★ Layer 2 (B3-cont): made public for the <c>runtime_playmode</c> MCP tool.</summary>

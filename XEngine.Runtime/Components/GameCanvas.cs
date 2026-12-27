@@ -306,7 +306,7 @@ public class GameCanvas : MonoBehaviour
     public override void OnRemovedFromScene() => CanvasRegistry.Unregister(this);
 
     /// <summary>
-    /// Drops baked UI meshes after a GPU device loss so the next <see cref="RebuildIfDirty"/>
+    /// Drops baked UI meshes after a GPU device loss so the next <see cref="RebuildIfDirty()"/>
     /// uploads geometry to the restored device.
     /// </summary>
     internal void DiscardGpuMeshes()
@@ -475,7 +475,11 @@ public class GameCanvas : MonoBehaviour
     /// <see cref="UIBehaviour"/> with dirty vertices, and produces a fresh <see cref="Tree"/>.
     /// Cheap when <see cref="_isDirty"/> is false (single boolean check + return).
     /// </summary>
-    public void RebuildIfDirty()
+    public void RebuildIfDirty() => RebuildIfDirty(layoutOnly: false);
+
+    // A startup overlay can settle its transforms before the first draw-list rebuild.
+    // Keep the render tree dirty so callers can never observe a partially built list.
+    internal void RebuildIfDirty(bool layoutOnly)
     {
         // Detect a render-target size change (window resize, editor viewport change, switch
         // between cameras with different RT sizes). The pipeline pushes the active surface size
@@ -568,6 +572,12 @@ public class GameCanvas : MonoBehaviour
             _isDirty = false;
             _aggregateDirty = UIDirtyFlags.None;
             _nonConvergedLayoutFrame = -1;
+        }
+
+        if (layoutOnly)
+        {
+            _isDirty = true;
+            return;
         }
 
         CanvasUpdateDispatcher.Execute(this, CanvasUpdatePhase.ClipUpdate);
@@ -1013,12 +1023,14 @@ public class GameCanvas : MonoBehaviour
     private void EmitItem(UIBehaviour ui, Mesh mesh, int dfsIndex, UIClip? clip, in UIContext context,
         bool secondary = false, Material? secondaryMaterial = null, uint stencilDepth = 0)
     {
+        Material? material = secondary ? secondaryMaterial : ui.GetMaterial();
+        if (material == null) return;
         UIRenderItem item = Tree.RentItem();
         item.Initialize(
             owner:    ui,
             canvas:   this,
             mesh:     mesh,
-            material: secondary ? secondaryMaterial! : ui.GetMaterial(),
+            material: material,
             model:    BuildItemModel(ui),
             sortKey:  BuildSortKey(dfsIndex),
             surface:  UIRenderTree.ToSurface(RenderMode),

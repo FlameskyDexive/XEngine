@@ -207,7 +207,7 @@ public static class PrefabUtility
         }
 
         // Capture old prefab file for undo
-        string absolutePath = Path.Combine(Project.Current.AssetsPath, entry.Path);
+        if (!Project.Current.TryGetEditableAssetPath(entry.Path, out string absolutePath)) return;
         string? oldFileContent = File.Exists(absolutePath) ? File.ReadAllText(absolutePath) : null;
         var oldOverrides = instanceRoot.PrefabOverrides.ToList();
         var prefabGuid = instanceRoot.PrefabAssetId;
@@ -384,7 +384,7 @@ public static class PrefabUtility
         if (prefab?.GameObjectData == null) return;
 
         // Capture old prefab file content for undo
-        string absolutePath = System.IO.Path.Combine(Project.Current.AssetsPath, entry.Path);
+        if (!Project.Current.TryGetEditableAssetPath(entry.Path, out string absolutePath)) return;
         string? oldFileContent = System.IO.File.Exists(absolutePath) ? System.IO.File.ReadAllText(absolutePath) : null;
         var ovPath = ov.Path;
         var ovValue = ov.Value;

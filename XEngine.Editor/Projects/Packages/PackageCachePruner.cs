@@ -19,6 +19,11 @@ public static class PackageCachePruner
     /// <summary>Prune the project's package cache against the current lock. Returns how many
     /// directories were removed.</summary>
     public static int Prune(Project project)
+        => Prune(project, customizedRoot: null);
+
+    // Customization retires only the previously mounted cache entry. Its suffix can be a Git
+    // commit rather than a version. A shared Editor source will never match a child of this cache.
+    internal static int Prune(Project project, string? customizedRoot)
     {
         ArgumentNullException.ThrowIfNull(project);
         string cacheRoot = Path.Combine(project.LibraryPath, "PackageCache");
@@ -40,6 +45,7 @@ public static class PackageCachePruner
         int removed = 0;
         foreach (string dir in Directory.EnumerateDirectories(cacheRoot))
         {
+            if (customizedRoot != null && !dir.Equals(customizedRoot, StringComparison.Ordinal)) continue;
             string name = Path.GetFileName(dir);
             // Interrupted npm extractions land in .staging-* siblings; they are never referenced.
             if (name.StartsWith(".staging-", StringComparison.OrdinalIgnoreCase))
@@ -53,7 +59,7 @@ public static class PackageCachePruner
             // Only prune versioned cache entries (name@version); an unexpected directory shape is
             // left alone rather than guessed at.
             int at = name.IndexOf('@');
-            if (at <= 0 || !SemanticVersion.TryParse(name[(at + 1)..], out _)) continue;
+            if (at <= 0 || (customizedRoot == null && !SemanticVersion.TryParse(name[(at + 1)..], out _))) continue;
             if (File.Exists(Path.Combine(dir, "package.json")) && TryDelete(dir)) removed++;
         }
         return removed;
@@ -65,11 +71,18 @@ public static class PackageCachePruner
         {
             try
             {
+                // Windows rejects recursive deletion of read-only files, including Git objects.
+                if (OperatingSystem.IsWindows() && attempt == 1)
+                {
+                    var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+                    foreach (var file in new DirectoryInfo(dir).EnumerateFiles("*", options))
+                        if (file.IsReadOnly) file.IsReadOnly = false;
+                }
                 Directory.Delete(dir, recursive: true);
                 Runtime.Debug.Log($"[Packages] Pruned unreferenced package cache '{Path.GetFileName(dir)}'.");
                 return true;
             }
-            catch (IOException) when (attempt == 0)
+            catch (Exception ex) when (attempt == 0 && ex is IOException or UnauthorizedAccessException)
             {
                 // Watchers/compilers can hold a handle briefly; retry once before giving up.
             }

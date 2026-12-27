@@ -27,8 +27,21 @@ namespace XEngine.Runtime.Backends.Vulkan;
 /// Vulkan <see cref="IGraphicsDevice"/> with instance/device/swapchain ownership and
 /// per-submit command translation via <see cref="VulkanCommandTranslator"/>.
 /// </summary>
-public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPresentationSurfaceLifecycle
+public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarmer, IPresentationSurfaceLifecycle
 {
+    void IPipelineWarmer.Warmup(PipelineWarmup job)
+    {
+        lock (_gate)
+        {
+            if (!VertexArrays.ContainsKey(job.Vao.Handle)) return;
+            if (job.Target == null)
+                GetOrCreateGraphicsPipeline(job.Key(), job.Shader, CurrentColorFormat);
+            else if (Framebuffers.TryGetValue(job.Target.Handle, out var fb))
+                GetOrCreateGraphicsPipeline(job.Key((int)fb.SampleCount), job.Shader,
+                    new VkRenderTargetFormats(fb.ColorFormats, fb.DepthFormat, fb.SampleCount));
+        }
+    }
+
     public const int MaxFramesInFlight = 2;
     // Never wait forever on a driver fence. A lost or wedged device can otherwise block the
     // editor's main loop (and, on some drivers, the desktop compositor) indefinitely.

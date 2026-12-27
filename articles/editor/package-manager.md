@@ -33,11 +33,27 @@ Package Manager 浏览、安装与更新功能包（`com.xengine.*`）。菜单�
 
 - **Details**：包描述、已安装版本/最新版本、文档等链接，以及主操作按钮——
   Available 显示 **Install**；已安装且所选版本更新时显示 **Update**、否则 **Change**；
-  可移除时显示 **Remove**；内置包或依赖项显示对应徽标、不给操作按钮。
+  可移除时显示 **Remove**。已安装的 Registry、Git 和内置包还可以选择 **Custom**。
 - **Versions**：全部可用版本列表，当前安装版本标注 Installed；选择其他版本即切换
   安装目标。
 - **Dependencies**：包的依赖关系。
 - **内置示例**：包自带示例，每条带 **Import** 按钮导入到 `Assets/`。
+
+## 自定义包
+
+选中已安装的包，点击 **Custom**，即可把当前安装的版本放到项目的 `Packages/<包名>/`。
+即使有更新可用或在 Versions 中选了别的版本，转换时也会保留当前版本和资源的 `.meta`。
+目标目录已存在时会停止转换，编辑器安装目录和原 Git 仓库保持不变。
+
+转换后可在 **Embedded** 中找到标为 **Custom** 的包。点击 **Show Files** 打开目录，直接修改文件。
+包管理器会在 `Packages/manifest.json` 中写入 `embed:<包名>`。
+自定义包不会出现在 **Updates** 中，也不能切换版本或通过 CLI 批量更新。
+与团队共享时，请一起提交包目录、`Packages/manifest.json` 和 `Packages/packages-lock.json`。
+
+点击 **Remove** 会弹出确认框。选择 **Cancel** 或按 Esc 可取消操作。
+确认后，编辑器会移除项目中的包引用，并将整个包目录和本地修改移到 `Library/RemovedPackages/`。
+点击成功通知可以打开备份目录。清理 `Library` 前请另存需要保留的文件。
+如果移除的包由编辑器默认加载，项目会恢复使用内置版本。
 
 ## 版本解析规则
 

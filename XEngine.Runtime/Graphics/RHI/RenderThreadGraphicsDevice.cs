@@ -32,6 +32,7 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
     private enum JobKind : byte
     {
         Barrier,
+        Warmup,
         Execute,
         BeginFrame,
         EndFrame,
@@ -476,6 +477,11 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
 
     // ─────────────────────── Queue plumbing ───────────────────────
 
+    internal void EnqueueWarmup(PipelineWarmup job)
+    {
+        if (!_shutdown && !_threadExited) TryEnqueue(new Job(JobKind.Warmup, payload: job));
+    }
+
     private bool TryEnqueue(Job job)
     {
         try
@@ -642,6 +648,9 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
         {
             case JobKind.Barrier:
                 break; // The queue signals completion after all preceding jobs have run.
+            case JobKind.Warmup:
+                ((PipelineWarmup)job.Payload!).Execute(_inner);
+                break;
             case JobKind.Execute:
                 Interlocked.Increment(ref _executedCommandBuffers);
                 _inner.Execute(job.Cmd!, wait: job.X != 0);

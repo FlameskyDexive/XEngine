@@ -47,6 +47,36 @@ public class Project
     public string EditorCsprojPath => Path.Combine(RootPath, $"{Name}.Editor.csproj");
     public string AutoSaveScenePath => Path.Combine(LibraryPath, "~autosave.scene");
 
+    // Inspectors call this while drawing. Only consult published mounts and never trigger
+    // a package resolve or a network request on a cache miss.
+    internal bool TryGetEditableAssetPath(string relativePath, out string absolutePath)
+    {
+        absolutePath = "";
+        relativePath = relativePath.Replace('\\', '/');
+        if (Path.IsPathRooted(relativePath) || relativePath.Equals("Packages", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (relativePath.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase))
+        {
+            var packages = Packages.PackageManager.PeekCached(this);
+            if (packages == null) return false;
+            for (int i = 0; i < packages.Count; i++)
+            {
+                var mount = packages[i].Mount;
+                if (mount.ReadOnly || !mount.TryResolve(relativePath, out string path)) continue;
+                if (!path.StartsWith(PackagesPath + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                    || !path.StartsWith(mount.PhysicalRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                    return false;
+                absolutePath = path;
+                return true;
+            }
+            return false;
+        }
+
+        string assets = AssetsPath;
+        absolutePath = Path.GetFullPath(Path.Combine(assets, relativePath));
+        return absolutePath.StartsWith(assets + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
     private Project(string rootPath, string name)
     {
         RootPath = Path.GetFullPath(rootPath);

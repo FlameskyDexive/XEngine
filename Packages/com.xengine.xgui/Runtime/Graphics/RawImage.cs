@@ -59,7 +59,9 @@ public sealed class RawImage : MaskableGraphic
     public override void PopulateProperties(PropertyState props, in UIContext context)
     {
         base.PopulateProperties(props, context);
-        props.SetTexture("_MainTex", _runtimeTexture ?? _texture.Res ?? Texture2D.LoadDefault(DefaultTexture.White));
+        if (_runtimeTexture != null) props.SetTexture("_MainTex", _runtimeTexture);
+        else if (!_texture.IsExplicitNull) props.SetTexture("_MainTex", _texture);
+        else props.SetTexture("_MainTex", Texture2D.LoadDefault(DefaultTexture.White));
         props.SetVector("_Tiling", new Float2(1f, 1f));
         props.SetVector("_Offset", Float2.Zero);
     }

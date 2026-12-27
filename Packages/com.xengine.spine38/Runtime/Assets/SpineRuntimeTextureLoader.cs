@@ -25,7 +25,7 @@ public sealed class SpineRuntimeTextureLoader : TextureLoader
             if (i >= _atlas.PageTextures.Count)
                 break;
             AssetRef<Texture2D> textureRef = _atlas.PageTextures[i];
-            Texture2D? texture = textureRef.ResWeak
+            Texture2D? texture = Application.IsPlaying ? textureRef.Res : textureRef.ResWeak
                 ?? (textureRef.AssetID != Guid.Empty ? AssetDatabase.Get(textureRef.AssetID) as Texture2D : null);
             if (texture != null)
             {

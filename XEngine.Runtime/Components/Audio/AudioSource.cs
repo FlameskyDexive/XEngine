@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Collections.Generic;
 
 using XEngine.Echo;
+using XEngine.Async;
 using XEngine.Runtime.Audio;
 using XEngine.Runtime.Audio.Effects;
 using XEngine.Runtime.Audio.Native;
@@ -45,6 +46,8 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
     // Set when OnEnable wanted to auto-play but the clip was still streaming in (async loading);
     // Update performs the play once the clip arrives.
     private bool _pendingAutoPlay = false;
+    [SerializeIgnore] private int _playVersion;
+    [SerializeIgnore] private int _enableVersion;
     private bool _loop = false;
     private float _volume = 1.0f;
     private float _pitch = 1.0f;
@@ -109,6 +112,7 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
         get => _clip.Res;
         set
         {
+            ++_playVersion;
             _clip = value;
             if (_mainSource != null && _clip.Res != null && _playOnStart)
             {
@@ -494,6 +498,8 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
 
     public override void OnDisable()
     {
+        ++_enableVersion;
+        ++_playVersion;
         if (_webAudioActive)
         {
             _wasPlaying = _webIsPlaying;
@@ -580,11 +586,50 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
 
     #region Playback Control
 
+    /// <summary>Stream a clip, then play it if this source is still active and no newer
+    /// playback or stop request has superseded it.</summary>
+    public async XTask PlayAsync(AssetRef<AudioClip> clip)
+    {
+        int version = ++_playVersion;
+        _pendingAutoPlay = false;
+        try
+        {
+            var ready = await AssetDatabase.LoadAsync(clip);
+            if (version != _playVersion || IsDisposed || !EnabledInHierarchy) return;
+            _clip = ready;
+            Play();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (version == _playVersion && !IsDisposed) Debug.LogError($"Audio playback failed: {ex}");
+        }
+    }
+
+    /// <summary>Independently streamed one-shots may overlap. Disabling the source discards pending shots.</summary>
+    public async XTask PlayOneShotAsync(AssetRef<AudioClip> clip, float volumeScale = 1, float pitchScale = 1)
+    {
+        int version = _enableVersion;
+        try
+        {
+            var ready = await AssetDatabase.LoadAsync(clip);
+            if (version == _enableVersion && !IsDisposed && EnabledInHierarchy)
+                PlayOneShot(ready, volumeScale, pitchScale);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (version == _enableVersion && !IsDisposed) Debug.LogError($"One-shot playback failed: {ex}");
+        }
+    }
+
     /// <summary>
     /// Plays the assigned AudioClip.
     /// </summary>
     public void Play()
     {
+        ++_playVersion;
+        _pendingAutoPlay = false;
         if (_webAudioActive)
         {
             if (_clip.Res == null) return;
@@ -611,6 +656,8 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
     /// </summary>
     public void PlayProcedural()
     {
+        ++_playVersion;
+        _pendingAutoPlay = false;
         if (_soundGroup.pointer == IntPtr.Zero) return;
         if (_mainSource == null || _mainSource.handle == IntPtr.Zero) return;
 
@@ -623,6 +670,8 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
     /// </summary>
     public void Stop()
     {
+        ++_playVersion;
+        _pendingAutoPlay = false;
         if (_webAudioActive)
         {
             BrowserAudioRuntime.StopInner();

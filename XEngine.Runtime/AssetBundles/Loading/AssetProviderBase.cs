@@ -13,6 +13,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
+using XEngine.Echo;
 
 namespace XEngine.Runtime.AssetBundles;
 
@@ -45,7 +47,10 @@ internal abstract class AssetProviderBase : AsyncOperationBase
     /// <summary>The loaded bundle handle (set once the main loader completes).</summary>
     protected IBundleHandle? LoadedBundleHandle { get; private set; }
 
-    protected AssetProviderBase(AssetManager manager, string providerKey, AssetLoadInfo info)
+    private readonly bool _prepareScene;
+    protected Task<EchoObject?>? SceneRead { get; set; }
+
+    protected AssetProviderBase(AssetManager manager, string providerKey, AssetLoadInfo info, bool prepareScene = false)
     {
         _manager = manager ?? throw new ArgumentNullException(nameof(manager));
         Info = info ?? throw new ArgumentNullException(nameof(info));
@@ -62,9 +67,23 @@ internal abstract class AssetProviderBase : AsyncOperationBase
         _bundleLoaders.AddRange(loaders);
         var mainBundleInfo = manager.GetBundleInfo(info.Asset.BundleId);
         foreach (var loader in _bundleLoaders)
-        {
             if (loader.BundleInfo.BundleGuid == mainBundleInfo.BundleGuid) _mainBundleLoader = loader;
-            loader.Reference();
+
+        _prepareScene = prepareScene && _bundleLoaders.Count > 1 && AssetLoader.UsesBackgroundThread;
+        if (_prepareScene)
+        {
+            // Start the scene first. Give large dependencies a head start so a big
+            // texture at the end of the manifest cannot monopolize the last reader.
+            // Keep the original list for lease release and dependency error order.
+            _mainBundleLoader?.Reference();
+            var bySize = _bundleLoaders.ToArray();
+            Array.Sort(bySize, static (a, b) => b.BundleInfo.FileSize.CompareTo(a.BundleInfo.FileSize));
+            foreach (var loader in bySize)
+                if (loader != _mainBundleLoader) loader.Reference();
+        }
+        else
+        {
+            foreach (var loader in _bundleLoaders) loader.Reference();
         }
     }
 
@@ -85,9 +104,12 @@ internal abstract class AssetProviderBase : AsyncOperationBase
     /// trigger auto-unload of the bundle, then notify the manager so it can drop the provider.</summary>
     public void ReleaseHandle(AssetHandleBase handle)
     {
-        _handles.Remove(handle);
-        if (RefCount > 0) RefCount--;
-        if (RefCount == 0) _manager.OnProviderIdle(this);
+        lock (_manager.PoolGate)
+        {
+            if (!_handles.Remove(handle)) return;
+            RefCount--;
+            if (RefCount == 0) _manager.OnProviderIdle(this);
+        }
     }
 
     /// <summary>Force-destroy during package teardown. This is the ONLY place bundle loader
@@ -126,7 +148,13 @@ internal abstract class AssetProviderBase : AsyncOperationBase
                 if (!loader.IsDone)
                 {
                     if (IsWaitForCompletion) loader.WaitForCompletion();
-                    else return;
+                    else
+                    {
+                        if (_prepareScene && SceneRead == null &&
+                            _mainBundleLoader is { Status: EOperationStatus.Succeeded, BundleHandle: XEngineBundleHandle main })
+                            BeginSceneRead(main.AssetBundle);
+                        return;
+                    }
                 }
                 if (loader.Status == EOperationStatus.Failed)
                 {
@@ -155,12 +183,27 @@ internal abstract class AssetProviderBase : AsyncOperationBase
         }
     }
 
+    // Early parsing creates no engine objects. Only ProcessBundleHandle can
+    // deserialize or publish a result after every dependency succeeds.
+    protected virtual void BeginSceneRead(AssetBundle bundle)
+    {
+        SceneRead = AssetBackendBase.RunSceneReader(() => bundle.ReadAssetData(Info.AssetGuid));
+    }
+
     /// <summary>Subclass hook: pull the asset(s) out of <see cref="LoadedBundleHandle"/>, set the
     /// operation result, and call SetResult/SetError. Called once after the bundle is loaded.</summary>
     protected abstract void ProcessBundleHandle();
 
     protected override void InternalDispose()
     {
+        // A failed dependency or shutdown may terminate the provider before its
+        // independent read completes. Observe any late fault and drop the graph.
+        if (SceneRead is { } read)
+        {
+            SceneRead = null;
+            if (!read.IsCompletedSuccessfully)
+                _ = read.ContinueWith(static t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+        }
         // NOTE: do NOT release bundle loader references here. InternalDispose runs when the load
         // OPERATION completes, but the provider stays resident in the manager's pool to serve handle
         // reads afterward. Loader references are released in Destroy(), which the manager calls when

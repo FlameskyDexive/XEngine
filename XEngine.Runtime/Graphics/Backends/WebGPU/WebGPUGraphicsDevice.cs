@@ -19,8 +19,22 @@ namespace XEngine.Runtime.Backends.WebGPU;
 /// fence-via-queue-work-done. WG2 owns buffer / texture / sampler / mipgen. WG3 owns bind-group
 /// layouts. WG4 owns PSO cache. WG5 owns draw / render-pass translation.
 /// </summary>
-public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice
+public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipelineWarmer
 {
+    void IPipelineWarmer.Warmup(PipelineWarmup job)
+    {
+        lock (_gate)
+        {
+            if (!VertexArrays.ContainsKey(job.Vao.Handle)) return;
+            if (job.Target == null)
+                GetOrCreateGraphicsPipeline_NoLock(job.Key(), job.Shader,
+                    new WebGPURenderTargetFormats(HasSurface ? SurfaceFormat : WGPUTextureFormat.RGBA8Unorm));
+            else if (Framebuffers.TryGetValue(job.Target.Handle, out var fb))
+                GetOrCreateGraphicsPipeline_NoLock(job.Key(), job.Shader,
+                    new WebGPURenderTargetFormats(fb.ColorFormats, fb.DepthFormat));
+        }
+    }
+
 #if XENGINE_WEB
     // Mono-WASM interp cannot Marshal.GetFunctionPointerForDelegate; UnmanagedCallersOnly
     // emits a compile-time native export the pinvoke table can call back into.

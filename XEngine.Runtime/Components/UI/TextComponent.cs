@@ -254,12 +254,13 @@ public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
         set => SetField(ref _material, value, UIDirtyFlags.Material);
     }
 
-    public override Material GetMaterial()
+    public override Material? GetMaterial()
     {
         Material mat;
-        if (_material.Res != null)
+        if (!_material.IsExplicitNull)
         {
-            mat = _material.Res;
+            if (_material.Res is not { } resolved) return null;
+            mat = resolved;
         }
         else
         {

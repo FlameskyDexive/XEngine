@@ -1346,7 +1346,7 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
         if (selected.Count == 0) return false;
         for (int i = 0; i < selected.Count; i++)
             if (selected[i] is not ContentItem { IsSubAsset: false } item
-                || string.IsNullOrEmpty(item.RelativePath) || IsPackagesTreePath(item.RelativePath))
+                || string.IsNullOrEmpty(item.RelativePath) || IsReadOnlyPackageAsset(item.RelativePath))
                 return false;
         return true;
     }
@@ -1419,7 +1419,7 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
 
             builder.Separator();
 
-            if (!isPkgTree)
+            if (!IsReadOnlyPackageAsset(item.RelativePath))
                 builder.Item(Loc.Get("project.rename"), () => StartRename(item, inTree), enabled: !isMulti && !isRoot && CanRename(item), icon: EditorIcons.PenToSquare);
             builder.Item(Loc.Get("project.copy_path"), () => paper_SetClipboard(item.RelativePath), icon: EditorIcons.Copy);
             if (isPkg && TryResolveAbsoluteItemPath(item.RelativePath, out string phys))
@@ -1474,7 +1474,10 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
                     if (paths.Count > 0)
                         PackageExportDialog.Open(paths);
                 }, icon: EditorIcons.FileZipper);
+            }
 
+            if (!IsReadOnlyPackageAsset(item.RelativePath))
+            {
                 builder.Separator();
                 builder.Item(Loc.Get("project.delete"), () => DeleteSelectedItems(), enabled: canModify, danger: true, icon: EditorIcons.Trash);
             }
@@ -1976,10 +1979,9 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
             foreach (var sel in selected)
             {
                 if (string.IsNullOrEmpty(sel.RelativePath)) continue;
-                if (IsPackagesTreePath(sel.RelativePath)) continue;
+                if (Project.Current == null || !Project.Current.TryGetEditableAssetPath(sel.RelativePath, out string absPath)) continue;
                 if (sel.IsFolder)
                 {
-                    string absPath = Path.Combine(Project.Current!.AssetsPath, sel.RelativePath);
                     if (Directory.Exists(absPath))
                     {
                         // The whole tree goes to the recycle bin FIRST, as one restorable unit; the
@@ -2022,7 +2024,7 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
         var folders = new List<string>();
         foreach (var item in items)
         {
-            if (string.IsNullOrEmpty(item.RelativePath) || item.IsSubAsset || IsPackagesTreePath(item.RelativePath))
+            if (string.IsNullOrEmpty(item.RelativePath) || item.IsSubAsset || IsReadOnlyPackageAsset(item.RelativePath))
                 continue;
             list.Add(item);
             if (item.IsFolder)
@@ -2124,12 +2126,12 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
     // class-name convention and every serialized reference to that component type. Disabled until proper
     // script renaming (rename the class + serialized type aliasing) is supported.
     private static bool CanRename(ContentItem item)
-        => !item.IsSubAsset && !IsPackagesTreePath(item.RelativePath)
+        => !item.IsSubAsset && !IsReadOnlyPackageAsset(item.RelativePath)
            && (item.IsFolder || !string.Equals(Path.GetExtension(item.Name), ".cs", StringComparison.OrdinalIgnoreCase));
 
     private void StartRename(ContentItem item, bool inTree = false)
     {
-        if (IsPackagesTreePath(item.RelativePath))
+        if (IsReadOnlyPackageAsset(item.RelativePath))
             return;
         if (!CanRename(item))
         {
@@ -2173,6 +2175,10 @@ public partial class ProjectPanel : DockPanel, IScriptReloadCleanup
 
     internal static bool IsPackageRoot(string relativePath)
         => IsPackagePath(relativePath) && relativePath.IndexOf('/', "Packages/".Length) < 0;
+
+    internal static bool IsReadOnlyPackageAsset(string relativePath)
+        => IsPackagesTreePath(relativePath) && (Project.Current == null
+            || !Project.Current.TryGetEditableAssetPath(relativePath, out _));
 
     internal static bool IsPackagesTreePath(string relativePath)
         => !string.IsNullOrEmpty(relativePath)

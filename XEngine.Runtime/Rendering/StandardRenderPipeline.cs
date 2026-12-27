@@ -64,9 +64,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 {
     #region Static Resources
 
-    private static Mesh s_quadMesh;
     private static Mesh s_skyDome;
-    private static Material s_defaultMaterial;
     private static Material s_skybox;
     private static Material s_gradientSkybox;
     private static Material s_gizmo;
@@ -768,17 +766,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
     private static void ValidateDefaults()
     {
-        if (s_quadMesh is null) s_quadMesh = Mesh.GetFullscreenQuad();
-        if (s_defaultMaterial is null) s_defaultMaterial = new Material(Shader.LoadDefault(DefaultShader.Standard));
-        if (s_skybox is null) s_skybox = new Material(Shader.LoadDefault(DefaultShader.ProceduralSkybox));
-        if (s_gizmo is null) s_gizmo = new Material(Shader.LoadDefault(DefaultShader.Gizmos));
-
-        if (s_skyDome.IsNotValid())
-        {
-            using var stream = EmbeddedResources.GetStream("Assets/Defaults/SkyDome.obj");
-            s_skyDome = SimpleObjMeshLoader.Load(stream, "SkyDome");
-        }
-
+        using var scope = s_defaultsMarker.Auto();
         // Pre-compute and upload BRDF integration LUT for PBR
         BRDFLutGenerator.UploadGlobal();
         ReflectionProbeManager.Instance.PrepareAndUpload(Float3.Zero);
@@ -789,12 +777,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     {
         Default.DisposeQualityEffects();
         Default.ReleaseAllRtHandles();
-        if (s_quadMesh != null)
-            s_quadMesh.Dispose();
         if (s_skyDome != null)
             s_skyDome.Dispose();
-        if (s_defaultMaterial != null)
-            s_defaultMaterial.Dispose();
         if (s_skybox != null)
             s_skybox.Dispose();
         if (s_gradientSkybox != null)
@@ -818,9 +802,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         if (s_gridMaterial != null)
             s_gridMaterial.Dispose();
 
-        s_quadMesh = null!;
         s_skyDome = null!;
-        s_defaultMaterial = null!;
         s_skybox = null!;
         s_gradientSkybox = null!;
         s_gizmo = null!;
@@ -850,6 +832,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
     #region Main Rendering
 
+    private static readonly Profiling.ProfilerMarker s_defaultsMarker = new("Camera defaults");
+    private static readonly Profiling.ProfilerMarker s_overlayMarker = new("Overlay canvas rebuild");
     private static readonly Profiling.ProfilerMarker s_renderCameraMarker = new("Render Camera");
     private static readonly Profiling.ProfilerMarker s_shadowsMarker = new("Shadows");
     private static readonly Profiling.ProfilerMarker s_colorPassMarker = new("Opaque + Color");
@@ -882,9 +866,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             s_lastWireframeUnsupportedBackendWarning = null;
         }
 
-        ValidateDefaults();
-
         using var renderScope = s_renderCameraMarker.Auto();
+        ValidateDefaults();
 
         // Main rendering with correct order of operations. The OpenGL command executor
         // keeps its own GL state mirror and skips redundant binds, so we no
@@ -1858,6 +1841,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         RenderTexture colorRT = ResolveOrAllocCameraColor(data.StackShareColor, colorFormat, msaaSamples: 1);
         if (!data.StackShareColor) colorRT.MainTexture.Srgb = false;
         ctx.ColorRT = colorRT;
+        ShaderWarmup.RecordCameraTarget(colorRT);
 
         // 2D renderer: grid is never drawn by this path and the 2D prepass was never rendered
         // nor bound to _CameraDepthTexture, so editor grid/gizmos must not force one here.
@@ -1970,6 +1954,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         // tonemapped frame, while a stacked overlay inherits the Base camera's actual encoding.
         if (!data.StackShareColor) colorRT.MainTexture.Srgb = false;
         ctx.ColorRT = colorRT;
+        ShaderWarmup.RecordCameraTarget(colorRT);
 
         bool needsMotionVectors = (ctx.RequiredFeatures & RenderFeatureRequirements.MotionVectors) != 0;
         RenderTexture? prepass;
@@ -2187,6 +2172,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         RenderTexture colorRT = ResolveOrAllocCameraColor(data.StackShareColor, colorFormat, msaaSamples: 1);
         if (!data.StackShareColor) colorRT.MainTexture.Srgb = false;
         ctx.ColorRT = colorRT;
+        ShaderWarmup.RecordCameraTarget(colorRT);
 
         RenderTexture prepass = _rtHandles.AllocCameraPrepass(s_gbufferFormats);
         ctx.Prepass = prepass;
@@ -3153,7 +3139,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         try
         {
             s_uiTmp.Clear();
-            CanvasRegistry.CollectRenderNodes(css.Scene, surface, s_uiTmp);
+            using (s_overlayMarker.Auto()) CanvasRegistry.CollectRenderNodes(css.Scene, surface, s_uiTmp);
             if (s_uiTmp.Count == 0) return;
 
             // Items arrive in per-canvas hierarchy order; stable-sort by SortKey across canvases.
@@ -3577,19 +3563,23 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     private void RenderSkybox(CommandBuffer cmd, CameraSnapshot css, Float3 sunDirection)
     {
         var skyParams = css.Scene.Skybox;
+        // Overlay-only cameras and solid clears need neither the OBJ dome nor a sky shader.
+        if (skyParams.Mode == Scene.SkyboxMode.SolidColor) return;
+        if (s_skyDome.IsNotValid())
+        {
+            using var stream = EmbeddedResources.GetStream("Assets/Defaults/SkyDome.obj");
+            s_skyDome = SimpleObjMeshLoader.Load(stream, "SkyDome");
+        }
 
         switch (skyParams.Mode)
         {
             case Scene.SkyboxMode.Procedural:
             {
+                s_skybox ??= new Material(Shader.LoadDefault(DefaultShader.ProceduralSkybox));
                 s_skybox.SetVector("_SunDir", sunDirection);
                 cmd.DrawMesh(s_skyDome, s_skybox, 0, Float4x4.Identity);
                 break;
             }
-
-            case Scene.SkyboxMode.SolidColor:
-                // Camera clear already filled with color nothing more to do.
-                break;
 
             case Scene.SkyboxMode.Gradient:
             {
@@ -3607,7 +3597,10 @@ internal sealed class StandardRenderPipeline : RenderPipeline
                 if (customMat != null && customMat.Shader != null)
                     cmd.DrawMesh(s_skyDome, customMat, 0, Float4x4.Identity);
                 else
+                {
+                    s_skybox ??= new Material(Shader.LoadDefault(DefaultShader.ProceduralSkybox));
                     cmd.DrawMesh(s_skyDome, s_skybox, 0, Float4x4.Identity);
+                }
                 break;
             }
         }
@@ -3675,6 +3668,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
         if (wire.IsValid() || solid.IsValid())
         {
+            s_gizmo ??= new Material(Shader.LoadDefault(DefaultShader.Gizmos));
             if (wire.IsValid()) cmd.DrawMesh(wire, s_gizmo);
             if (solid.IsValid()) cmd.DrawMesh(solid, s_gizmo);
         }

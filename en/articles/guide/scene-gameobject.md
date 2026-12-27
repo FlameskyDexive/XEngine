@@ -90,6 +90,66 @@ Scene.Unload();             // unload the current scene
 
 `Load` disables and releases the old scene; only root objects marked with `DontDestroyOnLoad` migrate into the new scene. The `Scene.OnSceneLoaded` event can be used for post-load initialization.
 
+### Asynchronous scene changes
+
+Call `await Scene.LoadSceneAsync(nextScene)` on the game thread with a scene GUID or an `AssetRef<Scene>`. The current scene continues to run while the new one loads. To hold activation until a transition finishes, use the operation directly.
+
+```csharp
+var load = Scene.LoadSceneAsync(nextScene);
+load.AllowSceneActivation = false;
+await PlayTransitionAsync();
+load.AllowSceneActivation = true;
+Scene scene = await load;
+```
+
+`Progress` estimates work completed, stops at 0.9 while activation is held and reaches 1 on success. Call `Cancel()` before activation to abandon the request. Another load or an unload also cancels it. Check `IsDone`, `IsCanceled` and `Error` when polling. Awaiting throws `OperationCanceledException` on cancellation and propagates load errors. Activation uses the same object migration and event order as `Scene.Load`.
+
+Platforms with worker threads read and parse scene data in the background. Single-threaded Web builds read it on the main thread. Hierarchy construction, identifier restoration and registration span multiple frames. Materials and textures can continue streaming after activation.
+
+### Per-frame loading budgets
+
+Use the following runtime settings on `XEngine.Runtime.AssetLoadingConfig`.
+
+| Property | Default | Controls |
+| --- | --- | --- |
+| `SceneLoadBudgetMilliseconds` | 8 | Main-thread scene construction time in milliseconds |
+| `SceneLoadStepsPerFrame` | 2048 | Total construction, identifier and registration steps |
+| `TextureUploadBudgetMilliseconds` | 2 | Submission time in milliseconds shared by streamed 2D textures |
+| `TextureUploadBytesPerFrame` | 4 MiB | Bytes shared by streamed 2D textures |
+| `PreloadDependencies` | On | Discover resource references while streaming |
+| `DependencyRequestsPerFrame` | 8 | Maximum prefetch requests admitted each frame |
+| `PredecodeSceneVideos` | On | Prime enabled Play On Awake videos |
+| `WarmupSceneShaders` | On | Collect materials and meshes from asynchronous scenes |
+| `ShaderWarmupBudgetMilliseconds` | 1 | Soft main-thread limit, at most one pass each frame. Zero disables warmup |
+| `CacheBudgetBytes` | 512 MiB | Soft cache limit. Zero disables pressure eviction |
+| `CacheEvictionsPerFrame` | 4 | Maximum assets released under pressure per frame |
+
+Scene construction stops at the first time or step limit. At the start of construction the engine deducts simulation time already spent this frame from two thirds of the target frame interval. It uses the smaller of that allowance and `SceneLoadBudgetMilliseconds`. With no frame rate cap the calculation assumes 60 FPS. A busy frame still advances one step.
+
+On threaded targets the built-in asset stream store reads and verifies bundles in the background. CRC and the file hash share a single pass. The scheduler checks `XEngine.Runtime.AssetBundles.AsyncOperationSystem.MaxTimeSlice` (default 2 ms) between operations and resumes unfinished work on the next tick. Explicit synchronous loads still wait for completion.
+
+In a player, the main thread can resolve a different GUID while a background texture load is running. Concurrent requests for the same GUID wait for the active load and reuse its cached result on success. Reads from a shared archive stream and editor imports remain serialized. Custom `AssetBackendBase` implementations should enable `SupportsConcurrentLoads` only when they can safely read and deserialize different assets in parallel.
+
+For streamed uncompressed 2D textures on Metal, row uploads and subsequent draws use the same command queue. The CPU can submit another strip without waiting for the previous copy to finish.
+
+With async asset loading enabled, `AssetRef<Texture2D>.Res` returns `null` during upload. The render pipeline waits for assigned materials, shaders and textures. Empty texture slots can use shader defaults. Check `IsReadyForRendering` when holding a texture directly. Explicit `EnsureLoaded()` and `AssetDatabase.Get` calls finish the requested texture synchronously. Runtime `SetData` calls still submit immediately.
+
+Time limits are checked between steps. Deserializing one object, uploading one pixel row or compressed mip level, and running activation callbacks can each exceed the budget. Keep synchronous work in `OnEnable` short.
+
+### Dependency loading and warmup
+
+With async asset loading enabled, scene construction and subsequent streaming loads discover `AssetRef<T>` references to meshes, materials, shaders, textures, sprites, fonts, audio and animation clips. References share requests by GUID. Scenes, prefabs and arbitrary script objects are excluded. Speculative work can continue after activation. Request runtime-generated resources and dynamic paths explicitly.
+
+In video-enabled builds, enabled Play On Awake players start decoding during scene construction. The internal texture can hold the poster before activation. Shared render targets receive the image when playback starts. To prepare a manually triggered player, call `await player.PrepareAsync()` ahead of the transition and check `player.IsReady` before calling `Play()`.
+
+Mesh and skinned mesh renderers warm material variants and compatible graphics pipelines. Sprites and particles warm variants of assigned materials. Automatic warmup uses the last standard camera color target when available. Call `ShaderWarmup.Request(material, mesh, target)` on the game thread for custom targets. Omit the target for swapchain draws or the mesh for shader-only warmup. Different keywords, vertex layouts, render states or target formats can require new pipelines. Compiling one pass may exceed the time budget.
+
+### Cache and slow frames
+
+The engine estimates texture, mesh and audio payloads at cache insertion and checks pressure once a second. When over budget, it evicts the least recently used resources toward 90% of the limit. Locks, use within two seconds and pending uploads protect assets. Driver overhead, alignment and transient decoding buffers are outside the estimate. Use `assetRef.LockToScene(scene)` to retain a resource. The Asset Database panel shows cache estimates and pressure evictions, also available as `EstimatedCacheBytes` and `BudgetEvictions` on `AssetDatabase.Current`.
+
+Profiler shows the latest slow CPU frame, the most expensive scope excluding child calls, and the slowest script callback if it took at least 1 ms. The default threshold is about 33.3 ms. On the main thread, read the last 64 reports from `XEngine.Runtime.Profiling.FrameStutterDiagnostics` with `Count` and `Get(age)`. Age zero is the latest. Only measured main-thread scopes count. Use `ProfilerMarker.Auto()` for game-specific work. GPU execution and uninstrumented waits are excluded. Set `TrackScripts` to false to disable callback timing or `ThresholdMilliseconds` to zero to stop recording.
+
 ## Division of Labor with the Editor
 
 Every scene add/remove/modify performed in the editor is written back to the `.scene` text and recorded in the operation journal (author/intent/delta); changes made in Play mode are not persisted. Offline batch processing is available through `xengine-cli scene-hierarchy` (read) and `scene-object-patch` (patch); see [xengine-cli and MCP](../getting-started/cli-and-mcp.md). To reuse object structures, use [prefabs](prefab.md).

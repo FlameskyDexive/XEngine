@@ -79,8 +79,8 @@ public partial class TextureAssetEditor : AssetImporterEditor
 
     public override void OnGUI(Paper paper, string id, AssetEntry entry, EngineObject? asset)
     {
-        if (Project.Current == null) return;
-        string metaPath = MetaFile.GetMetaPath(Path.Combine(Project.Current.AssetsPath, entry.Path));
+        if (Project.Current == null || !Project.Current.TryGetEditableAssetPath(entry.Path, out string sourcePath)) return;
+        string metaPath = MetaFile.GetMetaPath(sourcePath);
         if (!File.Exists(metaPath)) return;
         Load(entry, metaPath);
 
@@ -161,7 +161,7 @@ public partial class TextureAssetEditor : AssetImporterEditor
                     DrawAlphaSource(paper, id, settings);
                     DrawAlphaIsTransparency(paper, id, settings);
                 }
-                if (type != TextureImportType.Sprite) DrawNpot(paper, id, settings, entry);
+                if (type != TextureImportType.Sprite) DrawNpot(paper, id, settings, sourcePath);
                 DrawMipMaps(paper, id, settings);
                 DrawCustomFilters(paper, id, settings);
                 DrawSamplerAdvanced(paper, id, settings);
@@ -367,9 +367,9 @@ public partial class TextureAssetEditor : AssetImporterEditor
     }
 
     /// <summary>Unity's Non-Power of 2 popup: disabled while the source image is already powers of two.</summary>
-    private void DrawNpot(Paper paper, string id, EchoObject settings, AssetEntry entry)
+    private void DrawNpot(Paper paper, string id, EchoObject settings, string sourcePath)
     {
-        var size = TextureSourceSize.Read(Path.Combine(Project.Current!.AssetsPath, entry.Path));
+        var size = TextureSourceSize.Read(sourcePath);
         bool powerOfTwo = size is { } source && TextureSourceSize.IsPowerOfTwo(source.Width, source.Height);
         using (Origami.BeginReadOnlyScope(powerOfTwo))
             EditorGUI.Row(paper, $"{id}_npot", "Non-Power of 2", () => Popup(paper, $"{id}_npot_v", NpotNames,

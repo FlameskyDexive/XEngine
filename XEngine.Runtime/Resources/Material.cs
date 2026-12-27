@@ -286,26 +286,8 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
     {
         EnsureNotDisposed();
         if (owner != null) _shader.LockToScene(owner);
-        bool ready = _shader.Res != null;
-        ready &= PrepareTextures(_properties._textures, owner);
-        ready &= PrepareTextures(_properties._textures3D, owner);
-        ready &= PrepareTextures(_properties._textures2DArray, owner);
-        ready &= PrepareTextures(_properties._texturesCube, owner);
-        return ready;
-    }
-
-    private static bool PrepareTextures<T>(Dictionary<string, AssetRef<T>> textures, Scene? owner)
-        where T : EngineObject
-    {
-        bool ready = true;
-        foreach (var pair in textures)
-        {
-            var reference = pair.Value;
-            if (reference.IsExplicitNull) continue; // Authored null uses the shader's default.
-            if (owner != null) reference.LockToScene(owner);
-            if (reference.Res == null) ready = false;
-        }
-        return ready;
+        // Ask for every binding on the first pass, even when the shader is still streaming.
+        return _shader.Res != null & _properties.PrepareTextures(owner);
     }
 
     private void ClearKeywordKeyCache()

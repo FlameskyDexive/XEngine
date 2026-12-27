@@ -25,12 +25,9 @@ public sealed class SpineRuntimeTextureLoader : TextureLoader
             if (i >= _atlas.PageTextures.Count)
                 break;
             AssetRef<Texture2D> textureRef = _atlas.PageTextures[i];
-            // The mesh generator needs the page texture the moment the first batch is built. Resolve
-            // through AssetDatabase.Get (synchronous on the main thread): a non-blocking Res stays
-            // null until an async stream-in that may never be pumped (idle editor), and
-            // EnsureLoaded would deserialize + upload the GPU texture on the background loader
-            // thread, which is not a valid render context. Get keeps GPU work on the main thread.
-            Texture2D? texture = AssetDatabase.Get(textureRef.AssetID) as Texture2D;
+            // Idle editor previews have no frame pump. In play mode keep the reference while
+            // the page streams, so the mesh generator can retry on subsequent frames.
+            Texture2D? texture = Application.IsPlaying ? textureRef.Res : AssetDatabase.Get(textureRef.AssetID) as Texture2D;
             page.rendererObject = texture ?? (object)textureRef;
             return;
         }

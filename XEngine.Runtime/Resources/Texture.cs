@@ -20,11 +20,14 @@ public abstract class Texture : EngineObject
     /// <summary>The handle for the GL Texture Object.</summary>
     public GraphicsTexture Handle { get { EnsureNotDisposed(); return _handle; } }
 
+    /// <summary>True when all streamed pixels and mip levels have been submitted for sampling.</summary>
+    public bool IsReadyForRendering => !IsDisposed && (this is not Texture2D image || image.UploadComplete);
+
     // A queued binding may outlive its source. Read the immutable handle directly after
     // the check so concurrent disposal cannot throw between IsValid() and Handle.
     internal GraphicsTexture? GetLiveHandle()
     {
-        if (IsDisposed) return null;
+        if (!IsReadyForRendering) return null;
         AssetDatabase.Touch(AssetID);
         return _handle;
     }
@@ -53,7 +56,7 @@ public abstract class Texture : EngineObject
 
     private bool _isMipmapped;
     /// <summary>Gets whether this <see cref="Texture"/> is mipmapped.</summary>
-    public bool IsMipmapped { get { EnsureNotDisposed(); return _isMipmapped; } private set => _isMipmapped = value; }
+    public bool IsMipmapped { get { EnsureNotDisposed(); return _isMipmapped; } private protected set => _isMipmapped = value; }
 
     /// <summary>False if this <see cref="Texture"/> can be mipmapped (depends on texture type).</summary>
     private readonly bool isNotMipmappable;
@@ -238,7 +241,7 @@ public abstract class Texture : EngineObject
         if (width == 0 || height == 0)
             throw new ArgumentOutOfRangeException(width == 0 ? nameof(width) : nameof(height));
         if (!IsCompressedFormat(format))
-            return checked((int)(width * height * (uint)GetBytesPerPixel(format)));
+            return checked((int)((long)width * height * GetBytesPerPixel(format)));
 
         uint blockWidth = 4;
         uint blockHeight = 4;

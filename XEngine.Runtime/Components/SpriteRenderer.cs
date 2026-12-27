@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
 
 using XEngine.Echo;
 using XEngine.Runtime.Rendering;
@@ -161,7 +160,8 @@ public partial class SpriteRenderer : MonoBehaviour
         EnsureMesh(sprite, tex);
         if (_mesh == null) return;
 
-        Material mat = Material.Res ?? ResolveDefaultMaterial();
+        Material? mat = Material.IsExplicitNull ? ResolveDefaultMaterial() : Material.Res;
+        if (mat == null) return;
 
         _props ??= new PropertyState();
         _props.Clear();
@@ -172,9 +172,7 @@ public partial class SpriteRenderer : MonoBehaviour
         {
             foreach (var key in sprite.SecondaryTextures.Keys)
             {
-                Texture2D? secondary = CollectionsMarshal.GetValueRefOrNullRef(sprite.SecondaryTextures, key).Res;
-                if (secondary != null)
-                    _props.SetTexture(key, secondary);
+                _props.SetTexture(key, sprite.SecondaryTextures[key]);
             }
         }
 

@@ -42,7 +42,7 @@ public class PluginAssetEditor : AssetImporterEditor
     {
         if (Project.Current == null) return;
 
-        string absPath = Path.Combine(Project.Current.AssetsPath, entry.Path);
+        if (!Project.Current.TryGetEditableAssetPath(entry.Path, out string absPath)) return;
         string metaPath = MetaFile.GetMetaPath(absPath);
         if (!File.Exists(metaPath) || !File.Exists(absPath)) return;
 

@@ -42,22 +42,32 @@ public sealed class ProjectPackageManifest
     [JsonPropertyName("scopedRegistries")]
     public Dictionary<string, ScopedRegistry>? ScopedRegistries { get; set; }
 
+    /// <summary>Preserve project-specific options when changing a dependency.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalProperties { get; set; }
+
     // ------------------------------------------------------------------
     //  IO
     // ------------------------------------------------------------------
 
     public static ProjectPackageManifest Empty() => new();
 
+    // Mutations must not replace a malformed manifest with an empty dependency list.
+    internal static ProjectPackageManifest ReadForEdit(string path)
+    {
+        if (!File.Exists(path)) return Empty();
+        string json = File.ReadAllText(path);
+        if (string.IsNullOrWhiteSpace(json)) return Empty();
+        return JsonSerializer.Deserialize<ProjectPackageManifest>(json, JsonOptions)
+            ?? throw new JsonException("Expected a project package manifest.");
+    }
+
     /// <summary>Read <c>manifest.json</c> from disk, returning an empty manifest when the file is
     /// missing (a project with no manifest consumes no packages — backward compatible).</summary>
     public static ProjectPackageManifest ReadOrDefault(string path)
     {
-        if (!File.Exists(path)) return Empty();
         try
         {
-            var json = File.ReadAllText(path);
-            if (string.IsNullOrWhiteSpace(json)) return Empty();
-            return JsonSerializer.Deserialize<ProjectPackageManifest>(json, JsonOptions) ?? Empty();
+            return ReadForEdit(path);
         }
         catch (JsonException ex)
         {

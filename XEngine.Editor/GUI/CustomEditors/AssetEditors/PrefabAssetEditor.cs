@@ -161,14 +161,13 @@ public class PrefabAssetEditor : AssetImporterEditor
     {
         if (_editingRoot == null || _editingRoot.IsDisposed || Project.Current == null || string.IsNullOrEmpty(entry.Path))
             return false;
-        if (prefab.IsReadOnly || ProjectPanel.IsPackagesTreePath(entry.Path))
+        if (prefab.IsReadOnly || !Project.Current.TryGetEditableAssetPath(entry.Path, out string absPath))
             return false;
 
         try
         {
             _editingRoot.ClearPrefabDataRecursive();
             string serialized = SerializeRootEcho(_editingRoot);
-            string absPath = Path.Combine(Project.Current.AssetsPath, entry.Path);
             File.WriteAllText(absPath, serialized);
             _baselineEcho = serialized;
             _saveError = null;
@@ -328,7 +327,7 @@ public class PrefabAssetEditor : AssetImporterEditor
                     : $"{summary.ImmediateChildCount} direct / {summary.DescendantCount} total",
                     font).TextColor(EditorTheme.Ink400).FontSize(EditorTheme.FontSizeSmall));
 
-        bool isReadOnly = prefab.IsReadOnly || Application.IsPlaying || ProjectPanel.IsPackagesTreePath(entry.Path);
+        bool isReadOnly = prefab.IsReadOnly || Application.IsPlaying || ProjectPanel.IsReadOnlyPackageAsset(entry.Path);
         if (TryBeginInPlaceEdit(entry, prefab) && _editingRoot != null)
         {
             EditorGUI.SectionHeader(paper, $"{id}_inplace_hdr", "Root Components");

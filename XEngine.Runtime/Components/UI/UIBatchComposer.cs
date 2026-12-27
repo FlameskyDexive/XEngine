@@ -90,10 +90,10 @@ internal sealed class UIBatchComposer
     {
         prepared = default;
         Material? material = node.GetMaterial();
-        if (material == null || material.Shader.IsNotValid())
+        if (material.IsNotValid() || !material.PrepareRenderAssets())
             return false;
         node.GetRenderingData(viewer, out PropertyState properties, out Mesh mesh, out Float4x4 model, out _);
-        if (mesh == null || mesh.VertexCount <= 0 || mesh.IndexCount <= 0)
+        if (mesh == null || mesh.VertexCount <= 0 || mesh.IndexCount <= 0 || !properties.PrepareTextures())
             return false;
 
         Color tint = properties.GetColor("_MainColor");

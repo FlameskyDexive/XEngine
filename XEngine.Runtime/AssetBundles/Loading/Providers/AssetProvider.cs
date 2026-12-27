@@ -13,16 +13,45 @@ namespace XEngine.Runtime.AssetBundles;
 internal sealed class AssetProvider : AssetProviderBase
 {
     private AsyncOperationBase<EngineObject?>? _loadAssetOp;
+    private volatile int _synchronousOwner;
 
     /// <summary>The loaded asset (null until the bundle+asset are both loaded).</summary>
     public EngineObject? AssetResult { get; private set; }
 
-    public AssetProvider(AssetManager manager, string providerKey, AssetLoadInfo info) : base(manager, providerKey, info) { }
+    public AssetProvider(AssetManager manager, string providerKey, AssetLoadInfo info, bool synchronous = false)
+        : base(manager, providerKey, info, prepareScene: synchronous &&
+            (info.AssetType == typeof(Resources.Scene) || info.Asset.AssetPath.EndsWith(".scene", StringComparison.OrdinalIgnoreCase)))
+    {
+        if (synchronous) _synchronousOwner = Environment.CurrentManagedThreadId;
+    }
+
+    internal void ReleaseSynchronousOwner()
+    {
+        if (_synchronousOwner == Environment.CurrentManagedThreadId) _synchronousOwner = 0;
+    }
+
+    protected override void BeginSceneRead(AssetBundle bundle)
+    {
+        SceneRead = AssetBackendBase.RunSceneReader(() => bundle.ReadAssetData(Info.AssetGuid, skipCached: true));
+    }
 
     protected override void ProcessBundleHandle()
     {
         var handle = LoadedBundleHandle;
         if (handle == null) { SetError("Bundle handle was null after load."); return; }
+
+        // Both the frame and blocking loads pump the scheduler. Run built-in
+        // deserialization on the requester so another pump cannot steal a large
+        // streaming texture or lose the dependency stack of a nested load.
+        int owner = _synchronousOwner;
+        if (owner != 0 && handle is XEngineBundleHandle builtin)
+        {
+            if (owner != Environment.CurrentManagedThreadId) return;
+            if (SceneRead is { IsCompleted: false }) return;
+            AssetResult = builtin.AssetBundle.GetCachedOrLoad(Info.AssetGuid, Info.AssetType, SceneRead?.GetAwaiter().GetResult());
+            SetResult();
+            return;
+        }
 
         if (_loadAssetOp == null)
         {

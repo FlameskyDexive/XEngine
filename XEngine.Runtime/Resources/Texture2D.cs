@@ -30,6 +30,15 @@ public sealed class Texture2D : Texture, ISerializable
 {
     private uint _width;
     private uint _height;
+    internal volatile TextureUpload? PendingUpload;
+    internal bool UploadComplete => PendingUpload == null;
+    internal void CompleteUpload() => PendingUpload?.Complete();
+
+    public override void OnDispose()
+    {
+        PendingUpload?.ReleasePixels();
+        base.OnDispose();
+    }
 
     /// <summary>Known-good pixel bytes captured at import time (FromImage). Preferred over the
     /// GPU readback in <see cref="Serialize"/> for the first cache write — the async render-thread
@@ -260,6 +269,7 @@ public sealed class Texture2D : Texture, ISerializable
         EnsureNotDisposed();
         Graphics.SetWrapS(Handle, sWrapMode);
         Graphics.SetWrapT(Handle, tWrapMode);
+        WrapMode = sWrapMode;
     }
 
     /// <summary>
@@ -364,15 +374,15 @@ public sealed class Texture2D : Texture, ISerializable
             throw new InvalidDataException($"Compressed texture mip count {compressedMipCount} is outside the supported range.");
 
         Type[] param = new[] { typeof(uint), typeof(uint), typeof(bool), typeof(TextureImageFormat) };
-        object[] values = new object[] { Width, Height, isMipMapped || compressedMipCount > 1, imageFormat };
+        // Delay generation until the final row has been submitted. Compressed mips are supplied in full.
+        object[] values = new object[] { Width, Height, false, imageFormat };
         typeof(Texture2D).GetConstructor(param).Invoke(this, values);
         Srgb = srgb;
 
         Memory<byte> memory = value["Data"].ByteArrayValue;
         if (compressed)
         {
-            // The constructor has the correct public mipmapped state, then gets the exact chain
-            // level count required by the encoded payload before the first upload.
+            IsMipmapped = isMipMapped || compressedMipCount > 1;
             if (compressedMipCount > 1)
             {
                 Handle.MipLevelsHint = checked((uint)compressedMipCount);
@@ -387,7 +397,6 @@ public sealed class Texture2D : Texture, ISerializable
                 int expected = Texture.GetDataSize(imageFormat, mipWidth, mipHeight);
                 if (memory.Length - offset < expected)
                     throw new InvalidDataException($"Compressed texture mip {mip} expected {expected} bytes, payload has {memory.Length - offset}.");
-                Graphics.CompressedTexImage2D(Handle, mip, mipWidth, mipHeight, memory.Span.Slice(offset, expected));
                 offset += expected;
                 mipWidth = Math.Max(1u, mipWidth >> 1);
                 mipHeight = Math.Max(1u, mipHeight >> 1);
@@ -401,27 +410,26 @@ public sealed class Texture2D : Texture, ISerializable
                 encodingTag != null &&
                 !string.IsNullOrEmpty(encodingTag.StringValue))
             {
-                byte[] decoded = DecodeEncodedPixels(
+                memory = DecodeEncodedPixels(
                     encodingTag.StringValue,
                     memory,
                     Width,
                     Height,
                     imageFormat,
                     GetSize());
-                SetData<byte>(decoded);
             }
-            else
-            {
-                SetData(memory);
-            }
+            int expected = Texture.GetDataSize(imageFormat, Width, Height);
+            if (memory.Length < expected)
+                throw new InvalidDataException($"Texture expected {expected} bytes, payload has {memory.Length}.");
+            memory = memory[..expected]; // Some old single-channel caches have trailing padding.
         }
 
-        if (isMipMapped && !Texture.IsCompressedFormat(imageFormat))
-            GenerateMipmaps();
-
-        SetTextureFilters(MinFilter, MagFilter);
         SetWrapModes(Wrap, Wrap);
         ReadSamplerParameters(value);
+        var upload = new TextureUpload(this, memory, compressed ? compressedMipCount : 0, isMipMapped, MinFilter, MagFilter);
+        PendingUpload = upload;
+        if (AssetLoader.IsStreaming) upload.Enqueue();
+        else upload.Complete();
     }
 
     #region ImageMagick integration

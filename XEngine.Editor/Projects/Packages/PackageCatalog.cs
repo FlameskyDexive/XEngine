@@ -162,6 +162,8 @@ public static class PackageCatalog
             foreach (string name in fetchNames)
             {
                 if (!networkAlive) break;
+                if (entries.TryGetValue(name, out var installed) && installed.Resolved?.Source == PackageSource.Embed)
+                    continue;
                 NpmPackument? packument;
                 try
                 {
@@ -419,6 +421,10 @@ public static class PackageCatalog
 
     private static void AddVersion(PackageCatalogEntry entry, PackageCatalogVersion candidate)
     {
+        // Embedded packages are maintained in the project. Keep both the version picker and
+        // update detection local, even when the registry or Editor ships the same package ID.
+        if (entry.Resolved?.Source == PackageSource.Embed && candidate.Source != PackageSource.Embed)
+            return;
         for (int i = 0; i < entry.Versions.Count; i++)
         {
             PackageCatalogVersion existing = entry.Versions[i];

@@ -17,6 +17,25 @@ namespace XEngine.Runtime.Rendering;
 
 public partial class PropertyState
 {
+    internal bool PrepareTextures(Scene? owner = null) =>
+        PrepareTextures(_textures, owner) & PrepareTextures(_textures3D, owner) &
+        PrepareTextures(_textures2DArray, owner) & PrepareTextures(_texturesCube, owner);
+
+    private static bool PrepareTextures<T>(Dictionary<string, AssetRef<T>> textures, Scene? owner)
+        where T : Texture
+    {
+        if (textures.Count == 0) return true;
+        bool ready = true;
+        foreach (var pair in textures)
+        {
+            var reference = pair.Value;
+            if (reference.IsExplicitNull) continue; // An empty slot uses the shader's default.
+            if (owner != null) reference.LockToScene(owner);
+            if (reference.Res?.IsReadyForRendering != true) ready = false;
+        }
+        return ready;
+    }
+
     // Internal so backend property binders can walk these directly without
     // forcing every access through allocating accessor methods. Keep [SerializeField]
     // so the editor and Echo serializer still see them.

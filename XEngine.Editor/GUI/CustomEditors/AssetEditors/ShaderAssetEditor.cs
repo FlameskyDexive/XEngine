@@ -94,10 +94,8 @@ public sealed class ShaderAssetEditor : AssetImporterEditor
             }
         }
 
-        string sourcePath = Project.Current == null
-            ? string.Empty
-            : Path.Combine(Project.Current.AssetsPath, entry.Path);
-        if (!string.IsNullOrEmpty(sourcePath) && File.Exists(sourcePath))
+        if (Project.Current != null && Project.Current.TryGetEditableAssetPath(entry.Path, out string sourcePath)
+            && File.Exists(sourcePath))
             Origami.Button(paper, $"{id}_open", "Open Shader Source",
                 () => EditorUtils.OpenFileSystemPath(sourcePath)).Show();
 

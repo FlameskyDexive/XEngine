@@ -5,6 +5,8 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
+using XEngine.Echo;
 
 namespace XEngine.Runtime;
 
@@ -13,8 +15,16 @@ namespace XEngine.Runtime;
 /// loaded-asset cache and idle-timeout eviction model - subclasses only implement how an asset is
 /// actually loaded from its source (disk cache, pak, import, ...) via <see cref="LoadFresh"/>.
 /// </summary>
-public abstract class AssetBackendBase
+public abstract partial class AssetBackendBase
 {
+    /// <summary>Read an independent scene graph without constructing live engine objects on a worker.</summary>
+    protected internal virtual Task<EchoObject?> ReadSceneAsync(Guid sceneGuid) =>
+        throw new NotSupportedException($"{GetType().Name} does not support asynchronous scene loading.");
+
+    /// <summary>Run a scene reader off-thread on platforms with worker threads.</summary>
+    protected internal static Task<EchoObject?> RunSceneReader(Func<EchoObject?> read) =>
+        AssetLoader.UsesBackgroundThread ? Task.Run(read) : Task.FromResult(read());
+
     // Explicit main-thread publication only; cache loads/idle eviction are not source changes.
     // Graph owners subscribe for their graph's lifetime, including scene-less previews.
     internal event Action<IReadOnlyDictionary<Guid, EngineObject?>>? AssetsPublished;
@@ -58,6 +68,7 @@ public abstract class AssetBackendBase
 
     protected void SetLoaded(Guid guid, EngineObject obj)
     {
+        obj.CachedPayloadBytes = AssetMemory.EstimateBytes(obj);
         _loadedAssets[guid] = obj;
         AssetDatabase.Touch(guid);
         _reloadCounts.AddOrUpdate(guid, 1, (_, count) => count + 1);
@@ -112,18 +123,7 @@ public abstract class AssetBackendBase
             if (AssetDatabase.IsLocked(guid)) continue;
             if (!AssetDatabase.IsIdle(guid, IdleTimeout)) continue;
 
-            if (_loadedAssets.TryRemove(guid, out var obj))
-            {
-                try
-                {
-                    if (!Graphics.IsHeadless && obj is Resources.Texture)
-                        Graphics.DeferDispose(obj);
-                    else
-                        obj.Dispose();
-                }
-                catch (Exception ex) { Debug.LogWarning($"Error disposing idle asset {guid}: {ex.Message}"); }
-                AssetDatabase.Forget(guid);
-            }
+            TryEvict(guid, kv.Value, IdleTimeout);
         }
     }
 
@@ -145,16 +145,17 @@ public abstract class AssetBackendBase
 
     // Per-thread re-entrancy guard that breaks dependency cycles during deserialization.
     [ThreadStatic] private static HashSet<Guid>? _loadingStack;
-    [ThreadStatic] private static int _loadLockHeldDepth;
     protected readonly object _loadLock = new();
+    // Editor imports can update several assets together. Only backends whose sources
+    // support independent reads should opt in to concurrent deserialization.
+    protected virtual bool SupportsConcurrentLoads => false;
+    internal bool CanStreamConcurrently => SupportsConcurrentLoads;
 
-    /// <summary>
-    /// True when the calling thread holds any backend's <see cref="_loadLock"/> (i.e. it is inside
-    /// <see cref="Get"/> → <see cref="LoadFresh"/> deserialization). Blocking asset loads requested
-    /// from such a thread must resolve inline: a queued background load would need this same lock
-    /// and would deadlock against the waiter.
-    /// </summary>
-    internal static bool LoadLockHeldByCurrentThread => _loadLockHeldDepth > 0;
+    // Protected by _loadLock. Entries exist only while loading or waiting.
+    private readonly Dictionary<Guid, int> _loadOwners = new();
+    private readonly Dictionary<int, Guid> _waitingFor = new();
+
+    internal static bool IsResolvingAsset => _loadingStack is { Count: > 0 };
 
     /// <summary>
     /// Retrieves an <see cref="EngineObject"/> by its asset ID. May block while the asset is
@@ -173,24 +174,47 @@ public abstract class AssetBackendBase
 
         try
         {
+            if (SupportsConcurrentLoads) return LoadConcurrent(assetId);
             lock (_loadLock)
-            {
-                _loadLockHeldDepth++;
-                try
-                {
-                    if (TryGetLoaded(assetId, out loaded))
-                        return loaded;
-                    return LoadFresh(assetId);
-                }
-                finally
-                {
-                    _loadLockHeldDepth--;
-                }
-            }
+                return TryGetLoaded(assetId, out loaded) ? loaded : LoadFresh(assetId);
         }
         finally
         {
             stack.Remove(assetId);
+        }
+    }
+
+    private EngineObject? LoadConcurrent(Guid assetId)
+    {
+        int thread = Environment.CurrentManagedThreadId;
+        lock (_loadLock)
+        {
+            while (_loadOwners.TryGetValue(assetId, out int owner))
+            {
+                // A dependency may already be loading on another thread. Break a
+                // cross-thread cycle just as Get does for a same-thread back edge.
+                while (true)
+                {
+                    if (owner == thread) return null;
+                    if (!_waitingFor.TryGetValue(owner, out var next) ||
+                        !_loadOwners.TryGetValue(next, out owner)) break;
+                }
+                _waitingFor.Add(thread, assetId);
+                try { Monitor.Wait(_loadLock); }
+                finally { _waitingFor.Remove(thread); }
+            }
+            if (TryGetLoaded(assetId, out var loaded)) return loaded;
+            _loadOwners.Add(assetId, thread);
+        }
+
+        try { return LoadFresh(assetId); }
+        finally
+        {
+            lock (_loadLock)
+            {
+                _loadOwners.Remove(assetId);
+                if (_waitingFor.Count != 0) Monitor.PulseAll(_loadLock);
+            }
         }
     }
 
@@ -212,8 +236,8 @@ public abstract class AssetBackendBase
         return false;
     }
 
-    /// <summary>Load an asset fresh from its source. Called under <see cref="_loadLock"/> after a
-    /// cache miss; implementations should call <see cref="SetLoaded"/> on success.</summary>
+    /// <summary>Load after a cache miss and call <see cref="SetLoaded"/> on success.
+    /// Serialized per backend by default, or per GUID with <see cref="SupportsConcurrentLoads"/>.</summary>
     protected abstract EngineObject? LoadFresh(Guid assetId);
 
     #endregion

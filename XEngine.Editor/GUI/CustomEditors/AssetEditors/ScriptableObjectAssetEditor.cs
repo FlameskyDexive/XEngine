@@ -84,9 +84,7 @@ public class ScriptableObjectAssetEditor : AssetImporterEditor
     /// </summary>
     private void SaveAsset(ScriptableObject so, AssetEntry entry)
     {
-        if (Project.Current == null) return;
-
-        string absolutePath = Path.Combine(Project.Current.AssetsPath, entry.Path);
+        if (Project.Current == null || !Project.Current.TryGetEditableAssetPath(entry.Path, out string absolutePath)) return;
         try
         {
             var echo = SerializeFullAsset(so);

@@ -44,8 +44,7 @@ public sealed class ScriptAssetEditor : AssetImporterEditor
 
     public override void OnGUI(Paper paper, string id, AssetEntry entry, EngineObject? asset)
     {
-        if (Project.Current == null) return;
-        string path = Path.Combine(Project.Current.AssetsPath, entry.Path);
+        if (Project.Current == null || !Project.Current.TryGetEditableAssetPath(entry.Path, out string path)) return;
         LoadSource(entry.Guid, path);
 
         id = $"{id}_{entry.Guid:N}";

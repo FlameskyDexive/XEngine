@@ -75,7 +75,7 @@ public class AnimationClipAssetEditor : AssetImporterEditor
 
         Guid clipGuid = clip.AssetID != Guid.Empty ? clip.AssetID : entry.Guid;
         bool isImportedSubAsset = EditorAssetBackend.Instance?.TryGetParentGuid(clipGuid, out _) == true;
-        bool isReadOnly = isImportedSubAsset || Application.IsPlaying || ProjectPanel.IsPackagesTreePath(entry.Path);
+        bool isReadOnly = isImportedSubAsset || Application.IsPlaying || ProjectPanel.IsReadOnlyPackageAsset(entry.Path);
 
         if (isImportedSubAsset)
         {

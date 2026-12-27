@@ -20,9 +20,7 @@ public static class AnimationAssetEditorUtil
 {
     public static bool Save(EngineObject asset, AssetEntry entry)
     {
-        if (Project.Current == null) return false;
-
-        string absolutePath = Path.Combine(Project.Current.AssetsPath, entry.Path);
+        if (Project.Current == null || !Project.Current.TryGetEditableAssetPath(entry.Path, out string absolutePath)) return false;
         try
         {
             Guid savedId = asset.AssetID;
