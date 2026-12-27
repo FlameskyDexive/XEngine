@@ -148,6 +148,9 @@ public sealed class PackageCompatibilityContext
         if (string.IsNullOrWhiteSpace(importerType)) return null;
         if (string.Equals(importerType, "FolderImporter", StringComparison.OrdinalIgnoreCase))
             return 1;
+        if (string.Equals(importerType, nameof(DefaultImporter), StringComparison.OrdinalIgnoreCase))
+            return new DefaultImporter().Version;
+        EditorRegistries.Initialize();
         AssetImporter? importer = EditorRegistries.CreateImporterByName(importerType);
         return importer?.Version;
     }
