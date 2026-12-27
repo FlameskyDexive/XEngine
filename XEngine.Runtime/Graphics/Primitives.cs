@@ -55,6 +55,12 @@ public enum TextureImageFormat
 
     /// <summary>RGBA8 storage with hardware sRGB decoding of RGB before filtering; alpha stays linear.</summary>
     Color4bSrgb,
+
+    // Additional ASTC block sizes for WebGL2 / MiniGame / Mobile bandwidth & VRAM budgets.
+    Astc6x6,
+    Astc6x6Srgb,
+    Astc8x8,
+    Astc8x8Srgb,
 }
 
 /// <summary>

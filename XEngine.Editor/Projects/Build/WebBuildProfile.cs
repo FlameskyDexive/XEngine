@@ -48,6 +48,19 @@ public enum WebSplashFitMode
     FitHeight = 3,
 }
 
+public enum WebTextureVariantMode
+{
+    SingleFormat = 0,
+    MultiVariantCdn = 1,
+}
+
+public enum WebAstcBlockSize
+{
+    Block4x4 = 0,
+    Block6x6 = 1,
+    Block8x8 = 2,
+}
+
 /// <summary>Web / mini-game player settings. One pipeline; sub-targets pick the JS adapter.</summary>
 public sealed class WebBuildProfile : PlatformBuildProfile
 {
@@ -109,6 +122,15 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     /// <summary>Target texture variant format for Web / mini-game builds.</summary>
     public TextureVariantFormat TextureFormat = TextureVariantFormat.Automatic;
 
+    /// <summary>
+    /// Controls whether Web/MiniGame textures ship as a single format (<see cref="WebTextureVariantMode.SingleFormat"/>)
+    /// or emit ASTC + ETC2 + PNG fallback variants with <c>texture-variants.json</c> for runtime GPU negotiation.
+    /// </summary>
+    public WebTextureVariantMode TextureVariantMode = WebTextureVariantMode.SingleFormat;
+
+    /// <summary>ASTC block footprint used when ASTC encoding is enabled for Web/MiniGame (defaults to 6x6 = 3.56 bpp).</summary>
+    public WebAstcBlockSize AstcBlockSize = WebAstcBlockSize.Block6x6;
+
     /// <summary>Maximum device pixel ratio applied to the mini-game canvas (caps VRAM &amp; fill-rate on high-DPI phones).</summary>
     public float MaxDevicePixelRatio = 2.0f;
 
@@ -163,6 +185,8 @@ public sealed class WebBuildProfile : PlatformBuildProfile
         CdnBaseUrl = string.Empty;
         MaxTextureSize = 1024;
         TextureFormat = TextureVariantFormat.Automatic;
+        TextureVariantMode = WebTextureVariantMode.SingleFormat;
+        AstcBlockSize = WebAstcBlockSize.Block6x6;
         MaxDevicePixelRatio = 2.0f;
         DownloadTimeoutMs = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
         MaxLocalCacheBytes = MiniGameCacheAndDownloaderTemplate.DefaultMaxLocalCacheBytes;

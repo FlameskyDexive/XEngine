@@ -34,15 +34,16 @@ internal static class WebGPUFormats
         _ => throw new NotSupportedException($"WebGPU initial upload for {format} is not supported."),
     };
 
-    public static bool IsCompressed(TextureImageFormat format) => format is
-        TextureImageFormat.Etc2Rgb8 or TextureImageFormat.Etc2Rgba8 or TextureImageFormat.Astc4x4 or
-        TextureImageFormat.Etc2Rgb8Srgb or TextureImageFormat.Etc2Rgba8Srgb or TextureImageFormat.Astc4x4Srgb;
+    public static bool IsCompressed(TextureImageFormat format) =>
+        XEngine.Runtime.Resources.Texture.IsCompressedFormat(format);
 
     public static int CompressedBlockBytes(TextureImageFormat format) => format switch
     {
         TextureImageFormat.Etc2Rgb8 or TextureImageFormat.Etc2Rgb8Srgb => 8,
-        TextureImageFormat.Etc2Rgba8 or TextureImageFormat.Astc4x4 or
-        TextureImageFormat.Etc2Rgba8Srgb or TextureImageFormat.Astc4x4Srgb => 16,
+        TextureImageFormat.Etc2Rgba8 or TextureImageFormat.Etc2Rgba8Srgb or
+        TextureImageFormat.Astc4x4 or TextureImageFormat.Astc4x4Srgb or
+        TextureImageFormat.Astc6x6 or TextureImageFormat.Astc6x6Srgb or
+        TextureImageFormat.Astc8x8 or TextureImageFormat.Astc8x8Srgb => 16,
         _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Not a compressed format."),
     };
 
@@ -50,9 +51,7 @@ internal static class WebGPUFormats
     {
         if (!IsCompressed(format))
             throw new ArgumentException("Format is not block-compressed.", nameof(format));
-        uint blocksWide = (width + 3) / 4;
-        uint blocksHigh = (height + 3) / 4;
-        return checked((int)(blocksWide * blocksHigh * (uint)CompressedBlockBytes(format)));
+        return XEngine.Runtime.Resources.Texture.GetDataSize(format, width, height);
     }
 
     public static bool IsDepth(TextureImageFormat format) =>
@@ -101,6 +100,10 @@ internal static class WebGPUFormats
         TextureImageFormat.Etc2Rgb8Srgb => WGPUTextureFormat.ETC2RGB8UnormSrgb,
         TextureImageFormat.Etc2Rgba8Srgb => WGPUTextureFormat.ETC2RGBA8UnormSrgb,
         TextureImageFormat.Astc4x4Srgb => WGPUTextureFormat.ASTC4x4UnormSrgb,
+        TextureImageFormat.Astc6x6 => WGPUTextureFormat.ASTC6x6Unorm,
+        TextureImageFormat.Astc6x6Srgb => WGPUTextureFormat.ASTC6x6UnormSrgb,
+        TextureImageFormat.Astc8x8 => WGPUTextureFormat.ASTC8x8Unorm,
+        TextureImageFormat.Astc8x8Srgb => WGPUTextureFormat.ASTC8x8UnormSrgb,
         _ when IsThreeComponent(format) => throw new NotSupportedException(
             $"WebGPU has no 3-component texture format for {format}."),
         _ => throw new ArgumentOutOfRangeException(nameof(format), format, null),

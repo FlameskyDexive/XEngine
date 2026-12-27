@@ -29,15 +29,16 @@ internal static class VulkanFormats
         _ => throw new NotSupportedException($"Vulkan initial upload for {format} is not supported."),
     };
 
-    public static bool IsCompressed(TextureImageFormat format) => format is
-        TextureImageFormat.Etc2Rgb8 or TextureImageFormat.Etc2Rgba8 or TextureImageFormat.Astc4x4 or
-        TextureImageFormat.Etc2Rgb8Srgb or TextureImageFormat.Etc2Rgba8Srgb or TextureImageFormat.Astc4x4Srgb;
+    public static bool IsCompressed(TextureImageFormat format) =>
+        XEngine.Runtime.Resources.Texture.IsCompressedFormat(format);
 
     public static int CompressedBlockBytes(TextureImageFormat format) => format switch
     {
         TextureImageFormat.Etc2Rgb8 or TextureImageFormat.Etc2Rgb8Srgb => 8,
-        TextureImageFormat.Etc2Rgba8 or TextureImageFormat.Astc4x4 or
-        TextureImageFormat.Etc2Rgba8Srgb or TextureImageFormat.Astc4x4Srgb => 16,
+        TextureImageFormat.Etc2Rgba8 or TextureImageFormat.Etc2Rgba8Srgb or
+        TextureImageFormat.Astc4x4 or TextureImageFormat.Astc4x4Srgb or
+        TextureImageFormat.Astc6x6 or TextureImageFormat.Astc6x6Srgb or
+        TextureImageFormat.Astc8x8 or TextureImageFormat.Astc8x8Srgb => 16,
         _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Not a compressed format."),
     };
 
@@ -45,9 +46,7 @@ internal static class VulkanFormats
     {
         if (!IsCompressed(format))
             throw new ArgumentException("Format is not block-compressed.", nameof(format));
-        uint blocksWide = (width + 3) / 4;
-        uint blocksHigh = (height + 3) / 4;
-        return checked((int)(blocksWide * blocksHigh * (uint)CompressedBlockBytes(format)));
+        return XEngine.Runtime.Resources.Texture.GetDataSize(format, width, height);
     }
 
     public static Format ToVkFormat(TextureImageFormat format) => format switch
@@ -88,6 +87,10 @@ internal static class VulkanFormats
         TextureImageFormat.Etc2Rgb8Srgb => Format.Etc2R8G8B8SrgbBlock,
         TextureImageFormat.Etc2Rgba8Srgb => Format.Etc2R8G8B8A8SrgbBlock,
         TextureImageFormat.Astc4x4Srgb => Format.Astc4x4SrgbBlock,
+        TextureImageFormat.Astc6x6 => Format.Astc6x6UnormBlock,
+        TextureImageFormat.Astc6x6Srgb => Format.Astc6x6SrgbBlock,
+        TextureImageFormat.Astc8x8 => Format.Astc8x8UnormBlock,
+        TextureImageFormat.Astc8x8Srgb => Format.Astc8x8SrgbBlock,
         _ => throw new ArgumentOutOfRangeException(nameof(format), format, null),
     };
 

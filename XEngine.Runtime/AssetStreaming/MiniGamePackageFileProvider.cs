@@ -24,6 +24,7 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
 {
     public const string PackageIndexFileName = "package-index.json";
     public const string SubpackageMapFileName = "subpackage-map.json";
+    public const string TextureVariantsFileName = WebTextureVariantResolver.ManifestFileName;
 
     private readonly record struct SubpackageFileRoute(string SubpackageName, string PhysicalPath);
 
@@ -31,13 +32,16 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
     private readonly HashSet<string> _indexedPaths = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SubpackageFileRoute> _subpackageRoutes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _loadedSubpackages = new(StringComparer.Ordinal) { "cdn", "sub-start" };
+    private readonly WebTextureVariantResolver _textureVariants = new();
     private readonly Func<string, byte[]?>? _hostReader;
     private readonly Func<string, CancellationToken, XTask<bool>>? _subpackageLoader;
     private readonly string _rootPrefix;
     private readonly string? _cdnBaseUrl;
     private readonly object _gate = new();
+    private WebTextureVariantTier _preferredTextureTier = WebTextureVariantTier.Fallback;
     private bool _indexLoaded;
     private bool _subpackageMapLoaded;
+    private bool _textureVariantsLoaded;
     private bool _disposed;
 
     public MiniGamePackageFileProvider(
@@ -75,6 +79,21 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
     }
 
     public bool HasAsyncBacking => HasCdnBaseUrl || HasSubpackageRoutes;
+
+    public WebTextureVariantTier PreferredTextureTier
+    {
+        get
+        {
+            lock (_gate)
+                return _preferredTextureTier;
+        }
+    }
+
+    public void ConfigureTextureVariantTier(WebTextureVariantTier tier)
+    {
+        lock (_gate)
+            _preferredTextureTier = tier;
+    }
 
     public string? CdnBaseUrl => _cdnBaseUrl;
 
@@ -207,25 +226,48 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
         if (string.IsNullOrEmpty(_cdnBaseUrl))
             return null;
 
-        string[] segments = normalized.Split('/');
-        var encoded = new StringBuilder(normalized.Length + 16);
-        for (int i = 0; i < segments.Length; i++)
-        {
-            if (i > 0) encoded.Append('/');
-            encoded.Append(Uri.EscapeDataString(segments[i]));
-        }
-        string url = _cdnBaseUrl + "/" + encoded;
-        string effectiveCacheKey = string.IsNullOrWhiteSpace(cacheKey) ? normalized : cacheKey;
-        MiniGameDownloadResult result = await MiniGameHostBridge.DownloadAsync(url, effectiveCacheKey);
-        if (!result.Success || result.Data == null)
-            return null;
-
+        EnsureTextureVariantsLoaded();
+        var downloadCandidates = new List<string>(4);
+        WebTextureVariantTier tier;
+        bool hasVariantCandidates;
         lock (_gate)
         {
-            _files[normalized] = result.Data;
-            _indexedPaths.Add(normalized);
+            tier = _preferredTextureTier;
+            hasVariantCandidates = _textureVariants.Count > 0 &&
+                _textureVariants.TryGetCandidatePaths(normalized, tier, downloadCandidates);
         }
-        return new MemoryStream(result.Data, writable: false);
+
+        if (!hasVariantCandidates)
+            downloadCandidates.Add(normalized);
+
+        for (int c = 0; c < downloadCandidates.Count; c++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string candidate = downloadCandidates[c];
+            string[] segments = candidate.Split('/');
+            var encoded = new StringBuilder(candidate.Length + 16);
+            for (int i = 0; i < segments.Length; i++)
+            {
+                if (i > 0) encoded.Append('/');
+                encoded.Append(Uri.EscapeDataString(segments[i]));
+            }
+            string url = _cdnBaseUrl + "/" + encoded;
+            string effectiveCacheKey = string.IsNullOrWhiteSpace(cacheKey)
+                ? candidate
+                : (string.Equals(candidate, normalized, StringComparison.Ordinal) ? cacheKey : $"{cacheKey}.{tier}");
+            MiniGameDownloadResult result = await MiniGameHostBridge.DownloadAsync(url, effectiveCacheKey);
+            if (result.Success && result.Data != null)
+            {
+                lock (_gate)
+                {
+                    _files[normalized] = result.Data;
+                    _indexedPaths.Add(normalized);
+                }
+                return new MemoryStream(result.Data, writable: false);
+            }
+        }
+
+        return null;
     }
 
     public IReadOnlyList<string> GetFilesRecursive(string directory, string extension)
@@ -357,6 +399,34 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
         {
             Debug.LogWarning("[MiniGamePackageFileProvider] Failed to parse " + SubpackageMapFileName + ": " + ex.Message);
         }
+    }
+
+    private void EnsureTextureVariantsLoaded()
+    {
+        lock (_gate)
+        {
+            if (_textureVariantsLoaded)
+                return;
+            _textureVariantsLoaded = true;
+        }
+
+        byte[]? raw = null;
+        lock (_gate)
+            _files.TryGetValue(TextureVariantsFileName, out raw);
+
+        if (raw == null && _hostReader != null)
+        {
+            raw = _hostReader(TextureVariantsFileName)
+                ?? (string.IsNullOrEmpty(_rootPrefix) ? null : _hostReader(_rootPrefix + "/" + TextureVariantsFileName))
+                ?? _hostReader("sub-start/" + TextureVariantsFileName);
+        }
+
+        if (raw == null || raw.Length == 0)
+            return;
+
+        string json = Encoding.UTF8.GetString(raw);
+        lock (_gate)
+            _textureVariants.TryLoadManifestJson(json);
     }
 
     private byte[]? TryReadFromHost(string normalized)

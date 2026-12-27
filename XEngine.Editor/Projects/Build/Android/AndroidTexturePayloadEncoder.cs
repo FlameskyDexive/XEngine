@@ -293,7 +293,8 @@ internal static class AndroidTexturePayloadEncoder
         AndroidTextureEncoderDescriptor? astcEncoder,
         AndroidTextureEncoderDescriptor? etc2Encoder,
         out byte[] encodedPayload,
-        out string? error)
+        out string? error,
+        string astcBlockSize = "4x4")
     {
         encodedPayload = source;
         error = null;
@@ -305,7 +306,7 @@ internal static class AndroidTexturePayloadEncoder
             if (selected.EffectiveFormat == TextureVariantFormat.ASTC && astcEncoder != null)
             {
                 EncodedTexture result = EncodeAstc(
-                    source, asset.Guid, import, selected.MaxTextureSize, selected.CompressionQuality, astcEncoder);
+                    source, asset.Guid, import, selected.MaxTextureSize, selected.CompressionQuality, astcEncoder, astcBlockSize);
                 encodedPayload = result.Payload;
                 return true;
             }
@@ -466,7 +467,8 @@ internal static class AndroidTexturePayloadEncoder
         ImportMetadata import,
         int maxTextureSize,
         int quality,
-        AndroidTextureEncoderDescriptor encoder)
+        AndroidTextureEncoderDescriptor encoder,
+        string astcBlockSize = "4x4")
     {
         EchoObject source = ReadEcho(sourcePayload, guid);
         uint sourceWidth = source["Width"].UIntValue;
@@ -498,9 +500,14 @@ internal static class AndroidTexturePayloadEncoder
             using var image = new MagickImage();
             image.ReadPixels(rgba, settings);
             image.ColorType = ColorType.TrueColorAlpha;
-            TextureImageFormat imageFormat = import.SRgb && !import.NormalMap
-                ? TextureImageFormat.Astc4x4Srgb
-                : TextureImageFormat.Astc4x4;
+            string effectiveBlock = astcBlockSize is "6x6" or "8x8" ? astcBlockSize : "4x4";
+            bool sRgb = import.SRgb && !import.NormalMap;
+            TextureImageFormat imageFormat = effectiveBlock switch
+            {
+                "6x6" => sRgb ? TextureImageFormat.Astc6x6Srgb : TextureImageFormat.Astc6x6,
+                "8x8" => sRgb ? TextureImageFormat.Astc8x8Srgb : TextureImageFormat.Astc8x8,
+                _ => sRgb ? TextureImageFormat.Astc4x4Srgb : TextureImageFormat.Astc4x4,
+            };
             using var output = new MemoryStream();
             for (int mip = 0; mip < mipCount; mip++)
             {
@@ -515,10 +522,10 @@ internal static class AndroidTexturePayloadEncoder
                 string astc = Path.Combine(work, $"{mip:D2}.astc");
                 level.Write(input, MagickFormat.Png32);
 
-                string profile = import.SRgb && !import.NormalMap ? "-cs" : "-cl";
+                string profile = sRgb ? "-cs" : "-cl";
                 string qualityPreset = QualityPreset(quality);
                 using var process = Start(encoder.ExecutablePath,
-                    [profile, input, astc, "4x4", qualityPreset, "-silent", "-j", "1"]);
+                    [profile, input, astc, effectiveBlock, qualityPreset, "-silent", "-j", "1"]);
                 process.WaitForExit(120_000);
                 string error = process.StandardError.ReadToEnd();
                 string stdout = process.StandardOutput.ReadToEnd();
@@ -530,7 +537,7 @@ internal static class AndroidTexturePayloadEncoder
                 if (astcFile.Length != expectedBytes + 16 || astcFile[0] != 0x13 || astcFile[1] != 0xAB ||
                     astcFile[2] != 0xA1 || astcFile[3] != 0x5C)
                 {
-                    throw new InvalidDataException($"astcenc produced an invalid 4x4 payload for mip {mip}.");
+                    throw new InvalidDataException($"astcenc produced an invalid {effectiveBlock} payload for mip {mip}.");
                 }
                 output.Write(astcFile, 16, expectedBytes);
             }

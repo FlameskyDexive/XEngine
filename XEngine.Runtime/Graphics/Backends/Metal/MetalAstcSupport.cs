@@ -15,7 +15,9 @@ internal static class MetalAstcSupport
 
     internal static void EnsureTextureFormatSupported(TextureImageFormat format, bool deviceSupportsAstc)
     {
-        if (format is TextureImageFormat.Astc4x4 or TextureImageFormat.Astc4x4Srgb && !deviceSupportsAstc)
+        if (format is TextureImageFormat.Astc4x4 or TextureImageFormat.Astc4x4Srgb or
+            TextureImageFormat.Astc6x6 or TextureImageFormat.Astc6x6Srgb or
+            TextureImageFormat.Astc8x8 or TextureImageFormat.Astc8x8Srgb && !deviceSupportsAstc)
             throw new InvalidOperationException(UnsupportedMessage);
     }
 }

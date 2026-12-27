@@ -224,10 +224,21 @@ public abstract class Texture : EngineObject
         _ => 4,
     };
 
-    /// <summary>Returns true for Vulkan block-compressed texture formats.</summary>
+    /// <summary>Returns true for block-compressed texture formats (ETC2 / ASTC).</summary>
     public static bool IsCompressedFormat(TextureImageFormat format) => format is
-        TextureImageFormat.Etc2Rgb8 or TextureImageFormat.Etc2Rgba8 or TextureImageFormat.Astc4x4 or
-        TextureImageFormat.Etc2Rgb8Srgb or TextureImageFormat.Etc2Rgba8Srgb or TextureImageFormat.Astc4x4Srgb;
+        TextureImageFormat.Etc2Rgb8 or TextureImageFormat.Etc2Rgba8 or
+        TextureImageFormat.Etc2Rgb8Srgb or TextureImageFormat.Etc2Rgba8Srgb or
+        TextureImageFormat.Astc4x4 or TextureImageFormat.Astc4x4Srgb or
+        TextureImageFormat.Astc6x6 or TextureImageFormat.Astc6x6Srgb or
+        TextureImageFormat.Astc8x8 or TextureImageFormat.Astc8x8Srgb;
+
+    /// <summary>Returns the compressed block dimensions (width, height) in texels for a block-compressed format.</summary>
+    public static (uint BlockWidth, uint BlockHeight) GetCompressedBlockDimensions(TextureImageFormat format) => format switch
+    {
+        TextureImageFormat.Astc6x6 or TextureImageFormat.Astc6x6Srgb => (6u, 6u),
+        TextureImageFormat.Astc8x8 or TextureImageFormat.Astc8x8Srgb => (8u, 8u),
+        _ => (4u, 4u),
+    };
 
     /// <summary>
     /// Returns the exact tight payload size for one mip level. Compressed textures use block
@@ -240,8 +251,7 @@ public abstract class Texture : EngineObject
         if (!IsCompressedFormat(format))
             return checked((int)(width * height * (uint)GetBytesPerPixel(format)));
 
-        uint blockWidth = 4;
-        uint blockHeight = 4;
+        (uint blockWidth, uint blockHeight) = GetCompressedBlockDimensions(format);
         uint bytesPerBlock = format is TextureImageFormat.Etc2Rgb8 or TextureImageFormat.Etc2Rgb8Srgb ? 8u : 16u;
         uint blocksWide = (width + blockWidth - 1) / blockWidth;
         uint blocksHigh = (height + blockHeight - 1) / blockHeight;

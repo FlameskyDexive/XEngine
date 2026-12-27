@@ -152,7 +152,7 @@ public class WebBuildPipeline : BuildPipeline
                     mappedRoots.Add(new WebManagedTypeRoot(collectedRoots.Types[i].AssemblyName, collectedRoots.Types[i].TypeName));
                 typeRoots = mappedRoots;
 
-                stagedAssetPayload = PrepareWebAssetPayload(context, profile, assets, defaultSceneGuid, resolvedFeatures, progress);
+                stagedAssetPayload = PrepareWebAssetPayload(context, profile, assets, defaultSceneGuid, resolvedFeatures, exportRoot, progress);
             }
 
             WebPlayerProjectLayout layout = await WebPlayerProjectGenerator.GenerateAsync(
@@ -509,6 +509,7 @@ public class WebBuildPipeline : BuildPipeline
         AssetCollector.CollectionResult assets,
         Guid defaultSceneGuid,
         WebResolvedFeatureManifest features,
+        string exportRoot,
         BuildProgress? progress)
     {
         Project project = context.Project;
@@ -528,10 +529,11 @@ public class WebBuildPipeline : BuildPipeline
             Format = profile.TextureFormat,
         };
         textureSettings = context.Profile?.AssetImportOverrides.ApplyTo(textureSettings) ?? textureSettings;
-        var textureOverrides = BuildTexturePayloadDowngrader.CreateOverrides(
+        var textureOverrides = WebTextureVariantPackager.CreateSingleFormatOverrides(
             project,
             assets.AllAssets,
             textureSettings,
+            profile.AstcBlockSize,
             context.CacheStore,
             context.CacheSpec);
 
@@ -546,6 +548,18 @@ public class WebBuildPipeline : BuildPipeline
 
         GenerateManifest(Path.Combine(contentDir, "asset_manifest.bin"), assets.AllAssets, assets.ResourcesMap, defaultSceneGuid);
         ExportSettings(context, settingsDir, progress);
+
+        if (profile.TextureVariantMode == WebTextureVariantMode.MultiVariantCdn)
+        {
+            string remoteCdnDir = Path.Combine(exportRoot, "cdn-remote");
+            WebTextureVariantPackager.EmitMultiVariantManifest(
+                stagedContentRoot: stagedRoot,
+                variantOutputRoot: remoteCdnDir,
+                manifestOutputDirectory: stagedRoot,
+                astcBlockSize: profile.AstcBlockSize,
+                project: project,
+                baseSettings: textureSettings);
+        }
 
         progress?.Log("[Web] Compiling offline WebGL2 (GLSL ES 3.00) shader variants...", 0.25f);
         VulkanShaderVariantCollection variants = WebGL2ShaderVariantCollector.CollectForBuild(assets.AllAssets);

@@ -151,6 +151,10 @@ internal enum WGPUTextureFormat : uint
     ETC2RGBA8UnormSrgb = 0x00000045,
     ASTC4x4Unorm = 0x0000004A,
     ASTC4x4UnormSrgb = 0x0000004B,
+    ASTC6x6Unorm = 0x00000052,
+    ASTC6x6UnormSrgb = 0x00000053,
+    ASTC8x8Unorm = 0x00000058,
+    ASTC8x8UnormSrgb = 0x00000059,
 }
 
 internal enum WGPUPresentMode : uint

@@ -303,6 +303,7 @@ internal static class WebManagedPlayerSource
 
                 public override void Initialize()
                 {
+                    BrowserAssetHost.ConfigureTextureCapabilities(Graphics.Device?.Capabilities);
                     Debug.Log("[Web] AssetDatabase=" + (AssetDatabase.Current?.GetType().Name ?? "null") + " cdn=" + (BrowserAssetHost.Package?.CdnBaseUrl ?? "(none)"));
                     IAssetStreamProvider? settingsProvider = (IAssetStreamProvider?)BrowserAssetHost.Package ?? BrowserAssetHost.Content;
                     if (settingsProvider != null)

@@ -10,6 +10,7 @@ using System.Threading;
 using XEngine.Async;
 using XEngine.Runtime.AssetBundles;
 using XEngine.Runtime.AssetStreaming;
+using XEngine.Runtime.RHI;
 using XEngine.Runtime.RHI.Shaders;
 
 namespace XEngine.Runtime.Platforms.Browser;
@@ -74,6 +75,18 @@ public static class BrowserAssetHost
         if (cdn != null)
             vfs.MountProvider("Cdn", cdn, ownsProvider: true);
         FileSystem = vfs;
+    }
+
+    /// <summary>
+    /// Configures the mounted <see cref="MiniGamePackageFileProvider"/> with the active GPU's
+    /// compressed texture tier (<c>ASTC &gt; ETC2 &gt; Fallback</c>) for multi-variant CDN negotiation.
+    /// </summary>
+    public static WebTextureVariantTier ConfigureTextureCapabilities(GraphicsDeviceCapabilities? capabilities = null)
+    {
+        GraphicsDeviceCapabilities? effective = capabilities ?? Graphics.Device?.Capabilities;
+        WebTextureVariantTier tier = WebTextureVariantResolver.ResolvePreferredTier(effective);
+        Package?.ConfigureTextureVariantTier(tier);
+        return tier;
     }
 
     /// <summary>

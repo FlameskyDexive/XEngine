@@ -268,10 +268,14 @@ internal static unsafe class OpenGLTextureOperations
     internal static bool IsCompressedFormat(TextureImageFormat format) => format is
         TextureImageFormat.Etc2Rgb8 or
         TextureImageFormat.Etc2Rgba8 or
-        TextureImageFormat.Astc4x4 or
         TextureImageFormat.Etc2Rgb8Srgb or
         TextureImageFormat.Etc2Rgba8Srgb or
-        TextureImageFormat.Astc4x4Srgb;
+        TextureImageFormat.Astc4x4 or
+        TextureImageFormat.Astc4x4Srgb or
+        TextureImageFormat.Astc6x6 or
+        TextureImageFormat.Astc6x6Srgb or
+        TextureImageFormat.Astc8x8 or
+        TextureImageFormat.Astc8x8Srgb;
 
     internal static InternalFormat GetCompressedInternalFormat(TextureImageFormat format) => format switch
     {
@@ -281,6 +285,10 @@ internal static unsafe class OpenGLTextureOperations
         TextureImageFormat.Etc2Rgba8Srgb => (InternalFormat)0x9279, // GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC
         TextureImageFormat.Astc4x4 => (InternalFormat)0x93B0,       // GL_COMPRESSED_RGBA_ASTC_4x4_KHR
         TextureImageFormat.Astc4x4Srgb => (InternalFormat)0x93D0,   // GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR
+        TextureImageFormat.Astc6x6 => (InternalFormat)0x93B4,       // GL_COMPRESSED_RGBA_ASTC_6x6_KHR
+        TextureImageFormat.Astc6x6Srgb => (InternalFormat)0x93D4,   // GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR
+        TextureImageFormat.Astc8x8 => (InternalFormat)0x93B7,       // GL_COMPRESSED_RGBA_ASTC_8x8_KHR
+        TextureImageFormat.Astc8x8Srgb => (InternalFormat)0x93D7,   // GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8x8_KHR
         _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Not a block-compressed format."),
     };
 
