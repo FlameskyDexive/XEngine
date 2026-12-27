@@ -313,7 +313,9 @@ public abstract class RenderPipeline : EngineObject
             s_blitShader = Shader.LoadDefault(DefaultShader.Blit);
         if (s_blitMaterial.IsNotValid())
             s_blitMaterial = new Material(s_blitShader);
+        s_blitMaterial!.SetFloat("_EncodeSrgb", 0f);
         s_blitMaterial!.SetFloat("_DecodeSrgb", 0f);
+        s_blitMaterial!.SetFloat("_ForceOpaqueAlpha", 0f);
         return s_blitMaterial!;
     }
 
