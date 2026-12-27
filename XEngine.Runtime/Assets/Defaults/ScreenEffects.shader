@@ -115,19 +115,20 @@ Pass "ScreenEffects"
 
             if (_RadialBlurParams.w > 0.0)
             {
-                vec2 dir = _RadialBlurParams.xy - uv;
+                vec2 center = vec2(_RadialBlurParams.x, mix(_RadialBlurParams.y, 1.0 - _RadialBlurParams.y, _ScreenFadeParams.w));
+                vec2 dir = center - uv;
                 float dist = length(dir);
                 dir = dir / max(dist, 1e-4) * _RadialBlurParams.z;
-                vec3 sum = texture(_MainTex, uv - dir * 0.01).rgb;
-                sum += texture(_MainTex, uv - dir * 0.02).rgb;
-                sum += texture(_MainTex, uv - dir * 0.03).rgb;
-                sum += texture(_MainTex, uv - dir * 0.05).rgb;
-                sum += texture(_MainTex, uv - dir * 0.08).rgb;
-                sum += texture(_MainTex, uv + dir * 0.01).rgb;
-                sum += texture(_MainTex, uv + dir * 0.02).rgb;
-                sum += texture(_MainTex, uv + dir * 0.03).rgb;
-                sum += texture(_MainTex, uv + dir * 0.05).rgb;
-                sum += texture(_MainTex, uv + dir * 0.08).rgb;
+                vec3 sum = texture(_MainTex, clamp(uv - dir * 0.01, vec2(0.0), vec2(1.0))).rgb;
+                sum += texture(_MainTex, clamp(uv - dir * 0.02, vec2(0.0), vec2(1.0))).rgb;
+                sum += texture(_MainTex, clamp(uv - dir * 0.03, vec2(0.0), vec2(1.0))).rgb;
+                sum += texture(_MainTex, clamp(uv - dir * 0.05, vec2(0.0), vec2(1.0))).rgb;
+                sum += texture(_MainTex, clamp(uv - dir * 0.08, vec2(0.0), vec2(1.0))).rgb;
+                sum += texture(_MainTex, clamp(uv + dir * 0.01, vec2(0.0), vec2(1.0))).rgb;
+                sum += texture(_MainTex, clamp(uv + dir * 0.02, vec2(0.0), vec2(1.0))).rgb;
+                sum += texture(_MainTex, clamp(uv + dir * 0.03, vec2(0.0), vec2(1.0))).rgb;
+                sum += texture(_MainTex, clamp(uv + dir * 0.05, vec2(0.0), vec2(1.0))).rgb;
+                sum += texture(_MainTex, clamp(uv + dir * 0.08, vec2(0.0), vec2(1.0))).rgb;
                 color = mix(color, sum * 0.1, clamp(_RadialBlurParams.w * (dist - 0.05), 0.0, 1.0));
             }
 
@@ -223,7 +224,7 @@ Pass "ScreenEffects"
         Texture2D _GlitchMask : register(t1);
         SamplerState _GlitchMaskSampler : register(s1);
 
-        float3 Tap(float2 uv) { return _MainTex.Sample(_MainTexSampler, uv).rgb; }
+        float3 Tap(float2 uv) { return _MainTex.Sample(_MainTexSampler, saturate(uv)).rgb; }
 
         float4 main(PSInput input) : SV_Target
         {
@@ -273,7 +274,8 @@ Pass "ScreenEffects"
 
             if (_RadialBlurParams.w > 0.0)
             {
-                float2 dir = _RadialBlurParams.xy - uv;
+                float2 center = float2(_RadialBlurParams.x, lerp(_RadialBlurParams.y, 1.0 - _RadialBlurParams.y, _ScreenFadeParams.w));
+                float2 dir = center - uv;
                 float dist = length(dir);
                 dir = dir / max(dist, 1e-4) * _RadialBlurParams.z;
                 float3 sum = Tap(uv - dir * 0.01) + Tap(uv - dir * 0.02) + Tap(uv - dir * 0.03)

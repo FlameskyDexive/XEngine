@@ -512,8 +512,7 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
         Mesh? mesh = SharedMesh.Res;
         if (mesh == null || mesh.IsDisposed)
             return null;
-        if (!_resolved)
-            Resolve(mesh);
+        Resolve(mesh);
         if (_bones == null || _bones.Length == 0 || mesh.BindPoses == null || mesh.BindPoses.Length == 0)
             return _skinMatrices;
 
@@ -528,6 +527,144 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
             _cachedMeshVersion = mesh.Version;
         }
         return _skinMatrices;
+    }
+
+    /// <summary>
+    /// Snapshots the current skinned (and morphed) mesh pose into <paramref name="target"/> in this
+    /// renderer's local space, matching Unity's <c>SkinnedMeshRenderer.BakeMesh</c>.
+    /// Uses engine-owned CPU backing streams so baking succeeds even when <see cref="Mesh.isReadable"/> is false.
+    /// </summary>
+    public bool BakeMesh(Mesh target)
+    {
+        if (target == null || target.IsDisposed || !target.isWritable)
+            return false;
+
+        Mesh? mesh = SharedMesh.Res;
+        if (mesh == null || mesh.IsDisposed)
+            return false;
+
+        Float3[] srcVerts = mesh.VerticesForEngine;
+        int vertCount = srcVerts.Length;
+        if (vertCount == 0)
+            return false;
+
+        Float3[] srcNormals = mesh.NormalsForEngine;
+        bool hasNormals = srcNormals.Length == vertCount;
+        Float2[] srcUV = mesh.UVForEngine;
+        uint[] srcIndices = mesh.IndicesForEngine;
+
+        Float3[] bakedVerts = new Float3[vertCount];
+        Array.Copy(srcVerts, bakedVerts, vertCount);
+        Float3[]? bakedNormals = null;
+        if (hasNormals)
+        {
+            bakedNormals = new Float3[vertCount];
+            Array.Copy(srcNormals, bakedNormals, vertCount);
+        }
+
+        // Apply active blend-shape deltas in rest-pose space before skinning (mirrors GPU vertex shader).
+        if (mesh.HasBlendShapes && _blendShapeWeights != null)
+        {
+            BlendShape[] shapes = mesh.BlendShapesForEngine;
+            int shapeCount = Math.Min(shapes.Length, _blendShapeWeights.Length);
+            for (int s = 0; s < shapeCount; s++)
+            {
+                float weight = _blendShapeWeights[s];
+                if (MathF.Abs(weight) < 1e-4f)
+                    continue;
+                BlendShapeFrame[] frames = shapes[s].Frames;
+                if (frames == null || frames.Length == 0)
+                    continue;
+                BlendShapeFrame frame = frames[frames.Length - 1];
+                float denom = MathF.Abs(frame.Weight) > 1e-4f ? frame.Weight : 100f;
+                float factor = weight / denom;
+                if (frame.DeltaVertices.Length == vertCount)
+                {
+                    for (int v = 0; v < vertCount; v++)
+                        bakedVerts[v] += frame.DeltaVertices[v] * factor;
+                }
+                if (bakedNormals != null && frame.DeltaNormals != null && frame.DeltaNormals.Length == vertCount)
+                {
+                    for (int v = 0; v < vertCount; v++)
+                        bakedNormals[v] += frame.DeltaNormals[v] * factor;
+                }
+            }
+        }
+
+        Float4x4[]? skinMatrices = GetSkinMatricesForRayTracing();
+        Float4[] boneIndices = mesh.BoneIndicesForEngine;
+        Float4[] boneWeights = mesh.BoneWeightsForEngine;
+        int boneCount = skinMatrices?.Length ?? 0;
+        if (boneCount > 0 && boneIndices.Length == vertCount && boneWeights.Length == vertCount)
+        {
+            for (int v = 0; v < vertCount; v++)
+            {
+                Float4 idx = boneIndices[v];
+                Float4 wgt = boneWeights[v];
+                Float3 p = bakedVerts[v];
+                Float3 n = bakedNormals != null ? bakedNormals[v] : default;
+
+                Float3 accPos = default;
+                Float3 accNrm = default;
+                float appliedWeight = 0f;
+
+                for (int k = 0; k < 4; k++)
+                {
+                    float w = k switch { 0 => wgt.X, 1 => wgt.Y, 2 => wgt.Z, _ => wgt.W };
+                    if (w <= 0f)
+                        continue;
+                    int oneBased = (int)MathF.Round(k switch { 0 => idx.X, 1 => idx.Y, 2 => idx.Z, _ => idx.W });
+                    if (oneBased <= 0 || oneBased > boneCount)
+                        continue;
+
+                    ref readonly Float4x4 m = ref skinMatrices![oneBased - 1];
+                    accPos += new Float3(
+                        m.c0.X * p.X + m.c1.X * p.Y + m.c2.X * p.Z + m.c3.X,
+                        m.c0.Y * p.X + m.c1.Y * p.Y + m.c2.Y * p.Z + m.c3.Y,
+                        m.c0.Z * p.X + m.c1.Z * p.Y + m.c2.Z * p.Z + m.c3.Z) * w;
+
+                    if (bakedNormals != null)
+                    {
+                        accNrm += new Float3(
+                            m.c0.X * n.X + m.c1.X * n.Y + m.c2.X * n.Z,
+                            m.c0.Y * n.X + m.c1.Y * n.Y + m.c2.Y * n.Z,
+                            m.c0.Z * n.X + m.c1.Z * n.Y + m.c2.Z * n.Z) * w;
+                    }
+
+                    appliedWeight += w;
+                }
+
+                if (appliedWeight >= 0.01f)
+                {
+                    bakedVerts[v] = accPos;
+                    if (bakedNormals != null)
+                    {
+                        float lenSq = Float3.Dot(accNrm, accNrm);
+                        bakedNormals[v] = lenSq > 1e-12f ? accNrm * (1f / MathF.Sqrt(lenSq)) : n;
+                    }
+                }
+            }
+        }
+
+        target.MeshTopology = mesh.MeshTopology;
+        target.Vertices = bakedVerts;
+        if (bakedNormals != null)
+            target.Normals = bakedNormals;
+        if (srcUV.Length == vertCount)
+            target.UV = srcUV;
+        target.IndexFormat = mesh.IndexFormat;
+        if (srcIndices.Length > 0)
+            target.Indices = srcIndices;
+
+        int subCount = mesh.SubMeshCount;
+        target.SetSubMeshCount(subCount);
+        for (int s = 0; s < subCount; s++)
+            target.SetSubMesh(s, mesh.GetSubMesh(s));
+
+        target.RecalculateBounds();
+        if (Graphics.Device != null)
+            target.Upload();
+        return true;
     }
 
     /// <summary>
@@ -580,7 +717,7 @@ public partial class SkinnedMeshRenderer : MonoBehaviour
         _cachedMeshVersion = mesh.Version;
 
         _boneTextureDirty = true;
-        if ((!RenderPipeline.EnableSkinnedPaletteAtlas || mesh.HasBlendShapes) && _skinMatrices is { Length: > 0 })
+        if (Graphics.Device != null && (!RenderPipeline.EnableSkinnedPaletteAtlas || mesh.HasBlendShapes) && _skinMatrices is { Length: > 0 })
             EnsureBoneTexture(_skinMatrices.Length);
 
         if (Environment.GetEnvironmentVariable("XENGINE_SKIN_DIAG") == "1"
