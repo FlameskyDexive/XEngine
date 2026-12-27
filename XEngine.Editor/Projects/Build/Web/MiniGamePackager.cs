@@ -27,7 +27,8 @@ internal sealed record MiniGamePackOptions(
     float MaxDevicePixelRatio = 2.0f,
     MiniGamePlatformDescriptor? Descriptor = null,
     MiniGameSplashOptions? Splash = null,
-    string? ProjectRoot = null)
+    string? ProjectRoot = null,
+    long MaxLocalCacheBytes = MiniGameCacheAndDownloaderTemplate.DefaultMaxLocalCacheBytes)
 {
     internal MiniGamePlatformDescriptor ResolveDescriptor() =>
         Descriptor ?? MiniGamePlatformRegistry.Get(Platform);
@@ -154,7 +155,8 @@ internal static class MiniGamePackager
             options.CdnBaseUrl,
             options.MaxDevicePixelRatio,
             options.Splash,
-            options.ProjectRoot);
+            options.ProjectRoot,
+            options.MaxLocalCacheBytes);
 
         return new WeChatPackageLayout(nativeCopied, transformed, copiedAssemblies, roots);
     }

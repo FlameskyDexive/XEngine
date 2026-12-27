@@ -33,6 +33,7 @@ internal sealed class WebPlayerProjectOptions
     public bool EnableIOSHighPerformanceMode { get; init; } = true;
     public string CdnBaseUrl { get; init; } = string.Empty;
     public int DownloadTimeoutMs { get; init; } = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
+    public long MaxLocalCacheBytes { get; init; } = MiniGameCacheAndDownloaderTemplate.DefaultMaxLocalCacheBytes;
     public float MaxDevicePixelRatio { get; init; } = 2.0f;
     public MiniGameSplashOptions? Splash { get; init; }
     public string? ProjectRoot { get; init; }
@@ -165,7 +166,8 @@ internal static class WebPlayerProjectGenerator
                 options.CdnBaseUrl,
                 options.MaxDevicePixelRatio,
                 options.Splash,
-                options.ProjectRoot);
+                options.ProjectRoot,
+                options.MaxLocalCacheBytes);
         }
         await WriteOwnershipManifestAsync(
                 root,

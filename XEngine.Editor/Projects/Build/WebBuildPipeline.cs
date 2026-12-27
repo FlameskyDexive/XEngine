@@ -223,7 +223,8 @@ public class WebBuildPipeline : BuildPipeline
                         MaxDevicePixelRatio: profile.MaxDevicePixelRatio,
                         Descriptor: target,
                         Splash: MiniGameSplashOptions.FromProfile(profile),
-                        ProjectRoot: projectPath));
+                        ProjectRoot: projectPath,
+                        MaxLocalCacheBytes: profile.MaxLocalCacheBytes));
                 if (stagedAssetPayload != null)
                 {
                     WebAssetPackager.DistributePayload(
@@ -562,6 +563,7 @@ public class WebBuildPipeline : BuildPipeline
             EnableIOSHighPerformanceMode = profile.EnableIOSHighPerformanceMode,
             CdnBaseUrl = profile.CdnBaseUrl,
             DownloadTimeoutMs = profile.DownloadTimeoutMs,
+            MaxLocalCacheBytes = profile.MaxLocalCacheBytes,
             MaxDevicePixelRatio = profile.MaxDevicePixelRatio,
             Splash = MiniGameSplashOptions.FromProfile(profile),
             ProjectRoot = projectRoot,

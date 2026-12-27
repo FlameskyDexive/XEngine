@@ -145,8 +145,20 @@ internal static class MiniGameBootTemplate
           }
           globalThis.__xengineApplyInnerAudio = applyInnerAudio;
 
+          // Load dedicated download scheduler + USER_DATA_PATH LRU disk cache manager.
+          let cacheMgr = null;
+          try {
+            const cacheMod = require('./xengine-cache-manager.js');
+            if (cacheMod && typeof cacheMod.createManager === 'function')
+              cacheMgr = cacheMod.createManager(P, { maxConcurrency: P.maxCdnConcurrency || 6 });
+          } catch (e) {
+            console.warn('[XEngine] ' + label + ' cache manager unavailable:', e);
+            cacheMgr = null;
+          }
+          globalThis.__xengineCacheManager = cacheMgr;
+
           const userDataRoot = P.userDataPath || '';
-          const cacheRoot = userDataRoot ? (userDataRoot + '/xengine-cache') : '';
+          const cacheRoot = (cacheMgr && cacheMgr.cacheRoot) || (userDataRoot ? (userDataRoot + '/xengine-cache') : '');
           function ensureCacheDir() {
             if (!cacheRoot) return false;
             if (P.fileExists(cacheRoot)) return true;
@@ -227,6 +239,18 @@ internal static class MiniGameBootTemplate
             });
           }
           function downloadCdn(url, destRel, attempt) {
+            if (cacheMgr) {
+              return cacheMgr.enqueueDownload(url, 0).then(function (tempPath) {
+                if (!destRel)
+                  return tempPath;
+                try {
+                  P.copyFileSync(tempPath, destRel);
+                  return destRel;
+                } catch (_) {
+                  return tempPath;
+                }
+              });
+            }
             const tries = attempt || 0;
             return queuedDownloadFile(url).then(function (tempPath) {
               if (!destRel)
@@ -276,6 +300,12 @@ internal static class MiniGameBootTemplate
           function installNativeHostBridge() {
             globalThis.__xengineHostBridge = {
               readPackageFile: function (rel) {
+                if (rel === '__xengine_cache_stats__') {
+                  var snapshot = cacheMgr
+                    ? cacheMgr.getStats()
+                    : { totalBytes: 0, maxCacheBytes: 0, entryCount: 0 };
+                  return encodeUtf8Bytes(JSON.stringify(snapshot));
+                }
                 try {
                   if (!packageFileExists(rel))
                     return null;
@@ -308,6 +338,26 @@ internal static class MiniGameBootTemplate
                 }
               },
               startDownload: function (requestId, url, cacheKey) {
+                if (cacheMgr) {
+                  var hitPath = cacheKey ? cacheMgr.getCachedPath(cacheKey, url) : '';
+                  if (hitPath) {
+                    try {
+                      var hitData = readPackageFile(hitPath);
+                      Promise.resolve().then(function () {
+                        deliverDownloadToWasm(requestId, 200, hitData);
+                      });
+                      return true;
+                    } catch (_) { /* fall through to network download */ }
+                  }
+                  cacheMgr.downloadWithCache(url, cacheKey || '').then(function (res) {
+                    var data = readPackageFile(res.filePath);
+                    deliverDownloadToWasm(requestId, 200, data);
+                  }).catch(function (err) {
+                    var code = (err && err.statusCode) ? err.statusCode : 0;
+                    deliverDownloadToWasm(requestId, code, null);
+                  });
+                  return true;
+                }
                 var cachedPath = (cacheKey && ensureCacheDir()) ? (cacheRoot + '/' + sanitizeCacheKey(cacheKey)) : '';
                 if (cachedPath && packageFileExists(cachedPath)) {
                   try {
@@ -388,8 +438,19 @@ internal static class MiniGameBootTemplate
                   try { return P.hideKeyboard({ fail: function () {} }); } catch (_) { return true; }
                 }
                 if (kind === 'cache.clear') {
+                  if (cacheMgr) return cacheMgr.clearAll();
                   if (!cacheRoot) return false;
                   try { P.rmdirSync(cacheRoot, true); return true; } catch (_) { return false; }
+                }
+                if (kind === 'cache.lru') {
+                  if (!cacheMgr) return false;
+                  var freeTarget = parseInt(payload, 10) || 0;
+                  cacheMgr.clearLRU(freeTarget, { immediate: false });
+                  return true;
+                }
+                if (kind === 'memory.trim') {
+                  if (cacheMgr) cacheMgr.flushIndexSync();
+                  return true;
                 }
                 if (kind === 'app.checkUpdate')
                   return P.checkUpdate();
@@ -947,7 +1008,7 @@ internal static class MiniGameBootTemplate
           function scheduleFrame(cb) {
             // Yield a short macrotask while CDN downloads are active so heavy WebGL2 frames
             // on single-threaded no-SIMD WASM do not starve mini-game downloadFile IPC callbacks.
-            if (activeCdnDownloads > 0)
+            if (activeCdnDownloads > 0 || (cacheMgr && cacheMgr.getActiveDownloadCount() > 0))
               return setTimeout(function () { cb(Date.now()); }, 20);
             return P.requestAnimationFrame(cb, canvas);
           }
@@ -1010,6 +1071,7 @@ internal static class MiniGameBootTemplate
           });
           P.onHide(function () {
             stopLoop();
+            if (cacheMgr) cacheMgr.flushIndexSync();
             if (isNativeHostReady() && typeof Module._xengine_host_visibility === 'function')
               Module._xengine_host_visibility(0);
             else if (globalThis.__xengineOnVisibility)
@@ -1099,6 +1161,7 @@ internal static class MiniGameBootTemplate
           return {
             pal: P,
             splash: splash,
+            cacheManager: cacheMgr,
             instantiateRuntime: instantiateRuntime,
             bootNativeWasm: bootNativeWasm,
             canvas: canvas,

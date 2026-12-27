@@ -335,8 +335,8 @@ internal static class WebHostTemplates
 
     /// <summary>
     /// Writes the modular mini-game host files (<c>game.js</c>, <c>pal/xengine-pal.js</c>,
-    /// <c>xengine-minigame-boot.js</c>, and optional <c>first-screen.js</c>) into
-    /// <paramref name="miniGameDirectory"/>.
+    /// <c>xengine-cache-manager.js</c>, <c>xengine-minigame-boot.js</c>, and optional
+    /// <c>first-screen.js</c>) into <paramref name="miniGameDirectory"/>.
     /// </summary>
     internal static void WriteMiniGameHostFiles(
         string miniGameDirectory,
@@ -344,7 +344,8 @@ internal static class WebHostTemplates
         string? cdnBaseUrl = null,
         float maxDpr = 0f,
         MiniGameSplashOptions? splash = null,
-        string? projectRoot = null)
+        string? projectRoot = null,
+        long maxLocalCacheBytes = MiniGameCacheAndDownloaderTemplate.DefaultMaxLocalCacheBytes)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(miniGameDirectory);
         ArgumentNullException.ThrowIfNull(descriptor);
@@ -355,6 +356,10 @@ internal static class WebHostTemplates
         System.IO.File.WriteAllText(
             palPath,
             MiniGamePalTemplates.CreatePalJs(descriptor, cdnBaseUrl, maxDpr).Replace("\r\n", "\n"),
+            utf8NoBom);
+        System.IO.File.WriteAllText(
+            System.IO.Path.Combine(miniGameDirectory, MiniGameCacheAndDownloaderTemplate.CacheManagerRelativePath),
+            MiniGameCacheAndDownloaderTemplate.CreateCacheManagerJs(maxLocalCacheBytes).Replace("\r\n", "\n"),
             utf8NoBom);
         System.IO.File.WriteAllText(
             System.IO.Path.Combine(miniGameDirectory, MiniGameBootTemplate.BootRelativePath),

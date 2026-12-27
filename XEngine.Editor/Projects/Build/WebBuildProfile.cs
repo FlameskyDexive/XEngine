@@ -105,6 +105,9 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     /// <summary>Mini-game <c>networkTimeout.downloadFile</c> (ms) written to <c>game.json</c>. Defaults to 300s for large remote bundles.</summary>
     public int DownloadTimeoutMs = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
 
+    /// <summary>Local <c>USER_DATA_PATH</c> LRU disk cache quota in bytes (defaults to 150 MiB, leaving ~50 MiB headroom under 200 MiB container cap).</summary>
+    public long MaxLocalCacheBytes = MiniGameCacheAndDownloaderTemplate.DefaultMaxLocalCacheBytes;
+
     /// <summary>Enables the zero-dependency WebGL2/WebGL1 first-screen splash renderer during mini-game cold start.</summary>
     public bool EnableFirstScreenSplash = true;
 
@@ -147,6 +150,7 @@ public sealed class WebBuildProfile : PlatformBuildProfile
         TextureFormat = TextureVariantFormat.Automatic;
         MaxDevicePixelRatio = 2.0f;
         DownloadTimeoutMs = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
+        MaxLocalCacheBytes = MiniGameCacheAndDownloaderTemplate.DefaultMaxLocalCacheBytes;
         EnableFirstScreenSplash = true;
         SplashBackgroundHex = "#10161E";
         SplashProgressColorHex = "#3DC5DE";

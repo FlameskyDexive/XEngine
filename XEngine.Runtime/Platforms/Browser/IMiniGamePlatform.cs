@@ -2,6 +2,9 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
 
 using XEngine.Async;
 using XEngine.Runtime.AssetBundles;
@@ -23,6 +26,9 @@ public enum MiniGamePlatformKind
     WeChatMiniProgram = 9,
 }
 
+/// <summary>Snapshot of the mini-game local <c>USER_DATA_PATH</c> LRU asset cache.</summary>
+public readonly record struct MiniGameCacheStats(long TotalBytes, long MaxBytes, int EntryCount);
+
 /// <summary>
 /// Unified cross-container mini-game service for game scripts (WeChat, Douyin, and Browser fallback).
 /// Exposes safe-area insets, memory-warning hooks with automatic unused-asset reclamation, haptics,
@@ -42,6 +48,8 @@ public interface IMiniGamePlatform
     bool SetKeepScreenOn(bool enabled);
     bool CheckForUpdate();
     XTask<bool> ClearAssetCacheAsync();
+    XTask<bool> TrimAssetCacheAsync(long targetFreeBytes = 0);
+    MiniGameCacheStats GetCacheStats();
     void TriggerMemoryCleanup(int level = 10);
 }
 
@@ -125,6 +133,40 @@ public sealed class MiniGamePlatformService : IMiniGamePlatform
         return XTask.FromResult(ok);
     }
 
+    public XTask<bool> TrimAssetCacheAsync(long targetFreeBytes = 0)
+    {
+        string payload = targetFreeBytes > 0
+            ? targetFreeBytes.ToString(CultureInfo.InvariantCulture)
+            : string.Empty;
+        bool ok = MiniGameHostBridge.DispatchCommand("cache.lru", payload);
+        return XTask.FromResult(ok);
+    }
+
+    public MiniGameCacheStats GetCacheStats()
+    {
+        if (!MiniGameHostBridge.TryReadPackageFile("__xengine_cache_stats__", out byte[]? raw) ||
+            raw == null ||
+            raw.Length == 0)
+        {
+            return default;
+        }
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(Encoding.UTF8.GetString(raw));
+            JsonElement root = doc.RootElement;
+            long total = root.TryGetProperty("totalBytes", out JsonElement tEl) && tEl.TryGetInt64(out long t) ? t : 0;
+            long max = root.TryGetProperty("maxCacheBytes", out JsonElement mEl) && mEl.TryGetInt64(out long m) ? m : 0;
+            int count = root.TryGetProperty("entryCount", out JsonElement cEl) && cEl.TryGetInt32(out int c) ? c : 0;
+            return new MiniGameCacheStats(total, max, count);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[MiniGamePlatform] Failed to parse cache stats: " + ex.Message);
+            return default;
+        }
+    }
+
     public void TriggerMemoryCleanup(int level = 10)
     {
         _memoryWarningCount++;
@@ -135,6 +177,15 @@ public sealed class MiniGamePlatformService : IMiniGamePlatform
         catch (Exception ex)
         {
             Debug.LogWarning("[MiniGamePlatform] UnloadAllUnusedAssets failed during memory warning: " + ex.Message);
+        }
+
+        try
+        {
+            MiniGameHostBridge.DispatchCommand("memory.trim", level.ToString(CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[MiniGamePlatform] memory.trim dispatch failed: " + ex.Message);
         }
 
         try

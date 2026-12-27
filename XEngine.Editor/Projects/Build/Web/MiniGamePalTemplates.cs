@@ -410,6 +410,13 @@ internal static class MiniGamePalTemplates
               isNativeImageObject: isNativeImageObject,
               fileExists: fileExists,
               readFileSync: readFileSync,
+              writeFileSync: function (p, data, encoding) {
+                if (typeof fs.writeFileSync === 'function')
+                  return encoding ? fs.writeFileSync(p, data, encoding) : fs.writeFileSync(p, data);
+              },
+              statSync: function (p) {
+                return typeof fs.statSync === 'function' ? fs.statSync(p) : null;
+              },
               readJsonAsync: readJsonAsync,
               mkdirSync: function (p, recursive) { fs.mkdirSync(p, recursive); },
               copyFileSync: function (src, dst) { fs.copyFileSync(src, dst); },
