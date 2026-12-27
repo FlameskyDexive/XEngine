@@ -34,6 +34,8 @@ internal sealed class WebPlayerProjectOptions
     public string CdnBaseUrl { get; init; } = string.Empty;
     public int DownloadTimeoutMs { get; init; } = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
     public float MaxDevicePixelRatio { get; init; } = 2.0f;
+    public MiniGameSplashOptions? Splash { get; init; }
+    public string? ProjectRoot { get; init; }
     public bool EnableSelectiveAot { get; init; } = true;
     public IReadOnlyList<WebManagedAssemblyInput> UserAssemblies { get; init; } = Array.Empty<WebManagedAssemblyInput>();
     public IReadOnlyList<WebManagedTypeRoot> ManagedTypeRoots { get; init; } = Array.Empty<WebManagedTypeRoot>();
@@ -161,7 +163,9 @@ internal static class WebPlayerProjectGenerator
                 targetDir,
                 target,
                 options.CdnBaseUrl,
-                options.MaxDevicePixelRatio);
+                options.MaxDevicePixelRatio,
+                options.Splash,
+                options.ProjectRoot);
         }
         await WriteOwnershipManifestAsync(
                 root,

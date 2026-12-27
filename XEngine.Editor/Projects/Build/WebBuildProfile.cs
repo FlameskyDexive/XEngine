@@ -39,6 +39,14 @@ public enum WebOutputMode
     BuildAndPreview = 1,
 }
 
+public enum WebSplashFitMode
+{
+    Contain = 0,
+    Cover = 1,
+    FitWidth = 2,
+    FitHeight = 3,
+}
+
 /// <summary>Web / mini-game player settings. One pipeline; sub-targets pick the JS adapter.</summary>
 public sealed class WebBuildProfile : PlatformBuildProfile
 {
@@ -97,6 +105,24 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     /// <summary>Mini-game <c>networkTimeout.downloadFile</c> (ms) written to <c>game.json</c>. Defaults to 300s for large remote bundles.</summary>
     public int DownloadTimeoutMs = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
 
+    /// <summary>Enables the zero-dependency WebGL2/WebGL1 first-screen splash renderer during mini-game cold start.</summary>
+    public bool EnableFirstScreenSplash = true;
+
+    /// <summary>Splash background hex color (e.g. <c>#10161E</c>).</summary>
+    public string SplashBackgroundHex = "#10161E";
+
+    /// <summary>Splash progress bar fill hex color (e.g. <c>#3DC5DE</c>).</summary>
+    public string SplashProgressColorHex = "#3DC5DE";
+
+    /// <summary>Optional project-relative or absolute path to a splash logo image (PNG/JPG).</summary>
+    public string SplashLogoAssetPath = string.Empty;
+
+    /// <summary>Optional project-relative or absolute path to a splash background image (PNG/JPG).</summary>
+    public string SplashBackgroundAssetPath = string.Empty;
+
+    /// <summary>Aspect-ratio fitting mode for <see cref="SplashBackgroundAssetPath"/>.</summary>
+    public WebSplashFitMode SplashBackgroundFit = WebSplashFitMode.Cover;
+
     /// <summary>Output mode for Build vs Export Project only.</summary>
     public WebOutputMode OutputMode = WebOutputMode.BuildAndPreview;
 
@@ -121,6 +147,12 @@ public sealed class WebBuildProfile : PlatformBuildProfile
         TextureFormat = TextureVariantFormat.Automatic;
         MaxDevicePixelRatio = 2.0f;
         DownloadTimeoutMs = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
+        EnableFirstScreenSplash = true;
+        SplashBackgroundHex = "#10161E";
+        SplashProgressColorHex = "#3DC5DE";
+        SplashLogoAssetPath = string.Empty;
+        SplashBackgroundAssetPath = string.Empty;
+        SplashBackgroundFit = WebSplashFitMode.Cover;
         OutputMode = WebOutputMode.BuildAndPreview;
         ScriptingDefineSymbols = [];
     }

@@ -61,6 +61,29 @@ internal static class MiniGameBootTemplate
           sizeCanvasToWindow();
           console.warn('[XEngine] ' + label + ' canvas', canvas.width, 'x', canvas.height, 'css', viewportCssW, 'x', viewportCssH, 'dpr', viewportDpr);
 
+          // Optional zero-dependency WebGL2/WebGL1 first-screen splash (auto-bypasses when WebGPU is active).
+          let splash = null;
+          try {
+            if (P.fileExists('first-screen.js')) {
+              const firstScreenMod = require('./first-screen.js');
+              if (firstScreenMod && typeof firstScreenMod.start === 'function')
+                splash = firstScreenMod.start(canvas, P);
+            }
+          } catch (e) {
+            console.warn('[XEngine] ' + label + ' first-screen skipped:', e);
+            splash = null;
+          }
+          globalThis.__xengineFirstScreen = splash;
+          function reportSplashProgress(value, stage) {
+            if (splash && typeof splash.setProgress === 'function')
+              splash.setProgress(value, stage);
+          }
+          function endSplash() {
+            if (splash && typeof splash.end === 'function')
+              splash.end();
+          }
+          reportSplashProgress(0.05, 'boot');
+
           globalThis.Module = globalThis.Module || {};
           Module.canvas = canvas;
           Module.onAbort = function (what) {
@@ -370,6 +393,17 @@ internal static class MiniGameBootTemplate
                 }
                 if (kind === 'app.checkUpdate')
                   return P.checkUpdate();
+                if (kind === 'splash.progress') {
+                  var p = parseFloat(payload);
+                  if (!isNaN(p))
+                    reportSplashProgress(p, 'scene');
+                  return true;
+                }
+                if (kind === 'splash.end') {
+                  reportSplashProgress(1, 'ready');
+                  endSplash();
+                  return true;
+                }
                 return false;
               }
             };
@@ -628,16 +662,40 @@ internal static class MiniGameBootTemplate
             };
           }
 
-          function loadOneSubpackage(name) {
-            return P.loadSubpackage(name);
+          function loadOneSubpackage(name, onProgress) {
+            return P.loadSubpackage(name, onProgress);
           }
 
           function loadCodeSubpackages() {
             const names = listDotnetSubpackages().names;
             console.warn('[XEngine] ' + label + ' loading code subpackages', names.join(','));
+            const perPack = {};
+            const total = Math.max(1, names.length);
+            function updateSubpackageProgress() {
+              let sum = 0;
+              for (let i = 0; i < names.length; i++)
+                sum += perPack[names[i]] || 0;
+              reportSplashProgress(0.05 + 0.40 * (sum / total), 'subpackages');
+            }
             const tasks = [];
-            for (let i = 0; i < names.length; i++)
-              tasks.push(loadOneSubpackage(names[i]));
+            for (let i = 0; i < names.length; i++) {
+              (function (pkgName) {
+                perPack[pkgName] = 0;
+                tasks.push(loadOneSubpackage(pkgName, function (res) {
+                  const pct = (res && typeof res.progress === 'number')
+                    ? Math.max(0, Math.min(1, res.progress / 100))
+                    : 0;
+                  if (pct > perPack[pkgName]) {
+                    perPack[pkgName] = pct;
+                    updateSubpackageProgress();
+                  }
+                }).then(function (result) {
+                  perPack[pkgName] = 1;
+                  updateSubpackageProgress();
+                  return result;
+                }));
+              })(names[i]);
+            }
             return tasks.length ? Promise.all(tasks) : Promise.resolve();
           }
 
@@ -749,14 +807,17 @@ internal static class MiniGameBootTemplate
                   if (!nativePath)
                     throw new Error('missing wasm/dotnet.native.wasm.br for ' + wasmApiName + '.instantiate');
                   console.warn('[XEngine] ' + label + ' instantiateWasm', nativePath);
+                  reportSplashProgress(0.48, 'wasm-compile');
                   instantiateRuntime(nativePath, imports).then(function (result) {
                     const instance = result && result.instance ? result.instance : result;
                     const wasmModule = result && result.module;
                     console.warn('[XEngine] ' + label + ' instantiateWasm resolved');
+                    reportSplashProgress(0.65, 'wasm-ready');
                     successCallback(instance, wasmModule);
                   }).catch(function (err) {
                     console.warn('[XEngine] ' + label + ' instantiateWasm failed:', err);
                     globalThis.__xengineWasmError = String(err);
+                    endSplash();
                   });
                   return {};
                 }
@@ -789,9 +850,11 @@ internal static class MiniGameBootTemplate
                 const main = resolveMainAssemblyName(api);
                 silenceNativeMagentaPump();
                 console.warn('[XEngine] ' + label + ' runMain', main);
+                reportSplashProgress(0.68, 'runtime-init');
                 const run = api.runMain ? api.runMain(main, []) : Promise.resolve();
                 return run.then(function (code) {
                   console.warn('[XEngine] ' + label + ' runMain done', code);
+                  reportSplashProgress(0.80, 'runtime-ready');
                   reportInitialSafeArea();
                   return loadPlayerExports(api);
                 }).then(function (player) {
@@ -810,6 +873,7 @@ internal static class MiniGameBootTemplate
               .catch(function (err) {
                 console.warn('[XEngine] ' + label + ' Mono path boot failed:', err);
                 globalThis.__xengineWasmError = String(err);
+                endSplash();
                 return null;
               });
           }
@@ -900,6 +964,8 @@ internal static class MiniGameBootTemplate
           }
           function presentFallback() {
             if (globalThis.__xengineMonoReady)
+              return;
+            if (splash && splash.isActive())
               return;
             var m = globalThis.Module || (typeof Module !== 'undefined' ? Module : null);
             if (m && typeof m._xengine_webgl2_clear_rgba8 === 'function')
@@ -1032,6 +1098,7 @@ internal static class MiniGameBootTemplate
 
           return {
             pal: P,
+            splash: splash,
             instantiateRuntime: instantiateRuntime,
             bootNativeWasm: bootNativeWasm,
             canvas: canvas,

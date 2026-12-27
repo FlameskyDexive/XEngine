@@ -143,7 +143,7 @@ public class WebBuildPipeline : BuildPipeline
 
             WebPlayerProjectLayout layout = await WebPlayerProjectGenerator.GenerateAsync(
                     exportRoot,
-                    CreateOptions(profile, options.PackagingMode, defaultSceneGuid, userAssemblies, typeRoots),
+                    CreateOptions(profile, options.PackagingMode, defaultSceneGuid, userAssemblies, typeRoots, projectPath),
                     cancellation)
                 .ConfigureAwait(false);
 
@@ -221,7 +221,9 @@ public class WebBuildPipeline : BuildPipeline
                         CdnBaseUrl: profile.CdnBaseUrl,
                         DownloadTimeoutMs: profile.DownloadTimeoutMs,
                         MaxDevicePixelRatio: profile.MaxDevicePixelRatio,
-                        Descriptor: target));
+                        Descriptor: target,
+                        Splash: MiniGameSplashOptions.FromProfile(profile),
+                        ProjectRoot: projectPath));
                 if (stagedAssetPayload != null)
                 {
                     WebAssetPackager.DistributePayload(
@@ -530,7 +532,8 @@ public class WebBuildPipeline : BuildPipeline
         AssetPackagingMode packagingMode = AssetPackagingMode.LooseFiles,
         Guid defaultSceneGuid = default,
         IReadOnlyList<WebManagedAssemblyInput>? userAssemblies = null,
-        IReadOnlyList<WebManagedTypeRoot>? typeRoots = null)
+        IReadOnlyList<WebManagedTypeRoot>? typeRoots = null,
+        string? projectRoot = null)
     {
         string productName = ResolveProductName();
         string runtimeProject = WebPlayerProjectGenerator.FindRuntimeProject(
@@ -560,6 +563,8 @@ public class WebBuildPipeline : BuildPipeline
             CdnBaseUrl = profile.CdnBaseUrl,
             DownloadTimeoutMs = profile.DownloadTimeoutMs,
             MaxDevicePixelRatio = profile.MaxDevicePixelRatio,
+            Splash = MiniGameSplashOptions.FromProfile(profile),
+            ProjectRoot = projectRoot,
             UserAssemblies = userAssemblies ?? Array.Empty<WebManagedAssemblyInput>(),
             ManagedTypeRoots = typeRoots ?? Array.Empty<WebManagedTypeRoot>(),
         };

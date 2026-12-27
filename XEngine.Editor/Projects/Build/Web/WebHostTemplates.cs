@@ -334,14 +334,17 @@ internal static class WebHostTemplates
     }
 
     /// <summary>
-    /// Writes the modular mini-game host trio (<c>game.js</c>, <c>pal/xengine-pal.js</c>,
-    /// and <c>xengine-minigame-boot.js</c>) into <paramref name="miniGameDirectory"/>.
+    /// Writes the modular mini-game host files (<c>game.js</c>, <c>pal/xengine-pal.js</c>,
+    /// <c>xengine-minigame-boot.js</c>, and optional <c>first-screen.js</c>) into
+    /// <paramref name="miniGameDirectory"/>.
     /// </summary>
     internal static void WriteMiniGameHostFiles(
         string miniGameDirectory,
         MiniGamePlatformDescriptor descriptor,
         string? cdnBaseUrl = null,
-        float maxDpr = 0f)
+        float maxDpr = 0f,
+        MiniGameSplashOptions? splash = null,
+        string? projectRoot = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(miniGameDirectory);
         ArgumentNullException.ThrowIfNull(descriptor);
@@ -361,6 +364,23 @@ internal static class WebHostTemplates
             System.IO.Path.Combine(miniGameDirectory, "game.js"),
             MiniGameBootTemplate.CreateEntryGameJs(descriptor).Replace("\r\n", "\n"),
             utf8NoBom);
+
+        string firstScreenPath = System.IO.Path.Combine(miniGameDirectory, MiniGameFirstScreenTemplate.FirstScreenRelativePath);
+        MiniGameSplashOptions effectiveSplash = MiniGameFirstScreenTemplate.StageSplashAssets(
+            miniGameDirectory,
+            projectRoot,
+            splash);
+        if (effectiveSplash.Enabled)
+        {
+            System.IO.File.WriteAllText(
+                firstScreenPath,
+                MiniGameFirstScreenTemplate.CreateFirstScreenJs(effectiveSplash).Replace("\r\n", "\n"),
+                utf8NoBom);
+        }
+        else if (System.IO.File.Exists(firstScreenPath))
+        {
+            System.IO.File.Delete(firstScreenPath);
+        }
     }
 
     private static string Xml(string value)

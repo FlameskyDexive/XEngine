@@ -105,6 +105,7 @@ internal static class WebManagedPlayerSource
             : string.Empty;
         return $$"""
             using System;
+            using System.Globalization;
             using System.Runtime.InteropServices.JavaScript;
             {{jsHostUsings}}
             using XEngine.Async;
@@ -314,7 +315,10 @@ internal static class WebManagedPlayerSource
                         GameResources.Initialize(playerDb.ResourcesMap);
                         Guid targetSceneGuid = s_defaultSceneGuid != Guid.Empty ? s_defaultSceneGuid : playerDb.DefaultSceneGuid;
                         if (targetSceneGuid == Guid.Empty)
+                        {
+                            FinishFirstScreenSplash();
                             return;
+                        }
 
                         if (playerDb is BundleAssetBackend bundleDb &&
                             BrowserAssetHost.Package?.HasCdnBaseUrl == true &&
@@ -325,18 +329,38 @@ internal static class WebManagedPlayerSource
                         }
 
                         LoadAndActivateScene(playerDb, targetSceneGuid);
+                        FinishFirstScreenSplash();
+                        return;
                     }
+
+                    FinishFirstScreenSplash();
                 }
 
                 private static async XTaskVoid LoadSceneFromCdnAsync(BundleAssetBackend bundleDb, Guid sceneGuid)
                 {
-                    bool ready = await BrowserAssetHost.PreloadAssetBundlesAsync(bundleDb, sceneGuid);
+                    bool ready = await BrowserAssetHost.PreloadAssetBundlesAsync(
+                        bundleDb,
+                        sceneGuid,
+                        onProgress: static (completed, total) =>
+                        {
+                            float fraction = total > 0 ? (float)completed / total : 1f;
+                            float p = 0.80f + 0.18f * Math.Clamp(fraction, 0f, 1f);
+                            MiniGameHostBridge.DispatchCommand("splash.progress", p.ToString("0.###", CultureInfo.InvariantCulture));
+                        });
                     if (!ready)
                     {
                         Debug.LogError("[Web] Failed to preload default scene bundles from CDN: " + sceneGuid.ToString("D"));
+                        FinishFirstScreenSplash();
                         return;
                     }
                     LoadAndActivateScene(bundleDb, sceneGuid);
+                    FinishFirstScreenSplash();
+                }
+
+                private static void FinishFirstScreenSplash()
+                {
+                    MiniGameHostBridge.DispatchCommand("splash.progress", "1");
+                    MiniGameHostBridge.DispatchCommand("splash.end", string.Empty);
                 }
 
                 private static void LoadAndActivateScene(PlayerAssetBackendBase playerDb, Guid targetSceneGuid)

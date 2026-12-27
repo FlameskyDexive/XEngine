@@ -398,6 +398,7 @@ internal static class MiniGamePalTemplates
               needsAndroidFirstTickDelay: NEEDS_ANDROID_FIRST_TICK_DELAY,
               needsIosCanvasSwapFix: NEEDS_IOS_CANVAS_SWAP_FIX,
               createCanvas: function () { return api.createCanvas(); },
+              createImage: function () { return typeof api.createImage === 'function' ? api.createImage() : null; },
               createInnerAudioContext: function () { return api.createInnerAudioContext(); },
               getSystemInfo: getSystemInfo,
               getHostOs: getHostOs,
