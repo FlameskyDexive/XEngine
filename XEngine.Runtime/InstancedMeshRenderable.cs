@@ -36,6 +36,7 @@ public class InstancedMeshRenderable : IRenderable, IRenderableDebugInfo
     private bool _receiveShadows;
     private RenderableSortKey _sortKey;
     private SpriteMaskInteraction _maskInteraction;
+    private System.Action<CommandBuffer>? _preDrawUpload;
 
     // Optional persistent GPU-resident instance buffer slices populated by StaticBatchRegistry.
     // When valid for the active Graphics.Device, DrawInstancedRenderablePass binds this buffer
@@ -98,6 +99,7 @@ public class InstancedMeshRenderable : IRenderable, IRenderableDebugInfo
         _residentPrePartitioned = false;
         UseMeshSkinning = false;
         UseMeshBlendShapes = useMeshBlendShapes;
+        _preDrawUpload = null;
     }
 
     internal void ReleasePooledReferences()
@@ -110,6 +112,7 @@ public class InstancedMeshRenderable : IRenderable, IRenderableDebugInfo
         _instanceCount = 0;
         _residentInstanceBuffer = null;
         _residentInstanceDevice = null;
+        _preDrawUpload = null;
     }
 
     /// <param name="mesh">Source mesh whose vertex/index buffers are reused for every instance.</param>
@@ -234,8 +237,12 @@ public class InstancedMeshRenderable : IRenderable, IRenderableDebugInfo
         _maskInteraction = maskInteraction;
         UseMeshSkinning = useMeshSkinning;
         UseMeshBlendShapes = useMeshBlendShapes;
+        _preDrawUpload = null;
         ClearResidentInstanceBuffer();
     }
+
+    internal void SetPreDrawUpload(System.Action<CommandBuffer>? preDrawUpload) => _preDrawUpload = preDrawUpload;
+    internal void EncodePreDrawUpload(CommandBuffer cmd) => _preDrawUpload?.Invoke(cmd);
 
     internal GraphicsBuffer? ResidentInstanceBuffer => _residentInstanceBuffer;
     internal RHI.IGraphicsDevice? ResidentInstanceDevice => _residentInstanceDevice;

@@ -1545,6 +1545,8 @@ public abstract class RenderPipeline : EngineObject
                 IRenderable instancedRenderable = batch.InstancedRenderable ?? renderables[batch.InstancedRenderableIndex];
                 if (instancedRenderable is SkinnedMeshRenderable skinned)
                     skinned.EncodePaletteUpload(cmd);
+                else if (instancedRenderable is InstancedMeshRenderable instMesh)
+                    instMesh.EncodePreDrawUpload(cmd);
 
                 if (activeDevice == null || !supportsBaseInstance)
                     continue;
@@ -1759,6 +1761,8 @@ public abstract class RenderPipeline : EngineObject
                 IRenderable instancedRenderable = batch.InstancedRenderable ?? renderables[batch.InstancedRenderableIndex];
                 if (instancedRenderable is SkinnedMeshRenderable skinned)
                     skinned.EncodePaletteUpload(cmd);
+                else if (instancedRenderable is InstancedMeshRenderable instMesh)
+                    instMesh.EncodePreDrawUpload(cmd);
                 DrawInstancedRenderablePass(cmd, instancedRenderable, batch.Material, batch.Mesh, batch.PassIndex,
                     viewer, currentRT, tagValue == "Transparent", batch.ForceTwoSidedCull, overrideMaterial != null,
                     batch.PrepackedRunStart, batch.PrepackedRunCount, depthPriming,
