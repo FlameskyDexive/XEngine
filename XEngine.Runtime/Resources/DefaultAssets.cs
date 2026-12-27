@@ -73,6 +73,8 @@ public enum DefaultShader
     UIGrayscale,
     /// <summary>K3 — Premultiplied-alpha UI shader (One OneMinusSrcAlpha) with nested RectMask clip.</summary>
     UIPMA,
+    /// <summary>Configurable UI post-effect shader (tone/grayscale/sepia/negative/color/blur/dissolve) with nested RectMask clip.</summary>
+    UIEffect,
     /// <summary>E1.7 — strip color-grading LUT with A→B crossfade (jws2 Lut0..5 parity).</summary>
     ColorGradingLut,
     /// <summary>E1.7 — radial blur + hit flash / dark screen / grayscale / letterbox.</summary>

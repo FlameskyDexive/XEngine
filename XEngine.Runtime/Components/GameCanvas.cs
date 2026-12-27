@@ -214,6 +214,10 @@ public class GameCanvas : MonoBehaviour
     public static Material SharedUIPmaMaterial
         => s_sharedUIPmaMaterial ??= new Material(Shader.LoadDefault(DefaultShader.UIPMA));
 
+    /// <summary>Creates an isolated per-widget <see cref="Material"/> backed by <c>UI/Effect</c>.</summary>
+    public static Material CreateUIEffectMaterial()
+        => new Material(Shader.LoadDefault(DefaultShader.UIEffect));
+
     // ----------------------------------------------------------------
     // NEW: render tree + dirty state
     // ----------------------------------------------------------------
