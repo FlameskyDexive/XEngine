@@ -215,6 +215,16 @@ public partial class AssetWatcher : IDisposable
         }
     }
 
+    /// <summary>Clears any queued OS file notifications (used after a bulk package import finishes
+    /// its own explicit scan/import so duplicate watcher echoes do not replay).</summary>
+    public void DiscardPendingEvents()
+    {
+        lock (_lock)
+        {
+            _pendingEvents.Clear();
+        }
+    }
+
     public void Dispose()
     {
         lock (_lifecycleLock)

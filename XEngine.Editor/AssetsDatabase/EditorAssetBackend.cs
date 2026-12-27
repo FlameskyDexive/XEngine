@@ -2756,10 +2756,247 @@ public partial class EditorAssetBackend : AssetBackendBase
     private bool _batchMetadataChanged;
     private bool _batchResourcesChanged;
     private Core.Progress.ProgressHandle _batchProgress;
+    private int _bulkExternalWriteDepth;
+
+    /// <summary>
+    /// Temporarily suspends watcher event draining while a bulk external write (such as
+    /// <c>.xenginepackage</c> extraction) atomically writes files into <c>Assets/</c>.
+    /// On disposal, discards buffered OS watcher echoes and marks the folder index dirty so
+    /// the caller can drive an explicit incremental refresh.
+    /// </summary>
+    public IDisposable BeginBulkExternalWriteScope()
+    {
+        _bulkExternalWriteDepth++;
+        return new BulkExternalWriteScope(this);
+    }
+
+    private sealed class BulkExternalWriteScope(EditorAssetBackend owner) : IDisposable
+    {
+        private EditorAssetBackend? _owner = owner;
+        public void Dispose()
+        {
+            EditorAssetBackend? target = Interlocked.Exchange(ref _owner, null);
+            if (target == null) return;
+            target._bulkExternalWriteDepth = Math.Max(0, target._bulkExternalWriteDepth - 1);
+            if (target._bulkExternalWriteDepth == 0)
+            {
+                target._watcher?.DiscardPendingEvents();
+                target.MarkFolderIndexDirty();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Incrementally reconciles and imports a targeted set of asset paths (e.g. written by
+    /// <c>.xenginepackage</c> import) in dependency-safe tier order without recreating the database
+    /// or leaking file watchers.
+    /// </summary>
+    public (List<string> Imported, List<string> Failed) RefreshTargetedPaths(
+        IReadOnlyList<string> importedRelativePaths,
+        IReadOnlyList<string>? removedRelativePaths = null,
+        Core.Progress.ProgressHandle progress = default,
+        CancellationToken ct = default)
+    {
+        var imported = new List<string>();
+        var failed = new List<string>();
+        var removed = new List<string>();
+
+        ReconcileRemovedAndAddedPaths(importedRelativePaths, removedRelativePaths, removed, out var orderedEntries);
+
+        int total = orderedEntries.Count;
+        if (progress.IsValid)
+            Core.Progress.EditorProgress.SetTotal(progress, Math.Max(1, total));
+        for (int i = 0; i < total; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            AssetEntry entry = orderedEntries[i];
+            if (progress.IsValid)
+                Core.Progress.EditorProgress.Report(progress, i, entry.Path);
+
+            if (entry.IsFolder || !entry.NeedsReimport) continue;
+
+            if (RunImport(entry, out string? error, out bool sourceOnly))
+                imported.Add(entry.Path);
+            else if (!sourceOnly)
+                failed.Add($"{entry.Path}: {error ?? "Import failed."}");
+        }
+
+        FinalizeTargetedRefresh(imported, removed);
+        return (imported, failed);
+    }
+
+    /// <summary>
+    /// Frame-sliced async version of <see cref="RefreshTargetedPaths"/> using <see cref="XEngine.Async.XTask"/>
+    /// so large package imports keep the editor responsive.
+    /// </summary>
+    public async XEngine.Async.XTask<(List<string> Imported, List<string> Failed)> RefreshTargetedPathsAsync(
+        IReadOnlyList<string> importedRelativePaths,
+        IReadOnlyList<string>? removedRelativePaths = null,
+        Core.Progress.ProgressHandle progress = default,
+        CancellationToken ct = default)
+    {
+        var imported = new List<string>();
+        var failed = new List<string>();
+        var removed = new List<string>();
+
+        ReconcileRemovedAndAddedPaths(importedRelativePaths, removedRelativePaths, removed, out var orderedEntries);
+
+        int total = orderedEntries.Count;
+        if (progress.IsValid)
+            Core.Progress.EditorProgress.SetTotal(progress, Math.Max(1, total));
+        bool canSlice = XEngine.Async.XTaskLoopHelper.IsInitialized;
+        long budgetTicks = Math.Max(1, (long)(Math.Max(Theming.EditorSettings.Instance.AssetWorkSliceBudgetMs, 8)
+            * System.Diagnostics.Stopwatch.Frequency / 1000));
+        long sliceStart = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        for (int i = 0; i < total; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            AssetEntry entry = orderedEntries[i];
+            if (progress.IsValid)
+                Core.Progress.EditorProgress.Report(progress, i, entry.Path);
+
+            if (!entry.IsFolder && entry.NeedsReimport)
+            {
+                if (RunImport(entry, out string? error, out bool sourceOnly))
+                    imported.Add(entry.Path);
+                else if (!sourceOnly)
+                    failed.Add($"{entry.Path}: {error ?? "Import failed."}");
+            }
+
+            if (canSlice && System.Diagnostics.Stopwatch.GetTimestamp() - sliceStart >= budgetTicks)
+            {
+                await XEngine.Async.XTask.NextFrame(cancellationToken: ct);
+                sliceStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
+        }
+
+        FinalizeTargetedRefresh(imported, removed);
+        return (imported, failed);
+    }
+
+    private void ReconcileRemovedAndAddedPaths(
+        IReadOnlyList<string> importedRelativePaths,
+        IReadOnlyList<string>? removedRelativePaths,
+        List<string> removed,
+        out List<AssetEntry> orderedEntries)
+    {
+        // 1. Remove moved/deleted old paths before registering replacements so _pathToGuid stays clean.
+        if (removedRelativePaths != null)
+        {
+            for (int i = 0; i < removedRelativePaths.Count; i++)
+            {
+                string oldRel = NormalizePath(removedRelativePaths[i]);
+                if (string.IsNullOrEmpty(oldRel)) continue;
+                if (_pathToGuid.TryGetValue(oldRel, out Guid oldGuid))
+                {
+                    _pathToGuid.Remove(oldRel);
+                    if (_guidToEntry.TryGetValue(oldGuid, out AssetEntry? oldEntry)
+                        && oldEntry.Path.Equals(oldRel, StringComparison.OrdinalIgnoreCase))
+                    {
+                        DisposeAndRemove(oldGuid);
+                        RemoveSubAssets(oldEntry, includeThumbnails: false);
+                        _guidToEntry.TryRemove(oldGuid, out _);
+                        _dependencies.RemoveAsset(oldGuid);
+                    }
+                    removed.Add(oldRel);
+                }
+            }
+        }
+
+        // 2. Scan each newly written/updated folder and file under Assets/.
+        var touchedEntries = new List<AssetEntry>();
+        var seenGuids = new HashSet<Guid>();
+        string assetsRoot = _project.AssetsPath;
+
+        for (int i = 0; i < importedRelativePaths.Count; i++)
+        {
+            string rel = NormalizePath(importedRelativePaths[i]);
+            if (string.IsNullOrEmpty(rel) || IsPackageRelativePath(rel)) continue;
+            if (!TryResolveAssetPath(rel, out string abs)) continue;
+
+            try
+            {
+                if (Directory.Exists(abs))
+                {
+                    if (!MetaFile.Exists(abs)) MetaFile.EnsureMeta(abs, "DefaultImporter");
+                    ScanAssetFolder(abs, rel);
+                    RegisterInternalWrite(abs);
+                    if (File.Exists(MetaFile.GetMetaPath(abs)))
+                        RegisterInternalWrite(MetaFile.GetMetaPath(abs));
+                    if (GetEntry(rel) is { } folderEntry && seenGuids.Add(folderEntry.Guid))
+                        touchedEntries.Add(folderEntry);
+                }
+                else if (File.Exists(abs))
+                {
+                    ScanAssetFile(assetsRoot, abs, rel, isReadOnlyPackage: false);
+                    RegisterInternalWrite(abs);
+                    if (File.Exists(MetaFile.GetMetaPath(abs)))
+                        RegisterInternalWrite(MetaFile.GetMetaPath(abs));
+                    if (GetEntry(rel) is { } fileEntry && seenGuids.Add(fileEntry.Guid))
+                    {
+                        fileEntry.NeedsReimport = true;
+                        touchedEntries.Add(fileEntry);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Runtime.Debug.LogWarning($"[PackageImport] Failed to scan '{rel}': {ex.Message}");
+            }
+        }
+
+        // 3. Order by dependency tier: Folders -> Scripts -> Leaf Assets -> Materials/Graphs/SOs -> Prefabs -> Scenes
+        touchedEntries.Sort((a, b) =>
+        {
+            int tierDiff = GetPackageImportTier(a).CompareTo(GetPackageImportTier(b));
+            if (tierDiff != 0) return tierDiff;
+            return string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase);
+        });
+        orderedEntries = touchedEntries;
+    }
+
+    private void FinalizeTargetedRefresh(List<string> imported, List<string> removed)
+    {
+        MarkFolderIndexDirty();
+        LabelIndexVersion++;
+        SaveMetadataIndex();
+
+        bool touchedResources = false;
+        for (int i = 0; i < imported.Count && !touchedResources; i++)
+            touchedResources = IsResourcesPath(imported[i]);
+        for (int i = 0; i < removed.Count && !touchedResources; i++)
+            touchedResources = IsResourcesPath(removed[i]);
+        if (touchedResources)
+            RefreshResourcesMap();
+
+        if (imported.Count > 0) OnAssetsImported?.Invoke(imported.ToArray());
+        if (removed.Count > 0) OnAssetsDeleted?.Invoke(removed.ToArray());
+    }
+
+    private static int GetPackageImportTier(AssetEntry entry)
+    {
+        if (entry.IsFolder) return 0;
+        string ext = Path.GetExtension(entry.Path).ToLowerInvariant();
+        return ext switch
+        {
+            ".cs" or ".asmdef" or ".dll" => 1,
+            ".shader" or ".slang" or ".hlsl" or ".glsl" or ".cginc" => 2,
+            ".png" or ".jpg" or ".jpeg" or ".tga" or ".bmp" or ".psd" or ".hdr" or ".exr" or ".dds"
+                or ".wav" or ".mp3" or ".ogg" or ".flac" or ".ttf" or ".otf"
+                or ".fbx" or ".gltf" or ".glb" or ".obj" or ".mesh" or ".anim" or ".avatar" or ".mask" => 3,
+            ".mat" or ".shadergraph" or ".vfx" or ".controller" or ".overridecontroller" or ".motion"
+                or ".asset" or ".timeline" or ".pipeline" or ".renderer" or ".volumeprofile"
+                or ".postprofile" or ".spriteatlas" or ".preset" => 4,
+            ".prefab" => 5,
+            ".scene" => 6,
+            _ => 3
+        };
+    }
 
     public void ProcessFileChanges()
     {
-        if (_copyFamilies != null) return; // Keep watcher events queued through the synchronous copy/import batch.
+        if (_copyFamilies != null || _bulkExternalWriteDepth > 0) return; // Keep watcher events queued through the synchronous copy/import batch.
         if (_pendingFileEvents == null)
             for (int i = _copyEchoBatches.Count - 1; i >= 0; i--)
                 if (!_copyEchoBatches[i].Active && _copyEchoBatches[i].Expires <= DateTime.UtcNow.Ticks)
