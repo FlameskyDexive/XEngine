@@ -276,8 +276,11 @@ internal static class WebPublishPlanner
         return 1;
     }
 
-    internal static WebPackageSizeSnapshot WriteSizeReport(string exportRoot, string frameworkDirectory) =>
-        WebPackageSizeReport.MeasureAndWrite(exportRoot, frameworkDirectory);
+    internal static WebPackageSizeSnapshot WriteSizeReport(
+        string exportRoot,
+        string frameworkDirectory,
+        WebResolvedFeatureManifest? features = null) =>
+        WebPackageSizeReport.MeasureAndWrite(exportRoot, frameworkDirectory, features);
 
     /// <summary>
     /// Honest runtime gate placeholders. Browser first present is the B5 WebGL2 magenta clear;

@@ -10,6 +10,7 @@ using System.Text;
 
 using ImageMagick;
 
+using XEngine.Editor.Build.Web;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Scripting;
 using XEngine.Editor.Projects.Settings;
@@ -50,9 +51,82 @@ public enum DesktopGraphicsBackends
 internal static class BuildFeatureDetector
 {
     private static readonly string[] s_videoExtensions = [".mp4", ".mov", ".m4v", ".webm", ".mkv"];
+    private static readonly string[] s_audioExtensions = [".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac"];
+    private static readonly string[] s_mesh3DExtensions = [".fbx", ".gltf", ".glb", ".obj", ".mesh", ".dae"];
     private static readonly byte[] s_videoPlayerMarker = Encoding.UTF8.GetBytes("VideoPlayer");
     private static readonly byte[] s_videoClipMarker = Encoding.UTF8.GetBytes("VideoClip");
     private static readonly byte[] s_videoImageBindingMarker = Encoding.UTF8.GetBytes("VideoImageBinding");
+
+    private static readonly byte[][] s_markers3D =
+    [
+        Encoding.UTF8.GetBytes("MeshRenderer"),
+        Encoding.UTF8.GetBytes("SkinnedMeshRenderer"),
+        Encoding.UTF8.GetBytes("MeshFilter"),
+        Encoding.UTF8.GetBytes("DirectionalLight"),
+        Encoding.UTF8.GetBytes("PointLight"),
+        Encoding.UTF8.GetBytes("SpotLight"),
+    ];
+
+    private static readonly byte[][] s_markers2D =
+    [
+        Encoding.UTF8.GetBytes("SpriteRenderer"),
+        Encoding.UTF8.GetBytes("Light2D"),
+        Encoding.UTF8.GetBytes("Tilemap"),
+    ];
+
+    private static readonly byte[][] s_markersPhysics3D =
+    [
+        Encoding.UTF8.GetBytes("Rigidbody"),
+        Encoding.UTF8.GetBytes("BoxCollider"),
+        Encoding.UTF8.GetBytes("SphereCollider"),
+        Encoding.UTF8.GetBytes("CapsuleCollider"),
+        Encoding.UTF8.GetBytes("MeshCollider"),
+        Encoding.UTF8.GetBytes("CharacterController"),
+    ];
+
+    private static readonly byte[][] s_markersPhysics2D =
+    [
+        Encoding.UTF8.GetBytes("Rigidbody2D"),
+        Encoding.UTF8.GetBytes("BoxCollider2D"),
+        Encoding.UTF8.GetBytes("CircleCollider2D"),
+        Encoding.UTF8.GetBytes("PolygonCollider2D"),
+        Encoding.UTF8.GetBytes("PhysicsMaterial2D"),
+    ];
+
+    private static readonly byte[][] s_markersNavigation =
+    [
+        Encoding.UTF8.GetBytes("NavMeshAgent"),
+        Encoding.UTF8.GetBytes("NavMeshSurface"),
+        Encoding.UTF8.GetBytes("NavMeshObstacle"),
+    ];
+
+    private static readonly byte[][] s_markersAudio =
+    [
+        Encoding.UTF8.GetBytes("AudioSource"),
+        Encoding.UTF8.GetBytes("AudioListener"),
+        Encoding.UTF8.GetBytes("AudioClip"),
+    ];
+
+    private static readonly byte[][] s_markersPostProcessing =
+    [
+        Encoding.UTF8.GetBytes("VolumeProfile"),
+        Encoding.UTF8.GetBytes("TonemapVolumeComponent"),
+        Encoding.UTF8.GetBytes("BloomVolumeComponent"),
+        Encoding.UTF8.GetBytes("PostProcess"),
+    ];
+
+    private static readonly byte[][] s_markersTerrain =
+    [
+        Encoding.UTF8.GetBytes("Terrain"),
+        Encoding.UTF8.GetBytes("TerrainData"),
+        Encoding.UTF8.GetBytes("TerrainCollider"),
+    ];
+
+    private static readonly byte[][] s_markersTimeline =
+    [
+        Encoding.UTF8.GetBytes("PlayableDirector"),
+        Encoding.UTF8.GetBytes("TimelineAsset"),
+    ];
 
     internal static bool ShouldIncludeVideoCodecs(
         VideoCodecPackagingMode mode,
@@ -258,6 +332,218 @@ internal static class BuildFeatureDetector
         {
             return false;
         }
+    }
+
+    internal static WebResolvedFeatureManifest DetectWebFeatures(
+        WebFeatureStripOptions? options,
+        IReadOnlyCollection<Guid>? collectedAssets,
+        Project? project,
+        IReadOnlyList<WebManagedAssemblyInput>? userAssemblies,
+        bool platformAllowsWebGpu)
+    {
+        WebFeatureStripOptions cfg = options ?? new WebFeatureStripOptions();
+        if (cfg.Mode == WebFeatureStripMode.Disabled)
+            return WebResolvedFeatureManifest.AllEnabled(allowWebGpu: platformAllowsWebGpu, mode: WebFeatureStripMode.Disabled, source: "disabled");
+
+        if (cfg.Mode == WebFeatureStripMode.Manual)
+            return WebResolvedFeatureManifest.FromManual(cfg, platformAllowsWebGpu);
+
+        bool hasAssets = collectedAssets is { Count: > 0 } && project != null && EditorAssetBackend.Instance != null;
+        bool hasUserAssemblies = userAssemblies is { Count: > 0 };
+        if (!hasAssets && !hasUserAssemblies)
+        {
+            // No project content scanned (e.g. export-only template build): keep all subsystems safely enabled.
+            return WebResolvedFeatureManifest.AllEnabled(
+                allowWebGpu: platformAllowsWebGpu && cfg.EnableWebGpu,
+                mode: WebFeatureStripMode.Auto,
+                source: "auto-default-no-scan");
+        }
+
+        bool use3D = false;
+        bool use2D = false;
+        bool usePhysics3D = false;
+        bool usePhysics2D = false;
+        bool useNavigation = false;
+        bool useAudio = false;
+        bool usePostProcessing = false;
+        bool useTerrain = false;
+        bool useVideo = false;
+        bool useTimeline = false;
+
+        if (hasAssets)
+        {
+            EditorAssetBackend db = EditorAssetBackend.Instance!;
+            foreach (Guid guid in collectedAssets!)
+            {
+                AssetEntry? entry = db.GetEntry(guid);
+                if (entry == null)
+                    continue;
+
+                string ext = Path.GetExtension(entry.Path);
+                if (IsVideoAssetEntry(entry))
+                    useVideo = true;
+                if (HasExtension(ext, s_audioExtensions) ||
+                    string.Equals(entry.MainAssetTypeName, "AudioClip", StringComparison.OrdinalIgnoreCase))
+                {
+                    useAudio = true;
+                }
+                if (HasExtension(ext, s_mesh3DExtensions) ||
+                    string.Equals(entry.MainAssetTypeName, "Mesh", StringComparison.OrdinalIgnoreCase))
+                {
+                    use3D = true;
+                }
+                if (ext.Equals(".navmesh", StringComparison.OrdinalIgnoreCase))
+                    useNavigation = true;
+                if (ext.Equals(".volumeprofile", StringComparison.OrdinalIgnoreCase))
+                    usePostProcessing = true;
+                if (ext.Equals(".terrain", StringComparison.OrdinalIgnoreCase))
+                    useTerrain = true;
+                if (ext.Equals(".timeline", StringComparison.OrdinalIgnoreCase) || ext.Equals(".playable", StringComparison.OrdinalIgnoreCase))
+                    useTimeline = true;
+
+                if (ext.Equals(".scene", StringComparison.OrdinalIgnoreCase) ||
+                    ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase))
+                {
+                    string cachePath = Path.Combine(project!.CachePath, $"{guid}.asset");
+                    if (File.Exists(cachePath))
+                    {
+                        try
+                        {
+                            ReadOnlySpan<byte> bytes = File.ReadAllBytes(cachePath);
+                            if (!use3D && ContainsAnyMarker(bytes, s_markers3D)) use3D = true;
+                            if (!use2D && ContainsAnyMarker(bytes, s_markers2D)) use2D = true;
+                            if (!usePhysics3D && ContainsAnyMarker(bytes, s_markersPhysics3D)) usePhysics3D = true;
+                            if (!usePhysics2D && ContainsAnyMarker(bytes, s_markersPhysics2D)) usePhysics2D = true;
+                            if (!useNavigation && ContainsAnyMarker(bytes, s_markersNavigation)) useNavigation = true;
+                            if (!useAudio && ContainsAnyMarker(bytes, s_markersAudio)) useAudio = true;
+                            if (!usePostProcessing && ContainsAnyMarker(bytes, s_markersPostProcessing)) usePostProcessing = true;
+                            if (!useTerrain && ContainsAnyMarker(bytes, s_markersTerrain)) useTerrain = true;
+                            if (!useTimeline && ContainsAnyMarker(bytes, s_markersTimeline)) useTimeline = true;
+                            if (!useVideo && (bytes.IndexOf(s_videoPlayerMarker) >= 0 || bytes.IndexOf(s_videoClipMarker) >= 0 || bytes.IndexOf(s_videoImageBindingMarker) >= 0))
+                                useVideo = true;
+                        }
+                        catch { /* unreadable cache entry */ }
+                    }
+                }
+            }
+        }
+
+        if (hasUserAssemblies)
+        {
+            for (int i = 0; i < userAssemblies!.Count; i++)
+            {
+                WebManagedAssemblyInput asm = userAssemblies[i];
+                if (IsBuiltInEnginePackageAssembly(asm.Name))
+                    continue;
+                ScanAssemblyFeatureReferences(
+                    asm.SourcePath,
+                    ref use3D,
+                    ref use2D,
+                    ref usePhysics3D,
+                    ref usePhysics2D,
+                    ref useNavigation,
+                    ref useAudio,
+                    ref usePostProcessing,
+                    ref useTerrain,
+                    ref useVideo,
+                    ref useTimeline);
+            }
+        }
+
+        // Preserve at least 3D or 2D rendering if a scene exists without explicit markers.
+        if (!use3D && !use2D)
+        {
+            use3D = cfg.Enable3D;
+            use2D = cfg.Enable2D;
+        }
+
+        return new WebResolvedFeatureManifest(
+            Mode: WebFeatureStripMode.Auto,
+            Source: "auto-detected",
+            Enable3D: use3D && cfg.Enable3D,
+            Enable2D: use2D && cfg.Enable2D,
+            EnablePhysics3D: usePhysics3D && cfg.EnablePhysics3D,
+            EnablePhysics2D: usePhysics2D && cfg.EnablePhysics2D,
+            EnableNavigation: useNavigation && cfg.EnableNavigation,
+            EnableAudio: useAudio && cfg.EnableAudio,
+            EnablePostProcessing: usePostProcessing && cfg.EnablePostProcessing,
+            EnableTerrain: useTerrain && cfg.EnableTerrain,
+            EnableVideo: useVideo && cfg.EnableVideo,
+            EnableTimeline: useTimeline && cfg.EnableTimeline,
+            EnableWebGpu: platformAllowsWebGpu && cfg.EnableWebGpu);
+    }
+
+    private static bool HasExtension(string ext, string[] candidates)
+    {
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            if (ext.Equals(candidates[i], StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool ContainsAnyMarker(ReadOnlySpan<byte> bytes, byte[][] markers)
+    {
+        for (int i = 0; i < markers.Length; i++)
+        {
+            if (bytes.IndexOf(markers[i]) >= 0)
+                return true;
+        }
+        return false;
+    }
+
+    private static void ScanAssemblyFeatureReferences(
+        string dllPath,
+        ref bool use3D,
+        ref bool use2D,
+        ref bool usePhysics3D,
+        ref bool usePhysics2D,
+        ref bool useNavigation,
+        ref bool useAudio,
+        ref bool usePostProcessing,
+        ref bool useTerrain,
+        ref bool useVideo,
+        ref bool useTimeline)
+    {
+        if (string.IsNullOrWhiteSpace(dllPath) || !File.Exists(dllPath))
+            return;
+        try
+        {
+            using FileStream stream = File.OpenRead(dllPath);
+            using var pe = new PEReader(stream);
+            if (!pe.HasMetadata)
+                return;
+            MetadataReader reader = pe.GetMetadataReader();
+            foreach (TypeReferenceHandle handle in reader.TypeReferences)
+            {
+                TypeReference tr = reader.GetTypeReference(handle);
+                string ns = reader.GetString(tr.Namespace);
+                string name = reader.GetString(tr.Name);
+
+                if (ns.StartsWith("Jitter2", StringComparison.Ordinal) || ns.Equals("XEngine.Runtime.Physics", StringComparison.Ordinal) || name is "Rigidbody" or "BoxCollider" or "SphereCollider" or "CapsuleCollider" or "MeshCollider" or "CharacterController")
+                    usePhysics3D = true;
+                if (ns.Contains("Physics2D", StringComparison.Ordinal) || ns.StartsWith("Box2D", StringComparison.Ordinal) || name is "Rigidbody2D" or "BoxCollider2D" or "CircleCollider2D")
+                    usePhysics2D = true;
+                if (ns.StartsWith("DotRecast", StringComparison.Ordinal) || ns.Contains("Navigation", StringComparison.Ordinal) || name is "NavMeshAgent" or "NavMeshSurface")
+                    useNavigation = true;
+                if (ns.Contains("Audio", StringComparison.Ordinal) || name is "AudioSource" or "AudioListener" or "AudioClip")
+                    useAudio = true;
+                if (name is "Volume" or "VolumeProfile" or "TonemapVolumeComponent" or "BloomVolumeComponent")
+                    usePostProcessing = true;
+                if (ns.Contains("Terrain", StringComparison.Ordinal) || name is "Terrain" or "TerrainData")
+                    useTerrain = true;
+                if (ns.Equals("XEngine.Runtime.Video", StringComparison.Ordinal) || ns.StartsWith("FFmpeg.AutoGen", StringComparison.Ordinal) || name is "VideoPlayer" or "VideoClip")
+                    useVideo = true;
+                if (ns.Contains("Timeline", StringComparison.Ordinal) || name is "PlayableDirector" or "TimelineAsset")
+                    useTimeline = true;
+                if (name is "MeshRenderer" or "SkinnedMeshRenderer" or "Mesh")
+                    use3D = true;
+                if (name is "SpriteRenderer" or "Sprite" or "Light2D")
+                    use2D = true;
+            }
+        }
+        catch { /* ignore unreadable PE */ }
     }
 }
 

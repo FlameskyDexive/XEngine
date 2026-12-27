@@ -139,6 +139,9 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     /// <summary>Output mode for Build vs Export Project only.</summary>
     public WebOutputMode OutputMode = WebOutputMode.BuildAndPreview;
 
+    /// <summary>Declarative engine subsystem feature stripping options (Auto / Manual / Disabled).</summary>
+    public WebFeatureStripOptions FeatureStrip = new();
+
     public override Type GetPipelineType() => typeof(WebBuildPipeline);
 
     public override void ToDefault()
@@ -170,6 +173,7 @@ public sealed class WebBuildProfile : PlatformBuildProfile
         SplashBackgroundAssetPath = string.Empty;
         SplashBackgroundFit = WebSplashFitMode.Cover;
         OutputMode = WebOutputMode.BuildAndPreview;
+        FeatureStrip = new WebFeatureStripOptions();
         ScriptingDefineSymbols = [];
     }
 

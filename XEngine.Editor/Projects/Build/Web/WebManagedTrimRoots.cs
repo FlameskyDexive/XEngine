@@ -66,11 +66,14 @@ internal static class WebManagedTrimRoots
     internal static void WriteDescriptor(
         string path,
         string generatedAssemblyName,
-        IReadOnlyList<WebManagedAssemblyInput> userAssemblies)
+        IReadOnlyList<WebManagedAssemblyInput> userAssemblies,
+        WebResolvedFeatureManifest? features = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentException.ThrowIfNullOrWhiteSpace(generatedAssemblyName);
         ArgumentNullException.ThrowIfNull(userAssemblies);
+
+        WebResolvedFeatureManifest active = features ?? WebResolvedFeatureManifest.AllEnabled();
 
         // Preserve the generated player host and user assemblies completely. Do NOT mark
         // XEngine.Runtime as preserve="all": that retains desktop-only MiniAudioNative
@@ -98,60 +101,83 @@ internal static class WebManagedTrimRoots
         }
 
         // Preserve core Echo-serialized scene/asset/shader/rendering types inside XEngine.Runtime
-        // without marking the entire assembly preserve="all" (which would pull desktop MiniAudioNative).
-        // Nested value/reference types like ShaderPass and ShaderProperty have parameterless ctors
-        // invoked only by Echo's reflection deserializer; stripping them breaks bundle-loaded shaders.
+        // scoped by active feature switches so stripped subsystems do not remain rooted in ILLink.
+        var runtimeTypes = new List<XElement>
+        {
+            TypeRoot("XEngine.Runtime.GameObject"),
+            TypeRoot("XEngine.Runtime.EngineObject"),
+            TypeRoot("XEngine.Runtime.MonoBehaviour"),
+            TypeRoot("XEngine.Runtime.ScriptableObject"),
+            TypeRoot("XEngine.Runtime.Resources.Scene"),
+            TypeRoot("XEngine.Runtime.Resources.Material"),
+            TypeRoot("XEngine.Runtime.Resources.Shader"),
+            TypeRoot("XEngine.Runtime.Resources.Texture"),
+            TypeRoot("XEngine.Runtime.Resources.Texture2D"),
+            TypeRoot("XEngine.Runtime.Resources.Texture3D"),
+            TypeRoot("XEngine.Runtime.Resources.Texture2DArray"),
+            TypeRoot("XEngine.Runtime.Resources.Cubemap"),
+            TypeRoot("XEngine.Runtime.Resources.FontAsset"),
+            TypeRoot("XEngine.Runtime.Resources.PrefabAsset"),
+            TypeRoot("XEngine.Runtime.Rendering.PropertyState"),
+            TypeRoot("XEngine.Runtime.Rendering.Shaders.ShaderPass"),
+            TypeRoot("XEngine.Runtime.Rendering.Shaders.ShaderProperty"),
+            TypeRoot("XEngine.Runtime.Rendering.Shaders.KeywordState"),
+            TypeRoot("XEngine.Runtime.Rendering.Shaders.BlendDescription"),
+            TypeRoot("XEngine.Runtime.RasterizerState"),
+            TypeRoot("XEngine.Runtime.Rendering.StandardRenderPipelineAsset"),
+            TypeRoot("XEngine.Runtime.Rendering.StandardRenderData"),
+            TypeRoot("XEngine.Runtime.Rendering.StandardRenderPipelineGlobalSettings"),
+            TypeRoot("XEngine.Runtime.Rendering.PipelineTypeCompat"),
+            TypeRoot("XEngine.Runtime.PropertyOverride"),
+            TypeRoot("XEngine.Runtime.Camera"),
+            TypeRoot("XEngine.Runtime.AnimationClip"),
+            TypeRoot("XEngine.Runtime.AnimationCurve"),
+            TypeRoot("XEngine.Runtime.KeyFrame"),
+            TypeRoot("XEngine.Vector.Transform"),
+            TypeRoot("XEngine.Vector.RectTransform"),
+        };
+
+        if (active.Enable3D)
+        {
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.Resources.Mesh"));
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.Light"));
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.DirectionalLight"));
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.MeshRenderer"));
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.SkinnedMeshRenderer"));
+        }
+
+        if (active.Enable2D)
+        {
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.Resources.Sprite"));
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.Light2D"));
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.SpriteRenderer"));
+        }
+
+        if (active.EnableAudio)
+        {
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.Resources.AudioClip"));
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.AudioListener"));
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.AudioSource"));
+        }
+
+        if (active.EnablePostProcessing)
+        {
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.Rendering.VolumeProfile"));
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.Rendering.VolumeComponent"));
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.Rendering.TonemapVolumeComponent"));
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.Volume"));
+        }
+
+        if (active.EnablePhysics3D)
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.PhysicsMaterial"));
+
+        if (active.EnablePhysics2D)
+            runtimeTypes.Add(TypeRoot("XEngine.Runtime.PhysicsMaterial2D"));
+
         elements.Add(new XElement(
             "assembly",
             new XAttribute("fullname", "XEngine.Runtime"),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.GameObject"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.EngineObject"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.MonoBehaviour"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.ScriptableObject"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.Scene"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.Material"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.Shader"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.Mesh"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.Sprite"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.Texture"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.Texture2D"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.Texture3D"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.Texture2DArray"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.Cubemap"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.FontAsset"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.PrefabAsset"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Resources.AudioClip"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Rendering.PropertyState"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Rendering.Shaders.ShaderPass"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Rendering.Shaders.ShaderProperty"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Rendering.Shaders.KeywordState"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Rendering.Shaders.BlendDescription"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.RasterizerState"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Rendering.StandardRenderPipelineAsset"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Rendering.StandardRenderData"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Rendering.StandardRenderPipelineGlobalSettings"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Rendering.PipelineTypeCompat"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Rendering.VolumeProfile"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Rendering.VolumeComponent"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Rendering.TonemapVolumeComponent"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.PropertyOverride"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Camera"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Light"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.DirectionalLight"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Light2D"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.MeshRenderer"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.SkinnedMeshRenderer"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.SpriteRenderer"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.AudioListener"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.AudioSource"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.Volume"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.PhysicsMaterial"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.PhysicsMaterial2D"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.AnimationClip"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.AnimationCurve"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Runtime.KeyFrame"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Vector.Transform"), new XAttribute("preserve", "all")),
-            new XElement("type", new XAttribute("fullname", "XEngine.Vector.RectTransform"), new XAttribute("preserve", "all"))));
+            runtimeTypes));
 
         var document = new XDocument(
             new XDeclaration("1.0", "utf-8", null),
@@ -165,4 +191,7 @@ internal static class WebManagedTrimRoots
             Directory.CreateDirectory(directory);
         File.WriteAllText(path, document.ToString(SaveOptions.None) + "\n", new UTF8Encoding(false));
     }
+
+    private static XElement TypeRoot(string fullName) =>
+        new("type", new XAttribute("fullname", fullName), new XAttribute("preserve", "all"));
 }
