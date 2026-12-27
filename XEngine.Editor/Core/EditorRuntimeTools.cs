@@ -21,6 +21,7 @@ using XEngine.Editor.AnimationEditor;
 using XEngine.Editor.Core;
 using XEngine.Editor.GUI.Panels;
 using XEngine.Editor.GUI.SceneView;
+using XEngine.Editor.Packaging;
 using XEngine.Editor.Projects;
 using XEngine.OrigamiUI;
 using XEngine.PaperUI;
@@ -1006,6 +1007,146 @@ public static partial class EditorRuntimeTools
             }
             backend.RefreshAll();
             return new RefreshResult(true, backend.AssetCount, $"Refreshed {backend.AssetCount} assets.");
+        });
+
+    [McpServerTool(Name = "package_inspect", UseStructuredContent = true)]
+    [Description("Inspect a .xenginepackage (Format v2 or legacy v1) against the currently open project: reads manifest metadata, 5-layer version/dependency/importer/schema compatibility, and 7-state conflict plan without mutating disk.")]
+    public static Task<PackageInspectResult> PackageInspect(
+        MainThreadDispatcher dispatcher,
+        [Description("Path to the .xenginepackage archive file.")] string packagePath,
+        [Description("Conflict policy preview: safe | overwrite | skip | copy (default: safe).")] string conflictPolicy = "safe",
+        [Description("Optional Assets/-relative root folder prefix preview (e.g. 'ThirdParty/HeroPack').")] string? importRoot = null,
+        [Description("Preview with Import as Copy (remap all GUIDs).")] bool remapGuids = false)
+        => dispatcher.InvokeOnMainThreadAsync(() =>
+        {
+            PackageConflictPolicy policy;
+            try { policy = PackageCliRunner.ParseConflictPolicy(conflictPolicy); }
+            catch (Exception ex)
+            {
+                return new PackageInspectResult(
+                    false, PackageCliRunner.ExitError, packagePath ?? "", Project.Current?.RootPath,
+                    0, false, null, null, null, null, null, "", "", "", null, EngineVersion.Current.ToString(),
+                    0, 0, 0, 0, 0, null, null,
+                    Array.Empty<PackageDependencyView>(), Array.Empty<PackageInspectEntryView>(),
+                    Array.Empty<PackageSettingsEntryView>(), ex.Message);
+            }
+
+            return PackageCliRunner.InspectWithOpenProject(
+                new PackageInspectCliRequest
+                {
+                    PackagePath = packagePath,
+                    ProjectPath = Project.Current?.RootPath,
+                    ConflictPolicy = policy,
+                    ImportRootPrefix = importRoot,
+                    RemapAllGuids = remapGuids,
+                },
+                Project.Current,
+                EditorAssetBackend.Instance);
+        });
+
+    [McpServerTool(Name = "package_export", UseStructuredContent = true)]
+    [Description("Export selected project assets (with dependency closure, companions, script/.asmdef closure, UPM dependency records, and optional shareable ProjectSettings) into a Format v2 .xenginepackage archive.")]
+    public static Task<PackageExportCliResult> PackageExport(
+        MainThreadDispatcher dispatcher,
+        [Description("Destination path for the exported .xenginepackage file.")] string outputPath,
+        [Description("Comma/semicolon-separated Assets/-relative paths to export, or '*' for all project assets.")] string assetPaths,
+        [Description("Include recursive asset, sub-asset, companion, and .meta dependencies (default: true).")] bool includeDependencies = true,
+        [Description("Include referenced C# scripts and .asmdef closure (default: true).")] bool includeScripts = true,
+        [Description("Include all shareable ProjectSettings/*.yaml files (default: false).")] bool includeProjectSettings = false,
+        [Description("Optional comma/semicolon-separated ProjectSettings YAML file names to export.")] string? settingsFiles = null,
+        [Description("Optional minimum supported engine version (e.g. '1.2.0-f1').")] string? minEngineVersion = null,
+        [Description("Optional display name stored in package manifest.")] string? displayName = null,
+        [Description("Optional package semantic version (default: '1.0.0').")] string? packageVersion = null,
+        [Description("Optional author metadata.")] string? author = null,
+        [Description("Optional description metadata.")] string? description = null,
+        [Description("Optional logical package ID.")] string? packageId = null)
+        => dispatcher.InvokeOnMainThreadAsync(async () =>
+        {
+            var project = Project.Current;
+            var db = EditorAssetBackend.Instance;
+            if (project is null || db is null)
+            {
+                return new PackageExportCliResult(
+                    false, PackageCliRunner.ExitError, outputPath ?? "", 0, 0, 0, 0, 0,
+                    Array.Empty<string>(), "No open project or initialized asset database.");
+            }
+
+            var req = new PackageExportCliRequest
+            {
+                ProjectPath = project.RootPath,
+                OutputPath = outputPath,
+                AssetPaths = PackageCliRunner.ParsePathList(assetPaths),
+                IncludeDependencies = includeDependencies,
+                IncludeScriptDependencies = includeScripts,
+                IncludeAllShareableSettings = includeProjectSettings,
+                SettingsFiles = string.IsNullOrWhiteSpace(settingsFiles)
+                    ? null
+                    : PackageCliRunner.ParsePathList(settingsFiles),
+                MinEngineVersion = minEngineVersion,
+                PackageId = packageId,
+                DisplayName = displayName,
+                PackageVersion = packageVersion,
+                Author = author,
+                Description = description,
+            };
+            return await PackageCliRunner.ExportWithOpenProjectAsync(project, db, req);
+        });
+
+    [McpServerTool(Name = "package_import", UseStructuredContent = true)]
+    [Description("Transactionally import a .xenginepackage into the open project (stages, verifies SHA-256, runs schema/importer migrations, optional GUID remapping & root prefix, atomic commit with rollback, two-phase script recompile, and incremental asset refresh). Always inspect or pass dryRun=true first.")]
+    public static Task<PackageImportCliResult> PackageImport(
+        MainThreadDispatcher dispatcher,
+        [Description("Path to the .xenginepackage archive file.")] string packagePath,
+        [Description("Conflict policy: safe | overwrite | skip | copy (default: safe).")] string conflictPolicy = "safe",
+        [Description("Optional Assets/-relative root folder prefix (e.g. 'ThirdParty/HeroPack').")] string? importRoot = null,
+        [Description("Import as Copy: mint new GUIDs for all imported assets & sub-assets and rewrite internal references.")] bool remapGuids = false,
+        [Description("Apply shareable ProjectSettings entries contained in the package (default: false).")] bool importSettings = false,
+        [Description("Overwrite ProjectSettings files instead of additive merge where supported (default: false).")] bool settingsOverwrite = false,
+        [Description("Explicit consent to import a package exported by a newer engine or newer importer/schema version.")] bool allowNewerEngine = false,
+        [Description("Explicit override to force import when compatibility reports Incompatible.")] bool forceIncompatible = false,
+        [Description("When true, stages, verifies checksums, and runs migration checks without writing to Assets/ or ProjectSettings/.")] bool dryRun = false)
+        => dispatcher.InvokeOnMainThreadAsync(async () =>
+        {
+            var project = Project.Current;
+            var db = EditorAssetBackend.Instance;
+            if (project is null || db is null)
+            {
+                return new PackageImportCliResult(
+                    false, PackageCliRunner.ExitError, packagePath ?? "", "", dryRun, false, "Unknown",
+                    false, false, null, 0, 0, 0, 0, 0, 1, 0, false,
+                    Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
+                    Array.Empty<string>(), Array.Empty<string>(),
+                    new[] { "No open project or initialized asset database." },
+                    Array.Empty<PackageDiagnosticView>());
+            }
+
+            PackageConflictPolicy policy;
+            try { policy = PackageCliRunner.ParseConflictPolicy(conflictPolicy); }
+            catch (Exception ex)
+            {
+                return new PackageImportCliResult(
+                    false, PackageCliRunner.ExitError, packagePath ?? "", project.RootPath, dryRun, false, "Unknown",
+                    false, false, null, 0, 0, 0, 0, 0, 1, 0, false,
+                    Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(),
+                    Array.Empty<string>(), Array.Empty<string>(),
+                    new[] { ex.Message },
+                    Array.Empty<PackageDiagnosticView>());
+            }
+
+            var req = new PackageImportCliRequest
+            {
+                ProjectPath = project.RootPath,
+                PackagePath = packagePath,
+                ConflictPolicy = policy,
+                ImportRootPrefix = importRoot,
+                RemapAllGuids = remapGuids,
+                ImportSettings = importSettings,
+                SettingsOverwrite = settingsOverwrite,
+                AllowNewerEngine = allowNewerEngine,
+                ForceIncompatible = forceIncompatible,
+                DryRun = dryRun,
+            };
+            return await PackageCliRunner.ImportWithOpenProjectAsync(project, db, req);
         });
 
     [McpServerTool(Name = "runtime_animation_bind", UseStructuredContent = true)]

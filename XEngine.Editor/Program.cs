@@ -4,6 +4,7 @@ using XEngine.Editor.Build.Android;
 using XEngine.Editor.Build.HarmonyOS;
 using XEngine.Editor.Build.Profiles;
 using XEngine.Editor.Build.Web;
+using XEngine.Editor.Packaging;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Build;
 using XEngine.Editor.Projects.Build.PlatformToolchains;
@@ -43,6 +44,61 @@ public static class Program
 
     /// <summary>★ Gen-P3.1 — Headless scan+import of dirty/new assets into Library/cache, then exit.</summary>
     public static bool RefreshAssetsMode { get; private set; }
+
+    /// <summary>Headless .xenginepackage CLI modes (inspect / export / import).</summary>
+    public static string? InspectPackagePath { get; private set; }
+    public static string? ExportPackagePath { get; private set; }
+    public static string? ImportPackagePath { get; private set; }
+    public static string? PackageAssetsArg { get; private set; }
+    public static bool PackageNoDependencies { get; private set; }
+    public static bool PackageNoScripts { get; private set; }
+    public static bool PackageIncludeSettings { get; private set; }
+    public static string? PackageSettingsFilesArg { get; private set; }
+    public static string? PackageMinEngineVersion { get; private set; }
+    public static string? PackageIdArg { get; private set; }
+    public static string? PackageDisplayName { get; private set; }
+    public static string? PackageVersionArg { get; private set; }
+    public static string? PackageAuthorArg { get; private set; }
+    public static string? PackageDescriptionArg { get; private set; }
+    public static string? PackageConflictPolicyArg { get; private set; }
+    public static bool PackageRemapGuids { get; private set; }
+    public static string? PackageImportRoot { get; private set; }
+    public static bool PackageImportSettings { get; private set; }
+    public static bool PackageSettingsOverwrite { get; private set; }
+    public static bool PackageAllowNewerEngine { get; private set; }
+    public static bool PackageForceIncompatible { get; private set; }
+    public static bool PackageDryRun { get; private set; }
+
+    internal static bool IsPackageCliMode =>
+        !string.IsNullOrWhiteSpace(InspectPackagePath)
+        || !string.IsNullOrWhiteSpace(ExportPackagePath)
+        || !string.IsNullOrWhiteSpace(ImportPackagePath);
+
+    internal static void ResetPackageCliArguments()
+    {
+        InspectPackagePath = null;
+        ExportPackagePath = null;
+        ImportPackagePath = null;
+        PackageAssetsArg = null;
+        PackageNoDependencies = false;
+        PackageNoScripts = false;
+        PackageIncludeSettings = false;
+        PackageSettingsFilesArg = null;
+        PackageMinEngineVersion = null;
+        PackageIdArg = null;
+        PackageDisplayName = null;
+        PackageVersionArg = null;
+        PackageAuthorArg = null;
+        PackageDescriptionArg = null;
+        PackageConflictPolicyArg = null;
+        PackageRemapGuids = false;
+        PackageImportRoot = null;
+        PackageImportSettings = false;
+        PackageSettingsOverwrite = false;
+        PackageAllowNewerEngine = false;
+        PackageForceIncompatible = false;
+        PackageDryRun = false;
+    }
 
     /// <summary>When set, starts the in-process MCP server for live editor inspection.</summary>
     public static bool Ipc { get; private set; }
@@ -357,6 +413,72 @@ public static class Program
         (["--refresh-assets"], (_) => RefreshAssetsMode = true, 0,
             "Headless scan+import of dirty/new assets into Library/cache, then exit (requires --project)"),
 
+        (["--inspect-package"], (args) => InspectPackagePath = args[0], 1,
+            "Inspects a .xenginepackage archive (manifest, compatibility, optional project conflict plan) as JSON and exits"),
+
+        (["--export-package"], (args) => ExportPackagePath = args[0], 1,
+            "Exports project assets into a Format v2 .xenginepackage archive headlessly (requires --project and --package-assets)"),
+
+        (["--import-package"], (args) => ImportPackagePath = args[0], 1,
+            "Imports a .xenginepackage archive into a project headlessly (requires --project)"),
+
+        (["--package-assets"], (args) => PackageAssetsArg = args[0], 1,
+            "Comma/semicolon-separated Assets/-relative paths for --export-package (or '*' for all assets)"),
+
+        (["--package-no-dependencies"], (_) => PackageNoDependencies = true, 0,
+            "Disables recursive dependency collection for --export-package"),
+
+        (["--package-no-scripts"], (_) => PackageNoScripts = true, 0,
+            "Excludes C# scripts and .asmdef closure from --export-package"),
+
+        (["--package-include-settings"], (_) => PackageIncludeSettings = true, 0,
+            "Includes all shareable ProjectSettings/*.yaml files in --export-package"),
+
+        (["--package-settings-files"], (args) => PackageSettingsFilesArg = args[0], 1,
+            "Comma/semicolon-separated ProjectSettings YAML file names to include in --export-package"),
+
+        (["--package-min-engine"], (args) => PackageMinEngineVersion = args[0], 1,
+            "Optional minimum engine version requirement stamped into --export-package"),
+
+        (["--package-id"], (args) => PackageIdArg = args[0], 1,
+            "Optional logical package ID stamped into --export-package"),
+
+        (["--package-name"], (args) => PackageDisplayName = args[0], 1,
+            "Optional display name stamped into --export-package"),
+
+        (["--package-version"], (args) => PackageVersionArg = args[0], 1,
+            "Optional semantic package version stamped into --export-package (default: 1.0.0)"),
+
+        (["--package-author"], (args) => PackageAuthorArg = args[0], 1,
+            "Optional author string stamped into --export-package"),
+
+        (["--package-description"], (args) => PackageDescriptionArg = args[0], 1,
+            "Optional description stamped into --export-package"),
+
+        (["--package-conflict-policy"], (args) => PackageConflictPolicyArg = args[0], 1,
+            "Conflict resolution policy for --import-package / --inspect-package (safe|overwrite|skip|copy)"),
+
+        (["--package-remap-guids"], (_) => PackageRemapGuids = true, 0,
+            "Remaps all asset & sub-asset GUIDs (Import as Copy) during --import-package / --inspect-package"),
+
+        (["--package-import-root"], (args) => PackageImportRoot = args[0], 1,
+            "Optional Assets/-relative root folder prefix for --import-package / --inspect-package"),
+
+        (["--package-import-settings"], (_) => PackageImportSettings = true, 0,
+            "Applies shareable ProjectSettings entries contained in the package during --import-package"),
+
+        (["--package-settings-overwrite"], (_) => PackageSettingsOverwrite = true, 0,
+            "Forces overwrite mode for imported ProjectSettings instead of default additive merge"),
+
+        (["--package-allow-newer-engine"], (_) => PackageAllowNewerEngine = true, 0,
+            "Allows importing a package exported by a newer engine or newer importer/schema version"),
+
+        (["--package-force-incompatible"], (_) => PackageForceIncompatible = true, 0,
+            "Forces import even when compatibility analysis reports Incompatible"),
+
+        (["--package-dry-run"], (_) => PackageDryRun = true, 0,
+            "Runs staging, checksum verification, and migration checks without modifying the target project"),
+
         (["--buildmode", "-build", "-b"], (args) => { BuildMode = true; StartupProjectPath = args[0]; }, 1,
             "Builds a project directly without opening the editor UI"),
 
@@ -497,7 +619,7 @@ public static class Program
     /// project-less GUI launches; every explicit tool mode stays in the editor.
     /// </summary>
     internal static bool ShouldHandOffToHub() =>
-        !BuildMode && !RefreshAssetsMode && !Serve && !HubInfo && !HubCommand &&
+        !BuildMode && !RefreshAssetsMode && !IsPackageCliMode && !Serve && !HubInfo && !HubCommand &&
         !VerifyWebToolchain && string.IsNullOrWhiteSpace(PlatformToolchainInstallPlatform) &&
         StartupProjectPath == null &&
         string.IsNullOrEmpty(Environment.GetEnvironmentVariable("XENGINE_NO_HUB_HANDOFF"));
@@ -922,6 +1044,9 @@ public static class Program
                 arg.Equals("--project-command", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--hub-command", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--refresh-assets", StringComparison.OrdinalIgnoreCase) ||
+                arg.Equals("--inspect-package", StringComparison.OrdinalIgnoreCase) ||
+                arg.Equals("--export-package", StringComparison.OrdinalIgnoreCase) ||
+                arg.Equals("--import-package", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--buildmode", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("-build", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("-b", StringComparison.OrdinalIgnoreCase) ||
@@ -1091,7 +1216,65 @@ public static class Program
                 Theming.EditorSettings.Instance.PreferredGraphicsBackend,
                 Environment.GetEnvironmentVariable("XENGINE_GRAPHICS_BACKEND"),
                 OperatingSystem.IsMacOS(),
-                () => BuildMode || RefreshAssetsMode || IsGlfwVulkanAvailable());
+                () => BuildMode || RefreshAssetsMode || IsPackageCliMode || IsGlfwVulkanAvailable());
+        }
+
+        if (!string.IsNullOrWhiteSpace(InspectPackagePath))
+        {
+            Environment.ExitCode = PackageCliRunner.RunInspectCli(new PackageInspectCliRequest
+            {
+                PackagePath = InspectPackagePath!,
+                ProjectPath = StartupProjectPath,
+                ConflictPolicy = PackageCliRunner.ParseConflictPolicy(PackageConflictPolicyArg),
+                ImportRootPrefix = PackageImportRoot,
+                RemapAllGuids = PackageRemapGuids,
+            });
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(ExportPackagePath))
+        {
+            if (string.IsNullOrWhiteSpace(StartupProjectPath))
+                throw new Exception("--export-package requires --project <path>.");
+            Environment.ExitCode = PackageCliRunner.RunExportCli(new PackageExportCliRequest
+            {
+                ProjectPath = StartupProjectPath!,
+                OutputPath = ExportPackagePath!,
+                AssetPaths = PackageCliRunner.ParsePathList(PackageAssetsArg),
+                IncludeDependencies = !PackageNoDependencies,
+                IncludeScriptDependencies = !PackageNoScripts,
+                IncludeAllShareableSettings = PackageIncludeSettings,
+                SettingsFiles = string.IsNullOrWhiteSpace(PackageSettingsFilesArg)
+                    ? null
+                    : PackageCliRunner.ParsePathList(PackageSettingsFilesArg),
+                MinEngineVersion = PackageMinEngineVersion,
+                PackageId = PackageIdArg,
+                DisplayName = PackageDisplayName,
+                PackageVersion = PackageVersionArg,
+                Author = PackageAuthorArg,
+                Description = PackageDescriptionArg,
+            });
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(ImportPackagePath))
+        {
+            if (string.IsNullOrWhiteSpace(StartupProjectPath))
+                throw new Exception("--import-package requires --project <path>.");
+            Environment.ExitCode = PackageCliRunner.RunImportCli(new PackageImportCliRequest
+            {
+                ProjectPath = StartupProjectPath!,
+                PackagePath = ImportPackagePath!,
+                ConflictPolicy = PackageCliRunner.ParseConflictPolicy(PackageConflictPolicyArg),
+                ImportRootPrefix = PackageImportRoot,
+                RemapAllGuids = PackageRemapGuids,
+                ImportSettings = PackageImportSettings,
+                SettingsOverwrite = PackageSettingsOverwrite,
+                AllowNewerEngine = PackageAllowNewerEngine,
+                ForceIncompatible = PackageForceIncompatible,
+                DryRun = PackageDryRun,
+            });
+            return;
         }
 
         if (RefreshAssetsMode)
