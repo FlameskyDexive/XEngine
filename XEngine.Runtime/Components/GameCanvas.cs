@@ -359,11 +359,13 @@ public class GameCanvas : MonoBehaviour
             MarkDirty(UIDirtyFlags.Hierarchy);
     }
 
-    internal void AppendRegisteredRendererNodes(UISurface surface, List<CanvasRenderNode> destination)
+    private void AppendRegisteredRendererNodes(UISurface surface, List<CanvasRenderNode> destination, Camera? visibilityCamera)
     {
         for (int i = 0; i < _registeredRenderers.Count; i++)
         {
             CanvasRenderer renderer = _registeredRenderers[i];
+            if (visibilityCamera != null && Resources.Scene.RenderCollectFilter?.Invoke(renderer.GameObject, visibilityCamera) == false)
+                continue;
             renderer.PrepareForCanvas(this, i);
             CanvasRenderNode node = renderer.RenderNode;
             if (node.IsAttached && node.Surface == surface)
@@ -377,11 +379,13 @@ public class GameCanvas : MonoBehaviour
         }
     }
 
-    internal void AppendRegisteredRendererNodes(UISurface surface, List<IRenderable> destination)
+    internal void AppendRegisteredRendererNodes(UISurface surface, List<IRenderable> destination, Camera? visibilityCamera = null)
     {
         for (int i = 0; i < _registeredRenderers.Count; i++)
         {
             CanvasRenderer renderer = _registeredRenderers[i];
+            if (visibilityCamera != null && Resources.Scene.RenderCollectFilter?.Invoke(renderer.GameObject, visibilityCamera) == false)
+                continue;
             renderer.PrepareForCanvas(this, i);
             CanvasRenderNode node = renderer.RenderNode;
             if (node.IsAttached && node.Surface == surface)
@@ -412,8 +416,13 @@ public class GameCanvas : MonoBehaviour
     /// <summary>Collects render nodes for <paramref name="surface"/>, optionally filtering
     /// <see cref="RenderMode.ScreenSpaceCamera"/> canvases by <paramref name="camera"/>.</summary>
     public int CollectRenderNodes(UISurface surface, List<CanvasRenderNode> destination, Camera? camera)
+        => CollectRenderNodes(surface, destination, camera, visibilityCamera: null);
+
+    internal int CollectRenderNodes(UISurface surface, List<CanvasRenderNode> destination, Camera? camera, Camera? visibilityCamera)
     {
         if (!EnabledInHierarchy || UIRenderTree.ToSurface(RenderMode) != surface) return 0;
+        if (visibilityCamera != null && Resources.Scene.RenderCollectFilter?.Invoke(GameObject, visibilityCamera) == false)
+            return 0;
         if (surface == UISurface.Camera && camera != null && _renderCamera != null && !ReferenceEquals(_renderCamera, camera))
             return 0;
         if (camera != null)
@@ -421,8 +430,8 @@ public class GameCanvas : MonoBehaviour
         int before = destination.Count;
         RebuildIfDirty();
         Tree.RefreshTransforms();
-        Tree.AppendNodes(destination);
-        AppendRegisteredRendererNodes(surface, destination);
+        Tree.AppendNodes(destination, visibilityCamera);
+        AppendRegisteredRendererNodes(surface, destination, visibilityCamera);
         int added = destination.Count - before;
         RenderStats.RecordCanvasCollection(added);
         return added;
@@ -462,8 +471,8 @@ public class GameCanvas : MonoBehaviour
         if (RenderMode != RenderMode.WorldSpace) return;
         RebuildIfDirty();
         Tree.RefreshTransforms();
-        Tree.AppendNodes(renderables);
-        AppendRegisteredRendererNodes(UISurface.World, renderables);
+        Tree.AppendNodes(renderables, camera);
+        AppendRegisteredRendererNodes(UISurface.World, renderables, camera);
     }
 
     // ============================================================
