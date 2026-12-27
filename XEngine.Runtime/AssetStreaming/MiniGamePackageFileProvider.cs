@@ -107,7 +107,10 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
         return null;
     }
 
-    public async XTask<Stream?> OpenReadAsync(string path, CancellationToken cancellationToken = default)
+    public async XTask<Stream?> OpenReadAsync(
+        string path,
+        CancellationToken cancellationToken = default,
+        string? cacheKey = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Stream? local = OpenRead(path);
@@ -126,7 +129,8 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
             encoded.Append(Uri.EscapeDataString(segments[i]));
         }
         string url = _cdnBaseUrl + "/" + encoded;
-        MiniGameDownloadResult result = await MiniGameHostBridge.DownloadAsync(url, normalized);
+        string effectiveCacheKey = string.IsNullOrWhiteSpace(cacheKey) ? normalized : cacheKey;
+        MiniGameDownloadResult result = await MiniGameHostBridge.DownloadAsync(url, effectiveCacheKey);
         if (!result.Success || result.Data == null)
             return null;
 

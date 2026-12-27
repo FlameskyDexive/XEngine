@@ -994,7 +994,7 @@ float3 StandardCalculateLightingWithShadowMask(
     float3 result = StandardEvaluateDirectionalWithShadowMask(worldPosition, worldNormal, viewDirection, screenPosition, albedo, metallic, roughness, ao, translucency, scatterPower, scatterDistortion, scatterScale, bakedShadowMask);
     result += StandardEvaluateSecondaryDirectional(worldNormal, viewDirection, albedo, metallic, roughness, ao,
         translucency, scatterPower, scatterDistortion, scatterScale);
-#ifdef XENGINE_CLUSTERED_LIGHTS
+#if defined(XENGINE_CLUSTERED_LIGHTS) && !defined(XENGINE_WEBGL2)
     if (_ClusterGridParams.w > 0.5)
     {
         int2 header = StandardClusterHeader(worldPosition);
@@ -1006,7 +1006,6 @@ float3 StandardCalculateLightingWithShadowMask(
         return result;
     }
 #endif
-#ifndef XENGINE_WEBGL2
     if (_StandardLightFlags.y >= 0 && _StandardStaticLightMeta.x > 0 && _StandardStaticLightMeta.z > 0)
     {
         int current = _StandardLightFlags.y;
@@ -1031,7 +1030,6 @@ float3 StandardCalculateLightingWithShadowMask(
             result += StandardEvaluateLight(light, worldPosition, worldNormal, viewDirection, screenPosition, albedo, metallic, roughness, ao, translucency, scatterPower, scatterDistortion, scatterScale);
         }
     }
-#endif
     return result;
 }
 
@@ -1113,7 +1111,7 @@ float3 StandardCalculateLambertLighting(float3 worldPosition, float3 worldNormal
         total += _SecondaryDirectionalColorLayers.rgb * (_SecondaryDirectionalDirectionIntensity.w * nDotL);
     }
 
-#ifdef XENGINE_CLUSTERED_LIGHTS
+#if defined(XENGINE_CLUSTERED_LIGHTS) && !defined(XENGINE_WEBGL2)
     if (_ClusterGridParams.w > 0.5)
     {
         int2 header = StandardClusterHeader(worldPosition);
@@ -1126,7 +1124,6 @@ float3 StandardCalculateLambertLighting(float3 worldPosition, float3 worldNormal
     }
 #endif
 
-#ifndef XENGINE_WEBGL2
     if (_StandardLightFlags.y >= 0 && _StandardStaticLightMeta.x > 0 && _StandardStaticLightMeta.z > 0)
     {
         int current = _StandardLightFlags.y;
@@ -1152,7 +1149,6 @@ float3 StandardCalculateLambertLighting(float3 worldPosition, float3 worldNormal
             total += StandardEvaluateLocalLightLambert(light, worldPosition, worldNormal);
         }
     }
-#endif
 
     return total;
 }

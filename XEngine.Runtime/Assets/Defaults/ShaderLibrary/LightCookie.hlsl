@@ -21,6 +21,9 @@ cbuffer StandardLightCookies : register(b6)
 
 float3 SampleMainLightCookie(float3 worldPos)
 {
+#ifdef XENGINE_WEBGL2
+    return 1.0.xxx;
+#else
     if (_LightCookieMainParams.x < 0.5)
         return 1.0.xxx;
 
@@ -32,6 +35,7 @@ float3 SampleMainLightCookie(float3 worldPos)
         return 1.0.xxx;
     float3 sampleColor = _LightCookieMain.SampleLevel(_LightCookieMainSampler, uv, 0).rgb;
     return lerp(1.0.xxx, sampleColor, saturate(_LightCookieMainParams.y));
+#endif
 }
 
 float2 LightCookieSpotUv(float3 worldPos, float3 lightPos, float3 lightDir, float range, float outerCos)

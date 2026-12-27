@@ -171,6 +171,8 @@ public static class BrowserAssetHost
         return false;
     }
 
+    private const int MaxConcurrentBundleDownloads = 6;
+
     /// <summary>
     /// Downloads any remote CDN bundles required by <paramref name="assetGuid"/> (plus transitive
     /// dependencies) into the mounted <see cref="MiniGamePackageFileProvider"/> and registers them
@@ -180,13 +182,10 @@ public static class BrowserAssetHost
     public static async XTask<bool> PreloadAssetBundlesAsync(
         BundleAssetBackend backend,
         Guid assetGuid,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<int, int>? onProgress = null)
     {
         ArgumentNullException.ThrowIfNull(backend);
-        MiniGamePackageFileProvider? package = Package;
-        if (package == null)
-            return false;
-
         if (!backend.TryResolveAssetBundles(
                 assetGuid,
                 out _,
@@ -196,31 +195,157 @@ public static class BrowserAssetHost
             return false;
         }
 
-        int downloaded = 0;
-        long totalBytes = 0;
-        for (int i = 0; i < bundles.Count; i++)
+        return await DownloadBundlesAsync(storage, bundles, assetGuid.ToString("D"), cancellationToken, onProgress);
+    }
+
+    /// <summary>
+    /// Downloads any remote CDN bundles required by the packaged asset at <paramref name="assetPath"/>
+    /// (plus transitive dependencies) so synchronous loads succeed on WASM / mini-game hosts.
+    /// </summary>
+    public static async XTask<bool> PreloadAssetByPathAsync(
+        BundleAssetBackend backend,
+        string assetPath,
+        CancellationToken cancellationToken = default,
+        Action<int, int>? onProgress = null)
+    {
+        ArgumentNullException.ThrowIfNull(backend);
+        if (string.IsNullOrWhiteSpace(assetPath))
+            return false;
+        if (!backend.TryResolveAssetBundlesByPath(
+                assetPath,
+                out _,
+                out AssetStreamBuiltinStorage storage,
+                out IReadOnlyList<BundleInfo> bundles))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            BundleInfo bundle = bundles[i];
-            if (storage.IsBundleCached(bundle.BundleGuid))
-                continue;
-
-            string logicalPath = AssetStreamPath.Combine(storage.PackageRoot, bundle.FileName);
-            using Stream? stream = await package.OpenReadAsync(logicalPath, cancellationToken);
-            if (stream == null)
-            {
-                Debug.LogError($"[Web] Failed to download bundle '{logicalPath}' from CDN '{package.CdnBaseUrl}'.");
-                return false;
-            }
-
-            if (!storage.RegisterCachedBundle(bundle, logicalPath))
-                return false;
-            downloaded++;
-            totalBytes += bundle.FileSize;
+            return false;
         }
 
-        Debug.Log($"[Web] Preloaded asset {assetGuid:D}: bundles={bundles.Count} downloaded={downloaded} bytes={totalBytes}");
+        return await DownloadBundlesAsync(storage, bundles, assetPath, cancellationToken, onProgress);
+    }
+
+    /// <summary>
+    /// Downloads all remote CDN bundles matching <paramref name="predicate"/> (plus transitive
+    /// dependencies) across mounted packages.
+    /// </summary>
+    public static async XTask<bool> PreloadBundlesAsync(
+        BundleAssetBackend backend,
+        Func<BundleInfo, bool> predicate,
+        string label = "filter",
+        CancellationToken cancellationToken = default,
+        Action<int, int>? onProgress = null)
+    {
+        ArgumentNullException.ThrowIfNull(backend);
+        ArgumentNullException.ThrowIfNull(predicate);
+        MiniGamePackageFileProvider? package = Package;
+        if (package == null)
+            return false;
+
+        if (!backend.TryResolveBundlesByFilter(predicate, out var entries))
+            return true;
+
+        var pending = new List<(AssetStreamBuiltinStorage Storage, BundleInfo Bundle)>();
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (!entries[i].Storage.IsBundleCached(entries[i].Bundle.BundleGuid))
+                pending.Add(entries[i]);
+        }
+
+        if (pending.Count == 0)
+            return true;
+
+        (bool ok, long totalBytes) = await DownloadEntriesInBatchesAsync(package, pending, cancellationToken, onProgress);
+        if (!ok)
+            return false;
+
+        Debug.Log($"[Web] Preloaded bundles ({label}): total={entries.Count} downloaded={pending.Count} bytes={totalBytes}");
         return true;
+    }
+
+    private static async XTask<bool> DownloadBundlesAsync(
+        AssetStreamBuiltinStorage storage,
+        IReadOnlyList<BundleInfo> bundles,
+        string label,
+        CancellationToken cancellationToken,
+        Action<int, int>? onProgress)
+    {
+        MiniGamePackageFileProvider? package = Package;
+        if (package == null)
+            return false;
+
+        var pending = new List<(AssetStreamBuiltinStorage Storage, BundleInfo Bundle)>();
+        for (int i = 0; i < bundles.Count; i++)
+        {
+            BundleInfo bundle = bundles[i];
+            if (!storage.IsBundleCached(bundle.BundleGuid))
+                pending.Add((storage, bundle));
+        }
+
+        if (pending.Count == 0)
+            return true;
+
+        (bool ok, long totalBytes) = await DownloadEntriesInBatchesAsync(package, pending, cancellationToken, onProgress);
+        if (!ok)
+            return false;
+
+        Debug.Log($"[Web] Preloaded asset {label}: bundles={bundles.Count} downloaded={pending.Count} bytes={totalBytes}");
+        return true;
+    }
+
+    private static async XTask<(bool Ok, long TotalBytes)> DownloadEntriesInBatchesAsync(
+        MiniGamePackageFileProvider package,
+        List<(AssetStreamBuiltinStorage Storage, BundleInfo Bundle)> pending,
+        CancellationToken cancellationToken,
+        Action<int, int>? onProgress)
+    {
+        int total = pending.Count;
+        int completed = 0;
+        long totalBytes = 0;
+        onProgress?.Invoke(0, total);
+
+        for (int offset = 0; offset < total; offset += MaxConcurrentBundleDownloads)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int count = Math.Min(MaxConcurrentBundleDownloads, total - offset);
+            var batch = new XTask<bool>[count];
+            for (int i = 0; i < count; i++)
+            {
+                (AssetStreamBuiltinStorage storage, BundleInfo bundle) = pending[offset + i];
+                batch[i] = DownloadSingleBundleAsync(package, storage, bundle, cancellationToken);
+            }
+
+            bool[] results = await XTask.WhenAll(batch);
+            for (int i = 0; i < results.Length; i++)
+            {
+                if (!results[i])
+                    return (false, totalBytes);
+                completed++;
+                totalBytes += pending[offset + i].Bundle.FileSize;
+            }
+            onProgress?.Invoke(completed, total);
+        }
+
+        return (true, totalBytes);
+    }
+
+    private static async XTask<bool> DownloadSingleBundleAsync(
+        MiniGamePackageFileProvider package,
+        AssetStreamBuiltinStorage storage,
+        BundleInfo bundle,
+        CancellationToken cancellationToken)
+    {
+        string logicalPath = AssetStreamPath.Combine(storage.PackageRoot, bundle.FileName);
+        string hashHex = bundle.FileHash.ToString();
+        string hashTag = hashHex.Length >= 8 ? hashHex[..8] : hashHex;
+        string cacheKey = string.IsNullOrEmpty(hashTag) ? logicalPath : $"{logicalPath}.{hashTag}";
+
+        using Stream? stream = await package.OpenReadAsync(logicalPath, cancellationToken, cacheKey);
+        if (stream == null)
+        {
+            Debug.LogError($"[Web] Failed to download bundle '{logicalPath}' from CDN '{package.CdnBaseUrl}'.");
+            return false;
+        }
+
+        return storage.RegisterCachedBundle(bundle, logicalPath);
     }
 
     private static string[] DiscoverBundleRoots(IAssetStreamProvider provider)

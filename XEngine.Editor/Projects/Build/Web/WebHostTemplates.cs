@@ -587,8 +587,12 @@ internal static class WebHostTemplates
           }).then(function (tempPath) {
             if (!destRel)
               return tempPath;
-            try { fs.copyFileSync(tempPath, destRel); } catch (_) { /* temp path is enough */ }
-            return destRel || tempPath;
+            try {
+              fs.copyFileSync(tempPath, destRel);
+              return destRel;
+            } catch (_) {
+              return tempPath;
+            }
           });
         }
         function deliverDownloadToWasm(requestId, statusCode, arrayBuffer) {
@@ -631,7 +635,9 @@ internal static class WebHostTemplates
               if (cachedPath && packageFileExists(cachedPath)) {
                 try {
                   var cached = fs.readFileSync(cachedPath);
-                  deliverDownloadToWasm(requestId, 200, cached);
+                  Promise.resolve().then(function () {
+                    deliverDownloadToWasm(requestId, 200, cached);
+                  });
                   return true;
                 } catch (_) { /* fall through to network download */ }
               }
@@ -1301,6 +1307,62 @@ internal static class WebHostTemplates
         {{api}}.onTouchMove(e => forwardTouch(1, e));
         {{api}}.onTouchEnd(e => forwardTouch(2, e));
         {{api}}.onTouchCancel(e => forwardTouch(3, e));
+
+        function encodeUtf8Bytes(str) {
+          if (typeof TextEncoder === 'function')
+            return new TextEncoder().encode(str);
+          const out = [];
+          for (let i = 0; i < str.length; i++) {
+            let c = str.charCodeAt(i);
+            if (c < 0x80) {
+              out.push(c);
+            } else if (c < 0x800) {
+              out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+            } else if ((c & 0xfc00) === 0xd800 && i + 1 < str.length && (str.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+              c = 0x10000 + ((c & 0x3ff) << 10) + (str.charCodeAt(++i) & 0x3ff);
+              out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 0x3f), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+            } else {
+              out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+            }
+          }
+          return new Uint8Array(out);
+        }
+        function forwardImeInput(value, confirmed) {
+          var m = globalThis.Module || (typeof Module !== 'undefined' ? Module : null);
+          if (!isNativeHostReady() || !m || typeof m._xengine_host_ime_input !== 'function')
+            return;
+          var text = typeof value === 'string' ? value : '';
+          var bytes = encodeUtf8Bytes(text);
+          if (bytes.byteLength === 0) {
+            m._xengine_host_ime_input(0, 0, confirmed ? 1 : 0);
+            return;
+          }
+          var ptr = typeof m._xengine_host_alloc === 'function' ? m._xengine_host_alloc(bytes.byteLength | 0) : 0;
+          if (!ptr || !m.HEAPU8)
+            return;
+          try {
+            m.HEAPU8.set(bytes, ptr);
+            m._xengine_host_ime_input(ptr, bytes.byteLength | 0, confirmed ? 1 : 0);
+          } finally {
+            if (typeof m._xengine_host_free === 'function')
+              m._xengine_host_free(ptr);
+          }
+        }
+        if (typeof {{api}}.onKeyboardInput === 'function') {
+          {{api}}.onKeyboardInput(function (res) {
+            forwardImeInput(res && res.value, false);
+          });
+        }
+        if (typeof {{api}}.onKeyboardConfirm === 'function') {
+          {{api}}.onKeyboardConfirm(function (res) {
+            forwardImeInput(res && res.value, true);
+          });
+        }
+        if (typeof {{api}}.onKeyboardComplete === 'function') {
+          {{api}}.onKeyboardComplete(function (res) {
+            forwardImeInput(res && res.value, true);
+          });
+        }
 
         loadCdnSubpackage();
         bootNativeWasm();

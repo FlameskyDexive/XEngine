@@ -101,6 +101,7 @@ internal static class WebManagedPlayerSource
             {{jsHostUsings}}
             using XEngine.Async;
             using XEngine.Runtime;
+            using XEngine.Runtime.AssetStreaming;
             using XEngine.Runtime.Audio;
             using XEngine.Runtime.Platforms.Browser;
             using XEngine.Runtime.RHI;
@@ -294,6 +295,12 @@ internal static class WebManagedPlayerSource
                 public override void Initialize()
                 {
                     Debug.Log("[Web] AssetDatabase=" + (AssetDatabase.Current?.GetType().Name ?? "null") + " cdn=" + (BrowserAssetHost.Package?.CdnBaseUrl ?? "(none)"));
+                    IAssetStreamProvider? settingsProvider = (IAssetStreamProvider?)BrowserAssetHost.Package ?? BrowserAssetHost.Content;
+                    if (settingsProvider != null)
+                    {
+                        PlayerSettingsLoader.ApplyAssetConfig(settingsProvider, "Settings");
+                        PlayerSettingsLoader.Apply(settingsProvider, "Settings");
+                    }
                     if (AssetDatabase.Current is PlayerAssetBackendBase playerDb)
                     {
                         GameResources.Initialize(playerDb.ResourcesMap);

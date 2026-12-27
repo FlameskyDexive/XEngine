@@ -14,37 +14,33 @@ namespace XEngine.Runtime;
 /// </summary>
 public static class PlayerSettingsLoader
 {
-    private static string? _settingsDir;
+    private static Func<string, EchoObject?>? _physicsReader;
+    private static bool _sceneLoadedHooked;
 
     /// <summary>Apply all project settings and register for scene load events.</summary>
     public static void Apply(string settingsDir)
     {
-        _settingsDir = settingsDir;
-
         if (!Directory.Exists(settingsDir))
         {
             Debug.LogWarning($"[PlayerSettings] Settings directory not found: {settingsDir}");
             return;
         }
 
-        ApplyAssetConfig(settingsDir);
-        ApplyAudio(settingsDir);
-        ApplyTime(settingsDir);
-        ApplyTagsAndLayers(settingsDir);
-        ApplyGeneral(settingsDir);
-        ApplyQuality(settingsDir);
-        ApplyGraphics(settingsDir);
-        ApplyPlayer(settingsDir);
+        string dir = settingsDir;
+        ApplyCore(name => Read(dir, name));
+    }
 
-        // Physics needs to apply to each new scene's PhysicsWorld
-        ApplyPhysics(settingsDir);
+    /// <summary>
+    /// Apply all project settings from a packaged asset stream provider (e.g. Web/MiniGame VFS)
+    /// and register for scene load events.
+    /// </summary>
+    public static void Apply(IAssetStreamProvider provider, string settingsDirectory = "Settings")
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentException.ThrowIfNullOrWhiteSpace(settingsDirectory);
 
-        // Re-apply physics whenever a new scene loads
-        Resources.Scene.OnSceneLoaded += () =>
-        {
-            if (_settingsDir != null)
-                ApplyPhysics(_settingsDir);
-        };
+        string prefix = settingsDirectory.TrimEnd('/', '\\');
+        ApplyCore(name => Read(provider, prefix, name));
     }
 
     /// <summary>
@@ -52,9 +48,64 @@ public static class PlayerSettingsLoader
     /// BEFORE the default scene loads (component OnEnable may resolve AssetRefs), not just
     /// during the bulk <see cref="Apply"/> that runs after scene load.
     /// </summary>
-    public static void ApplyAssetConfig(string dir)
+    public static void ApplyAssetConfig(string dir) => ApplyAssetConfigCore(name => Read(dir, name));
+
+    /// <summary>Apply the async-asset-loading toggle from a packaged asset stream provider.</summary>
+    public static void ApplyAssetConfig(IAssetStreamProvider provider, string settingsDirectory = "Settings")
     {
-        var settings = Read(dir, "Assets");
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentException.ThrowIfNullOrWhiteSpace(settingsDirectory);
+
+        string prefix = settingsDirectory.TrimEnd('/', '\\');
+        ApplyAssetConfigCore(name => Read(provider, prefix, name));
+    }
+
+    /// <summary>
+    /// Re-apply Quality tier overrides and Graphics settings (ColorSpace, DefaultPipeline,
+    /// PipelineGlobalSettings) from a packaged asset stream provider. Useful after remote CDN
+    /// bundles containing the render pipeline asset finish downloading.
+    /// </summary>
+    public static void ApplyGraphics(IAssetStreamProvider provider, string settingsDirectory = "Settings")
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentException.ThrowIfNullOrWhiteSpace(settingsDirectory);
+
+        string prefix = settingsDirectory.TrimEnd('/', '\\');
+        Func<string, EchoObject?> read = name => Read(provider, prefix, name);
+        ApplyQuality(read);
+        ApplyGraphics(read);
+    }
+
+    private static void ApplyCore(Func<string, EchoObject?> read)
+    {
+        ApplyAssetConfigCore(read);
+        ApplyAudio(read);
+        ApplyTime(read);
+        ApplyTagsAndLayers(read);
+        ApplyGeneral(read);
+        ApplyQuality(read);
+        ApplyGraphics(read);
+        ApplyPlayer(read);
+
+        // Physics needs to apply to each new scene's PhysicsWorld
+        _physicsReader = read;
+        ApplyPhysics(read);
+
+        // Re-apply physics whenever a new scene loads (subscribe once; delegate tracks latest source)
+        if (!_sceneLoadedHooked)
+        {
+            _sceneLoadedHooked = true;
+            Resources.Scene.OnSceneLoaded += () =>
+            {
+                if (_physicsReader != null)
+                    ApplyPhysics(_physicsReader);
+            };
+        }
+    }
+
+    private static void ApplyAssetConfigCore(Func<string, EchoObject?> read)
+    {
+        var settings = read("Assets");
         if (settings == null) return;
 
         try
@@ -100,9 +151,9 @@ public static class PlayerSettingsLoader
         }
     }
 
-    private static void ApplyPhysics(string dir)
+    private static void ApplyPhysics(Func<string, EchoObject?> read)
     {
-        var settings = Read(dir, "Physics");
+        var settings = read("Physics");
         if (settings == null) return;
 
         try
@@ -185,9 +236,9 @@ public static class PlayerSettingsLoader
         catch (Exception ex) { Debug.LogWarning($"[PlayerSettings] Failed to apply physics: {ex.Message}"); }
     }
 
-    private static void ApplyAudio(string dir)
+    private static void ApplyAudio(Func<string, EchoObject?> read)
     {
-        var settings = Read(dir, "Audio");
+        var settings = read("Audio");
         if (settings == null) return;
 
         try
@@ -203,9 +254,9 @@ public static class PlayerSettingsLoader
     /// Quality-level render pipeline overrides (per-level customRenderPipeline). Must run
     /// before ApplyGraphics so the assignment chain resolves tier override → graphics default.
     /// </summary>
-    private static void ApplyQuality(string dir)
+    private static void ApplyQuality(Func<string, EchoObject?> read)
     {
-        var settings = Read(dir, "Quality");
+        var settings = read("Quality");
         if (settings == null) return;
 
         try
@@ -231,9 +282,9 @@ public static class PlayerSettingsLoader
             Debug.LogWarning($"[PlayerSettings] Quality pipeline override {tierGuid} for {tier} is missing.");
     }
 
-    private static void ApplyGraphics(string dir)
+    private static void ApplyGraphics(Func<string, EchoObject?> read)
     {
-        var settings = Read(dir, "Graphics");
+        var settings = read("Graphics");
         if (settings == null) return;
 
         try
@@ -288,9 +339,9 @@ public static class PlayerSettingsLoader
         catch (Exception ex) { Debug.LogWarning($"[PlayerSettings] Failed to apply graphics: {ex.Message}"); }
     }
 
-    private static void ApplyPlayer(string dir)
+    private static void ApplyPlayer(Func<string, EchoObject?> read)
     {
-        var settings = Read(dir, "Player");
+        var settings = read("Player");
         if (settings == null) return;
 
         ApplyPlayer(settings);
@@ -330,9 +381,9 @@ public static class PlayerSettingsLoader
         catch (Exception ex) { Debug.LogWarning($"[PlayerSettings] Failed to apply player settings: {ex.Message}"); }
     }
 
-    private static void ApplyTime(string dir)
+    private static void ApplyTime(Func<string, EchoObject?> read)
     {
-        var settings = Read(dir, "Time");
+        var settings = read("Time");
         if (settings == null) return;
 
         try
@@ -349,9 +400,9 @@ public static class PlayerSettingsLoader
         catch (Exception ex) { Debug.LogWarning($"[PlayerSettings] Failed to apply time: {ex.Message}"); }
     }
 
-    private static void ApplyTagsAndLayers(string dir)
+    private static void ApplyTagsAndLayers(Func<string, EchoObject?> read)
     {
-        var settings = Read(dir, "Tags & Layers");
+        var settings = read("Tags & Layers");
         if (settings != null)
         {
             try
@@ -384,7 +435,7 @@ public static class PlayerSettingsLoader
             catch (Exception ex) { Debug.LogWarning($"[PlayerSettings] Failed to apply tags/layers: {ex.Message}"); }
         }
 
-        var dedicatedSorting = Read(dir, "SortingLayers");
+        var dedicatedSorting = read("SortingLayers");
         if (dedicatedSorting != null)
         {
             try
@@ -441,9 +492,9 @@ public static class PlayerSettingsLoader
             SortingLayer.SetLayers(entries);
     }
 
-    private static void ApplyGeneral(string dir)
+    private static void ApplyGeneral(Func<string, EchoObject?> read)
     {
-        var settings = Read(dir, "General");
+        var settings = read("General");
         if (settings == null) return;
 
         try
@@ -464,6 +515,23 @@ public static class PlayerSettingsLoader
         try
         {
             return EchoObject.ReadFromYaml(File.ReadAllText(path));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static EchoObject? Read(IAssetStreamProvider provider, string settingsPrefix, string name)
+    {
+        string path = settingsPrefix + "/" + name + ".yaml";
+        try
+        {
+            using Stream? stream = provider.OpenRead(path);
+            if (stream == null)
+                return null;
+            using var reader = new StreamReader(stream);
+            return EchoObject.ReadFromYaml(reader.ReadToEnd());
         }
         catch
         {

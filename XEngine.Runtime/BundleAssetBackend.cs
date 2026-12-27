@@ -178,6 +178,88 @@ public sealed class BundleAssetBackend : PlayerAssetBackendBase
         return false;
     }
 
+    /// <summary>
+    /// Resolves a packaged asset path or address to its owning stream package manifest, storage,
+    /// and ordered transitive bundle closure.
+    /// </summary>
+    public bool TryResolveAssetBundlesByPath(
+        string assetPath,
+        out PackageManifest manifest,
+        out AssetStreamBuiltinStorage storage,
+        out IReadOnlyList<BundleInfo> requiredBundles)
+    {
+        if (!string.IsNullOrWhiteSpace(assetPath) && _locator.TryResolvePath(assetPath, out Guid guid))
+            return TryResolveAssetBundles(guid, out manifest, out storage, out requiredBundles);
+
+        manifest = null!;
+        storage = null!;
+        requiredBundles = Array.Empty<BundleInfo>();
+        return false;
+    }
+
+    /// <summary>True when any bundle required by <paramref name="assetPath"/> is not yet cached locally.</summary>
+    public bool HasMissingAssetBundles(string assetPath)
+    {
+        if (!TryResolveAssetBundlesByPath(assetPath, out _, out AssetStreamBuiltinStorage storage, out IReadOnlyList<BundleInfo> bundles))
+            return false;
+        for (int i = 0; i < bundles.Count; i++)
+        {
+            if (!storage.IsBundleCached(bundles[i].BundleGuid))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Collects all bundles matching <paramref name="predicate"/> across mounted stream packages,
+    /// together with their transitive bundle dependencies (dependencies ordered first, deduplicated).
+    /// </summary>
+    public bool TryResolveBundlesByFilter(
+        Func<BundleInfo, bool> predicate,
+        out IReadOnlyList<(AssetStreamBuiltinStorage Storage, BundleInfo Bundle)> bundles)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        if (_streamPackages == null || _streamPackages.Count == 0)
+        {
+            bundles = Array.Empty<(AssetStreamBuiltinStorage, BundleInfo)>();
+            return false;
+        }
+
+        var result = new List<(AssetStreamBuiltinStorage Storage, BundleInfo Bundle)>();
+        var visited = new HashSet<BundleHash>();
+
+        void AddWithDeps(PackageManifest manifest, AssetStreamBuiltinStorage storage, BundleInfo bundle)
+        {
+            if (!visited.Add(bundle.BundleGuid))
+                return;
+            if (bundle.DependentBundleIds != null)
+            {
+                for (int d = 0; d < bundle.DependentBundleIds.Length; d++)
+                {
+                    int depId = bundle.DependentBundleIds[d];
+                    if ((uint)depId < (uint)manifest.BundleList.Count)
+                        AddWithDeps(manifest, storage, manifest.BundleList[depId]);
+                }
+            }
+            result.Add((storage, bundle));
+        }
+
+        foreach (var kv in _streamPackages)
+        {
+            PackageManifest manifest = kv.Value.Manifest;
+            AssetStreamBuiltinStorage storage = kv.Value.Storage;
+            for (int i = 0; i < manifest.BundleList.Count; i++)
+            {
+                BundleInfo bundle = manifest.BundleList[i];
+                if (predicate(bundle))
+                    AddWithDeps(manifest, storage, bundle);
+            }
+        }
+
+        bundles = result;
+        return result.Count > 0;
+    }
+
     protected override EngineObject? LoadFresh(Guid assetId)
     {
         if (!_locator.TryResolve(assetId, out var package, out var address))

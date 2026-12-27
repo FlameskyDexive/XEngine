@@ -132,8 +132,15 @@ public sealed class BrowserInputHandler : IInputHandler, ITouchInputHandler, ITe
     public void HandleImeInput(string text, bool confirmed)
     {
         string safe = text ?? string.Empty;
-        _textInputState = new TextInputState(safe, string.Empty, safe.Length, 0, !confirmed);
+        // Deliver the committed text while IsActive is true so InputField applies it even when
+        // onKeyboardConfirm / onKeyboardComplete fires without a preceding onKeyboardInput.
+        _textInputState = new TextInputState(safe, string.Empty, safe.Length, 0, true);
         OnTextInput?.Invoke(_textInputState);
+        if (confirmed)
+        {
+            _textInputState = new TextInputState(safe, string.Empty, safe.Length, 0, false);
+            OnTextInput?.Invoke(_textInputState);
+        }
     }
 
     public TouchPoint GetTouch(int index)

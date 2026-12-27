@@ -328,6 +328,7 @@ internal static class WebPlayerProjectGenerator
                 <ServerGarbageCollection>false</ServerGarbageCollection>
                 <PublishTrimmed>true</PublishTrimmed>
                 <TrimMode>partial</TrimMode>
+                <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
                 <WasmEnableThreads>false</WasmEnableThreads>
                 <WasmEnableSIMD>{simdValue}</WasmEnableSIMD>
                 <WasmEnableExceptionHandling>{ehValue}</WasmEnableExceptionHandling>

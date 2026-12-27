@@ -29,6 +29,7 @@ internal sealed partial class OpenGLCommandExecutor
     private uint _webGL2UnlitSurfaceUbo;
     private uint _webGL2SpriteUbo;
     private uint _webGL2BlitUbo;
+    private uint _webGL2AuxMatUbo;
     private uint _webGL2FallbackMatUbo;
     private ObjectUniformsData _webGL2ObjectData = ObjectUniformsData.Identity;
     private bool _webGL2ObjectDirty = true;
@@ -39,8 +40,10 @@ internal sealed partial class OpenGLCommandExecutor
     private readonly byte[] _webGL2StandardProbesBytes = new byte[112];
     private readonly byte[] _webGL2StandardCookiesBytes = new byte[80];
     private readonly byte[] _webGL2UnlitSurfaceBytes = new byte[48];
-    private readonly byte[] _webGL2SpriteBytes = new byte[48];
+    // GLSL ES 3.00 std140 aligns float3 _SpritePadding at offset 48 -> total 64 B.
+    private readonly byte[] _webGL2SpriteBytes = new byte[64];
     private readonly byte[] _webGL2BlitBytes = new byte[16];
+    private readonly byte[] _webGL2AuxMatBytes = new byte[512];
     private readonly byte[] _webGL2FallbackMatBytes = new byte[4096];
     private readonly Dictionary<uint, bool> _webGL2DefaultTextLayoutCache = new();
 
@@ -175,6 +178,8 @@ internal sealed partial class OpenGLCommandExecutor
         }
 
         uint spriteIdx = _propertyApply.BlockIndexOf(p, "SpriteMaterial");
+        if (spriteIdx == 0xFFFFFFFFu)
+            spriteIdx = _propertyApply.BlockIndexOf(p, "SpineMaterial");
         if (spriteIdx != 0xFFFFFFFFu)
         {
             EnsureUbo(ref _webGL2SpriteUbo, _webGL2SpriteBytes.Length);
@@ -194,9 +199,134 @@ internal sealed partial class OpenGLCommandExecutor
             _gl.BindBufferBase(BufferTargetARB.UniformBuffer, 2u, _webGL2BlitUbo);
         }
 
+        BindWebGL2AuxMaterialBlocks(p);
+
         // StandardShadows stays zeroed (_ShadowParams0.x = 0 -> shadowFactor = 1.0) on WebGL2 until
         // the GL [-1,1] shadow depth path is unified with the modern [0,1] StandardShadowSampling pass.
         BindFallbackBlockIfPresent(p, "StandardShadows", 4u);
+    }
+
+    private void BindWebGL2AuxMaterialBlocks(GraphicsProgram p)
+    {
+        uint idx = _propertyApply.BlockIndexOf(p, "ScreenEffectsPS");
+        if (idx != 0xFFFFFFFFu)
+        {
+            PackWebGL2ScreenEffectsBytes(_boundProperties, _boundInstanceProperties);
+            UploadAuxMatUbo(p, idx, 2u);
+            return;
+        }
+
+        idx = _propertyApply.BlockIndexOf(p, "TonemapperPS");
+        if (idx != 0xFFFFFFFFu)
+        {
+            PackWebGL2TonemapperBytes(_boundProperties, _boundInstanceProperties);
+            UploadAuxMatUbo(p, idx, 2u);
+            return;
+        }
+
+        idx = _propertyApply.BlockIndexOf(p, "SpineFillMaterial");
+        if (idx != 0xFFFFFFFFu)
+        {
+            PackWebGL2SpineFillBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+            UploadAuxMatUbo(p, idx, 2u);
+            return;
+        }
+
+        idx = _propertyApply.BlockIndexOf(p, "SpineGhostMaterial");
+        if (idx != 0xFFFFFFFFu)
+        {
+            PackWebGL2SpineGhostBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+            UploadAuxMatUbo(p, idx, 2u);
+            return;
+        }
+
+        idx = _propertyApply.BlockIndexOf(p, "SpineTintBlackMaterial");
+        if (idx != 0xFFFFFFFFu)
+        {
+            PackWebGL2SpineTintBlackBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+            UploadAuxMatUbo(p, idx, 2u);
+            return;
+        }
+
+        idx = _propertyApply.BlockIndexOf(p, "SpineUIMaterial");
+        if (idx != 0xFFFFFFFFu)
+        {
+            PackWebGL2SpineUiBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+            UploadAuxMatUbo(p, idx, 2u);
+            return;
+        }
+
+        idx = _propertyApply.BlockIndexOf(p, "SpriteAdditiveParams");
+        if (idx != 0xFFFFFFFFu)
+        {
+            PackWebGL2SpriteAdditiveBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+            UploadAuxMatUbo(p, idx, 2u);
+            return;
+        }
+
+        idx = _propertyApply.BlockIndexOf(p, "SpriteMaskParams");
+        if (idx != 0xFFFFFFFFu)
+        {
+            Array.Clear(_webGL2AuxMatBytes);
+            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(0, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_AlphaCutoff", 0.5f));
+            UploadAuxMatUbo(p, idx, 2u);
+            return;
+        }
+
+        idx = _propertyApply.BlockIndexOf(p, "Light2DParams");
+        if (idx != 0xFFFFFFFFu)
+        {
+            PackWebGL2Light2DBytes(_boundProperties, _boundInstanceProperties);
+            UploadAuxMatUbo(p, idx, 2u);
+            return;
+        }
+
+        idx = _propertyApply.BlockIndexOf(p, "ParticleMaterial");
+        if (idx != 0xFFFFFFFFu)
+        {
+            PackWebGL2ParticleBytes(_boundProperties, _boundInstanceProperties);
+            UploadAuxMatUbo(p, idx, 2u);
+            return;
+        }
+
+        idx = _propertyApply.BlockIndexOf(p, "BloomThresholdPS");
+        if (idx != 0xFFFFFFFFu)
+        {
+            Array.Clear(_webGL2AuxMatBytes);
+            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(0, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_Threshold", 1f));
+            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(4, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_SoftKnee", 0.5f));
+            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(8, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_BloomClamp", 65472f));
+            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(12, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_FlipY", 0f));
+            UploadAuxMatUbo(p, idx, 2u);
+            return;
+        }
+
+        idx = _propertyApply.BlockIndexOf(p, "BloomCompositePS");
+        if (idx != 0xFFFFFFFFu)
+        {
+            Array.Clear(_webGL2AuxMatBytes);
+            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(0, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_Intensity", 0.5f));
+            BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(4, 4), GetFloatProp(_boundProperties, _boundInstanceProperties, "_FlipY", 0f));
+            Float4 tint = GetColorProp(_boundProperties, _boundInstanceProperties, "_BloomTint", "_BloomTint", Float4.One);
+            MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(16, 16), in tint);
+            UploadAuxMatUbo(p, idx, 2u);
+            return;
+        }
+
+        idx = _propertyApply.BlockIndexOf(p, "SpriteRefract2DParams");
+        if (idx != 0xFFFFFFFFu)
+        {
+            PackWebGL2SpriteRefract2DBytes(_boundProperties, _boundInstanceProperties, _boundShader);
+            UploadAuxMatUbo(p, idx, 2u);
+        }
+    }
+
+    private void UploadAuxMatUbo(GraphicsProgram p, uint blockIdx, uint bindingPoint)
+    {
+        EnsureUbo(ref _webGL2AuxMatUbo, _webGL2AuxMatBytes.Length);
+        UploadUbo(_webGL2AuxMatUbo, _webGL2AuxMatBytes);
+        _gl.UniformBlockBinding(p.Handle, blockIdx, bindingPoint);
+        _gl.BindBufferBase(BufferTargetARB.UniformBuffer, bindingPoint, _webGL2AuxMatUbo);
     }
 
     private bool IsDefaultTextLayout(GraphicsProgram p, uint blockIdx)
@@ -308,6 +438,194 @@ internal sealed partial class OpenGLCommandExecutor
         BitConverter.TryWriteBytes(_webGL2BlitBytes.AsSpan(4, 4), encodeSrgb);
         BitConverter.TryWriteBytes(_webGL2BlitBytes.AsSpan(8, 4), forceOpaqueAlpha);
         BitConverter.TryWriteBytes(_webGL2BlitBytes.AsSpan(12, 4), decodeSrgb);
+    }
+
+    private void PackWebGL2ScreenEffectsBytes(PropertyState? matProps, PropertyState? instProps)
+    {
+        Float4 radial = GetVec4Prop(matProps, instProps, "_RadialBlurParams", new Float4(0.5f, 0.5f, 1f, 0f));
+        Float4 flash = GetVec4Prop(matProps, instProps, "_ScreenFlashColor", new Float4(1f, 1f, 1f, 0f));
+        Float4 fade = GetVec4Prop(matProps, instProps, "_ScreenFadeParams", Float4.Zero);
+        Float4 bcgParams = GetVec4Prop(matProps, instProps, "_BcgParams", new Float4(1f, 1f, 1f, 0f));
+        Float4 bcgCoeffs = GetVec4Prop(matProps, instProps, "_BcgCoeffs", new Float4(0.5f, 0.5f, 0.5f, 0f));
+        Float4 photo = GetVec4Prop(matProps, instProps, "_PhotoFilterParams", new Float4(1f, 1f, 1f, 0f));
+        Float4 glitch = GetVec4Prop(matProps, instProps, "_GlitchParams", new Float4(0f, 0f, 24f, 0f));
+        Float4 displace = GetVec4Prop(matProps, instProps, "_GlitchDisplace", new Float4(0.02f, -0.02f, 0.01f, 0f));
+        Float4 twirl = GetVec4Prop(matProps, instProps, "_TwirlParams", new Float4(0.5f, 0.5f, 0f, 0f));
+        Float4 twirlRadius = GetVec4Prop(matProps, instProps, "_TwirlRadius", new Float4(0.35f, 0.35f, 0f, 0f));
+
+        Array.Clear(_webGL2AuxMatBytes);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(0, 16), in radial);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(16, 16), in flash);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(32, 16), in fade);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(48, 16), in bcgParams);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(64, 16), in bcgCoeffs);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(80, 16), in photo);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(96, 16), in glitch);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(112, 16), in displace);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(128, 16), in twirl);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(144, 16), in twirlRadius);
+    }
+
+    private void PackWebGL2TonemapperBytes(PropertyState? matProps, PropertyState? instProps)
+    {
+        Array.Clear(_webGL2AuxMatBytes);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(0, 4), GetFloatProp(matProps, instProps, "Contrast", 1f));
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(4, 4), GetFloatProp(matProps, instProps, "Saturation", 1f));
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(8, 4), GetFloatProp(matProps, instProps, "_FlipY", 0f));
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(12, 4), GetFloatProp(matProps, instProps, "_ForceOpaqueAlpha", 0f));
+    }
+
+    private void PackWebGL2SpineFillBytes(PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
+    {
+        Float2 tiling = GetVec2Prop(matProps, instProps, "_Tiling", Float2.One);
+        if (tiling == Float2.Zero) tiling = Float2.One;
+        Float2 offset = GetVec2Prop(matProps, instProps, "_Offset", Float2.Zero);
+        Float4 color = GetColorProp(matProps, instProps, "_MainColor", "_Color", Float4.One);
+        Float4 fillColor = GetColorProp(matProps, instProps, "_FillColor", "_FillColor", Float4.One);
+        float fillPhase = GetFloatProp(matProps, instProps, "_FillPhase", 0f);
+        float srgbDecode = ResolveWebGL2SrgbDecode("_MainTex", matProps, instProps, shader);
+
+        Array.Clear(_webGL2AuxMatBytes);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(0, 8), in tiling);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(8, 8), in offset);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(16, 16), in color);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(32, 16), in fillColor);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(48, 4), fillPhase);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(52, 4), srgbDecode);
+    }
+
+    private void PackWebGL2SpineGhostBytes(PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
+    {
+        Float2 tiling = GetVec2Prop(matProps, instProps, "_Tiling", Float2.One);
+        if (tiling == Float2.Zero) tiling = Float2.One;
+        Float2 offset = GetVec2Prop(matProps, instProps, "_Offset", Float2.Zero);
+        Float4 color = GetColorProp(matProps, instProps, "_MainColor", "_Color", Float4.One);
+        float textureFade = GetFloatProp(matProps, instProps, "_TextureFade", 0.5f);
+        float srgbDecode = ResolveWebGL2SrgbDecode("_MainTex", matProps, instProps, shader);
+
+        Array.Clear(_webGL2AuxMatBytes);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(0, 8), in tiling);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(8, 8), in offset);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(16, 16), in color);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(32, 4), textureFade);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(36, 4), srgbDecode);
+    }
+
+    private void PackWebGL2SpineTintBlackBytes(PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
+    {
+        Float2 tiling = GetVec2Prop(matProps, instProps, "_Tiling", Float2.One);
+        if (tiling == Float2.Zero) tiling = Float2.One;
+        Float2 offset = GetVec2Prop(matProps, instProps, "_Offset", Float2.Zero);
+        Float4 color = GetColorProp(matProps, instProps, "_MainColor", "_Color", Float4.One);
+        Float4 black = GetColorProp(matProps, instProps, "_Black", "_Black", Float4.Zero);
+        float srgbDecode = ResolveWebGL2SrgbDecode("_MainTex", matProps, instProps, shader);
+
+        Array.Clear(_webGL2AuxMatBytes);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(0, 8), in tiling);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(8, 8), in offset);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(16, 16), in color);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(32, 16), in black);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(48, 4), srgbDecode);
+    }
+
+    private void PackWebGL2SpineUiBytes(PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
+    {
+        Float2 tiling = GetVec2Prop(matProps, instProps, "_Tiling", Float2.One);
+        if (tiling == Float2.Zero) tiling = Float2.One;
+        Float2 offset = GetVec2Prop(matProps, instProps, "_Offset", Float2.Zero);
+        Float4 color = GetColorProp(matProps, instProps, "_MainColor", "_Color", Float4.One);
+        Float4x4 clipToLocal = GetMatrixProp(matProps, instProps, "_ClipToLocal", Float4x4.Identity);
+        Float4 clipRect = GetVec4Prop(matProps, instProps, "_ClipRect", Float4.Zero);
+        float clipRadius = GetFloatProp(matProps, instProps, "_ClipRadius", 0f);
+        float clipSoftness = GetFloatProp(matProps, instProps, "_ClipSoftness", 0f);
+        float clipEnable = GetFloatProp(matProps, instProps, "_ClipEnable", 0f);
+        float srgbDecode = ResolveWebGL2SrgbDecode("_MainTex", matProps, instProps, shader);
+        float grayscale = GetFloatProp(matProps, instProps, "_Grayscale", 0f);
+        float alphaClip = GetFloatProp(matProps, instProps, "_AlphaClip", 0f);
+
+        Array.Clear(_webGL2AuxMatBytes);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(0, 8), in tiling);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(8, 8), in offset);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(16, 16), in color);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(32, 64), in clipToLocal);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(96, 16), in clipRect);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(112, 4), clipRadius);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(116, 4), clipSoftness);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(120, 4), clipEnable);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(124, 4), srgbDecode);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(128, 4), grayscale);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(132, 4), alphaClip);
+    }
+
+    private void PackWebGL2SpriteAdditiveBytes(PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
+    {
+        Float2 tiling = GetVec2Prop(matProps, instProps, "_Tiling", Float2.One);
+        if (tiling == Float2.Zero) tiling = Float2.One;
+        Float2 offset = GetVec2Prop(matProps, instProps, "_Offset", Float2.Zero);
+        Float4 color = GetColorProp(matProps, instProps, "_MainColor", "_Color", Float4.One);
+        float intensity = GetFloatProp(matProps, instProps, "_Intensity", 1f);
+        float srgbDecode = ResolveWebGL2SrgbDecode("_MainTex", matProps, instProps, shader);
+
+        Array.Clear(_webGL2AuxMatBytes);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(0, 8), in tiling);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(8, 8), in offset);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(16, 16), in color);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(32, 4), intensity);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(36, 4), srgbDecode);
+    }
+
+    private void PackWebGL2Light2DBytes(PropertyState? matProps, PropertyState? instProps)
+    {
+        Float2 tiling = GetVec2Prop(matProps, instProps, "_Tiling", Float2.One);
+        if (tiling == Float2.Zero) tiling = Float2.One;
+        Float2 offset = GetVec2Prop(matProps, instProps, "_Offset", Float2.Zero);
+        Float4 color = GetColorProp(matProps, instProps, "_MainColor", "_Color", Float4.One);
+        Float4 cookieRect = GetVec4Prop(matProps, instProps, "_CookieUvRect", new Float4(0f, 0f, 1f, 1f));
+
+        Array.Clear(_webGL2AuxMatBytes);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(0, 8), in tiling);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(8, 8), in offset);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(16, 16), in color);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(32, 16), in cookieRect);
+    }
+
+    private void PackWebGL2ParticleBytes(PropertyState? matProps, PropertyState? instProps)
+    {
+        Float4 color = GetColorProp(matProps, instProps, "_MainColor", "_Color", Float4.One);
+        float soft = GetFloatProp(matProps, instProps, "_SoftParticlesFactor", 1f);
+        float velScale = GetFloatProp(matProps, instProps, "_VelocityScale", 1f);
+        float lenScale = GetFloatProp(matProps, instProps, "_LengthScale", 1f);
+        float alphaClip = GetFloatProp(matProps, instProps, "_AlphaClip", 0f);
+        float cutoff = GetFloatProp(matProps, instProps, "_Cutoff", 0.5f);
+        Float4 surfaceOpts = new(0f, alphaClip, 0f, cutoff);
+
+        Array.Clear(_webGL2AuxMatBytes);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(0, 16), in color);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(16, 4), soft);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(20, 4), velScale);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(24, 4), lenScale);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(32, 16), in surfaceOpts);
+    }
+
+    private void PackWebGL2SpriteRefract2DBytes(PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
+    {
+        Float4 color = GetColorProp(matProps, instProps, "_MainColor", "_Color", Float4.One);
+        float srgbDecode = ResolveWebGL2SrgbDecode("_MainTex", matProps, instProps, shader);
+
+        Array.Clear(_webGL2AuxMatBytes);
+        MemoryMarshal.Write(_webGL2AuxMatBytes.AsSpan(0, 16), in color);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(16, 4), GetFloatProp(matProps, instProps, "_MainTexScrollX", 0f));
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(20, 4), GetFloatProp(matProps, instProps, "_MainTexScrollY", 0f));
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(24, 4), GetFloatProp(matProps, instProps, "_MainTexScaleX", 1f));
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(28, 4), GetFloatProp(matProps, instProps, "_MainTexScaleY", 1f));
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(32, 4), GetFloatProp(matProps, instProps, "_Refraction", 0f));
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(36, 4), GetFloatProp(matProps, instProps, "_LitAmount", 0f));
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(40, 4), srgbDecode);
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(48, 4), GetFloatProp(matProps, instProps, "_DispScrollSpeedX1", 0f));
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(52, 4), GetFloatProp(matProps, instProps, "_DispScrollSpeedY1", 0f));
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(56, 4), GetFloatProp(matProps, instProps, "_DistortionScaleX", 1f));
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(60, 4), GetFloatProp(matProps, instProps, "_DistortionScaleY", 1f));
+        BitConverter.TryWriteBytes(_webGL2AuxMatBytes.AsSpan(64, 4), GetFloatProp(matProps, instProps, "_DistortionPower", 0f));
     }
 
     private void PackWebGL2DefaultTextBytes(PropertyState? matProps, PropertyState? instProps, Resources.Shader? shader)
@@ -525,6 +843,7 @@ internal sealed partial class OpenGLCommandExecutor
         if (_webGL2UnlitSurfaceUbo != 0) { _gl.DeleteBuffer(_webGL2UnlitSurfaceUbo); _webGL2UnlitSurfaceUbo = 0; }
         if (_webGL2SpriteUbo != 0) { _gl.DeleteBuffer(_webGL2SpriteUbo); _webGL2SpriteUbo = 0; }
         if (_webGL2BlitUbo != 0) { _gl.DeleteBuffer(_webGL2BlitUbo); _webGL2BlitUbo = 0; }
+        if (_webGL2AuxMatUbo != 0) { _gl.DeleteBuffer(_webGL2AuxMatUbo); _webGL2AuxMatUbo = 0; }
         if (_webGL2FallbackMatUbo != 0) { _gl.DeleteBuffer(_webGL2FallbackMatUbo); _webGL2FallbackMatUbo = 0; }
         _webGL2DefaultTextLayoutCache.Clear();
     }

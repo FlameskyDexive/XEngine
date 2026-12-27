@@ -1530,6 +1530,9 @@ public abstract class RenderPipeline : EngineObject
         _prepackedRuns.Clear();
         int totalDynamicInstances = 0;
         RHI.IGraphicsDevice? activeDevice = Graphics.Device;
+        // WebGL2 core (GLES 3.0) lacks glDrawElementsInstancedBaseVertexBaseInstance, so
+        // multi-batch dynamic/resident slicing with non-zero firstInstance is unsupported.
+        bool supportsBaseInstance = activeDevice != null && activeDevice.Backend != RHI.GraphicsBackend.WebGL2;
         Span<RenderBatch> batchSpan = CollectionsMarshal.AsSpan(batches);
 
         for (int batchIndex = 0; batchIndex < batchSpan.Length; batchIndex++)
@@ -1543,7 +1546,7 @@ public abstract class RenderPipeline : EngineObject
                 if (instancedRenderable is SkinnedMeshRenderable skinned)
                     skinned.EncodePaletteUpload(cmd);
 
-                if (activeDevice == null)
+                if (activeDevice == null || !supportsBaseInstance)
                     continue;
 
                 // Resident static batches already live in persistent VRAM; skip CPU packing & UpdateBuffer.
@@ -2130,6 +2133,7 @@ public abstract class RenderPipeline : EngineObject
         if (inst != null
             && inst.ResidentInstanceBuffer != null
             && activeDevice != null
+            && activeDevice.Backend != RHI.GraphicsBackend.WebGL2
             && ReferenceEquals(inst.ResidentInstanceDevice, activeDevice)
             && inst.ResidentPrePartitioned
             && (!preserveInstanceOrder || inst.ResidentNormalInstanceCount == 0 || inst.ResidentFlippedInstanceCount == 0))
@@ -2191,12 +2195,14 @@ public abstract class RenderPipeline : EngineObject
         sharedProperties.SetFloat("_ReceiveShadows", renderable.ReceiveShadows ? 1.0f : 0.0f);
 
         RHI.IGraphicsDevice? activeDevice = Graphics.Device;
+        bool supportsBaseInstance = activeDevice != null && activeDevice.Backend != RHI.GraphicsBackend.WebGL2;
         bool useResidentStatic = TryGetResidentInstanceSlices(
             renderable, activeDevice, preserveInstanceOrder,
             out GraphicsBuffer residentBuf,
             out int residentNormFirst, out int residentNormCount,
             out int residentFlipFirst, out int residentFlipCount);
-        bool usePrepackedDynamic = !useResidentStatic
+        bool usePrepackedDynamic = supportsBaseInstance
+            && !useResidentStatic
             && prepackedRunCount > 0
             && _dynamicInstanceBuffer != null
             && ReferenceEquals(_dynamicInstanceDevice, activeDevice);
