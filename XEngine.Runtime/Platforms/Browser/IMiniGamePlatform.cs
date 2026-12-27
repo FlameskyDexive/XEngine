@@ -25,6 +25,11 @@ public enum MiniGamePlatformKind
     Kuaishou = 7,
     QQ = 8,
     WeChatMiniProgram = 9,
+    XiaomiQuickGame = 10,
+    OppoQuickGame = 11,
+    VivoQuickGame = 12,
+    HuaweiQuickGame = 13,
+    HonorQuickGame = 14,
 }
 
 /// <summary>Snapshot of the mini-game local <c>USER_DATA_PATH</c> LRU asset cache.</summary>
@@ -241,6 +246,16 @@ public sealed class MiniGamePlatformService : IMiniGamePlatform
         return MiniGamePlatformKind.QQ;
 #elif XENGINE_WECHAT_MINIPROGRAM
         return MiniGamePlatformKind.WeChatMiniProgram;
+#elif XENGINE_XIAOMI_QUICKGAME
+        return MiniGamePlatformKind.XiaomiQuickGame;
+#elif XENGINE_OPPO_QUICKGAME
+        return MiniGamePlatformKind.OppoQuickGame;
+#elif XENGINE_VIVO_QUICKGAME
+        return MiniGamePlatformKind.VivoQuickGame;
+#elif XENGINE_HUAWEI_QUICKGAME
+        return MiniGamePlatformKind.HuaweiQuickGame;
+#elif XENGINE_HONOR_QUICKGAME
+        return MiniGamePlatformKind.HonorQuickGame;
 #elif XENGINE_WEB
         return MiniGamePlatformKind.Browser;
 #else

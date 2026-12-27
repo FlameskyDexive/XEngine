@@ -38,6 +38,8 @@ internal sealed class WebPlayerProjectOptions
     public MiniGameSplashOptions? Splash { get; init; }
     public string? ProjectRoot { get; init; }
     public WebResolvedFeatureManifest? Features { get; init; }
+    public bool EnableOpenDataContext { get; init; }
+    public QuickGameSigningOptions? QuickGameSigning { get; init; }
     public bool EnableSelectiveAot { get; init; } = true;
     public IReadOnlyList<WebManagedAssemblyInput> UserAssemblies { get; init; } = Array.Empty<WebManagedAssemblyInput>();
     public IReadOnlyList<WebManagedTypeRoot> ManagedTypeRoots { get; init; } = Array.Empty<WebManagedTypeRoot>();
@@ -163,7 +165,9 @@ internal static class WebPlayerProjectGenerator
                 appId,
                 options.DeviceOrientation,
                 options.EnableIOSHighPerformanceMode,
-                options.DownloadTimeoutMs);
+                options.DownloadTimeoutMs,
+                options.EnableOpenDataContext,
+                options.QuickGameSigning);
             WebHostTemplates.WriteMiniGameHostFiles(
                 targetDir,
                 target,

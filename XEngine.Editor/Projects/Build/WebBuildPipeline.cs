@@ -647,6 +647,10 @@ public class WebBuildPipeline : BuildPipeline
             Splash = MiniGameSplashOptions.FromProfile(profile),
             ProjectRoot = projectRoot,
             Features = features,
+            EnableOpenDataContext = profile.EnableOpenDataContext,
+            QuickGameSigning = new QuickGameSigningOptions(
+                profile.QuickGameCertificatePath,
+                profile.QuickGamePrivateKeyPath),
             UserAssemblies = userAssemblies ?? Array.Empty<WebManagedAssemblyInput>(),
             ManagedTypeRoots = typeRoots ?? Array.Empty<WebManagedTypeRoot>(),
         };

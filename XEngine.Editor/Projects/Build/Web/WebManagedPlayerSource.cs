@@ -34,6 +34,11 @@ internal static class WebManagedPlayerSource
             WebSubTarget.Kuaishou => "MiniGamePlatformKind.Kuaishou",
             WebSubTarget.QQ => "MiniGamePlatformKind.QQ",
             WebSubTarget.WeChatMiniProgram => "MiniGamePlatformKind.WeChatMiniProgram",
+            WebSubTarget.XiaomiQuickGame => "MiniGamePlatformKind.XiaomiQuickGame",
+            WebSubTarget.OppoQuickGame => "MiniGamePlatformKind.OppoQuickGame",
+            WebSubTarget.VivoQuickGame => "MiniGamePlatformKind.VivoQuickGame",
+            WebSubTarget.HuaweiQuickGame => "MiniGamePlatformKind.HuaweiQuickGame",
+            WebSubTarget.HonorQuickGame => "MiniGamePlatformKind.HonorQuickGame",
             _ => "MiniGamePlatformKind.Browser",
         };
         string packageInstall = options.SubTarget == WebSubTarget.Browser

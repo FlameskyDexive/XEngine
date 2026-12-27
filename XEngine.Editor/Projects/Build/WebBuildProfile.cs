@@ -18,6 +18,11 @@ public enum WebSubTarget
     Kuaishou = 6,
     QQ = 7,
     WeChatMiniProgram = 8,
+    XiaomiQuickGame = 9,
+    OppoQuickGame = 10,
+    VivoQuickGame = 11,
+    HuaweiQuickGame = 12,
+    HonorQuickGame = 13,
 }
 
 public enum WebGraphicsMode
@@ -134,6 +139,21 @@ public sealed class WebBuildProfile : PlatformBuildProfile
     /// <summary>Maximum device pixel ratio applied to the mini-game canvas (caps VRAM &amp; fill-rate on high-DPI phones).</summary>
     public float MaxDevicePixelRatio = 2.0f;
 
+    /// <summary>Maximum concurrent mini-game SFX audio channels before LRU voice stealing activates.</summary>
+    public int MaxAudioChannels = 10;
+
+    /// <summary>Whether mini-game audio obeys the device hardware mute switch (iOS).</summary>
+    public bool ObeyMuteSwitch = true;
+
+    /// <summary>Emits clean-room <c>openDataContext/</c> scaffold on platforms that support OpenDataContext (WeChat/Douyin/Baidu/QQ).</summary>
+    public bool EnableOpenDataContext = false;
+
+    /// <summary>Optional external PEM certificate path for OEM QuickGame RPK signing (never commit private keys).</summary>
+    public string QuickGameCertificatePath = string.Empty;
+
+    /// <summary>Optional external PEM private key path for OEM QuickGame RPK signing (never commit private keys).</summary>
+    public string QuickGamePrivateKeyPath = string.Empty;
+
     /// <summary>Mini-game <c>networkTimeout.downloadFile</c> (ms) written to <c>game.json</c>. Defaults to 300s for large remote bundles.</summary>
     public int DownloadTimeoutMs = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
 
@@ -188,6 +208,11 @@ public sealed class WebBuildProfile : PlatformBuildProfile
         TextureVariantMode = WebTextureVariantMode.SingleFormat;
         AstcBlockSize = WebAstcBlockSize.Block6x6;
         MaxDevicePixelRatio = 2.0f;
+        MaxAudioChannels = 10;
+        ObeyMuteSwitch = true;
+        EnableOpenDataContext = false;
+        QuickGameCertificatePath = string.Empty;
+        QuickGamePrivateKeyPath = string.Empty;
         DownloadTimeoutMs = MiniGamePlatformRegistry.DefaultMiniGameDownloadTimeoutMs;
         MaxLocalCacheBytes = MiniGameCacheAndDownloaderTemplate.DefaultMaxLocalCacheBytes;
         EnableFirstScreenSplash = true;

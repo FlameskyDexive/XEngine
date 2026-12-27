@@ -16,7 +16,13 @@ public static class BrowserAudioRuntime
     private static readonly object Gate = new();
     private static string? s_pendingInnerCommand;
     private static float? s_pendingVolume;
+    private static int s_maxAudioChannels = 10;
+    private static bool s_obeyMuteSwitch = true;
     private static bool s_ensured;
+
+    public static int MaxAudioChannels => s_maxAudioChannels;
+
+    public static bool ObeyMuteSwitch => s_obeyMuteSwitch;
 
     public static WebAudioBackend Web { get; } = new();
 
@@ -113,6 +119,23 @@ public static class BrowserAudioRuntime
         MiniGameHostBridge.DispatchCommand("audio", loop ? "loop|1" : "loop|0");
     }
 
+    /// <summary>Configures the mini-game SFX voice pool cap (with LRU voice stealing when saturated).</summary>
+    public static void SetMaxAudioChannels(int maxChannels)
+    {
+        int clamped = Math.Clamp(maxChannels, 1, 32);
+        s_maxAudioChannels = clamped;
+        MiniGameHostBridge.DispatchCommand(
+            "audio",
+            "maxChannels|" + clamped.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>Configures whether mini-game audio honors the device hardware mute switch (iOS).</summary>
+    public static void SetObeyMuteSwitch(bool obey)
+    {
+        s_obeyMuteSwitch = obey;
+        MiniGameHostBridge.DispatchCommand("audio", obey ? "obeyMuteSwitch|1" : "obeyMuteSwitch|0");
+    }
+
     public static void Pump(uint frameCount)
     {
         if (AudioContext.Backend is WebAudioBackend web)
@@ -142,6 +165,8 @@ public static class BrowserAudioRuntime
             Handler.SetBackendReady(false);
             s_pendingInnerCommand = null;
             s_pendingVolume = null;
+            s_maxAudioChannels = 10;
+            s_obeyMuteSwitch = true;
             s_ensured = false;
             AudioContext.ResetBackendForTests();
         }

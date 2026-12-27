@@ -33,6 +33,11 @@ internal static class WebToolchainLocator
     internal const string TaobaoCliEnvVar = "TAOBAO_DEVTOOLS_CLI";
     internal const string KuaishouCliEnvVar = "KUAISHOU_DEVTOOLS_CLI";
     internal const string QqCliEnvVar = "QQ_DEVTOOLS_CLI";
+    internal const string XiaomiQuickGameCliEnvVar = "XIAOMI_QUICKGAME_CLI";
+    internal const string OppoQuickGameCliEnvVar = "OPPO_QUICKGAME_CLI";
+    internal const string VivoQuickGameCliEnvVar = "VIVO_QUICKGAME_CLI";
+    internal const string HuaweiQuickGameCliEnvVar = "HUAWEI_QUICKGAME_CLI";
+    internal const string HonorQuickGameCliEnvVar = "HONOR_QUICKGAME_CLI";
 
     internal static string? LocateCliForPlatform(
         WebSubTarget subTarget,
@@ -46,6 +51,11 @@ internal static class WebToolchainLocator
         WebSubTarget.Taobao => LocateFromEnv(TaobaoCliEnvVar, fileExists, getEnv),
         WebSubTarget.Kuaishou => LocateFromEnv(KuaishouCliEnvVar, fileExists, getEnv),
         WebSubTarget.QQ => LocateFromEnv(QqCliEnvVar, fileExists, getEnv),
+        WebSubTarget.XiaomiQuickGame => LocateFromEnv(XiaomiQuickGameCliEnvVar, fileExists, getEnv),
+        WebSubTarget.OppoQuickGame => LocateFromEnv(OppoQuickGameCliEnvVar, fileExists, getEnv),
+        WebSubTarget.VivoQuickGame => LocateFromEnv(VivoQuickGameCliEnvVar, fileExists, getEnv),
+        WebSubTarget.HuaweiQuickGame => LocateFromEnv(HuaweiQuickGameCliEnvVar, fileExists, getEnv),
+        WebSubTarget.HonorQuickGame => LocateFromEnv(HonorQuickGameCliEnvVar, fileExists, getEnv),
         _ => null,
     };
 

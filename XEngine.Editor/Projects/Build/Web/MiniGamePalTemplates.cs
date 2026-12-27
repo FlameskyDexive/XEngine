@@ -112,11 +112,15 @@ internal static class MiniGamePalTemplates
 
         string preferAsyncJsonLiteral = descriptor.SubTarget == WebSubTarget.Taobao ? "true" : "false";
 
+        string apiResolveExpr = descriptor.Family == MiniGameFamily.QuickGameRuntime
+            ? "(typeof qg === 'object' && qg) ? qg : ((typeof ral === 'object' && ral) ? ral : globalThis)"
+            : api;
+
         return $$"""
             // XEngine Platform Abstraction Layer (PAL) for {{label}} ({{api}} / {{wasmApi}}).
             // Generated cleanly per platform descriptor; shared boot core calls __xenginePal only.
             {{platformPreamble}}
-            const api = {{api}};
+            const api = {{apiResolveExpr}};
             const wasmHostApi = {{wasmResolveExpr}};
             const fs = api.getFileSystemManager();
             const userDataPath = (api.env && api.env.USER_DATA_PATH) ? api.env.USER_DATA_PATH : '';
@@ -400,6 +404,30 @@ internal static class MiniGamePalTemplates
               createCanvas: function () { return api.createCanvas(); },
               createImage: function () { return typeof api.createImage === 'function' ? api.createImage() : null; },
               createInnerAudioContext: function () { return api.createInnerAudioContext(); },
+              createWebAudioContext: function () {
+                if (typeof api.createWebAudioContext === 'function') return api.createWebAudioContext();
+                if (typeof api.getAudioContext === 'function') return api.getAudioContext();
+                return null;
+              },
+              setInnerAudioOption: function (opts) {
+                if (typeof api.setInnerAudioOption === 'function') {
+                  try { api.setInnerAudioOption(opts || {}); return true; } catch (_) {}
+                }
+                return false;
+              },
+              getOpenDataContext: function () {
+                return typeof api.getOpenDataContext === 'function' ? api.getOpenDataContext() : null;
+              },
+              postOpenDataMessage: function (msg) {
+                try {
+                  const ctx = typeof api.getOpenDataContext === 'function' ? api.getOpenDataContext() : null;
+                  if (ctx && typeof ctx.postMessage === 'function') {
+                    ctx.postMessage(msg);
+                    return true;
+                  }
+                } catch (_) {}
+                return false;
+              },
               getSystemInfo: getSystemInfo,
               getHostOs: getHostOs,
               sizeCanvas: sizeCanvas,
