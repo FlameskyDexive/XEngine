@@ -309,8 +309,8 @@ public static class ScriptAssemblyManager
                 {
                     _startupCompileResult = ScriptCompiler.CompileAll(project, p =>
                     {
-                        GUI.ProjectOpenProgress.SetDetail(Loc.Get("launcher.progress.compiling",
-                            new { assembly = p.AssemblyName, index = p.Index + 1, total = p.Total }));
+                        GUI.ProjectOpenProgress.Report(Loc.Get("launcher.progress.compiling",
+                            new { assembly = p.AssemblyName, index = p.Index + 1, total = p.Total }), p.Index, p.Total);
                         Core.Progress.EditorProgress.Report(_startupCompileProgress, p.Index + 1,
                             Loc.Get("launcher.progress.compiling",
                                 new { assembly = p.AssemblyName, index = p.Index + 1, total = p.Total }));

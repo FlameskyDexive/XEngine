@@ -21,6 +21,10 @@ internal static class ProjectOpenProgress
         "launcher.progress.scene",
     ];
 
+    // Share of the bar each step covers, in the same order. Compiling and importing take nearly all
+    // of the time and report how far they got; the others are over within a few frames.
+    private static readonly int[] StepWeights = [50, 5, 35, 5, 5];
+
     public static int StepCount => StepKeys.Length;
 
     public static bool IsActive { get; private set; }
@@ -41,14 +45,30 @@ internal static class ProjectOpenProgress
     /// <summary>Sets the detail line; safe to call from the compile worker thread (volatile field).</summary>
     public static void SetDetail(string detail) => Detail = detail ?? string.Empty;
 
-    /// <summary>Determinate fill in [0,1] for the launcher progress bar.</summary>
+    private static float s_stepFraction;
+
+    /// <summary>Sets the detail line and how far the current step got. Any thread.</summary>
+    public static void Report(string detail, int done, int total)
+    {
+        SetDetail(detail);
+        s_stepFraction = total > 0 ? Math.Clamp((float)done / total, 0f, 1f) : 0f;
+    }
+
+    /// <summary>Finished part of the whole open in [0,1].</summary>
     public static float Fraction
     {
         get
         {
             if (!IsActive)
                 return 0f;
-            return Math.Clamp((DisplayedStep + 1f) / (StepCount + 1f), 0.08f, 0.95f);
+            float done = StepWeights[DisplayedStep] * s_stepFraction;
+            int total = 0;
+            for (int i = 0; i < StepWeights.Length; i++)
+            {
+                if (i < DisplayedStep) done += StepWeights[i];
+                total += StepWeights[i];
+            }
+            return done / total;
         }
     }
 
@@ -58,7 +78,7 @@ internal static class ProjectOpenProgress
     {
         IsActive = true;
         DisplayedStep = 0;
-        Detail = string.Empty;
+        Report(string.Empty, 0, 0);
         _skipNextWork = true;
     }
 
@@ -85,6 +105,7 @@ internal static class ProjectOpenProgress
     /// </summary>
     public static bool CompleteCurrentStep()
     {
+        Report(string.Empty, 0, 0);
         DisplayedStep++;
         if (DisplayedStep >= StepCount)
         {
@@ -99,7 +120,7 @@ internal static class ProjectOpenProgress
     {
         IsActive = false;
         DisplayedStep = 0;
-        Detail = string.Empty;
+        Report(string.Empty, 0, 0);
         _skipNextWork = false;
     }
 }
