@@ -7,8 +7,8 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <!-- XHub is independent of editor releases: its own version line (0.1.x). -->
-    <Version>0.1.5</Version>
-    <InformationalVersion>XHub 0.1.5</InformationalVersion>
+    <Version>0.1.6</Version>
+    <InformationalVersion>XHub 0.1.6</InformationalVersion>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\xhub.ico</ApplicationIcon>
