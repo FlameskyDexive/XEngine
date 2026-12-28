@@ -581,12 +581,17 @@ public partial class EditorApplication : Game
         // Match the logical button frame: a coalesced press/move may already have a
         // newer native position, but Paper must first hit-test the press origin.
         Int2 p = Input.MousePosition;
+        float scale = WindowToPaperScale();
+        return new Float2(p.X * scale, p.Y * scale);
+    }
+
+    // Game View publishes its rectangle in the same logical units as Paper's hit tests.
+    internal static float WindowToPaperScale()
+    {
         var fb = Window.InternalWindow.FramebufferSize;
         var win = Window.InternalWindow.Size;
-        float cs = Math.Max(0.01f, Window.ContentScale);
-        float csFbWin = win.X > 0 ? (float)fb.X / win.X : 1f;
-        float us = Math.Max(0.01f, EditorTheme.UserScale);
-        return new Float2(p.X * csFbWin / (cs * us), p.Y * csFbWin / (cs * us));
+        float fbToWindow = win.X > 0 ? (float)fb.X / win.X : 1f;
+        return 1f / ComputeDetachedWindowScale(Window.ContentScale, fbToWindow, EditorTheme.UserScale);
     }
 
     private static Float2 ReadLiveMouse()

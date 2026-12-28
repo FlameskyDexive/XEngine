@@ -395,6 +395,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                             };
 
                             var pipeline = cam.Pipeline ?? StandardRenderPipeline.Default;
+                            using var inputScope = new GameViewInputHandler.RenderScope();
                             pipeline.Render(cam, renderData);
                         }
                         finally
@@ -430,6 +431,7 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                         paperFrameStarted = true;
                         try
                         {
+                            using var inputScope = new GameViewInputHandler.RenderScope();
                             scene.OnGui(_gamePaper);
                         }
                         catch (Exception exception)
@@ -623,7 +625,8 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
                     // Gameplay scripts read Input.MousePosition in render-target pixel space (matching
                     // Camera.PixelWidth/Height), so picking works from the editor like a standalone build.
                     // Published unconditionally (unlike the UI viewport below, which needs an EventSystem).
-                    GameViewInputHandler.Viewport = new GameViewInputHandler.GameViewport(origin, size, new Int2(rtW, rtH));
+                    GameViewInputHandler.Viewport = new GameViewInputHandler.GameViewport(
+                        origin, size, new Int2(rtW, rtH), EditorApplication.WindowToPaperScale());
 
                     if (RuntimeEventSystem.Current is { } es)
                         es.Viewport = new RuntimeEventSystem.HostViewport

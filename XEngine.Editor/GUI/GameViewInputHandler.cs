@@ -32,14 +32,37 @@ public class GameViewInputHandler : IInputHandler
     /// </summary>
     public static GameViewport? Viewport { get; set; }
 
+    // Overlay renderers read the pointer outside the simulation step. Keep this scope
+    // local to Game View drawing so the editor and Scene View still see window coordinates.
+    private static bool s_renderingGameView;
+
+    internal readonly struct RenderScope : IDisposable
+    {
+        private readonly bool _previous;
+
+        public RenderScope()
+        {
+            _previous = s_renderingGameView;
+            s_renderingGameView = true;
+        }
+
+        public void Dispose() => s_renderingGameView = _previous;
+    }
+
     public readonly struct GameViewport
     {
-        public readonly Float2 DisplayOrigin; // top-left of the letterboxed display rect, window coords
-        public readonly Float2 DisplaySize;   // size of the display rect, window coords
+        public readonly Float2 DisplayOrigin; // top-left of the letterboxed display rect, Paper units
+        public readonly Float2 DisplaySize;   // size of the display rect, Paper units
         public readonly Int2 RenderSize;      // render-target pixel size (== Camera.PixelWidth/PixelHeight)
 
+        internal readonly float WindowToPaper;
+
         public GameViewport(Float2 displayOrigin, Float2 displaySize, Int2 renderSize)
+            : this(displayOrigin, displaySize, renderSize, 1f) { }
+
+        internal GameViewport(Float2 displayOrigin, Float2 displaySize, Int2 renderSize, float windowToPaper)
         {
+            WindowToPaper = windowToPaper;
             DisplayOrigin = displayOrigin;
             DisplaySize = displaySize;
             RenderSize = renderSize;
@@ -50,7 +73,7 @@ public class GameViewInputHandler : IInputHandler
 
     private static bool TryGetViewport(out GameViewport vp)
     {
-        if (Runtime.Application.IsGameplayExecuting && Viewport is { } v && v.DisplaySize.X > 0 && v.DisplaySize.Y > 0)
+        if ((Runtime.Application.IsGameplayExecuting || s_renderingGameView) && Viewport is { } v && v.DisplaySize.X > 0 && v.DisplaySize.Y > 0)
         {
             vp = v;
             return true;
@@ -65,8 +88,8 @@ public class GameViewInputHandler : IInputHandler
     private static Int2 ToViewport(Int2 windowPos)
     {
         if (!TryGetViewport(out GameViewport vp)) return windowPos;
-        float x = (windowPos.X - vp.DisplayOrigin.X) * (vp.RenderSize.X / vp.DisplaySize.X);
-        float y = (windowPos.Y - vp.DisplayOrigin.Y) * (vp.RenderSize.Y / vp.DisplaySize.Y);
+        float x = (windowPos.X * vp.WindowToPaper - vp.DisplayOrigin.X) * (vp.RenderSize.X / vp.DisplaySize.X);
+        float y = (windowPos.Y * vp.WindowToPaper - vp.DisplayOrigin.Y) * (vp.RenderSize.Y / vp.DisplaySize.Y);
         return new Int2((int)MathF.Round(x), (int)MathF.Round(y));
     }
 
@@ -104,7 +127,8 @@ public class GameViewInputHandler : IInputHandler
             if (ShouldFilter) return Float2.Zero;
             Float2 delta = _real.MouseDelta;
             if (TryGetViewport(out GameViewport vp))
-                delta = new Float2(delta.X * (vp.RenderSize.X / vp.DisplaySize.X), delta.Y * (vp.RenderSize.Y / vp.DisplaySize.Y));
+                delta = new Float2(delta.X * vp.WindowToPaper * (vp.RenderSize.X / vp.DisplaySize.X),
+                    delta.Y * vp.WindowToPaper * (vp.RenderSize.Y / vp.DisplaySize.Y));
             return delta;
         }
     }
