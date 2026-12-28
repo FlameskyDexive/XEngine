@@ -63,8 +63,13 @@ public sealed class HubSessionWatcher : IDisposable
 
     private async Task RunLoop(CancellationToken ct)
     {
-        Process? process = null;
-        try { process = Process.GetProcessById(_session.ProcessId); } catch { }
+        // Keep the object that started the editor: reopening by PID fails when the editor is
+        // already gone, and never exposes the exit code.
+        Process? process = _session.Process;
+        if (process == null)
+        {
+            try { process = Process.GetProcessById(_session.ProcessId); } catch { }
+        }
         int? pid = process?.Id;
 
         while (!ct.IsCancellationRequested)

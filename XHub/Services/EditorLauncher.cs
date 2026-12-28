@@ -15,7 +15,8 @@ public sealed record EditorSession(
     int ProcessId,
     DateTime ProcessStartTime,
     string EventsFilePath,
-    bool HubAware);
+    bool HubAware,
+    Process? Process = null);
 
 /// <summary>
 /// Launches an editor installation against a project (§4.4): hub-aware payloads get
@@ -78,7 +79,7 @@ public static class EditorLauncher
             DateTime startTime = TryGetStartTime(process) ?? DateTime.UtcNow;
             HubLog.Info(
                 $"Launched editor session {sessionId} (pid {process.Id}, hub {(hubAware ? install.HubProtocolVersion : 0)}) for {projectPath}");
-            return new EditorSession(sessionId, projectPath, install, process.Id, startTime, eventsFile, hubAware);
+            return new EditorSession(sessionId, projectPath, install, process.Id, startTime, eventsFile, hubAware, process);
         }
         catch (Exception ex)
         {
