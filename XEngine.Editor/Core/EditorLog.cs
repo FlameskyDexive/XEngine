@@ -107,6 +107,20 @@ public static class EditorLog
     }
 
     /// <summary>
+    /// Re-attaches the persistent log writer to <see cref="Debug.OnLog"/> if initialized.
+    /// <see cref="Debug.ClearLogSubscribers"/> nulls <see cref="Debug.OnLog"/> during script
+    /// unload so script-bound subscribers cannot pin the collectible context; re-subscribing
+    /// this non-collectible editor static handler preserves unload diagnostics, hot-reload
+    /// exceptions, and fallback restart logs even when <c>[OnAssemblyLoad]</c> never runs.
+    /// </summary>
+    internal static void EnsureSubscribed()
+    {
+        if (!_initialized) return;
+        Debug.OnLog -= OnLog;
+        Debug.OnLog += OnLog;
+    }
+
+    /// <summary>
     /// Hot-reload: the engine's <c>[OnAssemblyUnload]</c> nulls <see cref="Debug.OnLog"/> so no
     /// script-bound subscriber can pin the collectible context, which also drops this file
     /// writer. Without resubscribing, <c>Logs/Editor.log</c> stopped at "Stopping AI server for
@@ -114,12 +128,7 @@ public static class EditorLog
     /// "Hot-reload successful!") only reached stdout. Same pattern as the Console panel.
     /// </summary>
     [OnAssemblyLoad]
-    private static void ResubscribeAfterReload()
-    {
-        if (!_initialized) return;
-        Debug.OnLog -= OnLog;
-        Debug.OnLog += OnLog;
-    }
+    private static void ResubscribeAfterReload() => EnsureSubscribed();
 
     /// <summary>Best-effort flush of the active log stream (used on fatal crashes).</summary>
     public static void Flush()

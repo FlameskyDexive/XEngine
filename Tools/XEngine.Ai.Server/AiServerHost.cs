@@ -36,8 +36,10 @@ public sealed class AiServerHost : IDisposable
     /// <summary>The dispatcher tools use to hop onto the main loop. The editor drains this each frame.</summary>
     public MainThreadDispatcher Dispatcher { get; } = new();
 
+    private readonly object _lifecycleLock = new();
     private IHost? _host;
     private Task? _hostTask;
+    private Task? _stopTask;
     private CancellationTokenSource? _cts;
     private readonly AiEdition _edition;
     private readonly System.Reflection.Assembly[] _extraToolAssemblies;
@@ -55,37 +57,76 @@ public sealed class AiServerHost : IDisposable
     /// <summary>Start the in-process MCP stdio server. Returns once the host is running in the background.</summary>
     public Task StartAsync()
     {
-        if (_host is not null) return Task.CompletedTask;
+        lock (_lifecycleLock)
+        {
+            if (_host is not null) return Task.CompletedTask;
 
-        _cts = new CancellationTokenSource();
+            _stopTask = null;
+            _cts = new CancellationTokenSource();
 
-        _host = Microsoft.Extensions.Hosting.Host
-            .CreateApplicationBuilder(Environment.GetCommandLineArgs())
-            .Host_BuildServer(Dispatcher, _edition, _extraToolAssemblies);
+            _host = Microsoft.Extensions.Hosting.Host
+                .CreateApplicationBuilder(Environment.GetCommandLineArgs())
+                .Host_BuildServer(Dispatcher, _edition, _extraToolAssemblies);
 
-        _hostTask = _host.RunAsync(_cts.Token);
-        return Task.CompletedTask;
+            _hostTask = _host.RunAsync(_cts.Token);
+            return Task.CompletedTask;
+        }
     }
 
-    /// <summary>Stop the server and release resources.</summary>
-    public async Task StopAsync()
+    /// <summary>Stop the server and release resources. Safe to call concurrently or multiple times.</summary>
+    public Task StopAsync()
     {
-        if (_cts is not null) _cts.Cancel();
-        if (_hostTask is not null)
-        {
-            try { await _hostTask.ConfigureAwait(false); }
-            catch (OperationCanceledException) { /* expected on shutdown */ }
-        }
+        IHost? host;
+        Task? hostTask;
+        CancellationTokenSource? cts;
 
-        _host?.Dispose();
-        _host = null;
-        _cts?.Dispose();
-        _cts = null;
+        lock (_lifecycleLock)
+        {
+            if (_stopTask is not null) return _stopTask;
+            if (_host is null && _hostTask is null && _cts is null) return Task.CompletedTask;
+
+            host = _host;
+            hostTask = _hostTask;
+            cts = _cts;
+            _host = null;
+            _hostTask = null;
+            _cts = null;
+
+            _stopTask = StopCoreAsync(cts, hostTask, host);
+            return _stopTask;
+        }
+    }
+
+    private static async Task StopCoreAsync(CancellationTokenSource? cts, Task? hostTask, IHost? host)
+    {
+        try
+        {
+            if (cts is not null)
+            {
+                try { cts.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+
+            if (hostTask is not null)
+            {
+                try { await hostTask.ConfigureAwait(false); }
+                catch (OperationCanceledException) { /* expected on shutdown */ }
+            }
+        }
+        finally
+        {
+            host?.Dispose();
+            cts?.Dispose();
+        }
     }
 
     /// <summary>Await the background host task (completes when the stdio transport ends / on cancel).
     /// Used by the PoC Program to keep the process alive until the client disconnects.</summary>
-    public Task WaitUntilStoppedAsync() => _hostTask ?? Task.CompletedTask;
+    public Task WaitUntilStoppedAsync()
+    {
+        lock (_lifecycleLock)
+            return _hostTask ?? Task.CompletedTask;
+    }
 
     public void Dispose() => _ = StopAsync();
 }

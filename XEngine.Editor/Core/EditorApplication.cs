@@ -2492,6 +2492,12 @@ public partial class EditorApplication : Game
 
         // 4. Everything tagged [OnAssemblyUnload]
         ScriptReloadCallbacks.InvokeAssemblyUnload();
+
+        // Debug.ClearLogSubscribers() clears Debug.OnLog on unload to drop script subscribers.
+        // Re-attach EditorLog immediately (a non-collectible static editor handler cannot pin
+        // the script ALC) so UnloadScriptAssemblies diagnostics, TryHotReload exceptions, and
+        // fallback RestartEditor logs still reach Logs/Editor.log if [OnAssemblyLoad] never runs.
+        Core.EditorLog.EnsureSubscribed();
     }
 
     private void ReleasePaperRetainedCallbacks()

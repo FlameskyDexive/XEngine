@@ -28,6 +28,7 @@ public static class CrashSessionSentinel
     private static string? _activeSentinelPath;
     private static string? _activeDirectory;
     private static bool _ended;
+    private static bool _processExitHooked;
 
     public sealed class SentinelData
     {
@@ -52,10 +53,30 @@ public static class CrashSessionSentinel
     {
         lock (_lock)
         {
+            if (!_processExitHooked)
+            {
+                AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
+                _processExitHooked = true;
+            }
             _ended = false;
             string dir = crashesDirectoryOverride ?? ResolveCrashesDirectory(projectRootPath);
             WriteSentinelLocked(dir, projectRootPath);
         }
+    }
+
+    private static void OnProcessExit(object? sender, EventArgs e)
+        => HandleProcessExit(Environment.ExitCode);
+
+    /// <summary>
+    /// Removes the active sentinel when the CLR performs a clean exit with code 0 (for example,
+    /// an intentional restart via <see cref="Environment.Exit(int)"/>). Native crashes, GPU driver
+    /// crashes, stack overflows, <see cref="Environment.FailFast(string?)"/>, external process
+    /// kills, and non-zero exits leave the sentinel intact for next-launch recovery.
+    /// </summary>
+    internal static void HandleProcessExit(int exitCode)
+    {
+        if (exitCode == 0)
+            MarkCleanExit();
     }
 
     /// <summary>
@@ -201,8 +222,9 @@ public static class CrashSessionSentinel
 
         File.WriteAllText(textPath, sb.ToString(), new UTF8Encoding(false));
 
+        string normalizedErrorHint = NormalizeErrorForFingerprint(lastErrorHint);
         string fingerprint = CrashRecord.ComputeFingerprint(
-            "NativeOrAbruptExit:" + (string.IsNullOrEmpty(lastErrorHint) ? sentinel.GraphicsBackend : lastErrorHint),
+            "NativeOrAbruptExit:" + (string.IsNullOrEmpty(normalizedErrorHint) ? sentinel.GraphicsBackend : normalizedErrorHint),
             null);
 
         var record = new CrashRecord
@@ -263,6 +285,50 @@ public static class CrashSessionSentinel
         }
         if (last.Length > 180) last = last[..177] + "...";
         return last;
+    }
+
+    /// <summary>
+    /// Strips leading wall-clock timestamps (e.g. <c>23:18:22.773 </c> or
+    /// <c>2026-12-28 23:18:22.773 </c>) from an <see cref="EditorLog"/> error line so repeated
+    /// abrupt exits with the same error share a stable fingerprint.
+    /// </summary>
+    internal static string NormalizeErrorForFingerprint(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return "";
+        ReadOnlySpan<char> span = line.AsSpan().Trim();
+
+        // Optional leading date: yyyy-MM-dd followed by space or 'T'
+        if (span.Length >= 11
+            && char.IsAsciiDigit(span[0]) && char.IsAsciiDigit(span[1])
+            && char.IsAsciiDigit(span[2]) && char.IsAsciiDigit(span[3])
+            && span[4] == '-'
+            && char.IsAsciiDigit(span[5]) && char.IsAsciiDigit(span[6])
+            && span[7] == '-'
+            && char.IsAsciiDigit(span[8]) && char.IsAsciiDigit(span[9])
+            && (span[10] == ' ' || span[10] == 'T'))
+        {
+            span = span[11..].TrimStart();
+        }
+
+        // Optional leading time: HH:mm:ss(.fff...)(Z) followed by whitespace
+        if (span.Length >= 8
+            && char.IsAsciiDigit(span[0]) && char.IsAsciiDigit(span[1]) && span[2] == ':'
+            && char.IsAsciiDigit(span[3]) && char.IsAsciiDigit(span[4]) && span[5] == ':'
+            && char.IsAsciiDigit(span[6]) && char.IsAsciiDigit(span[7]))
+        {
+            int pos = 8;
+            if (pos < span.Length && span[pos] == '.')
+            {
+                pos++;
+                while (pos < span.Length && char.IsAsciiDigit(span[pos])) pos++;
+            }
+            if (pos < span.Length && (span[pos] == 'Z' || span[pos] == 'z'))
+                pos++;
+            if (pos < span.Length && char.IsWhiteSpace(span[pos]))
+                span = span[pos..].TrimStart();
+        }
+
+        return span.ToString();
     }
 
     private static void WriteSentinelLocked(string crashesDir, string? projectRootPath, string? projectName = null)

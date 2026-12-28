@@ -833,6 +833,10 @@ public static class ScriptAssemblyManager
     /// <summary>Save all state and restart the editor process.</summary>
     private static void RestartEditor(Project project)
     {
+        // Make sure restart diagnostics reach Logs/Editor.log even after a failed hot-reload
+        // unload (where Debug.ClearLogSubscribers cleared Debug.OnLog and [OnAssemblyLoad] never ran).
+        Core.EditorLog.EnsureSubscribed();
+
         SaveSceneForRestart(project);
         EditorApplication.Instance?.SaveProjectState();
 
@@ -843,6 +847,7 @@ public static class ScriptAssemblyManager
             // script references) has been torn down by the failed reload. Lingering would leave a
             // half-broken, effectively hung editor - exiting is the safer fallback.
             Runtime.Debug.LogError("[ScriptAssemblyManager] Cannot determine editor executable path for restart. Exiting (scene was auto-saved).");
+            Core.EditorLog.Flush();
             Environment.Exit(1);
             return;
         }
@@ -888,10 +893,16 @@ public static class ScriptAssemblyManager
             // Same reasoning as above: the failed reload already destroyed the live state, so keep
             // going and exit rather than strand the user in a broken editor window.
             Runtime.Debug.LogError($"[ScriptAssemblyManager] Failed to restart ({ex.Message}). Exiting; the auto-saved scene can be recovered manually.");
+            Core.EditorLog.Flush();
             Environment.Exit(1);
             return;
         }
 
+        // Intentional restart handoff: remove the session sentinel and flush/close Editor.log
+        // before Environment.Exit(0) so the replacement process does not misclassify this clean
+        // restart as a NativeOrAbruptExit crash.
+        Core.BugReport.CrashSessionSentinel.MarkCleanExit();
+        Core.EditorLog.Shutdown();
         Environment.Exit(0);
     }
 
