@@ -1,0 +1,42 @@
+{
+  "name": "unity-migrate-verify",
+  "description": "Post-script-porting finalization: rebind custom MonoBehaviour components in scenes/prefabs, generate native ScriptableObject assets, and run full offline verification.",
+  "inputs": {
+    "type": "object",
+    "properties": {
+      "defaultAssembly": {
+        "type": "string",
+        "default": "",
+        "description": "Optional fallback assembly name for scripts outside any .asmdef."
+      },
+      "strict": {
+        "type": "boolean",
+        "default": false,
+        "description": "Fail verification if any warnings remain."
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "rebind_scripts",
+      "tool": "unity_rebind_scripts",
+      "arguments": {
+        "defaultAssembly": "${inputs.defaultAssembly}",
+        "idempotencyKey": "wf-unity-rebind",
+        "intent": "Rebind ported C# scripts and generate ScriptableObject assets"
+      },
+      "dependsOn": [],
+      "failurePolicy": "Stop"
+    },
+    {
+      "name": "verify",
+      "tool": "unity_verify",
+      "arguments": {
+        "strict": "${inputs.strict}",
+        "writeReport": true
+      },
+      "dependsOn": ["rebind_scripts"],
+      "failurePolicy": "Stop"
+    }
+  ]
+}

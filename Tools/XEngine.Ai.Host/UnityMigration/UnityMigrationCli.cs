@@ -175,6 +175,11 @@ internal static class UnityMigrationCli
                     CliRunner.GetOptionalOption(args, "--intent"),
                     CliRunner.GetOptionalOption(args, "--idempotency-key") ?? "unity-rebind-scripts"),
                 CliRunner.GetFlag(args, "--dry-run")).ConfigureAwait(false),
+            HostCommand.UnityVerify => UnityMigrationVerifier.Verify(
+                project,
+                CliRunner.GetOptionalOption(args, "--scope"),
+                CliRunner.GetFlag(args, "--strict"),
+                !CliRunner.GetFlag(args, "--no-report")),
             _ => throw new InvalidOperationException($"Unsupported unity migration command: {command}"),
         };
     }

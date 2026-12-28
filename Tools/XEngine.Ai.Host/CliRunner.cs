@@ -60,6 +60,7 @@ internal static class CliRunner
                 or HostCommand.UnityConvertMaterials or HostCommand.UnityConvertClips
                 or HostCommand.UnityConvertControllers or HostCommand.UnityConvertPrefabs
                 or HostCommand.UnityConvertScenes or HostCommand.UnityRebindScripts
+                or HostCommand.UnityVerify
                 => await UnityMigration.UnityMigrationCli.InvokeAsync(command, args, services).ConfigureAwait(false),
             HostCommand.ThreeAuthoring => ThreeAuthoringCli.Run(args, services),
             HostCommand.ProjectRoots => AiTools.ListWorkspace(

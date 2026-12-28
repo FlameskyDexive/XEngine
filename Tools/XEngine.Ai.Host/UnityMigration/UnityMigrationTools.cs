@@ -259,4 +259,17 @@ public static class UnityMigrationTools
             XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.unity-rebind-scripts", intent, idempotencyKey),
             dryRun,
             cancellationToken);
+
+    [McpServerTool(Name = "unity_verify", UseStructuredContent = true)]
+    [Description("Verify migrated XEngine project integrity offline: scan .scene/.prefab/.mat/.controller/.anim/.pipeline/.renderer/.volumeprofile/.asset files for dangling GUIDs, MissingMonoBehaviour components, invalid shaders, animator errors, and pending migration ledgers. Writes .xengine/migration/verify-report.json.")]
+    public static UnityVerifyResult Verify(
+        IServiceProvider services,
+        [Description("Optional subfolder under Assets/ to scope verification (default entire Assets/).")] string? scopeFolder = null,
+        [Description("If true, treat warnings as failure. Default false.")] bool strict = false,
+        [Description("If true, write .xengine/migration/verify-report.json. Default true.")] bool writeReport = true)
+        => UnityMigrationVerifier.Verify(
+            services.GetRequiredService<ProjectDescriptor>(),
+            scopeFolder,
+            strict,
+            writeReport);
 }

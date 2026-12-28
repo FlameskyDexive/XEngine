@@ -1,0 +1,52 @@
+{
+  "name": "unity-migrate-audit",
+  "description": "Read-only audit of an opened Unity project: asset inventory, render pipeline detection, package mapping plan, custom shader draft, legacy FBX risks, and C# script porting queue.",
+  "inputs": {
+    "type": "object",
+    "properties": {
+      "unityProjectPath": {
+        "type": "string",
+        "description": "Path to the opened source Unity project root (folder containing Assets/)."
+      },
+      "applyPackages": {
+        "type": "boolean",
+        "default": false,
+        "description": "Set true to apply recommended XEngine packages into Packages/manifest.json."
+      }
+    },
+    "required": ["unityProjectPath"]
+  },
+  "steps": [
+    {
+      "name": "scan",
+      "tool": "unity_scan",
+      "arguments": {
+        "unityProjectPath": "${inputs.unityProjectPath}",
+        "writePlan": true
+      },
+      "dependsOn": [],
+      "failurePolicy": "Stop"
+    },
+    {
+      "name": "map_packages",
+      "tool": "unity_map_packages",
+      "arguments": {
+        "unityProjectPath": "${inputs.unityProjectPath}",
+        "apply": false,
+        "sourceMode": "auto"
+      },
+      "dependsOn": ["scan"],
+      "failurePolicy": "Continue"
+    },
+    {
+      "name": "audit_code",
+      "tool": "unity_audit_code",
+      "arguments": {
+        "unityProjectPath": "${inputs.unityProjectPath}",
+        "outputPath": ".xengine/migration/code-audit.json"
+      },
+      "dependsOn": ["scan"],
+      "failurePolicy": "Continue"
+    }
+  ]
+}

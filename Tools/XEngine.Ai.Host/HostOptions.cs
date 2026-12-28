@@ -85,12 +85,16 @@ internal enum HostCommand
     ProjectRoots,
     Doctor,
     PackageGraph,
+    PackageList,
+    PackageAdd,
+    PackageRemove,
     PackageSearch,
     PackageInfo,
     PackageInstall,
     PackageUpdate,
     PackagePublish,
     SceneList,
+    SceneCreate,
     SceneHierarchy,
     PrefabHierarchy,
     PrefabObjectPatch,
@@ -116,8 +120,14 @@ internal enum HostCommand
     AssetImport,
     AssetMove,
     AssetDelete,
+    AssetMetaInspect,
+    AssetMetaPatch,
+    AssetRefresh,
+    MaterialCreate,
     MaterialInspect,
     MaterialPatch,
+    ProjectSettingsInspect,
+    ProjectSettingsPatch,
     AssetDataInspect,
     AssetDataPatch,
     VolumeInspect,
@@ -213,6 +223,24 @@ internal enum HostCommand
     HarnessInstall,
     HarnessStatus,
     HarnessUpgrade,
+    HarnessPackList,
+    HarnessPackEnable,
+    HarnessPackDisable,
+    CliManage,
+    UnityScan,
+    UnityMapPackages,
+    UnityAuditCode,
+    UnityInspect,
+    UnityMigrateSettings,
+    UnityConvertPipeline,
+    UnityImportRaw,
+    UnityConvertMaterials,
+    UnityConvertClips,
+    UnityConvertControllers,
+    UnityConvertPrefabs,
+    UnityConvertScenes,
+    UnityRebindScripts,
+    UnityVerify,
     ThreeAuthoring,
 }
 
@@ -228,7 +256,9 @@ internal static class HostCommandParser
         if (SceneCli.Expand(args, index) is { } sceneCommand) return sceneCommand;
         string verb = args[index];
         string? next = args.ElementAtOrDefault(index + 1);
+        string? third = args.ElementAtOrDefault(index + 2);
         bool positional = next != null && !next.StartsWith('-');
+        bool thirdPositional = third != null && !third.StartsWith('-');
         string[] expanded = verb switch
         {
             "open" or "create" or "close" or "info" => ["project", verb],
@@ -238,10 +268,12 @@ internal static class HostCommandParser
             "stop" => ["play", "exit"],
             "command" when positional => ["tool", "call"],
             "command" or "list" => ["tool", "list"],
+            "harness" when string.Equals(next, "pack", StringComparison.OrdinalIgnoreCase) && thirdPositional => ["harness-pack-" + third!.ToLowerInvariant()],
             "harness" when positional => ["harness-" + next],
             _ => [verb]
         };
-        int skip = verb == "harness" && positional ? 2 : 1;
+        int skip = verb == "harness" && string.Equals(next, "pack", StringComparison.OrdinalIgnoreCase) && thirdPositional ? 3
+            : verb == "harness" && positional ? 2 : 1;
         string[] result = [.. args[..index], .. expanded, .. args[(index + skip)..]];
         if (expanded[0] is "project" or "editor" or "play")
         {
@@ -316,12 +348,16 @@ internal static class HostCommandParser
                 "project-roots" => HostCommand.ProjectRoots,
                 "doctor" => HostCommand.Doctor,
                 "package-graph" => HostCommand.PackageGraph,
+                "package-list" => HostCommand.PackageList,
+                "package-add" => HostCommand.PackageAdd,
+                "package-remove" => HostCommand.PackageRemove,
                 "package-search" => HostCommand.PackageSearch,
                 "package-info" => HostCommand.PackageInfo,
                 "package-install" => HostCommand.PackageInstall,
                 "package-update" => HostCommand.PackageUpdate,
                 "package-publish" => HostCommand.PackagePublish,
                 "scene-list" => HostCommand.SceneList,
+                "scene-create" => HostCommand.SceneCreate,
                 "scene-hierarchy" => HostCommand.SceneHierarchy,
                 "prefab-hierarchy" => HostCommand.PrefabHierarchy,
                 "prefab-object-patch" => HostCommand.PrefabObjectPatch,
@@ -347,8 +383,14 @@ internal static class HostCommandParser
                 "asset-import" => HostCommand.AssetImport,
                 "asset-move" => HostCommand.AssetMove,
                 "asset-delete" => HostCommand.AssetDelete,
+                "asset-meta-inspect" => HostCommand.AssetMetaInspect,
+                "asset-meta-patch" => HostCommand.AssetMetaPatch,
+                "asset-refresh" or "editor-refresh" => HostCommand.AssetRefresh,
+                "material-create" => HostCommand.MaterialCreate,
                 "material-inspect" => HostCommand.MaterialInspect,
                 "material-patch" => HostCommand.MaterialPatch,
+                "project-settings-inspect" => HostCommand.ProjectSettingsInspect,
+                "project-settings-patch" => HostCommand.ProjectSettingsPatch,
                 "asset-data-inspect" => HostCommand.AssetDataInspect,
                 "asset-data-patch" => HostCommand.AssetDataPatch,
                 "volume-inspect" => HostCommand.VolumeInspect,
@@ -442,6 +484,24 @@ internal static class HostCommandParser
                 "harness-install" => HostCommand.HarnessInstall,
                 "harness-status" => HostCommand.HarnessStatus,
                 "harness-upgrade" => HostCommand.HarnessUpgrade,
+                "harness-pack-list" => HostCommand.HarnessPackList,
+                "harness-pack-enable" => HostCommand.HarnessPackEnable,
+                "harness-pack-disable" => HostCommand.HarnessPackDisable,
+                "cli" or "cli-install" or "cli-status" or "cli-uninstall" => HostCommand.CliManage,
+                "unity-scan" => HostCommand.UnityScan,
+                "unity-map-packages" => HostCommand.UnityMapPackages,
+                "unity-audit-code" => HostCommand.UnityAuditCode,
+                "unity-inspect" => HostCommand.UnityInspect,
+                "unity-migrate-settings" => HostCommand.UnityMigrateSettings,
+                "unity-convert-pipeline" => HostCommand.UnityConvertPipeline,
+                "unity-import-raw" => HostCommand.UnityImportRaw,
+                "unity-convert-materials" => HostCommand.UnityConvertMaterials,
+                "unity-convert-clips" => HostCommand.UnityConvertClips,
+                "unity-convert-controllers" => HostCommand.UnityConvertControllers,
+                "unity-convert-prefabs" => HostCommand.UnityConvertPrefabs,
+                "unity-convert-scenes" => HostCommand.UnityConvertScenes,
+                "unity-rebind-scripts" => HostCommand.UnityRebindScripts,
+                "unity-verify" => HostCommand.UnityVerify,
                 "three-authoring" => HostCommand.ThreeAuthoring,
                 _ => throw new ArgumentException($"Unknown xengine command: {args[index]}"),
             };

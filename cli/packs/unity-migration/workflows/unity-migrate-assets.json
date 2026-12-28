@@ -1,0 +1,137 @@
+{
+  "name": "unity-migrate-assets",
+  "description": "End-to-end offline conversion of an opened Unity project into native XEngine assets: project settings, Standard Render Pipeline config, raw assets + meta alignment, materials, standalone animation clips, animator controllers, prefabs (direct + skinned recipes), scenes, and offline verification.",
+  "inputs": {
+    "type": "object",
+    "properties": {
+      "unityProjectPath": {
+        "type": "string",
+        "description": "Path to the opened source Unity project root (folder containing Assets/)."
+      },
+      "destinationRoot": {
+        "type": "string",
+        "default": "Assets/Migrated",
+        "description": "Target subfolder under Assets/ for converted assets."
+      },
+      "pipelineFolder": {
+        "type": "string",
+        "default": "Assets/Settings/Pipeline",
+        "description": "Target folder for generated Standard Render Pipeline (.pipeline/.renderer/.volumeprofile) assets."
+      }
+    },
+    "required": ["unityProjectPath"]
+  },
+  "steps": [
+    {
+      "name": "migrate_settings",
+      "tool": "unity_migrate_settings",
+      "arguments": {
+        "unityProjectPath": "${inputs.unityProjectPath}",
+        "idempotencyKey": "wf-unity-settings",
+        "intent": "Migrate Unity ProjectSettings into XEngine YAML settings"
+      },
+      "dependsOn": [],
+      "failurePolicy": "Continue"
+    },
+    {
+      "name": "convert_pipeline",
+      "tool": "unity_convert_pipeline",
+      "arguments": {
+        "unityProjectPath": "${inputs.unityProjectPath}",
+        "destinationFolder": "${inputs.pipelineFolder}",
+        "idempotencyKey": "wf-unity-pipeline",
+        "intent": "Convert source pipeline and VolumeProfiles into Standard Render Pipeline assets"
+      },
+      "dependsOn": [],
+      "failurePolicy": "Continue"
+    },
+    {
+      "name": "import_raw",
+      "tool": "unity_import_raw",
+      "arguments": {
+        "unityProjectPath": "${inputs.unityProjectPath}",
+        "destinationRoot": "${inputs.destinationRoot}",
+        "overwrite": true,
+        "idempotencyKey": "wf-unity-raw",
+        "intent": "Import raw assets and align texture/model metas"
+      },
+      "dependsOn": [],
+      "failurePolicy": "Stop"
+    },
+    {
+      "name": "convert_materials",
+      "tool": "unity_convert_materials",
+      "arguments": {
+        "unityProjectPath": "${inputs.unityProjectPath}",
+        "destinationRoot": "${inputs.destinationRoot}",
+        "overwrite": true,
+        "idempotencyKey": "wf-unity-materials",
+        "intent": "Convert Unity materials to native XEngine Echo .mat"
+      },
+      "dependsOn": ["import_raw"],
+      "failurePolicy": "Stop"
+    },
+    {
+      "name": "convert_clips",
+      "tool": "unity_convert_clips",
+      "arguments": {
+        "unityProjectPath": "${inputs.unityProjectPath}",
+        "destinationRoot": "${inputs.destinationRoot}",
+        "overwrite": true,
+        "idempotencyKey": "wf-unity-clips",
+        "intent": "Convert standalone Unity .anim clips to native Echo .anim"
+      },
+      "dependsOn": ["import_raw"],
+      "failurePolicy": "Stop"
+    },
+    {
+      "name": "convert_controllers",
+      "tool": "unity_convert_controllers",
+      "arguments": {
+        "unityProjectPath": "${inputs.unityProjectPath}",
+        "destinationRoot": "${inputs.destinationRoot}",
+        "overwrite": true,
+        "idempotencyKey": "wf-unity-controllers",
+        "intent": "Convert Unity AnimatorControllers to native Echo .controller"
+      },
+      "dependsOn": ["convert_clips"],
+      "failurePolicy": "Stop"
+    },
+    {
+      "name": "convert_prefabs",
+      "tool": "unity_convert_prefabs",
+      "arguments": {
+        "unityProjectPath": "${inputs.unityProjectPath}",
+        "destinationRoot": "${inputs.destinationRoot}",
+        "overwrite": true,
+        "idempotencyKey": "wf-unity-prefabs",
+        "intent": "Convert Unity prefabs and emit skinned model prefab recipes"
+      },
+      "dependsOn": ["convert_materials", "convert_controllers"],
+      "failurePolicy": "Stop"
+    },
+    {
+      "name": "convert_scenes",
+      "tool": "unity_convert_scenes",
+      "arguments": {
+        "unityProjectPath": "${inputs.unityProjectPath}",
+        "destinationRoot": "${inputs.destinationRoot}",
+        "overwrite": true,
+        "idempotencyKey": "wf-unity-scenes",
+        "intent": "Convert Unity scenes to native Echo .scene"
+      },
+      "dependsOn": ["convert_prefabs", "convert_pipeline", "migrate_settings"],
+      "failurePolicy": "Stop"
+    },
+    {
+      "name": "verify",
+      "tool": "unity_verify",
+      "arguments": {
+        "strict": false,
+        "writeReport": true
+      },
+      "dependsOn": ["convert_scenes"],
+      "failurePolicy": "Continue"
+    }
+  ]
+}

@@ -281,6 +281,13 @@ internal sealed class HostToolDispatcher : WorkflowToolDispatcher
                     GetBool(arguments, "dryRun", false),
                     cancellationToken);
 
+            case "unity_verify":
+                return UnityMigration.UnityMigrationVerifier.Verify(
+                    project,
+                    GetString(arguments, "scopeFolder"),
+                    GetBool(arguments, "strict", false),
+                    GetBool(arguments, "writeReport", true));
+
             case "build_project":
                 return await BuildRunner.BuildAsync(
                     RequireString(arguments, "editorExe"),
