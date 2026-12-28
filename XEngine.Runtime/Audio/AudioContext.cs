@@ -383,9 +383,26 @@ public static class AudioContext
                 Interlocked.Increment(ref underrunCount);
         }
 
-        DataProcess?.Invoke(buffer, frameCount);
+        try
+        {
+            DataProcess?.Invoke(buffer, frameCount);
+        }
+        catch (Exception ex)
+        {
+            ReportCallbackException("AudioContext.DataProcess", ex);
+        }
+
         outputBuffer.Write(buffer);
     }
+
+    /// <summary>
+    /// Reports an exception thrown by a subscriber on the audio device thread. Native code calls in
+    /// there, so an exception that escapes finds no handler and terminates the process.
+    /// </summary>
+    internal static void ReportCallbackException(string source, Exception exception)
+        => Debug.LogErrorOnce(
+            source + ":" + exception.GetType().FullName,
+            $"[Audio] {source} subscriber threw on the audio thread: {exception}");
 
     public static bool GetOutputBuffer(ref float[] buffer, out int length)
     {

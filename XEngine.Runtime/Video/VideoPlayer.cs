@@ -440,6 +440,11 @@ public sealed class VideoPlayer : MonoBehaviour
         source.Stop();
     }
 
+    /// <summary>
+    /// Runs on the audio device thread, where an escaping exception terminates the process.
+    /// <see cref="ReleaseSession"/> clears the fields from the main thread without waiting for a
+    /// callback already in flight, so each field is read exactly once.
+    /// </summary>
     private void OnProceduralRead(NativeArray<float> framesOut, ulong frameCount, int channels)
     {
         int frames = (int)frameCount;
@@ -449,12 +454,13 @@ public sealed class VideoPlayer : MonoBehaviour
             return;
         }
 
-        if (_pcmScratch is null || _pcmScratch.Length < samples)
+        float[]? scratch = _pcmScratch;
+        if (scratch is null || scratch.Length < samples)
         {
-            _pcmScratch = new float[samples];
+            _pcmScratch = scratch = new float[samples];
         }
 
-        int got = _session?.ReadPcm(_pcmScratch, frames) ?? 0;
+        int got = _session?.ReadPcm(scratch, frames) ?? 0;
         int copied = got * channels;
         if (copied > framesOut.Length)
         {
@@ -463,7 +469,7 @@ public sealed class VideoPlayer : MonoBehaviour
 
         for (int i = 0; i < copied; i++)
         {
-            framesOut[i] = _pcmScratch[i];
+            framesOut[i] = scratch[i];
         }
 
         for (int i = copied; i < framesOut.Length && i < samples; i++)

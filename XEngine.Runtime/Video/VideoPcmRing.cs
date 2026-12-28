@@ -115,7 +115,8 @@ public sealed class VideoPcmRing : IAudioPcmSink
     {
         lock (_lock)
         {
-            int toRead = Math.Min(frames, _sampleCount / _channels);
+            // The device format can change under a prepared session; never write past the caller's buffer.
+            int toRead = Math.Min(Math.Min(frames, destination.Length / _channels), _sampleCount / _channels);
             int framesRead = 0;
 
             while (framesRead < toRead && _chunks.Count > 0)
