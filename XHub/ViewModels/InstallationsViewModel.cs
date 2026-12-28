@@ -25,14 +25,16 @@ public partial class InstallationsViewModel : ViewModelBase
     private string _installableStatusMessage = "";
     private bool _hasInstallableError;
     private bool _hasFeedLoaded;
+    /// <summary>Latest progress per canonical version, so rebuilt rows keep showing it.</summary>
+    private readonly Dictionary<string, OperationProgress> _progress = new(StringComparer.OrdinalIgnoreCase);
 
     public InstallationsViewModel(InstallationLibrary library, IDialogService dialogs,
         EditorInstaller? installer = null)
     {
         _library = library;
         _dialogs = dialogs;
-        _installer = installer;
-        _library.Changed += RefreshFromLibrary;
+        if (installer != null) AttachInstaller(installer);
+        _library.Changed += () => RunOnUiThread(RefreshFromLibrary); // probes and installs finish in the background
 
         Loc.Instance.PropertyChanged += (_, _) =>
         {
@@ -54,9 +56,33 @@ public partial class InstallationsViewModel : ViewModelBase
     /// is composed after this VM (it needs the Library and the Projects VM), so the shell
     /// attaches it once assembled. Refresh stays inert until then.
     /// </summary>
-    internal void AttachInstaller(EditorInstaller installer) => _installer = installer;
+    internal void AttachInstaller(EditorInstaller installer)
+    {
+        _installer = installer;
+        installer.OperationProgress += OnOperationProgress;
+    }
 
-    /// <summary>可安装 section (§3.3) — populated from the release feed when one is configured.</summary>
+    private static void RunOnUiThread(Action action)
+    {
+        if (Dispatcher.UIThread.CheckAccess()) action();
+        else Dispatcher.UIThread.Post(action);
+    }
+
+    private void OnOperationProgress(OperationProgress progress)
+    {
+        RunOnUiThread(() =>
+        {
+            if (progress.State is OperationState.Done or OperationState.Canceled)
+                _progress.Remove(progress.CanonicalVersion);
+            else
+                _progress[progress.CanonicalVersion] = progress;
+            foreach (ReleaseEntryViewModel row in Installable)
+                if (string.Equals(row.Entry.CanonicalVersion, progress.CanonicalVersion, StringComparison.OrdinalIgnoreCase))
+                    row.Apply(progress);
+        });
+    }
+
+    /// <summary>可安装 section (§3.3), every online version including installed ones — populated from the release feed when one is configured.</summary>
     public IReadOnlyList<ReleaseEntryViewModel> Installable { get; private set; } = [];
 
     public bool HasInstallable => Installable.Count > 0;
@@ -100,10 +126,18 @@ public partial class InstallationsViewModel : ViewModelBase
         }
     }
 
-    /// <summary>Kicks the background probe of all registered installs + cache-aware feed refresh (shell startup).</summary>
+    /// <summary>
+    /// Kicks the background probe of all registered installs, then whatever the last run left
+    /// unfinished + cache-aware feed refresh (shell startup).
+    /// </summary>
     public void StartProbe()
     {
-        Task.Run(() => _library.ProbeAll());
+        Task.Run(async () =>
+        {
+            _library.ProbeAll();
+            if (_installer != null)
+                await _installer.ResumeUnfinishedAsync();
+        });
         _ = RefreshInstallableCoreAsync(forceRefresh: false);
     }
 
@@ -143,14 +177,27 @@ public partial class InstallationsViewModel : ViewModelBase
         var rows = new List<ReleaseEntryViewModel>();
         foreach (ReleaseEntry entry in entries)
         {
-            bool installed = false;
-            foreach (InstallationRecord record in _library.Installations)
-                if (record.CanonicalVersion == entry.CanonicalVersion && !record.IsBroken) installed = true;
-            if (!installed) rows.Add(new ReleaseEntryViewModel(entry));
+            var row = new ReleaseEntryViewModel(entry, FindInstalled(entry) != null);
+            if (_progress.TryGetValue(entry.CanonicalVersion, out OperationProgress? progress))
+                row.Apply(progress);
+            rows.Add(row);
         }
         Installable = rows;
         OnPropertyChanged(nameof(Installable));
         OnPropertyChanged(nameof(HasInstallable));
+    }
+
+    /// <summary>
+    /// The usable installation of a release, preferring one XHub manages. A broken one counts as
+    /// not installed; installing the version again repairs it.
+    /// </summary>
+    private InstallationRecord? FindInstalled(ReleaseEntry entry)
+    {
+        InstallationRecord? found = null;
+        foreach (InstallationRecord record in _library.Installations)
+            if (record.CanonicalVersion == entry.CanonicalVersion && !record.IsBroken && found is not { ManagedByHub: true })
+                found = record;
+        return found;
     }
 
     private void UpdateInstallableStatusText()
@@ -170,9 +217,7 @@ public partial class InstallationsViewModel : ViewModelBase
         }
 
         HasInstallableError = false;
-        InstallableStatusMessage = Installable.Count == 0 && feed.CachedEntries.Count > 0
-            ? Loc.Instance["installations.feed.allInstalled"]
-            : "";
+        InstallableStatusMessage = "";
     }
 
     [RelayCommand]
@@ -192,6 +237,11 @@ public partial class InstallationsViewModel : ViewModelBase
     public async Task InstallAsync(ReleaseEntryViewModel? item)
     {
         if (item == null || _installer == null) return;
+        if (FindInstalled(item.Entry) is { } installed)
+        {
+            await ReinstallAsync(installed);
+            return;
+        }
         _installer.StartInstall(item.Entry);
         HubLog.Info($"Install queued: {item.Entry.DisplayVersion} ({item.Entry.CanonicalVersion})");
         await _dialogs.ShowErrorAsync("install.queued.title", "install.queued.hint", item.Entry.DisplayVersion);
@@ -205,6 +255,17 @@ public partial class InstallationsViewModel : ViewModelBase
             _library.FindById(item.Id) ?? throw new InvalidOperationException("record vanished"));
         if (!ok)
             _ = _dialogs.ShowErrorAsync("uninstall.error.title", errorKey, item.Path);
+    }
+
+    /// <summary>Installs a version again — the way out when an installed engine misbehaves.</summary>
+    private async Task ReinstallAsync(InstallationRecord record)
+    {
+        if (!await _dialogs.ConfirmAsync("reinstall.confirm.title", "reinstall.confirm.hint",
+                $"{record.VersionDisplay}  {record.Path}", "installations.reinstall", "common.cancel"))
+            return;
+        (bool ok, string errorKey) = _installer!.StartReinstall(record);
+        if (!ok)
+            await _dialogs.ShowErrorAsync("reinstall.error.title", errorKey, record.Path);
     }
 
     public IReadOnlyList<InstallationItemViewModel> VisibleItems { get; private set; } = [];
@@ -331,9 +392,48 @@ public partial class InstallationsViewModel : ViewModelBase
 /// <summary>Row for the 可安装 section: one release entry from the feed (§3.3).</summary>
 public sealed class ReleaseEntryViewModel : ViewModelBase
 {
-    public ReleaseEntryViewModel(ReleaseEntry entry) => Entry = entry;
+    private OperationProgress? _progress;
+
+    public ReleaseEntryViewModel(ReleaseEntry entry, bool isInstalled = false)
+    {
+        Entry = entry;
+        IsInstalled = isInstalled;
+    }
 
     public ReleaseEntry Entry { get; }
+
+    /// <summary>A usable copy is installed: the row carries a badge and offers to reinstall.</summary>
+    public bool IsInstalled { get; }
+
+    public string InstallText => Loc.Instance[IsInstalled ? "installations.reinstall" : "installations.install"];
+
+    /// <summary>True while this version downloads or installs; the row shows progress instead of Install.</summary>
+    public bool IsBusy => _progress?.IsActive == true;
+
+    public bool CanInstall => !IsBusy;
+
+    public string ProgressText => IsBusy ? DownloadItemViewModel.DescribeState(_progress!) : "";
+
+    public double ProgressRatio => _progress?.Ratio ?? 0;
+
+    public bool IsIndeterminate => _progress is { State: OperationState.Installing, BytesTotal: 0 };
+
+    /// <summary>Release notes link, or why the last attempt failed.</summary>
+    public string HintText => _progress is { State: OperationState.Failed, Error.Length: > 0 }
+        ? Loc.Instance[_progress.Error]
+        : Entry.NotesUrl;
+
+    /// <summary>Takes over the state of this version's download/install operation.</summary>
+    public void Apply(OperationProgress progress)
+    {
+        _progress = progress;
+        OnPropertyChanged(nameof(IsBusy));
+        OnPropertyChanged(nameof(CanInstall));
+        OnPropertyChanged(nameof(ProgressText));
+        OnPropertyChanged(nameof(ProgressRatio));
+        OnPropertyChanged(nameof(IsIndeterminate));
+        OnPropertyChanged(nameof(HintText));
+    }
 
     public string VersionText => Entry.DisplayVersion.Length > 0 ? Entry.DisplayVersion : Entry.CanonicalVersion;
 
@@ -349,7 +449,13 @@ public sealed class ReleaseEntryViewModel : ViewModelBase
 
     public string StageText => Loc.Instance[StageKey];
 
-    public void OnLanguageChanged() => OnPropertyChanged(nameof(StageText));
+    public void OnLanguageChanged()
+    {
+        OnPropertyChanged(nameof(StageText));
+        OnPropertyChanged(nameof(InstallText));
+        OnPropertyChanged(nameof(ProgressText));
+        OnPropertyChanged(nameof(HintText));
+    }
 
     private string StageKey
     {

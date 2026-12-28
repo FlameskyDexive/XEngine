@@ -50,6 +50,10 @@
                       IsVisible="{Binding CanCancel}" Command="{Binding $parent[UserControl].DataContext.CancelCommand}"
                       CommandParameter="{Binding}"
                       Content="{ReflectionBinding [downloads.cancel], Source={x:Static loc:Loc.Instance}}" />
+              <Button Grid.Column="4" Padding="8,3" Margin="4,0" VerticalAlignment="Center"
+                      IsVisible="{Binding CanRemove}" Command="{Binding $parent[UserControl].DataContext.RemoveCommand}"
+                      CommandParameter="{Binding}"
+                      Content="{ReflectionBinding [common.remove], Source={x:Static loc:Loc.Instance}}" />
               <Button Grid.Column="5" Padding="8,3" VerticalAlignment="Center"
                       Command="{Binding $parent[UserControl].DataContext.ShowLogCommand}"
                       CommandParameter="{Binding}"

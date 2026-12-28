@@ -31,18 +31,27 @@ public enum OperationState
 public sealed class OperationProgress
 {
     public string Id { get; init; } = "";
+    public string CanonicalVersion { get; init; } = "";
     public OperationState State { get; init; }
+    /// <summary>Downloaded bytes, or extracted bytes while <see cref="OperationState.Installing"/>.</summary>
     public long BytesDone { get; init; }
     public long BytesTotal { get; init; }
     public double BytesPerSecond { get; init; }
     public string Error { get; init; } = "";
+
+    public double Ratio => BytesTotal > 0 ? Math.Clamp((double)BytesDone / BytesTotal, 0, 1) : 0;
+
+    /// <summary>True from queueing until the engine is installed; closing XHub would interrupt it.</summary>
+    public bool IsActive => State is OperationState.Queued or OperationState.Downloading
+        or OperationState.Completed or OperationState.Installing;
 }
 
 /// <summary>
 /// Download queue (§3.5): max two parallel editors packages, per-op pause/resume/cancel/retry,
 /// streaming to a partial file with HTTP Range resume, ETag/Last-Modified change detection,
 /// SHA-256 verification after completion, and persistence in <c>operations.json</c> so
-/// unfinished work survives restarts. Memory stays flat — the stream never buffers the file.
+/// unfinished work survives restarts. An operation leaves the queue once it is installed or
+/// canceled. Memory stays flat — the stream never buffers the file.
 /// </summary>
 public sealed class DownloadService : IDisposable
 {
@@ -83,19 +92,41 @@ public sealed class DownloadService : IDisposable
 
     public event Action<OperationProgress>? Progress;
 
-    /// <summary>Resumes unfinished operations from operations.json (§5 未完成操作恢复).</summary>
+    /// <summary>
+    /// Loads operations.json and requeues whatever the last run did not finish. "completed" means
+    /// downloaded but not installed yet; a finished install is "done".
+    /// </summary>
     private void LoadUnfinished()
     {
         foreach (DownloadOperation op in _store.Load().Operations)
         {
-            if (op.State is "downloading" or "installing")
+            if (op.State is "done" or "canceled") continue; // kept by earlier XHub versions
+            // The package was deleted (cache cleanup, by hand): offer Install again instead of
+            // silently downloading everything once more.
+            if (op.State is "completed" or "installing" && !File.Exists(op.TempPath)) continue;
+            if (op.State is "downloading" or "completed" or "installing")
                 op.State = "queued"; // process died mid-flight → requeue
             _operations[op.Id] = op;
         }
     }
 
+    /// <summary>
+    /// Restarts the requeued operations (§5 未完成操作恢复). Call once at startup, after the
+    /// <see cref="Progress"/> subscribers are in place — they drive the install step.
+    /// </summary>
+    public void ResumeUnfinished()
+    {
+        foreach (DownloadOperation op in Operations)
+        {
+            if (op.State != "queued") continue;
+            HubLog.Info($"Resuming unfinished install: {op.DisplayVersion}");
+            _ = RunAsync(op);
+        }
+    }
+
     /// <summary>Enqueues a download. Re-enqueueing the same version/url resumes the existing op.</summary>
-    public DownloadOperation Enqueue(string url, long size, string sha256, string canonicalVersion, string displayVersion)
+    public DownloadOperation Enqueue(string url, long size, string sha256, string canonicalVersion, string displayVersion,
+        string replacesInstallationId = "")
     {
         DownloadOperation? existing = null;
         foreach (DownloadOperation candidate in _operations.Values)
@@ -106,6 +137,8 @@ public sealed class DownloadService : IDisposable
                 break;
             }
         }
+        if (existing?.State == "paused")
+            Resume(existing.Id);
         if (existing != null && existing.State is "completed" or "downloading" or "queued" or "paused" or "installing")
             return existing;
 
@@ -125,6 +158,7 @@ public sealed class DownloadService : IDisposable
             BytesTotal = size,
             ExpectedSha256 = sha256,
             TempPath = tempPath,
+            ReplacesInstallationId = replacesInstallationId,
             UpdatedUtc = DateTime.UtcNow,
         };
         _operations[op.Id] = op;
@@ -138,7 +172,7 @@ public sealed class DownloadService : IDisposable
         if (_operations.TryGetValue(id, out DownloadOperation? op) && op.State == "downloading")
         {
             op.State = "paused";
-            _cancellations[id]?.Cancel();
+            CancelRunning(id);
             Persist();
             Emit(op);
         }
@@ -157,10 +191,13 @@ public sealed class DownloadService : IDisposable
 
     public void Cancel(string id)
     {
-        if (!_operations.TryGetValue(id, out DownloadOperation? op)) return;
+        if (!_operations.TryRemove(id, out DownloadOperation? op)) return;
+        // A running download or install has the package open and deletes it once it has stopped.
+        bool running = op.State is "downloading" or "completed" or "installing";
         op.State = "canceled";
-        _cancellations[id]?.Cancel();
-        TryDeletePartial(op);
+        CancelRunning(id);
+        if (!running)
+            TryDeletePartial(op);
         Persist();
         Emit(op);
     }
@@ -176,26 +213,64 @@ public sealed class DownloadService : IDisposable
         _ = RunAsync(op);
     }
 
-    /// <summary>Called by the installer after a successful commit: terminal state + persisted.</summary>
-    public void MarkInstalled(string id)
+    /// <summary>
+    /// Called by the installer when it takes over a downloaded package. The returned token is
+    /// signaled by <see cref="Cancel"/>.
+    /// </summary>
+    public CancellationToken MarkInstalling(string id)
+    {
+        if (!_operations.TryGetValue(id, out DownloadOperation? op)) return CancellationToken.None;
+        op.State = "installing";
+        op.UpdatedUtc = DateTime.UtcNow;
+        Persist();
+        ReportInstallProgress(id, 0, 0);
+        return _cancellations.TryGetValue(id, out CancellationTokenSource? cts) ? cts.Token : CancellationToken.None;
+    }
+
+    /// <summary>Called by the installer while it extracts the package.</summary>
+    public void ReportInstallProgress(string id, long bytesDone, long bytesTotal)
+    {
+        if (_operations.TryGetValue(id, out DownloadOperation? op) && op.State == "installing")
+            Emit(op, bytesDone, bytesTotal);
+    }
+
+    /// <summary>Called by the installer when the install failed. The package stays, so Retry only reinstalls.</summary>
+    public void MarkInstallFailed(string id, string errorKey)
     {
         if (!_operations.TryGetValue(id, out DownloadOperation? op)) return;
+        op.State = "failed";
+        op.Error = errorKey;
+        op.UpdatedUtc = DateTime.UtcNow;
+        Persist();
+        Emit(op);
+    }
+
+    /// <summary>Called by the installer when a canceled install has stopped using the package.</summary>
+    public void DiscardPackage(DownloadOperation op) => TryDeletePartial(op);
+
+    /// <summary>Called by the installer after a successful commit: the operation leaves the queue.</summary>
+    public void MarkInstalled(string id)
+    {
+        if (!_operations.TryRemove(id, out DownloadOperation? op)) return;
+        TryDeletePartial(op);
         op.State = "done";
         op.UpdatedUtc = DateTime.UtcNow;
         Persist();
         Emit(op);
     }
 
+    /// <summary>Drops an operation that is not running, together with its package.</summary>
     public void Remove(string id)
     {
-        if (!_operations.TryGetValue(id, out DownloadOperation? op)) return;
-        _cancellations[id]?.Cancel();
-        if (op.State is "queued" or "paused" or "failed" or "canceled" or "done")
-        {
-            TryDeletePartial(op);
-            _operations.TryRemove(id, out _);
-            Persist();
-        }
+        if (_operations.TryGetValue(id, out DownloadOperation? op) && op.State is "queued" or "paused" or "failed")
+            Cancel(id);
+    }
+
+    /// <summary>Operations restored from disk have no token source until they run again.</summary>
+    private void CancelRunning(string id)
+    {
+        if (_cancellations.TryGetValue(id, out CancellationTokenSource? cts))
+            cts.Cancel();
     }
 
     private async Task RunAsync(DownloadOperation op)
@@ -206,9 +281,11 @@ public sealed class DownloadService : IDisposable
             if (op.State != "queued") return;
             await DownloadAsync(op);
         }
-        catch (OperationCanceledException)
+        catch (Exception) when (op.State is "paused" or "canceled")
         {
-            // pause/cancel — state already set by the caller
+            // state already set by the caller
+            if (op.State == "canceled")
+                TryDeletePartial(op);
         }
         catch (Exception ex)
         {
@@ -235,8 +312,36 @@ public sealed class DownloadService : IDisposable
         var cts = new CancellationTokenSource();
         _cancellations[op.Id] = cts;
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, op.Url);
+        // A package whose install was interrupted or failed is already complete on disk. Requesting
+        // a range past its end would get HTTP 416 and throw the whole download away.
         long resumeFrom = File.Exists(op.TempPath) ? new FileInfo(op.TempPath).Length : 0;
+        op.BytesDone = resumeFrom;
+        if (op.BytesTotal <= 0 || resumeFrom < op.BytesTotal)
+            await FetchAsync(op, resumeFrom, cts);
+
+        // Completed download → verify.
+        op.UpdatedUtc = DateTime.UtcNow;
+        string actual = await ComputeSha256Async(op.TempPath, cts.Token);
+        if (op.ExpectedSha256.Length > 0 &&
+            !string.Equals(actual, op.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
+        {
+            TryDeletePartial(op); // hash failure: refuse to keep the corrupt payload
+            op.State = "failed";
+            op.Error = "download.error.hashMismatch";
+            Persist();
+            Emit(op);
+            HubLog.Warning($"Hash mismatch for {op.DisplayVersion}: {actual} != {op.ExpectedSha256}");
+            return;
+        }
+        cts.Token.ThrowIfCancellationRequested();
+        op.State = "completed";
+        Persist();
+        Emit(op);
+    }
+
+    private async Task FetchAsync(DownloadOperation op, long resumeFrom, CancellationTokenSource cts)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, op.Url);
         if (resumeFrom > 0)
             request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(resumeFrom, null);
 
@@ -268,7 +373,6 @@ public sealed class DownloadService : IDisposable
             op.BytesTotal = response.Content.Headers.ContentLength ?? 0;
 
         await using Stream source = await response.Content.ReadAsStreamAsync(cts.Token);
-        string actual;
         // The write stream holds FileShare.None, so it is disposed before the hash pass reads.
         await using (var target = new FileStream(op.TempPath,
             resumeFrom > 0 ? FileMode.Append : FileMode.Create,
@@ -298,24 +402,6 @@ public sealed class DownloadService : IDisposable
                     throw new OperationCanceledException();
             }
         }
-
-        // Completed download → verify.
-        op.UpdatedUtc = DateTime.UtcNow;
-        actual = await ComputeSha256Async(op.TempPath, cts.Token);
-        if (op.ExpectedSha256.Length > 0 &&
-            !string.Equals(actual, op.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
-        {
-            TryDeletePartial(op); // hash failure: refuse to keep the corrupt payload
-            op.State = "failed";
-            op.Error = "download.error.hashMismatch";
-            Persist();
-            Emit(op);
-            HubLog.Warning($"Hash mismatch for {op.DisplayVersion}: {actual} != {op.ExpectedSha256}");
-            return;
-        }
-        op.State = "completed";
-        Persist();
-        Emit(op);
     }
 
     private static async Task<string> ComputeSha256Async(string path, CancellationToken ct)
@@ -332,13 +418,16 @@ public sealed class DownloadService : IDisposable
         catch (Exception ex) { HubLog.Warning($"Partial delete failed: {ex.Message}"); }
     }
 
-    private void Emit(DownloadOperation op, double rate = 0) =>
+    private void Emit(DownloadOperation op, double rate = 0) => Emit(op, op.BytesDone, op.BytesTotal, rate);
+
+    private void Emit(DownloadOperation op, long bytesDone, long bytesTotal, double rate = 0) =>
         Progress?.Invoke(new OperationProgress
         {
             Id = op.Id,
+            CanonicalVersion = op.CanonicalVersion,
             State = MapState(op.State),
-            BytesDone = op.BytesDone,
-            BytesTotal = op.BytesTotal,
+            BytesDone = bytesDone,
+            BytesTotal = bytesTotal,
             BytesPerSecond = rate,
             Error = op.Error,
         });

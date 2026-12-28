@@ -76,11 +76,14 @@ public sealed class InstallationLibrary
         }
     }
 
-    /// <summary>Registers a root (or exe path) — probes it, dedupes by path. Null when unusable.</summary>
+    /// <summary>
+    /// Registers a root (or exe path) — probes it, dedupes by path. Null when unusable, which
+    /// includes the temporary folder of an install and editors with missing files.
+    /// </summary>
     public InstallationRecord? Add(string root, string source = "manual", bool managedByHub = false)
     {
         InstallationInspector.ProbeResult probe = InstallationInspector.Probe(root);
-        if (!probe.Found) return null;
+        if (!probe.Found || InstallService.GetStagingRoot(root) != null) return null;
 
         string normalized = ProjectPath.Normalize(root).RootPath;
         InstallationRecord? existing = FindByPath(normalized);
@@ -92,6 +95,9 @@ public sealed class InstallationLibrary
             return existing;
         }
 
+        HubProtocol.HubInfo? info = HubProtocol.ProbeEditor(probe.EditorExePath, out bool cannotStart);
+        if (cannotStart) return null;
+
         var record = new InstallationRecord
         {
             Path = normalized,
@@ -102,7 +108,7 @@ public sealed class InstallationLibrary
             Architecture = probe.Architecture,
             Source = source,
             ManagedByHub = managedByHub,
-            HubProtocolVersion = HubProtocol.ProbeEditor(probe.EditorExePath)?.ProtocolVersion ?? 0,
+            HubProtocolVersion = info?.ProtocolVersion ?? 0,
         };
         Register(record);
         return record;
@@ -145,6 +151,26 @@ public sealed class InstallationLibrary
         Save();
         Changed?.Invoke();
         return record;
+    }
+
+    /// <summary>
+    /// Points <paramref name="existing"/> at a fresh install. The id stays, so the default version
+    /// and the projects pinned to it keep working.
+    /// </summary>
+    public void Replace(InstallationRecord existing, InstallationRecord fresh)
+    {
+        existing.Path = fresh.Path;
+        existing.EditorExePath = fresh.EditorExePath;
+        existing.VersionDisplay = fresh.VersionDisplay;
+        existing.CanonicalVersion = fresh.CanonicalVersion;
+        existing.Channel = fresh.Channel;
+        existing.Architecture = fresh.Architecture;
+        existing.Source = fresh.Source;
+        existing.ManagedByHub = fresh.ManagedByHub;
+        existing.HubProtocolVersion = fresh.HubProtocolVersion;
+        existing.IsBroken = false;
+        Save();
+        Changed?.Invoke();
     }
 
     private void Register(InstallationRecord record)
@@ -191,7 +217,9 @@ public sealed class InstallationLibrary
 
     private static void ApplyProbe(InstallationRecord record, InstallationInspector.ProbeResult probe)
     {
-        record.IsBroken = !probe.Found;
+        // Capability probe (§4.3): --hub-info decides hub sessions vs legacy compat mode.
+        record.HubProtocolVersion = HubProtocol.ProbeEditor(probe.EditorExePath, out bool cannotStart)?.ProtocolVersion ?? 0;
+        record.IsBroken = !probe.Found || cannotStart;
         record.LastProbedUtc = DateTime.UtcNow;
         if (probe.Found)
         {
@@ -206,11 +234,12 @@ public sealed class InstallationLibrary
                 record.Channel = probe.Channel;
             }
         }
-        // Capability probe (§4.3): --hub-info decides hub sessions vs legacy compat mode.
-        record.HubProtocolVersion = HubProtocol.ProbeEditor(record.EditorExePath)?.ProtocolVersion ?? 0;
     }
 
-    /// <summary>Scans the well-known roots (§3.3 discovery) and registers anything new.</summary>
+    /// <summary>
+    /// Scans the well-known roots and the folder XHub installs into (§3.3 discovery) and registers
+    /// anything new.
+    /// </summary>
     public int Rescan()
     {
         int added = 0;
@@ -218,6 +247,12 @@ public sealed class InstallationLibrary
         {
             if (FindByPath(ProjectPath.Normalize(root).RootPath) != null) continue;
             if (Add(root, source: "installer") != null) added++;
+        }
+        foreach ((string root, string exe, bool installedByHub) in InstallationInspector.DiscoverEditorsRoot())
+        {
+            // Compare the executable: Locate may have registered the subfolder that contains it.
+            if (_data.Installations.Exists(r => ProjectPath.SamePath(r.EditorExePath, exe))) continue;
+            if (Add(root, installedByHub ? "hub" : "manual", installedByHub) != null) added++;
         }
         if (added > 0)
             HubLog.Info($"Discovered {added} editor installation(s).");

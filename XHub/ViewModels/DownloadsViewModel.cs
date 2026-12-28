@@ -31,6 +31,9 @@ public partial class DownloadItemViewModel : ViewModelBase
     public bool CanRemove { get; private set; }
     public bool IsFailed { get; private set; }
 
+    /// <summary>True until the engine is installed; closing XHub would interrupt it.</summary>
+    public bool IsActive { get; private set; }
+
     /// <summary>Recent log lines surfaced by the 日志详情 flyout (§3.5).</summary>
     public Queue<string> LogLines { get; } = new();
 
@@ -40,23 +43,35 @@ public partial class DownloadItemViewModel : ViewModelBase
         Title = title;
     }
 
-    public void Apply(OperationProgress progress)
+    /// <summary>
+    /// State plus percentage, e.g. "安装中 45%"; <paramref name="withSteps"/> also says that the
+    /// download is already finished.
+    /// </summary>
+    internal static string DescribeState(OperationProgress progress, bool withSteps = false)
     {
-        StateText = Loc.Instance[progress.State switch
+        string state = Loc.Instance[progress.State switch
         {
             OperationState.Downloading => "downloads.state.downloading",
             OperationState.Paused => "downloads.state.paused",
             OperationState.Completed => "downloads.state.completed",
             OperationState.Failed => "downloads.state.failed",
             OperationState.Canceled => "downloads.state.canceled",
-            OperationState.Installing => "downloads.state.installing",
+            OperationState.Installing => withSteps ? "downloads.state.downloadedInstalling" : "downloads.state.installing",
             OperationState.Done => "downloads.state.done",
             _ => "downloads.state.queued",
         }];
-        IsIndeterminate = progress.State == OperationState.Installing;
-        ProgressRatio = progress.BytesTotal > 0 && !IsIndeterminate
-            ? Math.Clamp((double)progress.BytesDone / progress.BytesTotal, 0, 1)
-            : 0;
+        return progress.State is OperationState.Downloading or OperationState.Installing && progress.BytesTotal > 0
+            ? $"{state} {(int)(progress.Ratio * 100)}%"
+            : state;
+    }
+
+    public void Apply(OperationProgress progress)
+    {
+        StateText = DescribeState(progress, withSteps: true);
+        IsActive = progress.IsActive;
+        // Until extraction reports its first amount there is nothing to measure.
+        IsIndeterminate = progress.State == OperationState.Installing && progress.BytesTotal == 0;
+        ProgressRatio = progress.Ratio;
         ProgressText = progress.BytesTotal > 0
             ? $"{FormatBytes(progress.BytesDone)} / {FormatBytes(progress.BytesTotal)}"
             : FormatBytes(progress.BytesDone);
@@ -66,9 +81,10 @@ public partial class DownloadItemViewModel : ViewModelBase
 
         CanPause = progress.State == OperationState.Downloading;
         CanResume = progress.State == OperationState.Paused;
-        CanCancel = progress.State is OperationState.Queued or OperationState.Downloading or OperationState.Installing;
+        CanCancel = progress.State is OperationState.Queued or OperationState.Downloading
+            or OperationState.Paused or OperationState.Installing;
         CanRetry = progress.State == OperationState.Failed;
-        CanRemove = progress.State is OperationState.Completed or OperationState.Failed or OperationState.Canceled or OperationState.Done;
+        CanRemove = progress.State == OperationState.Failed;
 
         OnPropertyChanged(nameof(StateText));
         OnPropertyChanged(nameof(ProgressText));
@@ -160,6 +176,12 @@ public partial class DownloadsViewModel : ViewModelBase
     {
         void Run()
         {
+            // Nothing left to do or to watch: the engine is in the installed list, or gone.
+            if (progress.State is OperationState.Done or OperationState.Canceled)
+            {
+                if (_rows.Remove(progress.Id)) RebuildVisible();
+                return;
+            }
             DownloadItemViewModel row = GetOrCreate(progress.Id, TitleFor(progress));
             row.AppendLog($"{row.StateText} {row.ProgressText}");
             row.Apply(progress);
