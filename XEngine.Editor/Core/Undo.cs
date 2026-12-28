@@ -542,7 +542,7 @@ public static partial class Undo
         var serialized = Serializer.Serialize(typeof(object), go);
         var goId = go.Identifier;
         var parentId = go.Parent?.Identifier ?? Guid.Empty;
-        var siblingIndex = go.Parent != null ? go.Parent.Children.IndexOf(go) : -1;
+        var siblingIndex = go.Parent != null ? go.Parent.Children.IndexOf(go) : go.Scene?.GetRootIndex(go) ?? -1;
 
         return new ActionRecord(
             undo: () =>
@@ -565,25 +565,34 @@ public static partial class Undo
                 var scene = Scene.Current;
                 if (scene == null) return;
 
-                var restored = Serializer.Deserialize<GameObject>(serialized);
-                if (restored == null) return;
-                RestoreIdentifiers(restored, serialized);
-
-                scene.Add(restored);
-                if (parentId != Guid.Empty)
-                {
-                    var parent = FindGameObjectByIdentifier(scene, parentId);
-                    if (parent != null)
-                    {
-                        restored.SetParent(parent);
-                        if (siblingIndex >= 0 && siblingIndex < parent.Children.Count)
-                            restored.SetSiblingIndex(siblingIndex);
-                    }
-                }
+                if (Recreate(scene, serialized, parentId, siblingIndex) is not { } restored) return;
 
                 Selection.Select(restored);
                 EditorSceneManager.MarkDirty();
             });
+    }
+
+    /// <summary>Recreate a serialized object under its parent, between its former siblings.</summary>
+    private static GameObject? Recreate(Scene scene, EchoObject serialized, Guid parentId, int siblingIndex)
+    {
+        var restored = GameObject.DeserializePreservingIdentifiers(serialized);
+        if (restored == null) return null;
+        RestoreIdentifiers(restored, serialized);
+        scene.Add(restored);
+
+        var parent = parentId != Guid.Empty ? FindGameObjectByIdentifier(scene, parentId) : null;
+        if (parent != null)
+        {
+            // The serialized transform is local. Keeping the world position would shift the object by the parent's transform.
+            restored.SetParent(parent, worldPositionStays: false);
+            if (siblingIndex >= 0 && siblingIndex < parent.Children.Count)
+                restored.SetSiblingIndex(siblingIndex);
+        }
+        else if (parentId == Guid.Empty && siblingIndex >= 0)
+            scene.SetRootIndex(restored, siblingIndex);
+
+        RelinkSceneReferences(scene);
+        return restored;
     }
 
     /// <summary>
@@ -598,7 +607,7 @@ public static partial class Undo
         // Serialize the entire GO tree before destruction
         var serialized = Serializer.Serialize(typeof(object), go);
         var parentId = go.Parent?.Identifier ?? Guid.Empty;
-        var siblingIndex = go.Parent != null ? go.Parent.Children.IndexOf(go) : -1;
+        var siblingIndex = go.Parent != null ? go.Parent.Children.IndexOf(go) : go.Scene?.GetRootIndex(go) ?? -1;
         var goId = go.Identifier;
 
         RegisterAction(description,
@@ -607,21 +616,7 @@ public static partial class Undo
                 var scene = Scene.Current;
                 if (scene == null) return;
 
-                var restored = Serializer.Deserialize<GameObject>(serialized);
-                if (restored == null) return;
-                RestoreIdentifiers(restored, serialized);
-
-                scene.Add(restored);
-                if (parentId != Guid.Empty)
-                {
-                    var parent = FindGameObjectByIdentifier(scene, parentId);
-                    if (parent != null)
-                    {
-                        restored.SetParent(parent);
-                        if (siblingIndex >= 0 && siblingIndex < parent.Children.Count)
-                            restored.SetSiblingIndex(siblingIndex);
-                    }
-                }
+                if (Recreate(scene, serialized, parentId, siblingIndex) is not { } restored) return;
 
                 Selection.Select(restored);
                 EditorSceneManager.MarkDirty();
