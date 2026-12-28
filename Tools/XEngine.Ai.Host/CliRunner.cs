@@ -54,6 +54,10 @@ internal static class CliRunner
             HostCommand.HarnessPackEnable => HarnessCli.PackEnable(args, services),
             HostCommand.HarnessPackDisable => HarnessCli.PackDisable(args, services),
             HostCommand.CliManage => HarnessCli.RunCliManagement(args),
+            HostCommand.UnityScan or HostCommand.UnityMapPackages or HostCommand.UnityAuditCode
+                or HostCommand.UnityInspect or HostCommand.UnityMigrateSettings
+                or HostCommand.UnityConvertPipeline or HostCommand.UnityImportRaw
+                => await UnityMigration.UnityMigrationCli.InvokeAsync(command, args, services).ConfigureAwait(false),
             HostCommand.ThreeAuthoring => ThreeAuthoringCli.Run(args, services),
             HostCommand.ProjectRoots => AiTools.ListWorkspace(
                 services.GetRequiredService<ProjectDescriptor>().ProjectRoot,

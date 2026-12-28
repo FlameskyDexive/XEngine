@@ -123,6 +123,76 @@ internal sealed class HostToolDispatcher : WorkflowToolDispatcher
                     RequireString(arguments, "packId"),
                     GetBool(arguments, "dryRun", false));
 
+            case "unity_scan":
+                return UnityMigration.UnityProjectScanner.Scan(
+                    RequireString(arguments, "unityProjectPath"),
+                    project.ProjectRoot,
+                    GetBool(arguments, "writePlan", true));
+
+            case "unity_map_packages":
+                return UnityMigration.UnityProjectScanner.MapPackages(
+                    RequireString(arguments, "unityProjectPath"),
+                    _services,
+                    project.ProjectRoot,
+                    GetBool(arguments, "apply", false),
+                    GetString(arguments, "sourceMode") ?? "auto",
+                    GetBool(arguments, "dryRun", false));
+
+            case "unity_audit_code":
+            {
+                string? outPath = GetString(arguments, "outputPath");
+                if (!string.IsNullOrWhiteSpace(outPath) && !Path.IsPathRooted(outPath))
+                    outPath = Path.Combine(project.ProjectRoot, outPath);
+                return UnityMigration.UnityCodeAuditor.Audit(
+                    RequireString(arguments, "unityProjectPath"),
+                    GetString(arguments, "include"),
+                    GetString(arguments, "exclude"),
+                    outPath);
+            }
+
+            case "unity_inspect":
+                return UnityMigration.UnityProjectScanner.InspectYaml(
+                    RequireString(arguments, "filePath"),
+                    GetNullableInt(arguments, "classId"),
+                    GetInt(arguments, "maxDocs", 200));
+
+            case "unity_migrate_settings":
+                return await UnityMigration.UnitySettingsMigrator.MigrateAsync(
+                    RequireString(arguments, "unityProjectPath"),
+                    project,
+                    _services.GetRequiredService<ProjectSettingsService>(),
+                    GetString(arguments, "sections"),
+                    XEngine.Data.Provenance.ChangeProvenance.ForTool("workflow.unity-migrate-settings",
+                        GetString(arguments, "intent"), GetString(arguments, "idempotencyKey") ?? "wf-unity-settings"),
+                    GetBool(arguments, "dryRun", false),
+                    cancellationToken);
+
+            case "unity_convert_pipeline":
+                return await UnityMigration.UnityPipelineConverter.ConvertAsync(
+                    RequireString(arguments, "unityProjectPath"),
+                    project,
+                    _services.GetRequiredService<ProjectSettingsService>(),
+                    GetString(arguments, "destinationFolder") ?? "Assets/Settings/Pipeline",
+                    XEngine.Data.Provenance.ChangeProvenance.ForTool("workflow.unity-convert-pipeline",
+                        GetString(arguments, "intent"), GetString(arguments, "idempotencyKey") ?? "wf-unity-pipeline"),
+                    GetBool(arguments, "dryRun", false),
+                    cancellationToken);
+
+            case "unity_import_raw":
+                return await UnityMigration.UnityRawAssetImporter.ImportRawAsync(
+                    RequireString(arguments, "unityProjectPath"),
+                    project,
+                    _services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+                    GetString(arguments, "destinationRoot") ?? "Assets/Migrated",
+                    GetString(arguments, "include"),
+                    GetString(arguments, "exclude"),
+                    GetString(arguments, "pathMap"),
+                    GetBool(arguments, "overwrite", true),
+                    XEngine.Data.Provenance.ChangeProvenance.ForTool("workflow.unity-import-raw",
+                        GetString(arguments, "intent"), GetString(arguments, "idempotencyKey") ?? "wf-unity-raw"),
+                    GetBool(arguments, "dryRun", false),
+                    cancellationToken);
+
             case "build_project":
                 return await BuildRunner.BuildAsync(
                     RequireString(arguments, "editorExe"),

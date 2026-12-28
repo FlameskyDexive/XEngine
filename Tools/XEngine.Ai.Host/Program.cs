@@ -50,6 +50,11 @@ internal static class Program
                 JsonOutput.Write(HarnessCli.RunCliManagement(args));
                 return ProtocolConstants.ExitCodes.Success;
             }
+            if (UnityMigration.UnityMigrationCli.TryRunStandalone(command.Value, args, out object? standaloneResult))
+            {
+                JsonOutput.Write(standaloneResult!);
+                return ProtocolConstants.ExitCodes.Success;
+            }
             if (command == HostCommand.EditorCli)
             {
                 deadline.CancelAfter(TimeSpan.FromSeconds(settings.Timeout));

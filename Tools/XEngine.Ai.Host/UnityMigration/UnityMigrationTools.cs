@@ -1,0 +1,127 @@
+using System;
+using System.ComponentModel;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Server;
+using XEngine.Ai.Protocol;
+
+namespace XEngine.Ai.Host.UnityMigration;
+
+/// <summary>
+/// Game-development MCP tools for Unity-to-XEngine project conversion. Registered in BOTH user and
+/// engine-dev editions (no EngineDev restriction) so developers who only installed the Editor can
+/// convert Unity projects directly via MCP or CLI.
+/// </summary>
+[McpServerToolType]
+public static class UnityMigrationTools
+{
+    [McpServerTool(Name = "unity_scan", UseStructuredContent = true)]
+    [Description("Read-only audit of an opened Unity project: version, render pipeline (Built-in/URP/HDRP), asset inventory, Unity-to-XEngine package recommendations, custom shader catalog, legacy FBX detection, middleware detection, and optional migration plan generation (.xengine/migration/plan.json).")]
+    public static UnityScanResult Scan(
+        IServiceProvider services,
+        [Description("Path to the opened source Unity project root (folder containing Assets/). Read-only.")] string unityProjectPath,
+        [Description("If true, write .xengine/migration/plan.json and shader-map.draft.json in the current XEngine project. Default true.")] bool writePlan = true)
+    {
+        string? targetRoot = services.GetService<ProjectDescriptor>()?.ProjectRoot;
+        return UnityProjectScanner.Scan(unityProjectPath, targetRoot, writePlan);
+    }
+
+    [McpServerTool(Name = "unity_map_packages", UseStructuredContent = true)]
+    [Description("Map a Unity project's Packages/manifest.json and Assets/ middleware (UGUI->XGUI, Cinemachine->CameraRig, InputSystem, ProBuilder->GeometryBuilder, MagicaCloth->BoneCloth, 2D, Spine, FairyGUI, Navigation, Timeline, Terrain, PostProcessing, VFX) to XEngine packages. Pass apply=true to update Packages/manifest.json.")]
+    public static UnityPackageMapResult MapPackages(
+        IServiceProvider services,
+        [Description("Path to the opened source Unity project root.")] string unityProjectPath,
+        [Description("If true, add mapped com.xengine.* packages to the target project's Packages/manifest.json. Default false.")] bool apply = false,
+        [Description("Specifier mode for added packages: auto | embed | local. Default 'auto'.")] string sourceMode = "auto",
+        [Description("Preview without writing Packages/manifest.json. Default false.")] bool dryRun = false)
+    {
+        string? targetRoot = services.GetService<ProjectDescriptor>()?.ProjectRoot;
+        return UnityProjectScanner.MapPackages(unityProjectPath, services, targetRoot, apply, sourceMode, dryRun);
+    }
+
+    [McpServerTool(Name = "unity_audit_code", UseStructuredContent = true)]
+    [Description("Static audit of a Unity project's C# scripts and shaders: classifies migration effort, flags coroutines for XTask conversion, maps namespaces to XEngine equivalents, and outputs a prioritized porting queue.")]
+    public static UnityCodeAuditResult AuditCode(
+        IServiceProvider services,
+        [Description("Path to the opened source Unity project root.")] string unityProjectPath,
+        [Description("Optional comma-separated include globs relative to Unity Assets/.")] string? include = null,
+        [Description("Optional comma-separated exclude globs relative to Unity Assets/.")] string? exclude = null,
+        [Description("Optional JSON output path (e.g. .xengine/migration/code-audit.json).")] string? outputPath = null)
+    {
+        string? resolvedOut = outputPath;
+        if (!string.IsNullOrWhiteSpace(outputPath) && !Path.IsPathRooted(outputPath))
+        {
+            string? targetRoot = services.GetService<ProjectDescriptor>()?.ProjectRoot;
+            if (targetRoot is not null) resolvedOut = Path.Combine(targetRoot, outputPath);
+        }
+        return UnityCodeAuditor.Audit(unityProjectPath, include, exclude, resolvedOut);
+    }
+
+    [McpServerTool(Name = "unity_inspect", UseStructuredContent = true)]
+    [Description("Inspect any Unity YAML serialized file (.prefab, .unity, .mat, .controller, .anim, .asset, .meta) as structured JSON: document class IDs, names, top keys, and referenced Unity GUIDs.")]
+    public static UnityYamlInspectResult InspectYaml(
+        [Description("Absolute path to the Unity YAML file to inspect.")] string filePath,
+        [Description("Optional Unity ClassID filter (e.g. 1=GameObject, 21=Material, 114=MonoBehaviour, 198=ParticleSystem).")] int? classId = null,
+        [Description("Max documents to return (1-2000). Default 200.")] int maxDocs = 200)
+        => UnityProjectScanner.InspectYaml(filePath, classId, maxDocs);
+
+    [McpServerTool(Name = "unity_migrate_settings", UseStructuredContent = true)]
+    [Description("Migrate Unity ProjectSettings/*.asset (tags/layers, physics gravity & collision matrix, time, build scenes, player metadata) into native XEngine ProjectSettings/*.yaml files.")]
+    public static Task<UnitySettingsMigrationResult> MigrateSettings(
+        IServiceProvider services,
+        [Description("Path to the opened source Unity project root.")] string unityProjectPath,
+        [Description("Comma-separated sections to migrate: tags,physics,time,build,player (default all).")] string? sections = null,
+        [Description("Stable idempotency key.")] string idempotencyKey = "unity-migrate-settings",
+        [Description("Intent description for the journal.")] string? intent = null,
+        [Description("Preview without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => UnitySettingsMigrator.MigrateAsync(
+            unityProjectPath,
+            services.GetRequiredService<ProjectDescriptor>(),
+            services.GetRequiredService<ProjectSettingsService>(),
+            sections,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.unity-migrate-settings", intent, idempotencyKey),
+            dryRun,
+            cancellationToken);
+
+    [McpServerTool(Name = "unity_convert_pipeline", UseStructuredContent = true)]
+    [Description("Convert Unity URP or Built-in render pipeline assets, renderer data, quality shadow/AA settings, and VolumeProfiles into native XEngine Standard Render Pipeline assets (.pipeline, .renderer, .volumeprofile) and bind them in ProjectSettings/Graphics.yaml.")]
+    public static Task<UnityPipelineConversionResult> ConvertPipeline(
+        IServiceProvider services,
+        [Description("Path to the opened source Unity project root.")] string unityProjectPath,
+        [Description("Destination folder for generated .pipeline/.renderer assets. Default 'Assets/Settings/Pipeline'.")] string destinationFolder = "Assets/Settings/Pipeline",
+        [Description("Stable idempotency key.")] string idempotencyKey = "unity-convert-pipeline",
+        [Description("Intent description for the journal.")] string? intent = null,
+        [Description("Preview without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => UnityPipelineConverter.ConvertAsync(
+            unityProjectPath,
+            services.GetRequiredService<ProjectDescriptor>(),
+            services.GetRequiredService<ProjectSettingsService>(),
+            destinationFolder,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.unity-convert-pipeline", intent, idempotencyKey),
+            dryRun,
+            cancellationToken);
+
+    [McpServerTool(Name = "unity_import_raw", UseStructuredContent = true)]
+    [Description("Batch import raw assets (models, textures, audio, fonts, .inputactions, Spine, raw data) from an opened Unity project using XEngine's standard GUID strategy, aligning TextureImporter (including 2D Sprite slices) and ModelImporter (unitScale, animationType, clipAnimations events) settings, and writing .xengine/migration/unity-guid-map.json and unity-anim-events.json.")]
+    public static Task<UnityRawImportResult> ImportRaw(
+        IServiceProvider services,
+        [Description("Path to the opened source Unity project root.")] string unityProjectPath,
+        [Description("Destination root inside the XEngine project. Default 'Assets/Migrated'.")] string destinationRoot = "Assets/Migrated",
+        [Description("Optional comma-separated include globs relative to Unity Assets/.")] string? include = null,
+        [Description("Optional comma-separated exclude globs relative to Unity Assets/.")] string? exclude = null,
+        [Description("Optional JSON object (or @file) mapping source folder prefixes to destination prefixes.")] string? pathMap = null,
+        [Description("Overwrite existing raw assets (preserves existing .meta GUID). Default true.")] bool overwrite = true,
+        [Description("Stable idempotency key.")] string idempotencyKey = "unity-import-raw",
+        [Description("Intent description for the journal.")] string? intent = null,
+        [Description("Preview without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => UnityRawAssetImporter.ImportRawAsync(
+            unityProjectPath,
+            services.GetRequiredService<ProjectDescriptor>(),
+            services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+            destinationRoot, include, exclude, pathMap, overwrite,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.unity-import-raw", intent, idempotencyKey),
+            dryRun,
+            cancellationToken);
+}

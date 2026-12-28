@@ -115,6 +115,13 @@
     <!-- PSD parser (vendored MIT Paint.NET plugin, ported to pure BCL). Backs the offline
          psd_* tools; the 2d.psdimporter package compiles the same sources editor-side. -->
     <Compile Include="..\..\Packages\com.xengine.2d.psdimporter\Editor\PsdPlugin\**\*.cs" Link="PsdPlugin\%(RecursiveDir)%(Filename)%(Extension)" />
+    <!-- Pure-BCL Unity YAML readers (zero XEngine.Runtime dependency). Shared between the
+         unityimporter package and the offline unity_* migration commands. -->
+    <Compile Include="..\..\Packages\com.xengine.unityimporter\Editor\UnityYaml.cs" Link="UnityYaml\UnityYaml.cs" />
+    <Compile Include="..\..\Packages\com.xengine.unityimporter\Editor\UnityAssetSniffer.cs" Link="UnityYaml\UnityAssetSniffer.cs" />
+    <Compile Include="..\..\Packages\com.xengine.unityimporter\Editor\UnityAssetResolver.cs" Link="UnityYaml\UnityAssetResolver.cs" />
+    <Compile Include="..\..\Packages\com.xengine.unityimporter\Editor\UnityPrefabReader.cs" Link="UnityYaml\UnityPrefabReader.cs" />
+    <Compile Include="..\..\Packages\com.xengine.unityimporter\Editor\UnityParticleReader.cs" Link="UnityYaml\UnityParticleReader.cs" />
   </ItemGroup>
 
   <!-- Keep the apphost's embedded xengine-cli.dll path and existing launchers compatible. -->
