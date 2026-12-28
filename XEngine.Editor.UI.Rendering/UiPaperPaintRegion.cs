@@ -79,8 +79,10 @@ public sealed class UiPaperPaintRegion : IDisposable
             throw new InvalidOperationException("Shared font paint transaction was disabled.");
         _canvas?.SynchronizeFontFallbacks(host);
         var context = host.GetLayerContext();
-        int width = checked((int)(host.Width * host.FramebufferScale));
-        int height = checked((int)(host.Height * host.FramebufferScale));
+        // Rounded: size / scale * scale can land just below the size it started from (1963 px at 175%),
+        // and a layer one pixel short of the framebuffer is rejected when it renders.
+        int width = checked((int)MathF.Round(host.Width * host.FramebufferScale));
+        int height = checked((int)MathF.Round(host.Height * host.FramebufferScale));
         if (_marker == null || _capturedRevision != _revision || !_context.Equals(context)
             || !_rect.Equals(rect) || _width != width || _height != height || _island.NeedsRecapture)
         {
