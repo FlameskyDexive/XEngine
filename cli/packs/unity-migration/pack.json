@@ -1,0 +1,22 @@
+{
+  "id": "unity-migration",
+  "name": "Unity Project Migration",
+  "version": "1.0.0",
+  "description": "Game-development workflow pack for converting an opened Unity project into a 100% native XEngine project (settings, Standard Render Pipeline, packages, materials, animations, UGUI to XGUI, Cinemachine to Camera Rig, prefabs, scenes, scripts, and verification).",
+  "category": "migration",
+  "workflows": [
+    "unity-migrate-audit",
+    "unity-migrate-assets",
+    "unity-migrate-verify"
+  ],
+  "skills": [
+    "migrate-unity-project",
+    "migrate-unity-audit",
+    "migrate-unity-rendering",
+    "migrate-unity-assets",
+    "migrate-unity-ui",
+    "migrate-unity-scenes",
+    "migrate-unity-scripts",
+    "migrate-unity-verify"
+  ]
+}

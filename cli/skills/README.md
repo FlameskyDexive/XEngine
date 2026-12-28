@@ -103,7 +103,15 @@ prompt templates):
 - **build/run/test**: `build_project`, `run_headless`, `run_tests` (**engine-dev only**, xUnit via
   `dotnet test`); editor CLI `XEngine.Editor --refresh-assets --project <root>` (headless import → `Library/cache`)
 - **harness**: `xengine-cli harness-install / harness-status / harness-upgrade` (seed the agent
-  scaffolding — `.mcp.json` / `AGENTS.md` / skills — into a game project; both editions)
+  scaffolding — `.mcp.json` / `AGENTS.md` / skills — into a game project; both editions),
+  `xengine harness pack list|enable|disable` (mount/unmount optional game-dev Workflow Packs),
+  `xengine cli install|status|uninstall` (register stable per-user `xengine` PATH shim)
+- **unity-migration** (offline, user + engine-dev): `unity_scan`, `unity_map_packages`,
+  `unity_audit_code`, `unity_inspect`, `unity_migrate_settings`, `unity_convert_pipeline`,
+  `unity_import_raw`, `unity_convert_materials`, `unity_convert_clips`, `unity_convert_controllers`,
+  `unity_convert_prefabs`, `unity_convert_scenes`, `unity_rebind_scripts`, `unity_verify`
+  (bundled with 3 declarative DAGs and 8 modular skills inside the optional `unity-migration`
+  Workflow Pack at [`cli/packs/unity-migration/`](../packs/unity-migration/pack.json))
 - **game** (offline): `game_init`, `game_inspect`, `game_assemble`, `game_verify`, `game_capture`, `game_package`
 - **workflow**: `workflow_list`, `workflow_run`
 - **prompts**: `diagnose_build_failure`, `edit_scene_safely`, `import_and_reference_asset`, `trace_history`, `edit_pipeline_safely`, `compile_shadergraph`, `compile_vfxgraph`, `author_animator_controller`, `debug_animation_state`

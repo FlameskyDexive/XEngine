@@ -57,3 +57,28 @@ inside the bundle.
 Edit `Tools/XEngine.Ai.Harness/Templates/skills.manifest` (one skill dir name per line). Skills
 live in [`cli/skills/`](../skills/); `HarnessInstallTests.ManifestSkills_AllExistInTheEngineRepo`
 fails when the manifest drifts from what exists.
+
+## Optional Workflow Packs (游戏开发按需工作流包)
+
+Large domain-specific game-development workflows (e.g. `unity-migration`) live under
+[`cli/packs/<pack-id>/`](../packs/) and are listed in
+`Tools/XEngine.Ai.Harness/Templates/packs.manifest`. Release packaging stages them into
+`<install>/harness/packs/<pack-id>/`.
+
+- Blank projects stay clean; developers enable a pack on demand via
+  `xengine harness pack enable <id>` (or Editor `AI/MCP -> Enable Workflow Pack` / MCP
+  `harness_pack_enable`), and remove it cleanly with `xengine harness pack disable <id>`.
+- Three-tier discovery precedence: `.xengine/workflows/` (project) > `Packages/*/AiWorkflow~/`
+  & `Library/PackageCache/*/AiWorkflow~/` (npm-distributed packages) > `harness/packs/` (editor
+  built-in).
+
+## No-source CLI installation (用户无源码安装 CLI)
+
+Users who install only the XEngine Editor (no engine source checkout) can expose `xengine` and
+`xengine-cli` on their user `PATH` through a stable per-user shim (`%LOCALAPPDATA%\XEngine\bin` on
+Windows, `~/.local/bin` on macOS/Linux) backed by `cli-target.json`:
+
+- Windows Installer (`XEngine.iss`) optionally registers the shim at install time.
+- XEngine Editor menu: `AI/MCP -> Install CLI to PATH`.
+- XHub Installations view: per-version `Install CLI` button.
+- Terminal: `xengine cli install` / `xengine cli status` / `xengine cli uninstall`.

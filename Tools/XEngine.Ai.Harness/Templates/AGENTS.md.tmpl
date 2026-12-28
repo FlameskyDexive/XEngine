@@ -25,6 +25,19 @@ relevant skill before operating: inspect-scene, edit-scene, edit-prefab, edit-an
 edit-animator, edit-material, edit-shader-graph, edit-vfx-graph, generate-asset, generate-spine,
 build-project, run-scene-live, observe-runtime, run-workflow, navigate, trace-history, write-code …
 
+## Optional Workflow Packs (按需工作流包)
+
+Specialized game-development workflows (such as migrating an existing Unity project) are packaged
+as opt-in **Workflow Packs** so blank projects stay lean. Manage them with `xengine` (install the
+CLI onto `PATH` via `xengine cli install`, Editor `AI/MCP -> Install CLI to PATH`, or XHub):
+
+- List available packs: `xengine harness pack list`
+- Enable a pack (e.g. Unity project migration): `xengine harness pack enable unity-migration`
+- Disable when finished: `xengine harness pack disable unity-migration`
+
+Enabled packs mount their declarative workflow DAGs (run via `xengine workflow-run`) and modular
+skills into `.xengine/harness/skills/`.
+
 ## Workflow principles
 
 - **Read before write.** Inspect scene/asset state first, then patch.

@@ -2,6 +2,23 @@
 
 在仓库根目录用 .NET 11 构建。安装版可直接用随附的 tools/xengine。运行时无需 XHub、Node 或 Python。
 
+### 安装版免源码配置 PATH（推荐）
+
+仅安装了编辑器（无引擎源码）的开发者可通过以下任一方式将 `xengine` / `xengine-cli` 注册到用户 `PATH`（Windows 写入 `%LOCALAPPDATA%\XEngine\bin`，macOS/Linux 写入 `~/.local/bin`，多版本切换只需更新 `cli-target.json`）：
+
+- 编辑器顶部菜单：`AI/MCP -> Install CLI to PATH`
+- XHub 安装列表：点击对应引擎版本的 `Install CLI`
+- 终端命令：`<install>/tools/xengine cli install`（检查状态用 `xengine cli status`，卸载用 `xengine cli uninstall`）
+
+### 按需启用游戏开发工作流包（Workflow Packs）
+
+```sh
+xengine harness pack list
+xengine harness pack enable unity-migration
+xengine workflow-list
+xengine harness pack disable unity-migration
+```
+
 ```sh
 dotnet build Tools/XEngine.Ai.Host
 dotnet build XEngine.Editor
