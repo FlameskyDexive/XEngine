@@ -49,8 +49,8 @@ public static class ImportHelper
     }
 
     /// <summary>
-    /// Recursively walks an EchoObject tree collecting AssetID and PrefabAssetId Guid strings
-    /// into deps. AssetID must be walked here even when a tracking context is active because
+    /// Recursively walks an EchoObject tree collecting AssetID, PrefabAssetId and inline VideoClip
+    /// SourceGuid strings into deps. AssetID must be walked here even when a tracking context is active because
     /// prefab-instance PropertyOverride.Value blobs are pre-serialized without a context
     /// (see PrefabUtility.CompareField), so AssetRefs inside them never reach normal tracking.
     /// </summary>
@@ -67,6 +67,12 @@ public static class ImportHelper
             if (echo.TryGet("PrefabAssetId", out var prefabIdTag)
                 && TryReadGuid(prefabIdTag, out Guid prefabGuid))
                 deps.Add(prefabGuid);
+
+            // An inline VideoClip names its media file by SourceGuid instead of AssetID.
+            if (echo.TryGet("SourceGuid", out var mediaIdTag)
+                && echo.TryGet("SourceExtension", out _)
+                && TryReadGuid(mediaIdTag, out Guid mediaGuid))
+                deps.Add(mediaGuid);
 
             foreach (var kvp in echo.Tags)
                 CollectAssetDependencies(kvp.Value, deps);

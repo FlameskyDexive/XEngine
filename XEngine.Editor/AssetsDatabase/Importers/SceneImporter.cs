@@ -17,8 +17,9 @@ public class SceneImporter : AssetImporter
         /// <summary>Main-thread importer: touches main-only editor state / user code.</summary>
         public override bool RequiresMainThread => true;
 
-    public override int Version => 3; // Bumped: re-import to regenerate scenes cached by the pre-fix
-                                      // GameObject deserializer (which could drop every object to null).
+    // 3: regenerate scenes cached by the pre-fix GameObject deserializer (which could drop every
+    //    object to null). 4: record the media files of inline VideoClips as dependencies.
+    public override int Version => 4;
 
     public override bool Import(ImportContext ctx)
     {

@@ -185,7 +185,13 @@ public sealed class VideoPlayer : MonoBehaviour
     /// <summary>Open and predecode the source, then cache its first frame on the presentation target.</summary>
     public async XTask PrepareAsync(CancellationToken cancellationToken = default)
     {
-        if (!TryResolveSourceUri(out string uri)) return;
+        if (!TryResolveSourceUri(out string uri))
+        {
+            if (_source == VideoSource.Clip && _clip is not null)
+                OnSessionPlaybackFailed(VideoErrorCode.OpenFailed,
+                    $"Media file '{_clip.PayloadFileName}' of clip '{_clip.Name}' was not found.");
+            return;
+        }
         VideoPlaybackSession? session = EnsureSession();
         if (session == null) return;
         await session.PrepareAsync(uri, cancellationToken);
@@ -361,10 +367,17 @@ public sealed class VideoPlayer : MonoBehaviour
             var session = _session;
             XTaskLoopHelper.AddContinuation(FrameTiming.Update, () =>
             {
-                if (_session == session && session != null) PlaybackFailed?.Invoke(code, message);
+                if (_session == session && session != null) ReportPlaybackFailed(code, message);
             });
         }
-        else PlaybackFailed?.Invoke(code, message);
+        else ReportPlaybackFailed(code, message);
+    }
+
+    private void ReportPlaybackFailed(VideoErrorCode code, string message)
+    {
+        // A failed video otherwise looks like one that never started.
+        Debug.LogError($"[Video] '{GameObject?.Name}' failed to play ({code}): {message}");
+        PlaybackFailed?.Invoke(code, message);
     }
 
     /// <summary>

@@ -25,7 +25,8 @@ namespace XEngine.Editor.Importers;
 [ImporterFor(".asset", ".controller", ".overridecontroller", ".anim", ".motion", ".mask", ".avatar", ".transition", ".transitionlibrary", ".timeline", ".pipeline", ".renderer", ".volumeprofile", ".postprofile", ".shadergraph", ".vfx", ".nodeplay", ".buildprofile", ".navmesh", ".physicmaterial", ".physicmaterial2d", ".spriteatlas", ".preset")]
 public sealed class ScriptableObjectImporter : AssetImporter
 {
-    public override int Version => 1;
+    // 2: record the media files of inline VideoClips as dependencies.
+    public override int Version => 2;
 
     public override bool Import(ImportContext ctx)
     {
