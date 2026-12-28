@@ -8,7 +8,8 @@ namespace XEngine.Editor.UI.Rendering;
 /// Lazily sized paint region, normally a visible row or independently invalidated panel subtree.
 /// Controls inside the region share one Canvas/cache. Maximum capacities and the shared budget
 /// are mandatory; no GPU allocation occurs until a nonempty capture. Growth reserves both old
-/// and replacement caches until capture succeeds. This is not a native retirement budget.
+/// and replacement caches until capture succeeds, unless the shared budget cannot hold both:
+/// then the old cache is evicted first. This is not a native retirement budget.
 /// </summary>
 public sealed class UiQuillPaintIsland : IDisposable
 {
@@ -38,11 +39,11 @@ public sealed class UiQuillPaintIsland : IDisposable
     public void Capture(Canvas canvas)
     {
         if (!TryCapture(canvas))
-            throw new InvalidOperationException("Paint region exceeds its configured maximum; split the region.");
+            throw new InvalidOperationException("Paint region exceeds its configured maximum or the shared budget; split the region.");
     }
 
-    // Only a capacity miss can fall back to normal painting. Device and lifetime
-    // errors still need to reach the caller.
+    // Only a capacity or budget miss can fall back to normal painting. Device and
+    // lifetime errors still need to reach the caller.
     internal bool TryCapture(Canvas canvas)
     {
         ObjectDisposedException.ThrowIf(_disposed, this); ArgumentNullException.ThrowIfNull(canvas);
@@ -62,6 +63,18 @@ public sealed class UiQuillPaintIsland : IDisposable
         int newIndices = Size(Math.Max(indices, _indices), 96, _maximumIndices);
         int newPages = Size(Math.Max(pages, _brushPages), 1, _maximumBrushPages);
         int newDraws = Size(Math.Max(draws, _draws), 4, _maximumDraws);
+        if (UiQuillPaintCache.EstimateCapacityCharge(newVertices, newIndices, newPages, newDraws) > _budget.AvailableBytes)
+        {
+            // The old geometry is already stale, so it must not compete with its replacement.
+            // Size from this capture alone; the evicted capacities no longer have to be kept.
+            Evict();
+            newVertices = Size(vertices, 64, _maximumVertices);
+            newIndices = Size(indices, 96, _maximumIndices);
+            newPages = Size(pages, 1, _maximumBrushPages);
+            newDraws = Size(draws, 4, _maximumDraws);
+            if (UiQuillPaintCache.EstimateCapacityCharge(newVertices, newIndices, newPages, newDraws) > _budget.AvailableBytes)
+                return false;
+        }
         var replacement = new UiQuillPaintCache(newVertices, newIndices, newPages, newDraws, _budget);
         try { replacement.Capture(canvas); }
         catch { replacement.Dispose(); throw; }
