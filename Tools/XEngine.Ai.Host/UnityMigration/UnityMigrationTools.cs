@@ -124,4 +124,76 @@ public static class UnityMigrationTools
             XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.unity-import-raw", intent, idempotencyKey),
             dryRun,
             cancellationToken);
+
+    [McpServerTool(Name = "unity_convert_materials", UseStructuredContent = true)]
+    [Description("Convert Unity YAML .mat assets into native XEngine Echo .mat assets with built-in URP/BiRP shader mapping plus optional shader-map.json rules, resolving textures through unity-guid-map.json and preserving existing .meta GUIDs on overwrite.")]
+    public static Task<UnityMaterialConvertResult> ConvertMaterials(
+        IServiceProvider services,
+        [Description("Path to the opened source Unity project root.")] string unityProjectPath,
+        [Description("Destination root inside the XEngine project. Default 'Assets/Migrated'.")] string destinationRoot = "Assets/Migrated",
+        [Description("Optional path to shader-map.json (defaults to .xengine/migration/shader-map.json if present).")] string? shaderMapPath = null,
+        [Description("Optional comma-separated include globs relative to Unity Assets/.")] string? include = null,
+        [Description("Optional comma-separated exclude globs relative to Unity Assets/.")] string? exclude = null,
+        [Description("Optional JSON object (or @file) mapping source folder prefixes to destination prefixes.")] string? pathMap = null,
+        [Description("Overwrite existing materials (preserves .meta GUID). Default true.")] bool overwrite = true,
+        [Description("Convert default color properties from sRGB to linear. Default false.")] bool srgbToLinear = false,
+        [Description("Stable idempotency key.")] string idempotencyKey = "unity-convert-materials",
+        [Description("Intent description for the journal.")] string? intent = null,
+        [Description("Preview without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => UnityMaterialConverter.ConvertAsync(
+            unityProjectPath,
+            services.GetRequiredService<ProjectDescriptor>(),
+            services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+            destinationRoot, shaderMapPath, include, exclude, pathMap, overwrite, srgbToLinear,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.unity-convert-materials", intent, idempotencyKey),
+            dryRun,
+            cancellationToken);
+
+    [McpServerTool(Name = "unity_convert_clips", UseStructuredContent = true)]
+    [Description("Convert standalone Unity YAML .anim files (ClassID 74) into native XEngine Echo .anim clips (TRS/Euler bone curves, blend shapes, generic float curves, sprite tracks, and animation events), updating unity-guid-map.json.")]
+    public static Task<UnityClipConvertResult> ConvertClips(
+        IServiceProvider services,
+        [Description("Path to the opened source Unity project root.")] string unityProjectPath,
+        [Description("Destination root inside the XEngine project. Default 'Assets/Migrated'.")] string destinationRoot = "Assets/Migrated",
+        [Description("Optional comma-separated include globs relative to Unity Assets/.")] string? include = null,
+        [Description("Optional comma-separated exclude globs relative to Unity Assets/.")] string? exclude = null,
+        [Description("Optional JSON object (or @file) mapping source folder prefixes to destination prefixes.")] string? pathMap = null,
+        [Description("Overwrite existing clips (preserves .meta GUID). Default true.")] bool overwrite = true,
+        [Description("Stable idempotency key.")] string idempotencyKey = "unity-convert-clips",
+        [Description("Intent description for the journal.")] string? intent = null,
+        [Description("Preview without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => UnityAnimClipConverter.ConvertAsync(
+            unityProjectPath,
+            services.GetRequiredService<ProjectDescriptor>(),
+            services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+            destinationRoot, include, exclude, pathMap, overwrite,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.unity-convert-clips", intent, idempotencyKey),
+            dryRun,
+            cancellationToken);
+
+    [McpServerTool(Name = "unity_convert_controllers", UseStructuredContent = true)]
+    [Description("Convert Unity YAML .controller and .overrideController files into native XEngine Echo AnimatorControllers (layers, sub-state-machines, parameters, states, transitions, BlendTrees), resolving motions to standalone .anim clips or FBX subassets and running animator validation.")]
+    public static Task<UnityControllerConvertResult> ConvertControllers(
+        IServiceProvider services,
+        [Description("Path to the opened source Unity project root.")] string unityProjectPath,
+        [Description("Destination root inside the XEngine project. Default 'Assets/Migrated'.")] string destinationRoot = "Assets/Migrated",
+        [Description("Optional comma-separated include globs relative to Unity Assets/.")] string? include = null,
+        [Description("Optional comma-separated exclude globs relative to Unity Assets/.")] string? exclude = null,
+        [Description("Optional JSON object (or @file) mapping source folder prefixes to destination prefixes.")] string? pathMap = null,
+        [Description("If true, strip state transitions (useful for code-driven state machines). Default false.")] bool dropTransitions = false,
+        [Description("Overwrite existing controllers (preserves .meta GUID). Default true.")] bool overwrite = true,
+        [Description("Stable idempotency key.")] string idempotencyKey = "unity-convert-controllers",
+        [Description("Intent description for the journal.")] string? intent = null,
+        [Description("Preview without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => UnityControllerConverter.ConvertAsync(
+            unityProjectPath,
+            services.GetRequiredService<ProjectDescriptor>(),
+            services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+            destinationRoot, include, exclude, pathMap, dropTransitions, overwrite,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.unity-convert-controllers", intent, idempotencyKey),
+            dryRun,
+            cancellationToken);
 }

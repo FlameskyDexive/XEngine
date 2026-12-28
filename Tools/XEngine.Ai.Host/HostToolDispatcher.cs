@@ -193,6 +193,54 @@ internal sealed class HostToolDispatcher : WorkflowToolDispatcher
                     GetBool(arguments, "dryRun", false),
                     cancellationToken);
 
+            case "unity_convert_materials":
+                return await UnityMigration.UnityMaterialConverter.ConvertAsync(
+                    RequireString(arguments, "unityProjectPath"),
+                    project,
+                    _services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+                    GetString(arguments, "destinationRoot") ?? "Assets/Migrated",
+                    GetString(arguments, "shaderMapPath"),
+                    GetString(arguments, "include"),
+                    GetString(arguments, "exclude"),
+                    GetString(arguments, "pathMap"),
+                    GetBool(arguments, "overwrite", true),
+                    GetBool(arguments, "srgbToLinear", false),
+                    XEngine.Data.Provenance.ChangeProvenance.ForTool("workflow.unity-convert-materials",
+                        GetString(arguments, "intent"), GetString(arguments, "idempotencyKey") ?? "wf-unity-materials"),
+                    GetBool(arguments, "dryRun", false),
+                    cancellationToken);
+
+            case "unity_convert_clips":
+                return await UnityMigration.UnityAnimClipConverter.ConvertAsync(
+                    RequireString(arguments, "unityProjectPath"),
+                    project,
+                    _services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+                    GetString(arguments, "destinationRoot") ?? "Assets/Migrated",
+                    GetString(arguments, "include"),
+                    GetString(arguments, "exclude"),
+                    GetString(arguments, "pathMap"),
+                    GetBool(arguments, "overwrite", true),
+                    XEngine.Data.Provenance.ChangeProvenance.ForTool("workflow.unity-convert-clips",
+                        GetString(arguments, "intent"), GetString(arguments, "idempotencyKey") ?? "wf-unity-clips"),
+                    GetBool(arguments, "dryRun", false),
+                    cancellationToken);
+
+            case "unity_convert_controllers":
+                return await UnityMigration.UnityControllerConverter.ConvertAsync(
+                    RequireString(arguments, "unityProjectPath"),
+                    project,
+                    _services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+                    GetString(arguments, "destinationRoot") ?? "Assets/Migrated",
+                    GetString(arguments, "include"),
+                    GetString(arguments, "exclude"),
+                    GetString(arguments, "pathMap"),
+                    GetBool(arguments, "dropTransitions", false),
+                    GetBool(arguments, "overwrite", true),
+                    XEngine.Data.Provenance.ChangeProvenance.ForTool("workflow.unity-convert-controllers",
+                        GetString(arguments, "intent"), GetString(arguments, "idempotencyKey") ?? "wf-unity-controllers"),
+                    GetBool(arguments, "dryRun", false),
+                    cancellationToken);
+
             case "build_project":
                 return await BuildRunner.BuildAsync(
                     RequireString(arguments, "editorExe"),
