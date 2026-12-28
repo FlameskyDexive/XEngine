@@ -8,7 +8,8 @@ namespace XEngine.Runtime.Video;
 
 /// <summary>
 /// Bounded PCM ring bridging the decode worker and the audio device callback
-/// (~500ms of media per the module plan). Doubles as the session's master clock: the
+/// (~500ms of media per the module plan, growing only when the decoder has to read further
+/// ahead). Doubles as the session's master clock: the
 /// playhead tracks the media time of the next frame the device consumes, so the media
 /// clock advances at exactly the audio consumption rate — and freezes whenever the ring
 /// is starved (no silent-clock drift).
@@ -33,8 +34,12 @@ public sealed class VideoPcmRing : IAudioPcmSink
         public float Speed { get; }
     }
 
+    /// <summary>Upper bound for the audio a single ring may hold, in seconds.</summary>
+    private const int MaxBufferedSeconds = 8;
+
     private readonly object _lock = new();
-    private readonly float[] _buffer;      // interleaved samples
+    private readonly int _maxSamples;
+    private float[] _buffer;               // interleaved samples; grows up to _maxSamples
     private readonly int _channels;
     private readonly int _sampleRate;
 
@@ -50,7 +55,8 @@ public sealed class VideoPcmRing : IAudioPcmSink
     {
         _sampleRate = sampleRate > 0 ? sampleRate : 48_000;
         _channels = channels > 0 ? channels : 2;
-        _buffer = new float[(int)(_sampleRate * channels * capacitySeconds)];
+        _buffer = new float[(int)(_sampleRate * _channels * capacitySeconds)];
+        _maxSamples = Math.Max(_buffer.Length, _sampleRate * _channels * MaxBufferedSeconds);
     }
 
     public int SampleRate => _sampleRate;
@@ -76,7 +82,7 @@ public sealed class VideoPcmRing : IAudioPcmSink
     {
         lock (_lock)
         {
-            if (samples is null || count <= 0 || count > samples.Length || count > _buffer.Length - _sampleCount)
+            if (samples is null || count <= 0 || count > samples.Length || !EnsureFreeUnlocked(count))
             {
                 return false;
             }
@@ -140,6 +146,34 @@ public sealed class VideoPcmRing : IAudioPcmSink
 
             return framesRead;
         }
+    }
+
+    /// <summary>
+    /// Makes room for <paramref name="count"/> samples. A frame-threaded video decoder reads one
+    /// packet per core before it emits its first frame, so on many-core machines the audio read
+    /// along the way exceeds the initial capacity; dropping it would leave a hole in the sound
+    /// and make the audio-driven clock jump.
+    /// </summary>
+    private bool EnsureFreeUnlocked(int count)
+    {
+        int needed = _sampleCount + count;
+        if (needed <= _buffer.Length)
+        {
+            return true;
+        }
+
+        if (needed > _maxSamples)
+        {
+            return false;
+        }
+
+        var larger = new float[Math.Min(_maxSamples, Math.Max(needed, _buffer.Length * 2))];
+        int head = Math.Min(_sampleCount, _buffer.Length - _readPos);
+        Array.Copy(_buffer, _readPos, larger, 0, head);
+        Array.Copy(_buffer, 0, larger, head, _sampleCount - head);
+        _buffer = larger;
+        _readPos = 0;
+        return true;
     }
 
     public void Clear(double startMediaSeconds)

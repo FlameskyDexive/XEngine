@@ -29,7 +29,6 @@ internal sealed unsafe class FFmpegAudioFilter : IDisposable
     private AVFilterContext* _src;
     private AVFilterContext* _sink;
     private float _speed = 1f;
-    private bool _flushing;
 
     public FFmpegAudioFilter(
         int sourceRate, string sourceLayout, AVSampleFormat sourceFormat,
@@ -45,6 +44,15 @@ internal sealed unsafe class FFmpegAudioFilter : IDisposable
 
     public double OutputSecondsPerInputSecond => 1.0 / _speed;
 
+    /// <summary>Time base expected on the timestamps of frames passed to <see cref="Push"/>.</summary>
+    public AVRational InputTimeBase => new() { num = 1, den = _sourceRate };
+
+    /// <summary>
+    /// Rebuilds the graph at the current speed, dropping buffered audio. Required before feeding
+    /// frames again after <see cref="EndOfStream"/>.
+    /// </summary>
+    public void Reset() => BuildGraph();
+
     /// <summary>Rebuilds the graph for a new playback speed; pending filtered audio is dropped.</summary>
     public void SetSpeed(float speed)
     {
@@ -55,7 +63,6 @@ internal sealed unsafe class FFmpegAudioFilter : IDisposable
         }
 
         _speed = clamped;
-        _flushing = false;
         BuildGraph();
     }
 
@@ -177,7 +184,16 @@ internal sealed unsafe class FFmpegAudioFilter : IDisposable
     }
 
     /// <summary>Marks end-of-stream so the graph drains its internal pipeline.</summary>
-    public void EndOfStream() => _flushing = true;
+    public void EndOfStream()
+    {
+        int error = ffmpeg.av_buffersrc_add_frame_flags(_src, null, 0);
+        if (error < 0 && error != ffmpeg.AVERROR_EOF)
+        {
+            throw new VideoException(
+                VideoErrorCode.AudioOutputFailed,
+                $"av_buffersrc_add_frame_flags(end of stream) failed: {DescribeError(error)} ({error}).");
+        }
+    }
 
     /// <summary>
     /// Pulls one converted output frame. Returns false when the graph is empty
