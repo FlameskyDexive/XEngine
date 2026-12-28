@@ -281,8 +281,9 @@ internal static class UnityProjectScanner
             UnityMigrationLedger.CollectUnityGuids(doc.Root, guids);
             string? name = doc.Root.ScalarOf("m_Name");
             string[] topKeys = doc.Root.Map?.Keys.Take(32).ToArray() ?? [];
+            bool isStripped = doc.Root.Map == null || (doc.Root.Map.Count <= 2 && doc.Root["m_CorrespondingSourceObject"] != null);
             summaries.Add(new UnityYamlDocSummary(
-                doc.ClassId, doc.FileId, doc.IsStripped, doc.ClassName, name, topKeys,
+                doc.ClassId, doc.FileId, isStripped, doc.ClassName, name, topKeys,
                 guids.OrderBy(g => g, StringComparer.Ordinal).ToArray()));
         }
 

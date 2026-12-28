@@ -188,9 +188,11 @@ internal static class UnityPrefabConverter
         var trByGoId = new Dictionary<long, UnityYamlDocument>();
         var compsByGoId = new Dictionary<long, List<UnityYamlDocument>>();
 
+        static bool IsStripped(UnityYamlDocument d) => d.Root.Map == null || (d.Root.Map.Count <= 2 && d.Root["m_CorrespondingSourceObject"] != null);
+
         foreach (UnityYamlDocument doc in docs)
         {
-            if (doc.IsStripped) continue;
+            if (IsStripped(doc)) continue;
             if (doc.ClassId == 1)
             {
                 goDocs[doc.FileId] = doc;
@@ -325,7 +327,8 @@ internal static class UnityPrefabConverter
         out ModelPrefabRecipe? recipe)
     {
         recipe = null;
-        var smrDocs = docs.Where(d => d.ClassId == 137 && !d.IsStripped).ToList();
+        static bool IsStripped(UnityYamlDocument d) => d.Root.Map == null || (d.Root.Map.Count <= 2 && d.Root["m_CorrespondingSourceObject"] != null);
+        var smrDocs = docs.Where(d => d.ClassId == 137 && !IsStripped(d)).ToList();
         if (smrDocs.Count == 0) return false;
 
         // Find primary model asset referenced by the SkinnedMeshRenderers.
@@ -362,7 +365,7 @@ internal static class UnityPrefabConverter
 
         string? controllerGuid = null;
         bool applyRootMotion = false;
-        UnityYamlDocument? animDoc = docs.FirstOrDefault(d => d.ClassId == 95 && !d.IsStripped);
+        UnityYamlDocument? animDoc = docs.FirstOrDefault(d => d.ClassId == 95 && !IsStripped(d));
         if (animDoc is not null)
         {
             string? uCtrl = animDoc.Root["m_Controller"]?.ScalarOf("guid")?.ToLowerInvariant();
@@ -374,7 +377,7 @@ internal static class UnityPrefabConverter
         var extraComponents = new List<ModelPrefabExtraComponent>();
         foreach (UnityYamlDocument d in docs)
         {
-            if (d.IsStripped) continue;
+            if (IsStripped(d)) continue;
             if (d.ClassId == 143) // CharacterController
             {
                 extraComponents.Add(new ModelPrefabExtraComponent("CharacterController", new Dictionary<string, string>
