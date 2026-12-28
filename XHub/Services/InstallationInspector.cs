@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using XHub.Models;
+using XHub.Platform;
 
 namespace XHub.Services;
 
@@ -169,5 +171,32 @@ public static class InstallationInspector
             Add(part);
 
         return roots;
+    }
+
+    /// <summary>
+    /// Editors sitting in the folder XHub installs into, e.g. after installations.json was lost.
+    /// <c>InstalledByHub</c> is true for the <c>&lt;version&gt;-&lt;8 hex&gt;</c> folders that
+    /// <see cref="InstallService"/> creates; anything else was put there by the user, so XHub must
+    /// not offer to delete it.
+    /// </summary>
+    public static IReadOnlyList<(string Root, string EditorExePath, bool InstalledByHub)> DiscoverEditorsRoot()
+    {
+        var found = new List<(string, string, bool)>();
+        if (!Directory.Exists(AppPaths.EditorsRoot)) return found;
+        foreach (string dir in Directory.GetDirectories(AppPaths.EditorsRoot))
+        {
+            string exe = FindEditorExe(dir);
+            if (exe.Length > 0)
+                found.Add((dir, exe, IsHubInstallName(Path.GetFileName(dir))));
+        }
+        return found;
+    }
+
+    private static bool IsHubInstallName(string name)
+    {
+        int dash = name.LastIndexOf('-');
+        return dash > 0 && name.Length - dash == 9
+            && uint.TryParse(name.AsSpan(dash + 1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out _)
+            && EngineVersion.TryParse(name[..dash], out _);
     }
 }

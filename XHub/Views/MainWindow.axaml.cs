@@ -10,12 +10,32 @@ namespace XHub.Views;
 public partial class MainWindow : Window
 {
     private DateTimeOffset _lastVersionRefreshUtc = DateTimeOffset.MinValue;
+    private bool _confirmingExit;
 
     public MainWindow()
     {
         InitializeComponent();
         Opened += OnWindowOpened;
         Activated += OnWindowActivated;
+    }
+
+    /// <summary>
+    /// Quitting while an engine downloads or installs needs a confirmation. Programmatic closes
+    /// (self-update, screenshots) and OS shutdown go through; unfinished work resumes on the next start.
+    /// </summary>
+    protected override async void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel || e.IsProgrammatic || e.CloseReason == WindowCloseReason.OSShutdown) return;
+        if (DataContext is not MainWindowViewModel { HasActiveInstalls: true } hub) return;
+
+        // The question is asynchronous, so hold the window open and close it once it is answered.
+        e.Cancel = true;
+        if (_confirmingExit) return;
+        _confirmingExit = true;
+        bool quit = await hub.ConfirmExitAsync();
+        _confirmingExit = false;
+        if (quit) Close();
     }
 
     private void OnWindowActivated(object? sender, EventArgs e)

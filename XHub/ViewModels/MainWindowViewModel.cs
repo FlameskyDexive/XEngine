@@ -70,6 +70,28 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand]
     public void OpenUpdates() => SelectedPage = HubPageId.Settings;
 
+    /// <summary>True while closing XHub would interrupt a download or an installation.</summary>
+    public bool HasActiveInstalls
+    {
+        get
+        {
+            foreach (DownloadItemViewModel item in Downloads.VisibleItems)
+                if (item.IsActive) return true;
+            return false;
+        }
+    }
+
+    /// <summary>Asks whether to quit although engines are still being installed.</summary>
+    public Task<bool> ConfirmExitAsync()
+    {
+        var active = new List<string>();
+        foreach (DownloadItemViewModel item in Downloads.VisibleItems)
+            if (item.IsActive)
+                active.Add($"{item.Title}  {item.StateText}");
+        return _dialogs.ConfirmAsync("exit.confirm.title", "exit.confirm.hint",
+            string.Join("\n", active), "exit.confirm.quit", "exit.confirm.stay");
+    }
+
     private EditorInstaller Installer { get; }
 
     private ProjectCreator Creator { get; }

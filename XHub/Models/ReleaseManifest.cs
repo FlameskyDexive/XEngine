@@ -97,6 +97,9 @@ public sealed class DownloadOperation
 
     public string Error { get; set; } = "";
 
+    /// <summary>Reinstall: id of the installation this download replaces, or "" for a new one.</summary>
+    public string ReplacesInstallationId { get; set; } = "";
+
     public DateTime UpdatedUtc { get; set; } = DateTime.UtcNow;
 }
 

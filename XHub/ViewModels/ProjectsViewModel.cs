@@ -466,7 +466,7 @@ public partial class ProjectsViewModel : ViewModelBase
                         item.ApplyOpenState(ProjectOpenState.Crashed, code ?? "");
                         _sessions.Remove(item.Path);
                         watcher!.Dispose();
-                        SurfaceEditorCrash(item, evt, code);
+                        SurfaceEditorCrash(item, session, evt, code);
                         break;
                     case SessionState.Closed:
                         if (item.OpenState != ProjectOpenState.Crashed)
@@ -481,7 +481,7 @@ public partial class ProjectsViewModel : ViewModelBase
         _sessions[item.Path] = watcher;
     }
 
-    private void SurfaceEditorCrash(ProjectItemViewModel item, SessionEvent? evt, string? code)
+    private void SurfaceEditorCrash(ProjectItemViewModel item, EditorSession session, SessionEvent? evt, string? code)
     {
         string exType = "";
         string message = "";
@@ -497,7 +497,12 @@ public partial class ProjectsViewModel : ViewModelBase
         }
 
         if (string.IsNullOrWhiteSpace(textPath) || !File.Exists(textPath))
+        {
+            // An editor that dies before it can write a report must not be blamed with an old one.
             textPath = HubCrashGuard.FindLatestProjectCrashFile(item.Path);
+            if (textPath != null && File.GetLastWriteTimeUtc(textPath) < session.ProcessStartTime.ToUniversalTime())
+                textPath = null;
+        }
 
         string crashesFolder = Path.Combine(item.Path, "Logs", "Crashes");
         if (!Directory.Exists(crashesFolder))

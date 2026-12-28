@@ -32,6 +32,13 @@ public interface IDialogService
     Task ShowErrorAsync(string titleKey, string hintKey, string detail);
 
     /// <summary>
+    /// Asks a yes/no question; the dialog's default is no. Implementations without a UI answer yes,
+    /// so headless runs never wait.
+    /// </summary>
+    Task<bool> ConfirmAsync(string titleKey, string hintKey, string detail, string yesKey, string noKey) =>
+        Task.FromResult(true);
+
+    /// <summary>
     /// Runs the new-project wizard (§3.2). Returns the registered project record, or null when
     /// canceled / creation failed.
     /// </summary>

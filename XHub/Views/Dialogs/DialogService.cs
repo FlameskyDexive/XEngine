@@ -227,16 +227,29 @@ public sealed class DialogService : IDialogService
 
     public async Task ShowErrorAsync(string titleKey, string hintKey, string detail)
     {
-        Window? owner = OwnerWindow();
-        if (owner == null) return;
+        var ok = new Button { Content = Loc.Instance["common.ok"], IsDefault = true, IsCancel = true, MinWidth = 90 };
+        await ShowMessageAsync(titleKey, hintKey, detail, ok);
+    }
 
-        var ok = new Button
+    public async Task<bool> ConfirmAsync(string titleKey, string hintKey, string detail, string yesKey, string noKey)
+    {
+        var yes = new Button { Content = Loc.Instance[yesKey], MinWidth = 90 };
+        var no = new Button { Content = Loc.Instance[noKey], IsDefault = true, IsCancel = true, MinWidth = 90 };
+        return await ShowMessageAsync(titleKey, hintKey, detail, yes, no) == yes;
+    }
+
+    /// <summary>Shows a message with the given buttons; returns the clicked one, or null when closed.</summary>
+    private static async Task<Button?> ShowMessageAsync(
+        string titleKey, string hintKey, string detail, params Button[] buttons)
+    {
+        Window? owner = OwnerWindow();
+        if (owner == null) return null;
+
+        var buttonRow = new StackPanel
         {
-            Content = Loc.Instance["common.ok"],
-            IsDefault = true,
-            IsCancel = true,
-            MinWidth = 90,
+            Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 10,
             Margin = new Thickness(0, 16, 0, 0),
         };
 
@@ -262,7 +275,7 @@ public sealed class DialogService : IDialogService
             Opacity = 0.7,
             TextTrimming = TextTrimming.CharacterEllipsis,
         });
-        root.Children.Add(ok);
+        root.Children.Add(buttonRow);
 
         var dialog = new Window
         {
@@ -273,9 +286,20 @@ public sealed class DialogService : IDialogService
             ShowInTaskbar = false,
             Content = root,
         };
-        ok.Click += (_, _) => dialog.Close();
+        Button? clicked = null;
+        foreach (Button button in buttons)
+        {
+            button.HorizontalContentAlignment = HorizontalAlignment.Center;
+            buttonRow.Children.Add(button);
+            button.Click += (_, _) =>
+            {
+                clicked = button;
+                dialog.Close();
+            };
+        }
 
         await dialog.ShowDialog(owner);
+        return clicked;
     }
 
     private static IStorageProvider? TopLevelStorage() => OwnerWindow()?.StorageProvider;
