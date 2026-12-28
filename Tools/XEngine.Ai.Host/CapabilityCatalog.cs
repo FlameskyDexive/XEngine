@@ -135,6 +135,10 @@ internal sealed class CapabilityCatalog
         "runtime_input", "runtime_wait", "runtime_assert", "runtime_capture",
         "runtime_screenshot", "runtime_stats", "runtime_render_debug", "runtime_frame_debug", "runtime_panel_screenshot",
         "runtime_selection", "runtime_menu", "runtime_eval",
+        "runtime_scene_query", "runtime_scene_file", "runtime_scene_view", "runtime_undo", "runtime_batch",
+        "runtime_object_get", "runtime_object_create", "runtime_object_modify", "runtime_object_transform",
+        "runtime_object_duplicate", "runtime_object_delete",
+        "runtime_component_types", "runtime_component_add", "runtime_component_set", "runtime_component_remove",
         "runtime_refresh", "runtime_animation_bind", "runtime_animation_record_key",
         "runtime_animator_state", "runtime_animator_set_parameter", "runtime_animator_play",
         "runtime_animation_preview",
@@ -150,7 +154,8 @@ internal sealed class CapabilityCatalog
         if (name is "tool_call" or "runtime_eval") return ("editor", RiskLevel.ProcessControl);
         if (name is "harness_upgrade" or "harness_install") return ("harness", RiskLevel.SafeWrite);
         if (name is "project_open" or "project_close") return ("editor", RiskLevel.ProcessControl);
-        if (name is "runtime_state" or "runtime_stats" or "runtime_logs" or "runtime_live_scene" or "runtime_health")
+        if (name is "runtime_state" or "runtime_stats" or "runtime_logs" or "runtime_live_scene" or "runtime_health"
+            or "runtime_scene_query" or "runtime_object_get" or "runtime_component_types")
             return ("runtime", RiskLevel.ReadOnly);
         if (name == "game_inspect") return ("game", RiskLevel.ReadOnly);
         if (name == "game_init" || name == "game_assemble" || name == "game_verify" || name == "game_package")

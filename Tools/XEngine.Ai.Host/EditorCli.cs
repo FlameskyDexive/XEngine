@@ -20,6 +20,17 @@ internal static class EditorCli
         "editor status | editor attach | editor wait --state ready | editor logs | editor screenshot",
         "tool list | tool describe NAME | tool call NAME [--args JSON | --args-file PATH|-]",
         "play enter|exit | serve --editor-mode auto|attach|off",
+        "scene tree [PARENT] [--name TEXT] [--component TYPE] [--tag TAG] [--depth N] [--active] | scene info",
+        "scene save | save-as PATH [--overwrite] | open PATH [--discard] | new [--discard]",
+        "object get TARGET [--component TYPE] | object duplicate TARGET [--name NAME] | object delete TARGET",
+        "object create [NAME] [--shape cube|sphere|cylinder|plane] [--prefab ASSET] [--parent P] [--position x,y,z] [--components A,B]",
+        "object move|rotate|scale TARGET x,y,z [--by] [--world]",
+        "object rect TARGET [--position x,y] [--size w,h] [--anchor-min x,y] [--anchor-max x,y] [--pivot x,y]",
+        "object set TARGET [--name N] [--enabled true|false] [--static true|false] [--tag T] [--layer L] [--parent P] [--index N]",
+        "component list [TEXT] | get TARGET TYPE | add TARGET TYPE [NAME=VALUE ...] | set TARGET TYPE NAME=VALUE ... | remove TARGET TYPE",
+        "view get | frame [TARGET] | set [--position x,y,z] [--look-at x,y,z] | screenshot [--width N] [--height N]",
+        "undo [N] | redo [N] | undo history | batch FILE|- [--description TEXT]",
+        "TARGET is an object's path (Canvas/Panel/Button), unique name or identifier. Scene edits need an open editor.",
         "harness install|status|upgrade [--dry-run] | health | doctor | capabilities",
         "Paths may be directories or .xengine files. Use --editor EXE or --engine-root DIR to select an installation."
     ];

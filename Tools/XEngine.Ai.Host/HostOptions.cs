@@ -225,6 +225,7 @@ internal static class HostCommandParser
         args = Array.ConvertAll(args, a => a == "--project-path" ? "--project" : a);
         int index = CommandIndex(args);
         if (index < 0) return args;
+        if (SceneCli.Expand(args, index) is { } sceneCommand) return sceneCommand;
         string verb = args[index];
         string? next = args.ElementAtOrDefault(index + 1);
         bool positional = next != null && !next.StartsWith('-');

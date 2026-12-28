@@ -1052,7 +1052,7 @@ public static partial class Undo
 
     private static bool TryCoalesce(List<PropertyRecord> newRecords)
     {
-        if (_undoStack.Count == 0) return false;
+        if (_undoStack.Count == 0 || s_transaction != null) return false;
 
         var prev = _undoStack[^1];
         if (!prev.IsCoalescable) return false;
@@ -1093,7 +1093,7 @@ public static partial class Undo
     /// <summary>Merge a grouped action step into the previous step when it matches (continuous edits).</summary>
     private static bool TryCoalesceActionGroup(UndoStep step)
     {
-        if (_undoStack.Count == 0) return false;
+        if (_undoStack.Count == 0 || s_transaction != null) return false;
 
         var prev = _undoStack[^1];
         if (prev.Description != step.Description) return false;
@@ -1112,6 +1112,12 @@ public static partial class Undo
 
     private static void PushStep(UndoStep step)
     {
+        if (s_transaction != null)
+        {
+            s_transaction.Records.AddRange(step.Records);
+            return;
+        }
+
         _undoStack.Add(step);
         _redoStack.Clear(); // New action invalidates redo stack
         TrimStack(_undoStack);
