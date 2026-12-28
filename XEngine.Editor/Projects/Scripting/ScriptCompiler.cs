@@ -60,7 +60,10 @@ public static class ScriptCompiler
     //  Public entry point
     // ================================================================
 
-    /// <summary>Generate .csproj files for all user assemblies and compile them in dependency order.</summary>
+    /// <summary>
+    /// Generate .csproj files for all user assemblies and compile, in dependency order, the ones that
+    /// are out of date. Assemblies whose inputs did not change keep their existing DLL.
+    /// </summary>
     public static CompileResult CompileAll(Project project, Action<CompileProgress>? onProgress = null)
         => CompileAllCore(project, onProgress, null);
 
@@ -90,15 +93,28 @@ public static class ScriptCompiler
         var output = new StringBuilder();
         var errors = new StringBuilder();
 
+        // The editor only compiles what changed. Player builds start from an empty record, and so does
+        // the first compile against a rebuilt engine: both compile every assembly.
+        BuildRecord record = progress == null ? ReadBuildRecord(project) : new BuildRecord();
+        if (record.EngineId != CurrentEngineId) record = new BuildRecord();
+
+        int compiled = 0;
+        int expected = compileUnits.Count(u => GetStaleReason(project, u, record) != null);
+
         // Compile in dependency order so each unit's referenced DLLs already exist on disk.
         // `-t:Rebuild` forces a full recompile even when MSBuild thinks inputs are unchanged,
         // avoiding the stale-DLL bug where edits appear to compile but the old code still runs.
-        for (int i = 0; i < compileUnits.Count; i++)
+        foreach (var unit in compileUnits)
         {
             progress?.CancellationToken.ThrowIfCancellationRequested();
-            var unit = compileUnits[i];
-            onProgress?.Invoke(new CompileProgress(i, compileUnits.Count, unit.Name));
-            Runtime.Debug.Log($"[ScriptCompiler] Compiling {unit.Name} ({unit.Scripts.Count} scripts)...");
+
+            // Checked here rather than up front: compiling a dependency may have changed its public API.
+            string? reason = GetStaleReason(project, unit, record);
+            if (reason == null) continue;
+
+            onProgress?.Invoke(new CompileProgress(compiled, Math.Max(expected, compiled + 1), unit.Name));
+            Runtime.Debug.Log($"[ScriptCompiler] Compiling {unit.Name} ({unit.Scripts.Count} scripts): {reason}");
+            DateTime startedUtc = DateTime.UtcNow;
             var result = RunDotnetCommand($"build \"{unit.CsprojPath}\" --configuration Release -t:Rebuild", project.RootPath, progress);
             output.AppendLine(result.stdout);
             if (!string.IsNullOrEmpty(result.stderr))
@@ -112,9 +128,20 @@ public static class ScriptCompiler
                 return new CompileResult { Success = false, Output = output.ToString(), Errors = errors.ToString() };
             }
             Runtime.Debug.Log($"[ScriptCompiler] {unit.Name} compiled successfully.");
+            compiled++;
+
+            // Saved after every assembly, so a later failure does not recompile the ones that succeeded.
+            record.Units[unit.Name] = new UnitRecord(
+                ComputePlanStamp(unit), ComputeDependencyStamp(unit, record), ComputeApiStamp(project, unit, startedUtc));
+            WriteBuildRecord(project, record);
         }
 
-        WritePlanStamp(project, units);
+        // Forget assemblies that no longer exist, otherwise the project would stay out of date.
+        var names = new HashSet<string>(compileUnits.Select(u => u.Name), StringComparer.OrdinalIgnoreCase);
+        foreach (string removed in record.Units.Keys.Where(name => !names.Contains(name)).ToList())
+            record.Units.Remove(removed);
+        WriteBuildRecord(project, record);
+        Runtime.Debug.Log($"[ScriptCompiler] Compiled {compiled} assemblies, {compileUnits.Count - compiled} already up to date.");
 
         return new CompileResult { Success = true, Output = output.ToString(), Errors = errors.ToString(), RequiresReload = true };
     }
@@ -123,14 +150,32 @@ public static class ScriptCompiler
     //  Staleness detection
     // ================================================================
 
+    /// <summary>What was recorded for one assembly the last time it compiled successfully.</summary>
+    /// <param name="Plan">Its own build plan, see <see cref="ComputePlanStamp"/>.</param>
+    /// <param name="Dependencies">The public API of the assemblies it was compiled against.</param>
+    /// <param name="Api">Its own public API.</param>
+    private readonly record struct UnitRecord(string Plan, string Dependencies, string Api);
+
+    /// <summary>Contents of <c>buildplan.stamp</c>: one <see cref="UnitRecord"/> per compiled assembly.</summary>
+    private sealed class BuildRecord
+    {
+        public string EngineId = CurrentEngineId;
+        public readonly Dictionary<string, UnitRecord> Units = new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private const string BuildRecordHeader = "v3";
+
     /// <summary>
-    /// True when the compiled script assemblies are missing or stale relative to the current build
-    /// plan, i.e. loading the existing DLLs would run outdated code. Covers three cases: an output
-    /// DLL is missing, a compilation input (script, asmdef, managed plugin, Directory.Build.props)
-    /// is newer than its output DLL, or the plan identity recorded at the last successful compile
-    /// differs from the current one. The identity check is what catches a built-in package version
-    /// bump: the freshly materialized PackageCache root preserves source timestamps (File.Copy),
-    /// so only the changed script paths reveal that the old DLLs no longer match.
+    /// Changes whenever the engine itself is rebuilt from different sources. A rebuilt engine of the
+    /// same version does not make a project stale, but once something has to compile, everything is
+    /// compiled against the new engine instead of mixing assemblies built against two of them.
+    /// </summary>
+    private static readonly string CurrentEngineId =
+        $"{typeof(Runtime.Debug).Module.ModuleVersionId:N}{typeof(ScriptCompiler).Module.ModuleVersionId:N}";
+
+    /// <summary>
+    /// True when at least one compiled script assembly is missing or out of date, i.e. loading the
+    /// existing DLLs would run outdated code, or when an assembly was removed since the last compile.
     /// </summary>
     public static bool IsCompilationStale(Project project)
     {
@@ -138,97 +183,153 @@ public static class ScriptCompiler
         if (error != null)
             return true; // Let CompileAll surface the plan error instead of silently loading old DLLs.
 
-        bool anyScripts = false;
+        BuildRecord record = ReadBuildRecord(project);
+        int count = 0;
         foreach (var unit in units)
         {
             if (unit.Scripts.Count == 0) continue;
-            anyScripts = true;
-
-            if (!File.Exists(unit.OutputDllPath))
-                return true;
-            if (NewestInputTimeUtc(project, unit) > File.GetLastWriteTimeUtc(unit.OutputDllPath))
+            count++;
+            if (GetStaleReason(project, unit, record) != null)
                 return true;
         }
-        if (!anyScripts)
-            return false;
-
-        // A missing stamp (project last compiled before stamps existed) also reads as stale, which
-        // heals outputs that may already have been poisoned by an undetected plan change.
-        string? recorded = null;
-        try
-        {
-            string stampPath = GetPlanStampPath(project);
-            if (File.Exists(stampPath)) recorded = File.ReadAllText(stampPath);
-        }
-        catch { }
-        return !string.Equals(recorded, ComputePlanStamp(units), StringComparison.Ordinal);
+        return count > 0 && record.Units.Count != count;
     }
 
-    /// <summary>Newest last-write time among everything that feeds this unit's compilation.</summary>
-    private static DateTime NewestInputTimeUtc(Project project, CompilationUnit unit)
+    /// <summary>
+    /// Why <paramref name="unit"/> has to be compiled, or null when its DLL is up to date. The plan
+    /// check is what catches a built-in package version bump: the freshly materialized PackageCache
+    /// root preserves source timestamps (File.Copy), so only the changed script paths reveal that the
+    /// old DLL no longer matches. A unit without a record (compiled before records existed) is stale.
+    /// </summary>
+    private static string? GetStaleReason(Project project, CompilationUnit unit, BuildRecord record)
+    {
+        if (!File.Exists(unit.OutputDllPath))
+            return "not compiled yet";
+        if (FindNewerInput(project, unit, File.GetLastWriteTimeUtc(unit.OutputDllPath)) is { } input)
+            return $"{Path.GetFileName(input)} changed";
+        if (!record.Units.TryGetValue(unit.Name, out UnitRecord recorded))
+            return "full compile";
+        if (recorded.Plan != ComputePlanStamp(unit))
+            return "its file list, references or defines changed";
+        if (recorded.Dependencies != ComputeDependencyStamp(unit, record))
+            return "the public API of a referenced assembly changed";
+        return null;
+    }
+
+    /// <summary>The first input of this unit's compilation modified after <paramref name="timeUtc"/>, or null.</summary>
+    private static string? FindNewerInput(Project project, CompilationUnit unit, DateTime timeUtc)
     {
         // GetLastWriteTimeUtc returns a sentinel far in the past for missing files, so races where
-        // an input disappears mid-check simply don't count toward "newest".
-        DateTime newest = DateTime.MinValue;
-        void Consider(string path)
-        {
-            DateTime t = File.GetLastWriteTimeUtc(path);
-            if (t > newest) newest = t;
-        }
+        // an input disappears mid-check simply don't count as newer.
+        bool IsNewer(string path) => File.GetLastWriteTimeUtc(path) > timeUtc;
 
-        foreach (var script in unit.Scripts) Consider(script);
-        foreach (var plugin in unit.ManagedPluginPaths) Consider(plugin);
-        foreach (var asmref in unit.ReferenceFiles) Consider(asmref);
-        if (unit.Source != null) Consider(unit.Source.FilePath);
-        Consider(Path.Combine(project.RootPath, "Directory.Build.props")); // NuGet package edits
-        Consider(Path.Combine(project.RootPath, "Directory.Build.targets")); // custom MSBuild hooks
-        return newest;
+        foreach (var script in unit.Scripts) if (IsNewer(script)) return script;
+        foreach (var plugin in unit.ManagedPluginPaths) if (IsNewer(plugin)) return plugin;
+        foreach (var asmref in unit.ReferenceFiles) if (IsNewer(asmref)) return asmref;
+        if (unit.Source != null && IsNewer(unit.Source.FilePath)) return unit.Source.FilePath;
+        string props = Path.Combine(project.RootPath, "Directory.Build.props"); // NuGet package edits
+        if (IsNewer(props)) return props;
+        string targets = Path.Combine(project.RootPath, "Directory.Build.targets"); // custom MSBuild hooks
+        return IsNewer(targets) ? targets : null;
     }
 
     internal static string GetPlanStampPath(Project project)
         => Path.Combine(project.ScriptAssemblyPath, "buildplan.stamp");
 
     /// <summary>
-    /// Deterministic fingerprint of the build plan: engine version plus, per producing unit, its
-    /// flags and full input paths (absolute, so a resolved package cache root like
+    /// Deterministic fingerprint of one unit's build plan: engine version plus its flags and full
+    /// input paths (absolute, so a resolved package cache root like
     /// <c>PackageCache/com.xengine.spine@0.1.1</c> changes the stamp when the version changes).
     /// Timestamps are deliberately excluded - in-place edits are caught by the write-time check.
     /// </summary>
-    private static string ComputePlanStamp(List<CompilationUnit> units)
+    private static string ComputePlanStamp(CompilationUnit unit)
     {
         var sb = new StringBuilder();
         // Framework upgrades and define changes must invalidate scripts even if the editor version is unchanged.
-        sb.Append("v2|").Append(ScriptTargetFramework).Append('|').Append(ScriptLanguageVersion)
+        sb.Append(ScriptTargetFramework).Append('|').Append(ScriptLanguageVersion)
           .Append('|').Append(GetVersionDefine()).Append('|').Append(GetEditorPlatformDefines()).Append('\n');
-        foreach (var unit in units.Where(u => u.Scripts.Count > 0).OrderBy(u => u.Name, StringComparer.OrdinalIgnoreCase))
-        {
-            sb.Append(unit.Name).Append('|')
-              .Append(unit.IsEditorOnly ? 'E' : 'G').Append(unit.AllowUnsafe ? 'U' : 'u')
-              .Append(unit.NoEngineReferences ? 'N' : 'n').Append('|')
-              .Append(unit.Source?.FilePath ?? "").Append('\n');
-            foreach (var s in unit.Scripts.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
-                sb.Append(" s:").Append(s).Append('\n');
-            foreach (var ar in unit.ReferenceFiles.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
-                sb.Append(" ar:").Append(ar).Append('\n');
-            foreach (var r in unit.AssemblyReferences.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
-                sb.Append(" r:").Append(r).Append('\n');
-            foreach (var p in unit.ManagedPluginPaths.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
-                sb.Append(" p:").Append(p).Append('\n');
-        }
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
+        sb.Append(unit.Name).Append('|')
+          .Append(unit.IsEditorOnly ? 'E' : 'G').Append(unit.AllowUnsafe ? 'U' : 'u')
+          .Append(unit.NoEngineReferences ? 'N' : 'n').Append('|')
+          .Append(unit.Source?.FilePath ?? "").Append('\n');
+        foreach (var s in unit.Scripts.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+            sb.Append(" s:").Append(s).Append('\n');
+        foreach (var ar in unit.ReferenceFiles.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+            sb.Append(" ar:").Append(ar).Append('\n');
+        foreach (var r in unit.AssemblyReferences.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+            sb.Append(" r:").Append(r).Append('\n');
+        foreach (var p in unit.ManagedPluginPaths.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+            sb.Append(" p:").Append(p).Append('\n');
+        return Hash(Encoding.UTF8.GetBytes(sb.ToString()));
     }
 
-    private static void WritePlanStamp(Project project, List<CompilationUnit> units)
+    /// <summary>Fingerprint of the public API of every assembly this unit references, as currently recorded.</summary>
+    private static string ComputeDependencyStamp(CompilationUnit unit, BuildRecord record)
     {
+        var sb = new StringBuilder();
+        foreach (var name in unit.AssemblyReferences.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+            sb.Append(name).Append('=').Append(record.Units.GetValueOrDefault(name).Api).Append('\n');
+        return Hash(Encoding.UTF8.GetBytes(sb.ToString()));
+    }
+
+    /// <summary>
+    /// Fingerprint of the public API of a unit that was just compiled. The compiler also emits a
+    /// reference assembly (signatures without method bodies); it only changes when code that references
+    /// this unit has to be recompiled. Projects that turn it off fall back to the whole DLL.
+    /// </summary>
+    private static string ComputeApiStamp(Project project, CompilationUnit unit, DateTime startedUtc)
+    {
+        string path = Path.Combine(project.RootPath, "obj", "Release", "refint", $"{unit.Name}.dll");
+        // An older file is a leftover from before reference assemblies were turned off.
+        if (File.GetLastWriteTimeUtc(path) < startedUtc)
+            path = unit.OutputDllPath;
+        return Hash(File.ReadAllBytes(path));
+    }
+
+    private static string Hash(byte[] data) => Convert.ToHexString(SHA256.HashData(data));
+
+    private static BuildRecord ReadBuildRecord(Project project)
+    {
+        var record = new BuildRecord { EngineId = "" };
+        try
+        {
+            string path = GetPlanStampPath(project);
+            if (!File.Exists(path)) return record;
+
+            string[] lines = File.ReadAllLines(path);
+            string[] header = lines.Length > 0 ? lines[0].Split('|') : [];
+            if (header.Length != 2 || header[0] != BuildRecordHeader) return record; // written by an older editor
+
+            record.EngineId = header[1];
+            for (int i = 1; i < lines.Length; i++)
+            {
+                string[] fields = lines[i].Split('|');
+                if (fields.Length == 4)
+                    record.Units[fields[0]] = new UnitRecord(fields[1], fields[2], fields[3]);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Runtime.Debug.LogWarning($"[ScriptCompiler] Failed to read the build record: {ex.Message}");
+        }
+        return record;
+    }
+
+    private static void WriteBuildRecord(Project project, BuildRecord record)
+    {
+        var sb = new StringBuilder();
+        sb.Append(BuildRecordHeader).Append('|').Append(record.EngineId).Append('\n');
+        foreach (var (name, unit) in record.Units.OrderBy(u => u.Key, StringComparer.OrdinalIgnoreCase))
+            sb.Append(name).Append('|').Append(unit.Plan).Append('|').Append(unit.Dependencies).Append('|').Append(unit.Api).Append('\n');
         try
         {
             Directory.CreateDirectory(project.ScriptAssemblyPath);
-            File.WriteAllText(GetPlanStampPath(project), ComputePlanStamp(units));
+            File.WriteAllText(GetPlanStampPath(project), sb.ToString());
         }
         catch (Exception ex)
         {
-            // Never fail a successful compile over the stamp; worst case the next startup recompiles.
-            Runtime.Debug.LogWarning($"[ScriptCompiler] Failed to record build plan stamp: {ex.Message}");
+            // Never fail a successful compile over the record; worst case the next startup recompiles.
+            Runtime.Debug.LogWarning($"[ScriptCompiler] Failed to save the build record: {ex.Message}");
         }
     }
 
