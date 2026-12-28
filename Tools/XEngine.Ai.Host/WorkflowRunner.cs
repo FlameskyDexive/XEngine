@@ -165,7 +165,7 @@ internal sealed class WorkflowRunner
     {
         if (value.ValueKind == JsonValueKind.String)
         {
-            // Keep JSON string escaping intact (e.g. Windows path backslashes `C:\Users\...` or quotes).
+            // Keep JSON string escaping intact (e.g. Windows path backslashes or quotes).
             string escaped = JsonSerializer.Serialize(value.GetString() ?? "");
             return json.Replace(token, escaped[1..^1]);
         }

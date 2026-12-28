@@ -41,7 +41,7 @@ param(
     # Optional module.json5 ability orientation (e.g. "landscape"). Empty = template default.
     [string]$Orientation = "",
 
-    # Optional directory containing the six <Id>.<PackageVersion>.nupkg files (e.g. D:\Engine\OHOS\OpenHarmony.NET.Player.Sdk\feed).
+    # Optional directory containing the six <Id>.<PackageVersion>.nupkg files (e.g. <sdk-root>\OpenHarmony.NET.Player.Sdk\feed).
     # When omitted, reads packages and HapTooling templates/schemas from the local NuGet cache (%USERPROFILE%\.nuget\packages).
     [string]$FeedDirectory = ""
 )
