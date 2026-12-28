@@ -1010,17 +1010,9 @@ internal sealed unsafe partial class MetalCommandTranslator
         if (data.Length == 0 || MetalFormats.IsDepth(tex.ImageFormat))
             return;
 
-        // replaceRegion writes directly into a cube that previous frames may sample.
-        _device.WaitIdle();
-        int bpp = MetalFormats.BytesPerPixel(tex.ImageFormat);
-        nuint bytesPerRow = (nuint)(size * (uint)bpp);
-        unsafe
-        {
-            fixed (byte* source = data)
-            {
-                MetalNative.ReplaceRegionCube(res.Texture, (uint)face, (uint)mip, size, size, (nint)source, bytesPerRow);
-            }
-        }
+        // A CPU replaceRegion here would need to drain previous draws, including
+        // any encoders already in the current batch. Keep all six faces ordered.
+        UploadRegion(res, (uint)face, (uint)mip, 0, 0, size, size, data);
     }
 
     private void UpdateTexture2D(GraphicsTexture tex, int mip, int x, int y, uint width, uint height, ReadOnlySpan<byte> data)
@@ -1038,9 +1030,38 @@ internal sealed unsafe partial class MetalCommandTranslator
         if (width == 0 || height == 0 || data.Length == 0)
             return;
 
-        // replaceRegion is a CPU write, so it can race an earlier encoded mip-generation
-        // blit that has not executed yet. Upload into a fresh texture and copy on the GPU
-        // to preserve command order, including constructor mipgen -> upload -> mipgen.
+        UploadRegion(res, 0, (uint)mip, (uint)x, (uint)y, width, height, data);
+    }
+
+    private void UploadRegion(MetalTextureResource res, uint slice, uint mip, uint x, uint y,
+        uint width, uint height, ReadOnlySpan<byte> data)
+    {
+        // Keep writes to the destination GPU-ordered with earlier mip generation.
+        // Pad staging rows only, including for odd-width single-channel textures.
+        int row = checked((int)width * MetalFormats.BytesPerPixel(res.EngineFormat));
+        if (data.Length < checked(row * (int)height))
+            throw new ArgumentException("Metal texture update has too few bytes.", nameof(data));
+        int stride = checked(row + 255) & ~255;
+        EndPass();
+        EndCompute();
+        if ((long)stride * height <= int.MaxValue &&
+            _device.TryReserveUpload(stride * (int)height, out nint buffer, out int offset))
+        {
+            nint contents = MetalNative.BufferContents(buffer);
+            if (contents == 0)
+                throw new InvalidOperationException("Metal upload buffer has no CPU mapping.");
+            var target = new Span<byte>((void*)(contents + offset), stride * (int)height);
+            if (stride == row)
+                data[..target.Length].CopyTo(target);
+            else
+                for (int i = 0; i < height; i++)
+                    data.Slice(i * row, row).CopyTo(target.Slice(i * stride, row));
+            MetalNative.CopyBufferToTexture(EnsureBlit(), buffer, (nuint)offset, (nuint)stride,
+                res.Texture, slice, mip, x, y, width, height);
+            EndBlit();
+            return;
+        }
+
         nint upload = MetalNative.NewTexture2D(
             _device.NativeDevice, res.Format, width, height, mipmapped: false,
             MTLTextureUsage.ShaderRead, MetalFormats.ToStorageMode(res.EngineFormat));
@@ -1049,10 +1070,9 @@ internal sealed unsafe partial class MetalCommandTranslator
         try
         {
             WriteTexture(upload, res.EngineFormat, 0, 0, 0, width, height, data);
-            EndPass();
             nint blit = EnsureBlit();
             MetalNative.CopyTextureToTexture(blit, upload, res.Texture,
-                0, 0, (uint)x, (uint)y, width, height, 0, (uint)mip);
+                0, 0, x, y, width, height, 0, mip, slice);
             EndBlit();
         }
         finally

@@ -8,6 +8,14 @@ using System.Threading;
 
 namespace XEngine.Runtime.RHI;
 
+// A backend may coalesce adjacent fire-and-forget submissions even before
+// BeginFrame (e.g. upload bursts in Update). Never wait for a batch to fill.
+internal interface IQueuedCommandBatch
+{
+    bool CanBatchOutsideFrame { get; }
+    void ExecuteBeforeNext(CommandBuffer command);
+}
+
 /// <summary>
 /// Backend-neutral render-thread decorator. Wraps an <see cref="IGraphicsDevice"/> whose
 /// <see cref="IGraphicsDevice.Execute"/> translates and submits synchronously on the caller's
@@ -588,19 +596,33 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
 
     private void RenderThreadLoop()
     {
+        var batch = _inner as IQueuedCommandBatch;
+        Job next = default;
+        bool buffered = false;
         try
         {
             while (true)
             {
                 Job job;
-                try { job = _queue.Take(); }
+                try { job = buffered ? next : _queue.Take(); }
                 catch (ObjectDisposedException) { break; }
                 catch (InvalidOperationException) { break; }   // CompleteAdding + drained
 
+                buffered = false;
                 JobCompletion? completion = job.Completion;
                 try
                 {
-                    RunOnRenderThread(job, completion);
+                    // Single consumer. A non-execute job or sync point always
+                    // closes the preceding batch and retains its FIFO position.
+                    if (job.Kind == JobKind.Execute && job.X == 0 && batch is { CanBatchOutsideFrame: true })
+                        buffered = _queue.TryTake(out next);
+                    if (buffered && next.Kind == JobKind.Execute && next.X == 0)
+                    {
+                        Interlocked.Increment(ref _executedCommandBuffers);
+                        batch!.ExecuteBeforeNext(job.Cmd!);
+                    }
+                    else
+                        RunOnRenderThread(job, completion);
                 }
                 catch (Exception ex)
                 {

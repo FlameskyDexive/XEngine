@@ -379,7 +379,9 @@ public sealed class Texture2D : Texture, ISerializable
         typeof(Texture2D).GetConstructor(param).Invoke(this, values);
         Srgb = srgb;
 
-        Memory<byte> memory = value["Data"].ByteArrayValue;
+        byte[] data = value["Data"].ByteArrayValue;
+        Memory<byte> memory = data;
+        byte[]? rented = null;
         if (compressed)
         {
             IsMipmapped = isMipMapped || compressedMipCount > 1;
@@ -412,11 +414,12 @@ public sealed class Texture2D : Texture, ISerializable
             {
                 memory = DecodeEncodedPixels(
                     encodingTag.StringValue,
-                    memory,
+                    data,
                     Width,
                     Height,
                     imageFormat,
-                    GetSize());
+                    GetSize(),
+                    out rented);
             }
             int expected = Texture.GetDataSize(imageFormat, Width, Height);
             if (memory.Length < expected)
@@ -424,12 +427,21 @@ public sealed class Texture2D : Texture, ISerializable
             memory = memory[..expected]; // Some old single-channel caches have trailing padding.
         }
 
-        SetWrapModes(Wrap, Wrap);
-        ReadSamplerParameters(value);
-        var upload = new TextureUpload(this, memory, compressed ? compressedMipCount : 0, isMipMapped, MinFilter, MagFilter);
-        PendingUpload = upload;
-        if (AssetLoader.IsStreaming) upload.Enqueue();
-        else upload.Complete();
+        try
+        {
+            SetWrapModes(Wrap, Wrap);
+            ReadSamplerParameters(value);
+            var upload = new TextureUpload(this, memory, compressed ? compressedMipCount : 0,
+                isMipMapped, MinFilter, MagFilter, rented);
+            PendingUpload = upload;
+            rented = null; // ownership has passed to the upload
+            if (AssetLoader.IsStreaming) upload.Enqueue();
+            else upload.Complete();
+        }
+        finally
+        {
+            if (rented != null) PngTextureDecoder.Return(rented);
+        }
     }
 
     #region ImageMagick integration
@@ -763,19 +775,23 @@ public sealed class Texture2D : Texture, ISerializable
 
     private static byte[] DecodeEncodedPixels(
         string encoding,
-        Memory<byte> encodedBytes,
+        byte[] encodedBytes,
         uint expectedWidth,
         uint expectedHeight,
         TextureImageFormat imageFormat,
-        int expectedByteLength)
+        int expectedByteLength,
+        out byte[]? rented)
     {
+        rented = null;
         if (string.Equals(encoding, "png", StringComparison.OrdinalIgnoreCase))
         {
             if (imageFormat != TextureImageFormat.Color4b && imageFormat != TextureImageFormat.Color4bSrgb)
                 throw new InvalidDataException($"PNG texture payload encoding is only supported for RGBA8 textures, not {imageFormat}.");
 
-            byte[] buffer = encodedBytes.ToArray();
-            ImageResult decoded = ImageResult.FromMemory(buffer, ColorComponents.RedGreenBlueAlpha);
+            rented = PngTextureDecoder.TryDecode(encodedBytes, expectedWidth, expectedHeight, expectedByteLength);
+            if (rented != null) return rented;
+
+            ImageResult decoded = ImageResult.FromMemory(encodedBytes, ColorComponents.RedGreenBlueAlpha);
             if ((uint)decoded.Width != expectedWidth || (uint)decoded.Height != expectedHeight)
                 throw new InvalidDataException($"Decoded PNG texture dimensions {decoded.Width}x{decoded.Height} do not match metadata {expectedWidth}x{expectedHeight}.");
             if (decoded.Data.Length != expectedByteLength)
@@ -786,12 +802,12 @@ public sealed class Texture2D : Texture, ISerializable
         if (string.Equals(encoding, "brotli", StringComparison.OrdinalIgnoreCase))
         {
             byte[] output = new byte[expectedByteLength];
-            if (System.IO.Compression.BrotliDecoder.TryDecompress(encodedBytes.Span, output, out int written) &&
+            if (System.IO.Compression.BrotliDecoder.TryDecompress(encodedBytes, output, out int written) &&
                 written == expectedByteLength)
             {
                 return output;
             }
-            using var input = new MemoryStream(encodedBytes.ToArray(), writable: false);
+            using var input = new MemoryStream(encodedBytes, writable: false);
             using var brotli = new System.IO.Compression.BrotliStream(input, System.IO.Compression.CompressionMode.Decompress);
             int total = 0;
             while (total < output.Length)

@@ -33,6 +33,7 @@ internal sealed class UIFontSystem : IFontRenderer
 {
     private static UIFontSystem? s_default;
     private readonly RHI.IGraphicsDevice? _device;
+    private bool _fallbackResolved;
 
     public static UIFontSystem Default
     {
@@ -41,6 +42,8 @@ internal sealed class UIFontSystem : IFontRenderer
             RHI.IGraphicsDevice? current = Graphics.Device;
             if (s_default == null || (current != null && !ReferenceEquals(s_default._device, current)))
                 s_default = new UIFontSystem();
+            if (!s_default._fallbackResolved && !FontAsset.SystemCjkFallbackPending)
+                s_default.RegisterSystemFallback();
             return s_default;
         }
     }
@@ -61,15 +64,19 @@ internal sealed class UIFontSystem : IFontRenderer
 
 
 
-    private UIFontSystem(int initialWidth = 2048, int initialHeight = 2048)
+    private UIFontSystem(int initialWidth = 1024, int initialHeight = 1024)
     {
         _device = Graphics.Device;
         // FontSystem will call back into our IFontRenderer.CreateTexture during construction
         // (because includeWhiteRect: true forces an immediate atlas allocation + write).
         System = new FontSystem(this, initialWidth, initialHeight, includeWhiteRect: true);
+    }
 
-        // Register an OS CJK fallback font automatically so Chinese/Japanese/Korean strings
-        // render real glyphs instead of tofu boxes even when a TextComponent uses the default Latin font.
+    private void RegisterSystemFallback()
+    {
+        // Only the UI thread modifies the atlas. AddFallbackFont invalidates
+        // layout caches and increments AtlasVersion if the worker finished late.
+        _fallbackResolved = true;
         FontAsset? cjkFallback = FontAsset.TryLoadSystemCjkFallback();
         if (cjkFallback != null)
             System.AddFallbackFont(cjkFallback.FontFile);

@@ -5,6 +5,7 @@
 
 // dotnet run --file Tools/validate_runtime_performance.cs [-- local-video [vertex.metallib fragment.metallib]]
 // dotnet run --file Tools/validate_runtime_performance.cs -- --metal-upload
+// dotnet run --file Tools/validate_runtime_performance.cs -- --metal-threaded-upload
 using System.Buffers;
 using XEngine.Async;
 using XEngine.Echo;
@@ -55,9 +56,12 @@ static void CheckPoster(VideoPlaybackSession player, string uri)
     Check(pts.Count >= 2 && pts[^1] == pts[0], "stop must rewind");
 }
 
-if (args is ["--metal-upload"])
+if (args is ["--metal-upload" or "--metal-threaded-upload"])
 {
-    using var metal = new MetalGraphicsDevice(new GraphicsDeviceOptions { Backend = GraphicsBackend.Metal });
+    var backend = new MetalGraphicsDevice(new GraphicsDeviceOptions { Backend = GraphicsBackend.Metal });
+    using IGraphicsDevice metal = args[0] == "--metal-threaded-upload"
+        ? new RenderThreadGraphicsDevice(backend) { MaxQueuedFrames = 1 }
+        : backend;
     metal.Initialize(null);
     var property = typeof(Graphics).GetProperty(nameof(Graphics.Device))!;
     property.SetValue(null, metal);
@@ -82,6 +86,69 @@ if (args is ["--metal-upload"])
         image.GetData<byte>(result);
         Check(pixels.AsSpan().SequenceEqual(result), "Metal row data or ordering mismatch");
         Console.WriteLine("Metal verified 8 MiB in eight frames with exact GPU readback.");
+
+        using var odd = new Texture2D(259, 65, imageFormat: TextureImageFormat.Byte);
+        using var cube = new Cubemap(32, imageFormat: TextureImageFormat.Color4b);
+        var expected = new byte[259 * 65];
+        var actual = new byte[expected.Length];
+        byte[] strip = new byte[257];
+        byte[] face = new byte[cube.FaceByteSize(0)];
+        metal.WaitIdle();
+        ulong before = metal.GetFenceValue();
+        metal.BeginFrame();
+        odd.SetData<byte>(expected);
+        if (OperatingSystem.IsMacOS())
+            Check(metal.GetFenceValue() == before, "Metal SetData forced a synchronous submit");
+        metal.WaitFence(before + 1);
+        Check(metal.GetFenceValue() > before, "explicit fence did not submit the open batch");
+        for (int y = 1; y <= 63; ++y)
+        {
+            strip.AsSpan().Fill((byte)y);
+            odd.SetData<byte>(strip, 1, y, 257, 1);
+            strip.CopyTo(expected, y * 259 + 1);
+        }
+        for (int i = 0; i < 6; ++i)
+        {
+            face.AsSpan().Fill((byte)(i + 1));
+            cube.SetFaceData<byte>(i, face);
+        }
+        // Force a mid-frame flush, then verify each slice and untouched border.
+        odd.GetData<byte>(actual);
+        Check(actual.AsSpan().SequenceEqual(expected), "Metal partial upload or padded pitch");
+        for (int i = 0; i < 6; ++i)
+        {
+            Array.Clear(face);
+            cube.GetFaceData(i, face);
+            Check(!face.AsSpan().ContainsAnyExcept((byte)(i + 1)), "Metal cube face ordering");
+        }
+        metal.EndFrame();
+
+        // Saturate the staging pool in one batch, then overwrite the same
+        // destination on the next frame to exercise retirement and page reuse.
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            metal.BeginFrame();
+            new Random(43 + pass).NextBytes(pixels);
+            image.SetData<byte>(pixels); // Larger than a single staging page.
+            if (pass == 0)
+            {
+                image.GetData<byte>(result);
+                Check(pixels.AsSpan().SequenceEqual(result), "Metal oversized update");
+            }
+            for (int y = 0; y < height; y += 64)
+            {
+                var rows = pixels.AsMemory(y * width * 4, 64 * width * 4);
+                rows.Span.Fill((byte)(y / 64 + pass));
+                image.SetData(rows, 0, y, width, 64);
+            }
+            pixels.AsSpan(0, 64 * width * 4).Fill(255);
+            image.SetData(pixels.AsMemory(0, 64 * width * 4), 0, 0, width, 64);
+            if (pass == 0) metal.WaitIdle();
+            metal.EndFrame();
+            image.GetData<byte>(result);
+            Check(pixels.AsSpan().SequenceEqual(result), "Metal staging page reused before completion");
+        }
+        Console.WriteLine("Metal batch, cube, odd pitch, pool overflow and page reuse passed.");
     }
     finally { property.SetValue(null, null); }
     return;
@@ -176,7 +243,36 @@ Check(slow.Operation == "Upload" && Math.Abs(slow.SelfMilliseconds - 38) < 0.1 &
 for (int i = 3; i <= 100; i++) FrameStutterDiagnostics.Analyze(i, scopes);
 Check(FrameStutterDiagnostics.Count == 64 && FrameStutterDiagnostics.Get(63).Frame == 37, "bounded history");
 FrameStutterDiagnostics.Clear();
+FrameStutterDiagnostics.RecordPresentation(new(127, 114, 110, 18, 4096));
+FrameStutterDiagnostics.Analyze(101, scopes.AsSpan(4));
+var tail = FrameStutterDiagnostics.Get();
+Check(tail.Operation == "EndFrame" && tail.CpuMilliseconds == 127 && tail.EndFrameMilliseconds == 114 &&
+    tail.RenderThreadWaitMilliseconds == 110 && tail.GcPauseMilliseconds == 18 &&
+    tail.MainThreadAllocatedBytes == 4096, "end-of-frame stall with overlapping GC pause");
+FrameStutterDiagnostics.Analyze(102, scopes.AsSpan(4));
+Check(FrameStutterDiagnostics.Count == 1, "presentation timing leaked into the next frame");
+FrameStutterDiagnostics.Clear();
 Console.WriteLine("CPU hitch attribution passed.");
+
+// Hold the consumer briefly so both submissions and the sync boundary
+// are guaranteed to be queued before it looks for more work.
+var recorder = new RecordingDevice();
+using (var thread = new RenderThreadGraphicsDevice(recorder))
+using (var gate = new ManualResetEventSlim())
+{
+    recorder.Gate = gate;
+    thread.Execute(CommandBufferPool.Rent("hold"), false);
+    thread.Execute(CommandBufferPool.Rent("first"), false);
+    thread.Execute(CommandBufferPool.Rent("last"), false);
+    gate.Set();
+    thread.Execute(CommandBufferPool.Rent("sync"), true);
+    thread.Execute(CommandBufferPool.Rent("lone"), false);
+    thread.WaitIdle();
+    Check(recorder.Submissions.SequenceEqual(["hold", "first+", "last", "sync!", "lone"]),
+        "queued submissions crossed a barrier, reordered, or stranded the last upload");
+    Check(thread.ExecutedCommandBuffers == 5, "batched command accounting");
+    Console.WriteLine("Render queue batching, FIFO, synchronous submit and idle barrier passed.");
+}
 
 // Run a real shader-pass lookup and render-thread dispatch with a recording device.
 var device = new RecordingDevice();
@@ -334,7 +430,7 @@ sealed class DecoderFactory : IVideoDecoderFactory
     }
 }
 
-sealed class RecordingDevice : IGraphicsDevice, IPipelineWarmer
+sealed class RecordingDevice : IGraphicsDevice, IPipelineWarmer, IQueuedCommandBatch
 {
     internal readonly List<GraphicsPipelineKey> Keys = [];
     public int ExecutingThread;
@@ -345,7 +441,21 @@ sealed class RecordingDevice : IGraphicsDevice, IPipelineWarmer
     public void Shutdown() { }
     public void BeginFrame() { }
     public void EndFrame() { }
-    public void Execute(CommandBuffer commands, bool wait) { }
+    public ManualResetEventSlim? Gate;
+    public List<string> Submissions = [];
+    public bool CanBatchOutsideFrame => Gate != null;
+    public void ExecuteBeforeNext(CommandBuffer commands) => Record(commands, "+");
+    public void Execute(CommandBuffer commands, bool wait) => Record(commands, wait ? "!" : "");
+    private void Record(CommandBuffer commands, string suffix)
+    {
+        if (commands.Name == "hold")
+        {
+            if (Gate?.Wait(5000) != true) throw new TimeoutException();
+            suffix = "";
+        }
+        Submissions.Add(commands.Name + suffix);
+        CommandBufferPool.Return(commands);
+    }
     public void Warmup(PipelineWarmup job) { ExecutingThread = Environment.CurrentManagedThreadId; Keys.Add(job.Key()); }
     public void WaitIdle() { }
     public ulong GetFenceValue() => 0;

@@ -38,6 +38,7 @@
 // reader can locate a single asset by GUID/name and deserialize just that one blob.
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
@@ -64,6 +65,10 @@ public sealed class AssetBundle : IDisposable
     public const int HeaderLength = 84;
 
     private const uint FlagHasMainAsset = 1u;
+
+    // Shared across all bundles, with at most two buffers per size class.
+    // Oversized one-off reads are not retained. Only scratch bytes enter this pool.
+    private static readonly ArrayPool<byte> s_scratch = ArrayPool<byte>.Create(8 * 1024 * 1024, 2);
 
     private readonly object _lock = new();
     private Stream? _stream;
@@ -220,8 +225,10 @@ public sealed class AssetBundle : IDisposable
                 return false;
             }
 
-            payload = ReadPayload(entry) ?? Array.Empty<byte>();
-            return payload.Length == entry.DataLength;
+            payload = new byte[checked((int)entry.DataLength)];
+            if (ReadPayload(entry, payload)) return true;
+            payload = Array.Empty<byte>();
+            return false;
         }
     }
 
@@ -308,93 +315,87 @@ public sealed class AssetBundle : IDisposable
     // can be parsed independently while other bundles are still being verified.
     internal EchoObject? ReadAssetData(Guid guid, bool skipCached = false)
     {
-        byte[]? payload;
-        lock (_lock)
+        byte[]? payload = null;
+        try
         {
-            ObjectDisposedException.ThrowIf(_disposed != 0, this);
-            if (_unloaded || !_entriesByGuid.TryGetValue(guid, out var entry)) return null;
-            if (skipCached && _loadedObjects.TryGetValue(guid, out var cached) && cached != null && !cached.IsDisposed)
-                return null;
-            payload = ReadPayload(entry);
+            int length;
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed != 0, this);
+                if (_unloaded || !_entriesByGuid.TryGetValue(guid, out var entry)) return null;
+                if (skipCached && _loadedObjects.TryGetValue(guid, out var cached) && cached != null && !cached.IsDisposed)
+                    return null;
+                length = checked((int)entry.DataLength);
+                payload = s_scratch.Rent(length);
+                if (!ReadPayload(entry, payload.AsSpan(0, length))) return null;
+            }
+
+            // Echo owns the arrays it decodes. Expose only the actual payload,
+            // never the unused tail of the rented buffer, even on malformed data.
+            using var br = new BinaryReader(new MemoryStream(payload, 0, length, writable: false));
+            return EchoObject.ReadFromBinary(br);
         }
-        if (payload == null) return null;
-        using var br = new BinaryReader(new MemoryStream(payload, writable: false));
-        return EchoObject.ReadFromBinary(br);
+        finally
+        {
+            if (payload != null) s_scratch.Return(payload);
+        }
     }
 
-    /// <summary>Read one entry's raw decompressed payload bytes.</summary>
-    private byte[]? ReadPayload(AssetBundleEntry entry)
+    private bool ReadPayload(AssetBundleEntry entry, Span<byte> destination)
     {
         var stream = _stream;
-        if (stream == null) return null;
+        if (stream == null) return false;
 
         if (_compression == BundleCompressionMode.None)
         {
             stream.Seek(_dataOffset + entry.DataOffset, SeekOrigin.Begin);
-            var buf = new byte[entry.DataLength];
-            int read = ReadExact(stream, buf);
-            return read == buf.Length ? buf : null;
+            return stream.ReadAtLeast(destination, destination.Length, throwOnEndOfStream: false) == destination.Length;
         }
 
-        // LZ4: find the block(s) covering [entry.DataOffset, entry.DataOffset + entry.DataLength).
-        long wantStart = entry.DataOffset;
-        long wantEnd = entry.DataOffset + entry.DataLength;
-
-        // Single-block fast path.
-        for (int i = 0; i < _blocks.Count; i++)
+        long cursor = entry.DataOffset;
+        foreach (var block in _blocks)
         {
-            var b = _blocks[i];
-            long blockStart = b.UncompressedOffset;
-            long blockEnd = b.UncompressedOffset + b.UncompressedSize;
-            if (wantStart >= blockStart && wantEnd <= blockEnd)
+            if (destination.IsEmpty) break;
+            long offset = cursor - block.UncompressedOffset;
+            if (offset < 0 || offset >= block.UncompressedSize) continue;
+            int count = Math.Min(block.UncompressedSize - (int)offset, destination.Length);
+            ReadFromBlock(stream, in block, (int)offset, destination[..count]);
+            destination = destination[count..];
+            cursor += count;
+        }
+        if (!destination.IsEmpty)
+            throw new InvalidDataException($"No block covers uncompressed offset {cursor}");
+        return true;
+    }
+
+    private void ReadFromBlock(Stream stream, in Lz4Block block, int offset, Span<byte> destination)
+    {
+        var compressed = s_scratch.Rent(block.CompressedSize);
+        byte[]? partial = null;
+        try
+        {
+            stream.Seek(_dataOffset + block.CompressedOffset, SeekOrigin.Begin);
+            var input = compressed.AsSpan(0, block.CompressedSize);
+            if (stream.ReadAtLeast(input, input.Length, throwOnEndOfStream: false) != input.Length)
+                throw new InvalidDataException("Truncated LZ4 block");
+
+            // Interior blocks decode straight into the final payload. Only a
+            // shared first or last block needs a separate decompression buffer.
+            Span<byte> output = destination;
+            if (destination.Length != block.UncompressedSize)
             {
-                return ReadFromBlock(in b, (int)(wantStart - blockStart), (int)entry.DataLength);
+                partial = s_scratch.Rent(block.UncompressedSize);
+                output = partial.AsSpan(0, block.UncompressedSize);
             }
+            if (BundleCompression.Decompress(input, output) != block.UncompressedSize)
+                throw new InvalidDataException("LZ4 block size mismatch");
+            if (partial != null) output.Slice(offset, destination.Length).CopyTo(destination);
         }
-
-        // Multi-block (entry spans blocks): concatenate the relevant slices.
-        using var result = new MemoryStream(unchecked((int)entry.DataLength));
-        long cursor = wantStart;
-        while (cursor < wantEnd)
+        finally
         {
-            var b = FindBlock(cursor);
-            int offsetInBlock = (int)(cursor - b.UncompressedOffset);
-            int remaining = (int)Math.Min(b.UncompressedSize - offsetInBlock, wantEnd - cursor);
-            var slice = ReadFromBlock(in b, offsetInBlock, remaining);
-            result.Write(slice, 0, slice.Length);
-            cursor += remaining;
+            if (partial != null) s_scratch.Return(partial);
+            s_scratch.Return(compressed);
         }
-        return result.ToArray();
-    }
-
-    private Lz4Block FindBlock(long uncompressedOffset)
-    {
-        foreach (var b in _blocks)
-        {
-            if (uncompressedOffset >= b.UncompressedOffset && uncompressedOffset < b.UncompressedOffset + b.UncompressedSize)
-                return b;
-        }
-        throw new InvalidDataException($"No block covers uncompressed offset {uncompressedOffset}");
-    }
-
-    private byte[] ReadFromBlock(in Lz4Block block, int offsetInBlock, int length)
-    {
-        var stream = _stream!;
-        // Decompress the whole block (LZ4 blocks decode as a unit) then slice. With 1 MiB blocks this
-        // is a single fast allocation; caching decompressed blocks is left to the caller (the
-        // AssetManager's bundle cache) to avoid re-decompressing the same block for sibling assets.
-        var compressed = new byte[block.CompressedSize];
-        stream.Seek(_dataOffset + block.CompressedOffset, SeekOrigin.Begin);
-        int read = ReadExact(stream, compressed);
-        if (read != compressed.Length) throw new InvalidDataException("Truncated LZ4 block");
-
-        var decompressed = new byte[block.UncompressedSize];
-        int n = BundleCompression.Decompress(compressed, decompressed);
-        if (n != block.UncompressedSize) throw new InvalidDataException("LZ4 block size mismatch");
-
-        var result = new byte[length];
-        Array.Copy(decompressed, offsetInBlock, result, 0, length);
-        return result;
     }
 
     private static int ReadExact(Stream s, byte[] buffer)

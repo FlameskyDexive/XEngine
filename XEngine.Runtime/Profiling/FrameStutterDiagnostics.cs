@@ -8,7 +8,14 @@ namespace XEngine.Runtime.Profiling;
 
 /// <summary>One slow frame measured on the main thread, excluding uninstrumented idle time.</summary>
 public readonly record struct SlowFrame(long Frame, double CpuMilliseconds, string Operation,
-    double SelfMilliseconds, string? Script, double ScriptMilliseconds);
+    double SelfMilliseconds, string? Script, double ScriptMilliseconds)
+{
+    /// <summary>GC suspension during the active frame. May overlap render-thread waits.</summary>
+    public double GcPauseMilliseconds { get; init; }
+    public long MainThreadAllocatedBytes { get; init; }
+    public double EndFrameMilliseconds { get; init; }
+    public double RenderThreadWaitMilliseconds { get; init; }
+}
 
 /// <summary>Game-thread history of slow CPU frames. The most expensive scope excludes nested work.</summary>
 public static class FrameStutterDiagnostics
@@ -18,6 +25,14 @@ public static class FrameStutterDiagnostics
     private static long s_longestScript;
     private static string? s_scriptType;
     private static string? s_method;
+    private static Presentation s_present;
+
+    // The profiler publishes marker scopes at the next simulation step. Save the
+    // matching frame end now, before target-FPS sleeps or the next event pump.
+    internal readonly record struct Presentation(double ActiveMs, double EndMs, double WaitMs,
+        double PauseMs, long AllocatedBytes);
+
+    internal static void RecordPresentation(Presentation sample) => s_present = sample;
 
     /// <summary>Recorded CPU time needed for a report. Set to zero to disable.</summary>
     public static double ThresholdMilliseconds { get; set; } = 1000.0 / 30;
@@ -36,6 +51,7 @@ public static class FrameStutterDiagnostics
     public static void Clear()
     {
         Count = s_next = 0;
+        s_present = default;
         Array.Clear(s_history);
         ResetScript();
     }
@@ -63,10 +79,13 @@ public static class FrameStutterDiagnostics
 
     internal static void Analyze(long frame, ReadOnlySpan<ProfilerFrames.Entry> entries)
     {
+        var present = s_present;
+        s_present = default;
         long total = 0;
         foreach (ref readonly var e in entries)
             if (e.Depth == 0 && e.EndTicks > e.StartTicks) total += e.EndTicks - e.StartTicks;
-        double ms = total * ProfilerFrames.MsPerTick;
+        double markedMs = total * ProfilerFrames.MsPerTick;
+        double ms = Math.Max(markedMs, present.ActiveMs);
         if (ThresholdMilliseconds > 0 && ms >= ThresholdMilliseconds)
         {
             // Reverse preorder: each immediate child's inclusive time is counted exactly once.
@@ -83,9 +102,21 @@ public static class FrameStutterDiagnostics
                 if (e.Depth > 0) children[e.Depth - 1] += elapsed;
                 if (self > max) { max = self; best = e.Id; }
             }
-            s_history[s_next] = new SlowFrame(frame, ms, ProfilerFrames.NameOf(best),
-                max * ProfilerFrames.MsPerTick, s_scriptType == null ? null : $"{s_scriptType}.{s_method}",
-                s_longestScript * ProfilerFrames.MsPerTick);
+            double selfMs = max * ProfilerFrames.MsPerTick;
+            string operation = ProfilerFrames.NameOf(best);
+            if (present.EndMs > selfMs)
+                (operation, selfMs) = ("EndFrame", present.EndMs);
+            double outside = ms - markedMs - present.EndMs;
+            if (outside > selfMs)
+                (operation, selfMs) = ("Outside profiler scopes", outside);
+            s_history[s_next] = new SlowFrame(frame, ms, operation, selfMs,
+                s_scriptType == null ? null : $"{s_scriptType}.{s_method}", s_longestScript * ProfilerFrames.MsPerTick)
+            {
+                GcPauseMilliseconds = present.PauseMs,
+                MainThreadAllocatedBytes = present.AllocatedBytes,
+                EndFrameMilliseconds = present.EndMs,
+                RenderThreadWaitMilliseconds = present.WaitMs
+            };
             s_next = (s_next + 1) % s_history.Length;
             Count = Math.Min(Count + 1, s_history.Length);
         }

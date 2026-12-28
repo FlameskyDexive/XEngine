@@ -519,6 +519,9 @@ public static class Window
             float delta = (float)((now - lastTicks) / (double)freq);
             lastTicks = now;
 
+            double slowThreshold = Profiling.FrameStutterDiagnostics.ThresholdMilliseconds;
+            TimeSpan gcStart = slowThreshold > 0 ? GC.GetTotalPauseDuration() : default;
+            long allocatedStart = slowThreshold > 0 ? GC.GetAllocatedBytesForCurrentThread() : 0;
             InternalWindow.DoEvents();
             Update?.Invoke(delta);
             WindowInputHandler?.LateUpdate();
@@ -545,8 +548,15 @@ public static class Window
                     {
                         PresentCount++;
                         double stopFreq = System.Diagnostics.Stopwatch.Frequency;
-                        PresentStats.Record(System.Diagnostics.Stopwatch.GetTimestamp(), stopFreq,
+                        long endTick = System.Diagnostics.Stopwatch.GetTimestamp();
+                        PresentStats.Record(endTick, stopFreq,
                             (encodeDoneTick - frameStartTick) * 1000.0 / stopFreq);
+                        double activeMs = (endTick - now) * 1000.0 / stopFreq;
+                        if (slowThreshold > 0 && activeMs >= slowThreshold)
+                            Profiling.FrameStutterDiagnostics.RecordPresentation(new(activeMs,
+                                (endTick - encodeDoneTick) * 1000.0 / stopFreq, Graphics.LastFrameWaitMs,
+                                (GC.GetTotalPauseDuration() - gcStart).TotalMilliseconds,
+                                GC.GetAllocatedBytesForCurrentThread() - allocatedStart));
                     }
                 }
             }

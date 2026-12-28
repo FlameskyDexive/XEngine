@@ -5,14 +5,13 @@ using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading;
-using XEngine.Runtime.RHI;
 
 namespace XEngine.Runtime.Resources;
 
 // Producers decode on the asset thread. Only the frame pump and explicit blocking loads
 // consume pixels. Metal owns the staged pixels after command submission.
 internal sealed class TextureUpload(Texture2D target, Memory<byte> pixels, int mipCount,
-    bool generateMips, TextureMin min, TextureMag mag)
+    bool generateMips, TextureMin min, TextureMag mag, byte[]? rented = null)
 {
     private const int ChunkBytes = 512 * 1024;
     private static readonly ConcurrentQueue<TextureUpload> s_queue = new();
@@ -24,7 +23,14 @@ internal sealed class TextureUpload(Texture2D target, Memory<byte> pixels, int m
     internal ReadOnlyMemory<byte> BorrowPixels()
     {
         if (mipCount != 0 || !Monitor.TryEnter(this)) return default;
-        try { return Finished ? default : pixels; }
+        try
+        {
+            if (Finished) return default;
+            // A CPU mask can outlive this upload. Detach its backing array from
+            // the pool rather than copying it or letting a later decode reuse it.
+            rented = null;
+            return pixels;
+        }
         finally { Monitor.Exit(this); }
     }
 
@@ -35,12 +41,20 @@ internal sealed class TextureUpload(Texture2D target, Memory<byte> pixels, int m
         if (s_queue.IsEmpty) return;
         long start = Stopwatch.GetTimestamp();
         int budget = Math.Max(1, AssetLoadingConfig.TextureUploadBytesPerFrame);
+        int chunk = ChunkBytes;
+        if (Graphics.BackendDevice?.Backend == RHI.GraphicsBackend.Metal)
+        {
+            // Amortize per-command overhead. When the render thread is
+            // already behind, queue at most one MiB of whole rows this frame.
+            chunk = 1024 * 1024;
+            if (Graphics.LastFrameWaitMs > 2) budget = Math.Min(budget, chunk);
+        }
         int remaining = budget;
         while (s_queue.TryPeek(out var upload))
         {
             try
             {
-                int used = upload.Submit(Math.Min(ChunkBytes, remaining), remaining == budget, blocking: false);
+                int used = upload.Submit(Math.Min(chunk, remaining), remaining == budget, blocking: false);
                 if (used < 0) break; // No more complete rows or mip levels fit this frame.
                 remaining -= used;
             }
@@ -88,27 +102,14 @@ internal sealed class TextureUpload(Texture2D target, Memory<byte> pixels, int m
                     if (!allowOversize && stride > budget) return -1;
                     int rows = Math.Min((pixels.Length - _offset) / stride, Math.Max(1, budget / stride));
                     bytes = rows * stride;
-                    var data = pixels.Slice(_offset, bytes);
-                    if (!blocking && Graphics.BackendDevice?.Backend == GraphicsBackend.Metal)
-                    {
-                        // EncodeUpdateTexture2D copies the source into command storage.
-                        // Metal retains its blit resource and later mip/draw submissions
-                        // use the same ordered queue. No CPU fence per strip is needed.
-                        using var cmd = Graphics.GetCommandBuffer("Texture.StreamRows");
-                        cmd.EncodeUpdateTexture2D(target.Handle, 0, 0, _offset / stride,
-                            target.Width, (uint)rows, data.Span);
-                        Graphics.Submit(cmd);
-                    }
-                    else
-                        target.SetData(data, 0, _offset / stride, target.Width, (uint)rows);
+                    target.SetData(pixels.Slice(_offset, bytes), 0, _offset / stride, target.Width, (uint)rows);
                 }
                 _offset += bytes;
                 if (_offset == pixels.Length)
                 {
                     if (generateMips && mipCount == 0) target.GenerateMipmaps();
                     target.SetTextureFilters(min, mag);
-                    pixels = default;
-                    target.PendingUpload = null;
+                    ReleasePixels();
                 }
                 return bytes;
             }
@@ -127,6 +128,11 @@ internal sealed class TextureUpload(Texture2D target, Memory<byte> pixels, int m
         {
             pixels = default;
             if (target.PendingUpload == this) target.PendingUpload = null;
+            if (rented != null)
+            {
+                PngTextureDecoder.Return(rented);
+                rented = null;
+            }
         }
     }
 

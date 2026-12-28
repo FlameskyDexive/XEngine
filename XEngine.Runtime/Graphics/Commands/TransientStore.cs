@@ -120,9 +120,9 @@ internal sealed class TransientStore
         if (_activeWritePos + bytes <= _activePageSize)
             return;
 
-        // The data is too big for the current page's remainder. Start a fresh page
-        // sized to fit, with some headroom.
-        int newPageSize = Math.Max(_activePageSize * 2, bytes + 256);
+        // The payload is usually the only write in a texture command. Adding
+        // headroom to a power-of-two stripe doubles its ArrayPool bucket.
+        int newPageSize = Math.Max(_activePageSize * 2, bytes);
         byte[] newPage = ArrayPool<byte>.Shared.Rent(newPageSize);
 
         if (_pageCount == _pages.Length)

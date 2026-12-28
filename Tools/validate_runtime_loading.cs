@@ -4,6 +4,8 @@
 #:property PublishAot=false
 
 // dotnet run --file Tools/validate_runtime_loading.cs
+using System.Buffers.Binary;
+using System.IO.Compression;
 using XEngine.Async;
 using XEngine.Echo;
 using XEngine.Runtime;
@@ -548,11 +550,213 @@ static void CheckSharedBundle(string path)
     Console.WriteLine("Concurrent package loads, owner thread, handle sharing and unload passed.");
 }
 
+static void CheckPngUploadBuffers()
+{
+    const int w = 259, h = 257, size = w * h * 4;
+    // Feed the two decoders identical residual bytes, including all five
+    // filters, wrapping arithmetic, odd strides and a split zlib stream.
+    foreach (int channels in new[] { 3, 4 })
+    {
+        var rows = new byte[(w * channels + 1) * h];
+        new Random(67).NextBytes(rows);
+        for (int i = 0; i < h; i++) rows[i * (w * channels + 1)] = (byte)((i + 4) % 5);
+        using var compressed = new MemoryStream();
+        using (var z = new ZLibStream(compressed, CompressionLevel.Fastest, true)) z.Write(rows);
+        using var png = new MemoryStream();
+        void Chunk(ReadOnlySpan<byte> tag, ReadOnlySpan<byte> payload)
+        {
+            Span<byte> word = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(word, payload.Length);
+            png.Write(word);
+            int start = (int)png.Length;
+            png.Write(tag);
+            png.Write(payload);
+            uint crc = uint.MaxValue;
+            foreach (byte b in png.GetBuffer().AsSpan(start, payload.Length + 4))
+            {
+                crc ^= b;
+                for (int bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xedb88320u : 0u);
+            }
+            BinaryPrimitives.WriteUInt32BigEndian(word, ~crc);
+            png.Write(word);
+        }
+        png.WriteByte(137);
+        png.Write("PNG\r\n\u001a\n"u8);
+        byte[] header = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(header, w);
+        BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), h);
+        header[8] = 8;
+        header[9] = channels == 4 ? (byte)6 : (byte)2;
+        Chunk("IHDR"u8, header);
+        byte[] deflated = compressed.ToArray();
+        Chunk("IDAT"u8, deflated.AsSpan(0, 13));
+        Chunk("IDAT"u8, deflated.AsSpan(13));
+        Chunk("IEND"u8, default);
+        byte[] source = png.ToArray();
+        var expected = StbImageSharp.ImageResult.FromMemory(source, StbImageSharp.ColorComponents.RedGreenBlueAlpha);
+        byte[] buffer = PngTextureDecoder.TryDecode(source, w, h, size)!;
+        Check(buffer.AsSpan(0, size).SequenceEqual(expected.Data), "PNG filter or RGB expansion mismatch");
+        var texture = new Texture2D();
+        var upload = new TextureUpload(texture, buffer.AsMemory(0, size), 0, false, default, default, buffer);
+        texture.PendingUpload = upload;
+        var mask = upload.BorrowPixels();
+        upload.ReleasePixels();
+        var next = PngTextureDecoder.TryDecode(source, w, h, size)!;
+        Check(next != buffer && mask.Span.SequenceEqual(expected.Data), "borrowed CPU mask was recycled");
+        PngTextureDecoder.Return(next);
+        texture.Dispose();
+        try
+        {
+            PngTextureDecoder.TryDecode(source[..^15], w, h, size);
+            throw new InvalidOperationException("Truncated PNG accepted");
+        }
+        catch (InvalidDataException) { }
+        source[28] = 1;
+        Check(PngTextureDecoder.TryDecode(source, w, h, size) == null, "interlaced PNG needs general decoder");
+    }
+    Console.WriteLine("PNG pixels, filters, fallback, truncation and CPU mask ownership passed.");
+}
+
+static void CheckEmptyCanvasBake()
+{
+    var root = new GameObject("test canvas");
+    var old = GameCanvas.ScreenSizeOverride;
+    try
+    {
+        GameCanvas.ScreenSizeOverride = new Float2(640, 480);
+        var canvas = root.AddComponent<GameCanvas>();
+        var child = new GameObject("empty");
+        child.SetParent(root, false);
+        var probe = child.AddComponent<EmptyGraphicProbe>();
+        canvas.RebuildIfDirty();
+        Check(probe.Calls == 1, "initial empty mesh");
+        canvas.MarkDirty(UIDirtyFlags.Material);
+        canvas.RebuildIfDirty();
+        Check(probe.Calls == 1, "unchanged empty mesh rebuilt");
+        probe.MarkDirty(UIDirtyFlags.Vertices);
+        canvas.RebuildIfDirty();
+        Check(probe.Calls == 2, "vertex change did not invalidate empty mesh");
+        probe.RectTransform.SizeDelta += new Float2(12, 8);
+        canvas.MarkDirty(UIDirtyFlags.Layout);
+        canvas.RebuildIfDirty();
+        Check(probe.Calls == 3, "resize did not invalidate empty mesh");
+        probe.Streaming = true;
+        canvas.MarkDirty(UIDirtyFlags.Material);
+        canvas.RebuildIfDirty();
+        Check(probe.Calls == 4, "streaming graphic not retried");
+        var renderer = child.AddComponent<CanvasRenderer>();
+        renderer.SetOwner(probe);
+        canvas.RegisterRenderer(renderer);
+        var group = root.AddComponent<CanvasGroup>();
+        using var mesh = new Mesh();
+        probe.CachedMesh = mesh;
+        canvas.RebuildIfDirty();
+        int maskChecks = probe.MaskChecks;
+        probe.MarkDirty(UIDirtyFlags.Material);
+        canvas.RebuildIfDirty();
+        Check(probe.MaskChecks == maskChecks, "hosted tint update retraversed clipping");
+        group.Alpha = 0.25f;
+        probe.MarkDirty(UIDirtyFlags.Material);
+        canvas.RebuildIfDirty();
+        Check(probe.MaskChecks > maskChecks && probe.RenderContext.Alpha == 0.25f,
+            "tint update swallowed inherited group opacity");
+        probe.CachedMesh = null;
+        Console.WriteLine("Empty UI bake reuse, vertex, size and streaming invalidation passed.");
+    }
+    finally { root.Dispose(); GameCanvas.ScreenSizeOverride = old; }
+}
+
+static void CheckLoadingAllocations()
+{
+    var obj = new GameObject("empty renderer");
+    var canvas = obj.AddComponent<GameCanvas>();
+    var renderer = obj.AddComponent<CanvasRenderer>();
+    renderer.PrepareForCanvas(canvas, 0);
+    long start = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 1024; i++)
+    {
+        renderer.PrepareForCanvas(canvas, 0);
+        renderer.PrepareStencilUnwind(canvas, 0, default);
+    }
+    long canvasBytes = GC.GetAllocatedBytesForCurrentThread() - start;
+    obj.Dispose();
+
+    // Two partial blocks and multiple full ones, with unrelated bytes at both ends.
+    const int block = 64 * 1024;
+    var bytes = new byte[3 * block + 31];
+    new Random(37).NextBytes(bytes);
+    var id = Guid.NewGuid();
+    var pad = new byte[73];
+    string path = Path.GetTempFileName();
+    try
+    {
+        AssetBundleWriter.Write(path, [
+            new(new AssetBundleEntry(Guid.NewGuid(), "before", "bytes", 0, pad.Length), pad),
+            new(new AssetBundleEntry(id, "data", "bytes", 0, bytes.Length), bytes),
+            new(new AssetBundleEntry(Guid.NewGuid(), "after", "bytes", 0, pad.Length), pad)],
+            new AssetBundleBuildOptions { Lz4BlockSize = block });
+        using var bundle = AssetBundle.LoadFromMemory(File.ReadAllBytes(path));
+        Check(bundle.TryReadAssetPayload(id, out var first), "warm bundle read");
+        first[0] ^= 255;
+        start = GC.GetAllocatedBytesForCurrentThread();
+        bool ok = bundle.TryReadAssetPayload(id, out var second);
+        long readBytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        bundle.Unload(false);
+        Check(ok && second.AsSpan().SequenceEqual(bytes), "independent cross-block payload after unload");
+        Console.WriteLine($"Canvas lookup allocated {canvasBytes} bytes, bundle read {readBytes} for {bytes.Length} bytes.");
+        Check(canvasBytes < 1024, "empty canvas renderer allocated per lookup");
+        Check(readBytes < bytes.Length + 4096, "bundle read allocated intermediate blocks");
+
+        using var encoded = new MemoryStream();
+        new EchoObject(bytes).WriteToBinary(new BinaryWriter(encoded));
+        byte[] raw = encoded.ToArray();
+        encoded.SetLength(0);
+        new EchoObject(new string('x', bytes.Length)).WriteToBinary(new BinaryWriter(encoded));
+        byte[] truncated = encoded.ToArray()[..^7];
+        var other = Guid.NewGuid();
+        foreach (var mode in new[] { BundleCompressionMode.None, BundleCompressionMode.Lz4Block })
+        {
+            AssetBundleWriter.Write(path, [
+                new(new AssetBundleEntry(id, "original", "bytes", 0, raw.Length), raw),
+                new(new AssetBundleEntry(other, "short", "text", 0, truncated.Length), truncated)],
+                new AssetBundleBuildOptions { Compression = mode, Lz4BlockSize = block });
+            using var fragmented = new ShortReadStream(File.ReadAllBytes(path));
+            using var reader = AssetBundle.LoadFromStream(fragmented);
+            var decoded = reader.ReadAssetData(id)!.ByteArrayValue;
+            try { reader.ReadAssetData(other); throw new Exception("Parser saw unused bytes from a previous rental."); }
+            catch (EndOfStreamException) { }
+            Check(decoded.AsSpan().SequenceEqual(bytes), "decoded bytes aliased pooled storage");
+            Check(reader.ReadAssetData(id)!.ByteArrayValue.AsSpan().SequenceEqual(bytes), "read after a failed parse");
+        }
+    }
+    finally { File.Delete(path); }
+}
+
+static void CheckAssetPathCasing()
+{
+    var root = Directory.CreateTempSubdirectory();
+    using var provider = new DirectoryAssetStreamProvider(root.FullName);
+    const string asset = ".Assets/Menu/青羽.bin";
+    try
+    {
+        using (var file = provider.OpenWrite(asset)) file.WriteByte(42);
+        using var correct = provider.OpenRead(asset);
+        using var wrongFolder = provider.OpenRead(".Assets/menu/青羽.bin");
+        using var wrongFile = provider.OpenRead(".Assets/Menu/青羽.BIN");
+        Check(correct?.ReadByte() == 42 && wrongFolder == null && wrongFile == null, "asset case and hidden directories");
+    }
+    finally { root.Delete(recursive: true); }
+}
+
 CheckScheduler();
 CheckBinaryReader();
 CheckConcurrentLoads();
 CheckAwaitedAssets();
 CheckLoadingThreads();
+CheckLoadingAllocations();
+CheckAssetPathCasing();
+CheckPngUploadBuffers();
+CheckEmptyCanvasBake();
 var backend = new TestBackend();
 AssetDatabase.Current = backend;
 AssetLoadingConfig.SceneLoadStepsPerFrame = 1;
@@ -830,6 +1034,16 @@ sealed class TestOperation(int steps) : AsyncOperationBase
     public int Steps { get; private set; }
     protected override void InternalStart() { }
     protected override void InternalUpdate() { if (++Steps == steps) SetResult(); }
+}
+
+sealed class EmptyGraphicProbe : UIBehaviour
+{
+    public bool Streaming;
+    public override bool IsGraphic => Streaming;
+    public int MaskChecks;
+    public override bool IsMaskable { get { MaskChecks++; return true; } }
+    public int Calls;
+    public override void GenerateMesh(UIMeshBuilder builder, in UIContext context) => Calls++;
 }
 
 sealed class ShortReadStream(byte[] data) : MemoryStream(data)

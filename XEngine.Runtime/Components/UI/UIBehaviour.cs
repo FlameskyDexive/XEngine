@@ -63,6 +63,7 @@ public abstract class UIBehaviour : MonoBehaviour
 
     public override void OnEnable()
     {
+        if (CachedMesh == null) DirtyFlags |= UIDirtyFlags.Vertices;
         GetCanvas()?.MarkDirty(UIDirtyFlags.Hierarchy);
         MarkDirty(UIDirtyFlags.Hierarchy);
         UIRaycastRegistry.Register(this);
@@ -181,7 +182,7 @@ public abstract class UIBehaviour : MonoBehaviour
     {
         DirtyFlags |= flags;
         OnDirtyFlagsChanged(flags);
-        GetCanvas()?.MarkDirty(flags);
+        GetCanvas()?.MarkDirty(flags, this);
     }
 
     /// <summary>

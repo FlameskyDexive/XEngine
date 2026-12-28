@@ -77,6 +77,14 @@ public sealed class TextInfo
 [ComponentIcon("T")] // Text
 public class TextComponent : UIBehaviour, IUILayoutElement, IPointerClickHandler
 {
+    public TextComponent()
+    {
+        // Begin the lookup during scene construction. A player without UI
+        // text should not read or retain a system font collection.
+        if (Application.IsPlaying && !Application.IsHeadless)
+            FontAsset.PrepareSystemCjkFallback();
+    }
+
     public override bool IsGraphic => true;
 
     [SerializeField] private AssetRef<FontAsset> _font;

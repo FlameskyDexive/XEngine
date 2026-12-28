@@ -16,7 +16,7 @@ namespace XEngine.Runtime.Backends.Metal;
 /// bind-points, and the <see cref="GraphicsPipelineKey"/> + attachment-format PSO cache.
 /// M4 owns opcode translation and render-pass recombination.
 /// </summary>
-public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarmer, IPresentationSurfaceLifecycle
+public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarmer, IPresentationSurfaceLifecycle, IQueuedCommandBatch
 {
     void IPipelineWarmer.Warmup(PipelineWarmup job)
     {
@@ -106,8 +106,22 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
     private ulong _submittedFence;
     private ulong _completedFence;
     private ulong _lastFrameFence;
+    private ulong _previousFrameFence;
+    private nint _batch;
+    private int _batchCount;
+    private const int MaxBatchCommands = 32;
     private readonly Queue<(ulong Fence, nint Command)> _pending = new();
     private readonly Queue<(ulong Fence, nint Object)> _retiredNativeObjects = new();
+    // Match a full desktop atlas stripe / default upload budget. A 2 MiB
+    // page forced a temporary texture allocation for each 4 MiB clear.
+    private static readonly int UploadPageBytes = (OperatingSystem.IsMacOS() ? 4 : 2) * 1024 * 1024;
+    private struct UploadPage
+    {
+        public nint Buffer;
+        public int Used;
+        public ulong LastFence;
+    }
+    private readonly UploadPage[] _uploadPages = new UploadPage[4];
     private GraphicsDeviceCapabilities _capabilities = new() { BackendName = "Metal" };
     private uint _nextHandle = 1;
     private MetalCommandTranslator? _translator;
@@ -238,7 +252,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
                 throw new InvalidOperationException("Metal device was not created.");
 
             using var autoreleasePool = MetalNative.CreateAutoreleasePool();
-            Retire_NoLock(_submittedFence);
+            DrainCommands_NoLock();
             ReleaseFrameResources_NoLock();
             ReleaseScratch_NoLock();
             ClearSurfaces_NoLock();
@@ -306,7 +320,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
         lock (_gate)
         {
             if (surface == _primarySurface || !_surfaces.Destroy(surface)) return false;
-            Retire_NoLock(_submittedFence);
+            DrainCommands_NoLock();
             return _layers.Remove(surface);
         }
     }
@@ -424,9 +438,14 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
                 if (_currentDrawable != 0)
                     MetalNative.PresentDrawable(command, _currentDrawable);
 
-                // Submit this frame before waiting for the previous one. Keep the mobile
-                // and scratch paths synchronous, including headless readback tests.
-                Commit_NoLock(command, pipeline ? _lastFrameFence : _submittedFence + 1);
+                // The mailbox copies the newest completed submission on this same queue.
+                // Allow one extra GPU frame of slack here, bounded to three in flight.
+                // Direct drawables keep their old latency, scratch and mobile stay synchronous.
+                bool mailbox = pipeline && _activeSurface == _primarySurface && _mailbox != null;
+                ulong waitThrough = !pipeline ? _submittedFence + 1
+                    : mailbox ? _previousFrameFence : _lastFrameFence;
+                Commit_NoLock(command, waitThrough);
+                _previousFrameFence = _lastFrameFence;
                 _lastFrameFence = _submittedFence;
                 if (_activeSurface == _primarySurface) _mailbox?.Publish();
             }
@@ -462,7 +481,15 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
         }
     }
 
+    bool IQueuedCommandBatch.CanBatchOutsideFrame => OperatingSystem.IsMacOS() && !_frameBegun;
+
+    void IQueuedCommandBatch.ExecuteBeforeNext(CommandBuffer command)
+        => Execute(command, wait: false, followedBySubmit: true);
+
     public void Execute(CommandBuffer commandBuffer, bool wait)
+        => Execute(commandBuffer, wait, followedBySubmit: false);
+
+    private void Execute(CommandBuffer commandBuffer, bool wait, bool followedBySubmit)
     {
         ArgumentNullException.ThrowIfNull(commandBuffer);
         if (commandBuffer._inPool)
@@ -479,10 +506,29 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
                     throw new InvalidOperationException("Metal submission targets an inactive window.");
                 using var autoreleasePool = MetalNative.CreateAutoreleasePool();
                 nint native = GetCommand_NoLock();
-                _translator!.Translate(native, commandBuffer);
+                try
+                {
+                    _translator!.Translate(native, commandBuffer);
+                }
+                catch
+                {
+                    // Never submit a partially encoded frame after a translation error.
+                    if (_batch != 0) MetalNative.Release(_batch);
+                    _batch = 0;
+                    _batchCount = 0;
+                    throw;
+                }
                 _translator.DrainRetiredNativeObjects(_submittedFence + 1, _retiredNativeObjects);
                 // getBytes is a host-side copy and requires completed GPU writes.
                 bool readback = _translator.HasPendingReadbacks;
+                // Translate ends every encoder. Small asynchronous submissions can
+                // share one ordered native command buffer until a real sync boundary.
+                if (!wait && !readback && (_frameBegun || followedBySubmit) && OperatingSystem.IsMacOS()
+                    && ++_batchCount < MaxBatchCommands)
+                {
+                    if (_batch == 0) _batch = MetalNative.Retain(native);
+                    return;
+                }
                 Commit_NoLock(native, wait || readback ? _submittedFence + 1 : 0);
                 if (readback)
                     _translator.FlushPendingReadbacks_NoLock();
@@ -500,7 +546,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
         {
             EnsureReady_NoLock();
             _mailbox?.Drain();
-            Retire_NoLock(_submittedFence);
+            DrainCommands_NoLock();
         }
     }
 
@@ -518,7 +564,10 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
         lock (_gate)
         {
             EnsureReady_NoLock();
-            Retire_NoLock(fenceValue);
+            if (_batch != 0 && fenceValue > _submittedFence)
+                Commit_NoLock(_batch, fenceValue);
+            else
+                Retire_NoLock(fenceValue);
         }
     }
 
@@ -529,7 +578,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
         lock (_gate)
         {
             EnsureReady_NoLock();
-            Retire_NoLock(_submittedFence);
+            DrainCommands_NoLock();
             if (resource.Buffer == 0)
                 throw new InvalidOperationException("Metal buffer has been released.");
             nint contents = MetalNative.BufferContents(resource.Buffer);
@@ -546,7 +595,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
         lock (_gate)
         {
             EnsureReady_NoLock();
-            Retire_NoLock(_submittedFence);
+            DrainCommands_NoLock();
             if (resource.Texture == 0)
                 throw new InvalidOperationException("Metal texture has been released.");
             uint width = Math.Max(1u, resource.Width >> (int)mip);
@@ -579,7 +628,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
         lock (_gate)
         {
             EnsureReady_NoLock();
-            Retire_NoLock(_submittedFence);
+            DrainCommands_NoLock();
             if (resource.Texture == 0)
                 throw new InvalidOperationException("Metal texture has been released.");
             uint level = (uint)Math.Max(0, mip);
@@ -606,8 +655,43 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
         }
     }
 
+    // The translator runs under _gate. Append into unused ranges even while older
+    // copies are in flight, but only rewind a page once its last reader has retired.
+    // Saturation and oversized updates fall back to a one-shot upload, never a wait.
+    internal bool TryReserveUpload(int bytes, out nint buffer, out int offset)
+    {
+        buffer = 0;
+        offset = 0;
+        if (bytes > UploadPageBytes) return false;
+        foreach (ref var page in _uploadPages.AsSpan())
+        {
+            if (page.LastFence <= _completedFence) page.Used = 0;
+            if (bytes > UploadPageBytes - page.Used) continue;
+            if (page.Buffer == 0)
+            {
+                page.Buffer = MetalNative.NewBuffer(_device, (nuint)UploadPageBytes, 0);
+                if (page.Buffer == 0) return false;
+            }
+            buffer = page.Buffer;
+            offset = page.Used;
+            page.Used += bytes;
+            page.LastFence = _submittedFence + 1;
+            return true;
+        }
+        return false;
+    }
+
+    private void DrainCommands_NoLock()
+    {
+        if (_batch != 0)
+            Commit_NoLock(_batch, _submittedFence + 1);
+        else
+            Retire_NoLock(_submittedFence);
+    }
+
     private nint GetCommand_NoLock()
     {
+        if (_batch != 0) return _batch;
         nint command = MetalNative.NewCommandBuffer(_queue);
         if (command == 0)
             throw new InvalidOperationException("MTLCommandQueue commandBuffer returned nil.");
@@ -617,8 +701,11 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
     private void Commit_NoLock(nint command, ulong waitThrough)
     {
         MetalNative.Commit(command);
-        // The command is autoreleased. Keep it alive for status polling after the pool drains.
-        _pending.Enqueue((++_submittedFence, MetalNative.Retain(command)));
+        // Transfer the batch's retain to the retirement queue. Single-use commands
+        // are autoreleased and need a retain of their own.
+        _pending.Enqueue((++_submittedFence, _batch != 0 ? _batch : MetalNative.Retain(command)));
+        _batch = 0;
+        _batchCount = 0;
         Retire_NoLock(waitThrough);
     }
 
@@ -690,10 +777,12 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
         {
             if (_shutdown)
                 return;
-            Retire_NoLock(_submittedFence);
+            DrainCommands_NoLock();
             _shutdown = true;
             _initialized = false;
             _frameBegun = false;
+            foreach (var page in _uploadPages)
+                if (page.Buffer != 0) MetalNative.Release(page.Buffer);
             foreach (MetalBufferResource buffer in Buffers.Values)
                 buffer.Release();
             Buffers.Clear();

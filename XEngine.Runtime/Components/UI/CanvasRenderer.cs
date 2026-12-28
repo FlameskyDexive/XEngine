@@ -144,12 +144,20 @@ public sealed class CanvasRenderer : MonoBehaviour
     public override void OnRemovedFromScene()
         => GetComponentInParent<GameCanvas>(includeSelf: true)?.UnregisterRenderer(this);
 
+    private UIBehaviour? FindMeshOwner()
+    {
+        // Empty renderers are revisited every frame. Scan the component list in
+        // attachment order without allocating iterators or caching a miss.
+        foreach (var component in GameObject._components)
+            if (component is UIBehaviour candidate && candidate.CachedMesh != null)
+                return candidate;
+        return null;
+    }
+
     internal void PrepareForCanvas(GameCanvas canvas, int rendererIndex)
     {
         UIBehaviour? owner = _owner;
-        if (owner == null)
-            foreach (UIBehaviour candidate in GameObject.GetComponents<UIBehaviour>())
-                if (candidate.CachedMesh != null) { owner = candidate; break; }
+        if (owner == null) owner = FindMeshOwner();
         if (owner == null)
         {
             _mesh = null;
@@ -211,15 +219,7 @@ public sealed class CanvasRenderer : MonoBehaviour
         CanvasClipState clip)
     {
         UIBehaviour? owner = _owner;
-        if (owner == null)
-        {
-            foreach (UIBehaviour candidate in GameObject.GetComponents<UIBehaviour>())
-            {
-                if (candidate.CachedMesh == null) continue;
-                owner = candidate;
-                break;
-            }
-        }
+        if (owner == null) owner = FindMeshOwner();
         Mesh? mesh = owner?.CachedMesh;
         Material? material = owner?.GetMaterial();
         if (mesh == null || material == null || owner == null) return;

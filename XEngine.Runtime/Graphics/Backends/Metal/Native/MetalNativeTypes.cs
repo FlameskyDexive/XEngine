@@ -54,6 +54,7 @@ internal static class MetalSelectorNames
         "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:";
     internal const string EndEncoding = "endEncoding";
     internal const string CopyFromBuffer = "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:";
+    internal const string CopyBufferToTexture = "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:";
     internal const string CopyFromTexture = "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:";
     internal const string GenerateMipmapsForTexture = "generateMipmapsForTexture:";
     internal const string NextDrawable = "nextDrawable";

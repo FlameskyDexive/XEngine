@@ -678,6 +678,13 @@ public static unsafe class Graphics
         var span = new ReadOnlySpan<byte>(data, size);
         using var cmd = GetCommandBuffer("Texture.TexSubImage2D");
         cmd.EncodeUpdateTexture2D(texture, mip, x, y, width, height, span);
+        // Metal copies the source into command storage and orders its blit, mip
+        // generation, draws and readbacks on the same tracked command queue.
+        if (BackendDevice?.Backend == RHI.GraphicsBackend.Metal)
+        {
+            Submit(cmd);
+            return;
+        }
         // HarmonyOS bone palettes (single-row Float4 textures) are updated and drawn
         // in the same Vulkan frame command buffer. Keep imported image uploads synchronous:
         // they can originate on the asset loader while initial mip/material setup is running.

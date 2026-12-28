@@ -4,12 +4,14 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Enumeration;
 
 namespace XEngine.Runtime.AssetStreaming;
 
 /// <summary>Read-only provider rooted at one physical directory.</summary>
 public sealed class DirectoryAssetStreamProvider : IWritableAssetStreamProvider
 {
+    private static readonly EnumerationOptions s_allEntries = new() { AttributesToSkip = 0, IgnoreInaccessible = false };
     private readonly string _root;
     private readonly string _rootPrefix;
     private readonly StringComparison _pathComparison;
@@ -130,19 +132,18 @@ public sealed class DirectoryAssetStreamProvider : IWritableAssetStreamProvider
         {
             int separator = normalizedPath.IndexOf('/', segmentStart);
             int segmentEnd = separator < 0 ? normalizedPath.Length : separator;
-            string segment = normalizedPath[segmentStart..segmentEnd];
-            string? exactEntry = null;
-            foreach (string entry in Directory.EnumerateFileSystemEntries(current))
+            // Match the directory entry in place. Only materialize the winning
+            // path, even in a flat asset directory with thousands of siblings.
+            var entries = new FileSystemEnumerable<string>(current,
+                static (ref FileSystemEntry entry) => entry.ToFullPath(), s_allEntries)
             {
-                if (string.Equals(Path.GetFileName(entry), segment, StringComparison.Ordinal))
-                {
-                    exactEntry = entry;
-                    break;
-                }
-            }
-            if (exactEntry == null)
+                ShouldIncludePredicate = (ref FileSystemEntry entry) =>
+                    entry.FileName.SequenceEqual(normalizedPath.AsSpan(segmentStart, segmentEnd - segmentStart))
+            };
+            using var iterator = entries.GetEnumerator();
+            if (!iterator.MoveNext())
                 return false;
-            current = exactEntry;
+            current = iterator.Current;
             segmentStart = separator < 0 ? normalizedPath.Length : separator + 1;
         }
         return true;

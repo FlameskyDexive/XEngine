@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Threading.Tasks;
 
 using XEngine.Echo;
 using XEngine.Scribe;
@@ -441,15 +442,26 @@ public sealed class FontAsset : EngineObject
         return new FontAsset(font.ToString(), ms.ToArray());
     }
 
-    private static FontAsset? s_systemCjkFallback;
-    private static bool s_systemCjkProbed;
+    private static readonly Lazy<FontAsset?> s_systemCjkFallback = new(LoadSystemCjkFallback);
+    private static readonly Lazy<Task<FontAsset?>> s_backgroundFallback =
+        new(() => Task.Run(TryLoadSystemCjkFallback));
 
-    public static FontAsset? TryLoadSystemCjkFallback()
+    // Overlap file I/O and Scribe's CPU-only table parsing with desktop startup.
+    // Other hosts retain their own threading policy and on-demand lookup.
+    internal static void PrepareSystemCjkFallback()
     {
-        if (s_systemCjkProbed)
-            return s_systemCjkFallback;
-        s_systemCjkProbed = true;
+        if (OperatingSystem.IsMacOS() || OperatingSystem.IsWindows() ||
+            (OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid() && !RuntimeUtils.IsHarmonyOS()))
+            _ = s_backgroundFallback.Value;
+    }
 
+    internal static bool SystemCjkFallbackPending =>
+        s_backgroundFallback.IsValueCreated && !s_backgroundFallback.Value.IsCompleted;
+
+    public static FontAsset? TryLoadSystemCjkFallback() => s_systemCjkFallback.Value;
+
+    private static FontAsset? LoadSystemCjkFallback()
+    {
         foreach (string path in EnumerateSystemCjkFontPaths())
         {
             if (string.IsNullOrEmpty(path) || !System.IO.File.Exists(path))
@@ -461,7 +473,6 @@ public sealed class FontAsset : EngineObject
                 var asset = new FontAsset(System.IO.Path.GetFileNameWithoutExtension(path), bytes);
                 if (asset.FontFile.FindGlyphIndex('中') > 0)
                 {
-                    s_systemCjkFallback = asset;
                     return asset;
                 }
             }

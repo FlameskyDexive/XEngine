@@ -62,6 +62,16 @@ internal static unsafe class MetalNative
         nint source, nuint sourceOffset, nint destination, nuint destinationOffset, nuint size);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void objc_msgSend_copyBufferToTexture(nint receiver, nint selector,
+        nint source, nuint sourceOffset, nuint sourceBytesPerRow, nuint sourceBytesPerImage,
+        ref MTLSize size, nint destination, nuint slice, nuint level, ref MTLOrigin origin);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void objc_msgSend_copyBufferToTexture_x64(nint receiver, nint selector,
+        nint source, nuint sourceOffset, nuint sourceBytesPerRow, nuint sourceBytesPerImage,
+        MTLSize size, nint destination, nuint slice, nuint level, MTLOrigin origin);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void objc_msgSend_replaceRegion(
         nint receiver,
         nint selector,
@@ -252,6 +262,7 @@ internal static unsafe class MetalNative
     private static readonly nint s_endEncoding;
     private static readonly nint s_generateMipmaps;
     private static readonly nint s_copyFromBuffer;
+    private static readonly nint s_copyBufferToTexture;
     private static readonly nint s_copyFromTexture;
     private static readonly nint s_supportsRaytracing;
     private static readonly nint s_replaceRegion;
@@ -381,6 +392,7 @@ internal static unsafe class MetalNative
         sel_registerName(MetalSelectorNames.DrawIndexedPrimitivesIndexCountIndexTypeIndexBufferIndexBufferOffsetInstanceCount);
         s_endEncoding = sel_registerName(MetalSelectorNames.EndEncoding);
         s_copyFromBuffer = sel_registerName(MetalSelectorNames.CopyFromBuffer);
+        s_copyBufferToTexture = sel_registerName(MetalSelectorNames.CopyBufferToTexture);
         s_copyFromTexture = sel_registerName(MetalSelectorNames.CopyFromTexture);
         s_generateMipmaps = sel_registerName(MetalSelectorNames.GenerateMipmapsForTexture);
         s_nextDrawable = sel_registerName(MetalSelectorNames.NextDrawable);
@@ -778,6 +790,19 @@ internal static unsafe class MetalNative
     internal static void CopyBuffer(nint blitEncoder, nint source, nint destination, nuint offset, nuint size) =>
         objc_msgSend_copyBuffer(blitEncoder, s_copyFromBuffer, source, 0, destination, offset, size);
 
+    internal static void CopyBufferToTexture(nint blit, nint source, nuint offset, nuint stride,
+        nint destination, uint slice, uint mip, uint x, uint y, uint width, uint height)
+    {
+        MTLSize size = new() { Width = width, Height = height, Depth = 1 };
+        MTLOrigin origin = new() { X = x, Y = y };
+        if (s_integerStructsByValue)
+            objc_msgSend_copyBufferToTexture_x64(blit, s_copyBufferToTexture, source, offset, stride, 0,
+                size, destination, slice, mip, origin);
+        else
+            objc_msgSend_copyBufferToTexture(blit, s_copyBufferToTexture, source, offset, stride, 0,
+                ref size, destination, slice, mip, ref origin);
+    }
+
     internal static void CopyTextureToTexture(
         nint blitEncoder,
         nint source,
@@ -797,17 +822,18 @@ internal static unsafe class MetalNative
         uint width,
         uint height,
         uint sourceLevel,
-        uint destinationLevel)
+        uint destinationLevel,
+        uint destinationSlice = 0)
     {
         MTLOrigin origin = new() { X = srcX, Y = srcY, Z = 0 };
         MTLSize size = new() { Width = width, Height = height, Depth = 1 };
         MTLOrigin destOrigin = new() { X = dstX, Y = dstY, Z = 0 };
         if (s_integerStructsByValue)
             objc_msgSend_copyTexture_x64(blitEncoder, s_copyFromTexture, source, 0, sourceLevel,
-                origin, size, destination, 0, destinationLevel, destOrigin);
+                origin, size, destination, destinationSlice, destinationLevel, destOrigin);
         else
             objc_msgSend_copyTexture(blitEncoder, s_copyFromTexture, source, 0, sourceLevel,
-                ref origin, ref size, destination, 0, destinationLevel, ref destOrigin);
+                ref origin, ref size, destination, destinationSlice, destinationLevel, ref destOrigin);
     }
 
     internal static nint NewSamplerState(

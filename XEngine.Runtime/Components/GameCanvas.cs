@@ -225,6 +225,8 @@ public class GameCanvas : MonoBehaviour
     // Read-only auto-property: not serialized by XEngine.Echo.
     internal UIRenderTree Tree { get; } = new();
     [SerializeIgnore] private bool _isDirty = true;
+    [SerializeIgnore] private bool _onlyRendererProperties;
+    [SerializeIgnore] private bool _missingGraphic;
     [SerializeIgnore] private UIDirtyFlags _aggregateDirty = UIDirtyFlags.All;
     [SerializeIgnore] private long _nonConvergedLayoutFrame = -1;
     [SerializeIgnore] private readonly List<CanvasRenderer> _registeredRenderers = new(4);
@@ -253,6 +255,24 @@ public class GameCanvas : MonoBehaviour
 
     /// <summary>Called by descendants (or by property setters above) to request a rebuild.</summary>
     public void MarkDirty(UIDirtyFlags flags)
+    {
+        _onlyRendererProperties = false;
+        QueueRebuild(flags);
+    }
+
+    internal void MarkDirty(UIDirtyFlags flags, UIBehaviour source)
+    {
+        // Registered renderers read the owner's material and properties on
+        // every collection. A tint animation need not revisit siblings, clips
+        // or hit-test order. A group opacity change still propagates normally.
+        _onlyRendererProperties = (!_isDirty || _onlyRendererProperties)
+            && flags == UIDirtyFlags.Material && source.IsGraphic && source.CachedMesh != null
+            && source.GameObject.GetComponent<CanvasRenderer>() is { } renderer
+            && ReferenceEquals(renderer.Owner, source) && _registeredRenderers.Contains(renderer);
+        QueueRebuild(flags);
+    }
+
+    private void QueueRebuild(UIDirtyFlags flags)
     {
         _aggregateDirty |= flags;
         _isDirty = true;
@@ -509,6 +529,10 @@ public class GameCanvas : MonoBehaviour
 
         if (!_isDirty || _nonConvergedLayoutFrame == Time.FrameCount) return;
 
+        bool propertiesOnly = _onlyRendererProperties && !_missingGraphic && !rootRectChanged
+            && _hasLaidOut && _aggregateDirty == UIDirtyFlags.Material;
+        _onlyRendererProperties = false;
+
         // Recompute scale factor against the current screen size *before* layout - Update()
         // can't do this reliably because it runs without ScreenSizeOverride set. Assign the backing
         // field directly: going through the property setter would MarkDirty(Layout) and re-trigger
@@ -594,16 +618,21 @@ public class GameCanvas : MonoBehaviour
         }
 
         CanvasUpdateDispatcher.Execute(this, CanvasUpdatePhase.ClipUpdate);
-        Tree.Clear();
-        for (int i = 0; i < _registeredRenderers.Count; i++)
-            _registeredRenderers[i].ClearStencilUnwind();
-        int dfs = 0;
-        UIContext rootCtx = ComputeInheritedCanvasContext();
-        BuildRenderRecursive(GameObject, rootRect, rootCtx, canvasScissor: null, activeClip: null,
-            activeStencilDepth: 0, ref dfs);
+        bool rebuildTree = !propertiesOnly || _isDirty;
+        if (rebuildTree)
+        {
+            _missingGraphic = false;
+            Tree.Clear();
+            for (int i = 0; i < _registeredRenderers.Count; i++)
+                _registeredRenderers[i].ClearStencilUnwind();
+            int dfs = 0;
+            UIContext rootCtx = ComputeInheritedCanvasContext();
+            BuildRenderRecursive(GameObject, rootRect, rootCtx, canvasScissor: null, activeClip: null,
+                activeStencilDepth: 0, ref dfs);
+        }
         CanvasUpdateDispatcher.Execute(this, CanvasUpdatePhase.GraphicRebuild);
         CanvasUpdateDispatcher.Execute(this, CanvasUpdatePhase.MaterialUpdate);
-        Tree.SortHierarchical();
+        if (rebuildTree) Tree.SortHierarchical();
 
     }
 
@@ -850,6 +879,7 @@ public class GameCanvas : MonoBehaviour
 
                     ui.SetRenderContext(childCtx);
                     EnsureBaked(ui, childCtx);
+                    if (ui.IsGraphic && ui.CachedMesh == null) _missingGraphic = true;
                     long sortKey = BuildSortKey(dfsIndex);
                     bool maskable = ui.IsMaskable || writesStencil;
                     UIClip? effectiveClip = maskable ? childClip : null;
@@ -904,7 +934,6 @@ public class GameCanvas : MonoBehaviour
         UIContext ctx = UIContext.Default;
         // Walk ancestors so nested GameCanvas inherits parent CanvasGroup alpha/interactable/blocksRaycasts.
         GameObject? cur = GameObject.Parent;
-        if (cur == null) return ctx;
         List<CanvasGroup>? groups = null;
         while (cur != null)
         {
@@ -979,7 +1008,10 @@ public class GameCanvas : MonoBehaviour
         // Track ScaleFactor for pixel-perfect mode and for screen-space TextComponent so
         // pixel-grid glyph rasterization re-bakes cleanly whenever canvas scale changes.
         float bakeScale = (PixelPerfectActive || (ui is TextComponent && !UseWorldSpace)) ? ScaleFactor : 0f;
-        bool needsBake = ui.CachedMesh is null
+        // Layout and input helpers commonly produce zero vertices. Their first
+        // bake is guaranteed by the NaN size/scale sentinels. Keep retrying
+        // missing graphics: their sprites or fonts may still be streaming.
+        bool needsBake = (ui.IsGraphic && ui.CachedMesh is null)
                       || (ui.DirtyFlags & UIDirtyFlags.Vertices) != 0
                       || !ui.LastBakeSize.Equals(size)
                       || ui.LastBakePixelScale != bakeScale;
