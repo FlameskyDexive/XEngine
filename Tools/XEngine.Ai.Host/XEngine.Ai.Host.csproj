@@ -22,6 +22,10 @@
       Directory.Build.props). Set per-project rather than weakening the global rule.
     -->
     <XEngineEnableAnalyzers>false</XEngineEnableAnalyzers>
+    <!-- Packages/ stays private-only (published via npm). When building from a checkout without
+         Packages/ or with -p:XEngineIncludePrivatePackages=false, skip private package source links. -->
+    <XEngineIncludePrivatePackages Condition="'$(XEngineIncludePrivatePackages)' == '' And Exists('..\..\Packages\com.xengine.vfx\Runtime\VfxGraphTypes.cs')">true</XEngineIncludePrivatePackages>
+    <DefineConstants Condition="'$(XEngineIncludePrivatePackages)' == 'true'">$(DefineConstants);XENGINE_HAS_PACKAGE_SOURCES</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -99,6 +103,10 @@
     <Compile Include="..\..\XEngine.Runtime\Rendering\ShaderGraph\ShaderGraphSourceCompiler.cs" Link="ShaderGraph\ShaderGraphSourceCompiler.cs" />
     <Compile Include="..\..\XEngine.Runtime\Rendering\Shaders\ShaderLibrary.cs" Link="ShaderGraph\ShaderLibrary.cs" />
     <Compile Include="..\..\XEngine.Runtime\Animation\HumanoidBoneMap.cs" Link="Animation\HumanoidBoneMap.cs" />
+  </ItemGroup>
+
+  <!-- Private-only package source links (excluded from open-source snapshot sync). -->
+  <ItemGroup Condition="'$(XEngineIncludePrivatePackages)' == 'true'">
     <Compile Include="..\..\Packages\com.xengine.vfx\Runtime\VfxGraphTypes.cs" Link="VfxGraph\VfxGraphTypes.cs" />
     <Compile Include="..\..\Packages\com.xengine.vfx\Runtime\VfxNodeLibrary.cs" Link="VfxGraph\VfxNodeLibrary.cs" />
     <Compile Include="..\..\Packages\com.xengine.vfx\Runtime\VfxGraphSourceCompiler.cs" Link="VfxGraph\VfxGraphSourceCompiler.cs" />
