@@ -338,7 +338,8 @@ public static class ScriptAssemblyManager
 
             if (result is { Success: true })
             {
-                Core.StartupTrace.Time("Scripts.LoadAssemblies", () => LoadAssembliesCore(project));
+                // Just compiled: do not check again, a second compile here would freeze the window.
+                Core.StartupTrace.Time("Scripts.LoadAssemblies", () => LoadCompiledAssemblies(project));
             }
             else
             {
@@ -406,8 +407,6 @@ public static class ScriptAssemblyManager
 
     private static void LoadAssembliesCore(Project project)
     {
-        RefreshPluginResolution(project);
-
         // A freshly created project may have no manifest entry or Assets script, while the Editor
         // distribution still contributes built-in package assemblies (for example XGUI). Compile
         // those package sources before probing DLLs; otherwise the first editor launch silently
@@ -428,6 +427,12 @@ public static class ScriptAssemblyManager
                 return;
             }
         }
+        LoadCompiledAssemblies(project);
+    }
+
+    private static void LoadCompiledAssemblies(Project project)
+    {
+        RefreshPluginResolution(project);
         var assemblyPaths = ScriptCompiler.GetEditorAssemblyPaths(project);
 
         if (s_scriptContext == null)
