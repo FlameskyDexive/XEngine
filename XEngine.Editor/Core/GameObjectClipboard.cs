@@ -119,6 +119,7 @@ public static class GameObjectClipboard
 
             if (results.Count > 0)
             {
+                Undo.RelinkSceneReferences(scene);
                 Selection.Clear();
                 foreach (var go in results)
                     Selection.AddToSelection(go);
@@ -170,6 +171,7 @@ public static class GameObjectClipboard
 
         if (results.Count > 0)
         {
+            Undo.RelinkSceneReferences(scene);
             Selection.Clear();
             foreach (var go in results)
                 Selection.AddToSelection(go);
