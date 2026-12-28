@@ -2701,10 +2701,29 @@ public partial class EditorApplication : Game
         RegisterMenus();
     }
 
+    internal static bool ShouldDeleteRestoredSceneFile(string path, Project? project)
+    {
+        if (project == null || string.IsNullOrWhiteSpace(path))
+            return false;
+        try
+        {
+            string fullPath = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(path));
+            string fullTemp = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(project.TempPath));
+            StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            string prefix = fullTemp + System.IO.Path.DirectorySeparatorChar;
+            return fullPath.StartsWith(prefix, cmp);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public void RestoreAutoSavedScene(string path)
     {
         try
         {
+            bool isTempAutoSave = ShouldDeleteRestoredSceneFile(path, Project.Current);
             string text = System.IO.File.ReadAllText(path);
             var echo = Echo.EchoObject.ReadFromString(text);
             var ctx = Importers.ImportHelper.CreateTrackingContext();
@@ -2712,26 +2731,46 @@ public partial class EditorApplication : Game
             if (scene != null)
             {
                 // Sidecar (written by SaveSceneForRestart) carries the original Assets-relative
-                // path + AssetID. Restoring both means subsequent Ctrl+S writes back to the
-                // original scene file instead of prompting Save-As.
-                string sidecarPath = path + ".meta";
-                if (System.IO.File.Exists(sidecarPath))
+                // path + AssetID. Only treat path+".meta" as a restart sidecar and delete temp
+                // files when path lives under Project.TempPath; never touch source Assets/ files.
+                if (isTempAutoSave)
                 {
-                    var lines = System.IO.File.ReadAllLines(sidecarPath);
-                    if (lines.Length > 0 && !string.IsNullOrEmpty(lines[0]))
-                        EditorSceneManager.CurrentScenePath = lines[0];
-                    if (lines.Length > 1 && Guid.TryParse(lines[1], out var id))
-                        scene.AssetID = id;
-                    try { System.IO.File.Delete(sidecarPath); } catch { }
+                    string sidecarPath = path + ".meta";
+                    if (System.IO.File.Exists(sidecarPath))
+                    {
+                        var lines = System.IO.File.ReadAllLines(sidecarPath);
+                        if (lines.Length > 0 && !string.IsNullOrEmpty(lines[0]))
+                            EditorSceneManager.CurrentScenePath = lines[0];
+                        if (lines.Length > 1 && Guid.TryParse(lines[1], out var id))
+                            scene.AssetID = id;
+                        try { System.IO.File.Delete(sidecarPath); } catch { }
+                    }
+                }
+                else if (Project.Current != null)
+                {
+                    string fullPath = System.IO.Path.GetFullPath(path);
+                    string fullAssets = System.IO.Path.TrimEndingDirectorySeparator(
+                        System.IO.Path.GetFullPath(Project.Current.AssetsPath));
+                    StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                    if (fullPath.StartsWith(fullAssets + System.IO.Path.DirectorySeparatorChar, cmp))
+                    {
+                        EditorSceneManager.CurrentScenePath =
+                            System.IO.Path.GetRelativePath(fullAssets, fullPath).Replace('\\', '/');
+                    }
                 }
 
                 Runtime.Resources.Scene.Load(scene);
                 Undo.Clear();
-                Runtime.Debug.Log("Restored auto-saved scene.");
+                Runtime.Debug.Log(isTempAutoSave
+                    ? "Restored auto-saved scene."
+                    : $"Opened scene from --restore-scene (preserved source file): {path}");
             }
 
-            // Clean up the temp file
-            try { System.IO.File.Delete(path); } catch { }
+            if (isTempAutoSave)
+            {
+                // Clean up the temp file
+                try { System.IO.File.Delete(path); } catch { }
+            }
         }
         catch (Exception ex)
         {
