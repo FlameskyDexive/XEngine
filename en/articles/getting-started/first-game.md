@@ -1,5 +1,7 @@
 # Your first game
 
+Prefer to have AI drive the editor? [Copy a prompt to create and playtest a game](ai-first-game.md).
+
 Create a project from scratch, add a self-spinning cube, run it, and build it. The whole flow
 takes about ten minutes.
 

@@ -1,5 +1,7 @@
 - name: Installation & requirements
   href: installation.md
+- name: Make a game with AI (prompts)
+  href: ai-first-game.md
 - name: Your first game
   href: first-game.md
 - name: Project structure

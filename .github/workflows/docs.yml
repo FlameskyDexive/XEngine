@@ -12,6 +12,7 @@ on:
       - "en/**"
       - "i18n/**"
       - "docs/readme/**"
+      - "docs/copy-prompts.js"
   workflow_dispatch:
 
 permissions:

@@ -1,19 +1,24 @@
 # xengine-cli & MCP
 
+**No terminal required.** [Copy a prompt](ai-first-game.md) and let AI open the editor, build a game and playtest it.
+
 `xengine-cli` is the engine's built-in AI tooling layer: the same binary provides **one-shot
 commands** and exposes the full typed tool surface to AI agents via **MCP over stdio**. Humans can
 type the commands directly, and agents can call the same capabilities through MCP.
 
-## Two connection modes
+The examples use `xengine` and `xengine-cli` as shorthand. If the command isn't found, substitute the full path to the executable in the editor's `tools` folder. Windows filenames end in `.exe`. On macOS look beside `XEngine.app` for `tools`.
+
+## Connection modes
 
 | Mode | How to start | Use case |
 |---|---|---|
+| **Automatic** | `xengine serve --editor-mode auto` | Start or reuse the project editor when the client connects |
+| **Attach** | `xengine serve --editor-mode attach` | Connect to an existing editor without starting one |
 | **Offline Host** | `xengine-cli serve` | No engine needed: read/write `.scene`/`.meta`/log/code files directly |
 | **In-process server** | `XEngine.Editor --serve` | Drive a **running** editor: runtime state, logs, Play mode, live scene |
 
-The two modes expose different tool surfaces: the Offline Host focuses on structured editing of
-assets and scenes, while `--serve` additionally opens runtime tools such as `runtime_state` /
-`runtime_logs` / `runtime_playmode` / `runtime_live_scene`.
+Offline tools edit assets and scenes. A connected editor also provides runtime tools such as
+`runtime_state`, `runtime_logs`, `runtime_playmode` and `runtime_live_scene`.
 
 ## Editions
 
@@ -49,7 +54,7 @@ repository.
 Creating a game project seeds the agent scaffolding automatically; existing projects manage it
 with `xengine-cli harness-install / harness-status / harness-upgrade`:
 
-- `.mcp.json` — MCP wiring for the Offline Host (and the optional live `xengine-live` server);
+- `.mcp.json` — the `xengine` service with automatic editor connection for compatible clients;
 - `AGENTS.md` — project-level agent guide (Echo asset format, operation journal, AssetBundle
   collection rules, etc.);
 - `.xengine/harness/skills/` — authoring skill documents matched to the project;

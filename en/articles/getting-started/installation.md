@@ -22,7 +22,7 @@ editor versions (multiple versions can coexist):
 1. Download and launch XHub (published with the latest Release).
 2. Go to the **Installations** page and pick a version to install; installation unpacks and
    registers the editor instance automatically.
-3. Use the Standard 3D template on the **Templates** page to create your first project.
+3. [Ask AI to create and playtest your first game](ai-first-game.md) or create a project yourself with the Standard 3D template on the **Templates** page.
 
 See the [XHub guide](xhub.md) for details.
 

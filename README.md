@@ -20,6 +20,24 @@
 
 ---
 
+### 🤖 [用 AI 做第一个游戏，无需命令行](articles/getting-started/ai-first-game.md)
+
+[安装 XEngine 编辑器](articles/getting-started/installation.md) 后，在能操作本机文件、执行命令的 AI 编程助手里打开一个**空文件夹**，复制下面这段话。完整编辑器自带工具，无需单独安装 CLI 或配置环境变量。
+
+```text
+请从 XHub 的 installations.json 或编辑器安装目录找到随附的 tools/xengine-cli
+（Windows 带 .exe），用完整路径调用。找不到时请问我编辑器装在哪里。
+在当前文件夹下新建 CrystalRun 工程并启动编辑器，不覆盖已有文件。
+自己执行命令，读取新工程的 AGENTS.md，做一个用 WASD 移动、收集三颗水晶的小游戏。
+显示收集进度，集齐后显示胜利，按 R 重开。保存后进入 Play，模拟按键验证移动、
+计分、胜利和重开，检查日志，修复问题并复测。最后给我工程路径、试玩方法、
+开局和胜利截图，以及逐项测试结果。没测到的请标明原因。
+```
+
+**[已有工程加功能、只试玩找问题、连接排障 → 复制完整提示词](articles/getting-started/ai-first-game.md)**
+
+---
+
 ### 📱 微信 / 抖音小游戏实机演示
 
 | 微信小游戏 | 抖音小游戏 |
@@ -165,9 +183,9 @@ dotnet run --project XEngine.Editor                 # 或：--graphics=vulkan|d3
 `sh Tools/run-editor-vulkan-macos.sh`。脚本会编译编辑器并通过 Vulkan 打开内置项目选择器。
 追加 `--project "/项目路径"` 可直接打开项目。构建和运行日志保存在 `Build/Logs/vulkan-*.log`。
 
-**接入 AI Agent** —— 把任意 MCP 客户端指向离线 Host（`xengine-cli`），或以 `--serve` 启动编辑器
-同时开放运行时工具。`cli/skills/` 记录了每个工作流。NuGet 依赖来自 nuget.org；配套库以源码形式
-内置 `ThirdParty/`。
+**接入 AI Agent** —— [直接复制创作和测试提示词](articles/getting-started/ai-first-game.md)，或查看
+[xengine 与 MCP](articles/getting-started/cli-and-mcp.md) 配置编辑器自动连接。各工作流见 [AI 技能目录](cli/skills/README.md)。
+NuGet 依赖来自 nuget.org，配套库以源码形式内置 `ThirdParty/`。
 
 ## 📌 项目状态
 

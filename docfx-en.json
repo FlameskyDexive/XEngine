@@ -39,7 +39,8 @@
       {
         "src": ".",
         "files": [
-          "docs/readme/**"
+          "docs/readme/**",
+          "docs/copy-prompts.js"
         ]
       }
     ],

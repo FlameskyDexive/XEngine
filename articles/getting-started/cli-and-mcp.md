@@ -1,6 +1,10 @@
 # xengine 与 MCP
 
+**无需手动输入命令。** [复制 AI 创作和测试提示词](ai-first-game.md)，让 AI 帮你打开工程、制作游戏并试玩。
+
 用 `xengine` 创建、打开和操作工程。旧脚本可以继续调用 `xengine-cli`。编辑器和 CLI 都支持独立启动。
+
+下文用 `xengine` 简写工具路径。完整编辑器的 `tools` 目录已包含这个程序。如果系统找不到命令，请用程序的完整路径替换 `xengine`，Windows 下文件名为 `xengine.exe`。macOS 的 `tools` 与 `XEngine.app` 在同一目录。
 
 ## 快速开始
 

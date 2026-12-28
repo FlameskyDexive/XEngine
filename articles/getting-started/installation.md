@@ -18,7 +18,7 @@ XHub 是独立的工程/版本管理桌面应用，可以浏览并安装各版�
 
 1. 下载并启动 XHub（随最新 Release 发布）。
 2. 进入 **Installations** 页，选择一个版本安装；安装过程自动解包并注册编辑器实例。
-3. 在 **Templates** 页用 Standard 3D 模板创建第一个项目。
+3. [复制提示词，让 AI 创建并试玩第一个游戏](ai-first-game.md)，或在 **Templates** 页用 Standard 3D 模板自己创建项目。
 
 详见[XHub 使用指南](xhub.md)。
 

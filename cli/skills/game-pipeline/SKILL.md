@@ -5,7 +5,7 @@ description: Drive the high-level XEngine AI game brief, assembly, verification 
 
 # game-pipeline
 
-完整流程见 [`docs/ai-game-development-pipeline.md`](../../../docs/ai-game-development-pipeline.md)。本技能只保留执行顺序和验收规则。
+[AI 创作和测试入门](https://flameskydexive.github.io/XEngine/articles/getting-started/ai-first-game.html)提供可复制的提示词。游戏工程内可直接按下文操作，桌面构建、验证和打包示例见引擎仓库的 `cli/editor.md`。
 
 ## 执行顺序
 

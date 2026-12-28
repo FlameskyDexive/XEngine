@@ -11,6 +11,11 @@ graphs and shaders, run projects and verify results.
 > 本站默认语言为中文；右上角 **中文 / English** 可切换语言。 The site defaults to Chinese;
 > use the **中文 / English** switch in the top-right corner to change language.
 
+## Make your first game with AI, no terminal required
+
+**[Copy a prompt to launch the editor, make a game and playtest it →](articles/getting-started/ai-first-game.md)**
+Open an empty folder in a coding assistant to start a crystal collection game. For an existing game, ask the assistant to add a feature or just playtest and report issues with screenshots.
+
 ## Showcase
 
 First-hand captures of the editor and real projects (more screenshots live in the GitHub

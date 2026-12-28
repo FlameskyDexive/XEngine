@@ -20,6 +20,27 @@
 
 ---
 
+### 🤖 [Make your first game with AI, no terminal required](en/articles/getting-started/ai-first-game.md)
+
+[Install the XEngine editor](en/articles/getting-started/installation.md), open an **empty folder** in a coding assistant that can edit local files and run commands, and paste this prompt. The full editor includes the tools. No separate CLI installation or PATH setup is needed.
+
+```text
+Locate the bundled tools/xengine-cli (.exe on Windows) via XHub's
+installations.json or the XEngine editor installation. Use its full path.
+If you can't locate it, ask where I installed the editor.
+Create CrystalRun in this folder and open
+the editor. Preserve existing files. Run the commands yourself. Read the new
+project's AGENTS.md and make a game where I move with WASD to collect three
+crystals. Show progress, a win message and an R key restart. Save, enter Play,
+simulate input and check movement, scoring, winning and restarting. Read the
+logs, fix problems and retest. Return the project path, how to play, screenshots
+of the start and win states, and results for each check. Explain any gaps.
+```
+
+**[Copy prompts for existing projects, playtesting and troubleshooting →](en/articles/getting-started/ai-first-game.md)**
+
+---
+
 ### 📱 WeChat / Douyin Mini-Game Demos
 
 | WeChat Mini Game | Douyin Mini Game |

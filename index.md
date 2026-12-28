@@ -6,6 +6,11 @@ Hierarchy / Inspector / Project / Console 等编辑器窗口、预制体、`.met
 AI Agent 作为一等公民：MCP 工具面内建于引擎，Agent 可以读取和编辑场景、资产、动画图与着色器，
 运行工程并验证结果。
 
+## 用 AI 做第一个游戏，无需命令行
+
+**[复制提示词，让 AI 启动编辑器、创作和测试 →](articles/getting-started/ai-first-game.md)**
+在 AI 编程助手里打开空文件夹，就能从「收集三颗水晶」开始。已有工程也可以直接让 AI 加功能，或只试玩并提交截图和问题清单。
+
 ## 实机画面
 
 编辑器与真实工程的第一手画面（更多截图见 GitHub 仓库 README 的画廊）：
