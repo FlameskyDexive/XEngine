@@ -16,7 +16,8 @@ namespace XEngine.Editor.Importers;
 [ImporterFor(".prefab")]
 public class PrefabImporter : AssetImporter
 {
-    public override int Version => 1;
+    // 2: record the media files of inline VideoClips as dependencies.
+    public override int Version => 2;
 
     public override bool Import(ImportContext ctx)
     {

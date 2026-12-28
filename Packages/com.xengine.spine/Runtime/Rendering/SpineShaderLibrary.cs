@@ -61,6 +61,10 @@ public static class SpineShaderLibrary
                 return File.ReadAllText(candidate);
         }
 
+        // Built players carry the compiled shader artifacts but not the package folder.
+        if (SpineShaderSources.TryGet(assetName, out string compiled))
+            return compiled;
+
         throw new FileNotFoundException($"{assetName} was not found in the Spine package.");
     }
 

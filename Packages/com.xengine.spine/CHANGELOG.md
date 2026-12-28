@@ -3,6 +3,8 @@
 ## [0.2.3] - Unreleased
 
 - Fixed installation with the Editor's bundled XGUI 0.2.0 by updating the package dependencies.
+- Fixed Spine not rendering in built players: the shader sources are now compiled into the runtime
+  assembly, so they no longer have to be found in the package folder on disk.
 
 ## [0.2.2] - 2026-12-21
 

@@ -1008,17 +1008,24 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
         UInt32 countIn = *frameCountIn;
         UInt32 countOut = *frameCountOut;
 
-        for (int i = 0; i < _effects.Count; i++)
+        try
         {
-            _effects[i].OnProcess(bufferIn, countIn, bufferOut, ref countOut, channels);
+            for (int i = 0; i < _effects.Count; i++)
+            {
+                _effects[i].OnProcess(bufferIn, countIn, bufferOut, ref countOut, channels);
 
-            //Since effects processing is like a stack, the output needs to be copied to the input for the next effect
-            bufferOut.CopyTo(bufferIn);
+                //Since effects processing is like a stack, the output needs to be copied to the input for the next effect
+                bufferOut.CopyTo(bufferIn);
 
-            countIn = countOut;
+                countIn = countOut;
+            }
+
+            Process?.Invoke(bufferIn, countIn, bufferOut, ref countOut, pEffectNode->config.channels);
         }
-
-        Process?.Invoke(bufferIn, countIn, bufferOut, ref countOut, pEffectNode->config.channels);
+        catch (Exception ex)
+        {
+            AudioContext.ReportCallbackException("AudioSource.Process", ex);
+        }
 
         *frameCountOut = countOut;
 
@@ -1029,7 +1036,14 @@ public sealed class AudioSource : MonoBehaviour, ISerializable
     {
         int length = (int)(frameCount * channels);
         NativeArray<float> framesOut = new NativeArray<float>(pFramesOut, length);
-        Read?.Invoke(framesOut, frameCount, (int)channels);
+        try
+        {
+            Read?.Invoke(framesOut, frameCount, (int)channels);
+        }
+        catch (Exception ex)
+        {
+            AudioContext.ReportCallbackException("AudioSource.Read", ex);
+        }
     }
 
     #endregion

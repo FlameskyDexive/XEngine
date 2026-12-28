@@ -267,7 +267,7 @@ internal sealed unsafe class FFmpegVideoDecoder : IVideoDecoder
         // Audio: drop graph-buffered PCM and restart the media mapping at the seek target.
         if (_audioFilter is not null)
         {
-            _audioFilter.SetSpeed(_audioSpeed); // forced graph rebuild, drops buffered audio
+            _audioFilter.Reset(); // drops buffered audio and leaves the end-of-stream state
             _audioAnchorSet = false;
         }
     }
@@ -296,12 +296,17 @@ internal sealed unsafe class FFmpegVideoDecoder : IVideoDecoder
                 $"audio avcodec_send_packet failed: {GetErrorMessage(error)} ({error}).");
         }
 
+        ReceiveAudioFrames(codec, filter);
+    }
+
+    private void ReceiveAudioFrames(AVCodecContext* codec, FFmpegAudioFilter filter)
+    {
         AVFrame* audioFrame = ffmpeg.av_frame_alloc();
         try
         {
             while (true)
             {
-                error = ffmpeg.avcodec_receive_frame(codec, audioFrame);
+                int error = ffmpeg.avcodec_receive_frame(codec, audioFrame);
                 if (error == AvErrorEagain || error == ffmpeg.AVERROR_EOF)
                 {
                     break;
@@ -318,10 +323,17 @@ internal sealed unsafe class FFmpegVideoDecoder : IVideoDecoder
                 {
                     DrainAudio(filter);
 
-                    AVStream* stream = _format->streams[_audioStreamIndex];
-                    _pendingAudioFrameMediaPts = audioFrame->pts != NoPtsValue
-                        ? audioFrame->pts * StreamTimeBaseSeconds(stream)
-                        : _pendingAudioFrameMediaPts;
+                    if (audioFrame->pts != NoPtsValue)
+                    {
+                        AVRational streamTimeBase = _format->streams[_audioStreamIndex]->time_base;
+                        _pendingAudioFrameMediaPts =
+                            audioFrame->pts * StreamTimeBaseSeconds(_format->streams[_audioStreamIndex]);
+                        // The graph input runs in samples. MP4 audio already does, Matroska/WebM
+                        // stamps milliseconds; unscaled, the audio clock would crawl at 1/48 speed.
+                        audioFrame->pts = ffmpeg.av_rescale_q(
+                            audioFrame->pts, streamTimeBase, filter.InputTimeBase);
+                    }
+
                     filter.Push(audioFrame);
                     DrainAudio(filter);
                 }
@@ -362,11 +374,14 @@ internal sealed unsafe class FFmpegVideoDecoder : IVideoDecoder
         }
     }
 
-    /// <summary>Demuxer EOF: signal the graph to drain its internal pipeline.</summary>
+    /// <summary>Demuxer EOF: drain the frames still held by the codec, then by the graph.</summary>
     private void FlushAudioAtEndOfStream()
     {
-        if (_audioFilter is not null)
+        if (_audioFilter is not null && _audioCodec is not null)
         {
+            // AVERROR_EOF only means the codec was already drained.
+            _ = ffmpeg.avcodec_send_packet(_audioCodec, null);
+            ReceiveAudioFrames(_audioCodec, _audioFilter);
             _audioFilter.EndOfStream();
             DrainAudio(_audioFilter);
         }
@@ -619,6 +634,7 @@ internal sealed unsafe class FFmpegVideoDecoder : IVideoDecoder
                 $"avcodec_parameters_to_context failed: {GetErrorMessage(error)} ({error}).");
         }
 
+        _videoCodec->pkt_timebase = stream->time_base;
         _videoCodec->thread_count = 0; // auto: use available cores for software decode
         error = ffmpeg.avcodec_open2(_videoCodec, codec, null);
         if (error < 0)
@@ -642,6 +658,7 @@ internal sealed unsafe class FFmpegVideoDecoder : IVideoDecoder
         }
 
         _audioCodec = ffmpeg.avcodec_alloc_context3(codec);
+        _audioCodec->pkt_timebase = stream->time_base;
         int error = ffmpeg.avcodec_parameters_to_context(_audioCodec, parameters);
         if (error < 0 || ffmpeg.avcodec_open2(_audioCodec, codec, null) < 0)
         {
@@ -1005,8 +1022,9 @@ internal sealed unsafe class FFmpegVideoDecoder : IVideoDecoder
         {
             fixed (byte* dstPtr = pixels)
             {
-                byte*[] dstData = [(byte*)dstPtr];
-                int[] dstLinesize = [width * 4];
+                // sws_scale reads four plane entries even for packed formats.
+                byte*[] dstData = [dstPtr, null, null, null];
+                int[] dstLinesize = [width * 4, 0, 0, 0];
                 int error = ffmpeg.sws_scale(_sws, frame->data, frame->linesize, 0, height, dstData, dstLinesize);
                 if (error < 0)
                 {

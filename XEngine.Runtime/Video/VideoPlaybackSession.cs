@@ -24,8 +24,9 @@ namespace XEngine.Runtime.Video;
 /// generation: Stop/Seek bump it and drain the queue so stale frames never present.
 ///
 /// Media clock: when the audio master clock is enabled (<see cref="EnableAudioClock"/>) and
-/// the media carries audio, the clock is the PCM ring's consumption position; otherwise a
-/// monotonic realtime clock scaled by <see cref="PlaybackSpeed"/> (ignores TimeScale).
+/// the media carries audio, the clock is the PCM ring's consumption position; otherwise, and
+/// wherever the audio track has ended or leaves a gap, a monotonic realtime clock scaled by
+/// <see cref="PlaybackSpeed"/> (ignores TimeScale).
 /// </summary>
 public sealed class VideoPlaybackSession : IDisposable
 {
@@ -76,6 +77,9 @@ public sealed class VideoPlaybackSession : IDisposable
     private VideoPcmRing? _pcmRing;
     private bool _audioClockEnabled;
     private bool _hasAudio;
+
+    /// <summary>True while no audio is left to drive the clock and realtime carries it instead.</summary>
+    private bool _audioClockIdle;
 
     // Diagnostics (N7). Longs are Interlocked-updated so snapshots can read them
     // without the state lock.
@@ -155,22 +159,7 @@ public sealed class VideoPlaybackSession : IDisposable
     {
         get
         {
-            lock (_lock)
-            {
-                if (_state is VideoPlaybackState.Playing && _hasAudio && _pcmRing is not null)
-                {
-                    // Audio master clock: the device consumption position IS media time.
-                    // Speed is baked into the ring's chunk timestamps by the decoder.
-                    return _pcmRing.PlayheadMediaSeconds;
-                }
-
-                if (_state is VideoPlaybackState.Playing)
-                {
-                    return _mediaBaseSeconds + (_nowSeconds() - _clockBaseSeconds) * _playbackSpeed;
-                }
-
-                return _mediaBaseSeconds;
-            }
+            lock (_lock) return CurrentMediaTimeUnlocked();
         }
     }
 
@@ -303,6 +292,7 @@ public sealed class VideoPlaybackSession : IDisposable
             _decoderEof = false;
             _endedRaised = false;
             _hasAudio = false;
+            _audioClockIdle = false;
             _lastError = null;
             _mediaBaseSeconds = 0;
             _clockBaseSeconds = _nowSeconds();
@@ -525,6 +515,8 @@ public sealed class VideoPlaybackSession : IDisposable
                 _pcmRing.Clear(_startTimeSeconds);
             }
 
+            _audioClockIdle = false;
+
             if (_state is VideoPlaybackState.Playing or VideoPlaybackState.Paused
                 or VideoPlaybackState.Buffering or VideoPlaybackState.Seeking
                 or VideoPlaybackState.Ended)
@@ -611,6 +603,7 @@ public sealed class VideoPlaybackSession : IDisposable
                 return;
             }
 
+            UpdateAudioClockUnlocked();
             double target = CurrentMediaTimeUnlocked();
             if (_state == VideoPlaybackState.Ready && !_posterPending) return;
 
@@ -857,6 +850,8 @@ public sealed class VideoPlaybackSession : IDisposable
             {
                 _pcmRing.Clear(seconds);
             }
+
+            _audioClockIdle = false;
         }
 
         ReturnFrames(drained);
@@ -1050,10 +1045,11 @@ public sealed class VideoPlaybackSession : IDisposable
     {
         if (_state == VideoPlaybackState.Playing)
         {
-            if (_hasAudio && _pcmRing is not null)
+            if (_hasAudio && _pcmRing is not null && !_audioClockIdle)
             {
-                // Audio master clock: consumption position drives media time. When the
-                // ring starves the playhead freezes (Buffering semantics without drift).
+                // Audio master clock: consumption position drives media time (speed is baked
+                // into the ring's chunk timestamps by the decoder). When the ring starves the
+                // playhead freezes (Buffering semantics without drift).
                 return _pcmRing.PlayheadMediaSeconds;
             }
 
@@ -1061,6 +1057,31 @@ public sealed class VideoPlaybackSession : IDisposable
         }
 
         return _mediaBaseSeconds;
+    }
+
+    /// <summary>
+    /// Hands the clock to realtime once the ring is empty and the decoder cannot refill it: at end
+    /// of stream, or with the frame queue full, because the next audio only follows once frames are
+    /// presented. The playhead would otherwise stay where the audio stopped, and the remaining
+    /// frames, the end of playback and looping would never come. New audio takes the clock back.
+    /// </summary>
+    private void UpdateAudioClockUnlocked()
+    {
+        if (_state != VideoPlaybackState.Playing || !_hasAudio || _pcmRing is null)
+        {
+            return;
+        }
+
+        bool empty = _pcmRing.BufferedFrames == 0;
+        if (_audioClockIdle)
+        {
+            _audioClockIdle = empty;
+        }
+        else if (empty && (_decoderEof || _queueCount == FrameQueueCapacity))
+        {
+            RebaseClockUnlocked(_pcmRing.PlayheadMediaSeconds);
+            _audioClockIdle = true;
+        }
     }
 
     private void RebaseClockUnlocked(double mediaTime)

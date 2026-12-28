@@ -264,5 +264,10 @@ public sealed class VideoClip : EngineObject, ISerializable
 
         _coverPng = value["CoverPng"]?.ByteArrayValue ?? [];
         _cover = null;
+
+        // Fields typed VideoClip store the clip inline, so no AssetRef reports the media file.
+        // Without this edge the build ships the scene but not the video it plays.
+        if (_sourceGuid != Guid.Empty && ctx is DependencySerializationContext tracker)
+            tracker.Dependencies.Add(new DependencySerializationContext.Dependency(_sourceGuid, nameof(VideoClip)));
     }
 }

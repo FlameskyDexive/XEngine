@@ -185,7 +185,13 @@ public sealed class VideoPlayer : MonoBehaviour
     /// <summary>Open and predecode the source, then cache its first frame on the presentation target.</summary>
     public async XTask PrepareAsync(CancellationToken cancellationToken = default)
     {
-        if (!TryResolveSourceUri(out string uri)) return;
+        if (!TryResolveSourceUri(out string uri))
+        {
+            if (_source == VideoSource.Clip && _clip is not null)
+                OnSessionPlaybackFailed(VideoErrorCode.OpenFailed,
+                    $"Media file '{_clip.PayloadFileName}' of clip '{_clip.Name}' was not found.");
+            return;
+        }
         VideoPlaybackSession? session = EnsureSession();
         if (session == null) return;
         await session.PrepareAsync(uri, cancellationToken);
@@ -361,10 +367,17 @@ public sealed class VideoPlayer : MonoBehaviour
             var session = _session;
             XTaskLoopHelper.AddContinuation(FrameTiming.Update, () =>
             {
-                if (_session == session && session != null) PlaybackFailed?.Invoke(code, message);
+                if (_session == session && session != null) ReportPlaybackFailed(code, message);
             });
         }
-        else PlaybackFailed?.Invoke(code, message);
+        else ReportPlaybackFailed(code, message);
+    }
+
+    private void ReportPlaybackFailed(VideoErrorCode code, string message)
+    {
+        // A failed video otherwise looks like one that never started.
+        Debug.LogError($"[Video] '{GameObject?.Name}' failed to play ({code}): {message}");
+        PlaybackFailed?.Invoke(code, message);
     }
 
     /// <summary>
@@ -427,6 +440,11 @@ public sealed class VideoPlayer : MonoBehaviour
         source.Stop();
     }
 
+    /// <summary>
+    /// Runs on the audio device thread, where an escaping exception terminates the process.
+    /// <see cref="ReleaseSession"/> clears the fields from the main thread without waiting for a
+    /// callback already in flight, so each field is read exactly once.
+    /// </summary>
     private void OnProceduralRead(NativeArray<float> framesOut, ulong frameCount, int channels)
     {
         int frames = (int)frameCount;
@@ -436,12 +454,13 @@ public sealed class VideoPlayer : MonoBehaviour
             return;
         }
 
-        if (_pcmScratch is null || _pcmScratch.Length < samples)
+        float[]? scratch = _pcmScratch;
+        if (scratch is null || scratch.Length < samples)
         {
-            _pcmScratch = new float[samples];
+            _pcmScratch = scratch = new float[samples];
         }
 
-        int got = _session?.ReadPcm(_pcmScratch, frames) ?? 0;
+        int got = _session?.ReadPcm(scratch, frames) ?? 0;
         int copied = got * channels;
         if (copied > framesOut.Length)
         {
@@ -450,7 +469,7 @@ public sealed class VideoPlayer : MonoBehaviour
 
         for (int i = 0; i < copied; i++)
         {
-            framesOut[i] = _pcmScratch[i];
+            framesOut[i] = scratch[i];
         }
 
         for (int i = copied; i < framesOut.Length && i < samples; i++)
