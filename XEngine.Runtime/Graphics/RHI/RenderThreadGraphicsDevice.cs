@@ -194,7 +194,7 @@ public sealed class RenderThreadGraphicsDevice : IGraphicsDevice, IPresentationS
 
     public GraphicsDeviceCapabilities Capabilities => _inner.Capabilities;
 
-    public bool IsInitialized => _inner.IsInitialized;
+    public bool IsInitialized => !_shutdown && _inner.IsInitialized;
 
     public bool IsDeviceLost => _inner.IsDeviceLost;
 

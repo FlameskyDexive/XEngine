@@ -615,7 +615,8 @@ public static unsafe class Graphics
     // disposed immediately because earlier encoded CBs still reference the old
     // handle. DeferDispose queues them FlushDeferredDisposes runs once per frame
     // after all CBs have executed.
-    private static readonly System.Collections.Generic.List<System.IDisposable> s_deferredDisposes = new();
+    private static System.Collections.Generic.List<System.IDisposable> s_deferredDisposes = new();
+    private static System.Collections.Generic.List<System.IDisposable> s_flushingDisposes = new();
 
     public static void DeferDispose(System.IDisposable resource)
     {
@@ -626,11 +627,30 @@ public static unsafe class Graphics
 
     public static void FlushDeferredDisposes()
     {
+        System.Collections.Generic.List<System.IDisposable> batch;
         lock (s_deferredDisposes)
         {
-            for (int i = 0; i < s_deferredDisposes.Count; i++)
-                s_deferredDisposes[i].Dispose();
-            s_deferredDisposes.Clear();
+            if (s_deferredDisposes.Count == 0)
+                return;
+            batch = s_deferredDisposes;
+            s_deferredDisposes = s_flushingDisposes;
+            s_flushingDisposes = batch;
+        }
+
+        // Dispose outside the lock so nested DeferDispose calls or GC finalizers never contend
+        // on s_deferredDisposes, and isolate per-item failures so one broken resource cannot
+        // abort the frame or shutdown drain.
+        try
+        {
+            for (int i = 0; i < batch.Count; i++)
+            {
+                try { batch[i].Dispose(); }
+                catch { /* Best-effort retirement on drain; never abort remaining disposes. */ }
+            }
+        }
+        finally
+        {
+            batch.Clear();
         }
     }
 

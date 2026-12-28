@@ -139,7 +139,17 @@ public sealed class RenderTexture : EngineObject, ISerializable
             _internalDepth.Dispose();
     }
 
-    ~RenderTexture() => Dispose();
+    // Mirrors ~Texture(): defer GPU framebuffer/texture retirement onto the main graphics drain
+    // instead of submitting GPU commands from the GC finalizer thread, and never throw here.
+    ~RenderTexture()
+    {
+        try
+        {
+            if (Graphics.IsHeadless) Dispose();
+            else Graphics.DeferDispose(this);
+        }
+        catch { /* GPU handles may leak once at shutdown; never crash the process from a finalizer. */ }
+    }
 
     public void Serialize(ref EchoObject compoundTag, SerializationContext ctx)
     {

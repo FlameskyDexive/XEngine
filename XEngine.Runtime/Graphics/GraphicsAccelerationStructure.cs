@@ -71,17 +71,18 @@ public sealed class GraphicsAccelerationStructure : IDisposable
         if (_ownerDevice == null)
             return;
 
-        if (ReferenceEquals(_ownerDevice, Graphics.Device))
+        if (Graphics.Device != null && ReferenceEquals(_ownerDevice, Graphics.Device))
         {
             using var cmd = Graphics.GetCommandBuffer("GraphicsAccelerationStructure.Dispose");
             cmd.EncodeDisposeAccelerationStructure(this);
             Graphics.Submit(cmd);
         }
-        else if (Handle != 0)
+        else if (Handle != 0 && _ownerDevice.IsInitialized && !_ownerDevice.IsDeviceLost)
         {
             using var cmd = Graphics.GetCommandBuffer();
             cmd.EncodeDisposeAccelerationStructure(this);
-            _ownerDevice.Execute(cmd, wait: false);
+            try { _ownerDevice.Execute(cmd, wait: false); }
+            catch (InvalidOperationException) { /* Device shut down or disposed concurrently. */ }
         }
     }
 

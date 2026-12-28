@@ -190,7 +190,11 @@ public sealed class AudioClip : EngineObject, ISerializable
         AudioContext.Remove(this);
     }
 
-    ~AudioClip() => Dispose();
+    ~AudioClip()
+    {
+        try { Dispose(); }
+        catch { /* Audio handle may leak once at shutdown; never crash the process from a finalizer. */ }
+    }
 
     /// <summary>
     /// This methods creates a hash of the given data.

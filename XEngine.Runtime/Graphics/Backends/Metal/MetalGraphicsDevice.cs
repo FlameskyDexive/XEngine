@@ -216,7 +216,7 @@ public sealed partial class MetalGraphicsDevice : IGraphicsDevice, IPipelineWarm
     public GraphicsBackend Backend => GraphicsBackend.Metal;
     public bool IsSwapchainSrgb => HasMetalLayer;
     public GraphicsDeviceCapabilities Capabilities => _capabilities;
-    public bool IsInitialized => _initialized;
+    public bool IsInitialized => _initialized && !_shutdown;
     internal nint NativeDevice => _device;
     internal nint NativeQueue => _queue;
     internal nint ScratchTexture => _scratchTexture;

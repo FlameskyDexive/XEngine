@@ -74,7 +74,7 @@ public class GraphicsVertexArray : IDisposable
             return;
         IsDisposed = true;
 
-        if (!ReferenceEquals(_ownerDevice, Graphics.Device))
+        if (Graphics.Device == null || !ReferenceEquals(_ownerDevice, Graphics.Device))
             return;
 
         using var cmd = Graphics.GetCommandBuffer("GraphicsVertexArray.Dispose");

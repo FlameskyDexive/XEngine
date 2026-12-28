@@ -211,7 +211,7 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
 
     public GraphicsBackend Backend => GraphicsBackend.Direct3D11;
     public GraphicsDeviceCapabilities Capabilities => _capabilities;
-    public bool IsInitialized => _initialized;
+    public bool IsInitialized => _initialized && !_shutdown;
     public bool IsDeviceLost => _deviceLost;
     public bool IsSwapchainSrgb => HasSwapchain;
     public bool SupportsOcclusionQueries => _initialized && !_shutdown;

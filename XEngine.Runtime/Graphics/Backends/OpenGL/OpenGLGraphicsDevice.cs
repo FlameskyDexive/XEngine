@@ -72,7 +72,7 @@ public sealed unsafe partial class OpenGLGraphicsDevice : IGraphicsDevice, IPres
 
     public GraphicsDeviceCapabilities Capabilities => _capabilities;
 
-    public bool IsInitialized => _initialized;
+    public bool IsInitialized => _initialized && !_shutdown;
     public bool IsSwapchainSrgb => _surface != null;
 
     /// <summary>Time the main thread spent blocked in <see cref="EndFrame()"/> last frame.</summary>

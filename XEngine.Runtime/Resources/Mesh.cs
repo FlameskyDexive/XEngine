@@ -1391,7 +1391,18 @@ public class Mesh : EngineObject, ISerializable
 
     public override void OnDispose() => DeleteGPUBuffers();
 
-    ~Mesh() => Dispose();
+    // Mirrors ~Texture(): modern backends (Metal, D3D12, Vulkan, OpenGL) must retire GPU buffers
+    // on the main graphics drain rather than the GC finalizer thread, and finalizers must never
+    // throw (an unhandled exception in GC.RunFinalizers terminates the process abruptly).
+    ~Mesh()
+    {
+        try
+        {
+            if (Graphics.IsHeadless) Dispose();
+            else Graphics.DeferDispose(this);
+        }
+        catch { /* GPU handles may leak once at shutdown; never crash the process from a finalizer. */ }
+    }
 
     private static Mesh fullScreenQuad;
     public static Mesh GetFullscreenQuad()

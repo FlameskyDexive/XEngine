@@ -4189,6 +4189,7 @@ public partial class EditorApplication : Game
 
     public override void Closing()
     {
+        Core.BugReport.CrashSessionSentinel.MarkClosing();
         StopIpc();
         Window.PostRender -= OnMainPaperPostRender;
         Window.PostPresent -= OnMainPaperPostPresent;

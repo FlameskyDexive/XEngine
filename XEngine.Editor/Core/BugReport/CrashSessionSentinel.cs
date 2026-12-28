@@ -41,7 +41,14 @@ public static class CrashSessionSentinel
         public string? ProjectRoot { get; set; }
         public string? EditorLogPath { get; set; }
         public string? SessionId { get; set; }
+        public DateTimeOffset? ClosingStartedUtc { get; set; }
     }
+
+    internal readonly record struct NativeCrashDiagnostic(
+        string Summary,
+        string StackText,
+        string SourcePath,
+        string FingerprintKey);
 
     internal static string? ActiveSentinelPath
     {
@@ -98,6 +105,33 @@ public static class CrashSessionSentinel
         }
     }
 
+    /// <summary>
+    /// Stamps the active sentinel with the shutdown start time when graceful teardown begins
+    /// (window closing / <c>Graphics.Dispose</c> / native teardown). If the process still dies
+    /// before <see cref="MarkCleanExit"/> runs, next-launch recovery distinguishes a teardown
+    /// crash from a mid-session crash.
+    /// </summary>
+    public static void MarkClosing()
+    {
+        lock (_lock)
+        {
+            if (_ended || string.IsNullOrWhiteSpace(_activeSentinelPath)) return;
+            try
+            {
+                SentinelData? data = TryReadSentinel(_activeSentinelPath);
+                if (data == null || data.ClosingStartedUtc.HasValue) return;
+                data.ClosingStartedUtc = DateTimeOffset.UtcNow;
+                string tmp = _activeSentinelPath + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(data, CrashRecord.JsonOptions), new UTF8Encoding(false));
+                File.Move(tmp, _activeSentinelPath, overwrite: true);
+            }
+            catch
+            {
+                // Best-effort diagnostic stamp; never block shutdown.
+            }
+        }
+    }
+
     /// <summary>Deletes the active sentinel during graceful shutdown or after managed crash capture.</summary>
     public static void MarkCleanExit()
     {
@@ -120,7 +154,8 @@ public static class CrashSessionSentinel
     public static List<CrashRecord> RecoverAbruptExits(
         IEnumerable<string> directories,
         Func<int, DateTimeOffset, bool>? isProcessAlive = null,
-        int? currentPidOverride = null)
+        int? currentPidOverride = null,
+        string? diagnosticReportsDirOverride = null)
     {
         var recovered = new List<CrashRecord>();
         isProcessAlive ??= DefaultIsProcessAlive;
@@ -155,7 +190,7 @@ public static class CrashSessionSentinel
 
                 try
                 {
-                    CrashRecord record = CreateAbruptExitRecord(fullDir, data);
+                    CrashRecord record = CreateAbruptExitRecord(fullDir, data, diagnosticReportsDirOverride);
                     recovered.Add(record);
                 }
                 catch
@@ -168,12 +203,18 @@ public static class CrashSessionSentinel
         return recovered;
     }
 
-    private static CrashRecord CreateAbruptExitRecord(string crashesDir, SentinelData sentinel)
+    private static CrashRecord CreateAbruptExitRecord(
+        string crashesDir,
+        SentinelData sentinel,
+        string? diagnosticReportsDirOverride = null)
     {
         string? logSource = ResolvePreviousLogForSentinel(sentinel);
         string editorLogTail = !string.IsNullOrWhiteSpace(logSource)
             ? EditorLog.ReadTail(logSource, 128 * 1024)
             : "";
+
+        NativeCrashDiagnostic? nativeCrash = TryFindMacOsCrashReport(
+            sentinel.Pid, sentinel.StartedUtc, diagnosticReportsDirOverride);
 
         string crashId = CrashHandler.AllocateCrashId(crashesDir);
         string textPath = Path.Combine(crashesDir, crashId + ".txt");
@@ -186,13 +227,20 @@ public static class CrashSessionSentinel
             File.WriteAllText(logTailPath, editorLogTail, new UTF8Encoding(false));
         }
 
-        string message =
-            $"Previous editor session (PID {sentinel.Pid}) terminated unexpectedly without a managed exception " +
-            "(possible native crash, GPU driver crash, stack overflow, or process kill).";
+        string message = sentinel.ClosingStartedUtc.HasValue
+            ? $"Previous editor session (PID {sentinel.Pid}) terminated unexpectedly during shutdown without a managed exception " +
+              "(possible native teardown crash, GPU driver cleanup fault, or finalizer crash)."
+            : $"Previous editor session (PID {sentinel.Pid}) terminated unexpectedly without a managed exception " +
+              "(possible native crash, GPU driver crash, stack overflow, or process kill).";
+
+        if (nativeCrash.HasValue)
+            message += $" OS report: {nativeCrash.Value.Summary}";
 
         string lastErrorHint = ExtractLastErrorLine(editorLogTail);
         if (!string.IsNullOrEmpty(lastErrorHint))
             message += $" Last logged error: {lastErrorHint}";
+
+        string[] recentLines = ExtractRecentLogLines(editorLogTail, 5);
 
         DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
         var sb = new StringBuilder();
@@ -204,12 +252,29 @@ public static class CrashSessionSentinel
         sb.AppendLine($"Message:     {message}");
         sb.AppendLine($"SessionPid:  {sentinel.Pid}");
         sb.AppendLine($"StartedUtc:  {sentinel.StartedUtc:yyyy-MM-ddTHH:mm:ssZ}");
+        if (sentinel.ClosingStartedUtc.HasValue)
+            sb.AppendLine($"Phase:       ShuttingDown (closing started {sentinel.ClosingStartedUtc.Value:yyyy-MM-ddTHH:mm:ssZ})");
         sb.AppendLine($"Engine:      {sentinel.EngineVersion}");
         sb.AppendLine($"Graphics:    {sentinel.GraphicsBackend}");
         if (!string.IsNullOrWhiteSpace(sentinel.ProjectName))
             sb.AppendLine($"Project:     {sentinel.ProjectName}");
+        if (nativeCrash.HasValue)
+        {
+            sb.AppendLine($"NativeCrash: {nativeCrash.Value.Summary}");
+            sb.AppendLine($"NativeReport:{nativeCrash.Value.SourcePath}");
+        }
         sb.AppendLine("Stack:");
-        sb.AppendLine("(no managed stack trace — process exited abnormally before CLR unhandled handler could run)");
+        if (nativeCrash.HasValue && !string.IsNullOrWhiteSpace(nativeCrash.Value.StackText))
+            sb.AppendLine(nativeCrash.Value.StackText);
+        else
+            sb.AppendLine("(no managed stack trace — process exited abnormally before CLR unhandled handler could run)");
+
+        if (recentLines.Length > 0)
+        {
+            sb.AppendLine("RecentLog:");
+            for (int i = 0; i < recentLines.Length; i++)
+                sb.AppendLine("  " + recentLines[i]);
+        }
         sb.AppendLine();
 
         if (!string.IsNullOrWhiteSpace(editorLogTail))
@@ -223,9 +288,17 @@ public static class CrashSessionSentinel
         File.WriteAllText(textPath, sb.ToString(), new UTF8Encoding(false));
 
         string normalizedErrorHint = NormalizeErrorForFingerprint(lastErrorHint);
-        string fingerprint = CrashRecord.ComputeFingerprint(
-            "NativeOrAbruptExit:" + (string.IsNullOrEmpty(normalizedErrorHint) ? sentinel.GraphicsBackend : normalizedErrorHint),
-            null);
+        string fingerprintBasis;
+        if (nativeCrash.HasValue && !string.IsNullOrEmpty(nativeCrash.Value.FingerprintKey))
+            fingerprintBasis = "NativeCrash:" + nativeCrash.Value.FingerprintKey;
+        else if (!string.IsNullOrEmpty(normalizedErrorHint))
+            fingerprintBasis = "NativeOrAbruptExit:" + normalizedErrorHint;
+        else if (sentinel.ClosingStartedUtc.HasValue)
+            fingerprintBasis = "NativeOrAbruptExit:ShuttingDown:" + sentinel.GraphicsBackend;
+        else
+            fingerprintBasis = "NativeOrAbruptExit:" + sentinel.GraphicsBackend;
+
+        string fingerprint = CrashRecord.ComputeFingerprint(fingerprintBasis, null);
 
         var record = new CrashRecord
         {
@@ -236,7 +309,9 @@ public static class CrashSessionSentinel
             IsTerminating = true,
             ExceptionType = "NativeOrAbruptExit",
             Message = message,
-            StackTrace = "(no managed stack trace — abrupt or native termination)",
+            StackTrace = nativeCrash.HasValue && !string.IsNullOrWhiteSpace(nativeCrash.Value.StackText)
+                ? nativeCrash.Value.StackText
+                : "(no managed stack trace — abrupt or native termination)",
             Fingerprint = fingerprint,
             EngineVersion = sentinel.EngineVersion,
             OsDescription = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
@@ -250,23 +325,254 @@ public static class CrashSessionSentinel
         return record;
     }
 
-    private static string? ResolvePreviousLogForSentinel(SentinelData sentinel)
+    internal static string? ResolvePreviousLogForSentinel(
+        SentinelData sentinel,
+        string? currentEditorLogPathOverride = null)
     {
+        string? currentLogPath = currentEditorLogPathOverride ?? EditorLog.LogPath;
         if (!string.IsNullOrWhiteSpace(sentinel.EditorLogPath))
         {
+            bool sameLogPath = !string.IsNullOrWhiteSpace(currentLogPath)
+                && string.Equals(
+                    Path.GetFullPath(sentinel.EditorLogPath),
+                    Path.GetFullPath(currentLogPath),
+                    StringComparison.OrdinalIgnoreCase);
+
+            // When the new session logs to a different file (e.g. dead session launched via the
+            // Launcher into the global Editor.log while the new session opened the project directly
+            // into <project>/Logs/Editor.log), sentinel.EditorLogPath was NOT rotated — read it
+            // directly instead of a stale Editor-prev.log from an older session.
+            if (!sameLogPath && File.Exists(sentinel.EditorLogPath))
+                return sentinel.EditorLogPath;
+
             string? dir = Path.GetDirectoryName(sentinel.EditorLogPath);
             if (!string.IsNullOrEmpty(dir))
             {
                 string rotated = Path.Combine(dir, "Editor-prev.log");
                 if (File.Exists(rotated)) return rotated;
             }
-            if (File.Exists(sentinel.EditorLogPath) &&
-                !string.Equals(sentinel.EditorLogPath, EditorLog.LogPath, StringComparison.OrdinalIgnoreCase))
-            {
+
+            if (!sameLogPath && File.Exists(sentinel.EditorLogPath))
                 return sentinel.EditorLogPath;
-            }
         }
         return EditorLog.PreviousLogPath;
+    }
+
+    internal static string[] ExtractRecentLogLines(string logTail, int maxLines = 5)
+    {
+        if (string.IsNullOrWhiteSpace(logTail) || maxLines <= 0) return Array.Empty<string>();
+        var lines = new List<string>();
+        using var reader = new StringReader(logTail);
+        string? raw;
+        while ((raw = reader.ReadLine()) != null)
+        {
+            string trimmed = raw.Trim();
+            if (trimmed.Length == 0) continue;
+            if (trimmed.StartsWith("--- truncated", StringComparison.Ordinal)) continue;
+            if (trimmed.Length > 180) trimmed = trimmed[..177] + "...";
+            lines.Add(trimmed);
+        }
+
+        if (lines.Count == 0) return Array.Empty<string>();
+        int start = Math.Max(0, lines.Count - maxLines);
+        int count = lines.Count - start;
+        var result = new string[count];
+        for (int i = 0; i < count; i++)
+            result[i] = lines[start + i];
+        return result;
+    }
+
+    /// <summary>
+    /// On macOS (or when <paramref name="diagnosticReportsDirOverride"/> is supplied by tests),
+    /// scans <c>~/Library/Logs/DiagnosticReports</c> for an Apple <c>.ips</c> JSON crash report
+    /// matching <paramref name="pid"/> and extracts its signal/exception and top native frames.
+    /// </summary>
+    internal static NativeCrashDiagnostic? TryFindMacOsCrashReport(
+        int pid,
+        DateTimeOffset startedUtc,
+        string? diagnosticReportsDirOverride = null)
+    {
+        if (pid <= 0) return null;
+        if (diagnosticReportsDirOverride == null && !OperatingSystem.IsMacOS()) return null;
+
+        string dir = diagnosticReportsDirOverride ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "Library", "Logs", "DiagnosticReports");
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return null;
+
+        string[] files;
+        try { files = Directory.GetFiles(dir, "*.ips"); }
+        catch { return null; }
+        if (files.Length == 0) return null;
+
+        DateTime minWriteUtc = startedUtc.UtcDateTime.AddSeconds(-5);
+        var candidates = new List<(string Path, DateTime LastWriteUtc)>();
+        for (int i = 0; i < files.Length; i++)
+        {
+            string file = files[i];
+            string name = Path.GetFileName(file);
+            if (!name.StartsWith("XEngine.Editor", StringComparison.OrdinalIgnoreCase) &&
+                !name.StartsWith("dotnet", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            try
+            {
+                DateTime lastWriteUtc = File.GetLastWriteTimeUtc(file);
+                if (lastWriteUtc >= minWriteUtc)
+                    candidates.Add((file, lastWriteUtc));
+            }
+            catch { }
+        }
+
+        if (candidates.Count == 0) return null;
+        candidates.Sort(static (a, b) => b.LastWriteUtc.CompareTo(a.LastWriteUtc));
+
+        int limit = Math.Min(candidates.Count, 20);
+        for (int i = 0; i < limit; i++)
+        {
+            if (TryParseMacOsIpsFile(candidates[i].Path, pid, out NativeCrashDiagnostic diagnostic))
+                return diagnostic;
+        }
+        return null;
+    }
+
+    internal static bool TryParseMacOsIpsFile(string path, int expectedPid, out NativeCrashDiagnostic diagnostic)
+    {
+        diagnostic = default;
+        try
+        {
+            string text = File.ReadAllText(path, Encoding.UTF8);
+            int newline = text.IndexOf('\n');
+            if (newline < 0 || newline + 1 >= text.Length) return false;
+            string payloadJson = text[(newline + 1)..].TrimStart();
+            if (!payloadJson.StartsWith('{')) return false;
+
+            using JsonDocument doc = JsonDocument.Parse(payloadJson);
+            JsonElement root = doc.RootElement;
+            if (!root.TryGetProperty("pid", out JsonElement pidEl) || pidEl.ValueKind != JsonValueKind.Number)
+                return false;
+            if (pidEl.GetInt32() != expectedPid)
+                return false;
+
+            string excType = "";
+            string excSignal = "";
+            string excSubtype = "";
+            if (root.TryGetProperty("exception", out JsonElement excEl) && excEl.ValueKind == JsonValueKind.Object)
+            {
+                if (excEl.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String) excType = t.GetString() ?? "";
+                if (excEl.TryGetProperty("signal", out var s) && s.ValueKind == JsonValueKind.String) excSignal = s.GetString() ?? "";
+                if (excEl.TryGetProperty("subtype", out var st) && st.ValueKind == JsonValueKind.String) excSubtype = st.GetString() ?? "";
+            }
+
+            string termSummary = "";
+            if (root.TryGetProperty("termination", out JsonElement termEl) && termEl.ValueKind == JsonValueKind.Object)
+            {
+                string ns = termEl.TryGetProperty("namespace", out var nsEl) && nsEl.ValueKind == JsonValueKind.String ? nsEl.GetString() ?? "" : "";
+                string ind = termEl.TryGetProperty("indicator", out var indEl) && indEl.ValueKind == JsonValueKind.String ? indEl.GetString() ?? "" : "";
+                if (!string.IsNullOrEmpty(ns) || !string.IsNullOrEmpty(ind))
+                    termSummary = string.IsNullOrEmpty(ind) ? ns : $"{ns} ({ind})";
+            }
+
+            var imageNames = new List<string>();
+            if (root.TryGetProperty("usedImages", out JsonElement imgsEl) && imgsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement img in imgsEl.EnumerateArray())
+                {
+                    string imgName = img.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String
+                        ? nEl.GetString() ?? ""
+                        : "";
+                    imageNames.Add(imgName);
+                }
+            }
+
+            int faultingIdx = -1;
+            if (root.TryGetProperty("faultingThread", out JsonElement ftEl) && ftEl.ValueKind == JsonValueKind.Number)
+                faultingIdx = ftEl.GetInt32();
+
+            var stackSb = new StringBuilder();
+            string topFrameKey = "";
+            if (root.TryGetProperty("threads", out JsonElement threadsEl) && threadsEl.ValueKind == JsonValueKind.Array)
+            {
+                JsonElement? faultingThread = null;
+                int idx = 0;
+                foreach (JsonElement thread in threadsEl.EnumerateArray())
+                {
+                    if (idx == faultingIdx ||
+                        (thread.TryGetProperty("triggered", out var trig) && trig.ValueKind == JsonValueKind.True))
+                    {
+                        faultingThread = thread;
+                        if (idx == faultingIdx) break;
+                    }
+                    idx++;
+                }
+
+                if (faultingThread.HasValue &&
+                    faultingThread.Value.TryGetProperty("frames", out JsonElement framesEl) &&
+                    framesEl.ValueKind == JsonValueKind.Array)
+                {
+                    int frameNo = 0;
+                    foreach (JsonElement frame in framesEl.EnumerateArray())
+                    {
+                        if (frameNo >= 12) break;
+                        string imgName = "?";
+                        if (frame.TryGetProperty("imageIndex", out var iiEl) && iiEl.ValueKind == JsonValueKind.Number)
+                        {
+                            int ii = iiEl.GetInt32();
+                            if (ii >= 0 && ii < imageNames.Count && !string.IsNullOrEmpty(imageNames[ii]))
+                                imgName = imageNames[ii];
+                        }
+                        string sym = frame.TryGetProperty("symbol", out var symEl) && symEl.ValueKind == JsonValueKind.String
+                            ? symEl.GetString() ?? ""
+                            : "";
+                        long offset = frame.TryGetProperty("symbolLocation", out var slEl) && slEl.ValueKind == JsonValueKind.Number
+                            ? slEl.GetInt64()
+                            : (frame.TryGetProperty("imageOffset", out var ioEl) && ioEl.ValueKind == JsonValueKind.Number ? ioEl.GetInt64() : 0);
+
+                        string frameDesc = !string.IsNullOrEmpty(sym) ? $"{imgName}!{sym} + {offset}" : $"{imgName} + 0x{offset:X}";
+                        if (frameNo == 0)
+                            topFrameKey = !string.IsNullOrEmpty(sym) ? $"{imgName}!{sym}" : imgName;
+                        stackSb.AppendLine($"  #{frameNo} {frameDesc}");
+                        frameNo++;
+                    }
+                }
+            }
+
+            var sumSb = new StringBuilder();
+            if (!string.IsNullOrEmpty(excType)) sumSb.Append(excType);
+            if (!string.IsNullOrEmpty(excSignal))
+            {
+                if (sumSb.Length > 0) sumSb.Append(" / ");
+                sumSb.Append(excSignal);
+            }
+            if (!string.IsNullOrEmpty(excSubtype))
+            {
+                if (sumSb.Length > 0) sumSb.Append(" — ");
+                sumSb.Append(excSubtype);
+            }
+            else if (!string.IsNullOrEmpty(termSummary))
+            {
+                if (sumSb.Length > 0) sumSb.Append(" — ");
+                sumSb.Append(termSummary);
+            }
+            if (sumSb.Length == 0) sumSb.Append("macOS native crash");
+
+            string fpKey = string.IsNullOrEmpty(topFrameKey)
+                ? $"{excType}:{excSignal}"
+                : $"{excType}:{excSignal}:{topFrameKey}";
+
+            diagnostic = new NativeCrashDiagnostic(
+                sumSb.ToString(),
+                stackSb.ToString().TrimEnd(),
+                path,
+                fpKey);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static string ExtractLastErrorLine(string logTail)

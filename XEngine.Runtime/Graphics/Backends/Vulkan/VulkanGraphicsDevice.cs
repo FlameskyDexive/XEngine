@@ -266,7 +266,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
 #endif
         return false;
     }
-    public bool IsInitialized => _initialized;
+    public bool IsInitialized => _initialized && !_shutdown;
     public bool IsDeviceLost => _deviceLoss.IsLost;
     public int DeviceLossCount => _deviceLoss.LossCount;
     public string LastDeviceLossOperation => _deviceLoss.LastOperation;
@@ -448,9 +448,12 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
 
     public void Shutdown()
     {
-        if (_shutdown)
-            return;
-        _shutdown = true;
+        lock (_gate)
+        {
+            if (_shutdown)
+                return;
+            _shutdown = true;
+            _initialized = false;
 
         // vkDeviceWaitIdle has no timeout. Once the device is lost, calling it can hang forever;
         // tear down host-side handles directly and let vkDestroyDevice release the lost device.
@@ -537,7 +540,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         }
 
         _vk.Dispose();
-        _initialized = false;
+        }
     }
 
     private VulkanPresentationSurfaceState CreatePresentationSurfaceState()
@@ -1146,9 +1149,12 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
         commandBuffer._submitted = true;
         commandBuffer._ownerReleased = true;
 
-        lock (_gate)
+        try
         {
-            if (commandBuffer.PresentationSurface.IsValid
+            lock (_gate)
+            {
+                EnsureInitialized();
+                if (commandBuffer.PresentationSurface.IsValid
                 && (_activePresentationSurface != commandBuffer.PresentationSurface || !_frameBegun))
                 throw new InvalidOperationException(
                     "A command buffer presentation target must be the surface active in BeginFrame(surface).");
@@ -1247,9 +1253,12 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
             }
 
         frameRecorded: ;
+            }
         }
-
-        CommandBufferPool.Return(commandBuffer);
+        finally
+        {
+            CommandBufferPool.Return(commandBuffer);
+        }
     }
 
     private readonly List<(VkCommandBuffer Cmd, Fence Fence, List<Sampler> Samplers, List<VkBufferResource> Buffers, List<VkImageResource> Images, List<VkFramebufferResource> Framebuffers)> _pendingRetire = new();
@@ -4973,7 +4982,7 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
 
     private void EnsureInitialized()
     {
-        if (!_initialized)
+        if (!_initialized || _shutdown)
             throw new InvalidOperationException("VulkanGraphicsDevice has not been initialized.");
         _deviceLoss.ThrowIfLost();
     }

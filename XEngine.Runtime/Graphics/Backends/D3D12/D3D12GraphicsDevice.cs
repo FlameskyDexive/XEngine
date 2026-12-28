@@ -242,7 +242,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
 
     public GraphicsBackend Backend => GraphicsBackend.Direct3D12;
     public GraphicsDeviceCapabilities Capabilities => _capabilities;
-    public bool IsInitialized => _initialized;
+    public bool IsInitialized => _initialized && !_shutdown;
 
     internal ID3D12Device Device => _device!;
     internal ID3D12Device5? Device5 => _device5;
@@ -612,11 +612,14 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
 
     public void Shutdown()
     {
-        if (_shutdown)
-            return;
-        _shutdown = true;
+        lock (_gate)
+        {
+            if (_shutdown)
+                return;
+            _shutdown = true;
+            _initialized = false;
 
-        try { WaitIdle(); } catch { /* device may already be lost */ }
+            try { WaitIdleLocked(); } catch { /* device may already be lost */ }
 
         for (int i = 0; i < MaxFramesInFlight; i++)
             DisposeTransientResources(_frameTransientResources[i]);
@@ -722,7 +725,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
 
         DisposeCore();
         _fenceEvent.Dispose();
-        _initialized = false;
+        }
     }
 
     private D3D12PresentationSurfaceState CreatePresentationSurfaceState(IWindowSurface surface)
@@ -1153,6 +1156,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
         {
             lock (_gate)
             {
+                EnsureInitialized();
                 if (commandBuffer.PresentationSurface.IsValid
                     && (_activePresentationSurface != commandBuffer.PresentationSurface || !_frameBegun))
                     throw new InvalidOperationException(
@@ -1177,7 +1181,17 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
 
     public void WaitIdle()
     {
-        if (!_initialized || _queue == null || _fence == null)
+        lock (_gate)
+        {
+            if (!_initialized || _shutdown)
+                return;
+            WaitIdleLocked();
+        }
+    }
+
+    private void WaitIdleLocked()
+    {
+        if (_queue == null || _fence == null)
             return;
         ulong value = Signal();
         WaitFence(value);
@@ -2849,7 +2863,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
 
     private void EnsureInitialized()
     {
-        if (!_initialized)
+        if (!_initialized || _shutdown)
             throw new InvalidOperationException("D3D12GraphicsDevice has not been initialized.");
     }
 }
