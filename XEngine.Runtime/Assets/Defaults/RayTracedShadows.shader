@@ -51,22 +51,14 @@ Pass "RayTracing"
             b = cross(n, t);
         }
 
-        [numthreads(8, 8, 1)]
-        void main(uint3 tid : SV_DispatchThreadID)
+        // FXC cannot flatten a nested branch with a UAV write and early return.
+        // Keep the same visibility decisions but write exactly once per valid pixel.
+        float4 EvaluateShadow(uint2 pixel, RtShadowParams p)
         {
-            RtShadowParams p = _Params[0];
-            uint w = (uint)p.texSizeFrame.x;
-            uint h = (uint)p.texSizeFrame.y;
-            if (tid.x >= w || tid.y >= h)
-                return;
-
-            int2 ip = int2(tid.xy);
+            int2 ip = int2(pixel);
             float4 posDepth = _WorldPosDepth.Load(int3(ip, 0));
             if (posDepth.w <= 0.0)
-            {
-                _OutShadowMask[tid.xy] = float4(1.0, 0.0, 0.0, 1.0);
-                return;
-            }
+                return float4(1.0, 0.0, 0.0, 1.0);
 
             float3 worldPos = posDepth.xyz;
             float3 nrm = _WorldNormalRough.Load(int3(ip, 0)).xyz;
@@ -93,20 +85,14 @@ Pass "RayTracing"
                 float3 toLight = p.lightTypePos.yzw - worldPos;
                 float dist = length(toLight);
                 if (dist <= 1e-4 || dist > maxRange)
-                {
-                    _OutShadowMask[tid.xy] = float4(0.0, 0.0, 0.0, 1.0);
-                    return;
-                }
+                    return float4(0.0, 0.0, 0.0, 1.0);
                 baseDir = toLight / dist;
                 baseDist = max(dist - 0.01, 0.002);
                 coneTan = max(p.lightDirRadius.w / dist, 0.0);
             }
 
             if (dot(nrm, baseDir) <= 0.0)
-            {
-                _OutShadowMask[tid.xy] = float4(0.0, 0.0, 0.0, 1.0);
-                return;
-            }
+                return float4(0.0, 0.0, 0.0, 1.0);
 
             float3 tangent, bitangent;
             BuildBasis(baseDir, tangent, bitangent);
@@ -119,7 +105,7 @@ Pass "RayTracing"
             [loop]
             for (int s = 0; s < samples; s++)
             {
-                float2 u = Rand2(tid.xy, frameIdx, (uint)s);
+                float2 u = Rand2(pixel, frameIdx, (uint)s);
                 float r = sqrt(u.x) * coneTan;
                 float phi = u.y * 6.2831853;
                 float3 dir = normalize(baseDir + (tangent * cos(phi) + bitangent * sin(phi)) * r);
@@ -144,7 +130,19 @@ Pass "RayTracing"
 
             float vis = visibleSum / (float)samples;
             float avgHitDist = hitCount > 0.0 ? (hitDistSum / hitCount) : 0.0;
-            _OutShadowMask[tid.xy] = float4(vis, avgHitDist, 0.0, 1.0);
+            return float4(vis, avgHitDist, 0.0, 1.0);
+        }
+
+        [numthreads(8, 8, 1)]
+        void main(uint3 tid : SV_DispatchThreadID)
+        {
+            RtShadowParams p = _Params[0];
+            uint w = (uint)p.texSizeFrame.x;
+            uint h = (uint)p.texSizeFrame.y;
+            if (tid.x >= w || tid.y >= h)
+                return;
+
+            _OutShadowMask[tid.xy] = EvaluateShadow(tid.xy, p);
         }
     }
     ENDSLANG

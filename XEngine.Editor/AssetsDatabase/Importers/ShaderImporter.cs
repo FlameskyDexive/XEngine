@@ -397,14 +397,37 @@ public class ShaderImporter : AssetImporter
         out ShaderArtifactKey key,
         ShaderTargetEnvironment targetEnvironment = ShaderTargetEnvironment.Default)
     {
-        ShaderArtifactStore store = GetArtifactStore(project);
         ShaderCompileRequest request = pass.CreateHlslCompileRequest(
             backend,
             keywords,
             variantKey,
             targetEnvironment);
+        return CompileRequest(project, request, dependencyHashes, ref compiler, out key);
+    }
+
+    internal static ShaderArtifactBuildSelection CompileInternalShader(
+        Project project, ShaderCompileRequest request)
+    {
+        RuntimeSlangShaderCompiler? compiler = null;
+        if (!CompileRequest(project, request, null, ref compiler, out ShaderArtifactKey key))
+            throw new InvalidOperationException($"Failed to prepare internal shader {request.ShaderName}.");
+
+        Guid shaderGuid = BuiltInAssets.DeterministicGuid($"$Device:{request.ShaderName}/{request.PassName}");
+        ShaderArtifactBuildPackager.WriteImportIndex(project, shaderGuid, [key]);
+        return new(shaderGuid, request.PassName!, request.TargetBackend, string.Empty);
+    }
+
+    private static bool CompileRequest(
+        Project project,
+        ShaderCompileRequest request,
+        IReadOnlyDictionary<string, string>? dependencyHashes,
+        ref RuntimeSlangShaderCompiler? compiler,
+        out ShaderArtifactKey key)
+    {
+        ShaderArtifactStore store = GetArtifactStore(project);
+        GraphicsBackend backend = request.TargetBackend;
         string compilerIdentity = RuntimeSlangShaderCompiler.CompilerIdentity;
-        string targetProfile = RuntimeSlangShaderCompiler.GetArtifactTargetProfile(backend, targetEnvironment);
+        string targetProfile = RuntimeSlangShaderCompiler.GetArtifactTargetProfile(backend, request.TargetEnvironment);
         key = ShaderArtifactKey.Create(
             request,
             compilerIdentity,
@@ -416,10 +439,10 @@ public class ShaderImporter : AssetImporter
 
         ShaderCompileResult result = (compiler ??= new RuntimeSlangShaderCompiler()).Compile(request);
         if (!result.Success || result.VertexBytecode == null || result.FragmentBytecode == null ||
-            (pass.HasCompute && result.ComputeBytecode is not { Length: > 0 }))
+            (!string.IsNullOrEmpty(request.ComputeSource) && result.ComputeBytecode is not { Length: > 0 }))
         {
             Debug.LogError(
-                $"Offline Slang compile failed for {pass.ShaderName}/{pass.Name} ({backend}): " +
+                $"Offline Slang compile failed for {request.ShaderName}/{request.PassName} ({backend}): " +
                 (result.ErrorMessage ?? "Compiler returned incomplete bytecode."));
             return false;
         }
@@ -440,9 +463,9 @@ public class ShaderImporter : AssetImporter
             ShaderArtifactKey.ComputeSourceHash(request),
             targetProfile,
             RuntimeSlangShaderCompiler.MatrixLayout,
-            pass.ShaderName,
-            pass.Name,
-            variantKey,
+            request.ShaderName!,
+            request.PassName!,
+            request.VariantKey ?? string.Empty,
             request.VertexEntryPoint,
             request.FragmentEntryPoint,
             [],

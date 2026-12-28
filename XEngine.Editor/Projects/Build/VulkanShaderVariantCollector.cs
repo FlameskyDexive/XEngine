@@ -433,7 +433,8 @@ internal static partial class VulkanShaderVariantCollector
         IEnumerable<ShaderVariantTraceReplay>? traceReplay = null,
         bool includeBuiltInShaders = true,
         ShaderVariantStripper? stripper = null,
-        GraphicsBackend backend = GraphicsBackend.Vulkan)
+        GraphicsBackend backend = GraphicsBackend.Vulkan,
+        bool usePrimitiveFallbacks = false)
     {
         ArgumentNullException.ThrowIfNull(collectedAssets);
         stripper ??= ShaderVariantStripper.FromPipeline(StandardRenderPipeline.Default);
@@ -474,7 +475,7 @@ internal static partial class VulkanShaderVariantCollector
                         $"Failed to load built-in shader '{BuiltInAssets.Entries[guid].Name}' for {backend}.");
                 if (!shaderRoots.ContainsKey(guid))
                     shaderRoots.Add(guid, new RootBuilder(shader));
-                AddRuntimeUiVertexVariants(shaderRoots[guid]);
+                AddRuntimeUiVertexVariants(shaderRoots[guid], usePrimitiveFallbacks);
             }
         }
         if (logLevel >= 1 && strippedShaders > 0)
@@ -498,7 +499,7 @@ internal static partial class VulkanShaderVariantCollector
                 {
                     if (!shaderRoots.ContainsKey(guid))
                         shaderRoots.Add(guid, new RootBuilder(shader));
-                    AddRuntimeUiVertexVariants(shaderRoots[guid]);
+                    AddRuntimeUiVertexVariants(shaderRoots[guid], usePrimitiveFallbacks);
                     continue;
                 }
 
@@ -1291,7 +1292,7 @@ internal static partial class VulkanShaderVariantCollector
         internal SortedSet<string> Reasons { get; } = new(StringComparer.Ordinal);
     }
 
-    private static void AddRuntimeUiVertexVariants(RootBuilder root)
+    private static void AddRuntimeUiVertexVariants(RootBuilder root, bool usePrimitiveFallbacks)
     {
         bool isUi = root.Shader.GetPassesWithTag("RenderOrder", "UI").Count > 0;
         bool isUnlit = string.Equals(root.Shader.ArtifactName, "Default/Unlit", StringComparison.Ordinal)
@@ -1303,6 +1304,12 @@ internal static partial class VulkanShaderVariantCollector
 
         if (isStandard)
         {
+            // Collect already expands the default and runtime-primitive keys across
+            // normals, UV, lighting and instancing. Synthetic usages here otherwise
+            // look like authored meshes and force the entire 3D offline manifest.
+            if (usePrimitiveFallbacks)
+                return;
+
             // Dynamically spawned meshes (e.g. Mesh.CreateCube) toggle HAS_NORMALS / HAS_TANGENTS / HAS_UV
             // at draw time even when no static scene asset references Default/Standard.
             root.Usages.Add(new VulkanShaderVariantUsage("builtin-std:has-normals-uv", new Dictionary<string, bool>(StringComparer.Ordinal)

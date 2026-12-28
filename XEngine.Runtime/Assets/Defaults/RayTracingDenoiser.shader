@@ -4,6 +4,9 @@ Variants
 {
 }
 
+// FXC cannot unroll the nested filter kernels with per-sample early exits.
+// Use loops on D3D11 and preserve unrolling on the other backends.
+
 // Pass 0: Motion-compensated Temporal Reprojection + Variance Clamping + Disocclusion Rejection + Moments
 Pass "TemporalAccumulate"
 {
@@ -60,10 +63,18 @@ Pass "TemporalAccumulate"
             float lumSqSum = 0.0;
             float neighborCount = 0.0;
 
+            #if defined(XENGINE_D3D11)
+            [loop]
+            #else
             [unroll]
+            #endif
             for (int dy = -1; dy <= 1; dy++)
             {
+                #if defined(XENGINE_D3D11)
+                [loop]
+                #else
                 [unroll]
+                #endif
                 for (int dx = -1; dx <= 1; dx++)
                 {
                     int2 sp = clamp(ip + int2(dx, dy), int2(0, 0), int2((int)w - 1, (int)h - 1));
@@ -232,11 +243,19 @@ Pass "ATrousFilter"
             float sumA = 0.0;
             float sumW = 0.0;
 
+            #if defined(XENGINE_D3D11)
+            [loop]
+            #else
             [unroll]
+            #endif
             for (int dy = -2; dy <= 2; dy++)
             {
                 float ky = kKernel1D[dy + 2];
+                #if defined(XENGINE_D3D11)
+                [loop]
+                #else
                 [unroll]
+                #endif
                 for (int dx = -2; dx <= 2; dx++)
                 {
                     int2 sp = ip + int2(dx, dy) * stepSize;
@@ -327,10 +346,18 @@ Pass "ShadowFilter"
             float sumDist = 0.0;
             float sumW = 0.0;
 
+            #if defined(XENGINE_D3D11)
+            [loop]
+            #else
             [unroll]
+            #endif
             for (int dy = -2; dy <= 2; dy++)
             {
+                #if defined(XENGINE_D3D11)
+                [loop]
+                #else
                 [unroll]
+                #endif
                 for (int dx = -2; dx <= 2; dx++)
                 {
                     int2 sp = ip + int2(dx, dy) * stepSize;
@@ -416,10 +443,18 @@ Pass "AoFilter"
             float sumAo = 0.0;
             float sumW = 0.0;
 
+            #if defined(XENGINE_D3D11)
+            [loop]
+            #else
             [unroll]
+            #endif
             for (int dy = -2; dy <= 2; dy++)
             {
+                #if defined(XENGINE_D3D11)
+                [loop]
+                #else
                 [unroll]
+                #endif
                 for (int dx = -2; dx <= 2; dx++)
                 {
                     int2 sp = ip + int2(dx, dy) * stepSize;
