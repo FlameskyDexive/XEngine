@@ -8,13 +8,13 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Release](https://img.shields.io/badge/release-V1.2.5f1-blue?style=flat-square)](#-项目状态)
+[![Release](https://img.shields.io/badge/release-V1.2.7f1-blue?style=flat-square)](#-项目状态)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
 [![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20D3D11%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-图形与渲染)
 
-🎉 **V1.2.5f1（XHub 0.1.5）—— MIT 协议正式开源，完整支持微信 / 抖音小游戏实机链路与 XHub 自更新 / 游戏库。**
+🎉 **V1.2.7f1（XHub 0.1.6）—— MIT 协议正式开源，完整支持微信 / 抖音小游戏实机链路、CLI/MCP 实时场景编辑与 XHub 安装续传 / 游戏库。**
 
 </div>
 
@@ -35,6 +35,12 @@
 ```
 
 **[已有工程加功能、只试玩找问题、连接排障 → 复制完整提示词](articles/getting-started/ai-first-game.md)**
+
+---
+
+<img src="docs/readme/xengine-lvbu.gif" width="100%" alt="XEngine 吕布实机演示 —— 高清 3D 渲染与战斗表现" />
+
+<div align="center"><sub>XEngine 实机演示 · 高清 3D 渲染与角色战斗表现</sub></div>
 
 ---
 
@@ -189,7 +195,7 @@ NuGet 依赖来自 nuget.org，配套库以源码形式内置 `ThirdParty/`。
 
 ## 📌 项目状态
 
-**V1.2.5f1（XHub 0.1.5）—— 正式开源版本。** 运行时、编辑器、渲染器（含 D3D11 兼容回退与硬件光追管线）、
+**V1.2.7f1（XHub 0.1.6）—— 正式开源版本。** 运行时、编辑器、渲染器（含 D3D11 兼容回退与硬件光追管线）、
 微信 / 抖音小游戏（M1–M8 全链路）、物理、音频、动画、UI、资产管线、独立打包、崩溃上报与 AI 工具链均已开源
 （测试工程暂不随公开源码快照分发）。XHub 0.1.5 新增「游戏库」展示页、免 API 限流在线发行列表拉取、
 自更新蓝点提示以及对齐 Unity Hub 的项目引擎版本切换（红/黄感叹号提示）。

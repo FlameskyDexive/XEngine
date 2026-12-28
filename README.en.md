@@ -8,13 +8,13 @@
 
 [简体中文](README.md) · **English**
 
-[![Release](https://img.shields.io/badge/release-V1.2.5f1-blue?style=flat-square)](#-project-status)
+[![Release](https://img.shields.io/badge/release-V1.2.7f1-blue?style=flat-square)](#-project-status)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![Language](https://img.shields.io/badge/language-C%23-239120?style=flat-square)](https://learn.microsoft.com/dotnet/csharp/)
 [![Backends](https://img.shields.io/badge/RHI-D3D12%20%C2%B7%20D3D11%20%C2%B7%20Vulkan%20%C2%B7%20OpenGL%20%C2%B7%20Metal%20%C2%B7%20WebGPU%20%C2%B7%20WebGL2-informational?style=flat-square)](#-graphics--rendering)
 
-🎉 **V1.2.5f1 (XHub 0.1.5) — officially open source under MIT, with accepted WeChat / Douyin mini-game pipelines and XHub self-update & Game Library.**
+🎉 **V1.2.7f1 (XHub 0.1.6) — officially open source under MIT, with accepted WeChat / Douyin mini-game pipelines, live CLI/MCP scene editing, and XHub resumable installs & Game Library.**
 
 </div>
 
@@ -38,6 +38,12 @@ of the start and win states, and results for each check. Explain any gaps.
 ```
 
 **[Copy prompts for existing projects, playtesting and troubleshooting →](en/articles/getting-started/ai-first-game.md)**
+
+---
+
+<img src="docs/readme/xengine-lvbu.gif" width="100%" alt="XEngine Lvbu live demo — high-resolution 3D rendering and combat" />
+
+<div align="center"><sub>XEngine live demo · High-resolution 3D rendering and character combat</sub></div>
 
 ---
 
@@ -84,7 +90,7 @@ written entirely in modern C# on .NET 11 / CoreCLR. See **[README.md](README.md)
 
 ## 📌 Project status
 
-**V1.2.5f1 (XHub 0.1.5) — MIT open source release.** Includes runtime, editor, D3D11 fallback & hardware ray tracing pipeline, WeChat/Douyin mini-games (M1–M8), crash reporting, and XHub 0.1.5 (Game Library, rate-limit-free release feed, self-update badge, and Unity Hub-style per-project version switcher).
+**V1.2.7f1 (XHub 0.1.6) — MIT open source release.** Includes runtime, editor, D3D11 fallback & hardware ray tracing pipeline, WeChat/Douyin mini-games (M1–M8), crash reporting, and XHub 0.1.6 (Game Library, rate-limit-free release feed, self-update badge, resumable installs, and Unity Hub-style per-project version switcher).
 
 ## 📜 License
 
