@@ -196,4 +196,67 @@ public static class UnityMigrationTools
             XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.unity-convert-controllers", intent, idempotencyKey),
             dryRun,
             cancellationToken);
+
+    [McpServerTool(Name = "unity_convert_prefabs", UseStructuredContent = true)]
+    [Description("Convert Unity YAML .prefab assets into native XEngine Echo .prefab files (static/component/VFX/UGUI->XGUI/CameraRig) or emit FBX-first authoritative recipes (.xengine/migration/model-prefab-recipes.json) for skinned character prefabs, recording custom MonoBehaviour bindings for post-port rebinding.")]
+    public static Task<UnityPrefabConvertResult> ConvertPrefabs(
+        IServiceProvider services,
+        [Description("Path to the opened source Unity project root.")] string unityProjectPath,
+        [Description("Destination root inside the XEngine project. Default 'Assets/Migrated'.")] string destinationRoot = "Assets/Migrated",
+        [Description("Optional comma-separated include globs relative to Unity Assets/.")] string? include = null,
+        [Description("Optional comma-separated exclude globs relative to Unity Assets/.")] string? exclude = null,
+        [Description("Optional JSON object (or @file) mapping source folder prefixes to destination prefixes.")] string? pathMap = null,
+        [Description("Overwrite existing prefabs (preserves .meta GUID). Default true.")] bool overwrite = true,
+        [Description("Stable idempotency key.")] string idempotencyKey = "unity-convert-prefabs",
+        [Description("Intent description for the journal.")] string? intent = null,
+        [Description("Preview without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => UnityPrefabConverter.ConvertAsync(
+            unityProjectPath,
+            services.GetRequiredService<ProjectDescriptor>(),
+            services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+            destinationRoot, include, exclude, pathMap, overwrite,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.unity-convert-prefabs", intent, idempotencyKey),
+            dryRun,
+            cancellationToken);
+
+    [McpServerTool(Name = "unity_convert_scenes", UseStructuredContent = true)]
+    [Description("Convert Unity YAML .unity scenes into native XEngine Echo .scene files (hierarchy, components including UGUI->XGUI and Cinemachine->CameraRig, PrefabInstance 1001 expansion with overrides, RenderSettings 104 -> Fog/Ambient/Skybox) and catalog ScriptableObject .asset files for script rebinding.")]
+    public static Task<UnitySceneConvertResult> ConvertScenes(
+        IServiceProvider services,
+        [Description("Path to the opened source Unity project root.")] string unityProjectPath,
+        [Description("Destination root inside the XEngine project. Default 'Assets/Migrated'.")] string destinationRoot = "Assets/Migrated",
+        [Description("Optional comma-separated include globs relative to Unity Assets/.")] string? include = null,
+        [Description("Optional comma-separated exclude globs relative to Unity Assets/.")] string? exclude = null,
+        [Description("Optional JSON object (or @file) mapping source folder prefixes to destination prefixes.")] string? pathMap = null,
+        [Description("Overwrite existing scenes (preserves .meta GUID). Default true.")] bool overwrite = true,
+        [Description("Stable idempotency key.")] string idempotencyKey = "unity-convert-scenes",
+        [Description("Intent description for the journal.")] string? intent = null,
+        [Description("Preview without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => UnitySceneConverter.ConvertAsync(
+            unityProjectPath,
+            services.GetRequiredService<ProjectDescriptor>(),
+            services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+            destinationRoot, include, exclude, pathMap, overwrite,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.unity-convert-scenes", intent, idempotencyKey),
+            dryRun,
+            cancellationToken);
+
+    [McpServerTool(Name = "unity_rebind_scripts", UseStructuredContent = true)]
+    [Description("Scan ported C# scripts in the target XEngine project and rebind recorded custom MonoBehaviour components in .scene/.prefab files (scene-script-bindings.json) plus generate native Echo ScriptableObject .asset files (scriptable-objects.json).")]
+    public static Task<UnityScriptRebindResult> RebindScripts(
+        IServiceProvider services,
+        [Description("Optional default assembly name for scripts outside any .asmdef (defaults to project name).")] string? defaultAssembly = null,
+        [Description("Stable idempotency key.")] string idempotencyKey = "unity-rebind-scripts",
+        [Description("Intent description for the journal.")] string? intent = null,
+        [Description("Preview without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => UnityScriptRebinder.RebindAsync(
+            services.GetRequiredService<ProjectDescriptor>(),
+            services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+            defaultAssembly,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.unity-rebind-scripts", intent, idempotencyKey),
+            dryRun,
+            cancellationToken);
 }

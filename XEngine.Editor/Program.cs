@@ -45,6 +45,9 @@ public static class Program
     /// <summary>★ Gen-P3.1 — Headless scan+import of dirty/new assets into Library/cache, then exit.</summary>
     public static bool RefreshAssetsMode { get; private set; }
 
+    /// <summary>Headless materialization of model-backed prefabs from a recipes JSON file, then exit.</summary>
+    public static string? MaterializePrefabsRecipesPath { get; private set; }
+
     /// <summary>Headless .xenginepackage CLI modes (inspect / export / import).</summary>
     public static string? InspectPackagePath { get; private set; }
     public static string? ExportPackagePath { get; private set; }
@@ -413,6 +416,9 @@ public static class Program
         (["--refresh-assets"], (_) => RefreshAssetsMode = true, 0,
             "Headless scan+import of dirty/new assets into Library/cache, then exit (requires --project)"),
 
+        (["--materialize-prefabs"], (args) => MaterializePrefabsRecipesPath = args[0], 1,
+            "Headless materialization of model-backed .prefab files from a recipes JSON file, then exit (requires --project)"),
+
         (["--inspect-package"], (args) => InspectPackagePath = args[0], 1,
             "Inspects a .xenginepackage archive (manifest, compatibility, optional project conflict plan) as JSON and exits"),
 
@@ -619,7 +625,7 @@ public static class Program
     /// project-less GUI launches; every explicit tool mode stays in the editor.
     /// </summary>
     internal static bool ShouldHandOffToHub() =>
-        !BuildMode && !RefreshAssetsMode && !IsPackageCliMode && !Serve && !HubInfo && !HubCommand &&
+        !BuildMode && !RefreshAssetsMode && string.IsNullOrWhiteSpace(MaterializePrefabsRecipesPath) && !IsPackageCliMode && !Serve && !HubInfo && !HubCommand &&
         !VerifyWebToolchain && string.IsNullOrWhiteSpace(PlatformToolchainInstallPlatform) &&
         StartupProjectPath == null &&
         string.IsNullOrEmpty(Environment.GetEnvironmentVariable("XENGINE_NO_HUB_HANDOFF"));
@@ -1044,6 +1050,7 @@ public static class Program
                 arg.Equals("--project-command", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--hub-command", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--refresh-assets", StringComparison.OrdinalIgnoreCase) ||
+                arg.Equals("--materialize-prefabs", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--inspect-package", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--export-package", StringComparison.OrdinalIgnoreCase) ||
                 arg.Equals("--import-package", StringComparison.OrdinalIgnoreCase) ||
@@ -1216,7 +1223,7 @@ public static class Program
                 Theming.EditorSettings.Instance.PreferredGraphicsBackend,
                 Environment.GetEnvironmentVariable("XENGINE_GRAPHICS_BACKEND"),
                 OperatingSystem.IsMacOS(),
-                () => BuildMode || RefreshAssetsMode || IsPackageCliMode || IsGlfwVulkanAvailable());
+                () => BuildMode || RefreshAssetsMode || !string.IsNullOrWhiteSpace(MaterializePrefabsRecipesPath) || IsPackageCliMode || IsGlfwVulkanAvailable());
         }
 
         if (!string.IsNullOrWhiteSpace(InspectPackagePath))
@@ -1282,6 +1289,14 @@ public static class Program
             if (string.IsNullOrWhiteSpace(StartupProjectPath))
                 throw new Exception("--refresh-assets requires --project <path>.");
             Environment.ExitCode = RunRefreshAssets(StartupProjectPath);
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(MaterializePrefabsRecipesPath))
+        {
+            if (string.IsNullOrWhiteSpace(StartupProjectPath))
+                throw new Exception("--materialize-prefabs requires --project <path>.");
+            Environment.ExitCode = RunMaterializePrefabs(StartupProjectPath, MaterializePrefabsRecipesPath!);
             return;
         }
 
@@ -1424,6 +1439,38 @@ public static class Program
             Console.Error.WriteLine(ex.Message);
             Console.WriteLine(JsonSerializer.Serialize(
                 new RefreshAssetsCliResult(false, 0, "", projectPath, ex.Message)));
+            return 1;
+        }
+        finally
+        {
+            db?.Dispose();
+        }
+    }
+
+    internal static int RunMaterializePrefabs(string projectPath, string recipesPath)
+    {
+        EditorAssetBackend? db = null;
+        try
+        {
+            var project = Project.Open(projectPath, exclusive: true);
+            project.SetActive();
+            ScriptAssemblyManager.LoadAssemblies(project);
+            EditorRegistries.Reinitialize();
+
+            db = new EditorAssetBackend(project);
+            db.Initialize();
+            EditorRegistries.OnProjectOpened();
+
+            var result = AssetsDatabase.ModelPrefabMaterializer.MaterializeFromFile(
+                db, project.RootPath, recipesPath, refreshDatabase: true);
+            Console.WriteLine(JsonSerializer.Serialize(result));
+            return result.Succeeded ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            Console.WriteLine(JsonSerializer.Serialize(
+                new AssetsDatabase.ModelPrefabMaterializeResult(false, 0, 1, Array.Empty<AssetsDatabase.ModelPrefabMaterializeItem>(), ex.Message)));
             return 1;
         }
         finally

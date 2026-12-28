@@ -241,6 +241,46 @@ internal sealed class HostToolDispatcher : WorkflowToolDispatcher
                     GetBool(arguments, "dryRun", false),
                     cancellationToken);
 
+            case "unity_convert_prefabs":
+                return await UnityMigration.UnityPrefabConverter.ConvertAsync(
+                    RequireString(arguments, "unityProjectPath"),
+                    project,
+                    _services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+                    GetString(arguments, "destinationRoot") ?? "Assets/Migrated",
+                    GetString(arguments, "include"),
+                    GetString(arguments, "exclude"),
+                    GetString(arguments, "pathMap"),
+                    GetBool(arguments, "overwrite", true),
+                    XEngine.Data.Provenance.ChangeProvenance.ForTool("workflow.unity-convert-prefabs",
+                        GetString(arguments, "intent"), GetString(arguments, "idempotencyKey") ?? "wf-unity-prefabs"),
+                    GetBool(arguments, "dryRun", false),
+                    cancellationToken);
+
+            case "unity_convert_scenes":
+                return await UnityMigration.UnitySceneConverter.ConvertAsync(
+                    RequireString(arguments, "unityProjectPath"),
+                    project,
+                    _services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+                    GetString(arguments, "destinationRoot") ?? "Assets/Migrated",
+                    GetString(arguments, "include"),
+                    GetString(arguments, "exclude"),
+                    GetString(arguments, "pathMap"),
+                    GetBool(arguments, "overwrite", true),
+                    XEngine.Data.Provenance.ChangeProvenance.ForTool("workflow.unity-convert-scenes",
+                        GetString(arguments, "intent"), GetString(arguments, "idempotencyKey") ?? "wf-unity-scenes"),
+                    GetBool(arguments, "dryRun", false),
+                    cancellationToken);
+
+            case "unity_rebind_scripts":
+                return await UnityMigration.UnityScriptRebinder.RebindAsync(
+                    project,
+                    _services.GetRequiredService<XEngine.Data.Provenance.ChangeJournal>(),
+                    GetString(arguments, "defaultAssembly"),
+                    XEngine.Data.Provenance.ChangeProvenance.ForTool("workflow.unity-rebind-scripts",
+                        GetString(arguments, "intent"), GetString(arguments, "idempotencyKey") ?? "wf-unity-rebind"),
+                    GetBool(arguments, "dryRun", false),
+                    cancellationToken);
+
             case "build_project":
                 return await BuildRunner.BuildAsync(
                     RequireString(arguments, "editorExe"),
