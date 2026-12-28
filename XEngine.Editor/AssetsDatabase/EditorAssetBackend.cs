@@ -3131,6 +3131,9 @@ public partial class EditorAssetBackend : AssetBackendBase
             case FileEventType.Created:
             case FileEventType.Modified:
                 ImportFileChange(evt.Path, relativePath, _batchImported);
+                if (IsScriptCompilationInput(relativePath)
+                    && !relativePath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                    ScriptAssemblyManager.RequestRecompile();
                 break;
 
             case FileEventType.Deleted:
@@ -3185,6 +3188,9 @@ public partial class EditorAssetBackend : AssetBackendBase
                             _batchImported.Add(relativePath);
                         }
 
+                        if (IsScriptCompilationInput(oldRelative) || IsScriptCompilationInput(relativePath))
+                            ScriptAssemblyManager.RequestRecompile();
+
                         OnAssetMoved?.Invoke(oldRelative, relativePath);
                         _batchMetadataChanged = true;
                         _batchResourcesChanged |= IsResourcesPath(oldRelative) || IsResourcesPath(relativePath);
@@ -3194,6 +3200,11 @@ public partial class EditorAssetBackend : AssetBackendBase
             }
         }
     }
+
+    private static bool IsScriptCompilationInput(string path)
+        => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".asmdef", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".asmref", StringComparison.OrdinalIgnoreCase);
 
     private void RefreshPackageInputs()
     {

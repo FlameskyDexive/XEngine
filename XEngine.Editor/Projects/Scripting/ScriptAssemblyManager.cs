@@ -49,8 +49,11 @@ public static class ScriptAssemblyManager
     private static long _reloadRequestedAt;
     internal static bool IsReloadPending => _pendingHotReload;
 
+    internal readonly record struct LoadedAssemblyStamp(long Length, long LastWriteUtcTicks);
+
     private static AssemblyLoadContext? s_scriptContext;
     private static readonly List<Assembly> s_scriptAssemblies = [];
+    private static readonly Dictionary<string, LoadedAssemblyStamp> s_loadedAssemblyStamps = new(StringComparer.OrdinalIgnoreCase);
     private const int MaxGCAttempts = 10;
 
     // The GC verification loop runs synchronously inside Window.Update, so the OS message pump is
@@ -140,28 +143,7 @@ public static class ScriptAssemblyManager
             {
                 if (result.RequiresReload)
                 {
-                    // The CLR keeps collectible assemblies alive for the whole debug session, so an
-                    // unload under a debugger ALWAYS fails. Attempting it anyway needlessly destroys
-                    // the scene/references, stalls the UI in the GC loop, then restarts the editor
-                    // (killing the debug session). Skip the reload instead and keep editing - the
-                    // compiled changes apply the next time the editor starts.
-                    if (System.Diagnostics.Debugger.IsAttached)
-                    {
-                        Runtime.Debug.LogWarning("[ScriptAssemblyManager] Debugger attached - skipping hot-reload. " +
-                                                 "The CLR cannot unload collectible assemblies while a debugger is attached, " +
-                                                 "so attempting it would force an editor restart. Run without the debugger " +
-                                                 "(Ctrl+F5) for true hot-reload; compiled changes apply on next editor start.");
-                        return;
-                    }
-
-                    Runtime.Debug.Log("[ScriptAssemblyManager] Compilation successful. Attempting hot-reload...");
-
-                    // Show the busy dialog and defer the blocking reload to the next frame so it
-                    // gets presented first (Unity's "Reloading…" phase; the GC loop pumps OS
-                    // messages so the window stays movable throughout).
-                    _reloadRequestedAt = Environment.TickCount64;
-                    _pendingHotReload = true;
-                    GUI.Popups.BusyDialog.Show(Loc.Get("progress.reload.title"));
+                    ScheduleHotReload("[ScriptAssemblyManager] Compilation successful. Attempting hot-reload...");
                     return;
                 }
                 else
@@ -222,6 +204,13 @@ public static class ScriptAssemblyManager
         // requests a second identical full compile. If nothing is actually stale, drop the request.
         if (hasCompilationSources && !ScriptCompiler.IsCompilationStale(project))
         {
+            // An external build (IDE / CLI / agent) may have already updated the DLL on disk to
+            // match the latest sources while this editor still holds the older copy in memory.
+            if (HasLoadedAssemblyChangedOnDisk(project))
+            {
+                ScheduleHotReload("[ScriptAssemblyManager] Script assemblies changed on disk. Attempting hot-reload...");
+                return;
+            }
             Runtime.Debug.Log("[ScriptAssemblyManager] Script assemblies are up to date; skipping recompile.");
             return;
         }
@@ -537,6 +526,58 @@ public static class ScriptAssemblyManager
         return IntPtr.Zero;
     }
 
+    private static void ScheduleHotReload(string message)
+    {
+        // The CLR keeps collectible assemblies alive for the whole debug session, so an
+        // unload under a debugger ALWAYS fails. Attempting it anyway needlessly destroys
+        // the scene/references, stalls the UI in the GC loop, then restarts the editor
+        // (killing the debug session). Skip the reload instead and keep editing - the
+        // compiled changes apply the next time the editor starts.
+        if (System.Diagnostics.Debugger.IsAttached)
+        {
+            Runtime.Debug.LogWarning("[ScriptAssemblyManager] Debugger attached - skipping hot-reload. " +
+                                     "The CLR cannot unload collectible assemblies while a debugger is attached, " +
+                                     "so attempting it would force an editor restart. Run without the debugger " +
+                                     "(Ctrl+F5) for true hot-reload; compiled changes apply on next editor start.");
+            return;
+        }
+
+        Runtime.Debug.Log(message);
+
+        // Show the busy dialog and defer the blocking reload to the next frame so it
+        // gets presented first (Unity's "Reloading…" phase; the GC loop pumps OS
+        // messages so the window stays movable throughout).
+        _reloadRequestedAt = Environment.TickCount64;
+        _pendingHotReload = true;
+        GUI.Popups.BusyDialog.Show(Loc.Get("progress.reload.title"));
+    }
+
+    internal static bool HasLoadedAssemblyChangedOnDisk(Project project)
+        => HasAssemblyStampChanged(s_loadedAssemblyStamps, ScriptCompiler.GetEditorAssemblyPaths(project));
+
+    internal static bool HasAssemblyStampChanged(
+        IReadOnlyDictionary<string, LoadedAssemblyStamp> loadedStamps,
+        IEnumerable<string> diskAssemblyPaths)
+    {
+        if (loadedStamps.Count == 0)
+            return false;
+
+        foreach (string dll in diskAssemblyPaths)
+        {
+            string fullPath = Path.GetFullPath(dll);
+            var info = new FileInfo(fullPath);
+            if (!info.Exists)
+                continue;
+            if (!loadedStamps.TryGetValue(fullPath, out var stamp)
+                || stamp.Length != info.Length
+                || stamp.LastWriteUtcTicks != info.LastWriteTimeUtc.Ticks)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void LoadAssembly(string dllPath, string label)
     {
         if (!File.Exists(dllPath) || s_scriptContext == null) return;
@@ -564,6 +605,10 @@ public static class ScriptAssemblyManager
 
             var asm = s_scriptContext.LoadFromAssemblyPath(Path.GetFullPath(tempPath));
             s_scriptAssemblies.Add(asm);
+            string fullDllPath = Path.GetFullPath(dllPath);
+            var dllInfo = new FileInfo(fullDllPath);
+            if (dllInfo.Exists)
+                s_loadedAssemblyStamps[fullDllPath] = new LoadedAssemblyStamp(dllInfo.Length, dllInfo.LastWriteTimeUtc.Ticks);
 
             // CLR runs [ModuleInitializer] methods lazily — on the first *code* access to the
             // module — and a freshly loaded game assembly may never be touched before gameplay
@@ -704,6 +749,7 @@ public static class ScriptAssemblyManager
         foreach (var asm in s_scriptAssemblies)
             TypeDescriptor.Refresh(asm);
         s_scriptAssemblies.Clear();
+        s_loadedAssemblyStamps.Clear();
         return assemblyNames;
     }
 

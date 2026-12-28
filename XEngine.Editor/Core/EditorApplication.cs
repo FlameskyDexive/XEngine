@@ -2333,9 +2333,17 @@ public partial class EditorApplication : Game
         {
             if (Project.Current != null)
             {
-                var db = new EditorAssetBackend(Project.Current);
-                db.Initialize();
-                AttachAssetImportViewportRefresh(db);
+                if (EditorAssetBackend.Instance is { } existingDb)
+                {
+                    existingDb.RefreshAll();
+                }
+                else
+                {
+                    var db = new EditorAssetBackend(Project.Current);
+                    db.Initialize();
+                    AttachAssetImportViewportRefresh(db);
+                }
+                ScriptAssemblyManager.RequestRecompile();
             }
         }, shortcut: "Ctrl+R");
         MenuRegistry.Register($"{assets}/{Loc.Get("menu.assets.reimport_all")}", () =>

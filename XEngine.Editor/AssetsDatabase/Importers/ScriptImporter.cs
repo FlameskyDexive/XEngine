@@ -7,14 +7,15 @@ namespace XEngine.Editor.Importers;
 
 /// <summary>
 /// Tracks .cs script files. Does not produce an EngineObject -
-/// scripts are compiled externally. Triggers recompilation only when
-/// the script is newer than the compiled assembly.
+/// scripts are compiled externally. Requests a recompile check whenever a
+/// script is imported; <see cref="ScriptAssemblyManager"/> performs the
+/// authoritative staleness and on-disk assembly change checks.
 /// </summary>
 [ImporterFor(".cs")]
 public class ScriptImporter : AssetImporter
 {
-        /// <summary>Main-thread importer: touches main-only editor state / user code.</summary>
-        public override bool RequiresMainThread => true;
+    /// <summary>Main-thread importer: touches main-only editor state / user code.</summary>
+    public override bool RequiresMainThread => true;
 
     public override int Version => 1;
 
@@ -22,23 +23,12 @@ public class ScriptImporter : AssetImporter
 
     public override bool Import(ImportContext ctx)
     {
-        // Only request recompile if the script is newer than the compiled assembly
-        var project = Project.Current;
-        if (project != null && File.Exists(ctx.AbsolutePath))
-        {
-            var scriptTime = File.GetLastWriteTimeUtc(ctx.AbsolutePath);
-            bool needsRecompile = true;
-
-            // Check if Game assembly exists and is newer
-            if (File.Exists(project.GameAssemblyPath))
-            {
-                var dllTime = File.GetLastWriteTimeUtc(project.GameAssemblyPath);
-                needsRecompile = scriptTime > dllTime;
-            }
-
-            if (needsRecompile)
-                ScriptAssemblyManager.RequestRecompile();
-        }
+        // Always notify ScriptAssemblyManager instead of comparing only against
+        // project.GameAssemblyPath: an external build can make the DLL newer than
+        // the edited .cs (while still unloaded in memory), and non-Game assemblies
+        // (.asmdef / Editor / Tests) have their own DLL paths.
+        if (Project.Current != null && File.Exists(ctx.AbsolutePath))
+            ScriptAssemblyManager.RequestRecompile();
 
         return true;
     }
