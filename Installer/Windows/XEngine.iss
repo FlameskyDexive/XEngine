@@ -45,11 +45,15 @@ Source: "{#SourceDir}\XEngine\*"; DestDir: "{app}"; Flags: recursesubdirs ignore
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "addcli"; Description: "Add 'xengine' CLI to user PATH (recommended)"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Icons]
 Name: "{group}\XEngine {#Version}"; Filename: "{app}\XEngine.Editor.exe"
 Name: "{group}\Uninstall XEngine {#Version}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\XEngine {#Version}"; Filename: "{app}\XEngine.Editor.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\tools\xengine.exe"; Parameters: "cli install --engine-root ""{app}"""; StatusMsg: "Registering xengine CLI in user PATH..."; Flags: runhidden; Tasks: addcli
 
 [Code]
 function InitializeSetup(): Boolean;

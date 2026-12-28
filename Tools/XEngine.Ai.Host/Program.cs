@@ -45,11 +45,16 @@ internal static class Program
             var settings = command is HostCommand.EditorCli or HostCommand.Serve
                 ? EditorOptions.Parse(root, args, command == HostCommand.Serve) : new EditorOptions(root);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
+            if (command == HostCommand.CliManage)
+            {
+                JsonOutput.Write(HarnessCli.RunCliManagement(args));
+                return ProtocolConstants.ExitCodes.Success;
+            }
             if (command == HostCommand.EditorCli)
             {
                 deadline.CancelAfter(TimeSpan.FromSeconds(settings.Timeout));
                 int index = HostCommandParser.CommandIndex(args);
-                if (args[index] == "project" || args[index] == "editor" && args.ElementAtOrDefault(index + 1) is not ("logs" or "screenshot"))
+                if (args[index] == "project" || args[index] == "editor" && args.ElementAtOrDefault(index + 1) is not ("logs" or "screenshot" or "refresh"))
                 {
                     JsonOutput.Write(await EditorCli.RunAsync(args, settings, null, deadline.Token));
                     return cancel.IsCancellationRequested ? 130 : Environment.ExitCode;
@@ -111,6 +116,9 @@ internal static class Program
             builder.Services.AddSingleton<SceneWriter>();
             // ★ P0-5 — asset file ops (import/move/delete + .meta minting), same journal as SceneWriter.
             builder.Services.AddSingleton<AssetWriter>();
+            builder.Services.AddSingleton<AssetMetaService>();
+            builder.Services.AddSingleton<ProjectSettingsService>();
+            builder.Services.AddSingleton<AssetCreateService>();
             // ★ Script ops (create/delete/apply_edits), same journal. Engine AssetWatcher auto-recompiles.
             builder.Services.AddSingleton<ScriptWriter>();
             // ★ Gen-P1.2 — generation gateway: provider registry (mock always; meshy et al resolve

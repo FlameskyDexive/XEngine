@@ -63,6 +63,23 @@ if (-not $SkipPublish) {
         }
     }
 
+    # Harness workflow packs pruned to the user-edition packs manifest (EngineLocator's shipped layout).
+    $packsDest = Join-Path $installRoot "harness\packs"
+    New-Item -ItemType Directory -Force -Path $packsDest | Out-Null
+    $packsManifest = Join-Path $repoRoot "Tools\XEngine.Ai.Harness\Templates\packs.manifest"
+    if (Test-Path $packsManifest) {
+        foreach ($line in (Get-Content $packsManifest)) {
+            $pack = $line.Trim()
+            if ($pack.Length -eq 0 -or $pack.StartsWith("#")) { continue }
+            $source = Join-Path $repoRoot "cli\packs\$pack"
+            if (Test-Path $source) {
+                Copy-Item $source (Join-Path $packsDest $pack) -Recurse -Force
+            } else {
+                Write-Warning "packs.manifest entry '$pack' has no cli/packs folder; skipped"
+            }
+        }
+    }
+
     # Bundle the verified .NET 11 SDK (matches .github/workflows/release.yml layout).
     $dotnetVersion = if ([string]::IsNullOrWhiteSpace($DotnetVersion)) { (& dotnet --version).Trim() } else { $DotnetVersion.Trim() }
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($dotnetVersion)) {

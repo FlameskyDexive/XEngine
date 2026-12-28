@@ -30,7 +30,8 @@ public sealed record HarnessStatus(
     string? EngineRoot,
     bool UpToDate,
     IReadOnlyList<string> MissingFiles,
-    IReadOnlyList<string> MissingSkills);
+    IReadOnlyList<string> MissingSkills,
+    IReadOnlyList<string>? EnabledPacks = null);
 
 /// <summary>
 /// Seeds the user-edition agent harness (三件套 + 技能包) into a game project:
@@ -129,7 +130,9 @@ public static class HarnessInstaller
             .Replace("{{HARNESS_VERSION}}", HarnessVersion));
         files.Add(AgentsFileName);
 
-        // 4. Stamp for status/upgrade.
+        // 4. Stamp for status/upgrade (preserve enabled Workflow Packs across reinstall/upgrade).
+        HashSet<string> existingPacks = WorkflowPackCatalog.ReadEnabledPacks(root);
+        Dictionary<string, List<string>> existingPackSkills = WorkflowPackCatalog.ReadPackSkillLedger(root);
         string stampPath = Path.Combine(root, ".xengine", StampFileName);
         File.WriteAllText(stampPath, JsonSerializer.Serialize(new
         {
@@ -139,8 +142,13 @@ public static class HarnessInstaller
             installedAtUtc = DateTimeOffset.UtcNow,
             files,
             skills = skills.Where(s => !warnings.Any(w => w.StartsWith($"skill '{s}' "))).ToArray(),
+            enabledPacks = existingPacks.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray(),
+            packSkills = existingPackSkills,
         }, JsonOptions));
         files.Add(Path.Combine(".xengine", StampFileName));
+
+        if (existingPacks.Count > 0)
+            warnings.AddRange(WorkflowPackCatalog.RefreshEnabledPacks(root, layout.EngineRoot));
 
         return new HarnessInstallResult(true, layout.EngineRoot,
             AiEditionNames.ToWireName(AiEdition.User), skills, files, warnings, null);
@@ -180,9 +188,13 @@ public static class HarnessInstaller
             if (!File.Exists(Path.Combine(skillsDest, skill, "SKILL.md"))) missingSkills.Add(skill);
         }
 
+        string[] enabledPacks = WorkflowPackCatalog.ReadEnabledPacks(root)
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
         return new HarnessStatus(true, version, edition, engineRoot,
             UpToDate: version == HarnessVersion && missingFiles.Count == 0 && missingSkills.Count == 0,
-            missingFiles, missingSkills);
+            missingFiles, missingSkills, enabledPacks);
     }
 
     // ---- helpers ----

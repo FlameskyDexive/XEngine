@@ -106,6 +106,12 @@ internal sealed class CapabilityCatalog
                     SupportsDryRun: name is "gen_submit" or "gen_ensure_budget" or "character_wire"
                                   or "spinegen_slice"
                                   or "sprite_slice" or "sprite_wire" or "clip_retarget"
+                                  or "harness_pack_enable" or "harness_pack_disable"
+                                  or "unity_map_packages" or "unity_migrate_settings"
+                                  or "unity_convert_pipeline" or "unity_import_raw"
+                                  or "unity_convert_materials" or "unity_convert_clips"
+                                  or "unity_convert_controllers" or "unity_convert_prefabs"
+                                  or "unity_convert_scenes" or "unity_rebind_scripts"
                                   || (name is not ("asset_import" or "asset_move" or "asset_delete")
                                   && (name.Contains("patch", StringComparison.OrdinalIgnoreCase)
                                   || name.Contains("create", StringComparison.OrdinalIgnoreCase)
@@ -145,6 +151,7 @@ internal sealed class CapabilityCatalog
         "runtime_nav_state", "runtime_nav_bake", "runtime_nav_agent_move", "runtime_nav_agent_state",
         "runtime_spine_state", "runtime_spine_play", "runtime_spine_queue", "runtime_spine_set_skin",
         "runtime_vfx_state", "runtime_vfx_preview",
+        "runtime_model_prefab_materialize", "runtime_extract_anim_clips",
         "package_inspect", "package_export", "package_import",
     };
 
@@ -152,7 +159,9 @@ internal sealed class CapabilityCatalog
     internal static (string group, RiskLevel risk) MetadataFor(string name)
     {
         if (name is "tool_call" or "runtime_eval") return ("editor", RiskLevel.ProcessControl);
-        if (name is "harness_upgrade" or "harness_install") return ("harness", RiskLevel.SafeWrite);
+        if (name is "editor_refresh") return ("editor", RiskLevel.ProcessControl);
+        if (name is "harness_upgrade" or "harness_install" or "harness_pack_enable" or "harness_pack_disable") return ("harness", RiskLevel.SafeWrite);
+        if (name is "harness_pack_list" or "cli_install_status") return ("harness", RiskLevel.ReadOnly);
         if (name is "project_open" or "project_close") return ("editor", RiskLevel.ProcessControl);
         if (name is "runtime_state" or "runtime_stats" or "runtime_logs" or "runtime_live_scene" or "runtime_health"
             or "runtime_scene_query" or "runtime_object_get" or "runtime_component_types")
@@ -184,6 +193,7 @@ internal sealed class CapabilityCatalog
                 || name.Contains("retarget", StringComparison.Ordinal);
             return ("animation", write ? RiskLevel.SafeWrite : RiskLevel.ReadOnly);
         }
+        if (name == "scene_create") return ("scene-write", RiskLevel.SafeWrite);
         if (name.StartsWith("scene_object_", StringComparison.Ordinal)) return ("scene-write", RiskLevel.SafeWrite);
         // ★ scene_component_* / prefab_component_* are write ops (add/remove/patch) — must be checked
         // before the generic scene_/prefab_ ReadOnly catch-all, or the snapshot mislabels them ReadOnly.
@@ -192,7 +202,9 @@ internal sealed class CapabilityCatalog
         if (name.StartsWith("prefab_object_", StringComparison.Ordinal)) return ("scene-write", RiskLevel.SafeWrite);
         if (name.StartsWith("scene_settings_", StringComparison.Ordinal)) return ("scene-write", RiskLevel.SafeWrite);
         if (name.StartsWith("script_", StringComparison.Ordinal)) return ("code", RiskLevel.SafeWrite);
-        if (name == "material_patch" || name == "asset_data_patch" || name == "volume_patch") return ("asset", RiskLevel.SafeWrite);
+        if (name == "material_create" || name == "material_patch" || name == "asset_data_patch" || name == "asset_meta_patch" || name == "volume_patch") return ("asset", RiskLevel.SafeWrite);
+        if (name == "project_settings_patch") return ("system", RiskLevel.SafeWrite);
+        if (name == "project_settings_inspect") return ("system", RiskLevel.ReadOnly);
         if (name == "volume_inspect") return ("asset", RiskLevel.ReadOnly);
         if (name.StartsWith("shadergraph_", StringComparison.Ordinal))
         {
@@ -274,6 +286,11 @@ internal sealed class CapabilityCatalog
             bool write = name is "package_add" or "package_remove" or "package_install" or "package_update" or "package_publish"
                 or "package_export" or "package_import";
             return ("packages", write ? RiskLevel.SafeWrite : RiskLevel.ReadOnly);
+        }
+        if (name.StartsWith("unity_", StringComparison.Ordinal))
+        {
+            bool readOnly = name is "unity_scan" or "unity_audit_code" or "unity_inspect" or "unity_verify";
+            return ("unity-migration", readOnly ? RiskLevel.ReadOnly : RiskLevel.SafeWrite);
         }
         if (name.StartsWith("xengine_", StringComparison.Ordinal) || name == "project_inspect"
             || name.StartsWith("operation_", StringComparison.Ordinal) || name == "package_graph")

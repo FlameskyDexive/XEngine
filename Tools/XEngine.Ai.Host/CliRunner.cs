@@ -50,6 +50,10 @@ internal static class CliRunner
             HostCommand.HarnessInstall => HarnessCli.Install(args, services),
             HostCommand.HarnessStatus => HarnessCli.Status(services),
             HostCommand.HarnessUpgrade => HarnessCli.Upgrade(args, services),
+            HostCommand.HarnessPackList => HarnessCli.PackList(args, services),
+            HostCommand.HarnessPackEnable => HarnessCli.PackEnable(args, services),
+            HostCommand.HarnessPackDisable => HarnessCli.PackDisable(args, services),
+            HostCommand.CliManage => HarnessCli.RunCliManagement(args),
             HostCommand.ThreeAuthoring => ThreeAuthoringCli.Run(args, services),
             HostCommand.ProjectRoots => AiTools.ListWorkspace(
                 services.GetRequiredService<ProjectDescriptor>().ProjectRoot,
@@ -62,6 +66,7 @@ internal static class CliRunner
                 GetOptionalOption(args, "--query"),
                 GetIntOption(args, "--offset", 0),
                 GetIntOption(args, "--limit", 100)),
+            HostCommand.SceneCreate => await SceneAssetCreateAsync(args, services).ConfigureAwait(false),
             HostCommand.SceneHierarchy => SceneReader.ReadHierarchy(
                 services.GetRequiredService<ProjectDescriptor>().ResolveAssetPath(GetRequiredOption(args, "--scene")),
                 maxObjects: GetIntOption(args, "--max-objects", 500),
@@ -228,10 +233,26 @@ internal static class CliRunner
             HostCommand.AssetImport => await AssetImportAsync(args, services).ConfigureAwait(false),
             HostCommand.AssetMove => await AssetMoveAsync(args, services).ConfigureAwait(false),
             HostCommand.AssetDelete => await AssetDeleteAsync(args, services).ConfigureAwait(false),
+            HostCommand.AssetMetaInspect => AssetMetaService.Inspect(
+                services.GetRequiredService<ProjectDescriptor>().ResolveAssetPath(GetRequiredOption(args, "--asset")),
+                GetRequiredOption(args, "--asset")),
+            HostCommand.AssetMetaPatch => await AssetMetaPatchAsync(args, services).ConfigureAwait(false),
+            HostCommand.AssetRefresh => await EditorRefreshService.RefreshAsync(
+                services.GetRequiredService<ProjectDescriptor>(),
+                new EditorOptions(
+                    services.GetRequiredService<ProjectDescriptor>().ProjectRoot,
+                    Editor: GetOptionalOption(args, "--editor"),
+                    EngineRoot: GetOptionalOption(args, "--engine-root")),
+                CancellationToken.None).ConfigureAwait(false),
+            HostCommand.MaterialCreate => await MaterialCreateAsync(args, services).ConfigureAwait(false),
             HostCommand.MaterialInspect => SceneReader.ReadMaterial(
                 services.GetRequiredService<ProjectDescriptor>().ResolveAssetPath(GetRequiredOption(args, "--material")),
                 GetRequiredOption(args, "--material")),
             HostCommand.MaterialPatch => await MaterialPatchAsync(args, services).ConfigureAwait(false),
+            HostCommand.ProjectSettingsInspect => ProjectSettingsService.Inspect(
+                services.GetRequiredService<ProjectDescriptor>().ProjectRoot,
+                GetRequiredOption(args, "--setting")),
+            HostCommand.ProjectSettingsPatch => await ProjectSettingsPatchAsync(args, services).ConfigureAwait(false),
             HostCommand.AssetDataInspect => SceneReader.ReadAssetData(
                 services.GetRequiredService<ProjectDescriptor>().ResolveAssetPath(GetRequiredOption(args, "--asset")),
                 GetRequiredOption(args, "--asset")),
@@ -403,6 +424,16 @@ internal static class CliRunner
             // the CLI surfaces a clear "not yet available" rather than a silent default.
             HostCommand.PackageGraph => throw new NotImplementedException(
                 "package-graph lands with the B1 system tools."),
+            HostCommand.PackageList => PackageTools.ListPackages(services),
+            HostCommand.PackageAdd => PackageTools.AddPackage(
+                services,
+                GetRequiredOption(args, "--name"),
+                GetRequiredOption(args, "--specifier"),
+                GetFlag(args, "--dry-run")),
+            HostCommand.PackageRemove => PackageTools.RemovePackage(
+                services,
+                GetRequiredOption(args, "--name"),
+                GetFlag(args, "--dry-run")),
             HostCommand.PackageSearch => await PackageRegistryCli.SearchAsync(args, services).ConfigureAwait(false),
             HostCommand.PackageInfo => await PackageRegistryCli.InfoAsync(args, services).ConfigureAwait(false),
             HostCommand.PackageInstall => await PackageRegistryCli.InstallAsync(args, services).ConfigureAwait(false),
@@ -677,6 +708,58 @@ internal static class CliRunner
             GetRequiredOption(args, "--asset"),
             XEngine.Data.Provenance.ChangeProvenance.ForTool(
                 "xengine-cli.asset-delete", GetOptionalOption(args, "--intent"), GetRequiredOption(args, "--idempotency-key")));
+    }
+
+    private static Task<AssetCreateResult> MaterialCreateAsync(IReadOnlyList<string> args, IServiceProvider services)
+    {
+        string? propsJson = GetOptionalOption(args, "--properties") ?? GetOptionalOption(args, "--patches");
+        List<SceneFieldPatch>? props = propsJson is null ? null : ParsePatches(propsJson);
+        return services.GetRequiredService<AssetCreateService>().CreateMaterialAsync(
+            GetOptionalOption(args, "--material") ?? GetRequiredOption(args, "--destination"),
+            GetOptionalOption(args, "--shader") ?? "Default/Standard",
+            props,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool(
+                "xengine-cli.material-create", GetOptionalOption(args, "--intent"), GetRequiredOption(args, "--idempotency-key")),
+            GetFlag(args, "--overwrite"),
+            GetFlag(args, "--dry-run"));
+    }
+
+    private static Task<AssetCreateResult> SceneAssetCreateAsync(IReadOnlyList<string> args, IServiceProvider services)
+    {
+        return services.GetRequiredService<AssetCreateService>().CreateSceneAsync(
+            GetOptionalOption(args, "--scene") ?? GetRequiredOption(args, "--destination"),
+            GetOptionalOption(args, "--template") ?? "3d-default",
+            XEngine.Data.Provenance.ChangeProvenance.ForTool(
+                "xengine-cli.scene-create", GetOptionalOption(args, "--intent"), GetRequiredOption(args, "--idempotency-key")),
+            GetFlag(args, "--overwrite"),
+            GetFlag(args, "--dry-run"));
+    }
+
+    private static Task<SceneWriteResult> AssetMetaPatchAsync(IReadOnlyList<string> args, IServiceProvider services)
+    {
+        var project = services.GetRequiredService<ProjectDescriptor>();
+        string asset = GetRequiredOption(args, "--asset");
+        return services.GetRequiredService<AssetMetaService>().PatchAsync(
+            project.ResolveAssetPath(asset),
+            asset,
+            ParsePatches(GetRequiredOption(args, "--patches")),
+            XEngine.Data.Provenance.ChangeProvenance.ForTool(
+                "xengine-cli.asset-meta-patch", GetOptionalOption(args, "--intent"), GetRequiredOption(args, "--idempotency-key")),
+            GetFlag(args, "--dry-run"),
+            GetOptionalOption(args, "--expected-before-hash"));
+    }
+
+    private static Task<SceneWriteResult> ProjectSettingsPatchAsync(IReadOnlyList<string> args, IServiceProvider services)
+    {
+        var project = services.GetRequiredService<ProjectDescriptor>();
+        return services.GetRequiredService<ProjectSettingsService>().PatchAsync(
+            project.ProjectRoot,
+            GetRequiredOption(args, "--setting"),
+            ParsePatches(GetRequiredOption(args, "--patches")),
+            XEngine.Data.Provenance.ChangeProvenance.ForTool(
+                "xengine-cli.project-settings-patch", GetOptionalOption(args, "--intent"), GetRequiredOption(args, "--idempotency-key")),
+            GetFlag(args, "--dry-run"),
+            GetOptionalOption(args, "--expected-before-hash"));
     }
 
     private static async Task<XEngine.Ai.Protocol.SceneWriteResult> MaterialPatchAsync(IReadOnlyList<string> args, IServiceProvider services)

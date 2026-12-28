@@ -1,0 +1,3 @@
+# Built-in game-development AI Workflow Packs shipped with the editor installer.
+# Each entry maps to cli/packs/<pack-id>/ in source and <install>/harness/packs/<pack-id>/ when shipped.
+# Lines starting with # are comments; blank lines are ignored.

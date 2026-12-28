@@ -12,7 +12,10 @@ public sealed record EngineLayout(
     string SkillsSource,
     /// <summary>How the offline CLI should be invoked from this layout (dev: dotnet + repo dll;
     /// shipped: the self-contained tools/xengine-cli binary).</summary>
-    CliInvocation Cli);
+    CliInvocation Cli,
+    /// <summary>Optional directory containing built-in game-development Workflow Packs
+    /// (dev: <c>cli/packs/</c>; shipped: <c>harness/packs/</c>).</summary>
+    string? PacksSource = null);
 
 /// <summary>How to spawn `xengine-cli serve` for an MCP client config.</summary>
 public sealed record CliInvocation(string Command, string[] BaseArgs)
@@ -94,14 +97,18 @@ public static class EngineLocator
             if (!File.Exists(dotnet))
                 dotnet = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
                     .Where(Path.IsPathFullyQualified).Select(dir => Path.Combine(dir, exe)).FirstOrDefault(File.Exists);
-            return new EngineLayout(candidateRoot, devSkills, new CliInvocation(dotnet ?? exe, [devDll]));
+            string devPacks = Path.Combine(candidateRoot, "cli", "packs");
+            return new EngineLayout(candidateRoot, devSkills, new CliInvocation(dotnet ?? exe, [devDll]),
+                Directory.Exists(devPacks) ? devPacks : null);
         }
 
         // Shipped layout: harness/skills at the install root, CLI under tools/.
         string skills = Path.Combine(candidateRoot, "harness", "skills");
         if (!Directory.Exists(skills)) return null;
         string cliExe = Path.Combine(candidateRoot, "tools", OperatingSystem.IsWindows() ? "xengine-cli.exe" : "xengine-cli");
+        string shippedPacks = Path.Combine(candidateRoot, "harness", "packs");
         return new EngineLayout(candidateRoot, skills,
-            new CliInvocation(cliExe, []));
+            new CliInvocation(cliExe, []),
+            Directory.Exists(shippedPacks) ? shippedPacks : null);
     }
 }

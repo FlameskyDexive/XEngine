@@ -35,6 +35,27 @@ internal static class ComponentRegistry
     private const string SpineRuntimeAssembly =
         "XEngine.Spine.Runtime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null";
 
+    private const string XguiRuntimeAssembly =
+        "XEngine.XGUI.Runtime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null";
+
+    private const string CameraRigRuntimeAssembly =
+        "XEngine.CameraRig.Runtime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null";
+
+    private const string InputSystemRuntimeAssembly =
+        "XEngine.InputSystem.Runtime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null";
+
+    private const string BoneClothRuntimeAssembly =
+        "XEngine.BoneCloth.Runtime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null";
+
+    private const string GeometryBuilderRuntimeAssembly =
+        "XEngine.GeometryBuilder.Runtime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null";
+
+    private const string PostProcessingRuntimeAssembly =
+        "XEngine.PostProcessing.Runtime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null";
+
+    private const string TimelineRuntimeAssembly =
+        "XEngine.Timeline.Runtime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null";
+
     /// <summary>The friendly short-name → full type-name map. Keep this in sync with the engine's
     /// built-in components (the same names the editor's Add Component menu surfaces).</summary>
     private static readonly Dictionary<string, string> ShortNames = new(StringComparer.OrdinalIgnoreCase)
@@ -46,6 +67,8 @@ internal static class ComponentRegistry
         ["SpriteRenderer"] = "XEngine.Runtime.SpriteRenderer",
         ["SpriteFlipbook"] = "XEngine.Runtime.SpriteFlipbook",
         ["LineRenderer"] = "XEngine.Runtime.LineRenderer",
+        ["TrailRenderer"] = "XEngine.Runtime.TrailRenderer",
+        ["LODGroup"] = "XEngine.Runtime.LODGroup",
         ["TextComponent"] = "XEngine.Runtime.TextComponent",
         ["TextMeshComponent"] = "XEngine.Runtime.TextMeshComponent",
         ["GameCanvas"] = "XEngine.Runtime.GameCanvas",
@@ -93,6 +116,54 @@ internal static class ComponentRegistry
         // Packages/manifest.json — otherwise the runtime falls back to MissingMonolikeaviour).
         ["SkeletonAnimation"] = "XEngine.Spine.SkeletonAnimation, " + SpineRuntimeAssembly,
         ["SkeletonRenderer"] = "XEngine.Spine.SkeletonRenderer, " + SpineRuntimeAssembly,
+        // com.xengine.xgui
+        ["CanvasScaler"] = "XEngine.Runtime.UI.CanvasScaler, " + XguiRuntimeAssembly,
+        ["GraphicRaycaster"] = "XEngine.Runtime.UI.GraphicRaycaster, " + XguiRuntimeAssembly,
+        ["Image"] = "XEngine.Runtime.UI.Image, " + XguiRuntimeAssembly,
+        ["RawImage"] = "XEngine.Runtime.UI.RawImage, " + XguiRuntimeAssembly,
+        ["Text"] = "XEngine.Runtime.UI.Text, " + XguiRuntimeAssembly,
+        ["Button"] = "XEngine.Runtime.UI.Button, " + XguiRuntimeAssembly,
+        ["Toggle"] = "XEngine.Runtime.UI.Toggle, " + XguiRuntimeAssembly,
+        ["Slider"] = "XEngine.Runtime.UI.Slider, " + XguiRuntimeAssembly,
+        ["Scrollbar"] = "XEngine.Runtime.UI.Scrollbar, " + XguiRuntimeAssembly,
+        ["ScrollRect"] = "XEngine.Runtime.UI.ScrollRect, " + XguiRuntimeAssembly,
+        ["Dropdown"] = "XEngine.Runtime.UI.Dropdown, " + XguiRuntimeAssembly,
+        ["InputField"] = "XEngine.Runtime.UI.InputField, " + XguiRuntimeAssembly,
+        ["Mask"] = "XEngine.Runtime.UI.Mask, " + XguiRuntimeAssembly,
+        ["RectMask2D"] = "XEngine.Runtime.UI.RectMask2D, " + XguiRuntimeAssembly,
+        ["HorizontalLayoutGroup"] = "XEngine.Runtime.UI.HorizontalLayoutGroup, " + XguiRuntimeAssembly,
+        ["VerticalLayoutGroup"] = "XEngine.Runtime.UI.VerticalLayoutGroup, " + XguiRuntimeAssembly,
+        ["GridLayoutGroup"] = "XEngine.Runtime.UI.GridLayoutGroup, " + XguiRuntimeAssembly,
+        ["LayoutElement"] = "XEngine.Runtime.UI.LayoutElement, " + XguiRuntimeAssembly,
+        ["ContentSizeFitter"] = "XEngine.Runtime.UI.ContentSizeFitter, " + XguiRuntimeAssembly,
+        ["AspectRatioFitter"] = "XEngine.Runtime.UI.AspectRatioFitter, " + XguiRuntimeAssembly,
+        ["Outline"] = "XEngine.Runtime.UI.Outline, " + XguiRuntimeAssembly,
+        ["Shadow"] = "XEngine.Runtime.UI.Shadow, " + XguiRuntimeAssembly,
+        ["EventTrigger"] = "XEngine.Runtime.UI.EventTrigger, " + XguiRuntimeAssembly,
+        ["StandaloneInputModule"] = "XEngine.Runtime.UI.StandaloneInputModule, " + XguiRuntimeAssembly,
+        ["InputSystemUIInputModule"] = "XEngine.Runtime.UI.InputSystemUIInputModule, " + XguiRuntimeAssembly,
+        // com.xengine.camerarig
+        ["CameraRigBrain"] = "XEngine.CameraRig.CameraRigBrain, " + CameraRigRuntimeAssembly,
+        ["CameraRigVirtualCamera"] = "XEngine.CameraRig.CameraRigVirtualCamera, " + CameraRigRuntimeAssembly,
+        ["CameraRigTransposer"] = "XEngine.CameraRig.CameraRigTransposer, " + CameraRigRuntimeAssembly,
+        ["CameraRigComposer"] = "XEngine.CameraRig.CameraRigComposer, " + CameraRigRuntimeAssembly,
+        ["CameraRigFreeLook"] = "XEngine.CameraRig.CameraRigFreeLook, " + CameraRigRuntimeAssembly,
+        ["CameraRigCollider"] = "XEngine.CameraRig.CameraRigCollider, " + CameraRigRuntimeAssembly,
+        ["CameraRigImpulseSource"] = "XEngine.CameraRig.CameraRigImpulseSource, " + CameraRigRuntimeAssembly,
+        ["CameraRigImpulseListener"] = "XEngine.CameraRig.CameraRigImpulseListener, " + CameraRigRuntimeAssembly,
+        ["CameraRigNoise"] = "XEngine.CameraRig.CameraRigNoise, " + CameraRigRuntimeAssembly,
+        ["CameraRigTargetGroup"] = "XEngine.CameraRig.CameraRigTargetGroup, " + CameraRigRuntimeAssembly,
+        // com.xengine.inputsystem
+        ["PlayerInput"] = "XEngine.InputSystem.PlayerInput, " + InputSystemRuntimeAssembly,
+        // com.xengine.bonecloth
+        ["BoneClothComponent"] = "XEngine.BoneCloth.BoneClothComponent, " + BoneClothRuntimeAssembly,
+        // com.xengine.geometrybuilder
+        ["GeometryBuilderMesh"] = "XEngine.GeometryBuilder.GeometryBuilderMesh, " + GeometryBuilderRuntimeAssembly,
+        // com.xengine.postprocessing
+        ["PostProcessLayer"] = "XEngine.PostProcessing.PostProcessLayer, " + PostProcessingRuntimeAssembly,
+        ["PostProcessVolume"] = "XEngine.PostProcessing.PostProcessVolume, " + PostProcessingRuntimeAssembly,
+        // com.xengine.timeline
+        ["PlayableDirector"] = "XEngine.Timeline.PlayableDirector, " + TimelineRuntimeAssembly,
     };
 
     /// <summary>Resolve a short-name (or accept a full $type) to a full assembly-qualified type string.

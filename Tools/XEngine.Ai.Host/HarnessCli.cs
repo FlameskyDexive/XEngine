@@ -5,11 +5,8 @@ using XEngine.Ai.Protocol;
 namespace XEngine.Ai.Host;
 
 /// <summary>
-/// harness install / status / upgrade verbs — the CLI entry to the same installer the editor uses
-/// at project creation. Install/upgrade preserve unrelated settings and user files.
-/// The .xengine/harness.json stamp records what shipped. Allowed in every edition (an
-/// engine-dev host may seed a user project's harness); provenance is the stamp itself — the files
-/// are scaffolding outside Assets/, so they do not go through the asset operation journal.
+/// harness install / status / upgrade / pack list|enable|disable and cli install|status|uninstall
+/// verbs — the CLI entry to the same installer the editor and XHub share.
 /// </summary>
 internal static class HarnessCli
 {
@@ -38,6 +35,79 @@ internal static class HarnessCli
         HarnessStatus before = HarnessInstaller.Status(projectRoot);
         HarnessInstallResult result = Install(args, services);
         return new HarnessUpgradeResult(before.Installed, before.HarnessVersion, result);
+    }
+
+    public static WorkflowPackListResult PackList(IReadOnlyList<string> args, IServiceProvider services)
+    {
+        string projectRoot = services.GetRequiredService<ProjectDescriptor>().ProjectRoot;
+        return WorkflowPackCatalog.List(projectRoot, GetOptionalOption(args, "--engine-root"));
+    }
+
+    public static WorkflowPackToggleResult PackEnable(IReadOnlyList<string> args, IServiceProvider services)
+    {
+        string projectRoot = services.GetRequiredService<ProjectDescriptor>().ProjectRoot;
+        string packId = GetPackId(args);
+        WorkflowPackToggleResult result = WorkflowPackCatalog.Enable(
+            projectRoot, packId, GetOptionalOption(args, "--engine-root"), CliRunner.GetFlag(args, "--dry-run"));
+        if (!result.Success) throw new InvalidOperationException(result.Error ?? $"Failed to enable pack '{packId}'.");
+        return result;
+    }
+
+    public static WorkflowPackToggleResult PackDisable(IReadOnlyList<string> args, IServiceProvider services)
+    {
+        string projectRoot = services.GetRequiredService<ProjectDescriptor>().ProjectRoot;
+        string packId = GetPackId(args);
+        WorkflowPackToggleResult result = WorkflowPackCatalog.Disable(
+            projectRoot, packId, CliRunner.GetFlag(args, "--dry-run"));
+        if (!result.Success) throw new InvalidOperationException(result.Error ?? $"Failed to disable pack '{packId}'.");
+        return result;
+    }
+
+    /// <summary>Runs <c>xengine cli install|status|uninstall</c> without requiring an XEngine project.</summary>
+    public static object RunCliManagement(IReadOnlyList<string> args)
+    {
+        int cmdIndex = HostCommandParser.CommandIndex(args);
+        string verb = cmdIndex >= 0 ? args[cmdIndex].ToLowerInvariant() : "";
+        string action = verb switch
+        {
+            "cli-install" => "install",
+            "cli-status" => "status",
+            "cli-uninstall" => "uninstall",
+            _ => args.ElementAtOrDefault(cmdIndex + 1)?.ToLowerInvariant() ?? "status",
+        };
+
+        var opts = new CliInstallOptions(
+            EngineRoot: GetOptionalOption(args, "--engine-root"),
+            ShimDirectory: GetOptionalOption(args, "--shim-dir"),
+            ModifyUserPath: !CliRunner.GetFlag(args, "--no-path"),
+            DryRun: CliRunner.GetFlag(args, "--dry-run"));
+
+        return action switch
+        {
+            "install" => RequireSuccess(CliInstaller.Install(opts)),
+            "status" => CliInstaller.Status(opts),
+            "uninstall" => RequireSuccess(CliInstaller.Uninstall(opts)),
+            _ => throw new ArgumentException($"Unknown cli subcommand '{action}'. Expected install | status | uninstall."),
+        };
+    }
+
+    private static CliInstallResult RequireSuccess(CliInstallResult result)
+    {
+        if (!result.Success) throw new InvalidOperationException(result.Error ?? "CLI install operation failed.");
+        return result;
+    }
+
+    private static string GetPackId(IReadOnlyList<string> args)
+    {
+        string? opt = GetOptionalOption(args, "--pack") ?? GetOptionalOption(args, "--id");
+        if (!string.IsNullOrWhiteSpace(opt)) return opt!;
+
+        // Accept positional pack id right after `harness-pack-enable <id>` or `harness-pack-disable <id>`.
+        int cmdIndex = HostCommandParser.CommandIndex(args);
+        if (cmdIndex >= 0 && cmdIndex + 1 < args.Count && !args[cmdIndex + 1].StartsWith("-", StringComparison.Ordinal))
+            return args[cmdIndex + 1];
+
+        throw new ArgumentException("Specify a workflow pack id (e.g. --pack unity-migration).");
     }
 
     private static string? GetOptionalOption(IReadOnlyList<string> args, string name)

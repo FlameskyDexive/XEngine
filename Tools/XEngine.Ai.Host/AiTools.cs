@@ -1182,6 +1182,136 @@ public static class AiTools
             XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.prefab-component-patch", intent, idempotencyKey),
             dryRun, expectedBeforeHash, recursive: true, cancellationToken);
     }
+    [McpServerTool(Name = "material_create", UseStructuredContent = true)]
+    [Description("Create a new native Echo .mat material and its .meta sidecar offline. Shader can be a built-in name (e.g. 'Default/Standard', 'Default/Unlit', 'Default/Sprite', 'Default/Particle'), a project .shader path, or a GUID. Overwrite preserves the existing .meta GUID.")]
+    public static Task<AssetCreateResult> CreateMaterial(
+        IServiceProvider services,
+        [Description("Destination project-relative .mat path (e.g. 'Assets/Materials/Hero.mat').")] string materialPath,
+        [Description("Stable idempotency key (1-128 chars).")] string idempotencyKey,
+        [Description("Shader specifier: built-in name, .shader path, or GUID. Default 'Default/Standard'.")] string shader = "Default/Standard",
+        [Description("Optional initial material property patches (e.g. path='_textures/_MainTex', value='<guid>'; path='_colors/_MainColor', value='1,1,1,1').")] SceneFieldPatch[]? properties = null,
+        [Description("Natural-language intent of the creation.")] string? intent = null,
+        [Description("Overwrite an existing .mat (preserves its .meta GUID). Default false.")] bool overwrite = false,
+        [Description("Preview without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => services.GetRequiredService<AssetCreateService>().CreateMaterialAsync(
+            materialPath, shader, properties,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.material-create", intent, idempotencyKey),
+            overwrite, dryRun, cancellationToken);
+
+    [McpServerTool(Name = "scene_create", UseStructuredContent = true)]
+    [Description("Create a new native Echo .scene file and its .meta sidecar offline. Templates: 'empty', '3d-default' (Main Camera + Directional Light), or '2d-default' (Ortho Camera + EventSystem).")]
+    public static Task<AssetCreateResult> CreateScene(
+        IServiceProvider services,
+        [Description("Destination project-relative .scene path (e.g. 'Assets/Scenes/Main.scene').")] string scenePath,
+        [Description("Stable idempotency key (1-128 chars).")] string idempotencyKey,
+        [Description("Scene template: empty | 3d-default | 2d-default. Default '3d-default'.")] string template = "3d-default",
+        [Description("Natural-language intent of the creation.")] string? intent = null,
+        [Description("Overwrite an existing .scene (preserves its .meta GUID). Default false.")] bool overwrite = false,
+        [Description("Preview without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => services.GetRequiredService<AssetCreateService>().CreateSceneAsync(
+            scenePath, template,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.scene-create", intent, idempotencyKey),
+            overwrite, dryRun, cancellationToken);
+
+    [McpServerTool(Name = "asset_meta_inspect", UseStructuredContent = true)]
+    [Description("Read an asset's .meta sidecar (GUID, importer, version, and all importer settings) offline.")]
+    public static AssetMetaDetail InspectAssetMeta(
+        IServiceProvider services,
+        [Description("Project-relative asset path (e.g. 'Assets/Models/Hero.fbx').")] string assetPath)
+    {
+        var project = services.GetRequiredService<ProjectDescriptor>();
+        return AssetMetaService.Inspect(project.ResolveAssetPath(assetPath), assetPath);
+    }
+
+    [McpServerTool(Name = "asset_meta_patch", UseStructuredContent = true)]
+    [Description("Patch importer settings on an asset's .meta sidecar offline (e.g. unitScale, animationType, textureType, sRGB, generateMipmaps, wrapMode, alphaSource). Journaled with optimistic concurrency.")]
+    public static Task<SceneWriteResult> PatchAssetMeta(
+        IServiceProvider services,
+        [Description("Project-relative asset path (e.g. 'Assets/Models/Hero.fbx').")] string assetPath,
+        [Description("Settings patches (e.g. path='unitScale', value='100'; path='sRGB', value='false').")] SceneFieldPatch[] patches,
+        [Description("Stable idempotency key (1-128 chars).")] string idempotencyKey,
+        [Description("Natural-language intent of the change.")] string? intent = null,
+        [Description("Optional SHA-256 hash from asset_meta_inspect.")] string? expectedBeforeHash = null,
+        [Description("Preview without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+    {
+        var project = services.GetRequiredService<ProjectDescriptor>();
+        return services.GetRequiredService<AssetMetaService>().PatchAsync(
+            project.ResolveAssetPath(assetPath), assetPath, patches,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.asset-meta-patch", intent, idempotencyKey),
+            dryRun, expectedBeforeHash, cancellationToken);
+    }
+
+    [McpServerTool(Name = "project_settings_inspect", UseStructuredContent = true)]
+    [Description("Inspect an XEngine ProjectSettings/*.yaml file offline (tags, physics, time, build, player, graphics, audio, quality).")]
+    public static ProjectSettingDetail InspectProjectSettings(
+        IServiceProvider services,
+        [Description("Setting name or alias (tags, physics, time, build, player, graphics, audio, quality).")] string setting)
+        => ProjectSettingsService.Inspect(services.GetRequiredService<ProjectDescriptor>().ProjectRoot, setting);
+
+    [McpServerTool(Name = "project_settings_patch", UseStructuredContent = true)]
+    [Description("Patch fields on an XEngine ProjectSettings/*.yaml file offline (Echo YAML). Journaled with dryRun support.")]
+    public static Task<SceneWriteResult> PatchProjectSettings(
+        IServiceProvider services,
+        [Description("Setting name or alias (tags, physics, time, build, player, graphics, audio, quality).")] string setting,
+        [Description("Field patches relative to the setting root.")] SceneFieldPatch[] patches,
+        [Description("Stable idempotency key (1-128 chars).")] string idempotencyKey,
+        [Description("Natural-language intent of the change.")] string? intent = null,
+        [Description("Optional SHA-256 hash from project_settings_inspect.")] string? expectedBeforeHash = null,
+        [Description("Preview without writing. Default false.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+        => services.GetRequiredService<ProjectSettingsService>().PatchAsync(
+            services.GetRequiredService<ProjectDescriptor>().ProjectRoot,
+            setting, patches,
+            XEngine.Data.Provenance.ChangeProvenance.ForTool("xengine-cli.project-settings-patch", intent, idempotencyKey),
+            dryRun, expectedBeforeHash, cancellationToken);
+
+    [McpServerTool(Name = "editor_refresh", UseStructuredContent = true)]
+    [Description("Refresh the project's asset database: forwards runtime_refresh when a live editor is open, or runs headless XEngine.Editor --refresh-assets when offline.")]
+    public static Task<EditorRefreshResult> RefreshEditorAssets(
+        IServiceProvider services,
+        [Description("Optional explicit XEngine.Editor executable path for headless fallback.")] string? editorExe = null,
+        [Description("Optional explicit engine installation root.")] string? engineRoot = null,
+        CancellationToken cancellationToken = default)
+    {
+        var project = services.GetRequiredService<ProjectDescriptor>();
+        return EditorRefreshService.RefreshAsync(
+            project, new EditorOptions(project.ProjectRoot, Editor: editorExe, EngineRoot: engineRoot), cancellationToken);
+    }
+
+    [McpServerTool(Name = "harness_pack_list", UseStructuredContent = true)]
+    [Description("List all game-development AI Workflow Packs visible to this project (built-in editor packs, installed package AiWorkflow~/ packs, and project packs) with enabled state.")]
+    public static XEngine.Ai.Harness.WorkflowPackListResult ListHarnessPacks(
+        IServiceProvider services,
+        [Description("Optional explicit engine installation root.")] string? engineRoot = null)
+        => XEngine.Ai.Harness.WorkflowPackCatalog.List(services.GetRequiredService<ProjectDescriptor>().ProjectRoot, engineRoot);
+
+    [McpServerTool(Name = "harness_pack_enable", UseStructuredContent = true)]
+    [Description("Enable a game-development Workflow Pack in the current project, mounting its skills and declarative workflows into .xengine/harness/.")]
+    public static XEngine.Ai.Harness.WorkflowPackToggleResult EnableHarnessPack(
+        IServiceProvider services,
+        [Description("Workflow pack id (e.g. 'unity-migration').")] string packId,
+        [Description("Optional explicit engine installation root.")] string? engineRoot = null,
+        [Description("Preview without writing. Default false.")] bool dryRun = false)
+        => XEngine.Ai.Harness.WorkflowPackCatalog.Enable(
+            services.GetRequiredService<ProjectDescriptor>().ProjectRoot, packId, engineRoot, dryRun);
+
+    [McpServerTool(Name = "harness_pack_disable", UseStructuredContent = true)]
+    [Description("Disable a previously enabled Workflow Pack from the current project, cleanly removing its pack-owned skills and workflows.")]
+    public static XEngine.Ai.Harness.WorkflowPackToggleResult DisableHarnessPack(
+        IServiceProvider services,
+        [Description("Workflow pack id to disable.")] string packId,
+        [Description("Preview without writing. Default false.")] bool dryRun = false)
+        => XEngine.Ai.Harness.WorkflowPackCatalog.Disable(
+            services.GetRequiredService<ProjectDescriptor>().ProjectRoot, packId, dryRun);
+
+    [McpServerTool(Name = "cli_install_status", UseStructuredContent = true)]
+    [Description("Inspect the per-user xengine / xengine-cli terminal shim installation status (shim directory, active engine root, PATH readiness).")]
+    public static XEngine.Ai.Harness.CliInstallStatus GetCliInstallStatus()
+        => XEngine.Ai.Harness.CliInstaller.Status();
+
     // ---- SpineGen pipeline (2026-08-27 spec): slice → fill → rig → skin → animate ----
 
     [McpServerTool(Name = "spinegen_slice", UseStructuredContent = true)]

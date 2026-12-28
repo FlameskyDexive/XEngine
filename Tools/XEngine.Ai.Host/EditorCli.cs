@@ -17,7 +17,7 @@ internal static class EditorCli
         "project open [PATH] [--graphics metal] [--wait started|ready] [--timeout SECONDS] [--focus]",
         "project info [PATH] | project list DIR",
         "project close | editor restart [--if-dirty fail|save]",
-        "editor status | editor attach | editor wait --state ready | editor logs | editor screenshot",
+        "editor status | editor attach | editor wait --state ready | editor refresh | editor logs | editor screenshot",
         "tool list | tool describe NAME | tool call NAME [--args JSON | --args-file PATH|-]",
         "play enter|exit | serve --editor-mode auto|attach|off",
         "scene tree [PARENT] [--name TEXT] [--component TYPE] [--tag TAG] [--depth N] [--active] | scene info",
@@ -31,7 +31,8 @@ internal static class EditorCli
         "view get | frame [TARGET] | set [--position x,y,z] [--look-at x,y,z] | screenshot [--width N] [--height N]",
         "undo [N] | redo [N] | undo history | batch FILE|- [--description TEXT]",
         "TARGET is an object's path (Canvas/Panel/Button), unique name or identifier. Scene edits need an open editor.",
-        "harness install|status|upgrade [--dry-run] | health | doctor | capabilities",
+        "cli install|status|uninstall [--engine-root DIR] [--dry-run]",
+        "harness install|status|upgrade [--dry-run] | harness pack list|enable|disable PACK | health | doctor | capabilities",
         "Paths may be directories or .xengine files. Use --editor EXE or --engine-root DIR to select an installation."
     ];
 
@@ -95,6 +96,9 @@ internal static class EditorCli
                     }
                     return connection.State;
                 }
+            case ("editor", "refresh"):
+                return await EditorRefreshService.RefreshAsync(
+                    services!.GetRequiredService<ProjectDescriptor>(), options, ct);
             case ("tool", "list" or "describe" or "call"):
             case ("editor", "logs" or "screenshot"):
             case ("play", "enter" or "exit"):

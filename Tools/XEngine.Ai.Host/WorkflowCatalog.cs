@@ -1,19 +1,24 @@
+using XEngine.Ai.Harness;
 using XEngine.Ai.Protocol;
 
 namespace XEngine.Ai.Host;
 
 /// <summary>
-/// ★ Layer 1 (B4 foundation) — Loads declarative workflow definitions from
-/// <c>{projectRoot}/.xengine/workflows/*.json</c> and lists them. Workflow execution
-/// (<c>workflow_run</c> with DAG dependencies + failure policy + ticketed operations) is a follow-up
-/// that lands with the operation store; this catalog + the stable DTO contract let workflows be
-/// authored now. (Shrunk from XMcp.WorkflowCatalog.)
+/// ★ Layer 1 (B4 foundation) — Loads declarative workflow definitions across the 3-tier game-dev
+/// discovery hierarchy (later directories override earlier ones):
+/// built-in editor packs → enabled harness packs → package-contributed <c>AiWorkflow~/workflows/</c>
+/// → project <c>{projectRoot}/.xengine/workflows/*.json</c>.
 /// </summary>
 internal sealed class WorkflowCatalog
 {
     private readonly string _projectRoot;
+    private readonly string? _engineRoot;
 
-    public WorkflowCatalog(string projectRoot) => _projectRoot = projectRoot;
+    public WorkflowCatalog(string projectRoot, string? engineRoot = null)
+    {
+        _projectRoot = projectRoot;
+        _engineRoot = engineRoot;
+    }
 
     public WorkflowListResult List()
     {
@@ -33,17 +38,18 @@ internal sealed class WorkflowCatalog
     private Dictionary<string, WorkflowDefinition> LoadAll()
     {
         var dict = new Dictionary<string, WorkflowDefinition>(StringComparer.Ordinal);
-        string dir = Path.Combine(_projectRoot, ".xengine", "workflows");
-        if (!Directory.Exists(dir)) return dict;
-
-        foreach (string file in Directory.GetFiles(dir, "*.json"))
+        foreach (string dir in WorkflowPackCatalog.ResolveWorkflowDirectories(_projectRoot, _engineRoot))
         {
-            try
+            if (!Directory.Exists(dir)) continue;
+            foreach (string file in Directory.GetFiles(dir, "*.json").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
             {
-                WorkflowDefinition? def = ParseDefinition(file);
-                if (def is not null) dict[def.Name] = def;
+                try
+                {
+                    WorkflowDefinition? def = ParseDefinition(file);
+                    if (def is not null) dict[def.Name] = def;
+                }
+                catch { /* skip malformed */ }
             }
-            catch { /* skip malformed */ }
         }
 
         return dict;

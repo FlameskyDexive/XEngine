@@ -115,6 +115,14 @@ jobs:
             [ -z "$skill" ] && continue
             cp -r "cli/skills/$skill" "$DEST/$skill"
           done
+          PACKS_DEST="./publish/${{ matrix.runtime }}/XEngine/harness/packs"
+          mkdir -p "$PACKS_DEST"
+          if [ -f Tools/XEngine.Ai.Harness/Templates/packs.manifest ]; then
+            grep -v '^\s*#' Tools/XEngine.Ai.Harness/Templates/packs.manifest | tr -d '\r' | while read -r pack; do
+              [ -z "$pack" ] && continue
+              cp -r "cli/packs/$pack" "$PACKS_DEST/$pack"
+            done
+          fi
 
       - name: Stage verified .NET SDK (${{ matrix.runtime }})
         run: >

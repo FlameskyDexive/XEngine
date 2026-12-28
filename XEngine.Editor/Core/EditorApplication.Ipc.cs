@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using XEngine.Ai.Harness;
 using XEngine.Ai.Server;
 using XEngine.Editor.GUI;
 using XEngine.Editor.GUI.SceneView;
@@ -55,6 +56,53 @@ public partial class EditorApplication
             MountIpcTools();
             UpdateIpc();
         }, !ProjectOpenProgress.IsActive && Ipc is not { IsIdle: false });
+
+        menu.Separator();
+        CliInstallStatus cliStatus = CliInstaller.Status();
+        string cliLabel = cliStatus.Installed && cliStatus.InUserPath
+            ? "Update 'xengine' CLI in PATH (installed)"
+            : "Install 'xengine' CLI to PATH";
+        menu.Item(cliLabel, () =>
+        {
+            CliInstallResult res = CliInstaller.Install();
+            if (res.Success)
+                Toasts.Info("xengine CLI", res.PathHint ?? $"Installed to {res.ShimDirectory}");
+            else
+                Toasts.Warning("xengine CLI", res.Error ?? "Installation failed.");
+        });
+
+        menu.Item("Refresh Project AI Harness", () =>
+        {
+            HarnessInstallResult res = HarnessInstaller.Install(Project.Current.RootPath);
+            if (res.Success)
+                Toasts.Info("AI Harness", $"Installed {res.Skills.Count} skills in {Project.Current.Name}.");
+            else
+                Toasts.Warning("AI Harness", res.Error ?? "Harness refresh failed.");
+        });
+
+        WorkflowPackListResult packs = WorkflowPackCatalog.List(Project.Current.RootPath);
+        if (packs.Packs.Count > 0)
+        {
+            menu.Separator();
+            foreach (WorkflowPackDescriptor pack in packs.Packs)
+            {
+                string packId = pack.Id;
+                bool isEnabled = pack.Enabled;
+                string label = isEnabled
+                    ? $"Disable Workflow Pack: {pack.Name}"
+                    : $"Enable Workflow Pack: {pack.Name}";
+                menu.Item(label, () =>
+                {
+                    WorkflowPackToggleResult res = isEnabled
+                        ? WorkflowPackCatalog.Disable(Project.Current.RootPath, packId)
+                        : WorkflowPackCatalog.Enable(Project.Current.RootPath, packId);
+                    if (res.Success)
+                        Toasts.Info("Workflow Pack", $"{(isEnabled ? "Disabled" : "Enabled")} '{pack.Name}'.");
+                    else
+                        Toasts.Warning("Workflow Pack", res.Error ?? $"Failed to update '{pack.Name}'.");
+                });
+            }
+        }
     }
 
     private void MountIpcTools()

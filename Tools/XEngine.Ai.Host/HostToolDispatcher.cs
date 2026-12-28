@@ -30,6 +30,99 @@ internal sealed class HostToolDispatcher : WorkflowToolDispatcher
         using var gate = await ToolRouter.GuardWriteAsync(project, tool, cancellationToken);
         switch (tool)
         {
+            case "package_list":
+                return PackageTools.ListPackages(_services);
+
+            case "package_add":
+                return PackageTools.AddPackage(
+                    _services,
+                    RequireString(arguments, "name"),
+                    RequireString(arguments, "specifier"),
+                    GetBool(arguments, "dryRun", false));
+
+            case "package_remove":
+                return PackageTools.RemovePackage(
+                    _services,
+                    RequireString(arguments, "name"),
+                    GetBool(arguments, "dryRun", false));
+
+            case "material_create":
+                return await _services.GetRequiredService<AssetCreateService>().CreateMaterialAsync(
+                    RequireString(arguments, "materialPath"),
+                    GetString(arguments, "shader") ?? "Default/Standard",
+                    ParsePatches(arguments),
+                    XEngine.Data.Provenance.ChangeProvenance.ForTool("workflow.material-create",
+                        GetString(arguments, "intent"), RequireString(arguments, "idempotencyKey")),
+                    GetBool(arguments, "overwrite", false),
+                    GetBool(arguments, "dryRun", false),
+                    cancellationToken);
+
+            case "scene_create":
+                return await _services.GetRequiredService<AssetCreateService>().CreateSceneAsync(
+                    RequireString(arguments, "scenePath"),
+                    GetString(arguments, "template") ?? "3d-default",
+                    XEngine.Data.Provenance.ChangeProvenance.ForTool("workflow.scene-create",
+                        GetString(arguments, "intent"), RequireString(arguments, "idempotencyKey")),
+                    GetBool(arguments, "overwrite", false),
+                    GetBool(arguments, "dryRun", false),
+                    cancellationToken);
+
+            case "asset_meta_inspect":
+                return AssetMetaService.Inspect(
+                    project.ResolveAssetPath(RequireString(arguments, "assetPath")),
+                    RequireString(arguments, "assetPath"));
+
+            case "asset_meta_patch":
+                return await _services.GetRequiredService<AssetMetaService>().PatchAsync(
+                    project.ResolveAssetPath(RequireString(arguments, "assetPath")),
+                    RequireString(arguments, "assetPath"),
+                    ParsePatches(arguments),
+                    XEngine.Data.Provenance.ChangeProvenance.ForTool("workflow.asset-meta-patch",
+                        GetString(arguments, "intent"), RequireString(arguments, "idempotencyKey")),
+                    GetBool(arguments, "dryRun", false),
+                    GetString(arguments, "expectedBeforeHash"),
+                    cancellationToken);
+
+            case "project_settings_inspect":
+                return ProjectSettingsService.Inspect(
+                    project.ProjectRoot,
+                    RequireString(arguments, "setting"));
+
+            case "project_settings_patch":
+                return await _services.GetRequiredService<ProjectSettingsService>().PatchAsync(
+                    project.ProjectRoot,
+                    RequireString(arguments, "setting"),
+                    ParsePatches(arguments),
+                    XEngine.Data.Provenance.ChangeProvenance.ForTool("workflow.project-settings-patch",
+                        GetString(arguments, "intent"), RequireString(arguments, "idempotencyKey")),
+                    GetBool(arguments, "dryRun", false),
+                    GetString(arguments, "expectedBeforeHash"),
+                    cancellationToken);
+
+            case "editor_refresh":
+                return await EditorRefreshService.RefreshAsync(
+                    project,
+                    new EditorOptions(project.ProjectRoot,
+                        Editor: GetString(arguments, "editorExe"),
+                        EngineRoot: GetString(arguments, "engineRoot")),
+                    cancellationToken);
+
+            case "harness_pack_list":
+                return XEngine.Ai.Harness.WorkflowPackCatalog.List(project.ProjectRoot, GetString(arguments, "engineRoot"));
+
+            case "harness_pack_enable":
+                return XEngine.Ai.Harness.WorkflowPackCatalog.Enable(
+                    project.ProjectRoot,
+                    RequireString(arguments, "packId"),
+                    GetString(arguments, "engineRoot"),
+                    GetBool(arguments, "dryRun", false));
+
+            case "harness_pack_disable":
+                return XEngine.Ai.Harness.WorkflowPackCatalog.Disable(
+                    project.ProjectRoot,
+                    RequireString(arguments, "packId"),
+                    GetBool(arguments, "dryRun", false));
+
             case "build_project":
                 return await BuildRunner.BuildAsync(
                     RequireString(arguments, "editorExe"),

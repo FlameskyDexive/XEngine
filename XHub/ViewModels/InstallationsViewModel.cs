@@ -352,6 +352,7 @@ public partial class InstallationsViewModel : ViewModelBase
     {
         if (item == null) return;
         _library.SetDefault(item.Id);
+        _ = CliShimService.RegisterAsync(item.Path);
     }
 
     /// <summary>§3.4: opens the per-installation manage-modules dialog (toolchain CLI reuse).</summary>

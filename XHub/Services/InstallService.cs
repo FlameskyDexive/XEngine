@@ -111,6 +111,8 @@ public sealed class InstallService
                     _installations.Replace(replaced, record);
                 else
                     _installations.AddRecord(record);
+                if (string.Equals(_installations.DefaultInstallationId, record.Id, StringComparison.Ordinal))
+                    _ = CliShimService.RegisterAsync(commitDir);
                 HubLog.Info($"Installed {entry.DisplayVersion} → {commitDir}");
                 if (trash != null)
                     TryDelete(trash);
