@@ -16,6 +16,7 @@ using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Scripting;
 using XEngine.Editor.Projects.Settings;
 using XEngine.Runtime;
+using XEngine.Runtime.Backends.D3D12;
 using XEngine.Runtime.RHI;
 
 namespace XEngine.Editor.Build;
@@ -220,7 +221,8 @@ public class DesktopBuildPipeline : BuildPipeline
             bool packageMetal = desktopProfile.Platform == BuildTarget.MacOS && hasMetalCompiler && targetBackends.HasFlag(DesktopGraphicsBackends.Metal);
 
             VulkanShaderVariantCollection? runtimeVariants = (packageVulkan || packageD3D12 || packageD3D11)
-                ? VulkanShaderVariantCollector.CollectForBuild(collection.AllAssets)
+                ? VulkanShaderVariantCollector.CollectForBuild(collection.AllAssets,
+                    usePrimitiveFallbacks: desktopProfile.Platform == BuildTarget.Windows)
                 : null;
             VulkanShaderVariantCollection? metalRuntimeVariants = packageMetal
                 ? MetalShaderVariantCollector.CollectForBuild(collection.AllAssets)
@@ -253,6 +255,13 @@ public class DesktopBuildPipeline : BuildPipeline
             progress?.Log($"Compiling {runtimeSelections.Count} Desktop runtime shader selection(s)...", 0.31f);
             if (runtimeSelections.Count > 0 && !ShaderImporter.CompileArtifactSelections(project, runtimeSelections, cancellation: cancellation))
                 throw new InvalidOperationException("Failed to compile Desktop runtime shader variants.");
+            if (packageD3D12)
+            {
+                // These passes are created by the device without a Shader asset. Give each a
+                // stable import index so all packaging modes use the regular artifact catalog.
+                runtimeSelections.Add(ShaderImporter.CompileInternalShader(project, D3D12InternalShaders.CubemapMip()));
+                runtimeSelections.Add(ShaderImporter.CompileInternalShader(project, D3D12InternalShaders.FramebufferBlit()));
+            }
             string shaderPackageDir = Path.Combine(buildTempDir, "Shaders");
             // Import indexes can retain artifacts from other target environments (for example,
             // iOS Simulator Metal beside macOS Metal). Runtime lookup does not include that tier,
@@ -498,7 +507,8 @@ public class DesktopBuildPipeline : BuildPipeline
                 desktopProfile.RuntimeIdentifier,
                 includeVideoCodecs: includeVideoCodecs,
                 includeWebGpu: targetBackends.HasFlag(DesktopGraphicsBackends.WebGPU),
-                nativeAot: isNativeAot);
+                nativeAot: isNativeAot,
+                singleFile: isSingleFile);
             progress?.Log($"Copied {nativeLibrariesCopied} engine native runtime file(s) for {desktopProfile.RuntimeIdentifier}.");
             int removedShaderCompilerFiles = RemoveRuntimeShaderCompilerFiles(outputDirectory);
             progress?.Log(
@@ -1620,7 +1630,8 @@ public class DesktopBuildPipeline : BuildPipeline
         string runtimeIdentifier,
         bool includeVideoCodecs = false,
         bool includeWebGpu = false,
-        bool nativeAot = false)
+        bool nativeAot = false,
+        bool singleFile = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(engineAssemblyDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
@@ -1669,9 +1680,10 @@ public class DesktopBuildPipeline : BuildPipeline
         if (!Directory.Exists(sourceNativeDirectory))
             return copied;
 
-        // Silk's NativeAOT loader resolves GLFW beside the executable. Keep the other
-        // libraries in their RID directory for the engine's own native resolvers.
-        string? adjacentGlfw = nativeAot ? GlfwLibraryName(runtimeIdentifier) : null;
+        // NativeAOT and Windows single-file Silk loaders probe beside the executable.
+        // Leave multi-file builds and the engine's other native resolvers on their RID paths.
+        bool adjacent = nativeAot || (singleFile && runtimeIdentifier.StartsWith("win-", StringComparison.Ordinal));
+        string? adjacentGlfw = adjacent ? GlfwLibraryName(runtimeIdentifier) : null;
         foreach (string file in Directory.EnumerateFiles(sourceNativeDirectory, "*", SearchOption.AllDirectories))
         {
             string fileName = Path.GetFileName(file);

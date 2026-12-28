@@ -238,6 +238,7 @@ internal static class DesktopPackageSizeReport
         }
 
         if (normalized.Contains("/native/", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Equals("glfw3.dll", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".so", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".dylib", StringComparison.OrdinalIgnoreCase))
         {
