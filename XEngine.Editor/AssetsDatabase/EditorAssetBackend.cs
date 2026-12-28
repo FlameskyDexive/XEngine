@@ -435,37 +435,36 @@ public partial class EditorAssetBackend : AssetBackendBase
         if (dirty.Count > 0)
         {
             Runtime.Debug.Log($"Importing {dirty.Count} assets (background)...");
-            GUI.ProjectOpenProgress.SetDetail(Loc.Get("import.progress.assets") + " 0/" + dirty.Count);
-            // Worker-safe importers go to the background worker; main-only ones (shader/scripts/
-            // scenes) already ran inline inside EnqueueBackgroundImport below.
-            foreach (var entry in dirty)
-            {
-                if (entry.NeedsReimport)
-                    EnqueueBackgroundImport(entry);
-            }
-            _initDirtyIndex = dirty.Count;
+            ReportImportProgress(dirty);
         }
     }
+
     private bool InitImportOne()
     {
         var dirty = _initDirty!;
+        if (_initDirtyIndex < dirty.Count)
+        {
+            // Worker-safe importers go to the background worker, main-only ones (scripts, shaders,
+            // scenes) run right here. One asset per unit: a project has thousands of scripts, and
+            // running them in one go froze the window. A full queue is polled, since Add would block.
+            if (_importJobs.Count >= _importJobs.BoundedCapacity)
+                return false;
+            var entry = dirty[_initDirtyIndex++];
+            // Already queued as a dependent of an earlier import: its result is on the way.
+            if (entry.NeedsReimport && !_importsInFlight.Contains(entry.Guid))
+                EnqueueBackgroundImport(entry);
+            if ((_initDirtyIndex & 15) == 0)
+                ReportImportProgress(dirty);
+            return false;
+        }
+
         // Apply completed background imports in a small slice; the frame loop keeps the progress
         // UI alive while the worker chews through the queue.
         ApplyCompletedImports(8f);
+        ReportImportProgress(dirty);
 
-        // Progress = distinct dirty entries that finished (NeedsReimport cleared), not a running
-        // sum of applied batches: dependent re-enqueues and meta-race re-imports apply the same
-        // entry more than once, which pushed the counter past dirty.Count ("1946/861").
-        int remaining = 0;
-        for (int i = 0; i < dirty.Count; i++)
-            if (dirty[i].NeedsReimport)
-                remaining++;
-        _initApplied = dirty.Count - remaining;
-
-        // Everything was enqueued in BeginImportPhase (main-only ran inline there), so
-        // "no queue, no in-flight, no completed results" IS completion. (_initDirtyIndex only
-        // counts skip-ahead entries and must gate nothing here — indexing it against dirty.Count
-        // spun forever.)
+        // Everything was enqueued above (main-only ran inline there), so "no queue, no in-flight,
+        // no completed results" IS completion.
         bool drained = !HasPendingBackgroundImports;
         if (drained)
         {
@@ -491,13 +490,24 @@ public partial class EditorAssetBackend : AssetBackendBase
             _initSceneImports = null;
             EndImportPhase();
             _initPhase = InitPhase.Finalize;
-            return false;
         }
-
-        GUI.ProjectOpenProgress.SetDetail(
-            Loc.Get("import.progress.assets") + " " + _initApplied + "/" + dirty.Count);
         return false;
     }
+
+    private void ReportImportProgress(List<AssetEntry> dirty)
+    {
+        // Progress = distinct dirty entries that finished (NeedsReimport cleared), not a running
+        // sum of applied batches: dependent re-enqueues and meta-race re-imports apply the same
+        // entry more than once, which pushed the counter past dirty.Count ("1946/861").
+        int remaining = 0;
+        for (int i = 0; i < dirty.Count; i++)
+            if (dirty[i].NeedsReimport)
+                remaining++;
+        _initApplied = dirty.Count - remaining;
+        GUI.ProjectOpenProgress.Report(
+            Loc.Get("import.progress.assets") + " " + _initApplied + "/" + dirty.Count, _initApplied, dirty.Count);
+    }
+
     private void EndImportPhase()
     {
         var dirty = _initDirty;

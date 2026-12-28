@@ -115,6 +115,7 @@ public static class ScriptCompiler
             onProgress?.Invoke(new CompileProgress(compiled, Math.Max(expected, compiled + 1), unit.Name));
             Runtime.Debug.Log($"[ScriptCompiler] Compiling {unit.Name} ({unit.Scripts.Count} scripts): {reason}");
             DateTime startedUtc = DateTime.UtcNow;
+            string inputs = ComputeInputStamp(project, unit); // before compiling: later edits count as changes
             var result = RunDotnetCommand($"build \"{unit.CsprojPath}\" --configuration Release -t:Rebuild", project.RootPath, progress);
             output.AppendLine(result.stdout);
             if (!string.IsNullOrEmpty(result.stderr))
@@ -132,7 +133,7 @@ public static class ScriptCompiler
 
             // Saved after every assembly, so a later failure does not recompile the ones that succeeded.
             record.Units[unit.Name] = new UnitRecord(
-                ComputePlanStamp(unit), ComputeDependencyStamp(unit, record), ComputeApiStamp(project, unit, startedUtc));
+                ComputePlanStamp(unit), inputs, ComputeDependencyStamp(unit, record), ComputeApiStamp(project, unit, startedUtc));
             WriteBuildRecord(project, record);
         }
 
@@ -152,9 +153,10 @@ public static class ScriptCompiler
 
     /// <summary>What was recorded for one assembly the last time it compiled successfully.</summary>
     /// <param name="Plan">Its own build plan, see <see cref="ComputePlanStamp"/>.</param>
+    /// <param name="Inputs">The write times of its input files, see <see cref="ComputeInputStamp"/>.</param>
     /// <param name="Dependencies">The public API of the assemblies it was compiled against.</param>
     /// <param name="Api">Its own public API.</param>
-    private readonly record struct UnitRecord(string Plan, string Dependencies, string Api);
+    private readonly record struct UnitRecord(string Plan, string Inputs, string Dependencies, string Api);
 
     /// <summary>Contents of <c>buildplan.stamp</c>: one <see cref="UnitRecord"/> per compiled assembly.</summary>
     private sealed class BuildRecord
@@ -163,7 +165,7 @@ public static class ScriptCompiler
         public readonly Dictionary<string, UnitRecord> Units = new(StringComparer.OrdinalIgnoreCase);
     }
 
-    private const string BuildRecordHeader = "v3";
+    private const string BuildRecordHeader = "v4";
 
     /// <summary>
     /// Changes whenever the engine itself is rebuilt from different sources. A rebuilt engine of the
@@ -205,10 +207,10 @@ public static class ScriptCompiler
     {
         if (!File.Exists(unit.OutputDllPath))
             return "not compiled yet";
-        if (FindNewerInput(project, unit, File.GetLastWriteTimeUtc(unit.OutputDllPath)) is { } input)
-            return $"{Path.GetFileName(input)} changed";
         if (!record.Units.TryGetValue(unit.Name, out UnitRecord recorded))
             return "full compile";
+        if (recorded.Inputs != ComputeInputStamp(project, unit))
+            return "its source files changed";
         if (recorded.Plan != ComputePlanStamp(unit))
             return "its file list, references or defines changed";
         if (recorded.Dependencies != ComputeDependencyStamp(unit, record))
@@ -216,21 +218,24 @@ public static class ScriptCompiler
         return null;
     }
 
-    /// <summary>The first input of this unit's compilation modified after <paramref name="timeUtc"/>, or null.</summary>
-    private static string? FindNewerInput(Project project, CompilationUnit unit, DateTime timeUtc)
+    /// <summary>
+    /// Fingerprint of the write times of every file this unit is compiled from. They are compared with
+    /// the recorded ones, never with the DLL or the clock: files from an archive packed in another time
+    /// zone can be dated hours ahead, and would look newer than any DLL compiled until then.
+    /// </summary>
+    private static string ComputeInputStamp(Project project, CompilationUnit unit)
     {
-        // GetLastWriteTimeUtc returns a sentinel far in the past for missing files, so races where
-        // an input disappears mid-check simply don't count as newer.
-        bool IsNewer(string path) => File.GetLastWriteTimeUtc(path) > timeUtc;
+        var sb = new StringBuilder();
+        // A missing file yields a fixed date far in the past, so removing one changes the stamp too.
+        void Add(string path) => sb.Append(path).Append('|').Append(File.GetLastWriteTimeUtc(path).Ticks).Append('\n');
 
-        foreach (var script in unit.Scripts) if (IsNewer(script)) return script;
-        foreach (var plugin in unit.ManagedPluginPaths) if (IsNewer(plugin)) return plugin;
-        foreach (var asmref in unit.ReferenceFiles) if (IsNewer(asmref)) return asmref;
-        if (unit.Source != null && IsNewer(unit.Source.FilePath)) return unit.Source.FilePath;
-        string props = Path.Combine(project.RootPath, "Directory.Build.props"); // NuGet package edits
-        if (IsNewer(props)) return props;
-        string targets = Path.Combine(project.RootPath, "Directory.Build.targets"); // custom MSBuild hooks
-        return IsNewer(targets) ? targets : null;
+        foreach (var script in unit.Scripts.OrderBy(p => p, StringComparer.OrdinalIgnoreCase)) Add(script);
+        foreach (var plugin in unit.ManagedPluginPaths.OrderBy(p => p, StringComparer.OrdinalIgnoreCase)) Add(plugin);
+        foreach (var asmref in unit.ReferenceFiles.OrderBy(p => p, StringComparer.OrdinalIgnoreCase)) Add(asmref);
+        if (unit.Source != null) Add(unit.Source.FilePath);
+        Add(Path.Combine(project.RootPath, "Directory.Build.props")); // NuGet package edits
+        Add(Path.Combine(project.RootPath, "Directory.Build.targets")); // custom MSBuild hooks
+        return Hash(Encoding.UTF8.GetBytes(sb.ToString()));
     }
 
     internal static string GetPlanStampPath(Project project)
@@ -240,7 +245,7 @@ public static class ScriptCompiler
     /// Deterministic fingerprint of one unit's build plan: engine version plus its flags and full
     /// input paths (absolute, so a resolved package cache root like
     /// <c>PackageCache/com.xengine.spine@0.1.1</c> changes the stamp when the version changes).
-    /// Timestamps are deliberately excluded - in-place edits are caught by the write-time check.
+    /// Timestamps are deliberately excluded - in-place edits are caught by <see cref="ComputeInputStamp"/>.
     /// </summary>
     private static string ComputePlanStamp(CompilationUnit unit)
     {
@@ -304,8 +309,8 @@ public static class ScriptCompiler
             for (int i = 1; i < lines.Length; i++)
             {
                 string[] fields = lines[i].Split('|');
-                if (fields.Length == 4)
-                    record.Units[fields[0]] = new UnitRecord(fields[1], fields[2], fields[3]);
+                if (fields.Length == 5)
+                    record.Units[fields[0]] = new UnitRecord(fields[1], fields[2], fields[3], fields[4]);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -320,7 +325,7 @@ public static class ScriptCompiler
         var sb = new StringBuilder();
         sb.Append(BuildRecordHeader).Append('|').Append(record.EngineId).Append('\n');
         foreach (var (name, unit) in record.Units.OrderBy(u => u.Key, StringComparer.OrdinalIgnoreCase))
-            sb.Append(name).Append('|').Append(unit.Plan).Append('|').Append(unit.Dependencies).Append('|').Append(unit.Api).Append('\n');
+            sb.Append(name).Append('|').Append(unit.Plan).Append('|').Append(unit.Inputs).Append('|').Append(unit.Dependencies).Append('|').Append(unit.Api).Append('\n');
         try
         {
             Directory.CreateDirectory(project.ScriptAssemblyPath);

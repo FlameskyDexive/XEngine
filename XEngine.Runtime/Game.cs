@@ -269,17 +269,8 @@ public abstract class Game
 
         Window.Resize += (size) =>
         {
-            // Paper's resolution is resynced from PreparePaperFrame each render frame.
+            // Paper's resolution and projection are resynced each render frame.
             Resize(size.X, size.Y);
-        };
-
-        Window.FramebufferResize += (size) =>
-        {
-            // Android can report its first surface size before Window.Load initializes Paper.
-            // The Load callback reads the current framebuffer dimensions, so the early event
-            // only needs to be retained by Window until the renderer exists.
-            if (_paperRenderer != null)
-                _paperRenderer.UpdateProjection(size.X, size.Y);
         };
 
         Window.Closing += () =>
@@ -355,6 +346,10 @@ public abstract class Game
             // Sync Paper's logical resolution + DPI to the window each frame.
             using var guiTiming = s_guiMarker.Auto();
             PreparePaperFrame();
+            // Same source as the layout above, and fixed for the whole frame. Resize events are not enough: Windows can
+            // report the outer window size while the window is being created and correct it without another event.
+            var framebufferSize = Window.InternalWindow.FramebufferSize;
+            _paperRenderer.UpdateProjection(framebufferSize.X, framebufferSize.Y);
             _paperRenderer.SetRenderTarget(null);
             _paper.BeginFrame(delta, -1f); // negative = keep DisplayFramebufferScale set by PreparePaperFrame
 
