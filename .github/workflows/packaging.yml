@@ -10,7 +10,7 @@
 #   workflow_dispatch            -> `targets` (comma list or "all") and `upload`
 #   schedule                     -> every available platform, on the public repository only
 # Reports are always uploaded as artifacts; player packages only when `upload` is true or on the
-# schedule, and then kept for one day (private-repo artifact storage is small).
+# schedule, and then kept for one day (artifact storage is limited).
 
 name: Packaging
 
@@ -86,17 +86,10 @@ jobs:
             echo "::notice::The schedule runs on FlameskyDexive/XEngine only; nothing to build here."
             exit 0
           fi
-          RESULT="$(python3 Tools/PlatformPackaging/plan_targets.py --event "$EVENT" --targets "$TARGETS" --upload "$UPLOAD" --repository "$REPOSITORY")"
-          python3 -c '
-          import json, os, sys
-          result = json.loads(sys.argv[1])
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              for name in ("matrix", "keys", "upload"):
-                  output.write(f"{name}={result[name]}\n")
-          for note in result.get("notes", []):
-              print(f"::notice::{note}")
-          ' "$RESULT"
-          echo "keys: $(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["keys"])' "$RESULT")"
+          # plan_targets.py writes matrix / keys / upload to $GITHUB_OUTPUT itself; the matrix has to be
+          # JSON there (the package job reads it back with fromJson), which a Python repr of the list is not.
+          python3 Tools/PlatformPackaging/plan_targets.py --event "$EVENT" --targets "$TARGETS" --upload "$UPLOAD" \
+            --repository "$REPOSITORY" --github-output "$GITHUB_OUTPUT" > /dev/null
 
   package:
     needs: plan
@@ -114,18 +107,11 @@ jobs:
         with:
           submodules: false
 
-      # Workloads are installed before the editor build, like the mini-game workflow: installing a
-      # workload can pull a newer SDK feature band, and the editor should be built with the SDK it
-      # ends up using.
-      - name: Set up Web toolchain (wasm-tools workload)
-        if: matrix.toolchain == 'wasm'
-        run: dotnet workload install wasm-tools
-
-      - name: Set up iOS toolchain (ios workload)
-        if: matrix.toolchain == 'ios'
-        run: dotnet workload install ios
-
+      # The action installs the SDK, then the platform's .NET workload (wasm-tools for Web, ios for
+      # iOS), then builds the editor, so the editor is built with the SDK the workload ends up on.
       - uses: ./.github/actions/setup-editor
+        with:
+          workloads: ${{ matrix.workload }}
 
       - uses: actions/setup-python@v5
         with:

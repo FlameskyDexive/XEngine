@@ -26,8 +26,9 @@ Pillow (`pip install pillow`).
 | `verify_platform_package.py` | Checks that the artifacts the platform must produce exist. |
 | `capture_player.py` | Runs a desktop player headlessly and measures the frames it writes. |
 | `summarize.py` | One table over all reports; writes `$GITHUB_STEP_SUMMARY` inside Actions. |
-| `plan_targets.py` | The workflow's matrix: which platform keys exist, which are available, the cheap subset for push/PR runs. |
+| `plan_targets.py` | The workflow's matrix: which platform keys exist, which are available, the cheap subset for push/PR runs; `--github-output` writes `matrix` / `keys` / `upload` for the next jobs. |
 | `toolchain_report.py` | Reads the editor's `--install-platform-tools` output: checks `success`, writes `toolchain-report-<key>.json`, exports the SDK / JDK / hdc paths for later steps. |
+| `test_plan_targets.py` | Self-test of the matrix and of its `$GITHUB_OUTPUT` handoff: `py Tools/PlatformPackaging/test_plan_targets.py`. |
 
 Outputs land in `Build/PlatformPackaging/<key>/` (`player/`, `package-report.json`,
 `package-report.log`, optionally `<project>-<key>.zip`, `capture/`), where `<key>` is the
@@ -119,16 +120,16 @@ without a successful report.
 
 `.github/workflows/packaging.yml` (name `Packaging`) runs these scripts per platform. Each job
 checks out, calls the composite `.github/actions/setup-editor` (the .NET SDK pinned by
-`global.json`, a Release build of `XEngine.Editor`, `XENGINE_EDITOR_DLL` exported), builds with
-`build_player.py`, verifies, on desktop also captures, on the mini-game keys also runs the
-exported runtime through the Node.js smoke test in `Tools/MiniGameSmokeTest`, and installs the
-platform toolchain first where one is needed:
+`global.json`, the platform's .NET workloads, a Release build of `XEngine.Editor`,
+`XENGINE_EDITOR_DLL` exported), builds with `build_player.py`, verifies, on desktop also captures,
+on the mini-game keys also runs the exported runtime through the Node.js smoke test in
+`Tools/MiniGameSmokeTest`, and installs the platform toolchain before the build where one is needed:
 
-| Key | Toolchain step before the build |
+| Key | Toolchain before the build |
 |---|---|
-| `web`, `wechat`, `douyin` | `wasm-tools` workload (Web only); Node 22 |
+| `web`, `wechat`, `douyin` | `wasm-tools` workload (Web only, installed by the setup action); Node 22 |
 | `android`, `android-aab` | `XEngine.Editor --install-platform-tools android --accept-sdk-licenses` into the managed SDK root, cached by the manifest hash; `apksigner verify` on the APK |
-| `ios` | `dotnet workload install ios`; `--install-platform-tools ios` locates the runner's Xcode |
+| `ios` | `ios` workload (installed by the setup action); `--install-platform-tools ios` locates the runner's Xcode |
 | `harmonyos` | `--install-platform-tools harmonyos --harmonyos-skip-bundle`: the official OpenHarmony SDK only, no player package (the SDK Bundle that HarmonyOS builds need is not hosted) — the job writes a toolchain report instead |
 
 | Event | Platforms | Packages uploaded |

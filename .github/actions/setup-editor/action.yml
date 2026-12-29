@@ -1,14 +1,20 @@
 name: Set up XEngine editor
 description: >-
-  Installs the .NET SDK pinned by the repository's global.json and builds XEngine.Editor in
-  Release. Exposes XENGINE_EDITOR_DLL so every packaging step drives exactly this build instead
-  of whatever an editor lookup would find first.
+  Installs the .NET SDK pinned by the repository's global.json, optionally the .NET workloads a
+  platform needs, and builds XEngine.Editor in Release. Exposes XENGINE_EDITOR_DLL so every
+  packaging step drives exactly this build instead of whatever an editor lookup would find first.
 
 inputs:
   configuration:
     description: Build configuration of the editor
     required: false
     default: Release
+  workloads:
+    description: >-
+      Space-separated .NET workloads to install (for example "wasm-tools" or "ios") after the SDK
+      and before the editor build. Empty installs nothing.
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -17,6 +23,13 @@ runs:
       uses: actions/setup-dotnet@v4
       with:
         global-json-file: global.json
+
+    # After setup-dotnet so the workload lands on the SDK the editor is built with: installing a
+    # workload can pull a newer SDK feature band, and the editor should be built with what remains.
+    - name: Install workloads (${{ inputs.workloads }})
+      if: inputs.workloads != ''
+      shell: bash
+      run: dotnet workload install ${{ inputs.workloads }}
 
     - name: Cache NuGet packages
       uses: actions/cache@v4

@@ -3,15 +3,19 @@
 Turn the packaging workflow's event and inputs into its build matrix.
 
 TARGETS below is the single source of truth for the workflow: which platform keys exist, which
-of them the workflow can run today, the runner, the build profile, the job timeout, the extra
-toolchain a step must install, and whether the player is run for a capture. The `plan` job prints
-this script's JSON and the matrix consumes it; "all" means every available key.
+of them the workflow can run today, the runner, the .NET workload the setup action installs, the
+build profile, the job timeout, the extra toolchain a step must install, and whether the player is
+run for a capture. The `plan` job prints this script's JSON and the matrix consumes it; "all" means
+every available key.
 
 Usage:
   python Tools/PlatformPackaging/plan_targets.py --event workflow_dispatch --targets all --upload true
   python Tools/PlatformPackaging/plan_targets.py --event push
+  python Tools/PlatformPackaging/plan_targets.py --event push --github-output "$GITHUB_OUTPUT"
 
 Output (stdout, JSON): {"matrix": [...], "keys": "a,b", "upload": "true"|"false", "event": ...}
+With --github-output the same matrix / keys / upload are appended to that file as workflow outputs;
+the matrix is JSON there because the package job reads it back with fromJson().
 Exit 1 with a plain reason when a requested key is unknown or not available yet.
 """
 
@@ -21,26 +25,27 @@ import argparse
 import json
 import sys
 
-# Push and pull_request runs only build the cheap subset: private-repo minutes are metered and
-# macOS counts ten times. Everything else runs on workflow_dispatch or the public repo's schedule.
+# Push and pull_request runs only build the cheap subset: runner minutes are metered on some
+# repositories and macOS counts ten times. Everything else runs on workflow_dispatch or the
+# schedule of a repository whose runners are free.
 CHEAP_SUBSET = ("desktop-linux", "desktop-windows", "web")
 PUBLIC_REPO = "FlameskyDexive/XEngine"
 
 TARGETS: dict[str, dict[str, object]] = {
-    "desktop-windows": {"runner": "windows-latest", "profile": "Windows", "timeout": 45, "toolchain": "", "output_mode": "", "smoke_target": "", "capture": True, "available": True},
-    "desktop-linux": {"runner": "ubuntu-latest", "profile": "Linux", "timeout": 45, "toolchain": "", "output_mode": "", "smoke_target": "", "capture": True, "available": True},
-    "desktop-macos": {"runner": "macos-latest", "profile": "macOS", "timeout": 60, "toolchain": "", "output_mode": "", "smoke_target": "", "capture": True, "available": True},
-    "web": {"runner": "ubuntu-latest", "profile": "Web", "timeout": 60, "toolchain": "wasm", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
+    "desktop-windows": {"workload": "", "runner": "windows-latest", "profile": "Windows", "timeout": 45, "toolchain": "", "output_mode": "", "smoke_target": "", "capture": True, "available": True},
+    "desktop-linux": {"workload": "", "runner": "ubuntu-latest", "profile": "Linux", "timeout": 45, "toolchain": "", "output_mode": "", "smoke_target": "", "capture": True, "available": True},
+    "desktop-macos": {"workload": "", "runner": "macos-latest", "profile": "macOS", "timeout": 60, "toolchain": "", "output_mode": "", "smoke_target": "", "capture": True, "available": True},
+    "web": {"workload": "wasm-tools", "runner": "ubuntu-latest", "profile": "Web", "timeout": 60, "toolchain": "wasm", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
     # Mini-game exports need no wasm publish. smoke_target is the sub-target the Node.js smoke test
     # of Tools/MiniGameSmokeTest runs against the exported runtime.
-    "wechat": {"runner": "ubuntu-latest", "profile": "WeChat", "timeout": 45, "toolchain": "node", "output_mode": "export", "smoke_target": "wechat", "capture": False, "available": True},
-    "douyin": {"runner": "ubuntu-latest", "profile": "Douyin", "timeout": 45, "toolchain": "node", "output_mode": "export", "smoke_target": "douyin", "capture": False, "available": True},
+    "wechat": {"workload": "", "runner": "ubuntu-latest", "profile": "WeChat", "timeout": 45, "toolchain": "node", "output_mode": "export", "smoke_target": "wechat", "capture": False, "available": True},
+    "douyin": {"workload": "", "runner": "ubuntu-latest", "profile": "Douyin", "timeout": 45, "toolchain": "node", "output_mode": "export", "smoke_target": "douyin", "capture": False, "available": True},
     # Android: the toolchain is installed by the job itself (sdkmanager with --accept-sdk-licenses);
     # an empty profile means the key only stages a toolchain and writes a toolchain report.
-    "android": {"runner": "windows-latest", "profile": "Android", "timeout": 90, "toolchain": "android", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
-    "android-aab": {"runner": "windows-latest", "profile": "Android-Aab", "timeout": 90, "toolchain": "android", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
-    "ios": {"runner": "macos-latest", "profile": "iOSSimulator", "timeout": 90, "toolchain": "ios", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
-    "harmonyos": {"runner": "windows-latest", "profile": "", "timeout": 90, "toolchain": "harmonyos", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
+    "android": {"workload": "", "runner": "windows-latest", "profile": "Android", "timeout": 90, "toolchain": "android", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
+    "android-aab": {"workload": "", "runner": "windows-latest", "profile": "Android-Aab", "timeout": 90, "toolchain": "android", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
+    "ios": {"workload": "ios", "runner": "macos-latest", "profile": "iOSSimulator", "timeout": 90, "toolchain": "ios", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
+    "harmonyos": {"workload": "", "runner": "windows-latest", "profile": "", "timeout": 90, "toolchain": "harmonyos", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
 }
 
 
@@ -58,6 +63,7 @@ def resolve(event: str, targets: str, upload: bool, repository: str) -> dict[str
     notes: list[str] = []
     if event in ("push", "pull_request"):
         keys = [key for key in CHEAP_SUBSET if key in available]
+        upload = False  # these events have no `upload` input; player packages stay on the runner
         notes.append(f"{event}: cheap subset only")
     elif event == "schedule":
         keys = list(available)
@@ -90,8 +96,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--targets", default="all", help="workflow_dispatch targets input")
     parser.add_argument("--upload", default="false", help="workflow_dispatch upload input ('true'/'false')")
     parser.add_argument("--repository", default="", help="github.repository (only the schedule rule looks at it)")
+    parser.add_argument("--github-output", default=None, metavar="FILE",
+                        help="also append matrix / keys / upload to $GITHUB_OUTPUT; the matrix is written as JSON "
+                             "because the workflow reads it back with fromJson()")
     args = parser.parse_args(argv)
     result = resolve(args.event, args.targets, args.upload.strip().lower() == "true", args.repository)
+    if args.github_output:
+        with open(args.github_output, "a", encoding="utf-8") as output:
+            output.write("matrix=" + json.dumps(result["matrix"], separators=(",", ":")) + "\n")
+            output.write(f"keys={result['keys']}\n")
+            output.write(f"upload={result['upload']}\n")
+    for note in result["notes"]:
+        print(f"::notice::{note}", file=sys.stderr)
     json.dump(result, sys.stdout)
     print()
     return 0
