@@ -52,6 +52,42 @@ using (var paint = new Material())
     Console.WriteLine("Streamed bounds and rigid GI proxy checks passed.");
 }
 
+// Automatic scene synchronization must coalesce streamed geometry changes while preserving
+// the first usable ray scene. A mesh-only swap may not change scene structure or transforms.
+using (var district = new Scene())
+using (var wall = Mesh.CreateSphere(1, 6, 8))
+using (var trim = Mesh.CreateSphere(2, 6, 8))
+using (var finish = new Material())
+{
+    var view = new GameObject("GI camera");
+    district.Add(view);
+    var camera = view.AddComponent<Camera>();
+    camera.ProjectionMatrix = Float4x4.Identity;
+    district.Enable();
+    int CollectGi() => SurfaceCacheGeometrySynchronizer.SyncSceneIfNeeded(district, camera, [], []);
+    SurfaceCacheGeometrySynchronizer.DeferUpdates(null!, true);
+    SurfaceCacheGeometrySynchronizer.DeferUpdates(district, true);
+    Check(CollectGi() == 0, "An empty scene acquired geometry.");
+    var facade = new GameObject("Facade");
+    district.Add(facade);
+    var rigid = facade.AddComponent<MeshRenderer>();
+    rigid.Materials.Add(finish);
+    rigid.Mesh = wall;
+    Check(CollectGi() == 1, "Deferral blocked the initial ray scene.");
+    rigid.Enabled = false;
+    Check(CollectGi() == 1, "A partial batch replaced cached ray geometry.");
+    rigid.Enabled = true;
+    SurfaceCacheGeometrySynchronizer.SetRigidProxy(trim, []);
+    rigid.Mesh = trim;
+    SurfaceCacheGeometrySynchronizer.DeferUpdates(district, false);
+    Check(CollectGi() == 0, "Resuming did not force a mesh-only refresh.");
+    rigid.Mesh = wall;
+    Check(CollectGi() == 1, "Automatic collection did not resume.");
+    facade.Dispose();
+    Check(CollectGi() == 0, "Resuming left stale ray geometry.");
+    Console.WriteLine("Deferred GI scene synchronization passed.");
+}
+
 using var scene = new Scene();
 using var mesh = Mesh.CreateSphere(1f, 28, 36);
 using var material = new Material();

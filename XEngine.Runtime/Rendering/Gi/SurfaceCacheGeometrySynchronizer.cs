@@ -91,9 +91,31 @@ public static class SurfaceCacheGeometrySynchronizer
         public ulong LastSyncedGiLodFingerprint;
         public bool HasUntrackedSkinned;
         public bool HasSyncedOnce;
+        public bool UpdatesDeferred;
     }
 
     private static readonly ConditionalWeakTable<Scene, SyncSceneState> s_sceneState = new();
+
+    /// <summary>
+    /// Temporarily reuse this scene's last nonempty ray geometry across cameras while streaming
+    /// a batch of meshes. Lighting still updates and an empty scene can still collect its first
+    /// geometry. Call on the scene thread. Pair true with false when the batch ends or is cancelled.
+    /// Resuming forces the next automatic collection even if only mesh references changed.
+    /// Explicit calls to <see cref="Sync"/> still take effect immediately.
+    /// </summary>
+    public static void DeferUpdates(Scene scene, bool defer)
+    {
+        if (scene == null) return;
+        if (defer)
+        {
+            s_sceneState.GetOrCreateValue(scene).UpdatesDeferred = true;
+        }
+        else if (s_sceneState.TryGetValue(scene, out var state) && state.UpdatesDeferred)
+        {
+            state.UpdatesDeferred = false;
+            state.HasSyncedOnce = false;
+        }
+    }
 
     /// <summary>Telemetry for last sync: number of alpha-cutout and LOD-managed renderers synced.</summary>
     public static int LastSyncedCutoutRenderers { get; private set; }
@@ -115,6 +137,9 @@ public static class SurfaceCacheGeometrySynchronizer
 
         SurfaceCacheRayScene rayScene = scene.GetOrCreateSurfaceCacheRayScene();
         SyncSceneState state = s_sceneState.GetOrCreateValue(scene);
+        if (state.UpdatesDeferred && state.HasSyncedOnce && rayScene.InstanceCount > 0)
+            return rayScene.InstanceCount;
+
         ulong giLodFingerprint = LodGroupRegistry.ComputeGiLodFingerprint(scene);
         long renderStateVersion = scene.RenderStateVersion;
         long materialMutationVersion = Material.SurfaceCacheMaterialMutationVersion;
