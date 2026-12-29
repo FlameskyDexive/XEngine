@@ -162,9 +162,14 @@ def checks_for(target: Target, report: dict[str, Any], output: Path) -> list[Che
             apks = find(output, "**/*.apk")
             result.append(require("APK", apks, output))
             for apk in apks:
-                result.append(check_zip_entries(f"{apk.name} structure", apk, ("AndroidManifest.xml", "classes.dex")))
+                # arm64-v8a is the ABI the reference profiles build; the .so entries are the runtime + native libs.
+                required = ["AndroidManifest.xml", "classes.dex", "lib/arm64-v8a/"]
+                result.append(check_zip_entries(f"{apk.name} structure", apk, tuple(required)))
         elif target.android_output == 2:
-            result.append(require("AAB", find(output, "**/*.aab"), output))
+            aabs = find(output, "**/*.aab")
+            result.append(require("AAB", aabs, output))
+            for aab in aabs:
+                result.append(check_zip_entries(f"{aab.name} structure", aab, ("base/manifest/AndroidManifest.xml", "base/dex/classes.dex")))
         else:
             result.append(require("Gradle project", find(output, "**/build.gradle*"), output))
     elif target.pipeline == "xengine.ios":

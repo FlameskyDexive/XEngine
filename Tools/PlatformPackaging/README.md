@@ -27,6 +27,7 @@ Pillow (`pip install pillow`).
 | `capture_player.py` | Runs a desktop player headlessly and measures the frames it writes. |
 | `summarize.py` | One table over all reports; writes `$GITHUB_STEP_SUMMARY` inside Actions. |
 | `plan_targets.py` | The workflow's matrix: which platform keys exist, which are available, the cheap subset for push/PR runs. |
+| `toolchain_report.py` | Reads the editor's `--install-platform-tools` output: checks `success`, writes `toolchain-report-<key>.json`, exports the SDK / JDK / hdc paths for later steps. |
 
 Outputs land in `Build/PlatformPackaging/<key>/` (`player/`, `package-report.json`,
 `package-report.log`, optionally `<project>-<key>.zip`, `capture/`), where `<key>` is the
@@ -75,6 +76,7 @@ ran. The script logs `[ReferenceGame] READY objects=3` once it has spawned every
 | `command`, `exitCode`, `timedOut`, `durationSeconds` | The editor invocation and how it ended |
 | `logTail` | Last 8 KB of the editor's progress stream (`package-report.log` has all of it) |
 | `engineLog` | `<project>/Logs/Editor.log` of the run: `lineCount`, `errorCount`, first 20 error lines — the reason behind a failed build is here, not in the progress stream |
+| `editorMessages` | The editor's base64 build-status records from stdout, decoded: `recordCount`, `errorCount`, and `lastError` — the pipeline's own failure message (which project file failed to compile, which tool was missing); on a non-zero exit its first line is appended to `error` |
 | `player` | `executableHint`, `fileCount`, `totalBytes`, `topLevel`, `largestFiles` |
 | `archive` | With `--zip`: `name`, `bytes`, `sha256` |
 | `editor`, `editorWrittenUtc` | Which editor build ran, and when it was written |
@@ -118,8 +120,16 @@ without a successful report.
 `.github/workflows/packaging.yml` (name `Packaging`) runs these scripts per platform. Each job
 checks out, calls the composite `.github/actions/setup-editor` (the .NET SDK pinned by
 `global.json`, a Release build of `XEngine.Editor`, `XENGINE_EDITOR_DLL` exported), builds with
-`build_player.py`, verifies, on desktop also captures, and on the mini-game keys also runs the
-exported runtime through the Node.js smoke test in `Tools/MiniGameSmokeTest`.
+`build_player.py`, verifies, on desktop also captures, on the mini-game keys also runs the
+exported runtime through the Node.js smoke test in `Tools/MiniGameSmokeTest`, and installs the
+platform toolchain first where one is needed:
+
+| Key | Toolchain step before the build |
+|---|---|
+| `web`, `wechat`, `douyin` | `wasm-tools` workload (Web only); Node 22 |
+| `android`, `android-aab` | `XEngine.Editor --install-platform-tools android --accept-sdk-licenses` into the managed SDK root, cached by the manifest hash; `apksigner verify` on the APK |
+| `ios` | `dotnet workload install ios`; `--install-platform-tools ios` locates the runner's Xcode |
+| `harmonyos` | `--install-platform-tools harmonyos --harmonyos-skip-bundle`: the official OpenHarmony SDK only, no player package (the SDK Bundle that HarmonyOS builds need is not hosted) — the job writes a toolchain report instead |
 
 | Event | Platforms | Packages uploaded |
 |---|---|---|
@@ -127,10 +137,11 @@ exported runtime through the Node.js smoke test in `Tools/MiniGameSmokeTest`.
 | `workflow_dispatch` with `targets` (comma list or `all`) and `upload` | the requested ones | when `upload` is true |
 | `schedule` (daily) | every available platform, on the public repository only | yes, kept one day |
 
-`plan_targets.py` decides the matrix and fails the run when a key is unknown or not available
-yet; `android`, `ios` and `harmonyos` are listed there and become available one node at a time.
+`plan_targets.py` decides the matrix and fails the run when a key is unknown or not available.
 Reports are always uploaded as `package-report-<key>` artifacts and merged by the `summary` job,
-which writes the table to the job summary and fails when an expected platform is missing.
+which writes the table to the job summary and fails when an expected platform is missing;
+`toolchain_report.py` turns the editor's install output into a `toolchain-report-<key>.json` the
+summary shows for keys without a package.
 
 The desktop capture is informational in the workflow: hosted runners have no GPU, so a player
 that cannot open a graphics device there fails the capture step without failing the job; the
@@ -138,6 +149,7 @@ that cannot open a graphics device there fails the capture step without failing 
 
 ## Not covered yet
 
-- The `android`, `ios` and `harmonyos` jobs (the matrix entries exist, the toolchain steps do not).
+- HarmonyOS player packages: the SDK Bundle is not hosted, so the `harmonyos` key stops at the
+  official SDK.
 - Signing beyond debug / simulator builds.
 - Release packages of the editor itself (the `Release` workflow).

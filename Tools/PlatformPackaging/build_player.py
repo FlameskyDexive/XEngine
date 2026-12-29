@@ -19,6 +19,7 @@ Build/Editor, then the lookup the mini-game smoke test uses.
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import hashlib
 import importlib.util
@@ -147,6 +148,31 @@ def summarize_engine_log(path: Path) -> dict[str, Any] | None:
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     errors = [line for line in lines if " [error] " in line.lower()]
     return {"path": str(path), "lineCount": len(lines), "errorCount": len(errors), "errors": errors[:ENGINE_LOG_ERRORS]}
+
+
+# In --buildmode the editor also prints its build-status records to stdout as base64 Echo JSON;
+# the last error record carries the pipeline's own failure message.
+_RECORD_LINE = re.compile(r"^ew0K[A-Za-z0-9+/=]*\s*$")
+
+
+def decode_progress_records(log_text: str) -> list[tuple[int, str]]:
+    """(severity, message) of every base64 build-status record in the editor's stdout.
+
+    Severity follows LogSeverity: 0 verbose … 2 warning, 8 error (Echo writes integers with a type suffix)."""
+    records: list[tuple[int, str]] = []
+    for line in log_text.splitlines():
+        line = line.strip()
+        if not _RECORD_LINE.match(line):
+            continue
+        try:
+            text = _NUMERIC_SUFFIX.sub(r"\1", base64.b64decode(line + "=" * (-len(line) % 4)).decode("utf-8", errors="replace"))
+            record = json.loads(text)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        message = record.get("Message")
+        if isinstance(message, str):
+            records.append((int(record.get("Severity") or 0), message))
+    return records
 
 
 def inventory(output: Path, project_name: str) -> dict[str, Any]:
@@ -312,11 +338,20 @@ def main(argv: list[str] | None = None) -> int:
         report["error"] = f"cannot start the editor: {error}"
         return finish()
     report.update(run)
+    log_text = args.log.read_text(encoding="utf-8", errors="replace") if args.log.is_file() else ""
+    records = decode_progress_records(log_text)
+    editor_errors = [message for severity, message in records if severity >= 8]
+    report["editorMessages"] = {
+        "recordCount": len(records),
+        "errorCount": len(editor_errors),
+        "lastError": editor_errors[-1][:ENGINE_LOG_ERRORS * 100] if editor_errors else None,
+    }
     report["engineLog"] = summarize_engine_log(args.project / "Logs" / "Editor.log")
     if run["timedOut"]:
         report["error"] = f"build timed out after {args.timeout}s"
     elif run["exitCode"] != 0:
-        report["error"] = f"editor exited with code {run['exitCode']}"
+        reason = editor_errors[-1].strip().splitlines()[0] if editor_errors else ""
+        report["error"] = f"editor exited with code {run['exitCode']}" + (f": {reason[:300]}" if reason else "")
     if report["error"]:
         return finish()
 

@@ -35,10 +35,12 @@ TARGETS: dict[str, dict[str, object]] = {
     # of Tools/MiniGameSmokeTest runs against the exported runtime.
     "wechat": {"runner": "ubuntu-latest", "profile": "WeChat", "timeout": 45, "toolchain": "node", "output_mode": "export", "smoke_target": "wechat", "capture": False, "available": True},
     "douyin": {"runner": "ubuntu-latest", "profile": "Douyin", "timeout": 45, "toolchain": "node", "output_mode": "export", "smoke_target": "douyin", "capture": False, "available": True},
-    # Planned; each becomes available with its own workflow node.
-    "android": {"runner": "windows-latest", "profile": "Android", "timeout": 90, "toolchain": "android", "output_mode": "", "smoke_target": "", "capture": False, "available": False},
-    "ios": {"runner": "macos-latest", "profile": "iOSSimulator", "timeout": 90, "toolchain": "ios", "output_mode": "", "smoke_target": "", "capture": False, "available": False},
-    "harmonyos": {"runner": "windows-latest", "profile": "HarmonyOS", "timeout": 90, "toolchain": "harmonyos", "output_mode": "", "smoke_target": "", "capture": False, "available": False},
+    # Android: the toolchain is installed by the job itself (sdkmanager with --accept-sdk-licenses);
+    # an empty profile means the key only stages a toolchain and writes a toolchain report.
+    "android": {"runner": "windows-latest", "profile": "Android", "timeout": 90, "toolchain": "android", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
+    "android-aab": {"runner": "windows-latest", "profile": "Android-Aab", "timeout": 90, "toolchain": "android", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
+    "ios": {"runner": "macos-latest", "profile": "iOSSimulator", "timeout": 90, "toolchain": "ios", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
+    "harmonyos": {"runner": "windows-latest", "profile": "", "timeout": 90, "toolchain": "harmonyos", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
 }
 
 

@@ -68,6 +68,21 @@ def collect(reports_dir: Path) -> dict[str, dict[str, Any]]:
                 except ValueError:
                     pass
                 break
+    # Keys that only stage a toolchain (no player package yet) report through toolchain-report-<key>.json.
+    for path in sorted(reports_dir.rglob("toolchain-report-*.json")):
+        key = path.stem[len("toolchain-report-"):]
+        if key in found:
+            continue
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            found[key] = {"key": key, "_path": str(path), "success": False, "error": f"unreadable toolchain report: {error}"}
+            continue
+        report["key"] = key
+        report["_path"] = str(path)
+        report["_toolchain"] = True
+        report.setdefault("target", {"pipeline": f"xengine.{report.get('platform') or key}", "profileName": "toolchain"})
+        found[key] = report
     return found
 
 

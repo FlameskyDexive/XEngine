@@ -114,11 +114,16 @@ jobs:
         with:
           submodules: false
 
-      # Before the editor build, like the mini-game workflow: installing a workload can pull a
-      # newer SDK feature band, and the editor should be built with the SDK it ends up using.
+      # Workloads are installed before the editor build, like the mini-game workflow: installing a
+      # workload can pull a newer SDK feature band, and the editor should be built with the SDK it
+      # ends up using.
       - name: Set up Web toolchain (wasm-tools workload)
         if: matrix.toolchain == 'wasm'
         run: dotnet workload install wasm-tools
+
+      - name: Set up iOS toolchain (ios workload)
+        if: matrix.toolchain == 'ios'
+        run: dotnet workload install ios
 
       - uses: ./.github/actions/setup-editor
 
@@ -135,8 +140,61 @@ jobs:
         with:
           node-version: '22'
 
+      # The Android SDK is a few GB of vendor downloads. The manifest hash keys the cache; the
+      # install step still runs every time so EditorSettings point at the restored root.
+      - name: Cache Android toolchain
+        if: matrix.toolchain == 'android'
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/XEngine/PlatformSDKs
+          key: android-toolchain-${{ runner.os }}-${{ hashFiles('Packages/com.xengine.platform.android/toolchain.json') }}
+
+      # --accept-sdk-licenses is the project's explicit consent to the Google Android SDK licenses
+      # (developer.android.com/studio/terms), given by the repository owner for this workflow.
+      - name: Install Android toolchain
+        id: toolchain_android
+        if: matrix.toolchain == 'android'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet "$XENGINE_EDITOR_DLL" --install-platform-tools android --accept-sdk-licenses \
+            --project Tools/PlatformPackaging/ReferenceGame > "$RUNNER_TEMP/toolchain.log" 2>&1
+          python Tools/PlatformPackaging/toolchain_report.py \
+            --input "$RUNNER_TEMP/toolchain.log" --key "$KEY" \
+            --output "$RUNNER_TEMP/toolchain-report-$KEY.json" --github-output "$GITHUB_OUTPUT"
+
+      - name: Locate Xcode (iOS preflight)
+        id: toolchain_ios
+        if: matrix.toolchain == 'ios'
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          dotnet "$XENGINE_EDITOR_DLL" --install-platform-tools ios > "$RUNNER_TEMP/toolchain.log" 2>&1
+          python Tools/PlatformPackaging/toolchain_report.py \
+            --input "$RUNNER_TEMP/toolchain.log" --key "$KEY" \
+            --output "$RUNNER_TEMP/toolchain-report-$KEY.json"
+
+      # The SDK Bundle that HarmonyOS builds need is not hosted yet, so this key only stages the
+      # official OpenHarmony SDK (toolchain + hdc) and stops there.
+      - name: Install OpenHarmony SDK (no SDK Bundle)
+        id: toolchain_harmonyos
+        if: matrix.toolchain == 'harmonyos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet "$XENGINE_EDITOR_DLL" --install-platform-tools harmonyos --harmonyos-skip-bundle \
+            --project Tools/PlatformPackaging/ReferenceGame > "$RUNNER_TEMP/toolchain.log" 2>&1
+          python Tools/PlatformPackaging/toolchain_report.py \
+            --input "$RUNNER_TEMP/toolchain.log" --key "$KEY" \
+            --output "$RUNNER_TEMP/toolchain-report-$KEY.json" --github-output "$GITHUB_OUTPUT"
+          HDC="$(python -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["hdc"] or "")' "$RUNNER_TEMP/toolchain-report-$KEY.json")"
+          test -n "$HDC"
+          "$HDC" version
+
       # output_mode is empty for most platforms; the mini-game keys export instead of publishing.
       - name: Build player package (${{ matrix.key }})
+        if: matrix.profile != ''
         id: build
         shell: bash
         env:
@@ -148,11 +206,25 @@ jobs:
           FLAGS=""
           if [ "$UPLOAD" = "true" ]; then FLAGS="--zip"; fi
           if [ -n "$OUTPUT_MODE" ]; then FLAGS="$FLAGS --output-mode $OUTPUT_MODE"; fi
-          python Tools/PlatformPackaging/build_player.py --build-profile "$PROFILE" $FLAGS
+          python Tools/PlatformPackaging/build_player.py --build-profile "$PROFILE" \
+            --output "$OUT/player" --report "$OUT/package-report.json" $FLAGS
 
       - name: Verify package
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.profile != '' }}
         run: python Tools/PlatformPackaging/verify_platform_package.py "$OUT/package-report.json"
+
+      - name: Verify APK signature (apksigner)
+        if: ${{ !cancelled() && matrix.profile == 'Android' && steps.build.outcome == 'success' }}
+        shell: bash
+        env:
+          SDK_ROOT: ${{ steps.toolchain_android.outputs.sdk_root }}
+          JDK_ROOT: ${{ steps.toolchain_android.outputs.jdk_root }}
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(ls "$SDK_ROOT"/build-tools/*/apksigner.bat | head -n 1)"
+          APK="$(find "$OUT/player" -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          JAVA_HOME="$JDK_ROOT" "$APKSIGNER" verify --verbose --print-certs "$APK"
 
       # The exported mini-game runtime is exercised in Node.js by the mini-game smoke test
       # (it exports its own copy; on CI only the Release editor exists, which is what it picks up).
@@ -184,6 +256,7 @@ jobs:
           copy() { if [ -f "$1" ]; then cp "$1" "$STAGE/$2"; fi; }
           copy "$OUT/package-report.json"      "package-report-$KEY.json"
           copy "$OUT/package-report.log"       "package-report-$KEY.log"
+          copy "$RUNNER_TEMP/toolchain-report-$KEY.json" "toolchain-report-$KEY.json"
           copy "$OUT/capture/capture-report.json" "capture-report-$KEY.json"
           copy "$OUT/capture/player.log"       "player-$KEY.log"
           copy "$OUT/capture/frame-000029.png" "capture-$KEY.png"
