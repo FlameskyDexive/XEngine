@@ -4,7 +4,8 @@ Turn the editor's `--install-platform-tools` output into a toolchain report.
 
 The editor prints progress lines and then one JSON object. This script finds that object, checks
 `success`, writes `toolchain-report-<key>.json` for `summarize.py`, and optionally exports the
-component roots a later step needs (the Android SDK for apksigner, the JDK for JAVA_HOME, hdc).
+component roots a later step needs (the Android SDK and JDK for apksigner and the toolchain lock,
+the bundletool jar, hdc).
 
 Usage:
   python Tools/PlatformPackaging/toolchain_report.py --input toolchain.log --key android \\
@@ -69,15 +70,20 @@ def main(argv: list[str] | None = None) -> int:
         "installRoot": result.get("InstallRoot"),
         "officialSdkRoot": result.get("officialSdkRoot"),
         "hdc": result.get("hdc"),
+        # The Android channel runs sdkmanager after the archive components: what it installed is
+        # listed here, not in `components` (whose `sdk` entry only says it waited for the channel).
+        "sdkPackages": result.get("sdkPackages"),
         "components": components,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     for name, component in components.items():
         print(f"[toolchain_report] {name}: {component['status']} {component['root'] or ''}")
+    if report["sdkPackages"]:
+        print(f"[toolchain_report] sdkPackages: {json.dumps(report['sdkPackages'], ensure_ascii=False)}")
     if args.github_output and report["success"]:
         with open(args.github_output, "a", encoding="utf-8") as handle:
-            for name in ("sdk", "jdk"):
+            for name in ("sdk", "jdk", "bundletool"):
                 root = components.get(name, {}).get("root")
                 if root:
                     handle.write(f"{name}_root={root}\n")

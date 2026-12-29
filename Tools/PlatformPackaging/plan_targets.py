@@ -41,10 +41,12 @@ TARGETS: dict[str, dict[str, object]] = {
     # of Tools/MiniGameSmokeTest runs against the exported runtime.
     "wechat": {"workload": "", "runner": "ubuntu-latest", "profile": "WeChat", "timeout": 45, "toolchain": "node", "output_mode": "export", "smoke_target": "wechat", "capture": False, "available": True},
     "douyin": {"workload": "", "runner": "ubuntu-latest", "profile": "Douyin", "timeout": 45, "toolchain": "node", "output_mode": "export", "smoke_target": "douyin", "capture": False, "available": True},
-    # Android: the toolchain is installed by the job itself (sdkmanager with --accept-sdk-licenses);
-    # an empty profile means the key only stages a toolchain and writes a toolchain report.
-    "android": {"workload": "", "runner": "windows-latest", "profile": "Android", "timeout": 90, "toolchain": "android", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
-    "android-aab": {"workload": "", "runner": "windows-latest", "profile": "Android-Aab", "timeout": 90, "toolchain": "android", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
+    # Android: the `android` workload (the resolver and the player build both need it), then the
+    # toolchain the job installs itself (sdkmanager with --accept-sdk-licenses) and the lock it
+    # resolves from that toolchain. An empty profile means the key only stages a toolchain and
+    # writes a toolchain report.
+    "android": {"workload": "android", "runner": "windows-latest", "profile": "Android", "timeout": 90, "toolchain": "android", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
+    "android-aab": {"workload": "android", "runner": "windows-latest", "profile": "Android-Aab", "timeout": 90, "toolchain": "android", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
     "ios": {"workload": "ios", "runner": "macos-latest", "profile": "iOSSimulator", "timeout": 90, "toolchain": "ios", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
     "harmonyos": {"workload": "", "runner": "windows-latest", "profile": "", "timeout": 90, "toolchain": "harmonyos", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
 }

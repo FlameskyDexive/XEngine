@@ -123,12 +123,14 @@ checks out, calls the composite `.github/actions/setup-editor` (the .NET SDK pin
 `global.json`, the platform's .NET workloads, a Release build of `XEngine.Editor`,
 `XENGINE_EDITOR_DLL` exported), builds with `build_player.py`, verifies, on desktop also captures,
 on the mini-game keys also runs the exported runtime through the Node.js smoke test in
-`Tools/MiniGameSmokeTest`, and installs the platform toolchain before the build where one is needed:
+`Tools/MiniGameSmokeTest` when that harness is present in the checkout (otherwise the export is
+verified by its artifact checks alone), and installs the platform toolchain before the build where
+one is needed:
 
 | Key | Toolchain before the build |
 |---|---|
 | `web`, `wechat`, `douyin` | `wasm-tools` workload (Web only, installed by the setup action); Node 22 |
-| `android`, `android-aab` | `XEngine.Editor --install-platform-tools android --accept-sdk-licenses` into the managed SDK root, cached by the manifest hash; `apksigner verify` on the APK |
+| `android`, `android-aab` | `android` workload (setup action); `XEngine.Editor --install-platform-tools android --accept-sdk-licenses` into the managed SDK root, cached by the manifest hash; `--resolve-android-toolchain` writes the lock the build validates (the installer alone does not, and a fresh runner has none); `apksigner verify` on the APK |
 | `ios` | `ios` workload (installed by the setup action); `--install-platform-tools ios` locates the runner's Xcode |
 | `harmonyos` | `--install-platform-tools harmonyos --harmonyos-skip-bundle`: the official OpenHarmony SDK only, no player package (the SDK Bundle that HarmonyOS builds need is not hosted) — the job writes a toolchain report instead |
 

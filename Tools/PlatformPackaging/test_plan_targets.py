@@ -115,9 +115,8 @@ class PlanTargetsTests(unittest.TestCase):
     def test_workloads_follow_the_platform(self) -> None:
         outputs, _ = self.plan("workflow_dispatch")
         workloads = {entry["key"]: entry["workload"] for entry in entries(outputs)}
-        self.assertEqual(workloads["web"], "wasm-tools")
-        self.assertEqual(workloads["ios"], "ios")
-        self.assertEqual([key for key, value in workloads.items() if value and key not in ("web", "ios")], [])
+        expected = {"web": "wasm-tools", "ios": "ios", "android": "android", "android-aab": "android"}
+        self.assertEqual({key: value for key, value in workloads.items() if value}, expected)
 
     def test_unknown_targets_fail_before_anything_is_written(self) -> None:
         with self.assertRaises(SystemExit):
