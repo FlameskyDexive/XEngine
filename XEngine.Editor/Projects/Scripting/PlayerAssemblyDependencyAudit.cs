@@ -58,7 +58,7 @@ internal static class PlayerAssemblyDependencyAudit
         state[name] = 2;
     }
 
-    private static List<string> ReadAssemblyReferences(string path)
+    internal static List<string> ReadAssemblyReferences(string path)
     {
         if (!File.Exists(path)) return new List<string>();
         var result = new List<string>();

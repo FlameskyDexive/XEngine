@@ -1743,10 +1743,9 @@ public class DesktopBuildPipeline : BuildPipeline
     }
 
     /// <summary>
-    /// Moves DLLs from the publish root into a runtimes/ subfolder,
-    /// keeping only the player executable, game assembly, and core runtime in the root.
+    /// Moves managed dependencies into runtimes/, keeping startup and game assemblies in the root.
     /// </summary>
-    private static void OrganizePublishOutput(string outputDir, string projectName, IEnumerable<string> userAssemblies)
+    internal static void OrganizePublishOutput(string outputDir, string projectName, IEnumerable<string> userAssemblies)
     {
         string libsDir = Path.Combine(outputDir, "runtimes");
         Directory.CreateDirectory(libsDir);
@@ -1767,6 +1766,13 @@ public class DesktopBuildPipeline : BuildPipeline
         };
         foreach (var name in userAssemblies)
             keepInRoot.Add(name);
+
+        // A generated module initializer can run before the player's runtimes/ resolver.
+        // Keep the entry assembly's direct references available to the default loader.
+        string playerAssembly = Path.Combine(outputDir, projectName + ".dll");
+        foreach (string name in PlayerAssemblyDependencyAudit.ReadAssemblyReferences(playerAssembly))
+            keepInRoot.Add(name + ".dll");
+
         // Vendored Anthology libraries (Clay, Echo, ...) are referenced as bare <Reference>
         // items in the player csproj, so deps.json records them as "type: reference" with no
         // path. The .NET runtime resolves reference-type dependencies only from the app root,
