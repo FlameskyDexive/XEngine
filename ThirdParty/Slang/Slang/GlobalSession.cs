@@ -51,18 +51,47 @@ public static unsafe class GlobalSession
     /// <summary>
     /// Slang composes companion-module names (libslang-glslang-*.dylib/.so) and by default
     /// resolves them relative to the process executable. Windows finds them through the default
-    /// DLL search order (application directory); on macOS/Linux dyld/ld.so search only system
-    /// paths for bare names, so pass-through compiles fail with E52002 unless the host points
-    /// slang at the directory that actually holds libslang-compiler.
+    /// DLL search order (application directory) — which is the editor directory only when the
+    /// apphost executable is the process; a <c>dotnet XEngine.Editor.dll</c> launch (headless
+    /// builds, the CLI) makes the dotnet install the application directory, so the DXC downstream
+    /// compiler was not found and every offline shader compile failed on a cold cache. On
+    /// macOS/Linux dyld/ld.so search only system paths for bare names, so pass-through compiles
+    /// fail with E52002 unless the host points slang at the directory that actually holds
+    /// libslang-compiler.
     /// </summary>
     private static void ConfigureDownstreamCompilerSearchPaths(IGlobalSession session)
     {
-        if (OperatingSystem.IsWindows())
-            return;
-
         string? slangDirectory = ResolveSlangLibraryDirectory();
         if (slangDirectory == null)
             return;
+
+        if (OperatingSystem.IsWindows())
+        {
+            using U8Str dxcPath = U8Str.Alloc(slangDirectory);
+            session.SetDownstreamCompilerPath(PassThrough.DXC, dxcPath);
+            using U8Str glslangPath = U8Str.Alloc(slangDirectory);
+            session.SetDownstreamCompilerPath(PassThrough.Glslang, glslangPath);
+
+            // The downstream compilers load their own companions (dxil, the GLSL module) by bare
+            // name. Preload every companion from the Slang directory so those lookups resolve
+            // regardless of how the process was started; a failure here falls back to the default
+            // search order, which still works for the apphost launch.
+            foreach (string name in new[] { "dxil.dll", "dxcompiler.dll", "slang-glslang.dll", "slang-glsl-module.dll" })
+            {
+                string library = Path.Combine(slangDirectory, name);
+                if (!File.Exists(library))
+                    continue;
+                try
+                {
+                    System.Runtime.InteropServices.NativeLibrary.Load(library);
+                }
+                catch (Exception)
+                {
+                    // Leave the default lookup in place.
+                }
+            }
+            return;
+        }
 
         using U8Str path = U8Str.Alloc(slangDirectory);
         session.SetDownstreamCompilerPath(PassThrough.Glslang, path);
@@ -196,7 +225,8 @@ public static unsafe class GlobalSession
 
     private static bool ContainsSlangCompiler(string directory)
     {
-        return File.Exists(Path.Combine(directory, "libslang-compiler.dylib"))
+        return File.Exists(Path.Combine(directory, "slang-compiler.dll"))
+            || File.Exists(Path.Combine(directory, "libslang-compiler.dylib"))
             || File.Exists(Path.Combine(directory, "libslang-compiler.so"));
     }
 
