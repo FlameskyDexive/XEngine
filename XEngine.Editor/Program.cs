@@ -1302,6 +1302,11 @@ public static class Program
 
         if (BuildMode)
         {
+            // A headless build has no Console panel: start the persistent editor log so every
+            // engine log entry of the run — including the errors behind a failed build — is on
+            // disk next to PlayerBuild.log.
+            Core.EditorLog.Initialize(StartupProjectPath);
+
             EditorRegistries.Initialize();
 
             var project = Project.Open(StartupProjectPath, exclusive: true);
@@ -1328,6 +1333,7 @@ public static class Program
             // Null -o means "use the active profile's output, or the shared BuildSettings default".
             // Do not invent a ../Builds path: that would ignore OverrideOutputDirectory.
             Build.ProjectBuilder.StartBuildAsync(BuildAndRun, BuildOutputPath);
+            Core.EditorLog.Shutdown();
             return;
         }
 
