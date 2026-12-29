@@ -114,7 +114,7 @@ public partial class AssetWatcher : IDisposable
         }
     }
 
-    private void QueueEvent(FileEventType type, string path, string? oldPath = null)
+    internal void QueueEvent(FileEventType type, string path, string? oldPath = null)
         => QueueObservedEvent(System.Threading.Interlocked.Read(ref _watchEpoch), type, path, oldPath);
 
     private void QueueObservedEvent(long epoch, FileEventType type, string path, string? oldPath = null)
