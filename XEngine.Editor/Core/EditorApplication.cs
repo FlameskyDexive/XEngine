@@ -2707,7 +2707,7 @@ public partial class EditorApplication : Game
         RegisterMenus();
     }
 
-    private static bool TryReadRestartSceneIdentity(string path, Project? project,
+    internal static bool TryReadRestartSceneIdentity(string path, Project? project,
         out string? originalPath, out Guid assetId)
     {
         originalPath = null;
@@ -2727,11 +2727,13 @@ public partial class EditorApplication : Game
 
             // An empty first line means an untitled scene. Preserve incomplete snapshots.
             string[] lines = File.ReadAllLines(path + ".meta");
-            if (lines.Length != 2 || !Guid.TryParse(lines[1], out assetId)
+            if (lines.Length != 2 || !Guid.TryParse(lines[1], out Guid parsedId)
                 || (lines[0].Length != 0 && !project.TryGetEditableAssetPath(lines[0], out _)))
                 return false;
 
+            // Both outputs are only meaningful on success; a rejected sidecar reports no identity.
             originalPath = lines[0].Length == 0 ? null : lines[0].Replace('\\', '/');
+            assetId = parsedId;
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
