@@ -1,0 +1,13 @@
+DefaultPipeline:
+  AssetID: "b159f211-5999-4818-9bfb-29a1cc5d3227"
+PipelineGlobalSettings:
+  AssetID: "52828cff-2fbe-4ab3-a03d-ae4188959c21"
+ShadowsEnabled: true
+ShadowDistance: 100
+ShadowAtlasSize: 4096
+ImageEffectsEnabled: true
+AntiAliasing: 0
+DefaultHardwareSrgbSampling: false
+ColorSpace: 0
+$id: 1
+$type: "XEngine.Editor.Projects.Settings.GraphicsSettings, XEngine.Editor"

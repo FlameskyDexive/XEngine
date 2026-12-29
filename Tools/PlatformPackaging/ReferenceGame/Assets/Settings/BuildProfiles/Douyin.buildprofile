@@ -1,0 +1,110 @@
+{
+  "$id": 1,
+  "$type": "XEngine.Editor.Build.Profiles.BuildProfile, XEngine.Editor",
+  "PipelineId": "xengine.web",
+  "PlatformSettings": {
+    "$id": 2,
+    "$type": "XEngine.Editor.Projects.Build.WebBuildProfile, XEngine.Editor",
+    "SubTarget": 2L,
+    "WasmEnableSIMD": true,
+    "ApplicationId": "com.xengine.game",
+    "CanvasSelector": "#canvas",
+    "WeChatAppId": "wx6ac3f5090a6b99c5",
+    "DouyinAppId": "testAppId",
+    "PlatformAppId": "",
+    "DeviceOrientation": "landscape",
+    "EnableIOSHighPerformanceMode": true,
+    "UseBrotliWasmOnly": true,
+    "GraphicsMode": 0L,
+    "AssetDeliveryMode": 0L,
+    "DeferredCodeAssemblies": {
+      "$id": 3,
+      "$values": [
+
+      ]
+    },
+    "LocalSubpackageBundles": {
+      "$id": 4,
+      "$values": [
+
+      ]
+    },
+    "CdnBaseUrl": "",
+    "MaxTextureSize": 1024,
+    "TextureFormat": 0L,
+    "TextureVariantMode": 0L,
+    "AstcBlockSize": 1L,
+    "MaxDevicePixelRatio": 2F,
+    "MaxAudioChannels": 10,
+    "ObeyMuteSwitch": true,
+    "EnableOpenDataContext": false,
+    "QuickGameCertificatePath": "",
+    "QuickGamePrivateKeyPath": "",
+    "DownloadTimeoutMs": 300000,
+    "MaxLocalCacheBytes": 157286400L,
+    "EnableFirstScreenSplash": true,
+    "SplashBackgroundHex": "#10161E",
+    "SplashProgressColorHex": "#3DC5DE",
+    "SplashLogoAssetPath": "",
+    "SplashBackgroundAssetPath": "",
+    "SplashBackgroundFit": 1L,
+    "OutputMode": 1L,
+    "FeatureStrip": {
+      "$id": 5,
+      "Mode": 0L,
+      "Enable3D": true,
+      "Enable2D": true,
+      "EnablePhysics3D": true,
+      "EnablePhysics2D": true,
+      "EnableNavigation": true,
+      "EnableAudio": true,
+      "EnablePostProcessing": true,
+      "EnableTerrain": true,
+      "EnableVideo": true,
+      "EnableTimeline": true,
+      "EnableWebGpu": true
+    },
+    "ScriptingDefineSymbols": {
+      "$id": 6,
+      "$values": [
+
+      ]
+    }
+  },
+  "OverrideScenes": true,
+  "Scenes": {
+    "$id": 7,
+    "$values": [
+      {
+        "$id": 8,
+        "Path": "Scenes/SampleScene.scene",
+        "SceneGuid": "629066fb-8d3d-42cd-9a3d-d2c0cc1a238d",
+        "Enabled": true
+      }
+    ]
+  },
+  "OverrideOutputDirectory": false,
+  "OutputDirectory": "Builds",
+  "OverrideConfiguration": false,
+  "Configuration": 1L,
+  "OverridePackaging": false,
+  "PackagingMode": 1L,
+  "AssetMode": 1L,
+  "MaxPakSizeMB": 2048,
+  "SettingOverrides": {
+    "$id": 9,
+    "$values": [
+
+    ]
+  },
+  "AssetImportOverrides": {
+    "$id": 10,
+    "Enabled": false,
+    "MaxTextureSize": 0,
+    "ForceUncompressed": false,
+    "CompressMeshVertexData": false
+  },
+  "AssetPath": "Settings/BuildProfiles/Douyin.buildprofile",
+  "AssetID": "128bf18e-440d-4da9-a095-acef10f72af6",
+  "Name": "Douyin"
+}

@@ -1,0 +1,5 @@
+AsyncAssetLoading: true
+MobileBackgroundLoading: true
+EditorSimulateAssetBundles: false
+$id: 1
+$type: "XEngine.Editor.Projects.Settings.AssetSettings, XEngine.Editor"

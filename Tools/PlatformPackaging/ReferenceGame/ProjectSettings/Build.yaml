@@ -1,0 +1,49 @@
+Scenes:
+  $id: 2
+  $values:
+    - Path: "Scenes/SampleScene.scene"
+      SceneGuid: "629066fb-8d3d-42cd-9a3d-d2c0cc1a238d"
+      Enabled: true
+      $id: 3
+Config: 1
+OutputDirectory: "Builds"
+PackagingMode: 1
+AssetMode: 1
+MaxPakSizeMB: 2048
+ActiveProfileGuid: "00000000-0000-0000-0000-000000000000"
+ActivePipelineId: ""
+PlatformProfiles:
+  $id: 4
+  $values:
+    - Platform: 0
+      OutputName: ""
+      RuntimeBackend: 0
+      SelfContained: false
+      PublishSingleFile: true
+      PublishTrimmed: false
+      InvariantGlobalization: true
+      VideoCodecs: 0
+      GraphicsBackends: 0
+      StripDebugSymbolsInRelease: true
+      WindowWidth: 1280
+      WindowHeight: 720
+      MacOSArch: 0
+      ScriptingDefineSymbols:
+        $id: 6
+        $values: []
+      $id: 5
+      $type: "XEngine.Editor.Build.DesktopBuildProfile, XEngine.Editor"
+PlatformCache:
+  CachedProfileGuids:
+    $id: 8
+    $values: []
+  CachedTargets:
+    $id: 9
+    $values: []
+  AutoUpdateOnImport: true
+  PrecacheShaders: true
+  MaxParallelism: 0
+  MaxCacheSizeMB: 0
+  $id: 7
+$id: 1
+$type: "XEngine.Editor.Projects.Settings.BuildSettings, XEngine.Editor"

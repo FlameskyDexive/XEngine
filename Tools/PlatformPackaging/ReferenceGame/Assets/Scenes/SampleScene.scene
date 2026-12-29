@@ -1,0 +1,554 @@
+{
+  "$id": 1,
+  "$type": "XEngine.Runtime.Resources.Scene, XEngine.Runtime",
+  "serializeObj": {
+    "$id": 2,
+    "array": [
+      {
+        "$id": 3,
+        "Name": "Main Camera",
+        "AssetPath": "",
+        "Identifier": "6eda3311-eb6d-46db-bb41-ef7290d9d03a",
+        "Static": 0B,
+        "Enabled": 1B,
+        "EnabledInHierarchy": 1B,
+        "TagIndex": 1,
+        "LayerIndex": 0,
+        "HideFlags": 0,
+        "Transform": {
+          "$id": 4,
+          "$type": "XEngine.Vector.Transform, XEngine.Runtime",
+          "_localPosition": {
+            "X": 3.2F,
+            "Y": 2.3F,
+            "Z": -5.5F
+          },
+          "_localScale": {
+            "X": 1F,
+            "Y": 1F,
+            "Z": 1F
+          },
+          "_localRotation": {
+            "X": 0.1395853F,
+            "Y": -0.2576978F,
+            "Z": 0.03765206F,
+            "W": 0.9553482F
+          }
+        },
+        "Components": [
+          {
+            "$id": 5,
+            "$type": "XEngine.Runtime.Camera, XEngine.Runtime",
+            "Effects": {
+              "$id": 6,
+              "$values": [
+
+              ]
+            },
+            "ClearFlags": 3L,
+            "ClearColor": {
+              "R": 0F,
+              "G": 0F,
+              "B": 0F,
+              "A": 1F
+            },
+            "CullingMask": {
+              "mask": 4294967295U
+            },
+            "ProjectionMode": 0L,
+            "TransparencySort": 0L,
+            "TransparencySortAxis": {
+              "X": 0F,
+              "Y": 0F,
+              "Z": 1F
+            },
+            "FieldOfView": 60F,
+            "OrthographicSize": 0.5F,
+            "NearClipPlane": 0.1F,
+            "FarClipPlane": 100F,
+            "Viewrect": {
+              "Min": {
+                "X": 0F,
+                "Y": 0F
+              },
+              "Max": {
+                "X": 1F,
+                "Y": 1F
+              }
+            },
+            "Depth": -1,
+            "TargetDisplay": 0,
+            "RenderType": 0L,
+            "CameraStack": {
+              "$id": 7,
+              "$values": [
+
+              ]
+            },
+            "Pipeline": NULL,
+            "Target": NULL,
+            "HDR": true,
+            "RenderScale": 1F,
+            "_aspect": 0F,
+            "_customAspect": false,
+            "_identifier": "6a202e60-e02b-49c6-ad45-b6fa5cab01e1",
+            "_enabled": true,
+            "_enabledInHierarchy": true,
+            "HideFlags": 0L,
+            "AssetPath": "",
+            "AssetID": "00000000-0000-0000-0000-000000000000",
+            "Name": "NewCamera"
+          },
+          {
+            "$id": 8,
+            "$type": "XEngine.Runtime.StandardAdditionalCameraData, XEngine.Runtime",
+            "RenderShadows": true,
+            "RenderPostProcessing": true,
+            "Antialiasing": 0L,
+            "RequiresDepthTexture": false,
+            "RequiresOpaqueTexture": false,
+            "_identifier": "e83855de-3f26-4d7b-91e6-d875300d00c7",
+            "_enabled": true,
+            "_enabledInHierarchy": true,
+            "HideFlags": 0L,
+            "AssetPath": "",
+            "AssetID": "00000000-0000-0000-0000-000000000000",
+            "Name": "NewStandardAdditionalCameraData"
+          },
+          {
+            "$id": 9,
+            "$type": "XEngine.Runtime.AudioListener, XEngine.Runtime",
+            "_identifier": "95a41872-4597-4e66-a683-baace323a708",
+            "_enabled": true,
+            "_enabledInHierarchy": true,
+            "HideFlags": 0L,
+            "AssetPath": "",
+            "AssetID": "00000000-0000-0000-0000-000000000000",
+            "Name": "NewAudioListener"
+          }
+        ],
+        "Children": [
+
+        ]
+      },
+      {
+        "$id": 10,
+        "Name": "Directional Light",
+        "AssetPath": "",
+        "Identifier": "fd1a16c9-2b61-42bb-86c2-22a09110517a",
+        "Static": 0B,
+        "Enabled": 1B,
+        "EnabledInHierarchy": 1B,
+        "TagIndex": 0,
+        "LayerIndex": 0,
+        "HideFlags": 0,
+        "Transform": {
+          "$id": 11,
+          "$type": "XEngine.Vector.Transform, XEngine.Runtime",
+          "_localPosition": {
+            "X": 0F,
+            "Y": 0F,
+            "Z": 0F
+          },
+          "_localScale": {
+            "X": 1F,
+            "Y": 1F,
+            "Z": 1F
+          },
+          "_localRotation": {
+            "X": -0.3535534F,
+            "Y": 0.3535534F,
+            "Z": 0.14644663F,
+            "W": 0.85355335F
+          }
+        },
+        "Components": [
+          {
+            "$id": 12,
+            "$type": "XEngine.Runtime.DirectionalLight, XEngine.Runtime",
+            "ShadowResolution": 2048L,
+            "Cascades": 2L,
+            "ShadowDistance": 70F,
+            "SplitMode": 0L,
+            "Cascade2Split": 0.25F,
+            "Cascade4Splits": {
+              "X": 0.06F,
+              "Y": 0.2F,
+              "Z": 0.46F
+            },
+            "CascadeBlendWidth": 0.1F,
+            "ShadowFadeFraction": 0.15F,
+            "ShadowPancakeDepth": 150F,
+            "Color": {
+              "R": 1F,
+              "G": 1F,
+              "B": 1F,
+              "A": 1F
+            },
+            "Intensity": 1F,
+            "Unit": 0L,
+            "LuxAtDistance": 1F,
+            "ShadowStrength": 1F,
+            "ShadowBias": 0.001F,
+            "ShadowNormalBias": 0F,
+            "CastShadows": true,
+            "ShadowQuality": 1L,
+            "UseRayTracedShadows": false,
+            "AngularDiameter": 0.53F,
+            "ShapeRadius": 0.25F,
+            "RayTracedShadowSamples": 1,
+            "BakeMode": 0L,
+            "Cookie": {
+              "AssetID": "00000000-0000-0000-0000-000000000000"
+            },
+            "CookieSize": 10F,
+            "CookieIntensity": 1F,
+            "RenderingLayers": {
+              "mask": 255U
+            },
+            "_identifier": "8020340b-506b-41bf-b334-067514404a15",
+            "_enabled": true,
+            "_enabledInHierarchy": true,
+            "HideFlags": 0L,
+            "AssetPath": "",
+            "AssetID": "00000000-0000-0000-0000-000000000000",
+            "Name": "NewDirectionalLight"
+          },
+          {
+            "$id": 13,
+            "$type": "XEngine.Runtime.StandardAdditionalLightData, XEngine.Runtime",
+            "UsePipelineSettings": true,
+            "AdditionalLightsShadowResolutionTier": 1L,
+            "SoftShadowQuality": 1L,
+            "_identifier": "d428b706-2c53-43b9-ae52-fb6ec90ae3e9",
+            "_enabled": true,
+            "_enabledInHierarchy": true,
+            "HideFlags": 0L,
+            "AssetPath": "",
+            "AssetID": "00000000-0000-0000-0000-000000000000",
+            "Name": "NewStandardAdditionalLightData"
+          }
+        ],
+        "Children": [
+
+        ]
+      },
+      {
+        "$id": 14,
+        "Name": "Global Volume",
+        "AssetPath": "",
+        "Identifier": "afaea374-413f-4a70-87f4-b9f2a8ee9ba9",
+        "Static": 0B,
+        "Enabled": 1B,
+        "EnabledInHierarchy": 1B,
+        "TagIndex": 0,
+        "LayerIndex": 0,
+        "HideFlags": 0,
+        "Transform": {
+          "$id": 15,
+          "$type": "XEngine.Vector.Transform, XEngine.Runtime",
+          "_localPosition": {
+            "X": 0F,
+            "Y": 0F,
+            "Z": 0F
+          },
+          "_localScale": {
+            "X": 1F,
+            "Y": 1F,
+            "Z": 1F
+          },
+          "_localRotation": {
+            "X": 0F,
+            "Y": 0F,
+            "Z": 0F,
+            "W": 1F
+          }
+        },
+        "Components": [
+          {
+            "$id": 16,
+            "$type": "XEngine.Runtime.Volume, XEngine.Runtime",
+            "IsGlobal": true,
+            "Weight": 1F,
+            "BlendDistance": 0F,
+            "Priority": 0,
+            "Profile": {
+              "AssetID": "6cf09839-a640-4f28-b0ca-d66e1e67bd92"
+            },
+            "_identifier": "1cf5a3d4-bd6d-4866-853d-669e1472af07",
+            "_enabled": true,
+            "_enabledInHierarchy": true,
+            "HideFlags": 0L,
+            "AssetPath": "",
+            "AssetID": "00000000-0000-0000-0000-000000000000",
+            "Name": "NewVolume"
+          }
+        ],
+        "Children": [
+
+        ]
+      },
+      {
+        "$id": 28,
+        "Name": "ReferenceSceneBootstrap",
+        "AssetPath": "",
+        "Identifier": "bae71736-a16d-4ffb-88a7-d5af47028f30",
+        "Static": 0B,
+        "Enabled": 1B,
+        "EnabledInHierarchy": 1B,
+        "TagIndex": 0,
+        "LayerIndex": 0,
+        "HideFlags": 0,
+        "Transform": {
+          "$id": 29,
+          "$type": "XEngine.Vector.Transform, XEngine.Runtime",
+          "_localPosition": {
+            "X": 0F,
+            "Y": 0F,
+            "Z": 0F
+          },
+          "_localScale": {
+            "X": 1F,
+            "Y": 1F,
+            "Z": 1F
+          },
+          "_localRotation": {
+            "X": 0F,
+            "Y": 0F,
+            "Z": 0F,
+            "W": 1F
+          }
+        },
+        "Components": [
+          {
+            "$id": 30,
+            "$type": "ReferenceGame.ReferenceSceneBootstrap, ReferenceGame.Game",
+            "_identifier": "28d298ad-f514-45ad-ba32-f55effc76cec",
+            "_enabled": true,
+            "_enabledInHierarchy": true,
+            "HideFlags": 0L,
+            "AssetPath": "",
+            "AssetID": "00000000-0000-0000-0000-000000000000",
+            "Name": "ReferenceSceneBootstrap"
+          }
+        ],
+        "Children": [
+
+        ]
+      }
+    ]
+  },
+  "_goIdentifiers": {
+    "$id": 17,
+    "array": [
+      "6eda3311-eb6d-46db-bb41-ef7290d9d03a",
+      "fd1a16c9-2b61-42bb-86c2-22a09110517a",
+      "afaea374-413f-4a70-87f4-b9f2a8ee9ba9",
+      "bae71736-a16d-4ffb-88a7-d5af47028f30"
+    ]
+  },
+  "_compIdentifiers": {
+    "$id": 18,
+    "array": [
+      "6a202e60-e02b-49c6-ad45-b6fa5cab01e1",
+      "e83855de-3f26-4d7b-91e6-d875300d00c7",
+      "95a41872-4597-4e66-a683-baace323a708",
+      "8020340b-506b-41bf-b334-067514404a15",
+      "d428b706-2c53-43b9-ae52-fb6ec90ae3e9",
+      "1cf5a3d4-bd6d-4866-853d-669e1472af07",
+      "28d298ad-f514-45ad-ba32-f55effc76cec"
+    ]
+  },
+  "_compIdOffsets": {
+    "$id": 19,
+    "array": [
+      0,
+      3,
+      5,
+      6,
+      6
+    ]
+  },
+  "Fog": {
+    "Mode": 3L,
+    "Color": {
+      "R": 0.5F,
+      "G": 0.5F,
+      "B": 0.5F,
+      "A": 1F
+    },
+    "Start": 20F,
+    "End": 100F,
+    "Density": 0.01F
+  },
+  "HeightFog": {
+    "Enabled": false,
+    "FogColor": {
+      "R": 0.6F,
+      "G": 0.65F,
+      "B": 0.75F,
+      "A": 1F
+    },
+    "FogDensity": 0.02F,
+    "FogHeightFalloff": 0.2F,
+    "FogHeight": 0F,
+    "FogDensity2": 0F,
+    "FogHeightFalloff2": 0.2F,
+    "FogHeightOffset2": 0F,
+    "StartDistance": 0F,
+    "FogCutoffDistance": 0F,
+    "FogMaxOpacity": 1F,
+    "DirectionalInscattering": false,
+    "DirectionalInscatteringColor": {
+      "R": 1F,
+      "G": 0.8F,
+      "B": 0.55F,
+      "A": 1F
+    },
+    "DirectionalInscatteringExponent": 4F,
+    "DirectionalInscatteringStartDistance": 0F,
+    "DirectionalInscatteringLuminance": 1F
+  },
+  "Ambient": {
+    "Mode": 0L,
+    "Strength": 1F,
+    "Color": {
+      "X": 0.43F,
+      "Y": 0.55F,
+      "Z": 0.65F,
+      "W": 1F
+    },
+    "SkyColor": {
+      "X": 0.3F,
+      "Y": 0.3F,
+      "Z": 0.4F,
+      "W": 1F
+    },
+    "GroundColor": {
+      "X": 0.2F,
+      "Y": 0.2F,
+      "Z": 0.2F,
+      "W": 1F
+    }
+  },
+  "Gi": {
+    "Enable": false,
+    "Method": 0L,
+    "TraceMode": 0L,
+    "Quality": 1L,
+    "CacheSize": 32F,
+    "CascadeCount": 3,
+    "CacheCapacity": 65536,
+    "CacheUpdatesPerFrame": 1024,
+    "MultiBounce": false,
+    "Intensity": 1F,
+    "Radius": 2.5F,
+    "Resolution": 1,
+    "UseTemporal": true,
+    "TemporalResponse": 0.9F,
+    "BlurRadius": 1F,
+    "ProbeSpacing": 2F,
+    "ProbesPerFrame": 16,
+    "DebugView": 0
+  },
+  "Provenance": {
+    "Author": NULL,
+    "Intent": NULL,
+    "Source": NULL,
+    "LastEditAtUtcTicks": 0L,
+    "ParentDeltaId": NULL
+  },
+  "Skybox": {
+    "Mode": 0L,
+    "SolidColor": {
+      "R": 0.2F,
+      "G": 0.3F,
+      "B": 0.5F,
+      "A": 1F
+    },
+    "GradientTop": {
+      "R": 0.4F,
+      "G": 0.6F,
+      "B": 0.9F,
+      "A": 1F
+    },
+    "GradientBottom": {
+      "R": 0.8F,
+      "G": 0.8F,
+      "B": 0.7F,
+      "A": 1F
+    },
+    "GradientExponent": 1F,
+    "CustomMaterial": {
+      "AssetID": "00000000-0000-0000-0000-000000000000"
+    }
+  },
+  "BakedLighting": {
+    "$id": 20,
+    "Lightmaps": {
+      "$id": 21,
+      "$values": [
+
+      ]
+    },
+    "DirectionalLightmaps": {
+      "$id": 22,
+      "$values": [
+
+      ]
+    },
+    "ShadowMasks": {
+      "$id": 23,
+      "$values": [
+
+      ]
+    },
+    "MixedLightingMode": 0L,
+    "SubtractiveShadowColor": {
+      "R": 0.42F,
+      "G": 0.48F,
+      "B": 0.63F,
+      "A": 1F
+    },
+    "ProbePositions": {
+      "$id": 24,
+      "array": [
+
+      ]
+    },
+    "ProbeSH": {
+      "$id": 25,
+      "array": [
+
+      ]
+    },
+    "ProbeTetrahedra": {
+      "$id": 26,
+      "array": [
+
+      ]
+    },
+    "ProbeTetNeighbours": {
+      "$id": 26
+    }
+  },
+  "LightmapBake": {
+    "$id": 27,
+    "Backend": 0L,
+    "AtlasSize": 1024,
+    "TexelsPerUnit": 20F,
+    "DilatePixels": 2,
+    "Bounces": 2,
+    "Samples": 64,
+    "ProbeSamples": 256,
+    "DoBackfaceCull": false,
+    "RussianRoulette": 0F,
+    "Denoise": false,
+    "DenoiseRadius": 5,
+    "BakeSkyLighting": false,
+    "IgnoreAlbedo": false
+  },
+  "AssetPath": "Scenes/SampleScene.scene",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "Sample Scene"
+}

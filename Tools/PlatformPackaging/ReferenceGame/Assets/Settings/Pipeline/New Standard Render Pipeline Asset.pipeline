@@ -1,0 +1,26 @@
+{
+  "$id": 1,
+  "$type": "XEngine.Runtime.Rendering.StandardRenderPipelineAsset, XEngine.Runtime",
+  "Hdr": true,
+  "RenderScale": 1F,
+  "ShadowAtlasSize": 4096,
+  "ShadowDistance": 100F,
+  "MaxShadowCascades": 4,
+  "ShadowsEnabled": true,
+  "SoftShadowQuality": 1L,
+  "Antialiasing": 0L,
+  "MsaaSamples": 4,
+  "UpscalingFilter": 0L,
+  "AllowPostProcessAlphaOutput": false,
+  "EnableRayTracing": false,
+  "RayTracingBackend": 0L,
+  "RayTracingCullingLayerMask": 4294967295U,
+  "RayTracingCullingRadius": 0F,
+  "RayTracingMaxRecursionDepth": 4,
+  "Renderer": {
+    "AssetID": "f60ba8d2-0cc7-4f64-8638-76b17df18ac8"
+  },
+  "AssetPath": "Settings/Pipeline/New Standard Render Pipeline Asset.pipeline",
+  "AssetID": "00000000-0000-0000-0000-000000000000",
+  "Name": "New Standard Render Pipeline Asset"
+}

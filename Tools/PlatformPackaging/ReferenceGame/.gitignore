@@ -1,0 +1,20 @@
+Library/
+Temp/
+Logs/
+Builds/
+UserSettings/
+.xengine/
+*.csproj
+*.sln
+*.slnx
+.vs/
+bin/
+obj/
+# Agent scaffolding seeded by `xengine-cli harness-install`; never part of this fixture.
+.mcp.json
+AGENTS.md
+# MacOS
+.DS_Store
+
+# Package lock written by the editor on first open; builtin packages only, regenerates itself.
+Packages/packages-lock.json
