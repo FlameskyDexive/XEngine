@@ -1557,16 +1557,22 @@ public class GameObject : EngineObject, ISerializable
         if (oldData.TryGet("$type", out EchoObject? typeProp)
             && !string.IsNullOrWhiteSpace(typeProp?.StringValue))
         {
-            Type? oType = RuntimeUtils.FindType(typeProp!.StringValue);
-            if (oType != null)
+            Type? oType = TypeNameRegistry.ResolveFullTypeName(typeProp!.StringValue)
+                ?? RuntimeUtils.FindType(typeProp.StringValue);
+            if (oType != null && oType != typeof(MissingMonobehaviour) && typeof(MonoBehaviour).IsAssignableFrom(oType))
             {
                 // We have the type! Deserialize it and add it to the components
                 MonoBehaviour? component = Serializer.Deserialize<MonoBehaviour>(oldData);
                 if (component.IsValid())
                 {
                     _components.Add(component);
+                    _componentCache.Add(component.GetType(), component);
+                    return;
                 }
             }
         }
+        // A failed startup compile must not make a second scene round trip drop
+        // the script's payload before the next successful compilation.
+        _components.Add(missing);
     }
 }
