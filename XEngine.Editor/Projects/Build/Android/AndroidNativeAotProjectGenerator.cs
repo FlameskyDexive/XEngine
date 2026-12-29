@@ -97,6 +97,7 @@ internal static class AndroidNativeAotProjectGenerator
             await CopyManagedDependenciesAsync(options.ManagedDependencies, playerDir, cancellationToken).ConfigureAwait(false);
 
         IReadOnlyList<string> nativeAudioAbis = CopyNativeAudioLibraries(options.NativeLibraryRoot, root, abis);
+        options.CopyWebGpuLibraries(root, abis);
 
         await WriteTextAsync(
                 playerProjectPath,

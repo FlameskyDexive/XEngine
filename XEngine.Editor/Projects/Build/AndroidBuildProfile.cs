@@ -43,6 +43,7 @@ public class AndroidBuildProfile : PlatformBuildProfile
     /// <summary>Target ABIs. <c>arm64-v8a</c> is the primary; <c>armeabi-v7a</c> best-effort.</summary>
     public List<string> TargetAbis = ["arm64-v8a"];
 
+    public bool PreferWebGpu;
     public AndroidOutputMode OutputMode = AndroidOutputMode.ExportProject;
 
     /// <summary>APK or AAB file name without the extension. Empty follows the project name.</summary>
@@ -149,6 +150,10 @@ public class AndroidBuildProfile : PlatformBuildProfile
             Origami.EnumDropdown(paper, "and_runtime_backend_v", RuntimeBackend,
                 value => { RuntimeBackend = value; persist(); }).Show(), separator: false);
 
+        EditorGUI.SettingsRow(paper, "and_graphics", "Graphics Backend", () =>
+            Origami.Dropdown(paper, "and_graphics_v", PreferWebGpu ? 1 : 0,
+                value => { PreferWebGpu = value == 1; persist(); },
+                GraphicsOptions).Show());
         EditorGUI.SettingsRow(paper, "and_managed_stripping", "Managed Stripping", () =>
         {
             if (RuntimeBackend == AndroidRuntimeBackend.NativeAOT)
@@ -617,8 +622,11 @@ public class AndroidBuildProfile : PlatformBuildProfile
         defines.Add("XENGINE_MOBILE");
     }
 
+    private static readonly string[] GraphicsOptions = ["Vulkan", "WebGPU + Vulkan (Compat)"];
+
     public override void ToDefault()
     {
+        PreferWebGpu = false;
         TargetAbis = ["arm64-v8a"];
         NativeAotAbi = string.Empty;
         OutputMode = AndroidOutputMode.ExportProject;

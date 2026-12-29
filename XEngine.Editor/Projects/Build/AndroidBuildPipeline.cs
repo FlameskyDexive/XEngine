@@ -116,15 +116,15 @@ public class AndroidBuildPipeline : BuildPipeline
                 : AndroidAbiMapper.ToRuntimeIdentifier(targetAbis[0]);
             string runtimePayloadDirectory = Path.Combine(
                 project.BuildTempPath,
-                "AndroidRuntime",
+                profile.PreferWebGpu ? "AndroidRuntime-WGPU" : "AndroidRuntime",
                 runtimeIdentifier);
-            progress?.Log("[Android] Building Vulkan-only managed Runtime payload...", 0.12f);
+            progress?.Log(profile.PreferWebGpu ? "[Android] Building WebGPU + Vulkan Runtime..." : "[Android] Building Vulkan Runtime...", 0.12f);
             await AndroidRuntimePayloadBuilder.BuildAsync(
                 project.RootPath,
                 runtimePayloadDirectory,
                 runtimeIdentifier,
                 toolchain,
-                cancellation).ConfigureAwait(false);
+                cancellation, enableWebGpu: profile.PreferWebGpu).ConfigureAwait(false);
             AndroidManagedDependencyCollection managedDependencies =
                 AndroidManagedDependencyCollector.Collect(runtimePayloadDirectory, project);
 
@@ -148,9 +148,18 @@ public class AndroidBuildPipeline : BuildPipeline
             }
             AndroidShaderVariantCollection shaderVariants = AndroidShaderVariantCollector.CollectForBuild(
                 assets.AllAssets,
-                approvedShaderTrace);
+                approvedShaderTrace,
+                usePrimitiveFallbacks: profile.PreferWebGpu);
             IReadOnlyList<ShaderArtifactBuildSelection> shaderSelections =
                 AndroidShaderVariantCollector.CreateArtifactSelections(shaderVariants);
+            if (profile.PreferWebGpu)
+            {
+                var all = new List<ShaderArtifactBuildSelection>(shaderSelections);
+                foreach (var variant in shaderSelections)
+                    all.Add(variant with { Backend = GraphicsBackend.WebGPU });
+                shaderSelections = all;
+            }
+            progress?.Log($"[Android] Preparing {shaderSelections.Count} shader variants...", 0.15f);
             if (!ShaderImporter.CompileArtifactSelections(project, shaderSelections, cancellation: cancellation))
                 return Failure("Failed to compile collected Android shader variants.", stopwatch.Elapsed);
             string shaderPackageDirectory = Path.Combine(
@@ -160,7 +169,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 project,
                 assets.AllAssets,
                 shaderPackageDirectory,
-                targetBackend: GraphicsBackend.Vulkan,
+                targetBackend: profile.PreferWebGpu ? null : GraphicsBackend.Vulkan,
                 selections: shaderSelections);
             AndroidManagedTypeRootCollection managedTypeRoots = AndroidManagedTypeRootCollector.Collect(
                 assets,
@@ -224,6 +233,9 @@ public class AndroidBuildPipeline : BuildPipeline
                 ManagedDependencies = managedDependencies,
                 ManagedTypeRoots = managedTypeRoots,
                 NativeLibraryRoot = AndroidRuntimePayloadBuilder.ResolveNativeLibraryRoot(project.RootPath),
+                WebGpuLibraryRoot = profile.PreferWebGpu
+                    ? Path.GetFullPath(Path.Combine(Path.GetDirectoryName(AndroidRuntimePayloadBuilder.FindRuntimeProject(project.RootPath))!, "..", "Build", "wgpu"))
+                    : null,
                 PackageSizeBudget = AndroidPackageSizeBudget.FromMebibytes(
                     profile.MaxPackageSizeMiB,
                     profile.MaxManagedSizeMiB,
@@ -268,7 +280,7 @@ public class AndroidBuildPipeline : BuildPipeline
                     RelativeExecutablePath = packagePath,
                     Log = (nativeAotPackage?.BuildOutput ?? "Generated standalone Android NativeAOT project.") +
                         Environment.NewLine +
-                        $"Android Vulkan shader package: {shaderPackage.ArtifactCount} artifacts, " +
+                        $"Android shader package: {shaderPackage.ArtifactCount} artifacts, " +
                         $"{shaderPackage.ArtifactBytes} bytes.",
                     Duration = stopwatch.Elapsed,
                     AssetCount = assetPayload.AssetCount,
@@ -309,7 +321,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 RelativeExecutablePath = packagePath,
                 Log = (package?.BuildOutput ?? "Generated standalone .NET Android project.") +
                     Environment.NewLine +
-                    $"Android Vulkan shader package: {shaderPackage.ArtifactCount} artifacts, " +
+                    $"Android shader package: {shaderPackage.ArtifactCount} artifacts, " +
                     $"{shaderPackage.ArtifactBytes} bytes.",
                 Duration = stopwatch.Elapsed,
                 AssetCount = assetPayload.AssetCount,

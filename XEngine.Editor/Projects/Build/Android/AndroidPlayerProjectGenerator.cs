@@ -162,6 +162,25 @@ internal sealed class AndroidPlayerProjectOptions
     public AndroidManagedDependencyCollection? ManagedDependencies { get; init; }
     public AndroidManagedTypeRootCollection? ManagedTypeRoots { get; init; }
     public string? NativeLibraryRoot { get; init; }
+    public string? WebGpuLibraryRoot { get; init; }
+
+    internal string GraphicsStartup => WebGpuLibraryRoot == null ? "" :
+        "XEngine.Runtime.RHI.GraphicsBackendSelection.AutoCandidatesOverride = " +
+        "[XEngine.Runtime.RHI.GraphicsBackend.WebGPU, XEngine.Runtime.RHI.GraphicsBackend.Vulkan];";
+
+    internal void CopyWebGpuLibraries(string output, IReadOnlyList<string> abis)
+    {
+        if (WebGpuLibraryRoot == null) return;
+        for (int i = 0; i < abis.Count; i++)
+        {
+            string source = Path.Combine(WebGpuLibraryRoot, abis[i], "libwgpu_native.so");
+            if (!File.Exists(source))
+                throw new FileNotFoundException($"Missing {abis[i]} wgpu-native v29.0.1.1. Run Tools/Install-AndroidWebGpu.ps1 -Abi {abis[i]}.", source);
+            string target = Path.Combine(output, "NativeLibraries", abis[i]);
+            Directory.CreateDirectory(target);
+            File.Copy(source, Path.Combine(target, "libwgpu_native.so"), overwrite: true);
+        }
+    }
     public AndroidPackageSizeBudget PackageSizeBudget { get; init; } = AndroidPackageSizeBudget.Disabled;
 }
 
@@ -183,7 +202,11 @@ internal sealed record AndroidPlayerProjectLayout(
     string? AssetManifestPath,
     XEngine.Runtime.AssetPackagingMode AssetPackagingMode,
     AndroidPackageSizeBudget PackageSizeBudget,
-    string? ToolchainPropsPath = null);
+    string? ToolchainPropsPath = null)
+{
+    // Multi-ABI SDK builds emit a single package with per-ABI subdirectories in obj.
+    internal string OutputRid => RuntimeIdentifiers.Count == 1 ? RuntimeIdentifiers[0] : string.Empty;
+}
 
 internal static partial class AndroidPlayerProjectGenerator
 {
@@ -276,6 +299,7 @@ internal static partial class AndroidPlayerProjectGenerator
         if (options.ManagedDependencies != null)
             await CopyManagedDependenciesAsync(options.ManagedDependencies, root, cancellationToken).ConfigureAwait(false);
         CopyNativeAudioLibraries(options.NativeLibraryRoot, root, nativeAudioAbis);
+        options.CopyWebGpuLibraries(root, abis);
 
         if (options.ShaderVariants != null)
         {
@@ -530,6 +554,7 @@ internal static partial class AndroidPlayerProjectGenerator
                 {trimDescriptor}
                 <ProguardConfiguration Include="r8/xengine-r8.rules" />
                 {CreateNativeAudioItems(nativeAudioAbis)}
+                {(options.WebGpuLibraryRoot == null ? "" : "<AndroidNativeLibrary Include=\"NativeLibraries/*/libwgpu_native.so\" />")}
               </ItemGroup>
               {CreateManagedReferences(options.ManagedDependencies)}
               <Import Project="{ToolchainPropsRelativePath}" Condition="Exists('{ToolchainPropsRelativePath}')" />
@@ -714,6 +739,7 @@ internal static partial class AndroidPlayerProjectGenerator
                 protected override void OnCreate(Bundle? savedInstanceState)
                 {
                     base.OnCreate(savedInstanceState);
+                    {{options.GraphicsStartup}}
                     XEngine.Runtime.Application.IsPlayerBuild = true;
                     XEnginePlayerRoots.Preserve();
                     LogDeploymentBuildId(Intent);
@@ -1191,7 +1217,7 @@ internal static partial class AndroidPlayerProjectGenerator
                         try
                         {
                             float rate = targetFps > 0 ? targetFps : 0f;
-                            surface.SetFrameRate(rate, Surface.FrameRateCompatibilityDefault);
+                            surface.SetFrameRate(rate, (int)SurfaceFrameRateCompatibility.Default);
                         }
                         catch (global::Java.Lang.Exception exception)
                         {

@@ -110,6 +110,9 @@ internal static class AndroidManagedDependencyCollector
                 "Managed plugin enabled for Android"));
         }
 
+        foreach (ScriptCompiler.BuildAssembly script in userAssemblies)
+            CollectProjectDependencies(script.DllPath, selected, exclusions);
+
         string[] payloadDlls = Directory.GetFiles(payload, "*.dll", SearchOption.TopDirectoryOnly);
         Array.Sort(payloadDlls, StringComparer.Ordinal);
         for (int i = 0; i < payloadDlls.Length; i++)
@@ -129,6 +132,42 @@ internal static class AndroidManagedDependencyCollector
         assemblies.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
         exclusions.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
         return new AndroidManagedDependencyCollection(assemblies, exclusions);
+    }
+
+    // Directory.Build.props can inject ProjectReference and PackageReference dependencies
+    // into game scripts. The standalone Android project cannot import the game's props.
+    // Copy only managed runtime assets from these projects and packages, never bare
+    // desktop/editor references that happen to share the ScriptAssemblies directory.
+    private static void CollectProjectDependencies(
+        string scriptPath,
+        Dictionary<string, AndroidManagedAssemblyInput> selected,
+        List<AndroidManagedAssemblyExclusion> exclusions)
+    {
+        string manifest = Path.ChangeExtension(scriptPath, ".deps.json");
+        if (!File.Exists(manifest))
+            return;
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(manifest));
+        JsonElement root = document.RootElement;
+        JsonElement libraries = root.GetProperty("libraries");
+        string target = root.GetProperty("runtimeTarget").GetProperty("name").GetString()!;
+        string directory = Path.GetDirectoryName(scriptPath)!;
+        foreach (JsonProperty library in root.GetProperty("targets").GetProperty(target).EnumerateObject())
+        {
+            if (!libraries.TryGetProperty(library.Name, out JsonElement definition) ||
+                definition.GetProperty("type").GetString() is not ("project" or "package") ||
+                !library.Value.TryGetProperty("runtime", out JsonElement runtime))
+                continue;
+            foreach (JsonProperty asset in runtime.EnumerateObject())
+            {
+                string fileName = Path.GetFileName(asset.Name.Replace('/', Path.DirectorySeparatorChar));
+                string name = Path.GetFileNameWithoutExtension(fileName);
+                if (!fileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                    selected.ContainsKey(name) || exclusions.Exists(e => name.Equals(e.Name, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                AddRequired(selected, new AndroidManagedAssemblyInput(name, Path.Combine(directory, fileName),
+                    "script-dependency", $"Runtime dependency of {Path.GetFileName(scriptPath)} from {library.Name}"));
+            }
+        }
     }
 
     internal static bool IsForbidden(string assemblyName)
