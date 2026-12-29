@@ -11,10 +11,9 @@ namespace XEngine.Runtime.Backends.WebGPU;
 
 internal sealed unsafe partial class WebGPUCommandTranslator
 {
+    private const int MaxColorAttachments = 4;
     private nint _depthPointSampler;
-#if XENGINE_ANDROID
     private readonly System.Collections.Generic.Dictionary<(nint, ShaderResourceShape, WGPUTextureUsage), nint> _bindingViews = new();
-#endif
 
     internal void ReleaseGpu()
     {
@@ -91,22 +90,23 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         if (_pass != 0)
             return;
 
-        ResolveAttachments(
-            out nint colorView,
-            out WGPUTextureFormat colorFormat,
+        // Match the full color layout used to create the pipeline. In particular
+        // the camera prepass can write normals and motion vectors in one draw.
+        Span<nint> colorViews = stackalloc nint[MaxColorAttachments];
+        int colorCount = ResolveAttachments(
+            colorViews,
             out uint width,
             out uint height,
             out nint depthView,
             out WGPUTextureFormat depthFormat);
 
         nint encoder = GetEncoder();
-        WGPURenderPassColorAttachment color = default;
-        bool hasColor = colorView != 0;
-        if (hasColor)
+        WGPURenderPassColorAttachment* colors = stackalloc WGPURenderPassColorAttachment[colorCount];
+        for (int i = 0; i < colorCount; i++)
         {
-            color = new WGPURenderPassColorAttachment
+            colors[i] = new WGPURenderPassColorAttachment
             {
-                view = colorView,
+                view = colorViews[i],
                 depthSlice = WebGPUNative.DepthSliceUndefined,
                 loadOp = _colorLoadClear ? WGPULoadOp.Clear : WGPULoadOp.Load,
                 storeOp = WGPUStoreOp.Store,
@@ -135,8 +135,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
         WGPURenderPassDescriptor descriptor = new()
         {
-            colorAttachmentCount = hasColor ? 1u : 0u,
-            colorAttachments = hasColor ? &color : null,
+            colorAttachmentCount = (nuint)colorCount,
+            colorAttachments = colorCount == 0 ? null : colors,
             depthStencilAttachment = hasDepth ? &depth : null,
         };
         _pass = WebGPUNative.wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
@@ -156,7 +156,6 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         ApplyViewport();
         ApplyScissor();
         ResetPendingLoadOps();
-        _ = colorFormat;
     }
 
     private void EndPass()
@@ -247,7 +246,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                 colorCount++;
         }
 
-        if (colorCount > 4 || depthCount > 1)
+        if (colorCount > MaxColorAttachments || depthCount > 1)
             throw new NotSupportedException("WebGPU framebuffers support up to four color attachments and at most one depth attachment.");
 
         var colorHandles = new uint[colorCount];
@@ -612,12 +611,10 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
     private nint CreateBindingView(WebGPUTextureResource texture, ShaderResourceShape shape, WGPUTextureUsage usage)
     {
-#if XENGINE_ANDROID
         // Binding views have the same lifetime as the current command encoder.
         var key = (texture.Texture, shape, usage);
         if (_bindingViews.TryGetValue(key, out nint existing))
             return existing;
-#endif
         WGPUTextureViewDimension dimension = shape switch
         {
             ShaderResourceShape.TextureCube or ShaderResourceShape.TextureCubeArray => WGPUTextureViewDimension.Cube,
@@ -647,9 +644,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         if (view == 0)
             throw new InvalidOperationException("wgpuTextureCreateView returned null.");
         _transientViews.Add(view);
-#if XENGINE_ANDROID
         _bindingViews.Add(key, view);
-#endif
         return view;
     }
 
@@ -667,9 +662,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         return new WebGPURenderTargetFormats(WGPUTextureFormat.RGBA8Unorm);
     }
 
-    private void ResolveAttachments(
-        out nint colorView,
-        out WGPUTextureFormat colorFormat,
+    private int ResolveAttachments(
+        Span<nint> colorViews,
         out uint width,
         out uint height,
         out nint depthView,
@@ -685,49 +679,42 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                 throw new InvalidOperationException("WebGPU render target has no attachments.");
             }
 
-            if (framebuffer.ColorViews.Length > 0)
+            for (int i = 0; i < framebuffer.ColorViews.Length; i++)
             {
-                if (framebuffer.ColorViews[0] == 0)
-                    throw new InvalidOperationException("WebGPU render target has no color attachment.");
-                colorView = framebuffer.ColorViews[0];
-                colorFormat = framebuffer.ColorFormats[0];
-            }
-            else
-            {
-                colorView = 0;
-                colorFormat = WGPUTextureFormat.Undefined;
+                if (framebuffer.ColorViews[i] == 0)
+                    throw new InvalidOperationException($"WebGPU color attachment {i} has no view.");
+                colorViews[i] = framebuffer.ColorViews[i];
             }
 
             width = framebuffer.Width;
             height = framebuffer.Height;
             depthView = framebuffer.DepthView;
             depthFormat = framebuffer.DepthFormat;
-            return;
+            return framebuffer.ColorViews.Length;
         }
 
         if (_device.HasSurface && _device.CurrentSurfaceTexture != 0)
         {
-            colorFormat = _device.SurfaceFormat;
             width = _device.SurfaceWidth;
             height = _device.SurfaceHeight;
-            colorView = CreateTextureView(
+            colorViews[0] = CreateTextureView(
                 _device.CurrentSurfaceTexture,
-                colorFormat,
+                _device.SurfaceFormat,
                 0,
                 WGPUTextureUsage.RenderAttachment);
-            _transientViews.Add(colorView);
+            _transientViews.Add(colorViews[0]);
             depthView = 0;
             depthFormat = WGPUTextureFormat.Undefined;
-            return;
+            return 1;
         }
 
         EnsureScratch(Math.Max(1u, _viewportWidth), Math.Max(1u, _viewportHeight));
-        colorView = _scratchView;
-        colorFormat = WGPUTextureFormat.RGBA8Unorm;
+        colorViews[0] = _scratchView;
         width = _scratchWidth;
         height = _scratchHeight;
         depthView = 0;
         depthFormat = WGPUTextureFormat.Undefined;
+        return 1;
     }
 
     private void BlitFramebuffer(
@@ -880,9 +867,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         }
 
         _transientViews.Clear();
-#if XENGINE_ANDROID
         _bindingViews.Clear();
-#endif
         ReleaseTransientUniforms();
     }
 

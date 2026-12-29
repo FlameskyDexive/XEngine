@@ -1165,9 +1165,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             return;
         nint encoder = _encoder;
         _encoder = 0;
-#if XENGINE_ANDROID
         FlushUniformPage();
-#endif
         _device.SubmitEncoder(encoder, wait);
         ReleaseRetiredTextures();
         ReleaseTransients();

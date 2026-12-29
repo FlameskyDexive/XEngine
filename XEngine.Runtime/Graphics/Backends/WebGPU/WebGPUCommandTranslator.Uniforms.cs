@@ -324,7 +324,6 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             Debug.LogError($"[WebGPU] Draw degraded — missing {what}; bound zeros and continuing. (logged once per binding; fix the material/shader)");
     }
 
-#if XENGINE_ANDROID
     // Batch transient uniforms per encoder. Every draw retains an immutable range
     // until submission, including draws recorded before a page fills.
     private const int UniformPageSize = 256 * 1024;
@@ -339,11 +338,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         _uniformPage = 0;
         _uniformPageLength = 0;
     }
-#endif
 
     private PackedUniform PackUniform(ReadOnlySpan<byte> bytes)
     {
-#if XENGINE_ANDROID
         int size = checked((int)WebGPUFormats.Align((ulong)Math.Max(bytes.Length, 16), 16));
         if (size <= UniformPageSize)
         {
@@ -366,7 +363,6 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             _uniformPageLength = offset + size;
             return new PackedUniform(_uniformPage, (ulong)offset, (ulong)size);
         }
-#endif
         return new PackedUniform(AllocateTransientUniform(bytes), 0, WebGPUNative.WholeSize);
     }
 
@@ -621,10 +617,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
     private void ReleaseTransientUniforms()
     {
-#if XENGINE_ANDROID
         _uniformPage = 0;
         _uniformPageLength = 0;
-#endif
         for (int i = 0; i < _transientUniformGpu.Count; i++)
         {
             if (_transientUniformGpu[i] != 0)

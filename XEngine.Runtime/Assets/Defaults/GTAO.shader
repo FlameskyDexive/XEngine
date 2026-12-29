@@ -680,7 +680,9 @@ Pass "Temporal"
         cbuffer GTAOTemporalPS : register(b2)
         {
             float _TResponse;
-            float3 _GTAOTemporalPadding;
+            // Match the 16-byte host block even when vec3 has 16-byte alignment.
+            float _GTAOTemporalPad0;
+            float2 _GTAOTemporalPad1;
         };
 
         Texture2D _MainTex : register(t0);
