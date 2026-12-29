@@ -52,6 +52,12 @@ public sealed class MenuBarBuilder
     /// <summary>True while a dropdown is mirrored onto other surfaces (full-window click catcher).</summary>
     public static bool HasOpenDropdown => s_openPaper != null;
 
+    internal static void ReleaseSurface(Paper paper)
+    {
+        s_openNavigation?.ForgetSurface(paper);
+        if (ReferenceEquals(s_openPaper, paper)) ClearMirroredMenu();
+    }
+
     /// <summary>Drop a mirrored dropdown that outlived its owner (e.g. the launcher hid the menu bar).</summary>
     public static void ClearMirroredMenu()
     {
@@ -183,6 +189,7 @@ public sealed class MenuBarBuilder
     internal static void DrawMirrored(Paper paper)
     {
         if (s_openPaper == null || s_openBuild == null || s_openClose == null) return;
+        if (s_openPaper.Canvas.IsDisposed) { ReleaseSurface(s_openPaper); return; }
         if (ReferenceEquals(paper, s_openPaper)) return;
         if (ContextMenu.MapPointBetweenPapers == null) return;
 

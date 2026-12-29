@@ -826,8 +826,7 @@ public static partial class EditorRuntimeTools
                     // The capture owns its Canvas and font generations as well as the renderer.
                     // Release on the main thread after readback, including PNG/output failures;
                     // do not leave GPU atlas destruction to Texture's finalizer.
-                    if (paper != null) paper.Canvas.Dispose();
-                    else renderer?.Dispose();
+                    EditorSurfaceHost.DisposePaper(paper, renderer);
                 }
             }
             catch (Exception ex)
