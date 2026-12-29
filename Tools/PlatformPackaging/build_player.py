@@ -42,8 +42,9 @@ LOG_TAIL_BYTES = 8 * 1024
 ENGINE_LOG_ERRORS = 20
 DEFAULT_TIMEOUT_SECONDS = 90 * 60
 
-# Numeric Echo suffixes (`1L`) are not strict JSON; strip them before parsing a .buildprofile.
-_LONG_SUFFIX = re.compile(r"(\d)L(?=\s*[,}\]])")
+# Numeric Echo suffixes (`1L`, `2F`, `0B`, `4294967295U`) are not strict JSON; strip them before
+# parsing a .buildprofile.
+_NUMERIC_SUFFIX = re.compile(r"(\d+(?:\.\d+)?)[A-Z](?=\s*[,}\]\r\n])")
 
 
 def load_minigame_helpers():
@@ -93,13 +94,13 @@ def read_build_profile(project: Path, token: str) -> dict[str, Any] | None:
     candidates.append(folder / f"{token}.buildprofile")
     for path in candidates:
         if path.is_file():
-            text = _LONG_SUFFIX.sub(r"\1", path.read_text(encoding="utf-8-sig"))
+            text = _NUMERIC_SUFFIX.sub(r"\1", path.read_text(encoding="utf-8-sig"))
             return json.loads(text)
     return None
 
 
 def describe_target(args: argparse.Namespace, project: Path) -> dict[str, Any]:
-    """The effective build target, read from the profile when one is given."""
+    """The effective build target: read from the profile, then corrected for a CLI override."""
     target: dict[str, Any] = {"pipeline": args.platform or "", "profile": args.build_profile or ""}
     if not args.build_profile:
         return target
@@ -112,7 +113,20 @@ def describe_target(args: argparse.Namespace, project: Path) -> dict[str, Any]:
     for key in ("Platform", "SubTarget", "OutputMode", "RuntimeBackend"):
         if key in settings:
             target[key] = settings[key]
+    if args.output_mode:
+        # The override changes what the editor produces, so the report must say so.
+        target["OutputMode"] = int(OUTPUT_MODE_VALUES[target["pipeline"]][args.output_mode])
+        target["outputModeOverride"] = args.output_mode
     return target
+
+
+# `--output-mode export` maps onto the editor's per-pipeline switch; the numbers are the profile
+# enums as Echo serialises them (ExportProject=0, then the package formats).
+OUTPUT_MODE_ARGS = {"xengine.web": "--web-output-mode", "xengine.harmonyos": "--harmonyos-output"}
+OUTPUT_MODE_VALUES = {
+    "xengine.web": {"export": "0", "package": "1"},
+    "xengine.harmonyos": {"export": "0", "hap": "1", "app": "2"},
+}
 
 
 def sha256_of(path: Path) -> str:
@@ -189,6 +203,8 @@ def run_build(editor: Path, args: argparse.Namespace, project: Path, output: Pat
         command += ["--build-profile", args.build_profile]
     if args.platform:
         command += ["--platform", args.platform]
+    if args.output_mode:
+        command += [args.output_mode_arg, args.output_mode]
     for extra in args.arg or []:
         command.append(extra)
     started = time.monotonic()
@@ -223,12 +239,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--zip", action="store_true", help="also pack the player folder into <archive> and record its SHA-256")
     parser.add_argument("--zip-name", help="archive file name without extension (default: <project>-<key>)")
     parser.add_argument("--arg", action="append", help="extra editor argument, repeatable (e.g. --arg=--graphics-backends --arg=vulkan)")
+    parser.add_argument("--output-mode", choices=sorted({mode for values in OUTPUT_MODE_VALUES.values() for mode in values}),
+                        help="override the profile's output mode (web: export|package, harmonyos: export|hap|app)")
     args = parser.parse_args(argv)
     if not args.platform and not args.build_profile:
         parser.error("pass --platform and/or --build-profile")
     args.project = args.project.resolve()
     if not (args.project / "Assets").is_dir():
         parser.error(f"--project is not an XEngine project (no Assets/): {args.project}")
+    args.output_mode_arg = ""
+    if args.output_mode:
+        if not args.build_profile:
+            parser.error("--output-mode needs --build-profile: the editor's switch depends on the pipeline")
+        pipeline = (read_build_profile(args.project, args.build_profile) or {}).get("PipelineId") or ""
+        if pipeline not in OUTPUT_MODE_VALUES or args.output_mode not in OUTPUT_MODE_VALUES[pipeline]:
+            parser.error(f"--output-mode {args.output_mode} is not valid for pipeline '{pipeline}'")
+        args.output_mode_arg = OUTPUT_MODE_ARGS[pipeline]
     args.key = re.sub(r"[^A-Za-z0-9._-]+", "-", args.build_profile or args.platform)
     base = REPO_ROOT / "Build" / "PlatformPackaging" / args.key
     args.output = (args.output or base / "player").resolve()

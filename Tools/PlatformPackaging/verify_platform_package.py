@@ -31,9 +31,8 @@ MINI_GAME_IDS = {
     "wechat-miniprogram": 8, "xiaomi": 9, "oppo": 10, "vivo": 11, "huawei": 12, "honor": 13,
 }
 DESKTOP_PLATFORMS = {0: "windows", 1: "linux", 2: "macos"}
-ANDROID_OUTPUTS = {0: "export", 1: "apk", 2: "aab"}
-HARMONYOS_OUTPUTS = {0: "export", 1: "hap", 2: "app"}
-WEB_OUTPUTS = {0: "export", 1: "build-and-preview", 2: "package"}
+# Output folder of each mini-game sub-target inside xengine-web-player/ (the others follow the registry).
+MINI_GAME_DIRS = {1: "wechat", 2: "douyin"}
 PIPELINE_ALIASES = {"desktop": "xengine.desktop", "android": "xengine.android", "ios": "xengine.ios",
                     "harmonyos": "xengine.harmonyos", "web": "xengine.web"}
 
@@ -140,10 +139,24 @@ def checks_for(target: Target, report: dict[str, Any], output: Path) -> list[Che
         if report.get("target", {}).get("RuntimeBackend", 0) == 0:
             result.append(require(".runtimeconfig.json (CoreCLR player)", find(output, "*.runtimeconfig.json"), output))
     elif target.pipeline == "xengine.web":
-        result.append(require("index.html", find(output, "**/index.html"), output))
-        result.append(require("managed .wasm payload", [p for p in find(output, "**/*.wasm")], output))
-        exported = [p for p in output.glob("xengine-web-*") if p.is_dir()]
-        result.append(require("xengine-web-* export folder", [p / "index.html" for p in exported if (p / "index.html").is_file()], output))
+        # Both output modes start from the same relocatable player project under xengine-web-player/.
+        result.append(require("player project manifest (xengine-web-project.json)", find(output, "**/xengine-web-project.json"), output))
+        result.append(require("player sources (Player/wwwroot/index.html)", find(output, "**/Player/wwwroot/index.html"), output))
+        mini_game_dir = MINI_GAME_DIRS.get(target.web_sub_target or 0)
+        if target.web_output_mode == 0:
+            # ExportProject: generated sources only, no dotnet publish.
+            if mini_game_dir:
+                result.append(require(f"{mini_game_dir} mini-game project (game.json)", find(output, f"**/{mini_game_dir}/game.json"), output))
+                result.append(require(f"{mini_game_dir} IDE project (project.config.json)", find(output, f"**/{mini_game_dir}/project.config.json"), output))
+            else:
+                result.append(require("mini-game project (game.json)", find(output, "**/game.json"), output))
+        else:
+            # BuildAndPreview: dotnet publish into publish/wwwroot, then the mini-game package copies the payload.
+            result.append(require("published wwwroot/index.html", find(output, "**/wwwroot/index.html"), output))
+            result.append(require("managed .wasm payload", find(output, "**/wwwroot/_framework/*.wasm"), output))
+            if mini_game_dir:
+                result.append(require(f"{mini_game_dir} package (game.json)", find(output, f"**/{mini_game_dir}/game.json"), output))
+                result.append(require(f"{mini_game_dir} wasm payload", find(output, f"**/{mini_game_dir}/wasm/dotnet.native.wasm*"), output))
     elif target.pipeline == "xengine.android":
         if target.android_output == 1:
             apks = find(output, "**/*.apk")

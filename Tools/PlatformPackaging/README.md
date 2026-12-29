@@ -45,7 +45,7 @@ Tools/PlatformPackaging/ReferenceGame` rewrites them from `BuildProfileRegistry.
 | `Linux` | `xengine.desktop` | `Platform = Linux` | none |
 | `macOS` | `xengine.desktop` | `Platform = macOS` (`.app`) | none; producing the `.app` needs macOS |
 | `Web` | `xengine.web` | `SubTarget = Browser`, BuildAndPreview | `wasm-tools` workload, Node |
-| `WeChat`, `Douyin` | `xengine.web` | `SubTarget = WeChat / Douyin`, BuildAndPreview | same as Web; the IDE CLI only for uploads |
+| `WeChat`, `Douyin` | `xengine.web` | `SubTarget = WeChat / Douyin`; the workflow builds them with `--output-mode export` (relocatable player project + mini-game folder, no `dotnet publish`) | Node only for the export; the full publish needs the `wasm-tools` workload like Web; the IDE CLI only for uploads |
 | `Android` | `xengine.android` | `OutputMode = Apk`, CoreCLR | `XEngine.Editor --install-platform-tools android --accept-sdk-licenses`; Windows or macOS host |
 | `Android-Aab` | `xengine.android` | `OutputMode = Aab` | same as Android |
 | `iOSSimulator` | `xengine.ios` | `UseSimulator = true` (unsigned) | macOS with Xcode |
@@ -71,7 +71,7 @@ ran. The script logs `[ReferenceGame] READY objects=3` once it has spawned every
 
 | Field | Content |
 |---|---|
-| `target` | Effective target read from the profile: `pipeline`, `profileName`, and `Platform` / `SubTarget` / `OutputMode` / `RuntimeBackend` when the profile sets them |
+| `target` | Effective target read from the profile: `pipeline`, `profileName`, and `Platform` / `SubTarget` / `OutputMode` / `RuntimeBackend` when the profile sets them; a `--output-mode export` (web) / `export|hap|app` (HarmonyOS) override replaces `OutputMode` and is named in `outputModeOverride` |
 | `command`, `exitCode`, `timedOut`, `durationSeconds` | The editor invocation and how it ended |
 | `logTail` | Last 8 KB of the editor's progress stream (`package-report.log` has all of it) |
 | `engineLog` | `<project>/Logs/Editor.log` of the run: `lineCount`, `errorCount`, first 20 error lines — the reason behind a failed build is here, not in the progress stream |
@@ -102,7 +102,7 @@ without a successful report.
 `verify_platform_package.py` resolves the target from the report and requires, per pipeline:
 
 - desktop: the player executable for the platform (`<name>.exe`, `<name>`, `<name>.app/Contents/MacOS/<name>`) and, for a CoreCLR player, a `*.runtimeconfig.json`;
-- web / mini-game: an `index.html`, a managed `.wasm`, and an `xengine-web-*` export folder with its own `index.html`;
+- web: the relocatable player project (`xengine-web-project.json`, `Player/wwwroot/index.html`); in export mode also the mini-game folder (`wechat/` or `douyin/` with `game.json` and `project.config.json`), in publish mode `wwwroot/index.html`, a managed `.wasm` under `wwwroot/_framework/`, and for a mini-game sub-target its `game.json` and `wasm/dotnet.native.wasm*`;
 - android: an APK with `AndroidManifest.xml` and `classes.dex` inside, an AAB, or a Gradle project (`build.gradle*`) for the export mode;
 - ios: `<name>.app/Info.plist`;
 - harmonyos: a HAP, an `.app` package, or the Stage project (`build-profile.json5` and `entry/src/main/module.json5`).
@@ -118,7 +118,8 @@ without a successful report.
 `.github/workflows/packaging.yml` (name `Packaging`) runs these scripts per platform. Each job
 checks out, calls the composite `.github/actions/setup-editor` (the .NET SDK pinned by
 `global.json`, a Release build of `XEngine.Editor`, `XENGINE_EDITOR_DLL` exported), builds with
-`build_player.py`, verifies, and on desktop also captures.
+`build_player.py`, verifies, on desktop also captures, and on the mini-game keys also runs the
+exported runtime through the Node.js smoke test in `Tools/MiniGameSmokeTest`.
 
 | Event | Platforms | Packages uploaded |
 |---|---|---|
@@ -127,10 +128,9 @@ checks out, calls the composite `.github/actions/setup-editor` (the .NET SDK pin
 | `schedule` (daily) | every available platform, on the public repository only | yes, kept one day |
 
 `plan_targets.py` decides the matrix and fails the run when a key is unknown or not available
-yet; `minigame`, `android`, `ios` and `harmonyos` are listed there and become available one node
-at a time. Reports are always uploaded as `package-report-<key>` artifacts and merged by the
-`summary` job, which writes the table to the job summary and fails when an expected platform is
-missing.
+yet; `android`, `ios` and `harmonyos` are listed there and become available one node at a time.
+Reports are always uploaded as `package-report-<key>` artifacts and merged by the `summary` job,
+which writes the table to the job summary and fails when an expected platform is missing.
 
 The desktop capture is informational in the workflow: hosted runners have no GPU, so a player
 that cannot open a graphics device there fails the capture step without failing the job; the
@@ -138,7 +138,6 @@ that cannot open a graphics device there fails the capture step without failing 
 
 ## Not covered yet
 
-- The `minigame`, `android`, `ios` and `harmonyos` jobs (the matrix entries exist, the toolchain
-  steps do not).
+- The `android`, `ios` and `harmonyos` jobs (the matrix entries exist, the toolchain steps do not).
 - Signing beyond debug / simulator builds.
 - Release packages of the editor itself (the `Release` workflow).

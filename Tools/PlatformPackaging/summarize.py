@@ -28,6 +28,7 @@ DEFAULT_REPORTS_DIR = REPO_ROOT / "Build" / "PlatformPackaging"
 
 # Echo serialises these enums as integers; the names come from the build profile classes.
 OUTPUT_MODES = {
+    "web": {0: "export", 1: "build-and-preview"},
     "android": {0: "ExportProject", 1: "Apk", 2: "Aab"},
     "harmonyos": {0: "ExportProject", 1: "Hap", 2: "App"},
 }

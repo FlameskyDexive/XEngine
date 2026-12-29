@@ -1,8 +1,9 @@
 # Per-platform player packaging of Tools/PlatformPackaging/ReferenceGame.
 #
 # Every platform is built by Tools/PlatformPackaging/build_player.py into one package-report.json,
-# checked by verify_platform_package.py, (desktop) measured by capture_player.py, and tabulated by
-# summarize.py into the job summary.
+# checked by verify_platform_package.py, (desktop) measured by capture_player.py, (mini-game) run
+# through the Node.js smoke test in Tools/MiniGameSmokeTest, and tabulated by summarize.py into
+# the job summary.
 #
 # Which platforms run is decided by Tools/PlatformPackaging/plan_targets.py:
 #   push / pull_request on main  -> the cheap subset (desktop-linux, desktop-windows, web)
@@ -129,26 +130,40 @@ jobs:
         run: python -m pip install --disable-pip-version-check pillow
 
       - name: Set up Node.js
-        if: matrix.toolchain == 'wasm'
+        if: matrix.toolchain == 'wasm' || matrix.toolchain == 'node'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
+      # output_mode is empty for most platforms; the mini-game keys export instead of publishing.
       - name: Build player package (${{ matrix.key }})
         id: build
         shell: bash
         env:
           UPLOAD: ${{ needs.plan.outputs.upload }}
           PROFILE: ${{ matrix.profile }}
+          OUTPUT_MODE: ${{ matrix.output_mode }}
         run: |
           set -euo pipefail
           FLAGS=""
           if [ "$UPLOAD" = "true" ]; then FLAGS="--zip"; fi
+          if [ -n "$OUTPUT_MODE" ]; then FLAGS="$FLAGS --output-mode $OUTPUT_MODE"; fi
           python Tools/PlatformPackaging/build_player.py --build-profile "$PROFILE" $FLAGS
 
       - name: Verify package
         if: ${{ !cancelled() }}
         run: python Tools/PlatformPackaging/verify_platform_package.py "$OUT/package-report.json"
+
+      # The exported mini-game runtime is exercised in Node.js by the mini-game smoke test
+      # (it exports its own copy; on CI only the Release editor exists, which is what it picks up).
+      - name: Mini-game Node.js smoke test (${{ matrix.smoke_target }})
+        if: ${{ !cancelled() && matrix.smoke_target != '' }}
+        run: >-
+          python3 Tools/MiniGameSmokeTest/verify_minigame_build.py
+          --project Tools/PlatformPackaging/ReferenceGame
+          --targets ${{ matrix.smoke_target }}
+          --export-only
+          --output "$RUNNER_TEMP/minigame-smoke"
 
       # Informational for now: the hosted runners have no GPU, so a platform whose player cannot
       # open a graphics device there reports a failed capture without failing the job.

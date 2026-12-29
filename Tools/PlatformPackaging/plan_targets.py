@@ -27,15 +27,18 @@ CHEAP_SUBSET = ("desktop-linux", "desktop-windows", "web")
 PUBLIC_REPO = "FlameskyDexive/XEngine"
 
 TARGETS: dict[str, dict[str, object]] = {
-    "desktop-windows": {"runner": "windows-latest", "profile": "Windows", "timeout": 45, "toolchain": "", "capture": True, "available": True},
-    "desktop-linux": {"runner": "ubuntu-latest", "profile": "Linux", "timeout": 45, "toolchain": "", "capture": True, "available": True},
-    "desktop-macos": {"runner": "macos-latest", "profile": "macOS", "timeout": 60, "toolchain": "", "capture": True, "available": True},
-    "web": {"runner": "ubuntu-latest", "profile": "Web", "timeout": 60, "toolchain": "wasm", "capture": False, "available": True},
+    "desktop-windows": {"runner": "windows-latest", "profile": "Windows", "timeout": 45, "toolchain": "", "output_mode": "", "smoke_target": "", "capture": True, "available": True},
+    "desktop-linux": {"runner": "ubuntu-latest", "profile": "Linux", "timeout": 45, "toolchain": "", "output_mode": "", "smoke_target": "", "capture": True, "available": True},
+    "desktop-macos": {"runner": "macos-latest", "profile": "macOS", "timeout": 60, "toolchain": "", "output_mode": "", "smoke_target": "", "capture": True, "available": True},
+    "web": {"runner": "ubuntu-latest", "profile": "Web", "timeout": 60, "toolchain": "wasm", "output_mode": "", "smoke_target": "", "capture": False, "available": True},
+    # Mini-game exports need no wasm publish. smoke_target is the sub-target the Node.js smoke test
+    # of Tools/MiniGameSmokeTest runs against the exported runtime.
+    "wechat": {"runner": "ubuntu-latest", "profile": "WeChat", "timeout": 45, "toolchain": "node", "output_mode": "export", "smoke_target": "wechat", "capture": False, "available": True},
+    "douyin": {"runner": "ubuntu-latest", "profile": "Douyin", "timeout": 45, "toolchain": "node", "output_mode": "export", "smoke_target": "douyin", "capture": False, "available": True},
     # Planned; each becomes available with its own workflow node.
-    "minigame": {"runner": "ubuntu-latest", "profile": "", "timeout": 60, "toolchain": "wasm", "capture": False, "available": False},
-    "android": {"runner": "windows-latest", "profile": "Android", "timeout": 90, "toolchain": "android", "capture": False, "available": False},
-    "ios": {"runner": "macos-latest", "profile": "iOSSimulator", "timeout": 90, "toolchain": "ios", "capture": False, "available": False},
-    "harmonyos": {"runner": "windows-latest", "profile": "HarmonyOS", "timeout": 90, "toolchain": "harmonyos", "capture": False, "available": False},
+    "android": {"runner": "windows-latest", "profile": "Android", "timeout": 90, "toolchain": "android", "output_mode": "", "smoke_target": "", "capture": False, "available": False},
+    "ios": {"runner": "macos-latest", "profile": "iOSSimulator", "timeout": 90, "toolchain": "ios", "output_mode": "", "smoke_target": "", "capture": False, "available": False},
+    "harmonyos": {"runner": "windows-latest", "profile": "HarmonyOS", "timeout": 90, "toolchain": "harmonyos", "output_mode": "", "smoke_target": "", "capture": False, "available": False},
 }
 
 
