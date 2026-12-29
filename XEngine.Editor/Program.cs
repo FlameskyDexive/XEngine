@@ -213,6 +213,8 @@ public static class Program
 
     public static DesktopGraphicsBackends? DesktopGraphicsBackendsOverride { get; private set; }
 
+    public static bool PreferWebGpu { get; private set; }
+
     public static WebSubTarget? WebSubTargetOverride { get; private set; }
 
     public static WebOutputMode? WebOutputModeOverride { get; private set; }
@@ -502,6 +504,8 @@ public static class Program
         (["--graphics-backends"], (args) => DesktopGraphicsBackendsOverride = ParseDesktopGraphicsBackends(args[0]), 1,
             "Overrides DesktopBuildProfile.GraphicsBackends during --buildmode (comma-separated: auto|vulkan|d3d12|d3d11|metal|opengl|webgpu)"),
 
+        (["--prefer-webgpu"], (_) => PreferWebGpu = true, 0,
+            "Prefer WebGPU with native fallback on Windows/Android or WebGL2 fallback on Browser/WeChat"),
         (["--web-subtarget"], (args) => WebSubTargetOverride = ParseWebSubTarget(args[0]), 1,
             "Overrides WebBuildProfile.SubTarget during --buildmode (browser|wechat|douyin|alipay|baidu|taobao|kuaishou|qq|wechat-miniprogram)"),
 
@@ -787,7 +791,7 @@ public static class Program
         }
         if (!BuildMode &&
             (!string.IsNullOrWhiteSpace(BuildPipelineId) || !string.IsNullOrWhiteSpace(BuildProfileToken) ||
-             DesktopGraphicsBackendsOverride.HasValue ||
+             DesktopGraphicsBackendsOverride.HasValue || PreferWebGpu ||
              BuildAndRun || WebSubTargetOverride.HasValue || WebOutputModeOverride.HasValue ||
              HarmonyOSBuildOutputMode.HasValue ||
              !string.IsNullOrWhiteSpace(HarmonyOSBuildLockPath) || !string.IsNullOrWhiteSpace(HarmonyOSDeviceId) ||
@@ -822,6 +826,31 @@ public static class Program
                 webProfile.SubTarget = WebSubTargetOverride.Value;
             if (WebOutputModeOverride.HasValue)
                 webProfile.OutputMode = WebOutputModeOverride.Value;
+        }
+
+        if (PreferWebGpu)
+        {
+            switch (settings.ActivePipelineId)
+            {
+                case "xengine.web":
+                    WebBuildProfile web = settings.GetProfile<WebBuildProfile>(typeof(WebBuildPipeline));
+                    if (!XEngine.Editor.Build.Web.MiniGamePlatformRegistry.Get(web.SubTarget).AllowWebGpu)
+                        throw new InvalidOperationException($"WebGPU is unavailable for {web.SubTarget}.");
+                    web.GraphicsMode = WebGraphicsMode.WebGpuWithWebGL2Fallback;
+                    web.FeatureStrip.EnableWebGpu = true;
+                    break;
+                case "xengine.desktop":
+                    DesktopBuildProfile desktop = settings.GetProfile<DesktopBuildProfile>(typeof(DesktopBuildPipeline));
+                    if (desktop.Platform != XEngine.Editor.Projects.Settings.BuildTarget.Windows)
+                        throw new InvalidOperationException("This editor bundles wgpu-native only for Windows x64.");
+                    desktop.GraphicsBackends = DesktopGraphicsBackends.WebGPU | DesktopGraphicsBackends.Vulkan;
+                    break;
+                case "xengine.android":
+                    settings.GetProfile<AndroidBuildProfile>(typeof(AndroidBuildPipeline)).PreferWebGpu = true;
+                    break;
+                default:
+                    throw new InvalidOperationException("--prefer-webgpu requires a compatible platform.");
+            }
         }
 
         bool hasHarmonyOSOverride = HarmonyOSTargetApiSpecified || HarmonyOSTargetAbiSpecified ||

@@ -215,12 +215,13 @@ public class DesktopBuildPipeline : BuildPipeline
                 $"videoCodecs={includeVideoCodecs} ({desktopProfile.VideoCodecs}), stripSymbols={stripDebugSymbols}.",
                 0.305f);
 
+            bool packageWebGpu = targetBackends.HasFlag(DesktopGraphicsBackends.WebGPU);
             bool packageVulkan = targetBackends.HasFlag(DesktopGraphicsBackends.Vulkan);
             bool packageD3D12 = desktopProfile.Platform == BuildTarget.Windows && targetBackends.HasFlag(DesktopGraphicsBackends.Direct3D12);
             bool packageD3D11 = desktopProfile.Platform == BuildTarget.Windows && targetBackends.HasFlag(DesktopGraphicsBackends.Direct3D11);
             bool packageMetal = desktopProfile.Platform == BuildTarget.MacOS && hasMetalCompiler && targetBackends.HasFlag(DesktopGraphicsBackends.Metal);
 
-            VulkanShaderVariantCollection? runtimeVariants = (packageVulkan || packageD3D12 || packageD3D11)
+            VulkanShaderVariantCollection? runtimeVariants = (packageWebGpu || packageVulkan || packageD3D12 || packageD3D11)
                 ? VulkanShaderVariantCollector.CollectForBuild(collection.AllAssets,
                     usePrimitiveFallbacks: desktopProfile.Platform == BuildTarget.Windows)
                 : null;
@@ -228,13 +229,16 @@ public class DesktopBuildPipeline : BuildPipeline
                 ? MetalShaderVariantCollector.CollectForBuild(collection.AllAssets)
                 : null;
 
-            int backendMultiplier = (packageVulkan ? 1 : 0) + (packageD3D12 ? 1 : 0) + (packageD3D11 ? 1 : 0);
+            int backendMultiplier = (packageWebGpu ? 1 : 0) + (packageVulkan ? 1 : 0) + (packageD3D12 ? 1 : 0) + (packageD3D11 ? 1 : 0);
             var runtimeSelections = new List<ShaderArtifactBuildSelection>(
                 (runtimeVariants?.Descriptors.Count ?? 0) * backendMultiplier + (metalRuntimeVariants?.Descriptors.Count ?? 0));
             if (runtimeVariants != null)
             {
                 foreach (var variant in runtimeVariants.Descriptors)
                 {
+                    if (packageWebGpu)
+                        runtimeSelections.Add(new(variant.ShaderAssetGuid, variant.PassName,
+                            GraphicsBackend.WebGPU, variant.CanonicalKeywordSet));
                     if (packageVulkan)
                         runtimeSelections.Add(new(variant.ShaderAssetGuid, variant.PassName,
                             GraphicsBackend.Vulkan, variant.CanonicalKeywordSet));

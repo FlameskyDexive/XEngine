@@ -405,7 +405,22 @@ public static unsafe class Graphics
 #else
         IWindowSurface? surface = Window.PlatformSurface;
 #endif
-        Device.Initialize(surface);
+        try
+        {
+            Device.Initialize(surface);
+        }
+        catch (Exception ex) when (Device?.Backend == GraphicsBackend.WebGPU &&
+            GraphicsBackendSelection.AutoCandidatesOverride is [GraphicsBackend.WebGPU, GraphicsBackend.Vulkan] &&
+            GraphicsBackendSelection.Parse(Environment.GetCommandLineArgs()) == GraphicsBackend.Auto)
+        {
+            // A usable adapter does not guarantee the presentation surface is supported.
+            Debug.LogWarning($"WebGPU presentation unavailable, falling back to Vulkan: {ex.Message}");
+            Device?.Dispose();
+            Device = null;
+            GraphicsBackendSelection.AutoCandidatesOverride = [GraphicsBackend.Vulkan];
+            EnsureDevice(debug);
+            Device!.Initialize(surface);
+        }
 
         GraphicsDeviceCapabilities caps = Device.Capabilities;
         MaxTextureSize = caps.MaxTextureSize;
