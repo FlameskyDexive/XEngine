@@ -84,6 +84,7 @@ using (var finish = new Material())
     rigid.Mesh = wall;
     Check(CollectGi() == 1, "Automatic collection did not resume.");
     facade.Dispose();
+    district.Flush(); // The per-frame flush removes disposed roots from the scene registry.
     Check(CollectGi() == 0, "Resuming left stale ray geometry.");
     Console.WriteLine("Deferred GI scene synchronization passed.");
 }
