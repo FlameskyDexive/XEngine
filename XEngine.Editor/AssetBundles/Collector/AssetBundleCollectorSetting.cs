@@ -128,6 +128,15 @@ public sealed class AssetBundleCollectorSetting : ProjectSettingsBase
 {
     public List<AssetBundleCollectorPackage> Packages = new();
 
+    /// <summary>
+    /// Refresh generated collectors before project-wide selection, player build preflight
+    /// or EditorSimulate. Register on the current settings instance from an InitializeOnLoad
+    /// method. Exceptions abort collection. The writer reuses the preflight selection.
+    /// </summary>
+    public event Action? BeforeCollect;
+
+    internal void PrepareForCollection() => BeforeCollect?.Invoke();
+
     // -- View state for the Bundle Collector window (Window/AssetBundles/Bundle Collector). --
     /// <summary>Show the package selector list in the collector window's left column.</summary>
     public bool ShowPackagesView = false;
