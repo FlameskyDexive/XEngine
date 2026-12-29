@@ -2707,19 +2707,34 @@ public partial class EditorApplication : Game
         RegisterMenus();
     }
 
-    internal static bool ShouldDeleteRestoredSceneFile(string path, Project? project)
+    private static bool TryReadRestartSceneIdentity(string path, Project? project,
+        out string? originalPath, out Guid assetId)
     {
+        originalPath = null;
+        assetId = Guid.Empty;
         if (project == null || string.IsNullOrWhiteSpace(path))
             return false;
         try
         {
-            string fullPath = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(path));
-            string fullTemp = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(project.TempPath));
+            // SaveSceneForRestart owns exactly this pair. Explicit --restore-scene inputs
+            // can live anywhere, including the project's Temp and Library directories.
             StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            string prefix = fullTemp + System.IO.Path.DirectorySeparatorChar;
-            return fullPath.StartsWith(prefix, cmp);
+            if (!Path.GetFullPath(path).Equals(project.AutoSaveScenePath, cmp)
+                || File.GetAttributes(project.LibraryPath).HasFlag(FileAttributes.ReparsePoint)
+                || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)
+                || File.GetAttributes(path + ".meta").HasFlag(FileAttributes.ReparsePoint))
+                return false;
+
+            // An empty first line means an untitled scene. Preserve incomplete snapshots.
+            string[] lines = File.ReadAllLines(path + ".meta");
+            if (lines.Length != 2 || !Guid.TryParse(lines[1], out assetId)
+                || (lines[0].Length != 0 && !project.TryGetEditableAssetPath(lines[0], out _)))
+                return false;
+
+            originalPath = lines[0].Length == 0 ? null : lines[0].Replace('\\', '/');
+            return true;
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             return false;
         }
@@ -2729,28 +2744,16 @@ public partial class EditorApplication : Game
     {
         try
         {
-            bool isTempAutoSave = ShouldDeleteRestoredSceneFile(path, Project.Current);
             string text = System.IO.File.ReadAllText(path);
             var echo = Echo.EchoObject.ReadFromString(text);
             var ctx = Importers.ImportHelper.CreateTrackingContext();
             var scene = Echo.Serializer.Deserialize<Runtime.Resources.Scene>(echo, ctx);
             if (scene != null)
             {
-                // Sidecar (written by SaveSceneForRestart) carries the original Assets-relative
-                // path + AssetID. Only treat path+".meta" as a restart sidecar and delete temp
-                // files when path lives under Project.TempPath; never touch source Assets/ files.
-                if (isTempAutoSave)
+                bool isRestart = TryReadRestartSceneIdentity(path, Project.Current, out var scenePath, out var id);
+                if (isRestart)
                 {
-                    string sidecarPath = path + ".meta";
-                    if (System.IO.File.Exists(sidecarPath))
-                    {
-                        var lines = System.IO.File.ReadAllLines(sidecarPath);
-                        if (lines.Length > 0 && !string.IsNullOrEmpty(lines[0]))
-                            EditorSceneManager.CurrentScenePath = lines[0];
-                        if (lines.Length > 1 && Guid.TryParse(lines[1], out var id))
-                            scene.AssetID = id;
-                        try { System.IO.File.Delete(sidecarPath); } catch { }
-                    }
+                    scene.AssetID = id;
                 }
                 else if (Project.Current != null)
                 {
@@ -2760,22 +2763,28 @@ public partial class EditorApplication : Game
                     StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
                     if (fullPath.StartsWith(fullAssets + System.IO.Path.DirectorySeparatorChar, cmp))
                     {
-                        EditorSceneManager.CurrentScenePath =
-                            System.IO.Path.GetRelativePath(fullAssets, fullPath).Replace('\\', '/');
+                        scenePath = System.IO.Path.GetRelativePath(fullAssets, fullPath).Replace('\\', '/');
                     }
                 }
 
                 Runtime.Resources.Scene.Load(scene);
+                EditorSceneManager.CurrentScenePath = scenePath;
                 Undo.Clear();
-                Runtime.Debug.Log(isTempAutoSave
+                if (isRestart)
+                {
+                    try
+                    {
+                        File.Delete(path);
+                        File.Delete(path + ".meta");
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Runtime.Debug.LogWarning($"Could not clean up scene snapshot: {ex.Message}");
+                    }
+                }
+                Runtime.Debug.Log(isRestart
                     ? "Restored auto-saved scene."
                     : $"Opened scene from --restore-scene (preserved source file): {path}");
-            }
-
-            if (isTempAutoSave)
-            {
-                // Clean up the temp file
-                try { System.IO.File.Delete(path); } catch { }
             }
         }
         catch (Exception ex)
