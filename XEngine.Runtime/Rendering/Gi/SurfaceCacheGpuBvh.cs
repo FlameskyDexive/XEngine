@@ -259,8 +259,8 @@ internal sealed class SurfaceCacheGpuBvh : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         rayScene.EnsureTlasBuilt();
-        if (_uploadedTlasVersion == rayScene.TlasVersion && IsReady)
-            return true;
+        if (_uploadedTlasVersion == rayScene.TlasVersion)
+            return IsReady;
 
         // Traffic and camera motion can reorder the CPU hierarchy every frame. Preserve
         // immutable mesh slices, repacking only top-level nodes and instance records.
@@ -276,7 +276,15 @@ internal sealed class SurfaceCacheGpuBvh : IDisposable
         }
 
         SurfaceCacheGpuBvhSnapshot snap = PackSnapshot(rayScene, _blasOffsets);
-        if (snap.TlasNodes.Length == 0 || snap.Instances.Length == 0)
+        // Oversized WebGPU storage bindings invalidate the whole encoder. Fall back
+        // to CPU tracing before recording commands and retry on a geometry change.
+        const long webGpuLimit = 128L * 1024 * 1024;
+        static bool TooLarge<T>(T[] values) where T : unmanaged =>
+            values.LongLength * Marshal.SizeOf<T>() > webGpuLimit;
+        if (snap.TlasNodes.Length == 0 || snap.Instances.Length == 0 ||
+            (Graphics.BackendDevice?.Backend == RHI.GraphicsBackend.WebGPU &&
+             (TooLarge(snap.TlasNodes) || TooLarge(snap.Instances) ||
+              TooLarge(snap.BlasNodes) || TooLarge(snap.Triangles))))
         {
             ReleaseBuffers();
             _uploadedTlasVersion = rayScene.TlasVersion;

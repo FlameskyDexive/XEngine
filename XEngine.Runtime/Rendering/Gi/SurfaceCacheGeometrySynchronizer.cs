@@ -14,6 +14,25 @@ namespace XEngine.Runtime.Rendering;
 /// <summary>Feeds rigid, skinned and virtualized geometry into a scene-owned ray scene.</summary>
 public static class SurfaceCacheGeometrySynchronizer
 {
+    private sealed record RigidProxy(uint Version, uint[] Indices);
+    private static readonly ConditionalWeakTable<Mesh, RigidProxy> s_rigidProxies = new();
+
+    /// <summary>
+    /// Supply a lower-cost triangle list for the diffuse ray scene on a runtime rigid mesh,
+    /// before its first submission. Indices refer to the visual mesh's vertices. The source
+    /// may be reused immediately. An empty proxy omits a decorative mesh from the ray scene.
+    /// Changing the source mesh invalidates this override. Does not change rasterization.
+    /// </summary>
+    public static void SetRigidProxy(Mesh mesh, ReadOnlySpan<uint> indices)
+    {
+        ArgumentNullException.ThrowIfNull(mesh);
+        if (indices.Length % 3 != 0) throw new ArgumentException("Expected a triangle list.", nameof(indices));
+        int size = mesh.VerticesForEngine.Length;
+        foreach (uint index in indices)
+            if (index >= size) throw new ArgumentOutOfRangeException(nameof(indices));
+        s_rigidProxies.AddOrUpdate(mesh, new RigidProxy(mesh.Version, indices.ToArray()));
+    }
+
     private readonly struct CachedMaterialProps
     {
         public readonly ulong StateHash;
@@ -247,6 +266,12 @@ public static class SurfaceCacheGeometrySynchronizer
                 int submesh = renderable.GetSubMeshIndex();
                 int instanceId = unchecked(owner.InstanceID * 31 + submesh + 1);
                 uint[] indices = mesh.IndicesForEngine;
+                if (!skinned && vg == null && s_rigidProxies.TryGetValue(mesh, out RigidProxy? proxy)
+                    && proxy.Version == mesh.Version)
+                {
+                    indices = proxy.Indices;
+                    if (indices.Length == 0) continue;
+                }
 
                 if (skinned)
                 {
