@@ -461,7 +461,9 @@ public class AndroidBuildPipeline : BuildPipeline
 
         // On Windows, transient antivirus/build-tool handles inside the staging tree can briefly
         // block Directory.Move with UnauthorizedAccessException / IOException right after signing.
-        const int maxAttempts = 12;
+        // Defender can stay on a 25 MB AAB or a 50 MB R2R image for well over ten seconds, so the
+        // wait grows to two seconds per attempt and runs for about a minute before it gives up.
+        const int maxAttempts = 30;
         for (int attempt = 1; ; attempt++)
         {
             try
@@ -471,7 +473,7 @@ public class AndroidBuildPipeline : BuildPipeline
             }
             catch (Exception ex) when (attempt < maxAttempts && (ex is UnauthorizedAccessException or IOException))
             {
-                Thread.Sleep(250 * attempt);
+                Thread.Sleep(Math.Min(250 * attempt, 2000));
             }
         }
     }
