@@ -63,7 +63,7 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
         long buildDuration = build.DurationMilliseconds;
         string buildOutput = build.CombinedOutput;
         if (build.ExitCode != 0)
-            throw new InvalidOperationException("Android package build failed:" + Environment.NewLine + Tail(buildOutput));
+            throw new InvalidOperationException("Android package build failed:" + Environment.NewLine + SummarizeFailure(buildOutput));
 
         string extension = "." + packageFormat;
         string outputRoot = Path.Combine(layout.RootDirectory, "bin", configuration, "net11.0-android", runtimeIdentifier);
@@ -1404,4 +1404,36 @@ internal sealed class AndroidPackageBuilder(IAndroidToolchainProcessRunner? proc
     }
 
     private static string Tail(string value) => value.Length <= 4096 ? value : value[^4096..];
+
+    /// <summary>
+    /// The reason of a failed package build. The tail of the output is usually dozens of analyzer
+    /// warnings, which push the error lines (and the message) out of every later truncation, so
+    /// the diagnostics come first and the tail is only kept as context.
+    /// </summary>
+    private static string SummarizeFailure(string output)
+    {
+        string[] lines = output.Split('\n');
+        List<string> errors = new();
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i].Trim();
+            if (line.Contains(": error ", StringComparison.OrdinalIgnoreCase)
+                || line.StartsWith("error ", StringComparison.OrdinalIgnoreCase)
+                || line.StartsWith("NETSDK", StringComparison.Ordinal))
+            {
+                errors.Add(line);
+            }
+        }
+
+        if (errors.Count == 0)
+            return Tail(output);
+        var summary = new StringBuilder();
+        int first = Math.Max(0, errors.Count - 20);
+        for (int i = first; i < errors.Count; i++)
+            summary.AppendLine(errors[i]);
+        summary.Append("--- last output ---").AppendLine();
+        string tail = output.Length <= 1500 ? output : output[^1500..];
+        summary.Append(tail);
+        return summary.ToString();
+    }
 }
