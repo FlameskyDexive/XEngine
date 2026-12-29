@@ -37,7 +37,7 @@ public sealed class TonemapperEffect : ImageEffect
 
     public override void OnRenderEffect(RenderContext context)
     {
-            _mat ??= new Material(Shader.LoadDefault(DefaultShader.Tonemapper));
+        _mat ??= new Material(Shader.LoadDefault(DefaultShader.Tonemapper));
 
         TonemapperType type = ResolvedType();
         _mat.SetKeyword("TONEMAP_NONE", type == TonemapperType.None);
@@ -74,13 +74,22 @@ public sealed class TonemapperEffect : ImageEffect
             [ldrFormat]
         );
 
-        using var cmd = Graphics.GetCommandBuffer("Tonemapper");
-        cmd.Blit(context.SceneColor, ldrBuffer, _mat, 0);
-        Graphics.Submit(cmd);
+        try
+        {
+            using var cmd = Graphics.GetCommandBuffer("Tonemapper");
+            cmd.Blit(context.SceneColor, ldrBuffer, _mat, 0);
+            Graphics.Submit(cmd);
 
-        // The shader encodes display RGB. Later copies and UI consumers must not treat it as
-        // linear just because both the incoming and outgoing storage use ordinary UNORM.
-        context.ReplaceSceneColor(ldrBuffer).MainTexture.Srgb = presentationTarget;
+            // The shader encodes display RGB. Later copies and UI consumers must not treat it as
+            // linear just because both the incoming and outgoing storage use ordinary UNORM.
+            context.ReplaceSceneColor(ldrBuffer).MainTexture.Srgb = presentationTarget;
+        }
+        finally
+        {
+            // A failed shader lookup or submission can skip the ownership transfer.
+            if (!ReferenceEquals(context.SceneColor, ldrBuffer))
+                RenderTexture.ReleaseTemporaryRT(ldrBuffer);
+        }
     }
 
     internal TonemapperType ResolvedType()

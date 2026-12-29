@@ -925,6 +925,34 @@ internal static partial class VulkanShaderVariantCollector
         ArgumentException.ThrowIfNullOrWhiteSpace(scenePath);
         ArgumentNullException.ThrowIfNull(usages);
 
+        // StandardRenderPipeline also creates a tonemapper from a volume when
+        // Camera.Effects is empty. A local volume can override the camera only
+        // part of the time, so collect both paths without sampling a camera pose.
+        foreach (Volume? volume in scene.FindObjectsOfType<Volume>())
+        {
+            if (volume is null || !volume.Enabled)
+                continue;
+
+            AssetRef<VolumeProfile> profile = volume.Profile;
+            profile.EnsureLoaded();
+            if (profile.Res?.Components is not { } components)
+                continue;
+
+            foreach (VolumeComponent component in components)
+            {
+                if (component is not TonemapVolumeComponent { WantsEffect: true } tonemap)
+                    continue;
+
+                TonemapperType type = tonemap.OverrideType
+                    ? (TonemapperType)tonemap.Type
+                    : new TonemapperEffect().Type;
+                usages.Add(new VulkanPipelineShaderVariantUsage(
+                    DefaultShader.Tonemapper,
+                    "scene-pipeline:" + scenePath + ":volume-" + volume.Identifier.ToString("N") + ":tonemapper",
+                    CreateTonemapperVariantKeywords(type)));
+            }
+        }
+
         foreach (Camera? camera in scene.FindObjectsOfType<Camera>())
         {
             if (camera == null)
@@ -1020,6 +1048,7 @@ internal static partial class VulkanShaderVariantCollector
     {
         string keyword = type switch
         {
+            TonemapperType.None => "TONEMAP_NONE",
             TonemapperType.Melon => "TONEMAP_MELON",
             TonemapperType.ACES => "TONEMAP_ACES",
             TonemapperType.ACESSimple => "TONEMAP_ACES_SIMPLE",
