@@ -8,10 +8,14 @@
 #define XENGINE_STANDARD_LIGHT_COOKIE_ATLAS_SAMPLER_REGISTER s13
 #endif
 
+// Reserve WebGPU's 16 sampled texture slots for surface maps, clustered
+// lighting, PCF, IBL and inline Surface Cache irradiance.
+#ifndef XENGINE_WEBGPU
 Texture2D _LightCookieMain : register(XENGINE_STANDARD_LIGHT_COOKIE_MAIN_TEXTURE_REGISTER);
 SamplerState _LightCookieMainSampler : register(XENGINE_STANDARD_LIGHT_COOKIE_MAIN_SAMPLER_REGISTER);
 Texture2D _LightCookieAtlas : register(XENGINE_STANDARD_LIGHT_COOKIE_ATLAS_TEXTURE_REGISTER);
 SamplerState _LightCookieAtlasSampler : register(XENGINE_STANDARD_LIGHT_COOKIE_ATLAS_SAMPLER_REGISTER);
+#endif
 
 cbuffer StandardLightCookies : register(b6)
 {
@@ -21,7 +25,7 @@ cbuffer StandardLightCookies : register(b6)
 
 float3 SampleMainLightCookie(float3 worldPos)
 {
-#ifdef XENGINE_WEBGL2
+#if defined(XENGINE_WEBGL2) || defined(XENGINE_WEBGPU)
     return 1.0.xxx;
 #else
     if (_LightCookieMainParams.x < 0.5)
@@ -67,7 +71,7 @@ float2 LightCookiePointUv(float3 worldPos, float3 lightPos)
 
 float3 SampleLightCookieAtlas(float2 localUv, float4 rect, float intensity)
 {
-#ifdef XENGINE_WEBGL2
+#if defined(XENGINE_WEBGL2) || defined(XENGINE_WEBGPU)
     return 1.0.xxx;
 #else
     if (rect.z <= 0.0 || rect.w <= 0.0)

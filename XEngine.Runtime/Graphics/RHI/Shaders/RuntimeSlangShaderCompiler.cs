@@ -423,6 +423,8 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
                 preamble = "#define XENGINE_METAL 1\n" + preamble;
             else if (isD3D11)
                 preamble = "#define XENGINE_D3D11 1\n" + preamble;
+            else if (request.TargetBackend == GraphicsBackend.WebGPU)
+                preamble = "#define XENGINE_WEBGPU 1\n" + preamble;
             else if (request.TargetBackend == GraphicsBackend.WebGL2)
                 preamble = "#define XENGINE_WEBGL2 1\n" + preamble;
             (uint threadsX, uint threadsY, uint threadsZ) = ParseComputeThreads(request.ComputeSource);

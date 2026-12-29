@@ -11,10 +11,20 @@ namespace XEngine.Runtime.Backends.WebGPU;
 
 internal sealed unsafe partial class WebGPUCommandTranslator
 {
+    private nint _depthPointSampler;
+#if XENGINE_ANDROID
+    private readonly System.Collections.Generic.Dictionary<(nint, ShaderResourceShape, WGPUTextureUsage), nint> _bindingViews = new();
+#endif
+
     internal void ReleaseGpu()
     {
         AbandonEncoder();
         ReleaseScratch();
+        if (_depthPointSampler != 0)
+        {
+            WebGPUNative.wgpuSamplerRelease(_depthPointSampler);
+            _depthPointSampler = 0;
+        }
     }
 
     private void ResetPendingLoadOps()
@@ -331,7 +341,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         int baseVertex,
         int firstVertex,
         uint firstInstance = 0,
-        bool isInstanced = false)
+        bool isInstanced = false,
+        nint indirectBuffer = 0,
+        uint indirectOffset = 0)
     {
         ShaderVariant? shader = _currentShader;
         if (shader?.Bytecode?.Format != ShaderBytecodeFormat.Wgsl)
@@ -405,6 +417,11 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                 index32Bit ? WGPUIndexFormat.Uint32 : WGPUIndexFormat.Uint16,
                 0,
                 WebGPUNative.WholeSize);
+            if (indirectBuffer != 0)
+            {
+                WebGPUNative.wgpuRenderPassEncoderDrawIndexedIndirect(_pass, indirectBuffer, indirectOffset);
+                return;
+            }
             WebGPUNative.wgpuRenderPassEncoderDrawIndexed(
                 _pass,
                 count,
@@ -426,7 +443,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             Debug.LogError($"[WebGPU] Draw skipped: {reason}.");
     }
 
-    private void BindGroups(WebGPUShaderLayoutResource layout)
+    private void BindGroups(WebGPUShaderLayoutResource layout, nint computePass = 0)
     {
         ShaderDescriptorLayoutPlan plan = layout.Plan;
         if (plan.BindGroups.Length == 0)
@@ -437,7 +454,10 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             ShaderBindGroupPlan group = plan.BindGroups[groupIndex];
             nint bindGroup = CreateBindGroup(layout.BindGroupLayouts[groupIndex], group);
             _transientBindGroups.Add(bindGroup);
-            WebGPUNative.wgpuRenderPassEncoderSetBindGroup(_pass, (uint)group.Group, bindGroup, 0, null);
+            if (computePass != 0)
+                WebGPUNative.wgpuComputePassEncoderSetBindGroup(computePass, (uint)group.Group, bindGroup, 0, null);
+            else
+                WebGPUNative.wgpuRenderPassEncoderSetBindGroup(_pass, (uint)group.Group, bindGroup, 0, null);
         }
     }
 
@@ -459,9 +479,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                 case ShaderBindingKind.Buffer:
                 case ShaderBindingKind.StructuredBuffer:
                 case ShaderBindingKind.StorageBuffer:
-                    if (_transientUniformBuffers.TryGetValue(name, out nint packed) && packed != 0)
+                    if (binding.Slot.Kind == ShaderBindingKind.Buffer &&
+                        _transientUniformBuffers.TryGetValue(name, out PackedUniform packed) && packed.Buffer != 0)
                     {
-                        entry.buffer = packed;
+                        entry.buffer = packed.Buffer;
+                        entry.offset = packed.Offset;
+                        entry.size = packed.Size;
                         break;
                     }
 
@@ -470,6 +493,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         !_device.Buffers.TryGetValue(buffer.Handle, out WebGPUBufferResource? bufferResource) ||
                         bufferResource.Buffer == 0)
                     {
+                        if (binding.Slot.Kind != ShaderBindingKind.Buffer)
+                            throw new InvalidOperationException($"WebGPU storage buffer '{name}' was not bound.");
                         // Degrade instead of terminating the editor over one bad material: bind a
                         // zeroed transient (degenerate constants → invisible output), log once.
                         LogDrawDegradationOnce($"buffer '{name}'");
@@ -489,12 +514,30 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         binding.Slot.Kind == ShaderBindingKind.StorageTexture
                             ? WGPUTextureUsage.StorageBinding
                             : WGPUTextureUsage.TextureBinding);
-                    _transientViews.Add(view);
                     entry.textureView = view;
                     break;
                 }
                 case ShaderBindingKind.Sampler:
                 {
+                    if (WebGPUBindGroupLayouts.NeedsPointSampler(name))
+                    {
+                        if (_depthPointSampler == 0)
+                        {
+                            WGPUSamplerDescriptor point = new()
+                            {
+                                addressModeU = WGPUAddressMode.ClampToEdge,
+                                addressModeV = WGPUAddressMode.ClampToEdge,
+                                addressModeW = WGPUAddressMode.ClampToEdge,
+                                minFilter = WGPUFilterMode.Nearest,
+                                magFilter = WGPUFilterMode.Nearest,
+                                mipmapFilter = WGPUMipmapFilterMode.Nearest,
+                                maxAnisotropy = 1,
+                            };
+                            _depthPointSampler = WebGPUNative.wgpuDeviceCreateSampler(_device.NativeDevice, &point);
+                        }
+                        entry.sampler = _depthPointSampler;
+                        break;
+                    }
                     WebGPUTextureResource texture = RequireTexture(binding);
                     EnsureSampler(texture);
                     entry.sampler = texture.Sampler;
@@ -522,39 +565,41 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private WebGPUTextureResource RequireTexture(ShaderDescriptorBinding binding)
     {
         string name = binding.Slot.Name;
-        if (TryResolveGpuTexture(name, out WebGPUTextureResource? resource))
-            return resource!;
-
+        WebGPUTextureResource? resource;
         if (binding.Slot.Kind == ShaderBindingKind.Sampler)
         {
             if (name.EndsWith("Sampler", StringComparison.Ordinal) &&
-                TryResolveGpuTexture(name[..^7], out resource))
+                TryResolveGpuTexture(name[..^7], out resource, allowFallback: false))
             {
                 return resource!;
             }
 
             if (name.EndsWith("_sampler", StringComparison.OrdinalIgnoreCase) &&
-                TryResolveGpuTexture(name[..^8], out resource))
+                TryResolveGpuTexture(name[..^8], out resource, allowFallback: false))
             {
                 return resource!;
             }
 
-            ShaderBindingLayout? layout = _currentShader?.Bytecode?.BindingLayout;
+            ShaderBindingLayout? layout = (_computeShader ?? _currentShader)?.Bytecode?.BindingLayout;
             if (layout != null)
             {
                 string? textureName = FindTextureNameForSampler(layout.Textures, binding.Slot.Slot);
-                if (textureName != null && TryResolveGpuTexture(textureName, out resource))
+                if (textureName != null && TryResolveGpuTexture(textureName, out resource, allowFallback: false))
                     return resource!;
             }
         }
 
+        // Lookup of an absent name returns the white texture. Only try the sampler's
+        // own name once we have checked its paired texture and sampler settings.
+        if (TryResolveGpuTexture(name, out resource))
+            return resource!;
         throw new InvalidOperationException($"WebGPU bind group missing texture '{name}'.");
     }
 
-    private bool TryResolveGpuTexture(string name, out WebGPUTextureResource? resource)
+    private bool TryResolveGpuTexture(string name, out WebGPUTextureResource? resource, bool allowFallback = true)
     {
         resource = null;
-        if (!TryGetBoundTexture(name, out GraphicsTexture texture) ||
+        if (!TryGetBoundTexture(name, out GraphicsTexture texture, allowFallback) ||
             texture.Handle == 0 ||
             !_device.Textures.TryGetValue(texture.Handle, out resource) ||
             resource.Texture == 0)
@@ -567,6 +612,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
     private nint CreateBindingView(WebGPUTextureResource texture, ShaderResourceShape shape, WGPUTextureUsage usage)
     {
+#if XENGINE_ANDROID
+        // Binding views have the same lifetime as the current command encoder.
+        var key = (texture.Texture, shape, usage);
+        if (_bindingViews.TryGetValue(key, out nint existing))
+            return existing;
+#endif
         WGPUTextureViewDimension dimension = shape switch
         {
             ShaderResourceShape.TextureCube or ShaderResourceShape.TextureCubeArray => WGPUTextureViewDimension.Cube,
@@ -578,18 +629,27 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         uint mipCount = Math.Max(1u, texture.MipLevels);
         WGPUTextureViewDescriptor descriptor = new()
         {
-            format = texture.Format,
+            format = texture.Format switch
+            {
+                WGPUTextureFormat.Depth24PlusStencil8 => WGPUTextureFormat.Depth24Plus,
+                WGPUTextureFormat.Depth32FloatStencil8 => WGPUTextureFormat.Depth32Float,
+                _ => texture.Format,
+            },
             dimension = dimension,
             baseMipLevel = 0,
             mipLevelCount = mipCount,
             baseArrayLayer = 0,
             arrayLayerCount = arrayLayers,
-            aspect = WGPUTextureAspect.All,
+            aspect = WebGPUFormats.HasStencil(texture.Format) ? WGPUTextureAspect.DepthOnly : WGPUTextureAspect.All,
             usage = usage,
         };
         nint view = WebGPUNative.wgpuTextureCreateView(texture.Texture, &descriptor);
         if (view == 0)
             throw new InvalidOperationException("wgpuTextureCreateView returned null.");
+        _transientViews.Add(view);
+#if XENGINE_ANDROID
+        _bindingViews.Add(key, view);
+#endif
         return view;
     }
 
@@ -756,18 +816,15 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             texture = source.Texture,
             mipLevel = (uint)Math.Max(0, sourceMip),
             origin = new WGPUOrigin3D { x = (uint)Math.Max(0, srcX), y = (uint)Math.Max(0, srcY) },
-            aspect = depth && WebGPUFormats.HasStencil(source.Format)
-                ? WGPUTextureAspect.DepthOnly
-                : WGPUTextureAspect.All,
+            // WebGPU depth/stencil texture-to-texture copies require both aspects.
+            aspect = WGPUTextureAspect.All,
         };
         WGPUTexelCopyTextureInfo dst = new()
         {
             texture = destination.Texture,
             mipLevel = (uint)Math.Max(0, destinationMip),
             origin = new WGPUOrigin3D { x = (uint)Math.Max(0, dstX), y = (uint)Math.Max(0, dstY) },
-            aspect = depth && WebGPUFormats.HasStencil(destination.Format)
-                ? WGPUTextureAspect.DepthOnly
-                : WGPUTextureAspect.All,
+            aspect = WGPUTextureAspect.All,
         };
         WGPUExtent3D extent = new()
         {
@@ -823,6 +880,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         }
 
         _transientViews.Clear();
+#if XENGINE_ANDROID
+        _bindingViews.Clear();
+#endif
         ReleaseTransientUniforms();
     }
 

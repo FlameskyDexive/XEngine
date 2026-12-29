@@ -17,7 +17,8 @@ namespace XEngine.Runtime.Backends.WebGPU;
 
 internal sealed unsafe partial class WebGPUCommandTranslator
 {
-    private readonly Dictionary<string, nint> _transientUniformBuffers = new(StringComparer.Ordinal);
+    private readonly record struct PackedUniform(nint Buffer, ulong Offset, ulong Size);
+    private readonly Dictionary<string, PackedUniform> _transientUniformBuffers = new(StringComparer.Ordinal);
     private readonly List<nint> _transientUniformGpu = new();
     private readonly Dictionary<string, GraphicsTexture> _materialTextures = new(StringComparer.Ordinal);
     private readonly HashSet<string> _objectTextureNames = new(StringComparer.Ordinal);
@@ -28,6 +29,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     // EffectiveMaterialProperties; the scratch below backs that merge without allocating.
     private PropertyState? _instanceMaterialOverrides;
     private readonly PropertyState _mergedMaterialProperties = new();
+    private readonly PropertyState _computeProperties = new();
     private ObjectUniformsData _objectUniforms = ObjectUniformsData.Identity;
     private bool _objectUniformsDirty = true;
     private GlobalUniformsData _globalUniformsSnapshot;
@@ -46,7 +48,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     // bindings to be valid; when a shader declares a sampler but no texture is provided
     // (e.g., material override missing and no shader default), bind a 1x1 white texture
     // instead of crashing the draw with "WebGPU bind group missing texture '<name>'".
-    // Per-device instance, created by InitializeMissingBindingFallbacks during device init.
+    // The shared default is loaded on demand. Its nested upload uses a separate translator.
     private Texture2D? _whiteTextureFallbackRef;
 
     private void ResetUniformState(CommandBuffer commandBuffer)
@@ -71,6 +73,22 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         GraphicsBuffer? globalUniforms = GlobalUniforms.GetBuffer();
         if (globalUniforms is { Handle: not 0 })
             _uniformBuffers["GlobalUniforms"] = globalUniforms;
+    }
+
+    private void PackComputeUniforms(ShaderVariant shader)
+    {
+        if (shader.Bytecode?.BindingLayout is not { } layout)
+            return;
+        EnsureGlobalUniformsBuffer(layout.Buffers);
+        foreach (ref readonly ShaderBindingSlot slot in layout.Buffers.AsSpan())
+        {
+            if (slot.Kind != ShaderBindingKind.Buffer || slot.Name is "XEnginePerFrame" or "GlobalUniforms")
+                continue;
+            // Compute constants are scoped to the command buffer, not the previous draw material.
+            _transientUniformBuffers.Remove(slot.Name);
+            PackGenericUniform(slot.Name, slot, _computeProperties, shader);
+            _materialUniformsDirty = true;
+        }
     }
 
     private void EnsurePackedUniforms(ShaderVariant shader)
@@ -100,7 +118,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         if (!_transientUniformBuffers.ContainsKey("GlobalUniforms"))
             StorePackedUniform("GlobalUniforms", _globalUniformsSnapshot);
 
-        if (wantsPerFrame && _transientUniformBuffers.TryGetValue("GlobalUniforms", out nint packed))
+        if (wantsPerFrame && _transientUniformBuffers.TryGetValue("GlobalUniforms", out PackedUniform packed))
             _transientUniformBuffers["XEnginePerFrame"] = packed;
     }
 
@@ -250,8 +268,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             return false;
 
         Span<byte> scratch = GetPooledScratch(byteSize).AsSpan(0, byteSize);
-        Rendering.GenericMaterialUniformPacking.Pack(plan, materialProperties, _materialShader, scratch);
-        _transientUniformBuffers[name] = AllocateTransientUniform(scratch);
+        Rendering.GenericMaterialUniformPacking.Pack(plan, materialProperties,
+            ReferenceEquals(materialProperties, _computeProperties) ? null : _materialShader, scratch);
+        _transientUniformBuffers[name] = PackUniform(scratch);
         return true;
     }
 
@@ -287,7 +306,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private bool StorePackedUniform<T>(string name, T data) where T : unmanaged
     {
         ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref data, 1));
-        _transientUniformBuffers[name] = AllocateTransientUniform(bytes);
+        _transientUniformBuffers[name] = PackUniform(bytes);
         return true;
     }
 
@@ -303,6 +322,52 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     {
         if (s_degradedDraws.TryAdd(what, 0))
             Debug.LogError($"[WebGPU] Draw degraded — missing {what}; bound zeros and continuing. (logged once per binding; fix the material/shader)");
+    }
+
+#if XENGINE_ANDROID
+    // Batch transient uniforms per encoder. Every draw retains an immutable range
+    // until submission, including draws recorded before a page fills.
+    private const int UniformPageSize = 256 * 1024;
+    private byte[]? _uniformPageData;
+    private nint _uniformPage;
+    private int _uniformPageLength;
+
+    private void FlushUniformPage()
+    {
+        if (_uniformPageLength > 0)
+            WriteBuffer(_uniformPage, 0, _uniformPageData.AsSpan(0, _uniformPageLength));
+        _uniformPage = 0;
+        _uniformPageLength = 0;
+    }
+#endif
+
+    private PackedUniform PackUniform(ReadOnlySpan<byte> bytes)
+    {
+#if XENGINE_ANDROID
+        int size = checked((int)WebGPUFormats.Align((ulong)Math.Max(bytes.Length, 16), 16));
+        if (size <= UniformPageSize)
+        {
+            // WebGPU's baseline alignment for uniform binding offsets is 256 bytes.
+            int offset = (_uniformPageLength + 255) & ~255;
+            if (offset + size > UniformPageSize)
+            {
+                FlushUniformPage();
+                offset = 0;
+            }
+            if (_uniformPage == 0)
+            {
+                _uniformPageData ??= new byte[UniformPageSize];
+                _uniformPage = CreateGpuBuffer(UniformPageSize, WGPUBufferUsage.Uniform | WGPUBufferUsage.CopyDst, mappedAtCreation: false);
+                _transientUniformGpu.Add(_uniformPage);
+            }
+            var slice = _uniformPageData.AsSpan(offset, size);
+            bytes.CopyTo(slice);
+            slice[bytes.Length..].Clear();
+            _uniformPageLength = offset + size;
+            return new PackedUniform(_uniformPage, (ulong)offset, (ulong)size);
+        }
+#endif
+        return new PackedUniform(AllocateTransientUniform(bytes), 0, WebGPUNative.WholeSize);
     }
 
     private nint AllocateTransientUniform(ReadOnlySpan<byte> bytes)
@@ -430,12 +495,14 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
     private void ApplySetUniformFloat(string name, float value)
     {
+        if (_computeShader != null) { _computeProperties.SetFloat(name, value); return; }
         if (UIUniformPacking.TrySetFloat(ref _uiFragmentUniforms, name, value))
             _uiFragmentUniformsDirty = true;
     }
 
     private void ApplySetUniformInt(string name, int value)
     {
+        if (_computeShader != null) { _computeProperties.SetInt(name, value); return; }
         if (name == "_ObjectID")
         {
             _objectUniforms._ObjectID = value;
@@ -449,18 +516,21 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
     private void ApplySetUniformVec2(string name, Float2 value)
     {
+        if (_computeShader != null) { _computeProperties.SetVector(name, value); return; }
         if (UIUniformPacking.TrySetVector2(ref _uiFragmentUniforms, name, value))
             _uiFragmentUniformsDirty = true;
     }
 
     private void ApplySetUniformVec4(string name, Float4 value)
     {
+        if (_computeShader != null) { _computeProperties.SetVector(name, value); return; }
         if (UIUniformPacking.TrySetVector4(ref _uiFragmentUniforms, name, value))
             _uiFragmentUniformsDirty = true;
     }
 
     private void ApplySetUniformMatrix(string name, Float4x4 value)
     {
+        if (_computeShader != null) { _computeProperties.SetMatrix(name, value); return; }
         if (name == "projection")
         {
             _uiVertexUniforms.projection = value;
@@ -487,7 +557,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         }
     }
 
-    private bool TryGetBoundTexture(string name, out GraphicsTexture texture)
+    private bool TryGetBoundTexture(string name, out GraphicsTexture texture, bool allowFallback = true)
     {
         if (_textures.TryGetValue(name, out texture) && texture.Handle != 0)
             return true;
@@ -523,11 +593,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
         // Final fallback: bind a 1x1 white texture instead of leaving the bind group entry empty.
         // Missing texture bindings used to crash the draw; now the sampler reads white.
-        // WebGPU-specific note: unlike Vulkan/D3D12 (which pre-create the fallback during device
-        // Initialize), executing a command buffer from inside WebGPU Initialize disturbs later
-        // frame state (broke the FXAA comparison in the pipeline contract tests), while the lazy
-        // LoadDefault below is empirically safe here — WebGPU's CreateTexture assigns its handle
-        // synchronously and its nested inline Execute is well-tolerated.
+        // Sampler lookups may have other names to try first.
+        if (!allowFallback) return false;
         texture = GetOrCreateWhiteTextureFallback();
         return true;
     }
@@ -554,6 +621,10 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
     private void ReleaseTransientUniforms()
     {
+#if XENGINE_ANDROID
+        _uniformPage = 0;
+        _uniformPageLength = 0;
+#endif
         for (int i = 0; i < _transientUniformGpu.Count; i++)
         {
             if (_transientUniformGpu[i] != 0)

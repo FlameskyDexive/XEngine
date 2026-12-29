@@ -35,6 +35,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private GraphicsFrameBuffer? _pendingRenderTarget;
     private GraphicsFrameBuffer? _pendingReadTarget;
     private ShaderVariant? _currentShader;
+    private ShaderVariant? _computeShader;
     private RasterizerState _currentRaster = new() { DepthTest = false, DepthWrite = false, CullFace = RasterizerState.PolyFace.None };
     private bool _colorLoadClear;
     private WGPUColor _colorClear;
@@ -75,6 +76,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         _pendingRenderTarget = null;
         _pendingReadTarget = null;
         _currentShader = null;
+        _computeShader = null;
+        _computeProperties.Clear();
         _currentRaster = new RasterizerState();
         _colorLoadClear = false;
         _depthLoadClear = false;
@@ -327,6 +330,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     {
                         object? shader = objects[ReadU16(stream, ref pos)];
                         _currentShader = shader as ShaderVariant;
+                        _computeShader = null;
                         break;
                     }
                     case CommandOpcode.SetUniformBuffer:
@@ -388,6 +392,41 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         if (framebuffer.Handle != 0 && _device.Framebuffers.Remove(framebuffer.Handle, out WebGPUFramebufferResource? resource))
                             resource.ReleaseViews();
                         framebuffer.Handle = 0;
+                        break;
+                    }
+                    case CommandOpcode.SetComputeShader:
+                        _computeShader = objects[ReadU16(stream, ref pos)] as ShaderVariant;
+                        break;
+                    case CommandOpcode.DispatchCompute:
+                    {
+                        uint x = ReadU32(stream, ref pos);
+                        uint y = ReadU32(stream, ref pos);
+                        uint z = ReadU32(stream, ref pos);
+                        DispatchCompute(x, y, z);
+                        break;
+                    }
+                    case CommandOpcode.DispatchIndirect:
+                    {
+                        var args = objects[ReadU16(stream, ref pos)] as GraphicsBuffer;
+                        uint offset = ReadU32(stream, ref pos);
+                        DispatchCompute(0, 0, 0, RequireIndirectBuffer(args, offset, 3 * sizeof(uint)), offset);
+                        break;
+                    }
+                    case CommandOpcode.ResourceBarrier:
+                        // WebGPU inserts transitions at pass boundaries. Each dispatch ends its own pass.
+                        _ = ReadU8(stream, ref pos);
+                        _ = ReadU16(stream, ref pos);
+                        EndPass();
+                        break;
+                    case CommandOpcode.DrawIndexedIndirect:
+                    {
+                        var vao = objects[ReadU16(stream, ref pos)] as GraphicsVertexArray;
+                        Topology topology = (Topology)ReadU8(stream, ref pos);
+                        var args = objects[ReadU16(stream, ref pos)] as GraphicsBuffer;
+                        uint offset = ReadU32(stream, ref pos);
+                        bool index32Bit = ReadU8(stream, ref pos) != 0;
+                        Draw(vao, topology, true, index32Bit, 0, 0, 0, 0, 0,
+                            indirectBuffer: RequireIndirectBuffer(args, offset, 5 * sizeof(uint)), indirectOffset: offset);
                         break;
                     }
                     case CommandOpcode.DrawArrays:
@@ -650,8 +689,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     }
                     case CommandOpcode.SetUniformVec3:
                     {
-                        _ = objects[ReadU16(stream, ref pos)];
-                        pos += sizeof(float) * 3;
+                        string name = (string)objects[ReadU16(stream, ref pos)]!;
+                        Float3 value = ReadStruct<Float3>(stream, ref pos);
+                        if (_computeShader != null) _computeProperties.SetVector(name, value);
                         break;
                     }
                     case CommandOpcode.SetUniformVec4:
@@ -683,6 +723,45 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         }
     }
 
+    private nint RequireIndirectBuffer(GraphicsBuffer? buffer, uint offset, uint size)
+    {
+        if (buffer is null || !_device.Buffers.TryGetValue(buffer.Handle, out WebGPUBufferResource? resource) ||
+            resource.Buffer == 0 || resource.Type is not (BufferType.IndirectBuffer or BufferType.StructuredBuffer))
+            throw new InvalidOperationException("WebGPU indirect commands require an indirect-capable buffer.");
+        if ((offset & 3) != 0 || offset + (ulong)size > resource.Size)
+            throw new ArgumentOutOfRangeException(nameof(offset), "WebGPU indirect arguments are unaligned or out of range.");
+        return resource.Buffer;
+    }
+
+    private void DispatchCompute(uint x, uint y, uint z, nint indirectBuffer = 0, uint offset = 0)
+    {
+        if (_computeShader == null)
+            throw new InvalidOperationException("WebGPU dispatch requires a bound compute shader.");
+        if (_pass == 0 && HasPendingLoadOps)
+            BeginPassIfNeeded();
+        EndPass();
+        WebGPUShaderLayoutResource layout = _device.GetOrCreateShaderLayout_NoLock(_computeShader);
+        nint pipeline = _device.GetOrCreateComputePipeline_NoLock(_computeShader, layout);
+        PackComputeUniforms(_computeShader);
+        nint pass = WebGPUNative.wgpuCommandEncoderBeginComputePass(GetEncoder(), null);
+        if (pass == 0)
+            throw new InvalidOperationException("wgpuCommandEncoderBeginComputePass returned null.");
+        try
+        {
+            WebGPUNative.wgpuComputePassEncoderSetPipeline(pass, pipeline);
+            BindGroups(layout, pass);
+            if (indirectBuffer == 0)
+                WebGPUNative.wgpuComputePassEncoderDispatchWorkgroups(pass, x, y, z);
+            else
+                WebGPUNative.wgpuComputePassEncoderDispatchWorkgroupsIndirect(pass, indirectBuffer, offset);
+        }
+        finally
+        {
+            WebGPUNative.wgpuComputePassEncoderEnd(pass);
+            WebGPUNative.wgpuComputePassEncoderRelease(pass);
+        }
+    }
+
     private void CreateBuffer(GraphicsBuffer buf, bool dynamic, ReadOnlySpan<byte> data)
     {
         ulong size = data.Length > 0 ? (ulong)data.Length : Math.Max(1u, buf.SizeInBytes);
@@ -697,7 +776,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             BufferType.ElementsBuffer => WGPUBufferUsage.Index,
             BufferType.UniformBuffer => WGPUBufferUsage.Uniform,
             BufferType.StructuredBuffer => WGPUBufferUsage.Storage | WGPUBufferUsage.Indirect,
-            BufferType.IndirectBuffer => WGPUBufferUsage.Indirect | WGPUBufferUsage.Storage,
+            BufferType.IndirectBuffer => WGPUBufferUsage.Indirect | WGPUBufferUsage.Storage | WGPUBufferUsage.Index,
             _ => WGPUBufferUsage.Vertex,
         };
 
@@ -743,7 +822,18 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             return;
         }
 
-        WriteBuffer(res.Buffer, dstOffset, blob);
+        // Queue writes precede ALL work on a pending encoder. Preserve per-view cull
+        // parameters and counter resets when a buffer is reused within a submission.
+        if (_encoder != 0 && res.Type is BufferType.StructuredBuffer or BufferType.IndirectBuffer
+            or BufferType.ElementsBuffer or BufferType.VertexBuffer)
+        {
+            EndPass();
+            nint staging = AllocateTransientUniform(blob);
+            WebGPUNative.wgpuCommandEncoderCopyBufferToBuffer(
+                _encoder, staging, 0, res.Buffer, dstOffset, WebGPUFormats.Align((ulong)blob.Length, 4));
+        }
+        else
+            WriteBuffer(res.Buffer, dstOffset, blob);
     }
 
     private void ReplaceBufferStorage(GraphicsBuffer buffer, WebGPUBufferResource previous, ReadOnlySpan<byte> data)
@@ -761,7 +851,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             BufferType.ElementsBuffer => WGPUBufferUsage.Index,
             BufferType.UniformBuffer => WGPUBufferUsage.Uniform,
             BufferType.StructuredBuffer => WGPUBufferUsage.Storage | WGPUBufferUsage.Indirect,
-            BufferType.IndirectBuffer => WGPUBufferUsage.Indirect | WGPUBufferUsage.Storage,
+            BufferType.IndirectBuffer => WGPUBufferUsage.Indirect | WGPUBufferUsage.Storage | WGPUBufferUsage.Index,
             _ => WGPUBufferUsage.Vertex,
         };
 
@@ -1075,6 +1165,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             return;
         nint encoder = _encoder;
         _encoder = 0;
+#if XENGINE_ANDROID
+        FlushUniformPage();
+#endif
         _device.SubmitEncoder(encoder, wait);
         ReleaseRetiredTextures();
         ReleaseTransients();
