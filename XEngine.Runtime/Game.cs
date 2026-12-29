@@ -1,4 +1,4 @@
-﻿// This file is part of the XEngine Game Engine
+// This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
@@ -421,6 +421,7 @@ public abstract class Game
         Graphics.FlushDeferredDisposes();
         byte[] pixels = new byte[options.Width * options.Height * 4];
         _captureTarget.MainTexture.GetData<byte>(pixels);
+        CaptureColorSpace.PrepareCapturedRgbInPlace(pixels, _captureTarget.MainTexture.Srgb);
         string directory = Path.GetFullPath(options.OutputDirectory);
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, $"frame-{_captureFrameIndex:000000}.png");
