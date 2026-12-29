@@ -16,7 +16,7 @@ public partial class EditorAssetBackend
     private void ProcessDirectoryRename(FileEvent evt, string newRelative)
     {
         if (evt.OldPath == null) return;
-        string oldRelative = ToRelativePath(evt.OldPath);
+        if (!TryGetWatchedPath(evt.OldPath, out string oldRelative)) return;
         if (!_pathToGuid.TryGetValue(oldRelative, out var rootGuid)
             || !_guidToEntry.TryGetValue(rootGuid, out var root) || !root.IsFolder)
             return; // Includes duplicate notifications and moves already performed by the editor.
@@ -24,8 +24,7 @@ public partial class EditorAssetBackend
 
         try
         {
-            if (IsPackageRelativePath(oldRelative) || IsPackageRelativePath(newRelative)
-                || !TryResolveAssetPath(oldRelative, out string oldAbsolute)
+            if (!TryResolveAssetPath(oldRelative, out string oldAbsolute)
                 || !TryResolveAssetPath(newRelative, out string newAbsolute)
                 || !Directory.Exists(newAbsolute))
                 throw new IOException("The directory move is outside writable Assets.");

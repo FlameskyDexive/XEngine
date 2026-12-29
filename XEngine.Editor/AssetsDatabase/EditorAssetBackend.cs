@@ -602,7 +602,12 @@ public partial class EditorAssetBackend : AssetBackendBase
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
         };
         void OnPackageContentChanged(object? sender, FileSystemEventArgs e)
-            => HandlePackageWatcherEvent(e);
+        {
+            if (ClassifyPackageWatcherEvent(e) == PackageWatcherAction.Ignore)
+                QueueEmbeddedAssetChange(e);
+            else
+                HandlePackageWatcherEvent(e);
+        }
         _packagesRootWatcher.Changed += OnPackageContentChanged;
         _packagesRootWatcher.Created += OnPackageContentChanged;
         _packagesRootWatcher.Deleted += OnPackageContentChanged;
@@ -3096,7 +3101,8 @@ public partial class EditorAssetBackend : AssetBackendBase
         if (!evt.Path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
             MarkFolderIndexDirty();
 
-        string relativePath = ToRelativePath(evt.Path);
+        // A remount can retire a package between the OS notification and this batch.
+        if (!TryGetWatchedPath(evt.Path, out string relativePath)) return;
 
         // Directory renames remap indexed descendants without runtime import. Other directory
         // events can register a new directory. A late Deleted event for a restored source
@@ -3105,15 +3111,18 @@ public partial class EditorAssetBackend : AssetBackendBase
             return;
         if (Directory.Exists(evt.Path))
         {
-            if (evt.Type == FileEventType.Renamed)
+            if (evt.Type == FileEventType.Renamed && (!IsPackageRelativePath(relativePath)
+                || evt.OldPath != null && TryGetWatchedPath(evt.OldPath, out string oldFolder) && GetEntry(oldFolder) != null))
                 ProcessDirectoryRename(evt, relativePath);
-            else if (!IsPackageRelativePath(relativePath))
+            else
             {
                 try
                 {
+                    bool newFolder = IsPackageRelativePath(relativePath) && GetEntry(relativePath) == null;
                     if (!MetaFile.Exists(evt.Path)) MetaFile.EnsureMeta(evt.Path, "DefaultImporter");
                     ScanAssetFolder(evt.Path, relativePath);
                     _batchMetadataChanged = true;
+                    if (newFolder) QueueEmbeddedChildren(evt.Path, relativePath);
                 }
                 catch (Exception ex) { Runtime.Debug.LogWarning($"Failed to scan folder '{relativePath}': {ex.Message}"); }
             }
@@ -3146,7 +3155,7 @@ public partial class EditorAssetBackend : AssetBackendBase
             {
                 if (evt.OldPath != null)
                 {
-                    string oldRelative = ToRelativePath(evt.OldPath);
+                    if (!TryGetWatchedPath(evt.OldPath, out string oldRelative)) return;
                     if (!_pathToGuid.TryGetValue(oldRelative, out var guid))
                     {
                         // The old path was never tracked e.g. the "write-to-temp-then-rename-
