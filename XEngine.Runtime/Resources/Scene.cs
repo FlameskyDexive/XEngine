@@ -1385,7 +1385,9 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     /// </summary>
     /// <param name="target">Optional render target to render into</param>
     /// <returns>True if any cameras were rendered, false otherwise</returns>
-    public bool Render(RenderTexture? target = null)
+    public bool Render(RenderTexture? target = null) => RenderCameras(target, publishTargetColorEncoding: false);
+
+    internal bool RenderCameras(RenderTexture? target, bool publishTargetColorEncoding)
     {
         EnsureNotDisposed();
 
@@ -1458,6 +1460,7 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
 
                     if (inheritedTarget != null)
                     {
+                        data.PublishTargetColorEncoding = publishTargetColorEncoding && ReferenceEquals(inheritedTarget, target);
                         try { cam.Target = inheritedTarget; pipeline.Render(cam, data); }
                         finally { cam.Target = null; }
                     }

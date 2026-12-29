@@ -415,7 +415,7 @@ public abstract class Game
             return;
 
         _captureTarget ??= new RenderTexture(options.Width, options.Height, true, [TextureImageFormat.Color4b]);
-        if (scene is null || !scene.Render(_captureTarget))
+        if (scene is null || !scene.RenderCameras(_captureTarget, publishTargetColorEncoding: true))
             return;
 
         Graphics.FlushDeferredDisposes();
