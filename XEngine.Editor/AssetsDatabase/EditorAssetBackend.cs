@@ -3061,6 +3061,7 @@ public partial class EditorAssetBackend : AssetBackendBase
             return;
 
         _pendingFileEvents = null;
+        _batchSourcePaths = null;
         Core.Progress.EditorProgress.Finish(_batchProgress, success: true,
             message: Loc.Get("progress.import.done", new { count = _batchImported.Count }));
         if (_batchMetadataChanged || _batchImported.Count > 0 || _batchDeleted.Count > 0 || _importDiagnosticsDirty)

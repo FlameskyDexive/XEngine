@@ -47,6 +47,11 @@ try
     Pump("create", () => db.GetEntry(folder) != null && imports.Contains(file));
     var id = db.PathToGuid(file);
     if (id == Guid.Empty || db.Get(id) is not TextAsset { Text: "initial" }) throw new Exception("Incorrect import");
+    // Let a second debounced batch drain. The folder fallback must not import a
+    // child a second time when the OS already delivered its own Created event.
+    long settled = Environment.TickCount64 + 800;
+    Pump("settle", () => Environment.TickCount64 >= settled);
+    if (imports.FindAll(path => path == file).Count != 1) throw new Exception("Duplicate import on folder creation");
     imports.Clear();
     File.WriteAllText(Physical(file), "updated");
     Pump("modify", () => imports.Contains(file));

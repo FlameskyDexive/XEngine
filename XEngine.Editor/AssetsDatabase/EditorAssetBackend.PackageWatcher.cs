@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using XEngine.Editor.Projects.Packages;
 
@@ -42,6 +43,8 @@ public partial class EditorAssetBackend
         }
     }
 
+    private HashSet<string>? _batchSourcePaths;
+
     // A directory moved in from outside Packages can produce a single Created event.
     // Walk one level per folder event and leave actual imports to the normal batch.
     private void QueueEmbeddedChildren(string directory, string relative)
@@ -52,7 +55,16 @@ public partial class EditorAssetBackend
             string name = Path.GetFileName(path);
             if (name.StartsWith('.') || name.EndsWith('~') || name.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)
                 || name.EndsWith(".meta.tmp", StringComparison.OrdinalIgnoreCase) || GetEntry(relative + "/" + name) != null) continue;
-            _watcher?.QueueEvent(FileEventType.Created, path);
+            // Most OS copies report both the directory and each file. Only synthesize
+            // missing events, without a linear search of the batch for every child.
+            if (_batchSourcePaths == null && _pendingFileEvents != null)
+            {
+                _batchSourcePaths = new HashSet<string>(OperatingSystem.IsWindows()
+                    ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                foreach (var evt in _pendingFileEvents) _batchSourcePaths.Add(evt.Path);
+            }
+            if (_batchSourcePaths == null || _batchSourcePaths.Add(path))
+                _watcher?.QueueEvent(FileEventType.Created, path);
         }
     }
 
