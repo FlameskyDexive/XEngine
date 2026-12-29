@@ -26,6 +26,7 @@ Pillow (`pip install pillow`).
 | `verify_platform_package.py` | Checks that the artifacts the platform must produce exist. |
 | `capture_player.py` | Runs a desktop player headlessly and measures the frames it writes. |
 | `summarize.py` | One table over all reports; writes `$GITHUB_STEP_SUMMARY` inside Actions. |
+| `plan_targets.py` | The workflow's matrix: which platform keys exist, which are available, the cheap subset for push/PR runs. |
 
 Outputs land in `Build/PlatformPackaging/<key>/` (`player/`, `package-report.json`,
 `package-report.log`, optionally `<project>-<key>.zip`, `capture/`), where `<key>` is the
@@ -112,8 +113,32 @@ without a successful report.
 2. Teach `verify_platform_package.py` what the player folder must contain for it.
 3. Run `build_player.py` with the new profile on a host that has the toolchain, then the verifier and the summarizer.
 
+## GitHub Actions
+
+`.github/workflows/packaging.yml` (name `Packaging`) runs these scripts per platform. Each job
+checks out, calls the composite `.github/actions/setup-editor` (the .NET SDK pinned by
+`global.json`, a Release build of `XEngine.Editor`, `XENGINE_EDITOR_DLL` exported), builds with
+`build_player.py`, verifies, and on desktop also captures.
+
+| Event | Platforms | Packages uploaded |
+|---|---|---|
+| `push` / `pull_request` on `main`, path-filtered | the cheap subset `desktop-linux`, `desktop-windows`, `web` | no |
+| `workflow_dispatch` with `targets` (comma list or `all`) and `upload` | the requested ones | when `upload` is true |
+| `schedule` (daily) | every available platform, on the public repository only | yes, kept one day |
+
+`plan_targets.py` decides the matrix and fails the run when a key is unknown or not available
+yet; `minigame`, `android`, `ios` and `harmonyos` are listed there and become available one node
+at a time. Reports are always uploaded as `package-report-<key>` artifacts and merged by the
+`summary` job, which writes the table to the job summary and fails when an expected platform is
+missing.
+
+The desktop capture is informational in the workflow: hosted runners have no GPU, so a player
+that cannot open a graphics device there fails the capture step without failing the job; the
+`capture` column of the summary shows the outcome.
+
 ## Not covered yet
 
-- The GitHub Actions workflow that runs these per platform, and the composite action that builds the editor.
+- The `minigame`, `android`, `ios` and `harmonyos` jobs (the matrix entries exist, the toolchain
+  steps do not).
 - Signing beyond debug / simulator builds.
 - Release packages of the editor itself (the `Release` workflow).

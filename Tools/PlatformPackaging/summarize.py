@@ -54,8 +54,13 @@ def collect(reports_dir: Path) -> dict[str, dict[str, Any]]:
         if previous is not None and str(previous.get("startedUtc", "")) > str(report.get("startedUtc", "")):
             continue
         found[key] = report
-        # capture_player.py writes its report into a `capture/` folder next to the player by default.
-        for capture_path in (path.parent / "capture-report.json", path.parent / "capture" / "capture-report.json"):
+        # capture_player.py writes its report into a `capture/` folder next to the player by default;
+        # the workflow stages it as capture-report-<key>.json next to the package report.
+        for capture_path in (
+            path.parent / "capture-report.json",
+            path.parent / "capture" / "capture-report.json",
+            path.parent / f"capture-report-{key}.json",
+        ):
             if capture_path.is_file():
                 try:
                     report["_capture"] = json.loads(capture_path.read_text(encoding="utf-8"))

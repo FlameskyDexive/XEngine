@@ -1,0 +1,226 @@
+# Per-platform player packaging of Tools/PlatformPackaging/ReferenceGame.
+#
+# Every platform is built by Tools/PlatformPackaging/build_player.py into one package-report.json,
+# checked by verify_platform_package.py, (desktop) measured by capture_player.py, and tabulated by
+# summarize.py into the job summary.
+#
+# Which platforms run is decided by Tools/PlatformPackaging/plan_targets.py:
+#   push / pull_request on main  -> the cheap subset (desktop-linux, desktop-windows, web)
+#   workflow_dispatch            -> `targets` (comma list or "all") and `upload`
+#   schedule                     -> every available platform, on the public repository only
+# Reports are always uploaded as artifacts; player packages only when `upload` is true or on the
+# schedule, and then kept for one day (private-repo artifact storage is small).
+
+name: Packaging
+
+"on":
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 'Platform keys to build, comma-separated, or "all"'
+        required: false
+        default: 'all'
+        type: string
+      upload:
+        description: 'Also upload the player packages (reports are always uploaded)'
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    - cron: '0 3 * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'XEngine.Editor/Projects/Build/**'
+      - 'XEngine.Editor/Program.cs'
+      - 'XEngine.Runtime/Platforms/**'
+      - 'Packages/com.xengine.platform.*/**'
+      - 'ThirdParty/Slang/**'
+      - 'Tools/PlatformPackaging/**'
+      - '.github/workflows/packaging.yml'
+      - '.github/actions/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'XEngine.Editor/Projects/Build/**'
+      - 'XEngine.Editor/Program.cs'
+      - 'XEngine.Runtime/Platforms/**'
+      - 'Packages/com.xengine.platform.*/**'
+      - 'ThirdParty/Slang/**'
+      - 'Tools/PlatformPackaging/**'
+      - '.github/workflows/packaging.yml'
+      - '.github/actions/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packaging-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      keys: ${{ steps.plan.outputs.keys }}
+      upload: ${{ steps.plan.outputs.upload }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Decide the matrix
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          TARGETS: ${{ inputs.targets }}
+          UPLOAD: ${{ inputs.upload }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # The daily schedule is for the public repository, where runner minutes are free.
+          if [ "$EVENT" = "schedule" ] && [ "$REPOSITORY" != "FlameskyDexive/XEngine" ]; then
+            echo "matrix=" >> "$GITHUB_OUTPUT"
+            echo "::notice::The schedule runs on FlameskyDexive/XEngine only; nothing to build here."
+            exit 0
+          fi
+          RESULT="$(python3 Tools/PlatformPackaging/plan_targets.py --event "$EVENT" --targets "$TARGETS" --upload "$UPLOAD" --repository "$REPOSITORY")"
+          python3 -c '
+          import json, os, sys
+          result = json.loads(sys.argv[1])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              for name in ("matrix", "keys", "upload"):
+                  output.write(f"{name}={result[name]}\n")
+          for note in result.get("notes", []):
+              print(f"::notice::{note}")
+          ' "$RESULT"
+          echo "keys: $(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["keys"])' "$RESULT")"
+
+  package:
+    needs: plan
+    if: needs.plan.outputs.matrix != ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    env:
+      KEY: ${{ matrix.key }}
+      OUT: Build/PlatformPackaging/${{ matrix.key }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      # Before the editor build, like the mini-game workflow: installing a workload can pull a
+      # newer SDK feature band, and the editor should be built with the SDK it ends up using.
+      - name: Set up Web toolchain (wasm-tools workload)
+        if: matrix.toolchain == 'wasm'
+        run: dotnet workload install wasm-tools
+
+      - uses: ./.github/actions/setup-editor
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Pillow
+        run: python -m pip install --disable-pip-version-check pillow
+
+      - name: Set up Node.js
+        if: matrix.toolchain == 'wasm'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build player package (${{ matrix.key }})
+        id: build
+        shell: bash
+        env:
+          UPLOAD: ${{ needs.plan.outputs.upload }}
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          FLAGS=""
+          if [ "$UPLOAD" = "true" ]; then FLAGS="--zip"; fi
+          python Tools/PlatformPackaging/build_player.py --build-profile "$PROFILE" $FLAGS
+
+      - name: Verify package
+        if: ${{ !cancelled() }}
+        run: python Tools/PlatformPackaging/verify_platform_package.py "$OUT/package-report.json"
+
+      # Informational for now: the hosted runners have no GPU, so a platform whose player cannot
+      # open a graphics device there reports a failed capture without failing the job.
+      - name: Capture player frames
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.capture }}
+        continue-on-error: true
+        run: python Tools/PlatformPackaging/capture_player.py --report "$OUT/package-report.json"
+
+      # One artifact per platform, with the key in every file name so the summary job can merge
+      # them into one folder.
+      - name: Stage report
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/package-report-$KEY"
+          mkdir -p "$STAGE"
+          copy() { if [ -f "$1" ]; then cp "$1" "$STAGE/$2"; fi; }
+          copy "$OUT/package-report.json"      "package-report-$KEY.json"
+          copy "$OUT/package-report.log"       "package-report-$KEY.log"
+          copy "$OUT/capture/capture-report.json" "capture-report-$KEY.json"
+          copy "$OUT/capture/player.log"       "player-$KEY.log"
+          copy "$OUT/capture/frame-000029.png" "capture-$KEY.png"
+          ls -la "$STAGE"
+
+      - name: Upload report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-report-${{ env.KEY }}
+          path: ${{ runner.temp }}/package-report-${{ env.KEY }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload player package
+        if: ${{ !cancelled() && needs.plan.outputs.upload == 'true' && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: player-${{ env.KEY }}
+          path: ${{ env.OUT }}/*.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  summary:
+    needs: [plan, package]
+    if: always() && needs.plan.outputs.matrix != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          sparse-checkout: Tools/PlatformPackaging
+
+      - name: Collect reports
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          pattern: package-report-*
+          path: reports
+          merge-multiple: true
+
+      - name: Summarize
+        run: >-
+          python3 Tools/PlatformPackaging/summarize.py
+          --reports-dir reports
+          --expect "${{ needs.plan.outputs.keys }}"
+          --json reports/merged-reports.json
+
+      - name: Upload merged reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaging-summary
+          path: reports/
+          retention-days: 30

@@ -1,0 +1,47 @@
+name: Set up XEngine editor
+description: >-
+  Installs the .NET SDK pinned by the repository's global.json and builds XEngine.Editor in
+  Release. Exposes XENGINE_EDITOR_DLL so every packaging step drives exactly this build instead
+  of whatever an editor lookup would find first.
+
+inputs:
+  configuration:
+    description: Build configuration of the editor
+    required: false
+    default: Release
+
+runs:
+  using: composite
+  steps:
+    - name: Setup .NET (global.json)
+      uses: actions/setup-dotnet@v4
+      with:
+        global-json-file: global.json
+
+    - name: Cache NuGet packages
+      uses: actions/cache@v4
+      with:
+        path: ~/.nuget/packages
+        key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props', 'nuget.config', 'global.json') }}
+        restore-keys: |
+          nuget-${{ runner.os }}-
+
+    - name: Build XEngine.Editor (${{ inputs.configuration }})
+      shell: bash
+      run: >-
+        dotnet build XEngine.Editor/XEngine.Editor.csproj
+        -c ${{ inputs.configuration }} --nologo -v minimal
+
+    # The output folder differs by OS (a RID may or may not be appended), so locate the build
+    # instead of guessing the path.
+    - name: Export XENGINE_EDITOR_DLL
+      shell: bash
+      run: |
+        set -euo pipefail
+        EDITOR_DLL="$(find Build/Editor/${{ inputs.configuration }} -name XEngine.Editor.dll -print -quit)"
+        if [ -z "$EDITOR_DLL" ]; then
+          echo "XEngine.Editor.dll not found under Build/Editor/${{ inputs.configuration }}"
+          exit 1
+        fi
+        echo "XENGINE_EDITOR_DLL=$GITHUB_WORKSPACE/$EDITOR_DLL" >> "$GITHUB_ENV"
+        echo "editor: $GITHUB_WORKSPACE/$EDITOR_DLL"

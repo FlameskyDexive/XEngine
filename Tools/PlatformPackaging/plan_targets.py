@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""
+Turn the packaging workflow's event and inputs into its build matrix.
+
+TARGETS below is the single source of truth for the workflow: which platform keys exist, which
+of them the workflow can run today, the runner, the build profile, the job timeout, the extra
+toolchain a step must install, and whether the player is run for a capture. The `plan` job prints
+this script's JSON and the matrix consumes it; "all" means every available key.
+
+Usage:
+  python Tools/PlatformPackaging/plan_targets.py --event workflow_dispatch --targets all --upload true
+  python Tools/PlatformPackaging/plan_targets.py --event push
+
+Output (stdout, JSON): {"matrix": [...], "keys": "a,b", "upload": "true"|"false", "event": ...}
+Exit 1 with a plain reason when a requested key is unknown or not available yet.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+# Push and pull_request runs only build the cheap subset: private-repo minutes are metered and
+# macOS counts ten times. Everything else runs on workflow_dispatch or the public repo's schedule.
+CHEAP_SUBSET = ("desktop-linux", "desktop-windows", "web")
+PUBLIC_REPO = "FlameskyDexive/XEngine"
+
+TARGETS: dict[str, dict[str, object]] = {
+    "desktop-windows": {"runner": "windows-latest", "profile": "Windows", "timeout": 45, "toolchain": "", "capture": True, "available": True},
+    "desktop-linux": {"runner": "ubuntu-latest", "profile": "Linux", "timeout": 45, "toolchain": "", "capture": True, "available": True},
+    "desktop-macos": {"runner": "macos-latest", "profile": "macOS", "timeout": 60, "toolchain": "", "capture": True, "available": True},
+    "web": {"runner": "ubuntu-latest", "profile": "Web", "timeout": 60, "toolchain": "wasm", "capture": False, "available": True},
+    # Planned; each becomes available with its own workflow node.
+    "minigame": {"runner": "ubuntu-latest", "profile": "", "timeout": 60, "toolchain": "wasm", "capture": False, "available": False},
+    "android": {"runner": "windows-latest", "profile": "Android", "timeout": 90, "toolchain": "android", "capture": False, "available": False},
+    "ios": {"runner": "macos-latest", "profile": "iOSSimulator", "timeout": 90, "toolchain": "ios", "capture": False, "available": False},
+    "harmonyos": {"runner": "windows-latest", "profile": "HarmonyOS", "timeout": 90, "toolchain": "harmonyos", "capture": False, "available": False},
+}
+
+
+def parse_targets(text: str) -> list[str]:
+    seen: list[str] = []
+    for part in text.split(","):
+        key = part.strip().lower()
+        if key and key not in seen:
+            seen.append(key)
+    return seen
+
+
+def resolve(event: str, targets: str, upload: bool, repository: str) -> dict[str, object]:
+    available = [key for key, target in TARGETS.items() if target["available"]]
+    notes: list[str] = []
+    if event in ("push", "pull_request"):
+        keys = [key for key in CHEAP_SUBSET if key in available]
+        notes.append(f"{event}: cheap subset only")
+    elif event == "schedule":
+        keys = list(available)
+        upload = True
+        notes.append("schedule: all available targets, packages uploaded for one day")
+        if repository != PUBLIC_REPO:
+            notes.append("schedule runs are meant for the public repository; this run is on another repository")
+    else:
+        requested = parse_targets(targets) if targets.strip() and targets.strip().lower() != "all" else ["all"]
+        if requested == ["all"]:
+            keys = list(available)
+        else:
+            unknown = [key for key in requested if key not in TARGETS]
+            if unknown:
+                raise SystemExit("unknown target(s): " + ", ".join(unknown) + ". Known: " + ", ".join(TARGETS))
+            pending = [key for key in requested if not TARGETS[key]["available"]]
+            if pending:
+                raise SystemExit("not available in this workflow yet: " + ", ".join(pending) + ". Available: " + ", ".join(available))
+            keys = requested
+    matrix = []
+    for key in keys:
+        target = TARGETS[key]
+        matrix.append({"key": key, **target})
+    return {"matrix": matrix, "keys": ",".join(keys), "upload": "true" if upload else "false", "event": event, "notes": notes}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--event", required=True, help="github.event_name")
+    parser.add_argument("--targets", default="all", help="workflow_dispatch targets input")
+    parser.add_argument("--upload", default="false", help="workflow_dispatch upload input ('true'/'false')")
+    parser.add_argument("--repository", default="", help="github.repository (only the schedule rule looks at it)")
+    args = parser.parse_args(argv)
+    result = resolve(args.event, args.targets, args.upload.strip().lower() == "true", args.repository)
+    json.dump(result, sys.stdout)
+    print()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
