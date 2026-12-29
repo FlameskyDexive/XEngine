@@ -845,7 +845,7 @@ public static class ScriptCompiler
             ? baseDefines
             : $"{baseDefines};{platformDefines}";
         sb.AppendLine($"    <DefineConstants>{defines}</DefineConstants>");
-        // NuGet packages from Directory.Build.props have to sit next to the user assembly: the SDK
+        // Direct and transitive NuGet dependencies have to sit next to the user assembly: the SDK
         // leaves package assemblies out of a .NET class library's output by default, and the
         // editor's script context probes this output folder for dependencies it cannot resolve
         // (ScriptAssemblyManager.ResolveManagedPlugin).
@@ -1068,7 +1068,7 @@ public static class ScriptCompiler
     }
 
     /// <summary>
-    /// True if the project's Directory.Build.props declares at least one NuGet PackageReference.
+    /// True if Directory.Build.props references a package or a project that may bring in packages.
     /// Comments are stripped first so the commented examples in the generated template do not count.
     /// </summary>
     internal static bool ProjectDeclaresPackages(Project project)
@@ -1082,7 +1082,8 @@ public static class ScriptCompiler
 
         text = System.Text.RegularExpressions.Regex.Replace(text, "<!--.*?-->", "",
             System.Text.RegularExpressions.RegexOptions.Singleline);
-        return text.Contains("<PackageReference", StringComparison.OrdinalIgnoreCase);
+        return text.Contains("<PackageReference", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("<ProjectReference", StringComparison.OrdinalIgnoreCase);
     }
 
     internal static (int exitCode, string stdout, string stderr) RunDotnetCommand(
