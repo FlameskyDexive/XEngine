@@ -2,6 +2,10 @@ using System;
 using System.Collections.Generic;
 
 using XEngine.Editor.AssetBundles.PlatformVariants;
+using XEngine.Editor.Core;
+using XEngine.Editor.GUI;
+using XEngine.OrigamiUI;
+using XEngine.PaperUI;
 using XEngine.Editor.Build;
 using XEngine.Editor.Build.Web;
 
@@ -183,6 +187,28 @@ public sealed class WebBuildProfile : PlatformBuildProfile
 
     /// <summary>Declarative engine subsystem feature stripping options (Auto / Manual / Disabled).</summary>
     public WebFeatureStripOptions FeatureStrip = new();
+
+    public override void OnGUI(Paper paper) => OnGUI(paper, null);
+
+    public override void OnGUI(Paper paper, Action? onChanged)
+    {
+        Action persist = onChanged ?? EditorRegistries.SaveSettings;
+        EditorGUI.SettingsRow(paper, "web_target", "Target", () =>
+            Origami.EnumDropdown(paper, "web_target_v", SubTarget,
+                value => { SubTarget = value; persist(); }).Show(), separator: false);
+        EditorGUI.SettingsRow(paper, "web_output", "Output", () =>
+            Origami.EnumDropdown(paper, "web_output_v", OutputMode,
+                value => { OutputMode = value; persist(); }).Show());
+        if (MiniGamePlatformRegistry.Get(SubTarget).AllowWebGpu)
+            EditorGUI.SettingsRow(paper, "web_graphics", "Graphics Backend", () =>
+                Origami.EnumDropdown(paper, "web_graphics_v", GraphicsMode, value =>
+                {
+                    GraphicsMode = value;
+                    if (value == WebGraphicsMode.WebGpuWithWebGL2Fallback)
+                        FeatureStrip.EnableWebGpu = true;
+                    persist();
+                }).Show());
+    }
 
     public override Type GetPipelineType() => typeof(WebBuildPipeline);
 

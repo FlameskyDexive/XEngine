@@ -32,8 +32,42 @@ internal static class WebHostTemplates
         </html>
         """;
 
-    internal static string CreateBrowserMainJs() =>
-        """
+    // JS promises cannot resolve while Mono is synchronously attaching a canvas.
+    // Resolve both asynchronous requests first, then import the native handles from emdawn.
+    internal const string PrepareWebGpu = """
+        function xenginePrepareWebGpu(gpu) {
+          globalThis.__xengineHasWebGpu = false;
+          globalThis.__xengineWebGpu = null;
+          if (!gpu || typeof gpu.requestAdapter !== 'function')
+            return Promise.resolve(false);
+          return Promise.resolve().then(function () {
+            return gpu.requestAdapter({ powerPreference: 'high-performance' });
+          }).then(function (adapter) {
+            if (!adapter || typeof adapter.requestDevice !== 'function')
+              throw new Error('No WebGPU adapter');
+            return adapter.requestDevice().then(function (device) {
+              if (!device || !device.queue)
+                throw new Error('No WebGPU device');
+              if (device.addEventListener)
+                device.addEventListener('uncapturederror', function (event) {
+                  console.error('[XEngine] WebGPU validation:', event.error.message);
+                });
+              if (device.lost && device.lost.then)
+                device.lost.then(function (info) { console.warn('[XEngine] WebGPU device lost:', info.message); });
+              globalThis.__xengineWebGpu = { adapter: adapter, device: device };
+              globalThis.__xengineHasWebGpu = true;
+              return true;
+            });
+          }).catch(function (error) {
+            console.warn('[XEngine] WebGPU unavailable, using WebGL2:', error);
+            return false;
+          });
+        }
+
+        """;
+
+    internal static string CreateBrowserMainJs(bool enableWebGpu = true) =>
+        PrepareWebGpu + "\n" + """
         import { dotnet } from './_framework/dotnet.js';
 
         const canvas = document.getElementById('canvas');
@@ -68,7 +102,9 @@ internal static class WebHostTemplates
         Module.canvas = canvas;
 
         try {
+          const ready = await xenginePrepareWebGpu(__XENGINE_WEBGPU__ ? navigator.gpu : null);
           const { getAssemblyExports, getConfig, runMain } = await dotnet
+            .withModuleConfig({ canvas })
             .withDiagnosticTracing(false)
             .withConfig({ environmentVariables: { DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1' } })
             .create();
@@ -76,10 +112,34 @@ internal static class WebHostTemplates
           await runMain();
           const exports = await getAssemblyExports(getConfig().mainAssemblyName);
           const player = exports.XEngine.Generated.Web.BrowserPlayer;
-          player.SetAssetBase(new URL('.', import.meta.url).href);
+          // The renderer and the scene loader open their offline data synchronously.
+          // Mount the same indexed package emitted by the build before attaching the
+          // canvas. Fetch asynchronously here rather than blocking the browser thread.
+          const base = new URL('.', import.meta.url);
+          const index = await fetch(new URL('package-index.json', base));
+          if (index.ok) {
+            const manifest = await index.json();
+            player.SetAssetBase('package:');
+            let nextFile = 0;
+            async function loadPackageFiles() {
+              while (nextFile < manifest.files.length) {
+                const path = manifest.files[nextFile++];
+                const url = new URL(path.split('/').map(encodeURIComponent).join('/'), base);
+                const response = await fetch(url);
+                if (!response.ok)
+                  throw new Error('Failed to fetch ' + path + ' (' + response.status + ')');
+                player.InstallPackageFile(path, new Uint8Array(await response.arrayBuffer()));
+              }
+            }
+            await Promise.all(Array.from({ length: Math.min(4, manifest.files.length) }, loadPackageFiles));
+          } else if (index.status === 404) {
+            player.SetAssetBase(base.href);
+          } else {
+            throw new Error('Failed to load package-index.json (' + index.status + ')');
+          }
           player.ConfigurePlatform(navigator.language || 'en', navigator.onLine !== false);
           player.InitializeAudio('webaudio');
-          player.AttachCanvas(canvas.width, canvas.height, navigator.gpu ? 1 : 0);
+          player.AttachCanvas(canvas.width, canvas.height, ready ? 1 : 0);
 
           let audioCtx = null;
           function ensureWebAudio() {
@@ -193,7 +253,7 @@ internal static class WebHostTemplates
         } catch (err) {
           fail(err);
         }
-        """;
+        """.Replace("__XENGINE_WEBGPU__", enableWebGpu ? "true" : "false", StringComparison.Ordinal);
 
     internal static string CreateWeChatGameJson(
         string deviceOrientation = "landscape",

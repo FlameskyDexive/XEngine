@@ -41,6 +41,7 @@ internal sealed class WebPlayerProjectOptions
     public bool EnableOpenDataContext { get; init; }
     public QuickGameSigningOptions? QuickGameSigning { get; init; }
     public bool EnableSelectiveAot { get; init; } = true;
+    public bool IncludeMiniGameTemplates { get; init; } = true;
     public IReadOnlyList<WebManagedAssemblyInput> UserAssemblies { get; init; } = Array.Empty<WebManagedAssemblyInput>();
     public IReadOnlyList<WebManagedTypeRoot> ManagedTypeRoots { get; init; } = Array.Empty<WebManagedTypeRoot>();
 }
@@ -145,17 +146,19 @@ internal static class WebPlayerProjectGenerator
             .ConfigureAwait(false);
         await WriteTextAsync(
                 Path.Combine(wwwDirectory, "main.js"),
-                WebHostTemplates.CreateBrowserMainJs(),
+                WebHostTemplates.CreateBrowserMainJs(linkWebGpu),
                 cancellationToken)
             .ConfigureAwait(false);
 
         IReadOnlyList<MiniGamePlatformDescriptor> miniGameTargets = descriptor.IsMiniGame
             ? [descriptor]
-            : [MiniGamePlatformRegistry.WeChat, MiniGamePlatformRegistry.Douyin];
+            : options.IncludeMiniGameTemplates
+                ? [MiniGamePlatformRegistry.WeChat, MiniGamePlatformRegistry.Douyin]
+                : [];
 
         for (int i = 0; i < miniGameTargets.Count; i++)
         {
-            MiniGamePlatformDescriptor target = miniGameTargets[i];
+            MiniGamePlatformDescriptor target = miniGameTargets[i] with { AllowWebGpu = miniGameTargets[i].AllowWebGpu && linkWebGpu };
             string targetDir = Path.Combine(root, target.OutputDirectoryName);
             string appId = ResolveAppId(options, target);
             MiniGameManifestGenerator.WriteInitialProjectFiles(
@@ -281,7 +284,7 @@ internal static class WebPlayerProjectGenerator
         string extraFlags = linkWebGpu
             ? $"""
                 <EmccFlags>$(EmccFlags) --use-port=native/emdawnwebgpu_pkg/emdawnwebgpu.port.py:cpp_bindings=false</EmccFlags>
-                <EmccExtraLDFlags>$(EmccExtraLDFlags) -sDEFAULT_TO_CXX=1 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1 -Wl,--export=xengine_webgl2_create,--export=xengine_webgl2_make_current,--export=xengine_webgl2_get_proc_address,--export=xengine_webgl2_clear_rgba8,--export=xengine_webgl2_canvas_width,--export=xengine_webgl2_canvas_height,--export=xengine_webgl2_start_main_loop,--export=xengine_webgl2_on_native_frame,--export=xengine_webgl2_frame_count,--export=xengine_webgpu_create_canvas_surface{hostExports}</EmccExtraLDFlags>
+                <EmccExtraLDFlags>$(EmccExtraLDFlags) -sDEFAULT_TO_CXX=1 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1 -Wl,--export=xengine_webgl2_create,--export=xengine_webgl2_make_current,--export=xengine_webgl2_get_proc_address,--export=xengine_webgl2_clear_rgba8,--export=xengine_webgl2_canvas_width,--export=xengine_webgl2_canvas_height,--export=xengine_webgl2_start_main_loop,--export=xengine_webgl2_on_native_frame,--export=xengine_webgl2_frame_count,--export=xengine_webgpu_create_canvas_surface,--export=xengine_webgpu_import_adapter,--export=xengine_webgpu_import_device{hostExports}</EmccExtraLDFlags>
             """
             : $"""
                 <EmccExtraLDFlags>$(EmccExtraLDFlags) -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1 -Wl,--export=xengine_webgl2_create,--export=xengine_webgl2_make_current,--export=xengine_webgl2_get_proc_address,--export=xengine_webgl2_clear_rgba8,--export=xengine_webgl2_canvas_width,--export=xengine_webgl2_canvas_height,--export=xengine_webgl2_start_main_loop,--export=xengine_webgl2_on_native_frame,--export=xengine_webgl2_frame_count{hostExports}</EmccExtraLDFlags>
@@ -340,12 +343,11 @@ internal static class WebPlayerProjectGenerator
                 <WasmBuildNative>true</WasmBuildNative>
                 {aotProps}
                 <WasmMainJSPath>wwwroot/main.js</WasmMainJSPath>
-                <!-- .NET wasm-tools freezes the SDK emcc cache. A writable cache is required to
-                     compile extra native ports. On Windows it must share the SDK's drive (C:) because
-                     Emscripten 3.1.56 os.path.relpath cannot cross drive letters. Do not use
-                     $(TEMP): test/CI often redirect TEMP to D:, which then breaks libGL rebuilds. -->
-                <WasmCachePath Condition="'$(OS)' == 'Windows_NT'">$(LocalAppData)\Temp\xengine-emcc-cache\</WasmCachePath>
-                <WasmCachePath Condition="'$(OS)' != 'Windows_NT'">$(MSBuildThisFileDirectory)obj/emcc-cache/</WasmCachePath>
+                <!-- The SDK emcc cache is frozen. Emscripten computes a relative path between
+                     its SDK and the writable port cache, so they must be on the same Windows drive.
+                     Keep private SDKs on non-system drives working when building next to the SDK. -->
+                <WasmCachePath>$(MSBuildThisFileDirectory)obj/emcc-cache/</WasmCachePath>
+                <WasmCachePath Condition="'$(OS)' == 'Windows_NT' and '$([System.IO.Path]::GetPathRoot($(MSBuildSDKsPath)))' == '$([System.IO.Path]::GetPathRoot($(LocalAppData)))'">$(LocalAppData)\Temp\xengine-emcc-cache\</WasmCachePath>
                 {extraFlags}
                 <IsBrowserTarget>true</IsBrowserTarget>
                 <DefineConstants>$(DefineConstants);XENGINE_WEB;XENGINE_MOBILE{subTargetDefine}</DefineConstants>
@@ -430,6 +432,8 @@ internal static class WebPlayerProjectGenerator
         if (repoRoot == null)
             return;
         string source = Path.Combine(repoRoot, "ThirdParty", "emdawnwebgpu_pkg");
+        if (!Directory.Exists(source))
+            source = Path.Combine(repoRoot, "ThirdParty", "emdawnwebgpu", "extract", "emdawnwebgpu_pkg");
         if (!Directory.Exists(source))
             return;
         string dest = Path.Combine(playerDirectory, "native", "emdawnwebgpu_pkg");

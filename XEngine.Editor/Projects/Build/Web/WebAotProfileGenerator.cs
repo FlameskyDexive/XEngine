@@ -288,6 +288,10 @@ internal static class WebAotProfileGenerator
 
         for (int i = 0; i < userAssemblies.Count; i++)
         {
+            // Script dependencies must be present when compiling a gameplay method's
+            // signature. They are not gameplay code and should not consume the AOT budget.
+            if (userAssemblies[i].Role == "script-dependency")
+                continue;
             string sourcePath = userAssemblies[i].SourcePath;
             if (!string.IsNullOrWhiteSpace(sourcePath) && File.Exists(sourcePath))
                 paths.Add(sourcePath);

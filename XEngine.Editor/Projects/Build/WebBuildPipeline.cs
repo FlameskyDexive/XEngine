@@ -107,12 +107,13 @@ public class WebBuildPipeline : BuildPipeline
             IReadOnlyList<WebManagedAssemblyInput> userAssemblies = Array.Empty<WebManagedAssemblyInput>();
             IReadOnlyList<WebManagedTypeRoot> typeRoots = Array.Empty<WebManagedTypeRoot>();
             MiniGamePlatformDescriptor targetDescriptor = MiniGamePlatformRegistry.Get(profile.SubTarget);
+            bool webGpu = targetDescriptor.ResolveEffectiveWebGpu(profile.GraphicsMode == WebGraphicsMode.WebGpuWithWebGL2Fallback);
             WebResolvedFeatureManifest resolvedFeatures = BuildFeatureDetector.DetectWebFeatures(
                 profile.FeatureStrip,
                 collectedAssets: null,
                 project: null,
                 userAssemblies: null,
-                platformAllowsWebGpu: targetDescriptor.AllowWebGpu);
+                platformAllowsWebGpu: webGpu);
 
             if (context != null && EditorAssetBackend.Instance != null)
             {
@@ -128,7 +129,7 @@ public class WebBuildPipeline : BuildPipeline
                     assets.AllAssets,
                     context.Project,
                     userAssemblies,
-                    platformAllowsWebGpu: targetDescriptor.AllowWebGpu);
+                    platformAllowsWebGpu: webGpu);
 
                 for (int i = 0; i < options.Scenes.Count; i++)
                 {
@@ -163,14 +164,26 @@ public class WebBuildPipeline : BuildPipeline
 
             progress?.Log("[Web] Player sources written to " + layout.RootDirectory, 0.45f);
 
+            // A Browser player is compiled with browser exception handling and a browser
+            // host. It cannot also be deployed to a mini-game, which uses its own host,
+            // packaging and size budgets. Include the extra templates only on source export.
             IReadOnlyList<MiniGamePlatformDescriptor> activeMiniGameTargets = targetDescriptor.IsMiniGame
                 ? [targetDescriptor]
-                : [MiniGamePlatformRegistry.WeChat, MiniGamePlatformRegistry.Douyin];
+                : profile.OutputMode == WebOutputMode.ExportProject
+                    ? [MiniGamePlatformRegistry.WeChat, MiniGamePlatformRegistry.Douyin]
+                    : [];
 
             if (profile.OutputMode == WebOutputMode.ExportProject)
             {
                 if (stagedAssetPayload != null)
                 {
+                    if (profile.SubTarget == WebSubTarget.Browser)
+                        WebAssetPackager.DistributePayload(
+                            stagedAssetPayload,
+                            Path.Combine(layout.RootDirectory, "Player", "wwwroot"),
+                            Path.Combine(layout.RootDirectory, "cdn-remote"),
+                            WebAssetDeliveryMode.SubpackageOnly,
+                            profile.CdnBaseUrl);
                     HashSet<string>? startScenePaths = profile.AssetDeliveryMode == WebAssetDeliveryMode.FourTierSubpackageAndCdn
                         ? WebAssetPackager.CollectStartSceneRelativePaths(stagedAssetPayload, defaultSceneGuid)
                         : null;
@@ -282,7 +295,7 @@ public class WebBuildPipeline : BuildPipeline
                         CdnBaseUrl: profile.CdnBaseUrl,
                         DownloadTimeoutMs: profile.DownloadTimeoutMs,
                         MaxDevicePixelRatio: profile.MaxDevicePixelRatio,
-                        Descriptor: target,
+                        Descriptor: target with { AllowWebGpu = target.AllowWebGpu && resolvedFeatures.EnableWebGpu },
                         Splash: MiniGameSplashOptions.FromProfile(profile),
                         ProjectRoot: projectPath,
                         MaxLocalCacheBytes: profile.MaxLocalCacheBytes,
@@ -563,11 +576,21 @@ public class WebBuildPipeline : BuildPipeline
 
         progress?.Log("[Web] Compiling offline WebGL2 (GLSL ES 3.00) shader variants...", 0.25f);
         VulkanShaderVariantCollection variants = WebGL2ShaderVariantCollector.CollectForBuild(assets.AllAssets);
-        IReadOnlyList<ShaderArtifactBuildSelection> selections = WebGL2ShaderVariantCollector.CreateArtifactSelections(variants, features);
+        var selections = new List<ShaderArtifactBuildSelection>(WebGL2ShaderVariantCollector.CreateArtifactSelections(variants, features));
+        if (features.EnableWebGpu)
+        {
+            // Start from the full variant set: the WebGL2 filter removes compute, VG and GI.
+            progress?.Log("[Web] Compiling WebGPU WGSL variants alongside the WebGL2 fallback...", 0.27f);
+            foreach (var variant in VulkanShaderVariantCollector.CollectForBuild(
+                         assets.AllAssets, usePrimitiveFallbacks: features.Mode == WebFeatureStripMode.Auto).Descriptors)
+                selections.Add(new(variant.ShaderAssetGuid, variant.PassName,
+                    GraphicsBackend.WebGPU, variant.CanonicalKeywordSet));
+        }
         if (selections.Count > 0)
         {
+            progress?.Log($"[Web] Preparing {selections.Count} offline shader variants.", 0.28f);
             if (!ShaderImporter.CompileArtifactSelections(project, selections, allowMissingIndex: true, cancellation: progress?.CancellationToken ?? default))
-                throw new InvalidOperationException("Failed to compile collected WebGL2 shader variants.");
+                throw new InvalidOperationException("Failed to compile collected Web shader variants.");
 
             var selectedShaderGuids = new HashSet<Guid>();
             for (int i = 0; i < selections.Count; i++)
@@ -581,7 +604,7 @@ public class WebBuildPipeline : BuildPipeline
                     selectedShaderGuids,
                     rawShadersDir,
                     includeBuiltInShaders: false,
-                    targetBackend: GraphicsBackend.WebGL2,
+                    targetBackend: features.EnableWebGpu ? null : GraphicsBackend.WebGL2,
                     selections: selections);
                 // .NET browser-wasm does not ship native libbrotli (BrotliDecoder throws
                 // PlatformNotSupportedException). Write a ZIP/Deflate shaders.xshaderpack so
@@ -628,6 +651,7 @@ public class WebBuildPipeline : BuildPipeline
                 : profile.ApplicationId,
             ApplicationLabel = productName,
             SubTarget = profile.SubTarget,
+            IncludeMiniGameTemplates = profile.OutputMode == WebOutputMode.ExportProject,
             WasmEnableSIMD = simd,
             CanvasSelector = string.IsNullOrWhiteSpace(profile.CanvasSelector)
                 ? "#canvas"
