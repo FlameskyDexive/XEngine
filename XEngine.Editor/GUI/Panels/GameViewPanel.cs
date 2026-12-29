@@ -934,9 +934,11 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
             ActiveInstance = null; // ★ runtime_screenshot
             s_lastPaintedFrame = long.MinValue;
         }
-        _gamePaperRenderer?.Dispose();
+        var paper = _gamePaper;
+        var renderer = _gamePaperRenderer;
         _gamePaperRenderer = null;
         _gamePaper = null;
+        EditorSurfaceHost.DisposePaper(paper, renderer);
         DisposePaintRegions();
     }
 

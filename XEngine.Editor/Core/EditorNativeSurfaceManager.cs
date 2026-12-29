@@ -463,8 +463,6 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
         if (_inputContexts.Remove(host.Id, out EditorSurfaceInput? input))
             input.Dispose();
         (IWindow? window, _, PresentationSurfaceId surface) = host.DetachNativeWindow();
-        if (host.Paper is { } paper)
-            OrigamiUI.TooltipSystem.ReleaseSurface(paper);
         host.ReleasePaper();
         if (host.Id == 0 || window == null)
             return;
@@ -951,12 +949,15 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
     {
         var framebuffer = window.FramebufferSize;
         var renderer = new PaperRenderer();
+        XEngine.PaperUI.Paper? paper = null;
+        IInputContext? context = null;
+        EditorSurfaceInput? input = null;
         try
         {
             renderer.Initialize(framebuffer.X, framebuffer.Y);
             renderer.SetPresentationSurface(presentationSurface);
             var logical = window.Size;
-            var paper = new XEngine.PaperUI.Paper(renderer, logical.X, logical.Y, new XEngine.Quill.FontAtlasSettings
+            paper = new XEngine.PaperUI.Paper(renderer, logical.X, logical.Y, new XEngine.Quill.FontAtlasSettings
             {
                 EnablePixelGridRasterization = EditorSettings.Instance.PixelGridFontRasterization
             });
@@ -964,7 +965,8 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
             // Each native host has its own atlas, but borrows the same immutable faces.
             for (int i = 0; i < EditorTheme.FallbackFonts.Count; i++)
                 paper.AddFallbackFont(EditorTheme.FallbackFonts[i]);
-            var input = new EditorSurfaceInput(window.CreateInput());
+            context = window.CreateInput();
+            input = new EditorSurfaceInput(context);
             paper.SetClipboardHandler(input);
             paper.OnCursorChange += input.SetCursor;
             host.AttachPaper(renderer, paper);
@@ -972,7 +974,12 @@ internal sealed partial class EditorNativeSurfaceManager : IDisposable
         }
         catch
         {
-            renderer.Dispose();
+            try
+            {
+                if (input != null) input.Dispose();
+                else context?.Dispose();
+            }
+            finally { EditorSurfaceHost.DisposePaper(paper, renderer); }
             throw;
         }
     }

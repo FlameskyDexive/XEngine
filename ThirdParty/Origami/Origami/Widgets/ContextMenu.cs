@@ -556,6 +556,7 @@ public static class ContextMenu
 
     private static void ShowCore(float x, float y, Action<ContextBuilder> build, Paper? paperOwner, object? token)
     {
+        if (paperOwner?.Canvas.IsDisposed == true) return;
         Close(); // close any existing
         _openedThisDraw = true; // an explicit open counts as this frame's open (dedups with RightClickMenu)
         _isOpen = true;
@@ -597,6 +598,12 @@ public static class ContextMenu
         Show((float)paper.PointerPos.X, (float)paper.PointerPos.Y, build);
     }
 
+    internal static void ReleaseSurface(Paper paper)
+    {
+        _navigation?.ForgetSurface(paper);
+        if (ReferenceEquals(_ownerPaper, paper)) Close();
+    }
+
     /// <summary>Close the current context menu.</summary>
     public static void Close()
     {
@@ -619,7 +626,7 @@ public static class ContextMenu
         {
             if (_openedThisDraw) return;
             _openedThisDraw = true;
-            Show((float)paper.PointerPos.X, (float)paper.PointerPos.Y, build);
+            ShowCore(paper.PointerPos.X, paper.PointerPos.Y, build, paper, null);
         };
     }
 
@@ -627,6 +634,9 @@ public static class ContextMenu
     public static void Tick()
     {
         _openedThisDraw = false;
+        // Hosts outside the editor can dispose a Canvas without a release notification.
+        // Retire the backdrop before Modal.Draw iterates the stack.
+        if (_ownerPaper is { Canvas.IsDisposed: true } stale) ReleaseSurface(stale);
     }
 
     /// <summary>Called by the modal system via CustomDrawModal.</summary>
@@ -637,7 +647,10 @@ public static class ContextMenu
         paper.CaptureKeyboard();
 
         var builder = new ContextBuilder();
+        var session = _modalHandle;
         _buildMenu(builder);
+        if (!ReferenceEquals(session, _modalHandle)) return;
+        if (_ownerPaper is { Canvas.IsDisposed: true } stale) { ReleaseSurface(stale); return; }
         if (dispatch != null) builder.SetOwnedDispatch(dispatch);
         builder.WidthCache = _navigation?.WidthAt(0);
 
@@ -769,6 +782,7 @@ public static class ContextMenu
     {
         var builder = new ContextBuilder();
         build(builder);
+        if (boundsPaper?.Canvas.IsDisposed == true) return;
         RenderMenu(paper, id, builder, x, y, close, layer, clampToScreen, navigation,
             boundsPaper: boundsPaper, arranged: arranged);
     }

@@ -177,14 +177,22 @@ public sealed class EditorSurfaceHost
     {
         PaperRenderer? renderer = _paperRenderer;
         Paper? paper = _paper;
-        paper?.CancelDragEdit();
-        if (paper != null) OrigamiUI.DragDrop.CancelForSurface(paper);
         _paperRenderer = null;
         _paper = null;
-        // Canvas owns font generations and invalidates borrowers before renderer teardown.
-        // Clear host references first so repeated close remains safe even if disposal throws.
-        if (paper != null) paper.Canvas.Dispose();
-        else renderer?.Dispose();
+        DisposePaper(paper, renderer);
+    }
+
+    // Detached windows, Game views and temporary captures all own their Paper.
+    // Retire its popups before disposing the canvas and its font generations.
+    internal static void DisposePaper(Paper? paper, PaperRenderer? renderer)
+    {
+        if (paper == null) { renderer?.Dispose(); return; }
+        try
+        {
+            OrigamiUI.TooltipSystem.ReleaseSurface(paper);
+            paper.CancelDragEdit();
+        }
+        finally { paper.Canvas.Dispose(); }
     }
 
     internal bool OwnsPanel(DockPanel panel)
