@@ -87,6 +87,7 @@ internal static class MiniGameBootTemplate
           globalThis.Module = globalThis.Module || {};
           Module.canvas = canvas;
           Module.onAbort = function (what) {
+            globalThis.__xengineWasmError = String(what);
             console.error('[XEngine] ' + label + ' wasm abort', what);
           };
           Module.printErr = function (text) {
@@ -1138,6 +1139,8 @@ internal static class MiniGameBootTemplate
           function bootNativeWasm() {
             console.warn('[XEngine] ' + label + ' boot start');
             const gpu = P.allowWebGpu && globalThis.__xengineHasWebGpu && globalThis.navigator ? globalThis.navigator.gpu : null;
+            if (P.allowWebGpu && !gpu)
+              console.warn('[XEngine] ' + label + ' WebGPU not exposed, using WebGL2');
             return Promise.all([loadCodeSubpackages(), loadCdnSubpackage(), xenginePrepareWebGpu(gpu)]).then(function () {
               return bootMonoRuntime();
             }).catch(function (err) {
@@ -1164,7 +1167,9 @@ internal static class MiniGameBootTemplate
               const gpuArg = (P.allowWebGpu && globalThis.__xengineHasWebGpu) ? 1 : 0;
               player.AttachCanvas(canvas.width, canvas.height, gpuArg);
             } catch (e) {
-              console.warn('[XEngine] ' + label + ' player attach skipped:', e);
+              globalThis.__xengineWasmError = String(e);
+              console.error('[XEngine] ' + label + ' player attach failed:', e);
+              throw e;
             }
           }
 
