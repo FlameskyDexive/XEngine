@@ -15,7 +15,8 @@ Usage:
 
 Output (stdout, JSON): {"matrix": [...], "keys": "a,b", "upload": "true"|"false", "event": ...}
 With --github-output the same matrix / keys / upload are appended to that file as workflow outputs;
-the matrix is JSON there because the package job reads it back with fromJson().
+the matrix is written as {"include": [...]} because `strategy.matrix` takes an object and the
+package job reads it back with fromJson().
 Exit 1 with a plain reason when a requested key is unknown or not available yet.
 """
 
@@ -97,13 +98,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--upload", default="false", help="workflow_dispatch upload input ('true'/'false')")
     parser.add_argument("--repository", default="", help="github.repository (only the schedule rule looks at it)")
     parser.add_argument("--github-output", default=None, metavar="FILE",
-                        help="also append matrix / keys / upload to $GITHUB_OUTPUT; the matrix is written as JSON "
-                             "because the workflow reads it back with fromJson()")
+                        help="also append matrix / keys / upload to $GITHUB_OUTPUT; the matrix is written as "
+                             "{\"include\": [...]} JSON for the package job's strategy.matrix")
     args = parser.parse_args(argv)
     result = resolve(args.event, args.targets, args.upload.strip().lower() == "true", args.repository)
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as output:
-            output.write("matrix=" + json.dumps(result["matrix"], separators=(",", ":")) + "\n")
+            # strategy.matrix takes an object, never a bare list: the entries travel under "include".
+            output.write("matrix=" + json.dumps({"include": result["matrix"]}, separators=(",", ":")) + "\n")
             output.write(f"keys={result['keys']}\n")
             output.write(f"upload={result['upload']}\n")
     for note in result["notes"]:
