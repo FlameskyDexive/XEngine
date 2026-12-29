@@ -18,7 +18,7 @@ public partial class EditorAssetBackend
 
     private void RemoveDeletedSourceTree(string relativePath)
     {
-        if (relativePath.Length == 0 || IsPackageRelativePath(relativePath)
+        if (relativePath.Length == 0
             || !TryResolveAssetPath(relativePath, out string absolute)
             || Directory.Exists(absolute) || File.Exists(absolute)
             || GetEntry(relativePath) is not { } root) return;
