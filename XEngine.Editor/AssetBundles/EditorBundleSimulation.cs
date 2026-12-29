@@ -33,6 +33,7 @@ internal sealed class EditorBundleSimulation : IDisposable
         if (sceneGuid == Guid.Empty)
             throw new InvalidOperationException("Save and collect the scene before entering AssetBundle EditorSimulate.");
         var setting = EditorRegistries.GetSettings<AssetBundleCollectorSetting>();
+        setting.PrepareForCollection();
         string cacheRoot = Path.Combine(Project.Current!.CachePath, "EditorSimulate");
         string output = Path.Combine(cacheRoot, "current");
         var roots = new List<string>();

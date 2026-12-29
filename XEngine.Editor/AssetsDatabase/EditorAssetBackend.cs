@@ -2086,8 +2086,9 @@ public partial class EditorAssetBackend : AssetBackendBase
     {
         if (obj.AssetID == Guid.Empty || string.IsNullOrEmpty(obj.AssetPath)) return;
 
-        // Sub-assets have paths like "Model.fbx#Mesh_0" can't save those directly
-        if (obj.AssetPath.Contains('#'))
+        // A real file or directory may contain '#'. Only an indexed main asset may
+        // write such a path, never a synthetic path like "Model.fbx#Mesh_0".
+        if (obj.AssetPath.Contains('#') && !string.Equals(GuidToPath(obj.AssetID), obj.AssetPath, StringComparison.Ordinal))
         {
             Runtime.Debug.LogWarning($"Cannot save sub-asset directly: {obj.AssetPath}");
             return;

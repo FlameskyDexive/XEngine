@@ -128,6 +128,7 @@ public static class AssetBundleBuilder
     public static AssetBundleAssetSelection CollectAssetSelection(AssetBundleCollectorSetting setting)
     {
         if (setting == null) throw new ArgumentNullException(nameof(setting));
+        setting.PrepareForCollection();
 
         var selection = new AssetBundleAssetSelection();
         foreach (var package in setting.Packages)

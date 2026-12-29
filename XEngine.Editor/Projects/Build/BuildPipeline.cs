@@ -148,6 +148,7 @@ public abstract class BuildPipeline
         BuildProgress? progress)
     {
         var setting = EditorRegistries.GetSettings<XEngine.Editor.AssetBundles.Collector.AssetBundleCollectorSetting>();
+        setting?.PrepareForCollection();
         if (setting == null || setting.Packages.Count == 0)
         {
             throw new InvalidOperationException(
@@ -352,6 +353,8 @@ public abstract class BuildPipeline
         bool? compressMeshesOverride = null)
     {
         var collector = EditorRegistries.GetSettings<XEngine.Editor.AssetBundles.Collector.AssetBundleCollectorSetting>();
+        if (_precollectedAssetBundles == null)
+            collector?.PrepareForCollection();
         if (collector == null || collector.Packages.Count == 0)
         {
             progress?.Log("[AssetBundles] No collector packages configured; producing no bundles.", Runtime.LogSeverity.Warning);

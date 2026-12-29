@@ -131,8 +131,11 @@ public sealed class CollectTask : IBuildTask
         // pipelines use this distinction to verify that a startup scene was explicitly assigned to
         // an AB collector; merely arriving as a dependency of another collector is not enough to
         // make scene loading/addressing deterministic.
+        // The first explicit collector owns the tags, even if an earlier collector
+        // has already assigned a bundle to this asset as an implicit dependency.
         for (int i = 0; i < collected.Count; i++)
-            c.ExplicitRootAssets.Add(collected[i].guid);
+            if (c.ExplicitRootAssets.Add(collected[i].guid))
+                c.AssetTags[collected[i].guid] = CombineTags(collector.Tags, group.Tags);
 
         // A collector selects roots, but a bundle must also carry the assets those roots reference.
         // Expand the graph here so a scene collector does not silently omit a material/texture (or
@@ -231,7 +234,8 @@ public sealed class CollectTask : IBuildTask
                 c.AssetPath[item.guid] = item.sub == null
                     ? item.entry.Path
                     : $"{item.entry.Path}#{item.sub.Name}";
-                c.AssetTags[item.guid] = CombineTags(collector.Tags, group.Tags);
+                if (!c.ExplicitRootAssets.Contains(item.guid))
+                    c.AssetTags[item.guid] = CombineTags(collector.Tags, group.Tags);
             }
         }
     }
