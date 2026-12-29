@@ -33,7 +33,7 @@ Headless (the editor binary is the CLI):
 
 ```
 XEngine.Editor --install-platform-tools android --accept-sdk-licenses      # module auto-installs if missing
-XEngine.Editor --install-platform-tools harmonyos [--harmonyos-bundle <local.zip>]
+XEngine.Editor --install-platform-tools harmonyos [--harmonyos-bundle <local.zip> | --harmonyos-skip-bundle]
 XEngine.Editor --install-platform-tools ios        # locator only, downloads nothing
 ```
 
@@ -46,6 +46,8 @@ XEngine.Editor --install-platform-tools ios        # locator only, downloads not
   The editor Build window exposes the same flow as a checkbox + button.
 - `--harmonyos-bundle` routes a local OpenHarmony SDK Bundle archive through the existing verified
   importer (used while the XEngine-Toolchains GitHub feed is not hosted).
+- `--harmonyos-skip-bundle` stages the official OpenHarmony SDK only (toolchain + hdc) and exits
+  cleanly; HarmonyOS **builds** still need the bundle, so this is for preparing a host (CI).
 - `--platform-toolchain-cache <dir>` redirects the managed SDK root (tests/CI).
 
 Launcher UI: **project list window → Settings (gear, top right) → Platforms** — one-click

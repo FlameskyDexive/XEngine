@@ -254,6 +254,8 @@ public static class Program
 
     public static string? HarmonyOSLocalBundleArchive { get; private set; }
 
+    public static bool HarmonyOSSkipBundle { get; private set; }
+
     public static string? HarmonyOSBundleImportPath { get; private set; }
 
     public static string? HarmonyOSResolveLockPath { get; private set; }
@@ -576,6 +578,9 @@ public static class Program
 
         (["--harmonyos-bundle"], (args) => HarmonyOSLocalBundleArchive = args[0], 1,
             "Local OpenHarmony SDK Bundle archive imported by --install-platform-tools harmonyos (used while the GitHub feed does not host it)"),
+
+        (["--harmonyos-skip-bundle"], (_) => HarmonyOSSkipBundle = true, 0,
+            "--install-platform-tools harmonyos installs the official OpenHarmony SDK only; the SDK Bundle (HarmonyOS builds still need it) is neither downloaded nor imported"),
 
         (["--harmonyos-sdk"], (args) => HarmonyOSOfficialSdkRoot = args[0], 1,
             "Overrides the official OpenHarmony SDK root"),
@@ -1725,6 +1730,7 @@ public static class Program
                     Project = project,
                     CacheRootOverride = PlatformToolchainCacheRoot,
                     LocalBundleArchivePath = HarmonyOSLocalBundleArchive,
+                    SkipBundle = HarmonyOSSkipBundle,
                     Progress = progressHos,
                 }).GetAwaiter().GetResult();
                 Console.WriteLine(JsonSerializer.Serialize(new
