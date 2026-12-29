@@ -136,4 +136,46 @@ public sealed class GraphicsDisposalSafetyTests
         XEngine.Runtime.Graphics.FlushDeferredDisposes();
         Assert.Equal(["first", "throwing", "after-throw", "nested"], executed);
     }
+
+    [Fact]
+    public void VulkanPipelineCacheHeaderValidation_AcceptsValidAndRejectsCorruptOrMismatchedBlobs()
+    {
+        byte[] uuid = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        const uint vendorAmd = 0x1002;
+        const uint deviceRx6500Xt = 0x743F;
+
+        byte[] valid = new byte[64];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(valid.AsSpan(0, 4), 32u);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(valid.AsSpan(4, 4), 1u);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(valid.AsSpan(8, 4), vendorAmd);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(valid.AsSpan(12, 4), deviceRx6500Xt);
+        uuid.CopyTo(valid.AsSpan(16, 16));
+
+        Assert.True(XEngine.Runtime.Backends.Vulkan.VulkanGraphicsDevice.IsCompatiblePipelineCacheBlob(
+            valid, vendorAmd, deviceRx6500Xt, uuid));
+
+        // Truncated blob
+        Assert.False(XEngine.Runtime.Backends.Vulkan.VulkanGraphicsDevice.IsCompatiblePipelineCacheBlob(
+            valid.AsSpan(0, 16), vendorAmd, deviceRx6500Xt, uuid));
+
+        // Wrong header version
+        byte[] badVersion = (byte[])valid.Clone();
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(badVersion.AsSpan(4, 4), 2u);
+        Assert.False(XEngine.Runtime.Backends.Vulkan.VulkanGraphicsDevice.IsCompatiblePipelineCacheBlob(
+            badVersion, vendorAmd, deviceRx6500Xt, uuid));
+
+        // Header size exceeds blob length (truncated file)
+        byte[] badSize = (byte[])valid.Clone();
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(badSize.AsSpan(0, 4), 128u);
+        Assert.False(XEngine.Runtime.Backends.Vulkan.VulkanGraphicsDevice.IsCompatiblePipelineCacheBlob(
+            badSize, vendorAmd, deviceRx6500Xt, uuid));
+
+        // Mismatched vendor / device / driver UUID (e.g. after AMD driver upgrade)
+        Assert.False(XEngine.Runtime.Backends.Vulkan.VulkanGraphicsDevice.IsCompatiblePipelineCacheBlob(
+            valid, 0x10DE, deviceRx6500Xt, uuid));
+        byte[] otherUuid = (byte[])uuid.Clone();
+        otherUuid[15] ^= 0xFF;
+        Assert.False(XEngine.Runtime.Backends.Vulkan.VulkanGraphicsDevice.IsCompatiblePipelineCacheBlob(
+            valid, vendorAmd, deviceRx6500Xt, otherUuid));
+    }
 }
