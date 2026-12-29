@@ -63,6 +63,14 @@ internal sealed class MenuNavigation
 
     internal void RememberFocus(Paper? paper) { if (paper != null) Slot(paper); }
 
+    // A mirror can disappear while the menu stays open on other surfaces.
+    internal void ForgetSurface(Paper paper)
+    {
+        for (int i = _focus.Count - 1; i >= 0; i--)
+            if (ReferenceEquals(_focus[i].Paper, paper))
+                _focus.RemoveAt(i);
+    }
+
     internal void Focus(Paper paper, ElementHandle menu)
     {
         var slot = Slot(paper);

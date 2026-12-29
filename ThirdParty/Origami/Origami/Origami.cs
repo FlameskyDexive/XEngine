@@ -312,14 +312,22 @@ public static partial class Origami
 
     internal static void NotifySurfaceReleased(PaperUI.Paper paper)
     {
-        OrigamiUI.Modal.ReleaseSurface(paper);
-        SurfaceLease lease = s_surfaceLeases.GetValue(paper, static _ => new SurfaceLease());
-        Interlocked.Increment(ref lease.Generation);
-        Volatile.Write(ref lease.Released, 1);
-        if (ReferenceEquals(t_activePaper, paper))
+        try { OrigamiUI.Modal.ReleaseSurface(paper); }
+        finally
         {
-            t_activePaper = null;
-            t_activeSurfaceTheme = null;
+            // A mirrored popup is visible on every surface, but only its opener owns
+            // its measurements and callbacks. Retire it even if a dismissal hook throws.
+            OrigamiUI.ContextMenu.ReleaseSurface(paper);
+            MenuBarBuilder.ReleaseSurface(paper);
+            DragDrop.CancelForSurface(paper);
+            SurfaceLease lease = s_surfaceLeases.GetValue(paper, static _ => new SurfaceLease());
+            Interlocked.Increment(ref lease.Generation);
+            Volatile.Write(ref lease.Released, 1);
+            if (ReferenceEquals(t_activePaper, paper))
+            {
+                t_activePaper = null;
+                t_activeSurfaceTheme = null;
+            }
         }
     }
 
@@ -332,7 +340,7 @@ public static partial class Origami
     private static bool IsSurfaceAvailable(PaperUI.Paper paper, int generation)
     {
         SurfaceLease lease = s_surfaceLeases.GetValue(paper, static _ => new SurfaceLease());
-        return Volatile.Read(ref lease.Released) == 0
+        return !paper.Canvas.IsDisposed && Volatile.Read(ref lease.Released) == 0
             && Volatile.Read(ref lease.Generation) == generation;
     }
 
