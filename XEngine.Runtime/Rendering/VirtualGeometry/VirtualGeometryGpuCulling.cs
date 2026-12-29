@@ -10,7 +10,7 @@ using XEngine.Vector;
 namespace XEngine.Runtime.Rendering.VirtualGeometry;
 
 /// <summary>
-/// GPU cluster culling (Vulkan/D3D12/Metal): uploads the per-cluster selection data once
+/// GPU cluster culling (Vulkan/D3D12/D3D11/WebGPU): uploads the per-cluster selection data once
 /// per <see cref="VirtualGeometryData"/> and encodes the three-pass compute cull
 /// (count → prefix → write) plus the indirect draw args for each view. The per-cluster
 /// decision mirrors <see cref="VirtualGeometrySelector"/> exactly, so both paths select
@@ -46,7 +46,13 @@ public static class VirtualGeometryGpuCulling
     private static RHI.Shaders.ShaderVariant? _writeVariant;
 
     /// <summary>True when the active device can run the compute cull.</summary>
-    public static bool IsSupported => Graphics.Device?.Capabilities.SupportsCompute == true;
+    public static bool IsSupported => Graphics.Device?.Capabilities.SupportsCompute == true
+        && SupportsIndirectSelection(Graphics.BackendDevice!.Backend);
+
+    // Metal currently translates dispatches but skips DrawIndexedIndirect.
+    internal static bool SupportsIndirectSelection(RHI.GraphicsBackend backend) => backend is
+        RHI.GraphicsBackend.Vulkan or RHI.GraphicsBackend.Direct3D12
+            or RHI.GraphicsBackend.Direct3D11 or RHI.GraphicsBackend.WebGPU;
 
     private static bool TryGetVariants(out RHI.Shaders.ShaderVariant count, out RHI.Shaders.ShaderVariant prefix, out RHI.Shaders.ShaderVariant write)
     {
@@ -88,65 +94,22 @@ public static class VirtualGeometryGpuCulling
         if (resources.ClusterBuffer != null) return;
 
         var clusters = new VgClusterGpu[data.Clusters.Length];
-        int rootLevelStart = data.Levels[^1].ClusterStart;
-
-        // Parent of cluster c = the ParentCluster of the group at c's level containing c.
-        // Groups partition each level, so precompute a per-cluster parent lookup by
-        // iterating groups once.
-        int[] parentOf = Array.Empty<int>();
-        if (data.Groups.Length > 0)
+        var hierarchy = data.Hierarchy;
+        for (int i = 0; i < clusters.Length; i++)
         {
-            parentOf = new int[data.Clusters.Length];
-            Array.Fill(parentOf, -1);
-            for (int level = 0; level < data.Levels.Length; level++)
-            {
-                ref readonly var lod = ref data.Levels[level];
-                for (int g = lod.GroupStart; g < lod.GroupStart + lod.GroupCount; g++)
-                {
-                    var group = data.Groups[g];
-                    for (int c = group.ClusterStart; c < group.ClusterStart + group.ClusterCount; c++)
-                        parentOf[c] = group.ParentCluster;
-                }
-            }
-        }
-
-        for (int i = 0; i < data.Clusters.Length; i++)
-        {
-            var c = data.Clusters[i];
-            Float3 pc = c.Bounds.Center;
-            float pr = Float3.Length(c.Bounds.Size) * 0.5f;
-            float perr = c.Error;
-            float isRoot = 0f;
-            if (parentOf.Length > 0)
-            {
-                int parent = parentOf[i];
-                if (parent >= 0 && parent < data.Clusters.Length)
-                {
-                    var p = data.Clusters[parent];
-                    pc = p.Bounds.Center;
-                    pr = Float3.Length(p.Bounds.Size) * 0.5f;
-                    perr = p.Error;
-                }
-                else
-                {
-                    isRoot = 1f;
-                }
-            }
-            else
-            {
-                isRoot = i >= rootLevelStart ? 1f : 0f;
-            }
-
+            ref readonly var c = ref data.Clusters[i];
+            int parent = hierarchy.Parent[i];
             clusters[i] = new VgClusterGpu
             {
-                CenterRadius = new Float4(c.Bounds.Center, Float3.Length(c.Bounds.Size) * 0.5f),
-                ErrorStartCount = new Float4(c.Error, c.IndexStart, c.IndexCount, c.SubMesh),
-                ParentCenterRadius = new Float4(pc, pr),
-                ParentErrorRoot = new Float4(perr, isRoot, 0f, 0f),
+                CenterRadius = hierarchy.Sphere[i],
+                ErrorStartCount = new Float4(hierarchy.Error[i], c.IndexStart, c.IndexCount, c.SubMesh),
+                ParentCenterRadius = parent < 0 ? default : hierarchy.Sphere[parent],
+                ParentErrorRoot = new Float4(parent < 0 ? 0f : hierarchy.Error[parent], parent < 0 ? 1f : 0f, 0f, 0f),
             };
         }
 
         resources.ClusterCount = clusters.Length;
+        resources.IndexCount = data.Indices.Length;
         resources.ClusterBuffer = Graphics.CreateBuffer(BufferType.StructuredBuffer, clusters, dynamic: false);
         resources.IndexBufferGpu = Graphics.CreateBuffer(BufferType.StructuredBuffer, data.Indices, dynamic: false);
     }
@@ -178,16 +141,16 @@ public static class VirtualGeometryGpuCulling
         if (!TryGetVariants(out var count, out var prefix, out var write))
             return;
 
-        float proj11 = viewer.ProjectionMatrix[1, 1];
-        float proj00 = viewer.ProjectionMatrix[0, 0];
+        float proj11 = Math.Abs(viewer.ProjectionMatrix[1, 1]);
+        float proj00 = Math.Abs(viewer.ProjectionMatrix[0, 0]);
         var parameters = new VgParamsGpu
         {
             World = world,
             CamPosMaxScale = new Float4(viewer.Position, maxWorldScale),
             CamFwdTanY = new Float4(viewer.Forward, proj11 != 0f ? 1f / proj11 : 10f),
             CamRightTanX = new Float4(viewer.Right, proj00 != 0f ? 1f / proj00 : 10f),
-            CamUpSseFactor = new Float4(viewer.Up, viewer.PixelHeight * 0.5f * proj11),
-            ThresholdCounts = new Float4(threshold, resources.ClusterCount, resources.SubMeshCount, 0f),
+            CamUpSseFactor = new Float4(viewer.Up, viewer.PixelHeight * 0.5f * proj11 * maxWorldScale),
+            ThresholdCounts = new Float4(threshold, resources.ClusterCount, resources.SubMeshCount, viewer.ProjectionMatrix[3, 3] == 1f ? 1f : 0f),
         };
         cmd.UpdateBuffer(paramsBuffer, MemoryMarshal.CreateReadOnlySpan(ref parameters, 1));
 

@@ -54,6 +54,29 @@ public sealed class CommandBuffer : IDisposable
     // the pool wholesale on buffer reset.
     private readonly List<PropertyState> _rentedSnapshots = new(8);
 
+    // The render thread resolves BLAS handles in-place. Own these arrays until the
+    // command buffer is returned, including when two cameras record in one frame.
+    private sealed class TlasInputs(int count)
+    {
+        internal readonly RayTracingInstanceDesc[] Instances = new RayTracingInstanceDesc[count];
+        internal readonly GraphicsAccelerationStructure[] Blas = new GraphicsAccelerationStructure[count];
+        internal TlasInputs? Next;
+    }
+
+    private static readonly Stack<TlasInputs> s_freeTlas = new(4);
+    private TlasInputs? _tlasInputs;
+
+    internal (RayTracingInstanceDesc[] Instances, GraphicsAccelerationStructure[] Blas) RentTlasInputs(int count)
+    {
+        TlasInputs? batch;
+        lock (s_freeTlas) s_freeTlas.TryPop(out batch);
+        if (batch == null || batch.Instances.Length != count)
+            batch = new TlasInputs(count);
+        batch.Next = _tlasInputs;
+        _tlasInputs = batch;
+        return (batch.Instances, batch.Blas);
+    }
+
     /// <summary>Frame Debugger draw annotations, anchored to the stream offset they were
     /// recorded at (sidecar, not opcodes).</summary>
     private List<AnnotationRecord>? _drawAnnotations;
@@ -120,6 +143,14 @@ public sealed class CommandBuffer : IDisposable
         _objects.Clear();
         _nameMap.Clear();
         _store.Reset();
+        while (_tlasInputs is { } batch)
+        {
+            _tlasInputs = batch.Next;
+            batch.Next = null;
+            Array.Clear(batch.Blas);
+            lock (s_freeTlas)
+                if (s_freeTlas.Count < 4) s_freeTlas.Push(batch);
+        }
         for (int i = 0; i < _rentedSnapshots.Count; i++)
             PropertyStatePool.Return(_rentedSnapshots[i]);
         _rentedSnapshots.Clear();

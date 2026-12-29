@@ -212,6 +212,8 @@ public sealed class SurfaceCacheRayScene : IDisposable
                 existing.Dirty = true;
                 if (transformChanged || prevVisible != existing.IsOpaqueForRay)
                     MarkTlasDirty();
+                else
+                    MarkRayDataChanged();
             }
             return;
         }
@@ -273,6 +275,8 @@ public sealed class SurfaceCacheRayScene : IDisposable
             existing.Dirty = true;
             if (geometryChanged || transformChanged || prevVisible != existing.IsOpaqueForRay)
                 MarkTlasDirty();
+            else
+                MarkRayDataChanged();
         }
     }
 
@@ -307,7 +311,8 @@ public sealed class SurfaceCacheRayScene : IDisposable
             AlphaClip = alphaClip,
             Opacity = opacity,
             AlphaClipThreshold = alphaClipThreshold,
-            GeometryVersion = 1,
+            GeometryVersion = _instances.TryGetValue(instanceId, out var prior) && prior.GeometryVersion != uint.MaxValue
+                ? prior.GeometryVersion + 1 : 1,
             LastSync = _syncGeneration,
             Dirty = true,
         };
@@ -369,6 +374,8 @@ public sealed class SurfaceCacheRayScene : IDisposable
         instance.Dirty = true;
         if (prevVisible != instance.IsOpaqueForRay)
             MarkTlasDirty();
+        else
+            MarkRayDataChanged();
         return true;
     }
 
@@ -425,8 +432,12 @@ public sealed class SurfaceCacheRayScene : IDisposable
     private void MarkTlasDirty()
     {
         _tlasDirty = true;
-        _tlasVersion = _tlasVersion == uint.MaxValue ? 1 : _tlasVersion + 1;
+        MarkRayDataChanged();
     }
+
+    // Material-only changes invalidate the GPU instance table and lighting hash but need
+    // no spatial rebuild. The CPU TLAS already points to the updated Instance.
+    private void MarkRayDataChanged() => _tlasVersion = _tlasVersion == uint.MaxValue ? 1 : _tlasVersion + 1;
 
     private static MeshBlas GetOrBuildSharedBlas(Float3[] vertices, uint[] indices)
     {

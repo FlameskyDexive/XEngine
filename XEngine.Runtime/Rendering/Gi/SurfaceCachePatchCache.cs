@@ -145,6 +145,23 @@ public sealed class SurfaceCachePatchCache
 
     internal ref SurfaceCachePatch GetPatchBySlot(int slotIndex) => ref _patches[slotIndex];
 
+    // Select a bounded working set for the current camera neighborhood. Overlapping patches
+    // keep their filtered history. A patch that leaves this set must also leave the GPU prefix.
+    internal void BeginWorkingSet() => _frame++;
+
+    internal void EndWorkingSet()
+    {
+        int previousCount = _activeCount;
+        for (int i = _activeCount - 1; i >= 0; i--)
+        {
+            int slot = _activeSlots[i];
+            if (_patches[slot].LastTouchedFrame == _frame) continue;
+            RemoveActiveSlot(slot);
+            _freeSlots[_freeCount++] = slot;
+        }
+        if (previousCount != _activeCount) MarkMutated();
+    }
+
     public ref SurfaceCachePatch GetOrAdd(in SurfaceCachePatchKey key, Float3 position, Float3 normal, out bool added)
     {
         if (_lookup.TryGetValue(key, out int existing))

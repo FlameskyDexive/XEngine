@@ -45,13 +45,22 @@ public static class VirtualGeometrySelector
         VgSubMeshRange[] ranges,
         int subMeshCount)
     {
+        SelectVisible(data, world, maxWorldScale, viewer, pixelError, visibleScratch);
+        return Pack(data, staging, visibleScratch, ranges, subMeshCount);
+    }
+
+    internal static void SelectVisible(VirtualGeometryData data, in Float4x4 world, float maxWorldScale,
+        in ViewerData viewer, float pixelError, List<int> visibleScratch)
+    {
         visibleScratch.Clear();
         var clusters = data.Clusters;
 
         // Screen-space error factor: pixels of deviation per unit error at unit distance.
-        // P[1,1] = cot(fovY/2) for perspective (2/height for orthographic — degrades gracefully).
-        float proj11 = viewer.ProjectionMatrix[1, 1];
-        float sseFactor = viewer.PixelHeight * 0.5f * proj11;
+        // Flipping Y for Vulkan must not flip a frustum extent or a pixel error.
+        bool ortho = viewer.ProjectionMatrix[3, 3] == 1f;
+        float proj11 = Math.Abs(viewer.ProjectionMatrix[1, 1]);
+        float proj00 = Math.Abs(viewer.ProjectionMatrix[0, 0]);
+        float sseFactor = viewer.PixelHeight * 0.5f * proj11 * maxWorldScale;
         float threshold = pixelError > 0f ? pixelError : 1f;
 
         // View basis culling in world space (ViewerData carries the camera axes).
@@ -60,13 +69,13 @@ public static class VirtualGeometrySelector
         Float3 camRight = viewer.Right;
         Float3 camUp = viewer.Up;
         float tanHalfY = proj11 != 0f ? 1f / proj11 : 10f;
-        float tanHalfX = viewer.ProjectionMatrix[0, 0] != 0f ? 1f / viewer.ProjectionMatrix[0, 0] : tanHalfXFallback(tanHalfY);
+        float tanHalfX = proj00 != 0f ? 1f / proj00 : tanHalfXFallback(tanHalfY);
+        float radiusFactorX = ortho ? 1f : MathF.Sqrt(1f + tanHalfX * tanHalfX);
+        float radiusFactorY = ortho ? 1f : MathF.Sqrt(1f + tanHalfY * tanHalfY);
 
-        // Roots = clusters of the coarsest level.
-        ref readonly var rootLevel = ref data.Levels[data.Levels.Length - 1];
+        var hierarchy = data.Hierarchy;
         _stack.Clear();
-        for (int i = rootLevel.ClusterStart; i < rootLevel.ClusterStart + rootLevel.ClusterCount; i++)
-            _stack.Add(i);
+        _stack.AddRange(hierarchy.Roots);
 
         while (_stack.Count > 0)
         {
@@ -74,20 +83,21 @@ public static class VirtualGeometrySelector
             _stack.RemoveAt(_stack.Count - 1);
             ref readonly var cluster = ref clusters[clusterIndex];
 
-            Float3 center = Float4x4.TransformPoint(cluster.Bounds.Center, world);
-            float radius = Float3.Length(cluster.Bounds.Size) * 0.5f * maxWorldScale;
+            Float4 sphere = hierarchy.Sphere[clusterIndex];
+            Float3 center = Float4x4.TransformPoint(sphere.XYZ, world);
+            float radius = sphere.W * maxWorldScale;
 
             // Frustum test in view basis coordinates: reject clusters fully outside any side.
             Float3 rel = center - camPos;
             float z = Float3.Dot(rel, camFwd);
             float x = Float3.Dot(rel, camRight);
             float y = Float3.Dot(rel, camUp);
-            float zt = z * tanHalfX + radius;
-            float yt = z * tanHalfY + radius;
+            float zt = (ortho ? 1f : z) * tanHalfX + radius * radiusFactorX;
+            float yt = (ortho ? 1f : z) * tanHalfY + radius * radiusFactorY;
             if (z < -radius || x < -zt || x > zt || y < -yt || y > yt)
                 continue;
 
-            float sse = cluster.Error * sseFactor / Math.Max(z, 0.01f);
+            float sse = hierarchy.Error[clusterIndex] * sseFactor / (ortho ? 1f : Math.Max(z - radius, 0.01f));
             if (sse <= threshold || cluster.ChildGroupsCount == 0)
             {
                 visibleScratch.Add(clusterIndex);
@@ -103,7 +113,14 @@ public static class VirtualGeometrySelector
             }
         }
 
-        // Pack indices per submesh so each material draws one contiguous range.
+    }
+
+    // Pack indices per submesh so each material draws one contiguous range. Paged buffers
+    // map a cluster's baked vertex slice onto a physical GPU page before encoding the draw.
+    internal static int Pack(VirtualGeometryData data, uint[] staging, List<int> visibleScratch,
+        VgSubMeshRange[] ranges, int subMeshCount, int[]? slotByCluster = null, int pageVertices = 0)
+    {
+        var clusters = data.Clusters;
         uint[] indices = data.Indices;
         int used = 0;
         for (int s = 0; s < subMeshCount; s++)
@@ -116,7 +133,14 @@ public static class VirtualGeometrySelector
             {
                 ref readonly var cluster = ref clusters[visibleScratch[v]];
                 if (cluster.SubMesh != s) continue;
-                System.Array.Copy(indices, cluster.IndexStart, staging, used, cluster.IndexCount);
+                if (slotByCluster == null)
+                    Array.Copy(indices, cluster.IndexStart, staging, used, cluster.IndexCount);
+                else
+                {
+                    int offset = slotByCluster[visibleScratch[v]] * pageVertices - cluster.VertexStart;
+                    for (int j = 0; j < cluster.IndexCount; j++)
+                        staging[used + j] = (uint)((int)indices[cluster.IndexStart + j] + offset);
+                }
                 used += cluster.IndexCount;
             }
             ranges[s] = new VgSubMeshRange { Start = start, Count = used - start };

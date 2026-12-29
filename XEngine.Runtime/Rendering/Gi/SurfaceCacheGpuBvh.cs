@@ -129,6 +129,10 @@ internal sealed class SurfaceCacheGpuBvh : IDisposable
     private GraphicsBuffer? _instancesBuffer;
     private GraphicsBuffer? _blasNodesBuffer;
     private GraphicsBuffer? _trianglesBuffer;
+    private readonly Dictionary<SurfaceCacheRayScene.MeshBlas, (int NodeOffset, int TriOffset)> _blasOffsets =
+        new(ReferenceEqualityComparer.Instance);
+    private SurfaceCacheGpuBvhNode[] _tlasScratch = [];
+    private SurfaceCacheGpuInstance[] _instanceScratch = [];
     private uint _uploadedTlasVersion = uint.MaxValue;
     private int _tlasNodeCount;
     private int _instanceCount;
@@ -147,7 +151,12 @@ internal sealed class SurfaceCacheGpuBvh : IDisposable
     /// Packs the scene's TLAS and deduplicated shared BLAS trees into flat GPU arrays.
     /// </summary>
     internal static SurfaceCacheGpuBvhSnapshot PackSnapshot(SurfaceCacheRayScene rayScene)
+        => PackSnapshot(rayScene, new(ReferenceEqualityComparer.Instance));
+
+    private static SurfaceCacheGpuBvhSnapshot PackSnapshot(SurfaceCacheRayScene rayScene,
+        Dictionary<SurfaceCacheRayScene.MeshBlas, (int NodeOffset, int TriOffset)> blasOffsets)
     {
+        blasOffsets.Clear();
         rayScene.EnsureTlasBuilt();
         SurfaceCacheRayScene.BvhNode[] cpuTlas = rayScene.TlasNodes;
         SurfaceCacheRayScene.Instance[] cpuInstances = rayScene.TlasInstances;
@@ -162,8 +171,6 @@ internal sealed class SurfaceCacheGpuBvh : IDisposable
         }
 
         // Deduplicate shared MeshBlas objects across all instances so repeated meshes upload once.
-        var blasOffsets = new Dictionary<SurfaceCacheRayScene.MeshBlas, (int NodeOffset, int TriOffset)>(
-            ReferenceEqualityComparer.Instance);
         var uniqueBlasList = new List<SurfaceCacheRayScene.MeshBlas>(64);
         int totalBlasNodes = 0;
         int totalTriangles = 0;
@@ -212,14 +219,24 @@ internal sealed class SurfaceCacheGpuBvh : IDisposable
         }
 
         var tlasNodes = new SurfaceCacheGpuBvhNode[cpuTlas.Length];
+        var instances = new SurfaceCacheGpuInstance[cpuInstances.Length];
+        PackTopLevel(cpuTlas, cpuInstances, blasOffsets, tlasNodes, instances);
+        return new SurfaceCacheGpuBvhSnapshot(tlasNodes, instances, blasNodes, triangles, uniqueBlasList.Count);
+    }
+
+    private static bool PackTopLevel(SurfaceCacheRayScene.BvhNode[] cpuTlas,
+        SurfaceCacheRayScene.Instance[] cpuInstances,
+        Dictionary<SurfaceCacheRayScene.MeshBlas, (int NodeOffset, int TriOffset)> blasOffsets,
+        SurfaceCacheGpuBvhNode[] tlasNodes, SurfaceCacheGpuInstance[] instances)
+    {
         for (int i = 0; i < cpuTlas.Length; i++)
             tlasNodes[i] = SurfaceCacheGpuBvhNode.FromCpuNode(in cpuTlas[i]);
 
-        var instances = new SurfaceCacheGpuInstance[cpuInstances.Length];
         for (int i = 0; i < cpuInstances.Length; i++)
         {
             SurfaceCacheRayScene.Instance inst = cpuInstances[i];
-            (int nodeOffset, int triOffset) = blasOffsets[inst.Blas];
+            if (!blasOffsets.TryGetValue(inst.Blas, out var offsets)) return false;
+            (int nodeOffset, int triOffset) = offsets;
             instances[i] = new SurfaceCacheGpuInstance
             {
                 WorldToLocal = inst.WorldToLocal,
@@ -235,27 +252,41 @@ internal sealed class SurfaceCacheGpuBvh : IDisposable
             };
         }
 
-        return new SurfaceCacheGpuBvhSnapshot(tlasNodes, instances, blasNodes, triangles, uniqueBlasList.Count);
+        return true;
     }
 
-    public bool SyncIfNeeded(SurfaceCacheRayScene rayScene)
+    public bool SyncIfNeeded(SurfaceCacheRayScene rayScene, CommandBuffer? command = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         rayScene.EnsureTlasBuilt();
         if (_uploadedTlasVersion == rayScene.TlasVersion && IsReady)
             return true;
 
-        SurfaceCacheGpuBvhSnapshot snap = PackSnapshot(rayScene);
+        // Traffic and camera motion can reorder the CPU hierarchy every frame. Preserve
+        // immutable mesh slices, repacking only top-level nodes and instance records.
+        // UpdateBuffer copies both arrays into command-owned storage before returning.
+        if (command != null && IsReady && rayScene.TlasNodes.Length == _tlasNodeCount
+            && rayScene.TlasInstances.Length == _instanceCount
+            && PackTopLevel(rayScene.TlasNodes, rayScene.TlasInstances, _blasOffsets, _tlasScratch, _instanceScratch))
+        {
+            command.UpdateBuffer(_tlasNodesBuffer!, MemoryMarshal.AsBytes(_tlasScratch.AsSpan()));
+            command.UpdateBuffer(_instancesBuffer!, MemoryMarshal.AsBytes(_instanceScratch.AsSpan()));
+            _uploadedTlasVersion = rayScene.TlasVersion;
+            return true;
+        }
+
+        SurfaceCacheGpuBvhSnapshot snap = PackSnapshot(rayScene, _blasOffsets);
         if (snap.TlasNodes.Length == 0 || snap.Instances.Length == 0)
         {
-            _tlasNodeCount = 0;
-            _instanceCount = 0;
+            ReleaseBuffers();
             _uploadedTlasVersion = rayScene.TlasVersion;
             return false;
         }
 
-        ReplaceBuffer(ref _tlasNodesBuffer, snap.TlasNodes);
-        ReplaceBuffer(ref _instancesBuffer, snap.Instances);
+        _tlasScratch = snap.TlasNodes;
+        _instanceScratch = snap.Instances;
+        ReplaceBuffer(ref _tlasNodesBuffer, snap.TlasNodes, dynamic: true);
+        ReplaceBuffer(ref _instancesBuffer, snap.Instances, dynamic: true);
         ReplaceBuffer(ref _blasNodesBuffer, snap.BlasNodes);
         ReplaceBuffer(ref _trianglesBuffer, snap.Triangles);
 
@@ -265,15 +296,24 @@ internal sealed class SurfaceCacheGpuBvh : IDisposable
         return true;
     }
 
-    private static void ReplaceBuffer<T>(ref GraphicsBuffer? target, T[] data) where T : unmanaged
+    private static void ReplaceBuffer<T>(ref GraphicsBuffer? target, T[] data, bool dynamic = false) where T : unmanaged
     {
         target?.Dispose();
-        target = Graphics.CreateBuffer(BufferType.StructuredBuffer, data, dynamic: false);
+        target = Graphics.CreateBuffer(BufferType.StructuredBuffer, data, dynamic);
     }
 
     public void Dispose()
     {
         if (_disposed) return;
+        ReleaseBuffers();
+        _disposed = true;
+    }
+
+    private void ReleaseBuffers()
+    {
+        _blasOffsets.Clear();
+        _tlasScratch = [];
+        _instanceScratch = [];
         _tlasNodesBuffer?.Dispose();
         _instancesBuffer?.Dispose();
         _blasNodesBuffer?.Dispose();
@@ -285,6 +325,5 @@ internal sealed class SurfaceCacheGpuBvh : IDisposable
         _tlasNodeCount = 0;
         _instanceCount = 0;
         _uploadedTlasVersion = uint.MaxValue;
-        _disposed = true;
     }
 }

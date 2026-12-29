@@ -22,8 +22,6 @@ internal sealed class HardwareRayTracingAccelStruct : IRayTracingAccelStruct
     private readonly AccelerationStructureBuildFlags _tlasFlags;
     private RayTracingSkinningPass? _skinningPass;
     private GraphicsAccelerationStructure? _tlas;
-    private RayTracingInstanceDesc[] _tlasInstances = Array.Empty<RayTracingInstanceDesc>();
-    private GraphicsAccelerationStructure[] _tlasBlasRefs = Array.Empty<GraphicsAccelerationStructure>();
     private bool _tlasDirty = true;
     private bool _hasBuiltOnce;
     private bool _disposed;
@@ -207,15 +205,7 @@ internal sealed class HardwareRayTracingAccelStruct : IRayTracingAccelStruct
         if (_tlasDirty || lastBuiltBlas != null || !_hasBuiltOnce)
         {
             List<RayTracingGeometryTable.InstanceEntry> instances = _table.DenseInstances;
-            if (_tlasInstances.Length != instances.Count)
-            {
-                _tlasInstances = instances.Count == 0
-                    ? Array.Empty<RayTracingInstanceDesc>()
-                    : new RayTracingInstanceDesc[instances.Count];
-                _tlasBlasRefs = instances.Count == 0
-                    ? Array.Empty<GraphicsAccelerationStructure>()
-                    : new GraphicsAccelerationStructure[instances.Count];
-            }
+            var (descriptors, blasRefs) = cmd.RentTlasInputs(instances.Count);
 
             for (int i = 0; i < instances.Count; i++)
             {
@@ -231,8 +221,8 @@ internal sealed class HardwareRayTracingAccelStruct : IRayTracingAccelStruct
                 // CustomInstanceId stores the dense index into _XEngineRtInstances so hardware
                 // RayQuery.CommittedInstanceID() resolves attributes in O(1) with zero indirection.
                 GraphicsAccelerationStructure blas = inst.Mesh.HardwareBlas!;
-                _tlasBlasRefs[i] = blas;
-                _tlasInstances[i] = RayTracingInstanceDesc.Create(
+                blasRefs[i] = blas;
+                descriptors[i] = RayTracingInstanceDesc.Create(
                     in inst.LocalToWorld,
                     blas,
                     instanceId: (uint)i,
@@ -240,7 +230,7 @@ internal sealed class HardwareRayTracingAccelStruct : IRayTracingAccelStruct
                     flags: flags);
             }
 
-            cmd.BuildTopLevelAS(_tlas, _tlasInstances, _tlasBlasRefs, isUpdate: false);
+            cmd.BuildTopLevelAS(_tlas, descriptors, blasRefs, isUpdate: false);
             cmd.ResourceBarrier(GpuBarrierKind.AccelStructBuildToTrace, _tlas);
             _tlasDirty = false;
         }

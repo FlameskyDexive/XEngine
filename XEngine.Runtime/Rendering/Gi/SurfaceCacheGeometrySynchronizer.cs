@@ -6,11 +6,12 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.Rendering.VirtualGeometry;
 using XEngine.Vector;
 
 namespace XEngine.Runtime.Rendering;
 
-/// <summary>Feeds current MeshRenderable / SkinnedMeshRenderable geometry into a scene-owned ray scene.</summary>
+/// <summary>Feeds rigid, skinned and virtualized geometry into a scene-owned ray scene.</summary>
 public static class SurfaceCacheGeometrySynchronizer
 {
     private readonly struct CachedMaterialProps
@@ -38,6 +39,7 @@ public static class SurfaceCacheGeometrySynchronizer
     {
         public GameObject Owner;
         public MeshRenderer? MeshRenderer;
+        public VirtualGeometryRenderer? VirtualRenderer;
         public Material Material;
         public ulong TransformVersion;
         public ulong MaterialHash;
@@ -156,6 +158,9 @@ public static class SurfaceCacheGeometrySynchronizer
             MeshRenderer? mr = entry.MeshRenderer;
             if (mr != null && (mr.IsDisposed || mr.Enabled != entry.WasComponentEnabled))
                 return true;
+            VirtualGeometryRenderer? vg = entry.VirtualRenderer;
+            if (vg != null && (vg.IsDisposed || vg.Enabled != entry.WasComponentEnabled))
+                return true;
             if (entry.Material.IsDisposed || entry.Material.GetStateHash() != entry.MaterialHash)
                 return true;
         }
@@ -216,7 +221,18 @@ public static class SurfaceCacheGeometrySynchronizer
                     continue;
                 bool skinned = renderable is SkinnedMeshRenderable skinnedRenderable
                     && skinnedRenderable.SkinMatrices is { Length: > 0 };
-                renderable.GetRenderingData(default, out _, out Mesh mesh, out Float4x4 model, out InstanceData[]? instances);
+                Mesh mesh;
+                Float4x4 model;
+                InstanceData[]? instances;
+                VirtualGeometryRenderable? vg = renderable as VirtualGeometryRenderable;
+                if (vg != null)
+                {
+                    mesh = vg.RayProxy!;
+                    model = vg.World;
+                    instances = null;
+                }
+                else
+                    renderable.GetRenderingData(default, out _, out mesh, out model, out instances);
                 if ((instances != null && !skinned) || mesh == null || mesh.VerticesForEngine.Length == 0
                     || mesh.IndicesForEngine.Length < 3)
                     continue;
@@ -273,16 +289,17 @@ public static class SurfaceCacheGeometrySynchronizer
                     if (recordTracked)
                     {
                         material._isTrackedBySurfaceCache = true;
-                        MeshRenderer? mr = owner.GetComponent<MeshRenderer>();
+                        MeshRenderer? mr = vg != null ? null : owner.GetComponent<MeshRenderer>();
                         state.Tracked.Add(new TrackedStaticRenderer
                         {
                             Owner = owner,
                             MeshRenderer = mr,
+                            VirtualRenderer = vg?.Owner,
                             Material = material,
                             TransformVersion = owner.Transform.WorldVersion,
                             MaterialHash = matProps.StateHash,
                             WasEnabled = owner.EnabledInHierarchy,
-                            WasComponentEnabled = mr != null && mr.Enabled,
+                            WasComponentEnabled = vg != null ? vg.Owner.Enabled : mr != null && mr.Enabled,
                         });
                     }
                 }

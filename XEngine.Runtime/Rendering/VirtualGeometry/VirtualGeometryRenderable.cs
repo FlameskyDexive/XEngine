@@ -43,6 +43,9 @@ public sealed class VirtualGeometryRenderable : IRenderable
     }
 
     public Material GetMaterial() => _material;
+    public GameObject? GetOwner() => _owner.GameObject;
+    internal Mesh? RayProxy => _owner.Data?.RayProxy(_subMesh);
+    internal Float4x4 World => _world;
     public int GetLayer() => _layerIndex;
     public uint GetRenderingLayerMask() => _renderingLayerMask;
     public int GetSubMeshIndex() => _subMesh;

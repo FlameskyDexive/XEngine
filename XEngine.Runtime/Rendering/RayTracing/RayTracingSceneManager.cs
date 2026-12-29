@@ -318,6 +318,8 @@ public sealed class RayTracingSceneManager : IDisposable
                 continue;
 
             renderable.GetRenderingData(default, out _, out Mesh mesh, out Float4x4 model, out InstanceData[]? instances);
+            if (renderable is Rendering.VirtualGeometry.VirtualGeometryRenderable vg)
+                mesh = vg.RayProxy!;
             if ((instances != null && !isSkinned) || mesh == null || mesh.IsDisposed
                 || mesh.VerticesForEngine.Length == 0 || mesh.IndicesForEngine.Length < 3)
                 continue;
@@ -382,6 +384,23 @@ public sealed class RayTracingSceneManager : IDisposable
                                 mr.RayTracingMode, mr.RayTracingSubMeshFlags, BuildInstanceMask(mr.ShadowCastingMode),
                                 isSkinned: false, skinMatrices: null, ref skinnedRefits);
                         }
+                    }
+                }
+            }
+
+            VirtualGeometryRenderer? vg = obj.GetComponent<VirtualGeometryRenderer>();
+            if (vg != null && vg.Enabled && vg.Data is { IsDisposed: false } data && vg.Materials.Count != 0)
+            {
+                Float4x4 model = obj.Transform.LocalToWorldMatrix;
+                if (!radiusActive || Float3.DistanceSquared(model.c3.XYZ, camPos) <= radiusSq)
+                {
+                    for (int s = 0; s < data.SubMeshCount; s++)
+                    {
+                        Material? mat = vg.Materials[Math.Min(s, vg.Materials.Count - 1)].Res;
+                        if (mat == null || mat.IsDisposed || data.RayProxy(s) is not { } proxy) continue;
+                        UpsertTrackedInstance(obj, null, null, proxy, s, mat, in model,
+                            RayTracingMode.DynamicTransform, RayTracingSubMeshFlags.Default, BuildInstanceMask(ShadowCastingMode.On),
+                            isSkinned: false, skinMatrices: null, ref skinnedRefits);
                     }
                 }
             }

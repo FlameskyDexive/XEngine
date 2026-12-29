@@ -836,6 +836,10 @@ internal sealed unsafe class VulkanCommandTranslator
                         _objectUniformsDirty = true;
                         _descriptorDirty = true;
                     }
+                    else if (name == "_PatchCount")
+                    {
+                        BindSurfaceCacheCount(value);
+                    }
                     else if (Rendering.UIUniformPacking.TrySetInt(ref _uiFragmentUniforms, name, value))
                     {
                         _uiFragmentUniformsDirty = true;
@@ -2847,11 +2851,12 @@ internal sealed unsafe class VulkanCommandTranslator
             : 0;
         return type switch
         {
-            BufferType.VertexBuffer => BufferUsageFlags.VertexBufferBit | BufferUsageFlags.TransferDstBit | rtFlags,
-            BufferType.ElementsBuffer => BufferUsageFlags.IndexBufferBit | BufferUsageFlags.TransferDstBit | rtFlags,
+            BufferType.VertexBuffer => BufferUsageFlags.VertexBufferBit | BufferUsageFlags.TransferDstBit | BufferUsageFlags.TransferSrcBit | rtFlags,
+            BufferType.ElementsBuffer => BufferUsageFlags.IndexBufferBit | BufferUsageFlags.TransferDstBit | BufferUsageFlags.TransferSrcBit | rtFlags,
             BufferType.UniformBuffer => BufferUsageFlags.UniformBufferBit | BufferUsageFlags.TransferDstBit,
             BufferType.StructuredBuffer => BufferUsageFlags.StorageBufferBit | BufferUsageFlags.TransferDstBit | BufferUsageFlags.TransferSrcBit | BufferUsageFlags.IndirectBufferBit | rtFlags,
-            BufferType.IndirectBuffer => BufferUsageFlags.IndirectBufferBit | BufferUsageFlags.StorageBufferBit | BufferUsageFlags.TransferDstBit,
+            // VG culling writes the compacted index stream through a storage binding.
+            BufferType.IndirectBuffer => BufferUsageFlags.IndirectBufferBit | BufferUsageFlags.StorageBufferBit | BufferUsageFlags.IndexBufferBit | BufferUsageFlags.TransferDstBit | BufferUsageFlags.TransferSrcBit,
             _ => BufferUsageFlags.TransferDstBit,
         };
     }
@@ -4193,6 +4198,14 @@ internal sealed unsafe class VulkanCommandTranslator
         BindIndexBufferTracked(vkCmd, indexBuffer.Buffer, index32Bit ? IndexType.Uint32 : IndexType.Uint16);
         _device.Vk.CmdDrawIndexed(vkCmd, indexCount, instanceCount, startIndex, baseVertex, firstInstance);
         _ = layout;
+    }
+
+    private void BindSurfaceCacheCount(int count)
+    {
+        // Slang's SurfaceCacheParams is a single int in a 16-byte constant register.
+        Span<int> values = stackalloc int[4] { count, 0, 0, 0 };
+        _transientUniformBuffers["SurfaceCacheParams"] = AllocateTransientUniform(MemoryMarshal.AsBytes(values));
+        _descriptorDirty = true;
     }
 
     private void DispatchCompute(VkCommandBuffer vkCmd, uint groupCountX, uint groupCountY, uint groupCountZ)

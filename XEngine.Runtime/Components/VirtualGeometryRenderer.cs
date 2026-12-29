@@ -9,6 +9,7 @@ using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Rendering.VirtualGeometry;
 using XEngine.Runtime.Resources;
 using XEngine.Runtime.VirtualGeometry;
+using XEngine.Runtime.VirtualGeometry.Generation;
 using XEngine.Vector;
 
 namespace XEngine.Runtime;
@@ -44,14 +45,22 @@ public class VirtualGeometryRenderer : MonoBehaviour
     [Range(1f, 32f)]
     public float ShadowPixelErrorScale = 4f;
 
-    /// <summary>Prefer the GPU compute cull on backends that support compute (Vulkan/D3D12/Metal);
-    /// other backends always use the CPU selector.</summary>
+    /// <summary>Prefer GPU cluster selection on devices with both compute and indirect draws.</summary>
     public bool UseGpuCulling = true;
+
+    /// <summary>
+    /// Zero shares a full mesh vertex buffer. Positive limits stream selected clusters
+    /// into per-instance GPU pages via CPU selection. Space for all roots is guaranteed.
+    /// </summary>
+    public int ResidentClusterLimit;
+    private VirtualGeometryPageCache? _pages;
+    private int _appliedLimit;
 
     // ── Runtime state (all cached across frames; steady path is allocation-free) ──
     private Guid _meshGuid;
     private AssetRef<VirtualGeometryData> _dataRef;
     private VirtualGeometryData? _data;
+    private VirtualGeometryData? _runtimeData;
     private VirtualGeometryGpuResources? _resources;
     private GraphicsBuffer? _scratchIndex;
     private GraphicsVertexArray? _scratchVao;
@@ -74,14 +83,41 @@ public class VirtualGeometryRenderer : MonoBehaviour
     // Selection fingerprint: reselect only when the view, error threshold, or pose changed.
     private Float3 _selCamPos;
     private Float3 _selCamFwd;
+    private Float3 _selCamRight;
     private uint _selPixelHeight;
     private float _selProj11;
+    private float _selProj00;
+    private float _selProj33;
     private float _selThreshold;
     private ulong _selTransformVersion = ulong.MaxValue;
     private bool _hasSelection;
 
     /// <summary>Resolved feature data (null until the sub-asset loads).</summary>
     public VirtualGeometryData? Data => _data;
+
+    /// <summary>
+    /// Bake a runtime triangle mesh once at load time. For repeated instances, share
+    /// the resulting Data using SetRuntimeData instead of simplifying each instance.
+    /// This binding is transient, and survives disabling and re-enabling the component.
+    /// </summary>
+    public void SetRuntimeMesh(Mesh mesh, int maxLodLevels = 8)
+    {
+        ArgumentNullException.ThrowIfNull(mesh);
+        var options = VirtualGeometryBakeOptions.Default;
+        options.MaxLodLevels = Math.Clamp(maxLodLevels, 1, 16);
+        SetRuntimeData(VirtualGeometryBaker.Generate(mesh, options));
+    }
+
+    /// <summary>Bind immutable, shared runtime data, or pass null to restore the imported mesh.</summary>
+    public void SetRuntimeData(VirtualGeometryData? data)
+    {
+        if (data != null && (data.Levels.Length == 0 || data.Clusters.Length == 0 || data.Indices.Length < 3))
+            throw new ArgumentException("A baked triangle hierarchy is required.", nameof(data));
+        if (ReferenceEquals(data, _runtimeData)) return;
+        ReleaseGpuResources();
+        _runtimeData = _data = data;
+        Scene?.BumpStructureVersion();
+    }
 
     /// <summary>Clusters selected by the most recent selection (debug/stats).</summary>
     public int LastVisibleClusters { get; private set; }
@@ -93,6 +129,15 @@ public class VirtualGeometryRenderer : MonoBehaviour
     {
         ReleaseGpuResources();
         base.OnDisable();
+    }
+
+    public override void OnDispose()
+    {
+        ReleaseGpuResources();
+        _runtimeData = null;
+        _renderables = null;
+        _propCache = null;
+        base.OnDispose();
     }
 
     internal static Guid DeriveVirtualGeometryGuid(Guid meshGuid, string meshName)
@@ -113,6 +158,17 @@ public class VirtualGeometryRenderer : MonoBehaviour
 
     internal bool ResolveData()
     {
+        if (_runtimeData != null)
+        {
+            if (_runtimeData.IsDisposed)
+            {
+                ReleaseGpuResources();
+                _runtimeData = null;
+                return false;
+            }
+            _data = _runtimeData;
+            return true;
+        }
         var mesh = Mesh.Res;
         if (mesh == null) return false;
 
@@ -135,34 +191,59 @@ public class VirtualGeometryRenderer : MonoBehaviour
 
     internal bool EnsureGpuResources()
     {
+        bool useGpu = ResidentClusterLimit <= 0 && UseGpuCulling && VirtualGeometryGpuCulling.IsSupported;
+        if (((_acquired || _acquireTask.HasValue) && _appliedLimit != ResidentClusterLimit)
+            || (_acquired && _gpuCullReady != useGpu))
+        {
+            var data = _data;
+            ReleaseGpuResources();
+            _data = data;
+        }
         if (_data == null || !_acquired)
         {
             if (_data == null) return false;
 
-            // Upload (blob interleave + buffer creation) runs on the thread pool; the
-            // renderer pops in once the task completes.
-            XTask<VirtualGeometryGpuResources> task = _acquireTask ??= VirtualGeometrySystem.AcquireAsync(_data);
-            if (!task.IsCompleted)
-                return false;
-
-            _resources = task.GetAwaiter().GetResult();
-            _acquireTask = null;
+            // Browser builds may run without worker threads. Procedural meshes are already
+            // CPU-resident and sharing a synchronous upload avoids a missing first frame.
+            _appliedLimit = ResidentClusterLimit;
+            if (_appliedLimit > 0)
+            {
+                _resources = VirtualGeometrySystem.DescribeResources(_data);
+                _pages = new VirtualGeometryPageCache(_data, _appliedLimit, _resources.Layout.Size);
+                _resources.VertexCount = _pages.VertexCapacity;
+                _resources.VertexBuffer = Graphics.CreateBuffer(BufferType.VertexBuffer,
+                    new byte[checked((int)_resources.SizeBytes)], dynamic: true);
+                VirtualGeometrySystem.TrackPageBytes(_resources.SizeBytes);
+            }
+            else if (OperatingSystem.IsBrowser() || _runtimeData != null)
+            {
+                _resources = VirtualGeometrySystem.Acquire(_data);
+            }
+            else
+            {
+                XTask<VirtualGeometryGpuResources> task = _acquireTask ??= VirtualGeometrySystem.AcquireAsync(_data);
+                if (!task.IsCompleted)
+                    return false;
+                _acquireTask = null;
+                _resources = task.GetAwaiter().GetResult();
+            }
             _acquired = true;
             _hasSelection = false;
+            // Newly resident geometry must enter the GI ray scene even if no transforms moved.
+            Scene?.BumpStructureVersion();
 
-            if (_staging.Length < _data.Indices.Length)
-                _staging = new uint[_data.Indices.Length];
-
-            if (_ranges.Length < Math.Max(1, _data.SubMeshCount))
-                _ranges = new VgSubMeshRange[Math.Max(1, _data.SubMeshCount)];
-
-            if (_scratchIndex == null)
+            // CPU staging and GPU indirect output are mutually exclusive. Allocating
+            // both tripled the per-instance index memory for the full hierarchy.
+            if (!useGpu)
             {
-                _scratchIndex = Graphics.CreateBuffer(BufferType.ElementsBuffer, new byte[_data.Indices.Length * sizeof(uint)], dynamic: true);
+                int indexCapacity = _pages?.IndexCapacity ?? _data.Indices.Length;
+                _staging = new uint[indexCapacity];
+                _ranges = new VgSubMeshRange[Math.Max(1, _data.SubMeshCount)];
+                _scratchIndex = Graphics.CreateBuffer(BufferType.ElementsBuffer,
+                    new byte[checked(indexCapacity * sizeof(uint))], dynamic: true);
                 _scratchVao = Graphics.CreateVertexArray(_resources.Layout, _resources.VertexBuffer, _scratchIndex);
             }
-
-            if (UseGpuCulling && VirtualGeometryGpuCulling.IsSupported)
+            else
             {
                 VirtualGeometryGpuCulling.EnsureDataBuffers(_data, _resources);
                 if (_gpuOutIndices == null)
@@ -181,12 +262,20 @@ public class VirtualGeometryRenderer : MonoBehaviour
 
     internal void ReleaseGpuResources()
     {
-        if (_acquired && _data != null)
+        if (_acquired && _pages != null)
+        {
+            VirtualGeometrySystem.TrackPageBytes(-_resources!.SizeBytes);
+            Graphics.DeferDispose(_resources.VertexBuffer);
+        }
+        else if ((_acquired || _acquireTask.HasValue) && _data != null)
             VirtualGeometrySystem.Release(_data);
-        _acquireTask = null; // pending upload result is simply not adopted
+        _pages = null;
+        _acquireTask = null;
         _acquired = false;
         _resources = null;
         _data = null;
+        _staging = [];
+        _ranges = [];
         _hasSelection = false;
         if (_scratchIndex != null)
         {
@@ -203,12 +292,16 @@ public class VirtualGeometryRenderer : MonoBehaviour
             Graphics.DeferDispose(_gpuParams!);
             Graphics.DeferDispose(_gpuVao!);
             _gpuOutIndices = null;
+            _gpuCounters = null;
+            _gpuArgs = null;
+            _gpuParams = null;
+            _gpuVao = null;
             _gpuCullReady = false;
         }
     }
 
     /// <summary>True when this renderer draws through the compute cull this frame.</summary>
-    internal bool GpuCullingActive => _gpuCullReady && UseGpuCulling && VirtualGeometryGpuCulling.IsSupported;
+    internal bool GpuCullingActive => _gpuCullReady;
 
     internal GraphicsBuffer? GpuOutIndices => _gpuOutIndices;
     internal GraphicsBuffer? GpuCounters => _gpuCounters;
@@ -245,7 +338,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
             props.SetInt("_ObjectID", InstanceID);
 
             _renderables[s].Update(mat, Transform.LocalToWorldMatrix, GameObject.LayerIndex,
-                GameObject.IsStatic, Transform.Version, RenderingLayers.Mask);
+                GameObject.IsStatic, Transform.WorldVersion, RenderingLayers.Mask);
             renderables.Add(_renderables[s]);
         }
     }
@@ -259,12 +352,15 @@ public class VirtualGeometryRenderer : MonoBehaviour
     {
         if (_data == null) return;
 
-        ulong transformVersion = Transform.Version;
+        ulong transformVersion = Transform.WorldVersion;
         if (_hasSelection
             && _selTransformVersion == transformVersion
             && _selThreshold == threshold
             && _selPixelHeight == viewer.PixelHeight
             && _selProj11 == viewer.ProjectionMatrix[1, 1]
+            && _selProj00 == viewer.ProjectionMatrix[0, 0]
+            && _selProj33 == viewer.ProjectionMatrix[3, 3]
+            && Float3.LengthSquared(_selCamRight - viewer.Right) < 1e-8f
             && Float3.LengthSquared(_selCamPos - viewer.Position) < 1e-8f
             && Float3.LengthSquared(_selCamFwd - viewer.Forward) < 1e-8f)
             return;
@@ -275,8 +371,10 @@ public class VirtualGeometryRenderer : MonoBehaviour
                      Float3.Length(new Float3(world[0, 1], world[1, 1], world[2, 1]))),
             Float3.Length(new Float3(world[0, 2], world[1, 2], world[2, 2])));
 
-        int used = VirtualGeometrySelector.Select(_data, world, maxScale, viewer, threshold,
-            _staging, _visibleClusters, _ranges, Math.Max(1, _data.SubMeshCount));
+        int used = _pages != null
+            ? _pages.Select(_data, world, maxScale, viewer, threshold, _staging, _visibleClusters, _ranges)
+            : VirtualGeometrySelector.Select(_data, world, maxScale, viewer, threshold,
+                _staging, _visibleClusters, _ranges, Math.Max(1, _data.SubMeshCount));
 
         int visibleTris = used / 3;
         LastVisibleClusters = _visibleClusters.Count;
@@ -285,8 +383,11 @@ public class VirtualGeometryRenderer : MonoBehaviour
 
         _selCamPos = viewer.Position;
         _selCamFwd = viewer.Forward;
+        _selCamRight = viewer.Right;
         _selPixelHeight = viewer.PixelHeight;
         _selProj11 = viewer.ProjectionMatrix[1, 1];
+        _selProj00 = viewer.ProjectionMatrix[0, 0];
+        _selProj33 = viewer.ProjectionMatrix[3, 3];
         _selThreshold = threshold;
         _selTransformVersion = transformVersion;
         _hasSelection = true;
@@ -294,6 +395,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
     }
 
     internal int _selectionUsedIndices;
+    internal void UploadVisiblePages(CommandBuffer cmd) => _pages?.Upload(cmd, _data!, _resources!);
 
     internal GraphicsVertexArray? ScratchVao => _scratchVao;
     internal GraphicsBuffer? ScratchIndex => _scratchIndex;

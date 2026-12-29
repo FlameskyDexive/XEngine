@@ -2040,9 +2040,7 @@ public abstract class RenderPipeline : EngineObject
         var vg = (VirtualGeometryRenderable)renderable;
         VirtualGeometryRenderer owner = vg.Owner;
         var resources = owner.Resources;
-        var vao = owner.ScratchVao;
-        var scratch = owner.ScratchIndex;
-        if (resources == null || vao == null || scratch == null) return;
+        if (resources == null) return;
 
         material.SetKeyword("HAS_NORMALS", resources.HasNormals);
         material.SetKeyword("HAS_TANGENTS", resources.HasTangents);
@@ -2083,6 +2081,7 @@ public abstract class RenderPipeline : EngineObject
             // Selection before binding: staging must hold this view's clusters when the
             // UpdateBuffer below encodes.
             owner.EnsureSelection(viewer, threshold);
+            owner.UploadVisiblePages(cmd);
         }
 
         cmd.SetShader(variantNullable);
@@ -2119,6 +2118,7 @@ public abstract class RenderPipeline : EngineObject
             return;
         }
 
+        if (owner.ScratchVao is not { } vao || owner.ScratchIndex is not { } scratch) return;
         var range = owner.Ranges[vg.SubMesh];
         if (range.Count <= 0) return;
 

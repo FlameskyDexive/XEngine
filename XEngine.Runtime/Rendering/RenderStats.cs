@@ -194,6 +194,9 @@ public static class RenderStats
         public long VgScratchUploadBytes;
         /// <summary>Bytes resident in virtual geometry vertex buffers (gauge, not per-frame delta).</summary>
         public long VgResidentBytes;
+        /// <summary>Per-view vertex pages missed and uploaded by the streaming path.</summary>
+        public int VgPageUploads;
+        public long VgPageUploadBytes;
 
         // ── Ray tracing (RT-8) ───────────────────────────────
         /// <summary>Active RT backend: 0=None, 1=Compute SAH BVH, 2=Hardware RayQuery/DXR/KHR.</summary>
@@ -650,6 +653,14 @@ public static class RenderStats
         if (!s_frameActive) return;
         s_current.VgDrawCalls++;
         s_current.VgScratchUploadBytes += (long)indexCount * 4;
+    }
+
+    [HotPath]
+    public static void RecordVirtualGeometryPages(int pages, long bytes)
+    {
+        if (!s_frameActive) return;
+        s_current.VgPageUploads += pages;
+        s_current.VgPageUploadBytes += bytes;
     }
 
     [HotPath]

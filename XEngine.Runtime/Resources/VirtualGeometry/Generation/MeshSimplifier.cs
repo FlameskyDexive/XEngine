@@ -254,7 +254,14 @@ public static class MeshSimplifier
     {
         public readonly float Cost;
         public readonly Float3 Target;
-        public EvalResult(float cost, Float3 target) { Cost = cost; Target = target; }
+        public EvalResult(float cost, Float3 target)
+        {
+            // The quadric is positive semidefinite, but the pinned-boundary evaluation
+            // can round below zero. An unchanged negative key always looks more expensive
+            // than key * 1.000001, causing the lazy heap to requeue it forever.
+            Cost = float.IsFinite(cost) ? Math.Max(0f, cost) : float.PositiveInfinity;
+            Target = target;
+        }
     }
 
     private static EvalResult EvaluateCollapse(Float3[] pos, Quadric[] quadrics, bool[] boundary, int v1, int v2)

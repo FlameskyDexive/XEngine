@@ -68,7 +68,7 @@ WebGPU and WebGL2 are in active bring-up.
 - **Render paths** — Forward-Lit, Forward+, deferred GBuffer, Renderer2D
 - **RenderGraph** with transient resources and raster / compute / unsafe passes
 - **Realtime GI** — screen-space GI plus DDGI dynamic irradiance probe volumes, accepted across all six backends
-- **Virtual Geometry** — Nanite-class GPU culling, cluster selection and residency management
+- **[Virtual Geometry and Surface Cache GI](world-rendering.md)** — per-view cluster selection, GPU paging, shared ray proxies and optional near-field lighting
 - **Shader Graph** — node editor plus CLI `inspect` / `patch` / `compile`, emitting GLSL and Slang
 - **Custom shader language** with `#include`, multi-pass, keywords and variants
 - **Lighting** — HDR + PBR metallic workflow, point / spot / directional lights, shadow maps for every light type, up to 4 cascades, point-light cube shadows, a dynamically packed shadow atlas, light cookies, rendering layers, reflection probes, baked light probes, progressive CPU lightmap baking and UV unwrapping

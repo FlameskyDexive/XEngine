@@ -1,0 +1,352 @@
+#!/usr/bin/env dotnet
+#:project ../XEngine.Runtime/XEngine.Runtime.csproj
+#:property AssemblyName=XEngine.Runtime.Test
+#:property PublishAot=false
+
+// dotnet run --file Tools/validate_world_render.cs
+// No GPU required. Exercise real baking, view selection, CPU BVH and GI cache behavior.
+// Add -- Vulkan or -- WebGPU to compare GPU outputs. Optional .bytes arguments exercise
+// the scanned mesh fixtures used by ET.Game (e.g. Stone0.bytes and Crag0.bytes).
+using XEngine.Runtime;
+using XEngine.Runtime.Rendering;
+using XEngine.Runtime.Rendering.VirtualGeometry;
+using XEngine.Runtime.Rendering.RayTracing;
+using XEngine.Runtime.Resources;
+using XEngine.Runtime.RHI;
+using XEngine.Vector;
+using System.Runtime.InteropServices;
+using XEngine.Runtime.Backends.Vulkan;
+using XEngine.Runtime.Backends.WebGPU;
+using XEngine.Runtime.VirtualGeometry.Generation;
+
+static void Check(bool condition, string scenario)
+{
+    if (!condition) throw new InvalidOperationException(scenario);
+}
+
+using var scene = new Scene();
+using var mesh = Mesh.CreateSphere(1f, 28, 36);
+using var material = new Material();
+var go = new GameObject("Virtual rock");
+var renderer = go.AddComponent<VirtualGeometryRenderer>();
+scene.Add(go);
+renderer.SetRuntimeMesh(mesh);
+using var data = renderer.Data!;
+Check(data.Levels.Length > 1, "Expected a simplified hierarchy.");
+var proxy = data.RayProxy(0)!;
+Check(proxy.Indices.Length > 0 && proxy.Indices.Length < mesh.Indices.Length, "Expected a reduced proxy.");
+Check(ReferenceEquals(proxy, data.RayProxy(0)), "A stable BLAS key requires reusing the same proxy.");
+foreach (uint index in proxy.Indices) Check(index < proxy.Vertices.Length, "Proxy has invalid local indices.");
+var renderable = new VirtualGeometryRenderable(renderer, 0);
+renderable.Update(material, Float4x4.Identity, 0, false, 0, uint.MaxValue);
+Check(SurfaceCacheGeometrySynchronizer.Sync(scene, [renderable]) == 1, "Missing VG in Surface Cache.");
+var rays = scene.GetOrCreateSurfaceCacheRayScene();
+Check(rays.TryTrace(new SurfaceCacheRay(new Float3(0.11f,0.12f,-3), Float3.UnitZ), out var hit)
+    && hit.Distance is > 1.8f and < 2.4f, "Visibility-independent ray proxy failed.");
+Check(SurfaceCacheGeometrySynchronizer.Sync(scene, []) == 0 && rays.InstanceCount == 0,
+    "Unloaded VG left a stale occluder.");
+Check(!VirtualGeometryGpuCulling.SupportsIndirectSelection(GraphicsBackend.Metal)
+    && !VirtualGeometryGpuCulling.SupportsIndirectSelection(GraphicsBackend.WebGL2)
+    && VirtualGeometryGpuCulling.SupportsIndirectSelection(GraphicsBackend.Vulkan)
+    && VirtualGeometryGpuCulling.SupportsIndirectSelection(GraphicsBackend.WebGPU), "Incorrect VG capability gate.");
+
+var staging = new uint[data.Indices.Length];
+var visible = new List<int>();
+var ranges = new VgSubMeshRange[2];
+int Select(float distance, float scale, bool ortho = false, bool flip = false, float error = 1f)
+{
+    var viewer = new ViewerData(-Float3.UnitZ * distance, Float3.UnitZ, Float3.UnitX, Float3.UnitY) { PixelHeight = 1080 };
+    viewer.ProjectionMatrix = Float4x4.Identity;
+    viewer.ProjectionMatrix[3, 3] = ortho ? 1f : 0f;
+    viewer.ProjectionMatrix[1, 1] = flip ? -1f : 1f;
+    return VirtualGeometrySelector.Select(data, Float4x4.Identity, scale, viewer, error,
+        staging, visible, ranges, 1);
+}
+int close = Select(3f, 1f), distant = Select(500f, 1f);
+Check(close > distant && distant > 0, "LOD failed to simplify with distance.");
+Check(Select(3f, 1f, flip:true) == close, "Projection Y flip changed selection.");
+Check(Select(3f, 1f, ortho:true) == Select(500f, 1f, ortho:true), "Orthographic detail drifted.");
+Check(Select(20f, 10f) >= Select(20f, 1f), "Larger instances received fewer triangles.");
+Check(Select(-100f, 1f) == 0, "Clusters behind the camera were drawn.");
+var layout = VirtualGeometrySystem.DescribeResources(data);
+var paged = new VirtualGeometryPageCache(data, 4, layout.Layout.Size);
+var indexPages = new uint[paged.IndexCapacity];
+var nearViewer = new ViewerData(-Float3.UnitZ * 3f, Float3.UnitZ, Float3.UnitX, Float3.UnitY) { PixelHeight = 1080 };
+nearViewer.ProjectionMatrix = Float4x4.Identity;
+nearViewer.ProjectionMatrix[3,3] = 0f;
+int limited = paged.Select(data, Float4x4.Identity, 1f, nearViewer, 1f, indexPages, visible, ranges);
+Check(visible.Count is > 0 and <= 4 && limited > 0 && limited < close, "Page budget did not adapt the hierarchy cut.");
+Check(paged.PendingUploads == visible.Count, "Cold page faults missing.");
+for (int i=0; i<limited; i++) Check(indexPages[i] < paged.VertexCapacity, "Physical page remap overflow.");
+int packed = 0;
+foreach (int clusterIndex in visible)
+{
+    var c = data.Clusters[clusterIndex];
+    int offset = (int)indexPages[packed] - (int)data.Indices[c.IndexStart];
+    for (int i = 0; i < c.IndexCount; i++)
+        Check(indexPages[packed++] == (int)data.Indices[c.IndexStart + i] + offset, "Bad cluster-local remap.");
+}
+Check(paged.Select(data, Float4x4.Identity, 1f, nearViewer, 1f, indexPages, visible, ranges) == limited
+    && paged.PendingUploads == 0, "Stationary camera re-uploaded pages.");
+Console.WriteLine($"Streaming {paged.Capacity} slots, {paged.VertexCapacity}/{layout.VertexCount} vertices, {limited / 3} triangles.");
+// One material ends on the finest level while its sibling continues to simplify.
+using var split = Mesh.CreateSphere(1f, 28, 36);
+split.SetSubMesh(0, new SubMeshDescriptor(0, 30));
+split.SetSubMesh(1, new SubMeshDescriptor(30, split.Indices.Length - 30));
+using var splitData = XEngine.Runtime.VirtualGeometry.Generation.VirtualGeometryBaker.Generate(split,
+    XEngine.Runtime.VirtualGeometry.Generation.VirtualGeometryBakeOptions.Default);
+Check(splitData.Levels.Length > 1 && splitData.RayProxy(0)?.Indices.Length == 30,
+    "Small submesh was lost while baking a multi-level proxy.");
+VirtualGeometrySelector.Select(splitData, Float4x4.Identity, 1f, nearViewer, float.PositiveInfinity,
+    new uint[splitData.Indices.Length], visible, ranges, 2);
+Check(ranges[0].Count == 30 && ranges[1].Count > 0, "Shallow roots disappeared from a multi-level cut.");
+var first = new SurfaceCachePatchKey(1,0,0,0,Float3.UnitY);
+var second = new SurfaceCachePatchKey(2,0,0,0,Float3.UnitY);
+var settings = SurfaceCacheSettings.FromScene(new Scene.GiParams
+    { Enable = true, Method = GiMethod.SurfaceCache, CacheSize = 32, CacheUpdatesPerFrame = 17 });
+using var gi = new SurfaceCacheGiContext(in settings, rays);
+gi.BeginFrame(Float3.Zero, Float3.UnitZ);
+uint revision = gi.NeighborhoodRevision;
+gi.Patches.BeginWorkingSet();
+gi.RequestPatch(first, Float3.Zero, Float3.UnitY, out _).Confidence = 0.75f;
+gi.RequestPatch(second, Float3.UnitY, Float3.UnitY, out _);
+gi.Patches.EndWorkingSet();
+for (int i=1; i<=5; i++) gi.BeginFrame(Float3.UnitZ * i, Float3.UnitZ);
+Check(gi.NeighborhoodRevision != revision && gi.Patches.Count == 2, "Smooth travel did not retain history and refresh the working set.");
+gi.Patches.BeginWorkingSet();
+gi.RequestPatch(first, Float3.Zero, Float3.UnitY, out _);
+gi.Patches.EndWorkingSet();
+Check(gi.Patches.Count == 1 && gi.Patches.TryGet(first, out var kept) && kept.Confidence == 0.75f,
+    "Overlapping history lost or stale patch retained.");
+gi.BeginFrame(Float3.UnitZ * 100f, Float3.UnitZ);
+Check(gi.Patches.Count == 0 && gi.GpuUpdatesPerFrame == 17, "Teleport or GPU budget incorrect.");
+Console.WriteLine($"LOD {close / 3} near vs {distant / 3} far. Camera travel, history and teleport passed.");
+Console.WriteLine($"World rendering passed. {data.SourceTriangleCount} triangle source, {data.Levels.Length} levels, {data.Clusters.Length} clusters, {proxy.Indices.Length / 3} GI triangles, ray depth {hit.Distance:F3}.");
+
+foreach (string path in args)
+{
+    if (!path.EndsWith(".bytes", StringComparison.OrdinalIgnoreCase)) continue;
+    using var reader = new BinaryReader(File.OpenRead(path));
+    int nv = reader.ReadInt32(), ni = reader.ReadInt32();
+    Check(nv >= 3 && ni >= 3 && ni % 3 == 0 && 8L + 32L * nv + 4L * ni == reader.BaseStream.Length, path);
+    var vertices = new Float3[nv];
+    var faces = new uint[ni];
+    for (int i = 0; i < nv; i++)
+    {
+        vertices[i] = new(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        reader.BaseStream.Seek(20, SeekOrigin.Current); // Normal and UV do not affect QEM.
+    }
+    for (int i = 0; i < ni; i++)
+    {
+        faces[i] = reader.ReadUInt32();
+        Check(faces[i] < nv, "Invalid index in " + path);
+    }
+    using var scan = new Mesh { Name = Path.GetFileName(path), IndexFormat = IndexFormat.UInt32, Vertices = vertices, Indices = faces };
+    scan.RecalculateBounds();
+    var options = VirtualGeometryBakeOptions.Default;
+    options.MaxLodLevels = 6;
+    // Regression: a tiny negative cost used to requeue the same edge forever.
+    var timer = System.Diagnostics.Stopwatch.StartNew();
+    using var baked = Task.Run(() => VirtualGeometryBaker.Generate(scan, options))
+        .WaitAsync(TimeSpan.FromSeconds(45)).GetAwaiter().GetResult();
+    Check(baked.SourceTriangleCount == ni / 3 && baked.Hierarchy.Roots.Length > 0 && baked.RayProxy(0) is not null, path);
+    Console.WriteLine($"{scan.Name} baked {ni / 3} tris into {baked.Clusters.Length} clusters in {timer.ElapsedMilliseconds} ms.");
+}
+if (args.Length == 0 || args[0].EndsWith(".bytes", StringComparison.OrdinalIgnoreCase)) return;
+GraphicsBackendSelection.Preferred = Enum.Parse<GraphicsBackend>(args[0], true);
+Graphics.Initialize(debug: true);
+try
+{
+    byte[] Read(GraphicsBuffer buffer, int bytes) => Graphics.BackendDevice switch
+    {
+        VulkanGraphicsDevice vk => vk.ReadBuffer(vk.Buffers[buffer.Handle], 0, bytes),
+        WebGPUGraphicsDevice web => web.ReadBuffer(web.Buffers[buffer.Handle], 0, bytes),
+        _ => throw new InvalidOperationException("Use Vulkan or WebGPU")
+    };
+    long residentBefore = VirtualGeometrySystem.ResidentBytes();
+    using (var shared = VirtualGeometryBaker.Generate(mesh, VirtualGeometryBakeOptions.Default))
+    {
+        var asyncA = VirtualGeometrySystem.AcquireAsync(shared);
+        var asyncB = VirtualGeometrySystem.AcquireAsync(shared);
+        VirtualGeometrySystem.Release(shared); // Simulate one renderer disabling during upload.
+        Check(SpinWait.SpinUntil(() => asyncA.IsCompleted && asyncB.IsCompleted, 5000), "Timed out waiting for shared upload.");
+        var a = asyncA.GetAwaiter().GetResult();
+        var b = asyncB.GetAwaiter().GetResult();
+        Check(ReferenceEquals(a, b) && VirtualGeometrySystem.ResidentBytes() == residentBefore + a.SizeBytes,
+            "The two renderers did not share the same vertex upload.");
+        shared.Dispose();
+        Check(VirtualGeometrySystem.ResidentBytes() > residentBefore, "Live renderer prematurely evicted.");
+        VirtualGeometrySystem.Release(shared);
+    }
+    Check(VirtualGeometrySystem.ResidentBytes() == residentBefore, "Disposed data retained idle GPU storage.");
+    Console.WriteLine("Shared asynchronous geometry upload, early release and data disposal passed.");
+
+    using (var computeScene = new SurfaceCacheRayScene())
+    {
+        computeScene.AddOrUpdateInstance(1, proxy.Vertices, proxy.Indices, Float4x4.Identity, Float3.UnitZ);
+        var gpuHierarchy = computeScene.GetOrCreateGpuBvh();
+        Check(gpuHierarchy.SyncIfNeeded(computeScene), "No initial compute BLAS.");
+        var triangles = gpuHierarchy.TrianglesBuffer!;
+        var pose = Float4x4.Identity;
+        pose.c3.Y = 7f;
+        computeScene.UpdateInstanceTransform(1, in pose);
+        using var update = Graphics.GetCommandBuffer();
+        Check(gpuHierarchy.SyncIfNeeded(computeScene, update) && ReferenceEquals(gpuHierarchy.TrianglesBuffer, triangles),
+            "Moving an instance rebuilt a static mesh.");
+        Graphics.SubmitAndWait(update);
+        int bytes = Marshal.SizeOf<SurfaceCacheGpuInstance>();
+        var result = MemoryMarshal.Read<SurfaceCacheGpuInstance>(Read(gpuHierarchy.InstancesBuffer!, bytes));
+        Check(result.LocalToWorld.c3.Y == 7f, "GPU hierarchy did not receive the transform.");
+        Console.WriteLine("Compute BVH moved a receiver without replacing the shared mesh.");
+    }
+
+    Check(renderer.EnsureGpuResources() && renderer.GpuCullingActive, "GPU selector was not enabled.");
+    Check(renderer.Staging.Length == 0 && renderer.ScratchIndex == null, "Redundant CPU scratch on GPU path.");
+    renderer.UseGpuCulling = false;
+    Check(renderer.EnsureGpuResources() && !renderer.GpuCullingActive && renderer.ScratchIndex != null,
+        "Disabling GPU selection did not switch to CPU.");
+    renderer.UseGpuCulling = true;
+    Check(renderer.EnsureGpuResources() && renderer.GpuCullingActive && renderer.Staging.Length == 0,
+        "Re-enabling GPU selection left CPU allocations behind.");
+    foreach (float distance in new[] { 3f, 500f, 3f, -100f })
+    {
+        int expected = Select(distance, 1f);
+        var viewer = nearViewer;
+        viewer.Position = -Float3.UnitZ * distance;
+        using var cmd = Graphics.GetCommandBuffer();
+        VirtualGeometryGpuCulling.EncodeCull(cmd, renderer.Resources!, renderer.GpuOutIndices!,
+            renderer.GpuCounters!, renderer.GpuArgs!, renderer.GpuParams!, Float4x4.Identity, 1f, viewer, 1f);
+        Graphics.SubmitAndWait(cmd);
+        int actual = BitConverter.ToInt32(Read(renderer.GpuArgs!, 20));
+        Check(actual == expected, $"Selector mismatch at distance {distance} CPU={expected} GPU={actual}");
+        if (actual > 0)
+        {
+            var emitted = MemoryMarshal.Cast<byte,uint>(Read(renderer.GpuOutIndices!, actual * sizeof(uint)));
+            emitted.Sort();
+            staging.AsSpan(0, expected).Sort();
+            Check(emitted.SequenceEqual(staging.AsSpan(0, expected)), "GPU emitted incorrect vertex references.");
+        }
+    }
+    renderer.ResidentClusterLimit = 4;
+    Check(renderer.EnsureGpuResources() && !renderer.GpuCullingActive, "Page table failed to replace GPU selector.");
+    renderer.EnsureSelection(nearViewer, 1f);
+    using (var cmd = Graphics.GetCommandBuffer())
+    {
+        renderer.UploadVisiblePages(cmd);
+        Graphics.SubmitAndWait(cmd);
+    }
+    int stride = layout.Layout.Size;
+    var loaded = Read(renderer.Resources!.VertexBuffer, renderer.Resources.VertexCount * stride);
+    Check(renderer.Ranges[0].Count == limited, "Paged view count differs.");
+    paged.Select(data, Float4x4.Identity, 1f, nearViewer, 1f, indexPages, visible, ranges);
+    int cursor = 0;
+    foreach (int cluster in visible)
+    {
+        var c = data.Clusters[cluster];
+        for (int i = 0; i < c.IndexCount; i++)
+        {
+            int offset = (int)renderer.Staging[cursor++] * stride;
+            var vertex = MemoryMarshal.Read<Float3>(loaded.AsSpan(offset));
+            Check(vertex == data.Positions[data.Indices[c.IndexStart + i]], "Wrong vertex in streamed page.");
+        }
+    }
+    Console.WriteLine($"{Graphics.BackendDevice!.Backend} cull, prefix, indirect arguments, cluster indices and page readback passed.");
+
+    // A red wall faces a neutral receiver. Its color should bleed at their seam only.
+    const int side = 64;
+    using var albedo = new Texture2D(side, side);
+    using var depth = new Texture2D(side, side);
+    using var normals = new Texture2D(side, side);
+    using var target = new RenderTexture(side, side, false, [TextureImageFormat.Color4b]);
+    using var detail = new Material(Shader.LoadDefault(DefaultShader.SSGI));
+    var pixels = new byte[side * side * 4];
+    if (Graphics.BackendDevice is WebGPUGraphicsDevice)
+    {
+        var shadow = Shader.LoadDefault(DefaultShader.Standard).GetPass("StandardShadow");
+        var keywords = new Dictionary<string, bool> { ["GPU_INSTANCING"] = true, ["HAS_UV"] = true, ["HAS_NORMALS"] = true };
+        Check(shadow.TryGetVariant(keywords, out var instanced), "Could not compile instanced shadow.");
+        var bytecode = instanced.Bytecode!;
+        var layoutInputs = WebGPUGraphicsDevice.ResolveVertexInputs(
+            System.Text.Encoding.UTF8.GetString(bytecode.VertexBytecode), bytecode.VertexInputLayout)!;
+        foreach (uint semantic in new uint[] { 0, 1, 8, 9, 10, 11, 12, 13 })
+            Check(layoutInputs.TryGetLocation(semantic, out uint slot) && slot == semantic, $"Incorrect WGSL input for {semantic}.");
+        // No depth, normal or color bindings. Resolving white for the first time must
+        // not release the partially built bind group's constants via a nested upload.
+        using var fallback = Graphics.GetCommandBuffer();
+        detail.SetVector("_DetailParams", new Float4(1f, 2f, side, side));
+        fallback.Blit(target, detail, 7);
+        Graphics.SubmitAndWait(fallback);
+        Array.Fill(pixels, (byte)127);
+        target.MainTexture.GetData<byte>(pixels);
+        Check(pixels[0] == 0 && pixels[3] == 0, "Missing bindings did not resolve as sky.");
+        Console.WriteLine("WebGPU nested default-texture upload passed.");
+    }
+    var depths = new byte[pixels.Length];
+    var normalData = new byte[pixels.Length];
+    for (int p = 0; p < side * side; p++)
+    {
+        bool left = p % side < side / 2;
+        int i = p * 4;
+        pixels[i] = left ? (byte)56 : (byte)255;
+        pixels[i + 1] = pixels[i + 2] = left ? (byte)56 : (byte)0;
+        pixels[i + 3] = 255;
+        depths[i] = left ? (byte)76 : (byte)114;
+        normalData[i] = normalData[i + 1] = 128;
+        normalData[i + 2] = left ? (byte)255 : (byte)0;
+        normalData[i + 3] = 255;
+    }
+    albedo.SetData<byte>(pixels);
+    depth.SetData<byte>(depths);
+    normals.SetData<byte>(normalData);
+    using (var cmd = Graphics.GetCommandBuffer())
+    {
+        cmd.Blit(albedo, target);
+        SurfaceCacheGlobalIlluminationEffect.EncodeScreenDetail(cmd, detail, target, depth, normals, Float4x4.Identity, 1f, 2f);
+        Graphics.SubmitAndWait(cmd);
+    }
+    target.MainTexture.GetData<byte>(pixels);
+    int far = (32 * side + 12) * 4, seam = (32 * side + 29) * 4;
+    Console.WriteLine($"Near field GI, interior {pixels[far]}/{pixels[far + 1]}, seam {pixels[seam]}/{pixels[seam + 1]}, alpha {pixels[seam + 3]}.");
+    Check(pixels[seam] > pixels[seam + 1] + 2 && pixels[far] == pixels[far + 1]
+        && pixels[far] > 0 && pixels[seam + 3] == 255, "Invalid near-field GI.");
+
+    if (RayTracingContext.IsBackendSupported(RayTracingBackend.Hardware))
+    {
+        using var rt = new RayTracingContext(RayTracingBackend.Hardware);
+        using var accel = rt.CreateAccelerationStructure();
+        var desc = RayTracingMeshInstanceDesc.Create(proxy.Vertices, proxy.Indices, Float4x4.Identity, default, meshKey: proxy);
+        int moving = accel.AddInstance(in desc);
+        accel.AddInstance(in desc);
+        using var initial = Graphics.GetCommandBuffer();
+        using var next = Graphics.GetCommandBuffer();
+        accel.Build(initial);
+        var move = Float4x4.Identity;
+        move.c3.X = 10f;
+        accel.UpdateInstanceTransform(moving, in move);
+        accel.Build(next); // Deliberately keep both pending, like a slow render thread.
+        static T[] Payload<T>(CommandBuffer cmd)
+        {
+            foreach (object? item in cmd._objects)
+                if (item is T[] values) return values;
+            throw new InvalidOperationException("Missing TLAS command payload.");
+        }
+        var a = Payload<RayTracingInstanceDesc>(initial);
+        var b = Payload<RayTracingInstanceDesc>(next);
+        var oldMeshes = Payload<GraphicsAccelerationStructure>(initial);
+        var newMeshes = Payload<GraphicsAccelerationStructure>(next);
+        Check(a[0].TransformRow0.W == 0 && b[0].TransformRow0.W == 10 && oldMeshes != newMeshes
+            && ReferenceEquals(oldMeshes[0], newMeshes[0]) && ReferenceEquals(oldMeshes[0], oldMeshes[1]),
+            "Recording a second TLAS mutated the first or rebuilt a shared BLAS.");
+        Graphics.Submit(initial);
+        Graphics.SubmitAndWait(next);
+        Check(accel.UniqueMeshCount == 1 && accel.EstimatedGpuMemoryBytes > 0, "Hardware BLAS not built.");
+        Console.WriteLine("Hardware TLAS submissions retained independent transforms and shared a BLAS.");
+    }
+}
+finally
+{
+    renderer.ReleaseGpuResources();
+    Graphics.FlushDeferredDisposes();
+    RenderTexture.DisposeTemporaryPool();
+    Graphics.Dispose();
+}

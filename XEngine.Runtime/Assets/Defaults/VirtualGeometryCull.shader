@@ -36,7 +36,7 @@ Variants
                 float4 camFwdTanY;       // xyz camera forward, w tan(fovY/2)
                 float4 camRightTanX;     // xyz camera right,   w tan(fovX/2)
                 float4 camUpSseFactor;   // xyz camera up,      w pixels per unit-error at unit distance
-                float4 thresholdCounts;  // x pixel-error threshold, y clusterCount, z subMeshCount, w unused
+                float4 thresholdCounts;  // x pixel-error threshold, y clusterCount, z subMeshCount, w orthographic
             };
 
             [[vk::binding(0, 1)]] StructuredBuffer<VgCluster> _Clusters : register(t0);
@@ -47,6 +47,8 @@ Variants
             // D3D11 cs_5_0 caps UAV registers at u0..u7, so map to u0 under XENGINE_D3D11.
             #if defined(XENGINE_D3D11)
             RWStructuredBuffer<uint> _Counters : register(u0);
+            #elif defined(XENGINE_WEBGPU)
+            RWStructuredBuffer<Atomic<uint>> _Counters : register(u8);
             #else
             [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _Counters : register(u8);
             #endif
@@ -59,11 +61,14 @@ Variants
                 float z = dot(rel, p.camFwdTanY.xyz);
                 float x = dot(rel, p.camRightTanX.xyz);
                 float y = dot(rel, p.camUpSseFactor.xyz);
-                float zt = z * p.camRightTanX.w + r;
-                float yt = z * p.camFwdTanY.w + r;
+                bool ortho = p.thresholdCounts.w > 0.5;
+                float tx = p.camRightTanX.w;
+                float ty = p.camFwdTanY.w;
+                float zt = ortho ? tx + r : z * tx + r * sqrt(1.0 + tx * tx);
+                float yt = ortho ? ty + r : z * ty + r * sqrt(1.0 + ty * ty);
                 if (z < -r || x < -zt || x > zt || y < -yt || y > yt)
                     return false;
-                float sse = error * p.camUpSseFactor.w / max(z, 0.01);
+                float sse = error * p.camUpSseFactor.w / (ortho ? 1.0 : max(z - r, 0.01));
                 return sse <= threshold;
             }
 
@@ -85,14 +90,17 @@ Variants
                 bool parentTooCoarse = c.parentErrorRoot.y > 0.5f;
                 if (!parentTooCoarse)
                 {
-                    parentTooCoarse = !VgFrustumAndSse(p, c.parentCenterRadius.xyz, c.parentCenterRadius.w, c.parentErrorRoot.x, threshold)
-                        || c.parentErrorRoot.x * p.camUpSseFactor.w / max(dot(mul(p.world, float4(c.parentCenterRadius.xyz, 1.0)).xyz - p.camPosMaxScale.xyz, p.camFwdTanY.xyz), 0.01) > threshold;
+                    parentTooCoarse = !VgFrustumAndSse(p, c.parentCenterRadius.xyz, c.parentCenterRadius.w, c.parentErrorRoot.x, threshold);
                 }
                 if (!parentTooCoarse)
                     return;
 
                 uint subMesh = (uint)c.errorStartCount.w;
+                #if defined(XENGINE_WEBGPU)
+                _Counters[subMesh].add((uint)c.errorStartCount.z);
+                #else
                 InterlockedAdd(_Counters[subMesh], (uint)c.errorStartCount.z);
+                #endif
             }
         }
         ENDSLANG
@@ -131,6 +139,7 @@ Variants
                 for (uint i = 0; i < n; i++)
                 {
                     uint count = _Counters[i];
+                    _Counters[i] = 0;             // next view starts with fresh counts
                     _Counters[2 * n + i] = sum;   // base offset for submesh i
                     _Counters[n + i] = 0;         // reset write cursor
                     _Args[i * 5 + 0] = count;     // indexCount
@@ -175,6 +184,9 @@ Variants
             #if defined(XENGINE_D3D11)
             RWStructuredBuffer<uint> _Counters : register(u0);
             RWStructuredBuffer<uint> _OutIndices : register(u1);
+            #elif defined(XENGINE_WEBGPU)
+            RWStructuredBuffer<Atomic<uint>> _Counters : register(u8);
+            RWStructuredBuffer<uint> _OutIndices : register(u9);
             #else
             [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _Counters : register(u8);
             [[vk::binding(9, 1)]] RWStructuredBuffer<uint> _OutIndices : register(u9);
@@ -188,11 +200,14 @@ Variants
                 float z = dot(rel, p.camFwdTanY.xyz);
                 float x = dot(rel, p.camRightTanX.xyz);
                 float y = dot(rel, p.camUpSseFactor.xyz);
-                float zt = z * p.camRightTanX.w + r;
-                float yt = z * p.camFwdTanY.w + r;
+                bool ortho = p.thresholdCounts.w > 0.5;
+                float tx = p.camRightTanX.w;
+                float ty = p.camFwdTanY.w;
+                float zt = ortho ? tx + r : z * tx + r * sqrt(1.0 + tx * tx);
+                float yt = ortho ? ty + r : z * ty + r * sqrt(1.0 + ty * ty);
                 if (z < -r || x < -zt || x > zt || y < -yt || y > yt)
                     return false;
-                float sse = error * p.camUpSseFactor.w / max(z, 0.01);
+                float sse = error * p.camUpSseFactor.w / (ortho ? 1.0 : max(z - r, 0.01));
                 return sse <= threshold;
             }
 
@@ -213,8 +228,7 @@ Variants
                 bool parentTooCoarse = c.parentErrorRoot.y > 0.5f;
                 if (!parentTooCoarse)
                 {
-                    parentTooCoarse = !VgFrustumAndSse(p, c.parentCenterRadius.xyz, c.parentCenterRadius.w, c.parentErrorRoot.x, threshold)
-                        || c.parentErrorRoot.x * p.camUpSseFactor.w / max(dot(mul(p.world, float4(c.parentCenterRadius.xyz, 1.0)).xyz - p.camPosMaxScale.xyz, p.camFwdTanY.xyz), 0.01) > threshold;
+                    parentTooCoarse = !VgFrustumAndSse(p, c.parentCenterRadius.xyz, c.parentCenterRadius.w, c.parentErrorRoot.x, threshold);
                 }
                 if (!parentTooCoarse)
                     return;
@@ -222,8 +236,13 @@ Variants
                 uint indexCount = (uint)c.errorStartCount.z;
                 uint subMesh = (uint)c.errorStartCount.w;
                 uint slot;
+                #if defined(XENGINE_WEBGPU)
+                slot = _Counters[n + subMesh].add(indexCount);
+                uint dst = _Counters[2 * n + subMesh].load() + slot;
+                #else
                 InterlockedAdd(_Counters[n + subMesh], indexCount, slot);
                 uint dst = _Counters[2 * n + subMesh] + slot;
+                #endif
                 uint src = (uint)c.errorStartCount.y;
                 for (uint k = 0; k < indexCount; k++)
                     _OutIndices[dst + k] = _Indices[src + k];

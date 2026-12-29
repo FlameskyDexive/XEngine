@@ -456,6 +456,10 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
         /// <summary>Allows a second bounce to read the previous cache generation.</summary>
         public bool MultiBounce;
 
+        /// <summary>Optional near-field, screen-space bounce correction for Surface Cache (0..1).
+        /// Zero skips both the quarter-resolution gather and the edge-aware resolve.</summary>
+        [Range(0f, 1f)] public float ScreenDetail;
+
         public float Intensity = 1f;
 
         /// <summary>Maximum bounce distance in world units. Larger = wider light spread, more leaks.</summary>
