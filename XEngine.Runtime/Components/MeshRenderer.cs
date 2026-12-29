@@ -209,7 +209,10 @@ public partial class MeshRenderer : MonoBehaviour
         if (GameObject.IsStatic || _dynamicRenderables is not { Length: > 0 }
             || _dynamicTransformVersion != Transform.WorldVersion
             || _dynamicMesh == null
-            || _dynamicMesh.AssetID != Mesh.AssetID)
+            || _dynamicMesh.IsDisposed
+            // Runtime meshes share Guid.Empty. Replacing one while its old bounds were
+            // offscreen must not keep culling the replacement against a stale proxy.
+            || !ReferenceEquals(_dynamicMesh, Mesh.ResWeak))
         {
             bounds = default;
             return false;

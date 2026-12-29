@@ -6,7 +6,7 @@
 // dotnet run --file Tools/validate_world_render.cs
 // No GPU required. Exercise real baking, view selection, CPU BVH and GI cache behavior.
 // Add -- Vulkan or -- WebGPU to compare GPU outputs. Optional .bytes arguments exercise
-// the scanned mesh fixtures used by ET.Game (e.g. Stone0.bytes and Crag0.bytes).
+// a simple float32 position/normal/UV stream and 32-bit triangle list.
 using XEngine.Runtime;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Rendering.VirtualGeometry;
@@ -22,6 +22,34 @@ using XEngine.Runtime.VirtualGeometry.Generation;
 static void Check(bool condition, string scenario)
 {
     if (!condition) throw new InvalidOperationException(scenario);
+}
+
+// Replacing a runtime mesh must bypass stale bounds even if the renderer
+// was culled and never rebuilt its dynamic proxies in the previous frame.
+using (var streaming = new Scene())
+using (var before = Mesh.CreateSphere(1, 6, 8))
+using (var after = Mesh.CreateSphere(3, 6, 8))
+using (var paint = new Material())
+{
+    var chunk = new GameObject("Streamed geometry");
+    streaming.Add(chunk);
+    var mr = chunk.AddComponent<MeshRenderer>();
+    mr.Mesh = before;
+    mr.Materials.Add(paint);
+    var collected = new List<IRenderable>();
+    mr.OnRenderCollect(null!, collected, []);
+    Check(mr.TryGetRenderBounds(out _), "Missing cached bounds.");
+    mr.Mesh = after;
+    Check(!mr.TryGetRenderBounds(out _), "Reused bounds across runtime mesh replacement.");
+    before.Dispose();
+    Check(!mr.TryGetRenderBounds(out _), "Consulted disposed bounds.");
+    collected.Clear();
+    mr.OnRenderCollect(null!, collected, []);
+    SurfaceCacheGeometrySynchronizer.SetRigidProxy(after, []);
+    Check(SurfaceCacheGeometrySynchronizer.Sync(streaming, collected) == 0, "Empty proxy leaked.");
+    SurfaceCacheGeometrySynchronizer.SetRigidProxy(after, after.Indices.AsSpan(0, 3));
+    Check(SurfaceCacheGeometrySynchronizer.Sync(streaming, collected) == 1, "Rigid proxy missing.");
+    Console.WriteLine("Streamed bounds and rigid GI proxy checks passed.");
 }
 
 using var scene = new Scene();
