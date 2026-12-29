@@ -2572,6 +2572,10 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             {
                 Material? targetPresentation = null;
                 GraphicsBackend backend = Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null;
+                // The browser's preferred WebGPU canvas format is UNORM. Its sampler returns
+                // linear color, so the presentation pass must encode it exactly once.
+                bool encodeWebGpuCanvas = target == null && backend == GraphicsBackend.WebGPU
+                    && !gammaColorSpace && !(Graphics.BackendDevice?.IsSwapchainSrgb ?? false);
                 bool decodeGammaForSrgbSwapchain = target == null
                     && gammaColorSpace
                     && (Graphics.BackendDevice?.IsSwapchainSrgb ?? false);
@@ -2585,12 +2589,12 @@ internal sealed class StandardRenderPipeline : RenderPipeline
                     targetPresentation.SetFloat("_EncodeSrgb", sourceEncoded && !destinationHardwareSrgb ? 1f : 0f);
                     targetPresentation.SetFloat("_ForceOpaqueAlpha", forceOpaqueAlpha);
                 }
-                else if (forceOpaqueAlpha > 0.5f || decodeGammaForSrgbSwapchain)
+                else if (forceOpaqueAlpha > 0.5f || decodeGammaForSrgbSwapchain || encodeWebGpuCanvas)
                 {
                     targetPresentation = RenderPipeline.GetBlitMaterial();
                     float defaultFlip = CommandBuffer.ResolveDefaultBlitFlipY(backend);
                     targetPresentation.SetFloat("_FlipY", defaultFlip);
-                    targetPresentation.SetFloat("_EncodeSrgb", 0f);
+                    targetPresentation.SetFloat("_EncodeSrgb", encodeWebGpuCanvas ? 1f : 0f);
                     targetPresentation.SetFloat("_DecodeSrgb", decodeGammaForSrgbSwapchain ? 1f : 0f);
                     targetPresentation.SetFloat("_ForceOpaqueAlpha", forceOpaqueAlpha);
                 }

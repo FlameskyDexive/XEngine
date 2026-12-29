@@ -98,6 +98,8 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
     internal WebGPUMipGenerator MipGenerator => _mipGenerator!;
     internal nint CurrentSurfaceTexture => _currentSurfaceTexture;
     internal WGPUTextureFormat SurfaceFormat => _surfaceFormat;
+    public bool IsSwapchainSrgb => _surfaceConfigured &&
+        _surfaceFormat is WGPUTextureFormat.RGBA8UnormSrgb or WGPUTextureFormat.BGRA8UnormSrgb;
     internal uint SurfaceWidth => (uint)Math.Max(1, _surfaceWidth);
     internal uint SurfaceHeight => (uint)Math.Max(1, _surfaceHeight);
 
