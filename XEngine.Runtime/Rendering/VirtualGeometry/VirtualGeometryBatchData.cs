@@ -82,6 +82,29 @@ public sealed class VirtualGeometryBatchData
         }
 
         public bool HasHierarchy => Levels.Length > 0 && Levels[^1].Refines.Length != 0;
+
+        // Consecutive prefixes exploit child-first order without assuming errors
+        // are sorted across siblings. The last group is always resident.
+        internal const int BlockSize = 8;
+        internal (float Radius, float Error)[] Prefixes { get; private set; } = [];
+
+        internal void BuildPrefixes()
+        {
+            int n = (Levels.Length - 1) / BlockSize;
+            if (n == 0) return;
+            Prefixes = new (float, float)[n];
+            Float3 center = Levels[^1].Center;
+            float radius = 0, error = 0;
+            for (int i = 0; i < n * BlockSize; ++i)
+            {
+                var group = Levels[i];
+                Float3 d = group.Center - center;
+                radius = MathF.Max(radius, MathF.Sqrt(Float3.Dot(d, d)) + group.Radius);
+                error = MathF.Max(error, group.Error);
+                if ((i + 1) % BlockSize == 0)
+                    Prefixes[i / BlockSize] = (radius, error);
+            }
+        }
     }
 
     public sealed class Mesh
@@ -307,6 +330,7 @@ public sealed class VirtualGeometryBatchData
                 for (int k = 0; k < part.Levels.Length - 1; k++)
                     if (part.Levels[k].Parents.Length == 0) throw Invalid();
                 RefinementCount = checked(RefinementCount + part.Levels.Length - 1);
+                part.BuildPrefixes();
             }
             vertex += part.VertexCount;
         }

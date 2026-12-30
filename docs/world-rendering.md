@@ -232,6 +232,12 @@ inspect individual clusters. The selector requests finer groups in parallel
 and retains every coarser representation until all contributors are active
 and its replacement is resident. A group can also contain terminal clusters.
 
+The loader caches a conservative radius and maximum error for successive
+blocks in child-first order. At runtime the selector skips a prefix only
+when its entire bound fails the projected-error test with hysteresis.
+This keeps the same requests and cut as testing each group, including
+on a view with missing pages. The verifier checks both paths on every sweep.
+
 To reject hidden geometry, reuse one `VirtualGeometryClusterFilter` per
 worker and camera. Set the guarded frustum once, then set the transform for
 each instance. Pass an optional `VirtualGeometryOcclusion` built with the same

@@ -66,7 +66,9 @@ Require(source.Meshes.Length == dag.Meshes.Length && dag.Payload.Span.SequenceEq
 Require(MemoryMarshal.AsBytes(source.Vertices.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(dag.Vertices.AsSpan())), "Vertex attributes");
 Require(dag.SourceTriangleCount == source.SourceTriangleCount, "Missing triangles");
 CheckBoundaries(dag);
+CheckLargePivots();
 int sweeps = 0, mixed = 0, parents = 0, failures = 0, parts = 0;
+long pruned = 0;
 long original = 0;
 var addresses = new Dictionary<ulong,int>();
 var missing = new Batch.PageGroup { Count = 1, Progress = 0 };
@@ -116,10 +118,12 @@ for (int m = 0; m < dag.Meshes.Length; m++)
         var levels = part.Levels;
         int root = levels.Length - 1;
         var history = new byte[levels.Length];
+        var exhaustive = new byte[levels.Length];
         if (root == 0) continue;
         for (int pass = 0; pass < 4; pass++)
         {
             Array.Clear(history);
+            Array.Clear(exhaustive);
             for (int step = 0; step < 32; step++)
             {
                 float distance = .025f * MathF.Pow(1.5f, step);
@@ -131,7 +135,22 @@ for (int m = 0; m < dag.Meshes.Length; m++)
                         new Float3(0,0,1), 1.36f, .8f);
                 for (int n = 0; n < root; n++)
                     levels[n].Page = (pass & 1) != 0 && ((n * 7 + step) % 5 == 0) ? missing : null;
+                // Compare the accelerated cut to independent group tests, including
+                // requests for unavailable pages and hysteresis on the way out.
+                int first = view.InactivePrefix(part);
+                pruned += first;
+                exhaustive[root] = 1;
+                for (int i = root - 1; i >= 0; --i)
+                {
+                    var group = levels[i];
+                    bool wanted = view.Wants(group, exhaustive[i] != 0);
+                    if (i < first && view.Wants(group, true)) throw new InvalidDataException("Lost request in empty prefix");
+                    bool active = wanted && group.Ready;
+                    foreach (int parent in group.Parents) active &= exhaustive[parent] == 1;
+                    exhaustive[i] = active ? (byte)1 : (byte)0;
+                }
                 var cut = new VirtualGeometryClusterCut(part, view, history);
+                Require(history.AsSpan().SequenceEqual(exhaustive), "Selection differs from exhaustive traversal");
                 Require(cut.Active(root), "Missing resident group");
                 int expected = 0, emitted = 0;
                 bool partial = false;
@@ -182,8 +201,10 @@ for (int m = 0; m < dag.Meshes.Length; m++)
     }
 }
 Require(original == source.SourceTriangleCount, "Source coverage");
+Console.WriteLine($"PASS {pruned} skipped group tests, same cut as exhaustive selection");
 if (fixture)
 {
+    Require(pruned > 0, "Synthetic hierarchy did not exercise prefix rejection");
     Require(mixed > 0 && failures > 0 && parents > 0, "No mixed refinement, shared dependency or missing page");
     // Fault injection changes the mapped addresses on its test copy.
     CheckSheet(new Batch(encoded));
@@ -202,6 +223,45 @@ if (fixture)
 }
 Console.WriteLine($"PASS {parts} parts, {original} source triangles with winding, {sweeps} projections, " +
     $"{mixed} regional cuts, {parents} shared children, {failures} fallback edges.");
+
+static void CheckLargePivots()
+{
+    // Include partial blocks, uneven sibling errors, large pivots, a mirrored
+    // anisotropic transform and a sudden change in the optical axis. Use
+    // the wider hysteresis bound at all distances on both sweeps.
+    var random = new Random(71021);
+    int rejected = 0;
+    foreach (float shift in new[] { 0f, 1e4f, 1e7f })
+    {
+        var pivot = new Float3(shift, shift * .5f, -shift);
+        var levels = new Batch.Level[5 * Batch.Part.BlockSize + 4];
+        for (int i = 0; i < levels.Length - 1; i++)
+        {
+            levels[i] = new Batch.Level
+            {
+                Center = pivot + new Float3(random.Next(-16,17), random.Next(-8,9), random.Next(-12,13)),
+                Radius = random.NextSingle() * 8, Error = (1 + random.NextSingle()) * (i + 1) * .004f
+            };
+        }
+        levels[^1] = new Batch.Level { Center = pivot, Error = float.MaxValue };
+        var part = new Batch.Part { Levels = levels };
+        part.BuildPrefixes();
+        var scale = new Float3(-.2f, 2, 1.25f);
+        for (int i = 0; i < 2000; ++i)
+        {
+            float distance = MathF.Pow(1.008f, i < 1000 ? i : 1999 - i);
+            var eye = pivot * scale + new Float3(.1f * distance, .4f, distance);
+            var axis = (i & 2) != 0 ? new Float3(0,0,-1) : new Float3(1,0,0);
+            var view = new VirtualGeometryProjection(eye, Float3.Zero, Quaternion.Identity, scale,
+                .0006f, 1f, .01f, axis, 1.3f, .8f);
+            int first = view.InactivePrefix(part);
+            rejected += first;
+            for (int k = 0; k < first; ++k)
+                Require(!view.Wants(levels[k], true), "Pruned a visible detail at a large pivot");
+        }
+    }
+    Require(rejected > 0, "Large pivot test missed all thresholds");
+}
 
 // Independent of the compiler, reconstruct exact position connectivity
 // across all material partitions. If each legal substitution preserves its

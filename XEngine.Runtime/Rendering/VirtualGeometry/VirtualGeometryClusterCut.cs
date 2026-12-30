@@ -14,6 +14,7 @@ namespace XEngine.Runtime.Rendering.VirtualGeometry;
 public readonly struct VirtualGeometryProjection
 {
     private readonly Float3 _eye, _scale, _forward;
+    private const float Hysteresis = 1.16f;
     private readonly float _edgeScale;
     private readonly float _stretch, _pixels, _near;
 
@@ -47,7 +48,7 @@ public readonly struct VirtualGeometryProjection
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool Wants(Level level, bool previouslyActive)
     {
-        float reach = level.Error * _pixels * (previouslyActive ? 1.16f : 1f);
+        float reach = level.Error * _pixels * (previouslyActive ? Hysteresis : 1f);
         if (reach <= _near && reach * reach * _edgeScale <= _near * _near) return false;
         Float3 delta = level.Center * _scale - _eye;
         float radius = level.Radius * _stretch;
@@ -67,6 +68,39 @@ public readonly struct VirtualGeometryProjection
         float test = depth * depth - reach * radius;
         return test <= 0 || test * test < reach * reach * distanceSq;
     }
+
+    // Use the same radial, angular and depth bounds as Wants, enclosing
+    // every group in the prefix and assuming all were previously refined.
+    // Both radius and error are nondecreasing, so binary search is safe.
+    // Pad the sphere for roundoff when subtracting large model pivots.
+    internal int InactivePrefix(Part part)
+    {
+        var bounds = part.Prefixes;
+        if (bounds.Length == 0) return 0;
+        Float3 center = part.Levels[^1].Center * _scale;
+        Float3 delta = center - _eye;
+        float distance = MathF.Sqrt(Float3.Dot(delta, delta));
+        float pivot = MathF.Max(MathF.Abs(center.X), MathF.Max(MathF.Abs(center.Y), MathF.Abs(center.Z)));
+        float guard = 1e-5f * (pivot + distance + 1);
+        // Disable the tighter depth bound when the supplied axis has
+        // length greater than one beyond normalization noise.
+        float depth = Float3.Dot(_forward, _forward) <= 1.00001f ? Float3.Dot(_forward, delta) : 0;
+        float factor = Hysteresis * _pixels;
+        int low = 0, high = bounds.Length;
+        while (low < high)
+        {
+            int mid = (low + high) >> 1;
+            var bound = bounds[mid];
+            float radius = bound.Radius * _stretch + guard;
+            float reach = bound.Error * factor;
+            float near = MathF.Max(_near, depth - radius);
+            if (reach * _edgeScale + radius < distance ||
+                reach + radius < distance && reach * (distance + radius) < near * near)
+                low = mid + 1;
+            else high = mid;
+        }
+        return low * Part.BlockSize;
+    }
 }
 
 /// <summary>Allocation-free DAG frontier. Keep one byte per group in persistent
@@ -77,6 +111,7 @@ public readonly ref struct VirtualGeometryClusterCut
 {
     private readonly Level[] _levels;
     private readonly ReadOnlySpan<byte> _active;
+    private readonly int _first;
     public int Count => _levels.Length;
 
     public VirtualGeometryClusterCut(Part part, in VirtualGeometryProjection projection,
@@ -88,7 +123,9 @@ public readonly ref struct VirtualGeometryClusterCut
         _levels = levels;
         _active = history[..levels.Length];
         history[levels.Length - 1] = 1;
-        for (int i = levels.Length - 2; i >= 0; i--)
+        _first = projection.InactivePrefix(part);
+        if (_first != 0) history[.._first].Clear();
+        for (int i = levels.Length - 2; i >= _first; i--)
         {
             Level level = levels[i];
             bool wanted = projection.Wants(level, history[i] == 1);
@@ -114,12 +151,12 @@ public readonly ref struct VirtualGeometryClusterCut
 
     /// <summary>Enumerate consecutive visible index spans, optionally separating
     /// every meshlet for debugging or additional frustum / occlusion tests.</summary>
-    public Enumerator Ranges(bool separateClusters = false) => new(_levels, _active, separateClusters, null);
+    public Enumerator Ranges(bool separateClusters = false) => new(_levels, _active, separateClusters, null, _first);
 
     /// <summary>Coalesce visible spans within a group after optional frustum
     /// and occlusion tests. Debug views can still request one span per cluster.</summary>
     public Enumerator Ranges(bool separateClusters, VirtualGeometryClusterFilter? filter)
-        => new(_levels, _active, separateClusters, filter);
+        => new(_levels, _active, separateClusters, filter, _first);
 
     public readonly record struct Range(Level Level, int FirstCluster, int ClusterCount, int FirstIndex, int IndexCount);
 
@@ -131,8 +168,9 @@ public readonly ref struct VirtualGeometryClusterCut
         private readonly VirtualGeometryClusterFilter? _filter;
         private int _group, _cluster, _offset;
         public Range Current { get; private set; }
-        internal Enumerator(Level[] levels, ReadOnlySpan<byte> active, bool separate, VirtualGeometryClusterFilter? filter)
+        internal Enumerator(Level[] levels, ReadOnlySpan<byte> active, bool separate, VirtualGeometryClusterFilter? filter, int first)
         {
+            _group = first;
             _levels = levels;
             _active = active;
             _separate = separate;
