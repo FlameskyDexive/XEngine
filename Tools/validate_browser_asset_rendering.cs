@@ -75,6 +75,20 @@ try
     var previous = WebAssetPackager.DistributePayload(desktop, output, remote, WebAssetDeliveryMode.SubpackageOnly);
     using var normal = JsonDocument.Parse(File.ReadAllText(previous.PackageIndexPath));
     Check(!normal.RootElement.TryGetProperty("mobileContent", out _), "Default package index changed.");
+
+    string page = "Content/WorldPages/" + Guid.NewGuid().ToString("N") + ".bin";
+    Directory.CreateDirectory(Path.Combine(desktop, "Content", "WorldPages"));
+    File.WriteAllText(Path.Combine(desktop, page), "detail");
+    string boot = Path.Combine(tmp.FullName, "mini", "cdn");
+    var hybrid = WebAssetPackager.DistributePayload(desktop, boot, remote, WebAssetDeliveryMode.HybridFirstSceneAndCdn,
+        "https://example.invalid/hybrid/", aliasDisallowedLocalExtensionsToBin: true);
+    Check(hybrid.RemoteFileCount == 1 && hybrid.RemoteBytes == 6 &&
+        File.ReadAllText(Path.Combine(remote, page)) == "detail" && !File.Exists(Path.Combine(boot, page)) &&
+        File.ReadAllText(hybrid.PackageIndexPath).Contains(page, StringComparison.Ordinal) &&
+        File.ReadAllText(hybrid.CdnManifestPath!).Contains(page, StringComparison.Ordinal) &&
+        WebAssetPackager.ShouldPlaceInLocalSubpackage(page, WebAssetDeliveryMode.SubpackageOnly) &&
+        !WebAssetPackager.ShouldPlaceInLocalSubpackage(page.Replace('/', '\\'), WebAssetDeliveryMode.HybridFirstSceneAndCdn),
+        "World pages must remain indexed and separately downloadable in hybrid mini-games.");
 }
 finally
 {
