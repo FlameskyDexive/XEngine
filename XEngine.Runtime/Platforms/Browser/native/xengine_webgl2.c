@@ -60,6 +60,35 @@ EMSCRIPTEN_KEEPALIVE int xengine_webgl2_canvas_height(void)
     });
 }
 
+/* WebGL2 ignores UNPACK_FLIP_Y_WEBGL and alpha conversion for ImageBitmap.
+   Request flipped rows at decode time and select the source with SKIP_ROWS.
+   GL.currentContext belongs to the same thread as the managed command executor. */
+EM_JS(int, xengine_gl_write_image, (int key, unsigned texture, int y, int rows), {
+    var ctx = typeof GL !== 'undefined' ? GL.currentContext : null;
+    var job = Module['xengineImageJobs'].jobs.get(key);
+    var object = ctx && GL.textures[texture];
+    if (!job || !job.image || !object) return 0;
+    var gl = ctx.GLctx;
+    var image = job.image;
+    var previous = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    var skip = gl.getParameter(gl.UNPACK_SKIP_ROWS);
+    try {
+        gl.bindTexture(gl.TEXTURE_2D, object);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, image.width, rows, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        return 1;
+    } catch (error) { return 0; }
+    finally {
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, skip);
+        gl.bindTexture(gl.TEXTURE_2D, previous);
+    }
+});
+
+EMSCRIPTEN_KEEPALIVE int xengine_webgl2_write_image(int key, unsigned texture, int y, int rows)
+{
+    return xengine_gl_write_image(key, texture, y, rows);
+}
+
 /* Direct GLctx clear. Int channels avoid Mono-WASM float P/Invoke cookies (VFFFF
    is generated but runtime lookup still aborts aot-runtime-wasm.c:188). */
 EMSCRIPTEN_KEEPALIVE void xengine_webgl2_clear_rgba8(int r, int g, int b, int a)

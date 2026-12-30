@@ -15,7 +15,7 @@ namespace XEngine.Runtime.Backends.WebGL2;
 /// reuses <see cref="OpenGLCommandExecutor"/>; browser / mini-game canvas surfaces
 /// supply an emscripten (or test) <c>getProcAddress</c> and keep <c>#version 300 es</c>.
 /// </summary>
-public sealed class WebGL2GraphicsDevice : IGraphicsDevice
+public sealed partial class WebGL2GraphicsDevice : IGraphicsDevice
 {
     private readonly GraphicsDeviceOptions _options;
     private readonly object _gate = new();

@@ -101,6 +101,7 @@ internal static class WebPlayerProjectGenerator
             "Platforms", "Browser", "native");
         string nativeDestDir = Path.Combine(playerDirectory, "native");
         CopyNativeIfExists(nativeDir, nativeDestDir, "xengine_webgl2.c");
+        CopyNativeIfExists(nativeDir, nativeDestDir, "xengine_web_image.c");
         CopyNativeIfExists(nativeDir, nativeDestDir, "xengine_minigame_host.c");
         if (linkWebGpu)
         {
@@ -280,11 +281,12 @@ internal static class WebPlayerProjectGenerator
             """;
         }
         const string hostExports =
+            ",--export=xengine_web_begin_image,--export=xengine_web_check_image,--export=xengine_web_release_image,--export=xengine_webgl2_write_image" +
             ",--export=xengine_host_register_callbacks,--export=xengine_host_is_ready,--export=xengine_host_tick,--export=xengine_host_pointer,--export=xengine_host_wheel,--export=xengine_host_resize,--export=xengine_host_visibility,--export=xengine_host_memory_warning,--export=xengine_host_safe_area,--export=xengine_host_download_complete,--export=xengine_host_ime_input,--export=xengine_host_alloc,--export=xengine_host_free,--export=xengine_host_dispatch_command,--export=xengine_host_read_package_file,--export=xengine_host_read_storage_all,--export=xengine_host_start_download";
         string extraFlags = linkWebGpu
             ? $"""
                 <EmccFlags>$(EmccFlags) --use-port=native/emdawnwebgpu_pkg/emdawnwebgpu.port.py:cpp_bindings=false</EmccFlags>
-                <EmccExtraLDFlags>$(EmccExtraLDFlags) -sDEFAULT_TO_CXX=1 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1 -Wl,--export=xengine_webgl2_create,--export=xengine_webgl2_make_current,--export=xengine_webgl2_get_proc_address,--export=xengine_webgl2_clear_rgba8,--export=xengine_webgl2_canvas_width,--export=xengine_webgl2_canvas_height,--export=xengine_webgl2_start_main_loop,--export=xengine_webgl2_on_native_frame,--export=xengine_webgl2_frame_count,--export=xengine_webgpu_create_canvas_surface,--export=xengine_webgpu_import_adapter,--export=xengine_webgpu_import_device,--export=xengine_webgpu_begin_image,--export=xengine_webgpu_check_image,--export=xengine_webgpu_write_image,--export=xengine_webgpu_release_image{hostExports}</EmccExtraLDFlags>
+                <EmccExtraLDFlags>$(EmccExtraLDFlags) -sDEFAULT_TO_CXX=1 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1 -Wl,--export=xengine_webgl2_create,--export=xengine_webgl2_make_current,--export=xengine_webgl2_get_proc_address,--export=xengine_webgl2_clear_rgba8,--export=xengine_webgl2_canvas_width,--export=xengine_webgl2_canvas_height,--export=xengine_webgl2_start_main_loop,--export=xengine_webgl2_on_native_frame,--export=xengine_webgl2_frame_count,--export=xengine_webgpu_create_canvas_surface,--export=xengine_webgpu_import_adapter,--export=xengine_webgpu_import_device,--export=xengine_webgpu_write_image{hostExports}</EmccExtraLDFlags>
             """
             : $"""
                 <EmccExtraLDFlags>$(EmccExtraLDFlags) -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sFULL_ES3=1 -Wl,--export=xengine_webgl2_create,--export=xengine_webgl2_make_current,--export=xengine_webgl2_get_proc_address,--export=xengine_webgl2_clear_rgba8,--export=xengine_webgl2_canvas_width,--export=xengine_webgl2_canvas_height,--export=xengine_webgl2_start_main_loop,--export=xengine_webgl2_on_native_frame,--export=xengine_webgl2_frame_count{hostExports}</EmccExtraLDFlags>
@@ -292,11 +294,13 @@ internal static class WebPlayerProjectGenerator
         string nativeRefs = linkWebGpu
             ? """
                 <NativeFileReference Include="native/xengine_webgl2.c" />
+                <NativeFileReference Include="native/xengine_web_image.c" />
                 <NativeFileReference Include="native/xengine_minigame_host.c" />
                 <NativeFileReference Include="native/xengine_webgpu.c" />
             """
             : """
                 <NativeFileReference Include="native/xengine_webgl2.c" />
+                <NativeFileReference Include="native/xengine_web_image.c" />
                 <NativeFileReference Include="native/xengine_minigame_host.c" />
             """;
         var userRefsBuilder = new StringBuilder();
