@@ -87,7 +87,7 @@ public readonly record struct WorldRenderBudget(
     /// <summary>Fixed subpixel detail target on desktop and desktop browsers.</summary>
     public const float DesktopGeometryPixelError = .45f;
 
-    public const int MaxGeometrySegments = 3;
+    public const int MaxGeometrySegments = 4;
     /// <summary>
     /// Recommended disjoint sets per staged selection on a single-threaded
     /// browser. Use only if the source mapping remains valid for the entire
@@ -162,7 +162,7 @@ public readonly record struct WorldRenderBudget(
                 ? Math.Clamp(slots / 2, 1, MaxGeometrySegments) : 1,
             GpuTextureBytes = Math.Max(16L, imagesMiB) * MiB,
             GeometryPixelError = mobile ? (limited ? 2.75f : 1.5f) * (1f + pressure * .25f) : DesktopGeometryPixelError,
-            GeometrySliceMilliseconds = (mobile ? 2.25 : 3.25) - .2 * pressure
+            GeometrySliceMilliseconds = (mobile ? 2.25 : web && !limited && slots >= 8 ? 4.65 : 3.25) - .2 * pressure
         };
     }
 

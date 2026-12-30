@@ -277,6 +277,11 @@ order. Keep the default for blending or passes that rely on the order of
 different materials, including coplanar surfaces that depend on depth ties.
 
 A single-threaded client can spread visibility changes over several frames.
+The standard budget allows up to four disjoint sets on a desktop browser
+with eight expansion slots. `GeometrySliceMilliseconds` is the CPU time to
+spend selecting ranges in a frame. Recheck elapsed time between small chunks.
+Load can reduce this time without changing the current set count or desktop
+error target. Publish between slices so uploads have their own frame.
 Use `WorldRenderBudget.GeometryUpdateSegments` as a starting point when the
 geometry mapping will stay stable through the update. Call
 `batch.Begin(n)` for a fixed number of disjoint sets, such as all
@@ -288,6 +293,26 @@ continue to use their last complete selection. Finish with `batch.Publish()`.
 Call `NextSegment()` without early publication for atomic changes such as
 switching to a new inspection mode. A restart, the first view and a changed
 set count also publish atomically.
+
+For predictable motion use one `VirtualGeometryUpdateClock` per view. Call
+`Predict(n)` at the beginning of a staged cut. Its lead and radius are in
+seconds. Start a `VirtualGeometryViewPath` at the predicted pose and append
+an equal number of earlier and later samples, in chronological order, at
+uniform spacing out to the predicted radius. Skip the reference pose itself.
+After the full publish report the elapsed camera time to `Observe`. Restart
+the clock on a seek. The estimates depend on recent cost. An unpredictable
+jump, a lens facing away from the reference half-space or a missed coverage
+window requires a fresh view.
+
+Use `SampleRange` with a zero-based set number to obtain its subinterval.
+Set the instance and cluster planes from `ClipBounds(first, count, margin)`.
+Use exactly the same slice of `Eyes` for swept occlusion, including reflected
+occlusion. For mirrors updated only at final publication, choose the final
+set. The full path is safe when no overlap is known. The path caches lens
+slopes relative to the reference pose. Its optical extents describe the
+largest actual lens and keep off-screen projection bounds independent of
+how far the camera turns. A motion guard covers sampled visibility. It does
+not guarantee the projected error at a different eye or a later time.
 
 Do not advance the geometry allocator during this operation. Keep both
 the current and incoming mappings valid until all views are complete.

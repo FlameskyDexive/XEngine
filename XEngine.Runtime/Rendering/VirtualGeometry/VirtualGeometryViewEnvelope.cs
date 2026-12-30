@@ -31,6 +31,18 @@ public struct VirtualGeometryViewEnvelope
     public float TanHalfHeight { get; private set; }
     public float Translation { get; private set; }
 
+    // Both operands must have been copied from the same reference pose.
+    internal void IncludeAligned(in VirtualGeometryViewEnvelope other)
+    {
+        var a = _slopes;
+        var b = other._slopes;
+        _slopes = new Float4(MathF.Max(a.X, b.X), MathF.Max(a.Y, b.Y),
+            MathF.Max(a.Z, b.Z), MathF.Max(a.W, b.W));
+        TanHalfWidth = MathF.Max(TanHalfWidth, other.TanHalfWidth);
+        TanHalfHeight = MathF.Max(TanHalfHeight, other.TanHalfHeight);
+        Translation = MathF.Max(Translation, other.Translation);
+    }
+
     /// <summary>Supply orthonormal camera axes. Forward points into the view.</summary>
     public VirtualGeometryViewEnvelope(Float3 eye, Float3 forward, Float3 right, Float3 up,
         float tanHalfWidth, float tanHalfHeight)

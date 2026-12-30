@@ -24,6 +24,7 @@ CheckSweptOcclusion();
 CheckReflection();
 CheckReflectionWindow();
 CheckViewEnvelope();
+CheckStagedViews();
 CheckReceiverMotion();
 CheckProperties();
 CheckBrowserShaders();
@@ -91,6 +92,83 @@ static void CheckReceiverMotion()
     Check(recovered > 1000 && bounds.EncloseMotion(reference, eyes) == bounds &&
         !bounds.EncloseMotion(Float3.Zero, eyes).HasArea, "One-sided receiver motion bounds.");
     Console.WriteLine($"PASS {total} reflected samples across a moving camera, {recovered} recovered.");
+}
+
+static void CheckStagedViews()
+{
+    VirtualGeometryUpdateClock clock = default;
+    var original = clock.Predict(3);
+    clock.Observe(-.1f);
+    clock.Observe(0);
+    clock.Observe(float.NaN);
+    clock.Observe(float.PositiveInfinity);
+    Check(clock.Predict(3) == original, "Bad timing changed the motion estimate.");
+    clock.Observe(2);
+    Check(clock.Period == .44f, "Slow cut was ignored or stalled the clock.");
+    clock.Observe(.1f);
+    Check(clock.Period < .44f && clock.Period > .1f, "Prediction dropped immediately.");
+    for (int i = 0; i < 100; i++) clock.Observe(.005f);
+    Check(MathF.Abs(clock.Period - .035f) < 1e-5f, "Fast cuts did not converge.");
+
+    int checkedRays = 0;
+    var eye = new Float3(23, 10, -18);
+    var f = Float3.UnitZ;
+    var r = Float3.UnitX;
+    var u = Float3.UnitY;
+    var path = new VirtualGeometryViewPath(48);
+    Check(!path.ClipBounds(0, 0).Enabled, "Uninitialized motion bounds.");
+    path.Begin(eye, f, r, u, .7f, .4f);
+    Check(!path.TryAppend(eye, -f, -r, u, .7f, .4f) && path.Count == 0, "Invalid path changed the reference.");
+    Span<Float3> axes = stackalloc Float3[path.Capacity];
+    for (int i = 0; i < path.Capacity; i++)
+    {
+        float d = (i < 24 ? i - 24 : i - 23) / 24f;
+        var axis = axes[i] = Float3.Normalize(new Float3(.25f*d, 0, 1));
+        var right = Float3.Cross(u, axis);
+        Check(path.TryAppend(eye + r*d + u*(.45f*d*d), axis, right, u, .75f, .5f), "Pose rejected.");
+    }
+    Check(path.LensWidth == .75f && path.LensHeight == .5f && path.TanHalfWidth > path.LensWidth &&
+        path.Translation > 1 && path.Count == 48, "Lens and motion bounds were conflated.");
+    long allocated = GC.GetAllocatedBytesForCurrentThread();
+    for (int sets = 1; sets <= 15; sets++)
+    for (int cycle = 1; cycle <= 11; cycle++)
+    {
+        clock.Observe(cycle / 23f);
+        var (lead, radius) = clock.Predict(sets);
+        Check(lead > 0 && radius > 0, "Invalid timing window.");
+        int lastStart = 0, lastStop = 0;
+        for (int k = 0; k < sets; k++)
+        {
+            var (first, count) = VirtualGeometryUpdateClock.SampleRange(path.Count, radius, k, sets);
+            int stop = first + count;
+            Check(first >= lastStart && stop >= lastStop && first < 24 && stop > 24 &&
+                (k != 0 || first == 0) && (k + 1 != sets || stop == path.Count), "Discontinuous view coverage.");
+            lastStart = first;
+            lastStop = stop;
+            var expected = new VirtualGeometryViewEnvelope(eye, f, r, u, .7f, .4f);
+            for (int i = first; i < stop; i++)
+                Check(expected.TryInclude(path.Eyes[i], axes[i], Float3.Cross(u, axes[i]), u, .75f, .5f), "Reference lens rejected.");
+            var reference = expected.ClipBounds(path.Eyes.Slice(first, count), .02f);
+            var bounds = path.ClipBounds(first, count, .02f);
+            for (int i = 0; i < axes.Length; i++)
+            {
+                var side = Float3.Cross(u, axes[i]);
+                var delta = path.Eyes[i] - eye;
+                for (int sign = -1; sign <= 1; sign += 2)
+                {
+                    var p = delta + 40 * (axes[i] + (.75f*sign) * side - .5f * u);
+                    bool visible = bounds.Intersects(p.X, p.Y, p.Z, 0);
+                    Check(visible == reference.Intersects(p.X, p.Y, p.Z, 0) &&
+                        (visible || i < first || i >= stop), "Sample escaped the selected subset.");
+                    checkedRays++;
+                }
+            }
+        }
+    }
+    Check(GC.GetAllocatedBytesForCurrentThread() == allocated, "Per-update motion allocations.");
+    path.Clear();
+    Check(path.Count == 0 && path.Eyes.IsEmpty && !path.ClipBounds(0,0).Enabled, "Clear left old frusta active.");
+    Console.WriteLine($"Staged view bounds verified {checkedRays} corner rays.");
 }
 
 static void CheckViewEnvelope()
