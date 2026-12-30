@@ -559,13 +559,13 @@ public class WebBuildPipeline : BuildPipeline
             context.CacheStore,
             context.CacheSpec);
 
-        void WriteContent(string destination, Dictionary<Guid, byte[]> overrides)
+        void WriteContent(string destination, Dictionary<Guid, byte[]> overrides, bool handheld)
         {
             bool compressMeshes = context.CompressMeshVertexData;
             _ = options.PackagingMode switch
             {
-                AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, destination, progress, overrides, compressMeshes),
-                AssetPackagingMode.XEnginePak => PackAssets(assets.AllAssets, destination, options.MaxPakSizeMB, progress, overrides, compressMeshes),
+                AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, destination, progress, overrides, compressMeshes, handheld: handheld),
+                AssetPackagingMode.XEnginePak => PackAssets(assets.AllAssets, destination, options.MaxPakSizeMB, progress, overrides, compressMeshes, handheld: handheld),
                 AssetPackagingMode.AssetBundle => PackAssetBundles(BuildTarget.Web, destination, progress, overrides, packedAssetGuids: null, compressMeshes),
                 _ => throw new InvalidOperationException($"Unsupported Web asset packaging mode: {options.PackagingMode}"),
             };
@@ -582,10 +582,10 @@ public class WebBuildPipeline : BuildPipeline
             Directory.CreateDirectory(mobileContent);
             var handheld = new Dictionary<Guid, byte[]>(textureOverrides);
             BuildBinaryAssetVariants.MergeNamed(project, profile.MobileBinaryVariant, assets.AllAssets, handheld, progress);
-            WriteContent(mobileContent, handheld);
+            WriteContent(mobileContent, handheld, handheld: true);
         }
         BuildBinaryAssetVariants.Merge(project, context.Profile, assets.AllAssets, textureOverrides, progress);
-        WriteContent(contentDir, textureOverrides);
+        WriteContent(contentDir, textureOverrides, profile.SubTarget != WebSubTarget.Browser);
         ExportSettings(context, settingsDir, progress);
 
         if (profile.TextureVariantMode == WebTextureVariantMode.MultiVariantCdn)

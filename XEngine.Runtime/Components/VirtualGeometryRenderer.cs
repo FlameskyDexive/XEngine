@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 
 using XEngine.Async;
+using XEngine.Runtime.AssetStreaming;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Rendering.VirtualGeometry;
 using XEngine.Runtime.Resources;
@@ -59,6 +60,9 @@ public class VirtualGeometryRenderer : MonoBehaviour
     public int ResidentClusterLimit;
     private VirtualGeometryPageCache? _pages;
     private int _appliedLimit;
+    private long _geometryBudget = 64L << 20;
+    private WorldPageCache? _detail;
+    private long _selectionFrame = -1;
 
     // ── Runtime state (all cached across frames; steady path is allocation-free) ──
     private Guid _meshGuid;
@@ -210,8 +214,11 @@ public class VirtualGeometryRenderer : MonoBehaviour
 
     internal bool EnsureGpuResources()
     {
-        bool useGpu = ResidentClusterLimit <= 0 && UseGpuCulling && VirtualGeometryGpuCulling.IsSupported;
-        if (((_acquired || _acquireTask.HasValue) && _appliedLimit != ResidentClusterLimit)
+        int limit = _data?.Stream is { } stream
+            ? stream.SlotLimit(_geometryBudget, _data.Hierarchy.Roots.Length, ResidentClusterLimit)
+            : ResidentClusterLimit;
+        bool useGpu = limit <= 0 && UseGpuCulling && VirtualGeometryGpuCulling.IsSupported;
+        if (((_acquired || _acquireTask.HasValue) && _appliedLimit != limit)
             || (_acquired && _gpuCullReady != useGpu))
         {
             var data = _data;
@@ -224,7 +231,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
 
             // Browser builds may run without worker threads. Procedural meshes are already
             // CPU-resident and sharing a synchronous upload avoids a missing first frame.
-            _appliedLimit = ResidentClusterLimit;
+            _appliedLimit = limit;
             if (_appliedLimit > 0)
             {
                 _resources = VirtualGeometrySystem.DescribeResources(_data);
@@ -330,8 +337,17 @@ public class VirtualGeometryRenderer : MonoBehaviour
 
     public override void OnRenderCollect(Camera camera, List<IRenderable> renderables, List<IRenderableLight> lights)
     {
-        _viewErrorScale = camera.WorldBudget.Current.PixelErrorScale;
-        if (!ResolveData() || !EnsureGpuResources()) return;
+        if (!ResolveData()) return;
+        var budget = camera.WorldBudget;
+        _viewErrorScale = budget.Current.PixelErrorScale;
+        _geometryBudget = budget.Current.GeometryBytes / 4;
+        var pages = _data!.Stream == null ? null : budget.Pages;
+        if (!ReferenceEquals(_detail, pages))
+        {
+            _detail = pages;
+            _hasSelection = false;
+        }
+        if (!EnsureGpuResources()) return;
         if (Materials.Count == 0) return;
 
         VirtualGeometryData data = _data!;
@@ -374,6 +390,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
 
         ulong transformVersion = Transform.WorldVersion;
         if (_hasSelection
+            && (_detail == null || _selectionFrame == _detail.Frame)
             && _selTransformVersion == transformVersion
             && _selThreshold == threshold
             && _selPixelHeight == viewer.PixelHeight
@@ -392,7 +409,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
             Float3.Length(new Float3(world[0, 2], world[1, 2], world[2, 2])));
 
         int used = _pages != null
-            ? _pages.Select(_data, world, maxScale, viewer, threshold, _staging, _visibleClusters, _ranges)
+            ? _pages.Select(_data, world, maxScale, viewer, threshold, _staging, _visibleClusters, _ranges, _detail)
             : VirtualGeometrySelector.Select(_data, world, maxScale, viewer, threshold,
                 _staging, _visibleClusters, _ranges, Math.Max(1, _data.SubMeshCount));
 
@@ -412,10 +429,11 @@ public class VirtualGeometryRenderer : MonoBehaviour
         _selTransformVersion = transformVersion;
         _hasSelection = true;
         _selectionUsedIndices = used;
+        _selectionFrame = _detail?.Frame ?? -1;
     }
 
     internal int _selectionUsedIndices;
-    internal void UploadVisiblePages(CommandBuffer cmd) => _pages?.Upload(cmd, _data!, _resources!);
+    internal void UploadVisiblePages(CommandBuffer cmd) => _pages?.Upload(cmd, _data!, _resources!, _detail);
 
     internal GraphicsVertexArray? ScratchVao => _scratchVao;
     internal GraphicsBuffer? ScratchIndex => _scratchIndex;

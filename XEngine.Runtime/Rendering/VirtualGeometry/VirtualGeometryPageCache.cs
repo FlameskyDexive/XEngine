@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using XEngine.Runtime.AssetStreaming;
 using XEngine.Runtime.VirtualGeometry;
 using XEngine.Vector;
 
@@ -10,8 +11,8 @@ namespace XEngine.Runtime.Rendering.VirtualGeometry;
 
 /// <summary>
 /// CPU-to-GPU geometry streaming for memory-limited renderers. One page holds one
-/// cluster. The CPU retains the baked hierarchy, but only resident vertex slices are
-/// uploaded; a ring of physical slots is reused across draws, views and frames.
+/// cluster. Topology remains available on the CPU. Detail may come from the asset
+/// or an asynchronous page cache. Physical slots are reused across draws and frames.
 /// </summary>
 internal sealed class VirtualGeometryPageCache
 {
@@ -47,13 +48,14 @@ internal sealed class VirtualGeometryPageCache
     }
 
     internal int Select(VirtualGeometryData data, in Float4x4 world, float scale, in ViewerData viewer,
-        float threshold, uint[] staging, List<int> visible, VgSubMeshRange[] ranges)
+        float threshold, uint[] staging, List<int> visible, VgSubMeshRange[] ranges,
+        WorldPageCache? cache = null)
     {
         // Relax the pixel error as a unit. Dropping arbitrary visible clusters to fit the
         // physical pages would leave holes. Root capacity guarantees the last cut fits.
         for (int attempt = 0; ; attempt++)
         {
-            VirtualGeometrySelector.SelectVisible(data, world, scale, viewer, threshold, visible);
+            VirtualGeometrySelector.SelectVisible(data, world, scale, viewer, threshold, visible, cache);
             if (visible.Count <= Capacity) break;
             threshold = attempt >= 10 ? float.PositiveInfinity : Math.Max(0.25f, threshold) * 2f;
         }
@@ -80,10 +82,11 @@ internal sealed class VirtualGeometryPageCache
             _pinned[slot] = true;
         }
         return VirtualGeometrySelector.Pack(data, staging, visible, ranges,
-            Math.Max(1, data.SubMeshCount), _slotByCluster, _verticesPerSlot);
+            Math.Max(1, data.SubMeshCount), _slotByCluster, _verticesPerSlot, cache);
     }
 
-    internal void Upload(CommandBuffer cmd, VirtualGeometryData data, VirtualGeometryGpuResources resources)
+    internal void Upload(CommandBuffer cmd, VirtualGeometryData data, VirtualGeometryGpuResources resources,
+        WorldPageCache? cache = null)
     {
         if (PendingUploads == 0) return;
         int bytes = 0;
@@ -91,9 +94,18 @@ internal sealed class VirtualGeometryPageCache
         {
             int slot = _pendingSlots[i];
             ref readonly var c = ref data.Clusters[_clusterBySlot[slot]];
-            VirtualGeometrySystem.WriteVertexRange(data, resources, _upload, c.VertexStart, c.VertexCount);
             int size = c.VertexCount * resources.Layout.Size;
-            cmd.UpdateBuffer<byte>(resources.VertexBuffer, _upload.AsSpan(0, size), (uint)(slot * _upload.Length));
+            uint offset = (uint)(slot * _upload.Length);
+            if (data.Stream is { } stream && stream.IsPaged(_clusterBySlot[slot]))
+            {
+                var block = stream.Bytes(_clusterBySlot[slot], cache);
+                cmd.UpdateBuffer<byte>(resources.VertexBuffer, block[..size], offset);
+            }
+            else
+            {
+                VirtualGeometrySystem.WriteVertexRange(data, resources, _upload, c.VertexStart, c.VertexCount);
+                cmd.UpdateBuffer<byte>(resources.VertexBuffer, _upload.AsSpan(0, size), offset);
+            }
             bytes += size;
         }
         RenderStats.RecordVirtualGeometryPages(PendingUploads, bytes);

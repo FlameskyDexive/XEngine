@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using XEngine.Runtime.AssetStreaming;
 
 using XEngine.Runtime.VirtualGeometry;
 using XEngine.Vector;
@@ -50,7 +52,7 @@ public static class VirtualGeometrySelector
     }
 
     internal static void SelectVisible(VirtualGeometryData data, in Float4x4 world, float maxWorldScale,
-        in ViewerData viewer, float pixelError, List<int> visibleScratch)
+        in ViewerData viewer, float pixelError, List<int> visibleScratch, WorldPageCache? cache = null)
     {
         visibleScratch.Clear();
         var clusters = data.Clusters;
@@ -98,7 +100,11 @@ public static class VirtualGeometrySelector
                 continue;
 
             float sse = hierarchy.Error[clusterIndex] * sseFactor / (ortho ? 1f : Math.Max(z - radius, 0.01f));
-            if (sse <= threshold || cluster.ChildGroupsCount == 0)
+            // Retain the parent until the entire replacement group can be drawn.
+            // This also gives callers without a page cache a valid, resident cut.
+            if (sse <= threshold || cluster.ChildGroupsCount == 0 ||
+                (data.Stream != null && !data.Stream.ChildrenReady(data, in cluster, cache,
+                    (int)Math.Min(sse, 1_000_000f))))
             {
                 visibleScratch.Add(clusterIndex);
                 continue;
@@ -118,7 +124,8 @@ public static class VirtualGeometrySelector
     // Pack indices per submesh so each material draws one contiguous range. Paged buffers
     // map a cluster's baked vertex slice onto a physical GPU page before encoding the draw.
     internal static int Pack(VirtualGeometryData data, uint[] staging, List<int> visibleScratch,
-        VgSubMeshRange[] ranges, int subMeshCount, int[]? slotByCluster = null, int pageVertices = 0)
+        VgSubMeshRange[] ranges, int subMeshCount, int[]? slotByCluster = null, int pageVertices = 0,
+        WorldPageCache? cache = null)
     {
         var clusters = data.Clusters;
         uint[] indices = data.Indices;
@@ -135,6 +142,16 @@ public static class VirtualGeometrySelector
                 if (cluster.SubMesh != s) continue;
                 if (slotByCluster == null)
                     Array.Copy(indices, cluster.IndexStart, staging, used, cluster.IndexCount);
+                else if (data.Stream is { } stream && stream.IsPaged(visibleScratch[v]))
+                {
+                    int id = visibleScratch[v];
+                    var block = stream.Bytes(id, cache);
+                    var local = MemoryMarshal.Cast<byte, ushort>(block.Slice(
+                        cluster.VertexCount * stream.Stride, cluster.IndexCount * sizeof(ushort)));
+                    int offset = slotByCluster[id] * pageVertices;
+                    for (int j = 0; j < local.Length; j++)
+                        staging[used + j] = (uint)(local[j] + offset);
+                }
                 else
                 {
                     int offset = slotByCluster[visibleScratch[v]] * pageVertices - cluster.VertexStart;

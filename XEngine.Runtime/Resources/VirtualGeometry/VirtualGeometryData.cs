@@ -113,22 +113,18 @@ public sealed class VirtualGeometryData : EngineObject, IMeshFeature
     public bool HasUV2 => _uv2 != null;
     public bool HasColors => _colors != null;
 
+    /// <summary>Number of external or inline detail pages. Zero for a wholly resident mesh.
+    /// On paged meshes the attribute arrays contain the fallback cut and ray geometry only.</summary>
+    public int DetailPageCount => Stream?.Archive.Count ?? 0;
+    internal VirtualGeometryStream? Stream { get; private set; }
+
     public VirtualGeometryData() { }
 
-    /// <summary>
-    /// Returns a view-independent mesh for GI and ray queries. Pick the most detailed complete
-    /// level within the target per material, or its coarsest level if simplification stalled.
-    /// A level is always complete, even when a different submesh has deeper LODs. In particular
-    /// never trace the view-selected index buffer, which omits off-screen occluders.
-    /// </summary>
-    internal Mesh? RayProxy(int subMesh)
+    internal int RayProxyLevel(int subMesh, out int indexCount, out int vertexCount)
     {
-        EnsureNotDisposed();
-        if ((uint)subMesh >= (uint)_subMeshCount) return null;
-        _rayProxies ??= new Mesh?[_subMeshCount];
-        if (_rayProxies[subMesh] is { IsDisposed: false } cached) return cached;
         const int targetTriangles = 512;
-        int selected = -1, indexCount = 0, vertexCount = 0;
+        int selected = -1;
+        indexCount = vertexCount = 0;
         for (int l = 0; l < _levels.Length; l++)
         {
             ref readonly var level = ref _levels[l];
@@ -146,6 +142,22 @@ public sealed class VirtualGeometryData : EngineObject, IMeshFeature
             indexCount = ni;
             if (ni <= targetTriangles * 3) break;
         }
+        return selected;
+    }
+
+    /// <summary>
+    /// Returns a view-independent mesh for GI and ray queries. Pick the most detailed complete
+    /// level within the target per material, or its coarsest level if simplification stalled.
+    /// A level is always complete, even when a different submesh has deeper LODs. In particular
+    /// never trace the view-selected index buffer, which omits off-screen occluders.
+    /// </summary>
+    internal Mesh? RayProxy(int subMesh)
+    {
+        EnsureNotDisposed();
+        if ((uint)subMesh >= (uint)_subMeshCount) return null;
+        _rayProxies ??= new Mesh?[_subMeshCount];
+        if (_rayProxies[subMesh] is { IsDisposed: false } cached) return cached;
+        int selected = RayProxyLevel(subMesh, out int indexCount, out int vertexCount);
         if (selected < 0) return null;
 
         var vertices = new Float3[vertexCount];
@@ -263,6 +275,8 @@ public sealed class VirtualGeometryData : EngineObject, IMeshFeature
         }
 
         compoundTag.Add("VGData", new EchoObject(memoryStream.ToArray()));
+        if (Stream != null)
+            compoundTag.Add("VGPages", new EchoObject(Stream.Directory));
     }
 
     public void Deserialize(EchoObject value, SerializationContext ctx)
@@ -366,6 +380,9 @@ public sealed class VirtualGeometryData : EngineObject, IMeshFeature
                 TriangleCount = reader.ReadInt32(),
             };
         }
+        Stream = value.TryGet("VGPages", out var directory)
+            ? new VirtualGeometryStream(directory.ByteArrayValue, this)
+            : null;
     }
 
     private static void WriteAabb(BinaryWriter writer, in AABB aabb)

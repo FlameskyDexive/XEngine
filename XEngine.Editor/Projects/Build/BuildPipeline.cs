@@ -228,7 +228,8 @@ public abstract class BuildPipeline
         BuildProgress? progress,
         IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null,
         bool? compressMeshesOverride = null,
-        bool separateWorldPages = true)
+        bool separateWorldPages = true,
+        bool? handheld = null)
     {
         var project = Project.Current!;
         Directory.CreateDirectory(outputAssetsDir);
@@ -247,7 +248,7 @@ public abstract class BuildPipeline
                 if (compressMeshes)
                     payload = BuildMeshVertexCompression.Transform(payload);
                 if (separateWorldPages)
-                    payload = BuildWorldPages.Transform(payload, outputAssetsDir);
+                    payload = BuildWorldPages.Transform(payload, outputAssetsDir, handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline));
                 payload = BuildTexturePayloadCompressor.Transform(payload);
                 File.WriteAllBytes(destPath, payload);
                 count++;
@@ -267,7 +268,8 @@ public abstract class BuildPipeline
         int maxSizeMB,
         BuildProgress? progress,
         IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null,
-        bool? compressMeshesOverride = null)
+        bool? compressMeshesOverride = null,
+        bool? handheld = null)
     {
         var project = Project.Current!;
         Directory.CreateDirectory(outputAssetsDir);
@@ -299,7 +301,7 @@ public abstract class BuildPipeline
                 if (compressMeshes)
                     rawPayload = BuildMeshVertexCompression.Transform(rawPayload);
                 byte[] transformedPayload = BuildTexturePayloadCompressor.Transform(
-                    BuildWorldPages.Transform(rawPayload, outputAssetsDir));
+                    BuildWorldPages.Transform(rawPayload, outputAssetsDir, handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline)));
                 if (!ReferenceEquals(transformedPayload, rawPayload) || replacement != null || compressMeshes)
                     replacement = transformedPayload;
                 long payloadLength = replacement?.LongLength ?? new FileInfo(cachePath).Length;
