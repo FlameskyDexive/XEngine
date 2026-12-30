@@ -1220,6 +1220,8 @@ internal static partial class AndroidPlayerProjectGenerator
                         try
                         {
                             float rate = targetFps > 0 ? targetFps : 0f;
+                            // The binding exposes SetFrameRate(float, int); the old FrameRateCompatibilityDefault
+                            // constant is an obsolete-as-error alias of this enum value.
                             surface.SetFrameRate(rate, (int)SurfaceFrameRateCompatibility.Default);
                         }
                         catch (global::Java.Lang.Exception exception)
