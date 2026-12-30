@@ -213,6 +213,7 @@ public class AndroidBuildPipeline : BuildPipeline
                 TargetSdkVersion = profile.TargetSdkVersion,
                 ScreenOrientation = profile.ScreenOrientation,
                 ResizableActivity = profile.ResizableActivity,
+                ImmersiveMode = profile.ImmersiveMode,
                 AdditionalPermissions = profile.AdditionalPermissions,
                 OutputMode = outputMode,
                 ManagedStripping = profile.ManagedStripping,

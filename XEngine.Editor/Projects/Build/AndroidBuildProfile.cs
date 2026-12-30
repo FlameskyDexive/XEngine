@@ -94,6 +94,9 @@ public class AndroidBuildProfile : PlatformBuildProfile
     /// <summary>Whether Android may resize this Activity for multi-window and larger displays.</summary>
     public bool ResizableActivity = true;
 
+    /// <summary>Hide system bars in the CoreCLR player. An edge swipe still reveals them.</summary>
+    public bool ImmersiveMode;
+
     /// <summary>Additional package-style permissions emitted into the generated manifest.</summary>
     public List<string> AdditionalPermissions = [];
 
@@ -224,6 +227,13 @@ public class AndroidBuildProfile : PlatformBuildProfile
         EditorGUI.SettingsRow(paper, "and_resizable", "Resizable Activity", () =>
             Origami.Checkbox(paper, "and_resizable_v", ResizableActivity,
                 value => { ResizableActivity = value; persist(); }).NoLabel().Show(), separator: false);
+
+        if (RuntimeBackend == AndroidRuntimeBackend.CoreCLR)
+        {
+            EditorGUI.SettingsRow(paper, "and_immersive", "Immersive Mode", () =>
+                Origami.Checkbox(paper, "and_immersive_v", ImmersiveMode,
+                    value => { ImmersiveMode = value; persist(); }).NoLabel().Show(), separator: false);
+        }
 
         EditorGUI.SectionHeader(paper, "and_permissions_h", "Permissions");
 
@@ -627,6 +637,7 @@ public class AndroidBuildProfile : PlatformBuildProfile
     public override void ToDefault()
     {
         PreferWebGpu = false;
+        ImmersiveMode = false;
         TargetAbis = ["arm64-v8a"];
         NativeAotAbi = string.Empty;
         OutputMode = AndroidOutputMode.ExportProject;

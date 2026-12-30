@@ -135,6 +135,7 @@ internal sealed class AndroidPlayerProjectOptions
     public int TargetSdkVersion { get; init; } = 37;
     public AndroidScreenOrientation ScreenOrientation { get; init; } = AndroidScreenOrientation.Unspecified;
     public bool ResizableActivity { get; init; } = true;
+    public bool ImmersiveMode { get; init; }
     public IReadOnlyList<string> AdditionalPermissions { get; init; } = Array.Empty<string>();
     public AndroidOutputMode OutputMode { get; init; } = AndroidOutputMode.ExportProject;
     public AndroidManagedStrippingMode ManagedStripping { get; init; } = AndroidManagedStrippingMode.Disabled;
@@ -703,6 +704,7 @@ internal static partial class AndroidPlayerProjectGenerator
                 InputManager.IInputDeviceListener
             {
                 private static readonly string[] s_declaredPermissions = {{declaredPermissions}};
+                private static readonly bool s_immersive = {{(options.ImmersiveMode ? "true" : "false")}};
                 private AndroidPlatformHost? _host;
                 private XEngineAndroidGame? _game;
                 private XEngineSurfaceView? _surfaceView;
@@ -876,6 +878,8 @@ internal static partial class AndroidPlayerProjectGenerator
                 public override void OnWindowFocusChanged(bool hasFocus)
                 {
                     base.OnWindowFocusChanged(hasFocus);
+                    if (hasFocus && s_immersive)
+                        HideSystemBars();
                     _host?.FocusChanged(hasFocus);
                 }
 
@@ -1078,6 +1082,25 @@ internal static partial class AndroidPlayerProjectGenerator
                     else if (_surfaceView.WindowToken != null)
                     {
                         manager?.HideSoftInputFromWindow(_surfaceView.WindowToken, HideSoftInputFlags.None);
+                    }
+                }
+
+                // Reassert only when the activity regains focus. A swipe must be
+                // able to reveal the navigation buttons while a game is running.
+                private void HideSystemBars()
+                {
+                    if (OperatingSystem.IsAndroidVersionAtLeast(30))
+                    {
+                        var controller = Window?.InsetsController;
+                        if (controller == null) return;
+                        controller.SystemBarsBehavior = (int)WindowInsetsControllerBehavior.ShowTransientBarsBySwipe;
+                        controller.Hide(global::Android.Views.WindowInsets.Type.SystemBars());
+                    }
+                    else if (Window?.DecorView is View decorView)
+                    {
+                        decorView.SystemUiVisibility = (StatusBarVisibility)(SystemUiFlags.LayoutStable |
+                            SystemUiFlags.LayoutFullscreen | SystemUiFlags.LayoutHideNavigation |
+                            SystemUiFlags.Fullscreen | SystemUiFlags.HideNavigation | SystemUiFlags.ImmersiveSticky);
                     }
                 }
 
