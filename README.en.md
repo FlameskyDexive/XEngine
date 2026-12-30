@@ -85,12 +85,20 @@ written entirely in modern C# on .NET 11 / CoreCLR. See **[README.md](README.md)
 | **Android** | ✅ Shipping | Prebuilt Runtime payloads (`ExportProject` + direct APK / AAB, CoreCLR & NativeAOT) and `--build-and-run` with Vulkan |
 | **WeChat / Douyin mini games** | ✅ Accepted | M1–M8 architecture and DevTools/recording acceptance: WebGL2 lighting & instancing, soft keyboard & saves, 4-tier AssetBundle subpackages, LRU cache, ASTC/ETC2 negotiation, Tier 1/2 quick-game RPK support |
 | **HarmonyOS** | 🔧 In progress | Vulkan RHI baseline, NAPI host, Hvigor project generation, .NET 11 NativeAOT pipeline |
-| **iOS** | 🔧 In progress | Build pipeline skeleton in place; blocked on Metal backend |
-| **WASM (standalone)** | ⬜ Planned | Depends on WebGPU backend |
+| **iOS** | 🔧 In progress | Metal backend landed and the simulator path is verified; signed IPA and the real-device lifecycle matrix await Mac hardware |
+| **WASM (standalone)** | 🔧 In progress | WebGPU backend landed; the browser WASM player is produced by the Web build pipeline |
 
 ## 📌 Project status
 
 **V1.2.7f1 (XHub 0.1.6) — MIT open source release.** Includes runtime, editor, D3D11 fallback & hardware ray tracing pipeline, WeChat/Douyin mini-games (M1–M8), crash reporting, and XHub 0.1.6 (Game Library, rate-limit-free release feed, self-update badge, resumable installs, and Unity Hub-style per-project version switcher).
+
+## 💖 Donate
+
+XEngine is a hobby project maintained in one person's spare time. Improving the engine takes a steady supply of high-end LLM tokens — if you would like to chip in for the token bill, it is greatly appreciated.
+
+| Alipay | WeChat Pay |
+|:-:|:-:|
+| <img src="docs/readme/donate-alipay.jpg" width="250" alt="Alipay QR code" /> | <img src="docs/readme/donate-wechat.jpg" width="250" alt="WeChat Pay QR code" /> |
 
 ## 📜 License
 

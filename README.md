@@ -142,8 +142,8 @@ public class Spinner : MonoBehaviour
 | **Android** | ✅ 已发布 | 编辑器内置预构建 Runtime 载荷（支持 `ExportProject` 与直出 APK / AAB，CoreCLR & NativeAOT）及 `--build-and-run`（Vulkan）；macOS 宿主打包 APK 链路已实现（待 Mac 真机验证） |
 | **微信 / 抖音小游戏** | ✅ 已验收 | 完成 M1–M8 架构升级与微信/抖音开发者工具录屏验收：支持 WebGL2 光照与实例合批、软键盘/本地存档、四层 AssetBundle 分包、CDN 并发限流重试、LRU 磁盘缓存、ASTC/ETC2 纹理协商与 Tier 1/Tier 2 快游戏 RPK 扩展 |
 | **鸿蒙 HarmonyOS** | 🔧 进行中 | Vulkan RHI 基线、NAPI 宿主、Hvigor 工程生成、HAP/APP 打包；.NET 11 NativeAOT 管线已升级，兼容性验收进行中 |
-| **iOS** | 🔧 进行中 | 构建管线骨架就绪；等待 Metal 后端 |
-| **WASM（独立）** | ⬜ 规划中 | 依赖 WebGPU 后端 |
+| **iOS** | 🔧 进行中 | Metal 后端已落地，模拟器链路已通；签名 IPA 与真机生命周期矩阵待 Mac 实机验证 |
+| **WASM（独立）** | 🔧 进行中 | WebGPU 后端已落地；浏览器 WASM 播放器由 Web 构建管线产出 |
 
 在桌面构建配置中，**图形后端** 同时适用于 CoreCLR 和 NativeAOT。Windows 可选 Vulkan、Direct3D 12、Direct3D 11 以及兼容回退组合（Vulkan + D3D11、D3D12 + D3D11），
 Linux 使用 Vulkan，macOS 可选 Metal 或 Vulkan。选择 **自动检测** 时，macOS 在有 Metal 编译器的情况下
@@ -204,13 +204,21 @@ NuGet 依赖来自 nuget.org，配套库以源码形式内置 `ThirdParty/`。
 
 | 领域 | 下一步 |
 |---|---|
-| **渲染** | Metal 后端（解锁 iOS）、SRP batcher、GLES3 移动端调优、自适应性能、FSR 超分 |
-| **平台** | 鸿蒙兼容性验收与 Beta、更多厂商快游戏真机验收、iOS 导出、独立 WASM |
-| **玩法** | 动画绑定 / 运行时 IK、行为树 |
-| **网络** | 多人运行时（`NetworkManager` / `NetworkBehaviour`、可插拔传输层）—— 设计阶段 |
-| **数据** | Addressables 风格的编址加载（分组与远程 CDN） |
-| **工具** | Presets、快速搜索、Grid & Snap、Project Auditor、Recorder、可视化脚本、编辑器内版本控制 |
-| **性能** | 面向数据并行的 Job 系统、ECS 评估、NativeAOT + 内建函数作为 Burst 等价物 |
+| **渲&nbsp;染** | Metal 播放器（macOS / iOS 真机矩阵）、动态分辨率与热适配、FSR 超分着色器、GLES3 移动端调优；AAA 级实时渲染见下表 |
+| **平&nbsp;台** | 鸿蒙 Beta 验收、更多厂商快游戏（OPPO / vivo / 小米 / 华为 / 荣耀）真机验收、iOS 签名安装与真机生命周期矩阵（待 Mac 实机验证） |
+| **玩&nbsp;法** | 已上线运行时 IK / 重定向、AvatarMask、行为树与可视化脚本（NodePlay 包）；下一步：GPU 实例化群体动画 |
+| **网&nbsp;络** | 多人运行时（`NetworkManager` / `NetworkBehaviour`、可插拔传输层）—— 设计阶段 |
+| **数&nbsp;据** | 编址内容加载（目录 / 地址解析）—— 设计阶段；分组收集与远程 CDN 下载已上线 |
+| **工&nbsp;具** | Project Auditor、Recorder、编辑器内版本控制（暂存 / 提交 / 差异视图） |
+| **性&nbsp;能** | ECS 评估、NativeAOT + 内建函数作为 Burst 等价物；面向数据并行的 Job 系统已上线 |
+
+### 🔜 AAA 级实时渲染 —— 对标虚幻引擎 Nanite / Lumen
+
+| | Virtual Geometry（对标 Nanite） | 实时全局光照（对标 Lumen） |
+|---|---|---|
+| **已有** | 导入期聚类 + 自动渐进 LOD（免手工 LOD 链）、按视图 / 实例的屏幕空间误差选择、GPU 计算剔除 + 间接绘制（全后端 CPU 回退）、粗簇阴影 | 免烘焙动态 GI（SSGI + 探针体，六个后端）、硬件光追（阴影 / AO / 反射 / RTGI / 路径追踪，计算回退） |
+| **即&nbsp;将&nbsp;支&nbsp;持** | Metal 上的 GPU 驱动渲染路径 | 世界空间辐射率缓存（SurfaceCache GI 收尾） |
+| **规&nbsp;划&nbsp;中** | 多绘制间接、按簇分块流送、蒙皮网格虚拟化、Hi-Z 遮挡剔除 | 多 bounce GI、半透明受光 |
 
 明确不做：XR/AR/VR、云游戏服务、遗留废弃技术栈。
 
@@ -220,6 +228,14 @@ NuGet 依赖来自 nuget.org，配套库以源码形式内置 `ThirdParty/`。
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。改代码前，请先读 `skills/` 下对应领域的技能指南
 （LINQ / 热路径 / 渲染 / 性能验证）。**没有 benchmark 证据与配套测试，不允许放宽分析器规则或扩大
 允许清单。**
+
+## 💖 赞助
+
+由于引擎是个人业余为爱发电的产物，需要更多的高模 Tokens 来完善引擎；如有兴趣，可以赠送 Tokens 费，感谢慷慨相助。
+
+| 支付宝 | 微信支付 |
+|:-:|:-:|
+| <img src="docs/readme/donate-alipay.jpg" width="250" alt="支付宝收款码" /> | <img src="docs/readme/donate-wechat.jpg" width="250" alt="微信支付收款码" /> |
 
 ## 🙏 致谢
 
