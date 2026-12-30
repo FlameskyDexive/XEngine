@@ -91,7 +91,11 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     private static readonly string? _captureDir = Environment.GetEnvironmentVariable("XENGINE_PLAY_CAPTURE_DIR");
     private static readonly System.Diagnostics.Stopwatch? _playCapture = _captureDir != null ? System.Diagnostics.Stopwatch.StartNew() : null;
     private static long _lastCaptureMs;
-    internal static bool CaptureRequested => _captureDir != null;
+    internal const int CaptureWidth = 1280;
+    internal const int CaptureHeight = 720;
+    internal static int CapturePanelHeight => CaptureHeight + (int)MathF.Ceiling(ToolbarHeight);
+    private static bool IsPanelCapture => Program.PanelScreenshotType == typeof(GameViewPanel).FullName;
+    internal static bool CaptureRequested => _captureDir != null || IsPanelCapture;
 
     /// <summary>Frozen final image of the Frame Debugger's capture frame — restored into
     /// <see cref="_rt"/> every replay frame so this view keeps the finished picture while
@@ -758,6 +762,11 @@ public partial class GameViewPanel : DockPanel, IScriptReloadCleanup
     private (int width, int height) ResolveGameRenderSize(float panelWidth, float panelHeight, float backingScale = 1f)
     {
         var (_, targetW, targetH) = CurrentResolution;
+        // The CLI captures at a fixed offscreen size. Warm its camera at the
+        // same pixel density, independent of the restored dock and monitor DPI.
+        // Keep explicit fixed resolutions and simulator sizes intact.
+        if (IsPanelCapture && GameViewViewportNavigation.IsAspectBasedResolution(targetW, targetH))
+            return ResolveGameRenderSize(CaptureWidth, CaptureHeight, targetW, targetH, 1f, false);
         backingScale = float.IsFinite(backingScale) ? MathF.Max(0.01f, backingScale) : 1f;
         bool lowResolutionAspectRatios = _viewMode == GameViewMode.Game
             && GameViewViewportNavigation.UsesLowResolutionAspectRatios(
