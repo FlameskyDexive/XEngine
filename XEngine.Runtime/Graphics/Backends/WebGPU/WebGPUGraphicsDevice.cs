@@ -485,6 +485,42 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         _capabilities = QueryCapabilities();
     }
 
+    private static long AdapterLocalMemory(uint vendorId, uint deviceId)
+    {
+#if XENGINE_WEBGPU_DXGI
+        // Browser WebGPU intentionally exposes no VRAM. On Windows match the
+        // actual native adapter, including when the D3D renderers are stripped.
+        if (!OperatingSystem.IsWindows() || vendorId == 0 || deviceId == 0) return 0;
+        try
+        {
+            if (Vortice.DXGI.DXGI.CreateDXGIFactory1(out Vortice.DXGI.IDXGIFactory1? factory).Failure || factory == null)
+                return 0;
+            using (factory)
+            {
+                long capacity = 0;
+                for (uint i = 0; factory.EnumAdapters1(i, out Vortice.DXGI.IDXGIAdapter1? adapter).Success && adapter != null; i++)
+                {
+                    using (adapter)
+                    {
+                        var desc = adapter.Description1;
+                        if (desc.VendorId != vendorId || desc.DeviceId != deviceId) continue;
+                        long bytes = (long)(nuint)desc.DedicatedVideoMemory;
+                        // Same PCI model with different VRAM sizes is ambiguous.
+                        if (capacity > 0 && bytes != capacity) return 0;
+                        capacity = bytes;
+                    }
+                }
+                return capacity;
+            }
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning($"WebGPU adapter memory query failed: {e.Message}");
+        }
+#endif
+        return 0;
+    }
+
     private GraphicsDeviceCapabilities QueryCapabilities()
     {
         WGPULimits limits = default;
@@ -519,6 +555,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         bool supportsCompute = limits.maxComputeInvocationsPerWorkgroup > 0;
         return new GraphicsDeviceCapabilities
         {
+            LocalMemoryBytes = AdapterLocalMemory(vendorId, deviceId),
             MaxTextureSize = (int)Math.Min(int.MaxValue, limits.maxTextureDimension2D),
             MaxCubeMapTextureSize = (int)Math.Min(int.MaxValue, limits.maxTextureDimension2D),
             MaxArrayTextureLayers = (int)Math.Min(int.MaxValue, limits.maxTextureArrayLayers),

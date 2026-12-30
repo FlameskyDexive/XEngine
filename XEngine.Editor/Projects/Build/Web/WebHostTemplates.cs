@@ -113,7 +113,8 @@ internal static class WebHostTemplates
             .withModuleConfig({ canvas })
             .withDiagnosticTracing(false)
             .withConfig({ environmentVariables: { DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1',
-              XENGINE_WEB_DEVICE_CLASS: deviceClass } })
+              XENGINE_WEB_DEVICE_CLASS: deviceClass,
+              XENGINE_WEB_MEMORY_MIB: String(Math.max(0, Math.trunc((navigator.deviceMemory || 0) * 1024))) } })
             .create();
 
           await runMain();

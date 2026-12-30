@@ -1344,7 +1344,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             : camera;
         _rtHandles = ResolveRtHandles(rtOwnerCamera);
         ActiveRendererKind = RendererKind;
-        VirtualGeometrySystem.FrameTick(); // budget/LRU maintenance for virtual geometry residency
+        rtOwnerCamera.BeginWorldFrame();
+        VirtualGeometrySystem.FrameTick(rtOwnerCamera.ActiveWorldBudget?.Current.GeometryBytes ?? long.MaxValue);
         _frameContext.Camera = camera;
         _frameContext.RenderingData = data;
         _renderer.Clear();
@@ -1513,7 +1514,8 @@ internal sealed class StandardRenderPipeline : RenderPipeline
         ctx.RequiredFeatures = _requiredFeatures | MapPassInputs(_renderer.RequestedInputs);
 
         float previousScale = camera.RenderScale;
-        float scale = GetEffectiveRenderScale(camera);
+        Camera scaleOwner = data.StackShareColor && data.StackBaseCamera != null ? data.StackBaseCamera : camera;
+        float scale = GetEffectiveRenderScale(camera) * scaleOwner.WorldRenderScale;
         ctx.IsHdr = camera.HDR || (Asset != null && Asset.Hdr);
         ctx.UseSrgbLdrTarget = !ctx.IsHdr && QualitySettings.ColorSpace == ColorSpace.Linear &&
             StandardAdditionalCameraData.Find(camera)?.UseSrgbLdrTarget == true;

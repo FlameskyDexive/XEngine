@@ -1,0 +1,100 @@
+#!/usr/bin/env dotnet
+#:project ../XEngine.Runtime/XEngine.Runtime.csproj
+#:property AssemblyName=XEngine.Runtime.Test
+#:property PublishAot=false
+
+// dotnet run --file Tools/validate_world_budget.cs [-- WebGPU|Vulkan]
+using XEngine.Runtime;
+using XEngine.Runtime.Rendering;
+using XEngine.Runtime.Rendering.RayTracing;
+using XEngine.Runtime.Resources;
+using XEngine.Runtime.RHI;
+using XEngine.Vector;
+
+static void Check(bool condition, string message)
+{
+    if (!condition) throw new InvalidOperationException(message);
+}
+
+static void Sample(WorldRenderGovernor governor, double ms, int count, int side = 1080)
+{
+    for (int i = 0; i < count; i++) governor.Observe(ms, side);
+}
+
+const long MiB = 1024L * 1024L;
+var desktop = new WorldDeviceProfile(false, false, true, true, 16384, 16384 * MiB, 32768 * MiB);
+var browser = desktop with { IsBrowser = true, LocalMemoryBytes = 0, SystemMemoryBytes = 0 };
+var phone = browser with { IsHandheld = true, MaxTextureSize = 8192, SystemMemoryBytes = 6144 * MiB };
+var limited = phone with { SystemMemoryBytes = 1024 * MiB, MaxTextureSize = 4096, SupportsCompute = false };
+foreach (var profile in new[] { desktop, browser, browser with { SystemMemoryBytes = 2048 * MiB } })
+{
+    var governor = new WorldRenderGovernor(profile);
+    var before = governor.Current;
+    Sample(governor, 38, 550);
+    var now = governor.Current;
+    Check(now.RenderScale == 1 && now.PixelErrorScale == 1 && now.MaxGiUpdates == int.MaxValue, "Desktop downgrade");
+    Check(now.UploadBytesPerFrame < before.UploadBytesPerFrame && now.ConcurrentReads < before.ConcurrentReads, "No IO pacing");
+    Check(now.GeometryBytes == before.GeometryBytes && now.TextureBytes == before.TextureBytes, "Frame spike evicted assets");
+}
+var high = WorldRenderBudget.Resolve(desktop);
+var low = WorldRenderBudget.Resolve(limited);
+var smallGpu = WorldRenderBudget.Resolve(desktop with { LocalMemoryBytes = 1024 * MiB });
+Check(low.GeometryBytes < high.GeometryBytes && low.TextureBytes < high.TextureBytes &&
+    smallGpu.GeometryBytes + smallGpu.TextureBytes <= 1024 * MiB / 5, "Device limits missing");
+Check(low.MaxGiQuality == GiQuality.Low && low.ConcurrentReads <= 2, "Small device budget");
+var g = new WorldRenderGovernor(phone);
+Sample(g, 16.67, 300);
+Sample(g, 86, 1);
+Sample(g, 16.67, 280);
+Sample(g, 1100, 1);
+Sample(g, double.NaN, 1);
+Check(g.Current.Pressure == 0, "A single stall lowered quality");
+Sample(g, 29, 540);
+Check(g.Current.RenderScale == .625f && g.Current.MaxGiUpdates < 24, "Overload failed to settle");
+Sample(g, 16.67, 500);
+Check(g.Current.RenderScale == .625f, "Recovery hysteresis failed");
+Sample(g, 16.67, 2400);
+Check(g.Current.RenderScale == 1, "Full resolution failed to recover");
+Sample(g, 26, 1200, 720);
+Check(g.Current.RenderScale == .75f, "Dropped below the handheld resolution floor");
+g.Observe(20, 512);
+Check(g.Current.RenderScale == 1, "Window resize left the short side below the floor");
+var frozen = new WorldRenderGovernor(phone) { AutomaticFrameSampling = false };
+for (int i = 0; i < 500; i++) frozen.BeginFrame(i, 40, 1080);
+Check(frozen.Current.Pressure == 0, "Offline capture caused a quality drop");
+frozen.AutomaticFrameSampling = true;
+for (int i = 500; i < 900; i++) frozen.BeginFrame(500, 40, 1080);
+Check(frozen.Current.Pressure == 0, "Repeated view was counted many times");
+
+var lighting = SurfaceCacheSettings.FromScene(new Scene.GiParams
+{
+    Enable = true, Method = GiMethod.SurfaceCache, Quality = GiQuality.Ultra, CacheUpdatesPerFrame = 80
+});
+var initial = WorldRenderBudget.Resolve(phone).Limit(in lighting);
+var slower = WorldRenderBudget.Resolve(phone, 3, 1080).Limit(in lighting);
+using var rays = new SurfaceCacheRayScene();
+using var cache = new SurfaceCacheGiContext(in initial, rays);
+cache.BeginFrame(Float3.Zero, Float3.UnitZ);
+var key = new SurfaceCachePatchKey(1, 0, 0, 0, Float3.UnitY);
+cache.RequestPatch(key, Float3.Zero, Float3.UnitY, out _).Confidence = .8f;
+cache.Reconfigure(in slower);
+Check(slower.UpdatesPerFrame < initial.UpdatesPerFrame && cache.Patches.TryGet(key, out var kept)
+    && kept.Confidence == .8f, "Changing the update budget lost warm GI");
+Console.WriteLine("PASS desktop fidelity, adaptive IO, device limits, frame windows, recovery, freeze and warm GI");
+
+if (args.Length == 0) return;
+GraphicsBackendSelection.Preferred = Enum.Parse<GraphicsBackend>(args[0], true);
+Graphics.Initialize(debug: true);
+try
+{
+    var actual = WorldDeviceProfile.Detect();
+    var budget = WorldRenderBudget.Resolve(actual);
+    Console.WriteLine($"{Graphics.BackendDevice?.Capabilities.BackendName} GPU={actual.LocalMemoryBytes / MiB} MiB RAM={actual.SystemMemoryBytes / MiB} MiB " +
+        $"geometry={budget.GeometryBytes / MiB} MiB textures={budget.TextureBytes / MiB} MiB staging={budget.StagingBytes / MiB} MiB " +
+        $"scale={budget.RenderScale} error={budget.PixelErrorScale}");
+    Check(actual.MaxTextureSize > 0 && actual.SupportsCompute, "RHI device information unavailable");
+}
+finally
+{
+    Graphics.Dispose();
+}

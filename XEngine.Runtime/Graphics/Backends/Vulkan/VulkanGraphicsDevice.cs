@@ -4331,8 +4331,19 @@ public sealed unsafe class VulkanGraphicsDevice : IGraphicsDevice, IPipelineWarm
                 anisotropy),
             DeviceExtensions = extensions,
         };
+        // Use one device-local heap as a bound. Multiple heaps can alias the
+        // same physical memory through different mappings, particularly on UMA.
+        _vk.GetPhysicalDeviceMemoryProperties(_physicalDevice, out PhysicalDeviceMemoryProperties memory);
+        ulong localMemory = 0;
+        for (int i = 0; i < memory.MemoryHeapCount; i++)
+        {
+            var heap = memory.MemoryHeaps[i];
+            if ((heap.Flags & MemoryHeapFlags.DeviceLocalBit) != 0)
+                localMemory = Math.Max(localMemory, heap.Size);
+        }
         _capabilities = new GraphicsDeviceCapabilities
         {
+            LocalMemoryBytes = (long)Math.Min(localMemory, (ulong)long.MaxValue),
             MaxTextureSize = (int)props.Limits.MaxImageDimension2D,
             MaxCubeMapTextureSize = (int)props.Limits.MaxImageDimensionCube,
             MaxArrayTextureLayers = (int)props.Limits.MaxImageArrayLayers,

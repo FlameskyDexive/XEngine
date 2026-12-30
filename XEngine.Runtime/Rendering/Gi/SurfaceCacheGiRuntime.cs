@@ -125,7 +125,8 @@ public sealed class SurfaceCacheGiContext : IDisposable
         bool invalidate = settings.CacheSize != Settings.CacheSize
             || settings.CascadeCount != Settings.CascadeCount
             || settings.Quality != Settings.Quality
-            || settings.UpdatesPerFrame != Settings.UpdatesPerFrame
+            // A changed work quota affects how quickly we update, never the validity
+            // of already traced patches. Keep the history during frame-pressure changes.
             || settings.TraceMode != Settings.TraceMode
             || settings.MultiBounce != Settings.MultiBounce;
         if (settings.CacheCapacity != Settings.CacheCapacity)
@@ -530,6 +531,8 @@ public static class SurfaceCacheGiRuntime
         SurfaceCacheSettings settings = SurfaceCacheSettings.FromSceneAndVolume(
             in scene.Gi,
             VolumeManager.Instance.Get<GlobalIlluminationVolumeComponent>());
+        if (settings.Enabled)
+            settings = camera.WorldBudget.Current.Limit(in settings);
         if (!settings.Enabled)
         {
             Reset(camera);

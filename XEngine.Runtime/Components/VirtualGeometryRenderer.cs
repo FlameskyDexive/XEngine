@@ -93,6 +93,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
     private float _selProj00;
     private float _selProj33;
     private float _selThreshold;
+    private float _viewErrorScale = 1f;
     private ulong _selTransformVersion = ulong.MaxValue;
     private bool _hasSelection;
 
@@ -329,6 +330,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
 
     public override void OnRenderCollect(Camera camera, List<IRenderable> renderables, List<IRenderableLight> lights)
     {
+        _viewErrorScale = camera.WorldBudget.Current.PixelErrorScale;
         if (!ResolveData() || !EnsureGpuResources()) return;
         if (Materials.Count == 0) return;
 
@@ -425,5 +427,5 @@ public class VirtualGeometryRenderer : MonoBehaviour
 
     /// <summary>Threshold for this pass: shadow passes relax by <see cref="ShadowPixelErrorScale"/>.</summary>
     internal float ThresholdFor(string? tagValue)
-        => PixelError * (tagValue == "ShadowCaster" ? ShadowPixelErrorScale : 1f);
+        => PixelError * _viewErrorScale * (tagValue == "ShadowCaster" ? ShadowPixelErrorScale : 1f);
 }

@@ -53,6 +53,8 @@
     <DefineConstants Condition="'$(XEngineIncludeD3D11)' == 'true'">$(DefineConstants);XENGINE_BACKEND_D3D11</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeOpenGL)' == 'true'">$(DefineConstants);XENGINE_BACKEND_OPENGL</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeMetal)' == 'true'">$(DefineConstants);XENGINE_BACKEND_METAL</DefineConstants>
+    <XEngineWebGpuDxgi Condition="'$(XEngineIncludeWebGPU)' == 'true' AND ($(RuntimeIdentifier.StartsWith('win-')) OR ('$(RuntimeIdentifier)' == '' AND '$(OS)' == 'Windows_NT' AND '$(IsBrowserTarget)' != 'true' AND '$(IsAndroidTarget)' != 'true' AND '$(IsIosTarget)' != 'true' AND '$(IsHarmonyOSTarget)' != 'true'))">true</XEngineWebGpuDxgi>
+    <DefineConstants Condition="'$(XEngineWebGpuDxgi)' == 'true'">$(DefineConstants);XENGINE_WEBGPU_DXGI</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeWebGPU)' == 'true'">$(DefineConstants);XENGINE_BACKEND_WEBGPU</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeWebGL2)' == 'true'">$(DefineConstants);XENGINE_BACKEND_WEBGL2</DefineConstants>
     <DefineConstants Condition="'$(XEngineIncludeRuntimeShaderCompilers)' != 'true'">$(DefineConstants);XENGINE_OFFLINE_SHADERS_ONLY</DefineConstants>
@@ -164,7 +166,7 @@
     <!-- (3) D3D12 / D3D11 backends (Windows only). -->
     <PackageReference Include="Vortice.Direct3D12" Version="3.6.2" Condition="'$(XEngineIncludeD3D12)' == 'true'" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.6.2" Condition="'$(XEngineIncludeD3D11)' == 'true'" />
-    <PackageReference Include="Vortice.DXGI" Version="3.6.2" Condition="'$(XEngineIncludeD3D12)' == 'true' OR '$(XEngineIncludeD3D11)' == 'true'" />
+    <PackageReference Include="Vortice.DXGI" Version="3.6.2" Condition="'$(XEngineIncludeD3D12)' == 'true' OR '$(XEngineIncludeD3D11)' == 'true' OR '$(XEngineWebGpuDxgi)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(XEngineIncludeVideo)' != 'true'">

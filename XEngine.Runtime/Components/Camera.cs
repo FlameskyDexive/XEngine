@@ -178,6 +178,27 @@ public partial class Camera : MonoBehaviour
     public bool HDR = false;
     public float RenderScale = 1.0f;
 
+    [SerializeIgnore] internal WorldRenderGovernor? ActiveWorldBudget;
+
+    /// <summary>Created on first use by virtual geometry, Surface Cache GI, or a custom
+    /// world renderer. Set explicitly to supply platform-specific memory limits.</summary>
+    public WorldRenderGovernor WorldBudget
+    {
+        get => ActiveWorldBudget ??= new WorldRenderGovernor(WorldDeviceProfile.Detect());
+        set => ActiveWorldBudget = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    /// <summary>The runtime multiplier leaves the authored RenderScale untouched.</summary>
+    public float WorldRenderScale => ActiveWorldBudget?.Current.RenderScale ?? 1f;
+
+    internal void BeginWorldFrame()
+    {
+        if (ActiveWorldBudget == null && RenderScene?.Gi is { Enable: true, Method: GiMethod.SurfaceCache })
+            _ = WorldBudget;
+        ActiveWorldBudget?.BeginFrame(Time.FrameCount, Time.UnscaledDeltaTime * 1000.0,
+            (int)(Math.Min(PixelRectWidth, PixelRectHeight) * Math.Clamp(RenderScale, .1f, 2f)));
+    }
+
     public bool IsOrthographic => ProjectionMode == ProjectionType.Orthographic;
 
     // Imported source-camera aspects survive prefab serialization while staying out of the

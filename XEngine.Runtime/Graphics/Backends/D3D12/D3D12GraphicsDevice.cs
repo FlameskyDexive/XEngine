@@ -2639,12 +2639,14 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
         string rawAdapterName = "Unknown";
         uint vendorId = 0;
         uint deviceId = 0;
+        long localMemory = 0;
         bool isSoftware = false;
         if (_adapter != null)
         {
             try
             {
                 AdapterDescription1 desc = _adapter.Description1;
+                localMemory = (long)(nuint)desc.DedicatedVideoMemory;
                 if (!string.IsNullOrWhiteSpace(desc.Description))
                     rawAdapterName = desc.Description.TrimEnd('\0', ' ');
                 vendorId = unchecked((uint)desc.VendorId);
@@ -2659,6 +2661,7 @@ public sealed partial class D3D12GraphicsDevice : IGraphicsDevice, IPipelineWarm
 
         _capabilities = new GraphicsDeviceCapabilities
         {
+            LocalMemoryBytes = localMemory,
             SupportedColorSampleCounts = SampleCountMask(colorSamples),
             SupportedDepthSampleCounts = SampleCountMask(depthSamples),
             MaxTextureSize = 16384,

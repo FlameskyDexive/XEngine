@@ -1,0 +1,181 @@
+// This file is part of the XEngine Game Engine
+// Licensed under the MIT License. See the LICENSE file in the project root for details.
+
+using System;
+
+using XEngine.Runtime.RHI;
+
+namespace XEngine.Runtime.Rendering;
+
+/// <summary>One snapshot at device creation. Zero denotes an unknown memory capacity.
+/// SystemMemoryBytes is the process limit seen by the runtime or a coarse browser hint.</summary>
+public readonly record struct WorldDeviceProfile(
+    bool IsHandheld, bool IsBrowser, bool SupportsCompute, bool SupportsFloatTargets,
+    int MaxTextureSize, long LocalMemoryBytes, long SystemMemoryBytes)
+{
+    public static WorldDeviceProfile Detect(bool? handheld = null)
+    {
+        var device = Graphics.BackendDevice;
+        bool web = OperatingSystem.IsBrowser();
+        bool portable = web
+            ? Environment.GetEnvironmentVariable("XENGINE_WEB_DEVICE_CLASS") != "desktop"
+            : OperatingSystem.IsAndroid() || OperatingSystem.IsIOS() || OperatingSystem.IsTvOS();
+#if XENGINE_HARMONYOS
+        portable = true;
+#endif
+        long memory = 0;
+        if (web)
+        {
+            if (int.TryParse(Environment.GetEnvironmentVariable("XENGINE_WEB_MEMORY_MIB"), out int hint)
+                && hint > 0 && hint <= 1048576)
+                memory = (long)hint << 20;
+        }
+        else
+        {
+            try { memory = Math.Max(0L, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes); }
+            catch (PlatformNotSupportedException) { }
+        }
+        return FromCapabilities(device?.Capabilities, handheld ?? portable, web, memory);
+    }
+
+    public static WorldDeviceProfile FromCapabilities(GraphicsDeviceCapabilities? caps, bool handheld,
+        bool browser, long systemMemoryBytes)
+        => new(handheld, browser, caps?.SupportsCompute == true, caps?.SupportsFloatColorTargets == true,
+            caps?.MaxTextureSize ?? 0, Math.Max(0, caps?.LocalMemoryBytes ?? 0), Math.Max(0, systemMemoryBytes));
+}
+
+/// <summary>Limits shared by all consumers of one camera. Budgets cover streamed detail,
+/// excluding mandatory coarse fallbacks, render targets and the rest of the game.</summary>
+public readonly record struct WorldRenderBudget(
+    long GeometryBytes, long TextureBytes, long StagingBytes, int UploadBytesPerFrame,
+    int ConcurrentReads, int MaxGiUpdates, GiQuality MaxGiQuality,
+    float RenderScale, float PixelErrorScale, int Pressure)
+{
+    private const int MiB = 1024 * 1024;
+
+    public static WorldRenderBudget Resolve(in WorldDeviceProfile device, int pressure = 0, int shortSide = 0)
+    {
+        bool mobile = device.IsHandheld;
+        bool web = device.IsBrowser;
+        pressure = Math.Clamp(pressure, 0, 3);
+        long gpuMiB = device.LocalMemoryBytes / MiB;
+        long systemMiB = device.SystemMemoryBytes / MiB;
+        bool limited = !device.SupportsCompute || !device.SupportsFloatTargets
+            || device.MaxTextureSize is > 0 and <= 4096 || systemMiB is > 0 and < 4096
+            || gpuMiB is > 0 and < 1024;
+
+        // Never add GPU and system memory. UMA drivers can report the same bytes twice.
+        long poolMiB = mobile ? (limited ? 96 : 320) : (web ? 768 : 2048);
+        if (gpuMiB > 0) poolMiB = Math.Min(poolMiB, gpuMiB / 5);
+        if (systemMiB > 0) poolMiB = Math.Min(poolMiB, systemMiB / (mobile ? 16 : 8));
+        if (web && mobile) poolMiB = Math.Min(poolMiB, 160);
+        poolMiB = Math.Max(16, poolMiB);
+        long geometryMiB = poolMiB * 2 / 5;
+        int stagingMiB = (int)Math.Clamp(poolMiB / 4, 4, mobile ? 24 : web ? 64 : 256);
+        int maxReads = mobile ? (limited ? 2 : 4) : (web ? 6 : 8);
+        int uploadMiB = Math.Min(stagingMiB, mobile ? (limited ? 2 : 4) : web ? 8 : 16);
+
+        // On desktop a slow frame may pace future reads and uploads, never lower image quality.
+        int scaleSteps = mobile ? pressure : 0;
+        while (scaleSteps > 0 && (8 - scaleSteps) * (long)shortSide < 540 * 8)
+            scaleSteps--;
+        int updates = mobile ? Math.Max(6, (limited ? 16 : 32) >> Math.Min(pressure, 2)) : int.MaxValue;
+        return new WorldRenderBudget(
+            geometryMiB * MiB, (poolMiB - geometryMiB) * MiB, stagingMiB * MiB,
+            Math.Max(1, uploadMiB >> Math.Min(pressure, 2)) * MiB, Math.Max(1, maxReads - pressure),
+            updates, mobile ? (limited ? GiQuality.Low : GiQuality.High) : GiQuality.Custom,
+            1f - scaleSteps * .125f, mobile ? 1f + pressure * .25f : 1f, pressure);
+    }
+
+    internal SurfaceCacheSettings Limit(in SurfaceCacheSettings settings)
+    {
+        if (!settings.Enabled || MaxGiUpdates == int.MaxValue) return settings;
+        return new SurfaceCacheSettings(settings.Enabled, settings.TraceMode,
+            settings.Quality > MaxGiQuality ? MaxGiQuality : settings.Quality,
+            settings.Intensity, settings.CacheSize, settings.CascadeCount, settings.CacheCapacity,
+            Math.Min(settings.UpdatesPerFrame, MaxGiUpdates), settings.MultiBounce);
+    }
+}
+
+/// <summary>Two-second frame windows filter isolated hitches. An increase in quality
+/// requires five good windows following a cooldown. Sampling is once per camera frame.</summary>
+public sealed class WorldRenderGovernor
+{
+    private double _elapsed;
+    private int _count, _slow, _stable, _pressure, _hold;
+    private long _lastFrame = -1;
+    private double _warmup;
+    private int _shortSide;
+
+    public WorldDeviceProfile Device { get; }
+    public WorldRenderBudget Current { get; private set; }
+    /// <summary>Disable during deterministic captures and when supplying Observe manually.</summary>
+    public bool AutomaticFrameSampling { get; set; } = true;
+
+    public WorldRenderGovernor(WorldDeviceProfile device)
+    {
+        Device = device;
+        Current = WorldRenderBudget.Resolve(in device);
+    }
+
+    internal void BeginFrame(long frame, double milliseconds, int shortSide)
+    {
+        if (frame == _lastFrame) return;
+        _lastFrame = frame;
+        if (!AutomaticFrameSampling) return;
+        if (_warmup < 4000)
+        {
+            if (milliseconds is > 0 and <= 250) _warmup += milliseconds;
+            return;
+        }
+        Observe(milliseconds, shortSide);
+    }
+
+    public bool Observe(double milliseconds, int nativeShortSide)
+    {
+        if (!(milliseconds > 0 && milliseconds <= 250) || nativeShortSide <= 0)
+        {
+            _elapsed = _count = _slow = _stable = 0;
+            return false;
+        }
+
+        if (nativeShortSide != _shortSide)
+        {
+            _shortSide = nativeShortSide;
+            if (Current.RenderScale < 1f && Current.RenderScale * nativeShortSide < 540)
+            {
+                _elapsed = _count = _slow = _stable = 0;
+                _hold = 1;
+                Current = WorldRenderBudget.Resolve(Device, _pressure, nativeShortSide);
+                return true;
+            }
+        }
+
+        _elapsed += milliseconds;
+        _count++;
+        if (milliseconds > 19) _slow++;
+        if (_elapsed < 2000) return false;
+        double mean = _elapsed / _count;
+        bool constrained = mean > 19.25 && _slow * 5 > _count;
+        bool spare = mean < 17.4 && _slow * 12 < _count;
+        _elapsed = _count = _slow = 0;
+        if (_hold > 0) { _hold--; return false; }
+
+        int prior = _pressure;
+        if (constrained)
+        {
+            _stable = 0;
+            _pressure = Math.Min(3, _pressure + 1);
+        }
+        else
+        {
+            _stable = spare && _pressure > 0 ? _stable + 1 : 0;
+            if (_stable >= 5) _pressure--;
+        }
+        if (_pressure == prior) return false;
+        _hold = 1;
+        _stable = 0;
+        Current = WorldRenderBudget.Resolve(Device, _pressure, nativeShortSide);
+        return true;
+    }
+}

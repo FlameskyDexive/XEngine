@@ -1477,11 +1477,13 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
         string rawAdapterName = _isWarp ? "WARP" : "Direct3D 11";
         uint vendorId = 0;
         uint deviceId = 0;
+        long localMemory = 0;
         if (_adapter != null)
         {
             try
             {
                 AdapterDescription1 ad = _adapter.Description1;
+                localMemory = (long)(nuint)ad.DedicatedVideoMemory;
                 string desc = ad.Description.TrimEnd('\0').Trim();
                 if (!string.IsNullOrEmpty(desc))
                     rawAdapterName = desc;
@@ -1495,6 +1497,7 @@ public sealed unsafe class D3D11GraphicsDevice : IGraphicsDevice, IPresentationS
 
         _capabilities = new GraphicsDeviceCapabilities
         {
+            LocalMemoryBytes = localMemory,
             BackendName = adapterName,
             MaxTextureSize = 16384,
             MaxCubeMapTextureSize = 16384,

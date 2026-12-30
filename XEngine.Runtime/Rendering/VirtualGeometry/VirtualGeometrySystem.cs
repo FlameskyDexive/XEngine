@@ -215,8 +215,11 @@ public static class VirtualGeometrySystem
     }
 
     /// <summary>Per-frame maintenance: updates usage frames and evicts idle entries over budget.</summary>
-    public static void FrameTick()
+    public static void FrameTick() => FrameTick(long.MaxValue);
+
+    internal static void FrameTick(long geometryBytes)
     {
+        long budget = Math.Min(BudgetBytes, geometryBytes);
         List<Entry>? evict = null;
         long residentBytes;
         lock (_gate)
@@ -226,8 +229,8 @@ public static class VirtualGeometrySystem
             foreach (var kv in _entries)
                 residentBytes += kv.Value.Resources.SizeBytes;
 
-            if (residentBytes > BudgetBytes)
-                evict = SelectEvictionsLocked(_frameCounter);
+            if (residentBytes > budget)
+                evict = SelectEvictionsLocked(_frameCounter, budget);
         }
 
         RenderStats.SetVirtualGeometryResidentBytes(residentBytes);
@@ -264,9 +267,9 @@ public static class VirtualGeometrySystem
         return result;
     }
 
-    private static List<Entry>? SelectEvictionsLocked(long currentFrame)
+    private static List<Entry>? SelectEvictionsLocked(long currentFrame, long budget)
     {
-        var evictions = SelectEvictions(_entries, BudgetBytes - System.Threading.Interlocked.Read(ref _pagedBytes),
+        var evictions = SelectEvictions(_entries, budget - System.Threading.Interlocked.Read(ref _pagedBytes),
             currentFrame, IdleGraceFrames);
         if (evictions.Count == 0) return null;
 

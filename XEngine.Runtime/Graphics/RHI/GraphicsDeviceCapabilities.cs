@@ -36,6 +36,11 @@ public sealed class RayTracingCapabilities
 /// <summary>Device limits and feature flags queried after <see cref="IGraphicsDevice.Initialize"/>.</summary>
 public sealed class GraphicsDeviceCapabilities
 {
+    /// <summary>Capacity of the dedicated or largest device-local heap as reported by the driver.
+    /// Zero means unavailable. On unified-memory devices this can overlap system memory.
+    /// This is not a measurement of free video memory.</summary>
+    public long LocalMemoryBytes { get; init; }
+
     public int MaxTextureSize { get; init; } = 16384;
     public int MaxCubeMapTextureSize { get; init; } = 16384;
     public int MaxArrayTextureLayers { get; init; } = 2048;
