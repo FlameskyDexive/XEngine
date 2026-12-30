@@ -21,6 +21,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private readonly Dictionary<string, PackedUniform> _transientUniformBuffers = new(StringComparer.Ordinal);
     private readonly List<nint> _transientUniformGpu = new();
     private readonly Dictionary<string, GraphicsTexture> _materialTextures = new(StringComparer.Ordinal);
+    private readonly WebGPUTextureSnapshotCache _textureSnapshots = new();
+    private Dictionary<string, GraphicsTexture>? _recordedTextures;
     private bool _materialSnapshotPending;
     private readonly HashSet<string> _objectTextureNames = new(StringComparer.Ordinal);
     private PropertyState? _materialProperties;
@@ -73,6 +75,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         _objectTextureNames.Clear();
         _materialTextures.Clear();
         _materialSnapshotPending = false;
+        _recordedTextures = null;
         GraphicsBuffer? globalUniforms = GlobalUniforms.GetBuffer();
         if (globalUniforms is { Handle: not 0 })
             _uniformBuffers["GlobalUniforms"] = globalUniforms;
@@ -431,6 +434,13 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         _objectTextureNames.Clear();
         _materialTextures.Clear();
         ShaderBindingSlot[]? textureSlots = _currentShader?.Bytecode?.BindingLayout?.Textures;
+        _recordedTextures = _textureSnapshots.Resolve(_materialProperties, textureSlots);
+        if (_recordedTextures != null)
+        {
+            _materialSnapshotPending = false;
+            _textures.Clear();
+            return;
+        }
         MaterialUniformPacking.ApplyReflectedTextureBindings(_textures, _materialProperties, _materialShader, textureSlots);
         _materialSnapshotPending = _textures.Count != 0;
     }
@@ -442,7 +452,16 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     {
         get
         {
-            if (_materialSnapshotPending)
+            if (_recordedTextures != null)
+            {
+                foreach (var entry in _recordedTextures)
+                {
+                    _textures[entry.Key] = entry.Value;
+                    _materialTextures[entry.Key] = entry.Value;
+                }
+                _recordedTextures = null;
+            }
+            else if (_materialSnapshotPending)
             {
                 foreach (var entry in _textures)
                     _materialTextures[entry.Key] = entry.Value;
@@ -558,9 +577,10 @@ internal sealed unsafe partial class WebGPUCommandTranslator
 
     private bool TryGetBoundTexture(string name, out GraphicsTexture texture, bool allowFallback = true)
     {
-        if (_textures.TryGetValue(name, out texture) && texture.Handle != 0)
+        var textures = _recordedTextures ?? _textures;
+        if (textures.TryGetValue(name, out texture) && texture.Handle != 0)
             return true;
-        if (name == "_Lightmap" && _textures.TryGetValue("_MainTex", out texture) && texture.Handle != 0)
+        if (name == "_Lightmap" && textures.TryGetValue("_MainTex", out texture) && texture.Handle != 0)
             return true;
         if (PropertyState.s_globalTextures.TryGetValue(name, out Texture2D globalTexture)
             && globalTexture.IsValid() && globalTexture.Handle.Handle != 0)

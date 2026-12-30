@@ -82,6 +82,7 @@ internal static class WebAotProfileGenerator
         "XEngine.Runtime.Backends.WebGPU.WebGPUShaderLayoutResource",
         "XEngine.Runtime.Backends.WebGPU.WebGPUBindGroupLayouts",
         "XEngine.Runtime.Backends.WebGPU.WebGPUBindGroupCache",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUTextureSnapshotCache",
         // Referenced by every packed material and texture binding. Keep
         // descriptor accessors with the translator using those descriptors.
         "XEngine.Runtime.RHI.ShaderBindingLayout",

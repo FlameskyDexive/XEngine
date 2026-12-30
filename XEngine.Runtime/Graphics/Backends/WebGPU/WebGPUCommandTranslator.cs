@@ -596,6 +596,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         Rendering.MaterialUniformPacking.ClearTextureBindings(_textures);
                         Rendering.MaterialUniformPacking.ClearTextureBindings(_materialTextures);
                         _materialSnapshotPending = false;
+                        _recordedTextures = null;
                         break;
                     case CommandOpcode.ClearInstanceProperties:
                         ClearObjectTextureBindings();

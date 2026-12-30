@@ -98,6 +98,44 @@ try
 {
     var gpu = (WebGPUGraphicsDevice)Graphics.BackendDevice!;
     int version = gpu.ValidationVersion;
+    using (var a = new Texture2D(2, 2, false, TextureImageFormat.Color4b))
+    using (var b = new Texture2D(2, 2, false, TextureImageFormat.Color4b))
+    {
+        var cache = new WebGPUTextureSnapshotCache();
+        var slots = new[] { new ShaderBindingSlot(ShaderBindingKind.Texture, 0, "_A"),
+                            new ShaderBindingSlot(ShaderBindingKind.Texture, 1, "_B") };
+        var state = new PropertyState();
+        state.SetTexture("_A", a);
+        state.SetTexture("_B", b);
+        state.CaptureTextureHandles();
+        Check(cache.Resolve(state, slots) == null, "Mutable binding data cached");
+        state.AssignSnapshotId();
+        Check(cache.Resolve(state, [slots[1], new(ShaderBindingKind.Texture, 2, "_Lightmap")]) == null,
+            "Implicit lightmap fallback cached");
+        Check(cache.Resolve(state, [slots[0], new(ShaderBindingKind.Texture, 2, "_Global")]) == null,
+            "Late-bound name in snapshot");
+        var table = cache.Resolve(state, slots);
+        Check(table != null && ReferenceEquals(table["_A"], a.Handle) && ReferenceEquals(table["_B"], b.Handle),
+            "Recorded handles missing");
+        long memory = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1024; ++i)
+            Check(ReferenceEquals(table, cache.Resolve(state, slots)), "Lost snapshot hit");
+        Check(memory == GC.GetAllocatedBytesForCurrentThread(), "Allocating on a cache hit");
+        state.SetTexture("_A", b);
+        state.CaptureTextureHandles();
+        Check(ReferenceEquals(cache.Resolve(state, slots)?["_A"], b.Handle), "Stale handle");
+        for (int i = 0; i < 129; ++i)
+        {
+            var next = new PropertyState();
+            next.SetTexture("_A", a);
+            next.SetTexture("_B", a);
+            next.CaptureTextureHandles();
+            next.AssignSnapshotId();
+            Check(ReferenceEquals(cache.Resolve(next, slots)?["_B"], a.Handle), "Entry collision");
+        }
+        Check(ReferenceEquals(cache.Resolve(state, slots)?["_B"], b.Handle), "Snapshot collided with a newer entry");
+        Console.WriteLine("PASS immutable texture bindings, globals, changed handles, cache replacement and allocation-free hits");
+    }
     int views = 19;
     int bytes = 32 * 12 * sizeof(float);
     var patches = new GraphicsBuffer[views];
