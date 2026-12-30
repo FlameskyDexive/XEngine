@@ -447,7 +447,7 @@ internal static class WebAotProfileGenerator
         }
 
         // Vector types (Float4/Int4/Float3/Int3/Float2/Int2) generate ~2,400 HLSL swizzle
-        // property accessors (get_wzyx, set_zyx, etc.). Keep only .xy and .xyz getters.
+        // property accessors (get_WZYX, set_ZYX, etc.). Keep only .XY and .XYZ getters.
         if (tier == 0 &&
             (methodName.StartsWith("get_", StringComparison.Ordinal) ||
              methodName.StartsWith("set_", StringComparison.Ordinal)) &&
@@ -461,7 +461,9 @@ internal static class WebAotProfileGenerator
             ReadOnlySpan<char> suffix = methodName.AsSpan(4);
             if (suffix.Length >= 2 && suffix.Length <= 4 && IsSwizzleAxisSpan(suffix))
             {
-                bool keepCommon = methodName == "get_xy" || methodName == "get_xyz";
+                bool keepCommon = methodName.StartsWith("get_", StringComparison.Ordinal) &&
+                    (suffix.Equals("XY", StringComparison.OrdinalIgnoreCase) ||
+                     suffix.Equals("XYZ", StringComparison.OrdinalIgnoreCase));
                 if (!keepCommon)
                     return true;
             }
@@ -474,7 +476,7 @@ internal static class WebAotProfileGenerator
     {
         for (int i = 0; i < span.Length; i++)
         {
-            char c = span[i];
+            char c = char.ToLowerInvariant(span[i]);
             if (c is not ('x' or 'y' or 'z' or 'w' or 'r' or 'g' or 'b' or 'a'))
                 return false;
         }
