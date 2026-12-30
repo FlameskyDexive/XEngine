@@ -329,6 +329,18 @@ public static unsafe class Graphics
         Device!.Execute(cmd, wait: true);
     }
 
+    // Resource creation can require synchronous CPU validation without a GPU
+    // fence. The inline WebGPU translator validates attachments immediately,
+    // and writeTexture copies its source into the ordered device queue before
+    // returning. Keep the existing completion point on threaded backends.
+    internal static void SubmitResourceCommand(CommandBuffer cmd)
+    {
+        if (Device is { Backend: GraphicsBackend.WebGPU } and not RenderThreadGraphicsDevice)
+            Submit(cmd);
+        else
+            SubmitAndWait(cmd);
+    }
+
     internal static void BeginFrame()
     {
         Rendering.RenderStats.AdvanceFrameIndex();
@@ -727,7 +739,7 @@ public static unsafe class Graphics
                 using var strip = GetCommandBuffer("Texture.TexSubImage2D.Rows");
                 strip.EncodeUpdateTexture2D(texture, mip, x, checked(y + row), width, (uint)count,
                     span.Slice(row * rowBytes, count * rowBytes));
-                SubmitAndWait(strip);
+                SubmitResourceCommand(strip);
             }
             return;
         }
@@ -752,15 +764,10 @@ public static unsafe class Graphics
             Submit(cmd);
             return;
         }
-        // Large uploads (initial asset texture data) must complete synchronously: the render
-        // thread's async retire can free the staging buffer before the GPU executes the copy,
-        // silently zeroing the image (the "characters render as black silhouettes" root cause).
-        // Other backends remain synchronous: per-frame dynamic uploads (SkinnedMeshRenderer's bone matrix
-        // texture, ~7KB) raced the draw submission — two submissions on one queue have no
-        // implicit memory dependency, so the vertex shader sampled half-written/wrong-layout
-        // texels and skinned meshes shredded. The 1MB async threshold exempted exactly the
-        // small per-frame uploads that need ordering the most.
-        SubmitAndWait(cmd);
+        // Backends without ordered queue writes must still wait. Premature
+        // staging retirement can lose initial texture data, and small dynamic
+        // uploads such as bone matrices can race the next draw.
+        SubmitResourceCommand(cmd);
     }
 
     /// <summary>

@@ -20,7 +20,7 @@ public sealed partial class WebGPUGraphicsDevice : IWorldImageDevice
     {
         public override bool CopyTo(Texture2D destination, int firstRow, int rowCount)
             => device.Textures.TryGetValue(destination.Handle.Handle, out var resource)
-                && CopyImage(Key, device.NativeQueue, resource.Texture, firstRow, rowCount) != 0;
+                && CopyImage(Key, device.QueueForWrite(), resource.Texture, firstRow, rowCount) != 0;
     }
 
     IWorldImageJob? IWorldImageDevice.BeginImage(ReadOnlySpan<byte> encoded, int width, int height)

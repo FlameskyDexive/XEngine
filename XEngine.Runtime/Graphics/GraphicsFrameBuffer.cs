@@ -82,13 +82,13 @@ public class GraphicsFrameBuffer
         Height = height;
         Handle = 0;
 
-        // SubmitAndWait so the completeness check throws at construction
-        // instead of on a later render-thread tick.
+        // Run the completeness check at construction. An inline WebGPU
+        // framebuffer only creates views and needs no GPU completion fence.
         if (submitCreate)
         {
             using var cmd = Graphics.GetCommandBuffer("GraphicsFrameBuffer.Create");
             cmd.EncodeCreateFramebuffer(this);
-            Graphics.SubmitAndWait(cmd);
+            Graphics.SubmitResourceCommand(cmd);
         }
     }
 

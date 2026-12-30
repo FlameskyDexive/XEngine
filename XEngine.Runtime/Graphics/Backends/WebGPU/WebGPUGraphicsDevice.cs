@@ -209,6 +209,46 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         return texture;
     }
 
+    // Finished command buffers own their resource references until submitted.
+    // Bound retention even within one frame. All native accesses run under
+    // _gate. The browser image path runs on its single presentation thread.
+    internal const int MaxPendingCommands = 8;
+    private readonly nint[] _batch = new nint[MaxPendingCommands];
+    private int _pending;
+    internal int PendingCommands => _pending;
+    internal long SubmissionCount { get; private set; }
+
+    internal nint QueueForWrite()
+    {
+        FlushCommands_NoLock();
+        return _queue;
+    }
+
+    private void FlushCommands_NoLock()
+    {
+        if (_pending == 0) return;
+        try
+        {
+            fixed (nint* commands = _batch)
+                WebGPUNative.wgpuQueueSubmit(_queue, (nuint)_pending, commands);
+            SubmissionCount++;
+        }
+        finally
+        {
+            ReleaseCommands_NoLock();
+        }
+    }
+
+    private void ReleaseCommands_NoLock()
+    {
+        for (int i = 0; i < _pending; i++)
+        {
+            WebGPUNative.wgpuCommandBufferRelease(_batch[i]);
+            _batch[i] = 0;
+        }
+        _pending = 0;
+    }
+
     // Take ownership before Finish. A failed readback and its caller's finally
     // must never both release the same native encoder.
     internal bool SubmitEncoder(ref nint encoder, bool wait)
@@ -224,7 +264,10 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
                 return false; // The callback logged the original validation diagnostic.
             if (cmd == 0)
                 throw new InvalidOperationException("wgpuCommandEncoderFinish returned null.");
-            WebGPUNative.wgpuQueueSubmit(_queue, 1, &cmd);
+            _batch[_pending++] = cmd;
+            cmd = 0;
+            if (wait || !_frameBegun || _pending == _batch.Length)
+                FlushCommands_NoLock();
             if (wait)
                 WaitQueueIdle_NoLock();
             return true;
@@ -265,6 +308,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             if (_device == 0)
                 throw new InvalidOperationException("WebGPU device was not created.");
 
+            FlushCommands_NoLock();
             DestroySurface_NoLock();
             _windowSurface = surface;
             if (surface != null)
@@ -302,6 +346,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             if (!_frameBegun)
                 throw new InvalidOperationException("WebGPU EndFrame was called without BeginFrame.");
 
+            FlushCommands_NoLock();
             if (HasSurface)
             {
 #if !XENGINE_WEB
@@ -329,6 +374,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             if (!_initialized || _windowSurface == null)
                 return;
 
+            FlushCommands_NoLock();
             _surfaceWidth = width;
             _surfaceHeight = height;
             if (HasSurface)
@@ -825,6 +871,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
     private void WaitQueueIdle_NoLock()
     {
+        FlushCommands_NoLock();
 #if XENGINE_WEB
         // Queue submission is ordered and holds resource references until completion.
         // Synchronous waiting would prevent onSubmittedWorkDone from ever resolving.
@@ -1062,6 +1109,8 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             _initialized = false;
             try
             {
+                // A frame interrupted by shutdown or device loss is abandoned.
+                ReleaseCommands_NoLock();
                 _mipGenerator?.Dispose();
                 _mipGenerator = null;
                 _translator?.ReleaseGpu();

@@ -55,7 +55,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private void ResetUniformState(CommandBuffer commandBuffer)
     {
         _transientUniformBuffers.Clear();
-        _pagesInUse = 0;
+        if (_device.PendingCommands == 0) _pagesInUse = 0;
         _objectUniforms = ObjectUniformsData.Identity;
         _objectUniformsDirty = true;
         _uiVertexUniforms = default;
@@ -330,11 +330,10 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     // Batch transient uniforms per encoder. Every draw retains an immutable range
     // until submission, including draws recorded before a page fills.
     private const int UniformPageSize = 256 * 1024;
-    // A translator is serialized on one device queue. Reuse only on the next
-    // Translate, when every command referencing the old ranges is submitted.
-    // Queue writes are ordered after those draws. Nested translations have
-    // separate pages. Cap persistent memory even after a very large UI frame.
-    private readonly nint[] _uniformPages = new nint[4];
+    // Each pending command needs its own page. Recycle only after a queue
+    // submission has ordered all earlier draws before the next write. Nested
+    // translations have independent pages. Bound retained memory at 2 MiB.
+    private readonly nint[] _uniformPages = new nint[WebGPUGraphicsDevice.MaxPendingCommands];
     private int _pagesInUse;
 
     private bool _retainedPage;
@@ -373,7 +372,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private void FlushUniformPage()
     {
         if (_uniformPageLength > 0)
-            WriteBuffer(_uniformPage, 0, _uniformPageData.AsSpan(0, _uniformPageLength));
+            WriteBuffer(_uniformPage, 0, _uniformPageData.AsSpan(0, _uniformPageLength), fresh: true);
         _uniformPage = 0;
         _uniformPageLength = 0;
     }

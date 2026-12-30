@@ -1158,20 +1158,21 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private nint CreateGpuBuffer(ulong size, WGPUBufferUsage usage, bool mappedAtCreation)
         => _device.CreateGpuBuffer(size, usage, mappedAtCreation);
 
-    private void WriteBuffer(nint buffer, uint dstOffset, ReadOnlySpan<byte> data)
+    private void WriteBuffer(nint buffer, uint dstOffset, ReadOnlySpan<byte> data, bool fresh = false)
     {
+        nint queue = fresh ? _device.NativeQueue : _device.QueueForWrite();
         int padded = (int)WebGPUFormats.Align((uint)data.Length, 4);
         if (padded == data.Length)
         {
             fixed (byte* source = data)
-                WebGPUNative.wgpuQueueWriteBuffer(_device.NativeQueue, buffer, dstOffset, source, (nuint)data.Length);
+                WebGPUNative.wgpuQueueWriteBuffer(queue, buffer, dstOffset, source, (nuint)data.Length);
             return;
         }
 
         byte[] paddedBytes = new byte[padded];
         data.CopyTo(paddedBytes);
         fixed (byte* source = paddedBytes)
-            WebGPUNative.wgpuQueueWriteBuffer(_device.NativeQueue, buffer, dstOffset, source, (nuint)padded);
+            WebGPUNative.wgpuQueueWriteBuffer(queue, buffer, dstOffset, source, (nuint)padded);
     }
 
     private void WriteTexture(
@@ -1218,8 +1219,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             height = copy.Height,
             depthOrArrayLayers = depth,
         };
+        // A write executes on the queue, outside the encoder. Submit earlier
+        // passes first, including a clear with no draws yet recorded.
+        if (_encoder != 0 || HasPendingLoadOps)
+            FlushEncoder(wait: false);
         fixed (byte* source = data)
-            WebGPUNative.wgpuQueueWriteTexture(_device.NativeQueue, &dest, source, (nuint)bytes, &layout, &extent);
+            WebGPUNative.wgpuQueueWriteTexture(_device.QueueForWrite(), &dest, source, (nuint)bytes, &layout, &extent);
     }
 
     private nint GetEncoder()
