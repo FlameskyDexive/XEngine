@@ -105,6 +105,10 @@ internal static class WebAotProfileGenerator
         "XEngine.Runtime.AssetStreaming.WorldPageCache",
         "XEngine.Runtime.AssetBundles.Crc32Algorithm",
         "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryOcclusion",
+        // Keep patch generation, key construction and grid packing compiled
+        // alongside the cache. They run together when a view reveals new surfaces.
+        "XEngine.Runtime.Rendering.SurfaceCacheGlobalIlluminationEffect",
+        "XEngine.Runtime.Rendering.SurfaceCachePatchKey",
         "XEngine.Runtime.Rendering.SurfaceCacheGiContext",
         "XEngine.Runtime.Rendering.SurfaceCacheGiRuntime",
         "XEngine.Runtime.Rendering.SurfaceCacheGpu",
