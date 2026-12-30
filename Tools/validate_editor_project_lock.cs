@@ -18,6 +18,7 @@ try
 {
     Directory.CreateDirectory(Path.Combine(root.FullName, "Assets"));
     Project.Open(root.FullName, exclusive: true).SetActive(addToRecent: false);
+    ExpectCommandFailures();
     ReportCrash(terminating: false);
     ExpectLocked("recoverable exception");
     var worker = new Thread(() => ReportCrash(terminating: true));
@@ -51,6 +52,37 @@ finally
 static void ReportCrash(bool terminating, string message = "lock test")
     => CrashHandler.OnUnhandledException(AppDomain.CurrentDomain,
         new UnhandledExceptionEventArgs(new InvalidOperationException(message), terminating));
+
+void ExpectCommandFailures()
+{
+    using var errors = new StringWriter();
+    TextWriter previous = Console.Error;
+    int code = Environment.ExitCode;
+    try
+    {
+        Console.SetError(errors);
+        if (XEngine.Editor.Program.TryOpenBuildProject(root.FullName, out _))
+            throw new Exception("Build acquired a live editor's lease.");
+        ExpectLocked("failed command-line build");
+
+        Environment.ExitCode = 0;
+        XEngine.Editor.Program.RunAndroidToolchainCommand(() =>
+            throw new InvalidOperationException("dry-run failed: XA5207"));
+        if (Environment.ExitCode == 0 || !errors.ToString().Contains("XA5207"))
+            throw new Exception("A failed Android probe must return its diagnostic and a failure exit code.");
+
+        // Do not turn arbitrary editor faults into ordinary SDK errors.
+        bool propagated = false;
+        try { XEngine.Editor.Program.RunAndroidToolchainCommand(() => throw new NullReferenceException()); }
+        catch (NullReferenceException) { propagated = true; }
+        if (!propagated) throw new Exception("Unexpected editor fault was suppressed.");
+    }
+    finally
+    {
+        Console.SetError(previous);
+        Environment.ExitCode = code;
+    }
+}
 
 void ExpectLocked(string phase)
 {

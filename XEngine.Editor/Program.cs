@@ -1208,19 +1208,19 @@ public static class Program
 
         if (!string.IsNullOrWhiteSpace(AndroidToolchainImportSource))
         {
-            RunAndroidToolchainImport();
+            RunAndroidToolchainCommand(RunAndroidToolchainImport);
             return;
         }
 
         if (!string.IsNullOrWhiteSpace(AndroidToolchainResolveLockPath))
         {
-            RunAndroidToolchainResolve();
+            RunAndroidToolchainCommand(RunAndroidToolchainResolve);
             return;
         }
 
         if (!string.IsNullOrWhiteSpace(AndroidToolchainVerifyLockPath))
         {
-            RunAndroidToolchainLockVerification();
+            RunAndroidToolchainCommand(RunAndroidToolchainLockVerification);
             return;
         }
 
@@ -1336,14 +1336,15 @@ public static class Program
 
         if (BuildMode)
         {
-            // A headless build has no Console panel: start the persistent editor log so every
-            // engine log entry of the run — including the errors behind a failed build — is on
-            // disk next to PlayerBuild.log.
-            Core.EditorLog.Initialize(StartupProjectPath);
-
+            // Acquire the lease before rotating the project's Editor.log. A
+            // competing build must not disturb the editor that owns the project.
+            if (!TryOpenBuildProject(StartupProjectPath, out Project project))
+            {
+                Environment.ExitCode = 1;
+                return;
+            }
+            Core.EditorLog.Initialize(project.RootPath);
             EditorRegistries.Initialize();
-
-            var project = Project.Open(StartupProjectPath, exclusive: true);
             project.SetActive();
 
             // Load user script assemblies before registry scanning
@@ -1516,6 +1517,42 @@ public static class Program
         finally
         {
             db?.Dispose();
+        }
+    }
+
+    internal static bool TryOpenBuildProject(string path, out Project project)
+    {
+        try
+        {
+            project = Project.Open(path, exclusive: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            project = null!;
+            bool locked = HubSession.IsLeaseConflict(ex);
+            Console.Error.WriteLine($"[Build] {ex.Message}");
+            HubSession.Emit(locked ? HubSession.LockConflict : HubSession.OpenFailed,
+                new { message = ex.Message }, locked ? HubSession.CodeProjectLocked : HubSession.CodeProjectOpenFailed);
+            return false;
+        }
+    }
+
+    // Missing SDK files, invalid locks and non-zero probe exits are actionable
+    // command failures. Preserve stderr (including MSBuild diagnostics) and
+    // the non-zero exit without registering a fatal interactive editor crash.
+    internal static void RunAndroidToolchainCommand(Action command)
+    {
+        try
+        {
+            command();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+            or InvalidOperationException or PlatformNotSupportedException or System.ComponentModel.Win32Exception
+            or JsonException or TimeoutException)
+        {
+            Console.Error.WriteLine($"[Android] {ex.Message}");
+            Environment.ExitCode = 1;
         }
     }
 
