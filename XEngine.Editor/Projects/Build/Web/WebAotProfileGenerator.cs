@@ -620,7 +620,12 @@ internal static class WebAotProfileGenerator
 
     private static int GetTypePriority(string fullName)
     {
-        if (fullName is "XEngine.Vector.Transform" or "XEngine.Vector.RectTransform"
+        // In the Vector assembly, broad utility types (especially Maths)
+        // sort ahead of Quaternion by name. Keep projection transforms in
+        // the compiled set even under a capped per-assembly method quota.
+        if (fullName is "XEngine.Vector.Quaternion" or "XEngine.Vector.Float3"
+            or "XEngine.Vector.Float4" or "XEngine.Vector.Float4x4"
+            or "XEngine.Vector.Transform" or "XEngine.Vector.RectTransform"
             or "XEngine.Runtime.Game" or "XEngine.Runtime.Resources.Scene"
             or "XEngine.Runtime.SceneComponentRegistry"
             or "XEngine.Runtime.Backends.OpenGL.OpenGLCommandExecutor"

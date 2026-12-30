@@ -14,11 +14,53 @@ var file = Path.Combine(Path.GetTempPath(), $"xengine-profile-{Guid.NewGuid():N}
 try
 {
     var summary = WebAotProfileGenerator.Generate(file, [typeof(Float3).Assembly.Location], maxMethods: 1100);
-    ReadOnlySpan<byte> data = File.ReadAllBytes(file);
-    if (!data.StartsWith("AOTPROFILE"u8) || data.IndexOf("\u0006\0\0\0get_XY"u8) < 0 || data.IndexOf("\u0007\0\0\0get_XYZ"u8) < 0 ||
-        data.IndexOf("get_XZYW"u8) >= 0 || data.IndexOf("set_YZX"u8) >= 0 ||
-        data.IndexOf("XEngine.Vector.Quaternion"u8) < 0 || data.IndexOf("Inverse"u8) < 0)
-        throw new InvalidDataException($"Vector AOT coverage failed under the normal tier budget ({summary.MethodCount} methods).");
+    // Search the owner of each method, not just names in the bytes. A
+    // signature on Float4x4 may reference Quaternion without compiling it.
+    using var reader = new BinaryReader(File.OpenRead(file));
+    if (!reader.ReadBytes(10).AsSpan().SequenceEqual("AOTPROFILE"u8) ||
+        reader.ReadUInt16() != 0 || reader.ReadUInt16() != 1)
+        throw new InvalidDataException("Unexpected profile header.");
+    string ReadName() => System.Text.Encoding.UTF8.GetString(reader.ReadBytes(reader.ReadInt32()));
+    var types = new Dictionary<int, string>();
+    var methods = new HashSet<(string Type, string Name)>();
+    bool rotation = false;
+    while (true)
+    {
+        byte kind = reader.ReadByte();
+        int id = reader.ReadInt32();
+        if (kind == 0) break;
+        switch (kind)
+        {
+            case 1:
+                ReadName();
+                ReadName();
+                break;
+            case 2:
+                reader.ReadByte();
+                reader.ReadInt32();
+                reader.ReadInt32();
+                types.Add(id, ReadName());
+                break;
+            case 4:
+                string owner = types[reader.ReadInt32()];
+                reader.ReadInt32();
+                reader.ReadInt32();
+                string method = ReadName();
+                string signature = ReadName();
+                methods.Add((owner, method));
+                rotation |= owner == "XEngine.Vector.Quaternion" && method == "op_Multiply"
+                    && signature.Contains("XEngine.Vector.Float3", StringComparison.Ordinal);
+                break;
+            default:
+                throw new InvalidDataException($"Unknown AOT profile record {kind}");
+        }
+    }
+    if (!methods.Contains(("XEngine.Vector.Float3", "get_XY")) ||
+        !methods.Contains(("XEngine.Vector.Float4", "get_XYZ")) ||
+        methods.Contains(("XEngine.Vector.Float4", "get_XZYW")) ||
+        methods.Contains(("XEngine.Vector.Float3", "set_YZX")) ||
+        !methods.Contains(("XEngine.Vector.Quaternion", "Inverse")) || !rotation)
+        throw new InvalidDataException($"Vector AOT coverage failed at {summary.MethodCount} methods.");
     Console.WriteLine($"PASS Vector profile includes projection math and common accessors, {summary.MethodCount} methods.");
 }
 finally
