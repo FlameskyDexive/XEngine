@@ -69,6 +69,18 @@ internal static class WebAotProfileGenerator
         "XEngine.Runtime.Backends.OpenGL.OpenGLProgramOperations",
         "XEngine.Runtime.Backends.WebGL2.WebGL2GraphicsDevice",
         "XEngine.Runtime.Backends.WebGL2.WebGL2CanvasSurface",
+        // The browser WebGPU path also runs the managed command translator.
+        // Keep draw, layout and binding loops on the compiled side together.
+        "XEngine.Runtime.Backends.WebGPU.WebGPUCanvasSurface",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUCommandTranslator",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUGraphicsDevice",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUFormats",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUTextureResource",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUBufferResource",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUGraphicsPipelineKey",
+        "XEngine.Runtime.Backends.WebGPU.WebGPURenderTargetFormats",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUShaderLayoutResource",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUBindGroupLayouts",
         "XEngine.Runtime.CommandBuffer",
         "XEngine.Runtime.TransientStore",
         "XEngine.Runtime.Graphics",
@@ -81,6 +93,19 @@ internal static class WebAotProfileGenerator
 
         // Render pipeline, culling, sorting, batching, sprites, meshes
         "XEngine.Runtime.Rendering.StandardRenderPipeline",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryBatch",
+        "XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryOcclusion",
+        "XEngine.Runtime.Rendering.SurfaceCacheGiContext",
+        "XEngine.Runtime.Rendering.SurfaceCacheGiRuntime",
+        "XEngine.Runtime.Rendering.SurfaceCacheGpu",
+        "XEngine.Runtime.Rendering.SurfaceCacheGpuBvh",
+        "XEngine.Runtime.Rendering.SurfaceCacheGeometrySynchronizer",
+        "XEngine.Runtime.Rendering.SurfaceCacheSeedSelector",
+        "XEngine.Runtime.Rendering.SurfaceCachePatchCache",
+        "XEngine.Runtime.Rendering.SurfaceCacheRayScene",
+        "XEngine.Runtime.Rendering.SurfaceCacheLightingIntegrator",
+        "XEngine.Runtime.Rendering.RenderGraph",
+        "XEngine.Runtime.Rendering.RenderContext",
         "XEngine.Runtime.Rendering.RenderPipeline",
         "XEngine.Runtime.Rendering.ScriptableRenderer",
         "XEngine.Runtime.Rendering.SceneLightSystem",
@@ -209,7 +234,7 @@ internal static class WebAotProfileGenerator
         int nextId = 0;
 
         // Group by tier and distribute the method budget proportionally so no single tier
-        // (e.g. Vector or XEngine.Runtime) can starve Box2D, Spine/UI packages, CoreLib,
+        // (e.g. Vector or XEngine.Runtime) can starve image decoding, Spine/UI packages, CoreLib,
         // or user gameplay assemblies. Any unused methods from a tier roll forward.
         var tierGroups = new List<(int Tier, List<(string Name, string Path)> Assemblies)>();
         for (int i = 0; i < ordered.Count; i++)
@@ -277,7 +302,7 @@ internal static class WebAotProfileGenerator
             // Note: Box2D.NET is intentionally excluded from profile-guided AOT on .NET 11 browser-wasm
             // because B2FixedArray8<T> ([InlineArray] embedded inside B2Polygon/B2Shape) triggers upstream
             // Mono assertion interp.c:2737 (dotnet/runtime#137577) across interp<->AOT boundaries.
-            string[] coreNames = ["Vector.dll", "XEngine.Runtime.dll", "Paper.dll", "Quill.dll"];
+            string[] coreNames = ["Vector.dll", "XEngine.Runtime.dll", "Paper.dll", "Quill.dll", "StbImageSharp.dll"];
             for (int i = 0; i < coreNames.Length; i++)
             {
                 string candidate = Path.Combine(runtimeAssemblyDir, coreNames[i]);
@@ -306,6 +331,9 @@ internal static class WebAotProfileGenerator
             return 0;
         if (string.Equals(assemblyName, "XEngine.Runtime", StringComparison.OrdinalIgnoreCase))
             return 1;
+        // CPU decoding becomes significant with full-resolution material pages.
+        if (string.Equals(assemblyName, "StbImageSharp", StringComparison.OrdinalIgnoreCase))
+            return 2;
         if (string.Equals(assemblyName, "Box2D.NET", StringComparison.OrdinalIgnoreCase))
             return -1; // Excluded: B2FixedArray8<T> [InlineArray] structs trigger Mono interp.c:2737 in PGO AOT (dotnet/runtime#137577).
         if (string.Equals(assemblyName, "Paper", StringComparison.OrdinalIgnoreCase) ||
@@ -351,7 +379,7 @@ internal static class WebAotProfileGenerator
         if (tier == 1) // XEngine.Runtime
             return s_hotRuntimeTypes.Contains(fullTypeName) || IsNestedUnderSet(fullTypeName, s_hotRuntimeTypes);
 
-        if (tier == 2) // Box2D.NET
+        if (tier == 2) // Image decoding
             return !fullTypeName.Contains("Debug", StringComparison.Ordinal) && !fullTypeName.Contains("Test", StringComparison.Ordinal);
 
         if (tier == 3) // Hot runtime packages & UI engines (Paper, Quill, Spine38, XGUI, 2D, PostProcessing, InputSystem)
@@ -379,6 +407,7 @@ internal static class WebAotProfileGenerator
     {
         0 => 10, // Vector math (swizzles filtered out -> ~770 methods)
         1 => 42, // XEngine.Runtime core rendering, WebGL2, transforms, scene, UI (~3,600 methods)
+        2 => 3,  // Image decoding, when present
         3 => 28, // Paper, Quill, Spine, XGUI, 2D, PostProcessing, InputSystem
         4 => 3,  // System.Private.CoreLib (MathF/Math/BitConverter/Buffer)
         _ => 17, // User gameplay assemblies
