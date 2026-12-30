@@ -617,6 +617,58 @@ static void CheckPngUploadBuffers()
     Console.WriteLine("PNG pixels, filters, fallback, truncation and CPU mask ownership passed.");
 }
 
+static void CheckPartialCanvasLayout()
+{
+    var root = new GameObject("canvas");
+    var old = GameCanvas.ScreenSizeOverride;
+    try
+    {
+        GameCanvas.ScreenSizeOverride = new Float2(1920, 1080);
+        var template = root.AddComponent<RectTransform>();
+        var canvas = root.AddComponent<GameCanvas>();
+        var window = new GameObject("window");
+        window.SetParent(root, false);
+        var frame = window.AddComponent<RectTransform>();
+        frame.AnchorMin = frame.AnchorMax = frame.Pivot = new Float2(0, 1);
+        frame.SizeDelta = new Float2(800, 600);
+        var button = new GameObject("button");
+        button.SetParent(window, false);
+        var handle = button.AddComponent<RectTransform>();
+        handle.AnchorMin = handle.AnchorMax = handle.Pivot = new Float2(1, 1);
+        handle.SizeDelta = new Float2(32, 32);
+        var driver = new LayoutRootProbe(window);
+        using var registration = CanvasUpdateDispatcher.Register(driver);
+        canvas.RebuildIfDirty();
+        Check(frame.ComputedRect.Max.Y == 1080, "initial full canvas layout");
+
+        frame.AnchoredPosition = new Float2(390, -100);
+        canvas.MarkDirty(UIDirtyFlags.Layout);
+        canvas.RebuildIfDirty();
+        Check(driver.Collections == 1, "window did not take the partial layout path");
+        Check(frame.ComputedRect.Equals(new Rect(390, 380, 1190, 980)),
+            $"drag used the canvas object's empty rect: {frame.ComputedRect}");
+
+        template.ComputedRect = new Rect(0, 0, 640, 480);
+        frame.SizeDelta = new Float2(900, 700);
+        canvas.MarkDirty(UIDirtyFlags.Layout);
+        canvas.RebuildIfDirty();
+        var resized = frame.ComputedRect;
+        driver.Root = button;
+        handle.AnchoredPosition = new Float2(-10, -12);
+        canvas.MarkDirty(UIDirtyFlags.Layout);
+        canvas.RebuildIfDirty();
+        var nested = handle.ComputedRect;
+        Check(driver.Collections == 3 && nested.Equals(new Rect(1248, 936, 1280, 968)),
+            $"nested layout lost its window bounds: {nested}");
+        canvas.MarkDirty(UIDirtyFlags.Hierarchy);
+        canvas.RebuildIfDirty();
+        Check(driver.Collections == 3 && resized.Equals(frame.ComputedRect) && nested.Equals(handle.ComputedRect),
+            "partial window resize and full canvas layout disagree");
+        Console.WriteLine("Partial canvas drag, resize and nested layout passed.");
+    }
+    finally { root.Dispose(); GameCanvas.ScreenSizeOverride = old; }
+}
+
 static void CheckEmptyCanvasBake()
 {
     var root = new GameObject("test canvas");
@@ -756,6 +808,7 @@ CheckLoadingThreads();
 CheckLoadingAllocations();
 CheckAssetPathCasing();
 CheckPngUploadBuffers();
+CheckPartialCanvasLayout();
 CheckEmptyCanvasBake();
 var backend = new TestBackend();
 AssetDatabase.Current = backend;
@@ -1034,6 +1087,18 @@ sealed class TestOperation(int steps) : AsyncOperationBase
     public int Steps { get; private set; }
     protected override void InternalStart() { }
     protected override void InternalUpdate() { if (++Steps == steps) SetResult(); }
+}
+
+sealed class LayoutRootProbe(GameObject root) : ICanvasUpdateDriver, ICanvasLayoutRootProvider
+{
+    public GameObject Root = root;
+    public int Collections;
+    public void Execute(GameCanvas canvas, CanvasUpdatePhase phase) { }
+    public void CollectLayoutRoots(GameCanvas canvas, List<GameObject> destination)
+    {
+        Collections++;
+        destination.Add(Root);
+    }
 }
 
 sealed class EmptyGraphicProbe : UIBehaviour
