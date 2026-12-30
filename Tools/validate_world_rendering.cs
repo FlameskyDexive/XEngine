@@ -104,6 +104,7 @@ static void CheckViewEnvelope()
     Check(envelope.Translation == 0 && envelope.TanHalfWidth < .651f && envelope.TanHalfHeight < .401f,
         "Stationary view expanded.");
     int count = 0;
+    Span<Float3> path = stackalloc Float3[81];
     long allocated = GC.GetAllocatedBytesForCurrentThread();
     for (int i = -40; i <= 40; i++)
     {
@@ -114,6 +115,8 @@ static void CheckViewEnvelope()
         var up = Float3.Cross(forward, right);
         float x = .85f + .18f*t, y = .55f - .12f*t;
         Check(envelope.TryInclude(e, forward, right, up, x, y), "Valid moving lens rejected.");
+        path[40+i] = e;
+        var clip = envelope.ClipBounds(path[..(41+i)], .0002f);
         float w = envelope.TanHalfWidth, h = envelope.TanHalfHeight;
         float pad = envelope.Translation + .0002f;
         for (int ix = -10; ix <= 10; ix++)
@@ -128,12 +131,24 @@ static void CheckViewEnvelope()
                         MathF.Abs(Float3.Dot(p, r)) <= w*depth + pad*MathF.Sqrt(1+w*w) &&
                         MathF.Abs(Float3.Dot(p, u)) <= h*depth + pad*MathF.Sqrt(1+h*h),
                         "Motion guard lost a visible point.");
+                    float px = Float3.Dot(p, r), py = Float3.Dot(p, u);
+                    Check(clip.Intersects(px, py, depth, 0), "Asymmetric planes lost a sample");
+                    Check(clip.Intersects(px + .3f, py, depth, .3f) &&
+                        clip.Intersects(px - .3f, py, depth, .3f), "Sphere touches a side plane");
                     count++;
                 }
             }
     }
     long bytes = GC.GetAllocatedBytesForCurrentThread() - allocated;
     Check(bytes == 0, "Motion envelope allocated per sample.");
+    var lateral = new VirtualGeometryViewEnvelope(eye, f, r, u, 1, .5f);
+    var end = eye + r * 5;
+    Check(lateral.TryInclude(end, f, r, u, 1, .5f), "Lateral view rejected");
+    var sides = lateral.ClipBounds([end], .001f);
+    Check(sides.Intersects(14.9f, 4.9f, 10, 0) &&
+          !sides.Intersects(-14.9f, 4.9f, 10, .1f) && !sides.Intersects(0, 8, 10, .1f) &&
+          sides.Contains(10, 0, 10, 1) && !sides.Contains(14, 0, 10, 1),
+          "An eye moving right must not extend the three stationary edges");
     var saved = envelope;
     Check(!envelope.TryInclude(eye + new Float3(0,20,0), r, f, u, 1, 1) &&
         !envelope.TryInclude(eye, f, r, u, float.NaN, .5f) &&

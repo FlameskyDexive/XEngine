@@ -326,6 +326,15 @@ raster camera and units per pixel tied to the lens. The envelope covers the
 sampled views. Increase the sampling rate or reserve extra margin for motion
 between samples and use conservative occlusion bounds.
 
+For a tight fit on one-sided moves, call `envelope.ClipBounds(eyes, margin)`
+after adding all poses. The reference position is implicit. Supply the other
+world positions again to calculate independent support values for the five
+planes. Pass signed right, up and forward coordinates to `Intersects` for
+each sphere. A successful `Contains` lets you skip the per-cluster plane
+test. Handle the far plane and any finite reflection window separately.
+Call `SetClipBounds` after `SetFrustum` to reuse these planes on clusters.
+When reflecting the axes and eye together, keep the original bounds.
+
 Pass the same **world-space eye positions** to
 `VirtualGeometryOcclusion.BuildSwept(eye, walls, eyes)`. A wall can cover
 a window at one endpoint of a dolly shot and reveal it at the other.

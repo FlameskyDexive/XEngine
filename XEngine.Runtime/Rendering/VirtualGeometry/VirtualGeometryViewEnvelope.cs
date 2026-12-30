@@ -16,6 +16,17 @@ namespace XEngine.Runtime.Rendering.VirtualGeometry;
 public struct VirtualGeometryViewEnvelope
 {
     private readonly Float3 _eye, _forward, _right, _up;
+    private Float4 _slopes;
+
+    /// <summary>
+    /// Compute the support of each side independently, with extra clearance in
+    /// world units. Pass the eye positions of all the included samples. The
+    /// reference eye itself is included implicitly. Use these planes instead
+    /// of the symmetric tangents and translation margin for tighter clipping.
+    /// </summary>
+    public readonly VirtualGeometryViewBounds ClipBounds(ReadOnlySpan<Float3> eyes, float margin = 0)
+        => new(_eye, _forward, _right, _up, _slopes, eyes, margin);
+
     public float TanHalfWidth { get; private set; }
     public float TanHalfHeight { get; private set; }
     public float Translation { get; private set; }
@@ -31,6 +42,7 @@ public struct VirtualGeometryViewEnvelope
         _forward = forward;
         _right = right;
         _up = up;
+        _slopes = new Float4(tanHalfWidth, tanHalfWidth, tanHalfHeight, tanHalfHeight);
         TanHalfWidth = tanHalfWidth;
         TanHalfHeight = tanHalfHeight;
     }
@@ -49,7 +61,7 @@ public struct VirtualGeometryViewEnvelope
         Float3 delta = eye - _eye;
         float distance = MathF.Sqrt(Float3.Dot(delta, delta));
         if (!float.IsFinite(distance)) return false;
-        float x = TanHalfWidth, y = TanHalfHeight;
+        var sides = _slopes;
         Float3 dx = right * tanHalfWidth, dy = up * tanHalfHeight;
         for (int i = 0; i < 4; i++)
         {
@@ -57,12 +69,15 @@ public struct VirtualGeometryViewEnvelope
             Float3 ray = (i & 2) == 0 ? row - dx : row + dx;
             float depth = Float3.Dot(ray, _forward);
             if (!(depth > 1e-5f)) return false;
-            x = MathF.Max(x, MathF.Abs(Float3.Dot(ray, _right)) / depth);
-            y = MathF.Max(y, MathF.Abs(Float3.Dot(ray, _up)) / depth);
+            float x = Float3.Dot(ray, _right) / depth;
+            float y = Float3.Dot(ray, _up) / depth;
+            if (!float.IsFinite(x) || !float.IsFinite(y)) return false;
+            sides = new Float4(MathF.Max(sides.X, x), MathF.Max(sides.Y, -x),
+                MathF.Max(sides.Z, y), MathF.Max(sides.W, -y));
         }
-        if (!float.IsFinite(x) || !float.IsFinite(y)) return false;
-        TanHalfWidth = x;
-        TanHalfHeight = y;
+        _slopes = sides;
+        TanHalfWidth = MathF.Max(sides.X, sides.Y);
+        TanHalfHeight = MathF.Max(sides.Z, sides.W);
         Translation = MathF.Max(Translation, distance);
         return true;
     }

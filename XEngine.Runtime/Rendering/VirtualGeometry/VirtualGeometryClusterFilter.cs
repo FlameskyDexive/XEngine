@@ -21,6 +21,7 @@ public sealed class VirtualGeometryClusterFilter
     private Quaternion _rotation;
     private float _stretch;
     private bool _clip;
+    private VirtualGeometryViewBounds _swept;
     private PlanarReflectionVolume _reflection;
     private float _reflectionPad;
     private VirtualGeometryOcclusion? _occlusion;
@@ -41,7 +42,15 @@ public sealed class VirtualGeometryClusterFilter
         _heightFactor = MathF.Sqrt(1 + _height * _height);
         _margin = MathF.Max(0, margin);
         _reflection = default;
+        _swept = default;
     }
+
+    /// <summary>
+    /// Replace the symmetric frustum test with independent side bounds after
+    /// configuring the same reference eye and axes using SetFrustum. For a
+    /// reflected camera mirror the axes, retaining the original side bounds.
+    /// </summary>
+    public void SetClipBounds(in VirtualGeometryViewBounds bounds) => _swept = bounds;
 
     /// <summary>Clip the reflected view against the receiver as well as the
     /// frustum. Configure after SetFrustum. A new frustum clears this window.
@@ -78,11 +87,19 @@ public sealed class VirtualGeometryClusterFilter
                 return false;
             Float3 point = center - _eye;
             float z = Float3.Dot(point, _forward);
-            float padded = radius + _margin;
-            if (z < -padded ||
-                MathF.Abs(Float3.Dot(point, _right)) > _width * z + _widthFactor * padded ||
-                MathF.Abs(Float3.Dot(point, _up)) > _height * z + _heightFactor * padded)
-                return false;
+            if (_swept.Enabled)
+            {
+                if (!_swept.Intersects(Float3.Dot(point, _right), Float3.Dot(point, _up), z, radius))
+                    return false;
+            }
+            else
+            {
+                float padded = radius + _margin;
+                if (z < -padded ||
+                    MathF.Abs(Float3.Dot(point, _right)) > _width * z + _widthFactor * padded ||
+                    MathF.Abs(Float3.Dot(point, _up)) > _height * z + _heightFactor * padded)
+                    return false;
+            }
         }
         return _occlusion == null || !_occlusion.IsOccluded(center, radius);
     }
