@@ -18,10 +18,20 @@ internal static unsafe class OpenGLBufferOperations
         ReadOnlySpan<byte> data)
     {
         buffer.Handle = gl.GenBuffer();
-        if (data.Length == 0)
+        if (!data.IsEmpty)
+        {
+            Set(gl, executor, buffer, data, dynamic);
             return;
+        }
 
-        Set(gl, executor, buffer, data, dynamic);
+        // A sized buffer can receive a partial first update. Allocate its
+        // backing store without mirroring a zero-filled array on the CPU.
+        if (buffer.SizeInBytes > 0)
+        {
+            BufferTargetARB target = Bind(gl, executor, buffer);
+            gl.BufferData(target, (nuint)buffer.SizeInBytes, null,
+                dynamic ? BufferUsageARB.DynamicDraw : BufferUsageARB.StaticDraw);
+        }
     }
 
     public static void Update(

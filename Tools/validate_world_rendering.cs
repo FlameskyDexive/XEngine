@@ -13,6 +13,7 @@ using XEngine.Runtime.RHI;
 using XEngine.Vector;
 
 CheckExpansion();
+CheckIndexStaging();
 CheckSelection();
 CheckNeighborhood();
 CheckWorkingSet();
@@ -25,6 +26,32 @@ Console.WriteLine("PASS: page indexing, stable scene selection, portal visibilit
 static void Check(bool condition, string detail)
 {
     if (!condition) throw new InvalidOperationException(detail);
+}
+
+static void CheckIndexStaging()
+{
+    using var command = Graphics.GetCommandBuffer("Test index expansion");
+    using var buffer = new GraphicsBuffer(BufferType.ElementsBuffer, 16384 * sizeof(uint), sizeof(uint), null);
+    var prefix = command._store.Park(new byte[] { 1, 2, 3 });
+    Span<uint> payload = command.ReserveIndexUpdate(buffer, 8193);
+    uint[] page = [3, 42, 65535];
+    for (int i = 0; i < payload.Length; i += 3)
+        VirtualGeometryBatch.ExpandCpu(page, payload.Slice(i, 3), (uint)(i / 3));
+    var reference = System.Runtime.InteropServices.MemoryMarshal.Read<TransientStore.Ref>(
+        command._stream.AsSpan(command._streamPos - System.Runtime.CompilerServices.Unsafe.SizeOf<TransientStore.Ref>()));
+    command._store.Park(new byte[1024 * 1024]);
+    Check(command._store.Read(prefix).SequenceEqual(new byte[] { 1, 2, 3 }), "Index staging overwrote prior commands.");
+    var actual = command._store.Read<uint>(reference);
+    Check(actual.Length == 8193 && actual[2] == 65535 && actual[^1] == ((2730u << 16) | 65535u),
+        "Expansion must fill exactly the encoded byte range, including the final cluster.");
+    int before = command._streamPos;
+    try
+    {
+        command.ReserveIndexUpdate(buffer, 16385);
+        throw new InvalidOperationException("Oversized index upload accepted.");
+    }
+    catch (ArgumentException) { }
+    Check(before == command._streamPos, "Invalid update left a partial command.");
 }
 
 static void CheckOcclusion()

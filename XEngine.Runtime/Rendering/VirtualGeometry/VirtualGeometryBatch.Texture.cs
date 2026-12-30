@@ -22,7 +22,6 @@ public sealed partial class VirtualGeometryBatch
         private readonly uint[] _source;
         private readonly Texture2D _sections;
         private Float4[] _scratch = [];
-        private uint[] _indices = [];
 
         public TextureExpansion(TextureStorage storage, PropertyState properties)
         {
@@ -40,8 +39,12 @@ public sealed partial class VirtualGeometryBatch
 
         public GraphicsBuffer CreateIndexBuffer(int capacity)
         {
-            _indices = new uint[capacity];
-            return Graphics.CreateBuffer(BufferType.ElementsBuffer, _indices, dynamic: true);
+            var buffer = new GraphicsBuffer(BufferType.ElementsBuffer, checked((uint)capacity * sizeof(uint)),
+                sizeof(uint), Graphics.Device);
+            using var cmd = Graphics.GetCommandBuffer("VirtualGeometry.AllocatePageIndices");
+            cmd.EncodeCreateBuffer(buffer, dynamic: true, ReadOnlySpan<byte>.Empty);
+            Graphics.Submit(cmd);
+            return buffer;
         }
 
         public void Publish(CommandBuffer cmd, VirtualGeometryBatch batch)
@@ -54,13 +57,15 @@ public sealed partial class VirtualGeometryBatch
                 _scratch[i] = new Float4(s.VertexBase, s.Instance, s.Surface, s.Flags);
             }
             cmd.UpdateTexture<Float4>(_sections, 0, 0, 256, (uint)rows, _scratch.AsSpan(0, rows * 256));
+            // Ranges cover [0, PublishedIndices) with no gaps. Generate into
+            // the submission itself to avoid one retained array per view.
+            var indices = cmd.ReserveIndexUpdate(batch._indices!, batch.PublishedIndices);
             for (int k = 0; k < batch.PublishedClusters; k++)
             {
                 ref readonly Cluster c = ref batch._clusterTable[k + 1];
                 ExpandCpu(_source.AsSpan((int)c.Source, (int)c.Count),
-                    _indices.AsSpan((int)c.Destination, (int)c.Count), c.SectionId);
+                    indices.Slice((int)c.Destination, (int)c.Count), c.SectionId);
             }
-            cmd.UpdateBuffer<uint>(batch._indices!, _indices.AsSpan(0, batch.PublishedIndices));
             RenderStats.RecordVirtualGeometryPages(batch.PublishedClusters, rows * 4096L + batch.PublishedIndices * 4L);
         }
 

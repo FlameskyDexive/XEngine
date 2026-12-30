@@ -656,6 +656,22 @@ public sealed class CommandBuffer : IDisposable
         Write(in r);
     }
 
+    // Write generated indices directly into the payload that outlives this
+    // recording. The caller fills every element before recording another command.
+    internal Span<uint> ReserveIndexUpdate(GraphicsBuffer buffer, int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        int bytes = checked(count * sizeof(uint));
+        if (buffer.OriginalType != BufferType.ElementsBuffer || bytes > buffer.SizeInBytes)
+            throw new ArgumentException("Invalid index buffer upload.", nameof(buffer));
+        var data = _store.Reserve(bytes, out var r);
+        WriteHeader(CommandOpcode.UpdateBuffer);
+        Write(PushObject(buffer));
+        Write(0u);
+        Write(in r);
+        return MemoryMarshal.Cast<byte, uint>(data);
+    }
+
     /// <summary>Upload a 2D pixel rectangle into a texture's mip level.</summary>
     public void UpdateTexture<T>(Texture2D tex, int x, int y, uint w, uint h,
                                   ReadOnlySpan<T> data, int mip = 0) where T : unmanaged
