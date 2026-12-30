@@ -344,13 +344,21 @@ public partial class EditorAssetBackend
             }
 
             var ctx = context = new ImportContext(entry.Guid, absolutePath, settings);
+            // Capture the source stamp before notifying the compiler. If the
+            // source changes during import the next scan must still see it.
+            long sourceTicks = TracksOnlySource(importer) ? File.GetLastWriteTimeUtc(absolutePath).Ticks : 0;
             bool success = importer.Import(ctx);
 
             if (!success || ctx.Error != null || ctx.MainAsset == null)
             {
                 result.Success = false;
                 result.SourceOnly = success && ctx.Error == null && ctx.MainAsset == null;
-                if (!result.SourceOnly)
+                if (result.SourceOnly)
+                {
+                    result.ImporterVersion = importer.Version;
+                    result.LastModifiedTicks = sourceTicks;
+                }
+                else
                     result.Error = ctx.Error ?? $"{importer.GetType().Name} reported an import failure.";
                 return result;
             }
@@ -474,9 +482,19 @@ public partial class EditorAssetBackend
 
         if (!result.Success || result.MainAsset == null)
         {
-            RefreshSourceMetadata(entry, result.MetaFingerprint);
-            // Source-only inputs have no new runtime output to replace the previous family.
-            entry.NeedsReimport = false;
+            bool current = RefreshSourceMetadata(entry, result.MetaFingerprint);
+            // A successful source-only scan has no output file to make it
+            // current. Persist its stamps only after checking .meta ownership.
+            // Never replace an existing imported asset family here.
+            bool tracked = result.SourceOnly && result.LastModifiedTicks != 0 &&
+                string.IsNullOrEmpty(entry.MainAssetTypeName) && (entry.SubAssets?.Length ?? 0) == 0;
+            if (tracked && current)
+            {
+                entry.LastModifiedTicks = result.LastModifiedTicks;
+                entry.ImporterVersion = result.ImporterVersion;
+                entry.MetaFingerprint = result.MetaFingerprint;
+            }
+            entry.NeedsReimport = tracked && !current;
             return false;
         }
 
