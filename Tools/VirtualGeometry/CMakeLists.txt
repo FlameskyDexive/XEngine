@@ -17,3 +17,11 @@ target_include_directories(xengine-clusters PRIVATE "${meshoptimizer_SOURCE_DIR}
 target_link_libraries(xengine-clusters PRIVATE meshoptimizer)
 add_custom_command(TARGET xengine-clusters POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${meshoptimizer_SOURCE_DIR}/LICENSE.md" "$<TARGET_FILE_DIR:xengine-clusters>/meshoptimizer-LICENSE.md")
+
+option(XENGINE_CLUSTER_TESTS "Build local geometry compiler tests" OFF)
+if(XENGINE_CLUSTER_TESTS)
+    enable_testing()
+    add_executable(test-surface-deviation TestSurfaceDeviation.cpp)
+    target_compile_features(test-surface-deviation PRIVATE cxx_std_17)
+    add_test(NAME SurfaceDeviation COMMAND test-surface-deviation)
+endif()

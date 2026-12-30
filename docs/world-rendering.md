@@ -159,6 +159,17 @@ split 16-bit ranges. The displayed depth counts actual refinements and
 excludes repartition attempts. Rebuild the host tool and recook existing
 XVBATCH2 files to obtain these protections. The on-disk format is unchanged.
 
+After a legal simplification, the compiler also estimates motion of painted
+features. It samples the centre and three interior corners of each triangle
+against nearby faces with a common render vertex and compatible orientation.
+The inverse UV map converts chart displacement to distance on the surface.
+The maximum sampled displacement on each face contributes to a bounded,
+area-weighted RMS for that region. The stored error also covers each child.
+Only the runtime refinement threshold changes. This estimate can miss details
+on disconnected charts or thin silhouettes. Check those against the source.
+Run the compiler tests by configuring with `-DXENGINE_CLUSTER_TESTS=ON`,
+building, then running `ctest --test-dir out/clusters -C Release`.
+
 Build the offline helper once on a little-endian host with CMake and a C++17
 compiler. CMake fetches the pinned meshoptimizer archive. For offline builds
 pass `-DFETCHCONTENT_SOURCE_DIR_MESHOPTIMIZER=/absolute/path/to/meshoptimizer-1.3`.

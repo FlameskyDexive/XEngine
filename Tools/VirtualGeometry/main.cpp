@@ -7,6 +7,7 @@
 #define CLUSTERLOD_IMPLEMENTATION
 #include <clusterlod.h>
 #include "Contours.h"
+#include "SurfaceDeviation.h"
 #include <algorithm>
 #include <array>
 #include <cfloat>
@@ -177,7 +178,8 @@ struct Frontier
 };
 
 void compileRegions(const clodConfig& cfg, const clodMesh& mesh, const std::vector<unsigned>& source,
-    xengine_geometry::Contours& topology, float rootError, std::vector<Region>& nodes, Region& root)
+    xengine_geometry::Contours& topology, xengine_geometry::SurfaceDeviation& appearance,
+    float rootError, std::vector<Region>& nodes, Region& root)
 {
     Frontier work, next;
     work.add(cfg, mesh, source, -1, nullptr);
@@ -251,6 +253,15 @@ void compileRegions(const clodConfig& cfg, const clodMesh& mesh, const std::vect
             if (valid)
             {
                 next.add(cfg, mesh, coarse, int(nodes.size()), &bounds);
+                // Do not change the geometry, resident cut or simplification
+                // order. Raise only the runtime detail threshold in the DAG.
+                float drift = appearance.measure(fine, coarse, bounds.error);
+                bounds.error = std::max(bounds.error, drift);
+                for (unsigned j = first; j < last; ++j)
+                {
+                    int child = work.tiles[j].refined;
+                    if (child >= 0) bounds.error = std::max(bounds.error, nodes[child].bound.error);
+                }
                 nodes.push_back({bounds, depth, {}});
             }
             else
@@ -348,7 +359,8 @@ void bake(unsigned int nv)
     Region root = {};
     root.bound.error = FLT_MAX;
 
-    compileRegions(cfg, mesh, indices, topology, rootError, nodes, root);
+    xengine_geometry::SurfaceDeviation appearance(positions, attributes);
+    compileRegions(cfg, mesh, indices, topology, appearance, rootError, nodes, root);
     check(!root.tiles.empty());
     // Terminal frontiers may contain many thousands of triangles. The
     // meshlet bounds routine is limited to a single small meshlet.
