@@ -140,6 +140,10 @@ static void CheckStagedViews()
         for (int k = 0; k < sets; k++)
         {
             var (first, count) = VirtualGeometryUpdateClock.SampleRange(path.Count, radius, k, sets);
+            float lag = VirtualGeometryUpdateClock.ProjectionLag(radius, k, sets);
+            float expectedLag = (sets - k - 1) * clock.Period / sets;
+            Check(MathF.Abs(lag - expectedLag) < 1e-5f && lag >= 0 && lag <= radius &&
+                (k + 1 != sets || lag == 0), "Error projection left the scheduled interval.");
             int stop = first + count;
             Check(first >= lastStart && stop >= lastStop && first < 24 && stop > 24 &&
                 (k != 0 || first == 0) && (k + 1 != sets || stop == path.Count), "Discontinuous view coverage.");

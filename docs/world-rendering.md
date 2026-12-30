@@ -242,7 +242,7 @@ To check cache replacement, run
 size and compares expanded indices after out-of-order draws and growth.
 
 Use `WorldRenderBudget.GeometryPixelError` for the main view. Desktop and
-desktop browsers target 0.45 pixels even under sustained pressure. This favors
+desktop browsers target 0.36 pixels even under sustained pressure. This favors
 stable silhouettes and texture alignment at the cost of drawing more triangles.
 The threshold controls geometry refinement, and does not bound shading error.
 Handhelds use device and timing feedback to adjust the same hierarchy.
@@ -304,6 +304,9 @@ the clock on a seek. The estimates depend on recent cost. An unpredictable
 jump, a lens facing away from the reference half-space or a missed coverage
 window requires a fresh view.
 
+For staggered publication, subtract `ProjectionLag` from the predicted
+time to sample each set's eye, forward axis and optical pixel scale for
+`VirtualGeometryProjection`. Keep the reference basis for culling.
 Use `SampleRange` with a zero-based set number to obtain its subinterval.
 Set the instance and cluster planes from `ClipBounds(first, count, margin)`.
 Use exactly the same slice of `Eyes` for swept occlusion, including reflected

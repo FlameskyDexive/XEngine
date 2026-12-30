@@ -85,7 +85,7 @@ public readonly record struct WorldRenderBudget(
     public long BatchGeometryBytes => GeometryBytes + TransferBytes;
 
     /// <summary>Fixed subpixel detail target on desktop and desktop browsers.</summary>
-    public const float DesktopGeometryPixelError = .45f;
+    public const float DesktopGeometryPixelError = .36f;
 
     public const int MaxGeometrySegments = 4;
     /// <summary>

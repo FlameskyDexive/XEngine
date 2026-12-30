@@ -47,6 +47,22 @@ public struct VirtualGeometryUpdateClock
     }
 
     /// <summary>
+    /// Offset in seconds to subtract from the predicted pose for the error
+    /// projection of a disjoint set. A set is normally held for one whole
+    /// update. Its display interval is shifted one slice earlier than the
+    /// following set. An atomic view uses the final set with zero lag.
+    /// </summary>
+    public static float ProjectionLag(float radius, int segment, int segments)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(segments, 1);
+        if ((uint)segment >= (uint)segments) throw new ArgumentOutOfRangeException(nameof(segment));
+        if (!(radius >= 0) || !float.IsFinite(radius)) throw new ArgumentOutOfRangeException(nameof(radius));
+        if (segments == 1 || radius <= ExtraGuard) return 0;
+        float period = (radius - ExtraGuard) / GuardScale;
+        return (segments - 1 - segment) * period / segments;
+    }
+
+    /// <summary>
     /// Select a contiguous range of visibility samples for one zero-based
     /// set. Pass the predicted radius, and an even number of equally spaced
     /// samples on either side of the reference pose, excluding the center.
