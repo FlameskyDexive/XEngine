@@ -1,7 +1,6 @@
 ﻿// This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -809,28 +808,25 @@ public partial class PropertyState
 
 public partial class PropertyState
 {
-    // Global static tables use ConcurrentDictionary so main-thread readers (GetGlobal*,
-    // shader variant selection, MCP eval) can NEVER race with render-thread command
-    // execution (SetGlobal*, ClearAllGlobals) and corrupt dictionary state.
-    internal static ConcurrentDictionary<string, Color> s_globalColors = new();
-    internal static ConcurrentDictionary<string, Float2> s_globalVectors2 = new();
-    internal static ConcurrentDictionary<string, Float3> s_globalVectors3 = new();
-    internal static ConcurrentDictionary<string, Float4> s_globalVectors4 = new();
-    internal static ConcurrentDictionary<string, float> s_globalFloats = new();
-    internal static ConcurrentDictionary<string, int> s_globalInts = new();
-    internal static ConcurrentDictionary<string, Float4x4> s_globalMatrices = new();
-    internal static ConcurrentDictionary<string, System.Numerics.Matrix4x4[]> s_globalMatrixArr = new();
-    internal static ConcurrentDictionary<string, float[]> s_globalFloatArr = new();
-    internal static ConcurrentDictionary<string, Float4[]> s_globalVector4Arr = new();
-    internal static ConcurrentDictionary<string, Texture2D> s_globalTextures = new();
-    internal static ConcurrentDictionary<string, Texture3D> s_globalTextures3D = new();
-    internal static ConcurrentDictionary<string, Texture2DArray> s_globalTextures2DArray = new();
-    internal static ConcurrentDictionary<string, Cubemap> s_globalTexturesCube = new();
-    internal static ConcurrentDictionary<string, GraphicsBuffer> s_globalBuffers = new();
-    internal static ConcurrentDictionary<string, uint> s_globalBufferBindings = new();
+    internal static readonly GlobalPropertyTable<Color> s_globalColors = new();
+    internal static readonly GlobalPropertyTable<Float2> s_globalVectors2 = new();
+    internal static readonly GlobalPropertyTable<Float3> s_globalVectors3 = new();
+    internal static readonly GlobalPropertyTable<Float4> s_globalVectors4 = new();
+    internal static readonly GlobalPropertyTable<float> s_globalFloats = new();
+    internal static readonly GlobalPropertyTable<int> s_globalInts = new();
+    internal static readonly GlobalPropertyTable<Float4x4> s_globalMatrices = new();
+    internal static readonly GlobalPropertyTable<System.Numerics.Matrix4x4[]> s_globalMatrixArr = new();
+    internal static readonly GlobalPropertyTable<float[]> s_globalFloatArr = new();
+    internal static readonly GlobalPropertyTable<Float4[]> s_globalVector4Arr = new();
+    internal static readonly GlobalPropertyTable<Texture2D> s_globalTextures = new();
+    internal static readonly GlobalPropertyTable<Texture3D> s_globalTextures3D = new();
+    internal static readonly GlobalPropertyTable<Texture2DArray> s_globalTextures2DArray = new();
+    internal static readonly GlobalPropertyTable<Cubemap> s_globalTexturesCube = new();
+    internal static readonly GlobalPropertyTable<GraphicsBuffer> s_globalBuffers = new();
+    internal static readonly GlobalPropertyTable<uint> s_globalBufferBindings = new();
 
     /// <summary>
-    /// Lock-free check used by <see cref="Shaders.ShaderPass.UpdateLightingVariant"/> on the main
+    /// Synchronized lookups used by <see cref="Shaders.ShaderPass.UpdateLightingVariant"/> on the main
     /// thread while the render thread may be mutating or clearing <see cref="s_globalInts"/>.
     /// </summary>
     internal static bool AreBothLightRootsNegative() =>
