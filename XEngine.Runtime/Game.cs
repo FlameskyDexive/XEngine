@@ -80,6 +80,9 @@ public abstract class Game
     private ProfilerTelemetryPublisher? _profilerTelemetryPublisher;
     private CaptureOptions? _captureOptions;
     private RenderTexture? _captureTarget;
+    private byte[]? _capturePixels;
+    private MemoryStream? _captureCompression;
+    private bool _platformOwnsCaptureLoop;
     private InputReplay? _captureInputReplay;
     private int _captureFrameIndex;
     private long _captureSimulationFrame;
@@ -99,6 +102,12 @@ public abstract class Game
 
     public bool DrawGizmos { get; set; }
 
+    /// <summary>Start the desktop player without window decorations, preserving the requested client area.</summary>
+    public bool BorderlessWindow { get; set; }
+
+    /// <summary>Keep a real desktop swapchain and the regular clock without activating a visible window.</summary>
+    public bool StartHidden { get; set; }
+
     /// <summary>
     /// Added a separate method to initialize the window as it might be needed to restore the latest saved state of the window (size, position, etc.) when the game is launched again.
     /// This allows for better user experience by remembering their preferences.
@@ -108,7 +117,17 @@ public abstract class Game
 #if XENGINE_MOBILE
         Window.InitWindow(title, width, height, false);
 #else
-        Window.InitWindow(title, width, height, Silk.NET.Windowing.WindowState.Normal, false);
+        bool capture = _captureOptions != null;
+        Window.InitWindow(title, width, height, Silk.NET.Windowing.WindowState.Normal, false, startHidden: capture || StartHidden);
+        if (capture || StartHidden || BorderlessWindow)
+        {
+            // A decorated window can be clamped to the desktop work area, losing
+            // e.g. 41 rows in a 2160p capture. Set the client area before Load.
+            Window.InternalWindow.WindowBorder = Silk.NET.Windowing.WindowBorder.Hidden;
+            Window.InternalWindow.Size = new Silk.NET.Maths.Vector2D<int>(width, height);
+            if (!capture && !StartHidden)
+                Window.InternalWindow.Position = new Silk.NET.Maths.Vector2D<int>(0, 0);
+        }
 #endif
     } 
 
@@ -121,7 +140,28 @@ public abstract class Game
     /// <summary>Runs the windowed player with fixed-step input and writes deterministic PNG frames.</summary>
     public void RunCapture(CaptureOptions options)
     {
+        ConfigureCapture(options, platformOwnsLoop: false);
+        Run(options.Title, options.Width, options.Height);
+    }
+
+    /// <summary>
+    /// Capture fixed-step frames from a platform-driven host without starting a
+    /// second loop. On completion the host keeps control of its window. The
+    /// capture manifest is finalized immediately, even if the app stays open.
+    /// </summary>
+    public void InitializePlatformHost(CaptureOptions options)
+    {
+        ConfigureCapture(options, platformOwnsLoop: true);
+        InitializePlatformHost(options.Title, options.Width, options.Height);
+    }
+
+    private void ConfigureCapture(CaptureOptions options, bool platformOwnsLoop)
+    {
         ArgumentNullException.ThrowIfNull(options);
+        if (options.Width <= 0 || options.Height <= 0 || options.Frames <= 0 ||
+            options.Fps <= 0 || (long)options.Width * options.Height > Array.MaxLength / 4)
+            throw new ArgumentOutOfRangeException(nameof(options), "Invalid dimensions or duration.");
+        _platformOwnsCaptureLoop = platformOwnsLoop;
         _captureOptions = options;
         _captureFrameIndex = 0;
         _captureSimulationFrame = 0;
@@ -134,7 +174,6 @@ public abstract class Game
             XEngine.Vector.RNG.Shared.SetSeed(unchecked((ulong)(uint)captureSeed));
             Environment.SetEnvironmentVariable("XENGINE_SEED", captureSeed.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
-        Run(options.Title, options.Width, options.Height);
     }
 
     /// <summary>
@@ -285,12 +324,7 @@ public abstract class Game
             _profilerTelemetryPublisher?.Dispose();
             _profilerTelemetryPublisher = null;
 
-            WriteCaptureManifest();
-            _captureTarget?.Dispose();
-            _captureTarget = null;
-            _captureOptions = null;
-            _captureInputReplay = null;
-            _captureFrameTimes.Clear();
+            FinishCapture();
 
             Debug.Log("Is terminating...");
         };
@@ -329,8 +363,10 @@ public abstract class Game
             }
 
             BeginRender();
-            using (s_renderSceneMarker.Auto()) OnRender(currentScene);
-            CaptureFrame(currentScene);
+            if (_captureOptions is not null && currentScene is not null)
+                CaptureFrame(currentScene);
+            else
+                using (s_renderSceneMarker.Auto()) OnRender(currentScene);
             EndRender();
 
             if (XEngine.Runtime.Rendering.FrameDebugger.IsCapturing)
@@ -408,28 +444,76 @@ public abstract class Game
 
     private volatile bool _headlessQuitRequested;
 
-    private void CaptureFrame(Scene? scene)
+    private void CaptureFrame(Scene scene)
     {
         CaptureOptions? options = _captureOptions;
         if (options is null || _captureFrameIndex >= options.Frames)
             return;
 
-        _captureTarget ??= new RenderTexture(options.Width, options.Height, true, [TextureImageFormat.Color4b]);
-        if (scene is null || !scene.RenderCameras(_captureTarget, publishTargetColorEncoding: true))
-            return;
+        // In linear projects, quantizing the captured frame to linear UNORM loses
+        // most of the visible shadow tones before the PNG transfer function runs.
+        bool srgbAttachment = QualitySettings.ColorSpace == ColorSpace.Linear &&
+            Graphics.BackendDevice?.Backend is RHI.GraphicsBackend.WebGPU or RHI.GraphicsBackend.Vulkan;
+        _captureTarget ??= new RenderTexture(options.Width, options.Height, true,
+            [srgbAttachment ? TextureImageFormat.Color4bSrgb : TextureImageFormat.Color4b]);
+        using (s_renderSceneMarker.Auto())
+        {
+            if (!scene.RenderCapture(_captureTarget, OnRender))
+                return;
+        }
+
+        // Present the same colors the PNG records, without advancing camera history.
+        using (var present = Graphics.GetCommandBuffer("Capture presentation"))
+        {
+            var backend = Graphics.BackendDevice?.Backend ?? RHI.GraphicsBackend.Null;
+            // Hardware-sRGB attachments are already decoded on texture sampling.
+            bool encoded = _captureTarget.MainTexture.Srgb &&
+                !TextureSamplingMetadata.IsHardwareSrgb(_captureTarget.MainTexture.ImageFormat);
+            bool swapchainSrgb = Graphics.BackendDevice?.IsSwapchainSrgb ?? false;
+            var copy = RenderPipeline.GetBlitMaterial();
+            copy.SetFloat("_FlipY", CommandBuffer.ResolveDefaultBlitFlipY(backend));
+            copy.SetFloat("_DecodeSrgb", encoded && swapchainSrgb ? 1f : 0f);
+            copy.SetFloat("_EncodeSrgb", !encoded && !swapchainSrgb ? 1f : 0f);
+            copy.SetFloat("_ForceOpaqueAlpha", 1f);
+            present.Blit(_captureTarget, null, copy);
+            Graphics.Submit(present);
+        }
 
         Graphics.FlushDeferredDisposes();
-        byte[] pixels = new byte[options.Width * options.Height * 4];
+        byte[] pixels = _capturePixels ??= new byte[options.Width * options.Height * 4];
         _captureTarget.MainTexture.GetData<byte>(pixels);
-        CaptureColorSpace.PrepareCapturedRgbInPlace(pixels, _captureTarget.MainTexture.Srgb);
+        // glGetTexImage and glReadPixels start at the bottom-left. Only normalize
+        // the exported frame, never the render target used by later passes.
+        if (Graphics.BackendDevice?.Backend is RHI.GraphicsBackend.OpenGL or RHI.GraphicsBackend.WebGL2)
+            Texture2D.FlipRows(pixels, options.Width, options.Height);
+        CaptureColorSpace.PrepareCapturedRgbInPlace(pixels, _captureTarget.MainTexture.Srgb ||
+            TextureSamplingMetadata.IsHardwareSrgb(_captureTarget.MainTexture.ImageFormat));
         string directory = Path.GetFullPath(options.OutputDirectory);
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, $"frame-{_captureFrameIndex:000000}.png");
-        PngEncoder.Write(path, pixels, options.Width, options.Height);
+        PngEncoder.Write(path, pixels, options.Width, options.Height, _captureCompression ??= new MemoryStream());
         _captureFrameHashes.Add(Convert.ToHexString(PortableSha256.HashData(pixels)).ToLowerInvariant());
         _captureFrameIndex++;
         if (_captureFrameIndex >= options.Frames)
-            Window.Stop();
+        {
+            if (_platformOwnsCaptureLoop)
+                FinishCapture();
+            else
+                Window.Stop();
+        }
+    }
+
+    private void FinishCapture()
+    {
+        WriteCaptureManifest();
+        _captureTarget?.Dispose();
+        _captureTarget = null;
+        _capturePixels = null;
+        _captureCompression?.Dispose();
+        _captureCompression = null;
+        _captureOptions = null;
+        _captureInputReplay = null;
+        _captureFrameTimes.Clear();
     }
 
     private void WriteCaptureManifest()

@@ -1385,7 +1385,41 @@ public class Scene : EngineObject, ISerializationCallbackReceiver
     /// </summary>
     /// <param name="target">Optional render target to render into</param>
     /// <returns>True if any cameras were rendered, false otherwise</returns>
-    public bool Render(RenderTexture? target = null) => RenderCameras(target, publishTargetColorEncoding: false);
+    public bool Render(RenderTexture? target = null)
+    {
+        if (target is null && _captureTarget is { } capture)
+        {
+            if (!_captured)
+                _captured = RenderCameras(capture, publishTargetColorEncoding: true);
+            return _captured;
+        }
+        return RenderCameras(target, publishTargetColorEncoding: false);
+    }
+
+    [NonSerialized] private RenderTexture? _captureTarget;
+    [NonSerialized] private bool _captured;
+
+    // Route the player's ordinary camera draw to the capture target. A second
+    // render of the same simulation tick would advance TAA twice and replace
+    // the last frame's view-projection with the current one before readback.
+    internal bool RenderCapture(RenderTexture target, Action<Scene?> render)
+    {
+        if (_captureTarget is not null)
+            throw new InvalidOperationException("Nested camera capture is not supported.");
+        try
+        {
+            _captureTarget = target;
+            _captured = false;
+            render(this);
+            // Custom render hooks need not call Scene.Render themselves.
+            return _captured || Render();
+        }
+        finally
+        {
+            _captureTarget = null;
+            _captured = false;
+        }
+    }
 
     internal bool RenderCameras(RenderTexture? target, bool publishTargetColorEncoding)
     {

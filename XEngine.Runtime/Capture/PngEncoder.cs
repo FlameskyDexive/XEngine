@@ -11,35 +11,45 @@ internal static class PngEncoder
 
     public static void Write(string path, ReadOnlySpan<byte> rgba, int width, int height)
     {
-        File.WriteAllBytes(path, Encode(rgba, width, height));
+        using var compressed = new MemoryStream();
+        Write(path, rgba, width, height, compressed);
+    }
+
+    internal static void Write(string path, ReadOnlySpan<byte> rgba, int width, int height, MemoryStream compressed)
+    {
+        using var destination = File.Create(path);
+        WritePng(destination, rgba, width, height, compressed);
     }
 
     /// <summary>Encodes top-down 8-bit RGBA pixels as a PNG, unfiltered rows in one zlib stream.</summary>
     internal static byte[] Encode(ReadOnlySpan<byte> rgba, int width, int height)
     {
-        if (width <= 0 || height <= 0 || rgba.Length < width * height * 4)
+        using var png = new MemoryStream();
+        using var compressed = new MemoryStream();
+        WritePng(png, rgba, width, height, compressed);
+        return png.ToArray();
+    }
+
+    private static void WritePng(Stream png, ReadOnlySpan<byte> rgba, int width, int height, MemoryStream compressed)
+    {
+        if (width <= 0 || height <= 0 || (long)width * height > rgba.Length / 4)
             throw new ArgumentException("RGBA buffer does not match width/height.");
 
-        using var raw = new MemoryStream((width * 4 + 1) * height);
-        for (int y = 0; y < height; y++)
-        {
-            raw.WriteByte(0);
-            raw.Write(rgba.Slice(y * width * 4, width * 4));
-        }
-
-        using var compressed = new MemoryStream();
+        // Write scanlines directly to zlib. Large frame sequences need a single
+        // reusable compressed buffer, no duplicate raw image or IDAT copies.
+        compressed.SetLength(0);
         using (var zlib = new ZLibStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
         {
-            raw.Position = 0;
-            raw.CopyTo(zlib);
+            for (int y = 0; y < height; y++)
+            {
+                zlib.WriteByte(0);
+                zlib.Write(rgba.Slice(y * width * 4, width * 4));
+            }
         }
-
-        using var png = new MemoryStream();
         png.Write(Signature);
         WriteChunk(png, "IHDR", Header(width, height));
-        WriteChunk(png, "IDAT", compressed.ToArray());
+        WriteChunk(png, "IDAT", compressed.GetBuffer().AsSpan(0, (int)compressed.Length));
         WriteChunk(png, "IEND", []);
-        return png.ToArray();
     }
 
     private static byte[] Header(int width, int height)
@@ -52,7 +62,7 @@ internal static class PngEncoder
         return header;
     }
 
-    private static void WriteChunk(Stream stream, string type, byte[] data)
+    private static void WriteChunk(Stream stream, string type, ReadOnlySpan<byte> data)
     {
         WriteInt(stream, data.Length);
         byte[] typeBytes = Encoding.ASCII.GetBytes(type);
@@ -78,7 +88,7 @@ internal static class PngEncoder
         data[offset + 3] = (byte)value;
     }
 
-    private static uint Crc32(byte[] type, byte[] data)
+    private static uint Crc32(byte[] type, ReadOnlySpan<byte> data)
     {
         uint crc = 0xffffffffu;
         for (int i = 0; i < type.Length; i++) crc = Step(crc, type[i]);
@@ -86,11 +96,20 @@ internal static class PngEncoder
         return crc ^ 0xffffffffu;
     }
 
-    private static uint Step(uint crc, byte value)
+    private static readonly uint[] CrcTable = CreateCrcTable();
+
+    private static uint[] CreateCrcTable()
     {
-        crc ^= value;
-        for (int i = 0; i < 8; i++)
-            crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xedb88320u : crc >> 1;
-        return crc;
+        var table = new uint[256];
+        for (uint i = 0; i < table.Length; i++)
+        {
+            uint crc = i;
+            for (int bit = 0; bit < 8; bit++)
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xedb88320u : crc >> 1;
+            table[i] = crc;
+        }
+        return table;
     }
+
+    private static uint Step(uint crc, byte value) => (crc >> 8) ^ CrcTable[(crc ^ value) & 255];
 }
