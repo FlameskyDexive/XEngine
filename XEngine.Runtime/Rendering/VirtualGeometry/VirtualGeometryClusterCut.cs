@@ -13,13 +13,28 @@ namespace XEngine.Runtime.Rendering.VirtualGeometry;
 /// remain conservative with non-uniform or reflected transforms.</summary>
 public readonly struct VirtualGeometryProjection
 {
-    private readonly Float3 _eye, _scale;
+    private readonly Float3 _eye, _scale, _forward;
+    private readonly float _edgeScale;
     private readonly float _stretch, _pixels, _near;
 
     public VirtualGeometryProjection(Float3 camera, Float3 translation, Quaternion rotation, Float3 scale,
         float unitsPerPixelAtUnitDepth, float allowedPixels, float nearPlane)
+        : this(camera, translation, rotation, scale, unitsPerPixelAtUnitDepth, allowedPixels, nearPlane, default, 0, 0)
     {
-        _eye = Quaternion.Inverse(rotation) * (camera - translation);
+    }
+
+    /// <summary>A perspective raster. Pass the normalized optical axis pointing
+    /// from the camera into the scene, and the tangents of the horizontal and
+    /// vertical half-angles (including any culling guard band). These bounds
+    /// limit refinement for spheres that extend outside the visible lens.</summary>
+    public VirtualGeometryProjection(Float3 camera, Float3 translation, Quaternion rotation, Float3 scale,
+        float unitsPerPixelAtUnitDepth, float allowedPixels, float nearPlane, Float3 forward,
+        float tanHalfWidth, float tanHalfHeight)
+    {
+        var inverse = Quaternion.Inverse(rotation);
+        _eye = inverse * (camera - translation);
+        _forward = inverse * forward;
+        _edgeScale = 1f + tanHalfWidth * tanHalfWidth + tanHalfHeight * tanHalfHeight;
         _scale = scale;
         _stretch = MathF.Max(MathF.Abs(scale.X), MathF.Max(MathF.Abs(scale.Y), MathF.Abs(scale.Z)));
         _pixels = _stretch / MathF.Max(1e-10f, unitsPerPixelAtUnitDepth * allowedPixels);
@@ -33,10 +48,24 @@ public readonly struct VirtualGeometryProjection
     internal bool Wants(Level level, bool previouslyActive)
     {
         float reach = level.Error * _pixels * (previouslyActive ? 1.16f : 1f);
-        if (reach <= _near) return false;
+        if (reach <= _near && reach * reach * _edgeScale <= _near * _near) return false;
         Float3 delta = level.Center * _scale - _eye;
-        reach += level.Radius * _stretch;
-        return Float3.Dot(delta, delta) < reach * reach;
+        float radius = level.Radius * _stretch;
+        float distanceSq = Float3.Dot(delta, delta);
+        float radial = reach + radius;
+        if (distanceSq < radial * radial) return true;
+        if (_edgeScale <= 1f) return false;
+
+        // The largest singular value of the perspective projection at p
+        // (in focal-length units) is |p| / z^2. The sphere gives an upper
+        // bound (|center| + radius) / (center.z - radius)^2. Outside the
+        // frustum, clamp to sec^2 of the corner angle to bound extra work.
+        // Both comparisons avoid square roots in the per-group loop.
+        float corner = reach * _edgeScale + radius;
+        if (distanceSq >= corner * corner) return false;
+        float depth = MathF.Max(_near, Float3.Dot(_forward, delta) - radius);
+        float test = depth * depth - reach * radius;
+        return test <= 0 || test * test < reach * reach * distanceSq;
     }
 }
 

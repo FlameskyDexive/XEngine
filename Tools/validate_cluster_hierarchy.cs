@@ -34,6 +34,20 @@ static ulong Key(uint a, uint b, uint c)
     return Math.Min(abc, Math.Min(bca, cab));
 }
 
+// Same depth-independent angular size, but the screen-space magnification
+// near the edge is greater by the square of the secant of the view angle.
+{
+    var projection = new VirtualGeometryProjection(Float3.Zero, Float3.Zero, Quaternion.Identity,
+        new Float3(1,1,1), .001f, 1, .1f, new Float3(0,0,1), 1.5f, .8f);
+    var center = new Batch.Level { Center = new(0,0,10), Error = .005f };
+    var edge = new Batch.Level { Center = new(8,0,6), Error = .005f };
+    var threshold = new Batch.Level { Center = new(0,0,10), Error = .009f };
+    var outside = new Batch.Level { Center = new(40,0,.1f), Error = .005f };
+    Require(!projection.Wants(center, false) && projection.Wants(edge, false), "Off-axis projection");
+    Require(!projection.Wants(threshold, false) && projection.Wants(threshold, true), "No error hysteresis");
+    Require(!projection.Wants(outside, false), "Unbounded off-camera refinement");
+}
+
 bool fixture = args[0] == "--synthetic";
 byte[] input = fixture ? Fixture() : File.ReadAllBytes(args[0]);
 var source = new Batch(input);
@@ -102,17 +116,20 @@ for (int m = 0; m < dag.Meshes.Length; m++)
         int root = levels.Length - 1;
         var history = new byte[levels.Length];
         if (root == 0) continue;
-        for (int pass = 0; pass < 2; pass++)
+        for (int pass = 0; pass < 4; pass++)
         {
             Array.Clear(history);
             for (int step = 0; step < 32; step++)
             {
                 float distance = .025f * MathF.Pow(1.5f, step);
                 var eye = b.Low + b.Extent * .23f + new Float3(distance, .1f, -distance);
-                var view = new VirtualGeometryProjection(eye, Float3.Zero, Quaternion.Identity,
-                    new Float3(-1, 1.25f, 1), .0006f, 1f, .01f);
+                var scale = new Float3(-1, 1.25f, 1);
+                var view = pass < 2
+                    ? new VirtualGeometryProjection(eye, Float3.Zero, Quaternion.Identity, scale, .0006f, 1f, .01f)
+                    : new VirtualGeometryProjection(eye, Float3.Zero, Quaternion.Identity, scale, .0006f, 1f, .01f,
+                        new Float3(0,0,1), 1.36f, .8f);
                 for (int n = 0; n < root; n++)
-                    levels[n].Page = pass == 1 && ((n * 7 + step) % 5 == 0) ? missing : null;
+                    levels[n].Page = (pass & 1) != 0 && ((n * 7 + step) % 5 == 0) ? missing : null;
                 var cut = new VirtualGeometryClusterCut(part, view, history);
                 Require(cut.Active(root), "Missing resident group");
                 int expected = 0, emitted = 0;
@@ -124,7 +141,7 @@ for (int m = 0; m < dag.Meshes.Length; m++)
                     {
                         // With every page present a required child must be
                         // reachable through every incoming edge at this pose.
-                        if (pass == 0 && i != root && view.Wants(g, false))
+                        if ((pass & 1) == 0 && i != root && view.Wants(g, false))
                             throw new InvalidDataException($"Unreachable requested group {i} in {b.Name}");
                         continue;
                     }
