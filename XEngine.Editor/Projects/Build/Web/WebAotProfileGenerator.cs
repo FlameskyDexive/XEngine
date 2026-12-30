@@ -82,6 +82,16 @@ internal static class WebAotProfileGenerator
         "XEngine.Runtime.Backends.WebGPU.WebGPUShaderLayoutResource",
         "XEngine.Runtime.Backends.WebGPU.WebGPUBindGroupLayouts",
         "XEngine.Runtime.Backends.WebGPU.WebGPUBindGroupCache",
+        // Referenced by every packed material and texture binding. Keep
+        // descriptor accessors with the translator using those descriptors.
+        "XEngine.Runtime.RHI.ShaderBindingLayout",
+        "XEngine.Runtime.RHI.ShaderBindingSlot",
+        "XEngine.Runtime.RHI.ShaderDescriptorLayoutPlan",
+        "XEngine.Runtime.RHI.ShaderDescriptorBinding",
+        "XEngine.Runtime.RHI.ShaderBindGroupPlan",
+        "XEngine.Runtime.GraphicsBuffer",
+        "XEngine.Runtime.GraphicsTexture",
+        "XEngine.Runtime.Resources.Texture",
         "XEngine.Runtime.CommandBuffer",
         "XEngine.Runtime.TransientStore",
         "XEngine.Runtime.Graphics",
@@ -206,6 +216,13 @@ internal static class WebAotProfileGenerator
         "System.Math",
         "System.BitConverter",
         "System.Buffer",
+        "System.String",
+        "System.SpanHelpers",
+        "System.Marvin",
+        "System.OrdinalComparer",
+        "System.OrdinalCaseSensitiveComparer",
+        "System.Collections.Generic.NonRandomizedStringEqualityComparer",
+        "System.Collections.Generic.NonRandomizedStringEqualityComparer/OrdinalComparer",
     };
 
     private static readonly string[] s_hotPackageAssemblyPrefixes =
@@ -433,12 +450,26 @@ internal static class WebAotProfileGenerator
         1 => 42, // XEngine.Runtime core rendering, WebGL2, transforms, scene, UI (~3,600 methods)
         2 => 3,  // Image decoding, when present
         3 => 28, // Paper, Quill, Spine, XGUI, 2D, PostProcessing, InputSystem
-        4 => 3,  // System.Private.CoreLib (MathF/Math/BitConverter/Buffer)
+        4 => 3,  // System.Private.CoreLib (math, buffers and ordinal comparisons)
         _ => 17, // User gameplay assemblies
     };
 
     private static bool IsColdOrRedundantMethod(int tier, string fullTypeName, string methodName)
     {
+        // Rendering resolves shader names through ordinal dictionaries and
+        // string switches. Limit CoreLib additions to comparisons and hashing.
+        // Formatting and culture-aware helpers would crowd out game code.
+        if (tier == 4)
+        {
+            if (fullTypeName == "System.String")
+                return methodName is not ("op_Equality" or "op_Inequality" or "Equals" or "EqualsHelper"
+                    or "GetHashCode" or "GetNonRandomizedHashCode" or "EndsWith" or "get_Length" or "get_Chars");
+            if (fullTypeName == "System.SpanHelpers") return methodName != "SequenceEqual";
+            if (fullTypeName == "System.Marvin") return methodName is not ("ComputeHash32" or "Block" or "get_DefaultSeed");
+            if (fullTypeName.Contains("Comparer", StringComparison.Ordinal))
+                return methodName is not ("Equals" or "GetHashCode");
+        }
+
         // Skip static constructors (.cctor) and diagnostic string formatting.
         if (methodName == ".cctor" ||
             methodName == "ToString" ||
