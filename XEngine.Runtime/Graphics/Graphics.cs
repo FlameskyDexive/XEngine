@@ -772,7 +772,7 @@ public static unsafe class Graphics
 
     public static unsafe void TexImage3D(GraphicsTexture texture, int level, uint width, uint height, uint depth, void* data)
     {
-        int size = data != null ? (int)(width * height * depth * BytesPerPixel(texture)) : 0;
+        int size = data != null ? checked((int)((long)width * height * depth * BytesPerPixel(texture))) : 0;
         ReadOnlySpan<byte> span = data != null ? new ReadOnlySpan<byte>(data, size) : ReadOnlySpan<byte>.Empty;
         using var cmd = GetCommandBuffer("Texture.TexImage3D");
         cmd.EncodeAllocateTexture3D(texture, level, width, height, depth, span);
@@ -782,7 +782,7 @@ public static unsafe class Graphics
     public static unsafe void TexSubImage3D(GraphicsTexture texture, int level, int x, int y, int z, uint width, uint height, uint depth, void* data)
     {
         if (data == null) return;
-        int size = (int)(width * height * depth * BytesPerPixel(texture));
+        int size = checked((int)((long)width * height * depth * BytesPerPixel(texture)));
         var span = new ReadOnlySpan<byte>(data, size);
         using var cmd = GetCommandBuffer("Texture.TexSubImage3D");
         cmd.EncodeUpdateTexture3D(texture, level, x, y, z, width, height, depth, span);

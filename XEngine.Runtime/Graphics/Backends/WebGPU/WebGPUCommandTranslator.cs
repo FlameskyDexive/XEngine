@@ -245,10 +245,24 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     }
                     case CommandOpcode.AllocateTexture3D:
                     case CommandOpcode.UpdateTexture3D:
+                    {
+                        var tex = (GraphicsTexture)objects[ReadU16(stream, ref pos)]!;
+                        int mip = ReadI32(stream, ref pos);
+                        bool allocate = op == CommandOpcode.AllocateTexture3D;
+                        int x = allocate ? 0 : ReadI32(stream, ref pos);
+                        int y = allocate ? 0 : ReadI32(stream, ref pos);
+                        int z = allocate ? 0 : ReadI32(stream, ref pos);
+                        uint w = ReadU32(stream, ref pos);
+                        uint h = ReadU32(stream, ref pos);
+                        uint d = ReadU32(stream, ref pos);
+                        ReadOnlySpan<byte> data = ReadBlob<byte>(stream, ref pos, store);
+                        TransferVolume(tex, mip, x, y, z, w, h, d, data, allocate);
+                        break;
+                    }
                     case CommandOpcode.GetTextureCubeFaceData:
                     {
                         SkipOpcode(op, stream, ref pos, objects, store);
-                        throw new NotSupportedException($"WebGPU {op} is not implemented yet (2D resources only).");
+                        throw new NotSupportedException("WebGPU cubemap face readback is not implemented.");
                     }
                     case CommandOpcode.ResolveTexture:
                     {
@@ -901,6 +915,46 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             WriteTexture(res, 0, 0, 0, width, height, data);
     }
 
+    private void TransferVolume(GraphicsTexture tex, int mip, int x, int y, int z, uint width,
+        uint height, uint depth, ReadOnlySpan<byte> data, bool allocate)
+    {
+        if (tex.Handle == 0 || !_device.Textures.TryGetValue(tex.Handle, out WebGPUTextureResource? res))
+            return;
+        if (tex.Type != TextureType.Texture3D || WebGPUFormats.IsDepth(res.EngineFormat)
+            || WebGPUFormats.IsCompressed(res.EngineFormat))
+            throw new NotSupportedException("WebGPU 3D uploads require an uncompressed color volume.");
+        if (mip != 0)
+            throw new NotSupportedException("Only base-level 3D uploads are supported on WebGPU.");
+        if (width == 0 || height == 0 || depth == 0)
+            throw new ArgumentException("A volume must have nonempty dimensions.");
+
+        if (allocate)
+        {
+            nint storage = _device.CreateGpuTexture(width, height, 1, res.EngineFormat, res.Format,
+                arrayLayers: depth, enableRandomWrite: tex.EnableRandomWrite, volume: true);
+            res.ReleaseTexture();
+            res.Texture = storage;
+            res.Width = width;
+            res.Height = height;
+            res.Depth = depth;
+            res.MipLevels = 1;
+            if (data.IsEmpty)
+                return;
+        }
+        else
+        {
+            if (res.Texture == 0)
+                throw new InvalidOperationException("A volume update requires allocated WebGPU storage.");
+            if (x < 0 || y < 0 || z < 0 || x + (long)width > res.Width
+                || y + (long)height > res.Height || z + (long)depth > res.Depth)
+                throw new ArgumentException("Volume update is outside the allocated image.");
+            // A queue write must follow earlier draws that sampled the old contents.
+            if (_encoder != 0)
+                FlushEncoder(wait: false);
+        }
+        WriteTexture(res, 0, (uint)x, (uint)y, width, height, data, (uint)z, depth);
+    }
+
     private void AllocateTextureCubeFace(GraphicsTexture tex, int face, int mip, uint size, ReadOnlySpan<byte> data)
     {
         if (tex.Handle == 0 || !_device.Textures.TryGetValue(tex.Handle, out WebGPUTextureResource? res))
@@ -1051,7 +1105,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         if (tex.Handle == 0 || !_device.Textures.TryGetValue(tex.Handle, out WebGPUTextureResource? res) || res.Texture == 0)
             return;
         FlushEncoder(wait: true);
-        byte[] pixels = _device.ReadTexture2D_NoLock(res, mip);
+        byte[] pixels = _device.ReadTexture_NoLock(res, mip);
         int copy = Math.Min(destination.Length, pixels.Length);
         Array.Copy(pixels, destination, copy);
     }
@@ -1061,7 +1115,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         if (destination == 0 || tex.Handle == 0 || !_device.Textures.TryGetValue(tex.Handle, out WebGPUTextureResource? res) || res.Texture == 0)
             return;
         FlushEncoder(wait: true);
-        byte[] pixels = _device.ReadTexture2D_NoLock(res, mip);
+        byte[] pixels = _device.ReadTexture_NoLock(res, mip);
         Marshal.Copy(pixels, 0, destination, pixels.Length);
     }
 
@@ -1103,24 +1157,15 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         uint width,
         uint height,
         ReadOnlySpan<byte> data,
-        uint originZ = 0)
+        uint originZ = 0,
+        uint depth = 1)
     {
-        int bpp = WebGPUFormats.BytesPerPixel(resource.EngineFormat);
-        uint unpaddedRow = width * (uint)bpp;
-        uint bytesPerRow = WebGPUFormats.Align(unpaddedRow, WebGPUNative.BytesPerRowAlignment);
-        nuint dataSize = (nuint)data.Length;
-        byte[]? padded = null;
-        if (bytesPerRow != unpaddedRow)
-        {
-            padded = new byte[checked((int)(bytesPerRow * height))];
-            for (uint row = 0; row < height; row++)
-            {
-                int src = (int)(row * unpaddedRow);
-                int dst = (int)(row * bytesPerRow);
-                data.Slice(src, (int)unpaddedRow).CopyTo(padded.AsSpan(dst, (int)unpaddedRow));
-            }
-            dataSize = (nuint)padded.Length;
-        }
+        // GPUQueue.writeTexture takes packed rows, including for 3D uploads.
+        // The 256-byte row alignment applies to encoder buffer copies (readback).
+        uint bytesPerRow = checked(width * (uint)WebGPUFormats.BytesPerPixel(resource.EngineFormat));
+        int bytes = checked((int)((long)bytesPerRow * height * depth));
+        if (data.Length < bytes)
+            throw new ArgumentException("Insufficient WebGPU texture upload data.", nameof(data));
 
         WGPUTexelCopyTextureInfo dest = new()
         {
@@ -1138,18 +1183,10 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         {
             width = width,
             height = height,
-            depthOrArrayLayers = 1,
+            depthOrArrayLayers = depth,
         };
-        if (padded != null)
-        {
-            fixed (byte* source = padded)
-                WebGPUNative.wgpuQueueWriteTexture(_device.NativeQueue, &dest, source, dataSize, &layout, &extent);
-        }
-        else
-        {
-            fixed (byte* source = data)
-                WebGPUNative.wgpuQueueWriteTexture(_device.NativeQueue, &dest, source, dataSize, &layout, &extent);
-        }
+        fixed (byte* source = data)
+            WebGPUNative.wgpuQueueWriteTexture(_device.NativeQueue, &dest, source, (nuint)bytes, &layout, &extent);
     }
 
     private nint GetEncoder()

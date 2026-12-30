@@ -31,6 +31,7 @@ try
     var gpu = (WebGPUGraphicsDevice)Graphics.BackendDevice!;
     Console.WriteLine(gpu.Capabilities.BackendName);
     VerifyTextureUpload(gpu);
+    VerifyVolumeUpload(gpu);
     VerifyMaterialSnapshots();
     VerifyCulling(gpu);
     VerifyExpansion(gpu);
@@ -81,6 +82,51 @@ static void VerifyMaterialSnapshots()
     if (stablePooled || stable.GetFloat("_SnapshotValue") != 3 ||
         !ReferenceEquals(stable, material.GetOrRentRenderSnapshot(shader, out _)))
         throw new Exception("Stable materials did not resume caching after a dynamic pass.");
+}
+
+static void VerifyVolumeUpload(WebGPUGraphicsDevice gpu)
+{
+    // Neither the row nor the slice is 256-byte aligned. A two-slice patch starts
+    // away from every origin so reversed axes or lost offsets change the payload.
+    Graphics.BeginFrame();
+    using var volume = new Texture3D(5, 3, 4);
+    byte[] expected = new byte[5 * 3 * 4 * 4];
+    for (int i = 0; i < expected.Length; i++)
+        expected[i] = (byte)(i * 37 + 11);
+    volume.SetData<byte>(expected);
+    uint[] patch = [1, 2, 3, 4, 5, 6, 7, 8];
+    volume.SetData<uint>(patch, 1, 1, 1, 2, 2, 2);
+    for (int z = 0; z < 2; z++)
+        for (int y = 0; y < 2; y++)
+            MemoryMarshal.AsBytes(patch.AsSpan((z * 2 + y) * 2, 2))
+                .CopyTo(expected.AsSpan((((z + 1) * 3 + y + 1) * 5 + 1) * 4));
+    Graphics.EndFrameAndWait();
+    var resource = gpu.Textures[volume.Handle.Handle];
+    if (resource.Type != TextureType.Texture3D || resource.Depth != 4 || volume.GetSize() != expected.Length)
+        throw new Exception("The volumetric image dimensions were lost.");
+    byte[] readback = new byte[expected.Length];
+    volume.GetData<byte>(readback);
+    if (!readback.AsSpan().SequenceEqual(expected))
+        throw new Exception("WebGPU 3D partial upload changed adjacent voxels or slices.");
+
+    bool shortInput = false, shortOutput = false;
+    try { volume.SetData<byte>(readback.AsMemory(1)); }
+    catch (ArgumentException) { shortInput = true; }
+    try { volume.GetData<byte>(readback.AsMemory(1)); }
+    catch (ArgumentException) { shortOutput = true; }
+    if (!shortInput || !shortOutput)
+        throw new Exception("Volume access accepted an undersized byte buffer.");
+
+    Graphics.BeginFrame();
+    volume.RecreateImage(1, 3, 2);
+    uint[] resized = [15, 3, 91, 49, 12, 33];
+    volume.SetData<uint>(resized);
+    Graphics.EndFrameAndWait();
+    uint[] output = new uint[resized.Length];
+    volume.GetData<uint>(output);
+    if (!output.AsSpan().SequenceEqual(resized))
+        throw new Exception("The recreated volume still uses the old dimensions.");
+    Console.WriteLine("PASS: non-aligned 3D upload, offset patch, resize and exact volume readback.");
 }
 
 static void VerifyTextureUpload(WebGPUGraphicsDevice gpu)

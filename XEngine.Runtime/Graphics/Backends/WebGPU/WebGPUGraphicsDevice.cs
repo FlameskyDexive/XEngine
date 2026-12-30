@@ -147,17 +147,31 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         return handle;
     }
 
-        internal nint CreateGpuTexture(
+    private uint _maxVolumeDimension;
+
+    internal nint CreateGpuTexture(
         uint width,
         uint height,
         uint mipLevels,
         TextureImageFormat engineFormat,
         WGPUTextureFormat format,
         uint arrayLayers = 1,
-        bool enableRandomWrite = false)
+        bool enableRandomWrite = false,
+        bool volume = false)
     {
+        if (volume && (width == 0 || height == 0 || arrayLayers == 0 ||
+            Math.Max(width, Math.Max(height, arrayLayers)) > _maxVolumeDimension))
+            throw new ArgumentOutOfRangeException(nameof(arrayLayers),
+                $"WebGPU volume size {width}x{height}x{arrayLayers} exceeds the device limit {_maxVolumeDimension} or is empty.");
         WGPUTextureUsage usage = WGPUTextureUsage.CopySrc | WGPUTextureUsage.TextureBinding;
-        if (WebGPUFormats.IsCompressed(engineFormat))
+        if (volume)
+        {
+            // A sampled volume is a single 3D image. Do not request render attachments.
+            usage |= WGPUTextureUsage.CopyDst;
+            if (enableRandomWrite)
+                usage |= WGPUTextureUsage.StorageBinding;
+        }
+        else if (WebGPUFormats.IsCompressed(engineFormat))
         {
             usage |= WGPUTextureUsage.CopyDst;
         }
@@ -175,7 +189,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         WGPUTextureDescriptor desc = new()
         {
             usage = usage,
-            dimension = WGPUTextureDimension.D2,
+            dimension = volume ? WGPUTextureDimension.D3 : WGPUTextureDimension.D2,
             size = new WGPUExtent3D { width = width, height = height, depthOrArrayLayers = Math.Max(1u, arrayLayers) },
             format = format,
             mipLevelCount = Math.Max(1u, mipLevels),
@@ -220,7 +234,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         lock (_gate)
         {
             EnsureReady_NoLock();
-            return ReadTexture2D_NoLock(resource, mip);
+            return ReadTexture_NoLock(resource, mip);
         }
     }
 
@@ -501,6 +515,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             ? $"WebGPU ({backendType})"
             : $"WebGPU ({backendType} / {device})";
 
+        _maxVolumeDimension = limits.maxTextureDimension3D;
         bool supportsCompute = limits.maxComputeInvocationsPerWorkgroup > 0;
         return new GraphicsDeviceCapabilities
         {
@@ -805,7 +820,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         }
     }
 
-    internal byte[] ReadTexture2D_NoLock(WebGPUTextureResource resource, uint mip)
+    internal byte[] ReadTexture_NoLock(WebGPUTextureResource resource, uint mip)
     {
         if (resource.Texture == 0)
             throw new InvalidOperationException("WebGPU texture has no GPU storage.");
@@ -814,10 +829,13 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
         uint width = Math.Max(1u, resource.Width >> (int)mip);
         uint height = Math.Max(1u, resource.Height >> (int)mip);
+        uint depth = resource.Type == TextureType.Texture3D ? Math.Max(1u, resource.Depth >> (int)mip) : 1u;
+        uint rows = checked(height * depth);
         int bpp = WebGPUFormats.BytesPerPixel(resource.EngineFormat);
         uint unpaddedRow = width * (uint)bpp;
         uint bytesPerRow = WebGPUFormats.Align(unpaddedRow, WebGPUNative.BytesPerRowAlignment);
-        ulong stagingSize = WebGPUFormats.Align((ulong)bytesPerRow * height, 4);
+        ulong stagingSize = WebGPUFormats.Align((ulong)bytesPerRow * rows, 4);
+        int mappedBytes = checked((int)stagingSize);
         nint staging = CreateStagingBuffer(stagingSize);
 
         WGPUTexelCopyTextureInfo src = new()
@@ -839,7 +857,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         {
             width = width,
             height = height,
-            depthOrArrayLayers = 1,
+            depthOrArrayLayers = depth,
         };
 
         nint encoder = WebGPUNative.wgpuDeviceCreateCommandEncoder(_device, null);
@@ -848,14 +866,14 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             WebGPUNative.wgpuCommandEncoderCopyTextureToBuffer(encoder, &src, &dst, &extent);
             SubmitEncoder(encoder, wait: true);
             encoder = 0;
-            byte[] mapped = MapReadBytes(staging, (int)stagingSize);
-            byte[] pixels = new byte[checked((int)(unpaddedRow * height))];
+            byte[] mapped = MapReadBytes(staging, mappedBytes);
+            byte[] pixels = new byte[checked((int)(unpaddedRow * rows))];
             if (bytesPerRow == unpaddedRow)
             {
                 Array.Copy(mapped, pixels, pixels.Length);
                 return pixels;
             }
-            for (uint row = 0; row < height; row++)
+            for (uint row = 0; row < rows; row++)
                 Array.Copy(mapped, (int)(row * bytesPerRow), pixels, (int)(row * unpaddedRow), (int)unpaddedRow);
             return pixels;
         }
