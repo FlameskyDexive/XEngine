@@ -1278,7 +1278,17 @@ public class GameObject : EngineObject, ISerializable
 
         EchoObject components = EchoObject.NewList();
         foreach (MonoBehaviour comp in _components)
-            components.ListAdd(Serializer.Serialize(typeof(MonoBehaviour), comp, ctx));
+        {
+            EchoObject data = Serializer.Serialize(typeof(MonoBehaviour), comp, ctx);
+            // EchoObject is already serialized data. Reflection omits this field
+            // from a placeholder, so keep the original tree explicitly. Never
+            // reparent the source document or turn a bare reference into a body.
+            if (comp is MissingMonobehaviour { ComponentData: { } raw } &&
+                data.TagType == EchoType.Compound && data.Tags.Count > 2 &&
+                data.Get(nameof(MissingMonobehaviour.ComponentData)) == null)
+                data.Add(nameof(MissingMonobehaviour.ComponentData), raw.Clone());
+            components.ListAdd(data);
+        }
         compoundTag.Add("Components", components);
 
         EchoObject children = EchoObject.NewList();
@@ -1550,7 +1560,9 @@ public class GameObject : EngineObject, ISerializable
     {
         // Were missing! see if we can recover
         MissingMonobehaviour missing = Serializer.Deserialize<MissingMonobehaviour>(compTag, ctx);
-        if (missing == null || missing.ComponentData == null) return;
+        if (missing == null) return;
+        missing.ComponentData ??= compTag.Get(nameof(MissingMonobehaviour.ComponentData))?.Clone();
+        if (missing.ComponentData == null) return;
 
         EchoObject oldData = missing.ComponentData;
         // Try to recover the component
