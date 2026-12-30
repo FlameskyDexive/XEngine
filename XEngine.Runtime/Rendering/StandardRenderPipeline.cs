@@ -1633,17 +1633,18 @@ internal sealed class StandardRenderPipeline : RenderPipeline
 
         SceneLightSystem lightSystem = GetOrCreateLightSystem(css.Scene);
         ctx.LightSystem = lightSystem;
-        lightSystem.Reconcile(lights, css.CameraPosition, css.CullingMask);
-
         // WebGL2 currently keeps StandardShadows zeroed (_ShadowParams0.x = 0 -> shadowFactor = 1.0)
         // until GL [-1,1] shadow depth sampling is unified with Slang [0,1]. Skip allocating and
         // rendering the 4096^2 depth atlas on WebGL2 so mobile mini-games do not waste VRAM and frame time.
-        bool needsShadowAtlas = lightSystem.NeedsShadowAtlas
-            && StandardAdditionalCameraData.ShouldRenderShadows(ctx.Camera)
+        bool allowShadowMaps = StandardAdditionalCameraData.ShouldRenderShadows(ctx.Camera)
             && Graphics.BackendDevice?.Backend != GraphicsBackend.WebGL2;
+        bool preserveAtlas = ctx.RenderingData.PreserveShadowCache && ShadowAtlas.IsInitialized;
+        lightSystem.ReconcileView(lights, css.CameraPosition, css.CullingMask, allowShadowMaps,
+            preserveAtlas ? null : renderables);
+        bool needsShadowAtlas = lightSystem.NeedsShadowAtlas;
         ulong shadowCacheKey = 0;
         bool shadowCacheHit = false;
-        if (needsShadowAtlas && ctx.RenderingData.PreserveShadowCache && ShadowAtlas.IsInitialized)
+        if (needsShadowAtlas && preserveAtlas)
         {
             shadowCacheHit = true;
         }

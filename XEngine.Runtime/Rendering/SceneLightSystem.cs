@@ -81,6 +81,7 @@ public sealed class SceneLightSystem : IDisposable
     // Per-frame results.
     private IRenderableLight _directional;
     private IRenderableLight _secondaryDirectional;
+    private bool _allowShadowMaps = true;
     private readonly List<IRenderableLight> _shadowCasters = new();
     private readonly List<(IRenderableLight light, float distSq)> _localCandidates = new();
     private readonly List<IRenderableLight> _toRemove = new();
@@ -114,7 +115,7 @@ public sealed class SceneLightSystem : IDisposable
     {
         get
         {
-            if (!QualitySettings.ShadowsEnabled)
+            if (!_allowShadowMaps || !QualitySettings.ShadowsEnabled)
                 return false;
             if (_shadowCasters.Count > 0)
                 return true;
@@ -137,6 +138,12 @@ public sealed class SceneLightSystem : IDisposable
     /// </para>
     /// </summary>
     public void Reconcile(IReadOnlyList<IRenderableLight> lights, Float3 cameraPos, LayerMask cullingMask)
+        => ReconcileView(lights, cameraPos, cullingMask, true, null);
+
+    // The input is the full shadow pass list, including offscreen casters.
+    // Null denotes a caller which owns the caster list or a preserved atlas.
+    internal void ReconcileView(IReadOnlyList<IRenderableLight> lights, Float3 cameraPos, LayerMask cullingMask,
+        bool allowShadowMaps, List<IRenderable>? renderables)
     {
         _ = cullingMask; // see remark above
         _seenThisFrame.Clear();
@@ -220,6 +227,11 @@ public sealed class SceneLightSystem : IDisposable
                 float dSq = (float)Float3.DistanceSquared(cameraPos, light.GetLightPosition());
                 _localCandidates.Add((light, dSq));
             }
+            else
+            {
+                // A light can disable casting without leaving its BVH.
+                (isStatic ? _staticBVH : _dynamicBVH).SetShadowSlot(light, -1);
+            }
         }
 
         _directional = bestDirectional;
@@ -242,9 +254,21 @@ public sealed class SceneLightSystem : IDisposable
         // Pick closest-N shadow casters. Reset every registered light's slot to -1 first so
         // anything that lost its slot this frame samples as unshadowed. We only need to touch
         // slots whose current value disagrees with the new assignment.
-        _localCandidates.Sort(s_nearestFirst);
+        _allowShadowMaps = allowShadowMaps && QualitySettings.ShadowsEnabled;
+        if (_allowShadowMaps && renderables != null &&
+            (_localCandidates.Count != 0 || _directional?.DoCastShadows() == true))
+        {
+            _allowShadowMaps = false;
+            for (int i = 0; i < renderables.Count; i++)
+            {
+                if (renderables[i].ShadowCastingMode == ShadowCastingMode.Off) continue;
+                _allowShadowMaps = true;
+                break;
+            }
+        }
+        if (_allowShadowMaps) _localCandidates.Sort(s_nearestFirst);
 
-        int casterCount = Math.Min(MaxShadowCasters, _localCandidates.Count);
+        int casterCount = _allowShadowMaps ? Math.Min(MaxShadowCasters, _localCandidates.Count) : 0;
         for (int i = 0; i < casterCount; i++)
         {
             var l = _localCandidates[i].light;
@@ -437,6 +461,9 @@ public sealed class SceneLightSystem : IDisposable
         }
 
         var data = _directional.GetForwardLightData();
+        // Never expose stale cascade transforms from a previous camera. The
+        // light itself remains unchanged for offscreen GI visibility rays.
+        if (!_allowShadowMaps) data.ShadowEnabled = false;
         // Direct lighting wants the raw direction; intensity applies the same * 8 scaling the
         // legacy ForwardLightManager did so existing scenes look identical at low light counts.
         cmd.SetGlobalInt("_DirectionalLightEnabled", 1);
