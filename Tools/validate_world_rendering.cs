@@ -23,6 +23,7 @@ CheckOcclusion();
 CheckReflection();
 CheckReflectionWindow();
 CheckViewEnvelope();
+CheckReceiverMotion();
 CheckProperties();
 CheckBrowserShaders();
 Console.WriteLine("PASS: page indexing, stable scene selection, portal visibility, frame boundaries, history, shader globals and WebGL2 interfaces.");
@@ -56,6 +57,39 @@ static void CheckIndexStaging()
     }
     catch (ArgumentException) { }
     Check(before == command._streamPos, "Invalid update left a partial command.");
+}
+
+static void CheckReceiverMotion()
+{
+    var bounds = new PlanarReflectionWindow(1.25f, 4.7f, 5.3f, -2.6f, -1.8f);
+    var reference = new Float3(5,1.71f,-3.2f);
+    Span<Float3> eyes = stackalloc Float3[43];
+    for (int i = 0; i < eyes.Length; i++)
+    {
+        float phase = .05f * (i - 21);
+        eyes[i] = reference + new Float3(.8f*phase,.29f*phase,phase*phase);
+    }
+    var original = new PlanarReflectionVolume(reference, bounds);
+    var expanded = new PlanarReflectionVolume(reference, bounds.EncloseMotion(reference, eyes));
+    int total = 0, recovered = 0;
+    foreach (ref readonly var eye in eyes)
+        for (int i = 0; i <= 12; i++)
+            for (int j = 0; j <= 8; j++)
+            {
+                var p = new Float3(bounds.MinX+i*.05f, bounds.Height, bounds.MinZ+j*.1f);
+                var ray = new Float3(p.X-eye.X, eye.Y-p.Y, p.Z-eye.Z);
+                for (float k = .02f; k < 1000; k *= 3)
+                {
+                    var obj = p + ray*k;
+                    Check(expanded.Intersects(obj, .001f), "Motion cut rejected a reflected point.");
+                    total++;
+                    if (!original.Intersects(obj, .001f)) recovered++;
+                }
+            }
+    eyes.Fill(new Float3(0, bounds.Height, 0));
+    Check(recovered > 1000 && bounds.EncloseMotion(reference, eyes) == bounds &&
+        !bounds.EncloseMotion(Float3.Zero, eyes).HasArea, "One-sided receiver motion bounds.");
+    Console.WriteLine($"PASS {total} reflected samples across a moving camera, {recovered} recovered.");
 }
 
 static void CheckViewEnvelope()

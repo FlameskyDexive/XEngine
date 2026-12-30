@@ -13,6 +13,34 @@ public readonly record struct PlanarReflectionWindow(float Height, float MinX, f
 {
     public bool HasArea => MaxX > MinX && MaxZ > MinZ;
 
+    /// <summary>
+    /// Widen this receiver at the reference eye so a single visibility pass
+    /// also includes reflections cast from the other sampled eye positions.
+    /// Supply real eyes above the one-sided surface. This changes only the
+    /// visibility bounds, not the part of the surface shaded as a mirror.
+    /// </summary>
+    public PlanarReflectionWindow EncloseMotion(Float3 referenceEye, ReadOnlySpan<Float3> eyes)
+    {
+        float height = referenceEye.Y - Height;
+        if (!(height > 0) || !HasArea) return default;
+        float x0 = MinX, x1 = MaxX, z0 = MinZ, z1 = MaxZ;
+        foreach (ref readonly var eye in eyes)
+        {
+            float h = eye.Y - Height;
+            if (!(h > 0)) continue;
+            // For a ray bouncing at p, project its point at altitude k back
+            // through the reference eye. Its footprint is a convex combination
+            // of p and referenceEye + (p - eye) * height / h, with coefficient
+            // k / (k + height). Both endpoints suffice for every altitude.
+            float ratio = height / h;
+            x0 = MathF.Min(x0, referenceEye.X + (MinX-eye.X)*ratio);
+            x1 = MathF.Max(x1, referenceEye.X + (MaxX-eye.X)*ratio);
+            z0 = MathF.Min(z0, referenceEye.Z + (MinZ-eye.Z)*ratio);
+            z1 = MathF.Max(z1, referenceEye.Z + (MaxZ-eye.Z)*ratio);
+        }
+        return new(Height, x0, x1, z0, z1);
+    }
+
     /// <summary>Project the edges of a horizontal opening onto the reflector.
     /// Use a conservative opening that includes all holes in the intervening
     /// surface. A camera below the opening can see the entire receiver.</summary>
