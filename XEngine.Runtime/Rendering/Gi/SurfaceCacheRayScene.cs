@@ -208,7 +208,7 @@ public sealed class SurfaceCacheRayScene : IDisposable
             existing.LastSync = _syncGeneration;
             if (transformChanged || materialChanged)
             {
-                existing.GeometryVersion = existing.GeometryVersion == uint.MaxValue ? 1 : existing.GeometryVersion + 1;
+                existing.GeometryVersion = NextSceneVersion;
                 existing.Dirty = true;
                 if (transformChanged || prevVisible != existing.IsOpaqueForRay)
                     MarkTlasDirty();
@@ -271,7 +271,7 @@ public sealed class SurfaceCacheRayScene : IDisposable
         existing.LastSync = _syncGeneration;
         if (geometryChanged || materialChanged || transformChanged)
         {
-            existing.GeometryVersion = existing.GeometryVersion == uint.MaxValue ? 1 : existing.GeometryVersion + 1;
+            existing.GeometryVersion = NextSceneVersion;
             existing.Dirty = true;
             if (geometryChanged || transformChanged || prevVisible != existing.IsOpaqueForRay)
                 MarkTlasDirty();
@@ -311,8 +311,7 @@ public sealed class SurfaceCacheRayScene : IDisposable
             AlphaClip = alphaClip,
             Opacity = opacity,
             AlphaClipThreshold = alphaClipThreshold,
-            GeometryVersion = _instances.TryGetValue(instanceId, out var prior) && prior.GeometryVersion != uint.MaxValue
-                ? prior.GeometryVersion + 1 : 1,
+            GeometryVersion = NextSceneVersion,
             LastSync = _syncGeneration,
             Dirty = true,
         };
@@ -353,7 +352,7 @@ public sealed class SurfaceCacheRayScene : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_instances.TryGetValue(instanceId, out Instance? instance)) return false;
         UpdateInstanceTransformCore(instance, in localToWorld);
-        instance.GeometryVersion = instance.GeometryVersion == uint.MaxValue ? 1 : instance.GeometryVersion + 1;
+        instance.GeometryVersion = NextSceneVersion;
         instance.Dirty = true;
         MarkTlasDirty();
         return true;
@@ -370,7 +369,7 @@ public sealed class SurfaceCacheRayScene : IDisposable
         instance.AlphaClip = alphaClip;
         instance.AlphaClipThreshold = Math.Clamp(alphaClipThreshold, 0f, 1f);
         instance.Opacity = Math.Clamp(opacity, 0f, 1f);
-        instance.GeometryVersion = instance.GeometryVersion == uint.MaxValue ? 1 : instance.GeometryVersion + 1;
+        instance.GeometryVersion = NextSceneVersion;
         instance.Dirty = true;
         if (prevVisible != instance.IsOpaqueForRay)
             MarkTlasDirty();
@@ -437,7 +436,11 @@ public sealed class SurfaceCacheRayScene : IDisposable
 
     // Material-only changes invalidate the GPU instance table and lighting hash but need
     // no spatial rebuild. The CPU TLAS already points to the updated Instance.
-    private void MarkRayDataChanged() => _tlasVersion = _tlasVersion == uint.MaxValue ? 1 : _tlasVersion + 1;
+    // A removed instance id can be reused before the next camera update.
+    // Using the next scene revision prevents the new geometry from inheriting
+    // the old instance's cached illumination even if it occupies the same cell.
+    private uint NextSceneVersion => _tlasVersion == uint.MaxValue ? 1 : _tlasVersion + 1;
+    private void MarkRayDataChanged() => _tlasVersion = NextSceneVersion;
 
     private static MeshBlas GetOrBuildSharedBlas(Float3[] vertices, uint[] indices)
     {

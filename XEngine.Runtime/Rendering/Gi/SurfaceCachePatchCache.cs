@@ -260,8 +260,7 @@ public sealed class SurfaceCachePatchCache
         {
             int slot = _activeSlots[i];
             SurfaceCachePatchKey key = _patches[slot].Key;
-            if (scene.ContainsInstance(key.InstanceId)
-                && scene.TryGetGeometryVersion(key.InstanceId, out uint version)
+            if (scene.TryGetGeometryVersion(key.InstanceId, out uint version)
                 && version == key.GeometryVersion)
                 continue;
             RemoveActiveSlot(slot);

@@ -118,6 +118,20 @@ public sealed class SurfaceCacheGiContext : IDisposable
     private bool _hasLightingHash;
     private Float3 _lastCameraPosition;
     private bool _hasCameraHistory;
+    private uint _validatedScene, _validatedLayout;
+
+    // SceneGeometry is fixed for this camera. A light update alters neither
+    // the instance revisions nor the keys owned by the working set.
+    internal int InvalidateStaleGeometry()
+    {
+        uint scene = SceneGeometry.TlasVersion;
+        if (_validatedScene == scene && _validatedLayout == _patches.LayoutVersion)
+            return 0;
+        int removed = _patches.InvalidateStaleGeometry(SceneGeometry);
+        _validatedScene = scene;
+        _validatedLayout = _patches.LayoutVersion;
+        return removed;
+    }
 
     public void Reconfigure(in SurfaceCacheSettings settings)
     {
@@ -132,6 +146,7 @@ public sealed class SurfaceCacheGiContext : IDisposable
         if (settings.CacheCapacity != Settings.CacheCapacity)
         {
             _patches = new SurfaceCachePatchCache(settings.CacheCapacity);
+            _validatedLayout = 0;
             invalidate = true;
         }
         else if (invalidate)

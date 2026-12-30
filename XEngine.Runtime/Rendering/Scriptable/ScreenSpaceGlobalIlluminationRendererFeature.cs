@@ -196,7 +196,7 @@ public sealed class SurfaceCacheGlobalIlluminationEffect : ImageEffect
             return false;
 
         int lightCount = BuildLights(contextLights);
-        int removedPatches = gi.Patches.InvalidateStaleGeometry(gi.SceneGeometry);
+        int removedPatches = gi.InvalidateStaleGeometry();
         ReadOnlySpan<SurfaceCacheLight> lights = _lightScratch.AsSpan(0, lightCount);
         Scene.AmbientLightParams ambient = camera.RenderScene.Ambient;
         Float3 sky = ambient.UseHemisphere

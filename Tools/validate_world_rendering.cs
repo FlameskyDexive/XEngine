@@ -17,6 +17,7 @@ CheckIndexStaging();
 CheckSelection();
 CheckNeighborhood();
 CheckWorkingSet();
+CheckValidation();
 CheckFrameLifetime();
 CheckOcclusion();
 CheckProperties();
@@ -219,6 +220,43 @@ static void CheckWorkingSet()
     Check(layout != cache.LayoutVersion && cache.Count == 4, "Neighborhood failed to replace outgoing surfaces.");
     for (int i = 2; i < 6; i++)
         Check(cache.TryGet(Key(i), out var p) && p.Confidence == (i < 4 ? 1 : 0), "Retained or incoming patch was lost.");
+}
+
+static void CheckValidation()
+{
+    using var scene = new SurfaceCacheRayScene();
+    Float3[] vertices = [Float3.Zero, Float3.UnitZ, Float3.UnitX];
+    uint[] indices = [0, 1, 2];
+    var settings = new SurfaceCacheSettings(true, GiTraceMode.Software, GiQuality.Low, 1, 26, 1, 16, 2, true);
+    using var gi = new SurfaceCacheGiContext(settings, scene);
+    void Create() => scene.AddOrUpdateInstance(2, vertices, indices, Float4x4.Identity, Float3.One);
+    SurfaceCachePatchKey Seed()
+    {
+        Check(scene.TryGetGeometryVersion(2, out uint version), "Missing test geometry.");
+        var key = new SurfaceCachePatchKey(2, 0, 0, 0, Float3.UnitY, version);
+        gi.RequestPatch(key, Float3.Zero, Float3.UnitY, out bool added).Confidence = 1;
+        Check(added && gi.InvalidateStaleGeometry() == 0, "Fresh patch rejected.");
+        return key;
+    }
+    Create();
+    var initial = Seed();
+    gi.Patches.MarkLightingUpdated();
+    for (int i = 0; i < 100; i++)
+        Check(gi.InvalidateStaleGeometry() == 0 && gi.Patches.Count == 1, "Stable scene invalidated.");
+    scene.RemoveInstance(2);
+    Create();
+    Check(gi.InvalidateStaleGeometry() == 1, "Recycled instance id retained old lighting.");
+    Seed();
+    gi.RequestPatch(initial, Float3.Zero, Float3.UnitY, out _);
+    Check(gi.InvalidateStaleGeometry() == 1 && gi.Patches.Count == 1, "Layout change skipped validation.");
+    scene.UpdateInstanceMaterial(2, Float3.UnitX, Float3.One, false);
+    Check(gi.InvalidateStaleGeometry() == 1, "Material update retained old lighting.");
+    Seed();
+    scene.UpdateInstanceTransform(2, Float4x4.CreateTranslation(Float3.UnitY));
+    Check(gi.InvalidateStaleGeometry() == 1, "Moved geometry retained old lighting.");
+    Seed();
+    scene.RemoveInstance(2);
+    Check(gi.InvalidateStaleGeometry() == 1 && gi.Patches.Count == 0, "Missing geometry retained.");
 }
 
 static void CheckFrameLifetime()
