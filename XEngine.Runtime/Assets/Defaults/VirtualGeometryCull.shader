@@ -68,7 +68,10 @@ Variants
                 float yt = ortho ? ty + r : z * ty + r * sqrt(1.0 + ty * ty);
                 if (z < -r || x < -zt || x > zt || y < -yt || y > yt)
                     return false;
-                float sse = error * p.camUpSseFactor.w / (ortho ? 1.0 : max(z - r, 0.01));
+                // Match VirtualGeometrySelector.SelectionView.Project.
+                float depth = max(z - r, 0.01);
+                float stretch = min(sqrt(1.0 + tx * tx + ty * ty), max(1.0, (length(rel) + r) / depth));
+                float sse = error * p.camUpSseFactor.w * (ortho ? 1.0 : stretch / depth);
                 return sse <= threshold;
             }
 
@@ -207,7 +210,10 @@ Variants
                 float yt = ortho ? ty + r : z * ty + r * sqrt(1.0 + ty * ty);
                 if (z < -r || x < -zt || x > zt || y < -yt || y > yt)
                     return false;
-                float sse = error * p.camUpSseFactor.w / (ortho ? 1.0 : max(z - r, 0.01));
+                // Match VirtualGeometrySelector.SelectionView.Project.
+                float depth = max(z - r, 0.01);
+                float stretch = min(sqrt(1.0 + tx * tx + ty * ty), max(1.0, (length(rel) + r) / depth));
+                float sse = error * p.camUpSseFactor.w * (ortho ? 1.0 : stretch / depth);
                 return sse <= threshold;
             }
 

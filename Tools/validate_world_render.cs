@@ -155,6 +155,60 @@ foreach (int clusterIndex in visible)
 Check(paged.Select(data, Float4x4.Identity, 1f, nearViewer, 1f, indexPages, visible, ranges) == limited
     && paged.PendingUploads == 0, "Stationary camera re-uploaded pages.");
 Console.WriteLine($"Streaming {paged.Capacity} slots, {paged.VertexCapacity}/{layout.VertexCount} vertices, {limited / 3} triangles.");
+// Two equal roots have two children each. There is only one spare
+// slot. Global threshold doubling can only keep both roots or overflow.
+// The local selector must refine one side, keep it through small reversals
+// and move the spare slot to the other side when the error changes enough.
+static void CheckLocalBudget(ViewerData view)
+{
+    using var pair = new VirtualGeometryData
+    {
+        SubMeshCount = 1, Indices = [0, 1, 2], Clusters = new VirtualGeometryCluster[6],
+        Groups = [
+            new() { ClusterStart = 0, ClusterCount = 2, ParentCluster = 4, ParentClusterCount = 1 },
+            new() { ClusterStart = 2, ClusterCount = 2, ParentCluster = 5, ParentClusterCount = 1 }
+        ]
+    };
+    for (int i = 0; i < 6; i++)
+    {
+        var center = new Float3(i is 0 or 1 or 4 ? -1 : 1, 0, 4);
+        var radius = new Float3(.01f, .01f, .01f);
+        pair.Clusters[i] = new VirtualGeometryCluster
+        {
+            Bounds = new AABB(center - radius, center + radius),
+            VertexCount = 3, IndexCount = 3, Error = i >= 4 ? .012f : 0,
+            ChildGroupsCount = i >= 4 ? 1 : 0, ChildGroupsStart = i >= 4 ? i - 4 : 0
+        };
+    }
+    var pages = new VirtualGeometryPageCache(pair, 3, 12);
+    var staging = new uint[pages.IndexCapacity];
+    var visible = new List<int>();
+    var ranges = new VgSubMeshRange[1];
+    void Expect(float x, bool left)
+    {
+        view.Position = new Float3(x, 0, 0);
+        int used = pages.Select(pair, Float4x4.Identity, 1, view, 1, staging, visible, ranges);
+        visible.Sort();
+        Check(used == 9 && (left ? visible.SequenceEqual([0, 1, 5]) : visible.SequenceEqual([2, 3, 4])),
+            $"Budgeted selection lost coverage at {x} ({string.Join(',', visible)})");
+    }
+    Expect(0, true);
+    for (int i = 0; i < 60; i++)
+    {
+        Expect(i % 2 == 0 ? -.1f : .1f, true);
+        Check(pages.PendingUploads == 0, "A small change in projected error caused slot churn");
+    }
+    Expect(-2.8f, false);
+    Expect(0, false);
+    Expect(2.8f, true);
+    // At x=2.8 the left root exceeds two pixels only after accounting for
+    // perspective stretch. A depth-only estimate accepts both coarse roots.
+    VirtualGeometrySelector.SelectVisible(pair, Float4x4.Identity, 1, view, 2, visible);
+    visible.Sort();
+    Check(visible.SequenceEqual([0, 1, 5]), "Oblique view understated projected error");
+}
+CheckLocalBudget(nearViewer);
+
 static void CheckHierarchy(VirtualGeometryData data, int limit)
 {
     Check(data.Levels[0].TriangleCount == data.SourceTriangleCount, "Source triangles missing.");
@@ -440,17 +494,20 @@ try
     renderer.UseGpuCulling = true;
     Check(renderer.EnsureGpuResources() && renderer.GpuCullingActive && renderer.Staging.Length == 0,
         "Re-enabling GPU selection left CPU allocations behind.");
-    foreach (float distance in new[] { 3f, 500f, 3f, -100f })
+    foreach (var (distance, offset, threshold) in new (float, float, float)[] {
+        (3,0,1), (500,0,1), (3,0,1), (-100,0,1), (14,11,3), (14,-12,7), (22,18,4)
+    })
     {
-        int expected = Select(distance, 1f);
         var viewer = nearViewer;
-        viewer.Position = -Float3.UnitZ * distance;
+        viewer.Position = Float3.UnitX * offset - Float3.UnitZ * distance;
+        int expected = VirtualGeometrySelector.Select(data, Float4x4.Identity, 1, viewer, threshold,
+            staging, visible, ranges, 1);
         using var cmd = Graphics.GetCommandBuffer();
         VirtualGeometryGpuCulling.EncodeCull(cmd, renderer.Resources!, renderer.GpuOutIndices!,
-            renderer.GpuCounters!, renderer.GpuArgs!, renderer.GpuParams!, Float4x4.Identity, 1f, viewer, 1f);
+            renderer.GpuCounters!, renderer.GpuArgs!, renderer.GpuParams!, Float4x4.Identity, 1f, viewer, threshold);
         Graphics.SubmitAndWait(cmd);
         int actual = BitConverter.ToInt32(Read(renderer.GpuArgs!, 20));
-        Check(actual == expected, $"Selector mismatch at distance {distance} CPU={expected} GPU={actual}");
+        Check(actual == expected, $"Selector mismatch at distance {distance}, offset {offset} and threshold {threshold} CPU={expected} GPU={actual}");
         if (actual > 0)
         {
             var emitted = MemoryMarshal.Cast<byte,uint>(Read(renderer.GpuOutIndices!, actual * sizeof(uint)));

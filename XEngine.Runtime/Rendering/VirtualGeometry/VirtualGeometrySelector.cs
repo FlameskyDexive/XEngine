@@ -51,30 +51,66 @@ public static class VirtualGeometrySelector
         return Pack(data, staging, visibleScratch, ranges, subMeshCount);
     }
 
+    // Streaming and the unrestricted traversal must agree about both
+    // visibility and priority. A negative error means fully outside the view.
+    internal readonly struct SelectionView
+    {
+        private readonly Float4x4 _world;
+        private readonly Float3 _eye, _forward, _right, _up;
+        private readonly float _scale, _pixels, _tx, _ty, _rx, _ry, _corner;
+        internal readonly bool Orthographic;
+        internal readonly float Threshold;
+
+        internal SelectionView(in Float4x4 world, float scale, in ViewerData viewer, float threshold)
+        {
+            _world = world;
+            _scale = scale;
+            _eye = viewer.Position;
+            _forward = viewer.Forward;
+            _right = viewer.Right;
+            _up = viewer.Up;
+            Threshold = threshold > 0 ? threshold : 1f;
+            Orthographic = viewer.ProjectionMatrix[3, 3] == 1f;
+            // Vulkan can reverse Y without changing projected size.
+            float py = MathF.Abs(viewer.ProjectionMatrix[1, 1]);
+            float px = MathF.Abs(viewer.ProjectionMatrix[0, 0]);
+            _pixels = viewer.PixelHeight * .5f * py * scale;
+            _ty = py != 0 ? 1f / py : 10f;
+            _tx = px != 0 ? 1f / px : tanHalfXFallback(_ty);
+            _rx = Orthographic ? 1f : MathF.Sqrt(1f + _tx * _tx);
+            _ry = Orthographic ? 1f : MathF.Sqrt(1f + _ty * _ty);
+            _corner = MathF.Sqrt(1f + _tx * _tx + _ty * _ty);
+        }
+
+        internal float Project(VirtualGeometryHierarchy hierarchy, int id)
+        {
+            Float4 sphere = hierarchy.Sphere[id];
+            Float3 rel = Float4x4.TransformPoint(sphere.XYZ, _world) - _eye;
+            float radius = sphere.W * _scale;
+            float z = Float3.Dot(rel, _forward);
+            float extent = Orthographic ? 1f : z;
+            if (z < -radius ||
+                MathF.Abs(Float3.Dot(rel, _right)) > extent * _tx + radius * _rx ||
+                MathF.Abs(Float3.Dot(rel, _up)) > extent * _ty + radius * _ry)
+                return -1f;
+            float error = hierarchy.Error[id] * _pixels;
+            if (Orthographic || error == 0) return error;
+            // The norm of the perspective derivative is |p| / z^2.
+            // Bound oblique magnification inside both the sphere and lens.
+            // Keep this in sync with both passes of VirtualGeometryCull.
+            float depth = MathF.Max(z - radius, .01f);
+            float stretch = MathF.Min(_corner, MathF.Max(1f, (Float3.Length(rel) + radius) / depth));
+            return error * stretch / depth;
+        }
+    }
+
     internal static void SelectVisible(VirtualGeometryData data, in Float4x4 world, float maxWorldScale,
         in ViewerData viewer, float pixelError, List<int> visibleScratch, WorldPageCache? cache = null)
     {
         visibleScratch.Clear();
         var clusters = data.Clusters;
 
-        // Screen-space error factor: pixels of deviation per unit error at unit distance.
-        // Flipping Y for Vulkan must not flip a frustum extent or a pixel error.
-        bool ortho = viewer.ProjectionMatrix[3, 3] == 1f;
-        float proj11 = Math.Abs(viewer.ProjectionMatrix[1, 1]);
-        float proj00 = Math.Abs(viewer.ProjectionMatrix[0, 0]);
-        float sseFactor = viewer.PixelHeight * 0.5f * proj11 * maxWorldScale;
-        float threshold = pixelError > 0f ? pixelError : 1f;
-
-        // View basis culling in world space (ViewerData carries the camera axes).
-        Float3 camPos = viewer.Position;
-        Float3 camFwd = viewer.Forward;
-        Float3 camRight = viewer.Right;
-        Float3 camUp = viewer.Up;
-        float tanHalfY = proj11 != 0f ? 1f / proj11 : 10f;
-        float tanHalfX = proj00 != 0f ? 1f / proj00 : tanHalfXFallback(tanHalfY);
-        float radiusFactorX = ortho ? 1f : MathF.Sqrt(1f + tanHalfX * tanHalfX);
-        float radiusFactorY = ortho ? 1f : MathF.Sqrt(1f + tanHalfY * tanHalfY);
-
+        var view = new SelectionView(world, maxWorldScale, viewer, pixelError);
         var hierarchy = data.Hierarchy;
         _stack.Clear();
         _stack.AddRange(hierarchy.Roots);
@@ -85,24 +121,11 @@ public static class VirtualGeometrySelector
             _stack.RemoveAt(_stack.Count - 1);
             ref readonly var cluster = ref clusters[clusterIndex];
 
-            Float4 sphere = hierarchy.Sphere[clusterIndex];
-            Float3 center = Float4x4.TransformPoint(sphere.XYZ, world);
-            float radius = sphere.W * maxWorldScale;
-
-            // Frustum test in view basis coordinates: reject clusters fully outside any side.
-            Float3 rel = center - camPos;
-            float z = Float3.Dot(rel, camFwd);
-            float x = Float3.Dot(rel, camRight);
-            float y = Float3.Dot(rel, camUp);
-            float zt = (ortho ? 1f : z) * tanHalfX + radius * radiusFactorX;
-            float yt = (ortho ? 1f : z) * tanHalfY + radius * radiusFactorY;
-            if (z < -radius || x < -zt || x > zt || y < -yt || y > yt)
-                continue;
-
-            float sse = hierarchy.Error[clusterIndex] * sseFactor / (ortho ? 1f : Math.Max(z - radius, 0.01f));
+            float sse = view.Project(hierarchy, clusterIndex);
+            if (sse < 0) continue;
             // Retain the parent until the entire replacement group can be drawn.
             // This also gives callers without a page cache a valid, resident cut.
-            if (sse <= threshold || cluster.ChildGroupsCount == 0 ||
+            if (sse <= view.Threshold || cluster.ChildGroupsCount == 0 ||
                 (data.Stream != null && !data.Stream.ChildrenReady(data, in cluster, cache,
                     (int)Math.Min(sse, 1_000_000f))))
             {
