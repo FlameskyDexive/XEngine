@@ -17,6 +17,46 @@ static void Check(bool ok, string reason)
     if (!ok) throw new InvalidOperationException(reason);
 }
 
+static void CheckUniformLayout()
+{
+    var system = new (string Name, WebGPUBuiltins Flag)[]
+    {
+        ("GlobalUniforms", WebGPUBuiltins.Global),
+        ("ObjectUniforms", WebGPUBuiltins.Object),
+        ("StandardLighting", WebGPUBuiltins.Lighting),
+        ("StandardShadows", WebGPUBuiltins.Shadows),
+        ("StandardReflectionProbes", WebGPUBuiltins.ReflectionProbes),
+        ("StandardLightCookies", WebGPUBuiltins.LightCookies),
+        ("UIVS", WebGPUBuiltins.UIVertex),
+        ("UIPS", WebGPUBuiltins.UIFragment),
+    };
+    Check(GenericMaterialUniformPacking.EngineManagedUniformBuffers.SetEquals(system.Select(x => x.Name)),
+        "The dedicated uniform list changed");
+    var slots = new List<ShaderBindingSlot>();
+    WebGPUBuiltins expected = WebGPUBuiltins.None;
+    foreach (var (name, flag) in system)
+    {
+        var dedicated = new ShaderBindingSlot(ShaderBindingKind.Buffer, slots.Count, name);
+        var single = new WebGPUShaderLayoutResource([dedicated]);
+        Check(single.MaterialBuffers.Length == 0 && single.Builtins == flag, name);
+        slots.Add(dedicated);
+        expected |= flag;
+    }
+    slots.Add(new(ShaderBindingKind.StructuredBuffer, 20, "ReadOnlyTable"));
+    slots.Add(new(ShaderBindingKind.Buffer, 21, "BlitMaterial"));
+    slots.Add(new(ShaderBindingKind.StorageBuffer, 22, "WriteTable"));
+    slots.Add(new(ShaderBindingKind.Buffer, 23, "XEnginePerFrame"));
+    slots.Add(new(ShaderBindingKind.Buffer, 24, "Custom", byteSize: 64));
+    var combined = new WebGPUShaderLayoutResource(slots.ToArray());
+    Check(combined.Builtins == (expected | WebGPUBuiltins.PerFrame), "Missing engine uniforms");
+    Check(combined.MaterialBuffers.Select(s => s.Name).SequenceEqual(["BlitMaterial", "XEnginePerFrame", "Custom"]) &&
+        combined.MaterialBuffers[2].ByteSize == 64, "Material order or metadata changed");
+    var empty = new WebGPUShaderLayoutResource([]);
+    Check(empty.Builtins == WebGPUBuiltins.None && empty.MaterialBuffers.Length == 0, "Leaked flags");
+    Console.WriteLine("PASS WebGPU engine, material, storage and empty buffer layouts");
+}
+
+CheckUniformLayout();
 GraphicsBackendSelection.Preferred = GraphicsBackend.WebGPU;
 Graphics.Initialize(debug: true);
 try

@@ -78,11 +78,11 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             _uniformBuffers["GlobalUniforms"] = globalUniforms;
     }
 
-    private void PackComputeUniforms(ShaderVariant shader)
+    private void PackComputeUniforms(ShaderVariant shader, WebGPUBuiltins builtins)
     {
         if (shader.Bytecode?.BindingLayout is not { } layout)
             return;
-        EnsureGlobalUniformsBuffer(layout.Buffers);
+        EnsureGlobalUniformsBuffer(builtins);
         foreach (ref readonly ShaderBindingSlot slot in layout.Buffers.AsSpan())
         {
             if (slot.Kind != ShaderBindingKind.Buffer || slot.Name is "XEnginePerFrame" or "GlobalUniforms")
@@ -94,77 +94,52 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         }
     }
 
-    private void EnsurePackedUniforms(ShaderVariant shader)
+    private void EnsurePackedUniforms(ShaderVariant shader, WebGPUShaderLayoutResource layout)
     {
-        ShaderBindingLayout bindingLayout = shader.Bytecode?.BindingLayout ?? new ShaderBindingLayout();
-        EnsureGlobalUniformsBuffer(bindingLayout.Buffers);
-        EnsureObjectUniformsBuffer(bindingLayout.Buffers);
-        EnsureStandardLightingBuffer(bindingLayout.Buffers);
-        EnsureStandardShadowsBuffer(bindingLayout.Buffers);
-        EnsureStandardReflectionProbesBuffer(bindingLayout.Buffers);
-        EnsureStandardLightCookiesBuffer(bindingLayout.Buffers);
-        EnsureMaterialUniformsBuffer(bindingLayout.Buffers, shader);
-        EnsureUIVertexUniformsBuffer(bindingLayout.Buffers);
-        EnsureUIFragmentUniformsBuffer(bindingLayout.Buffers);
+        WebGPUBuiltins mask = layout.Builtins;
+        EnsureGlobalUniformsBuffer(mask);
+        if (_objectUniformsDirty && (mask & WebGPUBuiltins.Object) != 0)
+        {
+            StorePackedUniform("ObjectUniforms", _objectUniforms);
+            _objectUniformsDirty = false;
+        }
+        if (_standardLightingDirty && (mask & WebGPUBuiltins.Lighting) != 0)
+        {
+            StorePackedUniform("StandardLighting", MaterialUniformPacking.PackStandardLighting());
+            _standardLightingDirty = false;
+        }
+        if ((mask & WebGPUBuiltins.Shadows) != 0)
+            StorePackedUniform("StandardShadows", MaterialUniformPacking.PackStandardShadows());
+        if ((mask & WebGPUBuiltins.ReflectionProbes) != 0)
+            StorePackedUniform("StandardReflectionProbes", MaterialUniformPacking.PackStandardReflectionProbes());
+        if ((mask & WebGPUBuiltins.LightCookies) != 0)
+            StorePackedUniform("StandardLightCookies", MaterialUniformPacking.PackStandardLightCookies());
+
+        EnsureMaterialUniformsBuffer(layout.MaterialBuffers, shader);
+
+        if (_uiVertexUniformsDirty && (mask & WebGPUBuiltins.UIVertex) != 0)
+        {
+            StorePackedUniform("UIVS", _uiVertexUniforms);
+            _uiVertexUniformsDirty = false;
+        }
+        if (_uiFragmentUniformsDirty && (mask & WebGPUBuiltins.UIFragment) != 0)
+        {
+            StorePackedUniform("UIPS", _uiFragmentUniforms);
+            _uiFragmentUniformsDirty = false;
+        }
     }
 
-    private void EnsureGlobalUniformsBuffer(ShaderBindingSlot[] buffers)
+    private void EnsureGlobalUniformsBuffer(WebGPUBuiltins mask)
     {
-        if (!_hasGlobalUniformsSnapshot || _globalUniformsExplicitlyBound)
-            return;
-
-        bool wantsGlobal = RequiresBuffer(buffers, "GlobalUniforms");
-        bool wantsPerFrame = RequiresBuffer(buffers, "XEnginePerFrame");
-        if (!wantsGlobal && !wantsPerFrame)
+        if (!_hasGlobalUniformsSnapshot || _globalUniformsExplicitlyBound ||
+            (mask & (WebGPUBuiltins.Global | WebGPUBuiltins.PerFrame)) == 0)
             return;
 
         if (!_transientUniformBuffers.ContainsKey("GlobalUniforms"))
             StorePackedUniform("GlobalUniforms", _globalUniformsSnapshot);
 
-        if (wantsPerFrame && _transientUniformBuffers.TryGetValue("GlobalUniforms", out PackedUniform packed))
+        if ((mask & WebGPUBuiltins.PerFrame) != 0 && _transientUniformBuffers.TryGetValue("GlobalUniforms", out PackedUniform packed))
             _transientUniformBuffers["XEnginePerFrame"] = packed;
-    }
-
-    private void EnsureObjectUniformsBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!RequiresBuffer(buffers, "ObjectUniforms") || !_objectUniformsDirty)
-            return;
-
-        StorePackedUniform("ObjectUniforms", _objectUniforms);
-        _objectUniformsDirty = false;
-    }
-
-    private void EnsureStandardLightingBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!_standardLightingDirty || !RequiresBuffer(buffers, "StandardLighting"))
-            return;
-
-        StorePackedUniform("StandardLighting", MaterialUniformPacking.PackStandardLighting());
-        _standardLightingDirty = false;
-    }
-
-    private void EnsureStandardShadowsBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!RequiresBuffer(buffers, "StandardShadows"))
-            return;
-
-        StorePackedUniform("StandardShadows", MaterialUniformPacking.PackStandardShadows());
-    }
-
-    private void EnsureStandardReflectionProbesBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!RequiresBuffer(buffers, "StandardReflectionProbes"))
-            return;
-
-        StorePackedUniform("StandardReflectionProbes", MaterialUniformPacking.PackStandardReflectionProbes());
-    }
-
-    private void EnsureStandardLightCookiesBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!RequiresBuffer(buffers, "StandardLightCookies"))
-            return;
-
-        StorePackedUniform("StandardLightCookies", MaterialUniformPacking.PackStandardLightCookies());
     }
 
     /// <summary>
@@ -275,35 +250,6 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             ReferenceEquals(materialProperties, _computeProperties) ? null : _materialShader, scratch);
         _transientUniformBuffers[name] = PackUniform(scratch);
         return true;
-    }
-
-    private void EnsureUIVertexUniformsBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!_uiVertexUniformsDirty || !RequiresBuffer(buffers, "UIVS"))
-            return;
-
-        StorePackedUniform("UIVS", _uiVertexUniforms);
-        _uiVertexUniformsDirty = false;
-    }
-
-    private void EnsureUIFragmentUniformsBuffer(ShaderBindingSlot[] buffers)
-    {
-        if (!_uiFragmentUniformsDirty || !RequiresBuffer(buffers, "UIPS"))
-            return;
-
-        StorePackedUniform("UIPS", _uiFragmentUniforms);
-        _uiFragmentUniformsDirty = false;
-    }
-
-    private static bool RequiresBuffer(ShaderBindingSlot[] buffers, string name)
-    {
-        for (int i = 0; i < buffers.Length; i++)
-        {
-            if (buffers[i].Name == name)
-                return true;
-        }
-
-        return false;
     }
 
     private bool StorePackedUniform<T>(string name, T data) where T : unmanaged

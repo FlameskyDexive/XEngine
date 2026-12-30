@@ -769,7 +769,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         EndPass();
         WebGPUShaderLayoutResource layout = _device.GetOrCreateShaderLayout_NoLock(_computeShader);
         nint pipeline = _device.GetOrCreateComputePipeline_NoLock(_computeShader, layout);
-        PackComputeUniforms(_computeShader);
+        PackComputeUniforms(_computeShader, layout.Builtins);
         nint pass = WebGPUNative.wgpuCommandEncoderBeginComputePass(GetEncoder(), null);
         if (pass == 0)
             throw new InvalidOperationException("wgpuCommandEncoderBeginComputePass returned null.");

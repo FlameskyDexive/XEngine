@@ -373,7 +373,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         var key = new GraphicsPipelineKey(shader, vaoHandle, topology, in _currentRaster, index32Bit, vao?.Format, vao?.InstanceFormat);
         nint pipeline = _device.GetOrCreateGraphicsPipeline_NoLock(key, shader, GetCurrentTargetFormats());
         WebGPUShaderLayoutResource layout = _device.GetOrCreateShaderLayout_NoLock(shader);
-        EnsurePackedUniforms(shader);
+        EnsurePackedUniforms(shader, layout);
         WebGPUNative.wgpuRenderPassEncoderSetPipeline(_pass, pipeline);
         if (!TryBindGroups(layout))
             return;

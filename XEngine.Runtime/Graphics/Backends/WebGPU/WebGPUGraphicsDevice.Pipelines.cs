@@ -394,7 +394,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice
             throw new InvalidOperationException("wgpuDeviceCreatePipelineLayout returned null.");
         }
 
-        var resource = new WebGPUShaderLayoutResource
+        var resource = new WebGPUShaderLayoutResource(bindingLayout.Buffers)
         {
             BindGroupLayouts = bindGroupLayouts,
             PipelineLayout = pipelineLayout,
@@ -487,8 +487,54 @@ internal sealed class WebGPUShaderModuleResource
     public string FragmentEntryPoint = "";
 }
 
+[Flags]
+internal enum WebGPUBuiltins
+{
+    None = 0,
+    Global = 1,
+    PerFrame = 2,
+    Object = 4,
+    Lighting = 8,
+    Shadows = 16,
+    ReflectionProbes = 32,
+    LightCookies = 64,
+    UIVertex = 128,
+    UIFragment = 256,
+}
+
 internal sealed class WebGPUShaderLayoutResource
 {
+    public readonly WebGPUBuiltins Builtins;
+    public readonly ShaderBindingSlot[] MaterialBuffers;
+
+    // Classify once for this immutable variant. Do not scan every structured
+    // buffer for each engine uniform on every draw in the browser.
+    public WebGPUShaderLayoutResource(ShaderBindingSlot[] buffers)
+    {
+        var materials = new System.Collections.Generic.List<ShaderBindingSlot>();
+        foreach (ref readonly var slot in buffers.AsSpan())
+        {
+            if (slot.Kind != ShaderBindingKind.Buffer) continue;
+            switch (slot.Name)
+            {
+                case "GlobalUniforms": Builtins |= WebGPUBuiltins.Global; break;
+                case "ObjectUniforms": Builtins |= WebGPUBuiltins.Object; break;
+                case "StandardLighting": Builtins |= WebGPUBuiltins.Lighting; break;
+                case "StandardShadows": Builtins |= WebGPUBuiltins.Shadows; break;
+                case "StandardReflectionProbes": Builtins |= WebGPUBuiltins.ReflectionProbes; break;
+                case "StandardLightCookies": Builtins |= WebGPUBuiltins.LightCookies; break;
+                case "UIVS": Builtins |= WebGPUBuiltins.UIVertex; break;
+                case "UIPS": Builtins |= WebGPUBuiltins.UIFragment; break;
+                default:
+                    // This alias also participates in generic material packing
+                    // when it carries its own reflection data.
+                    if (slot.Name == "XEnginePerFrame") Builtins |= WebGPUBuiltins.PerFrame;
+                    materials.Add(slot);
+                    break;
+            }
+        }
+        MaterialBuffers = materials.ToArray();
+    }
     public nint[] BindGroupLayouts = [];
     public nint PipelineLayout;
     public ShaderDescriptorLayoutPlan Plan = null!;
