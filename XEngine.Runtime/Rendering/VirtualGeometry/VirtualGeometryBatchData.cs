@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 
 using XEngine.Runtime.AssetStreaming;
+using XEngine.Runtime.Resources;
 using XEngine.Vector;
 
 namespace XEngine.Runtime.Rendering.VirtualGeometry;
@@ -92,14 +93,24 @@ public sealed class VirtualGeometryBatchData
         return new MemoryStream(segment.Array!, segment.Offset, segment.Count, writable: false);
     }
 
+    /// <summary>Use the editor's cached page artifact or the player's packed directory.</summary>
+    public static VirtualGeometryBatchData FromAsset(TextAsset asset)
+    {
+        var preview = WorldPageArchive.Preview(asset);
+        return new VirtualGeometryBatchData(asset.Bytes, null, preview);
+    }
+
     public VirtualGeometryBatchData(byte[] source, IAssetStreamProvider? provider = null)
+        : this(source, provider, null) { }
+
+    private VirtualGeometryBatchData(byte[] source, IAssetStreamProvider? provider, WorldPageArchive? preview)
     {
         ArgumentNullException.ThrowIfNull(source);
         ReadOnlyMemory<byte> data = source;
-        bool cooked = WorldPageArchive.HasSignature(source);
-        if (cooked)
+        Archive = preview ?? (WorldPageArchive.HasSignature(source) ? new WorldPageArchive(source, provider) : null);
+        bool cooked = Archive != null;
+        if (Archive != null)
         {
-            Archive = new WorldPageArchive(source, provider);
             using var header = new BinaryReader(Open(Archive.Metadata));
             if (!header.ReadBytes(8).AsSpan().SequenceEqual(PagedSignature)) throw Invalid();
             byte[] tables = GC.AllocateUninitializedArray<byte>(Count(header, 512 << 20, 1));

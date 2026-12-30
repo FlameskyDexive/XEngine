@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 
 using XEngine.Echo;
 using XEngine.Editor.Build.Profiles;
+using XEngine.Editor.Build.PlatformCache;
 using XEngine.Editor.Projects;
 using XEngine.Editor.Projects.Scripting;
 using XEngine.Editor.Projects.Settings;
@@ -239,6 +240,7 @@ public abstract class BuildPipeline
         int count = 0;
 
         var maps = CollectWorldTextureMaps(assets);
+        var artifacts = WorldPageArtifacts.Store(project);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
         foreach (var guid in assets)
         {
@@ -253,7 +255,7 @@ public abstract class BuildPipeline
                     payload = BuildMeshVertexCompression.Transform(payload);
                 if (separateWorldPages)
                     payload = BuildWorldPages.Transform(payload, outputAssetsDir,
-                        handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid));
+                        handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid), guid, artifacts);
                 payload = BuildTexturePayloadCompressor.Transform(payload);
                 File.WriteAllBytes(destPath, payload);
                 count++;
@@ -290,6 +292,7 @@ public abstract class BuildPipeline
 
         ZipArchive? currentPak = null;
         var maps = CollectWorldTextureMaps(assets);
+        var artifacts = WorldPageArtifacts.Store(project);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
 
         try
@@ -308,7 +311,7 @@ public abstract class BuildPipeline
                     rawPayload = BuildMeshVertexCompression.Transform(rawPayload);
                 byte[] transformedPayload = BuildTexturePayloadCompressor.Transform(
                     BuildWorldPages.Transform(rawPayload, outputAssetsDir,
-                        handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid)));
+                        handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid), guid, artifacts));
                 if (!ReferenceEquals(transformedPayload, rawPayload) || replacement != null || compressMeshes)
                     replacement = transformedPayload;
                 long payloadLength = replacement?.LongLength ?? new FileInfo(cachePath).Length;

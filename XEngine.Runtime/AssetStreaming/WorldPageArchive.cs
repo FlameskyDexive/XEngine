@@ -10,8 +10,15 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using XEngine.Runtime.AssetBundles;
+using XEngine.Runtime.Resources;
 
 namespace XEngine.Runtime.AssetStreaming;
+
+/// <summary>Optional host support for previewing source assets through the player page reader.</summary>
+internal interface IWorldPagePreview
+{
+    WorldPageArchive? PreviewWorldAsset(TextAsset source);
+}
 
 /// <summary>Content identity, transfer size, decoded size, and checksum of one independent page.</summary>
 public readonly record struct WorldPageInfo(Guid Id, int StoredBytes, int DecodedBytes, uint Checksum, bool Compressed)
@@ -36,6 +43,7 @@ public sealed class WorldPageArchive
     private readonly byte[] _storage;
     private readonly IAssetStreamProvider? _provider;
     private readonly string _prefix;
+    private readonly string? _artifact;
     public int Count => _pages.Length;
     public bool External => _offsets == null;
     public ReadOnlyMemory<byte> Metadata { get; }
@@ -46,8 +54,40 @@ public sealed class WorldPageArchive
     /// <summary>By default external pages are served by the player that loaded this asset.
     /// An explicit provider, if supplied, is owned by the caller and rooted at Content.</summary>
     public WorldPageArchive(byte[] bytes, IAssetStreamProvider? provider = null)
+        : this(bytes, provider, null, bytes?.Length ?? 0) { }
+
+    internal static WorldPageArchive? Preview(TextAsset source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return !HasSignature(source.AsSpan()) && AssetDatabase.Current is IWorldPagePreview host
+            ? host.PreviewWorldAsset(source) : null;
+    }
+
+    // Preview a content-addressed inline artifact without loading its detail pages.
+    // The host controls this path. No filename is ever taken from asset metadata.
+    internal static WorldPageArchive OpenArtifact(string path)
+    {
+        using var file = File.OpenRead(path);
+        if (file.Length is < HeaderBytes or > int.MaxValue) throw new InvalidDataException("Invalid artifact length");
+        Span<byte> header = stackalloc byte[HeaderBytes];
+        file.ReadExactly(header);
+        if (!HasSignature(header) || BinaryPrimitives.ReadInt32LittleEndian(header[8..]) != 0)
+            throw new InvalidDataException("Expected an inline world artifact");
+        int count = BinaryPrimitives.ReadInt32LittleEndian(header[12..]);
+        int length = BinaryPrimitives.ReadInt32LittleEndian(header[16..]);
+        long size = HeaderBytes + (long)length + count * (long)RecordBytes;
+        if (count < 0 || length < 0 || size > file.Length)
+            throw new InvalidDataException("Invalid artifact directory");
+        byte[] directory = GC.AllocateUninitializedArray<byte>((int)size);
+        header.CopyTo(directory);
+        file.ReadExactly(directory.AsSpan(HeaderBytes));
+        return new WorldPageArchive(directory, null, path, (int)file.Length);
+    }
+
+    private WorldPageArchive(byte[] bytes, IAssetStreamProvider? provider, string? artifact, int storageLength)
     {
         ArgumentNullException.ThrowIfNull(bytes);
+        _artifact = artifact;
         _storage = bytes;
         _prefix = string.Empty;
         if (bytes.Length < HeaderBytes || !HasSignature(bytes))
@@ -83,11 +123,11 @@ public sealed class WorldPageArchive
                 throw new InvalidDataException($"Invalid page sizes or codec at {i}");
             _pages[i] = new(new Guid(record[..16]), stored, decoded, checksum, codec == 1);
             if (_offsets == null) continue;
-            if (stored > bytes.Length - cursor) throw new InvalidDataException($"Missing world page {i}");
+            if (stored > storageLength - cursor) throw new InvalidDataException($"Missing world page {i}");
             _offsets[i] = cursor;
             cursor += stored;
         }
-        if (cursor != bytes.Length) throw new InvalidDataException("Unexpected trailing world page data");
+        if (cursor != storageLength) throw new InvalidDataException("Unexpected trailing world page data");
     }
 
     /// <summary>Emit the same portable inline archive from an importer or a runtime tool.</summary>
@@ -135,7 +175,7 @@ public sealed class WorldPageArchive
     public byte[] Extract(Action<WorldPageInfo, ReadOnlyMemory<byte>> emit)
     {
         ArgumentNullException.ThrowIfNull(emit);
-        if (_offsets == null) throw new InvalidOperationException("Expected an inline archive");
+        if (_offsets == null || _artifact != null) throw new InvalidOperationException("Expected an in-memory inline archive");
         for (int i = 0; i < Count; i++)
         {
             var info = _pages[i];
@@ -165,7 +205,15 @@ public sealed class WorldPageArchive
         var info = _pages[index];
         byte[] input;
         int offset;
-        if (_offsets != null)
+        if (_artifact != null)
+        {
+            using var file = File.OpenRead(_artifact);
+            file.Position = _offsets![index];
+            input = GC.AllocateUninitializedArray<byte>(info.StoredBytes);
+            file.ReadExactly(input);
+            offset = 0;
+        }
+        else if (_offsets != null)
         {
             input = _storage;
             offset = _offsets[index];
@@ -190,7 +238,7 @@ public sealed class WorldPageArchive
         if (Crc32Algorithm.Compute(input, offset, info.StoredBytes) != info.Checksum)
             throw new InvalidDataException($"Corrupt world page {info.Id}");
         if (!info.Compressed)
-            return _offsets == null ? input : input.AsSpan(offset, info.StoredBytes).ToArray();
+            return _offsets == null || _artifact != null ? input : input.AsSpan(offset, info.StoredBytes).ToArray();
         byte[] output = GC.AllocateUninitializedArray<byte>(info.DecodedBytes);
         using var encoded = new MemoryStream(input, offset, info.StoredBytes, writable: false);
         using var decoder = new ZLibStream(encoded, CompressionMode.Decompress);

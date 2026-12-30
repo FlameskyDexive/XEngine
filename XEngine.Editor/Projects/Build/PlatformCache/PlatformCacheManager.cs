@@ -77,7 +77,7 @@ public sealed class PlatformCacheManager : IDisposable
     public PlatformCacheManager(Project project, PlatformArtifactStore? store = null)
     {
         _project = project ?? throw new ArgumentNullException(nameof(project));
-        _store = store ?? new PlatformArtifactStore(project.PlatformCachePath);
+        _store = store ?? PlatformArtifactStore.ForProject(project);
         _encoders =
         [
             new TextureVariantEncoder(),
@@ -330,6 +330,10 @@ public sealed class PlatformCacheManager : IDisposable
         for (int i = 0; i < enabled.Count; i++)
             activeKeys.Add(enabled[i].TargetKey);
 
+        // World pages are shared by several targets and may still be streaming
+        // from their immutable blob while an editor preview is active.
+        activeKeys.Add(WorldPageArtifacts.Desktop);
+        activeKeys.Add(WorldPageArtifacts.Handheld);
         PlatformCacheGcReport report = _store.CollectGarbage(activeKeys);
         lock (_statusLock)
         {

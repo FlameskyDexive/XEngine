@@ -4,8 +4,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
+
+using XEngine.Editor.Projects;
 
 namespace XEngine.Editor.Build.PlatformCache;
 
@@ -49,8 +52,15 @@ public sealed class PlatformArtifactStore
     private readonly string _blobsPath;
     private readonly string _targetsPath;
     private readonly object _lock = new();
+    private readonly object _publishLock = new();
     private readonly Dictionary<string, Dictionary<Guid, PlatformArtifactIndexEntry>> _indexes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _dirtyTargets = new(StringComparer.Ordinal);
+
+    // The CLI can import before the interactive platform cache manager starts.
+    // A single index owner prevents concurrent imports from dropping each other's entries.
+    private static readonly ConditionalWeakTable<Project, PlatformArtifactStore> s_stores = new();
+    internal static PlatformArtifactStore ForProject(Project project)
+        => s_stores.GetValue(project, static p => new PlatformArtifactStore(p.PlatformCachePath));
 
     public PlatformArtifactStore(string rootPath)
     {
@@ -186,13 +196,22 @@ public sealed class PlatformArtifactStore
         PlatformAssetKind assetKind,
         PlatformVariantKey variantKey,
         byte[] payload)
+        => PutBlob(targetKey, assetGuid, assetKind, variantKey, payload, repair: false);
+
+    internal string PutBlob(
+        string targetKey,
+        Guid assetGuid,
+        PlatformAssetKind assetKind,
+        PlatformVariantKey variantKey,
+        byte[] payload,
+        bool repair)
     {
         ArgumentNullException.ThrowIfNull(payload);
         string blobSha = PlatformVariantKey.ComputeBytesSha256(payload);
         string blobPath = GetBlobPath(blobSha);
 
-        // Deduplicate: identical content already exists on disk.
-        if (!File.Exists(blobPath))
+        // Deduplicate unless a reader detected an incomplete or damaged blob.
+        if (repair || !File.Exists(blobPath))
         {
             Directory.CreateDirectory(_blobsPath);
             WriteFileAtomically(blobPath, payload);
@@ -238,6 +257,13 @@ public sealed class PlatformArtifactStore
 
     public void FlushIndex(string targetKey)
     {
+        // Never allow an older snapshot on a slow writer to overwrite a newer
+        // one. Readers can continue using the in-memory index during disk IO.
+        lock (_publishLock) PublishIndex(targetKey);
+    }
+
+    private void PublishIndex(string targetKey)
+    {
         List<PlatformArtifactIndexEntry>? snapshot = null;
         string indexPath;
         lock (_lock)
@@ -251,8 +277,16 @@ public sealed class PlatformArtifactStore
         }
 
         snapshot.Sort(static (a, b) => a.AssetGuid.CompareTo(b.AssetGuid));
-        Directory.CreateDirectory(_targetsPath);
-        WriteIndexAtomically(indexPath, snapshot);
+        try
+        {
+            Directory.CreateDirectory(_targetsPath);
+            WriteIndexAtomically(indexPath, snapshot);
+        }
+        catch
+        {
+            lock (_lock) _dirtyTargets.Add(targetKey);
+            throw;
+        }
     }
 
     public void FlushAllDirty()

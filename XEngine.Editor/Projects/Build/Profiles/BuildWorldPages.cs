@@ -6,6 +6,7 @@ using System.IO;
 using System.Text;
 
 using XEngine.Echo;
+using XEngine.Editor.Build.PlatformCache;
 using XEngine.Runtime.AssetStreaming;
 using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Rendering.VirtualGeometry;
@@ -16,7 +17,8 @@ namespace XEngine.Editor.Build.Profiles;
 /// The cache, project's GUIDs and Resources addresses are unchanged.</summary>
 internal static class BuildWorldPages
 {
-    internal static byte[] Transform(byte[] payload, string contentDirectory, bool handheld = false, bool streamTexture = false)
+    internal static byte[] Transform(byte[] payload, string contentDirectory, bool handheld = false, bool streamTexture = false,
+        Guid guid = default, PlatformArtifactStore? artifacts = null)
     {
         bool geometry = payload.Length >= (handheld ? 128 : 256) * 1024 && payload.AsSpan().IndexOf("VGData"u8) >= 0;
         if (!geometry && !streamTexture && payload.AsSpan().IndexOf("XWPAGE1\0"u8) < 0
@@ -33,12 +35,12 @@ internal static class BuildWorldPages
             return WorldTexturePageBuilder.Cook(payload, echo, contentDirectory, handheld);
         if (!echo.TryGet("Bytes", out var bytes) || bytes.TagType != EchoType.ByteArray) return payload;
         byte[] data = bytes.ByteArrayValue;
-        if (data.AsSpan().StartsWith(VirtualGeometryBatchData.Signature))
-            data = BatchGeometryPageBuilder.Cook(data, handheld);
-        else if (data.AsSpan().StartsWith(WorldTextureAtlas.Signature))
-            data = WorldAtlasPageBuilder.Cook(data, handheld);
-        if (!WorldPageArchive.HasSignature(data)) return payload;
-        var archive = new WorldPageArchive(data);
+        WorldPageArchive archive;
+        if (WorldPageArtifacts.Recognizes(data))
+            archive = WorldPageArtifacts.Resolve(artifacts, guid, data, handheld);
+        else if (WorldPageArchive.HasSignature(data))
+            archive = new WorldPageArchive(data);
+        else return payload;
         echo["Bytes"] = new EchoObject(Extract(archive, contentDirectory));
         return Write(echo);
     }

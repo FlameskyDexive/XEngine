@@ -33,6 +33,11 @@ public sealed class TextAssetImporter : AssetImporter
             string name = Path.GetFileNameWithoutExtension(ctx.AbsolutePath);
             var asset = new TextAsset(data, name);
             ctx.SetMainAsset(asset);
+            // Prime only tagged world formats. Preserve exact source bytes and
+            // the standard TextAsset cache for edits, bundles and variant selection.
+            if (Build.PlatformCache.WorldPageArtifacts.Recognizes(data) &&
+                AssetDatabase.Current is Runtime.AssetStreaming.IWorldPagePreview preview)
+                preview.PreviewWorldAsset(asset);
             return true;
         }
         catch (Exception ex)

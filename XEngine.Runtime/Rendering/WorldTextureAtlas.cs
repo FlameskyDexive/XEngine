@@ -97,10 +97,20 @@ public sealed class WorldTextureAtlas : IDisposable
 
     public BinaryReader OpenPayload() => new(Open(_payload));
 
+    /// <summary>Use the editor's cached page artifact or the player's packed directory.</summary>
+    public static WorldTextureAtlas FromAsset(TextAsset asset)
+    {
+        var preview = WorldPageArchive.Preview(asset);
+        return new WorldTextureAtlas(asset.Bytes, null, preview);
+    }
+
     public WorldTextureAtlas(byte[] source, IAssetStreamProvider? provider = null)
+        : this(source, provider, null) { }
+
+    private WorldTextureAtlas(byte[] source, IAssetStreamProvider? provider, WorldPageArchive? artifact)
     {
         ArgumentNullException.ThrowIfNull(source);
-        if (WorldPageArchive.HasSignature(source)) _archive = new WorldPageArchive(source, provider);
+        _archive = artifact ?? (WorldPageArchive.HasSignature(source) ? new WorldPageArchive(source, provider) : null);
         ReadOnlyMemory<byte> data = _archive?.Metadata ?? source;
         using var r = new BinaryReader(Open(data));
         if (!r.ReadBytes(8).AsSpan().SequenceEqual(_archive == null ? Signature : PagedSignature))
