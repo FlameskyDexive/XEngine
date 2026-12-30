@@ -84,6 +84,77 @@ void writeRegion(Bytes& out, const Region& g)
     }
 }
 
+// QEM on an open contour can remove a sharp corner even when adjacent
+// triangles are almost coplanar. Detect physical borders after welding only
+// for connectivity, so a split normal or UV seam is not an artificial edge.
+void protectCorners(Bytes& locked, const std::vector<Triple>& positions,
+    const std::vector<uint32_t>& indices)
+{
+    size_t count = positions.size();
+    std::vector<unsigned int> remap(count);
+    meshopt_generatePositionRemap(remap.data(), positions[0].data(), count, sizeof(Triple));
+
+    // Each material range contains at most 65536 vertices.
+    std::vector<uint32_t> edges;
+    edges.reserve(indices.size());
+    for (size_t i = 0; i < indices.size(); i += 3)
+        for (unsigned int j = 0; j < 3; ++j)
+        {
+            uint32_t a = remap[indices[i + j]], b = remap[indices[i + (j + 1) % 3]];
+            if (a != b) edges.push_back((std::min(a, b) << 16) | std::max(a, b));
+        }
+    std::sort(edges.begin(), edges.end());
+    struct Neighbors { unsigned int v[2] = {}; unsigned int degree = 0; };
+    std::vector<Neighbors> boundary(count);
+    for (size_t i = 0; i < edges.size();)
+    {
+        size_t first = i++;
+        while (i < edges.size() && edges[i] == edges[first]) ++i;
+        if (i != first + 1) continue;
+        unsigned int a = edges[first] >> 16, b = edges[first] & 65535;
+        if (boundary[a].degree < 2) boundary[a].v[boundary[a].degree] = b;
+        if (boundary[b].degree < 2) boundary[b].v[boundary[b].degree] = a;
+        ++boundary[a].degree;
+        ++boundary[b].degree;
+    }
+
+    auto cornerCosine = [&](unsigned int i) {
+        const Neighbors& e = boundary[i];
+        if (e.degree != 2) return 1.f;
+        float aa = 0, ab = 0, bb = 0;
+        for (int k = 0; k < 3; ++k)
+        {
+            float a = positions[e.v[0]][k] - positions[i][k];
+            float b = positions[e.v[1]][k] - positions[i][k];
+            aa += a * a; ab += a * b; bb += b * b;
+        }
+        return ab / std::sqrt(aa * bb);
+    };
+
+    // A long span can acquire a conspicuous diagonal when its endpoint
+    // disappears. Require continuation on both sides. Tiny isolated faces
+    // should remain eligible for simplification under the same error metric.
+    auto continues = [&](unsigned int from, unsigned int along) {
+        for (int step = 0; step < 2; ++step)
+        {
+            if (cornerCosine(along) > -.86f) return false;
+            const Neighbors& next = boundary[along];
+            unsigned int to = next.v[next.v[0] == from ? 1 : 0];
+            from = along;
+            along = to;
+        }
+        return true;
+    };
+    for (size_t i = 0; i < count; ++i)
+    {
+        unsigned int r = remap[i];
+        const Neighbors& e = boundary[r];
+        if (e.degree == 2 && cornerCosine(r) >= -.5f &&
+            continues(r, e.v[0]) && continues(r, e.v[1]))
+            locked[i] |= meshopt_SimplifyVertex_Lock;
+    }
+}
+
 void bake(unsigned int nv)
 {
     unsigned int ni;
@@ -121,6 +192,7 @@ void bake(unsigned int nv)
         locked[i] = locked[i] ? meshopt_SimplifyVertex_Lock : 0;
     }
 
+    protectCorners(locked, positions, indices);
     const float weights[] = {0.16f, 0.16f, 0.16f, 0.15f, 0.15f};
     clodMesh mesh = {};
     mesh.indices = indices.data();

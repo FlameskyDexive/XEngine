@@ -273,8 +273,16 @@ Variants
                 uint id = group.x + group.y * grid.y;
                 if (id >= grid.x) return;
                 uint4 run = _PageClusters[1 + id];
+                // Both layouts share one pipeline. Packed source offsets may be
+                // odd at a triangle or material boundary.
+                uint packing = _PageClusters[0].z;
                 for (uint i = lane.x; i < run.z; i += 64)
-                    _ExpandedIndices[run.y + i] = (run.w << 16) | (_PageIndices[run.x + i] & 65535u);
+                {
+                    uint address = run.x + i;
+                    uint word = _PageIndices[address >> packing];
+                    uint value = word >> ((address & packing) * 16u);
+                    _ExpandedIndices[run.y + i] = (run.w << 16) | (value & 65535u);
+                }
             }
         }
         ENDSLANG

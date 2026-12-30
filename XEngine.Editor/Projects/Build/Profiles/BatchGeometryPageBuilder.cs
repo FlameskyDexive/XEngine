@@ -46,6 +46,9 @@ internal static class BatchGeometryPageBuilder
     {
         var batch = new Batch(source);
         int pageSize = handheld ? 128 << 10 : 384 << 10;
+        // Wide desktop pages amortize duplicated seam vertices. Leave headroom
+        // for the last group and retain short bursts on mobile devices.
+        int targetSize = batch.HasHierarchy && !handheld ? pageSize * 7 / 8 : pageSize / 3;
         var roots = new Block();
         var placements = new Dictionary<Batch.Level, Placement>();
         var sizes = new Dictionary<Batch.Part, int>();
@@ -53,24 +56,32 @@ internal static class BatchGeometryPageBuilder
         var pages = new List<byte[]>();
         var block = new Block();
         var remap = new int[65536];
+        Batch.Part? remappedPart = null;
+        int vertex = 0;
 
         void Flush()
         {
             if (block.Indices.Count == 0) return;
             groups.Add((block.Write(pages, pageSize), block.Vertices.Count, block.Indices.Count));
             block = new Block();
+            remappedPart = null;
         }
 
         void Add(Batch.Part part, Batch.Level level, bool resident)
         {
-            if (!resident && block.Size != 0 && (block.Size >= pageSize / 3 || level.Count * 2 >= pageSize / 2))
+            if (!resident && block.Size != 0 && (block.Size >= targetSize || level.Count * 2 >= pageSize / 2))
                 Flush();
             var destination = resident ? roots : block;
-            int vertex = destination.Vertices.Count;
+            // Share identical source addresses across neighbouring regions
+            // in one atomic page group. Vertex attributes remain bit-exact.
+            // A new block or part starts its own 16-bit index address space.
+            if (resident || !batch.HasHierarchy || remappedPart != part)
+            {
+                Array.Fill(remap, -1, 0, part.VertexCount);
+                vertex = destination.Vertices.Count;
+                remappedPart = resident ? null : part;
+            }
             placements.Add(level, new Placement(resident ? -1 : groups.Count, vertex, destination.Indices.Count));
-            // Never reconstruct a vertex from position alone. Keep duplicated seams, UVs,
-            // normals and index order exactly as they were encoded in the input.
-            Array.Fill(remap, -1, 0, part.VertexCount);
             foreach (uint local in batch.Indices.AsSpan(level.First, level.Count))
             {
                 if (remap[local] == -1)
@@ -91,6 +102,32 @@ internal static class BatchGeometryPageBuilder
                 Add(part, part.Levels[^1], true);
                 levels = Math.Max(levels, part.Levels.Length);
             }
+            if (batch.HasHierarchy)
+            {
+                // Visit neighbours in the refinement graph together. Shared
+                // children have a single placement even with several parents.
+                foreach (var part in mesh.Parts)
+                {
+                    int root = part.Levels.Length - 1;
+                    var placed = new bool[root + 1];
+                    var todo = new Stack<int>();
+                    todo.Push(root);
+                    while (todo.TryPop(out int id))
+                    {
+                        if (placed[id]) continue;
+                        placed[id] = true;
+                        var group = part.Levels[id];
+                        if (id != root) Add(part, group, false);
+                        for (int i = group.Refines.Length - 1; i >= 0; i--)
+                        {
+                            int child = group.Refines[i];
+                            if (child >= 0 && !placed[child]) todo.Push(child);
+                        }
+                    }
+                }
+                continue;
+            }
+
             // Keep the submeshes of one LOD adjacent. The highest-detail cut is
             // independent from the others, so a close camera can request it directly.
             for (int k = 0; k < levels - 1; k++)

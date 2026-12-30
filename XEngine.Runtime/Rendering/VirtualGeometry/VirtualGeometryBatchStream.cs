@@ -84,6 +84,11 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     private readonly int _detailVertices, _detailIndices;
     private readonly GraphicsBuffer? _vertexBuffer, _indexBuffer;
     private readonly int _indexCapacity;
+    // Arena capacities and offsets use 32-bit words. Level addresses always
+    // use logical indices, including odd starts within a page group.
+    private readonly bool _packed;
+    private int IndexWords(int count) => _packed ? (count + 1) / 2 : count;
+    private int IndexAddress(int word) => _packed ? word * 2 : word;
     private readonly Texture2D? _vertexTexture;
     private readonly uint[]? _sourceIndices;
     private readonly Float4[]? _texels;
@@ -128,14 +133,17 @@ public sealed class VirtualGeometryBatchStream : IDisposable
             return compare == 0 ? a.CompareTo(b) : compare;
         };
 
+        // The compute path can expand two page-local ushort indices per
+        // storage word. A short final word belongs to this group alone.
+        _packed = data.HasHierarchy && _archive != null && !textureStorage && BitConverter.IsLittleEndian;
         long vertices = 0, indices = 0;
         foreach (var group in _groups)
         {
             if (group.VertexBase >= 0) throw new InvalidOperationException("The batch is already bound");
             vertices += group.Vertices;
-            indices += group.Indices;
+            indices += IndexWords(group.Indices);
         }
-        int rootV = data.Vertices.Length, rootI = data.Indices.Length;
+        int rootV = data.Vertices.Length, rootI = IndexWords(data.Indices.Length);
         int maxWidth = Graphics.BackendDevice?.Capabilities.MaxTextureSize ?? 0;
         int limitV = textureStorage ? (int)Math.Min(1L << 23, (long)maxWidth * MapWidth / 2) : 1 << 23;
         if (rootV > (1 << 23) || rootI > (1 << 25))
@@ -152,7 +160,7 @@ public sealed class VirtualGeometryBatchStream : IDisposable
         _vertices = new Arena(rootV, _detailVertices);
         _indices = new Arena(rootI, _detailIndices);
         int vertexCapacity = rootV + _detailVertices;
-        _indexCapacity = rootI + _detailIndices;
+        _indexCapacity = IndexAddress(rootI + _detailIndices);
 
         if (textureStorage)
         {
@@ -173,13 +181,20 @@ public sealed class VirtualGeometryBatchStream : IDisposable
         else
         {
             _vertexBuffer = Reserve<Vertex>(vertexCapacity, data.Vertices);
-            _indexBuffer = Reserve<uint>(_indexCapacity, data.Indices);
+            if (_packed)
+            {
+                var words = new uint[rootI];
+                var lanes = MemoryMarshal.Cast<uint, ushort>(words.AsSpan());
+                for (int i = 0; i < data.Indices.Length; i++) lanes[i] = checked((ushort)data.Indices[i]);
+                _indexBuffer = Reserve<uint>(rootI + _detailIndices, words);
+            }
+            else _indexBuffer = Reserve<uint>(_indexCapacity, data.Indices);
         }
     }
 
     public VirtualGeometryBatch.Storage Bind(GraphicsBuffer instances, GraphicsBuffer surfaces)
         => new(_vertexBuffer ?? throw new InvalidOperationException("Using texture storage"), _indexBuffer!,
-            instances, surfaces, _indexCapacity);
+            instances, surfaces, _indexCapacity) { PackedIndices = _packed };
 
     public VirtualGeometryBatch.TextureStorage Bind(Texture2D instances, Texture2D surfaces)
         => new(_vertexTexture ?? throw new InvalidOperationException("Using buffer storage"), _sourceIndices!,
@@ -317,7 +332,7 @@ public sealed class VirtualGeometryBatchStream : IDisposable
             var group = _groups[id];
             if (_admitted != null)
             {
-                bool allow = group.Vertices <= vertices && group.Indices <= indices;
+                bool allow = group.Vertices <= vertices && IndexWords(group.Indices) <= indices;
                 if (allow != _admitted[id] && group.Ready)
                     _recut |= allow ? _visible[id].Priority > 0 : _visible[id].Drawn;
                 _admitted[id] = allow;
@@ -327,7 +342,7 @@ public sealed class VirtualGeometryBatchStream : IDisposable
                     continue;
                 }
                 vertices -= group.Vertices;
-                indices -= group.Indices;
+                indices -= IndexWords(group.Indices);
                 if (group.Ready) continue;
             }
             _needed[live++] = id;
@@ -341,16 +356,17 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     {
         var group = _groups[index];
         if (group.VertexBase >= 0) return true;
-        if (group.Vertices > _detailVertices || group.Indices > _detailIndices) return false;
+        int words = IndexWords(group.Indices);
+        if (group.Vertices > _detailVertices || words > _detailIndices) return false;
         for (;;)
         {
-            int v = _vertices.Find(group.Vertices), id = _indices.Find(group.Indices);
+            int v = _vertices.Find(group.Vertices), id = _indices.Find(words);
             if (v >= 0 && id >= 0)
             {
                 group.VertexBase = _vertices.Take(v, group.Vertices);
-                group.IndexBase = _indices.Take(id, group.Indices);
+                group.IndexBase = IndexAddress(_indices.Take(id, words));
                 group.Touched = frame;
-                MappedBytes += group.Vertices * VertexSize + group.Indices * 4L;
+                MappedBytes += group.Vertices * VertexSize + words * 4L;
                 return true;
             }
 
@@ -371,9 +387,9 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     private void Release(PageGroup group)
     {
         _vertices.Release(group.VertexBase, group.Vertices);
-        _indices.Release(group.IndexBase, group.Indices);
+        _indices.Release(_packed ? group.IndexBase / 2 : group.IndexBase, IndexWords(group.Indices));
         Evictions++;
-        MappedBytes -= group.Vertices * VertexSize + group.Indices * 4L;
+        MappedBytes -= group.Vertices * VertexSize + IndexWords(group.Indices) * 4L;
         if (group.Ready) ReadyGroups--;
         group.VertexBase = group.IndexBase = -1;
         group.Offset = group.Progress = 0;
@@ -433,7 +449,7 @@ public sealed class VirtualGeometryBatchStream : IDisposable
                     int indices = data.Length - vertices;
                     if (vertices % 16 != 0 || (indices & 1) != 0)
                         throw new InvalidDataException("Misaligned batch page");
-                    int upload = vertices / 16 * VertexSize + 2 * indices;
+                    int upload = vertices / 16 * VertexSize + IndexWords(indices / 2) * 4;
                     if (!Allocate(id, now) || !cache.TryReserveUpload(upload)) continue;
                     if (_vertexTexture == null) cmd ??= Graphics.GetCommandBuffer("VG.Batch.Upload");
                     if (vertices != 0)
@@ -447,10 +463,21 @@ public sealed class VirtualGeometryBatchStream : IDisposable
                     {
                         int target = group.IndexBase + (group.Offset + vertices - group.Vertices * 16) / 2;
                         var source = MemoryMarshal.Cast<byte, ushort>(data.Span[vertices..]);
-                        Span<uint> dest = cmd == null
-                            ? _sourceIndices.AsSpan(target, source.Length)
-                            : cmd.ReserveStructuredWords(_indexBuffer!, target, source.Length);
-                        for (int j = 0; j < source.Length; j++) dest[j] = source[j];
+                        if (_packed)
+                        {
+                            if ((target & 1) != 0 || ((source.Length & 1) != 0 && p + 1 != group.Count))
+                                throw new InvalidDataException("Unaligned interior page in packed index stream");
+                            var words = cmd!.ReserveStructuredWords(_indexBuffer!, target / 2, IndexWords(source.Length));
+                            words[^1] = 0;
+                            source.CopyTo(MemoryMarshal.Cast<uint, ushort>(words));
+                        }
+                        else
+                        {
+                            Span<uint> dest = cmd == null
+                                ? _sourceIndices.AsSpan(target, source.Length)
+                                : cmd.ReserveStructuredWords(_indexBuffer!, target, source.Length);
+                            for (int j = 0; j < source.Length; j++) dest[j] = source[j];
+                        }
                     }
                     group.Offset += data.Length;
                     group.Progress++;

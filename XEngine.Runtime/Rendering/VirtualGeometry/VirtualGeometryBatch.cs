@@ -38,7 +38,11 @@ public sealed partial class VirtualGeometryBatch : IDisposable
 
     /// <summary>GPU data is caller-owned. Source indices must be page-local, range 0..65535.</summary>
     public readonly record struct Storage(GraphicsBuffer Vertices, GraphicsBuffer Indices,
-        GraphicsBuffer Instances, GraphicsBuffer Surfaces, int IndexCount);
+        GraphicsBuffer Instances, GraphicsBuffer Surfaces, int IndexCount)
+    {
+        /// <summary>Two 16-bit indices per uint, low half first. The count and offsets remain in indices.</summary>
+        public bool PackedIndices { get; init; }
+    }
 
     private readonly Storage _storage;
     private readonly int _sourceIndexCount;
@@ -327,7 +331,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             return;
         }
         var grid = ExpansionGrid(PublishedClusters);
-        _clusterTable[0] = new Cluster((uint)PublishedClusters, grid.X, 0, 0);
+        _clusterTable[0] = new Cluster((uint)PublishedClusters, grid.X, _storage.PackedIndices ? 1u : 0u, 0);
         cmd.UpdateBuffer<Section>(_sections!, _sectionTable.AsSpan(0, PublishedSections));
         cmd.UpdateBuffer<Cluster>(_clusters!, _clusterTable.AsSpan(0, PublishedClusters + 1));
         cmd.SetComputeShader(_expand!);

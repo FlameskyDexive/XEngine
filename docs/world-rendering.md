@@ -127,6 +127,18 @@ dotnet run --file Tools/validate_cluster_hierarchy.cs -- source.bytes scene.byte
 
 With Visual Studio generators use `out/clusters/Release/xengine-clusters.exe`.
 The verifier compares source coverage and winding and exercises partial residency.
+To run a self-contained test without an asset, replace the two verifier arguments
+with `--synthetic out/clusters/xengine-clusters`. Append `WebGPU` or `Vulkan`
+to read back every expanded index and compare all original vertex attributes
+for both device tiers. The fixture has a material seam and two UV charts.
+It tests unmatched and overlapping edges under partial residency.
+
+A physical page group maps identical source vertex addresses once across
+connected regions. Buffer-backed streamed hierarchies pack two logical 16-bit
+indices into each storage word. The GPU expands these into the usual draw
+indices. The selector continues to address individual indices, even on odd
+boundaries. The texture-backed fallback expands on the CPU. All paths use
+the same model data and the same refinement graph.
 
 For each visible instance construct a `VirtualGeometryProjection` using its
 transform, world-space camera position, the near plane and the target pixel

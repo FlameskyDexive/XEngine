@@ -44,7 +44,8 @@ internal static class WorldPageArtifacts
         if (store != null && guid != Guid.Empty)
         {
             key = PlatformVariantKey.Create(guid, kind, PlatformVariantKey.ComputeBytesSha256(source), "",
-                handheld ? BuildTarget.Android : BuildTarget.Windows, target, Encoder);
+                handheld ? BuildTarget.Android : BuildTarget.Windows, target,
+                source.AsSpan().StartsWith(VirtualGeometryBatchData.HierarchySignature) ? "world-regions-v2" : Encoder);
             if (store.TryGetEntry(target, guid, out var entry) && entry.VariantKey == key &&
                 entry.EntryKind == PlatformArtifactEntryKind.Blob)
             {

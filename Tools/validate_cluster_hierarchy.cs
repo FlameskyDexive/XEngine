@@ -1,15 +1,25 @@
 #!/usr/bin/env dotnet
-#:project ../XEngine.Runtime/XEngine.Runtime.csproj
-#:property AssemblyName=XEngine.Runtime.Test
+#:project ../XEngine.Editor/XEngine.Editor.csproj
+#:property AssemblyName=XEngine.Editor.Test
 #:property PublishAot=false
 
 // dotnet run --file Tools/validate_cluster_hierarchy.cs -- source.bytes hierarchy.bytes
+// dotnet run --file Tools/validate_cluster_hierarchy.cs -- --synthetic path/to/xengine-clusters [WebGPU|Vulkan]
+using System.IO.Compression;
 using System.Runtime.InteropServices;
+using XEngine.Editor.Build.Profiles;
+using XEngine.Runtime;
+using XEngine.Runtime.AssetStreaming;
+using XEngine.Runtime.Backends.Vulkan;
+using XEngine.Runtime.Backends.WebGPU;
+using XEngine.Runtime.Rendering;
+using XEngine.Runtime.Resources;
+using XEngine.Runtime.RHI;
 using XEngine.Runtime.Rendering.VirtualGeometry;
 using XEngine.Vector;
 using Batch = XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryBatchData;
 
-if (args.Length != 2) throw new ArgumentException("Supply source and hierarchy paths.");
+if (args.Length != 2 && (args.Length != 3 || args[0] != "--synthetic")) throw new ArgumentException("Supply source and hierarchy paths, or --synthetic and a compiler.");
 static void Require(bool valid, string detail)
 {
     if (!valid) throw new InvalidDataException(detail);
@@ -24,8 +34,19 @@ static ulong Key(uint a, uint b, uint c)
     return Math.Min(abc, Math.Min(bca, cab));
 }
 
-var source = new Batch(File.ReadAllBytes(args[0]));
-var dag = new Batch(File.ReadAllBytes(args[1]));
+bool fixture = args[0] == "--synthetic";
+byte[] input = fixture ? Fixture() : File.ReadAllBytes(args[0]);
+var source = new Batch(input);
+Batch dag;
+byte[] encoded;
+if (fixture)
+{
+    using var output = new MemoryStream();
+    BatchGeometryHierarchyBuilder.Build(input, Path.GetFullPath(args[1]), output);
+    encoded = output.ToArray();
+}
+else encoded = File.ReadAllBytes(args[1]);
+dag = new Batch(encoded);
 Require(dag.HasHierarchy && !source.HasHierarchy, "Wrong input order");
 Require(source.Meshes.Length == dag.Meshes.Length && dag.Payload.Span.SequenceEqual(source.Payload.Span), "Payload");
 Require(MemoryMarshal.AsBytes(source.Vertices.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(dag.Vertices.AsSpan())), "Vertex attributes");
@@ -143,5 +164,227 @@ for (int m = 0; m < dag.Meshes.Length; m++)
     }
 }
 Require(original == source.SourceTriangleCount, "Source coverage");
+if (fixture)
+{
+    Require(mixed > 0 && failures > 0 && parents > 0, "No mixed refinement, shared dependency or missing page");
+    // Fault injection changes the mapped addresses on its test copy.
+    CheckSheet(new Batch(encoded));
+    if (args.Length == 3)
+    {
+        GraphicsBackendSelection.Preferred = Enum.Parse<GraphicsBackend>(args[2], true);
+        Graphics.Initialize(debug: true);
+        try
+        {
+            CheckGpu(dag, encoded, false);
+            CheckGpu(dag, encoded, true);
+        }
+        finally { Graphics.Dispose(); }
+    }
+}
 Console.WriteLine($"PASS {parts} parts, {original} source triangles with winding, {sweeps} projections, " +
     $"{mixed} regional cuts, {parents} shared children, {failures} fallback edges.");
+
+static byte[] Read(GraphicsBuffer buffer, int bytes) => Graphics.BackendDevice switch
+{
+    VulkanGraphicsDevice vk => vk.ReadBuffer(vk.Buffers[buffer.Handle], 0, bytes),
+    WebGPUGraphicsDevice web => web.ReadBuffer(web.Buffers[buffer.Handle], 0, bytes),
+    _ => throw new NotSupportedException()
+};
+
+// Exercise both even and odd source addresses, including multi-page groups.
+// Compare the GPU expansion output with all original authoring attributes.
+static void CheckGpu(Batch source, byte[] bytes, bool handheld)
+{
+    var paged = new Batch(BatchGeometryPageBuilder.Cook(bytes, handheld));
+    var limits = WorldRenderBudget.Resolve(WorldDeviceProfile.Detect(handheld));
+    using var stream = new VirtualGeometryBatchStream(paged, in limits);
+    using var cache = new WorldPageCache(limits);
+    using var extra = Graphics.CreateBuffer(BufferType.StructuredBuffer, new Float4[1]);
+    var view = stream.Bind(extra, extra);
+    Require(view.PackedIndices && view.Indices.SizeInBytes * 2 == view.IndexCount * 4, "Index storage");
+    stream.BeginSelection();
+    foreach (var part in paged.Meshes[0].Parts)
+        foreach (var level in part.Levels)
+            stream.RequestGroup(level, 1);
+    stream.PublishSelection();
+    for (int i = 0; i < 2000 && stream.PendingGroups > 0; i++)
+    {
+        cache.BeginFrame(limits);
+        stream.Advance(cache);
+        Thread.Sleep(1);
+    }
+    Require(stream.ReadyGroups == paged.Groups.Length && stream.MappedBytes <= stream.CapacityBytes &&
+        cache.Stats.Failures == 0 && stream.BudgetLimitedGroups == 0, $"Page transfer failed {cache.LastError}");
+
+    using var scene = new Scene();
+    var owner = new GameObject("Sheet");
+    scene.Add(owner);
+    using var material = new Material(Shader.LoadDefault(DefaultShader.Standard));
+    using var batch = new VirtualGeometryBatch(owner, default, view, [material], []);
+    var order = new List<(Batch.Level gpu, Batch.Level cpu)>();
+    batch.Begin();
+    foreach (var part in paged.Meshes[0].Parts)
+        for (int i = 0; i < part.Levels.Length; i++)
+        {
+            var level = part.Levels[i];
+            var original = source.Meshes[0].Parts[part.Slot].Levels[i];
+            Require(level.Ready && level.Count == original.Count, "Invalid mapped level");
+            order.Add((level, original));
+            batch.Select(0, level.First, level.Count, level.Vertex, order.Count, part.Slot);
+        }
+    batch.Publish();
+    using (var cmd = Graphics.GetCommandBuffer())
+    {
+        batch.Expand(cmd);
+        Graphics.SubmitAndWait(cmd);
+    }
+    var draws = new List<IRenderable>();
+    batch.Collect(draws);
+    Require(draws.Count == 1, "Missing expanded index buffer");
+    var draw = (VirtualGeometryBatch.BatchDraw)draws[0];
+    var vertices = MemoryMarshal.Cast<byte, Batch.Vertex>(Read(view.Vertices, (int)view.Vertices.SizeInBytes).AsSpan());
+    var expanded = MemoryMarshal.Cast<byte, uint>(Read(draw.VertexArray.Indices!, draw.Count * 4).AsSpan());
+    int address = 0, odd = 0;
+    for (int section = 0; section < order.Count; section++)
+    {
+        var (level, cpu) = order[section];
+        odd += level.First & 1;
+        for (int i = 0; i < level.Count; i++)
+        {
+            uint id = expanded[address++];
+            Require(id >> 16 == section, "Wrong expanded section");
+            var a = vertices[level.Vertex + (int)(id & 65535u)];
+            var b = source.Vertices[cpu.Vertex + source.Indices[cpu.First + i]];
+            if (a.XY != b.XY || a.Z != b.Z || a.Normal != b.Normal || a.UV != b.UV)
+                throw new InvalidDataException($"Packed corner mismatch in section {section} index {i}, offset {level.First}.");
+        }
+    }
+    Require(address == expanded.Length && odd > 0, "Missing coverage of odd offsets");
+    Console.WriteLine($"PASS handheld={handheld} packed GPU expansion of {address} corners including {odd} odd starts.");
+}
+
+// Two adjacent patches in separate materials share an irregular border.
+// Their shared vertices deliberately have different UVs. A distant view,
+// a mixed cut, and any streaming fallback must cover the same open sheet.
+static byte[] Fixture()
+{
+    const int side = 96, pitch = side + 1, vertices = pitch * pitch, indices = side * side * 6;
+    const int perCluster = 128 * 3;
+    using var result = new MemoryStream();
+    using var writer = new BinaryWriter(result);
+    writer.Write(Batch.Signature);
+    writer.Write(2 * vertices);
+    writer.Write(2 * indices);
+    writer.Write(1);
+    writer.Write(5);
+    writer.Write("Sheet"u8);
+    writer.Write(-12f); writer.Write(-1f); writer.Write(0f);
+    writer.Write(24f); writer.Write(2f); writer.Write(12f);
+    writer.Write(2);
+    using var raw = new MemoryStream();
+    using var w = new BinaryWriter(raw);
+    for (int part = 0; part < 2; part++)
+    {
+        w.Write(part); w.Write(vertices); w.Write(1);
+        for (int z = 0; z <= side; z++)
+            for (int x = 0; x <= side; x++)
+            {
+                int u = part * side + x;
+                float height = .5f + .31f * MathF.Cos(u * .17f) * MathF.Sin(z * .14f)
+                    + .12f * MathF.Sin((u + z) * .57f);
+                w.Write((ushort)(u * 65535 / (side * 2)));
+                w.Write((ushort)(height * 65535));
+                w.Write((uint)(z * 65535 / side));
+                w.Write((Half)((float)x / side));
+                w.Write((Half)((float)z / side));
+                w.Write(512u | 1023u << 10 | 512u << 20);
+            }
+        w.Write(indices); w.Write(indices / perCluster); w.Write(0f);
+        for (int i = 0; i < indices; i += perCluster)
+        {
+            w.Write(0f); w.Write(0f); w.Write(6f);
+            w.Write(15f); w.Write((float)perCluster);
+        }
+        for (int z = 0; z < side; z++)
+            for (int x = 0; x < side; x++)
+            {
+                int a = z * pitch + x;
+                w.Write((ushort)a); w.Write((ushort)(a + pitch)); w.Write((ushort)(a + 1));
+                w.Write((ushort)(a + 1)); w.Write((ushort)(a + pitch)); w.Write((ushort)(a + pitch + 1));
+            }
+    }
+    using var compressed = new MemoryStream();
+    using (var zip = new ZLibStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
+        zip.Write(raw.GetBuffer().AsSpan(0, (int)raw.Length));
+    writer.Write((int)raw.Length); writer.Write((int)compressed.Length);
+    writer.Write(compressed.GetBuffer().AsSpan(0, (int)compressed.Length));
+    writer.Write("custom payload"u8);
+    return result.ToArray();
+}
+
+// Check actual triangle adjacency, independently of the graph metadata.
+// A one-sided interior edge is a crack, an extra incident face is overlap.
+static void CheckSheet(Batch data)
+{
+    var parts = data.Meshes[0].Parts;
+    var state = new byte[parts.Length][];
+    foreach (var part in parts) state[part.Slot] = new byte[part.Levels.Length];
+    var edges = new Dictionary<(ulong, ulong), int>();
+    var missing = new Batch.PageGroup { Count = 1 };
+    int changed = 0, transitions = 0, last = 0;
+    static ulong Point(Batch.Vertex v) => v.XY | ((ulong)(v.Z & 65535u) << 32);
+    static bool Outside(ulong a, ulong b) =>
+        ((a & 65535) == (b & 65535) && (a & 65535) is 0 or 65535) ||
+        ((a >> 32) == (b >> 32) && (a >> 32) is 0 or 65535);
+    void Add(ulong a, ulong b)
+    {
+        Require(a != b, "Degenerate sheet edge");
+        if (Outside(a, b)) return;
+        var key = a < b ? (a, b) : (b, a);
+        int bits = a < b ? 1 : 2;
+        int prev = edges.GetValueOrDefault(key);
+        Require((prev & bits) == 0, "Overlapping sheet faces");
+        edges[key] = prev | bits;
+    }
+
+    for (int step = 0; step < 108; step++)
+    {
+        edges.Clear();
+        float distance = .03f * MathF.Pow(1.34f, Math.Abs(step % 54 - 27));
+        var view = new VirtualGeometryProjection(new Float3(1, .1f + distance, 5),
+            Float3.Zero, Quaternion.Identity, new Float3(1, 1, 1), .0015f, 1f, .01f);
+        int total = 0;
+        foreach (var part in parts)
+        {
+            for (int i = 0; i < part.Levels.Length - 1; i++)
+                part.Levels[i].Page = step >= 54 && (i * 7 + part.Slot * 3 + step) % 11 == 0 ? missing : null;
+            var cut = new VirtualGeometryClusterCut(part, view, state[part.Slot]);
+            foreach (var span in cut.Ranges())
+            {
+                total += span.IndexCount;
+                for (int i = span.FirstIndex; i < span.FirstIndex + span.IndexCount; i += 3)
+                {
+                    int start = span.Level.Vertex;
+                    ulong a = Point(data.Vertices[start + data.Indices[i]]);
+                    ulong b = Point(data.Vertices[start + data.Indices[i + 1]]);
+                    ulong c = Point(data.Vertices[start + data.Indices[i + 2]]);
+                    Add(a, b); Add(b, c); Add(c, a);
+                }
+            }
+        }
+        Require(edges.Count > 0, "Empty sheet");
+        int broken = 0;
+        foreach (var pair in edges)
+            if (pair.Value != 3 && broken++ < 6)
+            {
+                var (a, b) = pair.Key;
+                Console.WriteLine($"At {step} unpaired {a & 65535} {a >> 32} -> {b & 65535} {b >> 32} side {pair.Value}");
+            }
+        if (broken != 0) throw new Exception($"Unpaired {broken} at {step}");
+        if (total != last) transitions++;
+        if (total < data.SourceTriangleCount * 3) changed++;
+        last = total;
+    }
+    Require(changed > 0 && transitions >= 6, "Sheet failed to refine");
+    Console.WriteLine($"PASS 108 sheet cuts with {transitions} size changes, no unmatched or overlapping interior edges.");
+}
