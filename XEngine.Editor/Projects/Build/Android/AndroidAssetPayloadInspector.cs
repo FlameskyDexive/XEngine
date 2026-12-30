@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Security.Cryptography;
 
 using XEngine.Editor.Build.Profiles;
 using XEngine.Runtime;
@@ -18,7 +19,8 @@ namespace XEngine.Editor.Build.Android;
 internal sealed record AndroidPhysicalAssetEntry(
     long UncompressedBytes,
     long? CompressedBytes,
-    string Container);
+    string Container,
+    string? TexturePayloadSha256 = null);
 
 /// <summary>Result of comparing a generated Android payload with the collected asset closure.</summary>
 internal sealed record AndroidPhysicalAssetPayload(
@@ -36,7 +38,8 @@ internal static class AndroidAssetPayloadInspector
         string payloadRoot,
         AssetPackagingMode packagingMode,
         IReadOnlyCollection<Guid> expectedAssets,
-        WorldPageClosure? pages = null)
+        WorldPageClosure? pages = null,
+        IReadOnlySet<Guid>? textureGuids = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(payloadRoot);
         ArgumentNullException.ThrowIfNull(expectedAssets);
@@ -55,18 +58,26 @@ internal static class AndroidAssetPayloadInspector
 
         return packagingMode switch
         {
-            AssetPackagingMode.LooseFiles => InspectLooseFiles(payloadRoot, expectedPhysicalAssets, pages),
-            AssetPackagingMode.XEnginePak => InspectPaks(payloadRoot, expectedPhysicalAssets, pages),
-            AssetPackagingMode.AssetBundle => InspectAssetBundles(payloadRoot, expectedPhysicalAssets, pages),
+            AssetPackagingMode.LooseFiles => InspectLooseFiles(payloadRoot, expectedPhysicalAssets, pages, textureGuids),
+            AssetPackagingMode.XEnginePak => InspectPaks(payloadRoot, expectedPhysicalAssets, pages, textureGuids),
+            AssetPackagingMode.AssetBundle => InspectAssetBundles(payloadRoot, expectedPhysicalAssets, pages, textureGuids),
             _ => throw new InvalidOperationException(
                 $"Android physical asset inspection does not support {packagingMode}."),
         };
     }
 
+    // Contract bytes are the materialized Echo payload, after all transforms,
+    // including page splitting and the final lossless image packing step.
+    private static string TextureHash(Stream payload)
+    {
+        using (payload) return Convert.ToHexString(SHA256.HashData(payload));
+    }
+
     private static AndroidPhysicalAssetPayload InspectLooseFiles(
         string payloadRoot,
         IReadOnlyCollection<Guid> expectedAssets,
-        WorldPageClosure? pages)
+        WorldPageClosure? pages,
+        IReadOnlySet<Guid>? textureGuids)
     {
         string content = Path.Combine(payloadRoot, "Content");
         var assets = new Dictionary<Guid, AndroidPhysicalAssetEntry>();
@@ -88,7 +99,8 @@ internal static class AndroidAssetPayloadInspector
                 if (!assets.TryAdd(guid, new AndroidPhysicalAssetEntry(
                         new FileInfo(files[i]).Length,
                         new FileInfo(files[i]).Length,
-                        "Content/" + Path.GetFileName(files[i]))))
+                        "Content/" + Path.GetFileName(files[i]),
+                        textureGuids?.Contains(guid) == true ? TextureHash(File.OpenRead(files[i])) : null)))
                 {
                     throw new InvalidDataException($"Android LooseFiles payload has duplicate asset {guid:N}.");
                 }
@@ -106,7 +118,8 @@ internal static class AndroidAssetPayloadInspector
     private static AndroidPhysicalAssetPayload InspectPaks(
         string payloadRoot,
         IReadOnlyCollection<Guid> expectedAssets,
-        WorldPageClosure? pages)
+        WorldPageClosure? pages,
+        IReadOnlySet<Guid>? textureGuids)
     {
         string content = Path.Combine(payloadRoot, "Content");
         var assets = new Dictionary<Guid, AndroidPhysicalAssetEntry>();
@@ -144,7 +157,8 @@ internal static class AndroidAssetPayloadInspector
                     if (!assets.TryAdd(guid, new AndroidPhysicalAssetEntry(
                             entry.Length,
                             entry.CompressedLength,
-                            container)))
+                            container,
+                            textureGuids?.Contains(guid) == true ? TextureHash(entry.Open()) : null)))
                     {
                         throw new InvalidDataException($"Android XEnginePak payload has duplicate asset {guid:N}.");
                     }
@@ -163,7 +177,8 @@ internal static class AndroidAssetPayloadInspector
     private static AndroidPhysicalAssetPayload InspectAssetBundles(
         string payloadRoot,
         IReadOnlyCollection<Guid> expectedAssets,
-        WorldPageClosure? pages)
+        WorldPageClosure? pages,
+        IReadOnlySet<Guid>? textureGuids)
     {
         string content = Path.Combine(payloadRoot, "Content");
         var assets = new Dictionary<Guid, AndroidPhysicalAssetEntry>();
@@ -190,7 +205,7 @@ internal static class AndroidAssetPayloadInspector
 
                 if (pages is { Count: > 0 } && string.Equals(Path.GetFileName(entry), "WorldPages", StringComparison.Ordinal))
                     continue; // Every file in this directory was verified against the writer above.
-                InspectAssetBundlePackage(content, entry, assets, containers);
+                InspectAssetBundlePackage(content, entry, assets, containers, textureGuids);
             }
         }
 
@@ -206,7 +221,8 @@ internal static class AndroidAssetPayloadInspector
         string contentDirectory,
         string packageDirectory,
         Dictionary<Guid, AndroidPhysicalAssetEntry> assets,
-        SortedSet<string> containers)
+        SortedSet<string> containers,
+        IReadOnlySet<Guid>? textureGuids)
     {
         string packageName = Path.GetFileName(packageDirectory);
         if (!IsSafeFileName(packageName))
@@ -356,8 +372,15 @@ internal static class AndroidAssetPayloadInspector
 
             foreach (Guid guid in actualAssets)
             {
+                string? hash = null;
+                if (textureGuids?.Contains(guid) == true)
+                {
+                    if (!bundle.TryReadAssetPayload(guid, out byte[] payload))
+                        throw new InvalidDataException($"Cannot inspect texture {guid:N} in {container}.");
+                    hash = Convert.ToHexString(SHA256.HashData(payload));
+                }
                 if (!bundle.TryGetAssetPayloadSize(guid, out long byteLength) ||
-                    !assets.TryAdd(guid, new AndroidPhysicalAssetEntry(byteLength, null, "Content/" + container)))
+                    !assets.TryAdd(guid, new AndroidPhysicalAssetEntry(byteLength, null, "Content/" + container, hash)))
                 {
                     throw new InvalidDataException($"Android AssetBundle payload has duplicate asset {guid:N}.");
                 }

@@ -586,13 +586,18 @@ public class AndroidBuildPipeline : BuildPipeline
             defaultSceneGuid);
         ExportSettings(context, settingsDirectory, progress);
 
+        var textureGuids = new HashSet<Guid>();
+        foreach (var texture in texturePlan.Entries) textureGuids.Add(texture.Guid);
+        AndroidPhysicalAssetPayload physicalPayload = AndroidAssetPayloadInspector.Inspect(
+            root, options.PackagingMode, assets.AllAssets, pages, textureGuids);
         int textureCount = AndroidTextureVariantManifest.Write(
             Path.Combine(settingsDirectory, AndroidTextureVariantManifest.FileName),
             project,
             assets.AllAssets,
             textureSettings,
             AndroidTextureCapabilities.Baseline,
-            texturePlan);
+            texturePlan,
+            physicalPayload);
         string encoderStatus = "encoder unavailable";
         if (texturePlan.AstcEncoder != null && texturePlan.Etc2Encoder != null)
             encoderStatus = $"{texturePlan.AstcEncoder.Id} {texturePlan.AstcEncoder.Version}, {texturePlan.Etc2Encoder.Id} {texturePlan.Etc2Encoder.Version}";
@@ -603,11 +608,6 @@ public class AndroidBuildPipeline : BuildPipeline
         progress?.Log($"Prepared Android texture variant contract ({textureCount} texture(s), {encoderStatus}).", 0.18f);
         WarnWhenTexturesFallBackUncompressed(texturePlan, progress);
 
-        AndroidPhysicalAssetPayload physicalPayload = AndroidAssetPayloadInspector.Inspect(
-            root,
-            options.PackagingMode,
-            assets.AllAssets,
-            pages);
         string reportsDirectory = Path.Combine(root, "Reports");
         AndroidAssetStrippingReport.Write(
             Path.Combine(reportsDirectory, AndroidAssetStrippingReport.FileName),

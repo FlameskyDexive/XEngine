@@ -2186,7 +2186,7 @@ internal static partial class AndroidPlayerProjectGenerator
                     PlayerSettingsLoader.ApplyAssetConfig(_assetProvider);
                     {{backendInitialization}}
                     DeferBundleTextureVariantVerification(
-                        source, packagedAssets, {{(mode == "AssetBundle" ? "bundlePackageRoots" : "Array.Empty<string>()")}},
+                        {{(mode == "XEnginePak" ? "_assetProvider" : "source")}}, packagedAssets, {{(mode == "AssetBundle" ? "bundlePackageRoots" : "Array.Empty<string>()")}},
                         textureContract, noBackupPath);
                     global::Android.Util.Log.Info(
                         "XEngine",
@@ -2198,7 +2198,7 @@ internal static partial class AndroidPlayerProjectGenerator
                 }
 
                 // Hashes the directly readable texture payloads against the packaged-payload hashes of
-                // the texture variants contract. Bundle-backed payloads are returned pending.
+                // the texture variants contract. Container-backed payloads are returned pending.
                 private static TextureVariantContract VerifyTextureVariantContract(
                     IAssetStreamProvider source,
                     IReadOnlyDictionary<string, long> packagedAssets,
@@ -2239,12 +2239,16 @@ internal static partial class AndroidPlayerProjectGenerator
                         string contentPath = "Content/" + payloadPath;
                         if (!packagedAssets.ContainsKey(contentPath))
                         {
-                            // AssetBundle payloads are addressed through their package manifest rather
-                            // than a top-level {guid}.asset file.
-                            if (bundlePackageRoots.Count > 0 &&
+                            string? container = texture.TryGetProperty("container", out JsonElement location)
+                                && location.ValueKind == JsonValueKind.String ? location.GetString() : null;
+                            bool inPak = container?.EndsWith(".xenginepak", StringComparison.OrdinalIgnoreCase) == true;
+                            if (inPak && !packagedAssets.ContainsKey(container!))
+                                throw new InvalidDataException("Android texture archive missing: " + container);
+                            if ((inPak || bundlePackageRoots.Count > 0) &&
                                 Guid.TryParse(texture.GetProperty("guid").GetString(), out Guid textureGuid))
                             {
-                                contract.Pending.Add(new TextureVariantContractEntry(textureGuid, payloadPath, expectedHash));
+                                if (inPak) contract.Paks.Add(container!);
+                                contract.Pending.Add(new TextureVariantContractEntry(textureGuid, payloadPath, expectedHash, container));
                             }
                             else
                             {
@@ -2296,7 +2300,7 @@ internal static partial class AndroidPlayerProjectGenerator
                     TextureVariantContract contract,
                     string noBackupPath)
                 {
-                    if (contract.Pending.Count == 0 || bundlePackageRoots.Count == 0)
+                    if (contract.Pending.Count == 0 || (bundlePackageRoots.Count == 0 && contract.Paks.Count == 0))
                         return;
                     bool requested = Intent?.GetBooleanExtra(VerifyTextureVariantsIntentExtra, false) ?? false;
                     string markerPath = global::System.IO.Path.Combine(noBackupPath, TextureVariantsVerifiedMarkerFile);
@@ -2315,7 +2319,7 @@ internal static partial class AndroidPlayerProjectGenerator
                         global::Android.Util.Log.Info(
                             "XEngine",
                             "texture variants contract deferred=" + contract.Pending.Count +
-                            " skipped=" + contract.Skipped + " (bundle verification is off; start with --ez " +
+                            " skipped=" + contract.Skipped + " (container verification is off; start with --ez " +
                             VerifyTextureVariantsIntentExtra + " true to verify)");
                         return;
                     }
@@ -2340,6 +2344,40 @@ internal static partial class AndroidPlayerProjectGenerator
                     try
                     {
                         using SHA256 sha = SHA256.Create();
+                        if (contract.Paks.Count != 0)
+                        {
+                            // The player has materialized seekable package files already.
+                            // Avoid buffering the entire APK archive again during verification.
+                            var pending = new Dictionary<Guid, TextureVariantContractEntry>();
+                            foreach (var check in contract.Pending) pending.Add(check.Guid, check);
+                            foreach (string path in contract.Paks)
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                using var stream = source.OpenRead(path)
+                                    ?? throw new InvalidDataException("Cannot read texture archive " + path);
+                                if (!stream.CanSeek)
+                                    throw new InvalidDataException("Texture archive is not seekable: " + path);
+                                using var pak = new global::System.IO.Compression.ZipArchive(
+                                    stream, global::System.IO.Compression.ZipArchiveMode.Read);
+                                foreach (var item in pak.Entries)
+                                {
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                    if (!Guid.TryParse(global::System.IO.Path.GetFileNameWithoutExtension(item.FullName), out Guid guid) ||
+                                        !pending.Remove(guid, out var check))
+                                        continue;
+                                    if (!string.Equals(check.Container, path, StringComparison.Ordinal))
+                                        throw new InvalidDataException("Unexpected archive for texture " + check.PayloadPath);
+                                    using var payload = item.Open();
+                                    string actualHash = Convert.ToHexString(sha.ComputeHash(payload));
+                                    if (!string.Equals(actualHash, check.ExpectedHash, StringComparison.OrdinalIgnoreCase))
+                                        throw new InvalidDataException("Android texture payload hash mismatch for " + check.PayloadPath);
+                                    contract.Verified++;
+                                }
+                            }
+                            if (pending.Count != 0)
+                                throw new InvalidDataException("Missing textures in Android archives: " + pending.Count);
+                            contract.Pending.Clear();
+                        }
                         for (int rootIndex = 0; rootIndex < bundlePackageRoots.Count && contract.Pending.Count > 0; rootIndex++)
                         {
                             IReadOnlyList<string> files = source.GetFiles(bundlePackageRoots[rootIndex], ".bundle");
@@ -2369,12 +2407,14 @@ internal static partial class AndroidPlayerProjectGenerator
                             }
                         }
 
-                        TryWriteVerifiedStamp(markerPath, stamp);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (contract.Pending.Count == 0)
+                            TryWriteVerifiedStamp(markerPath, stamp);
                         global::Android.Util.Log.Info(
                             "XEngine",
                             "texture variants contract verified=" + contract.Verified +
                             " skipped=" + (contract.Skipped + contract.Pending.Count) +
-                            " bundles=" + bundles + " ms=" + stopwatch.ElapsedMilliseconds);
+                            " bundles=" + bundles + " paks=" + contract.Paks.Count + " ms=" + stopwatch.ElapsedMilliseconds);
                     }
                     catch (Exception exception) when (exception is global::System.OperationCanceledException or global::System.ObjectDisposedException)
                     {
@@ -2451,9 +2491,10 @@ internal static partial class AndroidPlayerProjectGenerator
                     internal int Verified;
                     internal int Skipped;
                     internal readonly List<TextureVariantContractEntry> Pending = new();
+                    internal readonly HashSet<string> Paks = new(StringComparer.Ordinal);
                 }
 
-                private readonly record struct TextureVariantContractEntry(Guid Guid, string PayloadPath, string ExpectedHash);
+                private readonly record struct TextureVariantContractEntry(Guid Guid, string PayloadPath, string ExpectedHash, string? Container);
 
                 private void DisposeAssetHost()
                 {
