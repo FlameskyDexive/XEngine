@@ -52,6 +52,9 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Unwrapper", "ThirdParty\Unwrapper\Unwrapper\Unwrapper.csproj", "{98E2B7A8-6C48-4230-AD93-6B37C3FA334E}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "XEngine.Wicked", "ThirdParty\Wicked\XEngine.Wicked\XEngine.Wicked.csproj", "{BA107217-057D-4294-8B28-4CE06E6E3336}"
+	ProjectSection(ProjectDependencies) = postProject
+		{1667801D-E2FC-40AD-A311-71931962C371} = {1667801D-E2FC-40AD-A311-71931962C371}
+	EndProjectSection
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "XEngine.Wicked.Weaver", "ThirdParty\Wicked\XEngine.Wicked.Weaver\XEngine.Wicked.Weaver.csproj", "{1667801D-E2FC-40AD-A311-71931962C371}"
 EndProject
