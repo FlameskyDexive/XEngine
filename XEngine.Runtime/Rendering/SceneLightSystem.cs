@@ -31,6 +31,22 @@ public sealed class SceneLightSystem : IDisposable
     /// single frame. Bump <see cref="ShaderConfig.MaxShadowCasters"/> (C# + ShaderLibrary) together.</summary>
     public const int MaxShadowCasters = ShaderConfig.MaxShadowCasters;
 
+    // The shader layout fixes these names. Reuse them for every camera and light.
+    private static readonly string[] s_CascadeShadowMatrixNames = ShadowNames("_CascadeShadowMatrix", 4, indexed: false);
+    private static readonly string[] s_CascadeAtlasParamsNames = ShadowNames("_CascadeAtlasParams", 4, indexed: false);
+    private static readonly string[] s_PointShadowMatricesNames = ShadowNames("_PointShadowMatrices", MaxShadowCasters * 6);
+    private static readonly string[] s_PointShadowFaceParamsNames = ShadowNames("_PointShadowFaceParams", MaxShadowCasters * 6);
+    private static readonly string[] s_SpotShadowMatricesNames = ShadowNames("_SpotShadowMatrices", MaxShadowCasters);
+    private static readonly string[] s_SpotShadowAtlasParamsNames = ShadowNames("_SpotShadowAtlasParams", MaxShadowCasters);
+
+    private static string[] ShadowNames(string prefix, int count, bool indexed = true)
+    {
+        var names = new string[count];
+        for (int i = 0; i < count; i++)
+            names[i] = indexed ? $"{prefix}[{i}]" : $"{prefix}{i}";
+        return names;
+    }
+
     /// <summary>
     /// Master switch for the clustered light-list path (P3.2). When false (or when a camera's
     /// cluster build is skipped) the shaders fall back to the per-fragment BVH walk via the
@@ -446,9 +462,9 @@ public sealed class SceneLightSystem : IDisposable
         {
             for (int c = 0; c < 4; c++)
             {
-                cmd.SetGlobalMatrix($"_CascadeShadowMatrix{c}",
+                cmd.SetGlobalMatrix(s_CascadeShadowMatrixNames[c],
                     c < data.CascadeCount ? data.CascadeShadowMatrices[c] : Float4x4.Identity);
-                cmd.SetGlobalVector($"_CascadeAtlasParams{c}",
+                cmd.SetGlobalVector(s_CascadeAtlasParamsNames[c],
                     c < data.CascadeCount ? data.CascadeAtlasParams[c] : Float4.Zero);
             }
         }
@@ -482,14 +498,14 @@ public sealed class SceneLightSystem : IDisposable
                 for (int f = 0; f < 6; f++)
                 {
                     int idx = i * 6 + f;
-                    cmd.SetGlobalMatrix($"_PointShadowMatrices[{idx}]", Float4x4.Identity);
-                    cmd.SetGlobalVector($"_PointShadowFaceParams[{idx}]", Float4.Zero);
+                    cmd.SetGlobalMatrix(s_PointShadowMatricesNames[idx], Float4x4.Identity);
+                    cmd.SetGlobalVector(s_PointShadowFaceParamsNames[idx], Float4.Zero);
                 }
             }
             else if (_slotKind[i] == 2)
             {
-                cmd.SetGlobalMatrix($"_SpotShadowMatrices[{i}]", Float4x4.Identity);
-                cmd.SetGlobalVector($"_SpotShadowAtlasParams[{i}]", Float4.Zero);
+                cmd.SetGlobalMatrix(s_SpotShadowMatricesNames[i], Float4x4.Identity);
+                cmd.SetGlobalVector(s_SpotShadowAtlasParamsNames[i], Float4.Zero);
             }
             _slotKind[i] = 0;
         }
@@ -507,16 +523,16 @@ public sealed class SceneLightSystem : IDisposable
                     for (int f = 0; f < 6; f++)
                     {
                         int idx = slot * 6 + f;
-                        cmd.SetGlobalMatrix($"_PointShadowMatrices[{idx}]", data.PointShadowMatrices[f]);
-                        cmd.SetGlobalVector($"_PointShadowFaceParams[{idx}]", data.PointShadowFaceParams[f]);
+                        cmd.SetGlobalMatrix(s_PointShadowMatricesNames[idx], data.PointShadowMatrices[f]);
+                        cmd.SetGlobalVector(s_PointShadowFaceParamsNames[idx], data.PointShadowFaceParams[f]);
                     }
                     _slotKind[slot] = 1;
                 }
             }
             else if (data.Type == LightType.Spot)
             {
-                cmd.SetGlobalMatrix($"_SpotShadowMatrices[{slot}]", data.SpotShadowMatrix);
-                cmd.SetGlobalVector($"_SpotShadowAtlasParams[{slot}]", data.SpotShadowAtlasParams);
+                cmd.SetGlobalMatrix(s_SpotShadowMatricesNames[slot], data.SpotShadowMatrix);
+                cmd.SetGlobalVector(s_SpotShadowAtlasParamsNames[slot], data.SpotShadowAtlasParams);
                 _slotKind[slot] = 2;
             }
         }

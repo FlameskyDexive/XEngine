@@ -305,13 +305,22 @@ public static class RenderStats
     /// <summary>Monotonic render-frame counter for same-frame snapshot mutation detection.</summary>
     internal static long FrameIndex => s_frameIndex;
 
-    internal static void AdvanceFrameIndex() => s_frameIndex++;
+    // A device frame may contain a Scene.BeginFrame for the counters. Do not count
+    // both boundaries: consecutive changes to dynamic materials must reach the pool.
+    private static bool s_pendingStatistics;
+    internal static void AdvanceFrameIndex()
+    {
+        s_frameIndex++;
+        s_pendingStatistics = true;
+    }
 
     /// <summary>Reset all counters. Called by the pipeline at the start of a frame.</summary>
     [HotPath]
     public static void BeginFrame()
     {
-        s_frameIndex++;
+        if (!s_pendingStatistics)
+            s_frameIndex++;
+        s_pendingStatistics = false;
         s_current = default;
         s_inShadowPass = false;
         s_frameActive = true;

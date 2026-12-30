@@ -492,7 +492,10 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
             _lastMutatedFrame = frame;
             _lastObservedMutationVersion = mutationVer;
         }
-        if (_consecutiveMutationCount >= 2 && _lastMutatedFrame == frame)
+        // A later pass can mutate a material after its first draw. Before that
+        // pass runs again, the next frame observes yesterday's version. Keep
+        // renting until a whole frame passes with no change, then cache again.
+        if (_consecutiveMutationCount >= 2 && frame <= _lastMutatedFrame + 1)
         {
             shouldReturnToPool = true;
             return PropertyStatePool.RentMaterialSnapshot(_properties, shader);
@@ -890,7 +893,7 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
         EnsureNotDisposed();
         Shader? shader = Shader;
         if (shader == null) return null;
-        foreach (ShaderProperty property in shader.Properties)
+        foreach (ShaderProperty property in shader.PropertyArray)
             if (property.Name == name)
                 return property;
         return null;
