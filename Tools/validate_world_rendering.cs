@@ -21,6 +21,7 @@ CheckValidation();
 CheckFrameLifetime();
 CheckOcclusion();
 CheckReflection();
+CheckReflectionWindow();
 CheckProperties();
 CheckBrowserShaders();
 Console.WriteLine("PASS: page indexing, stable scene selection, portal visibility, frame boundaries, history, shader globals and WebGL2 interfaces.");
@@ -54,6 +55,100 @@ static void CheckIndexStaging()
     }
     catch (ArgumentException) { }
     Check(before == command._streamPos, "Invalid update left a partial command.");
+}
+
+static void CheckReflectionWindow()
+{
+    Float3 eye = new(0, 4, 0), forward = new(0, 0, 1), right = new(1, 0, 0), up = new(0, 1, 0);
+    var water = new PlanarReflectionWindow(0, -100, 100, -40, 100);
+    var visible = water.Visible(eye, forward, right, up, .5f, .5f, 32);
+    Check(visible.HasArea && MathF.Abs(visible.MinZ - 8) < .001f && MathF.Abs(visible.MaxZ - 32) < .001f &&
+        MathF.Abs(visible.MinX + 16) < .001f && MathF.Abs(visible.MaxX - 16) < .001f,
+        "The frustum crosses a receiver with no visible corners.");
+    Check(!water.Visible(eye, forward, right, up, .5f, .5f, 7).HasArea, "Receiver outside the far plane.");
+    Check(!water.Visible(default, forward, right, up, 1, 1, 99).HasArea, "Coplanar eye has no reflection.");
+    var hole = new PlanarReflectionWindow(2, -1, 1, 5, 12);
+    var result = water.Through(eye, hole);
+    Check(result == new PlanarReflectionWindow(0, -2, 2, 10, 24), "Incorrect opening projection.");
+    Check(!water.Through(new(110, 3, 12), hole).HasArea, "Floor did not conceal the reflector.");
+    Check(water.Through(new(0, 1, 12), hole) == water, "Opening clipped an eye under the floor.");
+    var cone = new PlanarReflectionVolume(eye, result);
+    Check(cone.Contains(new(0, 4, 32), .5f), "A reflected contributor was clipped.");
+    Check(!cone.Intersects(new(6, 4, 32), .1f), "Object outside the receiver.");
+    Check(!cone.Contains(new(4, 4, 32), .2f) && cone.Intersects(new(4, 4, 32), .2f),
+        "Partially intersecting sphere was not conservative.");
+    Check(!cone.Intersects(new(0, -1, 12), .1f), "Surface below the reflector.");
+    var filter = new VirtualGeometryClusterFilter();
+    filter.SetFrustum(new(0,-4,0), forward, right, up, .75f, .75f, 0);
+    filter.SetReflection(cone, 0);
+    filter.SetInstance(default, Quaternion.Identity, new(-2,1,1), true);
+    var cluster = new VirtualGeometryBatchData.Cluster { Center = new(-3,4,32), Radius = .1f };
+    Check(!filter.Visible(cluster), "Cluster outside the reflected aperture was kept.");
+    cluster.Radius = 1;
+    Check(filter.Visible(cluster), "Lost a partially intersecting non-uniform instance.");
+    cluster.Radius = .1f;
+    filter.SetFrustum(new(0,-4,0), forward, right, up, .75f, .75f, 0);
+    Check(filter.Visible(cluster), "Stale aperture after changing view.");
+
+    // Sample reflected rays through a narrow gap under moving cameras. The
+    // view, opening projection and four half-spaces must agree on each ray.
+    int count = 0;
+    for (int i = 0; i < 60; ++i)
+    {
+        float a = .08f*i - 2.4f;
+        var e = new Float3(4*MathF.Sin(a), 3+MathF.Cos(.7f*a), -3);
+        var f = new Float3(.8f*MathF.Sin(a), -.6f, .8f*MathF.Cos(a));
+        var r = new Float3(MathF.Cos(a), 0, -MathF.Sin(a));
+        var u = Float3.Cross(f,r);
+        var rect = water.Through(e, hole).Visible(e, f, r, u, 1, .7f, 55, .001f);
+        var aperture = new PlanarReflectionVolume(e, rect);
+        for (int x = -12; x <= 12; ++x)
+            for (int y = -8; y <= 8; ++y)
+            {
+                var dir = f + r*(x*.08f) + u*(y*.08f);
+                if (dir.Y >= 0) continue;
+                float t = -e.Y / dir.Y;
+                if (t > 55) continue;
+                var cross = e + dir*((hole.Height-e.Y)/dir.Y);
+                if (cross.X <= hole.MinX || cross.X >= hole.MaxX || cross.Z <= hole.MinZ || cross.Z >= hole.MaxZ) continue;
+                var hit = e + dir*t;
+                var objectCenter = hit + new Float3(dir.X,-dir.Y,dir.Z)*7;
+                Check(aperture.Intersects(objectCenter, .001f), "Ray through a visible hole was rejected.");
+                count++;
+            }
+    }
+    Check(count >= 10, "Reflection coverage test missed the opening.");
+    int nearShore = 0;
+    long allocated = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 160; ++i)
+    {
+        var e = new Float3(-125 + 1.68f*i, 2.5f + 62*MathF.Abs(MathF.Sin(.08f*i)), -30);
+        var center = new Float3(33,-5,64);
+        var f = Float3.Normalize(center-e);
+        var r = Float3.Normalize(Float3.Cross(up,f));
+        var u = Float3.Cross(f,r);
+        var sheet = new PlanarReflectionWindow(-5,-10,90,-130,240);
+        var gap = new PlanarReflectionWindow(.25f,5,76,-150,210);
+        var rect = sheet.Through(e,gap).Visible(e,f,r,u,.9f,.6f,195);
+        var volume = new PlanarReflectionVolume(e,rect);
+        for (int x = 0; x < 27; ++x)
+            for (int z = 0; z < 33; ++z)
+            {
+                var point = new Float3(-9.5f+x*3.75f,-5,-80+z*9);
+                var ray = point-e;
+                float depth = Float3.Dot(ray,f);
+                if (depth > 195 || MathF.Abs(Float3.Dot(ray,r)) > .9f*depth ||
+                    MathF.Abs(Float3.Dot(ray,u)) > .6f*depth) continue;
+                var pass = e + ray*((gap.Height-e.Y)/ray.Y);
+                if (pass.X <= gap.MinX || pass.X >= gap.MaxX || pass.Z <= gap.MinZ || pass.Z >= gap.MaxZ) continue;
+                var q = point + new Float3(ray.X,-ray.Y,ray.Z)*.12f;
+                Check(volume.Intersects(q,.001f), "Lost a reflected ray behind a deck.");
+                nearShore++;
+            }
+    }
+    Check(nearShore > 10000, "Insufficient shore coverage.");
+    Check(allocated == GC.GetAllocatedBytesForCurrentThread(), "Aperture clipping allocated.");
+    Console.WriteLine($"PASS {count + nearShore} reflected rays through a moving viewport.");
 }
 
 static void CheckReflection()

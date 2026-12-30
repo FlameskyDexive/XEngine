@@ -278,6 +278,19 @@ Objects beyond the last blocker can still appear in reflections. Use an
 additional margin for small distortions. Skip this optimization if strong
 surface distortion can move samples outside the guard band.
 
+For a finite horizontal reflector, create a `PlanarReflectionWindow` with its
+height and world X and Z limits. Optional `Through(eye, opening)` limits the
+window to rays passing through a hole in an opaque horizontal deck above it.
+Use the real camera to call `Visible` on this window and build a
+`PlanarReflectionVolume` from the result. Skip the additional view if the
+volume is invalid. Set the filter's frustum using the reflected camera,
+then call `SetReflection(volume, margin)`. Use `Intersects` to discard entire
+instances and request per-cluster clipping on partial intersections. The
+volume is cleared by the next `SetFrustum`. Account for wave distortion and
+camera motion in the aperture padding and the angular guard band. Test
+visibility for each receiver independently and use separate selection
+history for each view.
+
 For predictable camera moves, record several `stream.RecordView()` plans.
 `TryPrefetchSequence` combines their requests if the pool can retain them.
 A failed admission leaves the current plan untouched. Use `Prefetch` with
