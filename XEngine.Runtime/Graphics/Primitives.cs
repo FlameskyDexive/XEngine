@@ -61,6 +61,9 @@ public enum TextureImageFormat
     Astc6x6Srgb,
     Astc8x8,
     Astc8x8Srgb,
+
+    /// <summary>One byte per texel, sampled as a filterable red channel in the range [0,1].</summary>
+    R8Unorm,
 }
 
 /// <summary>

@@ -15,7 +15,7 @@ internal static class D3D12Formats
     public static int BytesPerPixel(TextureImageFormat format) => format switch
     {
         TextureImageFormat.Color4b or TextureImageFormat.Color4bSrgb => 4,
-        TextureImageFormat.Byte => 1,
+        TextureImageFormat.Byte or TextureImageFormat.R8Unorm => 1,
         TextureImageFormat.Short => 2,
         TextureImageFormat.Short2 => 4,
         TextureImageFormat.Short4 => 8,
@@ -36,6 +36,7 @@ internal static class D3D12Formats
         TextureImageFormat.Color4b => Format.R8G8B8A8_UNorm,
         TextureImageFormat.Color4bSrgb => Format.R8G8B8A8_UNorm_SRgb,
         TextureImageFormat.Byte => Format.R8_UInt,
+        TextureImageFormat.R8Unorm => Format.R8_UNorm,
         TextureImageFormat.Float => Format.R32_Float,
         TextureImageFormat.Float2 => Format.R32G32_Float,
         TextureImageFormat.Float3 => Format.R32G32B32_Float,

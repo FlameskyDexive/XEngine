@@ -16,7 +16,7 @@ internal static class WebGPUFormats
     public static int BytesPerPixel(TextureImageFormat format) => format switch
     {
         TextureImageFormat.Color4b or TextureImageFormat.Color4bSrgb => 4,
-        TextureImageFormat.Byte => 1,
+        TextureImageFormat.Byte or TextureImageFormat.R8Unorm => 1,
         TextureImageFormat.Short => 2,
         TextureImageFormat.Short2 => 4,
         TextureImageFormat.Short3 => 6,
@@ -74,7 +74,7 @@ internal static class WebGPUFormats
     {
         TextureImageFormat.Color4b => WGPUTextureFormat.RGBA8Unorm,
         TextureImageFormat.Color4bSrgb => WGPUTextureFormat.RGBA8UnormSrgb,
-        TextureImageFormat.Byte => WGPUTextureFormat.R8Unorm,
+        TextureImageFormat.Byte or TextureImageFormat.R8Unorm => WGPUTextureFormat.R8Unorm,
         TextureImageFormat.Float => WGPUTextureFormat.R32Float,
         TextureImageFormat.Float2 => WGPUTextureFormat.RG32Float,
         TextureImageFormat.Float4 => WGPUTextureFormat.RGBA32Float,

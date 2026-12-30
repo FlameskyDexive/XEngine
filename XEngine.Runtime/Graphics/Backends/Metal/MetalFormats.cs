@@ -17,7 +17,7 @@ internal static class MetalFormats
     public static int BytesPerPixel(TextureImageFormat format) => format switch
     {
         TextureImageFormat.Color4b or TextureImageFormat.Color4bSrgb => 4,
-        TextureImageFormat.Byte => 1,
+        TextureImageFormat.Byte or TextureImageFormat.R8Unorm => 1,
         TextureImageFormat.Short => 2,
         TextureImageFormat.Short2 => 4,
         TextureImageFormat.Short3 => 6,
@@ -83,7 +83,7 @@ internal static class MetalFormats
     {
         TextureImageFormat.Color4b => MTLPixelFormat.RGBA8Unorm,
         TextureImageFormat.Color4bSrgb => MTLPixelFormat.RGBA8UnormSrgb,
-        TextureImageFormat.Byte => MTLPixelFormat.R8Unorm,
+        TextureImageFormat.Byte or TextureImageFormat.R8Unorm => MTLPixelFormat.R8Unorm,
         TextureImageFormat.Float => MTLPixelFormat.R32Float,
         TextureImageFormat.Float2 => MTLPixelFormat.RG32Float,
         TextureImageFormat.Float4 => MTLPixelFormat.RGBA32Float,

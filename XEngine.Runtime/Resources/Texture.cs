@@ -208,7 +208,7 @@ public abstract class Texture : EngineObject
     public static int GetBytesPerPixel(TextureImageFormat format) => format switch
     {
         TextureImageFormat.Color4b or TextureImageFormat.Color4bSrgb => 4,
-        TextureImageFormat.Byte => 1,
+        TextureImageFormat.Byte or TextureImageFormat.R8Unorm => 1,
 
         TextureImageFormat.Short or TextureImageFormat.UnsignedShort => 2,
         TextureImageFormat.Short2 or TextureImageFormat.UnsignedShort2 => 4,

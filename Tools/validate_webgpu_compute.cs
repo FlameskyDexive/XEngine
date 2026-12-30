@@ -126,7 +126,16 @@ static void VerifyVolumeUpload(WebGPUGraphicsDevice gpu)
     volume.GetData<uint>(output);
     if (!output.AsSpan().SequenceEqual(resized))
         throw new Exception("The recreated volume still uses the old dimensions.");
-    Console.WriteLine("PASS: non-aligned 3D upload, offset patch, resize and exact volume readback.");
+    Graphics.BeginFrame();
+    using var field = new Texture3D(3, 2, 2, imageFormat: TextureImageFormat.R8Unorm);
+    byte[] red = [0, 5, 10, 19, 111, 255, 246, 120, 90, 77, 30, 1];
+    field.SetData<byte>(red);
+    Graphics.EndFrameAndWait();
+    byte[] values = new byte[red.Length];
+    field.GetData<byte>(values);
+    if (field.GetSize() != red.Length || !values.AsSpan().SequenceEqual(red))
+        throw new Exception("R8Unorm volume samples must occupy exactly one byte per texel.");
+    Console.WriteLine("PASS: non-aligned 3D upload, offset patch, resize, R8Unorm and RGBA readback.");
 }
 
 static void VerifyTextureUpload(WebGPUGraphicsDevice gpu)
