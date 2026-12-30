@@ -47,13 +47,21 @@ async function scenario(name) {
             };
         }
     };
-    const device = { queue: {} };
+    const device = { queue: {} }, requests = [];
+    const compressed = ['texture-compression-etc2', 'texture-compression-astc'];
+    const featured = ['compressed', 'retry', 'limited', 'opaqueDevice'].includes(name);
     const gpu = {
         async requestAdapter() {
             requested++;
             if (name === 'adapterUnavailable') return null;
-            return { async requestDevice() {
-                if (name === 'deviceRejected') throw new Error('simulated adapter rejection');
+            const features = !featured ? undefined :
+                new Set(name === 'limited' ? [compressed[1]] : compressed);
+            return { features, async requestDevice(options) {
+                const asked = Array.from(options?.requiredFeatures || []);
+                requests.push(asked);
+                if (name === 'deviceRejected' || (name === 'retry' && options))
+                    throw new Error('simulated adapter rejection');
+                if (featured && name !== 'opaqueDevice') device.features = new Set(asked);
                 return device;
             }};
         }
@@ -113,7 +121,14 @@ async function scenario(name) {
         return { scenario: name, error: ctx.__xengineWasmError, ready: false };
     }
     assert.equal(ctx.__xengineMonoReady, true, messages.join('\n'));
-    const expected = name === 'available';
+    const expected = name === 'available' || featured;
+    assert.equal(env.XENGINE_WEBGPU_ETC2, name === 'compressed' ? '1' : '0');
+    assert.equal(env.XENGINE_WEBGPU_ASTC, ['compressed', 'limited'].includes(name) ? '1' : '0');
+    if (featured) {
+        assert.deepEqual(requests, name === 'retry' ? [compressed, []] :
+            [name === 'limited' ? [compressed[1]] : compressed]);
+        assert.equal(requested, name === 'retry' ? 2 : 1);
+    }
     assert.equal(ctx.__xengineHasWebGpu, expected);
     assert.equal(env.XENGINE_WEBGPU_READY, expected ? '1' : '0');
     assert.equal(attached, expected ? 1 : 0);
@@ -126,6 +141,6 @@ async function scenario(name) {
 (async () => {
     const results = [];
     for (const name of ['available', 'missing', 'undefinedGPU', 'getGPUThrows',
-        'adapterUnavailable', 'deviceRejected', 'attachFailure']) results.push(await scenario(name));
+        'adapterUnavailable', 'deviceRejected', 'attachFailure', 'compressed', 'limited', 'retry', 'opaqueDevice']) results.push(await scenario(name));
     console.log(JSON.stringify({ test: 'Mock wx and Mono exports, generated PAL and boot scripts', results }, null, 2));
 })().catch(err => { console.error(err); process.exitCode = 1; });

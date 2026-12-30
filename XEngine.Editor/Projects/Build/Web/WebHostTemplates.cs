@@ -35,6 +35,17 @@ internal static class WebHostTemplates
     // JS promises cannot resolve while Mono is synchronously attaching a canvas.
     // Resolve both asynchronous requests first, then import the native handles from emdawn.
     internal const string PrepareWebGpu = """
+        function xengineHasTextureFeature(owner, name) {
+          try {
+            return !!(owner && owner.features && typeof owner.features.has === 'function' && owner.features.has(name));
+          } catch (_) {
+            return false;
+          }
+        }
+        function xengineEnabledTexture(name) {
+          const pair = globalThis.__xengineWebGpu;
+          return xengineHasTextureFeature(pair && pair.device, name) ? '1' : '0';
+        }
         function xenginePrepareWebGpu(gpu) {
           globalThis.__xengineHasWebGpu = false;
           globalThis.__xengineWebGpu = null;
@@ -42,22 +53,36 @@ internal static class WebHostTemplates
             return Promise.resolve(false);
           return Promise.resolve().then(function () {
             return gpu.requestAdapter({ powerPreference: 'high-performance' });
-          }).then(function (adapter) {
+          }).then(async function (adapter) {
             if (!adapter || typeof adapter.requestDevice !== 'function')
               throw new Error('No WebGPU adapter');
-            return adapter.requestDevice().then(function (device) {
-              if (!device || !device.queue)
-                throw new Error('No WebGPU device');
-              if (device.addEventListener)
-                device.addEventListener('uncapturederror', function (event) {
-                  console.error('[XEngine] WebGPU validation:', event.error.message);
-                });
-              if (device.lost && device.lost.then)
-                device.lost.then(function (info) { console.warn('[XEngine] WebGPU device lost:', info.message); });
-              globalThis.__xengineWebGpu = { adapter: adapter, device: device };
-              globalThis.__xengineHasWebGpu = true;
-              return true;
-            });
+            const requiredFeatures = ['texture-compression-etc2', 'texture-compression-astc']
+              .filter(function (name) { return xengineHasTextureFeature(adapter, name); });
+            let device;
+            if (requiredFeatures.length) {
+              try {
+                device = await adapter.requestDevice({ requiredFeatures });
+              } catch (_) {
+                // A failed request can consume the adapter. Keep WebGPU on
+                // hosts that advertise a feature but reject the descriptor.
+                adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+                if (!adapter) throw new Error('No WebGPU adapter on retry');
+                device = await adapter.requestDevice();
+              }
+            } else {
+              device = await adapter.requestDevice();
+            }
+            if (!device || !device.queue)
+              throw new Error('No WebGPU device');
+            if (device.addEventListener)
+              device.addEventListener('uncapturederror', function (event) {
+                console.error('[XEngine] WebGPU validation:', event.error.message);
+              });
+            if (device.lost && device.lost.then)
+              device.lost.then(function (info) { console.warn('[XEngine] WebGPU device lost:', info.message); });
+            globalThis.__xengineWebGpu = { adapter: adapter, device: device };
+            globalThis.__xengineHasWebGpu = true;
+            return true;
           }).catch(function (error) {
             console.warn('[XEngine] WebGPU unavailable, using WebGL2:', error);
             return false;
@@ -113,6 +138,8 @@ internal static class WebHostTemplates
             .withModuleConfig({ canvas })
             .withDiagnosticTracing(false)
             .withConfig({ environmentVariables: { DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1',
+              XENGINE_WEBGPU_ETC2: xengineEnabledTexture('texture-compression-etc2'),
+              XENGINE_WEBGPU_ASTC: xengineEnabledTexture('texture-compression-astc'),
               XENGINE_WEB_DEVICE_CLASS: deviceClass,
               XENGINE_WEB_MEMORY_MIB: String(Math.max(0, Math.trunc((navigator.deviceMemory || 0) * 1024))) } })
             .create();

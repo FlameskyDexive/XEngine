@@ -50,6 +50,14 @@ internal static unsafe class WebGPUNative
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern WGPUStatus wgpuAdapterGetLimits(nint adapter, WGPULimits* limits);
 
+#if !XENGINE_WEB
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint wgpuAdapterHasFeature(nint adapter, WGPUFeatureName feature);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint wgpuDeviceHasFeature(nint device, WGPUFeatureName feature);
+#endif
+
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void wgpuAdapterInfoFreeMembers(WGPUAdapterInfo info);
 

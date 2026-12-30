@@ -904,22 +904,34 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     {
         if (tex.Handle == 0 || !_device.Textures.TryGetValue(tex.Handle, out WebGPUTextureResource? res))
             return;
-        if (mip != 0)
-            return;
         if (tex.Type != TextureType.Texture2D)
             throw new NotSupportedException("WebGPU AllocateTexture2D requires Texture2D.");
 
-        res.ReleaseTexture();
-        res.Format = WebGPUFormats.ToWgpuFormat(tex.ImageFormat);
-        res.EngineFormat = tex.ImageFormat;
-        res.Type = tex.Type;
-        res.Width = width;
-        res.Height = height;
-        res.MipLevels = 1;
-        res.Texture = _device.CreateGpuTexture(width, height, 1, tex.ImageFormat, res.Format, enableRandomWrite: tex.EnableRandomWrite);
+        if (mip == 0)
+        {
+            uint levels = Math.Max(1u, tex.MipLevelsHint);
+            var format = WebGPUFormats.ToWgpuFormat(tex.ImageFormat);
+            WebGPUFormats.CheckStorage(tex.ImageFormat, width, height, levels,
+                _device.Capabilities.SupportsEtc2, _device.Capabilities.SupportsAstc);
+            nint storage = _device.CreateGpuTexture(width, height, levels, tex.ImageFormat, format,
+                enableRandomWrite: tex.EnableRandomWrite);
+            res.ReleaseTexture();
+            res.Format = format;
+            res.EngineFormat = tex.ImageFormat;
+            res.Type = tex.Type;
+            res.Width = width;
+            res.Height = height;
+            res.Depth = 1;
+            res.MipLevels = levels;
+            res.Texture = storage;
+        }
+        else
+        {
+            EnsureMipLevel(res, tex, mip, width, height);
+        }
 
-        if (data.Length > 0 && !WebGPUFormats.IsDepth(tex.ImageFormat))
-            WriteTexture(res, 0, 0, 0, width, height, data);
+        if (!data.IsEmpty && !WebGPUFormats.IsDepth(tex.ImageFormat))
+            WriteTexture(res, (uint)mip, 0, 0, width, height, data);
     }
 
     private void TransferVolume(GraphicsTexture tex, int mip, int x, int y, int z, uint width,
@@ -991,8 +1003,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             res.Texture = _device.CreateGpuTexture(size, size, 1, tex.ImageFormat, res.Format, arrayLayers: 6);
         }
 
-        if ((uint)mip >= res.MipLevels)
-            GrowCubemapMipChain(res, tex.ImageFormat, (uint)mip + 1);
+        if (mip != 0)
+            EnsureMipLevel(res, tex, mip, size, size);
 
         if (WebGPUFormats.IsDepth(res.EngineFormat))
             return;
@@ -1003,32 +1015,43 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             return;
         }
 
-        int bpp = WebGPUFormats.BytesPerPixel(res.EngineFormat);
-        byte[] zeros = new byte[checked((int)(size * size * (uint)bpp))];
+        byte[] zeros = new byte[WebGPUFormats.GetCopyLayout(res.EngineFormat, size, size).Size()];
         WriteTexture(res, (uint)mip, 0, 0, size, size, zeros, (uint)face);
     }
 
-    // Prefiltered cubemaps (E1.2 GGX importer / ReflectionProbe) upload mips after mip 0. WebGPU
-    // textures have a fixed mip count, so grow to the full chain once and copy the mips already
-    // written (queue writes precede the encoder copy at submission, so mip 0 data is preserved).
-    private unsafe void GrowCubemapMipChain(WebGPUTextureResource res, TextureImageFormat engineFormat, uint requiredLevels)
+    // Unhinted explicit 2D mip uploads and prefiltered cubemaps may arrive after
+    // the base allocation. Grow once, preserving every level and array layer.
+    private unsafe void EnsureMipLevel(WebGPUTextureResource res, GraphicsTexture tex,
+        int mip, uint width, uint height)
     {
-        uint fullChain = 1;
-        for (uint s = res.Width; s > 1; s >>= 1) fullChain++;
-        uint levels = Math.Max(requiredLevels, fullChain);
-        nint replacement = _device.CreateGpuTexture(res.Width, res.Height, levels, engineFormat, res.Format, arrayLayers: 6);
+        if (res.Texture == 0 || tex.ImageFormat != res.EngineFormat)
+            throw new InvalidOperationException("Allocate mip 0 in the same format before uploading higher mips.");
+        uint levels = 1u + (uint)System.Numerics.BitOperations.Log2(Math.Max(res.Width, res.Height));
+        if ((uint)mip >= levels)
+            throw new ArgumentOutOfRangeException(nameof(mip));
+        if (width != Math.Max(1u, res.Width >> mip) || height != Math.Max(1u, res.Height >> mip))
+            throw new ArgumentException("Texture mip size does not match the base dimensions.");
+        if ((uint)mip < res.MipLevels)
+            return;
+
+        EndPass();
         nint encoder = GetEncoder();
+        nint replacement = _device.CreateGpuTexture(res.Width, res.Height, levels, res.EngineFormat, res.Format,
+            arrayLayers: res.Depth, enableRandomWrite: tex.EnableRandomWrite);
         for (uint m = 0; m < res.MipLevels; m++)
         {
-            uint mipSize = Math.Max(1u, res.Width >> (int)m);
+            var copy = WebGPUFormats.GetCopyLayout(res.EngineFormat,
+                Math.Max(1u, res.Width >> (int)m), Math.Max(1u, res.Height >> (int)m));
             WGPUTexelCopyTextureInfo src = new() { texture = res.Texture, mipLevel = m, aspect = WGPUTextureAspect.All };
             WGPUTexelCopyTextureInfo dst = new() { texture = replacement, mipLevel = m, aspect = WGPUTextureAspect.All };
-            WGPUExtent3D extent = new() { width = mipSize, height = mipSize, depthOrArrayLayers = 6 };
+            WGPUExtent3D extent = new() { width = copy.Width, height = copy.Height, depthOrArrayLayers = res.Depth };
             WebGPUNative.wgpuCommandEncoderCopyTextureToTexture(encoder, &src, &dst, &extent);
         }
         _retiredTextures.Add(res.Texture);
         res.Texture = replacement;
         res.MipLevels = levels;
+        // A later queue.writeTexture to an existing face must follow this copy.
+        FlushEncoder(wait: false);
     }
 
     private void UpdateTexture2D(GraphicsTexture tex, int mip, int x, int y, uint width, uint height, ReadOnlySpan<byte> data)
@@ -1055,7 +1078,13 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             return;
         if (texture.Type != TextureType.Texture2D)
             return;
-                        _device.MipGenerator.Generate(GetEncoder(), res, _retiredTextures);
+        if (WebGPUFormats.IsCompressed(res.EngineFormat))
+        {
+            if (res.MipLevels == 1 && (res.Width > 1 || res.Height > 1))
+                throw new NotSupportedException("Supply precomputed mip levels for compressed WebGPU textures.");
+            return;
+        }
+        _device.MipGenerator.Generate(GetEncoder(), res, _retiredTextures);
     }
 
     private void SetTextureWrap(GraphicsTexture texture, byte axis, TextureWrap wrap)
@@ -1169,8 +1198,16 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     {
         // GPUQueue.writeTexture takes packed rows, including for 3D uploads.
         // The 256-byte row alignment applies to encoder buffer copies (readback).
-        uint bytesPerRow = checked(width * (uint)WebGPUFormats.BytesPerPixel(resource.EngineFormat));
-        int bytes = checked((int)((long)bytesPerRow * height * depth));
+        uint mipWidth = Math.Max(1u, resource.Width >> (int)mip);
+        uint mipHeight = Math.Max(1u, resource.Height >> (int)mip);
+        if ((ulong)x + width > mipWidth || (ulong)y + height > mipHeight ||
+            (ulong)originZ + depth > resource.Depth || depth == 0)
+            throw new ArgumentException("Texture update exceeds the allocated WebGPU mip.");
+        var copy = WebGPUFormats.GetCopyLayout(resource.EngineFormat, width, height, x, y);
+        if ((width != copy.Width && x + width != mipWidth) ||
+            (height != copy.Height && y + height != mipHeight))
+            throw new ArgumentException("Partial blocks are only valid at the edge of a texture mip.");
+        int bytes = copy.Size(depth);
         if (data.Length < bytes)
             throw new ArgumentException("Insufficient WebGPU texture upload data.", nameof(data));
 
@@ -1183,13 +1220,13 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         };
         WGPUTexelCopyBufferLayout layout = new()
         {
-            bytesPerRow = bytesPerRow,
-            rowsPerImage = height,
+            bytesPerRow = copy.RowBytes,
+            rowsPerImage = copy.Rows,
         };
         WGPUExtent3D extent = new()
         {
-            width = width,
-            height = height,
+            width = copy.Width,
+            height = copy.Height,
             depthOrArrayLayers = depth,
         };
         fixed (byte* source = data)

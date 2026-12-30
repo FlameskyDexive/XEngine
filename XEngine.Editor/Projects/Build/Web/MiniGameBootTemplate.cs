@@ -1065,6 +1065,8 @@ internal static class MiniGameBootTemplate
                 environmentVariables: {
                   DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1',
                   XENGINE_WEBGPU_READY: globalThis.__xengineHasWebGpu ? "1" : "0",
+                  XENGINE_WEBGPU_ETC2: xengineEnabledTexture('texture-compression-etc2'),
+                  XENGINE_WEBGPU_ASTC: xengineEnabledTexture('texture-compression-astc'),
                   XENGINE_CANVAS_WIDTH: String(canvas.width),
                   XENGINE_CANVAS_HEIGHT: String(canvas.height),
                   XENGINE_MINIGAME_PLATFORM: label,

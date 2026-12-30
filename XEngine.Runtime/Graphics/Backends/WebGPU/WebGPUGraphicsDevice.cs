@@ -173,6 +173,10 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         }
         else if (WebGPUFormats.IsCompressed(engineFormat))
         {
+            WebGPUFormats.CheckStorage(engineFormat, width, height, mipLevels,
+                _capabilities.SupportsEtc2, _capabilities.SupportsAstc);
+            if (enableRandomWrite)
+                throw new NotSupportedException("Compressed WebGPU textures cannot be storage textures.");
             usage |= WGPUTextureUsage.CopyDst;
         }
         else if (WebGPUFormats.IsDepth(engineFormat))
@@ -456,10 +460,20 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
 
         _adapter = adapterResult.Adapter;
 
+        // A WebGPU device only enables optional formats requested at creation.
+        WGPUFeatureName* features = stackalloc WGPUFeatureName[2];
+        int featureCount = 0;
+        if (WebGPUNative.wgpuAdapterHasFeature(_adapter, WGPUFeatureName.TextureCompressionETC2) != 0)
+            features[featureCount++] = WGPUFeatureName.TextureCompressionETC2;
+        if (WebGPUNative.wgpuAdapterHasFeature(_adapter, WGPUFeatureName.TextureCompressionASTC) != 0)
+            features[featureCount++] = WGPUFeatureName.TextureCompressionASTC;
+
         var deviceResult = new RequestDeviceResult();
         GCHandle deviceHandle = GCHandle.Alloc(deviceResult);
         WGPUDeviceDescriptor deviceDescriptor = new()
         {
+            requiredFeatureCount = (nuint)featureCount,
+            requiredFeatures = featureCount == 0 ? null : features,
             deviceLostCallbackInfo = new WGPUCallbackInfo
             {
                 mode = WGPUCallbackMode.AllowSpontaneous,
@@ -592,6 +606,15 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
                 OperatingSystem.IsBrowser() ? Environment.GetEnvironmentVariable("XENGINE_MINIGAME_PLATFORM") : null),
             MaxFramesInFlight = 2,
             SupportsCompute = supportsCompute,
+#if XENGINE_WEB
+            // Some mini-game hosts omit GPUDevice.features. The bootloader
+            // reports only capabilities of the device actually imported.
+            SupportsEtc2 = Environment.GetEnvironmentVariable("XENGINE_WEBGPU_ETC2") == "1",
+            SupportsAstc = Environment.GetEnvironmentVariable("XENGINE_WEBGPU_ASTC") == "1",
+#else
+            SupportsEtc2 = WebGPUNative.wgpuDeviceHasFeature(_device, WGPUFeatureName.TextureCompressionETC2) != 0,
+            SupportsAstc = WebGPUNative.wgpuDeviceHasFeature(_device, WGPUFeatureName.TextureCompressionASTC) != 0,
+#endif
             SupportsGeometryShader = false,
             SupportsStorageTextures = supportsCompute && limits.maxStorageTexturesPerShaderStage > 0,
             RayTracing = new RayTracingCapabilities
@@ -897,9 +920,9 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         uint width = Math.Max(1u, resource.Width >> (int)mip);
         uint height = Math.Max(1u, resource.Height >> (int)mip);
         uint depth = resource.Type == TextureType.Texture3D ? Math.Max(1u, resource.Depth >> (int)mip) : 1u;
-        uint rows = checked(height * depth);
-        int bpp = WebGPUFormats.BytesPerPixel(resource.EngineFormat);
-        uint unpaddedRow = width * (uint)bpp;
+        var copy = WebGPUFormats.GetCopyLayout(resource.EngineFormat, width, height);
+        uint rows = checked(copy.Rows * depth);
+        uint unpaddedRow = copy.RowBytes;
         uint bytesPerRow = WebGPUFormats.Align(unpaddedRow, WebGPUNative.BytesPerRowAlignment);
         ulong stagingSize = WebGPUFormats.Align((ulong)bytesPerRow * rows, 4);
         int mappedBytes = checked((int)stagingSize);
@@ -916,14 +939,14 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             layout = new WGPUTexelCopyBufferLayout
             {
                 bytesPerRow = bytesPerRow,
-                rowsPerImage = height,
+                rowsPerImage = copy.Rows,
             },
             buffer = staging,
         };
         WGPUExtent3D extent = new()
         {
-            width = width,
-            height = height,
+            width = copy.Width,
+            height = copy.Height,
             depthOrArrayLayers = depth,
         };
 
