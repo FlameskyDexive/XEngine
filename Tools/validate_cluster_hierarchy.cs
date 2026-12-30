@@ -48,6 +48,33 @@ static ulong Key(uint a, uint b, uint c)
     Require(!projection.Wants(outside, false), "Unbounded off-camera refinement");
 }
 
+// A 6 mm sphere is smaller than one pixel on axis at 10 m. Moving it
+// toward the edge while keeping the same range can more than double its width.
+{
+    Require(!VirtualGeometryProjection.MayCoverPixels(.003f, 10, 100, .1f, .001f), "Unresolved sphere on axis");
+    Require(VirtualGeometryProjection.MayCoverPixels(.003f, 6, 100, .1f, .001f), "Lost a sphere at the corner");
+    Require(VirtualGeometryProjection.MayCoverPixels(.003f, 10, 100, .1f, .0005f), "Ignored resolution");
+    Require(VirtualGeometryProjection.MayCoverPixels(.25f, -.05f, .0025f, .1f, .001f), "Near-plane clipping");
+    // The longest diameter of the projected ellipse follows the radial
+    // direction. Compare the fast bound against exact tangent geometry.
+    int checkedSpheres = 0, rejected = 0;
+    foreach (float z in new[] { .2f, .35f, 1f, 8f, 64f, 650f })
+    foreach (float slope in new[] { 0f, .1f, .5f, 1f, 1.5f, 2f })
+    foreach (float unit in new[] { .0001f, .0005f, .001f, .003f })
+    for (int step = 1; step < 81; ++step)
+    {
+        float r = z * unit * step / 80;
+        float distanceSq = z * z * (1 + slope * slope);
+        double width = 2 * r * Math.Sqrt(distanceSq - (double)r * r) / ((double)z * z - (double)r * r);
+        bool keep = VirtualGeometryProjection.MayCoverPixels(r, z, distanceSq, .1f, unit);
+        Require(keep || width < unit, "Rejected a sphere whose projection reaches the threshold");
+        checkedSpheres++;
+        if (!keep) rejected++;
+    }
+    Require(rejected > checkedSpheres / 4, "Projection never rejects small objects");
+    Console.WriteLine($"PASS {checkedSpheres} projected sphere diameters, skipped {rejected} below threshold.");
+}
+
 bool fixture = args[0] == "--synthetic";
 byte[] input = fixture ? Fixture() : File.ReadAllBytes(args[0]);
 var source = new Batch(input);

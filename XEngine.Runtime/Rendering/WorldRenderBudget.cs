@@ -84,9 +84,12 @@ public readonly record struct WorldRenderBudget(
     public long GeometryCacheBytes => GeometryBytes - TransferBytes;
     public long BatchGeometryBytes => GeometryBytes + TransferBytes;
 
+    /// <summary>Fixed subpixel detail target on desktop and desktop browsers.</summary>
+    public const float DesktopGeometryPixelError = .6f;
+
     /// <summary>Main-view error for a projected cluster in output pixels. A
     /// secondary raster can scale this by the ratio of the raster heights.</summary>
-    public float GeometryPixelError { get; init; } = 1f;
+    public float GeometryPixelError { get; init; } = DesktopGeometryPixelError;
 
     /// <summary>CPU slice for incremental selection on single-threaded players.
     /// A background worker can evaluate the whole cut without time slicing.</summary>
@@ -146,7 +149,7 @@ public readonly record struct WorldRenderBudget(
             PreferMappedGeometry = mapped,
             ExpansionBuffers = ExpansionLimit(in device),
             GpuTextureBytes = Math.Max(16L, imagesMiB) * MiB,
-            GeometryPixelError = mobile ? (limited ? 2.75f : 1.5f) * (1f + pressure * .25f) : 1f,
+            GeometryPixelError = mobile ? (limited ? 2.75f : 1.5f) * (1f + pressure * .25f) : DesktopGeometryPixelError,
             GeometrySliceMilliseconds = (mobile ? 2.25 : 3.25) - .2 * pressure
         };
     }

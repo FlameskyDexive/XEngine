@@ -20,6 +20,7 @@ CheckWorkingSet();
 CheckValidation();
 CheckFrameLifetime();
 CheckOcclusion();
+CheckReflection();
 CheckProperties();
 CheckBrowserShaders();
 Console.WriteLine("PASS: page indexing, stable scene selection, portal visibility, frame boundaries, history, shader globals and WebGL2 interfaces.");
@@ -53,6 +54,33 @@ static void CheckIndexStaging()
     }
     catch (ArgumentException) { }
     Check(before == command._streamPos, "Invalid update left a partial command.");
+}
+
+static void CheckReflection()
+{
+    var field = new VirtualGeometryOcclusion();
+    for (int sign = -1; sign <= 1; sign += 2)
+    {
+        var eye = new Float3(0, -4, 0);
+        var target = new Float3(0, 4, 80 * sign);
+        var raised = new VerticalOccluder(new(-8, 20 * sign), new(8, 20 * sign), 4, 7);
+        field.Build(eye, [raised], margin:.1f);
+        Check(!field.IsOccluded(target, .1f), "A conventional view intersected a raised wall.");
+        field.BuildReflection(eye, 2, [raised], margin:.1f);
+        Check(field.IsOccluded(target, .1f), "Missed a blocker between the real eye and surface.");
+        Check(!field.IsOccluded(new(0, 20, 80 * sign), .1f), "Closed the opening under a raised wall.");
+        Check(field.IsOccluded(new(0, 34, 80 * sign), .1f), "Missed a wall beyond the reflection point.");
+        Check(!field.IsOccluded(new(0, 48, 80 * sign), .1f), "Roof line cut off.");
+        field.BuildReflection(eye, 2, [new(raised.EndXZ, raised.StartXZ, 1, 7)], margin:.1f);
+        Check(field.IsOccluded(new(0, 20, 80 * sign), .1f), "Lost a blocker that touches the surface.");
+        field.BuildReflection(eye, 2, [new(raised.StartXZ, raised.EndXZ, -5, 1)], margin:.1f);
+        Check(!field.IsOccluded(target, .1f), "Submerged geometry blocked an above-surface ray.");
+        field.BuildReflection(eye, 2, [raised], 5f, .1f);
+        Check(!field.IsOccluded(target, .1f), "Far wall retained outside occluder build range.");
+        field.BuildReflection(eye, 2, [raised], margin:.1f);
+        field.BuildReflection(new(0, 3, 0), 2, [raised], margin:.1f);
+        Check(!field.IsOccluded(target, .1f), "Stale visibility for an invalid reflected eye.");
+    }
 }
 
 static void CheckOcclusion()

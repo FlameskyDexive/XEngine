@@ -221,6 +221,18 @@ To check cache replacement, run
 `WebGPU` with `Vulkan`. The test forces three partitions, changes the cache
 size and compares expanded indices after out-of-order draws and growth.
 
+Use `WorldRenderBudget.GeometryPixelError` for the main view. Desktop and
+desktop browsers target 0.6 pixels even under sustained pressure. This favors
+stable silhouettes and texture alignment at the cost of drawing more triangles.
+The threshold controls geometry refinement, and does not bound shading error.
+Handhelds use device and timing feedback to adjust the same hierarchy.
+
+To reject subpixel instances, call `VirtualGeometryProjection.MayCoverPixels`
+with a world-space radius, optical depth, squared distance from the eye, near
+clip and world units per pixel times the allowed error at unit depth. Use
+the reflected eye and forward direction for a mirror. Clip against each
+view's depth planes separately so that visible corners survive.
+
 For each visible instance construct a `VirtualGeometryProjection` using its
 transform, world-space camera position, the near plane and the target pixel
 error. For perspective views use `2 * tan(verticalFovRadians / 2) / renderHeight`
@@ -247,6 +259,14 @@ worker and camera. Set the guarded frustum once, then set the transform for
 each instance. Pass an optional `VirtualGeometryOcclusion` built with the same
 viewpoint and solid occluders. `cut.Ranges(false, filter)` merges only adjacent
 visible spans. Use `true` with the same filter to inspect individual clusters.
+
+For a horizontal mirror viewed from above, call `BuildReflection` on a separate
+occlusion buffer with the reflected eye and world-space plane height. Only use
+solid opaque panels. The buffer tests both legs of the ray and preserves gaps
+under raised walls. Its maximum distance limits the search for blockers.
+Objects beyond the last blocker can still appear in reflections. Use an
+additional margin for small distortions. Skip this optimization if strong
+surface distortion can move samples outside the guard band.
 
 For predictable camera moves, record several `stream.RecordView()` plans.
 `TryPrefetchSequence` combines their requests if the pool can retain them.

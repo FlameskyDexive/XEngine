@@ -42,6 +42,26 @@ public readonly struct VirtualGeometryProjection
         _near = MathF.Max(0, nearPlane);
     }
 
+    /// <summary>Can the diameter of a world-space sphere reach the pixel
+    /// tolerance? Use the optical depth and squared distance from the same
+    /// view, including for planar reflections. The tolerance is the world
+    /// size of the allowed number of pixels at unit depth. Test the frustum
+    /// separately. Returns a conservative answer even for a clipped sphere.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool MayCoverPixels(float radius, float depth, float distanceSquared,
+        float nearPlane, float toleranceAtUnitDepth)
+    {
+        // The maximum magnification of perspective projection is |p| / z².
+        // Bound |p| by the farthest point in the sphere, and z by its nearest
+        // visible depth. A purely radial cutoff loses objects near corners.
+        float z = MathF.Max(nearPlane, depth - radius);
+        float diameter = 2 * radius;
+        float unit = z * toleranceAtUnitDepth;
+        if (diameter >= unit) return true;
+        float bound = z * unit - diameter * radius;
+        return bound <= 0 || diameter * diameter * distanceSquared >= bound * bound;
+    }
+
     // E / max(near, |c-eye| - r) projected onto the current raster.
     // Enter at the requested error. Keep a refined group for a small extra
     // interval when pulling back to avoid flicker at a stationary threshold.

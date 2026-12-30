@@ -67,7 +67,7 @@ Check(mid.GeometryBytes > 80 * MiB && mid.GeometryBytes + mid.TextureBytes <= co
     "Usable handheld RAM should support a stable geometry pool without crossing the memory cap");
 Check(WorldRenderBudget.Resolve(compact with { SupportsCompute = false }).GeometryBytes <= 40 * MiB,
     "Weak adapter was assigned a large page pool");
-Check(browserFull.GeometryPixelError == 1 && busy.GeometryPixelError == 1 && high.GeometryPixelError == 1 &&
+Check(browserFull.GeometryPixelError == .6f && busy.GeometryPixelError == .6f && high.GeometryPixelError == .6f &&
     busy.GeometrySliceMilliseconds < browserFull.GeometrySliceMilliseconds, "Browser CPU pacing changed detail");
 Check(low.GeometryPixelError > WorldRenderBudget.Resolve(phone).GeometryPixelError &&
     WorldRenderBudget.Resolve(phone, 3).GeometryPixelError > WorldRenderBudget.Resolve(phone).GeometryPixelError,
@@ -132,7 +132,7 @@ try
     var budget = WorldRenderBudget.Resolve(actual);
     Console.WriteLine($"{Graphics.BackendDevice?.Capabilities.BackendName} GPU={actual.LocalMemoryBytes / MiB} MiB RAM={actual.SystemMemoryBytes / MiB} MiB " +
         $"geometry={budget.GeometryBytes / MiB} MiB textures={budget.TextureBytes / MiB} MiB staging={budget.StagingBytes / MiB} MiB " +
-        $"scale={budget.RenderScale} error={budget.PixelErrorScale}");
+        $"scale={budget.RenderScale} errorScale={budget.PixelErrorScale} geometryError={budget.GeometryPixelError}");
     Check(actual.MaxTextureSize > 0 && actual.SupportsCompute, "RHI device information unavailable");
 }
 finally

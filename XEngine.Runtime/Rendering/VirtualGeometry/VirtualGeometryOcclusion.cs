@@ -58,6 +58,28 @@ public sealed class VirtualGeometryOcclusion
     /// </summary>
     public void Build(in Float3 eye, ReadOnlySpan<VerticalOccluder> walls,
         float maxDistance = 180f, float margin = .6f)
+        => BuildDepth(eye, walls, maxDistance, margin, null);
+
+    /// <summary>
+    /// Build a view for an opaque horizontal reflector seen from above.
+    /// Pass the virtual eye below the reflector. A ray can hit a solid wall
+    /// either before reaching the surface or after reflecting off it. Both
+    /// intervals share the same azimuth and horizontal distance. A gap at
+    /// the base of a raised wall stays open. Allow margin for surface warp.
+    /// </summary>
+    public void BuildReflection(in Float3 reflectedEye, float height, ReadOnlySpan<VerticalOccluder> walls,
+        float maxDistance = 180f, float margin = .6f)
+    {
+        if (!(reflectedEye.Y < height) || !float.IsFinite(height))
+        {
+            _valid = false;
+            return;
+        }
+        BuildDepth(reflectedEye, walls, maxDistance, margin, height);
+    }
+
+    private void BuildDepth(in Float3 eye, ReadOnlySpan<VerticalOccluder> walls,
+        float maxDistance, float margin, float? reflector)
     {
         _eye = eye;
         _margin = MathF.Max(0f, margin);
@@ -85,7 +107,15 @@ public sealed class VirtualGeometryOcclusion
             float invLength = 1f / MathF.Sqrt(length2);
             float plane = signedArea * invLength;
             if (!(plane > _margin + .4f)) continue;
-            float bottom = wall.Bottom - eye.Y + _margin;
+            // Keep only the solid portion above the reflector. If it reaches
+            // the surface, the two intervals meet without an artificial seam.
+            float low = wall.Bottom;
+            if (reflector is { } h)
+            {
+                if (!(wall.Top > h)) continue;
+                if (low <= h) low = 2 * h - wall.Top;
+            }
+            float bottom = low - eye.Y + _margin;
             float top = wall.Top - eye.Y - _margin;
             if (!(top > bottom)) continue;
             var normal = new Float2(-dz * invLength, dx * invLength);
@@ -100,6 +130,12 @@ public sealed class VirtualGeometryOcclusion
             int end = (int)MathF.Floor(right * PerRadian);
             if (first >= end) continue;
             Rasterize(first, end, normal, plane, bottom, top);
+            if (reflector is { } y && wall.Bottom > y)
+            {
+                float lo = 2 * y - wall.Top - eye.Y + _margin;
+                float hi = 2 * y - wall.Bottom - eye.Y - _margin;
+                Rasterize(first, end, normal, plane, lo, hi);
+            }
         }
         _valid = true;
     }
