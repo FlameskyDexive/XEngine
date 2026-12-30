@@ -5,6 +5,7 @@ using System;
 
 using XEngine.Runtime.AssetStreaming;
 using XEngine.Runtime.RHI;
+using XEngine.Runtime.Resources;
 
 namespace XEngine.Runtime.Rendering;
 
@@ -109,9 +110,23 @@ public sealed class WorldRenderGovernor
     private int _shortSide;
 
     private WorldPageCache? _pages;
+    private WorldTextureCache? _textures;
+    public long DetailTextureBytes => _textures?.ResidentBytes ?? 0;
+    public long UploadedTextureBytes => _textures?.UploadedBytes ?? 0;
+
+    /// <summary>Obtain a complete, ready-to-sample view. A request can only change the
+    /// selected texture at the next frame boundary. Custom renderers can use this too.</summary>
+    public Texture2D ResolveTexture(Texture2D source, float projectedPixels)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (source.WorldPages == null) return source;
+        return (_textures ??= new WorldTextureCache()).Resolve(source, projectedPixels, Device.MaxTextureSize);
+    }
     public WorldPageCache Pages => _pages ??= new WorldPageCache(Current);
     internal void ReleasePages()
     {
+        _textures?.Dispose();
+        _textures = null;
         _pages?.Dispose();
         _pages = null;
     }
@@ -133,6 +148,7 @@ public sealed class WorldRenderGovernor
         _lastFrame = frame;
         // Fixed-step captures still need IO completions and texture/geometry uploads.
         _pages?.BeginFrame(Current);
+        _textures?.BeginFrame(Pages, Current);
         if (!AutomaticFrameSampling) return;
         if (_warmup < 4000)
         {

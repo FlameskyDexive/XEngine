@@ -221,6 +221,9 @@ public abstract class BuildPipeline
         };
     }
 
+    private static HashSet<Guid> CollectWorldTextureMaps(HashSet<Guid> assets)
+        => EditorAssetBackend.Instance is { } db ? WorldTexturePageBuilder.Select(db.GetAllEntries(), assets) : [];
+
     /// <summary>Copy binary cache files to output as loose files.</summary>
     protected int CopyLooseAssets(
         HashSet<Guid> assets,
@@ -235,6 +238,7 @@ public abstract class BuildPipeline
         Directory.CreateDirectory(outputAssetsDir);
         int count = 0;
 
+        var maps = CollectWorldTextureMaps(assets);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
         foreach (var guid in assets)
         {
@@ -248,7 +252,8 @@ public abstract class BuildPipeline
                 if (compressMeshes)
                     payload = BuildMeshVertexCompression.Transform(payload);
                 if (separateWorldPages)
-                    payload = BuildWorldPages.Transform(payload, outputAssetsDir, handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline));
+                    payload = BuildWorldPages.Transform(payload, outputAssetsDir,
+                        handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid));
                 payload = BuildTexturePayloadCompressor.Transform(payload);
                 File.WriteAllBytes(destPath, payload);
                 count++;
@@ -284,6 +289,7 @@ public abstract class BuildPipeline
         int count = 0;
 
         ZipArchive? currentPak = null;
+        var maps = CollectWorldTextureMaps(assets);
         bool compressMeshes = compressMeshesOverride ?? BuildMeshVertexCompression.Enabled;
 
         try
@@ -301,7 +307,8 @@ public abstract class BuildPipeline
                 if (compressMeshes)
                     rawPayload = BuildMeshVertexCompression.Transform(rawPayload);
                 byte[] transformedPayload = BuildTexturePayloadCompressor.Transform(
-                    BuildWorldPages.Transform(rawPayload, outputAssetsDir, handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline)));
+                    BuildWorldPages.Transform(rawPayload, outputAssetsDir,
+                        handheld ?? this is not (DesktopBuildPipeline or WebBuildPipeline), maps.Contains(guid)));
                 if (!ReferenceEquals(transformedPayload, rawPayload) || replacement != null || compressMeshes)
                     replacement = transformedPayload;
                 long payloadLength = replacement?.LongLength ?? new FileInfo(cachePath).Length;

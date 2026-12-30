@@ -7,6 +7,7 @@ using System.IO;
 using StbImageSharp;
 
 using XEngine.Echo;
+using XEngine.Runtime.Rendering;
 
 namespace XEngine.Runtime.Resources;
 
@@ -31,6 +32,13 @@ public sealed class Texture2D : Texture, ISerializable
     private uint _width;
     private uint _height;
     internal volatile TextureUpload? PendingUpload;
+    internal WorldTexturePages? WorldPages { get; private set; }
+
+    /// <summary>Full authored resolution of streamed world maps. Width and Height describe
+    /// the permanently available image, including when no camera has requested detail.</summary>
+    public uint SourceWidth => WorldPages?.SourceWidth ?? Width;
+    public uint SourceHeight => WorldPages?.SourceHeight ?? Height;
+    public int DetailPageCount => WorldPages?.Archive.Count ?? 0;
     internal bool UploadComplete => PendingUpload == null;
     internal void CompleteUpload() => PendingUpload?.Complete();
 
@@ -325,6 +333,7 @@ public sealed class Texture2D : Texture, ISerializable
 
     public void Serialize(ref EchoObject compoundTag, SerializationContext ctx)
     {
+        if (WorldPages != null) compoundTag.Add("TexturePages", new(WorldPages.Directory));
         compoundTag.Add("Width", new(Width));
         compoundTag.Add("Height", new(Height));
         compoundTag.Add("IsMipMapped", new(IsMipmapped));
@@ -378,6 +387,9 @@ public sealed class Texture2D : Texture, ISerializable
         object[] values = new object[] { Width, Height, false, imageFormat };
         typeof(Texture2D).GetConstructor(param).Invoke(this, values);
         Srgb = srgb;
+        WorldPages = value.TryGet("TexturePages", out var directory)
+            ? new WorldTexturePages(directory.ByteArrayValue, this)
+            : null;
 
         byte[] data = value["Data"].ByteArrayValue;
         Memory<byte> memory = data;

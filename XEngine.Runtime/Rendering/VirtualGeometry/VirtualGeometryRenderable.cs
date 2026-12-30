@@ -1,6 +1,7 @@
 // This file is part of the XEngine Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
 using XEngine.Runtime.Resources;
 using XEngine.Vector;
 
@@ -59,6 +60,24 @@ public sealed class VirtualGeometryRenderable : IRenderable
         // virtual-geometry branch in RenderPipeline.DrawRenderables encodes the draw.
         mesh = null!;
         properties = _owner.GetProperties(_subMesh);
+        if (_material._properties._textures.Count != 0 && _owner.ViewBudget is { } budget)
+        {
+            // Resolve only visible draw materials. One shared texture receives the
+            // highest projected demand across all instances in this camera.
+            float radius = Float3.Length(_bounds.Size) * .5f;
+            float nearest = viewer.ProjectionMatrix[3, 3] == 1f ? 1f :
+                Math.Max(.01f, Float3.Dot(_bounds.Center - viewer.Position, viewer.Forward) - radius);
+            float pixels = radius * viewer.PixelHeight * Math.Abs(viewer.ProjectionMatrix[1, 1]) / nearest;
+            foreach (var pair in _material._properties._textures)
+            {
+                if (pair.Value.IsExplicitNull) continue;
+                var source = pair.Value.ResWeak ?? _material._properties.GetTexture(pair.Key);
+                if (source?.WorldPages == null) continue;
+                var resolved = budget.ResolveTexture(source, pixels);
+                if (!ReferenceEquals(resolved, source))
+                    properties.SetTexture(pair.Key, resolved);
+            }
+        }
         model = _world;
         instanceData = null;
     }

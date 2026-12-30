@@ -14,10 +14,10 @@ namespace XEngine.Editor.Build.Profiles;
 /// The cache, project's GUIDs and Resources addresses are unchanged.</summary>
 internal static class BuildWorldPages
 {
-    internal static byte[] Transform(byte[] payload, string contentDirectory, bool handheld = false)
+    internal static byte[] Transform(byte[] payload, string contentDirectory, bool handheld = false, bool streamTexture = false)
     {
         bool geometry = payload.Length >= (handheld ? 128 : 256) * 1024 && payload.AsSpan().IndexOf("VGData"u8) >= 0;
-        if (!geometry && payload.AsSpan().IndexOf("XWPAGE1\0"u8) < 0) return payload;
+        if (!geometry && !streamTexture && payload.AsSpan().IndexOf("XWPAGE1\0"u8) < 0) return payload;
         using var input = new MemoryStream(payload, writable: false);
         using var reader = new BinaryReader(input);
         EchoObject echo = EchoObject.ReadFromBinary(reader);
@@ -25,6 +25,8 @@ internal static class BuildWorldPages
         if (geometry && echo.TryGet("VGData", out var vg) && vg.TagType == EchoType.ByteArray
             && echo.TryGet("SourceTriangleCount", out _))
             return VirtualGeometryPageBuilder.Cook(payload, echo, contentDirectory, handheld);
+        if (streamTexture && echo.TryGet("ImageFormat", out _))
+            return WorldTexturePageBuilder.Cook(payload, echo, contentDirectory, handheld);
         if (!echo.TryGet("Bytes", out var bytes) || bytes.TagType != EchoType.ByteArray ||
             !WorldPageArchive.HasSignature(bytes.ByteArrayValue)) return payload;
         var archive = new WorldPageArchive(bytes.ByteArrayValue);

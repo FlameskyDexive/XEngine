@@ -25,6 +25,7 @@ public sealed class WorldPageCache : IDisposable
 {
     private const int MaxQueued = 4096;
     private const int RetryFrames = 120;
+    private const int IdleFrames = 300;
     private readonly record struct Key(WorldPageKind Kind, WorldPageInfo Page);
     private readonly record struct Result(byte[]? Bytes, string? Error);
 
@@ -214,7 +215,8 @@ public sealed class WorldPageCache : IDisposable
     private bool Trim(int kind, long capacity)
     {
         var queue = _lru[kind];
-        while (_resident[kind] > capacity && queue.First != null)
+        while (queue.First != null && (_resident[kind] > capacity ||
+            _clock - queue.First.Value.LastRequest > IdleFrames))
         {
             Entry victim = queue.First.Value;
             if (victim.LastRequest >= _clock - 1) return false;

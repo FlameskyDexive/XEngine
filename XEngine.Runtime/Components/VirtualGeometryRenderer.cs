@@ -62,6 +62,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
     private int _appliedLimit;
     private long _geometryBudget = 64L << 20;
     private WorldPageCache? _detail;
+    internal WorldRenderGovernor? ViewBudget { get; private set; }
     private long _selectionFrame = -1;
 
     // ── Runtime state (all cached across frames; steady path is allocation-free) ──
@@ -136,6 +137,8 @@ public class VirtualGeometryRenderer : MonoBehaviour
 
     public override void OnDisable()
     {
+        ViewBudget = null;
+        _detail = null;
         ReleaseGpuResources();
         base.OnDisable();
     }
@@ -338,7 +341,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
     public override void OnRenderCollect(Camera camera, List<IRenderable> renderables, List<IRenderableLight> lights)
     {
         if (!ResolveData()) return;
-        var budget = camera.WorldBudget;
+        var budget = ViewBudget = camera.WorldBudget;
         _viewErrorScale = budget.Current.PixelErrorScale;
         _geometryBudget = budget.Current.GeometryBytes / 4;
         var pages = _data!.Stream == null ? null : budget.Pages;
