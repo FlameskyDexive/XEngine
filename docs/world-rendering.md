@@ -26,9 +26,19 @@ boundary fixed. Each parent covers the actual triangles of its children.
 If a legal reduction would exceed the cluster capacity or alter a protected
 edge, the baker retains the original detail there. The renderer can draw
 those unchanged regions directly from resident data. Other detail can
-arrive in pages as the projected geometric error increases. Version 3 of
-the feature invalidates earlier import caches. Rebuild existing players
-and their world pages together after updating the engine.
+arrive in pages as the projected geometric error increases.
+
+Version 4 of the static importer keeps source vertices and their attributes
+together when reducing a mesh with UVs, normals, tangents or vertex colors.
+It checks each omitted vertex against the nearest surviving face around
+the retained vertex. A UV residual is transformed through the local chart
+to estimate distance on the model. A change in normals, tangents or tint
+is weighted by the length of the collapsed edge. This can refine a painted
+or glossy patch even on a plane with zero geometric fit error. The metric
+uses vertex samples and cannot predict every procedural material. Position
+only meshes can still use optimal quadric positions. Import caches are
+invalidated. Rebuild players and their world pages together after updating
+the engine.
 
 ## Configure a runtime mesh
 

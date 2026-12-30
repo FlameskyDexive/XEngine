@@ -41,10 +41,15 @@ public static class MeshSimplifier
     /// <param name="maxErrorSq">Squared cost cutoff: candidates beyond it are dropped instead of
     /// executed, so the patch under-simplifies rather than baking a huge geometric error.
     /// Pass float.MaxValue to disable.</param>
-    /// <summary>Per-call diagnostics (temp: bake investigation).</summary>
+    public static SimplifiedMesh Simplify(ReadOnlySpan<Float3> positions, ReadOnlySpan<int> triangles,
+        int targetTriangles, ReadOnlySpan<float> initialErrors = default, float maxErrorSq = float.MaxValue)
+        => SimplifyRegion(positions, triangles, targetTriangles, initialErrors, maxErrorSq, null, null);
 
-    public static SimplifiedMesh Simplify(ReadOnlySpan<Float3> positions, ReadOnlySpan<int> triangles, int targetTriangles, ReadOnlySpan<float> initialErrors = default, float maxErrorSq = float.MaxValue)
+    internal static SimplifiedMesh SimplifyRegion(ReadOnlySpan<Float3> positions, ReadOnlySpan<int> triangles,
+        int targetTriangles, ReadOnlySpan<float> initialErrors, float maxErrorSq,
+        int[]? origins, VirtualGeometrySamples? samples)
     {
+        bool endpoints = samples?.Present == true;
         if (triangles.Length % 3 != 0)
             throw new ArgumentException("Triangle count must be a multiple of 3.", nameof(triangles));
 
@@ -134,7 +139,7 @@ public static class MeshSimplifier
         void QueueCandidate(int a, int b)
         {
             if (boundary[a] && boundary[b]) return;
-            float cost = EvaluateCollapse(pos, quadrics, boundary, a, b).Cost;
+            float cost = EvaluateCollapse(pos, quadrics, boundary, a, b, endpoints).Cost;
             if (float.IsFinite(cost) && cost <= maxErrorSq)
                 heap.Push(cost, a, b);
         }
@@ -146,7 +151,7 @@ public static class MeshSimplifier
             if (!alive[v1] || !alive[v2]) continue;
 
             // A vertex quadric may have changed since the candidate was queued.
-            var fresh = EvaluateCollapse(pos, quadrics, boundary, v1, v2);
+            var fresh = EvaluateCollapse(pos, quadrics, boundary, v1, v2, endpoints);
             if (!float.IsFinite(fresh.Cost) || fresh.Cost > maxErrorSq)
                 continue;
             if (fresh.Cost > cost * 1.000001 + 1e-20)
@@ -155,12 +160,10 @@ public static class MeshSimplifier
                 continue;
             }
 
-            // Keep the pinned endpoint on boundary-interior collapses.
-            if (boundary[v2]) (v1, v2) = (v2, v1);
+            // Keep the source id of the winning endpoint, including pinned borders.
+            if (boundary[v2] || (!boundary[v1] && fresh.Target.Equals(pos[v2]))) (v1, v2) = (v2, v1);
             if (CollapseFlipsNormal(pos, vertexTris, triVertexA, triVertexB, triVertexC, triAlive, v1, v2, in fresh.Target))
                 continue;
-
-            
 
             quadrics[v1].Add(in quadrics[v2]);
             vertError[v1] = Math.Max(vertError[v1], Math.Max(vertError[v2], fresh.Cost));
@@ -185,6 +188,12 @@ public static class MeshSimplifier
                 vertexTris[v1].Add(t);
             }
             vertexTris[v2].Clear();
+
+            // Attribute error affects screen selection, not the geometric
+            // cutoff. A textured plane may still be simplified in the distance.
+            if (endpoints)
+                vertError[v1] = Math.Max(vertError[v1], samples!.DeviationSquared(v2, v1, pos, origins!,
+                    vertexTris[v1], triVertexA, triVertexB, triVertexC, triAlive));
 
             // Re-key the outgoing edges first. AddEdge also updates v1's
             // neighbors, so the loop below will visit each new edge once.
@@ -259,7 +268,8 @@ public static class MeshSimplifier
         }
     }
 
-    private static EvalResult EvaluateCollapse(Float3[] pos, Quadric[] quadrics, bool[] boundary, int v1, int v2)
+    private static EvalResult EvaluateCollapse(Float3[] pos, Quadric[] quadrics, bool[] boundary,
+        int v1, int v2, bool endpoints)
     {
         Quadric q = quadrics[v1];
         q.Add(in quadrics[v2]);
@@ -270,6 +280,13 @@ public static class MeshSimplifier
         if (boundary[v2] && !boundary[v1]) { Float3 t = pos[v2]; return new((float)q.ErrorAt(t), t); }
 
         Float3 a = pos[v1], b = pos[v2];
+        // Packed attributes are fetched from the surviving source vertex.
+        // Moving a position independently of its UVs would slide the material.
+        if (endpoints)
+        {
+            double ca = q.ErrorAt(a), cb = q.ErrorAt(b);
+            return ca <= cb ? new((float)ca, a) : new((float)cb, b);
+        }
         float edgeLenSq = Float3.LengthSquared(b - a);
 
         // Near-singular quadrics "solve" to positions arbitrarily far outside the patch;

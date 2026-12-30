@@ -362,6 +362,59 @@ static Mesh ContourGrid(int n, bool ripple)
     return mesh;
 }
 
+static void CheckSourceSamples()
+{
+    const int n = 52;
+    using var scan = ContourGrid(n, true);
+    var config = VirtualGeometryBakeOptions.Default;
+    using var baked = VirtualGeometryBaker.Generate(scan, config);
+    var source = scan.Vertices;
+    for (int i = 0; i < baked.Positions.Length; ++i)
+    {
+        var pos = baked.Positions[i];
+        var uv = baked.UV![i];
+        int origin = (int)MathF.Round(uv.X * n) * (n + 1) + (int)MathF.Round(uv.Y * n);
+        Check(Float3.LengthSquared(source[origin] - pos) == 0, "A reduced vertex moved away from its chart sample.");
+    }
+    Check(baked.Levels[^1].TriangleCount * 2 < baked.SourceTriangleCount, "Retaining attributes disabled reduction.");
+    float basisError = 0;
+    foreach (string mode in new[] { "plain", "uv", "uv2", "normal", "tangent", "color", "tiled", "singular" })
+    {
+        using var mesh = ContourGrid(n, false);
+        int len = mesh.Vertices.Length;
+        var uv = (Float2[])mesh.UV.Clone();
+        var normals = new Float3[len];
+        var tangents = new Float4[len];
+        var colors = new Color[len];
+        for (int i = 0; i < len; ++i)
+        {
+            float wave = (i & 1) == 0 ? 0f : .32f;
+            if (mode == "singular") uv[i].X = 0;
+            uv[i].Y += wave / n;
+            if (mode == "tiled") uv[i] *= 8;
+            normals[i] = Float3.Normalize(new Float3(wave, 1, 0));
+            tangents[i] = new Float4(1, 0, wave, 1);
+            colors[i] = new Color(wave, 1, 1, 1);
+        }
+        if (mode is "uv" or "tiled" or "singular") mesh.UV = uv;
+        if (mode == "uv2") mesh.UV2 = uv;
+        if (mode == "normal") mesh.Normals = normals;
+        if (mode == "tangent") mesh.Tangents = tangents;
+        if (mode == "color") mesh.Colors = colors;
+        using var data = VirtualGeometryBaker.Generate(mesh, config);
+        float max = 0;
+        foreach (var cluster in data.Clusters) max = Math.Max(max, cluster.Error);
+        Check(data.Levels.Length > 1 && CheckBorders(data) == 0, $"Unexpected contour damage on {mode}.");
+        Check(float.IsFinite(max), $"Invalid {mode} error.");
+        if (mode == "plain") Check(max < .001f, "Affine charts should simplify freely.");
+        else Check(max > .01f, $"Ignored a non-affine {mode} signal on a flat patch.");
+        if (mode == "uv") basisError = max;
+        if (mode == "tiled") Check(Math.Abs(max - basisError) < .0001f, "Changing UV units changed chart drift.");
+    }
+}
+CheckSourceSamples();
+Console.WriteLine("PASS retained positions, affine charts, UV/UV2 drift, normals, tangents, colors, singular and tiled charts.");
+
 foreach (string shape in new[] { "sheet", "ripple", "sphere", "fine", "dense" })
 {
     var config = VirtualGeometryBakeOptions.Default;

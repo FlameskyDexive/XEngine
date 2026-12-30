@@ -73,6 +73,7 @@ public static class VirtualGeometryBaker
         if (srcPositions.Length == 0 || srcIndices.Length == 0)
             throw new InvalidOperationException($"Virtual geometry requires a non-empty mesh, {mesh.Name ?? "mesh"} has none.");
 
+        var samples = new VirtualGeometrySamples(mesh);
         var levels = new List<List<BuildCluster>>();
         var groupsPerLevel = new List<List<BuildGroup>>();
         int sourceTriangles = 0;
@@ -101,7 +102,7 @@ public static class VirtualGeometryBaker
                 }
 
                 float levelCutoff = baseCutoff * (1 << Math.Min(level, 10));
-                var next = Reduce(clusters, options, levelCutoff * levelCutoff, out var groups);
+                var next = Reduce(clusters, samples, options, levelCutoff * levelCutoff, out var groups);
                 if (next == null)
                 {
                     CommitLevel(levels, groupsPerLevel, level, clusters, _emptyGroups);
@@ -114,7 +115,7 @@ public static class VirtualGeometryBaker
             }
         }
 
-        return Pack(mesh, srcPositions, levels, groupsPerLevel, subMeshCount, sourceTriangles);
+        return Pack(mesh, samples, srcPositions, levels, groupsPerLevel, subMeshCount, sourceTriangles);
     }
 
     private static List<BuildCluster> ClusterizeLevel(Float3[] positions, ReadOnlySpan<uint> indices,
@@ -201,7 +202,8 @@ public static class VirtualGeometryBaker
     // that the parent actually replaces. A spatial nearest-parent assignment
     // after a global simplification can both duplicate and omit triangles when
     // the two sides of a boundary make different refinement decisions.
-    private static List<BuildCluster>? Reduce(List<BuildCluster> fine, in VirtualGeometryBakeOptions options,
+    private static List<BuildCluster>? Reduce(List<BuildCluster> fine, VirtualGeometrySamples samples,
+        in VirtualGeometryBakeOptions options,
         float cutoff, out List<BuildGroup> groups)
     {
         int n = fine.Count;
@@ -262,14 +264,14 @@ public static class VirtualGeometryBaker
 
             var left = fine[i];
             var right = partner < 0 ? null : fine[partner];
-            BuildCluster? parent = right == null ? null : SimplifyRegion(left, right, options, cutoff);
+            BuildCluster? parent = right == null ? null : SimplifyRegion(left, right, samples, options, cutoff);
             if (parent == null)
             {
                 // A dense boundary can require more than a single parent's
                 // capacity. Keep the two ranges independent and try again
                 // next level. Never drop excess triangles to fit a cluster.
                 right = null;
-                parent = SimplifyRegion(left, null, options, cutoff) ?? new BuildCluster {
+                parent = SimplifyRegion(left, null, samples, options, cutoff) ?? new BuildCluster {
                     Verts = left.Verts, VertErrors = left.VertErrors, Origins = left.Origins,
                     Indices = left.Indices, SubMesh = left.SubMesh, Error = left.Error, Bounds = left.Bounds
                 };
@@ -300,7 +302,7 @@ public static class VirtualGeometryBaker
         return parents;
     }
 
-    private static BuildCluster? SimplifyRegion(BuildCluster a, BuildCluster? b,
+    private static BuildCluster? SimplifyRegion(BuildCluster a, BuildCluster? b, VirtualGeometrySamples samples,
         in VirtualGeometryBakeOptions options, float cutoff)
     {
         int indexCount = a.Indices.Length + (b?.Indices.Length ?? 0);
@@ -336,8 +338,8 @@ public static class VirtualGeometryBaker
         if (b != null) Append(b);
         // Source indices identify welded edges. QEM locks all unmatched
         // boundaries. Cut geometry on either side is therefore identical.
-        var mesh = MeshSimplifier.Simplify(positions.AsSpan(0, local.Count), indices, target,
-            errors.AsSpan(0, local.Count), cutoff);
+        var mesh = MeshSimplifier.SimplifyRegion(positions.AsSpan(0, local.Count), indices, target,
+            errors.AsSpan(0, local.Count), cutoff, origins, samples);
         if (mesh.Triangles.Length == 0 || mesh.Triangles.Length > 3 * options.ClusterTriangles ||
             mesh.Triangles.Length >= indexCount) return null;
         int count = mesh.Positions.Length;
@@ -383,7 +385,7 @@ public static class VirtualGeometryBaker
 
     private static readonly List<BuildGroup> _emptyGroups = new();
 
-    private static VirtualGeometryData Pack(Mesh mesh, Float3[] srcPositions,
+    private static VirtualGeometryData Pack(Mesh mesh, VirtualGeometrySamples samples, Float3[] srcPositions,
         List<List<BuildCluster>> levels, List<List<BuildGroup>> groupsPerLevel,
         int subMeshCount, int sourceTriangles)
     {
@@ -396,18 +398,11 @@ public static class VirtualGeometryBaker
         var positions = new List<Float3>();
         var indices = new List<uint>();
 
-        Float3[]? srcNormals = mesh.HasNormals ? mesh.NormalsForEngine : null;
-        Float4[]? srcTangents = mesh.HasTangents ? mesh.TangentsForEngine : null;
-        Float2[]? srcUv = mesh.HasUV ? mesh.UVForEngine : null;
-        Float2[]? srcUv2 = mesh.HasUV2 ? mesh.UV2ForEngine : null;
-        Color[]? srcColors = null;
-        if (mesh.HasColors) srcColors = mesh.ColorsForEngine;
-        else if (mesh.HasColors32)
-        {
-            Color32[] c32 = mesh.Colors32ForEngine;
-            srcColors = new Color[c32.Length];
-            for (int i = 0; i < c32.Length; i++) srcColors[i] = c32[i];
-        }
+        Float3[]? srcNormals = samples.Normals;
+        Float4[]? srcTangents = samples.Tangents;
+        Float2[]? srcUv = samples.UV;
+        Float2[]? srcUv2 = samples.UV2;
+        Color[]? srcColors = samples.Colors;
 
         List<Float3>? normals = srcNormals != null ? new List<Float3>() : null;
         List<Float4>? tangents = srcTangents != null ? new List<Float4>() : null;
