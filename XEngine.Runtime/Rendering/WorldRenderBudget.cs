@@ -59,6 +59,14 @@ public readonly record struct WorldRenderBudget(
     /// CPU page cache. A browser may have a much smaller WASM heap than GPU memory.</summary>
     public long GpuTextureBytes { get; init; }
 
+    /// <summary>Main-view error for a projected cluster in output pixels. A
+    /// secondary raster can scale this by the ratio of the raster heights.</summary>
+    public float GeometryPixelError { get; init; } = 1f;
+
+    /// <summary>CPU slice for incremental selection on single-threaded players.
+    /// A background worker can evaluate the whole cut without time slicing.</summary>
+    public double GeometrySliceMilliseconds { get; init; } = 3.25;
+
     public static WorldRenderBudget Resolve(in WorldDeviceProfile device, int pressure = 0, int shortSide = 0)
     {
         bool mobile = device.IsHandheld;
@@ -71,12 +79,21 @@ public readonly record struct WorldRenderBudget(
             || gpuMiB is > 0 and < 1024;
 
         // Never add GPU and system memory. UMA drivers can report the same bytes twice.
-        long poolMiB = mobile ? (limited ? 96 : 320) : (web ? 768 : 2048);
+        // Android returns usable memory, so a nominal 4 GiB device can
+        // report appreciably less. Avoid the cliff between 96 and 320 MiB.
+        // Keep the small pool for unknown or feature-limited adapters.
+        bool mapped = mobile && device.SupportsCompute && device.SupportsFloatTargets &&
+            device.MaxTextureSize >= 8192 && systemMiB >= 3072 && (gpuMiB == 0 || gpuMiB >= 1024);
+        long poolMiB = mobile ? (mapped ? Math.Min(320, systemMiB / 24) : limited ? 96 : 320)
+            : (web ? 768 : 2048);
         if (gpuMiB > 0) poolMiB = Math.Min(poolMiB, gpuMiB / 5);
         if (systemMiB > 0) poolMiB = Math.Min(poolMiB, systemMiB / (mobile ? 16 : 8));
         if (web && mobile) poolMiB = Math.Min(poolMiB, 160);
         poolMiB = Math.Max(16, poolMiB);
-        long geometryMiB = poolMiB * 2 / 5;
+        // The material atlas has its own GPU pool. Preserve a larger
+        // portion of the page pool for geometry on compute handhelds to
+        // keep visible child groups resident across turns.
+        long geometryMiB = poolMiB * (mapped ? 3 : 2) / 5;
         int stagingMiB = (int)Math.Clamp(poolMiB / 4, 4, mobile ? 24 : web ? 64 : 256);
         int maxReads = mobile ? (limited ? 2 : 4) : (web ? 6 : 8);
         int uploadMiB = Math.Min(stagingMiB, mobile ? (limited ? 2 : 4) : web ? 8 : 16);
@@ -99,7 +116,9 @@ public readonly record struct WorldRenderBudget(
             updates, mobile ? (limited ? GiQuality.Low : GiQuality.High) : GiQuality.Custom,
             1f - scaleSteps * .125f, mobile ? 1f + pressure * .25f : 1f, pressure)
         {
-            GpuTextureBytes = Math.Max(16L, imagesMiB) * MiB
+            GpuTextureBytes = Math.Max(16L, imagesMiB) * MiB,
+            GeometryPixelError = mobile ? (limited ? 2.75f : 1.5f) * (1f + pressure * .25f) : 1f,
+            GeometrySliceMilliseconds = (mobile ? 2.25 : 3.25) - .2 * pressure
         };
     }
 

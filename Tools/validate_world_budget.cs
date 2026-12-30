@@ -42,6 +42,19 @@ var smallGpu = WorldRenderBudget.Resolve(desktop with { LocalMemoryBytes = 1024 
 Check(low.GeometryBytes < high.GeometryBytes && low.TextureBytes < high.TextureBytes &&
     smallGpu.GeometryBytes + smallGpu.TextureBytes <= 1024 * MiB / 5, "Device limits missing");
 Check(low.MaxGiQuality == GiQuality.Low && low.ConcurrentReads <= 2, "Small device budget");
+var compact = phone with { IsBrowser = false, SystemMemoryBytes = 3919 * MiB };
+var mid = WorldRenderBudget.Resolve(compact);
+var browserFull = WorldRenderBudget.Resolve(browser);
+var busy = WorldRenderBudget.Resolve(browser, 3);
+Check(mid.GeometryBytes > 80 * MiB && mid.GeometryBytes + mid.TextureBytes <= compact.SystemMemoryBytes / 24,
+    "Usable handheld RAM should support a stable geometry pool without crossing the memory cap");
+Check(WorldRenderBudget.Resolve(compact with { SupportsCompute = false }).GeometryBytes <= 40 * MiB,
+    "Weak adapter was assigned a large page pool");
+Check(browserFull.GeometryPixelError == 1 && busy.GeometryPixelError == 1 && high.GeometryPixelError == 1 &&
+    busy.GeometrySliceMilliseconds < browserFull.GeometrySliceMilliseconds, "Browser CPU pacing changed detail");
+Check(low.GeometryPixelError > WorldRenderBudget.Resolve(phone).GeometryPixelError &&
+    WorldRenderBudget.Resolve(phone, 3).GeometryPixelError > WorldRenderBudget.Resolve(phone).GeometryPixelError,
+    "Handheld detail budget ignores hardware or sustained load");
 var g = new WorldRenderGovernor(phone);
 Check(g.Current.GpuTextureBytes == 384 * MiB && low.GpuTextureBytes <= 128 * MiB &&
     WorldRenderBudget.Resolve(phone with { SystemMemoryBytes = 0 }).GpuTextureBytes == 256 * MiB,
