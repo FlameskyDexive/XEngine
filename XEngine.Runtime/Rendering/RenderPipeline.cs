@@ -1933,7 +1933,8 @@ public abstract class RenderPipeline : EngineObject
             {
                 VgBatch batch = _vgBatches[i];
                 DrawVirtualGeometryBatch(cmd, renderables[batch.RenderIndex], batch.Material, batch.PassIndex,
-                    viewer, needsWorldToObject, updatePreviousMatrices, tagValue, batch.ForceTwoSidedCull);
+                    viewer, needsWorldToObject, updatePreviousMatrices, tagValue, batch.ForceTwoSidedCull,
+                    depthPriming && overrideMaterial == null);
             }
         }
     }
@@ -2035,7 +2036,8 @@ public abstract class RenderPipeline : EngineObject
     /// buffer. Existing materials and shaders render unchanged.
     /// </summary>
     private void DrawVirtualGeometryBatch(CommandBuffer cmd, IRenderable renderable, Material material, int passIndex,
-        ViewerData viewer, bool needsWorldToObject, bool updatePreviousMatrices, string? tagValue, bool forceTwoSidedCull = false)
+        ViewerData viewer, bool needsWorldToObject, bool updatePreviousMatrices, string? tagValue,
+        bool forceTwoSidedCull, bool depthPriming)
     {
         if (renderable is VirtualGeometryBatch.BatchDraw draw)
         {
@@ -2046,6 +2048,12 @@ public abstract class RenderPipeline : EngineObject
             draw.GetRenderingData(viewer, out var state, out _, out var identity, out _);
             cmd.SetShader(shader);
             RasterizerState raster = ResolveRasterStateForModel(batchPass.ResolveState(material), viewer.ProjectionFlipsWinding, in identity);
+            if (forceTwoSidedCull)
+                raster.CullFace = RasterizerState.PolyFace.None;
+            // The prepass and opaque draw use the same published ranges. Keep
+            // depth testing but avoid rewriting the primed depth attachment.
+            if (depthPriming)
+                ApplyDepthPriming(material, ref raster);
             cmd.SetRasterState(in raster);
             cmd.SetMaterialProperties(material);
             cmd.SetInstanceProperties(state);
@@ -2110,6 +2118,8 @@ public abstract class RenderPipeline : EngineObject
         RasterizerState vgPassState = pass.ResolveState(material);
         if (forceTwoSidedCull)
             vgPassState.CullFace = RasterizerState.PolyFace.None;
+        if (depthPriming)
+            ApplyDepthPriming(material, ref vgPassState);
         RasterizerState rasterState = ResolveRasterStateForModel(
             vgPassState, viewer.ProjectionFlipsWinding, in model);
         cmd.SetRasterState(in rasterState);
