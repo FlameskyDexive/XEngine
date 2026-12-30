@@ -21,6 +21,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private readonly Dictionary<string, PackedUniform> _transientUniformBuffers = new(StringComparer.Ordinal);
     private readonly List<nint> _transientUniformGpu = new();
     private readonly Dictionary<string, GraphicsTexture> _materialTextures = new(StringComparer.Ordinal);
+    private readonly MaterialUniformSnapshotCache _uniformTemplates = new();
     private readonly WebGPUTextureSnapshotCache _textureSnapshots = new();
     private Dictionary<string, GraphicsTexture>? _recordedTextures;
     private bool _materialSnapshotPending;
@@ -57,6 +58,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private void ResetUniformState(CommandBuffer commandBuffer)
     {
         _transientUniformBuffers.Clear();
+        _lastGenericSize = 0;
         if (_device.PendingCommands == 0) _pagesInUse = 0;
         _objectUniforms = ObjectUniformsData.Identity;
         _objectUniformsDirty = true;
@@ -249,9 +251,20 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             return false;
 
         Span<byte> scratch = GetPooledScratch(byteSize).AsSpan(0, byteSize);
-        Rendering.GenericMaterialUniformPacking.Pack(plan, materialProperties,
-            ReferenceEquals(materialProperties, _computeProperties) ? null : _materialShader, scratch);
-        _transientUniformBuffers[name] = PackUniform(scratch);
+        var materialShader = ReferenceEquals(materialProperties, _computeProperties) ? null : _materialShader;
+        if (!_uniformTemplates.TryPack(plan, materialProperties, materialShader, scratch))
+            GenericMaterialUniformPacking.Pack(plan, materialProperties, materialShader, scratch);
+        // Consecutive draws can bind different textures but identical
+        // constants. Compare the final bytes (after global and per-instance
+        // overrides) inside the current, still writable upload page.
+        if (_uniformPage == 0 || _lastGenericSize != byteSize ||
+            _lastGeneric.Buffer != _uniformPage ||
+            !scratch.SequenceEqual(_uniformPageData.AsSpan((int)_lastGeneric.Offset, byteSize)))
+        {
+            _lastGeneric = PackUniform(scratch);
+            _lastGenericSize = byteSize <= UniformPageSize ? byteSize : 0;
+        }
+        _transientUniformBuffers[name] = _lastGeneric;
         return true;
     }
 
@@ -317,6 +330,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private byte[]? _uniformPageData;
     private nint _uniformPage;
     private int _uniformPageLength;
+    private PackedUniform _lastGeneric;
+    private int _lastGenericSize;
 
     private void FlushUniformPage()
     {
@@ -324,6 +339,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             WriteBuffer(_uniformPage, 0, _uniformPageData.AsSpan(0, _uniformPageLength), fresh: true);
         _uniformPage = 0;
         _uniformPageLength = 0;
+        _lastGenericSize = 0;
     }
 
     private PackedUniform PackUniform(ReadOnlySpan<byte> bytes)

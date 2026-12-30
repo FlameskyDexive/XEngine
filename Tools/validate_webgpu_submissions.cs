@@ -11,10 +11,60 @@ using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Resources;
 using XEngine.Runtime.RHI;
 using XEngine.Vector;
+using Kind = XEngine.Runtime.Rendering.GenericMaterialUniformPacking.GenericUniformOpKind;
+using Op = XEngine.Runtime.Rendering.GenericMaterialUniformPacking.GenericUniformOp;
 
 static void Check(bool ok, string reason)
 {
     if (!ok) throw new InvalidOperationException(reason);
+}
+
+static void CheckUniformTemplates()
+{
+    var cache = new MaterialUniformSnapshotCache();
+    var values = new PropertyState();
+    Op[] plan = [
+        new("_R", 0, Kind.Float, default, default),
+        new("_B", 4, Kind.Int, default, default),
+        new("_D", 8, Kind.Vec2, default, default),
+        new("_E", 16, Kind.Vec3, default, default),
+        new("_A", 32, Kind.Vec4, default, default),
+        new("_LiveTemplate", 48, Kind.Vec4, new Float4(13, 12, 11, 10), default),
+        new("_M", 64, Kind.Matrix44, default, default)
+    ];
+    values.SetFloat("_R", 21f);
+    values.SetInt("_B", 17);
+    values.SetVector("_D", new Float2(2, 3));
+    values.SetVector("_E", new Float3(4, 5, 6));
+    values.SetColor("_A", new Color(.2f, .4f, .6f, 1f));
+    values.SetMatrix("_M", Float4x4.Identity);
+    var stored = new byte[144];
+    var reference = new byte[144];
+    Check(!cache.TryPack(plan, values, null, stored), "Cached mutable material");
+    values.AssignSnapshotId();
+    try
+    {
+        for (int i = 0; i < 12; ++i)
+        {
+            PropertyState.SetGlobalVector4Internal("_LiveTemplate", new Float4(i, i+1, i+2, 1));
+            if (i == 3) values.SetVector("_A", new Float4(-3, 2, -1, 0));
+            if (i == 5) values.SetFloat("_R", 4);
+            if (i == 8) PropertyState.s_globalVectors4.TryRemove("_LiveTemplate", out _);
+            stored.AsSpan().Fill(255);
+            GenericMaterialUniformPacking.Pack(plan, values, null, reference);
+            Check(cache.TryPack(plan, values, null, stored) && stored.AsSpan().SequenceEqual(reference),
+                "Template changed local overrides, live globals or padding");
+        }
+        long memory = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1024; ++i)
+            Check(cache.TryPack(plan, values, null, stored), "Lost immutable template");
+        Check(memory == GC.GetAllocatedBytesForCurrentThread(), "Template allocated on a hit");
+        Check(!cache.TryPack([..plan, new("_Bad", 64, Kind.Int, default, default)], values, null, stored)
+           && !cache.TryPack([..plan, new("_Array", 128, Kind.FloatArray, default, default)], values, null, stored),
+            "Overlapping or mutable field cached");
+    }
+    finally { PropertyState.s_globalVectors4.TryRemove("_LiveTemplate", out _); }
+    Console.WriteLine("PASS immutable uniform bytes, globals, padding, overrides and zero allocation on hits");
 }
 
 static void CheckUniformLayout()
@@ -57,6 +107,7 @@ static void CheckUniformLayout()
 }
 
 CheckUniformLayout();
+CheckUniformTemplates();
 
 var sampledLayout = new ShaderBindingLayout {
     Textures = [
