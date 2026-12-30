@@ -257,6 +257,16 @@ public class PlayerAssetBackend : PlayerAssetBackendBase
         return EchoObject.ReadFromBinary(reader);
     }
 
+    // The browser boot package holds only resident assets. Page HTTP requests
+    // go to the selected desktop or handheld Content directory instead.
+    internal (IAssetStreamProvider? Provider, string Prefix) WorldPageSource()
+    {
+        if (OperatingSystem.IsBrowser() && _streamProvider is MiniGamePackageFileProvider &&
+            Platforms.Browser.BrowserAssetHost.Content is { } http)
+            return (http, string.Empty);
+        return (_streamProvider, _providerBasePath);
+    }
+
     private string GetProviderPath(string fileName) =>
         AssetStreamPath.Combine(_providerBasePath, fileName);
 

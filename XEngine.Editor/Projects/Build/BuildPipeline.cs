@@ -227,7 +227,8 @@ public abstract class BuildPipeline
         string outputAssetsDir,
         BuildProgress? progress,
         IReadOnlyDictionary<Guid, byte[]>? payloadOverrides = null,
-        bool? compressMeshesOverride = null)
+        bool? compressMeshesOverride = null,
+        bool separateWorldPages = true)
     {
         var project = Project.Current!;
         Directory.CreateDirectory(outputAssetsDir);
@@ -245,6 +246,8 @@ public abstract class BuildPipeline
                     ? overridden : File.ReadAllBytes(cachePath);
                 if (compressMeshes)
                     payload = BuildMeshVertexCompression.Transform(payload);
+                if (separateWorldPages)
+                    payload = BuildWorldPages.Transform(payload, outputAssetsDir);
                 payload = BuildTexturePayloadCompressor.Transform(payload);
                 File.WriteAllBytes(destPath, payload);
                 count++;
@@ -295,7 +298,8 @@ public abstract class BuildPipeline
                 byte[] rawPayload = replacement ?? File.ReadAllBytes(cachePath);
                 if (compressMeshes)
                     rawPayload = BuildMeshVertexCompression.Transform(rawPayload);
-                byte[] transformedPayload = BuildTexturePayloadCompressor.Transform(rawPayload);
+                byte[] transformedPayload = BuildTexturePayloadCompressor.Transform(
+                    BuildWorldPages.Transform(rawPayload, outputAssetsDir));
                 if (!ReferenceEquals(transformedPayload, rawPayload) || replacement != null || compressMeshes)
                     replacement = transformedPayload;
                 long payloadLength = replacement?.LongLength ?? new FileInfo(cachePath).Length;

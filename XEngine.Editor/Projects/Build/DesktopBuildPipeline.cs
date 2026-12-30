@@ -298,7 +298,7 @@ public class DesktopBuildPipeline : BuildPipeline
                 progress?.Log("Preparing embedded assets...", 0.35f);
                 string embeddedDir = Path.Combine(buildTempDir, "Assets");
                 Directory.CreateDirectory(embeddedDir);
-                CopyLooseAssets(collection.AllAssets, embeddedDir, progress, textureOverrides, compressMeshes);
+                CopyLooseAssets(collection.AllAssets, embeddedDir, progress, textureOverrides, compressMeshes, separateWorldPages: false);
                 GenerateManifest(Path.Combine(embeddedDir, "asset_manifest.bin"),
                     collection.AllAssets, collection.ResourcesMap, defaultScene);
 

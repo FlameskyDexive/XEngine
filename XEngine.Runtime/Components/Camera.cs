@@ -112,6 +112,7 @@ public partial class Camera : MonoBehaviour
     public override void OnDispose()
     {
         SurfaceCacheGiRuntime.Reset(this);
+        ActiveWorldBudget?.ReleasePages();
         try
         {
             // Dispose removes itself from this list. Views may outlive the panel's current scene.
@@ -185,7 +186,13 @@ public partial class Camera : MonoBehaviour
     public WorldRenderGovernor WorldBudget
     {
         get => ActiveWorldBudget ??= new WorldRenderGovernor(WorldDeviceProfile.Detect());
-        set => ActiveWorldBudget = value ?? throw new ArgumentNullException(nameof(value));
+        set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            if (ReferenceEquals(value, ActiveWorldBudget)) return;
+            ActiveWorldBudget?.ReleasePages();
+            ActiveWorldBudget = value;
+        }
     }
 
     /// <summary>The runtime multiplier leaves the authored RenderScale untouched.</summary>

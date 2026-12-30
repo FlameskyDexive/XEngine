@@ -177,6 +177,11 @@ internal static class WebManagedPlayerSource
                     EnsureStarted();
                     if (string.IsNullOrEmpty(href) || href == "package:")
                         BrowserAssetHost.InstallPackage();
+                    else if (href.StartsWith("package:", StringComparison.Ordinal))
+                        BrowserAssetHost.InstallPackage(new System.Net.Http.HttpClient
+                        {
+                            BaseAddress = new System.Uri(href.Substring("package:".Length), System.UriKind.Absolute)
+                        }, "Content/", ownsCdnClient: true);
                     else
                         BrowserAssetHost.Install(href);
                 }

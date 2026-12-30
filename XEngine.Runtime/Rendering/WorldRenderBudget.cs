@@ -3,6 +3,7 @@
 
 using System;
 
+using XEngine.Runtime.AssetStreaming;
 using XEngine.Runtime.RHI;
 
 namespace XEngine.Runtime.Rendering;
@@ -107,6 +108,14 @@ public sealed class WorldRenderGovernor
     private double _warmup;
     private int _shortSide;
 
+    private WorldPageCache? _pages;
+    public WorldPageCache Pages => _pages ??= new WorldPageCache(Current);
+    internal void ReleasePages()
+    {
+        _pages?.Dispose();
+        _pages = null;
+    }
+
     public WorldDeviceProfile Device { get; }
     public WorldRenderBudget Current { get; private set; }
     /// <summary>Disable during deterministic captures and when supplying Observe manually.</summary>
@@ -122,6 +131,8 @@ public sealed class WorldRenderGovernor
     {
         if (frame == _lastFrame) return;
         _lastFrame = frame;
+        // Fixed-step captures still need IO completions and texture/geometry uploads.
+        _pages?.BeginFrame(Current);
         if (!AutomaticFrameSampling) return;
         if (_warmup < 4000)
         {

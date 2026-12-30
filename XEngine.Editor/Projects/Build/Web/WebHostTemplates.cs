@@ -127,11 +127,15 @@ internal static class WebHostTemplates
           const index = await fetch(new URL('package-index.json', base));
           if (index.ok) {
             const manifest = await index.json();
-            player.SetAssetBase('package:');
             const useMobile = handheld && Array.isArray(manifest.mobileContent);
-            const files = useMobile
+            const selected = useMobile
               ? manifest.files.filter(p => !p.startsWith('Content/')).concat(manifest.mobileContent)
               : manifest.files;
+            // The selected package index still inventories every payload. Virtual geometry and
+            // texture detail are fetched by the renderer only when a view requests them.
+            const files = selected.filter(p => !p.startsWith('Content/WorldPages/'));
+            const pageRoot = useMobile ? new URL('mobile/', base) : base;
+            player.SetAssetBase(files.length === selected.length ? 'package:' : 'package:' + pageRoot.href);
             let nextFile = 0;
             async function loadPackageFiles() {
               while (nextFile < files.length) {

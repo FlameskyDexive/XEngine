@@ -140,7 +140,7 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
             {
                 lock (_gate)
                 {
-                    _files[normalized] = loaded;
+                    if (!IsWorldPage(normalized)) _files[normalized] = loaded;
                     _indexedPaths.Add(normalized);
                 }
                 return new MemoryStream(loaded, writable: false);
@@ -165,7 +165,7 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
                 {
                     lock (_gate)
                     {
-                        _files[normalized] = routed;
+                        if (!IsWorldPage(normalized)) _files[normalized] = routed;
                         _indexedPaths.Add(normalized);
                     }
                     return new MemoryStream(routed, writable: false);
@@ -175,6 +175,15 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
 
         return null;
     }
+
+    // A third optional parameter does not implement the two-parameter
+    // interface member. Calls through the VFS must reach subpackage/CDN IO.
+    XTask<Stream?> IAssetStreamProvider.OpenReadAsync(string path, CancellationToken cancellationToken)
+        => OpenReadAsync(path, cancellationToken);
+
+    private static bool IsWorldPage(string path) =>
+        path.StartsWith("WorldPages/", StringComparison.Ordinal)
+        || path.StartsWith("Content/WorldPages/", StringComparison.Ordinal);
 
     public async XTask<Stream?> OpenReadAsync(
         string path,
@@ -218,7 +227,7 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
                 {
                     lock (_gate)
                     {
-                        _files[normalized] = subData;
+                        if (!IsWorldPage(normalized)) _files[normalized] = subData;
                         _indexedPaths.Add(normalized);
                     }
                     return new MemoryStream(subData, writable: false);
@@ -263,7 +272,7 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
             {
                 lock (_gate)
                 {
-                    _files[normalized] = result.Data;
+                    if (!IsWorldPage(normalized)) _files[normalized] = result.Data;
                     _indexedPaths.Add(normalized);
                 }
                 return new MemoryStream(result.Data, writable: false);
