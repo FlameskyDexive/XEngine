@@ -27,6 +27,10 @@ public sealed partial class VirtualGeometryBatch : IDisposable
 {
     public const int ClusterTriangles = 128;
     private const int ClusterIndices = ClusterTriangles * 3;
+    // A contiguous span has one source offset and one destination. A workgroup
+    // can expand up to four adjacent meshlets with a single descriptor. Keep
+    // visibility counters in logical cluster units, independent of dispatch size.
+    private const int WorkIndices = ClusterIndices * 4;
     private const int MaxSections = 65535;
     private const int MaxIndices = 32 * 1024 * 1024;
     // Storage formats intentionally match Slang uint4. Bind world metadata independently
@@ -81,7 +85,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     private sealed class Cut
     {
         public readonly RunList[] Runs;
-        public int Sections, Clusters, Indices;
+        public int Sections, Clusters, Workgroups, Indices;
         public Cut? Next;
 
         public Cut(int pages)
@@ -91,7 +95,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
 
         public void Reset()
         {
-            Sections = Clusters = Indices = 0;
+            Sections = Clusters = Workgroups = Indices = 0;
             for (int i = 0; i < Runs.Length; i++) Runs[i].Count = 0;
         }
     }
@@ -106,6 +110,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     private bool _dirty;
     internal int PublishedSections { get; private set; }
     internal int PublishedClusters { get; private set; }
+    internal int PublishedWorkgroups { get; private set; }
     internal int PublishedIndices { get; private set; }
     public int VisibleClusters { get; private set; }
     public int VisibleTriangles { get; private set; }
@@ -205,6 +210,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             _writing.Sections++;
             _writing.Indices += count;
             _writing.Clusters += (count + ClusterIndices - 1) / ClusterIndices;
+            _writing.Workgroups += (count + WorkIndices - 1) / WorkIndices;
             firstIndex += count;
             indexCount -= count;
         }
@@ -239,7 +245,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         if (cut.Sections == 0)
         {
             for (int i = 0; i < _draws.Length; i++) _draws[i].Count = 0;
-            PublishedSections = PublishedClusters = PublishedIndices = 0;
+            PublishedSections = PublishedClusters = PublishedWorkgroups = PublishedIndices = 0;
             _dirty = false;
             return;
         }
@@ -251,9 +257,9 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             if (_textureExpansion == null)
                 _sections = Graphics.CreateBuffer(BufferType.StructuredBuffer, _sectionTable, dynamic: true);
         }
-        if (_clusterCapacity < cut.Clusters)
+        if (_clusterCapacity < cut.Workgroups)
         {
-            _clusterCapacity = Grow(cut.Clusters, MaxSections + MaxIndices / ClusterIndices);
+            _clusterCapacity = Grow(cut.Workgroups, MaxSections + MaxIndices / WorkIndices);
             _clusterTable = new Cluster[_clusterCapacity + 1];
             if (_clusters != null) Graphics.DeferDispose(_clusters);
             if (_textureExpansion == null)
@@ -285,9 +291,9 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             {
                 ref readonly var run = ref runs.Items![j];
                 _sectionTable[section] = run.Entry;
-                for (int start = 0; start < run.Count; start += ClusterIndices)
+                for (int start = 0; start < run.Count; start += WorkIndices)
                 {
-                    int count = Math.Min(ClusterIndices, run.Count - start);
+                    int count = Math.Min(WorkIndices, run.Count - start);
                     _clusterTable[++cluster] = new Cluster((uint)(run.First + start), (uint)index, (uint)count, (uint)section);
                     index += count;
                 }
@@ -296,7 +302,8 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             draw.Count = index - draw.First;
         }
         PublishedSections = section;
-        PublishedClusters = cluster;
+        PublishedClusters = cut.Clusters;
+        PublishedWorkgroups = cluster;
         PublishedIndices = index;
         _dirty = true;
     }
@@ -330,17 +337,17 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             _dirty = false;
             return;
         }
-        var grid = ExpansionGrid(PublishedClusters);
-        _clusterTable[0] = new Cluster((uint)PublishedClusters, grid.X, _storage.PackedIndices ? 1u : 0u, 0);
+        var grid = ExpansionGrid(PublishedWorkgroups);
+        _clusterTable[0] = new Cluster((uint)PublishedWorkgroups, grid.X, _storage.PackedIndices ? 1u : 0u, 0);
         cmd.UpdateBuffer<Section>(_sections!, _sectionTable.AsSpan(0, PublishedSections));
-        cmd.UpdateBuffer<Cluster>(_clusters!, _clusterTable.AsSpan(0, PublishedClusters + 1));
+        cmd.UpdateBuffer<Cluster>(_clusters!, _clusterTable.AsSpan(0, PublishedWorkgroups + 1));
         cmd.SetComputeShader(_expand!);
         cmd.SetBuffer("_PageIndices", _storage.Indices);
         cmd.SetBuffer("_ExpandedIndices", _indices!);
         cmd.SetBuffer("_PageClusters", _clusters!);
         cmd.DispatchCompute(grid.X, grid.Y, 1);
         cmd.ResourceBarrier(GpuBarrierKind.ComputeToVertex, _indices!);
-        RenderStats.RecordVirtualGeometryPages(PublishedClusters, 16L * (PublishedSections + PublishedClusters + 1));
+        RenderStats.RecordVirtualGeometryPages(PublishedClusters, 16L * (PublishedSections + PublishedWorkgroups + 1));
         _dirty = false;
     }
 

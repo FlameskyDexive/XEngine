@@ -314,6 +314,8 @@ static void CheckGpu(Batch source, byte[] bytes, bool handheld)
             batch.Select(0, level.First, level.Count, level.Vertex, order.Count, part.Slot);
         }
     batch.Publish();
+    Require(batch.PublishedWorkgroups > 0 && batch.PublishedWorkgroups < batch.VisibleClusters,
+        "Expected merged dispatches without changing the logical coverage");
     using (var cmd = Graphics.GetCommandBuffer())
     {
         batch.Expand(cmd);

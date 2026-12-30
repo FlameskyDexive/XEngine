@@ -60,7 +60,7 @@ public sealed partial class VirtualGeometryBatch
             // Ranges cover [0, PublishedIndices) with no gaps. Generate into
             // the submission itself to avoid one retained array per view.
             var indices = cmd.ReserveIndexUpdate(batch._indices!, batch.PublishedIndices);
-            for (int k = 0; k < batch.PublishedClusters; k++)
+            for (int k = 0; k < batch.PublishedWorkgroups; k++)
             {
                 ref readonly Cluster c = ref batch._clusterTable[k + 1];
                 ExpandCpu(_source.AsSpan((int)c.Source, (int)c.Count),
