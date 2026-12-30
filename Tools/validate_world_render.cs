@@ -228,6 +228,97 @@ static void CheckIslands()
 }
 
 CheckIslands();
+
+static float PyramidError(float size)
+{
+    Float3[] points = [new(-1,0,-1), new(1,0,-1), new(1,0,1), new(-1,0,1), new(0,.2f,0)];
+    for (int i = 0; i < points.Length; ++i) points[i] *= size;
+    var simplified = MeshSimplifier.Simplify(points, [0,1,4, 1,2,4, 2,3,4, 3,0,4], 2);
+    Check(simplified.Triangles.Length == 6, "Pyramid collapse failed.");
+    float maximum = 0;
+    foreach (float error in simplified.VertexErrors) maximum = Math.Max(maximum, error);
+    return maximum;
+}
+float unitError = PyramidError(1);
+Check(unitError > 0 && Math.Abs(PyramidError(8) / unitError - 8) < .001f, "Error must scale linearly with the model.");
+
+// Every parent must have the directed perimeter of its own children. This
+// catches cracks and overlap at a mixed cut even if every level in isolation
+// emits the right number of triangles.
+static int CheckBorders(VirtualGeometryData data)
+{
+    var positions = new Dictionary<Float3, int>();
+    var edges = new Dictionary<(int, int), int>();
+    int Index(uint vertex)
+    {
+        var p = data.Positions[vertex];
+        if (!positions.TryGetValue(p, out int index)) positions.Add(p, index = positions.Count);
+        return index;
+    }
+    void Edge(int a, int b, int delta)
+    {
+        var key = a < b ? (a,b) : (b,a);
+        int count = (edges.TryGetValue(key, out int previous) ? previous : 0) + (a < b ? delta : -delta);
+        if (count == 0) edges.Remove(key);
+        else edges[key] = count;
+    }
+    void Boundary(int index, int sign)
+    {
+        var cluster = data.Clusters[index];
+        for (int i = cluster.IndexStart; i < cluster.IndexStart + cluster.IndexCount; i += 3)
+        {
+            int a = Index(data.Indices[i]), b = Index(data.Indices[i+1]), c = Index(data.Indices[i+2]);
+            Edge(a,b,sign); Edge(b,c,sign); Edge(c,a,sign);
+        }
+    }
+    int mismatches = 0;
+    foreach (var group in data.Groups)
+    {
+        edges.Clear();
+        Boundary(group.ParentCluster, 1);
+        for (int i = 0; i < group.ClusterCount; i++)
+            Boundary(group.ClusterStart + i, -1);
+        if (edges.Count != 0) mismatches++;
+    }
+    return mismatches;
+}
+
+static Mesh ContourGrid(int n, bool ripple)
+{
+    var verts = new Float3[(n+1)*(n+1)];
+    var chart = new Float2[verts.Length];
+    var tris = new uint[6*n*n];
+    int t = 0;
+    for (int x = 0; x <= n; x++)
+    for (int y = 0; y <= n; y++)
+    {
+        int i=x*(n+1)+y;
+        float h = ripple ? MathF.Sin(.23f*x+.12f*y) * MathF.Cos(.16f*y) : 0f;
+        verts[i]=new(x,h,y);
+        chart[i]=new((float)x/n,(float)y/n);
+        if (x == n || y == n) continue;
+        uint a = (uint)i, b = (uint)(i+n+1);
+        tris[t++]=a; tris[t++]=a+1; tris[t++]=b;
+        tris[t++]=a+1; tris[t++]=b+1; tris[t++]=b;
+    }
+    var mesh=new Mesh { IndexFormat=IndexFormat.UInt32, Vertices=verts, Indices=tris, UV=chart };
+    mesh.SetSubMesh(0, new SubMeshDescriptor(0, t/2));
+    mesh.SetSubMesh(1, new SubMeshDescriptor(t/2, t/2));
+    mesh.RecalculateBounds();
+    return mesh;
+}
+
+foreach (string shape in new[] { "sheet", "ripple", "sphere", "fine", "dense" })
+{
+    var config = VirtualGeometryBakeOptions.Default;
+    config.ClusterTriangles = shape == "fine" ? 48 : 128;
+    using var surface = shape == "sphere" ? Mesh.CreateSphere(1f, 28, 36)
+        : ContourGrid(shape == "dense" ? 124 : 52, shape != "sheet");
+    using var hierarchy = VirtualGeometryBaker.Generate(surface, config);
+    CheckHierarchy(hierarchy, config.ClusterTriangles);
+    Check(hierarchy.Levels.Length > 1 && CheckBorders(hierarchy) == 0, $"Changed a refinement contour on {shape}.");
+    Check(hierarchy.Levels[^1].TriangleCount * 2 < hierarchy.SourceTriangleCount, $"Insufficient reduction on {shape}.");
+}
 // One material ends on the finest level while its sibling continues to simplify.
 using var split = Mesh.CreateSphere(1f, 28, 36);
 split.SetSubMesh(0, new SubMeshDescriptor(0, 30));

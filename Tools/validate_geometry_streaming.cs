@@ -137,19 +137,50 @@ try
         byte[]? vertexBuffer = gpu ? Read(physical!.VertexBuffer, slots.VertexCapacity * stride) : null;
         int cursor = 0;
         var scratch = new byte[3 * options.ClusterTriangles * stride];
+        var resident = new byte[scratch.Length];
+        int streamedVertices = 0, residentVertices = 0;
         foreach (int c in visible)
         {
             var cluster = full.Clusters[c];
-            var payload = paged.Stream!.Bytes(c, cache);
             VirtualGeometrySystem.WriteVertexRange(full, layout, scratch, cluster.VertexStart, cluster.VertexCount);
             var encoded = scratch.AsSpan(0, stride * cluster.VertexCount);
-            Check(encoded.SequenceEqual(payload[..encoded.Length]), "Streamed vertex attributes changed");
+            if (paged.Stream!.IsPaged(c))
+            {
+                var payload = paged.Stream.Bytes(c, cache);
+                Check(encoded.SequenceEqual(payload[..encoded.Length]), "Streamed vertex attributes changed");
+                streamedVertices += cluster.VertexCount;
+            }
+            else
+            {
+                // A locked region can be identical at several levels. The
+                // selector can use the resident copy without reading a page.
+                // Validate against the source leaf, including local topology.
+                var local = paged.Clusters[c];
+                VirtualGeometrySystem.WriteVertexRange(paged, layout, resident, local.VertexStart, local.VertexCount);
+                Check(encoded.SequenceEqual(resident.AsSpan(0, local.VertexCount * stride)), "Resident vertex attributes changed");
+                var leaf = cluster;
+                while (leaf.ChildGroupsCount != 0)
+                {
+                    var group = full.Groups[leaf.ChildGroupsStart];
+                    Check(leaf.ChildGroupsCount == 1 && group.ClusterCount == 1, "Non-leaf resident at maximum detail");
+                    leaf = full.Clusters[group.ClusterStart];
+                }
+                Check(leaf.IndexCount == cluster.IndexCount && leaf.VertexCount == cluster.VertexCount, "Resident copy lost detail");
+                VirtualGeometrySystem.WriteVertexRange(full, layout, resident, leaf.VertexStart, leaf.VertexCount);
+                Check(encoded.SequenceEqual(resident.AsSpan(0, leaf.VertexCount * stride)), "Resident copy differs from source");
+                for (int j = 0; j < leaf.IndexCount; j++)
+                    Check(full.Indices[leaf.IndexStart+j] - leaf.VertexStart == full.Indices[cluster.IndexStart+j] - cluster.VertexStart,
+                        "Resident copy changed index order");
+                residentVertices += cluster.VertexCount;
+            }
             int vertex = (int)staging[cursor] - ((int)full.Indices[cluster.IndexStart] - cluster.VertexStart);
             if (vertexBuffer != null)
                 Check(vertexBuffer.AsSpan(vertex * stride, encoded.Length).SequenceEqual(encoded), "GPU vertex page mismatch");
             for (int j = 0; j < cluster.IndexCount; j++)
                 Check(staging[cursor++] == vertex + (int)full.Indices[cluster.IndexStart + j] - cluster.VertexStart, "Index mismatch");
         }
+        Check(streamedVertices > 0, "No streamed vertex attributes tested");
+        Console.WriteLine($"Full detail vertices from pages {streamedVertices}, unchanged resident regions {residentVertices}.");
         physical?.VertexBuffer.Dispose();
         if (gpu)
         {

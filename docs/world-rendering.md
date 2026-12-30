@@ -20,6 +20,16 @@ The two paths share the same source asset and instance transforms.
    manifests. Loading the entry scene only exercises the permanent detail
    level. Test near views, rapid travel and the return trip as well.
 
+The built-in static model importer creates a hierarchy for each material.
+It simplifies neighboring clusters together, keeping the region's outer
+boundary fixed. Each parent covers the actual triangles of its children.
+If a legal reduction would exceed the cluster capacity or alter a protected
+edge, the baker retains the original detail there. The renderer can draw
+those unchanged regions directly from resident data. Other detail can
+arrive in pages as the projected geometric error increases. Version 3 of
+the feature invalidates earlier import caches. Rebuild existing players
+and their world pages together after updating the engine.
+
 ## Configure a runtime mesh
 
 Enable **Virtual Geometry** in the mesh importer and assign the mesh to

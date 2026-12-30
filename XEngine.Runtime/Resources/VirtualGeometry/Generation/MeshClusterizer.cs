@@ -32,13 +32,6 @@ public static class MeshClusterizer
     /// <param name="triangles">Triangle list, 3 vertex ids per triangle.</param>
     /// <param name="maxTriangles">Maximum triangles per cluster (128 typical).</param>
     public static List<RawCluster> Clusterize(ReadOnlySpan<Float3> positions, ReadOnlySpan<uint> triangles, int maxTriangles = 128)
-        => Clusterize(positions, triangles, maxTriangles, packIslands: false);
-
-    // Whole-submesh QEM has no per-cluster border constraints. In that case
-    // fill the remaining capacity from the next spatial seed, even if it is
-    // disconnected. Standalone clustering retains its connectivity contract.
-    internal static List<RawCluster> Clusterize(ReadOnlySpan<Float3> positions, ReadOnlySpan<uint> triangles,
-        int maxTriangles, bool packIslands)
     {
         if (triangles.Length % 3 != 0)
             throw new ArgumentException("Triangle count must be a multiple of 3.", nameof(triangles));
@@ -78,9 +71,8 @@ public static class MeshClusterizer
             AddEdgeRef(edgeTris, triangles[t * 3 + 2], triangles[t * 3], t);
         }
 
-        // Flood-fill growth from Morton-ordered seeds. The frontier carries over to the
-        // next cluster when one fills up, so consecutive clusters share borders (keeping
-        // groups connected for the simplifier) and clusters stay near fully packed.
+        // Restart from a spatial seed for each component. Carrying the final
+        // ring of a broad flood into the next cluster can disconnect it.
         var assigned = new bool[triangleCount];
         var clusterTriangles = new List<int>(maxTriangles);
         var frontier = new Queue<int>(maxTriangles * 3);
@@ -95,7 +87,7 @@ public static class MeshClusterizer
             {
                 if (frontier.Count == 0)
                 {
-                    if (!packIslands && clusterTriangles.Count > 0)
+                    if (clusterTriangles.Count > 0)
                         break;
                     while (nextSeed < triangleCount && assigned[seedOrder[nextSeed]])
                         nextSeed++;
@@ -129,6 +121,9 @@ public static class MeshClusterizer
                     }
                 }
             }
+
+            while (frontier.TryDequeue(out int pending))
+                assigned[pending] = false;
 
             // Emit the cluster: unique vertices in first-use order plus its triangles.
             seen.Clear();
