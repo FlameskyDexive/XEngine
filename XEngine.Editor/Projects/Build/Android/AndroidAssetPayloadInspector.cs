@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 
+using XEngine.Editor.Build.Profiles;
 using XEngine.Runtime;
 using XEngine.Runtime.AssetBundles;
 
@@ -34,7 +35,8 @@ internal static class AndroidAssetPayloadInspector
     internal static AndroidPhysicalAssetPayload Inspect(
         string payloadRoot,
         AssetPackagingMode packagingMode,
-        IReadOnlyCollection<Guid> expectedAssets)
+        IReadOnlyCollection<Guid> expectedAssets,
+        WorldPageClosure? pages = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(payloadRoot);
         ArgumentNullException.ThrowIfNull(expectedAssets);
@@ -42,6 +44,7 @@ internal static class AndroidAssetPayloadInspector
         // Built-in assets are embedded in XEngine.Runtime and AssetDatabase resolves them before
         // consulting the player backend. They remain part of the logical reachability closure, but
         // never belong in a LooseFiles/pak/bundle payload.
+        pages?.Verify(payloadRoot);
         BuiltInAssets.Initialize();
         var expectedPhysicalAssets = new HashSet<Guid>();
         foreach (Guid guid in expectedAssets)
@@ -52,9 +55,9 @@ internal static class AndroidAssetPayloadInspector
 
         return packagingMode switch
         {
-            AssetPackagingMode.LooseFiles => InspectLooseFiles(payloadRoot, expectedPhysicalAssets),
-            AssetPackagingMode.XEnginePak => InspectPaks(payloadRoot, expectedPhysicalAssets),
-            AssetPackagingMode.AssetBundle => InspectAssetBundles(payloadRoot, expectedPhysicalAssets),
+            AssetPackagingMode.LooseFiles => InspectLooseFiles(payloadRoot, expectedPhysicalAssets, pages),
+            AssetPackagingMode.XEnginePak => InspectPaks(payloadRoot, expectedPhysicalAssets, pages),
+            AssetPackagingMode.AssetBundle => InspectAssetBundles(payloadRoot, expectedPhysicalAssets, pages),
             _ => throw new InvalidOperationException(
                 $"Android physical asset inspection does not support {packagingMode}."),
         };
@@ -62,7 +65,8 @@ internal static class AndroidAssetPayloadInspector
 
     private static AndroidPhysicalAssetPayload InspectLooseFiles(
         string payloadRoot,
-        IReadOnlyCollection<Guid> expectedAssets)
+        IReadOnlyCollection<Guid> expectedAssets,
+        WorldPageClosure? pages)
     {
         string content = Path.Combine(payloadRoot, "Content");
         var assets = new Dictionary<Guid, AndroidPhysicalAssetEntry>();
@@ -73,7 +77,7 @@ internal static class AndroidAssetPayloadInspector
             for (int i = 0; i < files.Length; i++)
             {
                 string relative = Path.GetRelativePath(content, files[i]).Replace('\\', '/');
-                if (string.Equals(relative, "asset_manifest.bin", StringComparison.Ordinal))
+                if (string.Equals(relative, "asset_manifest.bin", StringComparison.Ordinal) || pages?.Contains(relative) == true)
                     continue;
                 if (relative.Contains('/') || !relative.EndsWith(".asset", StringComparison.OrdinalIgnoreCase))
                 {
@@ -101,7 +105,8 @@ internal static class AndroidAssetPayloadInspector
 
     private static AndroidPhysicalAssetPayload InspectPaks(
         string payloadRoot,
-        IReadOnlyCollection<Guid> expectedAssets)
+        IReadOnlyCollection<Guid> expectedAssets,
+        WorldPageClosure? pages)
     {
         string content = Path.Combine(payloadRoot, "Content");
         var assets = new Dictionary<Guid, AndroidPhysicalAssetEntry>();
@@ -113,7 +118,7 @@ internal static class AndroidAssetPayloadInspector
             for (int fileIndex = 0; fileIndex < contentFiles.Length; fileIndex++)
             {
                 string relative = Path.GetRelativePath(content, contentFiles[fileIndex]).Replace('\\', '/');
-                if (string.Equals(relative, "asset_manifest.bin", StringComparison.Ordinal))
+                if (string.Equals(relative, "asset_manifest.bin", StringComparison.Ordinal) || pages?.Contains(relative) == true)
                     continue;
                 if (relative.Contains('/') || !relative.EndsWith(".xenginepak", StringComparison.OrdinalIgnoreCase))
                 {
@@ -157,7 +162,8 @@ internal static class AndroidAssetPayloadInspector
 
     private static AndroidPhysicalAssetPayload InspectAssetBundles(
         string payloadRoot,
-        IReadOnlyCollection<Guid> expectedAssets)
+        IReadOnlyCollection<Guid> expectedAssets,
+        WorldPageClosure? pages)
     {
         string content = Path.Combine(payloadRoot, "Content");
         var assets = new Dictionary<Guid, AndroidPhysicalAssetEntry>();
@@ -182,6 +188,8 @@ internal static class AndroidAssetPayloadInspector
                 if (!Directory.Exists(entry))
                     throw new InvalidDataException($"Android AssetBundle payload contains an invalid entry: {entry}");
 
+                if (pages is { Count: > 0 } && string.Equals(Path.GetFileName(entry), "WorldPages", StringComparison.Ordinal))
+                    continue; // Every file in this directory was verified against the writer above.
                 InspectAssetBundlePackage(content, entry, assets, containers);
             }
         }

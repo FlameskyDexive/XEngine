@@ -557,23 +557,24 @@ public class AndroidBuildPipeline : BuildPipeline
 
         BuildBinaryAssetVariants.Merge(project, context.Profile, assets.AllAssets, texturePlan.PayloadOverrides, progress);
         bool compressMeshes = context.CompressMeshVertexData;
+        var pages = new WorldPageClosure();
         int assetCount = options.PackagingMode switch
         {
-            XEngine.Runtime.AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, content, progress, texturePlan.PayloadOverrides, compressMeshes),
+            XEngine.Runtime.AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, content, progress, texturePlan.PayloadOverrides, compressMeshes, pageWritten: pages.Record),
             XEngine.Runtime.AssetPackagingMode.XEnginePak => PackAssets(
                 assets.AllAssets,
                 content,
                 options.MaxPakSizeMB,
                 progress,
                 texturePlan.PayloadOverrides,
-                compressMeshes),
+                compressMeshes, pageWritten: pages.Record),
             XEngine.Runtime.AssetPackagingMode.AssetBundle => PackAssetBundles(
                 BuildTarget.Android,
                 content,
                 progress,
                 texturePlan.PayloadOverrides,
                 packedAssetGuids: null,
-                compressMeshes),
+                compressMeshes, pageWritten: pages.Record),
             _ => throw new InvalidOperationException(
                 $"Unsupported Android asset packaging mode: {options.PackagingMode}"),
         };
@@ -605,7 +606,8 @@ public class AndroidBuildPipeline : BuildPipeline
         AndroidPhysicalAssetPayload physicalPayload = AndroidAssetPayloadInspector.Inspect(
             root,
             options.PackagingMode,
-            assets.AllAssets);
+            assets.AllAssets,
+            pages);
         string reportsDirectory = Path.Combine(root, "Reports");
         AndroidAssetStrippingReport.Write(
             Path.Combine(reportsDirectory, AndroidAssetStrippingReport.FileName),

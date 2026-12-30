@@ -26,7 +26,8 @@ internal static class BuildWorldPages
     // platform players share the same portable asset directory and page paths.
     internal static Func<Guid, byte[], byte[]> BundleTransform(
         string contentDirectory, PlatformArtifactStore? artifacts, IEnumerable<BundleBuildCollection>? collections,
-        bool handheld, bool compressMeshes, IReadOnlyDictionary<Guid, byte[]>? overrides = null, bool simulate = false)
+        bool handheld, bool compressMeshes, IReadOnlyDictionary<Guid, byte[]>? overrides = null, bool simulate = false,
+        Action<WorldPageInfo>? pageWritten = null)
     {
         var assets = new HashSet<Guid>();
         var roots = new HashSet<Guid>();
@@ -44,13 +45,13 @@ internal static class BuildWorldPages
         {
             if (overrides != null && overrides.TryGetValue(guid, out byte[]? replacement)) payload = replacement;
             if (compressMeshes) payload = BuildMeshVertexCompression.Transform(payload);
-            payload = Transform(payload, contentDirectory, handheld, maps.Contains(guid), guid, artifacts);
+            payload = Transform(payload, contentDirectory, handheld, maps.Contains(guid), guid, artifacts, pageWritten);
             return simulate ? payload : BuildTexturePayloadCompressor.Transform(payload);
         };
     }
 
     internal static byte[] Transform(byte[] payload, string contentDirectory, bool handheld = false, bool streamTexture = false,
-        Guid guid = default, PlatformArtifactStore? artifacts = null)
+        Guid guid = default, PlatformArtifactStore? artifacts = null, Action<WorldPageInfo>? pageWritten = null)
     {
         bool geometry = payload.Length >= (handheld ? 128 : 256) * 1024 && payload.AsSpan().IndexOf("VGData"u8) >= 0;
         if (!geometry && !streamTexture && payload.AsSpan().IndexOf("XWPAGE1\0"u8) < 0
@@ -62,9 +63,9 @@ internal static class BuildWorldPages
         if (echo.TagType != EchoType.Compound) return payload;
         if (geometry && echo.TryGet("VGData", out var vg) && vg.TagType == EchoType.ByteArray
             && echo.TryGet("SourceTriangleCount", out _))
-            return VirtualGeometryPageBuilder.Cook(payload, echo, contentDirectory, handheld);
+            return VirtualGeometryPageBuilder.Cook(payload, echo, contentDirectory, handheld, pageWritten);
         if (streamTexture && echo.TryGet("ImageFormat", out _))
-            return WorldTexturePageBuilder.Cook(payload, echo, contentDirectory, handheld);
+            return WorldTexturePageBuilder.Cook(payload, echo, contentDirectory, handheld, pageWritten);
         if (!echo.TryGet("Bytes", out var bytes) || bytes.TagType != EchoType.ByteArray) return payload;
         byte[] data = bytes.ByteArrayValue;
         WorldPageArchive archive;
@@ -73,11 +74,11 @@ internal static class BuildWorldPages
         else if (WorldPageArchive.HasSignature(data))
             archive = new WorldPageArchive(data);
         else return payload;
-        echo["Bytes"] = new EchoObject(Extract(archive, contentDirectory));
+        echo["Bytes"] = new EchoObject(Extract(archive, contentDirectory, pageWritten));
         return Write(echo);
     }
 
-    internal static byte[] Extract(WorldPageArchive archive, string contentDirectory)
+    internal static byte[] Extract(WorldPageArchive archive, string contentDirectory, Action<WorldPageInfo>? pageWritten = null)
     {
         string folder = Path.Combine(contentDirectory, "WorldPages");
         Directory.CreateDirectory(folder);
@@ -85,6 +86,7 @@ internal static class BuildWorldPages
         {
             string path = Path.Combine(contentDirectory, page.Path);
             File.WriteAllBytes(path, data.Span);
+            pageWritten?.Invoke(page);
         });
     }
 

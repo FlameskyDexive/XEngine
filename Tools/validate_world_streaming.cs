@@ -9,6 +9,8 @@ using System.IO.Compression;
 using System.Net;
 using System.Text;
 using XEngine.Async;
+using XEngine.Editor.Build.Android;
+using XEngine.Editor.Build.HarmonyOS;
 using XEngine.Editor.Build.Profiles;
 using XEngine.Echo;
 using XEngine.Runtime;
@@ -94,6 +96,54 @@ try
         Check((await archive.ReadAsync(1)).AsSpan().SequenceEqual(raw[1]), "Bad compressed payload from " + mode);
         AssetDatabase.Current = null;
     }
+
+    // A real handheld build must account for the sidecar pages in addition to the asset GUIDs.
+    var mobileRoot = temp.CreateSubdirectory("handheld");
+    var content = mobileRoot.CreateSubdirectory("Content");
+    var pages = new WorldPageClosure();
+    var mobile = BuildWorldPages.Transform(original, content.FullName, handheld: true, pageWritten: pages.Record);
+    _ = BuildWorldPages.Transform(original, content.FullName, handheld: true, pageWritten: pages.Record);
+    Check(pages.Count == raw.Length, "Shared pages must have a single physical entry");
+    string loosePath = Path.Combine(content.FullName, id + ".asset");
+    File.WriteAllBytes(loosePath, mobile);
+    Check(AndroidAssetPayloadInspector.Inspect(mobileRoot.FullName, AssetPackagingMode.LooseFiles, [id], pages)
+        .IsExactClosure, "Android loose pages");
+    var harmony = await HarmonyOSAssetPayloadFinalizer.FinalizeAsync(
+        mobileRoot.FullName, AssetPackagingMode.LooseFiles, [id], pages: pages);
+    Check(File.Exists(harmony.ManifestPath), "HarmonyOS pages absent from payload");
+    File.Delete(loosePath);
+    string pakPath = Path.Combine(content.FullName, "world.xenginepak");
+    using (var packed = ZipFile.Open(pakPath, ZipArchiveMode.Create))
+    using (var data = packed.CreateEntry(id + ".asset").Open())
+        data.Write(mobile);
+    Check(AndroidAssetPayloadInspector.Inspect(mobileRoot.FullName, AssetPackagingMode.XEnginePak, [id], pages)
+        .IsExactClosure, "Android pak pages");
+    void RequireRejection(string reason, WorldPageClosure? expected)
+    {
+        try { AndroidAssetPayloadInspector.Inspect(mobileRoot.FullName, AssetPackagingMode.XEnginePak, [id], expected); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("Unexpected Android payload accepted: " + reason);
+    }
+    RequireRejection("pages without writer", null);
+    string pagePath = Path.Combine(content.FullName, source[0].Path);
+    string strayPath = Path.Combine(content.FullName, $"WorldPages/{Guid.NewGuid():N}.bin");
+    File.Copy(pagePath, strayPath);
+    RequireRejection("unreferenced page", pages);
+    File.Delete(strayPath);
+    byte[] saved = File.ReadAllBytes(pagePath);
+    File.Delete(pagePath);
+    RequireRejection("missing page", pages);
+    File.WriteAllBytes(pagePath, saved[..^1]);
+    RequireRejection("truncated page", pages);
+    saved[0] ^= 0xff;
+    File.WriteAllBytes(pagePath, saved);
+    RequireRejection("same-size corruption", pages);
+    saved[0] ^= 0xff;
+    File.WriteAllBytes(pagePath, saved);
+    File.Delete(pakPath);
+    Check(AndroidAssetPayloadInspector.Inspect(mobileRoot.FullName, AssetPackagingMode.AssetBundle, [], pages)
+        .IsExactClosure, "WorldPages mistaken for an AssetBundle package");
+    Console.WriteLine("PASS handheld page closure, deduplication, missing, unreferenced, truncated and corrupted files");
 
     var resources = new Dictionary<string, byte[]>();
     for (int i = 0; i < raw.Length; i++)

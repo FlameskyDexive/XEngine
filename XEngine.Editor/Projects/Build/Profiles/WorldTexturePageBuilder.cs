@@ -68,7 +68,8 @@ internal static class WorldTexturePageBuilder
         return candidates;
     }
 
-    internal static byte[] Cook(byte[] input, EchoObject echo, string content, bool handheld)
+    internal static byte[] Cook(byte[] input, EchoObject echo, string content, bool handheld,
+        Action<WorldPageInfo>? pageWritten = null)
     {
         if (!echo.TryGet("ImageFormat", out var f) || !echo.TryGet("Width", out var w)
             || !echo.TryGet("Height", out var h) || !echo.TryGet("Data", out var data)
@@ -112,7 +113,7 @@ internal static class WorldTexturePageBuilder
                 pages.Add(mip.Pixels.AsSpan(y * pitch, Math.Min(rows, mip.Height - y) * pitch).ToArray());
         }
         var archive = new WorldPageArchive(WorldPageArchive.Create(directory, pages));
-        echo["TexturePages"] = new EchoObject(BuildWorldPages.Extract(archive, content));
+        echo["TexturePages"] = new EchoObject(BuildWorldPages.Extract(archive, content, pageWritten));
         echo["Width"] = new EchoObject((uint)width);
         echo["Height"] = new EchoObject((uint)height);
         echo["Data"] = new EchoObject(pixels);

@@ -642,11 +642,12 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
             context.CacheStore,
             context.CacheSpec);
         bool compressMeshes = context.CompressMeshVertexData;
+        var pages = new WorldPageClosure();
         int assetCount = options.PackagingMode switch
         {
-            AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, content, progress, textureOverrides, compressMeshes),
-            AssetPackagingMode.XEnginePak => PackAssets(assets.AllAssets, content, options.MaxPakSizeMB, progress, textureOverrides, compressMeshes),
-            AssetPackagingMode.AssetBundle => PackAssetBundles(BuildTarget.HarmonyOS, content, progress, textureOverrides, packedAssetGuids: null, compressMeshes),
+            AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, content, progress, textureOverrides, compressMeshes, pageWritten: pages.Record),
+            AssetPackagingMode.XEnginePak => PackAssets(assets.AllAssets, content, options.MaxPakSizeMB, progress, textureOverrides, compressMeshes, pageWritten: pages.Record),
+            AssetPackagingMode.AssetBundle => PackAssetBundles(BuildTarget.HarmonyOS, content, progress, textureOverrides, packedAssetGuids: null, compressMeshes, pageWritten: pages.Record),
             _ => throw new InvalidOperationException("Unsupported HarmonyOS asset packaging mode."),
         };
         // Video source media ship as streaming payloads (Content/payload/{guid}{ext}), never
@@ -660,7 +661,8 @@ public sealed class HarmonyOSBuildPipeline : BuildPipeline
                 assets.AllAssets,
                 shaderPackageDirectory,
                 cancellationToken,
-                project.RootPath)
+                project.RootPath,
+                pages)
             .ConfigureAwait(false);
         return (root, assetCount);
     }

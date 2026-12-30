@@ -17,7 +17,8 @@ namespace XEngine.Editor.Build.Profiles;
 /// The full-resolution import cache is read-only. A mobile build uses smaller transfer units.</summary>
 internal static class VirtualGeometryPageBuilder
 {
-    internal static byte[] Cook(byte[] payload, EchoObject echo, string content, bool handheld)
+    internal static byte[] Cook(byte[] payload, EchoObject echo, string content, bool handheld,
+        Action<WorldPageInfo>? pageWritten = null)
     {
         using var source = Serializer.Deserialize<VirtualGeometryData>(echo)
             ?? throw new InvalidDataException("Could not decode virtual geometry");
@@ -125,7 +126,7 @@ internal static class VirtualGeometryPageBuilder
 
         if (v != vertices || t != indices) throw new InvalidDataException("Incomplete resident cluster set");
         var archive = new WorldPageArchive(WorldPageArchive.Create(directory, pages));
-        echo["VGPages"] = new EchoObject(BuildWorldPages.Extract(archive, content));
+        echo["VGPages"] = new EchoObject(BuildWorldPages.Extract(archive, content, pageWritten));
         echo["VGData"] = new EchoObject(Serializer.Serialize(resident)["VGData"].ByteArrayValue);
         return BuildWorldPages.Write(echo);
     }

@@ -8,6 +8,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 
+using XEngine.Editor.Build.Profiles;
 using XEngine.Runtime;
 using XEngine.Runtime.AssetBundles;
 using XEngine.Runtime.RHI;
@@ -49,7 +50,8 @@ internal static class HarmonyOSAssetPayloadInspector
         string payloadRoot,
         AssetPackagingMode packagingMode,
         IReadOnlyCollection<Guid> expectedAssets,
-        IReadOnlyCollection<string> expectedShaderArtifacts)
+        IReadOnlyCollection<string> expectedShaderArtifacts,
+        WorldPageClosure? pages = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(payloadRoot);
         ArgumentNullException.ThrowIfNull(expectedAssets);
@@ -57,6 +59,7 @@ internal static class HarmonyOSAssetPayloadInspector
         payloadRoot = Path.GetFullPath(payloadRoot);
         ValidateHashManifest(payloadRoot);
 
+        pages?.Verify(payloadRoot);
         BuiltInAssets.Initialize();
         var expectedPhysicalAssets = new HashSet<Guid>();
         foreach (Guid guid in expectedAssets)
@@ -67,9 +70,9 @@ internal static class HarmonyOSAssetPayloadInspector
 
         HarmonyOSPhysicalAssetPayload payload = packagingMode switch
         {
-            AssetPackagingMode.LooseFiles => InspectLooseFiles(payloadRoot, expectedPhysicalAssets),
-            AssetPackagingMode.XEnginePak => InspectPaks(payloadRoot, expectedPhysicalAssets),
-            AssetPackagingMode.AssetBundle => InspectAssetBundles(payloadRoot, expectedPhysicalAssets),
+            AssetPackagingMode.LooseFiles => InspectLooseFiles(payloadRoot, expectedPhysicalAssets, pages),
+            AssetPackagingMode.XEnginePak => InspectPaks(payloadRoot, expectedPhysicalAssets, pages),
+            AssetPackagingMode.AssetBundle => InspectAssetBundles(payloadRoot, expectedPhysicalAssets, pages),
             _ => throw new InvalidOperationException(
                 $"HarmonyOS physical asset inspection does not support {packagingMode}."),
         };
@@ -355,7 +358,8 @@ internal static class HarmonyOSAssetPayloadInspector
 
     private static HarmonyOSPhysicalAssetPayload InspectLooseFiles(
         string payloadRoot,
-        IReadOnlyCollection<Guid> expectedAssets)
+        IReadOnlyCollection<Guid> expectedAssets,
+        WorldPageClosure? pages)
     {
         string content = Path.Combine(payloadRoot, "Content");
         var assets = new Dictionary<Guid, HarmonyOSPhysicalAssetEntry>();
@@ -366,7 +370,7 @@ internal static class HarmonyOSAssetPayloadInspector
             for (int i = 0; i < files.Length; i++)
             {
                 string relative = Path.GetRelativePath(content, files[i]).Replace('\\', '/');
-                if (string.Equals(relative, "asset_manifest.bin", StringComparison.Ordinal))
+                if (string.Equals(relative, "asset_manifest.bin", StringComparison.Ordinal) || pages?.Contains(relative) == true)
                     continue;
                 if (IsVideoPayloadEntry(relative))
                     continue;
@@ -389,7 +393,8 @@ internal static class HarmonyOSAssetPayloadInspector
 
     private static HarmonyOSPhysicalAssetPayload InspectPaks(
         string payloadRoot,
-        IReadOnlyCollection<Guid> expectedAssets)
+        IReadOnlyCollection<Guid> expectedAssets,
+        WorldPageClosure? pages)
     {
         string content = Path.Combine(payloadRoot, "Content");
         var assets = new Dictionary<Guid, HarmonyOSPhysicalAssetEntry>();
@@ -401,7 +406,7 @@ internal static class HarmonyOSAssetPayloadInspector
             for (int fileIndex = 0; fileIndex < contentFiles.Length; fileIndex++)
             {
                 string relative = Path.GetRelativePath(content, contentFiles[fileIndex]).Replace('\\', '/');
-                if (string.Equals(relative, "asset_manifest.bin", StringComparison.Ordinal))
+                if (string.Equals(relative, "asset_manifest.bin", StringComparison.Ordinal) || pages?.Contains(relative) == true)
                     continue;
                 if (IsVideoPayloadEntry(relative))
                     continue;
@@ -438,7 +443,8 @@ internal static class HarmonyOSAssetPayloadInspector
 
     private static HarmonyOSPhysicalAssetPayload InspectAssetBundles(
         string payloadRoot,
-        IReadOnlyCollection<Guid> expectedAssets)
+        IReadOnlyCollection<Guid> expectedAssets,
+        WorldPageClosure? pages)
     {
         string content = Path.Combine(payloadRoot, "Content");
         var assets = new Dictionary<Guid, HarmonyOSPhysicalAssetEntry>();
@@ -460,6 +466,8 @@ internal static class HarmonyOSAssetPayloadInspector
                     throw new InvalidDataException($"HarmonyOS AssetBundle payload contains an invalid entry: {entry}");
                 if (string.Equals(Path.GetFileName(entry), "payload", StringComparison.Ordinal))
                     continue; // video streaming payloads, hash-manifest covered (see IsVideoPayloadEntry)
+                if (pages is { Count: > 0 } && string.Equals(Path.GetFileName(entry), "WorldPages", StringComparison.Ordinal))
+                    continue; // Every file in this directory was verified against the writer above.
                 InspectAssetBundlePackage(content, entry, assets, containers);
             }
         }
