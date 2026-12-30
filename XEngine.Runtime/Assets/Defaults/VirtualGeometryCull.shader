@@ -8,7 +8,7 @@ Variants
     //                selected index count per submesh;
     //   CullPrefix — single thread, turns counts into per-submesh base offsets, indirect
     //                draw args, and resets the write cursors;
-    //   CullWrite  — one thread per cluster, re-decides visibility, reserves a slice via an
+    //   CullWrite  — one thread per cluster, uses the saved cut, reserves a slice via an
     //                atomic cursor and copies the cluster's indices into the output buffer.
     //
     // A cluster renders when it is inside the view frustum, its screen-space error is within
@@ -53,7 +53,7 @@ Variants
             [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _Counters : register(u8);
             #endif
 
-            bool VgFrustumAndSse(VgParams p, float3 center, float radius, float error, float threshold)
+            float VgProjectedError(VgParams p, float3 center, float radius, float error)
             {
                 float3 wc = mul(p.world, float4(center, 1.0)).xyz;
                 float r = radius * p.camPosMaxScale.w;
@@ -67,12 +67,12 @@ Variants
                 float zt = ortho ? tx + r : z * tx + r * sqrt(1.0 + tx * tx);
                 float yt = ortho ? ty + r : z * ty + r * sqrt(1.0 + ty * ty);
                 if (z < -r || x < -zt || x > zt || y < -yt || y > yt)
-                    return false;
+                    return -1.0;
                 // Match VirtualGeometrySelector.SelectionView.Project.
                 float depth = max(z - r, 0.01);
                 float stretch = min(sqrt(1.0 + tx * tx + ty * ty), max(1.0, (length(rel) + r) / depth));
                 float sse = error * p.camUpSseFactor.w * (ortho ? 1.0 : stretch / depth);
-                return sse <= threshold;
+                return sse;
             }
 
             [numthreads(64, 1, 1)]
@@ -84,19 +84,35 @@ Variants
                     return;
 
                 VgCluster c = _Clusters[tid.x];
+                // Each thread owns one state word. Evaluate its parent even
+                // when this child is clipped so all siblings remember the
+                // same decision. No thread reads another thread's write.
+                uint stateIndex = 3u * (uint)p.thresholdCounts.z + tid.x;
+                #if defined(XENGINE_WEBGPU)
+                uint previous = _Counters[stateIndex].load();
+                #else
+                uint previous = _Counters[stateIndex];
+                #endif
                 float threshold = p.thresholdCounts.x;
-                if (!VgFrustumAndSse(p, c.centerRadius.xyz, c.centerRadius.w, c.errorStartCount.x, threshold))
-                    return;
-
-                // The parent must be too coarse (or missing / off-frustum) for this cluster
-                // to be the replacement geometry.
-                bool parentTooCoarse = c.parentErrorRoot.y > 0.5f;
-                if (!parentTooCoarse)
-                {
-                    parentTooCoarse = !VgFrustumAndSse(p, c.parentCenterRadius.xyz, c.parentCenterRadius.w, c.parentErrorRoot.x, threshold);
-                }
-                if (!parentTooCoarse)
-                    return;
+                bool camera = p.thresholdCounts.w < 0.5;
+                float error = VgProjectedError(p, c.centerRadius.xyz, c.centerRadius.w, c.errorStartCount.x);
+                float parentError = c.parentErrorRoot.y > 0.5f ? -1.0 :
+                    VgProjectedError(p, c.parentCenterRadius.xyz, c.parentCenterRadius.w, c.parentErrorRoot.x);
+                if (camera && (previous & 1u) != 0u) error *= 1.16;
+                if (camera && (previous & 2u) != 0u) parentError *= 1.16;
+                bool refine = error > threshold;
+                bool refineParent = parentError > threshold;
+                bool draw = error >= 0 && !refine && (parentError < 0 || refineParent);
+                // Orthographic passes use the selection bit without
+                // overwriting either of the perspective history bits.
+                uint state = camera ? ((refine ? 1u : 0u) | (refineParent ? 2u : 0u)) : (previous & 3u);
+                if (draw) state |= 4u;
+                #if defined(XENGINE_WEBGPU)
+                _Counters[stateIndex].store(state);
+                #else
+                _Counters[stateIndex] = state;
+                #endif
+                if (!draw) return;
 
                 uint subMesh = (uint)c.errorStartCount.w;
                 #if defined(XENGINE_WEBGPU)
@@ -195,28 +211,6 @@ Variants
             [[vk::binding(9, 1)]] RWStructuredBuffer<uint> _OutIndices : register(u9);
             #endif
 
-            bool VgFrustumAndSse(VgParams p, float3 center, float radius, float error, float threshold)
-            {
-                float3 wc = mul(p.world, float4(center, 1.0)).xyz;
-                float r = radius * p.camPosMaxScale.w;
-                float3 rel = wc - p.camPosMaxScale.xyz;
-                float z = dot(rel, p.camFwdTanY.xyz);
-                float x = dot(rel, p.camRightTanX.xyz);
-                float y = dot(rel, p.camUpSseFactor.xyz);
-                bool ortho = p.thresholdCounts.w > 0.5;
-                float tx = p.camRightTanX.w;
-                float ty = p.camFwdTanY.w;
-                float zt = ortho ? tx + r : z * tx + r * sqrt(1.0 + tx * tx);
-                float yt = ortho ? ty + r : z * ty + r * sqrt(1.0 + ty * ty);
-                if (z < -r || x < -zt || x > zt || y < -yt || y > yt)
-                    return false;
-                // Match VirtualGeometrySelector.SelectionView.Project.
-                float depth = max(z - r, 0.01);
-                float stretch = min(sqrt(1.0 + tx * tx + ty * ty), max(1.0, (length(rel) + r) / depth));
-                float sse = error * p.camUpSseFactor.w * (ortho ? 1.0 : stretch / depth);
-                return sse <= threshold;
-            }
-
             [numthreads(64, 1, 1)]
             void main(uint3 tid : SV_DispatchThreadID)
             {
@@ -226,19 +220,15 @@ Variants
                 if (tid.x >= count)
                     return;
 
+                // Consume exactly the cut that sized the indirect draw.
+                uint stateIndex = 3u * n + tid.x;
+                #if defined(XENGINE_WEBGPU)
+                uint state = _Counters[stateIndex].load();
+                #else
+                uint state = _Counters[stateIndex];
+                #endif
+                if ((state & 4u) == 0u) return;
                 VgCluster c = _Clusters[tid.x];
-                float threshold = p.thresholdCounts.x;
-                if (!VgFrustumAndSse(p, c.centerRadius.xyz, c.centerRadius.w, c.errorStartCount.x, threshold))
-                    return;
-
-                bool parentTooCoarse = c.parentErrorRoot.y > 0.5f;
-                if (!parentTooCoarse)
-                {
-                    parentTooCoarse = !VgFrustumAndSse(p, c.parentCenterRadius.xyz, c.parentCenterRadius.w, c.parentErrorRoot.x, threshold);
-                }
-                if (!parentTooCoarse)
-                    return;
-
                 uint indexCount = (uint)c.errorStartCount.z;
                 uint subMesh = (uint)c.errorStartCount.w;
                 uint slot;

@@ -24,6 +24,7 @@ internal sealed class VirtualGeometryPageCache
     private readonly int _verticesPerSlot;
     private int _cursor;
     private readonly Frontier? _frontier;
+    private readonly VirtualGeometrySelector.History _history;
     internal int Capacity => _clusterBySlot.Length;
     internal int VertexCapacity => Capacity * _verticesPerSlot;
     internal int IndexCapacity { get; }
@@ -39,7 +40,8 @@ internal sealed class VirtualGeometryPageCache
             maxIndices = Math.Max(maxIndices, c.IndexCount);
             if (c.ChildGroupsCount == 0) leaves++;
         }
-        if (pages < leaves) _frontier = new Frontier(data.Clusters.Length);
+        _history = new VirtualGeometrySelector.History(data.Clusters.Length);
+        if (pages < leaves) _frontier = new Frontier(_history);
         IndexCapacity = checked(maxIndices * pages);
         _upload = new byte[checked(_verticesPerSlot * stride)];
         _slotByCluster = new int[data.Clusters.Length];
@@ -55,7 +57,7 @@ internal sealed class VirtualGeometryPageCache
         WorldPageCache? cache = null)
     {
         if (_frontier == null)
-            VirtualGeometrySelector.SelectVisible(data, world, scale, viewer, threshold, visible, cache);
+            VirtualGeometrySelector.SelectVisible(data, world, scale, viewer, threshold, visible, cache, _history);
         else
             _frontier.Select(data, new VirtualGeometrySelector.SelectionView(world, scale, viewer, threshold),
                 Capacity, visible, cache);
@@ -93,10 +95,9 @@ internal sealed class VirtualGeometryPageCache
     {
         private readonly PriorityQueue<int, (float Key, int Id)> _queue = new();
         private readonly List<(int Id, float Error)> _children = new(4);
-        private readonly uint[] _refined;
-        private uint _stamp = 1;
+        private readonly VirtualGeometrySelector.History _history;
 
-        internal Frontier(int count) => _refined = new uint[count];
+        internal Frontier(VirtualGeometrySelector.History history) => _history = history;
 
         internal void Select(VirtualGeometryData data, in VirtualGeometrySelector.SelectionView view,
             int capacity, List<int> visible, WorldPageCache? cache)
@@ -105,11 +106,7 @@ internal sealed class VirtualGeometryPageCache
             _queue.Clear();
             // Separate camera hysteresis from orthographic shadow cascades.
             // A refined region survives a small reversal at the threshold.
-            if (!view.Orthographic && ++_stamp == 0)
-            {
-                Array.Clear(_refined);
-                _stamp = 2;
-            }
+            if (!view.Orthographic) _history.Begin();
             var hierarchy = data.Hierarchy;
             foreach (int root in hierarchy.Roots)
             {
@@ -142,7 +139,7 @@ internal sealed class VirtualGeometryPageCache
                     visible.Add(id);
                     continue;
                 }
-                if (!view.Orthographic) _refined[id] = _stamp;
+                if (!view.Orthographic) _history.Refined(id);
                 foreach (var child in _children)
                     Offer(data, child.Id, child.Error, view, visible);
             }
@@ -151,8 +148,7 @@ internal sealed class VirtualGeometryPageCache
         private void Offer(VirtualGeometryData data, int id, float error,
             in VirtualGeometrySelector.SelectionView view, List<int> visible)
         {
-            if (!view.Orthographic && _refined[id] == _stamp - 1)
-                error *= 1.16f;
+            if (!view.Orthographic) error = _history.Score(id, error);
             if (error <= view.Threshold || data.Clusters[id].ChildGroupsCount == 0)
                 visible.Add(id);
             else

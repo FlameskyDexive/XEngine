@@ -494,19 +494,36 @@ try
     renderer.UseGpuCulling = true;
     Check(renderer.EnsureGpuResources() && renderer.GpuCullingActive && renderer.Staging.Length == 0,
         "Re-enabling GPU selection left CPU allocations behind.");
-    foreach (var (distance, offset, threshold) in new (float, float, float)[] {
-        (3,0,1), (500,0,1), (3,0,1), (-100,0,1), (14,11,3), (14,-12,7), (22,18,4)
+    var history = new VirtualGeometrySelector.History(data.Clusters.Length);
+    var boundaryView = new VirtualGeometrySelector.SelectionView(Float4x4.Identity, 1, nearViewer, 1);
+    int root = data.Hierarchy.Roots.MaxBy(id => boundaryView.Project(data.Hierarchy, id));
+    float boundary = boundaryView.Project(data.Hierarchy, root);
+    Check(boundary > 0, "Missing visible root for the hysteresis test.");
+    foreach (var (distance, offset, threshold, state) in new (float, float, float, int)[] {
+        (3,0,1,-1), (500,0,1,-1), (3,0,1,-1), (-100,0,1,-1), (14,11,3,-1), (14,-12,7,-1), (22,18,4,-1),
+        (3,0,boundary*2,0), (3,0,boundary*.99f,1), (3,0,boundary*3,2), // interleaved orthographic view
+        (3,0,boundary*1.06f,1), (3,0,boundary*.99f,1), (3,0,boundary*1.08f,1), (3,0,boundary*1.2f,0)
     })
     {
         var viewer = nearViewer;
         viewer.Position = Float3.UnitX * offset - Float3.UnitZ * distance;
-        int expected = VirtualGeometrySelector.Select(data, Float4x4.Identity, 1, viewer, threshold,
-            staging, visible, ranges, 1);
+        if (state == 2) viewer.ProjectionMatrix[3, 3] = 1;
+        VirtualGeometrySelector.SelectVisible(data, Float4x4.Identity, 1, viewer, threshold,
+            visible, history: history);
+        if (state is 0 or 1)
+            Check(visible.Contains(root) == (state == 0), "CPU lost the stable camera frontier.");
+        int expected = VirtualGeometrySelector.Pack(data, staging, visible, ranges, 1);
         using var cmd = Graphics.GetCommandBuffer();
         VirtualGeometryGpuCulling.EncodeCull(cmd, renderer.Resources!, renderer.GpuOutIndices!,
             renderer.GpuCounters!, renderer.GpuArgs!, renderer.GpuParams!, Float4x4.Identity, 1f, viewer, threshold);
         Graphics.SubmitAndWait(cmd);
         int actual = BitConverter.ToInt32(Read(renderer.GpuArgs!, 20));
+        if (state >= 0)
+        {
+            int word = 3 * renderer.Resources!.SubMeshCount + root;
+            uint flags = BitConverter.ToUInt32(Read(renderer.GpuCounters!, (word + 1) * 4), word * 4);
+            Check((flags & 1u) == (state == 0 ? 0u : 1u), "GPU lost refinement history across a small reversal or shadow pass.");
+        }
         Check(actual == expected, $"Selector mismatch at distance {distance}, offset {offset} and threshold {threshold} CPU={expected} GPU={actual}");
         if (actual > 0)
         {

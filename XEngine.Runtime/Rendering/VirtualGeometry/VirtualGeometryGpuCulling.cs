@@ -120,7 +120,7 @@ public static class VirtualGeometryGpuCulling
         out GraphicsBuffer outIndices, out GraphicsBuffer counters, out GraphicsBuffer args)
     {
         outIndices = Graphics.CreateBuffer(BufferType.IndirectBuffer, new byte[data.Indices.Length * sizeof(uint)], dynamic: true);
-        counters = Graphics.CreateBuffer(BufferType.StructuredBuffer, new uint[Math.Max(1, subMeshCount) * 3], dynamic: true);
+        counters = Graphics.CreateBuffer(BufferType.StructuredBuffer, new uint[checked(Math.Max(1, subMeshCount) * 3 + data.Clusters.Length)], dynamic: true);
         args = Graphics.CreateBuffer(BufferType.IndirectBuffer, new byte[Math.Max(1, subMeshCount) * 5 * sizeof(uint)], dynamic: true);
     }
 
@@ -157,6 +157,7 @@ public static class VirtualGeometryGpuCulling
         uint groups = (uint)((resources.ClusterCount + ThreadGroupSize - 1) / ThreadGroupSize);
         uint subMeshCount = (uint)resources.SubMeshCount;
 
+        // One persistent history and draw word follows the three counters per submesh.
         // Count
         cmd.SetComputeShader(count);
         cmd.SetBuffer("_Clusters", resources.ClusterBuffer!);

@@ -59,6 +59,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
     /// </summary>
     public int ResidentClusterLimit;
     private VirtualGeometryPageCache? _pages;
+    private VirtualGeometrySelector.History? _history;
     private int _appliedLimit;
     private long _geometryBudget = 64L << 20;
     private WorldPageCache? _detail;
@@ -265,6 +266,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
             // both tripled the per-instance index memory for the full hierarchy.
             if (!useGpu)
             {
+                if (_pages == null) _history = new VirtualGeometrySelector.History(_data.Clusters.Length);
                 int indexCapacity = _pages?.IndexCapacity ?? _data.Indices.Length;
                 _staging = new uint[indexCapacity];
                 _ranges = new VgSubMeshRange[Math.Max(1, _data.SubMeshCount)];
@@ -299,6 +301,7 @@ public class VirtualGeometryRenderer : MonoBehaviour
         else if ((_acquired || _acquireTask.HasValue) && _data != null)
             VirtualGeometrySystem.Release(_data);
         _pages = null;
+        _history = null;
         _acquireTask = null;
         _acquired = false;
         _resources = null;
@@ -411,10 +414,15 @@ public class VirtualGeometryRenderer : MonoBehaviour
                      Float3.Length(new Float3(world[0, 1], world[1, 1], world[2, 1]))),
             Float3.Length(new Float3(world[0, 2], world[1, 2], world[2, 2])));
 
-        int used = _pages != null
-            ? _pages.Select(_data, world, maxScale, viewer, threshold, _staging, _visibleClusters, _ranges, _detail)
-            : VirtualGeometrySelector.Select(_data, world, maxScale, viewer, threshold,
-                _staging, _visibleClusters, _ranges, Math.Max(1, _data.SubMeshCount));
+        int used;
+        if (_pages != null)
+            used = _pages.Select(_data, world, maxScale, viewer, threshold, _staging, _visibleClusters, _ranges, _detail);
+        else
+        {
+            VirtualGeometrySelector.SelectVisible(_data, world, maxScale, viewer, threshold,
+                _visibleClusters, history: _history);
+            used = VirtualGeometrySelector.Pack(_data, _staging, _visibleClusters, _ranges, Math.Max(1, _data.SubMeshCount));
+        }
 
         int visibleTris = used / 3;
         LastVisibleClusters = _visibleClusters.Count;

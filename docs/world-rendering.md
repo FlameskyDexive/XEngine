@@ -190,9 +190,17 @@ asset, `HasHierarchy` is false and a separate legacy selector is required.
   submesh offsets and write the selected indices on the GPU. Set `UseGpuCulling = false`
   for CPU selection. Metal and WebGL2 currently use the CPU selector.
 - Positive limits use CPU selection with per-instance GPU pages. The selector reserves
-  space for every root and relaxes the pixel threshold until a complete cut fits.
+  space for every root. When all leaves cannot fit, a priority queue spends the
+  remaining slots on the largest projected errors. A parent stays visible until
+  the entire visible replacement fits and its pages are available.
   Only changed vertex pages are uploaded. For unpaged assets the full baked
   hierarchy stays in CPU memory. All paths use hardware rasterization.
+- Perspective selection includes off-axis magnification and keeps a refined
+  region until the error falls below the entry threshold divided by 1.16.
+  Orthographic shadows leave camera history intact. The indirect path uses
+  one extra 32-bit word per cluster in each renderer. It reuses the decision
+  from the counting pass when emitting indices. The stateless CPU helper
+  `VirtualGeometrySelector.Select` evaluates one isolated view.
 - Each material's GI proxy uses a complete LOD targeting 512 triangles. A stalled
   simplification can exceed this target. Moving instances reuse mesh acceleration
   structures. Each pending hardware build owns its transforms and mesh references.

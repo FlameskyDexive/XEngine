@@ -104,13 +104,37 @@ public static class VirtualGeometrySelector
         }
     }
 
+    // Owned by the renderer or its page cache. Only perspective views
+    // advance the epoch. Interleaved shadow cascades cannot erase or
+    // bias the camera's decisions. No per-frame mark-array clear.
+    internal sealed class History(int clusters)
+    {
+        private readonly uint[] _stamps = new uint[clusters];
+        private uint _epoch = 1;
+
+        internal void Begin()
+        {
+            if (++_epoch != 0) return;
+            Array.Clear(_stamps);
+            _epoch = 2;
+        }
+
+        internal float Score(int id, float error) =>
+            _stamps[id] == _epoch - 1 ? error * 1.16f : error;
+
+        internal void Refined(int id) => _stamps[id] = _epoch;
+    }
+
     internal static void SelectVisible(VirtualGeometryData data, in Float4x4 world, float maxWorldScale,
-        in ViewerData viewer, float pixelError, List<int> visibleScratch, WorldPageCache? cache = null)
+        in ViewerData viewer, float pixelError, List<int> visibleScratch, WorldPageCache? cache = null,
+        History? history = null)
     {
         visibleScratch.Clear();
         var clusters = data.Clusters;
 
         var view = new SelectionView(world, maxWorldScale, viewer, pixelError);
+        if (view.Orthographic) history = null;
+        history?.Begin();
         var hierarchy = data.Hierarchy;
         _stack.Clear();
         _stack.AddRange(hierarchy.Roots);
@@ -123,6 +147,7 @@ public static class VirtualGeometrySelector
 
             float sse = view.Project(hierarchy, clusterIndex);
             if (sse < 0) continue;
+            if (history != null) sse = history.Score(clusterIndex, sse);
             // Retain the parent until the entire replacement group can be drawn.
             // This also gives callers without a page cache a valid, resident cut.
             if (sse <= view.Threshold || cluster.ChildGroupsCount == 0 ||
@@ -133,6 +158,7 @@ public static class VirtualGeometrySelector
                 continue;
             }
 
+            history?.Refined(clusterIndex);
             // Too coarse — descend into this cluster's child group(s).
             for (int g = 0; g < cluster.ChildGroupsCount; g++)
             {
