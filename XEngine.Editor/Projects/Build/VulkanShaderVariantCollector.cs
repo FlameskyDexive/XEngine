@@ -184,8 +184,14 @@ internal static partial class VulkanShaderVariantCollector
                 // shaders keep their small offline manifests for runtime-instantiated materials.
                 bool isHeavyBuiltIn3D = pass.ShaderName == "Default/Standard"
                     || pass.ShaderName == "Default/StandardTransparent";
+                // Authored variants of a project shader are also reachable from
+                // runtime-created materials. Material keyword keys are shared
+                // by all passes, even a depth pass that ignores a given define.
+                bool projectManifest = root.Shader.HasOfflineVariantManifest
+                    && !BuiltInAssets.IsBuiltIn(root.ShaderAssetGuid);
                 bool expandOfflineManifest =
-                    (isHeavyBuiltIn3D && (root.Usages.Count > 0 || !stripper.IsStripping))
+                    projectManifest
+                    || (isHeavyBuiltIn3D && (root.Usages.Count > 0 || !stripper.IsStripping))
                     || (!isHeavyBuiltIn3D && (backend == GraphicsBackend.Metal
                         || pass.ShaderName == "Default/Unlit"
                         || pass.ShaderName == "Default/Particle"
