@@ -912,12 +912,19 @@ public sealed class CommandBuffer : IDisposable
                          PropertyState? instanceProperties = null,
                          int subMeshIndex = -1,
                          RasterizerState? rasterOverride = null)
+        => TryDrawMesh(mesh, material, passIndex, in model, instanceProperties, subMeshIndex, rasterOverride);
+
+    private bool TryDrawMesh(Mesh mesh, Material material, int passIndex = 0,
+                         in Float4x4 model = default,
+                         PropertyState? instanceProperties = null,
+                         int subMeshIndex = -1,
+                         RasterizerState? rasterOverride = null)
     {
         if (mesh == null) throw new ArgumentNullException(nameof(mesh));
         if (material == null) throw new ArgumentNullException(nameof(material));
 
         mesh.Upload();
-        if (mesh.VertexArrayObject == null || mesh.VertexCount <= 0) return;
+        if (mesh.VertexArrayObject == null || mesh.VertexCount <= 0) return false;
 
         // Mesh-attribute keywords (mirrors RenderPipeline.DrawMeshNow today).
         material.SetKeyword("HAS_NORMALS", mesh.HasNormals);
@@ -933,10 +940,10 @@ public sealed class CommandBuffer : IDisposable
         material.SetKeyword("BLENDSHAPES", mesh.HasBlendShapes);
 
         Shader? shader = material.Shader;
-        if (shader == null) return;
+        if (shader == null) return false;
         var pass = shader.GetPass(passIndex);
         if (!pass.TryGetMaterialVariant(material, out ShaderVariant? variant) || variant == null)
-            return;
+            return false;
 
         SetShader(variant);
         SetRasterState(rasterOverride ?? pass.ResolveState(material));
@@ -971,6 +978,7 @@ public sealed class CommandBuffer : IDisposable
         {
             DrawIndexed(mesh.VertexArrayObject, mesh.MeshTopology, (uint)mesh.IndexCount, 0, 0, index32);
         }
+        return true;
     }
 
     /// <summary>Blit <paramref name="source"/> to <paramref name="destination"/>. If
@@ -1061,7 +1069,21 @@ public sealed class CommandBuffer : IDisposable
             ClearRenderTarget(clear | ClearFlags.Stencil, color);
         }
 
-        DrawMesh(Mesh.GetFullscreenQuad(), material, pass);
+        BlitQuad(material, pass, defaultBlit ? null : source?.MainTexture, true);
+    }
+
+    private void BlitQuad(Material material, int pass, Texture2D? fallbackSource, bool fromRenderTarget)
+    {
+        var quad = Mesh.GetFullscreenQuad();
+        if (TryDrawMesh(quad, material, pass) || fallbackSource == null) return;
+        // An asynchronously reloading effect shader cannot write its target.
+        // Preserve the input instead of exposing stale pooled pixels to the
+        // next pass. Match the respective default Blit overload's UV policy.
+        var copy = Rendering.RenderPipeline.GetBlitMaterial();
+        copy.SetTexture("_MainTex", fallbackSource);
+        copy.SetFloat("_FlipY", fromRenderTarget
+            ? ResolveDefaultBlitFlipY(Graphics.BackendDevice?.Backend ?? GraphicsBackend.Null) : 0f);
+        DrawMesh(quad, copy);
     }
 
     /// <summary>Preserve sampled row order with each backend's fullscreen-quad convention.</summary>
@@ -1095,7 +1117,7 @@ public sealed class CommandBuffer : IDisposable
             material.SetFloat("_FlipY", 0f);
         SetRenderTarget(destination.frameBuffer);
         SetViewport(0, 0, (uint)destination.Width, (uint)destination.Height);
-        DrawMesh(Mesh.GetFullscreenQuad(), material, pass);
+        BlitQuad(material, pass, defaultBlit ? null : source, false);
     }
 
     /// <summary>Render a fullscreen quad with <paramref name="material"/> into

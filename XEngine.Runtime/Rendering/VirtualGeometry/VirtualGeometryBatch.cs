@@ -370,9 +370,10 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         {
             if (draw.Count == 0) continue;
             Material material = draw.GetMaterial();
-            int index = material.Shader.GetPassIndex(passName);
+            if (material.Shader is not { } shader) continue;
+            int index = shader.GetPassIndex(passName);
             if (index < 0) continue;
-            var pass = material.Shader.GetPass(index);
+            var pass = shader.GetPass(index);
             if (!pass.TryGetMaterialVariant(material, out var variant) || variant == null) continue;
             command.SetShader(variant);
             command.SetRasterState(pass.ResolveState(material));
@@ -399,7 +400,9 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(material);
-        var pass = material.Shader.GetPass(passIndex);
+        // AssetRef may return null for a frame after an idle eviction.
+        if (material.Shader is not { } inspection) return;
+        var pass = inspection.GetPass(passIndex);
         if (!pass.TryGetMaterialVariant(material, out var shader) || shader == null) return;
         for (var part = this; part != null; part = part._hasNext ? part._next : null)
         {

@@ -1333,7 +1333,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
     // A broken image effect (bad shader or variant, disposed RT, divide by zero on a zero size viewport,
     // or a bug in a user ImageEffect) must never take down the whole frame. Skip it and log it.
     private static void LogEffectSkipped(ImageEffect effect, string stage, Exception ex)
-        => Debug.LogError($"[ImageEffect] {effect.GetType().Name}.{stage} threw and was skipped: {ex.Message}");
+        => Debug.LogError($"[ImageEffect] {effect.GetType().Name}.{stage} threw and was skipped: {ex}");
 
     #endregion
 

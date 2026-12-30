@@ -96,6 +96,20 @@ static void VerifyMixedAttachments(WebGPUGraphicsDevice gpu)
             throw new InvalidOperationException($"Incorrect RGBA8/RGBA16F output at pixel {i / 4}.");
     }
     Console.WriteLine("Both color attachments passed full-image readback.");
+    // Exercise the same null result as AssetRef after an idle eviction.
+    // Neither overload may expose stale or cleared pixels during the miss.
+    using var pending = new Material(Shader.LoadDefault(DefaultShader.Blit));
+    pending.RestoreShaderReference(default);
+    using var viaTarget = new RenderTexture(size, size, false, [TextureImageFormat.Color4b]);
+    using var viaTexture = new RenderTexture(size, size, false, [TextureImageFormat.Color4b]);
+    using var chain = Graphics.GetCommandBuffer("Pending image effect");
+    chain.Blit(target, viaTarget, pending);
+    chain.Blit(target.MainTexture, viaTexture, pending);
+    Graphics.SubmitAndWait(chain);
+    if (!Read(gpu, viaTarget.MainTexture).AsSpan().SequenceEqual(normal) ||
+        !Read(gpu, viaTexture.MainTexture).AsSpan().SequenceEqual(normal))
+        throw new InvalidOperationException("An unavailable image effect did not preserve input color.");
+    Console.WriteLine("Both blit overloads preserved the source with an unresolved shader.");
 }
 
 static float[] VerifyCameraEffects(WebGPUGraphicsDevice gpu)
