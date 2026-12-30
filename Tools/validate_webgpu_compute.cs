@@ -90,6 +90,26 @@ static void VerifyMaterialSnapshots()
     if (stablePooled || stable.GetFloat("_SnapshotValue") != 3 ||
         !ReferenceEquals(stable, material.GetOrRentRenderSnapshot(shader, out _)))
         throw new Exception("Stable materials did not resume caching after a dynamic pass.");
+
+    // The public property block can be replaced in one step. Two states can
+    // have the same local version but completely different contents.
+    using var replacement = new Material(shader);
+    var oldProperties = replacement._properties = new PropertyState();
+    oldProperties.SetFloat("_SnapshotValue", 7);
+    var old = replacement.GetOrRentRenderSnapshot(shader, out _);
+    ulong seven = replacement.GetStateHash();
+    var newProperties = replacement._properties = new PropertyState();
+    newProperties.SetFloat("_SnapshotValue", 11);
+    var next = replacement.GetOrRentRenderSnapshot(shader, out var pooled);
+    if (oldProperties.MutationVersion != newProperties.MutationVersion ||
+        old.GetFloat("_SnapshotValue") != 7 || next.GetFloat("_SnapshotValue") != 11)
+        throw new Exception("Equal version replacement reused the previous material snapshot.");
+    if (pooled) PropertyStatePool.Return(next);
+    ulong eleven = replacement.GetStateHash();
+    newProperties.SetFloat("_SnapshotValue", 15);
+    if (seven == eleven || replacement.GetStateHash() == eleven)
+        throw new Exception("A property block retained its old batching key.");
+    Console.WriteLine("PASS equal-version material block replacement, direct mutation and render keys.");
 }
 
 static void VerifyTextureOverlays(WebGPUGraphicsDevice gpu)

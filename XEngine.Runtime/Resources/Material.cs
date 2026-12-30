@@ -216,6 +216,7 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
     // zero PropertyStatePool churn). Materials mutated repeatedly in one frame or on consecutive
     // frames (e.g. Blit / PostFX / SCGI composite helpers) fall back to PropertyStatePool.
     [SerializeIgnore] private PropertyState? _cachedRenderSnapshot;
+    [SerializeIgnore] private PropertyState? _cachedSnapshotSource;
     [SerializeIgnore] private long _cachedSnapshotMutationVersion = -1;
     [SerializeIgnore] private Shader? _cachedSnapshotShader;
     [SerializeIgnore] private ShaderProperty[]? _cachedSnapshotShaderProps;
@@ -228,6 +229,8 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
     // to minimize GPU state changes. The hash represents the current uniform values.
     [SerializeIgnore]
     private ulong _stateHash;
+    [SerializeIgnore] private PropertyState? _hashedSource;
+    [SerializeIgnore] private long _hashedVersion;
 
     // Dirty flag tracks when material properties have changed, triggering hash recalculation
     [SerializeIgnore]
@@ -472,6 +475,7 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
         long mutationVer = _properties.MutationVersion;
         PropertyState? cached = _cachedRenderSnapshot;
         if (cached != null
+            && ReferenceEquals(_cachedSnapshotSource, _properties)
             && _cachedSnapshotMutationVersion == mutationVer
             && ReferenceEquals(_cachedSnapshotShader, shader)
             && ReferenceEquals(_cachedSnapshotShaderProps, shaderProps)
@@ -509,6 +513,7 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
         snapshot.AssignSnapshotId();
 
         _cachedRenderSnapshot = snapshot;
+        _cachedSnapshotSource = _properties;
         _cachedSnapshotMutationVersion = mutationVer;
         _cachedSnapshotShader = shader;
         _cachedSnapshotShaderProps = shaderProps;
@@ -782,6 +787,8 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
         _shader = shader;
         ClearKeywordKeyCache();
         _cachedRenderSnapshot = null;
+        _cachedSnapshotSource = null;
+        _hashedSource = null;
         // Intentionally do NOT pre-fill _properties with shader defaults defaults
         // are read live from the shader at access time (see DrawShaderProperty
         // fallback + ApplyMaterialUniformsWithDefaults). Pre-filling would mark
@@ -798,9 +805,13 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
     public ulong GetStateHash()
     {
         EnsureNotDisposed();
-        if (_isDirty)
+        // Editors can replace the entire public property block. Its local
+        // mutation count can equal that of an unrelated, older block.
+        if (_isDirty || !ReferenceEquals(_hashedSource, _properties) || _hashedVersion != _properties.MutationVersion)
         {
             _stateHash = _properties.ComputeHash();
+            _hashedSource = _properties;
+            _hashedVersion = _properties.MutationVersion;
             _isDirty = false;
         }
         return _stateHash;
@@ -821,6 +832,8 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
     public override void OnDispose()
     {
         _cachedRenderSnapshot = null;
+        _cachedSnapshotSource = null;
+        _hashedSource = null;
         System.Threading.Interlocked.Increment(ref s_globalMutationVersion);
         if (_isTrackedBySurfaceCache)
             System.Threading.Interlocked.Increment(ref s_surfaceCacheMaterialMutationVersion);
@@ -834,6 +847,8 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
         // DeserializeInto can replace _shader on an existing material without calling SetShader.
         ClearKeywordKeyCache();
         _cachedRenderSnapshot = null;
+        _cachedSnapshotSource = null;
+        _hashedSource = null;
         MarkDirty();
         _localKeywords ??= [];
         _userKeywords ??= [];
