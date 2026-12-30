@@ -20,6 +20,8 @@ using XEngine.PaperUI.LayoutEngine;
 using XEngine.Rosetta;
 using XEngine.Runtime;
 using XEngine.Runtime.Resources;
+using GiMethod = XEngine.Runtime.Rendering.GiMethod;
+using GiQuality = XEngine.Runtime.Rendering.GiQuality;
 using XEngine.Vector;
 
 using Color = System.Drawing.Color;
@@ -354,13 +356,49 @@ public class EnvironmentPanel : DockPanel, IScriptReloadCleanup
         var gi = scene.Gi;
         void Dirty() { scene.Gi = gi; EditorSceneManager.MarkDirty(); }
 
-        EditorGUI.SettingsToggle(paper, $"{id}_en", Loc.Get("env.gi_enable"), gi.Enable, v => { gi.Enable = v; Dirty(); });
+        // Both implementations own the same indirect lighting pass. Allow either
+        // one to be enabled directly, even when a new scene has all GI disabled.
+        void SelectMethod(GiMethod method, bool active)
+        {
+            if (active && gi.Method != method)
+            {
+                gi.Method = method;
+                gi.DebugView = 0;
+            }
+            gi.Enable = active;
+            Dirty();
+        }
+        EditorGUI.SettingsToggle(paper, $"{id}_surface", Loc.Get("env.gi_surface"),
+            gi.Enable && gi.Method == GiMethod.SurfaceCache, v => SelectMethod(GiMethod.SurfaceCache, v));
+        EditorGUI.SettingsToggle(paper, $"{id}_en", Loc.Get("env.gi_screen"),
+            gi.Enable && gi.Method == GiMethod.ScreenSpace, v => SelectMethod(GiMethod.ScreenSpace, v));
+        if (gi.Method == GiMethod.RayTraced)
+            EditorGUI.SettingsToggle(paper, $"{id}_rt", Loc.Get("env.gi_enable"), gi.Enable, v => { gi.Enable = v; Dirty(); });
 
         if (!gi.Enable)
             return;
 
         EditorGUI.SettingsRow(paper, $"{id}_int", Loc.Get("env.strength"), () =>
             Origami.Slider(paper, $"{id}_int_v", gi.Intensity, v => { gi.Intensity = v; Dirty(); }, 0f, 4f).Show());
+        if (gi.Method == GiMethod.SurfaceCache)
+        {
+            string[] levels = [Loc.Get("env.gi_low"), Loc.Get("env.gi_medium"), Loc.Get("env.gi_high"),
+                Loc.Get("env.gi_ultra"), Loc.Get("pref.custom")];
+            EditorGUI.SettingsRow(paper, $"{id}_quality", Loc.Get("env.quality"), () =>
+                Origami.Dropdown(paper, $"{id}_quality_v", (int)gi.Quality, v => { gi.Quality = (GiQuality)v; Dirty(); }, levels).Show());
+            EditorGUI.SettingsRow(paper, $"{id}_size", Loc.Get("env.gi_extent"), () =>
+                Origami.NumericField<float>(paper, $"{id}_size_v", gi.CacheSize,
+                    v => { gi.CacheSize = Math.Clamp(v, 1f, 65536f); Dirty(); }).Min(1).Max(65536).Show());
+            EditorGUI.SettingsRow(paper, $"{id}_updates", Loc.Get("env.gi_updates"), () =>
+                Origami.NumericField<int>(paper, $"{id}_updates_v", gi.CacheUpdatesPerFrame,
+                    v => { gi.CacheUpdatesPerFrame = Math.Clamp(v, 1, 262144); Dirty(); }).Min(1).Max(262144).Show());
+            EditorGUI.SettingsToggle(paper, $"{id}_bounce", Loc.Get("env.gi_bounce"), gi.MultiBounce, v => { gi.MultiBounce = v; Dirty(); });
+            EditorGUI.SettingsRow(paper, $"{id}_detail", Loc.Get("env.gi_detail"), () =>
+                Origami.Slider(paper, $"{id}_detail_v", gi.ScreenDetail, v => { gi.ScreenDetail = v; Dirty(); }, 0f, 1f).Show());
+            EditorGUI.SettingsToggle(paper, $"{id}_indirect", Loc.Get("env.gi_dbg_irradiance"), gi.DebugView != 0,
+                v => { gi.DebugView = v ? 1 : 0; Dirty(); });
+            return;
+        }
         EditorGUI.SettingsRow(paper, $"{id}_rad", Loc.Get("env.gi_radius"), () =>
             Origami.Slider(paper, $"{id}_rad_v", gi.Radius, v => { gi.Radius = v; Dirty(); }, 0.25f, 16f).Show());
         EditorGUI.SettingsRow(paper, $"{id}_res", Loc.Get("env.gi_resolution"), () =>

@@ -10,6 +10,7 @@ using XEngine.Editor.Importers;
 using XEngine.Echo;
 using XEngine.Runtime;
 using XEngine.Runtime.Resources;
+using XEngine.Runtime.Rendering;
 using XEngine.Runtime.VirtualGeometry;
 using XEngine.Runtime.VirtualGeometry.Generation;
 
@@ -69,6 +70,23 @@ static void WriteModel(string path)
         scenes = new[] { new { nodes = new[] { 0, 1, 2 } } },
         scene = 0
     }));
+}
+
+using (var scene = new Scene())
+{
+    scene.Gi.Enable = true;
+    scene.Gi.Method = GiMethod.SurfaceCache;
+    scene.Gi.Quality = GiQuality.Ultra;
+    scene.Gi.CacheSize = 43f;
+    scene.Gi.CacheUpdatesPerFrame = 37;
+    scene.Gi.MultiBounce = true;
+    scene.Gi.ScreenDetail = .375f;
+    var saved = EchoObject.ReadFromString(Serializer.Serialize(scene).WriteToString());
+    using var loaded = Serializer.Deserialize<Scene>(saved) ?? throw new Exception("Scene load failed");
+    var resolved = SurfaceCacheSettings.FromScene(in loaded.Gi);
+    Check(resolved.Enabled && resolved.MultiBounce && resolved.CacheSize == 43f && resolved.UpdatesPerFrame == 37
+        && resolved.Quality == GiQuality.Ultra && loaded.Gi.ScreenDetail == .375f, "Lost Surface Cache settings");
+    Console.WriteLine("PASS Surface Cache scene round trip");
 }
 
 Guid guid = Guid.NewGuid();

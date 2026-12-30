@@ -477,11 +477,11 @@ public partial class ModelAssetEditor : AssetImporterEditor
         if (includeSectionHeader)
             EditorGUI.SectionHeader(paper, $"{id}_h_features", "Mesh Features");
 
-        EditorGUI.SettingsToggle(paper, $"{id}_vg", "Virtual Geometry", _virtualGeometry,
+        EditorGUI.SettingsToggle(paper, $"{id}_vg", Loc.Get("model.virtual_geometry"), _virtualGeometry,
             v => { if (!Owns(session)) return; _virtualGeometry = v; SettingsChanged(session); },
-            "Bake automatic levels of detail and render static meshes through Virtual Geometry. Enable global illumination in Environment.", separator: false);
+            Loc.Get("model.vg_help"), separator: false);
         if (_virtualGeometry)
-            EditorGUI.Row(paper, $"{id}_vgSize", "Triangles per cluster", () =>
+            EditorGUI.Row(paper, $"{id}_vgSize", Loc.Get("model.vg_cluster"), () =>
                 Origami.NumericField<int>(paper, $"{id}_vgSize_v", _clusterTriangles,
                     v => { if (!Owns(session)) return; _clusterTriangles = Math.Clamp(v, 8, 256); SettingsChanged(session); })
                     .Min(8).Max(256).Show());
