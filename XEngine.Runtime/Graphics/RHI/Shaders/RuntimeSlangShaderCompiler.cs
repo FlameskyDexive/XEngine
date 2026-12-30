@@ -48,7 +48,7 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
     private static string? s_glslEsProfile;
     private static int s_sessionCompileCount;
 
-    internal static string CompilerIdentity => $"Slang {GlobalSession.GetBuildTagString()}; XEngine adapter 8";
+    internal static string CompilerIdentity => $"Slang {GlobalSession.GetBuildTagString()}; XEngine adapter 9";
 
     internal static string GetTargetProfile(GraphicsBackend backend)
         => GetTargetProfile(backend, requiresRayQuery: false);
@@ -647,6 +647,12 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
                 }
             }
 
+            if (request.TargetBackend == GraphicsBackend.WebGPU)
+            {
+                NormalizeWgslInterpolation(vertexBytecode);
+                NormalizeWgslInterpolation(fragmentBytecode);
+            }
+
             return new ShaderCompileResult
             {
                 Success = true,
@@ -668,6 +674,40 @@ public sealed class RuntimeSlangShaderCompiler : IShaderCompiler
         catch (Exception ex)
         {
             return ShaderCompileResult.Fail($"Slang compile exception for {request.TargetBackend}: {ex.Message}");
+        }
+    }
+
+    // Slang may emit an interface struct and a second, plain value type
+    // for the same HLSL payload when it is passed to a helper. The latter
+    // has no @location, but inherits the field's @interpolate. That is not
+    // a legal WGSL binding. Blank only a standalone member decoration in
+    // Slang output. Preserve locations in either order and diagnostic offsets.
+    internal static void NormalizeWgslInterpolation(Span<byte> source)
+    {
+        static bool Space(byte b) => b is 9 or 10 or 13 or 32;
+        ReadOnlySpan<byte> tag = "@interpolate("u8;
+        int offset = 0;
+        while (offset < source.Length)
+        {
+            int found = source[offset..].IndexOf(tag);
+            if (found < 0) return;
+            int start = offset + found;
+            offset = start + tag.Length;
+            int end = source[offset..].IndexOf((byte)')');
+            if (end < 0) return;
+            offset += end + 1;
+            int before = start - 1;
+            while (before >= 0 && Space(source[before])) before--;
+            if (before < 0 || source[before] is not ((byte)'{' or (byte)',')) continue;
+            int field = offset;
+            while (field < source.Length && Space(source[field])) field++;
+            if (field >= source.Length || source[field] == (byte)'@') continue;
+            int p = field;
+            while (p < source.Length && (char.IsAsciiLetterOrDigit((char)source[p]) || source[p] == (byte)'_')) p++;
+            if (p == field) continue;
+            while (p < source.Length && Space(source[p])) p++;
+            if (p < source.Length && source[p] == (byte)':')
+                source[start..offset].Fill((byte)' ');
         }
     }
 

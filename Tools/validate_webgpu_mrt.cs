@@ -29,6 +29,7 @@ Graphics.Initialize(debug: true);
 try
 {
     var gpu = (WebGPUGraphicsDevice)Graphics.BackendDevice!;
+    VerifyFlatVaryings(gpu);
     VerifyMixedAttachments(gpu);
     int limit = Graphics.MaxFramebufferColorAttachments;
     var mrt = VerifyCameraEffects(gpu);
@@ -58,6 +59,77 @@ finally
 
 static byte[] Read(WebGPUGraphicsDevice gpu, Texture2D texture)
     => gpu.ReadTexture2D(gpu.Textures[texture.Handle.Handle], 0);
+
+static void VerifyFlatVaryings(WebGPUGraphicsDevice gpu)
+{
+    // Passing the complete input to a helper causes Slang to materialize
+    // a second, internal structure in addition to the raster interface.
+    const string varyings = """
+        struct Payload
+        {
+            float4 position : SV_Position;
+            float2 texcoord : TEXCOORD0;
+            nointerpolation uint3 id : TEXCOORD1;
+        };
+
+        """;
+    var result = new RuntimeSlangShaderCompiler().Compile(new ShaderCompileRequest
+    {
+        TargetBackend = GraphicsBackend.WebGPU,
+        Language = ShaderLanguage.Hlsl,
+        ShaderName = "FlatVaryings",
+        PassName = "Draw",
+        VertexSource = varyings + """
+            Payload main(float2 p : POSITION)
+            {
+                Payload o;
+                o.position = float4(p, 0, 1);
+                o.texcoord = p + 4;
+                o.id = uint3(19, 123, 251);
+                return o;
+            }
+            """,
+        FragmentSource = varyings + """
+            float3 channels(Payload p)
+            {
+                if (p.texcoord.x < 0) discard;
+                return float3(p.id) * (1.0 / 255.0);
+            }
+            float4 main(Payload p) : SV_Target
+            {
+                return float4(channels(p), 1);
+            }
+            """
+    });
+    if (!result.Success) throw new InvalidOperationException(result.ErrorMessage);
+    const string plain = "struct Data { @interpolate(flat) a : u32, @interpolate(linear, centroid) b : f32, };";
+    const string io = "struct In { @interpolate(flat) @location(1) a : u32, @location(2) @interpolate(flat) b : u32, };";
+    byte[] probe = System.Text.Encoding.UTF8.GetBytes(plain + io);
+    RuntimeSlangShaderCompiler.NormalizeWgslInterpolation(probe);
+    string cleaned = System.Text.Encoding.UTF8.GetString(probe);
+    if (cleaned[..plain.Length].Contains("@interpolate") || cleaned[plain.Length..] != io)
+        throw new InvalidOperationException("Unexpected changes to raster interpolation.");
+    const int size = 16;
+    using var target = new RenderTexture(size, size, true, [TextureImageFormat.Color4b]);
+    using var vertices = Graphics.CreateBuffer(BufferType.VertexBuffer, new float[] { -1, -1, 3, -1, -1, 3 });
+    using var vao = new GraphicsVertexArray(new VertexFormat([new Element(VertexSemantic.Position, VertexType.Float, 2)]),
+        vertices, null);
+    using var shader = new ShaderVariant(new CompiledShaderBytecode(ShaderLanguage.Hlsl, ShaderBytecodeFormat.Wgsl,
+        result.VertexBytecode!, result.FragmentBytecode!));
+    using var cmd = Graphics.GetCommandBuffer("Flat varying readback");
+    cmd.SetRenderTarget(target.frameBuffer);
+    cmd.SetViewport(0, 0, size, size);
+    cmd.ClearRenderTarget(ClearFlags.Color | ClearFlags.Depth, default);
+    cmd.SetShader(shader);
+    cmd.SetRasterState(new RasterizerState { DepthTest = false, DepthWrite = false, CullFace = RasterizerState.PolyFace.None });
+    cmd.DrawArrays(vao, Topology.Triangles, 0, 3);
+    Graphics.SubmitAndWait(cmd);
+    var bytes = Read(gpu, target.InternalTextures[0]);
+    for (int i = 0; i < size * size * 4; i += 4)
+        if (bytes[i] != 19 || bytes[i+1] != 123 || bytes[i+2] != 251 || bytes[i+3] != 255)
+            throw new InvalidOperationException($"Flat varying mismatch at pixel {i / 4}.");
+    Console.WriteLine("Flat raster attributes and helper payload passed full-image readback.");
+}
 
 static void VerifyMixedAttachments(WebGPUGraphicsDevice gpu)
 {
@@ -158,7 +230,7 @@ static float[] VerifyCameraEffects(WebGPUGraphicsDevice gpu)
         if (stats.PrepassSubmissions == 0 || stats.PostFxSubmissions < 2 || center[..3].SequenceEqual(pixels.AsSpan(0, 3)))
             throw new InvalidOperationException("Missing prepass, camera effects or visible receiver.");
     }
-    if (probe.Texture == null || probe.Attachments != Math.Min(2, Graphics.MaxFramebufferColorAttachments))
+    if (probe.Texture is null || probe.Attachments != Math.Min(2, Graphics.MaxFramebufferColorAttachments))
         throw new InvalidOperationException("Motion buffer or expected prepass attachment count missing.");
     var raw = MemoryMarshal.Cast<byte, Half>(Read(gpu, probe.Texture));
     int[] samples = [64 * 128 + 64, 59 * 128 + 60, 67 * 128 + 71];
