@@ -201,22 +201,31 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         return texture;
     }
 
-    internal void SubmitEncoder(nint encoder, bool wait)
+    // Take ownership before Finish. A failed readback and its caller's finally
+    // must never both release the same native encoder.
+    internal bool SubmitEncoder(ref nint encoder, bool wait)
     {
-        nint cmd = WebGPUNative.wgpuCommandEncoderFinish(encoder, null);
+        nint owned = encoder;
+        encoder = 0;
+        nint cmd = 0;
         try
         {
+            int before = ValidationVersion;
+            cmd = WebGPUNative.wgpuCommandEncoderFinish(owned, null);
+            if (ValidationVersion != before)
+                return false; // The callback logged the original validation diagnostic.
             if (cmd == 0)
                 throw new InvalidOperationException("wgpuCommandEncoderFinish returned null.");
             WebGPUNative.wgpuQueueSubmit(_queue, 1, &cmd);
             if (wait)
                 WaitQueueIdle_NoLock();
+            return true;
         }
         finally
         {
             if (cmd != 0)
                 WebGPUNative.wgpuCommandBufferRelease(cmd);
-            WebGPUNative.wgpuCommandEncoderRelease(encoder);
+            WebGPUNative.wgpuCommandEncoderRelease(owned);
         }
     }
 
@@ -319,6 +328,13 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         }
     }
 
+    // wgpu-native reports validation failures synchronously. Both Finish and
+    // CreateBindGroup can still return a non-null *invalid* handle. Never pass
+    // one on to queue submission (the native implementation can abort).
+    private int _validationVersion;
+    internal int ValidationVersion => Volatile.Read(ref _validationVersion);
+    internal ulong MaxStorageBindingSize { get; private set; }
+    internal ulong MaxUniformBindingSize { get; private set; }
     internal long BindGroupReuses => _translator?.BindGroupReuses ?? 0;
 
     public void Execute(CommandBuffer commandBuffer, bool wait)
@@ -554,6 +570,10 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             : $"WebGPU ({backendType} / {device})";
 
         _maxVolumeDimension = limits.maxTextureDimension3D;
+        MaxStorageBindingSize = limits.maxStorageBufferBindingSize is 0 or ulong.MaxValue
+            ? 128UL << 20 : limits.maxStorageBufferBindingSize;
+        MaxUniformBindingSize = limits.maxUniformBufferBindingSize is 0 or ulong.MaxValue
+            ? 64UL << 10 : limits.maxUniformBufferBindingSize;
         bool supportsCompute = limits.maxComputeInvocationsPerWorkgroup > 0;
         return new GraphicsDeviceCapabilities
         {
@@ -842,8 +862,8 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         try
         {
             WebGPUNative.wgpuCommandEncoderCopyBufferToBuffer(encoder, resource.Buffer, offset, staging, 0, (ulong)length);
-            SubmitEncoder(encoder, wait: true);
-            encoder = 0;
+            if (!SubmitEncoder(ref encoder, wait: true))
+                throw new InvalidOperationException("WebGPU rejected the buffer readback commands.");
             byte[] mapped = MapReadBytes(staging, (int)stagingSize);
             if (mapped.Length == length)
                 return mapped;
@@ -903,8 +923,8 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         try
         {
             WebGPUNative.wgpuCommandEncoderCopyTextureToBuffer(encoder, &src, &dst, &extent);
-            SubmitEncoder(encoder, wait: true);
-            encoder = 0;
+            if (!SubmitEncoder(ref encoder, wait: true))
+                throw new InvalidOperationException("WebGPU rejected the texture readback commands.");
             byte[] mapped = MapReadBytes(staging, mappedBytes);
             byte[] pixels = new byte[checked((int)(unpaddedRow * rows))];
             if (bytesPerRow == unpaddedRow)
@@ -1169,6 +1189,8 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
     {
         if (type == WGPUErrorType.NoError)
             return;
+        if (type == WGPUErrorType.Validation && TryGetDevice(userdata1, out var graphicsDevice))
+            Interlocked.Increment(ref graphicsDevice._validationVersion);
         XEngine.Runtime.Debug.LogError($"WebGPU uncaptured error ({type}): {message.ToManagedString()}");
     }
 

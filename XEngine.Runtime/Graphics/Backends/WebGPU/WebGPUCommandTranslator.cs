@@ -774,7 +774,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         try
         {
             WebGPUNative.wgpuComputePassEncoderSetPipeline(pass, pipeline);
-            BindGroups(layout, pass);
+            if (!TryBindGroups(layout, pass))
+                return;
             if (indirectBuffer == 0)
                 WebGPUNative.wgpuComputePassEncoderDispatchWorkgroups(pass, x, y, z);
             else
@@ -1211,10 +1212,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         EndPass();
         if (_encoder == 0)
             return;
-        nint encoder = _encoder;
-        _encoder = 0;
         FlushUniformPage();
-        _device.SubmitEncoder(encoder, wait);
+        _device.SubmitEncoder(ref _encoder, wait);
         ReleaseRetiredTextures();
         ReleaseTransients();
     }

@@ -375,7 +375,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         WebGPUShaderLayoutResource layout = _device.GetOrCreateShaderLayout_NoLock(shader);
         EnsurePackedUniforms(shader);
         WebGPUNative.wgpuRenderPassEncoderSetPipeline(_pass, pipeline);
-        BindGroups(layout);
+        if (!TryBindGroups(layout))
+            return;
 
         if (vertexArray != null && shader.Bytecode.VertexInputLayout is not { Inputs.Length: 0 })
         {
@@ -444,21 +445,30 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             Debug.LogError($"[WebGPU] Draw skipped: {reason}.");
     }
 
-    private void BindGroups(WebGPUShaderLayoutResource layout, nint computePass = 0)
+    private bool TryBindGroups(WebGPUShaderLayoutResource layout, nint computePass = 0)
     {
         ShaderDescriptorLayoutPlan plan = layout.Plan;
-        if (plan.BindGroups.Length == 0)
-            return;
-
         for (int groupIndex = 0; groupIndex < plan.BindGroups.Length; groupIndex++)
         {
             ShaderBindGroupPlan group = plan.BindGroups[groupIndex];
             nint bindGroup = CreateBindGroup(layout.BindGroupLayouts[groupIndex], group);
+            if (bindGroup == 0)
+                return false;
             if (computePass != 0)
                 WebGPUNative.wgpuComputePassEncoderSetBindGroup(computePass, (uint)group.Group, bindGroup, 0, null);
             else
                 WebGPUNative.wgpuRenderPassEncoderSetBindGroup(_pass, (uint)group.Group, bindGroup, 0, null);
         }
+        return true;
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> s_oversizedBindings = new();
+
+    private static nint RejectOversizedBinding(string name, ulong size, ulong limit)
+    {
+        if (s_oversizedBindings.TryAdd(name, 0))
+            Debug.LogError($"[WebGPU] Skipping draw or dispatch: buffer '{name}' needs {size} bytes, device binding limit is {limit}.");
+        return 0;
     }
 
     private nint CreateBindGroup(nint groupLayout, ShaderBindGroupPlan group)
@@ -485,6 +495,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     if (binding.Slot.Kind == ShaderBindingKind.Buffer &&
                         _transientUniformBuffers.TryGetValue(name, out PackedUniform packed) && packed.Buffer != 0)
                     {
+                        if (packed.Size > _device.MaxUniformBindingSize)
+                            return RejectOversizedBinding(name, packed.Size, _device.MaxUniformBindingSize);
                         entry.buffer = packed.Buffer;
                         entry.offset = packed.Offset;
                         entry.size = packed.Size;
@@ -509,6 +521,10 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         break;
                     }
 
+                    ulong limit = binding.Slot.Kind == ShaderBindingKind.Buffer
+                        ? _device.MaxUniformBindingSize : _device.MaxStorageBindingSize;
+                    if (bufferResource.Size > limit)
+                        return RejectOversizedBinding(name, bufferResource.Size, limit);
                     if (persistent) bufferResource.Bindings = cache;
                     entry.buffer = bufferResource.Buffer;
                     break;
@@ -577,7 +593,14 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             entryCount = (nuint)bindings.Length,
             entries = bindings.Length == 0 ? null : entries,
         };
+        int before = _device.ValidationVersion;
         nint bindGroup = WebGPUNative.wgpuDeviceCreateBindGroup(_device.NativeDevice, &descriptor);
+        if (_device.ValidationVersion != before)
+        {
+            if (bindGroup != 0)
+                WebGPUNative.wgpuBindGroupRelease(bindGroup);
+            return 0;
+        }
         if (bindGroup == 0)
             throw new InvalidOperationException($"wgpuDeviceCreateBindGroup returned null for @group({group.Group}).");
         if (persistent && cache!.Epoch == epoch)
