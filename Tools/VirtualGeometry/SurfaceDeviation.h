@@ -12,7 +12,7 @@
 namespace xengine_geometry
 {
 // Estimate the displacement of surface detail on a simplified patch. Even a
-// coplanar collapse can move a painted line when the UV chart is not affine.
+// coplanar collapse can move a painted line or alter a curved highlight.
 // Only test triangles sharing a render vertex. This avoids matching opposite
 // sheets, unrelated geometry and UV seams merely because positions overlap.
 class SurfaceDeviation
@@ -53,6 +53,31 @@ class SurfaceDeviation
         return {a, b, c, u, v, n, area, du*ev-dv*eu, du, dv, eu, ev, -1};
     }
 
+    // Invert the local UV map. Measuring in its surface basis makes
+    // this independent of texel density and chart aspect.
+    static float textureDistanceSq(const Face& g, float x, float y)
+    {
+        float r = (x*g.ev - y*g.eu) / g.det;
+        float q = (y*g.du - x*g.dv) / g.det;
+        Vec offset;
+        for (int k = 0; k < 3; ++k) offset[k] = r*g.u[k] + q*g.v[k];
+        return dot(offset, offset);
+    }
+
+    Vec normalAt(const Face& f, float a, float b) const
+    {
+        Vec n;
+        for (int k = 0; k < 3; ++k)
+        {
+            float base = attr[f.a][k];
+            n[k] = base + a*(attr[f.b][k] - base) + b*(attr[f.c][k] - base);
+        }
+        float length = std::sqrt(dot(n, n));
+        if (length < .001f) return f.normal;
+        for (float& x : n) x /= length;
+        return n;
+    }
+
 public:
     SurfaceDeviation(const std::vector<Vec>& positions, const std::vector<Attribute>& attributes)
         : p(positions), attr(attributes), head(positions.size(), -1) {}
@@ -70,11 +95,11 @@ public:
                 head[coarse[j]] = int(j);
             }
         }
-        double sum = 0, area = 0;
+        double sum = 0, shading = 0, area = 0;
         for (size_t i = 0; i < fine.size(); i += 3)
         {
             const Face f = make(fine[i], fine[i+1], fine[i+2]);
-            if (!(f.area > 0) || std::abs(f.det) < 1e-14f) continue;
+            if (!(f.area > 0)) continue;
             area += f.area;
             // A collapse can preserve the centre of a label but shift its
             // edges. Sample inside each corner as well, away from ambiguous
@@ -85,7 +110,7 @@ public:
             struct Match
             {
                 float best = std::numeric_limits<float>::infinity();
-                float error = 0;
+                float error = 0, normal = 0;
             };
             Match match[4];
             for (unsigned corner : {f.a, f.b, f.c})
@@ -95,7 +120,9 @@ public:
                     Face& g = faces[link / 3];
                     if (g.last == int(i)) continue;
                     g.last = int(i);
-                    if (f.det * g.det <= 0 || std::abs(g.det) < 1e-14f || dot(f.normal, g.normal) < .9f) continue;
+                    if (dot(f.normal, g.normal) < .9f) continue;
+                    bool chart = std::abs(f.det) >= 1e-14f && std::abs(g.det) >= 1e-14f;
+                    if (chart && f.det * g.det < 0) continue;
                     // Use local differences to cancel large pivots and UV tile offsets.
                     Vec h = sub(p[f.a], p[g.a]);
                     float x0 = attr[f.a][3] - attr[g.a][3], y0 = attr[f.a][4] - attr[g.a][4];
@@ -112,25 +139,38 @@ public:
                         if (s < -.0001f || t < -.0001f || s+t > 1.0001f) continue;
                         float x = x0 + a*f.du + b*f.eu - s*g.du - t*g.eu;
                         float y = y0 + a*f.dv + b*f.ev - s*g.dv - t*g.ev;
-                        // Invert the local UV map. Measuring in its surface basis
-                        // makes this independent of texel density and chart aspect.
-                        float r = (x*g.ev - y*g.eu) / g.det;
-                        float q = (y*g.du - x*g.dv) / g.det;
-                        Vec offset;
-                        for (int k = 0; k < 3; ++k) offset[k] = r*g.u[k] + q*g.v[k];
-                        float sq = dot(offset, offset);
-                        if (depth < m.best || sq < m.error) { m.best = depth; m.error = sq; }
+                        float sq = chart ? textureDistanceSq(g, x, y) : 0;
+                        // Project the difference in shading direction across half
+                        // the coarse face's characteristic length. This term is
+                        // meaningful even on an untextured mesh.
+                        Vec delta = sub(normalAt(f, a, b), normalAt(g, s, t));
+                        float direction = .25f * g.area * dot(delta, delta);
+                        if (depth < m.best || (depth == m.best && sq + direction < m.error + m.normal))
+                        {
+                            m.best = depth;
+                            m.error = sq;
+                            m.normal = direction;
+                        }
                     }
                 }
             }
-            float error = 0;
-            for (const auto& m : match) error = std::max(error, m.error);
+            float error = 0, normal = 0;
+            for (const auto& m : match)
+            {
+                error = std::max(error, m.error);
+                normal = std::max(normal, m.normal);
+            }
             // Cap the displacement at a quarter of the triangle's characteristic
             // length and weight by area. A sliver cannot dominate a whole patch.
             sum += double(f.area) * std::min(error, .0625f*f.area);
+            shading += double(f.area) * std::min(normal, .0625f*f.area);
         }
         for (unsigned id : coarse) head[id] = -1;
-        return area > 0 ? float(std::sqrt(sum / area)) : 0.f;
+        if (area == 0) return geometricError;
+        // Position error and variation in shading direction are independent
+        // contributors. Texture drift is also a lower bound on detail.
+        double squared = std::max(sum / area, double(geometricError) * geometricError + shading / area);
+        return float(std::sqrt(squared));
     }
 };
 }

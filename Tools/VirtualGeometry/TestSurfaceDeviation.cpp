@@ -31,6 +31,23 @@ int main()
         Faces coarse = {0,1,2, 2,3,0};
         xengine_geometry::SurfaceDeviation metric(p, uv);
         require(metric.measure(fine, coarse, 0) < 1e-6f, "An affine chart moved");
+        // No positional changes. Losing an interpolated normal still moves a highlight.
+        uv[4][0] = .12f;
+        uv[4][2] = std::sqrt(1.f - .12f*.12f);
+        float tilt = metric.measure(fine, coarse, 0);
+        require(tilt > .1f && tilt < .11f, "Missed shading direction change");
+        require(metric.measure(fine, fine, 0) < 1e-6f, "Unchanged normals moved");
+        float combined = metric.measure(fine, coarse, .15f);
+        require(std::abs(combined - std::hypot(.15f, tilt)) < 1e-6f, "Lost geometric error");
+        auto textured = uv;
+        for (auto& a : uv) a[3] = a[4] = 0;
+        require(std::abs(metric.measure(fine, coarse, 0) - tilt) < 1e-6f, "Missing normal cost without UVs");
+        for (auto& v : p) { v[0] *= 2; v[1] *= 2; }
+        require(std::abs(metric.measure(fine, coarse, 0) - 2*tilt) < 1e-5f, "Incorrect normal error units");
+        for (auto& v : p) { v[0] /= 2; v[1] /= 2; }
+        uv = textured;
+        uv[4][0] = 0;
+        uv[4][2] = 1;
         uv[4][3] += .0625f;
         float drift = metric.measure(fine, coarse, 0);
         require(std::abs(drift - .109375f) < 1e-6f, "Missed projected motion on a flat surface");
@@ -70,7 +87,7 @@ int main()
         require(charts.measure(fine, {5,6,7, 7,8,5}, 0) == 0, "Crossed an unrelated sheet");
         for (auto& a : uv) a[4] = 0;
         require(charts.measure(fine, coarse, 0) == 0, "Collapsed UV chart");
-        std::puts("PASS texture drift, affine and degenerate charts, scale, seams and repeated measurements");
+        std::puts("PASS interpolated normals, texture drift, affine and degenerate charts, scale, seams and repeated measurements");
         return 0;
     }
     catch (const std::exception& e)

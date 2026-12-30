@@ -160,13 +160,17 @@ excludes repartition attempts. Rebuild the host tool and recook existing
 XVBATCH2 files to obtain these protections. The on-disk format is unchanged.
 
 After a legal simplification, the compiler also estimates motion of painted
-features. It samples the centre and three interior corners of each triangle
-against nearby faces with a common render vertex and compatible orientation.
-The inverse UV map converts chart displacement to distance on the surface.
-The maximum sampled displacement on each face contributes to a bounded,
-area-weighted RMS for that region. The stored error also covers each child.
-Only the runtime refinement threshold changes. This estimate can miss details
-on disconnected charts or thin silhouettes. Check those against the source.
+features and changes to shading normals. It samples the centre and three
+interior corners of each triangle against nearby faces with a common render
+vertex and compatible orientation. The inverse UV map converts chart
+displacement to distance on the surface. A change in normalized interpolated
+normal contributes an additional error proportional to the size of the
+coarse face, even on untextured surfaces. The largest sampled errors per
+face contribute to two bounded, area-weighted RMS estimates. The stored
+error covers texture displacement, the geometric and normal errors combined
+in quadrature, and the error of each child. This only changes when a group
+refines. The estimates can miss details on disconnected charts or thin
+silhouettes. Check those against the source.
 Run the compiler tests by configuring with `-DXENGINE_CLUSTER_TESTS=ON`,
 building, then running `ctest --test-dir out/clusters -C Release`.
 
