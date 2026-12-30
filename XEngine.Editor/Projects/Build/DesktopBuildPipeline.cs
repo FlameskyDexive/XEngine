@@ -281,12 +281,13 @@ public class DesktopBuildPipeline : BuildPipeline
                 0.32f);
 
             Guid defaultScene = enabledScenes[0].SceneGuid;
-            IReadOnlyDictionary<Guid, byte[]> textureOverrides = BuildTexturePayloadDowngrader.CreateOverrides(
+            var textureOverrides = BuildTexturePayloadDowngrader.CreateOverrides(
                 project,
                 collection.AllAssets,
                 BuildTexturePayloadDowngrader.ResolveSettings(context.Profile, desktopProfile.Platform),
                 context.CacheStore,
                 context.CacheSpec);
+            BuildBinaryAssetVariants.Merge(project, context.Profile, collection.AllAssets, textureOverrides, progress);
             bool compressMeshes = context.CompressMeshVertexData;
 
             // For embedded mode, copy assets to temp dir before csproj generation
@@ -647,6 +648,12 @@ public class DesktopBuildPipeline : BuildPipeline
             using System.Runtime.InteropServices;
             using System.Runtime.Loader;
 
+            // Resolve runtime imports before the window opens. Installing this in Game.Initialize
+            // can split a WebGPU surface between an SDK DLL on PATH and the packaged DLL.
+            #if !XENGINE_DESKTOP_NATIVEAOT
+            NativeLibrary.SetDllImportResolver(typeof(XEngine.Runtime.Game).Assembly, ModuleInitializer.ResolveNativeLibrary);
+            #endif
+
             // Configure the offline shader package before Game.Run creates PaperRenderer.
             // Packaged Players do not ship the runtime Slang compiler, so even the startup UI
             // shaders must resolve from the catalog on the first window-load callback.
@@ -713,7 +720,15 @@ public class DesktopBuildPipeline : BuildPipeline
             }
             else
             {
-                __game.Run("{{productName}}", {{desktopProfile.WindowWidth}}, {{desktopProfile.WindowHeight}});
+                int __width = {{desktopProfile.WindowWidth}}, __height = {{desktopProfile.WindowHeight}};
+                for (int __i = 0; __i < __args.Length - 1; __i++)
+                {
+                    if (__args[__i] == "--window-width" && int.TryParse(__args[__i + 1], out var w) && w > 0) __width = w;
+                    if (__args[__i] == "--window-height" && int.TryParse(__args[__i + 1], out var h) && h > 0) __height = h;
+                }
+                __game.BorderlessWindow = __args.Contains("--borderless");
+                __game.StartHidden = __args.Contains("--hidden-window");
+                __game.Run("{{productName}}", __width, __height);
             }
 
             internal static class ModuleInitializer
@@ -936,7 +951,6 @@ public class DesktopBuildPipeline : BuildPipeline
                     XEngine.Runtime.Application.DataPath = System.AppContext.BaseDirectory;
 
                     #if !XENGINE_DESKTOP_NATIVEAOT
-                    NativeLibrary.SetDllImportResolver(typeof(XEngine.Runtime.Game).Assembly, ModuleInitializer.ResolveNativeLibrary);
                     // Load user game script assemblies (default + asmdef-defined) in dependency order.
                     foreach (var __asmName in new string[] { {{gameAssembliesLiteral}} })
                     {
