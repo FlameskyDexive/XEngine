@@ -3752,6 +3752,13 @@ public partial class EditorApplication : Game
             captureW = 1200;
             captureH = 720;
         }
+        else if (Program.PanelScreenshotType.Contains("GameViewPanel", StringComparison.Ordinal))
+        {
+            // Match the default 16:9 game area and include the toolbar. The
+            // inspector's narrow fallback leaves most of a game capture empty.
+            captureW = 1280;
+            captureH = 744;
+        }
         else if (Program.PanelScreenshotType.Contains("SceneViewPanel", StringComparison.Ordinal))
         {
             captureW = 900;
