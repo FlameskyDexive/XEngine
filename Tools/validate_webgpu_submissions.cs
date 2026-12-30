@@ -110,6 +110,11 @@ try
         state.CaptureTextureHandles();
         Check(cache.Resolve(state, slots) == null, "Mutable binding data cached");
         state.AssignSnapshotId();
+        Check(state.DirectTexturesReady, "Ready runtime texture bindings were missed");
+        a.AssetID = Guid.NewGuid();
+        Check(!state.DirectTexturesReady && !state.AreRecordedTexturesCurrent(state),
+            "A new asset ID bypassed streaming");
+        a.AssetID = Guid.Empty;
         Check(cache.Resolve(state, [slots[1], new(ShaderBindingKind.Texture, 2, "_Lightmap")]) == null,
             "Implicit lightmap fallback cached");
         Check(cache.Resolve(state, [slots[0], new(ShaderBindingKind.Texture, 2, "_Global")]) == null,
@@ -122,6 +127,7 @@ try
             Check(ReferenceEquals(table, cache.Resolve(state, slots)), "Lost snapshot hit");
         Check(memory == GC.GetAllocatedBytesForCurrentThread(), "Allocating on a cache hit");
         state.SetTexture("_A", b);
+        Check(!state.DirectTexturesReady, "Stale readiness after rebinding");
         state.CaptureTextureHandles();
         Check(ReferenceEquals(cache.Resolve(state, slots)?["_A"], b.Handle), "Stale handle");
         for (int i = 0; i < 129; ++i)

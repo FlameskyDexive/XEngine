@@ -290,7 +290,15 @@ public sealed class Material : EngineObject, ISerializationCallbackReceiver
         EnsureNotDisposed();
         if (owner != null) _shader.LockToScene(owner);
         // Ask for every binding on the first pass, even when the shader is still streaming.
-        return _shader.Res != null & _properties.PrepareTextures(owner);
+        bool shaderReady = _shader.Res != null;
+        // Runtime-created immutable bindings are already resolved. Check each
+        // source for disposal and incomplete uploads. Always lock assets when
+        // requested, and keep GUID-backed references on the streaming path.
+        if (owner == null && ReferenceEquals(_cachedSnapshotSource, _properties)
+            && _cachedSnapshotMutationVersion == _properties.MutationVersion
+            && _cachedRenderSnapshot is { DirectTexturesReady: true })
+            return shaderReady;
+        return shaderReady & _properties.PrepareTextures(owner);
     }
 
     private void ClearKeywordKeyCache()

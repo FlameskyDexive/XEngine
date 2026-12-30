@@ -102,6 +102,22 @@ public partial class PropertyState
         GraphicsTexture Handle, float Decode);
     [System.NonSerialized] private DirectTexture[]? _directTextures;
 
+    // Snapshot defaults can add bindings but never remove explicit entries.
+    // A miss retries normal preparation, including synchronous upload completion.
+    internal bool DirectTexturesReady
+    {
+        get
+        {
+            if (_directTextures is not { } entries) return false;
+            for (int i = 0; i < entries.Length; i++)
+            {
+                var texture = entries[i].Source;
+                if (!texture.IsReadyForRendering || texture.AssetID != System.Guid.Empty) return false;
+            }
+            return true;
+        }
+    }
+
     internal void AssignSnapshotId()
     {
         _snapshotId = Interlocked.Increment(ref s_nextSnapshotId);
@@ -649,7 +665,8 @@ public partial class PropertyState
             for (int i = 0; i < entries.Length; i++)
             {
                 ref readonly var item = ref entries[i];
-                if (item.Handle.Handle == 0 || !ReferenceEquals(item.Source.GetLiveHandle(), item.Handle) ||
+                if (item.Source.AssetID != System.Guid.Empty || item.Handle.Handle == 0 ||
+                    !ReferenceEquals(item.Source.GetLiveHandle(), item.Handle) ||
                     (item.Source is Texture2D color && item.Decode != TextureSamplingMetadata.GetDecode(color, item.Handle)))
                     return false;
             }
