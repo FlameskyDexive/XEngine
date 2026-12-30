@@ -217,8 +217,8 @@ NuGet 依赖来自 nuget.org，配套库以源码形式内置 `ThirdParty/`。
 | | Virtual Geometry（对标 Nanite） | 实时全局光照（对标 Lumen） |
 |---|---|---|
 | **已有** | 导入期聚类 + 自动渐进 LOD（免手工 LOD 链）、按视图 / 实例的屏幕空间误差选择、GPU 计算剔除 + 间接绘制（全后端 CPU 回退）、粗簇阴影 | 免烘焙动态 GI（SSGI + 探针体，六个后端）、硬件光追（阴影 / AO / 反射 / RTGI / 路径追踪，计算回退） |
-| **即将&nbsp;支持** | Metal 上的 GPU 驱动渲染路径 | 世界空间辐射率缓存（SurfaceCache GI 收尾） |
-| **规划&nbsp;中** | 多绘制间接、按簇分块流送、蒙皮网格虚拟化、Hi-Z 遮挡剔除 | 多 bounce GI、半透明受光 |
+| **即&nbsp;将&nbsp;支&nbsp;持** | Metal 上的 GPU 驱动渲染路径 | 世界空间辐射率缓存（SurfaceCache GI 收尾） |
+| **规&nbsp;划&nbsp;中** | 多绘制间接、按簇分块流送、蒙皮网格虚拟化、Hi-Z 遮挡剔除 | 多 bounce GI、半透明受光 |
 
 明确不做：XR/AR/VR、云游戏服务、遗留废弃技术栈。
 
