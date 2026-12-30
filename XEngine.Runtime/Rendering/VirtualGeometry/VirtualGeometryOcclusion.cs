@@ -1,0 +1,160 @@
+// This file is part of the XEngine Game Engine
+// Licensed under the MIT License. See the LICENSE file in the project root for details.
+
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+using XEngine.Vector;
+
+namespace XEngine.Runtime.Rendering.VirtualGeometry;
+
+/// <summary>A two-sided vertical rectangle in world space. Author only inside solid, opaque geometry.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly struct VerticalOccluder(Float2 startXZ, Float2 endXZ, float bottom, float top)
+{
+    public readonly Float2 StartXZ = startXZ;
+    public readonly Float2 EndXZ = endXZ;
+    public readonly float Bottom = bottom;
+    public readonly float Top = top;
+}
+
+/// <summary>
+/// Conservative software depth buffer around a viewpoint. It covers the full azimuth,
+/// independent of camera rotation, and spends most of its elevation bins near the
+/// horizon. Each bin stores the farthest possible depth on one completely covering
+/// occluder. Partial bins never hide geometry, including at doorways and roof lines.
+/// Rebuild on a visibility job before testing object or meshlet bounds. A reflected
+/// eye needs a separate buffer. Does not affect lighting, shadow or ray visibility.
+/// </summary>
+public sealed class VirtualGeometryOcclusion
+{
+    private const int Columns = 512;
+    private const int Rows = 64;
+    private const float PerRadian = Columns / (2f * MathF.PI);
+    private static readonly Float2[] s_directions = Directions();
+    private readonly float[] _depth = new float[Columns * Rows];
+    private Float3 _eye;
+    private float _margin;
+    private bool _valid;
+
+    private static Float2[] Directions()
+    {
+        var result = new Float2[Columns];
+        for (int i = 0; i < result.Length; ++i)
+        {
+            var (sin, cos) = MathF.SinCos(i / PerRadian);
+            result[i] = new Float2(sin, cos);
+        }
+        return result;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float Row(float slope) => (Rows * .5f) * (1f + slope / (.26f + MathF.Abs(slope)));
+
+    /// <summary>
+    /// Constructs polar depth intervals for nearby walls. The margin reserves
+    /// space at each edge and also inflates the bounds of the queried objects.
+    /// </summary>
+    public void Build(in Float3 eye, ReadOnlySpan<VerticalOccluder> walls,
+        float maxDistance = 180f, float margin = .6f)
+    {
+        _eye = eye;
+        _margin = MathF.Max(0f, margin);
+        _valid = false;
+        if (walls.Length == 0 || !(maxDistance > 0f)) return;
+        Array.Fill(_depth, float.PositiveInfinity);
+        var origin = new Float2(eye.X, eye.Z);
+        float far2 = maxDistance * maxDistance;
+        foreach (ref readonly var wall in walls)
+        {
+            Float2 a = wall.StartXZ - origin, b = wall.EndXZ - origin;
+            float dx = b.X - a.X, dz = b.Y - a.Y;
+            float length2 = dx * dx + dz * dz;
+            float a2 = a.X * a.X + a.Y * a.Y, b2 = b.X * b.X + b.Y * b.Y;
+            if (MathF.Min(a2, b2) > far2 || !(length2 > 4f * _margin * _margin)) continue;
+            float signedArea = a.Y * b.X - a.X * b.Y;
+            if (signedArea < 0f)
+            {
+                (a, b) = (b, a);
+                (a2, b2) = (b2, a2);
+                dx = -dx;
+                dz = -dz;
+                signedArea = -signedArea;
+            }
+            float invLength = 1f / MathF.Sqrt(length2);
+            float plane = signedArea * invLength;
+            if (!(plane > _margin + .4f)) continue;
+            float bottom = wall.Bottom - eye.Y + _margin;
+            float top = wall.Top - eye.Y - _margin;
+            if (!(top > bottom)) continue;
+            var normal = new Float2(-dz * invLength, dx * invLength);
+            float a0 = MathF.Atan2(a.X, a.Y);
+            float a1 = MathF.Atan2(b.X, b.Y);
+            if (a1 < a0) a1 += MathF.PI * 2f;
+            // Shift the silhouette inward. A column must have both angular
+            // edges and both elevation edges entirely covered by the panel.
+            float left = a0 + MathF.Asin(_margin / MathF.Sqrt(a2));
+            float right = a1 - MathF.Asin(_margin / MathF.Sqrt(b2));
+            int first = (int)MathF.Ceiling(left * PerRadian);
+            int end = (int)MathF.Floor(right * PerRadian);
+            if (first >= end) continue;
+            Rasterize(first, end, normal, plane, bottom, top);
+        }
+        _valid = true;
+    }
+
+    private void Rasterize(int first, int end, Float2 n, float plane, float bottom, float top)
+    {
+        Float2 axis = s_directions[first & (Columns - 1)];
+        float dot = axis.X * n.X + axis.Y * n.Y;
+        for (int i = first; i < end; i++)
+        {
+            axis = s_directions[(i + 1) & (Columns - 1)];
+            float previous = dot;
+            dot = axis.X * n.X + axis.Y * n.Y;
+            float min = MathF.Min(previous, dot);
+            if (min < .18f) continue; // edge-on
+            // The peak of cos(theta) may lie between the endpoints.
+            float max = MathF.Min(1f, MathF.Max(previous, dot) + .0001f);
+            float zFar = plane / min;
+            float zNear = plane / max;
+            float lo = bottom / (bottom >= 0 ? zNear : zFar);
+            float hi = top / (top >= 0 ? zFar : zNear);
+            int row0 = (int)MathF.Ceiling(Row(lo));
+            int row1 = (int)MathF.Floor(Row(hi));
+            int column = (i & (Columns - 1)) * Rows;
+            for (int row = row0; row < row1; row++)
+            {
+                ref float depth = ref _depth[column + row];
+                depth = MathF.Min(depth, zFar);
+            }
+        }
+    }
+
+    /// <summary>True only if every bin touched by the sphere has a nearer blocker.</summary>
+    public bool IsOccluded(in Float3 center, float radius)
+    {
+        if (!_valid || !(radius >= 0f)) return false;
+        Float3 v = center - _eye;
+        float r = radius + _margin;
+        float d2 = v.X * v.X + v.Z * v.Z;
+        if (!(d2 > 9f * r * r) || !float.IsFinite(d2) || !float.IsFinite(v.Y)) return false;
+        float d = MathF.Sqrt(d2);
+        float front = d - r, back = d + r;
+        float lo = v.Y - r, hi = v.Y + r;
+        int row0 = Math.Clamp((int)Row(lo / (lo > 0 ? back : front)), 0, Rows-1);
+        int row1 = Math.Clamp((int)Row(hi / (hi > 0 ? front : back)), 0, Rows-1);
+        float angle = MathF.Atan2(v.X, v.Z) * PerRadian;
+        float extent = PerRadian * r / front; // upper bound for asin(r/d)
+        int start = (int)MathF.Floor(angle - extent);
+        int end = (int)MathF.Floor(angle + extent);
+        for (int col = start; col <= end; ++col)
+        {
+            int index = (col & (Columns - 1)) * Rows;
+            for (int row = row0; row <= row1; row++)
+                if (_depth[index + row] >= front) return false;
+        }
+        return true;
+    }
+}

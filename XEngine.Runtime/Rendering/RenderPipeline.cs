@@ -1190,7 +1190,7 @@ public abstract class RenderPipeline : EngineObject
 
             // Virtual geometry renderables carry no Mesh — they draw through the dedicated
             // branch with per-view cluster selection. One batch per matching shader pass.
-            if (renderable is VirtualGeometryRenderable vgRenderable)
+            if (renderable is VirtualGeometryRenderable or VirtualGeometryBatch.BatchDraw)
             {
                 int vgPassIndex = -1;
                 foreach (ShaderPass pass in material.Shader.PassArray)
@@ -2037,6 +2037,28 @@ public abstract class RenderPipeline : EngineObject
     private void DrawVirtualGeometryBatch(CommandBuffer cmd, IRenderable renderable, Material material, int passIndex,
         ViewerData viewer, bool needsWorldToObject, bool updatePreviousMatrices, string? tagValue, bool forceTwoSidedCull = false)
     {
+        if (renderable is VirtualGeometryBatch.BatchDraw draw)
+        {
+            if (draw.Count == 0) return;
+            ShaderPass batchPass = material.Shader.GetPass(passIndex);
+            if (!batchPass.TryGetMaterialVariant(material, out ShaderVariant? shader) || shader == null) return;
+            draw.Batch.Expand(cmd);
+            draw.GetRenderingData(viewer, out var state, out _, out var identity, out _);
+            cmd.SetShader(shader);
+            RasterizerState raster = ResolveRasterStateForModel(batchPass.ResolveState(material), viewer.ProjectionFlipsWinding, in identity);
+            cmd.SetRasterState(in raster);
+            cmd.SetMaterialProperties(material);
+            cmd.SetInstanceProperties(state);
+            cmd.SetMatrix("xengine_ObjectToWorld", in identity);
+            draw.Batch.Bind(cmd);
+            if (FrameDebugger.IsCapturing)
+                FrameDebugger.RecordDrawAnnotation(cmd, null, material, passIndex, DescribeRenderableForDebug(renderable));
+            cmd.DrawIndexed(draw.VertexArray, Topology.Triangles, (uint)draw.Count, (uint)draw.First, 0, true);
+            RenderStats.RecordVirtualGeometryDraw(0);
+            if (draw.First == 0)
+                RenderStats.RecordVirtualGeometry(draw.Batch.PublishedClusters, draw.Batch.PublishedIndices / 3);
+            return;
+        }
         var vg = (VirtualGeometryRenderable)renderable;
         VirtualGeometryRenderer owner = vg.Owner;
         var resources = owner.Resources;

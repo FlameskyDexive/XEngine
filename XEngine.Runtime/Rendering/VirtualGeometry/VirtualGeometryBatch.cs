@@ -1,0 +1,466 @@
+// This file is part of the XEngine Game Engine
+// Licensed under the MIT License. See the LICENSE file in the project root for details.
+
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using XEngine.Runtime.Resources;
+using XEngine.Vector;
+
+namespace XEngine.Runtime.Rendering.VirtualGeometry;
+
+/// <summary>
+/// A read-only ray approximation shared by any number of placed objects. Keep the arrays
+/// alive and unchanged for the lifetime of the scene. Raster visibility never affects GI.
+/// </summary>
+public readonly record struct VirtualGeometryRayInstance(
+    Float3[] Positions, uint[] Indices, Float4x4 Transform, Float3 Albedo, Float3 Emission);
+
+/// <summary>
+/// One draw per material for an instanced virtual geometry working set. Each static vertex
+/// page has up to 65536 vertices. A visible section describes a run of clusters of one page;
+/// its ordinal occupies the high 16 bits of the expanded index, the page-local vertex the low 16.
+/// The vertex shader uses SV_VertexID and the four storage buffers instead of a mesh stream.
+/// Only compact cluster references cross the bus on a view change, never transformed vertices.
+/// </summary>
+public sealed partial class VirtualGeometryBatch : IDisposable
+{
+    public const int ClusterTriangles = 128;
+    private const int ClusterIndices = ClusterTriangles * 3;
+    private const int MaxSections = 65535;
+    private const int MaxIndices = 32 * 1024 * 1024;
+    // Storage formats intentionally match Slang uint4. Bind world metadata independently
+    // of atlas page, so repeated models share vertices even with different materials.
+    [StructLayout(LayoutKind.Sequential)]
+    internal readonly record struct Section(uint VertexBase, uint Instance, uint Surface, uint Flags);
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct Cluster(uint Source, uint Destination, uint Count, uint SectionId);
+
+    /// <summary>GPU data is caller-owned. Source indices must be page-local, range 0..65535.</summary>
+    public readonly record struct Storage(GraphicsBuffer Vertices, GraphicsBuffer Indices,
+        GraphicsBuffer Instances, GraphicsBuffer Surfaces, int IndexCount);
+
+    private readonly Storage _storage;
+    private readonly int _sourceIndexCount;
+    private readonly TextureExpansion? _textureExpansion;
+    private readonly BatchDraw[] _draws;
+    private readonly VirtualGeometryRayInstance[] _rays;
+    private readonly int _firstRay;
+    private readonly GameObject _owner;
+    private readonly AABB _bounds;
+    private readonly GraphicsBuffer _emptyStream;
+    private readonly PropertyState _properties = new();
+    private readonly RHI.Shaders.ShaderVariant? _expand;
+    private GraphicsVertexArray? _vao;
+    private GraphicsBuffer? _indices;
+    private GraphicsBuffer? _sections;
+    private GraphicsBuffer? _clusters;
+    private int _sectionCapacity, _clusterCapacity, _indexCapacity;
+    private Section[] _sectionTable = [];
+    private Cluster[] _clusterTable = [];
+    // The worker only fills these lists. A large view can need more than one
+    // 16-bit section table or device binding. Allocate the GPU resources for a
+    // new partition later, on the rendering thread, without dropping any runs.
+    private sealed class Cut
+    {
+        public readonly List<Range>[] Runs;
+        public int Sections, Clusters, Indices;
+        public Cut? Next;
+
+        public Cut(int pages)
+        {
+            Runs = new List<Range>[pages];
+            for (int i = 0; i < pages; i++) Runs[i] = new();
+        }
+
+        public void Reset()
+        {
+            Sections = Clusters = Indices = 0;
+            for (int i = 0; i < Runs.Length; i++) Runs[i].Clear();
+        }
+    }
+
+    private readonly Cut _first;
+    private Cut _writing;
+    private readonly TextureStorage? _textures;
+    private VirtualGeometryBatch? _next;
+    private bool _hasNext;
+    private long _resident;
+    private bool _disposed;
+    private bool _dirty;
+    internal int PublishedSections { get; private set; }
+    internal int PublishedClusters { get; private set; }
+    internal int PublishedIndices { get; private set; }
+    public int VisibleClusters { get; private set; }
+    public int VisibleTriangles { get; private set; }
+    public int RayInstanceCount => _rays.Length;
+
+    // Reserve an id range separate from the common owner * 31 + slot keys. Replacing a
+    // batch invalidates the owning scene's structure so old instances are retired at sync.
+    private static int s_rayBase = 1 << 30;
+
+    public VirtualGeometryBatch(GameObject owner, in AABB worldBounds, in Storage storage, Material[] materials,
+        VirtualGeometryRayInstance[] rays)
+        : this(owner, worldBounds, storage, null, materials, rays) { }
+
+    public VirtualGeometryBatch(GameObject owner, in AABB worldBounds, in TextureStorage storage, Material[] materials,
+        VirtualGeometryRayInstance[] rays)
+        : this(owner, worldBounds, default, storage, materials, rays) { }
+
+    private VirtualGeometryBatch(GameObject owner, in AABB worldBounds, Storage storage, TextureStorage? textures,
+        Material[] materials, VirtualGeometryRayInstance[] rays, Cut? partition = null)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(materials);
+        ArgumentNullException.ThrowIfNull(rays);
+        _sourceIndexCount = textures?.SourceIndices.Length ?? storage.IndexCount;
+        if (materials.Length == 0 || _sourceIndexCount <= 0)
+            throw new ArgumentException("Empty virtual geometry batch.");
+        if (textures == null && !VirtualGeometryGpuCulling.IsSupported)
+            throw new NotSupportedException("An indexed storage-buffer graphics backend is required.");
+        _storage = storage;
+        _textures = textures;
+        _writing = _first = partition ?? new Cut(materials.Length);
+        _owner = owner;
+        _bounds = worldBounds;
+        _rays = rays;
+        _firstRay = System.Threading.Interlocked.Add(ref s_rayBase, rays.Length) - rays.Length;
+        if (_firstRay < 0) throw new InvalidOperationException("Virtual geometry ray id range exhausted.");
+        _draws = new BatchDraw[materials.Length];
+        for (int i = 0; i < materials.Length; i++)
+            _draws[i] = new BatchDraw(this, materials[i], i);
+        if (textures is { } tex)
+            _textureExpansion = new TextureExpansion(tex, _properties);
+        else
+        {
+            var kernel = Shader.LoadDefault(DefaultShader.VirtualGeometryCull).GetPass("ExpandPages");
+            if (!kernel.TryGetVariant(null, out _expand!))
+                throw new InvalidOperationException("Missing virtual geometry page expansion kernel.");
+        }
+        // The backend VAO contract requires one stream. Vertex pulling has no live inputs.
+        _emptyStream = Graphics.CreateBuffer(BufferType.VertexBuffer, new float[3]);
+        _properties.SetInt("_ObjectID", owner.InstanceID);
+        if (_rays.Length != 0) owner.Scene?.BumpStructureVersion();
+    }
+
+    public void Collect(List<IRenderable> destination)
+    {
+        if (_disposed) return;
+        for (var part = this; part != null; part = part._hasNext ? part._next : null)
+        {
+            for (int i = 0; i < part._draws.Length; i++)
+                if ((i == 0 && part._rays.Length > 0) || part._draws[i].Count > 0)
+                    destination.Add(part._draws[i]);
+        }
+    }
+
+    /// <summary>Begin building a cut. Published ranges stay valid until Publish.</summary>
+    public void Begin()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _writing = _first;
+        _writing.Reset();
+    }
+
+    internal readonly record struct Range(Section Entry, int First, int Count);
+
+    /// <summary>Append an already selected LOD section. Each range is split into bounded
+    /// workgroups. Within each group the placement and index order are deterministic.</summary>
+    public void Select(int material, int firstIndex, int indexCount, int baseVertex, int instance, int surface, uint flags = 0)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (indexCount == 0) return;
+        if ((uint)material >= (uint)_draws.Length || indexCount < 0 || firstIndex < 0 ||
+            indexCount % 3 != 0 || firstIndex > _sourceIndexCount - indexCount ||
+            baseVertex < 0 || instance < 0 || surface < 0)
+            throw new ArgumentOutOfRangeException(nameof(indexCount));
+        if (_textureExpansion != null && ((baseVertex | instance | surface) > 0xffffff || flags > 0xffffff))
+            throw new ArgumentOutOfRangeException(nameof(baseVertex), "Texture-backed section fields must fit 24 bits.");
+        var entry = new Section((uint)baseVertex, (uint)instance, (uint)surface, flags);
+        while (indexCount > 0)
+        {
+            int count = Math.Min(indexCount, MaxIndices / 3 * 3);
+            if (_writing.Sections == MaxSections || count > MaxIndices - _writing.Indices)
+            {
+                _writing = _writing.Next ??= new Cut(_draws.Length);
+                _writing.Reset();
+            }
+            _writing.Runs[material].Add(new Range(entry, firstIndex, count));
+            _writing.Sections++;
+            _writing.Indices += count;
+            _writing.Clusters += (count + ClusterIndices - 1) / ClusterIndices;
+            firstIndex += count;
+            indexCount -= count;
+        }
+    }
+
+    private static int Grow(int n, int limit) => Math.Min(limit, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(n, 64)));
+
+    public void Publish()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        VisibleClusters = VisibleTriangles = 0;
+        var part = this;
+        for (var cut = _first; ; cut = cut.Next!)
+        {
+            part.PublishPart(cut);
+            VisibleClusters += part.PublishedClusters;
+            VisibleTriangles += part.PublishedIndices / 3;
+            part._hasNext = cut != _writing;
+            if (!part._hasNext) break;
+            if (part._next == null)
+            {
+                var materials = new Material[_draws.Length];
+                for (int i = 0; i < materials.Length; i++) materials[i] = _draws[i].GetMaterial();
+                part._next = new VirtualGeometryBatch(_owner, _bounds, _storage, _textures, materials, [], cut.Next);
+            }
+            part = part._next;
+        }
+    }
+
+    private void PublishPart(Cut cut)
+    {
+        if (cut.Sections == 0)
+        {
+            for (int i = 0; i < _draws.Length; i++) _draws[i].Count = 0;
+            PublishedSections = PublishedClusters = PublishedIndices = 0;
+            _dirty = false;
+            return;
+        }
+        if (_sectionCapacity < cut.Sections)
+        {
+            _sectionCapacity = Grow(cut.Sections, MaxSections);
+            _sectionTable = new Section[_sectionCapacity];
+            if (_sections != null) Graphics.DeferDispose(_sections);
+            if (_textureExpansion == null)
+                _sections = Graphics.CreateBuffer(BufferType.StructuredBuffer, _sectionTable, dynamic: true);
+        }
+        if (_clusterCapacity < cut.Clusters)
+        {
+            _clusterCapacity = Grow(cut.Clusters, MaxSections + MaxIndices / ClusterIndices);
+            _clusterTable = new Cluster[_clusterCapacity + 1];
+            if (_clusters != null) Graphics.DeferDispose(_clusters);
+            if (_textureExpansion == null)
+                _clusters = Graphics.CreateBuffer(BufferType.StructuredBuffer, _clusterTable, dynamic: true);
+        }
+        if (_indexCapacity < cut.Indices)
+        {
+            if (_vao != null) Graphics.DeferDispose(_vao);
+            if (_indices != null) Graphics.DeferDispose(_indices);
+            _indexCapacity = Grow(cut.Indices, MaxIndices);
+            _indices = _textureExpansion?.CreateIndexBuffer(_indexCapacity)
+                ?? CreateExpansionBuffer(_indexCapacity);
+            _vao = Graphics.CreateVertexArray(new VertexFormat([new VertexFormat.Element(
+                VertexFormat.VertexSemantic.Position, VertexFormat.VertexType.Float, 3)]), _emptyStream, _indices);
+        }
+        long bytes = 4L * _indexCapacity + 16L * (_textureExpansion != null ? 65536 : _sectionCapacity + _clusterCapacity + 1);
+        VirtualGeometrySystem.TrackPageBytes(bytes - _resident);
+        _resident = bytes;
+
+        int index = 0, section = 0, cluster = 0;
+        for (int i = 0; i < _draws.Length; i++)
+        {
+            BatchDraw draw = _draws[i];
+            draw.First = index;
+            foreach (var run in cut.Runs[i])
+            {
+                _sectionTable[section] = run.Entry;
+                for (int start = 0; start < run.Count; start += ClusterIndices)
+                {
+                    int count = Math.Min(ClusterIndices, run.Count - start);
+                    _clusterTable[++cluster] = new Cluster((uint)(run.First + start), (uint)index, (uint)count, (uint)section);
+                    index += count;
+                }
+                section++;
+            }
+            draw.Count = index - draw.First;
+        }
+        PublishedSections = section;
+        PublishedClusters = cluster;
+        PublishedIndices = index;
+        _dirty = true;
+    }
+
+    // All indexed compute paths support sized device-local allocations. Each
+    // referenced index is written by ExpandPages before the draw. Mapping a
+    // zero-filled 64-128 MiB CPU mirror is both redundant and a frame-time spike.
+    private static GraphicsBuffer CreateExpansionBuffer(int capacity)
+    {
+        var buffer = new GraphicsBuffer(BufferType.IndirectBuffer, checked((uint)capacity * sizeof(uint)),
+            sizeof(uint), Graphics.Device);
+        using var cmd = Graphics.GetCommandBuffer("VirtualGeometry.AllocateExpandedIndices");
+        cmd.EncodeCreateBuffer(buffer, dynamic: false, ReadOnlySpan<byte>.Empty);
+        Graphics.Submit(cmd);
+        return buffer;
+    }
+
+    internal static (uint X, uint Y) ExpansionGrid(int count)
+    {
+        if (count < 1) throw new ArgumentOutOfRangeException(nameof(count));
+        uint x = count <= 65535 ? (uint)count : 1024u;
+        return (x, ((uint)count + x - 1) / x);
+    }
+
+    internal void Expand(CommandBuffer cmd)
+    {
+        if (!_dirty) return;
+        if (_textureExpansion != null)
+        {
+            _textureExpansion.Publish(cmd, this);
+            _dirty = false;
+            return;
+        }
+        var grid = ExpansionGrid(PublishedClusters);
+        _clusterTable[0] = new Cluster((uint)PublishedClusters, grid.X, 0, 0);
+        cmd.UpdateBuffer<Section>(_sections!, _sectionTable.AsSpan(0, PublishedSections));
+        cmd.UpdateBuffer<Cluster>(_clusters!, _clusterTable.AsSpan(0, PublishedClusters + 1));
+        cmd.SetComputeShader(_expand!);
+        cmd.SetBuffer("_PageIndices", _storage.Indices);
+        cmd.SetBuffer("_ExpandedIndices", _indices!);
+        cmd.SetBuffer("_PageClusters", _clusters!);
+        cmd.DispatchCompute(grid.X, grid.Y, 1);
+        cmd.ResourceBarrier(GpuBarrierKind.ComputeToVertex, _indices!);
+        RenderStats.RecordVirtualGeometryPages(PublishedClusters, 16L * (PublishedSections + PublishedClusters + 1));
+        _dirty = false;
+    }
+
+    internal void Bind(CommandBuffer cmd)
+    {
+        if (_textureExpansion != null) return;
+        cmd.SetBuffer("_VgVertices", _storage.Vertices, 0);
+        cmd.SetBuffer("_VgSections", _sections!, 1);
+        cmd.SetBuffer("_VgInstances", _storage.Instances, 2);
+        cmd.SetBuffer("_VgSurfaces", _storage.Surfaces, 3);
+    }
+
+    /// <summary>
+    /// Record another view of the published cut in an already configured target, e.g.
+    /// a reflection or a mask. Uses the named pass on each material, in page order.
+    /// The caller provides camera uniforms and chooses the pass's winding convention.
+    /// </summary>
+    public void DrawPass(CommandBuffer command, string passName)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentException.ThrowIfNullOrWhiteSpace(passName);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        for (var part = this; part != null; part = part._hasNext ? part._next : null)
+            if (part.PublishedIndices != 0) part.DrawPublished(command, passName);
+    }
+
+    private void DrawPublished(CommandBuffer command, string passName)
+    {
+        Expand(command);
+        foreach (BatchDraw draw in _draws)
+        {
+            if (draw.Count == 0) continue;
+            Material material = draw.GetMaterial();
+            int index = material.Shader.GetPassIndex(passName);
+            if (index < 0) continue;
+            var pass = material.Shader.GetPass(index);
+            if (!pass.TryGetMaterialVariant(material, out var variant) || variant == null) continue;
+            command.SetShader(variant);
+            command.SetRasterState(pass.ResolveState(material));
+            command.SetMaterialProperties(material);
+            command.SetInstanceProperties(_properties);
+            command.SetMatrix("xengine_ObjectToWorld", Float4x4.Identity);
+            Bind(command);
+            command.DrawIndexed(draw.VertexArray, Topology.Triangles, (uint)draw.Count, (uint)draw.First, 0, true);
+            RenderStats.RecordVirtualGeometryDraw(0);
+        }
+    }
+
+    /// <summary>
+    /// Draw the complete resident cut with one inspection material, without a
+    /// second selection or a per-triangle CPU mesh. On storage-buffer backends
+    /// the vertex id is the sequential corner number. Read _VgExpandedIndices
+    /// (slot 3, uint) to recover the packed section and page-local vertex.
+    /// Slots 0..2 keep the normal page layout. Texture-backed fallback draws
+    /// indexed geometry, so shaders there receive the packed id directly.
+    /// The caller supplies the inspection render target and camera uniforms.
+    /// </summary>
+    public void DrawInspection(CommandBuffer command, Material material, int passIndex = 0)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(material);
+        var pass = material.Shader.GetPass(passIndex);
+        if (!pass.TryGetMaterialVariant(material, out var shader) || shader == null) return;
+        for (var part = this; part != null; part = part._hasNext ? part._next : null)
+        {
+            int count = part.PublishedIndices;
+            if (count == 0) continue;
+            part.Expand(command);
+            command.SetShader(shader);
+            command.SetRasterState(pass.ResolveState(material));
+            command.SetMaterialProperties(material);
+            command.SetInstanceProperties(part._properties);
+            command.SetMatrix("xengine_ObjectToWorld", Float4x4.Identity);
+            if (part._textureExpansion == null)
+            {
+                command.SetBuffer("_VgVertices", part._storage.Vertices, 0);
+                command.SetBuffer("_VgSections", part._sections!, 1);
+                command.SetBuffer("_VgInstances", part._storage.Instances, 2);
+                command.SetBuffer("_VgExpandedIndices", part._indices!, 3);
+                command.DrawArrays(part._vao!, Topology.Triangles, 0, (uint)count);
+                RenderStats.RecordDraw(Topology.Triangles, (uint)count);
+            }
+            else
+            {
+                command.DrawIndexed(part._vao!, Topology.Triangles, (uint)count, 0, 0, true);
+            }
+            RenderStats.RecordVirtualGeometryDraw(0);
+        }
+    }
+
+    internal int SyncRays(SurfaceCacheRayScene scene)
+    {
+        for (int i = 0; i < _rays.Length; i++)
+        {
+            ref readonly var proxy = ref _rays[i];
+            scene.AddOrUpdateInstance(_firstRay + i, proxy.Positions, proxy.Indices, proxy.Transform,
+                proxy.Albedo, proxy.Emission, false);
+        }
+        return _rays.Length;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_rays.Length != 0) _owner.Scene?.BumpStructureVersion();
+        _next?.Dispose();
+        if (_vao != null) Graphics.DeferDispose(_vao);
+        if (_indices != null) Graphics.DeferDispose(_indices);
+        if (_sections != null) Graphics.DeferDispose(_sections);
+        if (_clusters != null) Graphics.DeferDispose(_clusters);
+        _textureExpansion?.Retire();
+        Graphics.DeferDispose(_emptyStream);
+        VirtualGeometrySystem.TrackPageBytes(-_resident);
+    }
+
+    internal sealed class BatchDraw(VirtualGeometryBatch parent, Material material, int slot) : IRenderable
+    {
+        internal readonly VirtualGeometryBatch Batch = parent;
+        internal int First, Count;
+        internal GraphicsVertexArray VertexArray => Batch._vao!;
+        public int GetSubMeshIndex() => slot;
+        public Material GetMaterial() => material;
+        public GameObject GetOwner() => Batch._owner;
+        public int GetLayer() => Batch._owner.LayerIndex;
+        public Float3 GetPosition() => Batch._owner.Transform.Position;
+        public ShadowCastingMode ShadowCastingMode => ShadowCastingMode.Off;
+        public void GetCullingData(out bool isRenderable, out AABB bounds)
+        {
+            isRenderable = true;
+            bounds = Batch._bounds;
+        }
+        public void GetRenderingData(ViewerData viewer, out PropertyState properties, out Mesh mesh, out Float4x4 model,
+            out InstanceData[]? instanceData)
+        {
+            mesh = null!;
+            properties = Batch._properties;
+            model = Float4x4.Identity;
+            instanceData = null;
+        }
+    }
+}

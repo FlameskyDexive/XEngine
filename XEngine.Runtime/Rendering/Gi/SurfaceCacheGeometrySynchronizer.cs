@@ -263,6 +263,13 @@ public static class SurfaceCacheGeometrySynchronizer
                 GameObject? owner = renderable.GetOwner();
                 if (owner == null || !owner.EnabledInHierarchy)
                     continue;
+                if (renderable is VirtualGeometryBatch.BatchDraw batch)
+                {
+                    // This is an immutable set in world space. The draw list may change every
+                    // frame while the view-independent GI instances stay resident.
+                    if (batch.GetSubMeshIndex() == 0) synced += batch.Batch.SyncRays(rayScene);
+                    continue;
+                }
                 bool skinned = renderable is SkinnedMeshRenderable skinnedRenderable
                     && skinnedRenderable.SkinMatrices is { Length: > 0 };
                 Mesh mesh;

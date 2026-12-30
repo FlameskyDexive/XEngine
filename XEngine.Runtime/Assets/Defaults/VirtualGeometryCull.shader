@@ -250,3 +250,32 @@ Variants
         }
         ENDSLANG
     }
+
+    // The CPU has selected a complete cut and assigned non-overlapping ranges.
+    // Parallel expansion preserves the order of coplanar triangles between frames.
+    Pass "ExpandPages"
+    {
+        SLANGPROGRAM
+        Compute
+        {
+            [[vk::binding(0, 1)]] StructuredBuffer<uint4> _PageClusters : register(t0);
+            [[vk::binding(1, 1)]] StructuredBuffer<uint> _PageIndices : register(t1);
+            #if defined(XENGINE_D3D11)
+            RWStructuredBuffer<uint> _ExpandedIndices : register(u0);
+            #else
+            [[vk::binding(8, 1)]] RWStructuredBuffer<uint> _ExpandedIndices : register(u8);
+            #endif
+            [numthreads(64, 1, 1)]
+            void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
+            {
+                // One upload and dispatch even above the WebGPU 65535 group limit.
+                uint2 grid = _PageClusters[0].xy;
+                uint id = group.x + group.y * grid.y;
+                if (id >= grid.x) return;
+                uint4 run = _PageClusters[1 + id];
+                for (uint i = lane.x; i < run.z; i += 64)
+                    _ExpandedIndices[run.y + i] = (run.w << 16) | (_PageIndices[run.x + i] & 65535u);
+            }
+        }
+        ENDSLANG
+    }
