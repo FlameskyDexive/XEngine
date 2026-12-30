@@ -846,6 +846,7 @@ internal sealed class StandardRenderPipeline : RenderPipeline
             return;
 
         RenderingData effectiveData = data;
+        effectiveData.DisableGlobalIllumination |= !StandardAdditionalCameraData.ShouldRenderGlobalIllumination(camera);
         bool requestsWireframe = effectiveData.DebugView is DebugViewMode.Wireframe or DebugViewMode.ShadedWireframe;
         if (requestsWireframe && Graphics.Device?.Capabilities.SupportsWireframeRasterization != true)
         {

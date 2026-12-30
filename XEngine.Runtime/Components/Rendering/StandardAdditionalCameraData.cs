@@ -23,6 +23,9 @@ public sealed class StandardAdditionalCameraData : MonoBehaviour
     [Tooltip("Draw this camera's shadow casters into the shadow atlas.")]
     [SerializeField] public bool RenderShadows = true;
 
+    [Tooltip("Render global illumination for this camera. Switch off to suspend GI passes and retain the warm surface cache.")]
+    [SerializeField] public bool RenderGlobalIllumination = true;
+
     [Tooltip("Run post-process ImageEffects and Volume-driven Bloom / Tonemap / DoF.")]
     [SerializeField] public bool RenderPostProcessing;
 
@@ -62,6 +65,7 @@ public sealed class StandardAdditionalCameraData : MonoBehaviour
         // turn post off on cameras that previously had no additional data.
         added.RenderPostProcessing = true;
         added.RenderShadows = true;
+        added.RenderGlobalIllumination = true;
         return added;
     }
 
@@ -70,6 +74,13 @@ public sealed class StandardAdditionalCameraData : MonoBehaviour
     {
         StandardAdditionalCameraData? data = Find(camera);
         return data == null || data.RenderPostProcessing;
+    }
+
+    /// <summary>Temporarily skip GI on a camera without changing scene settings.</summary>
+    public static bool ShouldRenderGlobalIllumination(Camera? camera)
+    {
+        StandardAdditionalCameraData? data = Find(camera);
+        return data == null || data.RenderGlobalIllumination;
     }
 
     /// <summary>True when no component is present (legacy cameras) or shadows are enabled.</summary>
