@@ -111,7 +111,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         try
         {
             CreateInstanceAndDevice();
-            _translator = new WebGPUCommandTranslator(this);
+            _translator = new WebGPUCommandTranslator(this, cacheGroups: true);
             _mipGenerator = new WebGPUMipGenerator(this);
         }
         catch (Exception ex) when (ex is not PlatformNotSupportedException and not InvalidOperationException)
@@ -318,6 +318,8 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
                 ConfigureExistingSurface_NoLock();
         }
     }
+
+    internal long BindGroupReuses => _translator?.BindGroupReuses ?? 0;
 
     public void Execute(CommandBuffer commandBuffer, bool wait)
     {

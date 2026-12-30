@@ -60,9 +60,13 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private uint _scratchWidth;
     private uint _scratchHeight;
 
-    public WebGPUCommandTranslator(WebGPUGraphicsDevice device)
+    private readonly WebGPUBindGroupCache? _groupCache;
+    internal long BindGroupReuses => _groupCache?.Reuses ?? 0;
+
+    public WebGPUCommandTranslator(WebGPUGraphicsDevice device, bool cacheGroups = false)
     {
         _device = device;
+        if (cacheGroups) _groupCache = new WebGPUBindGroupCache(WebGPUNative.wgpuBindGroupRelease);
     }
 
     public void Translate(CommandBuffer commandBuffer)

@@ -11,6 +11,7 @@ using XEngine.Runtime.Rendering;
 using XEngine.Runtime.Rendering.VirtualGeometry;
 using XEngine.Runtime;
 using XEngine.Runtime.Backends.WebGPU;
+using XEngine.Runtime.Backends.WebGPU.Native;
 using XEngine.Runtime.Resources;
 using XEngine.Runtime.RHI;
 using XEngine.Runtime.RHI.Shaders;
@@ -38,7 +39,11 @@ try
     VerifyExpansion(gpu);
     VerifyPartitions(gpu);
     VerifyGi(gpu);
+    VerifyBindGroups();
+    long prior = gpu.BindGroupReuses;
     VerifyFilter(gpu);
+    if (gpu.BindGroupReuses <= prior)
+        throw new Exception("Repeated dispatch never reused a descriptor set.");
     VerifyScene(gpu);
     if (errors != 0 || gpu.ComputePipelineCount != 6)
         throw new Exception($"Validation errors={errors}, cached compute pipelines={gpu.ComputePipelineCount}.");
@@ -363,6 +368,51 @@ static void VerifyPartitions(WebGPUGraphicsDevice gpu)
         if (triangles != sections) throw new Exception("Visible count differed from actual draw ranges.");
     }
     Console.WriteLine("Pages partition rollover, shrink, empty and reuse passed.");
+}
+
+static void VerifyBindGroups()
+{
+    var released = new HashSet<nint>();
+    var cache = new WebGPUBindGroupCache(group =>
+    {
+        if (!released.Add(group)) throw new Exception("WebGPU binding released twice.");
+    });
+    WGPUBindGroupEntry[] bindings =
+    [
+        new() { binding = 0, buffer = 7, offset = 256, size = 32 },
+        new() { binding = 1, textureView = 8 },
+        new() { binding = 2, sampler = 9 },
+    ];
+    void Add(int id)
+    {
+        if (cache.Lookup(1, bindings, out int slot, out uint sig) != 0) throw new Exception("False hit.");
+        cache.Store(slot, sig, 1, bindings, id);
+        if (cache.Lookup(1, bindings, out _, out _) != id) throw new Exception("Lost group.");
+    }
+    Add(1);
+    bindings[0].offset += 1ul << 32; // same low bits and signature
+    Add(2);
+    bindings[0].size += 1ul << 32;
+    Add(3);
+    bindings[1].binding = 5;
+    Add(4);
+    if (cache.Lookup(2, bindings, out _, out _) != 0) throw new Exception("Aliased layouts.");
+    cache.Invalidate(8);
+    if (cache.Count != 0 || released.Count != 4) throw new Exception("Retired view still bound.");
+    Add(5);
+    cache.Invalidate(9);
+    Add(6);
+    cache.Invalidate(7);
+    for (int id = 7; id <= 4096; id++)
+    {
+        bindings[0].buffer = id;
+        Add(id);
+    }
+    if (cache.Count > WebGPUBindGroupCache.Capacity) throw new Exception("Binding cache exceeded budget.");
+    cache.Clear();
+    cache.Clear();
+    if (released.Count != 4096) throw new Exception("Leaked bind group.");
+    Console.WriteLine("Bind groups: exact ranges, slot collisions, eviction and recycled handles passed.");
 }
 
 static void VerifyFilter(WebGPUGraphicsDevice gpu)

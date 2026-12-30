@@ -11,11 +11,14 @@ internal sealed class WebGPUBufferResource
     public ulong Size;
     public BufferType Type;
     public bool Dynamic;
+    internal WebGPUBindGroupCache? Bindings;
 
     public void Release()
     {
         if (Buffer == 0)
             return;
+        Bindings?.Invalidate(Buffer);
+        Bindings = null;
         WebGPUNative.wgpuBufferRelease(Buffer);
         Buffer = 0;
     }
@@ -23,6 +26,7 @@ internal sealed class WebGPUBufferResource
 
 internal sealed class WebGPUTextureResource
 {
+    internal WebGPUBindGroupCache? Bindings;
     private nint _texture;
     public nint Texture
     {
@@ -34,6 +38,7 @@ internal sealed class WebGPUTextureResource
             // changing the engine handle. A view cannot follow the new storage.
             if (SampledView != 0)
             {
+                Bindings?.Invalidate(SampledView);
                 WebGPUNative.wgpuTextureViewRelease(SampledView);
                 SampledView = 0;
             }
@@ -78,6 +83,7 @@ internal sealed class WebGPUTextureResource
     {
         if (Sampler == 0)
             return;
+        Bindings?.Invalidate(Sampler);
         WebGPUNative.wgpuSamplerRelease(Sampler);
         Sampler = 0;
         SamplerDirty = true;
@@ -87,6 +93,7 @@ internal sealed class WebGPUTextureResource
     {
         ReleaseSampler();
         ReleaseTexture();
+        Bindings = null;
     }
 }
 

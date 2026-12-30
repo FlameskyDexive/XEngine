@@ -17,7 +17,7 @@ namespace XEngine.Runtime.Backends.WebGPU;
 
 internal sealed unsafe partial class WebGPUCommandTranslator
 {
-    private readonly record struct PackedUniform(nint Buffer, ulong Offset, ulong Size);
+    private readonly record struct PackedUniform(nint Buffer, ulong Offset, ulong Size, bool Retained = false);
     private readonly Dictionary<string, PackedUniform> _transientUniformBuffers = new(StringComparer.Ordinal);
     private readonly List<nint> _transientUniformGpu = new();
     private readonly Dictionary<string, GraphicsTexture> _materialTextures = new(StringComparer.Ordinal);
@@ -335,9 +335,12 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private readonly nint[] _uniformPages = new nint[4];
     private int _pagesInUse;
 
+    private bool _retainedPage;
+
     private nint AcquireUniformPage()
     {
-        if (_pagesInUse < _uniformPages.Length)
+        _retainedPage = _pagesInUse < _uniformPages.Length;
+        if (_retainedPage)
         {
             ref nint page = ref _uniformPages[_pagesInUse++];
             if (page == 0)
@@ -394,7 +397,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             bytes.CopyTo(slice);
             slice[bytes.Length..].Clear();
             _uniformPageLength = offset + size;
-            return new PackedUniform(_uniformPage, (ulong)offset, (ulong)size);
+            return new PackedUniform(_uniformPage, (ulong)offset, (ulong)size, _retainedPage);
         }
         return new PackedUniform(AllocateTransientUniform(bytes), 0, WebGPUNative.WholeSize);
     }

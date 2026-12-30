@@ -81,6 +81,7 @@ internal static class WebAotProfileGenerator
         "XEngine.Runtime.Backends.WebGPU.WebGPURenderTargetFormats",
         "XEngine.Runtime.Backends.WebGPU.WebGPUShaderLayoutResource",
         "XEngine.Runtime.Backends.WebGPU.WebGPUBindGroupLayouts",
+        "XEngine.Runtime.Backends.WebGPU.WebGPUBindGroupCache",
         "XEngine.Runtime.CommandBuffer",
         "XEngine.Runtime.TransientStore",
         "XEngine.Runtime.Graphics",

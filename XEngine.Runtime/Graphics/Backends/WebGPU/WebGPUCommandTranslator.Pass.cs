@@ -18,6 +18,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     internal void ReleaseGpu()
     {
         AbandonEncoder();
+        _groupCache?.Clear();
         ReleaseUniformPages();
         ReleaseScratch();
         if (_depthPointSampler != 0)
@@ -453,7 +454,6 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         {
             ShaderBindGroupPlan group = plan.BindGroups[groupIndex];
             nint bindGroup = CreateBindGroup(layout.BindGroupLayouts[groupIndex], group);
-            _transientBindGroups.Add(bindGroup);
             if (computePass != 0)
                 WebGPUNative.wgpuComputePassEncoderSetBindGroup(computePass, (uint)group.Group, bindGroup, 0, null);
             else
@@ -464,6 +464,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     private nint CreateBindGroup(nint groupLayout, ShaderBindGroupPlan group)
     {
         ShaderDescriptorBinding[] bindings = group.Bindings;
+        var cache = _groupCache;
+        uint epoch = cache?.Epoch ?? 0;
+        bool persistent = cache != null && bindings.Length <= WebGPUBindGroupCache.MaxEntries;
         WGPUBindGroupEntry* entries = stackalloc WGPUBindGroupEntry[Math.Max(1, bindings.Length)];
         for (int i = 0; i < bindings.Length; i++)
         {
@@ -485,6 +488,9 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         entry.buffer = packed.Buffer;
                         entry.offset = packed.Offset;
                         entry.size = packed.Size;
+                        // Oversized writes and pages past the resident page pool
+                        // retire with this submission.
+                        persistent &= packed.Retained;
                         break;
                     }
 
@@ -499,9 +505,11 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         // zeroed transient (degenerate constants → invisible output), log once.
                         LogDrawDegradationOnce($"buffer '{name}'");
                         entry.buffer = AllocateZeroedTransientUniform(binding.Slot.ByteSize);
+                        persistent = false;
                         break;
                     }
 
+                    if (persistent) bufferResource.Bindings = cache;
                     entry.buffer = bufferResource.Buffer;
                     break;
                 case ShaderBindingKind.Texture:
@@ -514,6 +522,8 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         binding.Slot.Kind == ShaderBindingKind.StorageTexture
                             ? WGPUTextureUsage.StorageBinding
                             : WGPUTextureUsage.TextureBinding);
+                    persistent &= view == texture.SampledView;
+                    if (persistent) texture.Bindings = cache;
                     entry.textureView = view;
                     break;
                 }
@@ -540,6 +550,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                     }
                     WebGPUTextureResource texture = RequireTexture(binding);
                     EnsureSampler(texture);
+                    if (persistent) texture.Bindings = cache;
                     entry.sampler = texture.Sampler;
                     break;
                 }
@@ -550,6 +561,16 @@ internal sealed unsafe partial class WebGPUCommandTranslator
             entries[i] = entry;
         }
 
+        // A nested upload can change resource lifetimes during resolution.
+        // Keep the original submission-scoped ownership in that case.
+        int slot = 0;
+        uint signature = 0;
+        var span = new ReadOnlySpan<WGPUBindGroupEntry>(entries, bindings.Length);
+        if (persistent && cache!.Epoch == epoch)
+        {
+            nint cached = cache.Lookup(groupLayout, span, out slot, out signature);
+            if (cached != 0) return cached;
+        }
         WGPUBindGroupDescriptor descriptor = new()
         {
             layout = groupLayout,
@@ -559,6 +580,10 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         nint bindGroup = WebGPUNative.wgpuDeviceCreateBindGroup(_device.NativeDevice, &descriptor);
         if (bindGroup == 0)
             throw new InvalidOperationException($"wgpuDeviceCreateBindGroup returned null for @group({group.Group}).");
+        if (persistent && cache!.Epoch == epoch)
+            cache.Store(slot, signature, groupLayout, span, bindGroup);
+        else
+            _transientBindGroups.Add(bindGroup);
         return bindGroup;
     }
 
