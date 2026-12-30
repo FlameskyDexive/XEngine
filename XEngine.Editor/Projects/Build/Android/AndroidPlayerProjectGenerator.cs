@@ -544,18 +544,20 @@ internal static partial class AndroidPlayerProjectGenerator
               </PropertyGroup>
               <ItemGroup>
                 <AndroidManifest Include="Properties/AndroidManifest.xml" />
-                <AndroidResource Include="Resources/mipmap/ic_launcher.png" />
-                <AndroidResource Include="Resources/values/**" />
+                <!-- The Android SDK may have already included these files in AutoImport.props.
+                     Preserve SDK metadata and still work with EnableDefaultAndroidItems=false. -->
+                <AndroidResource Include="Resources/mipmap/ic_launcher.png" Exclude="@(AndroidResource)" />
+                <AndroidResource Include="Resources/values/**" Exclude="@(AndroidResource)" />
                 {(string.IsNullOrWhiteSpace(options.ShaderPackageDirectory)
                     ? string.Empty
-                    : "<AndroidResource Include=\"Resources/raw/android_vulkan.xshaderpack\" />")}
+                    : "<AndroidResource Include=\"Resources/raw/android_vulkan.xshaderpack\" Exclude=\"@(AndroidResource)\" />")}
                 {(string.IsNullOrWhiteSpace(options.AssetPayloadDirectory)
                     ? string.Empty
-                    : "<AndroidAsset Include=\"Assets/xengine/**\" />")}
+                    : "<AndroidAsset Include=\"Assets/xengine/**\" Exclude=\"@(AndroidAsset)\" />")}
                 {trimDescriptor}
                 <ProguardConfiguration Include="r8/xengine-r8.rules" />
                 {CreateNativeAudioItems(nativeAudioAbis)}
-                {(options.WebGpuLibraryRoot == null ? "" : "<AndroidNativeLibrary Include=\"NativeLibraries/*/libwgpu_native.so\" />")}
+                {(options.WebGpuLibraryRoot == null ? "" : "<AndroidNativeLibrary Include=\"NativeLibraries/*/libwgpu_native.so\" Exclude=\"@(AndroidNativeLibrary)\" />")}
               </ItemGroup>
               {CreateManagedReferences(options.ManagedDependencies)}
               <Import Project="{ToolchainPropsRelativePath}" Condition="Exists('{ToolchainPropsRelativePath}')" />
@@ -2637,7 +2639,7 @@ internal static partial class AndroidPlayerProjectGenerator
         for (int i = 0; i < nativeAudioAbis.Count; i++)
         {
             string path = $"NativeLibraries/{nativeAudioAbis[i]}/libminiaudioex.so";
-            builder.Append("<AndroidNativeLibrary Include=\"").Append(path).AppendLine("\" />");
+            builder.Append("<AndroidNativeLibrary Include=\"").Append(path).AppendLine("\" Exclude=\"@(AndroidNativeLibrary)\" />");
         }
         return builder.ToString().TrimEnd();
     }
