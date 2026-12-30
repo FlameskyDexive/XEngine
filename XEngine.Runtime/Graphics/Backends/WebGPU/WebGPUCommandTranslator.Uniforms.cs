@@ -607,17 +607,6 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         return _whiteTextureFallbackRef.Handle;
     }
 
-    private static string? FindTextureNameForSampler(ShaderBindingSlot[] textures, int samplerSlot)
-    {
-        for (int i = 0; i < textures.Length; i++)
-        {
-            if (textures[i].Slot == samplerSlot)
-                return textures[i].Name;
-        }
-
-        return null;
-    }
-
     private void ReleaseTransientUniforms()
     {
         _uniformPage = 0;

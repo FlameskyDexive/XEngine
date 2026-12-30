@@ -451,7 +451,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         for (int groupIndex = 0; groupIndex < plan.BindGroups.Length; groupIndex++)
         {
             ShaderBindGroupPlan group = plan.BindGroups[groupIndex];
-            nint bindGroup = CreateBindGroup(layout.BindGroupLayouts[groupIndex], group);
+            nint bindGroup = CreateBindGroup(layout.BindGroupLayouts[groupIndex], group, layout.Samplers[groupIndex]);
             if (bindGroup == 0)
                 return false;
             if (computePass != 0)
@@ -471,7 +471,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         return 0;
     }
 
-    private nint CreateBindGroup(nint groupLayout, ShaderBindGroupPlan group)
+    private nint CreateBindGroup(nint groupLayout, ShaderBindGroupPlan group, WebGPUSamplerSource[] samplers)
     {
         ShaderDescriptorBinding[] bindings = group.Bindings;
         var cache = _groupCache;
@@ -531,7 +531,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                 case ShaderBindingKind.Texture:
                 case ShaderBindingKind.StorageTexture:
                 {
-                    WebGPUTextureResource texture = RequireTexture(binding);
+                    WebGPUTextureResource texture = RequireTexture(name);
                     nint view = CreateBindingView(
                         texture,
                         binding.Slot.ResourceShape,
@@ -545,7 +545,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                 }
                 case ShaderBindingKind.Sampler:
                 {
-                    if (WebGPUBindGroupLayouts.NeedsPointSampler(name))
+                    if (samplers[i].Point)
                     {
                         if (_depthPointSampler == 0)
                         {
@@ -564,7 +564,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
                         entry.sampler = _depthPointSampler;
                         break;
                     }
-                    WebGPUTextureResource texture = RequireTexture(binding);
+                    WebGPUTextureResource texture = RequireSamplerTexture(name, in samplers[i]);
                     EnsureSampler(texture);
                     if (persistent) texture.Bindings = cache;
                     entry.sampler = texture.Sampler;
@@ -610,50 +610,21 @@ internal sealed unsafe partial class WebGPUCommandTranslator
         return bindGroup;
     }
 
-    // Shader slot strings are stable across submissions. Slicing every sampler name
-    // while recording every draw allocates a new string for each textured binding.
-    private readonly System.Collections.Generic.Dictionary<(string, int), string> _samplerTextures = new();
-
-    private string PairedTexture(string name, int suffixLength)
+    private WebGPUTextureResource RequireSamplerTexture(string name, in WebGPUSamplerSource pair)
     {
-        if (!_samplerTextures.TryGetValue((name, suffixLength), out string? texture))
-        {
-            texture = name[..^suffixLength];
-            _samplerTextures.Add((name, suffixLength), texture);
-        }
-        return texture;
+        // Try every paired texture before allowing the white fallback.
+        if (pair.Direct != null && TryResolveGpuTexture(pair.Direct, out var direct, allowFallback: false))
+            return direct!;
+        if (pair.Underscore != null && TryResolveGpuTexture(pair.Underscore, out var alt, allowFallback: false))
+            return alt!;
+        if (pair.BySlot != null && TryResolveGpuTexture(pair.BySlot, out var bySlot, allowFallback: false))
+            return bySlot!;
+        return RequireTexture(name);
     }
 
-    private WebGPUTextureResource RequireTexture(ShaderDescriptorBinding binding)
+    private WebGPUTextureResource RequireTexture(string name)
     {
-        string name = binding.Slot.Name;
-        WebGPUTextureResource? resource;
-        if (binding.Slot.Kind == ShaderBindingKind.Sampler)
-        {
-            if (name.EndsWith("Sampler", StringComparison.Ordinal) &&
-                TryResolveGpuTexture(PairedTexture(name, 7), out resource, allowFallback: false))
-            {
-                return resource!;
-            }
-
-            if (name.EndsWith("_sampler", StringComparison.OrdinalIgnoreCase) &&
-                TryResolveGpuTexture(PairedTexture(name, 8), out resource, allowFallback: false))
-            {
-                return resource!;
-            }
-
-            ShaderBindingLayout? layout = (_computeShader ?? _currentShader)?.Bytecode?.BindingLayout;
-            if (layout != null)
-            {
-                string? textureName = FindTextureNameForSampler(layout.Textures, binding.Slot.Slot);
-                if (textureName != null && TryResolveGpuTexture(textureName, out resource, allowFallback: false))
-                    return resource!;
-            }
-        }
-
-        // Lookup of an absent name returns the white texture. Only try the sampler's
-        // own name once we have checked its paired texture and sampler settings.
-        if (TryResolveGpuTexture(name, out resource))
+        if (TryResolveGpuTexture(name, out var resource))
             return resource!;
         throw new InvalidOperationException($"WebGPU bind group missing texture '{name}'.");
     }

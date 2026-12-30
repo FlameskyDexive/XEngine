@@ -399,6 +399,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice
             BindGroupLayouts = bindGroupLayouts,
             PipelineLayout = pipelineLayout,
             Plan = plan,
+            Samplers = WebGPUSamplerSource.Build(bindingLayout.Textures, plan.BindGroups),
         };
         _shaderLayouts.Add(variant.Id, resource);
         return resource;
@@ -502,8 +503,54 @@ internal enum WebGPUBuiltins
     UIFragment = 256,
 }
 
+// Sampler-to-texture resolution is fixed by reflection, while texture
+// resources, their filters and all global overrides stay late-bound.
+internal readonly struct WebGPUSamplerSource
+{
+    internal readonly bool Point;
+    internal readonly string? Direct, Underscore, BySlot;
+
+    internal WebGPUSamplerSource(in ShaderBindingSlot sampler, ShaderBindingSlot[] textures)
+    {
+        string name = sampler.Name;
+        Point = WebGPUBindGroupLayouts.NeedsPointSampler(name);
+        if (Point) return;
+        if (name.EndsWith("Sampler", StringComparison.Ordinal))
+            Direct = name[..^7];
+        if (name.EndsWith("_sampler", StringComparison.OrdinalIgnoreCase))
+            Underscore = name[..^8];
+        foreach (ref readonly var texture in textures.AsSpan())
+        {
+            if (texture.Slot != sampler.Slot) continue;
+            if (texture.Name != Direct && texture.Name != Underscore)
+                BySlot = texture.Name;
+            break;
+        }
+    }
+
+    internal static WebGPUSamplerSource[][] Build(ShaderBindingSlot[] textures, ShaderBindGroupPlan[] groups)
+    {
+        var result = new WebGPUSamplerSource[groups.Length][];
+        for (int g = 0; g < groups.Length; g++)
+        {
+            var bindings = groups[g].Bindings;
+            var sources = Array.Empty<WebGPUSamplerSource>();
+            for (int i = 0; i < bindings.Length; i++)
+            {
+                ref readonly var binding = ref bindings[i];
+                if (binding.Slot.Kind != ShaderBindingKind.Sampler) continue;
+                if (sources.Length == 0) sources = new WebGPUSamplerSource[bindings.Length];
+                sources[i] = new WebGPUSamplerSource(binding.Slot, textures);
+            }
+            result[g] = sources;
+        }
+        return result;
+    }
+}
+
 internal sealed class WebGPUShaderLayoutResource
 {
+    public WebGPUSamplerSource[][] Samplers = [];
     public readonly WebGPUBuiltins Builtins;
     public readonly ShaderBindingSlot[] MaterialBuffers;
 

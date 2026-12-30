@@ -57,6 +57,41 @@ static void CheckUniformLayout()
 }
 
 CheckUniformLayout();
+
+var sampledLayout = new ShaderBindingLayout {
+    Textures = [
+        new(ShaderBindingKind.Texture, 0, "_Tint"),
+        new(ShaderBindingKind.Texture, 1, "_Other"),
+        new(ShaderBindingKind.Texture, 2, "_Third"),
+    ],
+    Samplers = [
+        new(ShaderBindingKind.Sampler, 0, "_TintSampler"),
+        new(ShaderBindingKind.Sampler, 1, "_Tint_Sampler"),
+        new(ShaderBindingKind.Sampler, 2, "_Other_saMplEr"),
+        new(ShaderBindingKind.Sampler, 3, "_CameraDepthSampler"),
+        new(ShaderBindingKind.Sampler, 4, "Linear"),
+    ],
+};
+var groups = ShaderDescriptorLayoutPlan.Create(sampledLayout).BindGroups;
+var lookup = WebGPUSamplerSource.Build(sampledLayout.Textures, groups);
+Check(groups.Length == 1 && lookup.Length == 1 && lookup[0].Length == 8, "Bad sampler group");
+int inspected = 0;
+for (int i = 0; i < groups[0].Bindings.Length; ++i)
+{
+    var slot = groups[0].Bindings[i].Slot;
+    if (slot.Kind != ShaderBindingKind.Sampler) continue;
+    var source = lookup[0][i];
+    Check(slot.Slot switch {
+        0 => source.Direct == "_Tint" && source.BySlot == null,
+        1 => source.Direct == "_Tint_" && source.Underscore == "_Tint" && source.BySlot == "_Other",
+        2 => source.Direct == null && source.Underscore == "_Other" && source.BySlot == "_Third",
+        3 => source.Point,
+        4 => !source.Point && source.Direct == null && source.Underscore == null && source.BySlot == null,
+        _ => false,
+    }, slot.Name);
+    inspected++;
+}
+Check(inspected == sampledLayout.Samplers.Length, "Missing reflected sampler");
 GraphicsBackendSelection.Preferred = GraphicsBackend.WebGPU;
 Graphics.Initialize(debug: true);
 try
