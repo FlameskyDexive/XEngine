@@ -46,6 +46,8 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     {
         /// <summary>Two 16-bit indices per uint, low half first. The count and offsets remain in indices.</summary>
         public bool PackedIndices { get; init; }
+        /// <summary>One or more expanded index buffers per view. Zero detects the device budget.</summary>
+        public int ExpansionBuffers { get; init; }
     }
 
     private readonly Storage _storage;
@@ -59,11 +61,58 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     private readonly GraphicsBuffer _emptyStream;
     private readonly PropertyState _properties = new();
     private readonly RHI.Shaders.ShaderVariant? _expand;
-    private GraphicsVertexArray? _vao;
-    private GraphicsBuffer? _indices;
+    // Keep the compact descriptors for every partition. Beyond the cache
+    // limit, re-expand only when a different partition overwrote this slot.
+    // The vertex array follows its buffer through growth, even when several
+    // previously published partitions refer to the same slot.
+    private sealed class IndexSlot
+    {
+        public int Capacity;
+        public GraphicsBuffer? Buffer;
+        public GraphicsVertexArray? Array;
+        public VirtualGeometryBatch? Contents;
+
+        public void Reserve(int indices, VirtualGeometryBatch batch)
+        {
+            if (Capacity >= indices) return;
+            int capacity = Grow(indices, MaxIndices);
+            var buffer = batch._textureExpansion?.CreateIndexBuffer(capacity) ?? CreateExpansionBuffer(capacity);
+            GraphicsVertexArray array;
+            try
+            {
+                array = Graphics.CreateVertexArray(new VertexFormat([new VertexFormat.Element(
+                    VertexFormat.VertexSemantic.Position, VertexFormat.VertexType.Float, 3)]), batch._emptyStream, buffer);
+            }
+            catch
+            {
+                Graphics.DeferDispose(buffer);
+                throw;
+            }
+            if (Array != null) Graphics.DeferDispose(Array);
+            if (Buffer != null) Graphics.DeferDispose(Buffer);
+            VirtualGeometrySystem.TrackPageBytes(4L * (capacity - Capacity));
+            Capacity = capacity;
+            Buffer = buffer;
+            Array = array;
+            Contents = null;
+        }
+
+        public void Retire()
+        {
+            if (Array != null) Graphics.DeferDispose(Array);
+            if (Buffer != null) Graphics.DeferDispose(Buffer);
+            VirtualGeometrySystem.TrackPageBytes(-4L * Capacity);
+        }
+    }
+
+    private readonly IndexSlot _slot;
+    private readonly int _remainingSlots;
+    private readonly bool _ownsSlot;
+    private GraphicsVertexArray? _vao => _slot.Array;
+    private GraphicsBuffer? _indices => _slot.Buffer;
     private GraphicsBuffer? _sections;
     private GraphicsBuffer? _clusters;
-    private int _sectionCapacity, _clusterCapacity, _indexCapacity;
+    private int _sectionCapacity, _clusterCapacity;
     private Section[] _sectionTable = [];
     private Cluster[] _clusterTable = [];
     // The worker only fills these lists. A large view can need more than one
@@ -129,7 +178,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         : this(owner, worldBounds, default, storage, materials, rays) { }
 
     private VirtualGeometryBatch(GameObject owner, in AABB worldBounds, Storage storage, TextureStorage? textures,
-        Material[] materials, VirtualGeometryRayInstance[] rays, Cut? partition = null)
+        Material[] materials, VirtualGeometryRayInstance[] rays, Cut? partition = null, VirtualGeometryBatch? parent = null)
     {
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentNullException.ThrowIfNull(materials);
@@ -141,6 +190,14 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             throw new NotSupportedException("An indexed storage-buffer graphics backend is required.");
         _storage = storage;
         _textures = textures;
+        // Texture-backed index updates are issued by the CPU. They need
+        // separate storage until submitted, independently of compute slots.
+        int slots = parent != null ? parent._remainingSlots : textures != null ? int.MaxValue :
+            storage.ExpansionBuffers > 0 ? storage.ExpansionBuffers :
+            WorldRenderBudget.ExpansionLimit(WorldDeviceProfile.Detect());
+        _ownsSlot = slots > 0;
+        _remainingSlots = Math.Max(0, slots - 1);
+        _slot = _ownsSlot ? new IndexSlot() : parent!._slot;
         _writing = _first = partition ?? new Cut(materials.Length);
         _owner = owner;
         _bounds = worldBounds;
@@ -225,6 +282,18 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         var part = this;
         for (var cut = _first; ; cut = cut.Next!)
         {
+            // Reserve the shared tail once. A short leading range should
+            // not cause several reallocations during a single publication.
+            if (part._ownsSlot && part._remainingSlots == 0 && cut != _writing)
+            {
+                int maximum = cut.Indices;
+                for (var scan = cut; scan != _writing; )
+                {
+                    scan = scan.Next!;
+                    maximum = Math.Max(maximum, scan.Indices);
+                }
+                part._slot.Reserve(maximum, part);
+            }
             part.PublishPart(cut);
             VisibleClusters += part.PublishedClusters;
             VisibleTriangles += part.PublishedIndices / 3;
@@ -234,7 +303,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             {
                 var materials = new Material[_draws.Length];
                 for (int i = 0; i < materials.Length; i++) materials[i] = _draws[i].GetMaterial();
-                part._next = new VirtualGeometryBatch(_owner, _bounds, _storage, _textures, materials, [], cut.Next);
+                part._next = new VirtualGeometryBatch(_owner, _bounds, _storage, _textures, materials, [], cut.Next, part);
             }
             part = part._next;
         }
@@ -265,17 +334,8 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             if (_textureExpansion == null)
                 _clusters = Graphics.CreateBuffer(BufferType.StructuredBuffer, _clusterTable, dynamic: true);
         }
-        if (_indexCapacity < cut.Indices)
-        {
-            if (_vao != null) Graphics.DeferDispose(_vao);
-            if (_indices != null) Graphics.DeferDispose(_indices);
-            _indexCapacity = Grow(cut.Indices, MaxIndices);
-            _indices = _textureExpansion?.CreateIndexBuffer(_indexCapacity)
-                ?? CreateExpansionBuffer(_indexCapacity);
-            _vao = Graphics.CreateVertexArray(new VertexFormat([new VertexFormat.Element(
-                VertexFormat.VertexSemantic.Position, VertexFormat.VertexType.Float, 3)]), _emptyStream, _indices);
-        }
-        long bytes = 4L * _indexCapacity + 16L * (_textureExpansion != null ? 65536 : _sectionCapacity + _clusterCapacity + 1);
+        _slot.Reserve(cut.Indices, this);
+        long bytes = 16L * (_textureExpansion != null ? 65536 : _sectionCapacity + _clusterCapacity + 1);
         VirtualGeometrySystem.TrackPageBytes(bytes - _resident);
         _resident = bytes;
 
@@ -330,7 +390,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
 
     internal void Expand(CommandBuffer cmd)
     {
-        if (!_dirty) return;
+        if (PublishedIndices == 0 || (!_dirty && (_textureExpansion != null || _slot.Contents == this))) return;
         if (_textureExpansion != null)
         {
             _textureExpansion.Publish(cmd, this);
@@ -338,16 +398,21 @@ public sealed partial class VirtualGeometryBatch : IDisposable
             return;
         }
         var grid = ExpansionGrid(PublishedWorkgroups);
-        _clusterTable[0] = new Cluster((uint)PublishedWorkgroups, grid.X, _storage.PackedIndices ? 1u : 0u, 0);
-        cmd.UpdateBuffer<Section>(_sections!, _sectionTable.AsSpan(0, PublishedSections));
-        cmd.UpdateBuffer<Cluster>(_clusters!, _clusterTable.AsSpan(0, PublishedWorkgroups + 1));
+        if (_dirty)
+        {
+            _clusterTable[0] = new Cluster((uint)PublishedWorkgroups, grid.X, _storage.PackedIndices ? 1u : 0u, 0);
+            cmd.UpdateBuffer<Section>(_sections!, _sectionTable.AsSpan(0, PublishedSections));
+            cmd.UpdateBuffer<Cluster>(_clusters!, _clusterTable.AsSpan(0, PublishedWorkgroups + 1));
+        }
+        if (_slot.Contents != null) cmd.ResourceBarrier(GpuBarrierKind.VertexToCompute, _indices!);
         cmd.SetComputeShader(_expand!);
         cmd.SetBuffer("_PageIndices", _storage.Indices);
         cmd.SetBuffer("_ExpandedIndices", _indices!);
         cmd.SetBuffer("_PageClusters", _clusters!);
         cmd.DispatchCompute(grid.X, grid.Y, 1);
         cmd.ResourceBarrier(GpuBarrierKind.ComputeToVertex, _indices!);
-        RenderStats.RecordVirtualGeometryPages(PublishedClusters, 16L * (PublishedSections + PublishedWorkgroups + 1));
+        RenderStats.RecordVirtualGeometryPages(PublishedClusters, _dirty ? 16L * (PublishedSections + PublishedWorkgroups + 1) : 0L);
+        _slot.Contents = this;
         _dirty = false;
     }
 
@@ -459,8 +524,7 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         _disposed = true;
         if (_rays.Length != 0) _owner.Scene?.BumpStructureVersion();
         _next?.Dispose();
-        if (_vao != null) Graphics.DeferDispose(_vao);
-        if (_indices != null) Graphics.DeferDispose(_indices);
+        if (_ownsSlot) _slot.Retire();
         if (_sections != null) Graphics.DeferDispose(_sections);
         if (_clusters != null) Graphics.DeferDispose(_clusters);
         _textureExpansion?.Retire();

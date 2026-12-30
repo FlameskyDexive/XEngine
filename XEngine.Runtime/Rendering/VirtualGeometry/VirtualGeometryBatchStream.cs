@@ -20,6 +20,7 @@ namespace XEngine.Runtime.Rendering.VirtualGeometry;
 public sealed class VirtualGeometryBatchStream : IDisposable
 {
     private readonly record struct Range(int First, int Count);
+    private readonly int _expansionBuffers;
 
     private sealed class Arena(int start, int count)
     {
@@ -122,6 +123,7 @@ public sealed class VirtualGeometryBatchStream : IDisposable
     public VirtualGeometryBatchStream(VirtualGeometryBatchData data, in WorldRenderBudget budget,
         bool textureStorage = false)
     {
+        _expansionBuffers = budget.ExpansionBuffers;
         _groups = data.Groups;
         _archive = data.Archive;
         _pending = new Demand[_groups.Length];
@@ -195,7 +197,7 @@ public sealed class VirtualGeometryBatchStream : IDisposable
 
     public VirtualGeometryBatch.Storage Bind(GraphicsBuffer instances, GraphicsBuffer surfaces)
         => new(_vertexBuffer ?? throw new InvalidOperationException("Using texture storage"), _indexBuffer!,
-            instances, surfaces, _indexCapacity) { PackedIndices = _packed };
+            instances, surfaces, _indexCapacity) { PackedIndices = _packed, ExpansionBuffers = _expansionBuffers };
 
     public VirtualGeometryBatch.TextureStorage Bind(Texture2D instances, Texture2D surfaces)
         => new(_vertexTexture ?? throw new InvalidOperationException("Using buffer storage"), _sourceIndices!,

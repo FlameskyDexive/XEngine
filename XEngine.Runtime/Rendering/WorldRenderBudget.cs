@@ -59,6 +59,21 @@ public readonly record struct WorldRenderBudget(
     /// CPU page cache. A browser may have a much smaller WASM heap than GPU memory.</summary>
     public long GpuTextureBytes { get; init; }
 
+    /// <summary>Per-view cache for expanded draw indices. Each buffer grows
+    /// on demand up to 128 MiB. Excess partitions recompute into the last one.
+    /// Zero on a custom budget lets the batch detect the hardware profile.</summary>
+    public int ExpansionBuffers { get; init; }
+
+    internal static int ExpansionLimit(in WorldDeviceProfile device)
+    {
+        long local = device.LocalMemoryBytes, system = device.SystemMemoryBytes;
+        long available = local > 0 && system > 0 ? Math.Min(local, system) : Math.Max(local, system);
+        if (available <= 0) return device.IsHandheld ? 1 : 4;
+        // Up to 1/16 of declared memory per camera. Main and reflected
+        // views may all be live. Small devices still need one scratch slot.
+        return (int)Math.Clamp(available / (2048L * MiB), 1, device.IsHandheld ? 3 : 8);
+    }
+
     // Mobile compute batches keep a GPU copy after upload. Leave room for
     // at least one maximum-size page in the read cache and transfer only
     // its surplus to the fixed buffers. GeometryBytes stays the nominal
@@ -129,6 +144,7 @@ public readonly record struct WorldRenderBudget(
             1f - scaleSteps * .125f, mobile ? 1f + pressure * .25f : 1f, pressure)
         {
             PreferMappedGeometry = mapped,
+            ExpansionBuffers = ExpansionLimit(in device),
             GpuTextureBytes = Math.Max(16L, imagesMiB) * MiB,
             GeometryPixelError = mobile ? (limited ? 2.75f : 1.5f) * (1f + pressure * .25f) : 1f,
             GeometrySliceMilliseconds = (mobile ? 2.25 : 3.25) - .2 * pressure

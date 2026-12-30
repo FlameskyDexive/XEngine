@@ -145,6 +145,8 @@ public enum GpuBarrierKind : byte
     AccelStructBuildToTrace,
     /// <summary>Compute shader geometry write (e.g. GPU skinning) followed by acceleration structure build/refit.</summary>
     ComputeToAccelStructBuild,
+    /// <summary>Reuse an index or vertex-shader storage buffer as a compute output.</summary>
+    VertexToCompute,
 }
 
 public struct RasterizerState

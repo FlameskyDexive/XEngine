@@ -4509,7 +4509,15 @@ internal sealed unsafe class VulkanCommandTranslator
                 return;
             case GpuBarrierKind.ComputeToVertex:
                 dst = PipelineStageFlags.VertexInputBit | PipelineStageFlags.VertexShaderBit;
-                dstAccess = AccessFlags.VertexAttributeReadBit | AccessFlags.ShaderReadBit;
+                dstAccess = AccessFlags.VertexAttributeReadBit | AccessFlags.IndexReadBit | AccessFlags.ShaderReadBit;
+                return;
+            case GpuBarrierKind.VertexToCompute:
+                // An inspection shader can read expanded indices directly.
+                // Two expansions can also run back to back without a draw.
+                src |= PipelineStageFlags.VertexInputBit | PipelineStageFlags.VertexShaderBit;
+                srcAccess |= AccessFlags.IndexReadBit | AccessFlags.ShaderReadBit;
+                dst = PipelineStageFlags.ComputeShaderBit;
+                dstAccess = AccessFlags.ShaderWriteBit;
                 return;
             case GpuBarrierKind.ComputeToIndirect:
                 dst = PipelineStageFlags.DrawIndirectBit;

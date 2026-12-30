@@ -26,6 +26,11 @@ var desktop = new WorldDeviceProfile(false, false, true, true, 16384, 16384 * Mi
 var browser = desktop with { IsBrowser = true, LocalMemoryBytes = 0, SystemMemoryBytes = 0 };
 var phone = browser with { IsHandheld = true, MaxTextureSize = 8192, SystemMemoryBytes = 6144 * MiB };
 var limited = phone with { SystemMemoryBytes = 1024 * MiB, MaxTextureSize = 4096, SupportsCompute = false };
+Check(WorldRenderBudget.Resolve(desktop).ExpansionBuffers == 8, "Desktop expansion cache");
+Check(WorldRenderBudget.Resolve(browser).ExpansionBuffers == 4, "Unknown browser expansion cache");
+Check(WorldRenderBudget.Resolve(phone).ExpansionBuffers == 3, "Handheld expansion cache");
+Check(WorldRenderBudget.Resolve(phone with { LocalMemoryBytes = 1L << 30 }).ExpansionBuffers == 1, "GPU-limited cache");
+Check(WorldRenderBudget.Resolve(limited).ExpansionBuffers == 1, "Minimum expansion storage");
 foreach (var profile in new[] { desktop, browser, browser with { SystemMemoryBytes = 2048 * MiB } })
 {
     var governor = new WorldRenderGovernor(profile);

@@ -2922,6 +2922,7 @@ internal sealed unsafe class D3D12CommandTranslator
 
         switch (kind)
         {
+            case GpuBarrierKind.VertexToCompute:
             case GpuBarrierKind.ComputeToCompute:
                 TransitionBuffer(list, buffer, ResourceStates.UnorderedAccess);
                 list.ResourceBarrierUnorderedAccessView(buffer.Resource);

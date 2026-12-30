@@ -191,6 +191,21 @@ indices. The selector continues to address individual indices, even on odd
 boundaries. The texture-backed fallback expands on the CPU. All paths use
 the same model data and the same refinement graph.
 
+The GPU also needs working space for the expanded draw indices. Each
+`VirtualGeometryBatch` retains up to `WorldRenderBudget.ExpansionBuffers`
+buffers per view, growing each as needed up to 128 MiB. The default is based
+on the smaller known GPU or system memory capacity, with at most eight slots
+on desktop and three on handheld. With neither capacity available it uses
+four on desktop or one on handheld. Remaining partitions reuse the last
+slot and re-run the expansion kernel when another partition has overwritten
+it. They retain their own section tables. Repeated passes can cost extra
+dispatches. The texture-backed CPU path retains independent updates.
+
+To check cache replacement, run
+`dotnet run --file Tools/validate_expansion_budget.cs -- WebGPU` or replace
+`WebGPU` with `Vulkan`. The test forces three partitions, changes the cache
+size and compares expanded indices after out-of-order draws and growth.
+
 For each visible instance construct a `VirtualGeometryProjection` using its
 transform, world-space camera position, the near plane and the target pixel
 error. For perspective views use `2 * tan(verticalFovRadians / 2) / renderHeight`
