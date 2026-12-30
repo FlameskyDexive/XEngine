@@ -248,6 +248,39 @@ public sealed class WorldTextureAtlas : IDisposable
         _lastBudget = -1;
     }
 
+    /// <summary>Predict the visible material sets for a bounded sequence of views.
+    /// Returns false without changing the prediction when the combined working
+    /// set would exceed this camera's remaining budget. A caller can fall back
+    /// to its normal two-view window. This is a hint, never a pin or a read.
+    /// Actual requests retain priority and Advance still enforces all limits.</summary>
+    public bool TryPrefetchSequence(WorldRenderGovernor governor, ReadOnlySpan<ViewPlan> views)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(governor);
+        if (_archive == null || views.IsEmpty) return false;
+        foreach (var view in views)
+            if (view?.Owner != this) throw new ArgumentException("Wrong atlas", nameof(views));
+
+        var budget = governor.Current;
+        int limit = governor.Device.MaxTextureSize;
+        long available = budget.GpuTextureBytes - governor.DetailTextureBytes;
+        if (_governor == governor) available += ResidentBytes;
+        var plan = new ViewPlan(this);
+        for (int i = 0; i < Count; i++)
+        {
+            var set = _sets[i];
+            if (set.Footprint == 0) continue;
+            float pixels = 0;
+            foreach (var view in views) pixels = Math.Max(pixels, view.Coverage[i]);
+            if (pixels <= set.PreviewSize * budget.PixelErrorScale) continue;
+            if (set.Width > limit || set.Height > limit || set.Footprint > available) return false;
+            available -= set.Footprint;
+            plan.Coverage[i] = pixels;
+        }
+        Prefetch(plan);
+        return true;
+    }
+
     public void ClearPrefetch()
     {
         Array.Clear(_prediction);

@@ -129,9 +129,21 @@ try
         Check(atlas[1, 0].Width == low && gov.Pages.Stats.CompletedReads == atlas.PageCount / 2,
             "Fetched an unrelated atlas");
         Check(gov.DetailTextureBytes == atlas.ResidentBytes && gov.DetailTextureBytes > 0, "Missing GPU reservation");
+        atlas.BeginSelection();
+        atlas.Request(0, 1400);
+        var firstView = atlas.RecordView();
+        atlas.BeginSelection();
+        atlas.Request(1, 1600);
+        var secondView = atlas.RecordView();
         // Simulate a second atlas holding the rest of the camera's pool.
         long reserved = gov.Current.GpuTextureBytes - atlas.ResidentBytes;
         Check(gov.ClaimAtlas(reserved), "Could not reserve test budget");
+        Check(atlas.TryPrefetchSequence(gov, [firstView, firstView]), "Shared set counted twice");
+        Check(!atlas.TryPrefetchSequence(gov, [firstView, secondView]), "Oversized sequence admitted");
+        Select(40);
+        Step();
+        Check(atlas.PendingSets == 0 && atlas.ResidentSets == 1, "Failed sequence replaced a valid forecast");
+        atlas.ClearPrefetch();
         void SelectBoth(int a, int b)
         {
             atlas.BeginSelection();
@@ -159,6 +171,14 @@ try
         Select(30);
         for (int i = 0; i < 20; i++) Step();
         Check(atlas.ResidentSets == 0 && gov.DetailTextureBytes == 0 && atlas[0, 0].Width == low, "Unreleased detail");
+        Check(atlas.TryPrefetchSequence(gov, [firstView, secondView]), "Available sequence was rejected");
+        Step();
+        Check(atlas.MissingSets == 0 && atlas.PendingSets == 2, "Prediction became a foreground request");
+        for (int i = 0; i < 1000 && atlas.PendingSets != 0; i++) { Step(); Thread.Sleep(2); }
+        Check(atlas.ResidentSets == 2 && atlas.PendingSets == 0, "Sequence did not converge");
+        atlas.ClearPrefetch();
+        for (int i = 0; i < 20; i++) Step();
+        Check(atlas.ResidentSets == 0 && gov.DetailTextureBytes == 0, "Sequence leaked its reservations");
         Console.WriteLine($"PASS {args[0]} {frame} frames, paired channels, sRGB, transparent RGB, orientation, strip quota, " +
             $"read {gov.Pages.Stats.TransferredBytes} bytes, pool returned to zero");
     }
