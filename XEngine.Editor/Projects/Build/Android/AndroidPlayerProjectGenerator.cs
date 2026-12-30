@@ -957,8 +957,11 @@ internal static partial class AndroidPlayerProjectGenerator
                     _framePosted = false;
                     if (!_resumed || _nativeWindow == nint.Zero)
                         return;
-                    _host?.Tick(frameTimeNanos);
+                    // Request the next vsync while the current callback is still on time.
+                    // Rendering and surface presentation can outlast this display interval.
+                    // Pause and SurfaceDestroyed cancel the pending callback via StopFrames.
                     ScheduleFrame();
+                    _host?.Tick(frameTimeNanos);
                 }
 
                 private void ScheduleFrame()

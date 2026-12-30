@@ -552,6 +552,7 @@ public class AndroidBuildPipeline : BuildPipeline
         // were only resized by the downgrader (RGBA32 fallback) still carried the source hash.
         texturePlan.ReconcileResizedFallbackEntries();
 
+        BuildBinaryAssetVariants.Merge(project, context.Profile, assets.AllAssets, texturePlan.PayloadOverrides, progress);
         bool compressMeshes = context.CompressMeshVertexData;
         int assetCount = options.PackagingMode switch
         {
