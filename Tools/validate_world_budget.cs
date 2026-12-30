@@ -62,6 +62,14 @@ Sample(g, 26, 1200, 720);
 Check(g.Current.RenderScale == .75f, "Dropped below the handheld resolution floor");
 g.Observe(20, 512);
 Check(g.Current.RenderScale == 1, "Window resize left the short side below the floor");
+var heldPages = g.Pages;
+Check(g.ClaimAtlas(1024), "Atlas reservation failed");
+g.AutomaticFrameSampling = false;
+g.ResetPressure();
+Check(g.Current.Pressure == 0 && g.Current.RenderScale == 1 && !g.AutomaticFrameSampling &&
+    ReferenceEquals(heldPages, g.Pages) && g.DetailTextureBytes == 1024, "A pressure reset discarded the working set");
+g.ReleaseAtlas(1024);
+g.ReleasePages();
 var frozen = new WorldRenderGovernor(phone) { AutomaticFrameSampling = false };
 for (int i = 0; i < 500; i++) frozen.BeginFrame(i, 40, 1080);
 Check(frozen.Current.Pressure == 0, "Offline capture caused a quality drop");

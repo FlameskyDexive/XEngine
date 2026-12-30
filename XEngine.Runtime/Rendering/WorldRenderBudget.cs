@@ -170,6 +170,16 @@ public sealed class WorldRenderGovernor
         Current = WorldRenderBudget.Resolve(in device);
     }
 
+    /// <summary>Restore the device's starting quality and restart frame sampling
+    /// after a manual mode change. Preserves the page cache, in-flight transfers,
+    /// and texture claims. Does not change AutomaticFrameSampling.</summary>
+    public void ResetPressure()
+    {
+        _warmup = _elapsed = 0;
+        _count = _slow = _stable = _pressure = _hold = _shortSide = 0;
+        Current = WorldRenderBudget.Resolve(Device);
+    }
+
     internal void BeginFrame(long frame, double milliseconds, int shortSide)
     {
         if (frame == _lastFrame) return;
