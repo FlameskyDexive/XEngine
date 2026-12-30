@@ -540,7 +540,7 @@ public class GameCanvas : MonoBehaviour
         _scaleFactor = ComputeScaleFactor();
 
         Rect rootRect = ComputeRootRect();
-        _rootRect = rootRect; // the canvas has no RectTransform; children lay out against this directly
+        _rootRect = rootRect; // Direct children use this even when the canvas carries a RectTransform.
 
         bool needsLayout = rootRectChanged
             || !_hasLaidOut
@@ -687,7 +687,9 @@ public class GameCanvas : MonoBehaviour
             if (!root.IsChildOf(GameObject)) continue;
             if (root.GetComponent<GameCanvas>() is { } nested && !ReferenceEquals(nested, this)) continue;
 
-            Rect parentRect = root.Parent?.RectTransform?.ComputedRect ?? rootRect;
+            // Full layout skips the canvas object's own RectTransform, so its cache may be empty or stale.
+            GameObject? parent = root.Parent;
+            Rect parentRect = ReferenceEquals(parent, GameObject) ? rootRect : parent?.RectTransform?.ComputedRect ?? rootRect;
             Rect layoutRootRect = BuildLayoutChild(root, parentRect, parentArrangesChildren: false);
             BuildLayoutRecursive(root, layoutRootRect);
         }
