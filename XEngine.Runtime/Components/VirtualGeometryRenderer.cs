@@ -21,14 +21,18 @@ namespace XEngine.Runtime;
 /// </summary>
 /// <remarks>
 /// The feature is generated at import when the mesh importer's "Virtual Geometry" settings
-/// are enabled; this renderer resolves the derived sub-asset
-/// <c>{meshName}_virtualGeometry</c> automatically. Falls back to nothing (invisible) while
-/// the feature streams in.
+/// are enabled. Model prefabs reference the baked feature directly. For a standalone
+/// mesh this renderer derives the <c>{meshName}_virtualGeometry</c> sub-asset.
 /// </remarks>
 [AddComponentMenu("Rendering/Virtual Geometry Renderer")]
 [ComponentIcon("\uf1b2")] // Cube
 public class VirtualGeometryRenderer : MonoBehaviour
 {
+    /// <summary>Direct feature binding used by imported models. Takes precedence over Mesh.
+    /// The serialized reference also keeps the feature in player dependency manifests.</summary>
+    public AssetRef<VirtualGeometryData> Geometry;
+
+    /// <summary>Standalone mesh fallback when no explicit feature has been assigned.</summary>
     public AssetRef<Mesh> Mesh;
 
     /// <summary>Materials array, one per submesh (index 0 fallback like MeshRenderer).</summary>
@@ -169,8 +173,22 @@ public class VirtualGeometryRenderer : MonoBehaviour
             _data = _runtimeData;
             return true;
         }
+        if (!Geometry.IsExplicitNull)
+        {
+            // A model's mesh and geometry are siblings. Avoid loading the source mesh,
+            // especially when several instances share one large baked hierarchy.
+            var baked = Geometry.Res;
+            if (!ReferenceEquals(_data, baked))
+            {
+                ReleaseGpuResources();
+                _data = baked;
+                _meshGuid = Guid.Empty;
+            }
+            return _data is { IsDisposed: false, Levels.Length: > 0, Clusters.Length: > 0 };
+        }
+
         var mesh = Mesh.Res;
-        if (mesh == null) return false;
+        if (mesh == null || Mesh.AssetID == Guid.Empty) return false;
 
         Guid meshGuid = Mesh.AssetID;
         if (meshGuid != _meshGuid)
