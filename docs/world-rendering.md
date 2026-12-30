@@ -123,6 +123,16 @@ groups across meshlets and protects borders at material splits. The optional
 resident error controls the coarsest fallback in model space. Use the same
 hierarchy for every device. Page sizes and working sets can vary independently.
 
+The host compiler checks the directed edge balance between the two patches
+before accepting a simplification. It can constrain the affected vertices
+and retry locally. If the patch still fails, its original clusters can join
+a different neighbourhood on a later pass. Retired neighbours keep their
+contacts pinned. A stalled pass narrows the partition and eventually keeps
+the last valid representation. Material contacts are protected even on
+split 16-bit ranges. The displayed depth counts actual refinements and
+excludes repartition attempts. Rebuild the host tool and recook existing
+XVBATCH2 files to obtain these protections. The on-disk format is unchanged.
+
 Build the offline helper once on a little-endian host with CMake and a C++17
 compiler. CMake fetches the pinned meshoptimizer archive. For offline builds
 pass `-DFETCHCONTENT_SOURCE_DIR_MESHOPTIMIZER=/absolute/path/to/meshoptimizer-1.3`.
@@ -137,6 +147,11 @@ dotnet run --file Tools/validate_cluster_hierarchy.cs -- source.bytes scene.byte
 
 With Visual Studio generators use `out/clusters/Release/xengine-clusters.exe`.
 The verifier compares source coverage and winding and exercises partial residency.
+For each group it reconstructs the patch that all parents replace, welding
+positions across material and UV splits. It subtracts the directed boundary
+of this patch from that of the fine group. Any unmatched edge must stay on
+the same pre-existing open contour. This tests each local replacement once
+without enumerating every possible combination of adjacent cuts.
 To run a self-contained test without an asset, replace the two verifier arguments
 with `--synthetic out/clusters/xengine-clusters`. Append `WebGPU` or `Vulkan`
 to read back every expanded index and compare all original vertex attributes

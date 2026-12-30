@@ -6,6 +6,7 @@
 #include <meshoptimizer.h>
 #define CLUSTERLOD_IMPLEMENTATION
 #include <clusterlod.h>
+#include "Contours.h"
 #include <algorithm>
 #include <array>
 #include <cfloat>
@@ -155,6 +156,135 @@ void protectCorners(Bytes& locked, const std::vector<Triple>& positions,
     }
 }
 
+// All clusterization, partition, bounds and QEM primitives are from the
+// pinned meshoptimizer clusterlod header. Validate before publishing a
+// coarser group so that retries never invalidate neighbouring subgraphs.
+struct Frontier
+{
+    std::vector<unsigned> indices;
+    std::vector<clod::Cluster> tiles;
+    void add(const clodConfig& config, const clodMesh& mesh, const std::vector<unsigned>& src,
+        int child, const clodBounds* bound)
+    {
+        size_t first = tiles.size();
+        clod::clusterize(tiles, indices, config, mesh, src.data(), src.size(), child);
+        for (size_t i = first; i < tiles.size(); ++i)
+        {
+            auto& t = tiles[i];
+            t.bounds = bound ? *bound : clod::boundsCompute(mesh, indices.data() + t.index_offset, t.index_count, 0);
+        }
+    }
+};
+
+void compileRegions(const clodConfig& cfg, const clodMesh& mesh, const std::vector<unsigned>& source,
+    xengine_geometry::Contours& topology, float rootError, std::vector<Region>& nodes, Region& root)
+{
+    Frontier work, next;
+    work.add(cfg, mesh, source, -1, nullptr);
+    Bytes pins(mesh.vertex_count);
+    Bytes frozen(mesh.vertex_count);
+    std::vector<unsigned> fine, coarse;
+    auto phase = cfg;
+    constexpr int MaxPartitions = 36, MaxAttempts = 6;
+    bool finish = false;
+    for (int level = 0; !work.tiles.empty(); ++level)
+    {
+        next.indices.clear();
+        next.tiles.clear();
+        std::vector<unsigned> cuts = work.tiles.size() == 1
+            ? std::vector<unsigned>{0, 1}
+            : clod::partition(work.tiles, phase, mesh, work.indices, topology.point);
+        clod::lockBoundary(pins, work.tiles.data(), cuts.data(), cuts.size() - 1, work.indices,
+            topology.point, mesh.vertex_lock);
+        for (size_t j = 0; j < pins.size(); ++j)
+            if (frozen[topology.point[j]]) pins[j] |= meshopt_SimplifyVertex_Lock;
+
+        for (size_t n = 1; n < cuts.size(); ++n)
+        {
+            unsigned first = cuts[n - 1], last = cuts[n];
+            auto& start = work.tiles[first];
+            auto bounds = clod::boundsMerge(&start.bounds, last - first, sizeof(start));
+            int depth = 0;
+            fine.clear();
+            for (unsigned j = first; j < last; ++j)
+            {
+                const auto& tile = work.tiles[j];
+                if (tile.refined >= 0) depth = std::max(depth, nodes[tile.refined].depth + 1);
+                auto ptr = work.indices.begin() + tile.index_offset;
+                fine.insert(fine.end(), ptr, ptr + tile.index_count);
+            }
+            bool valid = false;
+            bool repartition = false;
+            if (work.tiles.size() > 1 && !finish && level < MaxPartitions)
+            {
+                size_t goal = size_t(fine.size() / 3 * cfg.simplify_ratio) * 3;
+                for (int trial = 0; trial < MaxAttempts; ++trial)
+                {
+                    float error = 0;
+                    clod::simplify(coarse, cfg, mesh, fine, pins, goal, &error);
+                    float worst = std::max(bounds.error * cfg.simplify_error_merge_previous, error);
+                    if (coarse.size() > cfg.simplify_threshold * fine.size() || worst > rootError) break;
+                    repartition = true;
+                    if (topology.accept(fine, coarse, pins))
+                    {
+                        bounds.error = worst;
+                        valid = true;
+                        break;
+                    }
+                }
+            }
+            // A failed patch gets a different neighbourhood at the next
+            // partition. Retain its exact cluster IDs and child references.
+            // No synthetic level or extra triangles are emitted for this step.
+            if (!valid && repartition)
+            {
+                for (unsigned j = first; j < last; ++j)
+                {
+                    auto& tile = work.tiles[j];
+                    auto ptr = work.indices.begin() + tile.index_offset;
+                    auto& copy = next.tiles.emplace_back(tile);
+                    copy.index_offset = next.indices.size();
+                    next.indices.insert(next.indices.end(), ptr, ptr + tile.index_count);
+                }
+                continue;
+            }
+            if (valid)
+            {
+                next.add(cfg, mesh, coarse, int(nodes.size()), &bounds);
+                nodes.push_back({bounds, depth, {}});
+            }
+            else
+            {
+                // A retired neighbour will no longer participate in the
+                // next partition. Keep its contacts fixed at all later levels.
+                for (unsigned id : fine) frozen[topology.point[id]] = 1;
+                root.depth = std::max(root.depth, depth);
+            }
+            Region& dest = valid ? nodes.back() : root;
+            for (unsigned j = first; j < last; ++j)
+            {
+                auto& tile = work.tiles[j];
+                auto ptr = work.indices.data() + tile.index_offset;
+                auto b = clod::boundsCompute(mesh, ptr, tile.index_count, 0);
+                auto& result = dest.tiles.emplace_back();
+                std::copy(b.center, b.center + 3, result.center.begin());
+                result.radius = b.radius;
+                result.count = float(tile.index_count);
+                result.refined = tile.refined;
+                result.indices.assign(ptr, ptr + tile.index_count);
+            }
+        }
+        // A pass that failed to retire or reduce anything must either
+        // change the partition or finish at the last safe frontier.
+        if (next.indices.size() == work.indices.size())
+        {
+            if (phase.partition_size > 2) phase.partition_size /= 2;
+            else finish = true;
+        }
+        std::swap(next, work);
+    }
+}
+
 void bake(unsigned int nv)
 {
     unsigned int ni;
@@ -164,7 +294,7 @@ void bake(unsigned int nv)
     read(&rootError, 1);
     read(&low, 1);
     read(&extent, 1);
-    check(nv <= 65536 && ni >= 3 && ni <= (1u << 25) && ni % 3 == 0);
+    check(nv > 0 && nv <= 65536 && ni >= 3 && ni <= (1u << 25) && ni % 3 == 0);
     check(std::isfinite(rootError) && rootError > 0);
     std::vector<Packed> packed(nv);
     std::vector<uint32_t> indices(ni);
@@ -192,6 +322,7 @@ void bake(unsigned int nv)
         locked[i] = locked[i] ? meshopt_SimplifyVertex_Lock : 0;
     }
 
+    xengine_geometry::Contours topology(packed, indices, locked);
     protectCorners(locked, positions, indices);
     const float weights[] = {0.16f, 0.16f, 0.16f, 0.15f, 0.15f};
     clodMesh mesh = {};
@@ -213,34 +344,11 @@ void bake(unsigned int nv)
     cfg.simplify_error_clamped = false;
     cfg.simplify_fallback_sloppy = false;
     cfg.simplify_error_merge_previous = 1.06f;
-    cfg.optimize_bounds = true;
     std::vector<Region> nodes;
     Region root = {};
     root.bound.error = FLT_MAX;
 
-    // Kept groups are emitted child first. Above the maximum resident error,
-    // retain exactly the frontier at the limit. A discarded tile cannot
-    // suppress its descendants, even for a group with several parents.
-    clodBuild(cfg, mesh, [&](clodGroup group, const clodCluster* clusters, size_t count) {
-        bool terminal = group.simplified.error > rootError;
-        int id = terminal ? -2 : int(nodes.size());
-        if (!terminal) nodes.push_back({group.simplified, group.depth, {}});
-        Region& destination = terminal ? root : nodes.back();
-        destination.depth = std::max(destination.depth, group.depth);
-        for (size_t i = 0; i < count; ++i)
-        {
-            const auto& c = clusters[i];
-            if (c.refined == -2) { check(terminal); continue; }
-            check(c.index_count && c.index_count <= 384 && c.index_count % 3 == 0);
-            auto& t = destination.tiles.emplace_back();
-            std::copy(c.bounds.center, c.bounds.center + 3, t.center.begin());
-            t.radius = c.bounds.radius;
-            t.count = float(c.index_count);
-            t.refined = c.refined;
-            t.indices.assign(c.indices, c.indices + c.index_count);
-        }
-        return id;
-    });
+    compileRegions(cfg, mesh, indices, topology, rootError, nodes, root);
     check(!root.tiles.empty());
     // Terminal frontiers may contain many thousands of triangles. The
     // meshlet bounds routine is limited to a single small meshlet.

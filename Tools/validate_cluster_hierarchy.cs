@@ -65,6 +65,7 @@ Require(dag.HasHierarchy && !source.HasHierarchy, "Wrong input order");
 Require(source.Meshes.Length == dag.Meshes.Length && dag.Payload.Span.SequenceEqual(source.Payload.Span), "Payload");
 Require(MemoryMarshal.AsBytes(source.Vertices.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(dag.Vertices.AsSpan())), "Vertex attributes");
 Require(dag.SourceTriangleCount == source.SourceTriangleCount, "Missing triangles");
+CheckBoundaries(dag);
 int sweeps = 0, mixed = 0, parents = 0, failures = 0, parts = 0;
 long original = 0;
 var addresses = new Dictionary<ulong,int>();
@@ -202,6 +203,101 @@ if (fixture)
 Console.WriteLine($"PASS {parts} parts, {original} source triangles with winding, {sweeps} projections, " +
     $"{mixed} regional cuts, {parents} shared children, {failures} fallback edges.");
 
+// Independent of the compiler, reconstruct exact position connectivity
+// across all material partitions. If each legal substitution preserves its
+// oriented interior edges, partial residency cannot open a new shared seam.
+static void CheckBoundaries(Batch batch)
+{
+    var positions = new Dictionary<ulong, int>();
+    var outline = new Dictionary<ulong, int>();
+    var delta = new Dictionary<ulong, int>();
+    long comparisons = 0, replacements = 0;
+    foreach (var mesh in batch.Meshes)
+    {
+        positions.Clear();
+        outline.Clear();
+        var points = new int[mesh.Parts.Length][];
+        for (int p = 0; p < mesh.Parts.Length; p++)
+        {
+            var part = mesh.Parts[p];
+            var remap = points[p] = new int[part.VertexCount];
+            for (int i = 0; i < remap.Length; i++)
+            {
+                var v = batch.Vertices[part.Levels[0].Vertex + i];
+                ulong key = v.XY | ((ulong)(v.Z & 65535) << 32);
+                ref int compact = ref CollectionsMarshal.GetValueRefOrAddDefault(positions, key, out bool found);
+                if (!found) compact = positions.Count - 1;
+                remap[i] = compact;
+            }
+            foreach (var level in part.Levels)
+                AddPatches(outline, remap, level, -1, 1);
+        }
+
+        // Pre-existing open contours may be shortened. Separate holes may
+        // never be joined and interior points cannot acquire an open edge.
+        int[] parent = new int[positions.Count];
+        Array.Fill(parent, -1);
+        int Root(int a)
+        {
+            if (parent[a] < 0) return -1;
+            while (parent[a] != a) { parent[a] = parent[parent[a]]; a = parent[a]; }
+            return a;
+        }
+        foreach (var (key, balance) in outline)
+        {
+            if (balance == 0) continue;
+            int a = (int)(key >> 32), b = (int)(key & uint.MaxValue);
+            if (parent[a] < 0) parent[a] = a;
+            if (parent[b] < 0) parent[b] = b;
+            parent[Root(a)] = Root(b);
+        }
+        for (int p = 0; p < mesh.Parts.Length; p++)
+        {
+            var levels = mesh.Parts[p].Levels;
+            for (int j = 0; j < levels.Length - 1; j++)
+            {
+                replacements++;
+                delta.Clear();
+                AddPatches(delta, points[p], levels[j], null, 1);
+                foreach (int up in levels[j].Parents)
+                    AddPatches(delta, points[p], levels[up], j, -1);
+                comparisons += delta.Count;
+                foreach (var (key, balance) in delta)
+                {
+                    if (balance == 0) continue;
+                    int a = Root((int)(key >> 32)), b = Root((int)(key & uint.MaxValue));
+                    if (a < 0 || a != b)
+                        throw new InvalidDataException($"New boundary in {mesh.Name}, part {p}, group {j}, edge {key:X16}");
+                }
+            }
+        }
+    }
+    Console.WriteLine($"PASS {replacements} regional replacements, {comparisons} directed edge comparisons");
+
+    void AddPatches(Dictionary<ulong, int> dst, int[] map, Batch.Level level, int? child, int sign)
+    {
+        int offset = level.First;
+        for (int c = 0; c < level.Clusters.Length; c++)
+        {
+            int end = offset + (int)level.Clusters[c].Count;
+            if (!child.HasValue || level.Refines[c] == child.Value)
+                for (int i = offset; i < end; i += 3)
+                {
+                    int a = map[batch.Indices[i]], b = map[batch.Indices[i + 1]], d = map[batch.Indices[i + 2]];
+                    Link(a, b); Link(b, d); Link(d, a);
+                }
+            offset = end;
+        }
+
+        void Link(int a, int b)
+        {
+            if (a == b) return;
+            ulong edge = ((ulong)Math.Min(a, b) << 32) | (uint)Math.Max(a, b);
+            CollectionsMarshal.GetValueRefOrAddDefault(dst, edge, out _) += a < b ? sign : -sign;
+        }
+    }
+}
+
 static byte[] Read(GraphicsBuffer buffer, int bytes) => Graphics.BackendDevice switch
 {
     VulkanGraphicsDevice vk => vk.ReadBuffer(vk.Buffers[buffer.Handle], 0, bytes),
@@ -255,7 +351,7 @@ static void CheckFilter(Batch source)
                     }
                     Require(first == range.FirstIndex + range.IndexCount, "Filtered span included hidden indices");
                 }
-                Require(expected.SequenceEqual(filtered), "Filter changed cluster coverage or order");
+                Require(CollectionsMarshal.AsSpan(expected).SequenceEqual(CollectionsMarshal.AsSpan(filtered)), "Filter changed cluster coverage or order");
             }
         }
     }
