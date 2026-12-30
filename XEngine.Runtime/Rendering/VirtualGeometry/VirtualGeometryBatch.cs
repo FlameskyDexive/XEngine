@@ -61,22 +61,34 @@ public sealed partial class VirtualGeometryBatch : IDisposable
     // The worker only fills these lists. A large view can need more than one
     // 16-bit section table or device binding. Allocate the GPU resources for a
     // new partition later, on the rendering thread, without dropping any runs.
+    private struct RunList
+    {
+        public Range[]? Items;
+        public int Count;
+
+        public void Add(Range range)
+        {
+            if (Items == null || Count == Items.Length)
+                Array.Resize(ref Items, Math.Max(8, 2 * Count));
+            Items[Count++] = range;
+        }
+    }
+
     private sealed class Cut
     {
-        public readonly List<Range>[] Runs;
+        public readonly RunList[] Runs;
         public int Sections, Clusters, Indices;
         public Cut? Next;
 
         public Cut(int pages)
         {
-            Runs = new List<Range>[pages];
-            for (int i = 0; i < pages; i++) Runs[i] = new();
+            Runs = new RunList[pages];
         }
 
         public void Reset()
         {
             Sections = Clusters = Indices = 0;
-            for (int i = 0; i < Runs.Length; i++) Runs[i].Clear();
+            for (int i = 0; i < Runs.Length; i++) Runs[i].Count = 0;
         }
     }
 
@@ -262,8 +274,12 @@ public sealed partial class VirtualGeometryBatch : IDisposable
         {
             BatchDraw draw = _draws[i];
             draw.First = index;
-            foreach (var run in cut.Runs[i])
+            // Keep the inner loop on value arrays. Iterating a generic
+            // collection here crosses the WASM interpreter for each section.
+            ref readonly var runs = ref cut.Runs[i];
+            for (int j = 0; j < runs.Count; j++)
             {
+                ref readonly var run = ref runs.Items![j];
                 _sectionTable[section] = run.Entry;
                 for (int start = 0; start < run.Count; start += ClusterIndices)
                 {

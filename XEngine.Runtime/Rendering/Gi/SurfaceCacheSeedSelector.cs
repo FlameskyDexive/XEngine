@@ -2,7 +2,6 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
-using System.Collections.Generic;
 
 using XEngine.Vector;
 
@@ -15,14 +14,19 @@ namespace XEngine.Runtime.Rendering;
 /// </summary>
 internal sealed class SurfaceCacheSeedSelector
 {
-    private readonly PriorityQueue<int, float> _candidates = new();
+    // The browser selectively AOT-compiles the selector but runs generic
+    // priority-queue methods in the interpreter. Keep the small four-way heap
+    // here so that each candidate stays on the compiled side of the boundary.
+    private readonly record struct Candidate(int Index, float Score);
+    private Candidate[] _heap = [];
+    private int _count;
     private int[] _selected = [];
 
     internal ReadOnlySpan<int> Select(SurfaceCacheRayScene scene, Float3 eye, float radius, int capacity)
     {
         if (capacity < 1 || scene.TlasNodes.Length == 0) return [];
-        _candidates.Clear();
-        _candidates.EnsureCapacity(capacity);
+        _count = 0;
+        if (_heap.Length < capacity) _heap = new Candidate[capacity];
         PrepareBounds(scene);
         if (_selected.Length < capacity) _selected = new int[capacity];
         float rangeSq = MathF.Max(0.001f, radius * radius);
@@ -34,15 +38,18 @@ internal sealed class SurfaceCacheSeedSelector
         {
             _cutoff = 0;
             Visit(scene, 0, eye, rangeSq, capacity);
-            if (_candidates.Count >= target || pass >= 2) break;
-            _candidates.Clear();
+            if (_count >= target || pass >= 2) break;
+            _count = 0;
             rangeSq *= 4f;
         }
-        if (_candidates.Count == 0)
+        if (_count == 0)
             Visit(scene, 0, eye, float.PositiveInfinity, capacity);
-        int count = _candidates.Count;
-        for (int i = count - 1; i >= 0; i--)
-            _selected[i] = _candidates.Dequeue();
+        int count = _count;
+        while (_count > 0)
+        {
+            _selected[--_count] = _heap[0].Index;
+            if (_count != 0) ReplaceMin(_heap[_count]);
+        }
         return _selected.AsSpan(0, count);
     }
 
@@ -107,14 +114,40 @@ internal sealed class SurfaceCacheSeedSelector
             if (d2 > rangeSq) continue;
             float score = Score(w, d2, rangeSq);
             if (score < _cutoff) continue;
-            if (_candidates.Count < capacity)
+            if (_count < capacity)
             {
-                _candidates.Enqueue(index, score);
-                if (_candidates.Count < capacity) continue;
+                int at = _count++;
+                while (at != 0)
+                {
+                    int parent = (at - 1) >> 2;
+                    if (score >= _heap[parent].Score) break;
+                    _heap[at] = _heap[parent];
+                    at = parent;
+                }
+                _heap[at] = new Candidate(index, score);
+                if (_count < capacity) continue;
             }
-            else _candidates.EnqueueDequeue(index, score);
-            _candidates.TryPeek(out _, out _cutoff);
+            else if (score > _cutoff)
+                ReplaceMin(new Candidate(index, score));
+            _cutoff = _heap[0].Score;
         }
+    }
+
+    private void ReplaceMin(Candidate incoming)
+    {
+        int at = 0;
+        while (true)
+        {
+            int child = at * 4 + 1;
+            if (child >= _count) break;
+            int end = Math.Min(child + 4, _count);
+            for (int j = child + 1; j < end; j++)
+                if (_heap[j].Score < _heap[child].Score) child = j;
+            if (_heap[child].Score >= incoming.Score) break;
+            _heap[at] = _heap[child];
+            at = child;
+        }
+        _heap[at] = incoming;
     }
 
     internal static float Priority(int instanceId, float distanceSq, float rangeSq, float extentSq)
