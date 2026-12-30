@@ -42,7 +42,7 @@ public sealed class WorldPageArchive
     private readonly int[]? _offsets;
     private readonly byte[] _storage;
     private readonly IAssetStreamProvider? _provider;
-    private readonly string _prefix;
+    private readonly string[] _roots;
     private readonly string? _artifact;
     public int Count => _pages.Length;
     public bool External => _offsets == null;
@@ -89,7 +89,7 @@ public sealed class WorldPageArchive
         ArgumentNullException.ThrowIfNull(bytes);
         _artifact = artifact;
         _storage = bytes;
-        _prefix = string.Empty;
+        _roots = [string.Empty];
         if (bytes.Length < HeaderBytes || !HasSignature(bytes))
             throw new InvalidDataException("Missing world page directory");
         int external = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(8));
@@ -105,8 +105,18 @@ public sealed class WorldPageArchive
             _offsets = new int[count];
         else
         {
-            if (provider == null && AssetDatabase.Current is PlayerAssetBackend player)
-                (provider, _prefix) = player.WorldPageSource();
+            if (provider == null && AssetDatabase.Current is PlayerAssetBackendBase player)
+            {
+                (provider, _roots) = player.WorldPageSource();
+                // In browser players the boot VFS contains only the startup
+                // package. HTTP is already rooted at the selected Content.
+                if (OperatingSystem.IsBrowser() && provider is MiniGamePackageFileProvider &&
+                    Platforms.Browser.BrowserAssetHost.Content is { } http)
+                {
+                    provider = http;
+                    _roots = [string.Empty];
+                }
+            }
             _provider = provider;
         }
 
@@ -221,8 +231,14 @@ public sealed class WorldPageArchive
         else
         {
             if (_provider == null) throw new InvalidOperationException("No world page provider mounted");
-            string path = AssetStreamPath.Combine(_prefix, info.Path);
-            using var source = await _provider.OpenReadAsync(path, token) ?? throw new FileNotFoundException(path);
+            Stream? result = null;
+            string path = info.Path;
+            foreach (string root in _roots)
+            {
+                result = await _provider.OpenReadAsync(AssetStreamPath.Combine(root, path), token);
+                if (result != null) break;
+            }
+            using var source = result ?? throw new FileNotFoundException(path);
             if (source.CanSeek && source.Length - source.Position != info.StoredBytes)
                 throw new InvalidDataException($"Truncated world page {info.Id}");
             if (source is HttpAssetStreamProvider.ResponseBuffer response && response.Position == 0)

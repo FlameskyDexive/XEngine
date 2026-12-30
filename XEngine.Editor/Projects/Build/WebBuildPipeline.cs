@@ -566,7 +566,7 @@ public class WebBuildPipeline : BuildPipeline
             {
                 AssetPackagingMode.LooseFiles => CopyLooseAssets(assets.AllAssets, destination, progress, overrides, compressMeshes, handheld: handheld),
                 AssetPackagingMode.XEnginePak => PackAssets(assets.AllAssets, destination, options.MaxPakSizeMB, progress, overrides, compressMeshes, handheld: handheld),
-                AssetPackagingMode.AssetBundle => PackAssetBundles(BuildTarget.Web, destination, progress, overrides, packedAssetGuids: null, compressMeshes),
+                AssetPackagingMode.AssetBundle => PackAssetBundles(BuildTarget.Web, destination, progress, overrides, packedAssetGuids: null, compressMeshes, handheld),
                 _ => throw new InvalidOperationException($"Unsupported Web asset packaging mode: {options.PackagingMode}"),
             };
 

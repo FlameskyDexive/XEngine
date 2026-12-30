@@ -2,10 +2,12 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
 using XEngine.Echo;
+using XEngine.Editor.AssetBundles.BuildPipeline;
 using XEngine.Editor.Build.PlatformCache;
 using XEngine.Runtime.AssetStreaming;
 using XEngine.Runtime.Rendering;
@@ -17,6 +19,36 @@ namespace XEngine.Editor.Build.Profiles;
 /// The cache, project's GUIDs and Resources addresses are unchanged.</summary>
 internal static class BuildWorldPages
 {
+    internal static HashSet<Guid> CollectTextureMaps(HashSet<Guid> assets)
+        => EditorAssetBackend.Instance is { } db ? WorldTexturePageBuilder.Select(db.GetAllEntries(), assets) : [];
+
+    // Use exactly the collector closure passed to the writer. Simulation and
+    // platform players share the same portable asset directory and page paths.
+    internal static Func<Guid, byte[], byte[]> BundleTransform(
+        string contentDirectory, PlatformArtifactStore? artifacts, IEnumerable<BundleBuildCollection>? collections,
+        bool handheld, bool compressMeshes, IReadOnlyDictionary<Guid, byte[]>? overrides = null, bool simulate = false)
+    {
+        var assets = new HashSet<Guid>();
+        var roots = new HashSet<Guid>();
+        if (collections != null)
+        {
+            foreach (var collection in collections)
+            {
+                assets.UnionWith(collection.AssetToBundle.Keys);
+                roots.UnionWith(collection.ExplicitRootAssets);
+            }
+        }
+        var maps = CollectTextureMaps(assets);
+        maps.ExceptWith(roots); // Independently addressable textures must remain complete.
+        return (guid, payload) =>
+        {
+            if (overrides != null && overrides.TryGetValue(guid, out byte[]? replacement)) payload = replacement;
+            if (compressMeshes) payload = BuildMeshVertexCompression.Transform(payload);
+            payload = Transform(payload, contentDirectory, handheld, maps.Contains(guid), guid, artifacts);
+            return simulate ? payload : BuildTexturePayloadCompressor.Transform(payload);
+        };
+    }
+
     internal static byte[] Transform(byte[] payload, string contentDirectory, bool handheld = false, bool streamTexture = false,
         Guid guid = default, PlatformArtifactStore? artifacts = null)
     {
