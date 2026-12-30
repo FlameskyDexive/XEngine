@@ -85,7 +85,15 @@ public readonly record struct WorldRenderBudget(
     public long BatchGeometryBytes => GeometryBytes + TransferBytes;
 
     /// <summary>Fixed subpixel detail target on desktop and desktop browsers.</summary>
-    public const float DesktopGeometryPixelError = .6f;
+    public const float DesktopGeometryPixelError = .45f;
+
+    public const int MaxGeometrySegments = 3;
+    /// <summary>
+    /// Recommended disjoint sets per staged selection on a single-threaded
+    /// browser. Use only if the source mapping remains valid for the entire
+    /// update. A value of one requests normal whole-view publication.
+    /// </summary>
+    public int GeometryUpdateSegments { get; init; } = 1;
 
     /// <summary>Main-view error for a projected cluster in output pixels. A
     /// secondary raster can scale this by the ratio of the raster heights.</summary>
@@ -136,6 +144,7 @@ public readonly record struct WorldRenderBudget(
         // cap when capacity is unknown, increase it only on capable handhelds.
         if (web && mobile) imagesMiB = Math.Min(imagesMiB, systemMiB >= 6144 ? 384 : 256);
 
+        int slots = ExpansionLimit(in device);
         int scaleSteps = mobile ? pressure : 0;
         while (scaleSteps > 0 && (8 - scaleSteps) * (long)shortSide < 540 * 8)
             scaleSteps--;
@@ -147,7 +156,10 @@ public readonly record struct WorldRenderBudget(
             1f - scaleSteps * .125f, mobile ? 1f + pressure * .25f : 1f, pressure)
         {
             PreferMappedGeometry = mapped,
-            ExpansionBuffers = ExpansionLimit(in device),
+            ExpansionBuffers = slots,
+            // Leave room for a set that spans a second index buffer.
+            GeometryUpdateSegments = web && !mobile && !limited
+                ? Math.Clamp(slots / 2, 1, MaxGeometrySegments) : 1,
             GpuTextureBytes = Math.Max(16L, imagesMiB) * MiB,
             GeometryPixelError = mobile ? (limited ? 2.75f : 1.5f) * (1f + pressure * .25f) : DesktopGeometryPixelError,
             GeometrySliceMilliseconds = (mobile ? 2.25 : 3.25) - .2 * pressure

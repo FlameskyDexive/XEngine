@@ -67,7 +67,12 @@ Check(mid.GeometryBytes > 80 * MiB && mid.GeometryBytes + mid.TextureBytes <= co
     "Usable handheld RAM should support a stable geometry pool without crossing the memory cap");
 Check(WorldRenderBudget.Resolve(compact with { SupportsCompute = false }).GeometryBytes <= 40 * MiB,
     "Weak adapter was assigned a large page pool");
-Check(browserFull.GeometryPixelError == .6f && busy.GeometryPixelError == .6f && high.GeometryPixelError == .6f &&
+Check(browserFull.GeometryUpdateSegments == 2 && busy.GeometryUpdateSegments == 2 &&
+    WorldRenderBudget.Resolve(desktop with { IsBrowser = true }).GeometryUpdateSegments == 3 &&
+    WorldRenderBudget.Resolve(browser with { SupportsCompute = false }).GeometryUpdateSegments == 1 &&
+    high.GeometryUpdateSegments == 1 && WorldRenderBudget.Resolve(phone).GeometryUpdateSegments == 1,
+    "Geometry update sets do not match the expansion budget");
+Check(browserFull.GeometryPixelError == .45f && busy.GeometryPixelError == .45f && high.GeometryPixelError == .45f &&
     busy.GeometrySliceMilliseconds < browserFull.GeometrySliceMilliseconds, "Browser CPU pacing changed detail");
 Check(low.GeometryPixelError > WorldRenderBudget.Resolve(phone).GeometryPixelError &&
     WorldRenderBudget.Resolve(phone, 3).GeometryPixelError > WorldRenderBudget.Resolve(phone).GeometryPixelError,

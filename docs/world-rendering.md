@@ -242,7 +242,7 @@ To check cache replacement, run
 size and compares expanded indices after out-of-order draws and growth.
 
 Use `WorldRenderBudget.GeometryPixelError` for the main view. Desktop and
-desktop browsers target 0.6 pixels even under sustained pressure. This favors
+desktop browsers target 0.45 pixels even under sustained pressure. This favors
 stable silhouettes and texture alignment at the cost of drawing more triangles.
 The threshold controls geometry refinement, and does not bound shading error.
 Handhelds use device and timing feedback to adjust the same hierarchy.
@@ -269,7 +269,9 @@ and retains every coarser representation until all contributors are active
 and its replacement is resident. A group can also contain terminal clusters.
 
 A single-threaded client can spread visibility changes over several frames.
-Call `batch.Begin(n)` for a fixed number of disjoint sets, such as all
+Use `WorldRenderBudget.GeometryUpdateSegments` as a starting point when the
+geometry mapping will stay stable through the update. Call
+`batch.Begin(n)` for a fixed number of disjoint sets, such as all
 instances with the same `instanceId % n`. Record every material of each
 instance in the same set. After each set except the last call
 `batch.NextSegment(publish: true)` on the rendering thread. A true return
