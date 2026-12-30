@@ -289,6 +289,27 @@ public sealed class VirtualGeometryBatchStream : IDisposable
         Prioritize();
     }
 
+    /// <summary>Combine predicted cuts for a continuous camera move when
+    /// the GPU pool can keep them resident. Only demands present in the plans
+    /// are requested. Live draws retain priority. If the stream can evict
+    /// pages, leave the rolling prediction unchanged so the caller can keep
+    /// advancing a two-view window without competing with distant shots.</summary>
+    public bool TryPrefetchSequence(ReadOnlySpan<ViewPlan> views)
+    {
+        if (views.IsEmpty || _groups.Length == 0 || _admitted != null) return false;
+        foreach (var view in views)
+            if (view?.Owner != this) throw new ArgumentException("Plan belongs to another batch", nameof(views));
+        Array.Clear(_prefetch);
+        foreach (var view in views)
+        {
+            var ranks = view.Demands;
+            for (int i = 0; i < _prefetch.Length; i++)
+                _prefetch[i] = Math.Max(_prefetch[i], ranks[i]);
+        }
+        Prioritize();
+        return true;
+    }
+
     public void ClearPrefetch()
     {
         Array.Clear(_prefetch);

@@ -219,11 +219,23 @@ static void CheckGpu(Batch source, byte[] bytes, bool handheld)
     using var extra = Graphics.CreateBuffer(BufferType.StructuredBuffer, new Float4[1]);
     var view = stream.Bind(extra, extra);
     Require(view.PackedIndices && view.Indices.SizeInBytes * 2 == view.IndexCount * 4, "Index storage");
-    stream.BeginSelection();
-    foreach (var part in paged.Meshes[0].Parts)
-        foreach (var level in part.Levels)
-            stream.RequestGroup(level, 1);
+    var plans = new VirtualGeometryBatchStream.ViewPlan[2];
+    for (int pass = 0; pass < 2; pass++)
+    {
+        stream.BeginSelection();
+        foreach (var part in paged.Meshes[0].Parts)
+            foreach (var level in part.Levels)
+                if (level.Group >= 0 && (level.Group & 1) == pass) stream.RequestGroup(level, 1);
+        plans[pass] = stream.RecordView();
+    }
+    Require(!stream.TryPrefetchSequence([]), "Accepted an empty sequence");
+    Require(stream.TryPrefetchSequence(plans) && stream.PendingGroups == paged.Groups.Length &&
+        stream.MissingGroups == 0, "Prefetch union changed live demands");
+    stream.ClearPrefetch();
+    Require(stream.PendingGroups == 0, "Clearing prefetch left stale requests");
     stream.PublishSelection();
+    Require(stream.TryPrefetchSequence(plans) && stream.PendingGroups == paged.Groups.Length &&
+        stream.MissingGroups == paged.Groups.Length / 2, "Sequence displaced a live cut");
     for (int i = 0; i < 2000 && stream.PendingGroups > 0; i++)
     {
         cache.BeginFrame(limits);
