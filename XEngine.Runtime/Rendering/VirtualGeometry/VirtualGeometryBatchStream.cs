@@ -1,0 +1,425 @@
+// This file is part of the XEngine Game Engine
+// Licensed under the MIT License. See the LICENSE file in the project root for details.
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+
+using XEngine.Runtime.AssetStreaming;
+using XEngine.Runtime.Resources;
+using XEngine.Vector;
+using static XEngine.Runtime.Rendering.VirtualGeometry.VirtualGeometryBatchData;
+
+namespace XEngine.Runtime.Rendering.VirtualGeometry;
+
+/// <summary>Shared vertex and index pools for all views of an instanced world.
+/// ResolveLevel can run on a selection worker. Complete it before PublishSelection
+/// or Advance. A partially transferred cut is never exposed to the renderer.</summary>
+public sealed class VirtualGeometryBatchStream : IDisposable
+{
+    private readonly record struct Range(int First, int Count);
+
+    private sealed class Arena(int start, int count)
+    {
+        private readonly List<Range> _free = [new(start, count)];
+
+        public int Find(int size)
+        {
+            int best = -1;
+            for (int i = 0; i < _free.Count; i++)
+            {
+                if (_free[i].Count == size) return i;
+                if (_free[i].Count > size && (best < 0 || _free[i].Count < _free[best].Count)) best = i;
+            }
+            return best;
+        }
+
+        public int Take(int slot, int size)
+        {
+            var range = _free[slot];
+            if (range.Count == size) _free.RemoveAt(slot);
+            else _free[slot] = new(range.First + size, range.Count - size);
+            return range.First;
+        }
+
+        public void Release(int first, int size)
+        {
+            int pos = 0;
+            while (pos < _free.Count && _free[pos].First < first) pos++;
+            if (pos < _free.Count && first + size == _free[pos].First)
+            {
+                size += _free[pos].Count;
+                _free.RemoveAt(pos);
+            }
+            if (pos > 0 && _free[pos - 1].First + _free[pos - 1].Count == first)
+                _free[pos - 1] = new(_free[pos - 1].First, _free[pos - 1].Count + size);
+            else _free.Insert(pos, new(first, size));
+        }
+    }
+
+    private struct Demand
+    {
+        public int Priority;
+        public bool Drawn;
+    }
+
+    /// <summary>Reusable set of levels visible from one or more predicted cameras.</summary>
+    public sealed class ViewPlan
+    {
+        internal readonly VirtualGeometryBatchStream Owner;
+        internal readonly int[] Demands;
+
+        internal ViewPlan(VirtualGeometryBatchStream owner, int count)
+        {
+            Owner = owner;
+            Demands = new int[count];
+        }
+    }
+
+    private readonly PageGroup[] _groups;
+    private readonly WorldPageArchive? _archive;
+    private readonly Arena _vertices, _indices;
+    private readonly int _detailVertices, _detailIndices;
+    private readonly GraphicsBuffer? _vertexBuffer, _indexBuffer;
+    private readonly int _indexCapacity;
+    private readonly Texture2D? _vertexTexture;
+    private readonly uint[]? _sourceIndices;
+    private readonly Float4[]? _texels;
+    private const int MapWidth = 2048;
+    private readonly List<int> _needed = [];
+    private readonly Comparison<int> _order;
+    private Demand[] _pending, _visible;
+    private readonly int[] _prefetch;
+    private bool _disposed;
+    public long MappedBytes { get; private set; }
+    public long Evictions { get; private set; }
+    public long UploadedBytes { get; private set; }
+    public int PendingGroups { get; private set; }
+    public int ReadyGroups { get; private set; }
+    // The allocation is fixed. Reclaiming an unused address does not release
+    // VRAM. Prefer reuse until another visible level needs that space.
+    public int IdleFrames { get; set; } = int.MaxValue;
+    public int GroupCount => _groups.Length;
+    public int PageCount => _archive?.Count ?? 0;
+    public long CapacityBytes => (long)_detailVertices * VertexSize + _detailIndices * 4L;
+    private int VertexSize => _vertexTexture == null ? 16 : 32;
+
+    /// <summary>One stream per decoded batch. Read another copy of the directory for an
+    /// independent stream. Use textureStorage for ES3/WebGL2 vertex pulling.</summary>
+    public VirtualGeometryBatchStream(VirtualGeometryBatchData data, in WorldRenderBudget budget,
+        bool textureStorage = false)
+    {
+        _groups = data.Groups;
+        _archive = data.Archive;
+        _pending = new Demand[_groups.Length];
+        _visible = new Demand[_groups.Length];
+        _prefetch = new int[_groups.Length];
+        _order = (a, b) =>
+        {
+            int compare = Priority(b).CompareTo(Priority(a));
+            return compare == 0 ? a.CompareTo(b) : compare;
+        };
+
+        long vertices = 0, indices = 0;
+        foreach (var group in _groups)
+        {
+            if (group.VertexBase >= 0) throw new InvalidOperationException("The batch is already bound");
+            vertices += group.Vertices;
+            indices += group.Indices;
+        }
+        int rootV = data.Vertices.Length, rootI = data.Indices.Length;
+        int maxWidth = Graphics.BackendDevice?.Capabilities.MaxTextureSize ?? 0;
+        int limitV = textureStorage ? (int)Math.Min(1L << 23, (long)maxWidth * MapWidth / 2) : 1 << 23;
+        if (textureStorage && (maxWidth < MapWidth || rootV > limitV))
+            throw new InvalidDataException("The permanent mesh cut exceeds this device's vertex texture limit");
+        int stride = textureStorage ? 32 : 16;
+        long desired = vertices * stride + indices * 4;
+        double ratio = Math.Clamp((double)budget.GeometryBytes / Math.Max(1L, desired), 0, 1);
+        _detailVertices = (int)Math.Min(limitV - rootV, vertices * ratio);
+        _detailIndices = (int)Math.Min((1 << 25) - rootI, indices * ratio);
+        _vertices = new Arena(rootV, _detailVertices);
+        _indices = new Arena(rootI, _detailIndices);
+        int vertexCapacity = rootV + _detailVertices;
+        _indexCapacity = rootI + _detailIndices;
+
+        if (textureStorage)
+        {
+            _sourceIndices = _detailIndices == 0 ? data.Indices : new uint[_indexCapacity];
+            if (_detailIndices != 0) data.Indices.CopyTo(_sourceIndices, 0);
+            _texels = new Float4[MapWidth * 32];
+            int rows = (vertexCapacity * 2 + MapWidth - 1) / MapWidth;
+            _vertexTexture = new Texture2D(MapWidth, (uint)rows, false, TextureImageFormat.Float4);
+            _vertexTexture.SetTextureFilters(TextureMin.Nearest, TextureMag.Nearest);
+            _vertexTexture.SetWrapModes(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+            WriteTexels(data.Vertices, 0);
+        }
+        else if (_archive == null)
+        {
+            _vertexBuffer = Graphics.CreateBuffer(BufferType.StructuredBuffer, data.Vertices);
+            _indexBuffer = Graphics.CreateBuffer(BufferType.StructuredBuffer, data.Indices);
+        }
+        else
+        {
+            _vertexBuffer = Reserve<Vertex>(vertexCapacity, data.Vertices);
+            _indexBuffer = Reserve<uint>(_indexCapacity, data.Indices);
+        }
+    }
+
+    public VirtualGeometryBatch.Storage Bind(GraphicsBuffer instances, GraphicsBuffer surfaces)
+        => new(_vertexBuffer ?? throw new InvalidOperationException("Using texture storage"), _indexBuffer!,
+            instances, surfaces, _indexCapacity);
+
+    public VirtualGeometryBatch.TextureStorage Bind(Texture2D instances, Texture2D surfaces)
+        => new(_vertexTexture ?? throw new InvalidOperationException("Using buffer storage"), _sourceIndices!,
+            instances, surfaces);
+
+    private static GraphicsBuffer Reserve<T>(int capacity, ReadOnlySpan<T> roots) where T : unmanaged
+    {
+        uint stride = (uint)Marshal.SizeOf<T>();
+        var buffer = new GraphicsBuffer(BufferType.StructuredBuffer, checked((uint)capacity * stride), stride, Graphics.Device);
+        using (var cmd = Graphics.GetCommandBuffer("VG.Batch.Reserve"))
+        {
+            cmd.EncodeCreateBuffer(buffer, false, ReadOnlySpan<byte>.Empty);
+            Graphics.Submit(cmd);
+        }
+        var data = MemoryMarshal.AsBytes(roots);
+        const int chunk = 2 << 20;
+        for (int i = 0; i < data.Length; i += chunk)
+        {
+            using var cmd = Graphics.GetCommandBuffer("VG.Batch.Root");
+            cmd.UpdateBuffer<byte>(buffer, data.Slice(i, Math.Min(chunk, data.Length - i)), (uint)i);
+            Graphics.Submit(cmd);
+        }
+        return buffer;
+    }
+
+    public void BeginSelection() => Array.Clear(_pending);
+
+    /// <summary>Request a preferred cut and return a usable cut immediately. Higher
+    /// priority wins. All instances and reflection views share one residency decision.</summary>
+    public int ResolveLevel(Part part, int preferred, int priority)
+    {
+        var level = part.Levels[preferred];
+        if (level.Page == null) return preferred;
+        ref var request = ref _pending[level.Group];
+        request.Priority = Math.Max(request.Priority, Math.Clamp(priority, 1, int.MaxValue / 2));
+        int selected = preferred;
+        while (!part.Levels[selected].Ready) selected++;
+        int selectedGroup = part.Levels[selected].Group;
+        if (selectedGroup >= 0) _pending[selectedGroup].Drawn = true;
+        return selected;
+    }
+
+    /// <summary>Call after recording all draw lists. Set prefetchOnly for an upcoming
+    /// view. That view never unpins the currently displayed one.</summary>
+    public void PublishSelection(bool prefetchOnly = false)
+    {
+        if (prefetchOnly)
+        {
+            for (int i = 0; i < _pending.Length; i++) _prefetch[i] = _pending[i].Priority;
+        }
+        else (_pending, _visible) = (_visible, _pending);
+        Prioritize();
+    }
+
+    /// <summary>Combine the latest selection with an optional prior prediction.
+    /// This does not change either the visible draw list or resource residency.</summary>
+    public ViewPlan RecordView(ViewPlan? append = null)
+    {
+        var plan = append ?? new ViewPlan(this, _groups.Length);
+        if (plan.Owner != this) throw new ArgumentException("Plan belongs to another batch", nameof(append));
+        for (int i = 0; i < _pending.Length; i++)
+            plan.Demands[i] = Math.Max(plan.Demands[i], _pending[i].Priority);
+        return plan;
+    }
+
+    /// <summary>Hint upcoming views. Active cuts always outrank predictions.</summary>
+    public void Prefetch(ViewPlan first, ViewPlan? second = null)
+    {
+        if (first.Owner != this || (second != null && second.Owner != this))
+            throw new ArgumentException("Plan belongs to another batch");
+        for (int i = 0; i < _groups.Length; i++)
+            _prefetch[i] = first.Demands[i] > 0 ? first.Demands[i] : Math.Min(second?.Demands[i] ?? 0, 1);
+        Prioritize();
+    }
+
+    public void ClearPrefetch()
+    {
+        Array.Clear(_prefetch);
+        Prioritize();
+    }
+
+    private int Priority(int i)
+        => _visible[i].Priority > 0 ? _visible[i].Priority + int.MaxValue / 2 : _prefetch[i];
+
+    private void Prioritize()
+    {
+        _needed.Clear();
+        for (int i = 0; i < _groups.Length; i++)
+            if (!_groups[i].Ready && Priority(i) > 0) _needed.Add(i);
+        _needed.Sort(_order);
+        PendingGroups = _needed.Count;
+    }
+
+    private bool Allocate(int index, long frame)
+    {
+        var group = _groups[index];
+        if (group.VertexBase >= 0) return true;
+        if (group.Vertices > _detailVertices || group.Indices > _detailIndices) return false;
+        for (;;)
+        {
+            int v = _vertices.Find(group.Vertices), id = _indices.Find(group.Indices);
+            if (v >= 0 && id >= 0)
+            {
+                group.VertexBase = _vertices.Take(v, group.Vertices);
+                group.IndexBase = _indices.Take(id, group.Indices);
+                group.Touched = frame;
+                MappedBytes += group.Vertices * VertexSize + group.Indices * 4L;
+                return true;
+            }
+
+            int victim = -1;
+            for (int j = 0; j < _groups.Length; j++)
+            {
+                var other = _groups[j];
+                if (other.VertexBase < 0 || _visible[j].Drawn || _visible[j].Priority > 0 ||
+                    other.Touched >= frame || Priority(j) >= Priority(index)) continue;
+                if (victim == -1 || other.Touched < _groups[victim].Touched) victim = j;
+            }
+            if (victim < 0) return false;
+            Release(_groups[victim]);
+        }
+    }
+
+    private void Release(PageGroup group)
+    {
+        _vertices.Release(group.VertexBase, group.Vertices);
+        _indices.Release(group.IndexBase, group.Indices);
+        Evictions++;
+        MappedBytes -= group.Vertices * VertexSize + group.Indices * 4L;
+        if (group.Ready) ReadyGroups--;
+        group.VertexBase = group.IndexBase = -1;
+        group.Offset = group.Progress = 0;
+    }
+
+    /// <summary>Poll asynchronous transfers and submit at most the available upload budget.
+    /// True requests another selection even when the camera hasn't moved.</summary>
+    public bool Advance(WorldPageCache cache)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_archive == null) return false;
+        long now = cache.Frame;
+        if (IdleFrames != int.MaxValue && (now & 31) == 0)
+        {
+            for (int i = 0; i < _groups.Length; i++)
+            {
+                var entry = _groups[i];
+                if (entry.VertexBase < 0) continue;
+                if (_visible[i].Drawn || Priority(i) > 0) entry.Touched = now;
+                else if (now - entry.Touched > IdleFrames) Release(entry);
+            }
+        }
+        if (_needed.Count == 0) return false;
+
+        int bytes = 0, uploads = 0, live = 0;
+        bool refresh = false;
+        CommandBuffer? cmd = null;
+        try
+        {
+            for (int i = 0; i < _needed.Count; i++)
+            {
+                int id = _needed[i];
+                var group = _groups[id];
+                // A directory can exceed the physical pool. An oversized request
+                // stays on the permanent cut without retrying the same file.
+                if (group.Vertices > _detailVertices || group.Indices > _detailIndices) continue;
+                int end = Math.Min(group.Count, group.Progress + 4);
+                for (int p = group.Progress; p < end; p++)
+                {
+                    if (!cache.TryGet(_archive, group.First + p, WorldPageKind.Geometry, out var data, Priority(id))
+                        || p != group.Progress) continue;
+                    int vertices = Math.Clamp(group.Vertices * 16 - group.Offset, 0, data.Length);
+                    int indices = data.Length - vertices;
+                    if (vertices % 16 != 0 || (indices & 1) != 0)
+                        throw new InvalidDataException("Misaligned batch page");
+                    int upload = vertices / 16 * VertexSize + 2 * indices;
+                    if (!Allocate(id, now) || !cache.TryReserveUpload(upload)) continue;
+                    if (_vertexTexture == null) cmd ??= Graphics.GetCommandBuffer("VG.Batch.Upload");
+                    if (vertices != 0)
+                    {
+                        int target = group.VertexBase + group.Offset / 16;
+                        var source = data.Span[..vertices];
+                        if (cmd != null) cmd.UpdateBuffer<byte>(_vertexBuffer!, source, checked((uint)target * 16));
+                        else WriteTexels(MemoryMarshal.Cast<byte, Vertex>(source), target);
+                    }
+                    if (indices != 0)
+                    {
+                        int target = group.IndexBase + (group.Offset + vertices - group.Vertices * 16) / 2;
+                        var source = MemoryMarshal.Cast<byte, ushort>(data.Span[vertices..]);
+                        Span<uint> dest = cmd == null
+                            ? _sourceIndices.AsSpan(target, source.Length)
+                            : cmd.ReserveStructuredWords(_indexBuffer!, target, source.Length);
+                        for (int j = 0; j < source.Length; j++) dest[j] = source[j];
+                    }
+                    group.Offset += data.Length;
+                    group.Progress++;
+                    group.Touched = now;
+                    bytes += upload;
+                    uploads++;
+                }
+                if (group.Ready)
+                {
+                    ReadyGroups++;
+                    refresh |= _visible[id].Priority > 0;
+                }
+                else _needed[live++] = id;
+            }
+            if (cmd != null) Graphics.Submit(cmd);
+        }
+        finally { cmd?.Dispose(); }
+        _needed.RemoveRange(live, _needed.Count - live);
+        PendingGroups = live;
+        UploadedBytes += bytes;
+        if (uploads > 0) RenderStats.RecordVirtualGeometryPages(uploads, bytes);
+        return refresh;
+    }
+
+    private void WriteTexels(ReadOnlySpan<Vertex> points, int first)
+    {
+        // Each vertex consumes two RGBA32F texels. Protect both ends of shared rows.
+        const float a = 1f / 65535f, h = 1f / 511.5f;
+        const int perRow = MapWidth / 2;
+        var scratch = _texels!;
+        while (!points.IsEmpty)
+        {
+            int x = first % perRow;
+            int count = x == 0 ? Math.Min(points.Length, scratch.Length / 2) : Math.Min(perRow - x, points.Length);
+            if (count > perRow) count -= count % perRow;
+            for (int i = 0; i < count; i++)
+            {
+                ref readonly var p = ref points[i];
+                uint n = p.Normal;
+                scratch[i * 2] = new((p.XY & 65535) * a, (p.XY >> 16) * a, (p.Z & 65535) * a,
+                    (float)BitConverter.UInt16BitsToHalf((ushort)p.UV));
+                scratch[i * 2 + 1] = new((n & 1023) * h - 1, ((n >> 10) & 1023) * h - 1, (n >> 20) * h - 1,
+                    (float)BitConverter.UInt16BitsToHalf((ushort)(p.UV >> 16)));
+            }
+            _vertexTexture!.SetData<Float4>(scratch.AsMemory(0, count * 2), 2 * x, first / perRow,
+                (uint)Math.Min(count * 2, MapWidth), (uint)Math.Max(count / perRow, 1));
+            points = points[count..];
+            first += count;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _vertexBuffer?.Dispose();
+        _indexBuffer?.Dispose();
+        _vertexTexture?.Dispose();
+        foreach (var group in _groups)
+            if (group.VertexBase >= 0) Release(group);
+    }
+}

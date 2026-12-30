@@ -656,6 +656,24 @@ public sealed class CommandBuffer : IDisposable
         Write(in r);
     }
 
+    /// <summary>Expand packed indices directly into a structured buffer transfer.</summary>
+    internal Span<uint> ReserveStructuredWords(GraphicsBuffer buffer, int first, int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(first);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        int bytes = checked(count * sizeof(uint));
+        uint offset = checked((uint)first * sizeof(uint));
+        if (buffer.OriginalType != BufferType.StructuredBuffer || offset > buffer.SizeInBytes ||
+            bytes > buffer.SizeInBytes - offset)
+            throw new ArgumentException("Invalid structured upload.", nameof(buffer));
+        WriteHeader(CommandOpcode.UpdateBuffer);
+        Write(PushObject(buffer));
+        Write(offset);
+        var data = _store.Reserve(bytes, out var r);
+        Write(in r);
+        return MemoryMarshal.Cast<byte, uint>(data);
+    }
+
     // Write generated indices directly into the payload that outlives this
     // recording. The caller fills every element before recording another command.
     internal Span<uint> ReserveIndexUpdate(GraphicsBuffer buffer, int count)
