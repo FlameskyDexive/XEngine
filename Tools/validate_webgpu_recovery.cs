@@ -89,7 +89,27 @@ try
     Read(2, 0, 1);
     if (diagnostics.Count != 3 || gpu.IsDeviceLost)
         throw new Exception("Device did not recover after native validation.");
-    Console.WriteLine("PASS range guard, rejected bind group, rejected encoder, subsequent dispatch and readback.");
+    // Provoke the same non-null error handles as a rejected allocation using
+    // tiny descriptors. This must not depend on exhausting the physical GPU.
+    void RejectAllocation(string kind, Func<nint> create)
+    {
+        int before = gpu.ValidationVersion, count = diagnostics.Count;
+        try
+        {
+            create();
+            throw new Exception($"Unexpectedly accepted invalid {kind}.");
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains($"rejected {kind} allocation")) { }
+        if (gpu.ValidationVersion == before || diagnostics.Count != count + 1 || gpu.IsDeviceLost)
+            throw new Exception($"Unexpected diagnostics for invalid {kind}.");
+        Dispatch(indices);
+        Read(2, 0, 1);
+        if (diagnostics.Count != count + 1) throw new Exception($"Cascaded error after {kind} rejection.");
+    }
+    RejectAllocation("buffer", () => gpu.CreateGpuBuffer(16, WGPUBufferUsage.None, false));
+    RejectAllocation("texture", () => gpu.CreateGpuTexture(1, 1, 2,
+        TextureImageFormat.Color4b, WGPUTextureFormat.RGBA8Unorm));
+    Console.WriteLine("PASS range guard, rejected bind group, encoder, buffer and texture, subsequent dispatch and readback.");
 }
 finally
 {

@@ -1156,18 +1156,7 @@ internal sealed unsafe partial class WebGPUCommandTranslator
     }
 
     private nint CreateGpuBuffer(ulong size, WGPUBufferUsage usage, bool mappedAtCreation)
-    {
-        WGPUBufferDescriptor desc = new()
-        {
-            usage = usage,
-            size = size,
-            mappedAtCreation = mappedAtCreation ? 1u : 0u,
-        };
-        nint buffer = WebGPUNative.wgpuDeviceCreateBuffer(_device.NativeDevice, &desc);
-        if (buffer == 0)
-            throw new InvalidOperationException("wgpuDeviceCreateBuffer returned null.");
-        return buffer;
-    }
+        => _device.CreateGpuBuffer(size, usage, mappedAtCreation);
 
     private void WriteBuffer(nint buffer, uint dstOffset, ReadOnlySpan<byte> data)
     {

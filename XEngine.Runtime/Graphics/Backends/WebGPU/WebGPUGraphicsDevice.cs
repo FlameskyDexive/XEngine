@@ -199,9 +199,13 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
             mipLevelCount = Math.Max(1u, mipLevels),
             sampleCount = 1,
         };
+        int before = ValidationVersion;
         nint texture = WebGPUNative.wgpuDeviceCreateTexture(_device, &desc);
-        if (texture == 0)
-            throw new InvalidOperationException("wgpuDeviceCreateTexture returned null.");
+        if (texture == 0 || ValidationVersion != before)
+        {
+            if (texture != 0) WebGPUNative.wgpuTextureRelease(texture);
+            throw new InvalidOperationException($"WebGPU rejected texture allocation {width}x{height}x{arrayLayers} ({format}, {mipLevels} mips).");
+        }
         return texture;
     }
 
@@ -332,9 +336,9 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
         }
     }
 
-    // wgpu-native reports validation failures synchronously. Both Finish and
-    // CreateBindGroup can still return a non-null *invalid* handle. Never pass
-    // one on to queue submission (the native implementation can abort).
+    // wgpu-native can report allocation failures synchronously as either
+    // Validation or OutOfMemory. Resource creation, Finish and CreateBindGroup
+    // can still return non-null invalid handles. Reject before first use.
     private int _validationVersion;
     internal int ValidationVersion => Volatile.Read(ref _validationVersion);
     internal ulong MaxStorageBindingSize { get; private set; }
@@ -976,15 +980,23 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
     }
 
     private nint CreateStagingBuffer(ulong size)
+        => CreateGpuBuffer(size, WGPUBufferUsage.MapRead | WGPUBufferUsage.CopyDst, mappedAtCreation: false);
+
+    internal nint CreateGpuBuffer(ulong size, WGPUBufferUsage usage, bool mappedAtCreation)
     {
         WGPUBufferDescriptor desc = new()
         {
-            usage = WGPUBufferUsage.MapRead | WGPUBufferUsage.CopyDst,
+            usage = usage,
             size = size,
+            mappedAtCreation = mappedAtCreation ? 1u : 0u,
         };
+        int before = ValidationVersion;
         nint buffer = WebGPUNative.wgpuDeviceCreateBuffer(_device, &desc);
-        if (buffer == 0)
-            throw new InvalidOperationException("wgpuDeviceCreateBuffer returned null for a staging buffer.");
+        if (buffer == 0 || ValidationVersion != before)
+        {
+            if (buffer != 0) WebGPUNative.wgpuBufferRelease(buffer);
+            throw new InvalidOperationException($"WebGPU rejected buffer allocation of {size} bytes ({usage}).");
+        }
         return buffer;
     }
 
@@ -1220,7 +1232,7 @@ public sealed unsafe partial class WebGPUGraphicsDevice : IGraphicsDevice, IPipe
     {
         if (type == WGPUErrorType.NoError)
             return;
-        if (type == WGPUErrorType.Validation && TryGetDevice(userdata1, out var graphicsDevice))
+        if (type is WGPUErrorType.Validation or WGPUErrorType.OutOfMemory && TryGetDevice(userdata1, out var graphicsDevice))
             Interlocked.Increment(ref graphicsDevice._validationVersion);
         XEngine.Runtime.Debug.LogError($"WebGPU uncaptured error ({type}): {message.ToManagedString()}");
     }
