@@ -709,8 +709,28 @@ public static unsafe class Graphics
     public static unsafe void TexSubImage2D(GraphicsTexture texture, int mip, int x, int y, uint width, uint height, void* data)
     {
         if (data == null) return;
-        int size = (int)(width * height * BytesPerPixel(texture));
+        int rowBytes = checked((int)width * BytesPerPixel(texture));
+        int size = checked(rowBytes * (int)height);
         var span = new ReadOnlySpan<byte>(data, size);
+        // WASM32 shares its linear heap with the package, decoder and managed
+        // command stream. A 4096-square RGBA surface plus the command header
+        // alone rents a 128 MiB pool bucket. Submit whole rows in sequence,
+        // leaving headroom for the header in a reusable 4 MiB bucket.
+        const int batchBytes = (4 << 20) - 4096;
+        if (OperatingSystem.IsBrowser() && size > batchBytes &&
+            texture.Type == TextureType.Texture2D && BackendDevice?.Backend == RHI.GraphicsBackend.WebGPU)
+        {
+            int rows = Math.Max(1, batchBytes / rowBytes);
+            for (int row = 0; row < (int)height; row += rows)
+            {
+                int count = Math.Min((int)height - row, rows);
+                using var strip = GetCommandBuffer("Texture.TexSubImage2D.Rows");
+                strip.EncodeUpdateTexture2D(texture, mip, x, checked(y + row), width, (uint)count,
+                    span.Slice(row * rowBytes, count * rowBytes));
+                SubmitAndWait(strip);
+            }
+            return;
+        }
         using var cmd = GetCommandBuffer("Texture.TexSubImage2D");
         cmd.EncodeUpdateTexture2D(texture, mip, x, y, width, height, span);
         // Metal copies the source into command storage and orders its blit, mip

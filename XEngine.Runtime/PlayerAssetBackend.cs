@@ -84,10 +84,7 @@ public class PlayerAssetBackend : PlayerAssetBackendBase
     {
         try
         {
-            byte[]? data = LoadRawAsset(assetId);
-            if (data == null) return null;
-
-            var echo = ReadEchoBinary(data);
+            var echo = LoadAssetData(assetId);
             if (echo == null) return null;
 
             var obj = Serializer.Deserialize<EngineObject>(echo);
@@ -106,18 +103,15 @@ public class PlayerAssetBackend : PlayerAssetBackendBase
     }
 
     protected internal override Task<EchoObject?> ReadSceneAsync(Guid sceneGuid) => RunSceneReader(() =>
-        LoadRawAsset(sceneGuid) is { } bytes ? ReadEchoBinary(bytes) : null);
+        LoadAssetData(sceneGuid));
 
     /// <summary>Load a scene by GUID.</summary>
     public override Scene? LoadScene(Guid sceneGuid)
     {
-        byte[]? data = LoadRawAsset(sceneGuid);
-        if (data == null) { Debug.LogError($"[PlayerAssetBackend] Scene not found: {sceneGuid}"); return null; }
-
         try
         {
-            var echo = ReadEchoBinary(data);
-            if (echo == null) return null;
+            var echo = LoadAssetData(sceneGuid);
+            if (echo == null) { Debug.LogError($"[PlayerAssetBackend] Scene not found: {sceneGuid}"); return null; }
 
             return Serializer.Deserialize<Scene>(echo);
         }
@@ -132,57 +126,47 @@ public class PlayerAssetBackend : PlayerAssetBackendBase
     //  Raw asset loading
     // ================================================================
 
-    private byte[]? LoadRawAsset(Guid guid)
+    private EchoObject? LoadAssetData(Guid guid)
     {
-        string fileName = $"{guid}.asset";
+        string name = $"{guid}.asset";
+        if (_mode == AssetPackagingMode.XEnginePak)
+            return LoadFromPak(name);
 
-        return _mode switch
+        using Stream? source = _mode switch
         {
-            AssetPackagingMode.LooseFiles => LoadFromProvider(fileName),
-            AssetPackagingMode.XEnginePak => LoadFromPak(fileName),
-            AssetPackagingMode.Embedded => LoadFromEmbedded($"Assets.{fileName}"),
+            AssetPackagingMode.LooseFiles => _streamProvider!.OpenRead(GetProviderPath(name)),
+            AssetPackagingMode.Embedded => (Assembly.GetEntryAssembly() ?? Assembly.GetExecutingAssembly())
+                .GetManifestResourceStream($"Assets.{name}"),
             _ => null,
         };
+        return source == null ? null : ReadEchoBinary(new BufferedStream(source));
     }
 
-    private byte[]? LoadFromProvider(string path)
+    private EchoObject? LoadFromPak(string entryName)
     {
-        using Stream? stream = _streamProvider!.OpenRead(GetProviderPath(path));
-        if (stream == null)
-            return null;
-        using var output = new MemoryStream();
-        stream.CopyTo(output);
-        return output.ToArray();
-    }
-
-    private byte[]? LoadFromPak(string entryName)
-    {
-        // ZipArchive shares a stream position. Only serialize the archive reads.
+        byte[]? data = null;
+        // ZipArchive shares a stream position. Desktop builds parse outside
+        // this lock so asset workers can deserialize concurrently.
         lock (_pakArchives)
         {
             foreach (var pak in _pakArchives)
             {
                 var entry = pak.GetEntry(entryName);
-                if (entry != null)
-                {
-                    using var stream = entry.Open();
-                    using var ms = new MemoryStream();
-                    stream.CopyTo(ms);
-                    return ms.ToArray();
-                }
-            }
-            return null;
-        }
-    }
+                if (entry == null) continue;
 
-    private static byte[]? LoadFromEmbedded(string resourceName)
-    {
-        var assembly = Assembly.GetEntryAssembly() ?? Assembly.GetExecutingAssembly();
-        using var stream = assembly.GetManifestResourceStream(resourceName);
-        if (stream == null) return null;
-        using var ms = new MemoryStream();
-        stream.CopyTo(ms);
-        return ms.ToArray();
+                using var stream = entry.Open();
+                // Browser players load synchronously on a small WASM32 heap.
+                // Decode Echo directly from the entry, avoiding both a growing
+                // MemoryStream and its full-sized ToArray copy.
+                if (OperatingSystem.IsBrowser())
+                    return ReadEchoBinary(new BufferedStream(stream));
+
+                data = GC.AllocateUninitializedArray<byte>(checked((int)entry.Length));
+                stream.ReadExactly(data);
+                break;
+            }
+        }
+        return data == null ? null : ReadEchoBinary(data);
     }
 
     // ================================================================
@@ -239,9 +223,7 @@ public class PlayerAssetBackend : PlayerAssetBackendBase
         using var stream = assembly.GetManifestResourceStream("Assets._manifest.bin");
         if (stream == null) { Debug.LogError("[PlayerAssetBackend] Embedded manifest not found."); return; }
 
-        using var ms = new MemoryStream();
-        stream.CopyTo(ms);
-        ParseManifest(ReadEchoBinary(ms.ToArray()));
+        ParseManifest(ReadEchoBinary(stream));
     }
 
     private void ParseManifest(EchoObject? echo)

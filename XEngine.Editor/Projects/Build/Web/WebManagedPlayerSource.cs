@@ -185,7 +185,9 @@ internal static class WebManagedPlayerSource
                 public static void InstallPackageFile(string path, byte[] data)
                 {
                     EnsureStarted();
-                    BrowserAssetHost.AddPackageFile(path, data);
+                    // JSExport creates a fresh managed array. There is no other
+                    // managed owner, so the package can retain this array.
+                    BrowserAssetHost.AddPackageFile(path, data, takeOwnership: true);
                 }
 
                 [JSExport]

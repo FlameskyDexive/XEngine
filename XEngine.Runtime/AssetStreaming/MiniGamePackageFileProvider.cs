@@ -106,16 +106,19 @@ public sealed class MiniGamePackageFileProvider : IAssetStreamProvider
         }
     }
 
-    public void Add(string path, byte[] data)
+    public void Add(string path, byte[] data) => Store(path, data, takeOwnership: false);
+
+    internal void AddOwned(string path, byte[] data) => Store(path, data, takeOwnership: true);
+
+    private void Store(string path, byte[] data, bool takeOwnership)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         string normalized = AssetStreamPath.Normalize(path);
         ArgumentNullException.ThrowIfNull(data);
-        byte[] copy = new byte[data.Length];
-        Buffer.BlockCopy(data, 0, copy, 0, data.Length);
+        byte[] payload = takeOwnership ? data : (byte[])data.Clone();
         lock (_gate)
         {
-            _files[normalized] = copy;
+            _files[normalized] = payload;
             _indexedPaths.Add(normalized);
         }
     }
