@@ -159,6 +159,16 @@ split 16-bit ranges. The displayed depth counts actual refinements and
 excludes repartition attempts. Rebuild the host tool and recook existing
 XVBATCH2 files to obtain these protections. The on-disk format is unchanged.
 
+The compiler also checks for new intersections between nearly opposite faces
+of a thin shell within each trial group. A local sweep finds candidate pairs,
+then intersects their intervals along the line shared by the two face planes.
+If the intervals overlap and the corners indicate two sides of a thin surface,
+the retry keeps the disappearing neighbours of the changed faces. This helps
+when changing the depth by far less than a pixel could expose a large patch
+of back-facing material. Coincident faces, inherited intersections and
+parallel sheets are left alone. Intersections across groups or independent
+material ranges can still require inspection.
+
 After a legal simplification, the compiler also estimates motion of painted
 features and changes to shading normals. It samples the centre and three
 interior corners of each triangle against nearby faces with a common render

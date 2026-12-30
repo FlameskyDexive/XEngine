@@ -8,6 +8,7 @@
 #include <clusterlod.h>
 #include "Contours.h"
 #include "SurfaceDeviation.h"
+#include "LayerGuard.h"
 #include <algorithm>
 #include <array>
 #include <cfloat>
@@ -179,6 +180,7 @@ struct Frontier
 
 void compileRegions(const clodConfig& cfg, const clodMesh& mesh, const std::vector<unsigned>& source,
     xengine_geometry::Contours& topology, xengine_geometry::SurfaceDeviation& appearance,
+    xengine_geometry::LayerGuard& layers,
     float rootError, std::vector<Region>& nodes, Region& root)
 {
     Frontier work, next;
@@ -227,7 +229,7 @@ void compileRegions(const clodConfig& cfg, const clodMesh& mesh, const std::vect
                     float worst = std::max(bounds.error * cfg.simplify_error_merge_previous, error);
                     if (coarse.size() > cfg.simplify_threshold * fine.size() || worst > rootError) break;
                     repartition = true;
-                    if (topology.accept(fine, coarse, pins))
+                    if (topology.accept(fine, coarse, pins) && layers.accept(fine, coarse, pins))
                     {
                         bounds.error = worst;
                         valid = true;
@@ -360,7 +362,8 @@ void bake(unsigned int nv)
     root.bound.error = FLT_MAX;
 
     xengine_geometry::SurfaceDeviation appearance(positions, attributes);
-    compileRegions(cfg, mesh, indices, topology, appearance, rootError, nodes, root);
+    xengine_geometry::LayerGuard layers(positions, topology.point);
+    compileRegions(cfg, mesh, indices, topology, appearance, layers, rootError, nodes, root);
     check(!root.tiles.empty());
     // Terminal frontiers may contain many thousands of triangles. The
     // meshlet bounds routine is limited to a single small meshlet.
